@@ -908,7 +908,7 @@ describe('CrmConversationsService', () => {
       expect(prisma.crm_conversations.rows.find((c) => c.id === 4)).toMatchObject({ status: 'open', closed_at: null });
     });
 
-    describe('QUI-1524 · fotos y documentos', () => {
+    describe('QUI-1524 · fotos, documentos y notas de voz', () => {
       const keyOf = (storeId: number, conversationId: number, name = 'foto.jpg') =>
         `organizations/org-1/stores/tienda-${storeId}/crm/whatsapp-media/outbound/${conversationId}/${name}`;
       const photo = { type: 'image' as const, key: keyOf(STORE_A, 1), filename: 'foto.jpg' };
@@ -960,6 +960,44 @@ describe('CrmConversationsService', () => {
         });
         const row = prisma.crm_messages.rows.find((r) => r.id === message.id)!;
         expect(row).toMatchObject({ body: 'Así funciona', media: [{ type: 'video', mime: 'video/mp4' }] });
+      });
+
+      it('nota de voz: sale como tal y sin texto; con texto se explica y no sale', async () => {
+        const { service, prisma, outbound, s3 } = setup();
+        s3.headObjectMeta.mockResolvedValue({ contentType: 'audio/ogg; codecs=opus', contentLength: 9 });
+        as('ownerA');
+        const audio = { type: 'audio' as const, key: keyOf(STORE_A, 1, 'n.ogg'), filename: 'nota-de-voz.ogg' };
+        await expect(
+          service.send(1, { body: 'Hola', attachments: [audio], client_request_id: 'req-00001532' }),
+        ).rejects.toMatchObject({ errorCode: 'CRM_INBOX_012' });
+        expect(outbound.enqueue).not.toHaveBeenCalled();
+
+        const message = await service.send(1, { attachments: [audio], client_request_id: 'req-00001533' });
+        const row = prisma.crm_messages.rows.find((r) => r.id === message.id)!;
+        expect(row).toMatchObject({ body: null, status: 'queued' });
+        expect(row.media).toEqual([
+          {
+            type: 'audio',
+            mime: 'audio/ogg; codecs=opus',
+            filename: 'nota-de-voz.ogg',
+            s3_key: audio.key,
+            size_bytes: 9,
+            voice: true,
+          },
+        ]);
+        expect(outbound.enqueue).toHaveBeenCalledTimes(1);
+      });
+
+      it('un audio que no es Ogg/Opus sale como audio normal', async () => {
+        const { service, prisma, s3 } = setup();
+        s3.headObjectMeta.mockResolvedValue({ contentType: 'audio/mpeg', contentLength: 9 });
+        as('ownerA');
+        const message = await service.send(1, {
+          attachments: [{ type: 'audio', key: keyOf(STORE_A, 1, 'a.mp3'), filename: 'a.mp3' }],
+          client_request_id: 'req-00001534',
+        });
+        const row = prisma.crm_messages.rows.find((r) => r.id === message.id)!;
+        expect(row.media[0]).not.toHaveProperty('voice');
       });
 
       it('fuera de la ventana de 24 h no sale: CRM_WINDOW_CLOSED', async () => {

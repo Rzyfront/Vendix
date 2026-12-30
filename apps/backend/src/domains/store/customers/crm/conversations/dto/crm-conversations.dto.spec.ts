@@ -53,6 +53,7 @@ describe('SendCrmMessageDto · adjuntos (QUI-1524)', () => {
   it('acepta el texto de siempre y un archivo con o sin pie de foto', async () => {
     expect((await send({ body: 'Hola' })).invalid).toEqual([]);
     expect((await send({ attachments: [photo] })).invalid).toEqual([]);
+    expect((await send({ attachments: [{ ...photo, type: 'audio' }] })).invalid).toEqual([]);
     expect(
       (await send({
         body: 'Mira',
@@ -64,7 +65,7 @@ describe('SendCrmMessageDto · adjuntos (QUI-1524)', () => {
   it('rechaza más de un archivo, otro tipo y una ruta insegura', async () => {
     for (const attachments of [
       [photo, photo],
-      [{ ...photo, type: 'audio' }],
+      [{ ...photo, type: 'sticker' }],
       [{ ...photo, key: 'organizations/o-1/../../secreto.pdf' }],
       [{ type: 'image' }],
     ]) {
@@ -72,10 +73,10 @@ describe('SendCrmMessageDto · adjuntos (QUI-1524)', () => {
     }
   });
 
-  it('la subida solo admite foto, video o documento', async () => {
-    for (const type of ['image', 'video', 'document']) {
+  it('la subida solo admite foto, video, audio o documento', async () => {
+    for (const type of ['image', 'video', 'audio', 'document']) {
       expect((await checkAs(UploadCrmAttachmentDto, { type })).invalid).toEqual([]);
     }
-    expect((await checkAs(UploadCrmAttachmentDto, { type: 'audio' })).invalid).toEqual(['type']);
+    expect((await checkAs(UploadCrmAttachmentDto, { type: 'sticker' })).invalid).toEqual(['type']);
   });
 });

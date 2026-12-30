@@ -293,6 +293,13 @@ export class CrmConversationsService {
           : 'Los archivos solo se envían por WhatsApp.',
       );
     }
+    // WhatsApp drops the text of an audio: better to say it than to lose it.
+    if (attachment?.type === 'audio' && body) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_INBOX_012,
+        'Una nota de voz no lleva texto. Envíalo en otro mensaje.',
+      );
+    }
     if (attachment && body && body.length > CRM_CAPTION_MAX_LENGTH) {
       throw new VendixHttpException(ErrorCodes.CRM_INBOX_015);
     }

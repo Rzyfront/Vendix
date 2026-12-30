@@ -46,29 +46,42 @@ function descend(file: Buffer, from: Mp4Box, path: string[]): Mp4Box | undefined
   );
 }
 
-export function isWhatsappVideo(file: Buffer): boolean {
+/** Codec of each picture and sound track, or null when it is not an MP4. */
+function trackCodecs(file: Buffer): { vide: string[]; soun: string[] } | null {
   const root = boxes(file, 0, file.length);
   const ftyp = root[0];
   const moov = root.find((box) => box.type === 'moov');
-  if (ftyp?.type !== 'ftyp' || !moov) return false;
-  if (file.toString('latin1', ftyp.start, ftyp.start + 4) === QUICKTIME_BRAND) return false;
+  if (ftyp?.type !== 'ftyp' || !moov) return null;
+  if (file.toString('latin1', ftyp.start, ftyp.start + 4) === QUICKTIME_BRAND) return null;
 
-  const codecs: Record<string, string[]> = { vide: [], soun: [] };
+  const codecs = { vide: [] as string[], soun: [] as string[] };
   for (const trak of boxes(file, moov.start, moov.end).filter((box) => box.type === 'trak')) {
     const hdlr = descend(file, trak, ['mdia', 'hdlr']);
     const stsd = descend(file, trak, ['mdia', 'minf', 'stbl', 'stsd']);
     if (!hdlr) continue;
     // Version and flags (4) and a reserved field (4) go before the kind of track.
     const kind = file.toString('latin1', hdlr.start + 8, hdlr.start + 12);
-    if (!(kind in codecs)) continue;
+    if (kind !== 'vide' && kind !== 'soun') continue;
     // Version and flags (4) and the count (4) go before the entries.
     const codec = stsd && boxes(file, stsd.start + 8, stsd.end)[0]?.type;
     codecs[kind].push(codec ?? '');
   }
+  return codecs;
+}
+
+export function isWhatsappVideo(file: Buffer): boolean {
+  const codecs = trackCodecs(file);
   return (
+    codecs !== null &&
     codecs.vide.length > 0 &&
     codecs.vide.every((codec) => H264.includes(codec)) &&
     codecs.soun.length <= 1 &&
     codecs.soun.every((codec) => codec === AAC)
   );
+}
+
+/** An M4A: one AAC track and no picture. */
+export function isMp4Audio(file: Buffer): boolean {
+  const codecs = trackCodecs(file);
+  return codecs !== null && !codecs.vide.length && codecs.soun.length === 1 && codecs.soun[0] === AAC;
 }
