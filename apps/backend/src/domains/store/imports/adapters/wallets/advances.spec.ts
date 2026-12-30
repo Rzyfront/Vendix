@@ -37,6 +37,17 @@ describe('u6-09 · tarjeta de anticipos', () => {
     expect(card.options[0].description).toContain('Mapeo de cuentas');
   });
 
+  it('u6-39 · los planes que empezaron después del corte: la tarjeta compara solo lo que entraría y dice cuánto queda fuera', () => {
+    const late: AdvancesPart = { ...part('layaway', 170_000), included: D(120_000) };
+    const card = ask([late], 120_000);
+    expect([card.suggested, card.details.layaway, card.details.layaway_left_out]).toEqual(['layaway', 170_000, 50_000]);
+    expect(card.options.find((o) => o.value === 'layaway')!.description).toContain('No se cargan $50.000');
+    expect(card.options.find((o) => o.value === 'none')!.description).toContain('$290.000');
+    // Nothing would load with «Sí»: it is not offered.
+    expect(ask([{ ...late, included: D(0) }], 120_000).options.map((o) => o.value)).toEqual(['none']);
+    expect(ask([part('layaway', 170_000)], 120_000).details.layaway_left_out).toBe(0);
+  });
+
   it('dos opciones que coinciden a la vez: ninguna recomendada', () => {
     expect(ask([part('wallets', 60), part('layaway', 60)], 60).suggested).toBeNull();
   });

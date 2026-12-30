@@ -140,12 +140,119 @@ describe('u6-10 · plan de los planes separe', () => {
       ];
       expect(due(plan(parts('100.000')))).toEqual([['2027-01-30', 100_000], ['2027-02-28', 100_000]]);
       expect(said(plan(parts('0')))).toEqual(['error', ['installments_total']]);
-      // The same installment beside another product: the plan is cancelled.
-      const same = plan([row(1, { status: 'Cancelado' }), row(2, { product_sku: 'RA-1' })]);
-      expect([said(same)[1], same.drafts]).toEqual([['plan_cancelled'], []]);
       // Finished and paid: still finished.
       expect(said(plan(parts('300.000').map((r, i) => ({ ...r, data: { ...r.data, status: i === 0 ? 'Entregado' : null } }))))[1]).toEqual(['plan_ended']);
     });
+  });
+
+  /** u6-39 · what is set aside, neither more nor less. */
+  describe('u6-39 · un producto repetido', () => {
+    const c1 = { installment_number: 1, installment_date: '30/01/2027', installment_amount: '90.000' };
+    const c2 = { installment_number: 2, installment_date: '28/02/2027', installment_amount: '90.000' };
+    const none = { installment_number: null, installment_date: null, installment_amount: null };
+    const two = { quantity: 2, unit_price: '150.000' };
+    const one = { quantity: 1, unit_price: '150.000' };
+    const radio = { product_sku: 'RA-1' };
+    it.each([
+      ['«2 · 150.000» en la cuota 1 y vacío en la 2: 2', [{ ...c1, ...two }, c2], { 'TV-1': 2 }, false],
+      ['vacío en la cuota 1 y «2 · 150.000» en la 2: 2', [c1, { ...c2, ...two }], { 'TV-1': 2 }, false],
+      ['la cantidad en una y el precio en la otra: 2', [{ ...c1, quantity: 2 }, { ...c2, unit_price: '150.000' }], { 'TV-1': 2 }, false],
+      ['igual en las dos cuotas: 2, no 4', [{ ...c1, ...two }, { ...c2, ...two }], { 'TV-1': 2 }, false],
+      ['por SKU en una y por nombre en la otra: 1', [c1, { ...c2, product_sku: null, product_name: 'televisor' }], { 'TV-1': 1 }, false],
+      ['dos filas, la cuota solo en la primera: 2', [{ ...row(0, {}).data, installment_date: '30/01/2027' }, none], { 'TV-1': 2 }, false],
+      ['dos filas de la misma cuota: 2', [{}, {}], { 'TV-1': 2 }, false],
+      ['dos filas de la misma cuota, con su valor solo en la primera: 2', [{ ...one, installment_number: 1, installment_amount: '180.000' }, { ...one, installment_number: 1, installment_amount: '180.000' }], { 'TV-1': 2 }, false],
+      ['dos en cada cuota: 2, no 4', [{ ...c1, ...one }, { ...c1, ...one }, { ...c2, ...one }, { ...c2, ...one }], { 'TV-1': 2 }, false],
+      ['dos productos en cada cuota: uno de cada uno', [c1, { ...c1, ...radio }, c2, { ...c2, ...radio }], { 'TV-1': 1, 'RA-1': 1 }, false],
+      ['otra cantidad en la otra cuota: el mismo artículo, y se dice', [{ ...c1, ...two }, { ...c2, ...one }], { 'TV-1': 2 }, true],
+      ['sumando cada cuota da el total: el mismo artículo, y se dice', [{ ...c1, ...one }, { ...c2, ...one }], { 'TV-1': 1 }, true],
+      ['sin cuota y también en dos cuotas: 2, y se dice', [none, c1, c2], { 'TV-1': 2 }, true],
+    ] as const)('%s', (_what, rows, units, told) => {
+      const found = plan(rows.map((data, i) => row(i + 1, data as Record<string, unknown>)));
+      expect(rows.map((_, i) => said(found, i + 1)[0])).toEqual(rows.map(() => 'create'));
+      const set: Record<string, number> = {};
+      for (const { product: p, quantity } of found.drafts[0].items) set[p.sku as string] = (set[p.sku as string] ?? 0) + quantity;
+      expect(set).toEqual(units);
+      expect(+found.drafts[0].items.reduce((sum, i) => sum.plus(i.subtotal), D(0))).toBe(300_000);
+      const warned = rows.flatMap((_, i) => found.rows.get(i + 1)!.issues).filter((i) => i.code === 'items_repeated');
+      expect(warned.length).toBe(told ? 1 : 0);
+      if (told) expect(warned[0]).toMatchObject({ severity: 'warning', message: expect.stringContaining('del plan se aparta') });
+    });
+  });
+
+  describe('u6-39 · filas canceladas de un plan que sigue', () => {
+    const c1 = { installment_number: 1, installment_date: '30/12/2026', installment_amount: '100.000' };
+    const c2 = { installment_number: 2, installment_date: '30/01/2027', installment_amount: '180.000' };
+    const items = (p: Plan) => p.drafts.map((d) => d.items.map((i) => i.product.sku));
+
+    it('un producto cancelado que repite la cuota del vigente no se aparta, y se dice', () => {
+      const found = plan([row(1, { status: 'Vigente' }), row(2, { product_sku: 'RA-1', status: 'Cancelado' })]);
+      expect([items(found), said(found), said(found, 2)]).toEqual([[['TV-1']], ['create', []], ['skip', ['plan_line_cancelled']]]);
+      const alone = plan([row(1, { status: 'Vigente' }), row(2, { product_sku: 'RA-1', status: 'Cancelado', installment_date: null })]);
+      expect([items(alone), said(alone, 2)]).toEqual([[['TV-1']], ['skip', ['plan_line_cancelled']]]);
+    });
+
+    it('una cuota cancelada (pagada) del mismo producto no lo saca', () => {
+      const found = plan([row(1, { ...c1, status: 'Cancelada' }), row(2, { ...c2, status: 'Vigente' })]);
+      expect([items(found), due(found)]).toEqual([[['TV-1']], [['2027-01-30', 180_000]]]);
+    });
+
+    it('un producto que solo viene en una cuota cancelada: pide aclararlo', () => {
+      const found = plan([row(1, { ...c1, status: 'Cancelada', product_sku: 'RA-1' }), row(2, { ...c2, status: 'Vigente' })]);
+      expect([said(found), said(found, 2), found.drafts]).toEqual([['error', ['plan_status_unclear', 'items_shared']], ['error', ['plan_incomplete']], []]);
+    });
+
+    // Before u6-39 the whole plan was left out: a status written in some rows is of those rows (§18.6.1).
+    it.each([
+      ['con la misma cuota', {}],
+      ['sin cuota', { installment_date: null }],
+    ])('cancelada junto a otra sin estado %s: error que pide el estado, no se omite', (_what, data) => {
+      const found = plan([row(1, { status: 'Cancelado' }), row(2, { product_sku: 'RA-1', ...data })]);
+      expect([said(found), said(found, 2), found.drafts]).toEqual([['error', ['plan_incomplete']], ['error', ['plan_status_unclear']], []]);
+      expect(words(found, 2)).toContain('escribe «Vigente»');
+      // Said, each one goes its way.
+      expect(items(plan([row(1, { status: 'Cancelado' }), row(2, { product_sku: 'RA-1', status: 'Vigente', ...data, ...(data.installment_date === null ? { installment_date: '30/01/2027' } : {}) })]))).toEqual([['RA-1']]);
+      expect(said(plan([row(1, { status: 'Cancelado' }), row(2, { product_sku: 'RA-1', status: 'Cancelado', ...data })]), 2)).toEqual(['skip', ['plan_cancelled']]);
+    });
+
+    it('uno entregado y el otro cancelado: el plan terminó; entregado junto a uno vigente pide corregirlo', () => {
+      const over = plan([row(1, { paid: '300.000', status: 'Entregado' }), row(2, { paid: '300.000', product_sku: 'RA-1', status: 'Cancelado' })]);
+      expect([said(over), said(over, 2), over.drafts]).toEqual([['skip', ['plan_ended']], ['skip', ['plan_line_cancelled']], []]);
+      const half = plan([row(1, { status: 'Vigente' }), row(2, { product_sku: 'RA-1', status: 'Entregado' })]);
+      expect([said(half, 2), half.drafts]).toEqual([['error', ['plan_line_delivered']], []]);
+    });
+  });
+
+  describe('u6-39 · el estado, donde venga escrito', () => {
+    it.each([
+      ['Pagado y entregado', 'skip', ['plan_ended']],
+      ['Ya entregado', 'skip', ['plan_ended']],
+      ['Plan terminado', 'skip', ['plan_ended']],
+      ['Separe anulado', 'skip', ['plan_cancelled']],
+      ['Sin entregar', 'create', ['plan_paid']],
+      ['No entregado', 'create', ['plan_paid']],
+      ['Pendiente por entregar', 'create', ['plan_paid']],
+      ['Devuelto', 'create', ['status_unknown', 'plan_paid']],
+      ['Reembolsado', 'create', ['status_unknown', 'plan_paid']],
+      ['Retirado', 'create', ['status_unknown', 'plan_paid']],
+    ])('«%s» pagado completo: %s', (status, action, codes) => {
+      const found = plan([row(1, { status, paid: '300.000', installment_date: null })]);
+      expect([said(found), found.drafts.length]).toEqual([[action, codes], action === 'create' ? 1 : 0]);
+      if (codes.includes('status_unknown')) expect(words(found)).toContain(`«${status}»`);
+    });
+
+    it('«Pagado y entregado» que aún debe es error; «Vigente» no dice nada', () => {
+      expect(said(plan([row(1, { status: 'Pagado y entregado' })]))).toEqual(['error', ['plan_ended_owing']]);
+      expect(said(plan([row(1, { status: 'Vigente' })]))).toEqual(['create', []]);
+    });
+  });
+
+  it('u6-39 · quitar a mano una fila de un plan de varias: el plan lo dice en su primera fila; las de otros, no', () => {
+    const rows = [row(1, { total: '400.000' }), row(3, { plan_number: 'S-2', party_tax_id: '52000002' })];
+    const found = plan(rows, { excluded_rows: [row(2, { total: '400.000', product_sku: 'RA-1' }), row(4, { plan_number: null })] });
+    expect([said(found), said(found, 3)]).toEqual([['create', ['plan_rows_left_out']], ['create', []]]);
+    expect(words(found)).toContain('La fila 2');
+    expect(said(plan(rows))).toEqual(['create', []]);
   });
 
   describe('producto y cliente', () => {

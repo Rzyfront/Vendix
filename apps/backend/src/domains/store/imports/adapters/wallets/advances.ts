@@ -33,6 +33,8 @@ export interface AdvancesPart {
   source: 'wallets' | 'layaway';
   account: { code: string; name: string };
   amount: Decimal;
+  /** Of `amount`, what loads if the books already bring it; absent = all. A plan of after the cut-off stays out. */
+  included?: Decimal;
   /** Loaded before without entry because the books had it: it takes its share of them. */
   already?: Decimal;
   /** Of `already`, what OTHER imports loaded: the load compares it again, nothing in the books shows it. */
@@ -53,7 +55,7 @@ export interface AdvancesCard {
   options: ImportDecisionOption[];
   suggested: ImportOpeningAdvancesAnswer | null;
   subject: string;
-  details: ImportOpeningAdvancesDetails & { message: string; cutoff_date: string; loaded_elsewhere: number };
+  details: ImportOpeningAdvancesDetails & { message: string; cutoff_date: string; loaded_elsewhere: number; /** Of the plans, what stays out with «Sí». */ layaway_left_out: number };
 }
 
 /** The answer says that the books already bring the balances of the customers. */
@@ -91,6 +93,8 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
   const already = parts.reduce((sum, p) => sum.plus(p.already ?? 0), ZERO);
   const elsewhere = parts.reduce((sum, p) => sum.plus(p.elsewhere ?? 0), ZERO);
   const total = wallets.plus(layaway);
+  const late = parts.reduce((sum, p) => sum.plus(p.included ? p.amount.minus(p.included) : 0), ZERO);
+  const covered = layaway.minus(late);
   const name = parts[0].account.name;
   const account = `${code} ${name}`.trim();
   const where = opening_dates.length === 0 ? 'Tus asientos históricos' : history ? 'Tu balance y tus asientos históricos' : 'Tu balance';
@@ -98,9 +102,9 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
 
   const declared: [Exclude<ImportOpeningAdvancesAnswer, 'none'>, Decimal][] = [];
   if (net.gt(0)) {
-    if (wallets.gt(0) && layaway.gt(0)) declared.push(['both', total]);
+    if (wallets.gt(0) && covered.gt(0)) declared.push(['both', wallets.plus(covered)]);
     if (wallets.gt(0)) declared.push(['wallets', wallets]);
-    if (layaway.gt(0)) declared.push(['layaway', layaway]);
+    if (covered.gt(0)) declared.push(['layaway', covered]);
   }
   const exact = declared.filter(([, amount]) => amount.eq(net));
   const missing: ImportOpeningAdvancesDetails['missing'] = {};
@@ -110,12 +114,12 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
   const without = declared.length === 1 ? 'Se cargan sin asiento' : 'Lo incluido se carga sin asiento';
   const options: ImportDecisionOption[] = declared.map(([answer, amount]) => ({
     value: answer,
-    label: declared.length === 1 ? 'Sí: ya los incluye' : LABELS[answer],
-    description: amount.eq(net)
+    label: declared.length === 1 && late.isZero() ? 'Sí: ya los incluye' : LABELS[answer],
+    description: (amount.eq(net)
       ? `Coincide exacto. ${without}: tu contabilidad no cambia por ellos.`
       : amount.gt(net)
         ? `Faltan $${formatAmount(amount.minus(net))} en ${code}: al usar ${those}, la cuenta quedaría en contra por ese valor.`
-        : `Sobran $${formatAmount(net.minus(amount))} en ${code}: puede haber otros anticipos. ${without}.`,
+        : `Sobran $${formatAmount(net.minus(amount))} en ${code}: puede haber otros anticipos. ${without}.`) + (late.gt(0) && answer !== 'wallets' ? ` No se cargan $${formatAmount(late)} de planes que empezaron después del corte.` : ''),
   }));
   const loads = total.minus(already);
   options.push({
@@ -137,6 +141,7 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
   const message = [
     `${where} ${brought} en ${account}, y esta importación trae ${said}${wallets.gt(0) && layaway.gt(0) ? `: $${formatAmount(total)} en total` : ''}`,
     ...(already.gt(0) ? [`De ellos, $${formatAmount(already)} ya los cargaste sin asiento`] : []),
+    ...(late.gt(0) ? [`De los planes separe, $${formatAmount(late)} son de planes que empezaron después del corte (${formatDay(cutoff_date)}): tu contabilidad a esa fecha no puede incluirlos`] : []),
     ...(other_dates.length > 0 ? [`Ojo: tu balance es del ${other_dates.map(formatDay).join(' y del ')} y ${these} son del ${formatDay(cutoff_date)}`] : []),
     net.gt(0) ? `¿Ya ${plural ? 'incluyen' : 'incluye'} estos anticipos de clientes?` : 'Estos anticipos de clientes no están incluidos',
   ].join('. ');
@@ -145,7 +150,7 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
     column: advancesColumn(code),
     options,
     suggested: exact.length === 1 ? exact[0][0] : null,
-    subject: [code, net, wallets, layaway, elsewhere].map((v) => (typeof v === 'string' ? v : v.toFixed(2))).join('|'),
+    subject: [code, net, wallets, layaway, elsewhere, ...(late.gt(0) ? [late] : [])].map((v) => (typeof v === 'string' ? v : v.toFixed(2))).join('|'),
     details: {
       message,
       account_code: code,
@@ -158,6 +163,7 @@ function cardOf(code: string, parts: readonly AdvancesPart[], { net, opening_dat
       missing,
       cutoff_date,
       loaded_elsewhere: elsewhere.toNumber(),
+      layaway_left_out: late.toNumber(),
     },
   };
 }

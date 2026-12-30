@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { ENTRY_TOTAL_MAX } from '../../../accounting/journal-entries/journal-entries.service';
+import { layawayStatusOf, type LayawayStatus } from '../../classify/cascade/layaway-status';
 import type { ImportDecisionKind, ImportRowIssue, ImportStagingRow } from '../../contracts/imports-contract';
 import { nameKey, textKey } from '../../match/import-existing.core';
 import { parseDateCell, parseNumberCell } from '../../normalize/value-parsers';
@@ -32,6 +33,9 @@ export const LAYAWAY_ADVANCE_LABEL = 'Anticipos de planes separe';
 const PARTY: PortfolioTexts['party'] = { the: 'el cliente', one: 'cliente', many: 'clientes', where: 'Clientes' };
 export const LAYAWAY_STOCK_KIND = 'layaway_stock' satisfies ImportDecisionKind;
 export const LAYAWAY_DECISION_KINDS = ['fiscal_not_ready', 'period', 'relation', 'opening_double_count', LAYAWAY_STOCK_KIND] as const satisfies readonly ImportDecisionKind[];
+
+/** Of a plan with something paid that began after the cut-off: with the advances in the books, it does not load. */
+export const STARTED_AFTER_CUTOFF = 'started_after_cutoff';
 
 /** More would be a typing mistake, not a plan. */
 const MAX_INSTALLMENTS = 120;
@@ -154,6 +158,8 @@ export interface LayawayPlanInput {
   broken_accounts: readonly { label: string; configured_code: string | null }[];
   /** Load only: rows the preview left out. */
   kept_out?: ReadonlySet<number>;
+  /** Preview only: rows somebody took out of the table. */
+  excluded_rows?: readonly ImportStagingRow[];
   answered_repeats?: AnsweredRepeats;
   /** Day of the store, `AAAA-MM-DD`: an installment is overdue from the day after. */
   today: string;
@@ -174,11 +180,6 @@ const money = (value: Decimal): string => `$${formatAmount(value)}`;
 
 /** The customer as the file writes them: the same in the preview and in the load. */
 export const partyRef = (tax_id: string | null, name: string | null): string => partyTaxId(tax_id).digits || partyNameKey(name ?? '');
-
-/** «Cancelado» and «Anulado» open no plan although the row brings a balance. */
-const CANCELLED = /^(cancelad|anulad)/;
-const OVER = /^(terminad|finalizad|entregad|completad|cerrad)/;
-const PAID = /^(pagad|pago$|paga$)/;
 
 type Step = { days: number } | { months: number };
 /** What is written of how often it is paid; `null` = it is not understood. */
@@ -237,8 +238,15 @@ interface Line {
   count: Decimal | null;
   frequency: string | null;
   start: string | null;
-  status: string;
+  /** As it is written, and what it says ({@link layawayStatusOf}). */
+  written_status: string | null;
+  status: LayawayStatus;
 }
+
+const isStated = (line: Line): boolean => line.status.kind !== 'none';
+/** «Cancelado» and «Anulado» open no plan although the row brings a balance. */
+const isCancelled = (line: Line): boolean => line.status.kind === 'cancelled';
+const isOver = (line: Line): boolean => line.status.kind === 'over';
 
 function readLine(row: ImportStagingRow): Line {
   const data = row.data ?? {};
@@ -298,7 +306,8 @@ function readLine(row: ImportStagingRow): Line {
     count: figure('installments_pending', 'Cuotas pendientes', false),
     frequency: text(data.frequency),
     start: day('start_date', 'Fecha del plan'),
-    status: nameKey(data.status) ?? '',
+    written_status: text(data.status),
+    status: layawayStatusOf(data.status),
   };
 }
 
@@ -319,17 +328,23 @@ function productIndex(products: readonly LayawayProduct[]) {
   return { bySku, byName };
 }
 
+type ProductIndex = ReturnType<typeof productIndex>;
+const candidatesOf = (line: Line, { bySku, byName }: ProductIndex): LayawayProduct[] => {
+  if (line.sku) return [bySku.get(textKey(line.sku) as string) ?? []].flat();
+  return line.product ? byName.get(partyNameKey(line.product)) ?? [] : [];
+};
+
 /** The product of a row, or why it has none. */
-function productOf(line: Line, { bySku, byName }: ReturnType<typeof productIndex>): LayawayProduct | null {
+function productOf(line: Line, index: ProductIndex): LayawayProduct | null {
   const fail = (code: string, message: string): null => {
     line.issues.push(issue(line.sku ? 'product_sku' : 'product_name', code, message));
     return null;
   };
   const label = line.sku ?? (line.product as string);
-  const named = line.product ? byName.get(partyNameKey(line.product)) ?? [] : [];
-  const found = line.sku ? bySku.get(textKey(line.sku) as string) : named.length === 1 ? named[0] : undefined;
+  const named = candidatesOf(line, index);
+  const found = named.length === 1 ? named[0] : undefined;
   if (!found) {
-    if (!line.sku && named.length > 1) return fail('product_ambiguous', `Hay ${named.length} productos que se llaman «${label}»: escribe el SKU.`);
+    if (named.length > 1) return fail('product_ambiguous', `Hay ${named.length} productos que se llaman «${label}»: escribe el SKU.`);
     return fail('product_missing', `El producto «${label}» no existe en Vendix: agrega la hoja de productos a esta importación, o créalo en Productos.`);
   }
   if (found.by_variant) return fail('variant_required', `«${found.name}» se vende por variantes: escribe el SKU de la que está apartada.`);
@@ -337,32 +352,122 @@ function productOf(line: Line, { bySku, byName }: ReturnType<typeof productIndex
   return found;
 }
 
+type Part = Line['part'];
+const hasPart = ({ part }: Line): boolean => !!(part.number || part.date || part.amount);
+
+/**
+ * Both rows speak of the same installment. The number and the date say which
+ * one it is; its value only when neither has them.
+ */
+function sameInstallment(a: Part, b: Part): boolean {
+  const number = a.number && b.number ? nameKey(a.number) === nameKey(b.number) : null;
+  const date = a.date && b.date ? a.date === b.date : null;
+  if (number !== null || date !== null) return number !== false && date !== false;
+  return !(a.number || a.date || b.number || b.date) && !!a.amount && !!b.amount && a.amount.eq(b.amount);
+}
+
+/** The rows of each installment; the ones without any go apart. */
+function byInstallment(lines: readonly Line[]): { parts: Line[][]; loose: Line[] } {
+  const parts: Line[][] = [];
+  const loose: Line[] = [];
+  for (const line of lines) {
+    if (!hasPart(line)) loose.push(line);
+    else {
+      const known = parts.find((rows) => rows.some((l) => sameInstallment(l.part, line.part)));
+      if (known) known.push(line);
+      else parts.push([line]);
+    }
+  }
+  return { parts, loose };
+}
+
+/** One thing that is set aside, as its rows write it. */
+interface Article {
+  line: Line;
+  product: LayawayProduct;
+  quantity: Decimal | null;
+  unit_price: Decimal | null;
+}
+
+const equal = (a: Decimal | null, b: Decimal | null): boolean => (a === null || b === null ? a === b : a.eq(b));
+const fits = (a: Decimal | null, b: Decimal | null): boolean => a === null || b === null || a.eq(b);
+
+/**
+ * The articles of one product. Rows of DIFFERENT installments repeat the same
+ * thing, also with the quantity or the price only in the first one; two rows
+ * of the same installment, or one without installment, are two of them. Where
+ * the file does not let it be known, the row says how it was read.
+ */
+function articlesOf(rows: readonly Article[], total: Decimal): Article[] {
+  const known = new Map(rows.map((r) => [r.line, r]));
+  const { parts, loose } = byInstallment(rows.map((r) => r.line));
+  const out: Article[] = [];
+  const doubts: Line[] = [];
+  for (const part of parts) {
+    const free = new Set(out);
+    let left = part.map((line) => known.get(line)!);
+    // The one written the same first, then the one with an empty cell, then the one that says something else.
+    const ways: ((a: Article, b: Article) => boolean)[] = [
+      (a, b) => equal(a.quantity, b.quantity) && equal(a.unit_price, b.unit_price),
+      (a, b) => fits(a.quantity, b.quantity) && fits(a.unit_price, b.unit_price),
+      () => true,
+    ];
+    ways.forEach((matches, way) => {
+      left = left.filter((row) => {
+        const same = [...free].find((a) => matches(a, row));
+        if (!same) return true;
+        free.delete(same);
+        same.quantity ??= row.quantity;
+        same.unit_price ??= row.unit_price;
+        if (way === 2) doubts.push(row.line);
+        return false;
+      });
+    });
+    out.push(...left.map((row) => ({ ...row })));
+  }
+  const articles = [...out, ...loose.map((line) => ({ ...known.get(line)! }))];
+  const units = sumOf(articles.map((a) => a.quantity ?? D(1)));
+  const { name } = rows[0].product;
+  const say = (line: Line, why: string, otherwise: string): void => {
+    line.issues.push(issue('product_sku', 'items_repeated', `${why}: del plan se ${units.eq(1) ? 'aparta 1 unidad' : `apartan ${units.toNumber().toLocaleString('es-CO')} unidades`} de «${name}». ${otherwise}`, 'warning'));
+  };
+  const worth = (list: readonly Article[]): Decimal | null =>
+    list.every((a) => a.unit_price) ? sumOf(list.map((a) => (a.unit_price as Decimal).times(a.quantity ?? 1))) : null;
+  if (doubts.length > 0) {
+    say(doubts[0], `«${name}» se repite en otra cuota con otra cantidad u otro precio, y lo tomamos como el mismo artículo`, 'Si son artículos distintos, escríbelos en la misma cuota.');
+  } else if (articles.length < rows.length && worth(rows)?.eq(total) && !worth(articles)?.eq(total)) {
+    say(rows.find((r) => !articles.some((a) => a.line === r.line))!.line, `«${name}» se repite en varias cuotas y lo tomamos como el mismo artículo, pero sumando cada fila da el total del plan`, 'Si son artículos distintos, escríbelos en la misma cuota.');
+  } else if (loose.length > 0 && parts.length > 1) {
+    say(loose[0], `«${name}» viene en una fila sin cuota y también en las cuotas, y lo tomamos como artículos distintos`, 'Si es el mismo, quita el producto de la fila sin cuota.');
+  }
+  return articles;
+}
+
 /** What is set aside, adding up to the total of the plan. */
-function itemsOf(lines: readonly Line[], total: Decimal, index: ReturnType<typeof productIndex>): LayawayItem[] {
-  const parted = new Set(lines.map((l) => `${l.part.number ?? ''}|${l.part.date ?? ''}`)).size > 1;
-  const seen = new Set<string>();
-  const items: { product: LayawayProduct; quantity: number; unit_price: Decimal | null }[] = [];
+function itemsOf(lines: readonly Line[], total: Decimal, index: ProductIndex): LayawayItem[] {
   const known = lines.filter((l) => l.sku || l.product);
   if (known.length === 0) {
     lines[0].issues.push(issue('product_sku', 'required', 'Falta el producto apartado: escribe su SKU o su nombre.'));
     return [];
   }
+  const byProduct = new Map<string, Article[]>();
   for (const line of known) {
     const product = productOf(line, index);
     if (!product) continue;
-    const quantity = line.quantity ?? D(1);
-    if (!quantity.isInteger() || quantity.lte(0) || quantity.gt(2_147_483_647)) {
+    const { quantity, unit_price } = line;
+    if (quantity && (!quantity.isInteger() || quantity.lte(0) || quantity.gt(2_147_483_647))) {
       line.issues.push(issue('quantity', 'invalid_quantity', 'La cantidad debe ser un número entero mayor que cero.'));
       continue;
     }
-    if (product.price_units > 1) {
-      line.issues.push(issue('quantity', 'stock_unit_quantity', `El precio de «${product.name}» cubre ${product.price_units.toLocaleString('es-CO')} unidades de inventario: se apartan ${quantity.toNumber().toLocaleString('es-CO')} unidades de inventario. Revisa la cantidad.`, 'warning'));
-    }
-    // One row per installment repeats what is set aside: it is the same thing.
-    const same = `${product.key}|${quantity}|${line.unit_price ?? ''}`;
-    if (parted && seen.has(same)) continue;
-    seen.add(same);
-    items.push({ product, quantity: quantity.toNumber(), unit_price: line.unit_price });
+    byProduct.set(product.key, [...(byProduct.get(product.key) ?? []), { line, product, quantity, unit_price }]);
+  }
+  const items = [...byProduct.values()]
+    .flatMap((rows) => articlesOf(rows, total))
+    .sort((a, b) => lines.indexOf(a.line) - lines.indexOf(b.line))
+    .map(({ line, product, quantity, unit_price }) => ({ line, product, quantity: quantity?.toNumber() ?? 1, unit_price }));
+  for (const { line, product, quantity } of items) {
+    if (product.price_units <= 1) continue;
+    line.issues.push(issue('quantity', 'stock_unit_quantity', `El precio de «${product.name}» cubre ${product.price_units.toLocaleString('es-CO')} unidades de inventario: se apartan ${quantity.toLocaleString('es-CO')} unidades de inventario. Revisa la cantidad.`, 'warning'));
   }
   if (items.length === 0) return [];
   const priced = items.map((i) => (i.unit_price ?? i.product.price).times(i.quantity));
@@ -440,7 +545,7 @@ function installmentsOf(lines: readonly Line[], pending: Decimal, paid: Decimal)
   for (const line of listed) {
     const { date, amount, paid: settled } = line.part;
     // Its row says it is paid or cancelled, not the plan: the other ones are current.
-    if (PAID.test(line.status) || CANCELLED.test(line.status) || OVER.test(line.status)) continue;
+    if (['paid', 'cancelled', 'over'].includes(line.status.kind)) continue;
     if (!amount) return wrong(line, 'installment_amount', 'required', 'Falta el valor de la cuota.');
     const left = amount.minus(settled ?? ZERO);
     if (left.isNegative()) return wrong(line, 'installment_paid', 'installment_overpaid', 'Lo abonado de la cuota es más que su valor.');
@@ -484,6 +589,18 @@ export function planLayaways(input: LayawayPlanInput): LayawayPlan {
   const leaveOut = (ids: readonly number[], code: string, message: string, field?: string): void => {
     ids.forEach((id) => rows.set(id, { action: 'skip', issues: [issue(field, code, message, 'warning')] }));
   };
+  /** The outcome of the rows of a plan: one that is wrong stops the others. */
+  const settle = (lines: readonly Line[], name: string): boolean => {
+    const wrong = failed(lines);
+    for (const line of lines) {
+      const rest = wrong && !line.issues.some((i) => i.severity === 'error');
+      rows.set(line.row.id, {
+        action: wrong ? 'error' : 'create',
+        issues: rest ? [...line.issues, issue(undefined, 'plan_incomplete', `El plan ${name} no se carga: tiene un error en otra de sus filas.`)] : line.issues,
+      });
+    }
+    return wrong;
+  };
   const finish = (): LayawayPlan => {
     const total = sumOf(drafts.map((d) => d.paid));
     if (table_errors.length > 0) {
@@ -512,27 +629,47 @@ export function planLayaways(input: LayawayPlanInput): LayawayPlan {
     const key = line.number ? `n:${partyNameKey(line.number)}` : `r:${row.id}`;
     plans.set(key, [...(plans.get(key) ?? []), line]);
   }
+  /** Rows somebody took out of each plan: without a number, a row is a plan by itself. */
+  const taken_out = new Map<string, number[]>();
+  for (const { data, row_number } of input.excluded_rows ?? []) {
+    const number = text(data?.plan_number)?.slice(0, 60);
+    if (number) taken_out.set(partyNameKey(number), [...(taken_out.get(partyNameKey(number)) ?? []), row_number]);
+  }
 
   const { byDigits, byName } = partyIndex(input.parties);
   const index = productIndex(input.products);
   const missing = new Map<string, { label: string; rows: number[] }>();
   for (const whole of plans.values()) {
     const ids = whole.map((l) => l.row.id);
+    const stated = whole.filter(isStated);
+    const unstated = whole.filter((l) => !isStated(l));
+    const is_part = (l: Line): boolean => !!(l.part.date || l.part.amount);
+    const beside = (l: Line, others: readonly Line[]): boolean => others.some((o) => sameInstallment(o.part, l.part));
     // An installment with no status beside another that has it: the status is of that row, not of the plan.
-    const partOf = ({ part }: Line): string => `${part.number ?? ''}|${part.date ?? ''}|${part.amount ?? ''}`;
-    const stated = new Set(whole.filter((l) => l.status).map(partOf));
-    const by_row = whole.some((l) => !l.status && (l.part.date || l.part.amount) && !stated.has(partOf(l)));
-    const states = whole.map((l) => l.status).filter(Boolean);
+    const by_row = unstated.some((l) => is_part(l) && !beside(l, stated));
     const name = whole[0].number ? `«${whole[0].number}»` : 'de esta fila';
     const owes = whole.some((l) => l.pending?.gt(0) || (l.total && l.paid && l.total.gt(l.paid)));
-    if (states.length > 0 && states.every((s) => CANCELLED.test(s)) && !(by_row && owes)) {
-      leaveOut(ids, 'plan_cancelled', `No se carga: el plan está ${/^anulad/.test(states[0]) ? 'anulado' : 'cancelado'}${owes ? ', aunque traiga saldo' : ''}. Solo entran los planes vigentes.`, 'status');
+    if (stated.length > 0 && stated.every(isCancelled) && !(by_row && owes)) {
+      if (unstated.length === 0) {
+        leaveOut(ids, 'plan_cancelled', `No se carga: el plan está ${/anul/i.test(stated[0].written_status ?? '') ? 'anulado' : 'cancelado'}${owes ? ', aunque traiga saldo' : ''}. Solo entran los planes vigentes.`, 'status');
+        continue;
+      }
+      // The plan, or only that row? Nobody leaves out a current plan by guessing.
+      unstated.forEach((l) => l.issues.push(issue('status', 'plan_status_unclear', `El plan ${name} tiene ${stated.length === 1 ? 'una fila cancelada' : 'filas canceladas'} y esta no trae estado: escribe «Vigente» si sigue, o «Cancelado» si todo el plan lo está.`)));
+      settle(whole, name);
       continue;
     }
-    // A cancelled line of a plan that goes on: neither its product nor its figures count.
-    const out = whole.filter((l) => CANCELLED.test(l.status) && !l.part.date && !l.part.amount);
+    // A cancelled product of a plan that goes on: neither it nor its figures count. In its own installment, what is cancelled is the installment.
+    const live = whole.filter((l) => !isCancelled(l));
+    const out = whole.filter((l) => isCancelled(l) && (!is_part(l) || beside(l, live.filter(isStated))));
     leaveOut(out.map((l) => l.row.id), 'plan_line_cancelled', 'No se carga: esta fila está cancelada o anulada; el resto del plan sí entra.', 'status');
     const lines = whole.filter((l) => !out.includes(l));
+    const named = new Set(live.flatMap((l) => candidatesOf(l, index)).map((p) => p.key));
+    for (const line of lines.filter(isCancelled)) {
+      const [product] = candidatesOf(line, index);
+      if (!product || named.size === 0 || named.has(product.key)) continue;
+      line.issues.push(issue('status', 'plan_status_unclear', `«${product.name}» solo viene en filas canceladas del plan ${name}: si se canceló el producto, quita esta fila; si solo es la cuota, escribe «Pagada».`));
+    }
     const [head] = lines;
     const own = lines.map((l) => l.row.id);
 
@@ -553,12 +690,19 @@ export function planLayaways(input: LayawayPlanInput): LayawayPlan {
     pending ??= total ? total.minus(paid) : ZERO;
 
     // Delivered or finished: it goes to the archive, unless it still owes.
-    if (states.length > 0 && states.every((s) => OVER.test(s)) && !(by_row && pending.gt(0))) {
+    const states = lines.filter(isStated);
+    if (states.length > 0 && states.every(isOver) && !(by_row && pending.gt(0))) {
       if (!failed(lines) && pending.isZero()) {
         leaveOut(own, 'plan_ended', 'No se carga: el plan ya terminó. Solo entran los planes vigentes.', 'status');
         continue;
       }
       if (pending.gt(0)) head.issues.push(issue('status', 'plan_ended_owing', `El plan dice que ya terminó, pero debe ${money(pending)}: corrige el estado o el saldo.`));
+    } else {
+      // Already handed over beside what is still set aside: setting it aside again would take a unit that is gone.
+      const going = states.filter((l) => !isOver(l));
+      for (const line of states.filter((l) => isOver(l) && going.length > 0 && (!is_part(l) || beside(l, going)))) {
+        line.issues.push(issue('status', 'plan_line_delivered', `Esta fila dice que ya terminó o se entregó, pero el plan ${name} sigue vigente: quítala y deja en el plan solo lo que falta por entregar, o corrige su estado.`));
+      }
     }
 
     const who = lines.find((l) => l.tax_id || l.name);
@@ -580,21 +724,20 @@ export function planLayaways(input: LayawayPlanInput): LayawayPlan {
     if (start && start > cutoff.date && paid.gt(0)) {
       const later = `el plan empezó el ${formatDay(start)}, después del corte (${formatDay(cutoff.date)})`;
       if (!input.posts && !failed(lines)) {
-        leaveOut(own, 'started_after_cutoff', `No se carga: ${later}, y tu contabilidad a esa fecha no puede incluir lo abonado. Corrige la fecha de corte.`, 'start_date');
+        leaveOut(own, STARTED_AFTER_CUTOFF, `No se carga: ${later}, y tu contabilidad a esa fecha no puede incluir lo abonado. Corrige la fecha de corte.`, 'start_date');
         continue;
       }
-      head.issues.push(issue('start_date', 'started_after_cutoff', `Ojo: ${later}. Su asiento queda con la fecha de corte.`, 'warning'));
+      head.issues.push(issue('start_date', STARTED_AFTER_CUTOFF, `Ojo: ${later}. Su asiento queda con la fecha de corte.`, 'warning'));
     }
 
-    const wrong = failed(lines);
-    for (const line of lines) {
-      const rest = wrong && !line.issues.some((i) => i.severity === 'error');
-      rows.set(line.row.id, {
-        action: wrong ? 'error' : 'create',
-        issues: rest ? [...line.issues, issue(undefined, 'plan_incomplete', `El plan ${name} no se carga: tiene un error en otra de sus filas.`)] : line.issues,
-      });
+    for (const line of lines.filter((l) => !l.status.known)) {
+      line.issues.push(issue('status', 'status_unknown', `No reconocimos el estado «${line.written_status}»: el plan entra como vigente y aparta su producto. Si ya no lo está, escribe «Entregado» o «Cancelado», o quita la fila.`, 'warning'));
     }
-    if (wrong) continue;
+    const gone = head.number ? taken_out.get(partyNameKey(head.number)) ?? [] : [];
+    if (gone.length > 0) {
+      head.issues.push(issue('plan_number', 'plan_rows_left_out', `${gone.length === 1 ? `La fila ${gone[0]} del plan ${name} quedó por fuera` : `${gone.length} filas del plan ${name} quedaron por fuera (${list(gone.map(String))})`}: el plan entra con su total completo y solo con los productos y las cuotas de las demás filas.`, 'warning'));
+    }
+    if (settle(lines, name)) continue;
     const late = installments.filter((i) => i.date < input.today).length;
     if (late > 0) head.issues.push(issue('installment_date', 'installments_overdue', `${late === 1 ? '1 cuota ya venció: entra vencida' : `${late} cuotas ya vencieron: entran vencidas`}, sin avisarle al cliente.`, 'warning'));
     if (pending.isZero()) head.issues.push(issue('pending', 'plan_paid', 'El plan ya está pagado y falta entregarlo: termínalo con «Completar» en Planes separe.', 'warning'));
