@@ -161,6 +161,7 @@ export type _NoUntranslatedBulkFilters = AssertNever<
     keyof BulkSelectionFilters,
     | 'search'
     | 'state'
+    | 'import_run'
     | (typeof LIST_FILTER_KEYS)[number]
     | (typeof WITHOUT_FILTER_KEYS)[number]
     | (typeof YES_NO_FILTER_KEYS)[number]
