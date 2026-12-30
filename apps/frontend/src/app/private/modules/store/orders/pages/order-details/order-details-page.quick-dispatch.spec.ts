@@ -1,0 +1,202 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { Actions } from '@ngrx/effects';
+import { Store } from '@ngrx/store';
+import { EMPTY, NEVER } from 'rxjs';
+import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
+import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
+import type { Order } from '../../interfaces/order.interface';
+import { OrderDetailSseService } from '../../services/order-detail-sse.service';
+import { OrderDetailsPageComponent } from './order-details-page.component';
+
+/** Despacho rápido en el detalle: bloqueo de cocina, entrega en una operación y tiquete. */
+describe('OrderDetailsPageComponent — despacho rápido', () => {
+  const settings = signal<object | null>(null);
+  let ticket: jasmine.SpyObj<DispatchTicketPrintService>;
+  let toast: jasmine.SpyObj<ToastService>;
+
+  const dish = (id: number, product_name: string, status: string) => ({
+    id,
+    product_name,
+    quantity: 1,
+    unit_price: '1000',
+    total_price: '1000',
+    products: { product_type: 'prepared' },
+    kitchen_ticket_items: [{ status }],
+    available_actions: [],
+  });
+  const order = (enabled: boolean, ...order_items: object[]) =>
+    ({
+      id: 7,
+      order_number: 'ORD-7',
+      state: 'processing',
+      delivery_type: 'home_delivery',
+      grand_total: '1000',
+      payments: [],
+      order_items,
+      available_actions: [
+        {
+          code: 'dispatch_order',
+          label_key: 'ORD_ACTION_DISPATCH_ORDER',
+          enabled,
+          ...(enabled ? {} : { reason: 'ORDER_HAS_PENDING_KITCHEN_ITEMS' }),
+        },
+      ],
+    }) as unknown as Order;
+
+  function open(current: Order) {
+    const fixture = TestBed.createComponent(OrderDetailsPageComponent);
+    const page = fixture.componentInstance;
+    page.order.set(current);
+    page.orderId = String(current.id);
+    return { page, http: TestBed.inject(HttpTestingController) };
+  }
+  const configure = (deliver_dishes_on_dispatch: boolean, kitchen_mode: string, dispatch = {}) =>
+    settings.set({
+      dispatch: { deliver_dishes_on_dispatch, ...dispatch },
+      restaurant: { kitchen_mode },
+    });
+
+  beforeEach(() => {
+    settings.set(null);
+    toast = jasmine.createSpyObj('ToastService', ['show', 'success', 'info', 'warning', 'error']);
+    ticket = jasmine.createSpyObj('DispatchTicketPrintService', [
+      'printsOnDispatch', 'printOnDispatch', 'saleDecision', 'saleTicketPrinted', 'autoPrintDispatchTicket',
+    ]);
+    ticket.printsOnDispatch.and.returnValue(true);
+    ticket.printOnDispatch.and.resolveTo(undefined);
+    TestBed.configureTestingModule({
+      imports: [OrderDetailsPageComponent],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideRouter([]),
+        { provide: Actions, useValue: EMPTY },
+        {
+          provide: Store,
+          useValue: { dispatch: () => undefined, select: () => NEVER, pipe: () => NEVER, selectSignal: () => signal(null) },
+        },
+        { provide: DialogService, useValue: {} },
+        { provide: ToastService, useValue: toast },
+        { provide: DispatchTicketPrintService, useValue: ticket },
+        { provide: MenuFilterService, useValue: { industryAllowsModule: () => false } },
+        {
+          provide: AuthFacade,
+          useValue: {
+            getCurrentUser: () => null,
+            hasPermission: () => true,
+            isAdmin: () => true,
+            isOwner: () => true,
+            isRestaurant: () => true,
+            storeIndustries: () => ['restaurant'],
+            userPermissions: () => [],
+            userRoles: () => ['owner'],
+          },
+        },
+        {
+          provide: StoreSettingsFacade,
+          useValue: {
+            dispatch: () => (settings() as { dispatch?: object } | null)?.dispatch ?? null,
+            pos: () => null,
+            receipts: () => null,
+            settings,
+            timezone: () => 'America/Bogota',
+            tipPolicy: () => null,
+          },
+        },
+        {
+          provide: KitchenTicketPrintService,
+          useValue: { isPhysicalKitchen: () => false, isHybridKitchen: () => false, canPrintTickets: () => false },
+        },
+        {
+          provide: OrderDetailSseService,
+          useValue: { connect: () => undefined, disconnect: () => undefined, lastRelevantEvent: signal(null), kitchenChange: signal(0) },
+        },
+      ],
+    });
+    TestBed.overrideComponent(OrderDetailsPageComponent, { set: { template: '', imports: [] } });
+  });
+
+  it('cocina física: con platos sin marcar el servidor deja despachar y la pantalla también', () => {
+    configure(true, 'physical');
+    const { page } = open(order(true, dish(1, 'Arroz', 'pending')));
+    expect(page.kitchenBlocksWholeOrder()).toBeFalse();
+    expect(page.deliveryNotice()).toBe(
+      'Los platos quedarán como entregados y se imprimirá el tiquete.',
+    );
+    page.openDispatchSelector();
+    expect(page.dispatchBlock()).toBeNull();
+    expect(page.showDispatchSelector()).toBeTrue();
+  });
+
+  it('con pantalla de cocina y un plato sin listo, «Despachar» dice cuál falta', () => {
+    configure(true, 'virtual');
+    const { page } = open(order(false, dish(1, 'Arroz', 'ready'), dish(2, 'Sopa', 'in_preparation')));
+    page.openDispatchSelector();
+    expect(page.showDispatchSelector()).toBeFalse();
+    expect(page.dispatchBlock()!.message).toBe('Falta que la cocina marque listo: Sopa.');
+    expect(page.dispatchBlock()!.dishes.map((d) => d.ready)).toEqual([true, false]);
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it('con el ajuste apagado bloquea y avisa como siempre', () => {
+    configure(false, 'virtual');
+    const { page } = open(order(true, dish(1, 'Arroz', 'ready')));
+    page.openDispatchSelector();
+    expect(page.kitchenBlocksWholeOrder()).toBeTrue();
+    expect(page.dispatchBlock()).toBeNull();
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+  });
+
+  it('el método predeterminado abre directo la ventana del domiciliario', () => {
+    configure(true, 'physical', { default_method: 'direct' });
+    const { page } = open(order(true));
+    page.openDispatchSelector();
+    expect(page.showDispatchSelector()).toBeFalse();
+    expect(page.showCourierNameModal()).toBeTrue();
+  });
+
+  it('entrega completa: una sola llamada aunque se toque dos veces, y un tiquete', async () => {
+    configure(true, 'physical');
+    const { page, http } = open(order(true, dish(1, 'Arroz', 'pending')));
+    page.onCourierNameConfirmed('Juan');
+    page.onCourierNameConfirmed('Juan');
+    const request = http.expectOne((r) => r.url.endsWith('/store/dispatch-notes/from-order/7/deliver'));
+    expect(request.request.body).toEqual({ courier_name: 'Juan' });
+    request.flush({ success: true, data: { id: 55, already_dispatched: false } });
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(toast.success).toHaveBeenCalledOnceWith('Orden #ORD-7 entregada');
+    expect(ticket.printOnDispatch).toHaveBeenCalledOnceWith(
+      jasmine.objectContaining({ orderId: '7', noteId: 55, courierName: 'Juan' }),
+    );
+  });
+
+  it('confirmar el pago no repite el tiquete de la venta ni contradice la elección', async () => {
+    const { page } = open(order(true));
+    const print = (moment: string) =>
+      (page as unknown as {
+        autoPrintDispatchTicket(order: Order, moment: string): Promise<void>;
+      }).autoPrintDispatchTicket(order(true), moment);
+
+    ticket.saleDecision.and.returnValue(false);
+    ticket.printsOnDispatch.and.returnValue(false);
+    for (const moment of ['sale', 'dispatch', 'finish']) await print(moment);
+    expect(ticket.autoPrintDispatchTicket).not.toHaveBeenCalled();
+
+    ticket.saleDecision.and.returnValue(true);
+    ticket.saleTicketPrinted.and.returnValue(true);
+    await print('sale');
+    expect(ticket.autoPrintDispatchTicket).not.toHaveBeenCalled();
+    ticket.saleTicketPrinted.and.returnValue(false);
+    await print('sale');
+    expect(ticket.autoPrintDispatchTicket).toHaveBeenCalledTimes(1);
+  });
+});

@@ -4676,9 +4676,16 @@
     <app-courier-name-modal
       [isOpen]="showCourierNameModal()"
       (isOpenChange)="showCourierNameModal.set($event)"
+      [orderNumber]="order()?.order_number ?? ''"
+      [notice]="deliveryNotice()"
       (confirmed)="onCourierNameConfirmed($event)"
       (closed)="onCourierNameClosed()"
     ></app-courier-name-modal>
+
+    <app-dispatch-blocked-modal
+      [block]="dispatchBlock()"
+      (closed)="dispatchBlock.set(null)"
+    ></app-dispatch-blocked-modal>
 
     <!-- GENERATE DISPATCH NOTE WIZARD (Items → Datos/Estado → Ruta) -->
     <app-generate-dispatch-wizard
