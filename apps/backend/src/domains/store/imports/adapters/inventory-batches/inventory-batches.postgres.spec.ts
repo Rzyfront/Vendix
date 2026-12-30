@@ -214,6 +214,13 @@ describeDestructiveE2E('u6-08 · lotes del inventario inicial en la revisión, l
       return { store, sku, other, run };
     };
 
+    it('si no, pregunta aunque la hoja de productos venga de última', async () => {
+      const { store, main } = await booked();
+      const sku = `P-${w.uid()}`;
+      const run = await w.preview(store, [batches(...two(sku, main.code)), stock({ sku, location: main.code, quantity: 60 }), products(sku)]);
+      expect((await cardOf(run))?.suggested.details.differences).toEqual([{ sku, stock: 60, batches: 50, moved: false }]);
+    });
+
     it('si no, pregunta; con «Cargar los lotes» queda la suma de los lotes', async () => {
       const { store, sku, other, run } = await differ();
       await w.answer(store, run, 'document_total', 'batches');
@@ -231,6 +238,54 @@ describeDestructiveE2E('u6-08 · lotes del inventario inicial en la revisión, l
       expect([await units(store, sku), await units(store, other)]).toEqual([60, 8]);
       expect(await batchesOf(store, sku)).toEqual([]);
       expect((await outcomes(run)).slice(-2)).toEqual([['excluded', 'batch_not_chosen'], ['excluded', 'batch_not_chosen']]);
+    });
+  });
+
+  describe('un producto que se vende por kg y se guarda en g (u5-60)', () => {
+    const cheese = async (stocked: string) => {
+      for (const [code, name, factor_to_base] of [['g', 'Gramo', 1], ['kg', 'Kilogramo', 1000]] as const) {
+        await w.db().units_of_measure.upsert({ where: { code }, create: { code, name, dimension: 'mass', factor_to_base, is_base: factor_to_base === 1 }, update: {} });
+      }
+      const { store, main } = await booked();
+      const sku = `Q-${w.uid()}`;
+      const own = { sku, location: main.code, unit_cost: 21_000 };
+      const run = await w.preview(store, [
+        batches({ ...own, batch: 'L1', quantity: '10 kg' }, { ...own, batch: 'L2', quantity: '2,5 kg' }),
+        stock({ ...own, quantity: stocked }),
+        {
+          target: 'products',
+          rows: [
+            { name: 'Queso', sku, base_price: 32_000, cost_price: 21_000, stock_quantity: '', _unit: 'kg' },
+            // Its decimals are what makes the review ask how the products of the list are sold.
+            { name: 'Jamón', sku: `J-${w.uid()}`, base_price: 40_000, cost_price: 30_000, stock_quantity: '2,5', _unit: 'kg' },
+          ],
+        },
+      ]);
+      const table = await w.db().import_tables.findFirstOrThrow({ where: { run_id: run.id, target_key: 'products' } });
+      const column_map = table.column_map.map((entry: any) =>
+        entry.field === '_unit' ? { ...entry, header: 'Unidad', field: null } : entry.field === 'stock_quantity' ? { ...entry, movement: 'initial_stock' } : entry);
+      await w.db().import_tables.update({ where: { id: table.id }, data: { column_map } });
+      await w.answer(store, run, 'movement', 'initial_stock');
+      const measure = (await w.db().import_decisions.findMany({ where: { run_id: run.id, kind: 'format', status: 'open' } })).find((d: any) => d.suggested?.column === 'measure');
+      await w.answer(store, run, 'format', measure.options[0].value);
+      return { store, sku, run };
+    };
+
+    it('10 kg y 2,5 kg en lotes son la existencia de 12,5 kg: no pregunta y entran 12.500 g una sola vez', async () => {
+      const { store, sku, run } = await cheese('12,5 kg');
+      expect(await cardOf(run)).toBeNull();
+      expect(await w.load(store, run)).toMatchObject({ status: 'completed', counters: { errors: 0 } });
+      expect(await units(store, sku)).toBe(12_500);
+      expect((await batchesOf(store, sku)).map((b) => [b.batch, b.quantity])).toEqual([['L1', 10_000], ['L2', 2_500]]);
+      expect(await costOf(store, sku)).toBe(21);
+    });
+
+    it.each([['batches', 12_500], ['stock', 15_000]])('si no suman lo mismo, pregunta en g; con «%s» quedan %i g', async (answer, grams) => {
+      const { store, sku, run } = await cheese('15 kg');
+      expect((await cardOf(run)).suggested.details.differences).toEqual([{ sku, stock: 15_000, batches: 12_500, moved: false }]);
+      await w.answer(store, run, 'document_total', answer);
+      await w.load(store, run);
+      expect(await units(store, sku)).toBe(grams);
     });
   });
 

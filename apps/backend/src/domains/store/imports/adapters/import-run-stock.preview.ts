@@ -12,6 +12,7 @@ import type { ImportTargetRegistry } from '../registry/import-target-registry';
 import { STAGING_IGNORED_TABLE_STATUSES, isStagingTableReplaced } from '../staging/staging.types';
 import { BATCHES_KEY } from './inventory-batches/run-batches';
 import type { ProductsPreviewGroup } from './products-import-target.adapter';
+import { measureOf, stockedOf } from './products-measure';
 
 /**
  * What a run WILL create that can receive stock (odd §18.4.2, u6-22): the
@@ -34,6 +35,8 @@ export interface RunStockOwner {
   product_cost: number;
   /** A product whose stock goes by variant: the SKUs of those variants. */
   variant_skus: string[] | null;
+  /** The unit its inventory goes in, when it is kept by weight, volume or length (u5-60). */
+  stock_unit?: string;
 }
 
 /** Quantity of the «Cantidad» column that has one single owner. */
@@ -80,6 +83,12 @@ export function newProductTracks(typeCell: unknown, track: boolean | null | unde
 /** The row will be written: nothing left it out nor rejected it. */
 const loads = (row: TreeRow | undefined): boolean =>
   !!row && (row.action === 'create' || row.action === 'update') && row.status !== 'error' && row.status !== 'excluded';
+
+/** The unit of inventory its row was converted to. */
+function keptIn(row: TreeRow): Pick<RunStockOwner, 'stock_unit'> {
+  const unit = measureOf(row.data)?.stock_unit ?? stockedOf(row.data)?.unit;
+  return unit ? { stock_unit: unit } : {};
+}
 
 export class ImportRunStockPreview {
   constructor(
@@ -177,7 +186,7 @@ export class ImportRunStockPreview {
     if (!isChosenRow(row) || !loads(row)) return;
     for (const { quantity, variant_skus, ...owner } of shownChanges(row.raw)?.creates ?? []) {
       const key = textKey(owner.sku);
-      if (key && !out.owners.has(key)) out.owners.set(key, { ...owner, variant_skus: variant_skus ?? null });
+      if (key && !out.owners.has(key)) out.owners.set(key, { ...owner, variant_skus: variant_skus ?? null, ...keptIn(row) });
       if (!initial || !owner.tracks || !((quantity ?? 0) > 0)) continue;
       out.column.push({ table_id: tableId, row_id: row.id, row_number: row.row_number, sku: owner.sku, quantity: quantity as number, unit_cost: owner.cost || null });
     }
@@ -198,9 +207,11 @@ export class ImportRunStockPreview {
     if (!parent && (!head || head.status === 'error' || head.action === 'error')) return;
     const tracks = parent ? parent.tracks : newProductTracks(node.product_type, node.track_inventory);
     const productCost = parent ? parent.cost : (node.cost_price ?? 0);
+    // A product with variants is not sold by weight from a file, whatever its row says.
+    const unit = head && (node.variants.length === 0 || stockedOf(head.data)) ? keptIn(head) : {};
     const add = (owner: RunStockOwner) => {
       const key = textKey(owner.sku);
-      if (key && !out.owners.has(key)) out.owners.set(key, owner);
+      if (key && !out.owners.has(key)) out.owners.set(key, { ...owner, ...unit });
     };
     const stock = (row: TreeRow, sku: string, quantity: number | undefined, cost: number | undefined) => {
       if (!initial || !sku || !tracks || !((quantity ?? 0) > 0)) return;

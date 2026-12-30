@@ -359,6 +359,14 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
     }));
     const batches = new Map<string, { sku: string; own: FileBatch[] }>();
     const taken = new Set<string>();
+    // Both sides in the unit of the product: a batch of 10 kg is the 10.000 g of its stock (u5-60).
+    const rows = await this.initialRows(
+      db,
+      storeId,
+      runId,
+      staged.map(({ id, table_id, data }) => ({ id: Number(id), table_id, data: data ?? {} })),
+      (sku) => ownerOf(sku)?.stock_unit,
+    );
     for (const { id, table_id, data } of staged) {
       const sku = text(data?.sku);
       const owner = ownerOf(sku);
@@ -366,7 +374,7 @@ export class InventoryBatchesImportTarget extends InventoryAdjustmentsImportTarg
       if (!sku || !key || !owner) continue;
       const product = batches.get(key) ?? { sku, own: [] };
       batches.set(key, product);
-      const { parsed } = this.parse(data ?? {}, 'initial_stock');
+      const parsed = rows.get(Number(id));
       if (!parsed) continue;
       const claimAt = (at: number) => ('product_id' in owner ? this.repeatKey(owner, at, parsed) : this.newRepeatKey(owner, at, parsed));
       if (parsed.batch && kept.has(claimAt(0))) {

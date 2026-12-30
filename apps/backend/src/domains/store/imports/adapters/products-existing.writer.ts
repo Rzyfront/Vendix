@@ -35,7 +35,7 @@ import { changeOf, nameKey, textKey, type ChangeKind } from '../match/import-exi
 import type { ImportExistingChange } from '../match/import-existing.types';
 import { PROBE_VARIANT_ENTITY } from '../revert/posterior-activity.probe';
 import { computeImportAfterHash } from './bulk-import-target.adapter';
-import { measureOf, measuredData, type RowMeasure } from './products-measure';
+import { measureOf, measuredData, stockBasis, stockedOf, type RowMeasure } from './products-measure';
 import {
   IVA_EXCLUDED_LABEL,
   TAX_FIELD,
@@ -121,6 +121,9 @@ const productSelect = {
   brand_id: true,
   iva_excluded: true,
   stock_uom_id: true,
+  stock_uom: { select: { code: true, dimension: true, factor_to_base: true } },
+  price_unit_quantity: true,
+  pricing_type: true,
   brands: { select: { name: true } },
   product_categories: { select: { category_id: true, categories: { select: { name: true } } }, orderBy: { category_id: 'asc' } },
   product_tax_assignments: {
@@ -241,6 +244,23 @@ function rowAsVariant(row: ImportChosenRow, product: ProductRecord, parsers: Pro
   return buildVariantItem(parsers, 1, mapped, parent, extractRowAttributes(mapped, new Set()));
 }
 
+/** Its rows were converted to the units the product has now, or it is counted by unit and none was (u5-60). */
+const inItsUnits = (unit: ProductExistingUnit, record: ProductRecord): boolean =>
+  record.state === 'archived' || unit.rows.every((row) => (stockedOf(row.data)?.basis ?? null) === stockBasis(record));
+
+/** The rows with their cells in the units of the product; a quantity nobody could convert to them is not counted. */
+function asStocked(unit: ProductExistingUnit, record: ProductRecord): ProductExistingUnit {
+  if (record.state === 'archived' || (stockBasis(record) === null && inItsUnits(unit, record))) return unit;
+  const known = inItsUnits(unit, record);
+  const converted = (row: ImportChosenRow): ImportChosenRow => {
+    const { stock_quantity, ...rest } = measuredData(row.data);
+    return { ...row, data: known && stock_quantity !== undefined ? { ...rest, stock_quantity } : rest };
+  };
+  const rows = new Map(unit.rows.map((row) => [row.id, converted(row)]));
+  const of = (row: ImportChosenRow): ImportChosenRow => rows.get(row.id) ?? converted(row);
+  return { rows: unit.rows.map(of), head: unit.head && of(unit.head), variants: unit.variants.map((v) => ({ ...v, row: of(v.row) })) };
+}
+
 type References = ReturnType<ProductsExistingWriter['references']>;
 
 export class ProductsExistingWriter {
@@ -275,7 +295,8 @@ export class ProductsExistingWriter {
         if ((await movedStock(ctx, counts)).size > 0) return null;
         const record = (await this.read([id], ctx)).get(id);
         const unit = units.get(rows[0].id);
-        if (!record || !unit) return null;
+        // Nor is it loaded with a quantity converted to a unit the product no longer has.
+        if (!record || !unit || !inItsUnits(unit, record)) return null;
         const patch = await this.patchOf(unit, record, scope, ctx, refs, true);
         const failed = [...patch.byRow].flatMap(([row_id, { issues }]) => issues.filter((i) => i.severity === 'error').map((i) => ({ row_id, ...i })))[0];
         return {
@@ -508,7 +529,7 @@ export class ProductsExistingWriter {
   }
 
   private async patchOf(
-    unit: ProductExistingUnit,
+    file: ProductExistingUnit,
     record: ProductRecord,
     scope: ImportChosenScope,
     ctx: ApplyCtx,
@@ -516,6 +537,7 @@ export class ProductsExistingWriter {
     /** The catalogue phase already created what the preview announced. */
     loading: boolean,
   ): Promise<ProductPatch> {
+    const unit = asStocked(file, record);
     const patch: ProductPatch = {
       data: {},
       reactivates: record.state === 'archived',
