@@ -510,6 +510,59 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     expect(text('order-total')).toContain('75000');
   });
 
+  describe('the customer edits a chosen message while the window is open (QUI-1517)', () => {
+    const edit = async (body: string) => {
+      fixture.componentRef.setInput(
+        'messages',
+        messages.map((item) => (item.id === 1 ? { ...item, body } : item)),
+      );
+      await settle();
+    };
+    const three = () =>
+      draftOf({ lines: [{ ...draftOf().lines[0], quantity: 3, phrase: 'Tres hamburguesas' }, draftOf().lines[1]] });
+
+    it('asks to make the order again and does not create it before', async () => {
+      await open();
+      expect(all('read-again').length).toBe(0);
+      await edit('Tres hamburguesas y una coca');
+      expect(all('used-message')[0].textContent).toContain('Tres hamburguesas');
+      expect(all('read-again').length).toBe(1);
+      expect(text('edited-since-read')).toContain('El cliente editó un mensaje');
+      await blocked('El cliente editó un mensaje');
+
+      inbox.orderDraft.and.returnValue(of(three()));
+      await press('read-again');
+      expect(all('read-again').length).toBe(0);
+      // 3 × 20000 + 5000 + 6000.
+      expect(text('order-total')).toContain('71000');
+      await press('create-order');
+      expect(inbox.createOrder).toHaveBeenCalledTimes(1);
+    });
+
+    it('also when the edit arrives while the messages are being read', async () => {
+      const reading = new Subject<ChatOrderDraft>();
+      inbox.orderDraft.and.returnValue(reading);
+      await open();
+      await edit('Tres hamburguesas y una coca');
+      reading.next(draftOf());
+      reading.complete();
+      await settle();
+      expect(all('read-again').length).toBe(1);
+      await press('create-order');
+      expect(inbox.createOrder).not.toHaveBeenCalled();
+    });
+
+    it('a refresh of the chat with the same text, or an edit of another message, asks nothing', async () => {
+      await open();
+      fixture.componentRef.setInput(
+        'messages',
+        messages.map((item) => (item.id === 4 ? { ...item, body: 'mejor cuatro' } : { ...item })),
+      );
+      await settle();
+      expect(all('read-again').length).toBe(0);
+    });
+  });
+
   describe('the customer cancels a product the person had chosen', () => {
     const readAgain = async () => {
       await press('edit-messages');

@@ -562,6 +562,24 @@ describe('CrmConversationsService', () => {
       expect(second.data.map((m) => m.id)).toEqual([100]);
       expect(second.meta).toEqual({ has_more: false, next_before_id: null });
     });
+
+    it('QUI-1517: un mensaje editado lleva cuándo se editó y lo que decía antes', async () => {
+      const { service, prisma } = setup();
+      as('ownerA');
+      const edited_at = new Date('2026-12-02T05:00:00Z');
+      Object.assign(prisma.crm_messages.rows.find((r: Row) => r.id === 100)!, {
+        body: 'quiero 3 gaseosas',
+        body_before_edit: 'quiero 2 gaseosas',
+        edited_at,
+      });
+      const { data } = await service.messages(1, {});
+      expect(data.find((m) => m.id === 100)).toMatchObject({
+        body: 'quiero 3 gaseosas',
+        body_before_edit: 'quiero 2 gaseosas',
+        edited_at,
+      });
+      expect(data.find((m) => m.id === 101)).toMatchObject({ body_before_edit: null, edited_at: null });
+    });
   });
 
   describe('filtros de correo (QUI-1198)', () => {
