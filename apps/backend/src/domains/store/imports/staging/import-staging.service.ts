@@ -1213,9 +1213,15 @@ export class ImportStagingService {
       );
     }
     // «Sí» leaves something without its entry because of figures of the books: only who may see them says it (PERLA-ASIENTOS 8).
-    // First of all: refusing a wrong figure would tell the right one.
-    if (card.kind === IMPORT_SUBLEDGERS_KIND && isSubledgersYes(body.value) && !(await this.view.readsBooksOf(run, card))) {
-      throw new VendixHttpException(ErrorCodes.AUTH_PERM_001, `No tienes permiso para ver los asientos de esa contabilidad. ${ASK_WHO_READS_BOOKS}.`);
+    // First of all: refusing a wrong figure would tell the right one. And the «Sí» of who saw them is not changed for a blind «No».
+    if (card.kind === IMPORT_SUBLEDGERS_KIND) {
+      const answered = isSubledgersYes(record(card.chosen).value as string | undefined);
+      if ((answered || isSubledgersYes(body.value)) && !(await this.view.readsBooksOf(run, card))) {
+        throw new VendixHttpException(
+          ErrorCodes.AUTH_PERM_001,
+          `${answered ? 'Ya se respondió viendo los asientos y no tienes permiso para verlos: no puedes cambiar esa respuesta' : 'No tienes permiso para ver los asientos de esa contabilidad'}. ${ASK_WHO_READS_BOOKS}.`,
+        );
+      }
     }
     const options = Array.isArray(card.options) ? (card.options as { value: string }[]) : [];
     if (!isDecisionAnswer(card.kind, options, record(card.suggested).details, body.value)) throw invalid('Esa opción no está en la tarjeta.');

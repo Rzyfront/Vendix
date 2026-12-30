@@ -17,14 +17,14 @@ interface RawReader {
 }
 
 /** The other part of the same file: what it created belongs to this import too. Empty for a run that was not divided. */
-export async function importSplitOtherParts(db: RawReader, storeId: number, runId: number): Promise<{ id: number; status: string }[]> {
-  const found = await importScopedQueryRaw<{ id: number | bigint; status: string }[]>(
+export async function importSplitOtherParts(db: RawReader, storeId: number, runId: number): Promise<{ id: number; public_id: string; status: string }[]> {
+  const found = await importScopedQueryRaw<{ id: number | bigint; public_id: string; status: string }[]>(
     db,
-    importScopedSql`SELECT o."id", o."status" FROM "import_runs" r
+    importScopedSql`SELECT o."id", o."public_id"::text AS public_id, o."status" FROM "import_runs" r
       JOIN "import_runs" o ON o."store_id" = r."store_id" AND o."split_group_id" = r."split_group_id" AND o."id" <> r."id"
       WHERE r."id" = ${runId} AND ${tenantSql({ store_id: storeId }, 'r')}`,
   );
-  return found.map((r) => ({ id: Number(r.id), status: r.status }));
+  return found.map((r) => ({ id: Number(r.id), public_id: r.public_id, status: r.status }));
 }
 
 /** Which of `productIds` the other part of the same file created. */

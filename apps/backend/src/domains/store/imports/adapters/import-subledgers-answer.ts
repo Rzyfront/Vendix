@@ -44,14 +44,20 @@ export const subledgerColumnOf = (suggested: unknown): string | null => {
   return typeof column === 'string' ? column : null;
 };
 
-/** Who answers what the reader may not see. */
-export const ASK_WHO_READS_BOOKS = 'Lo tiene que responder quien pueda ver los asientos de tu contabilidad';
+/**
+ * Who answers what the reader may not see, and how: only the author of an
+ * import answers its questions (§11.1), so somebody else has to make it or the
+ * author gets the permission.
+ */
+export const ASK_WHO_READS_BOOKS =
+  'Lo tiene que responder quien pueda ver los asientos de tu contabilidad: pide ese permiso al administrador, o pide a quien lo tenga que haga esta importación';
 
 const MONEY = String.raw`-?\$[\d.,]*\d`;
 /** Parts of the errors of a load that say what a balance or the entries bring, and the same without the figures. */
 const BOOK_FIGURES: readonly (readonly [RegExp, string])[] = [
   [new RegExp(`ahora traen ${MONEY} para (?:él|ella) y no los ${MONEY} que revisaste`), 'lo que traen ahora no coincide con lo que revisaste'],
   [new RegExp(`no traían esta cartera y ahora traen ${MONEY}`), 'no traían esta cartera y ahora sí la traen'],
+  [new RegExp(`dejan ${MONEY}.* esta tabla trae ${MONEY}(?:; con las otras hojas de esta importación, ${MONEY})?`), 'dejan saldo ahí'],
   [new RegExp(`las cifras ya no son las que revisaste: .* suma ${MONEY}`), 'lo que traen no coincide con lo que revisaste'],
 ];
 
@@ -62,7 +68,7 @@ const BOOK_FIGURES: readonly (readonly [RegExp, string])[] = [
  */
 export function withoutBookFigures(message: string): string {
   const plain = BOOK_FIGURES.reduce((text, [figures, said]) => text.replace(figures, said), message);
-  return plain === message ? message : `${plain.replace(/\.$/, '')}. ${ASK_WHO_READS_BOOKS}`;
+  return plain === message ? message : `${plain.replace(/\.$/, '')}${plain.endsWith('?') ? '' : '.'} ${ASK_WHO_READS_BOOKS}`;
 }
 
 /** What the card saves of each accounting (`suggested.details.books`). */
@@ -79,7 +85,7 @@ export const subledgersSubject = (entry_ids: readonly number[], with_run: boolea
 /** The entries in the books a subject names. */
 export const subledgersEntries = (subject: string): number[] =>
   subject.startsWith('live:') ? subject.slice('live:'.length).split('+')[0].split(',').map(Number) : [];
-/** The balance of this same import is part of it: at the load its stock goes first, so there is nothing to compare yet. */
+/** The balance of this same import is part of it: what it brings was already compared in Revisar, from the same file. */
 export const countsOnRun = (subject: string): boolean => subject === RUN_SUBJECT || subject.endsWith(`+${RUN_SUBJECT}`);
 /** The balance of the import and the ones the books already had, together. */
 export const countsOnBoth = (subject: string): boolean => countsOnRun(subject) && subject !== RUN_SUBJECT;

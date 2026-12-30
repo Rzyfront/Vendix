@@ -244,7 +244,7 @@ const uid = () => `${process.pid}-${Date.now().toString(36)}-${++seq}`;
 
 async function world(
   h: TwoStoreHarness,
-  options: { method?: Method; store?: HarnessStore; opening?: () => { balanceNow: jest.Mock; readsBooks?: jest.Mock } } = {},
+  options: { method?: Method; store?: HarnessStore; opening?: () => { balanceNow: jest.Mock; loadedWithoutEntry?: jest.Mock; readsBooks?: jest.Mock } } = {},
 ): Promise<World> {
   const store = options.store ?? h.a;
   const tx = h.tx;
@@ -768,7 +768,7 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
   });
 
   /** What the card had in sight, the answer, the balance at the load, and why the row does not load. */
-  it.each<[string, { subject: string; left: number }, 'yes' | 'no', { subject: string; left: number | null } | null, string | null]>([
+  it.each<[string, { subject: string; left: number }, 'yes' | 'no', { subject: string; left: number | null } | null, string | null, boolean?]>([
     ['«Sí» y el balance es otro', { subject: 'live:1', left: 15 }, 'yes', { subject: 'live:2', left: 15 }, 'ya no son los que revisaste'],
     ['«Sí» y el balance ya no está', { subject: 'live:1', left: 15 }, 'yes', null, 'ya no están en tu contabilidad'],
     ['«Sí» y otra importación usó una parte', { subject: 'live:1', left: 15 }, 'yes', { subject: 'live:1', left: 5 }, 'ahora traen $5 para él y no los $15'],
@@ -776,12 +776,13 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
     ['«Sí» y todo sigue igual', { subject: 'live:1', left: 15 }, 'yes', { subject: 'live:1', left: 15 }, null],
     ['«Sí» al balance de esta importación, que todavía no carga', { subject: 'run', left: 15 }, 'yes', { subject: 'run', left: null }, null],
     ['«Sí» al balance de esta importación, que falló', { subject: 'run', left: 15 }, 'yes', null, 'no hay ningún balance publicado'],
+    ['«Sí» al balance de esta importación, que cargó sin asiento', { subject: 'run', left: 15 }, 'yes', null, 'no publicó ningún asiento: todo lo que traía ya estaba registrado', true],
     ['«No» porque no traía inventario, y ahora sí', { subject: 'live:1', left: 0 }, 'no', { subject: 'live:2', left: 15 }, 'ahora sí lo traen'],
     ['«No» porque no traía inventario, y sigue sin traerlo', { subject: 'live:1', left: 0 }, 'no', { subject: 'live:1', left: 0 }, null],
     ['«No» viendo que lo traía', { subject: 'live:1', left: 15 }, 'no', { subject: 'live:1', left: 15 }, null],
-  ])('D17 al cargar: %s (u5-39)', async (_name, seen, said, now, why) => {
+  ])('D17 al cargar: %s (u5-39)', async (_name, seen, said, now, why, recorded = false) => {
     await withTwoStores(async (h) => {
-      const w = await world(h, { opening: () => ({ balanceNow: jest.fn(async () => now && { ...now, left: now.left === null ? null : new Prisma.Decimal(now.left) }), readsBooks: jest.fn(async () => true) }) });
+      const w = await world(h, { opening: () => ({ balanceNow: jest.fn(async () => now && { ...now, left: now.left === null ? null : new Prisma.Decimal(now.left) }), loadedWithoutEntry: jest.fn(async () => recorded), readsBooks: jest.fn(async () => true) }) });
       await h.insert('import_decisions', {
         run_id: w.run.id, store_id: w.store.store_id, organization_id: w.store.organization_id,
         kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: said === 'yes' ? 'yes:15.00:15.00' : 'no' },
@@ -791,6 +792,12 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       await w.product({ sku });
       const { results } = await w.load('initial_stock', [{ sku, quantity: 3, unit_cost: 5 }]);
       expect(results[0]).toMatchObject(why === null ? { status: 'created' } : { status: 'error', error: { code: seen.subject === 'run' ? 'IMPORT_ROW_INVALID' : 'opening_unanswered', message: expect.stringContaining(why) } });
+      // A row without a value changes no books: it loads whatever the balance is (u5-61).
+      const free = `SKU-${uid()}`;
+      await w.product({ sku: free });
+      expect((await w.load('initial_stock', [{ sku: free, quantity: 3 }])).results[0]).toMatchObject({ status: 'created' });
+      // Trying the balance again would bring nothing else.
+      if (recorded) return expect(results[0].error?.message).toContain('Si es inventario nuevo, usa «Corregir ahora» y responde «No»');
       // Like the portfolio: it is loaded again with its balance, not by hand (u5-61).
       if (seen.subject === 'run' && why !== null) return expect(results[0].error?.message).toContain('Corrige el balance y usa «Corregir ahora» para cargar las dos hojas, o responde «No» para cargarlo con su asiento');
       // The next try leaves out the stock of a product the store already has: it says where to load it.

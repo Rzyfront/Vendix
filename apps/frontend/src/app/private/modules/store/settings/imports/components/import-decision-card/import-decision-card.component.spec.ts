@@ -452,7 +452,8 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
     });
 
     it('sin permiso de ver los asientos: dice «no coincide» y quién responde, sin montos ni «Sí» (u5-61)', () => {
-      const told = 'Lo que trae tu balance no coincide con lo que vas a cargar. Lo tiene que responder quien pueda ver los asientos de tu contabilidad';
+      // As the server writes it (`subledgersCardOf`).
+      const told = '¿Tus saldos contables ya incluyen el inventario? El saldo no coincide con lo que vas a cargar. Lo tiene que responder quien pueda ver los asientos de tu contabilidad: pide ese permiso al administrador, o pide a quien lo tenga que haga esta importación.';
       const el = d17('stock', null, told, null);
       expect(el.querySelector('h3')!.textContent).toContain(told);
       expect(el.textContent).not.toMatch(/\$|Recomendad/);

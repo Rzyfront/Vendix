@@ -1453,14 +1453,14 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
     // ── Q2 ──
 
     /** 700 and 300 against 1.000; the second sheet does not load. */
-    async function halfLoaded() {
-      const store = await readyStore();
+    async function halfLoaded(known?: SpecStore, [first, second] = ['FC-1', 'FC-2']) {
+      const store = known ?? (await readyStore());
       const loads = await stock(store, [1_000]);
-      const job = await createRun(store, [sheet(purchase('FC-1', 700)), sheet(purchase('FC-2', 300))]);
+      const job = await createRun(store, [sheet(purchase(first, 700)), sheet(purchase(second, 300))]);
       expect(await respond(store, job, REVERT)).toEqual([]);
       const write = entries.importEntries.bind(entries);
       jest.spyOn(entries, 'importEntries').mockImplementation(async (list, options) => {
-        if (list.some((e) => e.reference === 'FC-2')) throw new Error('se cortó');
+        if (list.some((e) => e.reference === second)) throw new Error('se cortó');
         return write(list, options);
       });
       await execute(store, job);
@@ -1850,6 +1850,35 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       await inStore(store, () => module.get(JournalEntryFlowService).void(id));
       await expect(closeMonth(store)).rejects.toMatchObject({ message: expect.stringContaining('$300') });
       await byHand(store, 300, { type });
+      await closeMonth(store);
+      expect(await isClosed(store)).toBe(true);
+    });
+
+    it.each([['parte', 300, true], ['todo', 0, false]] as const)('u5-61 · a los 7 días, con el inventario deshecho y los asientos anulados a mano, trajeron %s: nunca aconseja anular la reversión', async (_name, owes, waits) => {
+      const { store, loads, job } = await halfLoaded();
+      if (!waits) await loadRetry(store, job, [sheet(purchase('FC-2', 300))]);
+      for (const { id } of await historical(store)) await inStore(store, () => module.get(JournalEntryFlowService).void(id));
+      await undoStock(store, loads);
+      // In time there are still buttons: it waits as ever.
+      await expect(closeMonth(store)).rejects.toMatchObject({ message: expect.stringContaining('deshaz la importación en el Importador') });
+      await db().import_runs.updateMany({ where: { store_id: store.store_id }, data: { undo_until: new Date(Date.now() - 60_000) } });
+      if (waits) {
+        const refused: any = await closeMonth(store).catch((e) => e);
+        expect(refused.message).toMatch(/un ajuste por el faltante \(\$300\).*No anules la reversión de la carga inicial/);
+        await byHand(store, owes);
+      }
+      await closeMonth(store);
+      expect(await isClosed(store)).toBe(true);
+    });
+
+    it('u5-61 · dos importaciones con el mismo faltante en el mismo mes: un ajuste libera una sola', async () => {
+      const { store, loads, job } = await halfLoaded();
+      const second = await halfLoaded(store, ['FC-3', 'FC-4']);
+      for (const own of [loads, second.loads]) await undoStock(store, own);
+      for (const own of [job, second.job]) await overdue(own);
+      await byHand(store, 300);
+      await expect(closeMonth(store)).rejects.toMatchObject({ message: expect.stringContaining('le faltan $300') });
+      await byHand(store, 300);
       await closeMonth(store);
       expect(await isClosed(store)).toBe(true);
     });

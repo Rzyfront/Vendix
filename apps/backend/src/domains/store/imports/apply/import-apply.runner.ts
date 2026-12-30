@@ -51,6 +51,7 @@ import { saveLoadedRows, saveStagedRows } from '../outcomes/import-row-outcomes.
 import type { ImportLoadedRow } from '../outcomes/import-row-outcomes.types';
 import { recheckLateCounts, type LateCounts } from './import-chosen-rows';
 import { ImportApplyLockService, type ImportStoreLockPlan } from './import-apply-lock.service';
+import { balanceBeforeItsStock } from './import-apply-order';
 import { ImportStockTimeOverError, ImportStockWriteLostError, isDeadlock, isLockTimeout } from './import-apply-db-failure';
 import { countInCursor, importLoadModules } from './import-apply-pages';
 import { ImportProgressPublisher } from '../progress/import-progress.publisher';
@@ -453,7 +454,8 @@ interface LoadState {
  *
  * - **Order** (§5.4): `registry.loadOrder` over the targets of the run
  *   (`dependsOn` + catalogue order), then tables by id; `apply_order` and
- *   `atomicity` are fixed on the first start.
+ *   `atomicity` are fixed on the first start. The balance goes before the
+ *   stock it already includes (`balanceBeforeItsStock`).
  * - **Atomicity** (D9, §5.3.4): pages of up to 100 rows (50 when the table
  *   also writes the stock of its «Cantidad»; fewer when the target declares
  *   `maxRowsPerPage`), always whole groups (`group_key`), in
@@ -713,12 +715,15 @@ export class ImportApplyRunner {
     // added after the first plan, go after them), then the topological rank,
     // then the id. Mixing the criteria pairwise would not be transitive.
     const order0 = (t: ImportApplyTableRow): number => t.apply_order ?? Number.MAX_SAFE_INTEGER;
-    const sorted = [...tables].sort(
+    const usual = [...tables].sort(
       (a, b) =>
         order0(a) - order0(b) ||
         rank(a.target_key) - rank(b.target_key) ||
         (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
     );
+    const sorted = await balanceBeforeItsStock(usual, (t) => this.repo.tableDecisions(db, run.store_id, run.id, t.id));
+    // A retry keeps the order of its original, where the answer may have been another one.
+    const moved = sorted !== usual;
     const maxOrder = Math.max(0, ...tables.map((t) => t.apply_order ?? 0));
     const ordered = tables.filter((t) => t.apply_order !== null).length;
 
@@ -738,12 +743,12 @@ export class ImportApplyRunner {
         handler,
         atomicity,
         // Unordered tables sort after the ordered ones: number them after the max.
-        apply_order: table.apply_order ?? maxOrder + index - ordered + 1,
+        apply_order: moved ? index + 1 : (table.apply_order ?? maxOrder + index - ordered + 1),
         forbidden,
         affected_store_ids: [],
       });
     }
-    if (plans.some((p) => p.table.apply_order === null || p.table.atomicity !== p.atomicity)) {
+    if (moved || plans.some((p) => p.table.apply_order === null || p.table.atomicity !== p.atomicity)) {
       await this.repo.saveTablePlan(
         db,
         run.store_id,

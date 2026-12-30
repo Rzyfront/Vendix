@@ -244,7 +244,7 @@ async function world(h: TwoStoreHarness, operating: 'ORGANIZATION' | 'STORE' = '
   const balanceNow = async (_tx: unknown, _tenant: unknown, _run: number, _column: string, asked: readonly (number | null)[]) =>
     (balances.stores ?? []).some(({ id }) => asked.includes(id)) ? { subject: 'x', left: null } : null;
   const target = new OrgInventoryAdjustmentsImportTarget(
-    prisma, adjustments, operatingScope, { accountsBlock, posts } as never, reversal as never, () => ({ balanceNow, readsBooks: async () => true, takeTurns: async (_tx: unknown, _tenant: unknown, stores: readonly (number | null)[]) => void turns.push({ stores: [...stores], writes: writes.length }) }) as never,
+    prisma, adjustments, operatingScope, { accountsBlock, posts } as never, reversal as never, () => ({ balanceNow, loadedWithoutEntry: async () => false, readsBooks: async () => true, takeTurns: async (_tx: unknown, _tenant: unknown, stores: readonly (number | null)[]) => void turns.push({ stores: [...stores], writes: writes.length }) }) as never,
   );
   const registry = new ImportTargetRegistry();
   registry.register(target);
