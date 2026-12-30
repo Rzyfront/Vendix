@@ -105,9 +105,9 @@ describe('PrintLogoPanelComponent (QUI-1200 P3)', () => {
     expect(byTestId<HTMLInputElement>('logo-size-range')!.value).toBe('80');
   });
 
-  it('rollo de 58 mm avisa el máximo imprimible (48 mm)', async () => {
+  it('rollo de 58 mm avisa el máximo que imprime (45 mm)', async () => {
     await setup(definition(undefined, { format: 'thermal_58', is_roll: true }));
-    expect(byTestId('logo-paper-max-note')!.textContent).toContain('como máximo a 48 mm');
+    expect(byTestId('logo-paper-max-note')!.textContent).toContain('como máximo a 45 mm');
   });
 
   it('con «Ancho» el control se deshabilita y lo explica', async () => {

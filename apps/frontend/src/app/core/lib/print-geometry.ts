@@ -18,6 +18,8 @@ export interface PrintGeometryPaperInput {
   margin_right_mm?: number | null;
   margin_bottom_mm?: number | null;
   margin_left_mm?: number | null;
+  /** Solo la regla de calibración: usa todo el ancho imprimible, sin `ROLL_TEXT_MARGIN_MM`. */
+  edge_to_edge?: boolean | null;
 }
 
 export interface PrintGeometryMargins {
@@ -66,6 +68,11 @@ function lookupPaper(format: string | null | undefined): KnownPaper | null {
 /** Margen por defecto cuando no hay dato guardado (mismo que el composer). */
 const DEFAULT_ROLL_MARGIN_MM = 1.5;
 const DEFAULT_SHEET_MARGIN_MM = 10;
+/**
+ * QUI-1508 — en rollo nada queda pegado al borde imprimible: una impresora que
+ * imprime un poco menos o corrida le cortaría el último dígito a cada valor.
+ */
+export const ROLL_TEXT_MARGIN_MM = 1.5;
 /** Margen mínimo por lado en hoja. */
 const MIN_SHEET_MARGIN_MM = 5;
 /** Rango del ancho imprimible en rollo: [ancho - 16, ancho - 4]. */
@@ -94,7 +101,8 @@ function savedMargin(side: unknown, uniform: unknown): number | null {
  *   formato desconocido con is_roll true = thermal_80; desconocido sin
  *   is_roll = papel por defecto del dominio (letter).
  * - Rollo: se ignora la orientación; imprimible = clamp(guardado ?? def,
- *   ancho-16, ancho-4); margen lateral = max(guardado, (ancho-imprimible)/2).
+ *   ancho-16, ancho-4); margen lateral = max(guardado, (ancho-imprimible)/2 +
+ *   ROLL_TEXT_MARGIN_MM).
  * - Hoja: margen por lado = max(guardado ?? 10, 5); orientación respetada.
  */
 export function resolvePrintGeometry(
@@ -120,7 +128,8 @@ export function resolvePrintGeometry(
         paperWidth - MIN_PRINTABLE_DELTA_MM,
       ),
     );
-    const minLateral = ceil2((paperWidth - printable) / 2);
+    const textMargin = input.edge_to_edge ? 0 : ROLL_TEXT_MARGIN_MM;
+    const minLateral = ceil2((paperWidth - printable) / 2 + textMargin);
     const left = round2(Math.max(mLeftSaved ?? 0, minLateral));
     const right = round2(Math.max(mRightSaved ?? 0, minLateral));
     const top = round2(mTopSaved ?? DEFAULT_ROLL_MARGIN_MM);

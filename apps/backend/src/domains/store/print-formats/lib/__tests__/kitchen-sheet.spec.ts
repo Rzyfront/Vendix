@@ -234,15 +234,15 @@ describe('con la letra agrandada en el editor', () => {
     ) as Array<[number, number, string, string, string]>,
   )('%s mm a %s pt: «%s», «%s» y «%s» caben sin partirse', (width, pt, place, area, dish) => {
     const { font, pad, dishLeft } = at(width, pt, place, area, dish);
-    const content = width === 58 ? 48 : 72;
+    const content = width === 58 ? 45 : 69;
     expect(word(place) * font('ks-place')).toBeLessThanOrEqual(content);
     expect((word(area.toUpperCase()) + em('8:42 p. m.')) * font('ks-bar') + pad('ks-bar') * 2).toBeLessThanOrEqual(content);
     expect(word(dish) * font('ks-name')).toBeLessThanOrEqual(content - dishLeft);
   });
 
-  it('con la letra de fábrica las medidas son las del diseño aprobado', () => {
+  it('con la letra de fábrica las proporciones son las del diseño aprobado', () => {
     const { font } = at(80, 11, 'Mesa 12', 'Cocina', 'Bandeja paisa');
-    const px = (value: number) => (value * 72) / 560;
+    const px = (value: number) => (value * 69) / 560;
     expect(font('ks-place')).toBeCloseTo(px(78), 2);
     expect(font('ks-bar')).toBeCloseTo(px(30), 2);
     expect(font('ks-name')).toBeCloseTo(px(37), 2);

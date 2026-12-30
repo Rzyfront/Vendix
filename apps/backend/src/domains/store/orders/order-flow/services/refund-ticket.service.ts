@@ -542,13 +542,13 @@ export class RefundTicketService {
    */
   buildHtml(data: RefundTicketDataModel, geo: PrintGeometry): string {
     const isNarrow = geo.content_width_mm <= 52;
-    const baseFontPx = isNarrow ? 10 : 12;
+    const baseFontPx = isNarrow ? 9.5 : 12;
     const titleFontPx = isNarrow ? 13 : 15;
     // Monoespaciada ≈ 0,6 em por carácter: con estos anchos un monto de 13
-    // caracteres («$1.234.567,89») cabe en su columna en 48 y 72 mm, también
+    // caracteres («$1.234.567,89») cabe en su columna en 45 y 69 mm, también
     // en la fila del total; en rollo caben además «Cant.» y «12,5x».
     // Si algo no cabe, parte línea: nunca se corta.
-    const totalFontPx = isNarrow ? 10.5 : 14;
+    const totalFontPx = isNarrow ? 10 : 14;
     const subFontPx = isNarrow ? 9 : 11;
     const col = isNarrow
       ? { qty: 20, prod: 36, amt: 44, lbl: 52, totalAmt: 48 }
