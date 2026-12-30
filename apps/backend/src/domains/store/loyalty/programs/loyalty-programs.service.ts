@@ -122,6 +122,22 @@ export class LoyaltyProgramsService {
     });
   }
 
+  /**
+   * Los que ya terminaron y soltaron la sede, del más reciente al más viejo: sus premios
+   * siguen vigentes. Una sede que se retiró antes del final no los conserva.
+   */
+  async past(store_id: number): Promise<Array<{ id: number; name: string; ends_at: Date | null }>> {
+    const rows = await this.db.loyalty_program_stores.findMany({
+      where: { store_id, active: false },
+      select: { left_at: true, program: { select: { id: true, name: true, ends_at: true } } },
+      orderBy: { left_at: 'desc' },
+    });
+    // `leaveEndedProgram` anota como salida el último día del programa.
+    return rows
+      .filter(({ left_at, program }) => left_at && program.ends_at && left_at >= program.ends_at)
+      .map(({ program }) => program);
+  }
+
   private draftOf(store_id: number, tx: Tx): Promise<Program | null> {
     return tx.loyalty_programs.findFirst({
       where: { owner_store_id: store_id, status: 'draft' },
@@ -133,19 +149,25 @@ export class LoyaltyProgramsService {
   /** Lo que muestra la pantalla: el programa de hoy, o el borrador, o el ejemplo. */
   async overview(actor: LoyaltyActor, now = new Date()) {
     await this.assertAvailable(actor.store_id);
-    const [store, joined] = await Promise.all([this.catalog.store(actor.store_id), this.joined(actor.store_id)]);
+    const [store, joined, past] = await Promise.all([
+      this.catalog.store(actor.store_id),
+      this.joined(actor.store_id),
+      this.past(actor.store_id),
+    ]);
     const running = joined && !hasEnded(joined, now) ? joined : null;
     const program = running ?? (await this.draftOf(actor.store_id, this.db));
-    const previous = joined && !running ? joined : null;
+    const ended = await Promise.all(
+      [...(joined && !running ? [joined] : []), ...past].map(async ({ id, name, ends_at }) => ({
+        id, name, ends_at, live_rewards: await this.liveRewards(id, now),
+      })),
+    );
     return {
       store,
       program: program ? await this.view(program, actor, now) : null,
-      previous: previous && {
-        id: previous.id,
-        name: previous.name,
-        ends_at: previous.ends_at,
-        live_rewards: (await this.counts(previous.id, now)).live_rewards,
-      },
+      /** La última que terminó; si le quedan premios a una más vieja, esa. */
+      previous: ended.find(({ live_rewards }) => live_rewards > 0) ?? ended[0] ?? null,
+      /** Hay tarjetas de programas que ya no ocupan la sede: se buscan aparte. */
+      has_past_cards: past.length > 0,
       example: {
         design: {
           name: 'Tarjeta de fidelidad',
@@ -163,15 +185,19 @@ export class LoyaltyProgramsService {
     const [cards, half_way, live_rewards] = await Promise.all([
       this.db.loyalty_accounts.count({ where: open }),
       this.db.loyalty_accounts.count({ where: { ...open, stamps_balance: { gt: 0 } } }),
-      this.db.loyalty_rewards.count({
-        where: {
-          account: { program_id },
-          status: { in: ['available', 'reserved'] },
-          OR: [{ expires_at: null }, { expires_at: { gt: now } }],
-        },
-      }),
+      this.liveRewards(program_id, now),
     ]);
     return { cards, half_way, live_rewards };
+  }
+
+  private liveRewards(program_id: number, now: Date): Promise<number> {
+    return this.db.loyalty_rewards.count({
+      where: {
+        account: { program_id },
+        status: { in: ['available', 'reserved'] },
+        OR: [{ expires_at: null }, { expires_at: { gt: now } }],
+      },
+    });
   }
 
   private async view(program: Program, actor: LoyaltyActor, now: Date) {
@@ -362,7 +388,7 @@ export class LoyaltyProgramsService {
   // ── Activar, pausar y terminar ─────────────────────────────────────────────
 
   /**
-   * Activa el borrador, reanuda la pausa o quita una fecha de fin que no ha llegado.
+   * Activa el borrador o reanuda la pausa. La fecha de fin anunciada no se toca.
    * La primera vez también enciende la fidelidad de la tienda.
    */
   async activate(actor: LoyaltyActor, program_id: number, accept_brand: boolean, now = new Date()) {
@@ -386,12 +412,10 @@ export class LoyaltyProgramsService {
         data: {
           status: 'active',
           starts_at: program.starts_at ?? now,
-          ends_at: null,
           ...(program.status === 'paused' ? { resumed_at: now } : {}),
           updated_by: actor.user_id,
         },
       });
-      if (program.ends_at) await this.touchCards(tx, program_id);
       return program.status;
     });
     if (from === 'draft') await this.settings.setEnabled(actor, true);
@@ -434,6 +458,22 @@ export class LoyaltyProgramsService {
       await this.touchCards(tx, program_id);
     });
     await this.log(actor, 'LOYALTY_PROGRAM_END_SET', program_id, { ends_at });
+    return this.read(actor, program_id, now);
+  }
+
+  /** Quita una fecha de fin que no ha llegado. Una tarjeta en pausa sigue en pausa. */
+  async clearEnd(actor: LoyaltyActor, program_id: number, now = new Date()) {
+    await this.assertAvailable(actor.store_id);
+    const before = await this.change(actor, program_id, now, async (tx, program) => {
+      if (!program.ends_at) return null;
+      await tx.loyalty_programs.update({
+        where: { id: program_id },
+        data: { ends_at: null, updated_by: actor.user_id },
+      });
+      await this.touchCards(tx, program_id);
+      return program.ends_at;
+    });
+    if (before) await this.log(actor, 'LOYALTY_PROGRAM_END_CLEARED', program_id, { ends_at: null, before });
     return this.read(actor, program_id, now);
   }
 

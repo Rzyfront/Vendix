@@ -66,15 +66,19 @@ describe('Marketing › Fidelidad · Configurar (QUI-1492)', () => {
 
   async function mount(
     program: LoyaltyProgram | null = PROGRAM,
-    { settings = SETTINGS, permissions = ['store:loyalty:read', 'store:loyalty:manage'] } = {},
+    {
+      settings = SETTINGS,
+      permissions = ['store:loyalty:read', 'store:loyalty:manage'],
+      previous = null as LoyaltyOverview['previous'],
+    } = {},
   ) {
     const overview: LoyaltyOverview = {
-      store: STORE, program, previous: null,
+      store: STORE, program, previous, has_past_cards: previous !== null,
       example: { design: DESIGN, rules: { ...RULES, reward_product_id: null } },
     };
     api = jasmine.createSpyObj<LoyaltyService>('LoyaltyService', [
       'overview', 'settings', 'saveSettings', 'ownQr', 'create', 'update', 'estimate', 'activate', 'pause', 'end',
-      'candidates', 'share', 'unshare', 'products', 'categories', 'cards',
+      'clearEnd', 'candidates', 'share', 'unshare', 'products', 'categories', 'cards',
     ]);
     api.overview.and.returnValue(of(overview));
     api.settings.and.returnValue(of(settings));
@@ -207,6 +211,55 @@ describe('Marketing › Fidelidad · Configurar (QUI-1492)', () => {
     expect(api.end).toHaveBeenCalledOnceWith(9, '2099-12-31');
     await fixture.whenStable();
     expect(el.textContent).toContain('Termina el 31/12/2099');
+  });
+
+  it('reanudar conserva la fecha de fin, y quitarla es otra acción', async () => {
+    const ending = { ...PROGRAM, ends_on: '2099-12-31' };
+    await mount({ ...ending, status: 'paused' });
+    api.activate.and.returnValue(of(ending));
+    api.clearEnd.and.returnValue(of(PROGRAM));
+    const press = async (label: string) => {
+      [...el.querySelectorAll('button')].find((button) => button.textContent?.trim() === label)!.click();
+      await fixture.whenStable();
+    };
+    await press('Reanudar');
+    expect(api.clearEnd).not.toHaveBeenCalled();
+    expect(el.textContent).toContain('Termina el 31/12/2099');
+    await press('Quitar fecha de fin');
+    expect(api.clearEnd).toHaveBeenCalledOnceWith(9);
+    expect(api.activate).toHaveBeenCalledTimes(1);
+    expect(el.textContent).not.toContain('Termina el');
+  });
+
+  it('con otra tarjeta activa sigue diciendo cuántos premios quedan de la anterior y dónde buscarlos', async () => {
+    const previous = { id: 3, name: 'Vieja', ends_at: '2027-06-30T15:00:00Z', live_rewards: 1 };
+    await mount(PROGRAM, { previous });
+    expect(el.textContent).toContain('«Vieja» terminó el');
+    expect(el.textContent).toContain('Búscalos en Clientes › Tarjeta anterior.');
+  });
+
+  it('cambiar el producto de una sede avisa que también cambia en las tarjetas empezadas', async () => {
+    const shared = { ...PROGRAM, stores: [...PROGRAM.stores, BRANCH] };
+    await mount(shared);
+    api.share.and.returnValue(of(shared));
+    dialog.confirm.and.resolveTo(false);
+    const stores = child(LoyaltyStoresComponent);
+    const edit = () =>
+      el.querySelector<HTMLButtonElement>('button[aria-label="Cambiar productos de Sede Norte"]')!.click();
+    edit();
+    stores.choice.update((choice) => choice && { ...choice, reward: { product_id: 51, variant_id: null, name: 'Y' } });
+    await stores.confirm();
+    expect(dialog.confirm.calls.mostRecent().args[0].message).toContain('tarjetas ya empezadas');
+    expect(api.share).not.toHaveBeenCalled();
+    dialog.confirm.and.resolveTo(true);
+    await stores.confirm();
+    expect(api.share).toHaveBeenCalledTimes(1);
+
+    // Guardar sin cambiar nada no pregunta.
+    dialog.confirm.calls.reset();
+    edit();
+    await stores.confirm();
+    expect(dialog.confirm).not.toHaveBeenCalled();
   });
 
   it('apagar en la tienda dice cuántos premios quedan; al cancelar el interruptor vuelve', async () => {

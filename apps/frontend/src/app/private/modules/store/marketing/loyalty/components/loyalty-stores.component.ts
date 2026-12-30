@@ -41,6 +41,8 @@ interface Choice {
   while_saving: boolean;
   reward: LoyaltyRewardPick;
   reward_name: string | null;
+  /** What the store has today; empty when it is being added. */
+  saved?: LoyaltyProgramStore;
   earn: number[];
   earn_known: LoyaltyNamed[];
 }
@@ -287,6 +289,7 @@ export class LoyaltyStoresComponent {
       this.editor.resolveEquivalents(equivalents);
       return;
     }
+    if (this.changesProducts(choice) && !(await this.editor.confirmNewProducts(choice.name))) return;
     this.sharing.set(true);
     if (await this.editor.share(equivalents)) this.choice.set(null);
     this.sharing.set(false);
@@ -296,6 +299,17 @@ export class LoyaltyStoresComponent {
     const while_saving = this.choice()?.while_saving;
     this.choice.set(null);
     if (while_saving) this.editor.resolveEquivalents(null);
+  }
+
+  private changesProducts({ saved, reward, earn }: Choice): boolean {
+    if (!saved) return false;
+    const before = saved.earn_products.map(({ id }) => id);
+    return (
+      reward.product_id !== (saved.reward_product?.id ?? null) ||
+      reward.variant_id !== (saved.reward_product?.variant_id ?? null) ||
+      earn.length !== before.length ||
+      earn.some((id) => !before.includes(id))
+    );
   }
 
   private open(
@@ -311,6 +325,7 @@ export class LoyaltyStoresComponent {
       name,
       rules,
       while_saving,
+      saved,
       reward: {
         product_id: reward?.id ?? null,
         variant_id: reward?.variant_id ?? null,

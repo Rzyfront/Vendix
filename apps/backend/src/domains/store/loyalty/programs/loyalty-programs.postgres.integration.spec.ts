@@ -224,7 +224,7 @@ describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)'
     // 11:59 p. m. de la tienda.
     expect(ending.ends_at).toEqual(new Date('2027-07-11T04:59:59.999Z'));
     expect(ending.conditions.join(' ')).toContain('Termina el 10/07/2027');
-    expect((await programs.activate(actor, program.id, true, NOW)).ends_on).toBeNull();
+    expect(await programs.clearEnd(actor, program.id, NOW)).toMatchObject({ status: 'active', ends_on: null });
 
     await programs.end(actor, program.id, '2027-07-10', NOW);
     await expect(programs.update(actor, program.id, { rules }, later(10))).rejects.toEqual(code('LOYALTY_PROGRAM_STATE'));
@@ -233,6 +233,68 @@ describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)'
     const second = await programs.create(actor, { design: DESIGN, rules }, later(10));
     expect(await programs.activate(actor, second.id, true, later(10))).toMatchObject({ status: 'active' });
     expect((await prisma.loyalty_programs.findUniqueOrThrow({ where: { id: program.id } })).status).toBe('ended');
+  });
+
+  it('pausar y reanudar conservan la fecha de fin; solo se quita al pedirlo, también en pausa', async () => {
+    const { actor, program } = await activeShop();
+    await programs.end(actor, program.id, '2027-07-10', NOW);
+    await programs.pause(actor, program.id, later(1));
+    const resumed = await programs.activate(actor, program.id, true, later(2));
+    expect(resumed).toMatchObject({ status: 'active', ends_on: '2027-07-10' });
+    expect(resumed.conditions.join(' ')).toContain('Termina el 10/07/2027');
+    // Reanudar dos veces, desde otra pestaña, tampoco la borra.
+    expect((await programs.activate(actor, program.id, true, later(2))).ends_on).toBe('2027-07-10');
+
+    await programs.pause(actor, program.id, later(3));
+    expect(await programs.clearEnd(actor, program.id, later(3))).toMatchObject({ status: 'paused', ends_on: null });
+    await programs.end(actor, program.id, '2027-07-10', later(3));
+    await expect(programs.clearEnd(actor, program.id, later(10))).rejects.toEqual(code('LOYALTY_PROGRAM_STATE'));
+  });
+
+  it('con una tarjeta nueva activa, los clientes y premios de la anterior se siguen viendo', async () => {
+    const { actor, store_id, rules, program } = await activeShop({ stamps_required: 3, welcome_stamps: 0 });
+    const old = await newCard(program.id, store_id);
+    await adjust(actor, old, 3);
+    // Una sede que se retiró antes del final no conserva las tarjetas.
+    const branch = await newStore('Sede Sur');
+    await allow(actor.user_id, branch);
+    const reward_product_id = await newProduct(branch, 'Hamburguesa Sur');
+    await programs.share(
+      actor, program.id, { store_id: branch, reward_product_id, reward_variant_id: null, earn_product_ids: [] }, NOW,
+    );
+    await programs.unshare(actor, program.id, branch, NOW);
+    await programs.end(actor, program.id, '2027-07-10', NOW);
+    const second = await programs.create(actor, { design: DESIGN, rules }, later(10));
+    await programs.activate(actor, second.id, true, later(10));
+    const fresh = await newCard(second.id, store_id);
+
+    expect(await programs.overview(actor, later(10))).toMatchObject({
+      program: { id: second.id }, previous: { id: program.id, live_rewards: 1 }, has_past_cards: true,
+    });
+    const ids = async (who: LoyaltyActor, filter: 'all' | 'past') =>
+      (await customers.list(who, { page: 1, limit: 20, filter }, later(10))).data.map(({ id }) => id);
+    expect(await ids(actor, 'all')).toEqual([fresh]);
+    expect(await ids(actor, 'past')).toEqual([old]);
+    expect(await customers.detail(actor, old, later(10))).toMatchObject({ rewards: 1, voidable_rewards: 1 });
+    expect(
+      await customers.adjust(
+        actor, old, { stamps: -1, reason: 'Corrección de prueba', idempotency_key: 'anterior-1' }, later(10),
+      ),
+    ).toMatchObject({ stamps: 2, rewards: 0 });
+
+    const guest = { ...actor, store_id: branch };
+    expect(await programs.overview(guest, later(10))).toMatchObject({ previous: null, has_past_cards: false });
+    expect(await ids(guest, 'past')).toEqual([]);
+    await expect(customers.detail(guest, old, later(10))).rejects.toEqual(code('LOYALTY_CARD_NOT_FOUND'));
+  });
+
+  it('un premio apartado en una cuenta se ve, pero un ajuste no lo puede anular', async () => {
+    const { actor, store_id, program } = await activeShop({ stamps_required: 3, welcome_stamps: 0 });
+    const card = await newCard(program.id, store_id);
+    await adjust(actor, card, 3);
+    await prisma.loyalty_rewards.updateMany({ where: { account_id: card }, data: { status: 'reserved' } });
+    expect(await customers.detail(actor, card, NOW)).toMatchObject({ rewards: 1, voidable_rewards: 0 });
+    await expect(adjust(actor, card, -1)).rejects.toEqual(code('LOYALTY_ADJUST_NOT_ALLOWED'));
   });
 
   it('compartir pide permiso en las dos sedes y el producto equivalente', async () => {
@@ -328,6 +390,33 @@ describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)'
     await prisma.domain_settings.update({ where: { id: domain.id }, data: { hostname: `dos-${run}.example.com` } });
     expect((await options.read(store_id)).own_qr).toMatchObject({
       outdated: true, current_url: `https://dos-${run}.example.com/fidelidad`,
+    });
+  });
+
+  it('sin dominio principal usa el que Vendix creó para la tienda en línea', async () => {
+    const { actor, store_id } = await newShop();
+    const add = (name: string, extra: { is_primary: boolean; status: 'active' | 'disabled' }) =>
+      prisma.domain_settings.create({
+        data: {
+          hostname: `${name}-${run}.example.com`, store_id, organization_id, app_type: 'STORE_ECOMMERCE',
+          domain_type: 'ecommerce', ...extra,
+        },
+      });
+    await add('apagado', { is_primary: false, status: 'disabled' });
+    expect((await options.read(store_id)).own_qr.current_url).toBeNull();
+    await add('auto', { is_primary: false, status: 'active' });
+    expect(await options.ownQr(actor, NOW)).toMatchObject({ url: `https://auto-${run}.example.com/fidelidad` });
+    await add('propio', { is_primary: true, status: 'active' });
+    expect((await options.read(store_id)).own_qr.current_url).toBe(`https://propio-${run}.example.com/fidelidad`);
+  });
+
+  it('una presentación con costo 0 usa el costo del producto', async () => {
+    const { store_id, rules } = await newShop();
+    const variant = await prisma.product_variants.create({
+      data: { product_id: rules.reward_product_id!, sku: `v-${run}-${++next}`, cost_price: 0 },
+    });
+    expect(await catalog.estimate(store_id, { ...rules, reward_variant_id: variant.id }, NOW)).toMatchObject({
+      reward_cost: 9_000, cost_basis: 'cost',
     });
   });
 

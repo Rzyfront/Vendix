@@ -65,6 +65,12 @@ export class LoyaltyEditorStore {
   readonly editable = computed(() => this.canManage() && (this.program()?.is_owner ?? true));
   readonly isDraft = computed(() => (this.program()?.status ?? 'draft') === 'draft');
 
+  /** Cards of a card that ended and was replaced: just now, or before opening the screen. */
+  readonly hasPastCards = computed(() => {
+    const overview = this.overview();
+    return !!overview && (overview.has_past_cards || (!!overview.previous && !this.isDraft()));
+  });
+
   readonly form = new FormGroup({
     name: new FormControl('', { nonNullable: true, validators: [Validators.required, Validators.maxLength(80)] }),
     card_title: text(),
@@ -283,7 +289,7 @@ export class LoyaltyEditorStore {
     return true;
   }
 
-  /** Resumes a pause, or takes back an end date that has not arrived. */
+  /** Resumes a pause. An announced end date stays. */
   resume(): Promise<boolean> {
     return this.change((id) => this.api.activate(id, true), 'Tu tarjeta de fidelidad está activa');
   }
@@ -303,10 +309,25 @@ export class LoyaltyEditorStore {
     return this.change((id) => this.api.end(id, day), 'Fecha de fin guardada');
   }
 
+  /** Takes back an end date that has not arrived. */
+  clearEnd(): Promise<boolean> {
+    return this.change((id) => this.api.clearEnd(id), 'Fecha de fin quitada');
+  }
+
   // ── Stores ─────────────────────────────────────────────────────────────────
 
   share(equivalents: LoyaltyEquivalents): Promise<boolean> {
     return this.change((id) => this.api.share(id, equivalents), 'Tienda guardada');
+  }
+
+  /** Unlike new rules, the products of a store also change for the cards already started. */
+  confirmNewProducts(name: string): Promise<boolean> {
+    return this.dialog.confirm({
+      title: `Cambiar productos de ${name}`,
+      message: `El cambio también vale para las tarjetas ya empezadas: en ${name} usarán los productos nuevos desde ahora.`,
+      confirmText: 'Cambiar',
+      cancelText: 'Cancelar',
+    });
   }
 
   async unshare(store_id: number, name: string): Promise<void> {

@@ -51,10 +51,12 @@
 - Las reglas de un programa activo no se editan: nace una versión y la tarjeta empezada termina con la suya. El diseño sí cambia para todas.
 - Compartir pide `store:loyalty:manage` en las dos tiendas y el producto equivalente de cada una. Si cambia el premio, cada tienda vuelve a escoger el suyo.
 - El costo se calcula con las ventas de 90 días y se ve antes de activar. Sin costo registrado usa el precio, y lo dice.
-- Terminar pide el último día y muestra las tarjetas a medias. La fecha queda en las condiciones y marca los pases para volverse a pintar.
+- Terminar pide el último día y muestra las tarjetas a medias. La fecha queda en las condiciones y marca los pases para volverse a pintar. Pausar y reanudar la conservan; se quita con `DELETE programs/:id/end`.
 - La hora de la pausa se guarda: lo pagado antes conserva su sello aunque se mida después.
 - Corregir sellos: de 1 a 3, motivo de 10 letras, y nunca deja la tarjeta debiendo.
-- El QR propio guarda la dirección impresa; si el dominio cambia, avisa.
+- Cambiar los productos de una tienda que la comparte sí vale para las tarjetas empezadas; la pantalla lo avisa antes.
+- Al activar otra tarjeta, las de la anterior se buscan en Clientes › Tarjeta anterior. Una tienda que se retiró antes del final no las ve.
+- El QR propio guarda la dirección impresa; si el dominio cambia, avisa. Sin dominio principal usa el activo de la tienda en línea.
 
 **Se reutiliza**: `platform_settings`, cupones, campañas, avisos y el patrón de `mcp/settings`.
 
@@ -94,3 +96,5 @@
 - 2026-12-29 · T2. Se guarda solo la última pausa: con dos seguidas, una compra de la primera medida después de la segunda recibe su sello.
 - 2026-12-29 · Pendiente en `fidelidad-tienda` y `fidelidad-activar`: mostrar la fecha de fin en el enlace y en `/fidelidad`, con `programConditions`. El QR impreso apunta a `/fidelidad`.
 - 2026-12-29 · Pendiente en `fidelidad-caja`: bloquear una tarjeta y anular su enlace, y guardar la hora del bloqueo.
+- 2026-12-30 · T2, corrección 1. Reanudar borraba la fecha de fin; clientes y premios de la tarjeta anterior dejaban de verse al activar otra; el QR exigía dominio principal. No encender en ninguna tienda antes de publicar `/fidelidad`.
+- 2026-12-30 · Volver a agregar una tienda reinicia su fecha de ingreso, a propósito: conservarla daría sellos a compras hechas mientras no estaba.

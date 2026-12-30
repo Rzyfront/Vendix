@@ -98,9 +98,10 @@ export class LoyaltyStoreSettingsService {
   }
 
   private async publicUrl(store_id: number): Promise<string | null> {
+    // Los dominios que crea Vendix nacen sin marcar como principal, y también abren la tienda.
     const domain = await this.prisma.domain_settings.findFirst({
-      where: { store_id, domain_type: 'ecommerce', status: 'active', is_primary: true },
-      orderBy: { updated_at: 'desc' },
+      where: { store_id, domain_type: 'ecommerce', status: 'active' },
+      orderBy: [{ is_primary: 'desc' }, { updated_at: 'desc' }],
       select: { hostname: true },
     });
     return domain && new URL(LOYALTY_PUBLIC_PATH, `https://${domain.hostname.replace(/^https?:\/\//, '')}`).href;

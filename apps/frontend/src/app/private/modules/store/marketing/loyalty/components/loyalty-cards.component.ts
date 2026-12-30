@@ -45,6 +45,7 @@ const FILTERS: ReadonlyArray<{ value: LoyaltyCardFilter; label: string }> = [
   { value: 'with_reward', label: 'Con premio' },
   { value: 'owes', label: 'Deben sellos' },
 ];
+const PAST: (typeof FILTERS)[number] = { value: 'past', label: 'Tarjeta anterior' };
 
 const MOVES: Record<string, string> = {
   welcome: 'Sello de regalo',
@@ -90,7 +91,7 @@ const signed = (stamps: number) => (stamps > 0 ? `+${stamps}` : `−${Math.abs(s
     <section class="rounded-2xl border border-border bg-surface" aria-label="Clientes con tarjeta">
       <div class="flex flex-col gap-3 border-b border-border p-4 md:flex-row md:items-center">
         <div class="flex flex-1 flex-wrap gap-2" role="group" aria-label="Filtrar tarjetas">
-          @for (option of filters; track option.value) {
+          @for (option of filters(); track option.value) {
             <button
               type="button"
               class="min-h-11 rounded-full border px-4 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
@@ -289,7 +290,10 @@ export class LoyaltyCardsComponent {
 
   readonly timezone = input.required<string>();
 
-  protected readonly filters = FILTERS;
+  /** An ended card that a newer one replaced still has customers and rewards. */
+  readonly hasPast = input(false);
+
+  readonly filters = computed(() => (this.hasPast() ? [...FILTERS, PAST] : FILTERS));
   protected readonly pageSize = PAGE_SIZE;
   protected readonly steps: SelectorOption[] = [3, 2, 1, -1, -2, -3].map((value) => ({
     value,
@@ -323,7 +327,7 @@ export class LoyaltyCardsComponent {
   /** Taking away more than there is only works by voiding a reward; the server refuses the rest. */
   private readonly tooMany = computed(() => {
     const card = this.detail();
-    return !!card && this.stamps() < 0 && card.stamps + this.stamps() < 0 && !card.rewards;
+    return !!card && this.stamps() < 0 && card.stamps + this.stamps() < 0 && !card.voidable_rewards;
   });
   readonly ready = computed(
     () => this.stamps() !== 0 && this.reason().length >= MIN_REASON && !this.tooMany(),
@@ -337,7 +341,7 @@ export class LoyaltyCardsComponent {
     const next = card.stamps + this.stamps();
     if (next >= card.stamps_required) return 'Con este cambio completa la tarjeta y gana su premio.';
     if (next < 0 && this.stamps() < 0) {
-      return card.rewards
+      return card.voidable_rewards
         ? 'No le alcanzan los sellos: se anulará un premio sin reclamar.'
         : 'La tarjeta no tiene tantos sellos para quitar.';
     }

@@ -89,6 +89,8 @@ export interface LoyaltyOverview {
   program: LoyaltyProgram | null;
   /** The one that already ended, while its rewards can still be claimed. */
   previous: { id: number; name: string; ends_at: string | null; live_rewards: number } | null;
+  /** There are cards of programs that a newer one replaced. */
+  has_past_cards: boolean;
   example: { design: LoyaltyDesign; rules: LoyaltyRules };
 }
 
@@ -136,7 +138,7 @@ export interface LoyaltyEquivalents {
   earn_product_ids: number[];
 }
 
-export type LoyaltyCardFilter = 'all' | 'in_progress' | 'with_reward' | 'owes';
+export type LoyaltyCardFilter = 'all' | 'in_progress' | 'with_reward' | 'owes' | 'past';
 
 export interface LoyaltyCard {
   id: number;
@@ -166,6 +168,8 @@ export interface LoyaltyMove {
 export interface LoyaltyCardDetail extends LoyaltyCard {
   ledger: LoyaltyMove[];
   ledger_truncated: boolean;
+  /** Rewards a correction can take back; one set aside in a bill cannot. */
+  voidable_rewards: number;
   reward_history: LoyaltyReward[];
 }
 
@@ -235,6 +239,12 @@ export class LoyaltyService {
 
   end(id: number, ends_at: string): Observable<LoyaltyProgram> {
     return this.post(`programs/${id}/end`, { ends_at });
+  }
+
+  clearEnd(id: number): Observable<LoyaltyProgram> {
+    return this.http
+      .delete<Envelope<LoyaltyProgram>>(`${this.url}/programs/${id}/end`)
+      .pipe(map(({ data }) => data));
   }
 
   candidates(id: number): Observable<LoyaltyCandidate[]> {

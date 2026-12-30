@@ -55,7 +55,7 @@ import { LoyaltyEditorStore } from './services/loyalty-editor.store';
         @if (tab() === 'configure') {
           <app-loyalty-configure />
         } @else {
-          <app-loyalty-cards [timezone]="store.timezone" />
+          <app-loyalty-cards [timezone]="store.timezone" [hasPast]="editor.hasPastCards()" />
         }
       }
     </div>

@@ -75,10 +75,9 @@ export class LoyaltyCustomersService {
     { page, limit, search = '', filter }: { page: number; limit: number; search?: string; filter: CardFilter },
     now = new Date(),
   ) {
-    const program = await this.program(actor);
-    if (!program) return { data: [], total: 0 };
+    const { current, past } = await this.programIds(actor);
     const where: Prisma.loyalty_accountsWhereInput = {
-      program_id: program.id,
+      program_id: { in: filter === 'past' ? past : current },
       status: { not: 'closed' },
       ...(filter === 'in_progress' ? { stamps_balance: { gt: 0 } } : {}),
       ...(filter === 'owes' ? { stamps_balance: { lt: 0 } } : {}),
@@ -111,17 +110,15 @@ export class LoyaltyCustomersService {
   }
 
   async detail(actor: LoyaltyActor, card_id: number, now = new Date()) {
-    const program = await this.program(actor);
-    const row =
-      program &&
-      (await this.db.loyalty_accounts.findFirst({
-        where: { id: card_id, program_id: program.id },
-        select: {
-          ...CARD,
-          ledger: { orderBy: { id: 'desc' }, take: LEDGER_ROWS, include: { store: { select: { name: true } } } },
-          rewards: { orderBy: { id: 'desc' }, take: 20, include: { used_store: { select: { name: true } } } },
-        },
-      }));
+    const { current, past } = await this.programIds(actor);
+    const row = await this.db.loyalty_accounts.findFirst({
+      where: { id: card_id, program_id: { in: [...current, ...past] } },
+      select: {
+        ...CARD,
+        ledger: { orderBy: { id: 'desc' }, take: LEDGER_ROWS, include: { store: { select: { name: true } } } },
+        rewards: { orderBy: { id: 'desc' }, take: 20, include: { used_store: { select: { name: true } } } },
+      },
+    });
     if (!row) throw new VendixHttpException(ErrorCodes.LOYALTY_CARD_NOT_FOUND);
 
     const sources = (type: string) =>
@@ -145,6 +142,10 @@ export class LoyaltyCustomersService {
       ['available', 'reserved'].includes(reward.status) && (!reward.expires_at || reward.expires_at > now);
     return {
       ...summary(row, row.rewards.filter(live).length),
+      /** Los que un ajuste puede anular: uno apartado en una cuenta ya no. */
+      voidable_rewards: row.rewards.filter(
+        (reward) => reward.source === 'cycle' && reward.status === 'available' && live(reward),
+      ).length,
       ledger: row.ledger.map((move) => ({
         id: String(move.id),
         kind: move.kind,
@@ -184,13 +185,11 @@ export class LoyaltyCustomersService {
     input: { stamps: number; reason: string; idempotency_key: string },
     now = new Date(),
   ) {
-    const program = await this.program(actor);
-    const card =
-      program &&
-      (await this.db.loyalty_accounts.findFirst({
-        where: { id: card_id, program_id: program.id },
-        select: { id: true, stamps_balance: true },
-      }));
+    const { current, past } = await this.programIds(actor);
+    const card = await this.db.loyalty_accounts.findFirst({
+      where: { id: card_id, program_id: { in: [...current, ...past] } },
+      select: { id: true, stamps_balance: true },
+    });
     if (!card) throw new VendixHttpException(ErrorCodes.LOYALTY_CARD_NOT_FOUND);
     const { balance, written } = await this.ledger.adjust(
       card.id,
@@ -212,8 +211,10 @@ export class LoyaltyCustomersService {
     return this.detail(actor, card.id, now);
   }
 
-  private async program(actor: LoyaltyActor) {
-    await this.programs.assertAvailable(actor.store_id);
-    return this.programs.joined(actor.store_id);
+  /** El programa de hoy y los que terminaron aquí, cuyos premios todavía se reclaman. */
+  private async programIds({ store_id }: LoyaltyActor): Promise<{ current: number[]; past: number[] }> {
+    await this.programs.assertAvailable(store_id);
+    const [joined, past] = await Promise.all([this.programs.joined(store_id), this.programs.past(store_id)]);
+    return { current: joined ? [joined.id] : [], past: past.map(({ id }) => id) };
   }
 }

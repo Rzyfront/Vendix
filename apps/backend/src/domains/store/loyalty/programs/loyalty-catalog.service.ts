@@ -219,7 +219,7 @@ export class LoyaltyCatalogService {
     if (!product) return null;
     const variants = product.product_variants.filter(({ id }) => variant_id == null || id === variant_id);
     const costs = variants.length
-      ? variants.map((variant) => Number(variant.cost_price ?? product.cost_price ?? 0))
+      ? variants.map((variant) => Number(variant.cost_price) || Number(product.cost_price ?? 0))
       : [Number(product.cost_price ?? 0)];
     const prices = variants.length
       ? variants.map((variant) => priceOf(product, variant))

@@ -101,6 +101,12 @@ export class LoyaltyController {
     return this.response.updated(await this.programs.end(loyaltyActor(), id, ends_at), 'Fecha de fin guardada');
   }
 
+  @Delete('programs/:id/end')
+  @Permissions(LOYALTY_MANAGE_PERMISSION)
+  async clearEnd(@Param('id', ParseIntPipe) id: number) {
+    return this.response.updated(await this.programs.clearEnd(loyaltyActor(), id), 'Fecha de fin quitada');
+  }
+
   // ── Sedes ──────────────────────────────────────────────────────────────────
 
   @Get('programs/:id/stores/available')

@@ -261,7 +261,7 @@ export class UpdateLoyaltySettingsDto {
   redeem_requires_card?: boolean;
 }
 
-export const LOYALTY_CARD_FILTERS = ['all', 'in_progress', 'with_reward', 'owes'] as const;
+export const LOYALTY_CARD_FILTERS = ['all', 'in_progress', 'with_reward', 'owes', 'past'] as const;
 
 export class LoyaltyCardsQueryDto {
   @IsInt()

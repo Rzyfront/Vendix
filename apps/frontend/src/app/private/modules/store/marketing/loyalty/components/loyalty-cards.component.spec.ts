@@ -12,7 +12,7 @@ const CARD: LoyaltyCard = {
   last_earned_at: null, enrolled_at: '2027-07-01T15:00:00Z', enrolled_store: 'La Brasa',
 };
 const DETAIL: LoyaltyCardDetail = {
-  ...CARD, ledger_truncated: false, reward_history: [],
+  ...CARD, ledger_truncated: false, voidable_rewards: 0, reward_history: [],
   ledger: [
     {
       id: '1', kind: 'purchase', stamps: 2, store: 'La Brasa', source_type: 'order', source_number: 'ORD-7',
@@ -94,9 +94,22 @@ describe('Marketing › Fidelidad · Clientes (QUI-1492)', () => {
     write(-3);
     expect(page.consequence()).toBe('La tarjeta no tiene tantos sellos para quitar.');
     expect(page.ready()).toBeFalse();
+    // Apartado en una cuenta: se ve, pero ya no se anula.
     page.detail.set({ ...DETAIL, rewards: 1 });
+    expect(page.ready()).toBeFalse();
+    page.detail.set({ ...DETAIL, rewards: 1, voidable_rewards: 1 });
     expect(page.consequence()).toContain('se anulará un premio');
     expect(page.ready()).toBeTrue();
+  });
+
+  it('las tarjetas de un programa anterior tienen su filtro solo cuando existen', async () => {
+    await mount();
+    expect(page.filters().map(({ value }) => value)).not.toContain('past');
+    fixture.componentRef.setInput('hasPast', true);
+    await fixture.whenStable();
+    expect(fixture.nativeElement.textContent).toContain('Tarjeta anterior');
+    page.choose('past');
+    expect(api.cards.calls.mostRecent().args).toEqual([1, 20, 'past', '']);
   });
 
   it('sin permiso de corregir se ve el libro, no el formulario', async () => {

@@ -123,7 +123,7 @@ const rewardsLeft = (count: number) =>
               icon="calendar-x"
               [heading]="'Termina el ' + day"
             >
-              Ese es el último día para sumar sellos. La fecha ya aparece en cada tarjeta.
+              Ese es el último día para sumar sellos. La fecha queda en las condiciones de la tarjeta.
             </app-alert-banner>
           }
         }
@@ -182,11 +182,11 @@ const rewardsLeft = (count: number) =>
                 >
                   {{ program.ends_on ? 'Cambiar fecha de fin' : 'Terminar' }}
                 </app-button>
-                @if (program.ends_on && program.status === 'active') {
+                @if (program.ends_on) {
                   <app-button
                     variant="ghost"
                     [disabled]="editor.busy()"
-                    (clicked)="editor.resume()"
+                    (clicked)="editor.clearEnd()"
                   >
                     Quitar fecha de fin
                   </app-button>
@@ -219,8 +219,8 @@ const rewardsLeft = (count: number) =>
           [error]="endError()"
         />
         <p class="text-sm text-text-secondary">
-          La fecha se anuncia en cada tarjeta. Desde el día siguiente no se suman sellos y los
-          premios ganados valen hasta su fecha.
+          La fecha queda en las condiciones de la tarjeta. Desde el día siguiente no se suman sellos
+          y los premios ganados valen hasta su fecha.
         </p>
       </div>
       <div slot="footer" class="flex justify-end gap-2">
@@ -277,7 +277,8 @@ export class LoyaltyConfigureComponent {
     const when = previous.ends_at
       ? ` terminó el ${formatStoreDate(previous.ends_at, store.timezone)}`
       : ' ya terminó';
-    return `«${previous.name}»${when}. ${rewardsLeft(previous.live_rewards)}, que valen hasta su fecha.`;
+    const where = this.editor.hasPastCards() ? ' Búscalos en Clientes › Tarjeta anterior.' : '';
+    return `«${previous.name}»${when}. ${rewardsLeft(previous.live_rewards)}, que valen hasta su fecha.${where}`;
   });
 
   openEnd(): void {
