@@ -4729,10 +4729,14 @@ describe('D.2 — cancelación de una línea prepared ya consumida', () => {
       where: { order_item_id: itemId, quantity_change: { lt: 0 } },
     }));
     expect(stock.updateStock).toHaveBeenCalledTimes(3);
-    expect(tx.inventory_cost_layers.create).toHaveBeenCalledTimes(3);
+    // QUI-1419: lo que salió con costo repone su capa y su promedio en `updateStock`; lo que
+    // salió sin costo guardado deja una capa a $0 (costo desconocido).
+    expect(stock.updateStock.mock.calls.map(([p]) => [p.product_id, p.movement_unit_cost, p.restores_cost]))
+      .toEqual([[701, 7, true], [702, 5, true], [703, undefined, undefined]]);
+    expect(tx.inventory_cost_layers.create).toHaveBeenCalledTimes(1);
     expect(tx.inventory_cost_layers.create).toHaveBeenCalledWith({ data: expect.objectContaining({
-      organization_id: 2, product_id: 702, product_variant_id: 91,
-      location_id: 82, quantity_remaining: 3, unit_cost: new Prisma.Decimal(5),
+      organization_id: 2, product_id: 703, product_variant_id: null,
+      location_id: 81, quantity_remaining: 1, unit_cost: new Prisma.Decimal(0),
     }) });
     expect(stock.updateStock.mock.calls.map(([p]) => [p.product_id, p.variant_id, p.location_id, p.quantity_change]))
       .toEqual([[701, undefined, 81, 2], [702, 91, 82, 3], [703, undefined, 81, 1]]);

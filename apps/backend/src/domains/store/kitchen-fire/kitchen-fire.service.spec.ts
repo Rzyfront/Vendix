@@ -116,9 +116,9 @@ describe('KitchenFireService.cancelTicket — stock disposition by KDS stage', (
     );
     expect(stock.updateStock).toHaveBeenCalledWith(expect.objectContaining({
       product_id: 400, quantity_change: 2, movement_type: 'return',
-      allow_negative: true,
+      allow_negative: true, movement_unit_cost: 5, restores_cost: true,
     }), tx);
-    expect(tx.inventory_cost_layers.create).toHaveBeenCalledTimes(1);
+    expect(tx.inventory_cost_layers.create).not.toHaveBeenCalled();
     expect(accounting.onPreparedDishDisposition).toHaveBeenCalledWith(expect.objectContaining({
       disposition: 'reuse', total_cost: 10,
     }));
