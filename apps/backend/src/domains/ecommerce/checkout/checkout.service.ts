@@ -2195,11 +2195,13 @@ export class CheckoutService {
       return await this.couponsService.validate(dto, { loyalty });
     } catch (error) {
       if (
-        unknownBuyer &&
         error instanceof VendixHttpException &&
         error.errorCode === ErrorCodes.LOYALTY_REWARD_OTHER_CUSTOMER.code
       ) {
-        throw new VendixHttpException(ErrorCodes.LOYALTY_REWARD_SIGN_IN);
+        // El mensaje original le habla al cajero; aquí lo lee quien compra.
+        throw new VendixHttpException(
+          unknownBuyer ? ErrorCodes.LOYALTY_REWARD_SIGN_IN : ErrorCodes.LOYALTY_REWARD_NOT_YOURS,
+        );
       }
       throw error;
     }
@@ -3877,8 +3879,14 @@ export class CheckoutService {
     // (solo si subió archivo — sin `receipt_s3_key` no hay qué re-leer).
     // pending_shipping_assignment: sin payment_method_id no hay pago que
     // registrar — la tienda cobra por fuera del sistema tras acordar envío.
+    // QUI-1492 — un premio dejó el pedido en $0: Wompi y Addi no cobran $0, así que no
+    // nace un pago que nadie podría terminar (el de Addi, al vencer, cancelaría el pedido).
+    const nothing_to_pay = discountResult.coupon?.reward_code != null && grand_total <= 0;
+    const skips_gateway =
+      nothing_to_pay &&
+      ['wompi', 'addi'].includes(payment_method?.system_payment_method?.type ?? '');
     let created_payment: { id: number } | null = null;
-    if (!dto.pending_shipping_assignment) {
+    if (!dto.pending_shipping_assignment && !skips_gateway) {
       created_payment = await this.prisma.payments.create({
         data: {
           order_id: order.id,
@@ -4000,7 +4008,10 @@ export class CheckoutService {
 
     // QUI-1406: with Addi the cart waits for the approval, so a customer who is not
     // approved can pay another way (`AddiPaymentsService` empties it).
-    if (!is_guest && payment_method?.system_payment_method?.type !== 'addi') {
+    if (
+      !is_guest &&
+      (skips_gateway || payment_method?.system_payment_method?.type !== 'addi')
+    ) {
       // QUI-628: stamp the cart as converted BEFORE clearCart so the cart row
       // preserves the conversion link. clearCart wipes the items + subtotal
       // but leaves the cart row, so converted_order_id survives.
@@ -4039,6 +4050,8 @@ export class CheckoutService {
       coupon_discount: discountResult.coupon_discount,
       shipping_cost,
       state: order.state,
+      // QUI-1492 — la tienda en línea confirma el pedido sin abrir la pasarela.
+      nothing_to_pay,
       // QUI-728 — ancla para que el comprador pueda releer su comprobante
       // mediante `GET /ecommerce/payments/:paymentId/receipt-url`. Solo se
       // devuelve cuando el comprador efectivamente subió un archivo; sin

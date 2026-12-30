@@ -1384,6 +1384,54 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
       expect(await letItExpire(normal.order_id)).toBe('cancelled');
     });
 
+    /** Otro medio de pago de la tienda; el de siempre es efectivo. */
+    const newMethod = async (shop: Shop, type: 'wompi' | 'addi') => {
+      const system = await db.system_payment_methods.create({
+        data: {
+          name: `${type}-${run}-${++next}`, display_name: type, type, provider: type, processing_mode: 'ONLINE',
+        },
+      });
+      const method = await db.store_payment_methods.create({
+        data: { store_id: shop.store_id, system_payment_method_id: system.id, state: 'enabled' },
+      });
+      return { payment_method_id: method.id };
+    };
+
+    it.each(['wompi', 'addi'] as const)(
+      '%s: si el premio deja el pedido en $0 no queda un cobro por hacer, y la tienda lo cierra sin cobrar',
+      async (type) => {
+        const w = await newWorld();
+        const extra = await newMethod(w.shop, type);
+        const { id, code } = await newCode(w);
+        const free = await buy(w, [{ item: w.burger }], code, { extra });
+        expect(free).toMatchObject({ total: 0, nothing_to_pay: true });
+        expect(await db.payments.count({ where: { order_id: free.order_id } })).toBe(0);
+        expect(await letItExpire(free.order_id)).toBe('pending_payment');
+
+        await as(w.shop, () => orderFlow.fastTrackOrder(free.order_id, {} as any));
+        const order = await saved(free.order_id);
+        expect([order.state, order.total, order.coupon_uses.length]).toEqual(['finished', 0, 1]);
+        expect(await rewardOf(id)).toMatchObject({ status: 'used', order_id: free.order_id });
+        expect((await db.coupons.findFirstOrThrow({ where: { loyalty_reward_id: id } })).current_uses).toBe(1);
+      },
+    );
+
+    it.each(['wompi', 'addi'] as const)(
+      '%s: con saldo, o en $0 por un cupón normal, el cobro nace como siempre',
+      async (type) => {
+        const w = await newWorld();
+        const extra = await newMethod(w.shop, type);
+        const { code } = await newCode(w);
+        const owed = await buy(w, [{ item: w.burger }, { item: w.lemonade }], code, { extra });
+        const normal = await buy(w, [{ item: w.burger }], (await newCoupon(w, 100)).code, { extra });
+        for (const [order, amount] of [[owed, 8_000], [normal, 0]] as const) {
+          expect(order).toMatchObject({ total: amount, nothing_to_pay: false });
+          const [payment, ...others] = await db.payments.findMany({ where: { order_id: order.order_id } });
+          expect([Number(payment.amount), payment.state, others.length]).toEqual([amount, 'pending', 0]);
+        }
+      },
+    );
+
     describe('si el pedido no se pudo terminar, el premio vuelve', () => {
       const givenBack = async (w: World, id: number) => {
         const order = await db.orders.findFirstOrThrow({ where: { store_id: w.shop.store_id } });
@@ -1431,7 +1479,7 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
       const buyer = await newCustomer('Luis');
       expect(await quote(w, [{ item: w.burger }], code, { buyer })).toMatchObject({ valid: false, discount_amount: 0 });
       for (const channel of CHANNELS) {
-        expect(await codeOf(buy(w, [{ item: w.burger }], code, { channel, buyer }))).toBe('LOYALTY_REWARD_OTHER_CUSTOMER');
+        expect(await codeOf(buy(w, [{ item: w.burger }], code, { channel, buyer }))).toBe('LOYALTY_REWARD_NOT_YOURS');
       }
       expect(await leftIn(w)).toEqual([0, 0, 0]);
       expect((await rewardOf(id)).status).toBe('available');

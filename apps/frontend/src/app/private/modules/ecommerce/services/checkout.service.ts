@@ -196,6 +196,8 @@ export interface CheckoutResponse {
   total: number;
   state: string;
   message: string;
+  /** QUI-1492: un premio dejó el pedido en $0; se confirma sin abrir la pasarela. */
+  nothing_to_pay?: boolean;
   public_order_token?: string | null;
   invoice_data_token?: string | null;
   invoice_id?: number | null;

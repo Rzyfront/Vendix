@@ -801,6 +801,8 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
     'Este premio ya no vale: se devolvió la compra con la que se ganó.',
   LOYALTY_REWARD_OTHER_CUSTOMER:
     'Este premio es de otro cliente. Elige en la venta al dueño de la tarjeta.',
+  LOYALTY_REWARD_NOT_YOURS:
+    'Este premio es de otra persona. Solo puede usarlo el dueño de la tarjeta.',
   LOYALTY_REWARD_SIGN_IN:
     'Entra con tu cuenta, o muestra tu tarjeta una vez en la caja, para usar tus premios en línea.',
   LOYALTY_REWARD_SAME_SALE:
