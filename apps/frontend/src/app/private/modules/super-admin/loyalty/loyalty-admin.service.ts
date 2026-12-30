@@ -23,7 +23,34 @@ export interface LoyaltyStore {
   allowed: boolean;
 }
 
-/** QUI-1492 · Switches of the loyalty card: the main one and the one of each store. */
+/** A Google Wallet issuer account. The key goes in and never comes back. */
+export interface LoyaltyIssuer {
+  id: number;
+  label: string;
+  issuer_id: string | null;
+  service_account_email: string | null;
+  status: 'draft' | 'testing' | 'active' | 'disabled' | 'revoked';
+  /** `YYYY-MM-DD`, when Google gave the key an end date. */
+  expires_on: string | null;
+  days_left: number | null;
+  last_check_at: string | null;
+  last_error: string | null;
+  /** Empty: the one Vendix uses for organizations without their own. */
+  organization: { id: number; name: string } | null;
+}
+
+export interface LoyaltyIssuerInput {
+  label: string;
+  expires_on: string | null;
+  /** Text of the JSON file that Google gives. */
+  service_account_secret?: string;
+  /** On edit, only to correct it. */
+  issuer_id?: string;
+  /** Only on create. */
+  organization_id?: number | null;
+}
+
+/** QUI-1492 · Switches of the loyalty card and the Google Wallet issuers. */
 @Injectable({ providedIn: 'root' })
 export class LoyaltyAdminService {
   private readonly http = inject(HttpClient);
@@ -49,5 +76,28 @@ export class LoyaltyAdminService {
 
   setAllowed(store_id: number, allowed: boolean): Observable<unknown> {
     return this.http.patch(`${this.url}/stores/${store_id}`, { allowed });
+  }
+
+  issuers(): Observable<LoyaltyIssuer[]> {
+    return this.http
+      .get<{ data: LoyaltyIssuer[] }>(`${this.url}/issuers`)
+      .pipe(map(({ data }) => data));
+  }
+
+  saveIssuer(id: number | null, input: LoyaltyIssuerInput): Observable<unknown> {
+    return id === null
+      ? this.http.post(`${this.url}/issuers`, input)
+      : this.http.patch(`${this.url}/issuers/${id}`, input);
+  }
+
+  /** `signature`: only the key was tested; `connection`: Google also answered. */
+  testIssuer(id: number): Observable<'signature' | 'connection'> {
+    return this.http
+      .post<{ data: { scope: 'signature' | 'connection' } }>(`${this.url}/issuers/${id}/test`, {})
+      .pipe(map(({ data }) => data.scope));
+  }
+
+  turnIssuer(id: number, on: boolean): Observable<unknown> {
+    return this.http.post(`${this.url}/issuers/${id}/${on ? 'activate' : 'deactivate'}`, {});
   }
 }

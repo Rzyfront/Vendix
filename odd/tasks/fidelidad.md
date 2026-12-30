@@ -23,6 +23,17 @@
 - Cada tienda solo lee lo suyo; un programa compartido lo leen las sedes activas en él.
 - Los enlaces y teléfonos se guardan cifrados con `LOYALTY_ENCRYPTION_KEY`, una clave propia.
 
+**Emisores y pases** (`loyalty/passes/`)
+- Un emisor es la cuenta de Google con que se guardan las tarjetas: uno de Vendix y, si una organización tiene la suya, manda la de ella (`IssuerResolver`). Sin emisor activo no hay botón y la tarjeta se abre por enlace.
+- La clave entra una vez y se guarda cifrada. No vuelve en respuestas, auditoría, registros ni avisos; de un error desconocido solo se guarda su tipo (`safeReason`).
+- `loyalty-pass-sync` es una cola en la base, no en Redis: toma pases con `synced_version < content_version` cada minuto, solo de emisores activos. Una falla espera 1, 5, 30, 120 y 360 minutos y nunca se abandona.
+- Si Google rechaza la clave, el emisor queda `revoked` y sus pases esperan. Las ventas, los sellos y la tarjeta por enlace no pasan por ahí. Con clave nueva y activándolo, se pone al día.
+- Cada mañana se prueba la clave y se avisa a 60, 30, 15, 7 y 1 días, y al vencer.
+- Un aviso sale una sola vez por ticket, correo y Telegram, aunque la revisión sea diaria. Si el problema dura más de 90 días, se repite. En el bot sigue abierto hasta que alguien lo cierre o cierre su ticket: no se da por resuelto por silencio (`ONCE_INCIDENT_SOURCES`). Los de la prueba diaria y los de tarjetas atascadas también se cierran cuando la revisión de la mañana ve que ya pasaron; si vuelven, salen ticket, correo y Telegram nuevos.
+- El ID del emisor se puede corregir mientras no tenga tarjetas guardadas. Uno activo no acepta una fecha ya vencida.
+- Una billetera se conecta implementando `PassPlatform` y agregándola a `PASS_PLATFORMS`. Hoy la lista está vacía y la cola no consulta la base.
+- Para agregar Apple después: el emisor de Vendix no firma para tiendas sin `multi_brand_approved`, y marcarlo pide nota y deja auditoría; el de una organización pide marcar que hay contrato de proveedor firmado (falta esa columna). Hoy no se puede crear, activar ni usar uno de Apple.
+
 **Sellos** (`loyalty/rules/`, sin base de datos; `LoyaltyLedgerService`, único que escribe en el libro)
 - No se suma «por evento»: se mira la venta, se calcula cuántos sellos le corresponden hoy y se escribe la diferencia. Repetirlo o cambiar el orden da lo mismo.
 - La venta se lee con la tarjeta ya bloqueada. Orden de los bloqueos: orden → tarjeta → premio → saldo.
@@ -51,11 +62,16 @@
 - [ ] T3b Avisos de venta, barrido y vencimientos que despiertan el cálculo (`fidelidad-sellos`)
 - [ ] T4 Tarjeta del cliente y caja
 - [ ] T5 Premios
-- [ ] T6 Google Wallet, avisos y campañas
+- [x] T6a Emisores, cola de pases y vigilancia de vencimiento (`fidelidad-emisores`)
+- [ ] T6b Google Wallet, avisos y campañas
 
 ## Log
 - 2026-12-29 · T1. Módulo `store/loyalty`, pantalla de superadministrador en Sistema › Tarjeta de fidelidad y 12 migraciones. Las columnas nuevas de cupones y campañas no salen en las respuestas de hoy: quien las necesite debe pedirlas.
 - 2026-12-29 · Sin Apple Wallet no se crean las tablas de sus dispositivos; los datos del emisor quedan listos para agregarlo.
+- 2026-12-29 · T6a. Sin migraciones. Las claves de Google no traen fecha en el archivo: si se les puso una, se escribe en la pantalla. `fidelidad-google` debe implementar `PassPlatform` (respetando `signal`) y lanzar `PassIssuerRevokedError` cuando Google rechace la clave.
+- 2026-12-29 · T6a, corrección 1. Telegram repetía el aviso cada día y daba por resuelto lo que seguía mal; además tapaba la fecha. Probado con el bot real durante 75 días simulados.
+- 2026-12-29 · T6a, corrección 2. Una falla larga abría ticket y correo cada 7 días, y una que volvía no avisaba por Telegram (`PlatformIncidentService.recover`). Un emisor «Probado» que falla vuelve a «Sin probar», y corregir el ID de uno activo borra el error anterior.
+
 - 2026-12-29 · T3a. Nada llama todavía a `LoyaltyLedgerService`: `fidelidad-sellos` lo conecta. Métodos: `evaluate(venta)`, `welcome(tarjeta)` y `expire(tarjeta)`.
 - 2026-12-29 · `payments.customer_id` casi nunca se guarda: quién estaba al pagar sale de `order_events` (`customer_changed`).
 - 2026-12-29 · El premio en saldo a favor nace `available`; `fidelidad-saldo` lo acredita y lo pasa a `credited`.
