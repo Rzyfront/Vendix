@@ -84,7 +84,7 @@ const STATE_LABELS: Record<string, string> = {
               </app-button>
               <app-button
                 variant="outline"
-                [disabled]="!isActive()"
+                [disabled]="!canReward()"
                 (clicked)="open.set('reward')"
               >
                 <app-icon slot="icon" name="gift" [size]="16"></app-icon>
@@ -92,7 +92,7 @@ const STATE_LABELS: Record<string, string> = {
               </app-button>
             }
           </div>
-          @if (subscription() && !isActive()) {
+          @if (subscription() && !canReward()) {
             <p class="text-xs text-text-secondary">
               Las recompensas son solo para tiendas con suscripción activa.
             </p>
@@ -173,6 +173,10 @@ export class TenantSubscriptionComponent {
     const sub = this.subscription();
     return sub?.state === 'active' && sub.plan !== null;
   });
+  /** El servidor exige lo mismo: activa y con un plan ya pagado. */
+  protected readonly canReward = computed(
+    () => this.isActive() && !!this.subscription()?.paid_plan_id,
+  );
   protected readonly stateLabel = computed(() => {
     const state = this.subscription()?.state ?? '';
     return STATE_LABELS[state] ?? state;

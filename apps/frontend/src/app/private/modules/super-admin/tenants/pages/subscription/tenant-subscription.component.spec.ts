@@ -35,6 +35,7 @@ describe('TenantSubscriptionComponent (QUI-1531)', () => {
   const active = {
     state: 'active',
     plan: { id: 2, code: 'basic', name: 'Básico' },
+    paid_plan_id: 2,
     started_at: null,
     trial_ends_at: null,
     current_period_end: null,
@@ -102,6 +103,10 @@ describe('TenantSubscriptionComponent (QUI-1531)', () => {
     expect(text()).toContain('Suspendida');
     expect(button('Dar recompensa')?.disabled).toBeTrue();
     expect(text()).toContain('solo para tiendas con suscripción activa');
+
+    TestBed.resetTestingModule();
+    create({ ...active, paid_plan_id: null });
+    expect(button('Dar recompensa')?.disabled).toBeTrue();
   });
 
   it('sells to a store that has none, and offers nothing in an organization', () => {

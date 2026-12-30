@@ -159,6 +159,45 @@ describe('RewardsService (QUI-1531)', () => {
     expect(t.entitlements.invalidate).toHaveBeenCalledWith(5);
   });
 
+  it('con el periodo ya vencido, la cancelación programada también espera el nuevo final', async () => {
+    const past = plus(NOW, -2);
+    const t = setup({
+      current_period_end: past,
+      next_billing_at: past,
+      scheduled_cancel_at: past,
+    });
+    await t.grant({ kind: 'plan_days', days: 15 });
+    expect(t.prisma.store_subscriptions.update.mock.calls[0][0].data).toMatchObject({
+      current_period_end: plus(NOW, 15),
+      next_billing_at: plus(NOW, 15),
+      scheduled_cancel_at: plus(NOW, 15),
+    });
+  });
+
+  it('el aviso dice hasta cuándo dura', async () => {
+    const t = setup();
+    await t.grant({ kind: 'plan_upgrade', plan_id: 4, days: 30 });
+    expect(t.notices.send.mock.calls[0][0].summary).toBe(
+      '30 días del plan Turbo (hasta el 29 de enero de 2027)',
+    );
+  });
+
+  it('no espera sin límite a los avisos: la recompensa ya está dada', async () => {
+    const t = setup();
+    let finish: (result: any) => void = () => undefined;
+    t.notices.send.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    const answer = t.grant({ kind: 'plan_days', days: 15 });
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect((await answer).store_email_status).toBe('pending');
+
+    finish({ admin_email_status: 'sent', store_email_status: 'sent', whatsapp_status: 'off' });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(t.prisma.store_subscription_rewards.update).toHaveBeenCalledWith({
+      where: { id: 1 },
+      data: expect.objectContaining({ store_email_status: 'sent' }),
+    });
+  });
+
   it('no da días si hay una factura por pagar o el plan no vence', async () => {
     const t = setup({}, 1);
     await expect(t.grant({ kind: 'plan_days', days: 15 })).rejects.toMatchObject({

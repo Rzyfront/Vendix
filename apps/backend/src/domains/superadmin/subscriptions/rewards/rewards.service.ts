@@ -21,6 +21,13 @@ import {
 
 const DAY_MS = 86_400_000;
 const STORES_LIMIT = 20;
+/** The answer waits this long for the notices; they go on by themselves. */
+const NOTICES_WAIT_MS = 5_000;
+/** "29 de enero de 2027", as the store reads it. */
+const longDate = new Intl.DateTimeFormat('es-CO', {
+  dateStyle: 'long',
+  timeZone: 'America/Bogota',
+});
 const addDays = (date: Date, days: number) =>
   new Date(date.getTime() + days * DAY_MS);
 
@@ -236,7 +243,12 @@ export class RewardsService {
         this.resolver.invalidate(dto.store_id),
         this.entitlements.invalidate(dto.store_id),
       ]);
-      Object.assign(row, await this.notify(row));
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<object>((resolve) => {
+        timer = setTimeout(() => resolve({}), NOTICES_WAIT_MS);
+      });
+      Object.assign(row, await Promise.race([this.notify(row), late]));
+      clearTimeout(timer);
     }
     return (await this.toViews([row]))[0];
   }
@@ -248,7 +260,9 @@ export class RewardsService {
         id: row.id,
         store_id: row.store_id,
         store_name: row.store.name,
-        summary: row.summary,
+        summary: row.valid_until
+          ? `${row.summary} (hasta el ${longDate.format(row.valid_until)})`
+          : row.summary,
         reason: row.reason,
       });
       await this.prisma.store_subscription_rewards.update({
@@ -313,7 +327,9 @@ export class RewardsService {
       new Date(Math.max(now.getTime(), sub.current_period_end!.getTime())),
       days,
     );
-    const later = (date: Date | null) => (date ? addDays(date, days) : date);
+    // As much as the end moved: more than `days` if the period was already over.
+    const moved = end.getTime() - sub.current_period_end!.getTime();
+    const later = (date: Date | null) => (date ? new Date(date.getTime() + moved) : date);
     const billing = later(sub.next_billing_at);
     await tx.store_subscriptions.update({
       where: { id: sub.id },
