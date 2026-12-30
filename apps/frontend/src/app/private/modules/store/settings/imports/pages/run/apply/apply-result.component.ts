@@ -480,7 +480,8 @@ export class ApplyResultComponent {
     if (!split) return null;
     return {
       label: this.reviewCopy.part(split.part, split.total),
-      sibling: split.siblings.find((sibling) => sibling.part !== split.part) ?? null,
+      // With several, the progress of all of them takes to each one.
+      sibling: split.periods ? null : (split.siblings.find((sibling) => sibling.part !== split.part) ?? null),
     };
   });
   /** Part 1 ended and part 2 still has everything to load: it is what comes next (§14.3). */

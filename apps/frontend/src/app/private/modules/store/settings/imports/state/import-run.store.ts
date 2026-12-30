@@ -4,6 +4,9 @@ import { type Observable, Subscription, firstValueFrom } from 'rxjs';
 
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import {
+  IMPORT_ARCHIVE_MAX_BYTES,
+  IMPORT_ARCHIVE_MAX_WORKBOOK_BYTES,
+  IMPORT_ENABLED_SCOPE,
   IMPORT_LIMITS,
   IMPORT_SCOPE_REJECTIONS,
   importFormatEnabled,
@@ -13,6 +16,7 @@ import {
 import {
   type ImportAiRange,
   type ImportFormatClass,
+  type ImportLargeMode,
   type ImportProgressEvent,
   type ImportRunView,
   type ImportSourceView,
@@ -25,6 +29,7 @@ import {
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { IMPORT_FILE_ERROR_COPY, IMPORT_UPLOAD_COPY, IMPORT_COMMON_COPY } from '../constants/copy/common';
 import { IMPORT_AI_COPY } from '../constants/copy/analyze';
+import { IMPORT_LARGE_COPY } from '../constants/copy/large-files';
 import { IMPORT_REVIEW_COPY } from '../constants/copy/review';
 import { IMPORTS_BASE_ROUTE, isValidImportReturn } from '../constants/import-return';
 import { AnalyzeApi, type ImportAiAnswerResult, type ImportAiReadAnswer } from '../services/analyze.api';
@@ -89,7 +94,13 @@ const FORMAT_BY_EXTENSION: Readonly<Record<string, ImportFormatClass>> = {
 export const importFormatOf = (name: string): ImportFormatClass | null =>
   FORMAT_BY_EXTENSION[importFileExtension(name)] ?? null;
 
-const maxBytesOf = (format: ImportFormatClass): number => {
+/** With the big migrations on, a table can be far bigger: the server says what can be done with it (u6-12). */
+const LARGE_EXTENSIONS: readonly string[] = ['csv', 'tsv', 'txt', 'xlsx'];
+
+const maxBytesOf = (format: ImportFormatClass, extension: string): number => {
+  if (IMPORT_ENABLED_SCOPE.large_files && LARGE_EXTENSIONS.includes(extension)) {
+    return extension === 'xlsx' ? IMPORT_ARCHIVE_MAX_WORKBOOK_BYTES : IMPORT_ARCHIVE_MAX_BYTES;
+  }
   const table = IMPORT_LIMITS.maxBytesByFormat as Readonly<Record<string, number>>;
   return table[format] ?? IMPORT_LIMITS.maxBytesByFormat.sheet;
 };
@@ -183,7 +194,7 @@ export class ImportRunStore {
   private readonly progressSig = signal<ImportProgressEvent | null>(null);
   private readonly connectionLostSig = signal(false);
   private readonly autoStartingSig = signal(false);
-  private readonly busySig = signal<'create' | 'analyze' | 'split' | 'ai' | 'discard' | 'hint' | null>(null);
+  private readonly busySig = signal<'create' | 'analyze' | 'split' | ImportLargeMode | 'resume' | 'ai' | 'discard' | 'hint' | null>(null);
   private readonly entrySig = signal<{
     context: ImportTargetKey | null;
     movement: MovementKind | null;
@@ -510,6 +521,40 @@ export class ImportRunStore {
     }
   }
 
+  /** «Guardar todo para consulta» or «Cargar los asientos por periodos», for a file over the reading cap (u6-12). */
+  async chooseLarge(mode: ImportLargeMode): Promise<void> {
+    const view = this.viewSig();
+    if (!view || view.split) return;
+    await this.sendLarge(mode, this.api.chooseLarge(view.public_id, mode, view.revision), IMPORT_LARGE_COPY.chooseError);
+  }
+
+  /** «Continuar» with the parts that are left (u6-12). */
+  async resumePeriods(): Promise<void> {
+    const view = this.viewSig();
+    if (!view?.split?.periods) return;
+    await this.sendLarge('resume', this.api.resumePeriods(view.public_id), IMPORT_LARGE_COPY.resumeError);
+  }
+
+  private async sendLarge(busy: ImportLargeMode | 'resume', request: Observable<unknown>, failed: string): Promise<void> {
+    if (this.busySig()) return;
+    const visit = this.visit;
+    this.busySig.set(busy);
+    try {
+      await firstValueFrom(request);
+      if (visit !== this.visit) return;
+      this.progressSig.set(null);
+      this.filesSig.set([]);
+      await this.refresh();
+    } catch (error) {
+      if (visit !== this.visit) return;
+      await this.refresh();
+      const { devMessage } = parseApiError(error);
+      this.toast.error((error as { status?: number })?.status === 409 && devMessage ? devMessage : failed);
+    } finally {
+      this.busySig.set(null);
+    }
+  }
+
   /** «Descartar» another open import that keeps this one from being analyzed. */
   async discardOther(publicId: string): Promise<boolean> {
     try {
@@ -686,6 +731,8 @@ export class ImportRunStore {
       stored.reduce((sum, source) => sum + (source.size ?? 0), 0) +
       liveLocal.reduce((sum, file) => sum + file.size, 0);
     const added: ImportLocalFile[] = [];
+    // One big file goes alone in its import, whatever it weighs.
+    const maxBytesPerRun = IMPORT_ENABLED_SCOPE.large_files ? IMPORT_ARCHIVE_MAX_BYTES : IMPORT_LIMITS.maxBytesPerRun;
 
     for (const file of files) {
       const format = importFormatOf(file.name);
@@ -693,11 +740,11 @@ export class ImportRunStore {
       let error: string | null = null;
       if (!format || !importFormatEnabled(extension)) error = importFormatOffMessage(extension);
       else if (file.size === 0) error = IMPORT_FILE_ERROR_COPY.empty;
-      else if (file.size > maxBytesOf(format)) error = IMPORT_FILE_ERROR_COPY.tooBig(megabytes(maxBytesOf(format)));
+      else if (file.size > maxBytesOf(format, extension)) error = IMPORT_FILE_ERROR_COPY.tooBig(megabytes(maxBytesOf(format, extension)));
       else if (count >= IMPORT_LIMITS.maxFilesPerRun)
         error = IMPORT_FILE_ERROR_COPY.tooMany(IMPORT_LIMITS.maxFilesPerRun);
-      else if (bytes + file.size > IMPORT_LIMITS.maxBytesPerRun)
-        error = IMPORT_FILE_ERROR_COPY.runTooBig(megabytes(IMPORT_LIMITS.maxBytesPerRun));
+      else if (bytes + file.size > maxBytesPerRun)
+        error = IMPORT_FILE_ERROR_COPY.runTooBig(megabytes(maxBytesPerRun));
 
       const entry: ImportLocalFile = {
         id: this.nextFileId++,

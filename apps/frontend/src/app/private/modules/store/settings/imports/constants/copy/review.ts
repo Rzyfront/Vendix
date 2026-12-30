@@ -522,8 +522,8 @@ export const IMPORT_REVIEW_COPY = {
   splitError: 'No pudimos dividir el archivo; intenta de nuevo',
   part: (part: number, total: number): string => `Parte ${part} de ${total}`,
   siblingPart: (part: number, n: number): string => `Ir a la parte ${part} (importación #${n})`,
-  partOrder: 'Carga primero la parte 1: esta parte usa registros que se crean allí',
-  goToPart1: 'Ir a la parte 1',
+  partOrder: (part: number): string => `Carga primero la parte ${part}: esta parte usa registros que se crean allí`,
+  goToPart: (part: number): string => `Ir a la parte ${part}`,
 
   // Electronic documents
   received: {
@@ -1019,6 +1019,8 @@ export function importDecisionText(
       return { title: `¿Quitamos la unidad de «${where.column}»?`, name: `Unidad de «${where.column}»` };
     case 'row_limit': {
       const reason = detail(decision, 'reason');
+      // Too big for one import, and not asked to divide in 2 (u6-12).
+      if (reason && Array.isArray(decision.details?.['large_options'])) return { title: reason, name: 'Archivo muy grande' };
       return { title: `No pudimos dividir tu archivo${reason ? `: ${reason}` : ''}`, name: 'Máximo de filas' };
     }
     case 'staging_capacity':

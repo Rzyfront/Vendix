@@ -5,6 +5,7 @@ import { Observable, filter, from, map, switchMap } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import { IMPORT_LIMITS } from '../../../../../../shared/constants/import-decisions';
 import type {
+  ImportLargeMode,
   ImportRunStatus,
   ImportRunView,
   ImportTargetKey,
@@ -133,6 +134,20 @@ export class ImportRunApi {
   split(publicId: string): Observable<{ public_id: string }> {
     return this.http
       .post<ApiEnvelope<{ public_id: string }>>(`${this.base}/${encodeURIComponent(publicId)}/split`, {})
+      .pipe(map((res) => res.data));
+  }
+
+  /** What to do with a file over the reading cap: its analysis goes on with the answer (u6-12). */
+  chooseLarge(publicId: string, mode: ImportLargeMode, revision: number): Observable<{ public_id: string; status: ImportRunStatus }> {
+    return this.http
+      .post<ApiEnvelope<{ public_id: string; status: ImportRunStatus }>>(`${this.base}/${encodeURIComponent(publicId)}/large`, { mode, revision })
+      .pipe(map((res) => res.data));
+  }
+
+  /** «Continuar» with the parts of a file shared out by periods; the loaded ones are never read again (u6-12). */
+  resumePeriods(publicId: string): Observable<{ public_id: string; part: number }> {
+    return this.http
+      .post<ApiEnvelope<{ public_id: string; part: number }>>(`${this.base}/${encodeURIComponent(publicId)}/periods/continue`, {})
       .pipe(map((res) => res.data));
   }
 

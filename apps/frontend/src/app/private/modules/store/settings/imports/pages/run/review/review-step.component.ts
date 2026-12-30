@@ -37,6 +37,7 @@ import {
   type ImportAiBatchReason,
   type ImportDecisionView,
   type ImportRowChoice,
+  type ImportLargeMode,
   type ImportRunActionId,
   type ImportSourceView,
   type ImportTargetKey,
@@ -128,6 +129,7 @@ import type {
 import type { ImportPagesOfSource } from '../../../services/import-run.api';
 import { canDiscardImport, importInLoadOrder } from '../../../state/import-run-screen';
 import { ImportRunStore, importRowLimited } from '../../../state/import-run.store';
+import { ImportLargeFileOptionsComponent } from '../../new-import/large-file-options.component';
 import { importAiOn } from '../analyze/analyze-ai-model';
 import { ImportBulkValueModalComponent } from './bulk-value-modal.component';
 import {
@@ -193,6 +195,8 @@ interface ActionCard {
   kind: ImportDecisionView['kind'];
   /** File that is corrected or reduced. */
   source_id: number | null;
+  /** What can be done with a file over the reading cap (u6-12). */
+  large: readonly ImportLargeMode[];
   runs: { public_id: string; number: number; rows: number }[];
 }
 
@@ -259,6 +263,7 @@ interface RereadAsk {
     ImportDecisionCardComponent,
     ImportDocumentHeaderComponent,
     ImportFilesPanelComponent,
+    ImportLargeFileOptionsComponent,
     ImportFilterPillsComponent,
     ImportManualEntryComponent,
     ImportPagePhotoComponent,
@@ -364,17 +369,17 @@ interface RereadAsk {
           </app-alert-banner>
         </div>
       }
-      @if (blockedByPart()) {
+      @if (blockedByPart(); as before) {
         <div tabindex="-1" class="focus:outline-none" data-pending="split">
           <app-alert-banner tone="token" variant="info" icon="layers">
-            {{ copy.partOrder }}
+            {{ copy.partOrder(before) }}
             @if (part()?.sibling; as sibling) {
               <div bannerActions class="mt-2">
                 <a
                   class="text-xs font-semibold underline underline-offset-2"
                   [routerLink]="[importsRoute, sibling.public_id]"
                   [queryParams]="returnParams()"
-                  >{{ copy.goToPart1 }}</a
+                  >{{ copy.goToPart(before) }}</a
                 >
               </div>
             }
@@ -624,6 +629,9 @@ interface RereadAsk {
                       </a>
                     }
                     @if (card.kind === 'row_limit' && !review.readOnly()) {
+                      @if (card.large.length > 0) {
+                        <app-import-large-file-options [options]="card.large" />
+                      }
                       <div class="flex flex-wrap gap-2">
                         @if (card.source_id !== null) {
                           <app-button variant="outline" size="sm" (clicked)="files()?.pickCorrected(card.source_id)">
@@ -1540,10 +1548,11 @@ export class ReviewStepComponent {
     if (!split) return null;
     return {
       label: this.copy.part(split.part, split.total),
-      sibling: split.siblings.find((sibling) => sibling.part !== split.part) ?? null,
+      // Of several, the one before; the progress of all of them opens the rest.
+      sibling: split.siblings.find((sibling) => (split.periods ? sibling.part === split.blocked_by_part : sibling.part !== split.part)) ?? null,
     };
   });
-  readonly blockedByPart = computed(() => !!this.review.view()?.split?.blocked_by_part);
+  readonly blockedByPart = computed(() => this.review.view()?.split?.blocked_by_part ?? null);
   /** The list the person came from goes with them to the other import. */
   readonly returnParams = computed(() => ({ return: this.run.returnTo() ?? undefined }));
 
@@ -1625,6 +1634,7 @@ export class ReviewStepComponent {
         id: decision.id,
         title: this.textOf(decision).title,
         kind: decision.kind,
+        large: decision.kind === 'row_limit' ? (this.rowLimits()[0]?.row_limit?.large_options ?? []) : [],
         source_id: this.rowLimits()[0]?.source_id ?? this.review.view()?.sources[0]?.source_id ?? null,
         runs: Array.isArray(decision.details?.['runs']) ? (decision.details['runs'] as ActionCard['runs']) : [],
       })),

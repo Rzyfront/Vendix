@@ -48,6 +48,7 @@ import {
 import type { ImportReviewTable } from '../../services/review.api';
 import type { ImportLocalFile } from '../../state/import-run.store';
 import { IMPORT_ACCEPT_ATTRIBUTE } from '../import-dropzone/import-dropzone.component';
+import { ImportLargeFileOptionsComponent } from '../../pages/new-import/large-file-options.component';
 
 /** An electronic document on its way to «Documentos recibidos» (u3-18). */
 interface ReceivedLine {
@@ -98,6 +99,7 @@ interface FileTableLine {
     ButtonComponent,
     ExpandableCardComponent,
     IconComponent,
+    ImportLargeFileOptionsComponent,
     RouterLink,
     SelectorComponent,
   ],
@@ -130,6 +132,9 @@ interface FileTableLine {
           <app-alert-banner tone="token" variant="warning" icon="alert-triangle" [heading]="source.file_name">
             {{ limitText(source) }}
             @if (!readOnly()) {
+              @if (source.row_limit?.large_options; as options) {
+                <app-import-large-file-options class="mt-2" [options]="options" />
+              }
               <div bannerActions class="mt-2 flex flex-wrap gap-2">
                 @if (source.row_limit?.can_split === null) {
                   <app-button variant="outline" size="sm" [loading]="splitting()" (clicked)="split.emit()">
