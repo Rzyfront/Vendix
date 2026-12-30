@@ -38,6 +38,9 @@
       <p class="text-sm text-text-muted">Cargando producto…</p>
     </div>
   } @else {
+  @if (isEditMode()) {
+    <app-import-created-badge entity="products" [entityId]="productId" />
+  }
   @if (lodgingUnitType(); as lodging) {
     <!-- Hotelería (R5): la noche pertenece a un tipo de habitación. -->
     <app-alert-banner variant="info" icon="bed-double" [heading]="'Noche de «' + lodging.name + '»'">
