@@ -41,7 +41,12 @@ describe('SubscriptionProrationService', () => {
       issueInvoice: jest.fn().mockResolvedValue(null),
     };
 
-    stateMock = { transition: jest.fn() };
+    stateMock = {
+      transition: jest.fn(),
+      resolveAutoRenewForReactivation: jest
+        .fn()
+        .mockResolvedValue({ auto_renew: false }),
+    };
     eventEmitterMock = { emit: jest.fn() };
     redisMock = { del: jest.fn().mockResolvedValue(1) };
 
@@ -83,6 +88,7 @@ describe('SubscriptionProrationService', () => {
     prismaMock.subscription_plans.findUnique.mockResolvedValue({
       id: 6,
       code: 'business',
+      name: 'Business',
       base_price: new Prisma.Decimal(200),
       max_partner_margin_pct: null,
       billing_cycle: 'monthly',
@@ -116,6 +122,7 @@ describe('SubscriptionProrationService', () => {
           return {
             id: 5,
             code: 'pro',
+            name: 'Pro',
             base_price: new Prisma.Decimal(100),
             max_partner_margin_pct: null,
             billing_cycle: 'monthly',
@@ -124,6 +131,7 @@ describe('SubscriptionProrationService', () => {
         return {
           id: 4,
           code: 'starter',
+          name: 'Starter',
           base_price: new Prisma.Decimal(50),
           max_partner_margin_pct: null,
           billing_cycle: 'monthly',
@@ -186,6 +194,7 @@ describe('SubscriptionProrationService', () => {
           return {
             id: 20,
             code: 'pro_monthly',
+            name: 'Pro_monthly',
             base_price: new Prisma.Decimal('119000'),
             max_partner_margin_pct: null,
             billing_cycle: 'monthly',
@@ -361,6 +370,7 @@ describe('SubscriptionProrationService', () => {
     expect(updateArg.data.plan_id).toBe(6);
     expect(updateArg.data.paid_plan_id).toBe(6);
     expect(updateArg.data.trial_ends_at).toBeNull();
+    expect(updateArg.data.auto_renew).toBe(false);
     expect(updateArg.data.current_period_start).toBeInstanceOf(Date);
     expect(updateArg.data.current_period_end).toBeInstanceOf(Date);
     expect(updateArg.data.current_period_end.getTime()).toBeGreaterThan(
@@ -396,6 +406,7 @@ describe('SubscriptionProrationService', () => {
       prismaMock.subscription_plans.findUnique.mockResolvedValue({
         id: 5,
         code: 'pro',
+        name: 'Pro',
         base_price: new Prisma.Decimal(100),
         max_partner_margin_pct: null,
         billing_cycle: 'monthly',
@@ -436,6 +447,7 @@ describe('SubscriptionProrationService', () => {
       prismaMock.subscription_plans.findUnique.mockResolvedValue({
         id: 5,
         code: 'starter',
+        name: 'Starter',
         base_price: new Prisma.Decimal(80),
         max_partner_margin_pct: null,
         billing_cycle: 'monthly',
@@ -467,6 +479,7 @@ describe('SubscriptionProrationService', () => {
             return {
               id: 5,
               code: 'pro',
+              name: 'Pro',
               base_price: new Prisma.Decimal(100),
               max_partner_margin_pct: null,
               billing_cycle: 'monthly',
@@ -475,6 +488,7 @@ describe('SubscriptionProrationService', () => {
           return {
             id: 6,
             code: 'business',
+            name: 'Business',
             base_price: new Prisma.Decimal(200),
             max_partner_margin_pct: null,
             billing_cycle: 'monthly',
@@ -563,6 +577,7 @@ describe('SubscriptionProrationService', () => {
       prismaMock.subscription_plans.findUnique.mockResolvedValue({
         id: 6,
         code: 'business',
+        name: 'Business',
         base_price: new Prisma.Decimal(200),
         max_partner_margin_pct: null,
         billing_cycle: 'monthly',
@@ -592,6 +607,7 @@ describe('SubscriptionProrationService', () => {
     prismaMock.subscription_plans.findUnique.mockResolvedValue({
       id: 6,
       code: 'business',
+      name: 'Business',
       base_price: new Prisma.Decimal(200),
       max_partner_margin_pct: null,
       billing_cycle: 'monthly',
