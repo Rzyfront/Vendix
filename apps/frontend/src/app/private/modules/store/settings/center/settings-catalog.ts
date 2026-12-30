@@ -1411,6 +1411,23 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
               'Crear remisión con ruta de despacho', 'Entrega completa', 'Enviar a despacho',
             ],
           },
+          { id: 'metodo-despacho', name: 'Método predeterminado', hint: 'Se salta la pregunta de cómo despachar', keywords: 'despachar entrega completa remisión' },
+          { id: 'tiquete-despacho', name: 'Imprimir tiquete de despacho', hint: 'Al vender, al despachar o ambos', keywords: 'impresión automática domicilio envío' },
+          { id: 'domiciliarios-rapidos', name: 'Domiciliarios rápidos', hint: 'Nombres de quien lleva los despachos', keywords: 'domiciliario repartidor mensajero' },
+        ],
+      },
+      {
+        id: 'despacho-platos',
+        label: 'Despachos',
+        tab: DISPATCH_TAB,
+        hosted: true,
+        menu: GENERAL,
+        route: LOGISTICA,
+        fragment: 'section-dispatch',
+        industry: 'restaurant',
+        industryModule: 'dispatch',
+        settings: [
+          { id: 'entregar-platos', name: 'Entregar los platos al despachar', hint: 'Los marca como entregados', keywords: 'cocina kds despacho' },
         ],
       },
       {

@@ -19,6 +19,12 @@ import {
   requiresPosAutoEmit,
 } from '../../../../../../../shared/services/print/pos-auto-print-policy';
 import {
+  DISPATCH_TICKET_PRINT_OPTIONS,
+  dispatchTicketSettings,
+  effectiveTicketPrint,
+} from '../../../../../../../shared/services/print/dispatch-ticket-autoprint';
+import { SETTINGS_CENTER_ROUTE } from '../../../center/settings-center.constant';
+import {
   CALIBRATION_MAX_PRINTABLE_MM,
   CalibrationRollFormat,
   buildCalibrationBodyHtml,
@@ -318,6 +324,14 @@ function lookupGeometry(format: PrintPaperFormat) {
             />
           </div>
           @if (formatType() === 'dispatch_ticket') {
+            <p class="mt-2 text-xs text-text-secondary" data-testid="shipping-ticket-print">
+              Envíos a domicilio: <strong>{{ shippingTicketPrint() }}</strong>.
+              <a
+                [routerLink]="dispatchSettingsRoute"
+                [queryParams]="{ ajuste: 'tiquete-despacho' }"
+                class="font-medium underline"
+              >Cambiar en Industria → Despachos</a>
+            </p>
             <div class="mt-3 space-y-1">
               <div class="flex items-start gap-2">
                 <input
@@ -340,7 +354,7 @@ function lookupGeometry(format: PrintPaperFormat) {
                 id="print-format-auto-print-after-pos-sale-description"
                 class="pl-6 text-xs text-text-tertiary"
               >
-                Incluye mostrador, recogida, domicilios y mesas. Requiere pago completo; no imprime abonos ni pagos pendientes.
+                {{ shippingDecided() ? 'Incluye mostrador, recogida y mesas.' : 'Incluye mostrador, recogida, domicilios y mesas.' }} Requiere pago completo; no imprime abonos ni pagos pendientes.
               </p>
               <p
                 id="print-format-auto-print-after-pos-sale-note"
@@ -396,6 +410,18 @@ export class PrintPaperPanelComponent {
       isPaperAutoPrintOn(this.formatType(), this.definition().paper?.auto_print),
   );
 
+  /** En envíos manda Industria → Despachos: aquí solo se muestra y se enlaza. */
+  readonly dispatchSettingsRoute = `${SETTINGS_CENTER_ROUTE}/industria/despachos`;
+  private readonly ticketSettings = computed(() =>
+    dispatchTicketSettings(this.storeSettings.settings()),
+  );
+  /** La tienda eligió cuándo sale en envíos: la casilla ya no los gobierna. */
+  readonly shippingDecided = computed(() => this.ticketSettings().choice !== null);
+  readonly shippingTicketPrint = computed(() => {
+    const value = effectiveTicketPrint(this.ticketSettings(), this.autoPrintChecked());
+    return DISPATCH_TICKET_PRINT_OPTIONS.find((option) => option.value === value)?.label ?? '';
+  });
+
   /** Geometría efectiva (kernel) del borrador: única fuente de mínimos. */
   readonly geometry = computed(() => resolvePrintGeometry(this.definition().paper));
   readonly isRoll = computed(() => this.geometry().is_roll);
@@ -437,7 +463,9 @@ export class PrintPaperPanelComponent {
       case 'pos_electronic_invoice':
         return 'Se imprime tras una venta POS pagada cuando la factura electrónica se emite.';
       case 'dispatch_ticket':
-        return 'Se imprime al completar un despacho elegible; imprimir tras ventas POS pagadas es opcional para este formato.';
+        return this.shippingDecided()
+          ? 'En ventas de mostrador y recogida.'
+          : 'Se imprime al completar un despacho elegible; imprimir tras ventas POS pagadas es opcional para este formato.';
       case 'kitchen_ticket':
         return 'Se imprime en cocina física después de enviar el pedido.';
       default:
