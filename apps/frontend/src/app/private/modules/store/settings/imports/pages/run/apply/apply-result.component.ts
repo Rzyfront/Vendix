@@ -592,7 +592,7 @@ export class ApplyResultComponent {
   /** The first row that did not load, why, and how many more there are. */
   readonly toFix = computed(() => {
     const { errors } = this.figures();
-    if (errors === 0 || this.undone() || this.kind() === 'saved') return null;
+    if (errors === 0 || this.undone()) return null;
     const row = this.outcomeRows()?.firstError() ?? null;
     if (!row) return { title: this.copy.toFix(errors), reason: '', more: '' };
     return {

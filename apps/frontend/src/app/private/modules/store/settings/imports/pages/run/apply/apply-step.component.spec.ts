@@ -282,6 +282,24 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         expect(button('Corregir ahora')).toBeUndefined();
       });
 
+      it('«Guardar archivo» con todas las filas en error: el título no cambia y se pueden corregir; sin errores no sale nada', async () => {
+        const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+        rows = [failed(9, 'Falta el precio.'), failed(12, 'Falta el nombre.'), failed(15, null)];
+        await open(done({ confirm_mode: 'save_only', tally: tallyOf(tableTally(3, { error: 3 })) }));
+        expect(h1()).toBe('Archivo guardado. No se cargó ningún registro');
+        expect(clean(card())).toContain('Hoja1 · fila 9');
+        expect(clean(card())).toContain('Falta el precio.');
+        button('Corregir ahora', card()!)!.click();
+        http.expectOne(`${RUN}/retry-errors`).flush(ok({ public_id: 'imp_2', number: 124 }));
+        expect(navigate).toHaveBeenCalledOnceWith(['/admin/settings/imports', 'imp_2']);
+
+        fixture.destroy();
+        rows = [];
+        await open(done({ confirm_mode: 'save_only', tally: tallyOf(tableTally(3, { out_of_scope: 3 })) }));
+        expect(card()).toBeNull();
+        expect(button('Corregir ahora')).toBeUndefined();
+      });
+
       it('los otros títulos no cambian: parcial, nada nuevo, ninguna cargada, guardada, deshecha y recuento que no cuadra', async () => {
         const cases: [Partial<ImportRunView>, string][] = [
           [{ status: 'partial', can_continue_until: '2020-01-01T00:00:00.000Z' }, 'Se cargó una parte'],
