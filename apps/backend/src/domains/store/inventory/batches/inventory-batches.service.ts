@@ -25,24 +25,38 @@ export class InventoryBatchesService {
    * Crea un nuevo batch de inventario
    */
   async createBatch(createBatchDto: CreateBatchDto): Promise<InventoryBatch> {
+    // El DTO declara cada campo con dos nombres: se valida y se guarda el mismo.
+    const product_id = createBatchDto.product_id ?? createBatchDto.productId;
+    const product_variant_id =
+      createBatchDto.product_variant_id ?? createBatchDto.variantId;
+    const location_id = createBatchDto.location_id ?? createBatchDto.locationId;
+    const batch_number = createBatchDto.batch_code ?? createBatchDto.batchNumber;
+    const manufacturing_date =
+      createBatchDto.manufacturing_date ?? createBatchDto.manufacturingDate;
+    const expiration_date =
+      createBatchDto.expiry_date ?? createBatchDto.expirationDate;
+    if (!batch_number) {
+      throw new BadRequestException('Batch number is required');
+    }
+
     return await this.prisma.$transaction(async (prisma) => {
       // 1. Validar que el batch number sea único para el producto
       const existingBatch = await prisma.inventory_batches.findFirst({
         where: {
-          product_id: createBatchDto.product_id,
-          batch_number: createBatchDto.batch_code,
+          product_id,
+          batch_number,
         },
       });
 
       if (existingBatch) {
         throw new ConflictException(
-          `Batch number ${createBatchDto.batchNumber} already exists for this product`,
+          `Batch number ${batch_number} already exists for this product`,
         );
       }
 
       // 2. Validar fechas
-      if (createBatchDto.expiry_date && createBatchDto.manufacturing_date) {
-        if (createBatchDto.expiry_date <= createBatchDto.manufacturing_date) {
+      if (expiration_date && manufacturing_date) {
+        if (expiration_date <= manufacturing_date) {
           throw new BadRequestException(
             'Expiration date must be after manufacturing date',
           );
@@ -52,13 +66,13 @@ export class InventoryBatchesService {
       // 3. Crear batch
       const batch = await prisma.inventory_batches.create({
         data: {
-          product_id: createBatchDto.productId,
-          product_variant_id: createBatchDto.variantId,
-          batch_number: createBatchDto.batchNumber,
+          product_id,
+          product_variant_id,
+          batch_number,
           quantity: createBatchDto.quantity,
-          manufacturing_date: createBatchDto.manufacturingDate,
-          expiration_date: createBatchDto.expirationDate,
-          location_id: createBatchDto.locationId,
+          manufacturing_date,
+          expiration_date,
+          location_id,
           created_at: new Date(),
           updated_at: new Date(),
         },
@@ -91,12 +105,12 @@ export class InventoryBatchesService {
       //    pool, el lote y el stock dejan de ser atómicos y, bajo carga, la
       //    transacción de afuera vence esperando una conexión.
       await this.stockLevelManager.updateStock({
-        product_id: createBatchDto.product_id,
-        variant_id: createBatchDto.product_variant_id,
-        location_id: createBatchDto.location_id || 1,
+        product_id,
+        variant_id: product_variant_id,
+        location_id: location_id || 1,
         quantity_change: createBatchDto.quantity,
         movement_type: 'stock_in',
-        reason: `Batch ${createBatchDto.batchNumber} received`,
+        reason: `Batch ${batch_number} received`,
         user_id: createBatchDto.userId,
         create_movement: true,
         validate_availability: false,
