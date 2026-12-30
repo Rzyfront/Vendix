@@ -301,12 +301,15 @@ describe('OrdersListPageComponent: planta al entrar (QUI-1532)', () => {
       dialog.prompt.and.resolveTo('3');
       kitchen.complete.and.returnValue(of({}) as never);
       setup({}, [7]);
+      // Let the first render finish (it runs ngOnInit again) before counting.
+      await new Promise((resolve) => setTimeout(resolve));
+      orders.listAll.calls.reset();
       const complete = component.tableActions()?.find((a) => a.label === 'Completar');
       complete?.action(row({ site: 'kitchen', recipe: { id: 1, yield_quantity: 10, yield_unit: 'unidad' } }));
       await new Promise((resolve) => setTimeout(resolve));
 
       expect(kitchen.complete).toHaveBeenCalledOnceWith(5, { produced_qty: 30 });
-      expect(orders.listAll).toHaveBeenCalledTimes(2);
+      expect(orders.listAll).toHaveBeenCalledTimes(1);
     });
 
     it('muestra la planta por defecto en las órdenes sin planta, el origen y el día de la tienda', () => {
