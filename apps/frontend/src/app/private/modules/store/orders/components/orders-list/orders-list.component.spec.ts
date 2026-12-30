@@ -88,7 +88,7 @@ describe('OrdersListComponent semantic mobile actions', () => {
   });
 
   it('QUI-1520: la orden con sello se tiñe y muestra la columna «Pago»; las demás siguen igual', async () => {
-    const seal = { payment_ref: 'p', score: 12, validated_at: null };
+    const seal = { payment_ref: 'p', score: 12, alert: null, validated_at: null };
     const read = spyOn(TestBed.inject(OrderPaymentSealsReader), 'read').and.returnValue(of(new Map([
       [12, { ...seal, order_id: 12, status: 'validated' as const }],
       [13, { ...seal, order_id: 13, status: 'possible_fraud' as const }],

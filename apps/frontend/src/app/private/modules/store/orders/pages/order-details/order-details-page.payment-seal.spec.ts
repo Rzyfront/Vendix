@@ -46,7 +46,7 @@ describe('OrderDetailsPageComponent — sello de pago y orden de las secciones',
     ...over,
   });
   const seal = (over: Partial<OrderPaymentSeal> = {}): OrderPaymentSeal => ({
-    order_id: 50, status: 'validated', payment_ref: 'p-5', score: 96, validated_at: '2026-12-29T15:43:00.000Z', ...over,
+    order_id: 50, status: 'validated', payment_ref: 'p-5', score: 96, alert: null, validated_at: '2026-12-29T15:43:00.000Z', ...over,
   });
 
   async function render(order: Record<string, unknown>, seal: OrderPaymentSeal | null = null) {
@@ -143,10 +143,10 @@ describe('OrderDetailsPageComponent — sello de pago y orden de las secciones',
   });
 
   it('posible estafa: ámbar con puntaje, nunca verde', async () => {
-    const { page, el, text } = await render(order(), seal({ status: 'possible_fraud', score: 12, validated_at: null }));
+    const { page, el, text } = await render(order(), seal({ status: 'possible_fraud', score: 12, alert: 'altered', validated_at: null }));
     for (const place of [strip, status]) {
       expect(text(place)).toContain('Posible estafa · Validar pago');
-      expect(text(place)).toContain('12/100');
+      expect(text(place)).toContain('Puntaje 12/100');
       expect(text(place)).not.toContain('Pagado y validado');
     }
     expect(el.querySelector(strip)!.className).toContain('bg-warning/10');

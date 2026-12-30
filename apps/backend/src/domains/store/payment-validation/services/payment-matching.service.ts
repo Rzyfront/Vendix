@@ -67,6 +67,9 @@ export interface LoadedPayment extends ScorablePayment {
   at_table?: boolean;
 }
 
+/** Por qué el comprobante de un pago hace dudar (QUI-1520). */
+export type ReceiptAlert = 'reused' | 'scheduled' | 'altered';
+
 /** Cuándo se registraron las transferencias ya cobradas que interesan. */
 export interface CollectedRange {
   from: Date;
@@ -409,9 +412,11 @@ export class PaymentMatchingService {
   /**
    * QUI-1520: pagos cuyo comprobante tiene señales de estafa (alterado, ya usado o
    * de una transferencia programada), haya o no un aviso del banco para cruzarlo.
+   * El motivo va aparte porque un comprobante repetido o programado no baja el
+   * puntaje: solo mide el cruce con el banco. `altered` sí lo baja.
    */
-  async receiptAlerts(payments: MatchablePayment[]): Promise<Set<string>> {
-    const alerts = new Set<string>();
+  async receiptAlerts(payments: MatchablePayment[]): Promise<Map<string, ReceiptAlert>> {
+    const alerts = new Map<string, ReceiptAlert>();
     if (!payments.length) return alerts;
     const state = await this.loadAiState(await this.getSettings(), payments);
     for (const [ref, ai] of state) {
@@ -422,7 +427,9 @@ export class PaymentMatchingService {
         coherent_with_notice: false,
         ai_read_notice: false,
       });
-      if (signals.fraud || signals.reused || signals.scheduled) alerts.add(ref);
+      if (signals.reused) alerts.set(ref, 'reused');
+      else if (signals.scheduled) alerts.set(ref, 'scheduled');
+      else if (signals.fraud) alerts.set(ref, 'altered');
     }
     return alerts;
   }

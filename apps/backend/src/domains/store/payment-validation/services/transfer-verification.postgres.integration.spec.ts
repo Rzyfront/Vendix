@@ -274,7 +274,9 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     });
     expect(await money(first.orderId)).toEqual(before);
     expect(untouched).not.toHaveBeenCalled();
-    expect(events.emit).toHaveBeenCalledTimes(1);
+    // Una vez a la caja y una vez a la orden, que se refresca sola (QUI-1520).
+    expect(events.emit.mock.calls.map(([name]) => name)).toEqual(['payment_validation.confirmed', 'order.payments_changed']);
+    expect(events.emit).toHaveBeenCalledWith('order.payments_changed', { store_id: storeId, order_id: expect.any(Number) });
     expect(await db.bank_payment_notice_uses.count({ where: { notice_id: notice.id } })).toBe(1);
     expect([(await loaded(first.ref)).collected_state, (await loaded(second.ref)).collected_state].sort()).toEqual([
       'pending', 'validated',
@@ -329,8 +331,8 @@ describeDestructiveE2E('Transferencias cobradas por verificar contra Postgres re
     expect(found).toHaveLength(3);
     const of = (sale: { orderId: number }) => found.find((seal) => seal.order_id === sale.orderId);
     expect(of(automatic)).toMatchObject({ status: 'validated', payment_ref: automatic.ref, validated_at: expect.any(String) });
-    expect(of(suspect)).toMatchObject({ status: 'possible_fraud', payment_ref: suspect.ref, score: expect.any(Number) });
-    expect(of(unscored)).toMatchObject({ status: 'possible_fraud', payment_ref: unscored.ref, score: null });
+    expect(of(suspect)).toMatchObject({ status: 'possible_fraud', payment_ref: suspect.ref, score: expect.any(Number), alert: 'reused' });
+    expect(of(unscored)).toMatchObject({ status: 'possible_fraud', payment_ref: unscored.ref, score: null, alert: 'reused' });
 
     // Con la validación automática apagada, todo se ve como siempre.
     await db.payment_assistant_settings.update({ where: { store_id: storeId }, data: { mode: 'indicator' } });

@@ -942,7 +942,9 @@ describe('PaymentMatchingService.receiptAlerts (QUI-1520)', () => {
       ]),
     };
     const alerts = await service.receiptAlerts([1, 2, 3, 4, 5].map(payment));
-    expect([...alerts].sort()).toEqual(['order_payment:1', 'order_payment:2', 'order_payment:3']);
+    expect(Object.fromEntries(alerts)).toEqual({
+      'order_payment:1': 'reused', 'order_payment:2': 'scheduled', 'order_payment:3': 'altered',
+    });
     expect(prisma.bank_payment_notices.findMany).not.toHaveBeenCalled();
   });
 });

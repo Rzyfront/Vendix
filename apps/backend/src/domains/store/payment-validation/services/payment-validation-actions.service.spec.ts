@@ -1,6 +1,7 @@
 import { mockRequestContext } from 'src/testing/prisma-mock';
 import { ErrorCodes } from 'src/common/errors/error-codes';
 import { VendixHttpException } from 'src/common/errors/vendix-http.exception';
+import { PaymentMatchingService } from './payment-matching.service';
 import { PaymentValidationActionsService } from './payment-validation-actions.service';
 
 jest.mock('../../orders/order-flow/order-flow.service', () => ({
@@ -221,6 +222,21 @@ describe('PaymentValidationActionsService.validate', () => {
       notice_id: 1,
       occurred_at: expect.any(String),
     });
+  });
+
+  it('QUI-1520: verificar una transferencia ya cobrada refresca su orden; un cobro nuevo no lo repite', async () => {
+    const payment = { ...loaded(), collected: true, collected_state: 'pending' } as any;
+    const collected = build({ payment });
+    // Con el candado puesto se relee dentro de la transacción.
+    jest.spyOn(PaymentMatchingService.prototype, 'loadMatchablePayment').mockResolvedValue(payment);
+    collected.prisma.$queryRaw ??= jest.fn().mockResolvedValue([]);
+    await collected.service.validate('order_payment:10');
+    expect(collected.events.emit).toHaveBeenCalledWith('order.payments_changed', { store_id: 100, order_id: 910 });
+    expect(collected.orderFlow.confirmPayment).not.toHaveBeenCalled();
+
+    const fresh = build();
+    await fresh.service.validate('order_payment:10');
+    expect(fresh.events.emit).not.toHaveBeenCalledWith('order.payments_changed', expect.anything());
   });
 
   it('si el aviso falla, el pago queda validado igual; si el cobro falla, no se avisa', async () => {

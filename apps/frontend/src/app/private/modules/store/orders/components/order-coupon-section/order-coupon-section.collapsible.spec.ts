@@ -34,9 +34,14 @@ describe('OrderCouponSectionComponent — contraído', () => {
     expect(field()).toBeNull();
   });
 
-  it('un código rechazado la deja abierta con el motivo', async () => {
-    const { el, field } = await render({ order: { id: 1 }, collapsible: true, errorMessage: 'Cupón vencido' });
+  it('un código rechazado la abre con el motivo, y se puede contraer', async () => {
+    const { fixture, el, toggle, field } = await render({ order: { id: 1 }, collapsible: true, errorMessage: 'Cupón vencido' });
     expect(field()).not.toBeNull();
+    expect(el.textContent).toContain('Cupón vencido');
+
+    toggle()!.click();
+    await fixture.whenStable();
+    expect(field()).toBeNull();
     expect(el.textContent).toContain('Cupón vencido');
   });
 

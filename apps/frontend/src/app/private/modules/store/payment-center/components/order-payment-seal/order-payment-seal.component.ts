@@ -42,7 +42,7 @@ export class OrderPaymentSealsReader {
 }
 
 /**
- * QUI-1520 · «Pagado y validado por Vendix» or «Posible estafa · Validar pago» with its score.
+ * QUI-1520 · «Pagado y validado por Vendix» or «Posible estafa · Validar pago» with its score or reason.
  * One click opens the payment with its analysis; without access to Pagos it only informs.
  */
 @Component({
@@ -55,8 +55,8 @@ export class OrderPaymentSealsReader {
     <ng-template #content>
       <app-icon [name]="fraud() ? 'triangle-alert' : 'shield-check'" [size]="14" class="shrink-0" />
       <span class="min-w-0">{{ label() }}</span>&ngsp;
-      @if (score(); as points) {
-        <span class="shrink-0 font-bold tabular-nums" data-testid="order-payment-seal-score">{{ points }}</span>
+      @if (detail(); as text) {
+        <span class="shrink-0 font-bold tabular-nums" data-testid="order-payment-seal-detail">· {{ text }}</span>
       }
     </ng-template>
     @if (canOpen()) {
@@ -86,13 +86,20 @@ export class OrderPaymentSealComponent {
   readonly canOpen = computed(() => this.auth.hasPermission(PAYMENTS_VIEW_PERMISSION));
   readonly fraud = computed(() => this.seal().status === 'possible_fraud');
   readonly label = computed(() => (this.fraud() ? 'Posible estafa · Validar pago' : 'Pagado y validado por Vendix'));
-  readonly score = computed(() => {
-    const { score } = this.seal();
-    return this.fraud() && score !== null ? `${score}/100` : null;
+  /**
+   * The score only measures how well the payment matches the bank notice: a reused or scheduled receipt
+   * can score 100/100. There the reason is shown instead, so a high number never reads as «trust it».
+   */
+  readonly detail = computed(() => {
+    const { score, alert } = this.seal();
+    if (!this.fraud()) return null;
+    if (alert === 'reused') return 'Comprobante repetido';
+    if (alert === 'scheduled') return 'Transferencia programada';
+    return score !== null ? `Puntaje ${score}/100` : null;
   });
   readonly ariaLabel = computed(() => {
-    const score = this.score();
-    return `${this.label()}${score ? `, puntaje ${score}` : ''}. Ver el análisis del pago`;
+    const detail = this.detail();
+    return `${this.label()}${detail ? `, ${detail}` : ''}. Ver el análisis del pago`;
   });
   readonly pill = computed(
     () =>

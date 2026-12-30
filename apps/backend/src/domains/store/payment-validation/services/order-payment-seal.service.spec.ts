@@ -23,13 +23,13 @@ describe('OrderPaymentSealService', () => {
   const build = (
     rows: unknown[],
     orders: unknown[],
-    opts: { settings?: object; alerts?: string[]; scores?: Record<string, number> } = {},
+    opts: { settings?: object; alerts?: Record<string, string>; scores?: Record<string, number> } = {},
   ) => {
     const $queryRaw = jest.fn().mockResolvedValue(rows);
     const prisma = { withoutScope: () => ({ $queryRaw }), orders: { findMany: jest.fn().mockResolvedValue(orders) } };
     const matching = {
       getSettings: jest.fn().mockResolvedValue({ enabled: true, mode: 'auto', auto_enabled_at: new Date(), ...opts.settings }),
-      receiptAlerts: jest.fn().mockResolvedValue(new Set(opts.alerts ?? [])),
+      receiptAlerts: jest.fn().mockResolvedValue(new Map(Object.entries(opts.alerts ?? {}))),
       summarize: jest.fn().mockResolvedValue(new Map(Object.entries(opts.scores ?? {}).map(([ref, score]) => [ref, { score }]))),
     };
     return { service: new OrderPaymentSealService(prisma as never, matching as never), prisma, matching, $queryRaw };
@@ -43,7 +43,7 @@ describe('OrderPaymentSealService', () => {
   it('pagada y validada sola: sello con el pago y la fecha', async () => {
     const { service, prisma } = build([row(11, 5)], [order(5, [pay(11)])]);
     expect(await service.ofOrders([5, 5])).toEqual([
-      { order_id: 5, status: 'validated', payment_ref: 'order_payment:11', score: null, validated_at: VALIDATED_AT.toISOString() },
+      { order_id: 5, status: 'validated', payment_ref: 'order_payment:11', score: null, alert: null, validated_at: VALIDATED_AT.toISOString() },
     ]);
     expect(prisma.orders.findMany.mock.calls[0][0].where).toMatchObject({ store_id: 7, state: { notIn: ['cancelled', 'refunded'] } });
   });
@@ -77,18 +77,18 @@ describe('OrderPaymentSealService', () => {
     const { service, matching } = build(
       [row(11, 5), row(12, 5, { validation_state: 'pending' }), row(13, 6, { validation_state: 'pending' }), row(14, 8, { validation_state: 'pending' })],
       [order(5, [pay(11)]), order(6, []), order(8, [])],
-      { alerts: ['order_payment:12', 'order_payment:13'], scores: { 'order_payment:12': 12 } },
+      { alerts: { 'order_payment:12': 'altered', 'order_payment:13': 'reused' }, scores: { 'order_payment:12': 12 } },
     );
     expect(await service.ofOrders([5, 6, 8])).toEqual([
-      { order_id: 5, status: 'possible_fraud', payment_ref: 'order_payment:12', score: 12, validated_at: null },
-      { order_id: 6, status: 'possible_fraud', payment_ref: 'order_payment:13', score: null, validated_at: null },
+      { order_id: 5, status: 'possible_fraud', payment_ref: 'order_payment:12', score: 12, alert: 'altered', validated_at: null },
+      { order_id: 6, status: 'possible_fraud', payment_ref: 'order_payment:13', score: null, alert: 'reused', validated_at: null },
     ]);
     // Solo se puntúan los sospechosos.
     expect(matching.summarize.mock.calls[0][0].map((p: { ref: string }) => p.ref)).toEqual(['order_payment:12', 'order_payment:13']);
   });
 
   it('una orden cancelada no avisa', async () => {
-    const { service, matching } = build([row(12, 5, { validation_state: 'pending' })], [], { alerts: ['order_payment:12'] });
+    const { service, matching } = build([row(12, 5, { validation_state: 'pending' })], [], { alerts: { 'order_payment:12': 'altered' } });
     expect(await service.ofOrders([5])).toEqual([]);
     expect(matching.receiptAlerts).not.toHaveBeenCalled();
   });

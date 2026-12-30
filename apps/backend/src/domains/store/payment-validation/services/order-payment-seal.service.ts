@@ -7,7 +7,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { computeOrderPendingBalance, PENDING_BALANCE_VOID_STATES } from '../../orders/shared/pending-balance.util';
 import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
 import { formatPaymentRef, MatchablePayment } from '../payment-validation.types';
-import { PaymentMatchingService } from './payment-matching.service';
+import { PaymentMatchingService, ReceiptAlert } from './payment-matching.service';
 import { paymentSourceSql } from './payment-source.sql';
 
 /** QUI-1520 — sello de Vendix de una orden. Sin sello, la orden no sale en la respuesta. */
@@ -19,6 +19,8 @@ export interface OrderPaymentSeal {
   payment_ref: string;
   /** 0-100; null si el pago no tiene un aviso del banco con el cual puntuarlo. */
   score: number | null;
+  /** Por qué se duda del comprobante; null en el sello verde. */
+  alert: ReceiptAlert | null;
   validated_at: string | null;
 }
 
@@ -113,6 +115,7 @@ export class OrderPaymentSealService {
         status: 'validated',
         payment_ref: this.refOf(last),
         score: null,
+        alert: null,
         validated_at: last.validated_at ? new Date(last.validated_at).toISOString() : null,
       });
     }
@@ -135,6 +138,7 @@ export class OrderPaymentSealService {
         status: 'possible_fraud',
         payment_ref: payment.ref,
         score: matches.get(payment.ref)?.score ?? null,
+        alert: alerts.get(payment.ref) ?? null,
         validated_at: null,
       });
     }

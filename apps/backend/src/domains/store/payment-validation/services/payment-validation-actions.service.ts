@@ -16,6 +16,7 @@ import {
   assertWithinCreditBalance,
   withCreditReceivable,
 } from '../../payments/utils/order-balance-sync.util';
+import { ORDER_PAYMENTS_CHANGED_EVENT } from '../../orders/services/order-sse.service';
 import { PaymentRequestsService } from '../../payment-requests/payment-requests.service';
 import { PAYMENT_CONFIRMED_EVENT, type PaymentConfirmedEvent } from '../contracts/payment-events.contract';
 import {
@@ -737,6 +738,14 @@ export class PaymentValidationActionsService {
       this.events.emit(PAYMENT_CONFIRMED_EVENT, event);
     } catch (error) {
       this.logger.warn(`[confirmed] ${payment.ref} sin anunciar: ${(error as Error)?.message}`);
+    }
+    // QUI-1520: lo que se cobra ahora ya avisa por su cobro. Verificar lo ya cobrado
+    // no mueve dinero ni estado: sin esto, la orden abierta y Ventas no se enteran.
+    if (!payment.collected || payment.order_id == null) return;
+    try {
+      this.events.emit(ORDER_PAYMENTS_CHANGED_EVENT, { store_id: storeId, order_id: payment.order_id });
+    } catch (error) {
+      this.logger.warn(`[confirmed] ${payment.ref} sin refrescar la orden: ${(error as Error)?.message}`);
     }
   }
 

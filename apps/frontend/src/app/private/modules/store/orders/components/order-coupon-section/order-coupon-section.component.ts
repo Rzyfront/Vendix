@@ -204,8 +204,7 @@ export class OrderCouponSectionComponent {
   /** `true` = una sola línea que se abre al tocarla (detalle de la orden, QUI-1520). */
   readonly collapsible = input<boolean>(false);
   readonly expanded = signal(false);
-  /** Un error del cupón la deja abierta: hay que corregir el código. */
-  readonly open = computed(() => !this.collapsible() || this.expanded() || !!this.errorMessage());
+  readonly open = computed(() => !this.collapsible() || this.expanded());
 
   readonly applyCoupon = output<string>();
   readonly removeCoupon = output<void>();
@@ -294,6 +293,10 @@ export class OrderCouponSectionComponent {
         this.showReplaceInput.set(false);
         this.expanded.set(false);
       });
+    });
+    // Un código rechazado la abre para corregirlo; después se puede contraer.
+    effect(() => {
+      if (this.errorMessage()) untracked(() => this.expanded.set(true));
     });
   }
 

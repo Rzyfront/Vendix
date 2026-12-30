@@ -320,6 +320,8 @@ export interface OrderPaymentSeal {
   payment_ref: string;
   /** 0-100; null when no bank notice exists to score the payment. */
   score: number | null;
+  /** Why the receipt is doubted; null on the green seal. */
+  alert: 'reused' | 'scheduled' | 'altered' | null;
   validated_at: string | null;
 }
 

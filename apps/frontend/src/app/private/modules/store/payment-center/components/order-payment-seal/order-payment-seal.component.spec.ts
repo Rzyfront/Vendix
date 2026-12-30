@@ -8,9 +8,9 @@ import { OrderPaymentSealComponent, OrderPaymentSealsReader } from './order-paym
 
 const pay = (type: string) => ({ store_payment_method: { system_payment_method: { type } } });
 const validated: OrderPaymentSeal = {
-  order_id: 7, status: 'validated', payment_ref: 'p-70', score: 96, validated_at: '2026-12-29T15:43:00.000Z',
+  order_id: 7, status: 'validated', payment_ref: 'p-70', score: 96, alert: null, validated_at: '2026-12-29T15:43:00.000Z',
 };
-const fraud: OrderPaymentSeal = { ...validated, status: 'possible_fraud', payment_ref: 'p-71', score: 12, validated_at: null };
+const fraud: OrderPaymentSeal = { ...validated, status: 'possible_fraud', payment_ref: 'p-71', score: 12, alert: 'altered', validated_at: null };
 
 describe('Sello de pago de la orden (QUI-1520)', () => {
   let read: jasmine.Spy;
@@ -46,15 +46,22 @@ describe('Sello de pago de la orden (QUI-1520)', () => {
 
   it('posible estafa: ámbar, con puntaje, y abre el pago', () => {
     const el = render(fraud);
-    expect(text(el)).toBe('Posible estafa · Validar pago 12/100');
+    expect(text(el)).toBe('Posible estafa · Validar pago · Puntaje 12/100');
     expect(el.className).toContain('bg-warning/15');
     expect(el.className).not.toContain('success');
     expect(el.getAttribute('href')).toBe('/admin/payments/detail/p-71');
   });
 
   it('un puntaje de cero se muestra; sin aviso del banco no se inventa', () => {
-    expect(text(render({ ...fraud, score: 0 }))).toContain('0/100');
+    expect(text(render({ ...fraud, score: 0 }))).toContain('Puntaje 0/100');
     expect(text(render({ ...fraud, score: null }))).toBe('Posible estafa · Validar pago');
+  });
+
+  it('comprobante repetido o transferencia programada: dice el motivo, nunca un puntaje alto', () => {
+    const reused = render({ ...fraud, alert: 'reused', score: 100 });
+    expect(text(reused)).toBe('Posible estafa · Validar pago · Comprobante repetido');
+    expect(reused.getAttribute('aria-label')).toContain('Comprobante repetido');
+    expect(text(render({ ...fraud, alert: 'scheduled', score: null }))).toBe('Posible estafa · Validar pago · Transferencia programada');
   });
 
   it('sin permiso de Pagos informa pero no enlaza', () => {
