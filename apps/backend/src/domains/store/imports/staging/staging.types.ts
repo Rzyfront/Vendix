@@ -97,6 +97,12 @@ export const IMPORT_NEW_REFERENCE = 'will_create_reference';
 export interface ImportNewReferenceIssue extends ImportRowIssue {
   reference: string;
 }
+/** The notices a review left before they said it apart («Se creará la marca «Prueba».») get it when they are read. */
+export function withNewReference<T extends ImportRowIssue>(issue: T): T {
+  if (issue.code !== IMPORT_NEW_REFERENCE || (issue as Partial<ImportNewReferenceIssue>).reference) return issue;
+  const reference = /^Se creará la (?:categoría|marca) «(.+)»\.$/.exec(issue.message)?.[1];
+  return reference ? { ...issue, reference } : issue;
+}
 
 // ─── import_staging_rows.raw ────────────────────────────────────────────────
 

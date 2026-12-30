@@ -135,6 +135,7 @@ import {
   stockHistoryMessage,
   importPendingAnalysis,
   isStagingTableReplaced,
+  withNewReference,
   type StagingLayoutOp,
   type StagingRowRecord,
   type StagingRunRecord,
@@ -2083,7 +2084,7 @@ export class ImportRunViewService {
     const written = writtenTexts(raw, layout);
     const readings = fieldReadings(this.fieldsOf(table));
     const stored = Array.isArray(row.errors) ? (row.errors as ImportMatchIssue[]) : [];
-    const issues: ImportRowIssue[] = stored.map(({ match: _match, late: _late, ...issue }: ImportMatchIssue & { late?: unknown }) => taxIssueForReader(issue));
+    const issues: ImportRowIssue[] = stored.map(({ match: _match, late: _late, ...issue }: ImportMatchIssue & { late?: unknown }) => withNewReference(taxIssueForReader(issue)));
     const data = record(row.data);
     const derivedFields = new Set(stored.filter((i) => i.code === IMPORT_EXISTING_CODES.derived).map((i) => i.field));
     // The doubts of the reading (AI page still cut, value not recovered, a

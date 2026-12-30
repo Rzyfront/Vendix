@@ -1576,6 +1576,15 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(doubts.rows.map((r) => r.row_number)).toEqual([rows[2].row_number]);
   });
 
+  it('un borrador revisado antes trae la categoría y la marca que se crean, sin revisarlo otra vez (u5-55)', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)]);
+    const stored = (field: string, message: string) => ({ code: 'will_create_reference', field, message, severity: 'warning' });
+    rowsOf(w, tableId)[0].errors = [stored('category_names', 'Se creará la categoría «Lácteos».'), stored('brand_name', 'Se creará la marca «La «Fina»».'), { ...stored('brand_name', 'Otra'), reference: 'Prueba' }] as any;
+    const { rows } = await asUser(AUTHOR, () => w.view.rowsPage(run as any, tableId, {}));
+    expect(rows[0].issues.map((i) => (i as { reference?: string }).reference)).toEqual(['Lácteos', 'La «Fina»', 'Prueba']);
+  });
+
   it('un motivo se cuenta por su dato en toda la tabla: «212 filas: precio vacío» (u5-03)', async () => {
     const w = build();
     const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2), productRow(3)]);
