@@ -5,6 +5,7 @@ import {
   type ImportDecisionText,
   importAutoEntriesAnswer,
   importDecisionText,
+  importIsMeasureDecision,
 } from '../../../constants/copy/review';
 import type {
   ImportExistingChoiceCounts,
@@ -61,6 +62,10 @@ const importDoubtfulRows = (table?: ImportReviewTable | null): number => table?.
 /** Recognized, but it does not load: totals, hidden, deferred, unsupported or left out by the person. */
 export const importTableStaysOut = (table: ImportReviewTable): boolean =>
   !!table.left_out || !!table.ignored_reason || !!table.deferred_kind || !!table.unsupported_kind;
+
+/** Kept to be consulted in the archive; a hidden sheet is not something the person chose to keep. */
+export const importTableArchived = (table: ImportReviewTable): boolean =>
+  table.destination === 'archive' && table.unsupported_kind !== 'hidden_sheet' && !table.ignored_reason && !table.left_out;
 
 /** Rows the file brings in a table, also when none was staged. */
 export const importTableRows = (table: ImportReviewTable): number => table.received_rows ?? table.counts.total;
@@ -192,6 +197,8 @@ export interface ImportReviewSummary {
   skipped: number;
   /** Rows of the sheets the person left out. */
   left_out: number;
+  /** Rows of the sheets that go to the archive (§18.3): kept to be consulted. */
+  kept: number;
   /** Rows of the other tables that do not load. */
   out_of_scope: number;
 }
@@ -215,11 +222,16 @@ export function importReviewSummary(
     excluded: 0,
     skipped: 0,
     left_out: 0,
+    kept: 0,
     out_of_scope: 0,
   };
   for (const table of view.tables) {
     if (table.left_out) {
       sum.left_out += importTableRows(table);
+      continue;
+    }
+    if (importTableArchived(table)) {
+      sum.kept += importTableRows(table);
       continue;
     }
     if (importTableStaysOut(table) || blocked.has(table.table_id)) {
@@ -277,9 +289,9 @@ export function importModulesAcrossFiles(tables: readonly ImportReviewTable[]): 
   );
 }
 
-/** Cards of the decision zone; `column` and `format` are answered in «Columnas». */
+/** Answered in «Columnas» and not in the decision zone; how the whole table is sold is no column. */
 export const importIsColumnDecision = (decision: ImportDecisionView): boolean =>
-  decision.kind === 'column' || decision.kind === 'format';
+  decision.kind === 'column' || (decision.kind === 'format' && !importIsMeasureDecision(decision));
 
 /** Cards closed by their action and not by an answer. */
 const ACTION_DECISIONS: readonly ImportDecisionView['kind'][] = ['row_limit', 'staging_capacity', 'fiscal_not_ready'];

@@ -12,7 +12,7 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
-import { type Observable, type Subscription, catchError, concatMap, from, map, takeWhile, throwError, toArray } from 'rxjs';
+import { type Observable, type Subscription, catchError, concatMap, from, map, of, takeWhile, throwError, toArray } from 'rxjs';
 
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { AlertBannerComponent } from '../../../../../../../shared/components/alert-banner/alert-banner.component';
@@ -47,8 +47,9 @@ import {
 import { archiveErrorText } from './archive-error';
 import { type ArchiveFilters, ImportArchiveFilterModalComponent } from './archive-filter-modal.component';
 import { ImportArchiveFilesModalComponent } from './archive-files-modal.component';
+import { ImportArchiveImportNowComponent } from './archive-import-now.component';
 import { ImportArchiveRowModalComponent } from './archive-row-modal.component';
-import { archiveSearchesOf } from './archive-search';
+import { archiveSearchWithin, archiveSearchesOf, isArchiveDocument } from './archive-search';
 
 /** A row ready to paint: never a code of the server. */
 export interface ImportArchiveItem {
@@ -71,8 +72,11 @@ interface Found {
   page: ImportArchivePage;
 }
 
-/** One meaning of what was typed: what it brought, or why the server refused it. */
-type Tried = Found | { refused: string };
+/** One meaning of what was typed: what it brought, or why it could not be looked for. */
+type Tried = Found | { filter: ImportArchiveFilter; refused: string };
+
+/** So many files are offered to import over the list; the rest, in «Descargar». */
+const IMPORTABLE_SHOWN = 3;
 
 /**
  * «Datos del sistema anterior» (ODD §18.5): the rows kept from every import, by
@@ -92,6 +96,7 @@ type Tried = Found | { refused: string };
     IconComponent,
     ImportArchiveFilesModalComponent,
     ImportArchiveFilterModalComponent,
+    ImportArchiveImportNowComponent,
     ImportArchiveRowModalComponent,
     ImportVexComponent,
     InputsearchComponent,
@@ -174,8 +179,8 @@ type Tried = Found | { refused: string };
               <app-inputsearch
                 class="min-w-0 flex-1"
                 size="md"
-                [placeholder]="copy.searchPlaceholder"
-                [ariaLabel]="copy.searchLabel(kindLabel())"
+                [placeholder]="copy.searchPlaceholder(kind())"
+                [ariaLabel]="copy.searchLabel(kindLabel(), kind())"
                 [debounceTime]="500"
                 [ngModel]="typed()"
                 (searchChange)="onSearch($event)"
@@ -208,6 +213,23 @@ type Tried = Found | { refused: string };
             }
             @if (lockedSome()) {
               <p class="px-2 pb-3 text-xs text-text-secondary md:px-4">{{ copy.lockedSome }}</p>
+            }
+
+            @if (importable().length > 0) {
+              <section class="mx-2 mb-3 rounded-xl border border-border bg-background p-3 md:mx-4" data-testid="archive-importable">
+                <p class="text-sm text-text-primary">{{ copy.importReady }}</p>
+                <ul class="mt-2 flex flex-col gap-3">
+                  @for (set of importable().slice(0, importableShown); track set.id) {
+                    <li>
+                      <p class="mb-1 break-words text-xs text-text-secondary">{{ copy.importOf(set.name, set.import.number) }}</p>
+                      <app-import-archive-import-now [archiveId]="set.id" [name]="set.name" />
+                    </li>
+                  }
+                </ul>
+                @if (importable().length > importableShown) {
+                  <p class="mt-2 text-xs text-text-secondary">{{ copy.importMore(importable().length - importableShown) }}</p>
+                }
+              </section>
             }
 
             <div class="px-2 pb-2 md:px-0 md:pb-0">
@@ -261,8 +283,9 @@ type Tried = Found | { refused: string };
               <span aria-hidden="true">·</span>
               <button
                 type="button"
-                class="min-h-8 rounded-md font-semibold text-primary-on-tint hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                class="min-h-8 rounded-md font-semibold text-primary-on-tint hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 disabled:cursor-not-allowed disabled:no-underline disabled:opacity-50"
                 aria-haspopup="dialog"
+                [disabled]="!canDownload()"
                 (click)="downloading.set(true)"
               >
                 {{ copy.download }}
@@ -315,6 +338,7 @@ type Tried = Found | { refused: string };
         [sets]="sets()"
         [failed]="setsFailed()"
         [filter]="shownFilter()"
+        [canImport]="canImport()"
         (retry)="loadSets()"
         (closed)="downloading.set(false)"
       />
@@ -371,10 +395,17 @@ export class ImportArchivePageComponent {
   readonly problem = signal('');
   readonly loading = signal(false);
   readonly loadingMore = signal(false);
+  /** No meaning of what was typed could be looked for: there is nothing on the screen to download. */
+  private readonly unanswered = signal(false);
+  /** Only what is on the screen: without an answer to the search, «Descargar» would bring everything. */
+  readonly canDownload = computed(() => !this.loading() && !this.problem() && !this.unanswered());
   private request?: Subscription;
 
   readonly sets = signal<readonly ImportArchiveSet[] | null>(null);
   readonly setsFailed = signal(false);
+  /** Tables that stayed out and Vendix loads now. */
+  readonly importable = computed(() => (this.canImport() ? (this.sets() ?? []).filter((set) => set.can_import) : []));
+  readonly importableShown = IMPORTABLE_SHOWN;
   private setsRequest?: Subscription;
 
   readonly filtering = signal(false);
@@ -398,13 +429,17 @@ export class ImportArchivePageComponent {
     return years(periods.map((p) => p.from).sort()[0], periods.map((p) => p.to).sort().at(-1)!);
   });
 
-  /** What to try when there is nothing. The name says it in the notice of the server. */
+  /** What to try when there is nothing, by what was typed. The name says it in the notice of the server. */
   readonly hint = computed(() => {
-    const filter = this.shownFilter();
-    if (filter.number) return this.copy.notFoundNumber;
-    if (filter.document) return this.copy.notFoundDocument;
+    const searches = archiveSearchesOf(this.typed());
+    if (searches.some((search) => search.document) && isArchiveDocument(this.typed())) return this.copy.notFoundDocument;
+    if (searches.some((search) => search.number) && !searches.some((search) => search.name)) {
+      return this.copy.notFoundNumber(this.kind());
+    }
     return this.copy.notFoundOther;
   });
+
+  private readonly box = viewChild(InputsearchComponent);
 
   private readonly numberCell = viewChild<TemplateRef<unknown>>('numberCell');
   private readonly partyCell = viewChild<TemplateRef<unknown>>('partyCell');
@@ -516,7 +551,9 @@ export class ImportArchivePageComponent {
     this.load();
   }
 
+  /** The box clears itself: it does not repeat its last search, so it has to know that it is over. */
   clearAll(): void {
+    this.box()?.clearInput();
     this.typed.set('');
     this.applyFilters({});
   }
@@ -532,10 +569,10 @@ export class ImportArchivePageComponent {
     this.cursor.set(null);
     this.total.set(null);
     this.shownFilter.set({});
-    const tries = archiveSearchesOf(this.typed()).map((search) => ({ ...this.filters(), ...search }));
-    this.request = from(tries)
+    this.unanswered.set(false);
+    this.request = from(archiveSearchesOf(this.typed()))
       .pipe(
-        concatMap((filter) => this.attempt(filter)),
+        concatMap((search) => this.attempt(search)),
         takeWhile((tried) => !('page' in tried) || tried.page.rows.length === 0, true),
         toArray(),
         takeUntilDestroyed(this.destroyRef),
@@ -543,12 +580,10 @@ export class ImportArchivePageComponent {
       .subscribe({
         next: (tried) => {
           const found = tried.filter((one): one is Found => 'page' in one);
-          const shown = found.find(({ page }) => page.rows.length > 0) ?? found[0];
+          const shown = found.find(({ page }) => page.rows.length > 0);
           this.loading.set(false);
-          if (shown) return this.show(shown);
-          const [refused] = tried;
-          this.total.set(0);
-          this.notice.set('refused' in refused ? refused.refused : '');
+          if (shown) this.show(shown);
+          else this.showNothing(tried, found[0]);
         },
         error: async (error: unknown) => {
           const request = this.request;
@@ -593,13 +628,28 @@ export class ImportArchivePageComponent {
     this.notice.set(page.notice ?? '');
   }
 
+  /** Nothing in any meaning: every notice counts, the one of the name too («Tienda 24» was first looked for as a number). */
+  private showNothing(tried: readonly Tried[], first?: Found): void {
+    if (first) this.show(first);
+    else this.total.set(0);
+    this.unanswered.set(!first);
+    const said = tried.map((one) => {
+      if ('page' in one) return one.page.notice;
+      // Half a document is only worth saying when nothing else could be looked for.
+      return !first || one.filter.name || one.filter.date_from ? one.refused : null;
+    });
+    this.notice.set([...new Set(said.filter(Boolean))].join(' '));
+  }
+
   /** A meaning the server refuses (half a document) is not the end: the next one is tried. */
-  private attempt(filter: ImportArchiveFilter): Observable<Tried> {
+  private attempt(search: ImportArchiveFilter): Observable<Tried> {
+    const filter = archiveSearchWithin(this.filters(), search);
+    if (!filter) return of({ filter: search, refused: this.copy.notFoundPeriod(this.typed().trim(), this.period()) });
     return this.api.search(this.kind(), filter).pipe(
       map((page): Tried => ({ filter, page })),
       catchError((error: { status?: number }) =>
         error?.status === 400
-          ? from(archiveErrorText(error, this.copy.searchError)).pipe(map((refused): Tried => ({ refused })))
+          ? from(archiveErrorText(error, this.copy.searchError)).pipe(map((refused): Tried => ({ filter: search, refused })))
           : throwError(() => error),
       ),
     );

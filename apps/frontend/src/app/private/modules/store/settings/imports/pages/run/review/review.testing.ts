@@ -34,6 +34,7 @@ export const importReviewProviders = (
     provide: CurrencyFormatService,
     useValue: {
       currencySymbol: signal('$'),
+      currencyPosition: signal('before'),
       currencyFormatStyle: signal('dot_comma'),
       currencyDecimals: signal(0),
       loadCurrency: () => Promise.resolve(),

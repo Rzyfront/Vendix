@@ -60,6 +60,12 @@ describe('ImportColumnMapper (u5-03a, §14.4 «Columnas», D20)', () => {
     );
   });
 
+  it('el botón final es el principal (u5-55)', async () => {
+    await open();
+    const solid = Array.from<HTMLElement>(fixture.nativeElement.querySelectorAll('app-button[variant="primary"]'));
+    expect(solid.map((button) => button.textContent!.trim())).toEqual(['Listo']);
+  });
+
   it('se mapea a mano o se deja sin importar', async () => {
     await open();
     pick('2', 'SKU');

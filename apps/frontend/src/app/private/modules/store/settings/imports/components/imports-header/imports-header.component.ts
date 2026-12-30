@@ -23,7 +23,7 @@ import type { importStatusBadge } from '../import-status-badge/import-status-bad
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="relative border-b border-border bg-surface">
-      <div class="header-row flex h-14 items-center gap-2 px-2 md:h-16 md:gap-3 md:px-4">
+      <div class="header-row flex min-h-14 items-center gap-2 px-2 py-1 md:h-16 md:py-0 md:gap-3 md:px-4">
         <div class="flex min-w-0 flex-1 items-center gap-1 md:gap-2 xl:flex-none">
           <app-button variant="ghost" size="sm" ariaLabel="Volver" customClasses="!px-2" (clicked)="back.emit()">
             <app-icon slot="icon" name="arrow-left" [size]="18" />
@@ -46,13 +46,22 @@ import type { importStatusBadge } from '../import-status-badge/import-status-bad
                 }
               </p>
             }
+            <!-- On a phone the status goes under the step, whole: beside it there is only room for its icon. -->
+            @if (badge(); as status) {
+              <p
+                class="flex items-start gap-1 text-xs font-semibold leading-tight text-text-primary sm:hidden"
+                data-testid="run-status-phone"
+              >
+                <app-icon [name]="status.icon" [size]="12" class="mt-px shrink-0" aria-hidden="true" />
+                <span class="min-w-0">{{ status.label }}</span>
+              </p>
+            }
           </div>
           @if (badge(); as status) {
-            <app-badge class="shrink-0" [variant]="status.variant" size="sm" data-testid="run-status">
+            <app-badge class="hidden shrink-0 sm:inline-flex" [variant]="status.variant" size="sm" data-testid="run-status">
               <span class="inline-flex items-center gap-1 whitespace-nowrap font-semibold">
                 <app-icon [name]="status.icon" [size]="12" aria-hidden="true" />
-                <span class="hidden sm:inline">{{ status.label }}</span>
-                <span class="sr-only sm:hidden">{{ status.label }}</span>
+                {{ status.label }}
               </span>
             </app-badge>
           }

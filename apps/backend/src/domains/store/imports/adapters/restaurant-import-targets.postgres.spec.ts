@@ -431,7 +431,7 @@ describeDestructiveE2E('u3-22 · dishes, recipes, services and stations through 
       expect(await saved(a, tag)).toEqual(NOTHING);
     });
 
-    it('«Reintentar filas con error» sobre la misma importación carga las que faltaban, sin platos repetidos', async () => {
+    it('«Corregir ahora» sobre la misma importación carga las que faltaban, sin platos repetidos', async () => {
       const tag = w.uid();
       const run = await w.preview(a, [{ target: 'menu_items', rows: dishes(tag, 10) }]);
       const back = slow(0);

@@ -5,7 +5,7 @@ import { RouterTestingHarness } from '@angular/router/testing';
 import { EMPTY, of } from 'rxjs';
 
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
-import { VexiUiHostRegistry } from '../../../../core/services/vexi-ui-host.registry';
+import { type VexiUiHost, VexiUiHostRegistry } from '../../../../core/services/vexi-ui-host.registry';
 import { DialogService } from '../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
@@ -28,6 +28,7 @@ describe('ProductsComponent · filtros en la URL (QUI-1331)', () => {
   let harness: RouterTestingHarness;
   let router: Router;
   let getProducts: jasmine.Spy;
+  let vexi: VexiUiHost;
 
   beforeEach(async () => {
     getProducts = jasmine.createSpy('getProducts').and.callFake((query) =>
@@ -49,7 +50,7 @@ describe('ProductsComponent · filtros en la URL (QUI-1331)', () => {
         { provide: BrandsService, useValue: { getBrands: () => of([]) } },
         { provide: ToastService, useValue: {} },
         { provide: DialogService, useValue: {} },
-        { provide: VexiUiHostRegistry, useValue: { register: () => undefined, unregister: () => undefined } },
+        { provide: VexiUiHostRegistry, useValue: { register: (host: VexiUiHost) => (vexi = host), unregister: () => undefined } },
       ],
     }).overrideComponent(ProductsComponent, {
       set: {
@@ -64,6 +65,15 @@ describe('ProductsComponent · filtros en la URL (QUI-1331)', () => {
 
   const open = (url: string) => harness.navigateByUrl(url, ProductsComponent);
   const lastQuery = () => getProducts.calls.mostRecent().args[0];
+
+  it('e2-11: «Ver productos importados» pide solo los de esa importación, y Vexi al filtrar no la quita', async () => {
+    const import_run = '0b9f3c1e-6f0a-4d5e-9a3b-2c1d4e5f6a7b';
+    await open(`/admin/products?usage_nature=all&import_run=${import_run}`);
+    expect(lastQuery()).toEqual({ import_run, page: 1, limit: 10 });
+
+    await vexi.setFilter!({ category_id: 7 });
+    expect(lastQuery()).toEqual(jasmine.objectContaining({ category_id: 7, import_run }));
+  });
 
   it('al recargar con filtros en la URL, la primera carga ya va filtrada', async () => {
     await open('/admin/products?search=pan&category_id=7&page=2');

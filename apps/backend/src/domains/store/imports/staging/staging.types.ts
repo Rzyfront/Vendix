@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   Decider,
   ImportDecisionKind,
@@ -40,8 +41,12 @@ export interface ImportTargetCard {
   column?: string;
 }
 
+/** `import_decisions.column` of how the products of a table are sold (u5-55), of kind `format`: it is of the whole table and not of one column. */
+export const MEASURE_CARD = 'measure';
 /** `column` of the cards that ask which service of Vendix a name of the file is (`service:corte`, u6-11): never the ref of a column. */
 export const BOOKING_SERVICE_CARD = 'service:';
+/** `column` of the card that asks which one loads when the batches of a file do not add up to its stock (u6-08): the total of a document has none. */
+export const BATCHES_CARD = 'batches';
 
 /**
  * Key of an answer among the ones of a table: its kind. `opening_double_count`
@@ -49,10 +54,20 @@ export const BOOKING_SERVICE_CARD = 'service:';
  * `opening_includes_subledgers` one for the stock, the receivables and the
  * payables: there it carries which (§6.4, §18.6.1). So does the `relation` card
  * of a booking, one per service the store does not have by that name (u6-11).
+ * Next to the `location` card of a table, `location:new` asks whether to create
+ * the warehouses it names (u6-07), and next to the total of a document,
+ * `document_total:batches` compares the batches with the stock (u6-08).
  */
-const COLUMN_KINDS: readonly string[] = ['opening_double_count', 'opening_includes_advances', 'opening_includes_subledgers'];
+const COLUMN_KINDS: readonly string[] = ['opening_double_count', 'opening_includes_advances', 'opening_includes_subledgers', 'location'];
 export const importDecisionKey = (kind: string, column?: string | null): string =>
-  column && (COLUMN_KINDS.includes(kind) || (kind === 'relation' && column.startsWith(BOOKING_SERVICE_CARD))) ? `${kind}:${column}` : kind;
+  // How the products are sold (u5-55) is of the table; the rest of `format`, of a column.
+  column &&
+  (COLUMN_KINDS.includes(kind) ||
+    (kind === 'format' && column === MEASURE_CARD) ||
+    (kind === 'document_total' && column === BATCHES_CARD) ||
+    (kind === 'relation' && column.startsWith(BOOKING_SERVICE_CARD)))
+    ? `${kind}:${column}`
+    : kind;
 
 /**
  * §18.6.1: one card per account for the whole run (`table_id = null`). Here and
@@ -97,6 +112,16 @@ export const isTargetNotice = (notice: unknown): boolean => TARGET_NOTICE_KEYS.h
 
 /** Warning of a row of Productos whose category or brand does not exist: the load creates it. */
 export const IMPORT_NEW_REFERENCE = 'will_create_reference';
+/** That notice with the name apart from its words: the screen does not read them. */
+export interface ImportNewReferenceIssue extends ImportRowIssue {
+  reference: string;
+}
+/** The notices a review left before they said it apart («Se creará la marca «Prueba».») get it when they are read. */
+export function withNewReference<T extends ImportRowIssue>(issue: T): T {
+  if (issue.code !== IMPORT_NEW_REFERENCE || (issue as Partial<ImportNewReferenceIssue>).reference) return issue;
+  const reference = /^Se creará la (?:categoría|marca) «(.+)»\.$/.exec(issue.message)?.[1];
+  return reference ? { ...issue, reference } : issue;
+}
 
 // ─── import_staging_rows.raw ────────────────────────────────────────────────
 
@@ -124,6 +149,12 @@ export interface StagingRaw {
   file?: Record<string, string>;
   /** Row added by hand that came from the replaced version of the file: its `row_ref` there. */
   added_from?: string;
+  /** Row of {@link isAdvancesTable}: `row_ref` of the booking that brought the money. */
+  booking?: string;
+  /** Row of {@link isAdvancesTable}: the customer its booking found; the balance is theirs. */
+  customer?: AdvanceCustomer | null;
+  /** Row of a booking that does not enter now: what the person had decided about its advance. */
+  advance?: KeptAdvance;
   edits?: Record<string, string>;
   before?: Record<string, unknown>;
   /** What the preview showed that a chosen row changes; the load compares it. */
@@ -319,7 +350,7 @@ export interface StagingRunRecord {
   failure_code: string | null;
   split_group_id: string | null;
   split_part: number | null;
-  /** «Reintentar filas con error»: the run whose rows this one retries. */
+  /** «Corregir ahora»: the run whose rows this one retries. */
   parent_run_id?: number | null;
   /** Count per table and total, written when the load ends (§18.1, u6-21). */
   tally?: unknown;
@@ -365,6 +396,62 @@ export function isStagingTableReplaced(table: { decided_by: unknown }): boolean 
   const d = table.decided_by;
   return !!d && typeof d === 'object' && !Array.isArray(d) && (d as Record<string, unknown>)[STAGING_REPLACED_BY_KEY] != null;
 }
+
+// ─── Advances of the bookings (u6-38) ───────────────────────────────────────
+
+const ADVANCES_KEY_PREFIX = 'adv-';
+/** Width of `import_tables.table_key`. */
+const TABLE_KEY_MAX = 64;
+
+/** `table_key` of the balances in favour a sheet of bookings brings; it survives «Reintentar» and «Dividir». */
+export function advancesTableKey(sheet_key: string): string {
+  const key = `${ADVANCES_KEY_PREFIX}${sheet_key}`;
+  if (key.length <= TABLE_KEY_MAX) return key;
+  return `${ADVANCES_KEY_PREFIX}${createHash('sha256').update(sheet_key).digest('hex').slice(0, 40)}`;
+}
+
+/** A table of balances the importer made from the advances of a sheet of bookings: it follows that sheet. */
+export const isAdvancesTable = (table: { is_manual?: boolean | null; table_key: string }): boolean =>
+  !!table.is_manual && table.table_key.startsWith(ADVANCES_KEY_PREFIX);
+
+/** {@link isAdvancesTable} for Prisma: `NOT: ADVANCES_TABLE_WHERE` leaves them out. */
+export const ADVANCES_TABLE_WHERE = { is_manual: true, table_key: { startsWith: ADVANCES_KEY_PREFIX } };
+
+/** One balance of that table: the booking it comes from and its cells, in the order of its columns. */
+export interface BookingAdvance {
+  booking: string;
+  row_number: number;
+  cells: string[];
+  /** `null`: who books is only a contact. */
+  customer: AdvanceCustomer | null;
+}
+
+/**
+ * Where what a booking brings paid goes: `table` = to the balances in favour
+ * of this same import; `stuck` = it is there and cannot load yet; `left` =
+ * there the person answered not to load it; `denied` = whoever loads may not
+ * load them; `apart` = the person loads it later, because the target is off or
+ * they left that table, or that row, out. The row of the booking says it with
+ * the code `advance_<route>`.
+ */
+export type AdvanceRoute = 'table' | 'stuck' | 'left' | 'denied' | 'apart';
+
+/** Whoever the booking resolved to; `id: null` = a row of the sheet of customers of this same import. */
+export interface AdvanceCustomer {
+  id: number | null;
+  document: string | null;
+  name: string;
+}
+
+export interface KeptAdvance {
+  cells: string[];
+  customer: AdvanceCustomer | null;
+  edits: Record<string, string>;
+  excluded: boolean;
+}
+
+/** `decided_by` key of a sheet of bookings: header its table of advances had when it was left without rows. */
+export const ADVANCES_HEADER_KEY = 'advances_header';
 
 /** Table statuses that never load nor count (§4.6). */
 export const STAGING_IGNORED_TABLE_STATUSES: readonly string[] = [

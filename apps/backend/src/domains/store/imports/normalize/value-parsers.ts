@@ -131,6 +131,7 @@ export function hasCurrencySymbol(text: string): boolean {
 
 // ─── Quantities and units ───────────────────────────────────────────────────
 
+/** What people write, and the codes of the DIAN for the same units (KGM, LTR…). */
 const UNIT_ALIASES: Record<string, string> = {
   kg: 'kg',
   kgs: 'kg',
@@ -138,11 +139,13 @@ const UNIT_ALIASES: Record<string, string> = {
   kilos: 'kg',
   kilogramo: 'kg',
   kilogramos: 'kg',
+  kgm: 'kg',
   g: 'g',
   gr: 'g',
   grs: 'g',
   gramo: 'g',
   gramos: 'g',
+  grm: 'g',
   mg: 'mg',
   lb: 'lb',
   lbs: 'lb',
@@ -153,7 +156,9 @@ const UNIT_ALIASES: Record<string, string> = {
   lts: 'l',
   litro: 'l',
   litros: 'l',
+  ltr: 'l',
   ml: 'ml',
+  mlt: 'ml',
   cc: 'ml',
   mililitro: 'ml',
   mililitros: 'ml',
@@ -162,6 +167,7 @@ const UNIT_ALIASES: Record<string, string> = {
   mts: 'm',
   metro: 'm',
   metros: 'm',
+  mtr: 'm',
   cm: 'cm',
   mm: 'mm',
   und: 'und',
@@ -217,6 +223,11 @@ export function headerUnit(header: string): string | null {
 const QUANTITY =
   /^([-+]?[.,]?\d[\d.,]*)\s*([a-zA-ZáéíóúÁÉÍÓÚ]+(?:\.[a-zA-ZáéíóúÁÉÍÓÚ]*)*)?$/;
 const QUANTITY_MAX_CHARS = 64;
+
+/** The figure of a quantity as it is written («12,375 Kg.» → «12,375»), or `null` when the cell is not one. */
+export function quantityFigure(text: string): string | null {
+  return text.length > QUANTITY_MAX_CHARS ? null : (QUANTITY.exec(text)?.[1] ?? null);
+}
 
 /** «2,5 kg» → `{ value: 2.5, unit: 'kg' }`; a bare number has `unit: null`. */
 export function parseQuantityCell(

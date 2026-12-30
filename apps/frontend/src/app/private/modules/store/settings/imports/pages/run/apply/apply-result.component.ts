@@ -29,6 +29,7 @@ import { IMPORT_ENABLED_SCOPE } from '../../../../../../../../shared/constants/i
 import { CurrencyFormatService } from '../../../../../../../../shared/pipes/currency';
 import { formatStoreDate } from '../../../../../../../../shared/utils/date.util';
 import { downloadBlob } from '../../../../../../../../shared/utils/download-blob.util';
+import { ImportResultLinksComponent } from '../../../components/import-result-links/import-result-links.component';
 import { ImportOriginalFileComponent } from '../../../components/import-original-file/import-original-file.component';
 import { importOriginalNotices } from '../../../components/import-original-file/import-original-notices';
 import { ImportVexComponent, type ImportVexPose } from '../../../components/import-vex/import-vex.component';
@@ -91,6 +92,7 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
     ButtonComponent,
     IconComponent,
     ImportOriginalFileComponent,
+    ImportResultLinksComponent,
     ImportVexComponent,
     RouterLink,
   ],
@@ -163,6 +165,39 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
               </ul>
             }
 
+            @if (toFix(); as fix) {
+              <div
+                class="flex flex-col gap-3 rounded-2xl border border-error/25 bg-error/5 p-3 sm:flex-row sm:items-center md:p-4"
+                data-testid="to-fix"
+              >
+                <div class="flex min-w-0 flex-1 items-start gap-2 text-sm">
+                  <app-icon name="alert-circle" [size]="16" class="mt-0.5 shrink-0 text-error" aria-hidden="true" />
+                  <div class="flex min-w-0 flex-col gap-0.5">
+                    <p class="break-words font-semibold text-text-primary">{{ fix.title }}</p>
+                    @if (fix.reason) {
+                      <p class="break-words text-text-primary">{{ fix.reason }}</p>
+                    }
+                    @if (fix.more) {
+                      <p class="text-xs text-text-secondary">{{ fix.more }}</p>
+                    }
+                  </div>
+                </div>
+                @if (canRetry()) {
+                  <app-button
+                    variant="outline"
+                    size="sm"
+                    [fullWidth]="true"
+                    class="shrink-0 sm:w-auto"
+                    [loading]="busy() === 'retry'"
+                    (clicked)="retryErrors()"
+                  >
+                    <app-icon slot="icon" name="pencil" [size]="14" />
+                    {{ copy.retryErrors }}
+                  </app-button>
+                }
+              </div>
+            }
+
             <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
               @if (canContinue()) {
                 <app-button
@@ -193,18 +228,6 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
                   >{{ link.label }}</app-button
                 >
               }
-              @if (canRetry()) {
-                <app-button
-                  variant="outline"
-                  [fullWidth]="true"
-                  class="sm:w-auto"
-                  [loading]="busy() === 'retry'"
-                  (clicked)="retryErrors()"
-                >
-                  <app-icon slot="icon" name="refresh-cw" [size]="14" />
-                  {{ copy.retryErrors }}
-                </app-button>
-              }
               @if (canContinue() || nextPart() || moduleLink()) {
                 <app-button variant="outline" data-testid="leave" [fullWidth]="true" class="sm:w-auto" (clicked)="leave()">{{
                   backLabel()
@@ -220,6 +243,8 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
                 }}</app-button>
               }
             </div>
+
+            <app-import-result-links [run]="run" />
 
             @if (canDownloadErrors() || canDownloadImported()) {
               <div class="flex flex-wrap gap-x-2 gap-y-1">
@@ -508,6 +533,8 @@ export class ApplyResultComponent {
     if (this.undone() && replacedBy) return this.copy.replacedBy(replacedBy.number);
     // The date goes in the title of a partial load: it is what the person has to know first.
     const until = this.continueUntil();
+    // Something did reach the store, also with rows left to correct; a count that does not add up celebrates nothing.
+    if (this.kind() === 'done' && this.figures().written > 0 && !this.mismatch()) return this.copy.doneWritten;
     if (this.kind() !== 'partial' || !until) return titles[this.kind()];
     return this.foreign() ? this.copy.partialForeignUntil(until) : this.copy.partialUntil(until);
   });
@@ -562,6 +589,20 @@ export class ApplyResultComponent {
     return {
       written: (outcomes?.created ?? view?.counters.created ?? 0) + (outcomes?.updated ?? view?.counters.updated ?? 0),
       errors: outcomes?.error ?? view?.counters.errors ?? 0,
+    };
+  });
+
+  private readonly outcomeRows = viewChild(ApplyOutcomeRowsComponent);
+  /** The first row that did not load, why, and how many more there are. */
+  readonly toFix = computed(() => {
+    const { errors } = this.figures();
+    if (errors === 0 || this.undone()) return null;
+    const row = this.outcomeRows()?.firstError() ?? null;
+    if (!row) return { title: this.copy.toFix(errors), reason: '', more: '' };
+    return {
+      title: this.copy.row(row.locator || row.file_name, row.row_number),
+      reason: row.reason ?? '',
+      more: errors > 1 ? this.copy.toFixMore(errors - 1) : '',
     };
   });
 
@@ -733,7 +774,7 @@ export class ApplyResultComponent {
   readonly stockOfExisting = computed(() => {
     const view = this.view();
     const stockTables = new Set(
-      (view?.tables ?? []).filter((table) => table.target === 'inventory_adjustments').map((table) => table.table_id),
+      (view?.tables ?? []).filter((table) => table.target === 'inventory_adjustments' || table.target === 'inventory_batches').map((table) => table.table_id),
     );
     return (view?.tally?.tables ?? [])
       .filter((table) => stockTables.has(table.table_id))
@@ -772,7 +813,8 @@ export class ApplyResultComponent {
     }
     // One whose entries could not be read says nothing of the others (u5-51).
     const unread = (entry.by_store ?? []).filter((store) => (store.created ?? 0) > 0 && store.unclassified === undefined);
-    if (unread.length > 0) {
+    const only = !entry.by_store && created > 0 && entry.unclassified === undefined;
+    if (only || unread.length > 0) {
       lines.push({ icon: 'info', css: 'text-text-secondary', text: this.copy.entriesUnread(unread.map((store) => store.store_name).join(', ')) });
     }
     if (entry.without_cost > 0) {

@@ -10,6 +10,7 @@ import { textKey } from '../match/import-existing.core';
 import type { ImportMatchRow } from '../match/import-existing.types';
 import type { ImportTargetRegistry } from '../registry/import-target-registry';
 import { STAGING_IGNORED_TABLE_STATUSES, isStagingTableReplaced } from '../staging/staging.types';
+import { BATCHES_KEY } from './inventory-batches/run-batches';
 import type { ProductsPreviewGroup } from './products-import-target.adapter';
 
 /**
@@ -23,6 +24,8 @@ import type { ProductsPreviewGroup } from './products-import-target.adapter';
 /** A product or variant the run will create. */
 export interface RunStockOwner {
   sku: string;
+  /** Only variants: SKU of its product, whose batches they all share. */
+  product_sku?: string;
   name: string;
   tracks: boolean;
   /** Cost its own row of Products gives it (0 = none). */
@@ -53,9 +56,9 @@ export interface RunStockCatalog {
 const CREATES: ReadonlySet<string> = new Set(['create', 'upsert']);
 
 /** Statuses of the other part of «Dividir» that leave nothing in the store: it never loads, or it was undone. */
-const PART_WITHOUT_PRODUCTS: ReadonlySet<string> = new Set(['cancelled', 'expired', 'failed', 'reverted']);
+export const PART_WITHOUT_PRODUCTS: ReadonlySet<string> = new Set(['cancelled', 'expired', 'failed', 'reverted']);
 /** The ones that already loaded: what counts is in the store. */
-const PART_LOADED: ReadonlySet<string> = new Set(['completed', 'partial', 'reverting', 'partially_reverted']);
+export const PART_LOADED: ReadonlySet<string> = new Set(['completed', 'partial', 'reverting', 'partially_reverted']);
 
 interface ProductsTree {
   previewTree(rows: ImportStagingRow[]): Promise<ProductsPreviewGroup[]>;
@@ -139,7 +142,7 @@ export class ImportRunStockPreview {
     const [other] = await importSplitOtherParts(db, storeId, runId);
     if (!other || PART_WITHOUT_PRODUCTS.has(other.status)) return;
     const sheets = (await this.prisma.import_tables.findMany({
-      where: { run_id: runId, target_key: 'inventory_adjustments', movement: 'initial_stock' },
+      where: { run_id: runId, target_key: { in: ['inventory_adjustments', BATCHES_KEY] }, movement: 'initial_stock' },
       select: { status: true, decided_by: true },
     })) as { status: string; decided_by: unknown }[];
     if (!sheets.some((t) => !STAGING_IGNORED_TABLE_STATUSES.includes(t.status) && !isStagingTableReplaced(t))) return;
@@ -228,6 +231,7 @@ export class ImportRunStockPreview {
       if (!row || !loads(row) || isChosenRow(row) || !variant.sku) return;
       add({
         sku: variant.sku,
+        ...(node.sku ? { product_sku: node.sku } : {}),
         name: variant.name || node.name,
         tracks,
         cost: variant.cost_price ?? 0,

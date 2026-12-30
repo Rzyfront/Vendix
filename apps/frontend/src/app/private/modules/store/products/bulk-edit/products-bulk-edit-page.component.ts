@@ -82,7 +82,10 @@ import {
   type UnitOfMeasure,
 } from '../../inventory/services/uom.service';
 import { ManufacturingPlantsService } from '../../manufacturing/services/manufacturing-plants.service';
-import { readProductListReturnParams } from '../utils/product-list-url.util';
+import {
+  readProductListParams,
+  readProductListReturnParams,
+} from '../utils/product-list-url.util';
 import {
   type Product,
   type TaxCategory,
@@ -224,6 +227,12 @@ export class ProductsBulkEditPageComponent {
 
   readonly selectionFilters = signal<BulkSelectionFilters>({
     ...EMPTY_BULK_SELECTION_FILTERS,
+    // Desde «Ver productos importados», «Seleccionar los N del filtro» toma
+    // esos mismos productos.
+    import_run:
+      readProductListParams(
+        readProductListReturnParams(this.route.snapshot.queryParams) ?? {},
+      ).filters.import_run ?? '',
   });
 
   // ───────────────────────────────────────────────────────────────────────────

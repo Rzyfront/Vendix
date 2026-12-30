@@ -3,7 +3,7 @@ import { IMPORT_DEFERRED_LABELS, IMPORT_UNSUPPORTED_LABELS } from '../classify/c
 import type { ImportRowOutcome } from '../contracts/imports-contract';
 import { IMPORT_CHOICE_CODES } from '../match/import-existing-choice';
 import { IMPORT_EXISTING_CODES } from '../match/import-existing.types';
-import { IMPORT_OUTCOME_CODES, type ImportExclusionCode } from './import-row-outcomes.types';
+import { IMPORT_OUTCOME_CODES, STOCK_BY_HAND, type ImportExclusionCode } from './import-row-outcomes.types';
 
 /** Why a product was saved without its stock (`stock_reasons` of the count, `reason` of the notice). */
 const STOCK_REASON_TEXTS: Readonly<Record<string, string>> = {
@@ -12,7 +12,7 @@ const STOCK_REASON_TEXTS: Readonly<Record<string, string>> = {
   stock_not_tracked: 'El producto no controla inventario.',
   count_excluded: 'Elegiste no cargar los conteos: su inventario no cambió.',
   IMPORT_APPROVAL_REJECTED: 'El conteo no fue aprobado: su inventario no cambió.',
-  opening_unanswered: 'Tus saldos iniciales ya no son los que revisaste y falta decir si incluyen este inventario. Carga su cantidad en Inventario → Ajustes → Carga con plantilla.',
+  opening_unanswered: `Tus saldos iniciales ya no son los que revisaste y falta decir si incluyen este inventario. ${STOCK_BY_HAND}.`,
   stock_busy: 'Otra operación estaba usando el producto en ese momento.',
   stock_no_time: 'No alcanzó el tiempo para cargar su cantidad. Cárgala en Inventario → Ajustes → Carga con plantilla.',
   stock_moved: 'Hubo movimientos de este producto durante la carga: su inventario no se cambió. Vuelve a contarlo, sube la cantidad y elige «Conteo» en Revisar.',
@@ -62,6 +62,10 @@ const ERROR_TEXTS: Readonly<Record<string, string>> = {
   record_busy: 'Otra operación estaba usando ese registro.',
   page_time_exhausted: 'La fila no se alcanzó a cargar: vuelve a intentarlo.',
   writer_rejected: 'Un dato de la fila no se puede guardar en ese registro.',
+  // Existencias y lotes (u6-08)
+  stock_already_loaded: 'El producto ya tenía existencia en esa bodega.',
+  batch_repeated: 'El lote ya viene en otra fila del archivo, y Vendix guarda cada lote de un producto una sola vez y en una sola bodega.',
+  batch_exists: 'Ese producto ya tiene un lote con ese número.',
   // Clientes
   document_repeated_in_file: 'Otra fila del archivo trae el mismo documento.',
   other_store_conflict: 'No se pudo agregar a esta tienda un cliente de otra tienda.',
@@ -124,6 +128,9 @@ const REASON_TEXTS: Readonly<Record<string, string>> = {
   [IMPORT_OUTCOME_CODES.pageExcluded]: 'Dejaste esta página por fuera.',
   [IMPORT_OUTCOME_CODES.registered]: 'Quedó registrado en Documentos recibidos.',
   [IMPORT_OUTCOME_CODES.notWritten]: 'La fila no se cargó.',
+  [IMPORT_OUTCOME_CODES.stockInBatches]: 'La existencia de este producto se carga con sus lotes.',
+  [IMPORT_OUTCOME_CODES.batchNotChosen]: 'Elegiste cargar la existencia de este producto sin sus lotes.',
+  [IMPORT_OUTCOME_CODES.batchEmpty]: 'El lote no tiene unidades: no hay nada que cargar.',
   [IMPORT_CHOICE_CODES.changed]: 'Cambió en tu tienda después de la vista previa y se dejó como está.',
   [IMPORT_CHOICE_CODES.repeated]: 'Otra fila de la importación ya cambió este registro.',
   [IMPORT_CHOICE_CODES.nothing]: 'El archivo dice lo mismo que ya tienes.',
@@ -177,6 +184,9 @@ const FIX_TEXTS: Readonly<Record<string, string>> = {
   document_repeated_in_file: KEEP_ONE,
   tax_id_repeated_in_file: KEEP_ONE,
   duplicate_in_file: KEEP_ONE,
+  stock_already_loaded: 'Deja la cantidad en un solo lugar del archivo.',
+  batch_repeated: 'Si es la misma bodega, junta las cantidades en una fila; si es otra, escríbelo con otro número.',
+  batch_exists: 'Escribe otro número de lote.',
   legal_person_needs_nit: 'Cambia el tipo de documento o el tipo de persona.',
   missing_legal_name: 'Escribe la razón social.',
   missing_city: 'Escribe la ciudad.',

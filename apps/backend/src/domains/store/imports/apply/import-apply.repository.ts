@@ -959,8 +959,8 @@ export class ImportApplyRepository {
         SELECT o.row_id FROM owned o
         WHERE (SELECT count(*) FROM "inventory_transactions" t
             WHERE t."product_id" = o.product_id AND t."product_variant_id" IS NOT DISTINCT FROM o.variant_id AND t."created_at" >= o.since)
-          > (SELECT count(*) FROM "import_run_items" i JOIN "inventory_adjustments" j ON j."id" = i."entity_id"
-            WHERE i."run_id" = ${runId} AND ${tenantSql(store(storeId), 'i')} AND i."entity" = 'inventory_adjustments'
+          > (SELECT count(*) FROM "import_run_effects" f JOIN "inventory_adjustments" j ON j."id" = f."ref_id"
+            WHERE f."run_id" = ${runId} AND ${tenantSql(store(storeId), 'f')} AND f."kind" = 'inventory_adjustment'
               AND j."product_id" = o.product_id AND j."product_variant_id" IS NOT DISTINCT FROM o.variant_id AND j."created_at" >= o.since)`,
     );
     return new Set(found.map((row) => Number(row.row_id)));

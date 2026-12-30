@@ -125,6 +125,28 @@ describeDestructiveE2E('u6-10 · planes separe en la revisión real (Postgres)',
     expect(short[0].message).toContain('hay 0 en una bodega de venta');
   });
 
+  it('u6-39 · producto nuevo con Cantidad 3 y sus lotes de 2 y 1 en el mismo archivo: hay 3, no 6', async () => {
+    const store = await booked();
+    const juan = await w.customer(store);
+    const sku = `TV-${w.uid()}`;
+    const { code: location } = await w.db().inventory_locations.findFirstOrThrow({ where: { store_id: store.store_id } });
+    const run = await w.preview(store, [
+      { target: 'products', rows: [{ name: `Televisor ${sku}`, sku, base_price: 300_000, cost_price: 100_000, stock_quantity: 3 }] },
+      { target: 'inventory_batches', movement: 'initial_stock', rows: [{ sku, batch: 'L1', location, quantity: 2, unit_cost: 100_000 }, { sku, batch: 'L2', location, quantity: 1, unit_cost: 100_000 }] },
+      plans({ plan_number: 'S-1', party_tax_id: juan.document_number, product_sku: sku, quantity: 4 }),
+    ]);
+    const table = await w.db().import_tables.findFirstOrThrow({ where: { run_id: run.id, target_key: 'products' } });
+    await w.db().import_tables.update({ where: { id: table.id }, data: { column_map: table.column_map.map((c: any) => (c.field === 'stock_quantity' ? { ...c, movement: 'initial_stock' } : c)) } });
+    await w.answer(store, run, 'column_movement', 'initial_stock');
+    expect((await w.rows(run)).map((row) => row.action).slice(0, 3)).toEqual(['create', 'create', 'create']);
+    const plansTable = await w.db().import_tables.findFirstOrThrow({ where: { run_id: run.id, target_key: 'layaway_opening' } });
+    const cards = await w.inStore(store, () => (w.registry.require('layaway_opening') as any).decisionCards({ table_id: String(plansTable.id), decisions: {}, pass: new Map() }));
+    const short = (cards as any[]).filter((c) => c.kind === 'layaway_stock');
+    expect(short.map((c) => c.details.count)).toEqual([1]);
+    expect(short[0].message).toContain('aparta 4 de');
+    expect(short[0].message).toContain('hay 3 en una bodega de venta');
+  });
+
   it('u6-39 · dos hojas de planes: la segunda ve lo que deja la primera con la respuesta de los anticipos', async () => {
     const store = await booked();
     const juan = await w.customer(store);

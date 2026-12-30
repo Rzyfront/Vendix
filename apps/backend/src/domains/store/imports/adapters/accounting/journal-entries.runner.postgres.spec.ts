@@ -1351,7 +1351,7 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
   //
   // Pasos en pantalla: Importador → Cargar; a la vez, Contabilidad → Periodos →
   // «Cerrar» → el importador dice qué mes se cerró, o el cierre espera. Después,
-  // «Deshacer» o «Reintentar filas con error».
+  // «Deshacer» o «Corregir ahora».
   describe('Condiciones de Perla (u5-33)', () => {
     const monthNamed = (store: SpecStore, name: string) => db().fiscal_periods.findFirstOrThrow({ where: { accounting_entity_id: store.entity, name } });
     const closeMonth = async (store: SpecStore, name = 'Octubre 2026') => {
@@ -1401,7 +1401,7 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       });
       return out;
     };
-    /** What «Reintentar filas con error» creates: another import that says which one it comes from. */
+    /** What «Corregir ahora» creates: another import that says which one it comes from. */
     async function retry(store: SpecStore, of: ImportApplyJobData, sheets: Sheet[], choices: Record<string, Choice> = REVERT): Promise<ImportApplyJobData> {
       const job = await createRun(store, sheets);
       await db().import_runs.update({ where: { id: job.run_id }, data: { parent_run_id: of.run_id } });
@@ -1528,7 +1528,7 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       expect(await isClosed(store)).toBe(true);
     });
 
-    /** «Reintentar filas con error», «Excluir filas», las tarjetas y «Cargar», con los servicios de las rutas. */
+    /** «Corregir ahora», «Excluir filas», las tarjetas y «Cargar», con los servicios de las rutas. */
     function screen(store: SpecStore) {
       const extra = { is_super_admin: true };
       const repo = new ImportStagingRepository(prisma);
@@ -1593,7 +1593,7 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       }
     }
 
-    it('Q2 · por los botones: «Reintentar filas con error» y «Cargar» traen la hoja que falta, y el mes se cierra', async () => {
+    it('Q2 · por los botones: «Corregir ahora» y «Cargar» traen la hoja que falta, y el mes se cierra', async () => {
       const { store, job } = await halfLoaded();
       await withCells(job);
       const at = screen(store);
@@ -1688,6 +1688,63 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       expect(await isClosed(store)).toBe(true);
     });
 
+    it.each([['en cero', 0, []], ['con otra diferencia', 50, ['decision_required']]] as const)('u5-57 · se acepta la diferencia de una cuenta y aparece otra pendiente %s: solo pregunta si falta algo más', async (_name, more, asks) => {
+      const { store, job } = await halfLoaded();
+      const [apart] = await itemsOf(await load(store, [sheet(pair('CE-8', 10))]));
+      const child = await createRun(store, [sheet([...pair('CE-9', 10), ...purchase('FC-2', 300)])]);
+      await db().import_runs.update({ where: { id: child.run_id }, data: { parent_run_id: job.run_id } });
+      // Without the inventory: only the other entry loads.
+      await db().import_staging_rows.updateMany({ where: { run_id: child.run_id, row_number: { gte: 3 } }, data: { excluded: true, status: 'excluded' } });
+      expect(await respond(store, child, { stock_difference: DIFFERENCE })).toEqual([]);
+      const [{ id, ...copy }] = await db().import_run_items.findMany({ where: { run_id: job.run_id, entity: 'initial_stock_entries' } });
+      const [{ id: _item, ...written }] = await db().import_run_items.findMany({ where: { run_id: job.run_id, entity: 'journal_entries' } });
+      const filled = (row: object) => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null));
+      // A register is of one sheet: another one of the import, which loaded an entry without inventory.
+      const { id: _table, ...sheet_ } = await tableOf(job, 0);
+      const { id: table_id } = await db().import_tables.create({ data: { ...sheet_, table_key: 'x:s9' } });
+      await db().import_run_items.create({ data: { ...filled(written), table_id, entity_id: apart.entity_id } });
+      const second = await db().import_run_items.create({ data: { ...copy, table_id, group_key: '1298' } });
+      for (const { id: _id, item_id: _item, ...effect } of await db().import_run_effects.findMany({ where: { item_id: id } })) {
+        await db().import_run_effects.create({ data: { ...effect, item_id: second.id, value_before: more } });
+      }
+      // A sheet left out afterwards had said yes to the difference of the other account.
+      const { id: _own, ...left } = await tableOf(child, 0);
+      const { id: other_id } = await db().import_tables.create({ data: { ...filled(left), table_key: 'x:s8', status: 'skipped' } });
+      const [{ id: _card, ...said }] = await db().import_decisions.findMany({ where: { run_id: child.run_id, kind: 'stock_difference' } });
+      await db().import_decisions.create({ data: { ...filled(said), table_id: other_id, suggested: { ...said.suggested, details: { ...said.suggested?.details, account: '1298' } } } });
+      await execute(store, child);
+      expect([...new Set((await errorsOf(child)).map((e) => e.code))]).toEqual(asks);
+      const accepted = async (item_id: bigint) => (await db().import_run_effects.findMany({ where: { item_id } })).map((e: any) => (e.value_after === null ? null : Number(e.value_after)));
+      expect([await accepted(id), await accepted(second.id)]).toEqual([[asks.length ? null : 300], [null]]);
+      if (asks.length === 0) {
+        await closeMonth(store);
+        expect(await isClosed(store)).toBe(true);
+      }
+    });
+
+    it('u5-57 · una sola cuenta pendiente que ya no es la de hoy: la tarjeta y el resultado la nombran', async () => {
+      const { store, job } = await halfLoaded();
+      const other = await db().chart_of_accounts.findFirstOrThrow({
+        where: { accounting_entity_id: store.entity, code: { startsWith: '14' }, NOT: { code: { startsWith: '1435' } }, accepts_entries: true, is_active: true }, orderBy: { code: 'asc' },
+      });
+      const child = await createRun(store, [sheet(purchase('FC-2', 300))]);
+      await db().import_runs.update({ where: { id: child.run_id }, data: { parent_run_id: job.run_id } });
+      await db().import_staging_rows.updateMany({ where: { run_id: child.run_id }, data: { excluded: true, status: 'excluded' } });
+      const card = async () => (await preview(store, child)).cards.find((c) => c.kind === 'stock_difference')!.message;
+      const told = async () => {
+        await inStore(store, () => target().settle({ id: job.run_id, store_id: store.store_id }));
+        return (await noticesOf(job, 'initial_stock_missing', 1))[0];
+      };
+      expect([await card(), await told()]).toEqual([expect.not.stringContaining('en la cuenta'), expect.not.stringContaining('en la cuenta')]);
+      const mappings = module.get(AccountMappingService);
+      const resolve = mappings.resolve.bind(mappings);
+      jest.spyOn(mappings, 'resolve').mockImplementation(async (input: any) => {
+        const found: any = await resolve(input);
+        return /inventory/.test(input.mapping_key) && found?.account_code?.startsWith('1435') ? { ...found, account_id: other.id, account_code: other.code } : found;
+      });
+      expect([await card(), await told()]).toEqual([expect.stringContaining('$300 menos en la cuenta 1435'), expect.stringContaining('Faltan $300 de inventario en la cuenta 1435')]);
+    });
+
     it('Q2 · la carga se cancela entre dos hojas: el aviso y el cierre nombran «Continuar»', async () => {
       const store = await readyStore();
       await stock(store, [1_000]);
@@ -1716,7 +1773,7 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       expect([(await tablesOf(job)).map((t) => t.status), await inventory(store)]).toEqual([['applied', 'failed', 'failed'], 500]);
       const third = (await tableOf(job, 2)).id;
       const [row] = await db().import_staging_rows.findMany({ where: { table_id: third, status: 'error' } });
-      expect(row.errors.map((e: any) => e.message).join(' ')).toMatch(/antes falló otra hoja.*«Febrero».*Reintentar filas con error/);
+      expect(row.errors.map((e: any) => e.message).join(' ')).toMatch(/antes falló otra hoja.*«Febrero».*Corregir ahora/);
     });
 
     it('Q2 · lo que ya estaba deshecho cuando salió la carga no cuenta como traído: sin «Sobran $700»', async () => {
@@ -1780,6 +1837,23 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       const job = await load(store, [sheet(purchase('FC-1', 1_000))], REVERT);
       expect([await chainOf(lost.entries[0]), await chainOf(normal.entries[0]), await inventory(store)]).toEqual([[], ['posted'], 1_000]);
       expect(await noticesOf(job, 'initial_stock_elsewhere')).toEqual(said);
+    });
+
+    it('u5-57 · el aviso de la carga inicial en otra cuenta sigue mientras quede un asiento vivo, y se va cuando se deshacen todos', async () => {
+      const store = await readyStore();
+      const lost = await stock(store, [400]);
+      await elsewhere(store, lost.entries[0], '110505');
+      const job = await load(store, [sheet([...pair('CE-1', 10), ...pair('CE-2', 20, '10/11/2026')])]);
+      const told = [expect.stringMatching(/1 carga inicial.*110505/)];
+      expect([(await historical(store)).length, await noticesOf(job, 'initial_stock_elsewhere')]).toEqual([2, told]);
+      await setMonth(store, 'Octubre 2026', 'closed');
+      await undo(store, job);
+      expect((await itemsOf(job)).map((i) => i.revert_status).sort()).toEqual(['blocked', 'reverted']);
+      expect(await noticesOf(job, 'initial_stock_elsewhere')).toEqual(told);
+      await setMonth(store, 'Octubre 2026', 'open');
+      await undo(store, job);
+      expect((await itemsOf(job)).map((i) => i.revert_status)).toEqual(['reverted', 'reverted']);
+      expect(await noticesOf(job, 'initial_stock_elsewhere')).toEqual([]);
     });
 
     it('N3 · el archivo mueve inventario solo en otra cuenta del grupo: aviso con la cuenta y su valor, sin reversión', async () => {

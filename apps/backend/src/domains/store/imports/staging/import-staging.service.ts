@@ -31,7 +31,10 @@ import {
   type ImportSetExistingChoiceResult,
   type ImportSetExistingChoicesRequest,
   type RelationSpec,
+  importTargetEnabled,
 } from '../contracts/imports-contract';
+import { NEW_LOCATION_COLUMN } from '../adapters/locations/run-locations';
+import { nameKey } from '../match/import-existing.core';
 import { closeSolvedNotice } from '../split/import-split-notice';
 import { IMPORT_MISSED_TURN_CODES } from '../apply/import-chosen-rows';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
@@ -39,6 +42,7 @@ import { IMPORT_CHOICE_TARGETS, IMPORT_CHOSEN_MOVEMENT, choicesFor, importDefaul
 import { IMPORT_MATCHED_OTHER_STORE, importKeepsExisting, importMatchedByFilter } from '../match/import-existing.types';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { documentTablePage, isDocumentTable, manualPageLocator } from '../extract/document/document-extraction.validator';
+import { isUnitTitle } from '../normalize/unit-columns';
 import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
@@ -65,8 +69,10 @@ import {
   type StagingColumn,
 } from './staging-layout';
 import {
+  BATCHES_CARD,
   ADVANCES_KIND,
   IMPORT_PENDING_ANALYSIS_KEY,
+  MEASURE_CARD,
   STAGING_IGNORED_TABLE_STATUSES,
   STOCK_HISTORY_KEY,
   importPendingAnalysis,
@@ -75,9 +81,11 @@ import {
   type StagingLayoutOp,
   type StagingRaw,
   type StagingRowRecord,
+  isAdvancesTable,
   type StagingRunRecord,
   type StagingTableRecord,
 } from './staging.types';
+import { BOOKINGS_TARGET, BOOKING_ADVANCES_TARGET } from './import-booking-advances';
 
 const json = (value: unknown) => value as Prisma.InputJsonValue;
 const PAGE = IMPORT_LIMITS.validatePageSize;
@@ -182,23 +190,28 @@ export class ImportStagingService {
 
   /** Stock without a warehouse that no open card asks about, or an open card that offers other ones. */
   private async locationsChanged(run: StagingRunRecord, seen: Pick<Awaited<ReturnType<ImportRunViewService['view']>>, 'stock_entry'> & { decisions: ImportDecisionView[] }): Promise<boolean> {
-    const cards = (seen.decisions ?? []).filter((d) => d.kind === 'location' && d.status === 'open');
-    if (cards.length === 0 && !seen.stock_entry?.without_location) return false;
+    const open = (seen.decisions ?? []).filter((d) => d.kind === 'location' && d.status === 'open');
+    // «Crear esta bodega» offers no warehouse: it changes when somebody created one of its names.
+    const cards = open.filter((d) => d.column !== NEW_LOCATION_COLUMN);
+    const missing = new Set(open.filter((d) => d.column === NEW_LOCATION_COLUMN).flatMap((d) => (d.details?.names as string[] | undefined) ?? []).map(nameKey));
+    if (cards.length === 0 && missing.size === 0 && !seen.stock_entry?.without_location) return false;
     const active = await this.prisma.inventory_locations.findMany({
       where: { store_id: run.store_id, is_active: true },
-      select: { id: true },
+      select: { id: true, name: true, code: true },
     });
+    if (missing.size > 0 && active.some((l) => missing.has(nameKey(l.name)) || missing.has(nameKey(l.code)))) return true;
+    if (cards.length === 0 && !seen.stock_entry?.without_location) return false;
     if (cards.length === 0) return active.length > 0;
     const ids = new Set(active.map((l) => String(l.id)));
     return cards.some((card) => card.options.length !== ids.size || card.options.some((o) => !ids.has(o.value)));
   }
 
   /**
-   * «Reintentar filas con error»: the rows that were fine and only missed
-   * their turn (another operation had the record, the time ran out, the opening
-   * balances changed after the review, or the rest of a sheet that loads whole
-   * or not at all failed) are read again, so they are ready to load, with the choice they had and what they
-   * change TODAY. The other ones keep their error until the person corrects
+   * «Corregir ahora»: the rows that were fine and only missed their turn
+   * (another operation had the record, the time ran out, the opening balances
+   * changed after the review, or the rest of a sheet that loads whole or not at
+   * all failed) are read again, so they are ready to load, with the choice they
+   * had and what they change TODAY. The other ones keep their error until the person corrects
    * them. A failure here leaves the retry as it was; asking again repeats it.
    */
   async reviewRetried(publicId: string): Promise<void> {
@@ -543,6 +556,10 @@ export class ImportStagingService {
     if (!Number.isInteger(count) || count < 1 || count > STAGING_ADD_ROWS_MAX) {
       throw invalid(`Puedes agregar entre 1 y ${STAGING_ADD_ROWS_MAX} filas a la vez.`);
     }
+    // Each row is the advance of a booking: one of nobody would go away with the next change.
+    if (isAdvancesTable(table)) {
+      throw invalid('Esta tabla sale de los anticipos de tus reservas: agrega otros saldos en una tabla de «Saldos a favor» escrita a mano.');
+    }
     // It loads nothing and nobody can bring it back: the row would be lost there.
     if (isEmptiedTable(table)) {
       throw invalid('Lo que se leyó de esta página quedó por fuera: esta tabla no se carga. Agrega tus filas en una tabla escrita a mano.');
@@ -616,7 +633,7 @@ export class ImportStagingService {
   /** Removes a row of a MANUAL table; any other table excludes instead (409). */
   async deleteRow(publicId: string, tableId: bigint, rowRef: string, revision: number): Promise<StagingEditResult> {
     const { run, table } = await this.start(publicId, tableId, revision);
-    if (!table.is_manual) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'Solo se quitan filas de una tabla escrita a mano; en las demás, exclúyelas.');
+    if (!table.is_manual || isAdvancesTable(table)) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'Solo se quitan filas de una tabla escrita a mano; en las demás, exclúyelas.');
     const row = await this.row(run.id, tableId, rowRef);
     return this.access.edit(run, revision, async (bumped) => {
       await this.prisma.import_staging_rows.deleteMany({ where: { id: row.id, run_id: run.id, table_id: tableId } });
@@ -803,7 +820,7 @@ export class ImportStagingService {
         const relationOf = new Map(before.filter((c) => c.field && c.relation).map((c) => [c.field as string, c.relation]));
         const stockFields = new Set(before.filter((c) => c.field && c.movement).map((c) => c.field as string));
         history = await this.view.readsAsHistory(bumped, fresh);
-        columns = withoutStock(autoMapColumns(columns, this.fields(table)), history).map((c) =>
+        columns = withoutStock(autoMapColumns(columns, this.fields(table), await this.unitCells(bumped, fresh, columns)), history).map((c) =>
           c.field && relationOf.has(c.field) ? { ...c, relation: relationOf.get(c.field) } : c,
         );
         await this.decisions.obsoleteColumns(run.id, tableId);
@@ -1150,7 +1167,9 @@ export class ImportStagingService {
     const documents = tables.filter((t) => this.validation.makesDocuments(t)).map((t) => t.id);
     if (
       documents.length === 0 &&
-      !tables.some((t) => t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || t.target_key === 'expenses' || ((t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock')) &&
+      !tables.some((t) => t.target_key === BOOKINGS_TARGET || isAdvancesTable(t) || t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || t.target_key === 'expenses' || ((t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments' || t.target_key === 'inventory_batches') && t.movement === 'initial_stock') ||
+        // The removed file may have brought its warehouse (u6-07).
+        (t.target_key === 'inventory_adjustments' && importTargetEnabled('locations'))) &&
       (await this.decisions.ofRun(run.id, [OPENING_EXPENSES_KIND])).length === 0
     ) {
       return { revision };
@@ -1233,6 +1252,9 @@ export class ImportStagingService {
           // Same outcome as `PATCH …/layout`: the answer changes how the column is read.
           const details = record(record(card.suggested).details);
           await this.answerGroup(bumped, table, card, (each, batch) => this.applyFormat(bumped, each, Number(column), body.value, details, batch));
+        } else if (card.kind === 'format' && column === MEASURE_CARD) {
+          // How its products are sold (u5-55): the rows are worked out again.
+          await this.validation.revalidateTable(bumped, table.id);
         } else if (card.kind === 'relation' && column !== null && body.value === 'none') {
           // Same outcome as `PATCH …/relation` with `to_target: null`.
           const columns = await this.view.columnsOf(bumped, table);
@@ -1431,6 +1453,8 @@ export class ImportStagingService {
     const kind = card.kind as ImportDecisionKind;
     if (!isAiTable(table) || !GROUP_DECISION_KINDS.includes(kind)) return { follow: [], ask: [] };
     const column = decisionColumn(card.suggested);
+    // How its products are sold is shown with the ones of each page: nobody answers for those of another.
+    if (column === MEASURE_CARD) return { follow: [], ask: [] };
     const alike = aiTablePeers(await this.view.tables(runId), table).filter(
       (t) => !STAGING_IGNORED_TABLE_STATUSES.includes(t.status) && this.stateOf(t, kind, column) === this.stateOf(table, kind, column),
     );
@@ -1659,6 +1683,9 @@ export class ImportStagingService {
 
   private async planMove(run: StagingRunRecord, table: StagingTableRecord, targetKey: string | null, movement: string | null): Promise<MovePlan> {
     if (targetKey === null) return { target: null, movement: null };
+    if (isAdvancesTable(table) && targetKey !== BOOKING_ADVANCES_TARGET) {
+      throw invalid('Los anticipos de tus reservas solo se cargan como «Saldos a favor». Si no los quieres cargar, deja esta tabla por fuera.');
+    }
     if (!isImportTargetKey(targetKey) || !this.registry.has(targetKey)) throw invalid('Ese módulo no se puede importar aquí.');
     assertImportTargetOn(targetKey);
     // A voucher that does not say what it was. A sheet nobody knew carries the
@@ -1730,7 +1757,7 @@ export class ImportStagingService {
       movement: undefined,
       relation: undefined,
     }));
-    const mapped = autoMapColumns(columns, fields);
+    const mapped = autoMapColumns(columns, fields, await this.unitCells(run, table, columns));
     const decidedBy = record(table.decided_by);
     const rest = { ...decidedBy };
     delete rest.ignored_reason;
@@ -1759,6 +1786,8 @@ export class ImportStagingService {
     });
     // The total of the document is the same in any module.
     await this.decisions.obsoleteTable(run.id, table.id, ['target', 'document_total']);
+    // The one of its batches is of the module it leaves (u6-08); there, it opens again.
+    await this.decisions.obsolete(run.id, table.id, 'document_total', BATCHES_CARD);
     if (!targetCardId) {
       const card = await this.decisions.find(run.id, table.id, 'target');
       if (card) await this.decisions.choose(run.id, card.id, plan.target);
@@ -1791,7 +1820,7 @@ export class ImportStagingService {
   ): Promise<unknown[]> {
     const key = IMPORT_CASCADE_NOTICES.supplierColumnNotLoaded;
     const stored = record(table.decided_by).notices;
-    const formats = (await this.decisions.list(runId, table.id)).filter((d) => d.kind === 'format');
+    const formats = (await this.decisions.list(runId, table.id)).filter((d) => d.kind === 'format' && decisionColumn(d.suggested) !== MEASURE_CARD);
     const settled = formats.length > 0 && formats.every((d) => d.status !== 'open');
     const rest = (Array.isArray(stored) ? (stored as unknown[]) : []).filter(
       // What a target said of its table goes with it to no other module.
@@ -1807,6 +1836,11 @@ export class ImportStagingService {
       });
     });
     return found ? [...rest, { key }] : rest;
+  }
+
+  /** Cells of the table, when only they tell whether a column says a unit or a size («Medida»). */
+  private async unitCells(run: StagingRunRecord, table: StagingTableRecord, columns: readonly StagingColumn[]): Promise<ReadonlyMap<string, readonly string[]> | undefined> {
+    return columns.some((c) => !c.field && isUnitTitle(c.header)) ? this.view.samplesOf(run, table, columns, 50) : undefined;
   }
 
   /** The notices of a table after the person answered something about its columns. */

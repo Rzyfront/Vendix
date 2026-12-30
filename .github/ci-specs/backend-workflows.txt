@@ -160,6 +160,7 @@ src/domains/store/cash-registers/sessions/sessions.products.spec.ts
 src/domains/store/cash-registers/sessions/sessions.service.spec.ts
 src/domains/store/commissions/services/commission-events.listener.spec.ts
 src/domains/store/coupons/coupons.service.spec.ts
+src/domains/store/customers/customers.filters.spec.ts
 src/domains/store/customers/customers.service.open-balance.spec.ts
 src/domains/store/data-collection/ai-draft/template-ai-draft.builder.spec.ts
 src/domains/store/data-collection/ai-draft/template-ai-draft.service.spec.ts
@@ -426,6 +427,7 @@ src/domains/store/print-formats/services/print-gateway.early-data.spec.ts
 src/domains/store/product-options/option-pricing.service.spec.ts
 src/domains/store/product-options/product-options.service.spec.ts
 src/domains/store/products/dto/bulk-edit-coverage.spec.ts
+src/domains/store/products/dto/index.spec.ts
 src/domains/store/products/products-bulk-edit.controller.spec.ts
 src/domains/store/products/products-bulk-edit.price-tiers.spec.ts
 src/domains/store/products/products-bulk-edit.relations-adjustments.spec.ts

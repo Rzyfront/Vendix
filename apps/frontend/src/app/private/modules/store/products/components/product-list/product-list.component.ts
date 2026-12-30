@@ -52,6 +52,7 @@ import {
 } from '../../../../../../shared/utils/free-service.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { IMPORT_MENU_ACTION, injectImportEntry } from '../../../../../../shared/services/import-entry';
+import { ImportRunChipComponent } from '../../../settings/imports/components/import-result-links/import-run-chip.component';
 import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 
 // QUI-729 — el filtro tri-estado vive ahora en `app-options-dropdown` como
@@ -92,6 +93,7 @@ import { initialPageSize } from '../../../../../../shared/utils/panel-reading.ut
     IconComponent,   // FIX QUI-503
     ScrollableTabsComponent,
     ImportModuleNoticeComponent,
+    ImportRunChipComponent,
   ],
   templateUrl: './product-list.component.html',
 })
@@ -235,6 +237,8 @@ export class ProductListComponent {
   readonly selectedCategory = signal('');
   selectedBrand = '';
   selectedProductType = '';
+  /** «Ver lo importado»: la importación que filtra la lista, o vacío. */
+  readonly importRun = signal('');
   readonly selectedImageProduct = signal<Product | null>(null);
   readonly imagePreviewOpen = signal(false);
 
@@ -598,6 +602,7 @@ export class ProductListComponent {
     this.selectedBrand = filters.brand_id?.toString() ?? '';
     this.selectedProductType = filters.product_type ?? '';
     this.activeNature.set(filters.usage_nature ?? ALL_NATURES_TAB);
+    this.importRun.set(filters.import_run ?? '');
 
     const lodging =
       filters.is_lodging === undefined
@@ -712,7 +717,17 @@ export class ProductListComponent {
       query.is_lodging = false;
     }
 
+    if (this.importRun()) {
+      query.import_run = this.importRun();
+    }
+
     this.filter.emit(query);
+  }
+
+  /** Quita el chip «Importación #N»; los demás filtros siguen. */
+  removeImportRun(): void {
+    this.importRun.set('');
+    this.emitQuery();
   }
 
   clearFilters(): void {
@@ -721,6 +736,7 @@ export class ProductListComponent {
     this.selectedCategory.set('');
     this.selectedBrand = '';
     this.selectedProductType = '';
+    this.importRun.set('');
     // "Limpiar todo" limpia el dropdown pero conserva la pestaña activa.
     this.filterValues.set({ ...PRODUCT_LIST_DEFAULT_FILTER_VALUES });
     this.search.emit('');
@@ -869,7 +885,8 @@ export class ProductListComponent {
       this.selectedState ||
       this.selectedCategory() ||
       this.selectedBrand ||
-      this.selectedProductType
+      this.selectedProductType ||
+      this.importRun()
     );
   }
 }

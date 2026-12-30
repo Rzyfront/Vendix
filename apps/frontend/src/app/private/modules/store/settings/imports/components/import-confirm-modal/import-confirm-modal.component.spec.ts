@@ -387,9 +387,29 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
       render(importReviewFixture({ tables: [sheet], decisions: [location], stock_entry: null }));
       expect(line('stock:0')).toBe('Conteo de 120 filas de existencias, en Bodega Principal: cambia tu inventario');
       fixture.destroy();
+      // «Crear esta bodega» is of the same kind and says no warehouse (u6-07).
+      const create = importDecisionFixture({
+        id: '92', kind: 'location', column: 'new', table_id: '10', status: 'resolved', chosen: 'create', options: [{ value: 'create', label: 'Crear esta bodega' }],
+      });
+      render(importReviewFixture({ tables: [sheet], decisions: [create, location], stock_entry: null }));
+      expect(line('stock:0')).toBe('Conteo de 120 filas de existencias, en Bodega Principal: cambia tu inventario');
+      fixture.destroy();
       render(importReviewFixture({ tables: [{ ...sheet, movement: 'initial_stock' }], stock_entry: stockEntry() }));
       expect(line('stock:0')).toBe('Stock inicial de 120 filas de existencias: cambia tu inventario');
       expect(line('stock:1')).toContain('Se registrarán 367 asientos');
+    });
+
+    it('una hoja de lotes dice cuántos lotes y la bodega, y cambia el inventario (u6-08)', () => {
+      const sheet = table({
+        target: 'inventory_batches', movement: 'initial_stock', counts: importCountsFixture({ total: 3, create: 2, error: 1 }),
+        columns: [{ column: '3', field: 'quantity', movement: 'initial_stock', header: 'Cantidad' }],
+      });
+      const location = importDecisionFixture({
+        kind: 'location', table_id: '10', status: 'resolved', chosen: '7', options: [{ value: '7', label: 'Bodega Principal' }],
+      });
+      render(importReviewFixture({ tables: [sheet], decisions: [location], stock_entry: null }));
+      expect(line('stock:0')).toBe('Stock inicial de 2 lotes, en Bodega Principal: cambia tu inventario');
+      expect(el().querySelector('[data-line="stock:1"]')).toBeNull();
     });
 
     it('un conteo en una columna de Productos solo se anuncia si algo puede cambiar', () => {
@@ -406,7 +426,7 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
 
     it('lo que cambia el inventario o la contabilidad va en color de advertencia; lo demás, no', () => {
       const css = (key: string) => fixture.componentInstance.lines().find((entry) => entry.key === key)!.css;
-      const accounting = ['journal_entries', 'chart_of_accounts', 'opening_balances', 'receivables_opening', 'payables_opening', 'wallets_opening', 'layaway_opening', 'inventory_adjustments'] as const;
+      const accounting = ['journal_entries', 'chart_of_accounts', 'opening_balances', 'receivables_opening', 'payables_opening', 'wallets_opening', 'layaway_opening', 'inventory_adjustments', 'inventory_batches'] as const;
       const targets = [...accounting, 'products', 'customers'] as const;
       render(importReviewFixture({ tables: targets.map((target, i) => table({ table_id: `${i + 1}`, target })) }));
       for (const target of accounting) expect(css(target)).withContext(target).toBe('text-warning');

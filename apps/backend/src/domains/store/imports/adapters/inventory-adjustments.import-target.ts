@@ -1,4 +1,4 @@
-import { HttpException, Logger } from '@nestjs/common';
+import { HttpException, HttpStatus, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
@@ -39,6 +39,7 @@ import {
   subledgersStoresOf,
   type SubledgerColumn,
   type SubledgersNow,
+  newlyBrought,
 } from './import-subledgers-answer';
 import { keptInBalance } from '../accounting/included-in-balance';
 import {
@@ -50,13 +51,16 @@ import {
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
 import { ImportStockWriteLostError, isStockWorthRetrying, watchDbFailure } from '../apply/import-apply-db-failure';
-import { IMPORT_COUNT_EXCLUDED, IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
+import { IMPORT_COUNT_EXCLUDED, IMPORT_STOCK_NOT_LOADED, type ImportApplyPageCtx } from '../apply/import-apply.types';
+import { computeImportAfterHash } from './bulk-import-target.adapter';
 import { importSplitOtherParts } from '../common/import-split-runs';
 import {
   type ImportDecisionOption,
   IMPORT_TARGET_PERMISSIONS,
+  importCanLoad,
   importRevertSourceModule,
   importSourceModule,
+  importTargetEnabled,
   type EffectKind,
   type EffectRefStatus,
   type FieldSpec,
@@ -80,6 +84,7 @@ import type {
   ImportJobSnapshot,
   ImportTargetHandler,
   ImportValidateScope,
+  PreparedRunItem,
   RevertCtx,
 } from '../contracts/import-target-handler.types';
 import {
@@ -87,17 +92,32 @@ import {
   PosteriorActivityProbe,
   mergeLaterActivity,
   sameDecimal,
+  type RevertItemReference,
 } from '../revert/posterior-activity.probe';
 import { LAYAWAY_RESERVED_KEY } from '../revert/import-revert-words';
 import { textKey } from '../match/import-existing.core';
 import type { ImportShownStock } from '../match/import-existing-choice';
 import type { ImportExistingVerdict } from '../match/import-existing.types';
-import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
+import { IMPORT_OUTCOME_CODES, STOCK_BY_HAND } from '../outcomes/import-row-outcomes.types';
 import { STAGING_IGNORED_TABLE_STATUSES, STAGING_REPLACED_BY_KEY, importDecisionKey, isStagingTableReplaced } from '../staging/staging.types';
 import type { OpeningBalancesImportTarget } from './accounting/opening-balances.import-target';
 import { formatAmount } from './accounting/opening-balances.plan';
 import { discountedByOpening } from './accounting/opening-discount';
 import type { ImportRunStockPreview, RunStockCatalog, RunStockOwner } from './import-run-stock.preview';
+import type { LocationsImportTarget } from './locations/locations.import-target';
+import { BATCHES_KEY, STOCK_IN_BATCHES, readBatchedSkus } from './inventory-batches/run-batches';
+import {
+  NEW_LOCATIONS_MAX,
+  NEW_LOCATION_ANSWER,
+  NEW_LOCATION_COLUMN,
+  NEW_LOCATION_DECISION,
+  canNameLocation,
+  comingLocationId,
+  freeLocationCode,
+  readFileLocations,
+  type FileLocation,
+  type FileLocations,
+} from './locations/run-locations';
 
 /**
  * Stock target of the universal importer (odd/tasks/importador-universal.md
@@ -201,7 +221,7 @@ const OPENING_GONE_MESSAGE = 'Dijiste que tus saldos contables ya incluyen este 
 const openingLeftMessage = (seen: Prisma.Decimal, now: Prisma.Decimal): string =>
   `Dijiste que tus saldos contables ya incluyen este inventario, pero ${now.gt(0) ? `ahora traen $${formatAmount(now)} para él y no los $${formatAmount(seen)} que revisaste` : 'ya no les queda saldo de inventario'}`;
 const OPENING_BRINGS_MESSAGE = 'Cuando revisaste, tus saldos iniciales no traían inventario y ahora sí lo traen: falta decir si ya incluyen este';
-type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'balanceNow'>;
+type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'balanceNow' | 'takeTurns'>;
 
 /**
  * Preview card of a governed store (§5.3.2 «Vista previa»): `request` asks
@@ -325,6 +345,8 @@ const RELATIONS: readonly RelationSpec[] = [
   { field: 'location', target: 'locations', target_field: 'name', cardinality: 'many_to_one', on_missing: 'error' },
 ];
 
+const STOCK_KEY = 'inventory_adjustments' satisfies ImportTargetKey;
+
 const MOVEMENTS = ['initial_stock', 'stock_count', 'stock_adjustment'] as const;
 
 /** A stock movement of this target, or `null` (missing or foreign: fail closed). */
@@ -351,7 +373,7 @@ const BATCH_WARNING =
 export const STOCK_OF_EXISTING_MESSAGE =
   'Este producto ya existe: su inventario no cambia. Para que quede la cantidad de tu archivo, elige «Conteo» en Revisar';
 /** The file brings the stock of a product twice for one warehouse. */
-const STOCK_ALREADY_LOADED = 'stock_already_loaded';
+export const STOCK_ALREADY_LOADED = 'stock_already_loaded';
 const stockAlreadyLoadedMessage = (quantity: number) =>
   `Otra hoja o columna de esta importación ya le pone ${quantity} a este producto en la misma bodega: deja la cantidad en un solo lugar`;
 const STOCK_REPEATED_MESSAGE =
@@ -369,7 +391,10 @@ export interface ParsedRow {
   unit_cost: number | null;
   adjustment_type: AdjustmentType | null;
   description: string | null;
+  /** The table brings a batch this target does not load. */
   has_batch: boolean;
+  /** Only the batches target (u6-08). */
+  batch?: { number: string; manufacturing_date: string | null; expiration_date: string | null };
 }
 
 export interface ProductRef {
@@ -403,6 +428,8 @@ export interface InitialStockLine {
   emits: boolean;
   /** Store of the location (`null`: central warehouse), when the file goes to several. */
   store_id?: number | null;
+  /** Only `without_batches`: its row says the warehouse. */
+  named?: boolean;
 }
 
 /** One count over a product the store has, before loading (§18.4.3). */
@@ -427,10 +454,12 @@ const COUNT_EXCLUDED = IMPORT_COUNT_EXCLUDED.reason;
 const REQUEST_WITHDRAWN = 'La persona que importaba siguió sin estos ajustes: ya no se van a cargar.';
 
 /** What the run says of a stock row besides the row itself. */
-interface RunStockFacts {
+export interface RunStockFacts {
   owners: RunStockCatalog['owners'];
   /** Quantity that loads before this table, by `stockLineKey`. */
   taken: Map<string, number>;
+  /** Everything the Products tables create, already read. */
+  created?: RunStockCatalog;
 }
 
 /** What the card `location` of a table offers (§5.3.2, §14.5). */
@@ -440,11 +469,18 @@ export interface StockLocationCard {
   unavailable: string | null;
 }
 
+/** What the card «Crear esta bodega» of a stock sheet offers (u6-07). */
+export interface NewLocationsCard {
+  column: string;
+  names: string[];
+  options: ImportDecisionOption[];
+}
+
 export interface StoredDecision {
   kind: string;
   chosen: unknown;
   table_id: string | null;
-  /** Only read of D17: what its card is about and the stores it named. */
+  /** Read of D17, what its card is about and the stores it named, and of `location`, which of its two cards it is. */
   suggested?: unknown;
 }
 
@@ -463,11 +499,19 @@ export const subledgersAnswer = (decisions: readonly StoredDecision[], store_id:
   return chosenValue(card.chosen);
 };
 
+/** «Crear esta bodega» among the answers of a table. */
+const createsLocations = (decisions: ImportValidateScope['decisions']): boolean =>
+  (decisions as Readonly<Record<string, string | undefined>> | undefined)?.[NEW_LOCATION_DECISION] === NEW_LOCATION_ANSWER.create;
+
+/** Two cards of a table are of kind `location`: which warehouse it goes to, and whether to create the ones it names. */
+const answerKey = ({ kind, suggested }: StoredDecision): string =>
+  kind === 'location' ? importDecisionKey(kind, (suggested as { column?: string | null } | null | undefined)?.column) : kind;
+
 /** Answer of a card of the table, else of the run. */
 export const decisionReader = (decisions: readonly StoredDecision[]) =>
   (kind: string, tableId: string): string | null => {
-    const own = decisions.find((d) => d.kind === kind && d.table_id === tableId);
-    const runWide = decisions.find((d) => d.kind === kind && d.table_id === null);
+    const own = decisions.find((d) => answerKey(d) === kind && d.table_id === tableId);
+    const runWide = decisions.find((d) => answerKey(d) === kind && d.table_id === null);
     return chosenValue((own ?? runWide)?.chosen);
   };
 
@@ -476,7 +520,7 @@ const isAmbiguous = (product: ProductRef | ProductRefusal): boolean => 'ambiguou
 const ambiguousSkuMessage = (sku: string, found: readonly string[]): string =>
   `Tu tienda tiene varios SKU que solo cambian en mayúsculas o minúsculas (${found.slice(0, 5).join(', ')}) y ninguno está escrito como «${sku}». Escríbelo igual al del producto`;
 
-const stockLineKey = (sku: string, locationId: number): string => `${textKey(sku)}:${locationId}`;
+export const stockLineKey = (sku: string, locationId: number): string => `${textKey(sku)}:${locationId}`;
 
 export interface LocationRow {
   id: number;
@@ -484,7 +528,7 @@ export interface LocationRow {
   code: string;
 }
 
-interface StockRow {
+export interface StockRow {
   id: number;
   quantity_on_hand: number;
   quantity_reserved: number;
@@ -505,6 +549,8 @@ export interface WritePlan {
   warning?: string;
   /** Code of `warning` in the preview; without it, `count_fallback`. */
   warning_code?: string;
+  /** Units without batch next to the batches of their product (u6-08). */
+  beside_batches?: true;
 }
 
 export interface RowPlanInput {
@@ -545,7 +591,7 @@ interface RevertGate {
 }
 
 /** What the compensations of an undo read of the store, once for all its items. */
-interface RevertReads {
+export interface RevertReads {
   runs: ReadonlyMap<number, { organization_id: number; number: number }>;
   /** By `positionKey`. */
   stock: ReadonlyMap<string, StockRow>;
@@ -597,7 +643,17 @@ export interface Catalog {
   locations: LocationRow[];
   /** Quantity of each stock record of its products ({@link stockKey}), read at once; absent, each row asks for its own. */
   on_hand?: ReadonlyMap<string, number>;
+  /** Warehouses the same file brings (u6-07); absent, only the ones of the store count. */
+  file?: FileLocations;
+  /** The person chose «Crear esta bodega» for the ones the table names and nobody has. */
+  creates?: boolean;
 }
+
+/** The warehouse a cell names: by its code, then by its name. */
+const namedLocation = <T extends { name: string; code: string }>(locations: readonly T[], value: string): T | undefined => {
+  const key = looseKey(value);
+  return locations.find((l) => l.code !== '' && looseKey(l.code) === key) ?? locations.find((l) => looseKey(l.name) === key);
+};
 
 const toNum = (value: unknown): number => Number(value);
 /** As the cost columns of products and variants keep it. */
@@ -617,6 +673,16 @@ const TOLD_REFUSALS: ReadonlySet<string> = new Set([
 /** The write came back without its row: of the moment, whatever the row says. */
 const isWriteLost = (error: unknown): boolean => error instanceof VendixHttpException && error.errorCode === ErrorCodes.SYS_BUSY_001.code;
 
+/** Refusal found while writing, with the code and the text of the row (the batch somebody made meanwhile). */
+export class StockRowRefused extends HttpException {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message, HttpStatus.CONFLICT);
+  }
+}
+
 /** Text of the row for a refusal of the writer (its 400/404/409): never the internal one (u5-56). */
 function refusalMessage(error: HttpException): string {
   // The writer says this one without a code of its own.
@@ -632,7 +698,19 @@ export const issue = (
   severity: 'error' | 'warning' = 'error',
 ): ImportRowIssue => ({ ...(field ? { field } : {}), code, message, severity });
 
+/** Reference of a stock whose product has no batch in the import: no batch has this id. */
+const NO_BATCH = 0;
+/** The quantity of the row is already in the batches of the product. */
+const STOCK_IN_BATCHES_ISSUE = issue(
+  'quantity',
+  STOCK_IN_BATCHES,
+  'La existencia de este producto entra con sus lotes: esta cantidad no se suma otra vez',
+  'warning',
+);
 const STOCK_OF_EXISTING_ISSUE = issue('sku', IMPORT_OUTCOME_CODES.stockOfExisting, STOCK_OF_EXISTING_MESSAGE, 'warning');
+
+/** The same product or variant twice for one warehouse. */
+const repeatedSkuMessage = (first: number): string => `SKU repetido en el archivo para la misma bodega (fila ${first})`;
 
 export function text(value: unknown): string | null {
   if (value === null || value === undefined) return null;
@@ -647,7 +725,7 @@ function number(value: unknown): number | null | 'invalid' {
 }
 
 /** `import_decisions.chosen` (JSON): a scalar or `{ value }`. */
-function chosenValue(chosen: unknown): string | null {
+export function chosenValue(chosen: unknown): string | null {
   if (chosen === null || chosen === undefined) return null;
   if (typeof chosen === 'object' && 'value' in (chosen as object)) {
     return chosenValue((chosen as { value: unknown }).value);
@@ -695,11 +773,13 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     private readonly adjustments: InventoryAdjustmentsService,
     private readonly reversal: ImportEntryReversalAdapter = new ImportEntryReversalAdapter(),
     /** What the Products tables of the run will create; without it nothing is new. */
-    private readonly created?: Pick<ImportRunStockPreview, 'read'>,
+    protected readonly created?: Pick<ImportRunStockPreview, 'read'>,
     /** The opening balances, once registered: whether D17 has to be asked. */
     private readonly opening: () => AsksSubledgers | null = () => null,
     /** Who cancels a started approval request; without it only the ones not started can be closed. */
     private readonly requests: () => GateRequestCanceller | null = () => null,
+    /** The warehouses, once registered: the ones the file brings (u6-07). */
+    private readonly locations: () => LocationsImportTarget | null = () => null,
   ) {}
 
   /** D13: stock is always high impact. */
@@ -740,12 +820,25 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    * out: the same way as `opening_unanswered` in the result of the products.
    */
   protected get openingRetry(): string {
-    return 'Carga su cantidad en Inventario → Ajustes → Carga con plantilla';
+    return STOCK_BY_HAND;
   }
 
   /** The balance that may include the stock of those stores, and what it leaves for it; `null` = none. */
   private async balanceNow(tx: Db, tenant: { store_id: number; organization_id: number }, runId: number, stores: readonly (number | null)[]): Promise<SubledgersNow | null> {
     return (await this.opening()?.balanceNow(tx, tenant, runId, STOCK_SUBLEDGER, stores)) ?? null;
+  }
+
+  /** The turn of the balances of several stores at once, before any row ({@link balanceNow}). */
+  protected async takeTurns(tx: Db, tenant: { store_id: number; organization_id: number }, stores: readonly (number | null)[]): Promise<void> {
+    await this.opening()?.takeTurns(tx, tenant, stores);
+  }
+
+  /** At the load: whether a product has a cost for its initial stock (`resolveInitialLoadEntryCost`: the row, else the variant, else the product). Without one there is no entry. */
+  protected async costsSomething(tx: Db, organizationId: number, runStoreId: number, product: ProductRef, locationId: number, own: number | null): Promise<boolean> {
+    if (own !== null) return own > 0;
+    const storeId = await this.productStoreId(tx, organizationId, product.product_id, runStoreId);
+    const costs = await this.costColumns(tx, { organizationId, storeId }, product.product_id, product.variant_id, locationId);
+    return costs.some((c) => c.ref_table !== 'stock_levels' && Number(c.value ?? 0) > 0);
   }
 
   /** Whether the entries of that store exist at all: without its own books, the stock loads and announces nothing. */
@@ -832,9 +925,58 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     return this.plan(input.parsed, input.movement, input.product, input.location.id, input.current);
   }
 
+  // ── Batch of a row (seams of the batches, u6-08) ───────────────────────────
+
+  /** What the row of a product the run did not create says. */
+  protected get existingIssue(): ImportRowIssue {
+    return STOCK_OF_EXISTING_ISSUE;
+  }
+
+  /** What a second row may not repeat, and what it says then. Here, a product or variant in a warehouse. */
+  protected repeatKey(product: ProductRef, locationId: number, _parsed: ParsedRow): string {
+    return stockKey(product, locationId);
+  }
+
+  /** The same for a product or variant the run will create. */
+  protected newRepeatKey(owner: RunStockOwner, locationId: number, _parsed: ParsedRow): string {
+    return stockLineKey(owner.sku, locationId);
+  }
+
+  protected repeatIssue(first: number, _parsed: ParsedRow): ImportRowIssue {
+    return issue('sku', 'duplicate', repeatedSkuMessage(first));
+  }
+
+  /** What the row needs written before its adjustment, in the same savepoint. Here, nothing. */
+  protected async prepareWrite(
+    _tx: Db,
+    _input: { store_id: number; organization_id: number; parsed: ParsedRow; product: ProductRef; plan: WritePlan },
+  ): Promise<WritePlan> {
+    return _input.plan;
+  }
+
+  /** Record a written row is, for its item and its result. Here, its adjustment. */
+  protected recordId(_plan: WritePlan, adjustmentId: number): number {
+    return adjustmentId;
+  }
+
+  /** Why else the stock of an item stays, besides what the probe sees. Here, nothing. */
+  protected async ownActivity(_items: ImportRunItem[], _effects: ImportRunEffect[], _ctx: Pick<RevertCtx, 'tx' | 'now'>): Promise<LaterActivity[]> {
+    return [];
+  }
+
+  /** Products of the run whose stock is the one of their batches: nothing else of the file loads it. */
+  private async inBatches(db: Pick<Db, '$queryRaw'>, storeId: number, runId: number | null | undefined): Promise<ReadonlySet<string>> {
+    return this.key === STOCK_KEY ? readBatchedSkus(db as Db, storeId, runId) : new Set();
+  }
+
   // ── Parsing and catalog ────────────────────────────────────────────────────
 
-  protected parse(
+  protected parse(data: Record<string, unknown>, movement: MovementKind): { parsed?: ParsedRow; issues: ImportRowIssue[] } {
+    return this.parseStock(data, movement);
+  }
+
+  /** What any row with stock says, whatever else its target asks of it. */
+  protected parseStock(
     data: Record<string, unknown>,
     movement: MovementKind,
   ): { parsed?: ParsedRow; issues: ImportRowIssue[] } {
@@ -1025,19 +1167,20 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    * `location` (id), else the only active location of the store. A decision
    * for a warehouse that is no longer active never becomes another one.
    */
-  private resolveLocation(
+  protected resolveLocation(
     catalog: Catalog,
     value: string | null,
     decided: string | null | undefined,
   ): { location?: LocationRow; issue?: ImportRowIssue } {
     if (value) {
-      const key = looseKey(value);
-      const found =
-        catalog.locations.find((l) => looseKey(l.code) === key) ??
-        catalog.locations.find((l) => looseKey(l.name) === key);
-      return found
-        ? { location: found }
-        : { issue: issue('location', 'not_found', `La bodega «${value}» no existe en esta tienda`) };
+      const found = namedLocation(catalog.locations, value) ?? this.fileLocation(catalog, value);
+      if (found) return { location: found };
+      return {
+        issue:
+          catalog.file && namedLocation(catalog.file.off, value)
+            ? issue('location', 'inactive', `La bodega «${value}» está inactiva. Actívala en Inventario → Bodegas`)
+            : issue('location', 'not_found', `La bodega «${value}» no existe en esta tienda`),
+      };
     }
     if (decided) {
       const found = catalog.locations.find((l) => String(l.id) === String(decided));
@@ -1047,14 +1190,64 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
             issue: issue('location', 'decision_required', 'La bodega que elegiste ya no está activa. Elige otra en la tarjeta de la tabla', 'warning'),
           };
     }
-    if (catalog.locations.length === 1) return { location: catalog.locations[0] };
-    if (catalog.locations.length === 0) {
-      return { issue: issue('location', 'not_found', 'La tienda no tiene bodegas activas') };
+    // Only the warehouses the store already had: the ones the file brings are named by it.
+    const had = catalog.file ? catalog.locations.filter((l) => !catalog.file?.created.has(l.id)) : catalog.locations;
+    if (had.length === 1) return { location: had[0] };
+    if (had.length === 0) {
+      const brought = [...catalog.locations, ...(catalog.file?.coming ?? []).filter((l) => l.id < 0)];
+      if (brought.length === 1) return { location: brought[0] };
+      return {
+        issue:
+          brought.length === 0
+            ? issue('location', 'not_found', 'La tienda no tiene bodegas activas')
+            : issue('location', 'required', 'El archivo trae varias bodegas: escribe en esta fila a cuál entra'),
+      };
     }
     // Table-level card `location` (blocking): the row waits, it is not wrong.
     return {
       issue: issue('location', 'decision_required', '¿A qué bodega entra este stock? Elígela en la tarjeta de la tabla', 'warning'),
     };
+  }
+
+  /** A warehouse the store does not have yet, or that the file calls another way. */
+  private fileLocation({ locations, file, creates }: Catalog, value: string): FileLocation | undefined {
+    if (!file) return undefined;
+    const coming = namedLocation(file.coming, value);
+    if (coming) return coming.id < 0 ? coming : locations.find((l) => l.id === coming.id);
+    if (!creates || !canNameLocation(value) || namedLocation(file.off, value)) return undefined;
+    return { id: comingLocationId(looseKey(value)), name: value, code: '' };
+  }
+
+  /**
+   * Warehouses of the file, for its stock (§18.3): the ones its Bodegas sheet
+   * brings and, with «Crear esta bodega», the ones the table names. Only for
+   * the stock of a store and while that target is on; otherwise a row still
+   * needs a warehouse of the store.
+   */
+  protected async withFileLocations<C extends Catalog>(
+    catalog: C,
+    db: Pick<Db, '$queryRaw'>,
+    storeId: number,
+    runId: number | null | undefined,
+    { loading = false, creates = false }: { loading?: boolean; creates?: boolean } = {},
+  ): Promise<C> {
+    if (!runId || !this.warehouses()) return catalog;
+    return Object.assign(catalog, { file: await readFileLocations(db as never, storeId, runId, { loading }), creates: creates && !loading });
+  }
+
+  /** Run of a stored table, only when the warehouses of its file count. */
+  private async runOfTable(db: Pick<Db, '$queryRaw'>, storeId: number, tableId: unknown): Promise<number | null> {
+    if (!this.warehouses() || !/^\d+$/.test(String(tableId ?? ''))) return null;
+    const [table] = await rows<{ run_id: number }>(
+      db,
+      importScopedSql`SELECT t."run_id" FROM "import_tables" t WHERE t."id" = ${BigInt(tableId as string)} AND ${tenantSql({ store_id: storeId }, 't')}`,
+    );
+    return table ? toId(table.run_id) : null;
+  }
+
+  /** The warehouses target, when this stock may use it. */
+  private warehouses(): LocationsImportTarget | null {
+    return (this.key === STOCK_KEY || this.key === BATCHES_KEY) && importTargetEnabled('locations') ? this.locations() : null;
   }
 
   protected async stockOf(
@@ -1204,9 +1397,11 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       live.flatMap((row) => text(row.data.sku) ?? []),
       scope.run_id ?? null,
     );
+    await this.withFileLocations(catalog, db, storeId, scope.run_id, { creates: createsLocations(scope.decisions) });
     await this.readOnHand(db, catalog);
     const initial = movement === 'initial_stock';
     const facts = initial ? await this.runStockFacts(storeId, scope) : null;
+    const batched = initial ? await this.inBatches(db, storeId, scope.run_id) : null;
     const seen = this.seenInPreview(scope);
     const running = new Map<string, number>();
     const out: ImportRowValidation[] = [];
@@ -1226,12 +1421,17 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         // Whatever its quantity says: only what this run creates gets stock.
         result.action = 'skip';
         result.existing_id = product.product_id;
-        result.issues = [STOCK_OF_EXISTING_ISSUE];
+        result.issues = [this.existingIssue];
         continue;
       }
       if (this.leftOut(row, movement)) {
         result.action = 'skip';
         result.issues = [];
+        continue;
+      }
+      if (batched?.has(textKey(row.data.sku) ?? '')) {
+        result.action = 'skip';
+        result.issues = [STOCK_IN_BATCHES_ISSUE];
         continue;
       }
       if (!parsed) continue;
@@ -1243,16 +1443,24 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       const place = await this.resolvePlace(db, catalog, parsed, scope.decisions?.location);
       if ('issue' in place) {
         result.issues.push(place.issue);
+        // «Crear esta bodega» does not help a row that takes from it: it starts empty.
+        const coming = movement === 'stock_adjustment' && place.issue.field === 'location' && parsed.location
+          ? this.fileLocation({ ...catalog, creates: true }, parsed.location)
+          : undefined;
+        if (coming && product && !('error' in product)) {
+          const key = stockKey(product, coming.id);
+          const after = (running.get(key) ?? 0) + parsed.quantity;
+          if (after < 0) result.issues.push(issue('quantity', 'negative_stock', `La bodega «${parsed.location}» no existe: no tiene unidades para restar`));
+          else running.set(key, after);
+        }
         continue;
       }
       const { product: at, location: loc } = place;
       if (movement !== 'stock_adjustment') {
-        const key = `${at.product_id}:${at.variant_id ?? 'base'}:${loc.id}`;
+        const key = this.repeatKey(at, loc.id, parsed);
         const first = seen.get(key);
         if (first !== undefined) {
-          result.issues.push(
-            issue('sku', 'duplicate', `SKU repetido en el archivo para la misma bodega (fila ${first})`),
-          );
+          result.issues.push(this.repeatIssue(first, parsed));
           continue;
         }
         seen.set(key, row.row_number);
@@ -1315,17 +1523,17 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     if (!location) {
       // Without any warehouse the row is right: the whole import waits until
       // the store has one (`stock_entry.block`), and then it loads there.
-      if (problem && catalog.locations.length > 0) result.issues.push(problem);
+      if (problem && (catalog.locations.length > 0 || catalog.file?.coming.length)) result.issues.push(problem);
       return;
     }
-    const key = stockLineKey(owner.sku, location.id);
+    const key = this.newRepeatKey(owner, location.id, parsed);
     const first = seen.get(key);
     if (first !== undefined) {
-      result.issues.push(issue('sku', 'duplicate', `SKU repetido en el archivo para la misma bodega (fila ${first})`));
+      result.issues.push(this.repeatIssue(first, parsed));
       return;
     }
     seen.set(key, row.row_number);
-    const taken = facts.taken.get(key);
+    const taken = facts.taken.get(stockLineKey(owner.sku, location.id));
     if (taken === undefined) return;
     result.issues.push(
       taken === parsed.quantity
@@ -1335,13 +1543,15 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   }
 
   /** Read once per pass over the table (`scope.pass`). */
-  private async runStockFacts(storeId: number, scope: ImportValidateScope): Promise<RunStockFacts | null> {
+  protected async runStockFacts(storeId: number, scope: ImportValidateScope): Promise<RunStockFacts | null> {
     if (scope.run_id === undefined || !this.created) return null;
     const known = scope.pass?.get('run_stock') as RunStockFacts | undefined;
     if (known) return known;
     const created = await this.created.read(storeId, scope.run_id);
-    const lines = await this.initialStockPlan(storeId, scope.run_id, { created, before_table: scope.table_id });
+    // The batches are the stock of their product: nothing loads before them.
+    const lines = this.key === BATCHES_KEY ? [] : await this.initialStockPlan(storeId, scope.run_id, { created, before_table: scope.table_id });
     const facts: RunStockFacts = {
+      created,
       owners: created.owners,
       taken: new Map(
         lines.flatMap((line) => (line.location_id === null ? [] : [[stockLineKey(line.sku, line.location_id), line.quantity] as const])),
@@ -1353,23 +1563,26 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
 
   /**
    * Every initial stock the run will write, in the order of the load: the
-   * «Cantidad» of its Products tables, then its stock sheets. Same rules as
+   * «Cantidad» of its Products tables, then its batches, then its stock
+   * sheets. A product with batches only has the units of them (u6-08). Same rules as
    * the load: one per product or variant and warehouse, only what the run
    * creates, and the cost of the writer (`resolveInitialLoadEntryCost`). A row
    * of a sheet already carries the cost the file gives in Products; without
    * any, a second warehouse sees the average the first one left, and a variant
    * takes the cost of its product.
+   * `without_batches`: what the file says apart from its batches, to compare
+   * it with them; also of a stock sheet not validated yet.
    */
   async initialStockPlan(
     storeId: number,
     runId: number,
-    options: { created?: RunStockCatalog; before_table?: string } = {},
+    options: { created?: RunStockCatalog; before_table?: string; without_batches?: boolean } = {},
   ): Promise<InitialStockLine[]> {
     const created = options.created ?? (await this.created?.read(storeId, runId));
     if (!created || created.owners.size === 0) return [];
     const db = this.prisma.withoutScope() as unknown as Db;
     const { locations } = await this.loadCatalog(db, storeId, [], null);
-    const at: Catalog = { products: new Map(), locations };
+    const at: Catalog = await this.withFileLocations({ products: new Map(), locations }, db, storeId, runId);
     const answers: StoredDecision[] = (
       (await this.prisma.import_decisions.findMany({
         where: { run_id: runId, status: 'resolved' },
@@ -1381,19 +1594,28 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       }));
     const decided = decisionReader(answers);
     const emits = !isSubledgersYes(subledgersAnswer(answers, storeId, storeId));
+    const apart = !!options.without_batches;
+    const batched = apart ? new Set<string>() : await this.inBatches(db, storeId, runId);
+    const target: string = apart ? STOCK_KEY : this.key;
+    const loads = apart
+      ? Prisma.sql`(r."action" = 'create' OR r."errors" @> ${JSON.stringify([{ code: STOCK_IN_BATCHES }])}::jsonb) AND r."status" NOT IN ('error', 'excluded')`
+      : Prisma.sql`r."action" = 'create' AND r."status" IN ('valid', 'warning')`;
     const out: InitialStockLine[] = [];
     const taken = new Set<string>();
     const received = new Map<string, { units: number; value: number }>();
     const add = (
       row: { table_id: string; row_id: number; sku: string; quantity: number; unit_cost: number | null },
       where: string | null,
+      batch = false,
     ) => {
       const key = textKey(row.sku) ?? '';
+      if (!batch && batched.has(key)) return;
       const owner = created.owners.get(key);
-      const location = this.resolveLocation(at, where, decided('location', row.table_id)).location;
+      const creates = decided(NEW_LOCATION_DECISION, row.table_id) === NEW_LOCATION_ANSWER.create;
+      const location = this.resolveLocation({ ...at, creates }, where, decided('location', row.table_id)).location;
       if (!owner || owner.variant_skus || !owner.tracks) return;
       const line = location ? stockLineKey(row.sku, location.id) : `${key}:`;
-      if (taken.has(line)) return;
+      if (!batch && taken.has(line)) return;
       taken.add(line);
       const before = received.get(key);
       const current = before ? money(before.value / before.units) : money(owner.cost);
@@ -1412,31 +1634,34 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         quantity: row.quantity,
         unit_cost,
         emits,
+        ...(apart ? { named: where !== null } : {}),
       });
     };
 
     for (const row of created.column) add(row, null);
     const sheets = (await this.prisma.import_tables.findMany({
-      where: { run_id: runId, target_key: this.key, movement: 'initial_stock' },
-      select: { id: true, status: true, decided_by: true },
+      where: { run_id: runId, target_key: batched.size > 0 ? { in: [target, BATCHES_KEY] } : target, movement: 'initial_stock' },
+      select: { id: true, target_key: true, status: true, decided_by: true },
       orderBy: { id: 'asc' },
-    })) as { id: bigint; status: string; decided_by: unknown }[];
-    for (const sheet of sheets) {
+    })) as { id: bigint; target_key: string; status: string; decided_by: unknown }[];
+    const isBatches = (sheet: { target_key: string }): boolean => sheet.target_key === BATCHES_KEY;
+    // Whatever their order in the file, the batches load first.
+    for (const sheet of [...sheets.filter(isBatches), ...sheets.filter((s) => !isBatches(s))]) {
       const tableId = String(sheet.id);
-      if (options.before_table !== undefined && sheet.id >= BigInt(options.before_table)) break;
+      if (!isBatches(sheet) && options.before_table !== undefined && sheet.id >= BigInt(options.before_table)) break;
       if (STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status) || isStagingTableReplaced(sheet)) continue;
       if (decided(INVENTORY_APPROVAL_DECISION.kind, tableId) === INVENTORY_APPROVAL_DECISION.exclude) continue;
       const staged = await rows<{ id: bigint | number; data: Record<string, unknown> | null }>(
         db,
         importScopedSql`SELECT r."id", r."data" FROM "import_staging_rows" r
           WHERE ${tenantSql({ store_id: storeId }, 'r')} AND r."run_id" = ${runId} AND r."table_id" = ${sheet.id}
-            AND r."excluded" = false AND r."action" = 'create' AND r."status" IN ('valid', 'warning')
+            AND r."excluded" = false AND ${loads}
           ORDER BY r."id"`,
       );
       for (const row of staged) {
-        const { parsed } = this.parse(row.data ?? {}, 'initial_stock');
+        const { parsed } = this.parseStock(row.data ?? {}, 'initial_stock');
         if (!parsed) continue;
-        add({ table_id: tableId, row_id: Number(row.id), sku: parsed.sku, quantity: parsed.quantity, unit_cost: parsed.unit_cost }, parsed.location);
+        add({ table_id: tableId, row_id: Number(row.id), sku: parsed.sku, quantity: parsed.quantity, unit_cost: parsed.unit_cost }, parsed.location, isBatches(sheet));
       }
     }
     return out;
@@ -1470,12 +1695,76 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       asks = !!found?.yes;
     } else {
       const created = await this.created?.read(storeId, runId);
+      const batched = created ? await this.inBatches(db, storeId, runId) : new Set<string>();
       asks =
-        !!created?.column.some((row) => row.table_id === String(table.id)) ||
+        !!created?.column.some((row) => row.table_id === String(table.id) && !batched.has(textKey(row.sku) ?? '')) ||
         (await this.countsOfTable(db, storeId, runId, table.id));
     }
     if (!asks) return null;
     return { options: locations.map((l) => ({ value: String(l.id), label: l.name, description: l.code })), unavailable };
+  }
+
+  /**
+   * Card «Crear esta bodega» of a stock sheet (§5.3.2, §18.3): the warehouses
+   * its rows name that neither the store nor the Bodegas sheet of the file
+   * has. Low impact: without an answer those rows keep their error and the
+   * rest loads. `null` = nothing to ask. Not offered where the stock needs an
+   * approval: the request names the warehouse, which does not exist yet.
+   */
+  async newLocationsCard(
+    storeId: number,
+    runId: number,
+    table: { id: bigint; target_key: string | null; movement: string | null },
+  ): Promise<NewLocationsCard | null> {
+    const movement = stockMovement(table.movement);
+    if (!movement || table.target_key !== this.key || !this.warehouses()) return null;
+    if (!importCanLoad('locations', 'create', RequestContextService.getContext()?.permissions ?? [])) return null;
+    const db = this.prisma.withoutScope() as unknown as Db;
+    // Only rows with nothing else wrong: the others would leave an empty warehouse.
+    const found = await rows<{ name: string }>(
+      db,
+      importScopedSql`
+        SELECT btrim(r."data" ->> 'location') AS name FROM "import_staging_rows" r
+        WHERE ${tenantSql({ store_id: storeId }, 'r')} AND r."run_id" = ${runId} AND r."table_id" = ${table.id}
+          AND r."excluded" = false AND r."action" <> 'skip' AND COALESCE(btrim(r."data" ->> 'location'), '') <> ''
+          AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(r."errors") e
+            WHERE e ->> 'severity' = 'error' AND COALESCE(e ->> 'field', '') <> 'location')
+        GROUP BY 1 ORDER BY MIN(r."id")`,
+    );
+    if (found.length === 0) return null;
+    const { locations } = await this.loadCatalog(db, storeId, [], null);
+    const catalog = await this.withFileLocations({ products: new Map(), locations } as Catalog, db, storeId, runId);
+    const names = this.unknownLocations(catalog, found.map(({ name }) => name));
+    if (names.length === 0 || names.length > NEW_LOCATIONS_MAX) return null;
+    if (this.mayNeedApproval(movement) && (await this.storeIsGoverned())) return null;
+    const one = names.length === 1;
+    return {
+      column: NEW_LOCATION_COLUMN,
+      names,
+      options: [
+        {
+          value: NEW_LOCATION_ANSWER.create,
+          label: one ? 'Crear esta bodega' : `Crear estas ${names.length} bodegas`,
+          description: names.join(', '),
+        },
+        {
+          value: NEW_LOCATION_ANSWER.leave,
+          label: one ? 'No crearla' : 'No crearlas',
+          description: 'Las filas de esa existencia no se cargan',
+        },
+      ],
+    };
+  }
+
+  /** Of `names`, the ones a new warehouse can have and nobody has: each one once, as first written. */
+  private unknownLocations(catalog: Catalog, names: readonly string[]): string[] {
+    const out = new Map<string, string>();
+    for (const name of names) {
+      const known = namedLocation(catalog.locations, name) ?? this.fileLocation({ ...catalog, creates: false }, name);
+      const created = known ? undefined : this.fileLocation({ ...catalog, creates: true }, name);
+      if (created && !out.has(looseKey(name))) out.set(looseKey(name), name);
+    }
+    return [...out.values()];
   }
 
   /** Some repeated product of the table sets its stock («Actualizar», «Reemplazar»). */
@@ -1508,8 +1797,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const catalog = await this.loadCatalog(db, storeId, counts.map((count) => count.sku), null);
     const decisions = (await this.prisma.import_decisions.findMany({
       where: { run_id: runId, status: 'resolved' },
-      select: { kind: true, chosen: true, table_id: true },
-    })) as { kind: string; chosen: unknown; table_id: bigint | null }[];
+      select: { kind: true, chosen: true, table_id: true, suggested: true },
+    })) as { kind: string; chosen: unknown; suggested: unknown; table_id: bigint | null }[];
     const decided = decisionReader(decisions.map((d) => ({ ...d, table_id: d.table_id === null ? null : String(d.table_id) })));
     const excluded = decided(INVENTORY_APPROVAL_DECISION.kind, tableId) === INVENTORY_APPROVAL_DECISION.exclude;
     const { location, issue: nowhere } = this.resolveLocation(catalog, null, decided('location', tableId));
@@ -1571,11 +1860,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
 
   /** The warehouse chosen for a table (or the one its open card asks to replace) when it is not active. */
   private async unavailableLocation(runId: number, tableId: bigint, locations: readonly LocationRow[]): Promise<string | null> {
-    const card = (await this.prisma.import_decisions.findFirst({
+    const cards = (await this.prisma.import_decisions.findMany({
       where: { run_id: runId, table_id: tableId, kind: 'location', status: { not: 'obsolete' } },
-      select: { chosen: true, suggested: true },
+      select: { kind: true, table_id: true, chosen: true, suggested: true },
       orderBy: { id: 'asc' },
-    })) as { chosen: unknown; suggested: unknown } | null;
+    })) as (Omit<StoredDecision, 'table_id'> & { table_id: unknown })[];
+    const card = cards.find((d) => answerKey(d as StoredDecision) === 'location');
     const details = (card?.suggested as { details?: { unavailable?: unknown } | null } | null)?.details;
     const id = chosenValue(card?.chosen) ?? (typeof details?.unavailable === 'string' ? details.unavailable : null);
     return id && !locations.some((l) => String(l.id) === id) ? id : null;
@@ -1726,6 +2016,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     stagingRows: ImportStagingRow[],
     scope: Pick<ImportValidateScope, 'movement' | 'decisions'>,
     db: Db,
+    { loading = false }: { loading?: boolean } = {},
   ): Promise<CreateAdjustmentDto[]> {
     const storeId = Number(RequestContextService.getStoreId());
     const organizationId = Number(RequestContextService.getOrganizationId());
@@ -1741,6 +2032,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       .map((row) => this.parse(row.data, movement).parsed)
       .filter((p): p is ParsedRow => !!p);
     const catalog = await this.loadCatalog(db, storeId, parsed.map((p) => p.sku), null);
+    await this.withFileLocations(catalog, db, storeId, await this.runOfTable(db, storeId, stagingRows[0]?.table_id), { loading });
     await this.readOnHand(db, catalog);
     const dtos: CreateAdjustmentDto[] = [];
     const running = new Map<string, number>();
@@ -1825,7 +2117,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const db = this.prisma.withoutScope() as unknown as Db;
     const storeId = Number(RequestContextService.getStoreId());
     const tables = [...new Set(stagingRows.map((row) => String(row.table_id)))];
-    return this.requestGate(await this.plannedDtos(stagingRows, scope, db), db, storeId, tables);
+    return this.requestGate(await this.plannedDtos(stagingRows, scope, db, { loading: true }), db, storeId, tables);
   }
 
   /**
@@ -1925,12 +2217,13 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     if (!first) return [];
     const store: ImportTenantScope = { store_id: first.store_id };
     // The last answer to each request of the undo of this import.
-    const asked = await rows<{ id: number; status: string; product_id: number; variant_id: number | null; location_id: number | null }>(
+    const asked = await rows<{ id: number; status: string; product_id: number; variant_id: number | null; location_id: number | null; batch_id?: number | null }>(
       db,
       importScopedSql`
         SELECT DISTINCT ON (g."entity_id", g."request" ->> 'hash') g."id", g."status"::text AS status, g."entity_id" AS product_id,
           (g."request" #>> '{args,0,product_variant_id}')::int AS variant_id,
-          (g."request" #>> '{args,0,location_id}')::int AS location_id
+          (g."request" #>> '{args,0,location_id}')::int AS location_id,
+          (g."request" #>> '{args,0,batch_id}')::int AS batch_id
         FROM "workflow_approval_gates" g
         WHERE ${tenantSql({ store_id: this.gateStoreId(first.store_id) }, 'g')}
           AND g."operation" = ${ADJUSTMENT_OPERATION} AND g."entity_type" = 'product'
@@ -1940,21 +2233,25 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     );
     const products = [...new Set(asked.filter((g) => g.status === 'rejected').map((g) => toId(g.product_id)))];
     if (products.length === 0) return [];
-    const placed = await rows<{ item_id: string; product_id: number; variant_id: number | null; location_id: number | null }>(
+    const placed = await rows<{ item_id: string; product_id: number; variant_id: number | null; location_id: number | null; batch_id?: number | null }>(
       db,
       importScopedSql`
-        SELECT f."item_id"::text AS item_id, f."product_id", f."variant_id", f."location_id" FROM "import_run_effects" f
+        SELECT f."item_id"::text AS item_id, f."product_id", f."variant_id", f."location_id",
+          (SELECT a."batch_id" FROM "inventory_adjustments" a WHERE a."id" = f."ref_id") AS batch_id
+        FROM "import_run_effects" f
         WHERE f."run_id" = ${first.run_id} AND ${tenantSql(store, 'f')} AND f."kind" = 'inventory_adjustment'
           AND f."item_id" = ANY(${items.map((item) => item.id)}::bigint[]) AND f."product_id" = ANY(${products}::int[])`,
     );
+    // Several batches share a warehouse: each request is of its own.
+    const placeOf = (at: (typeof asked)[number] | (typeof placed)[number]): string => `${positionKey(at)}:${at.batch_id ?? ''}`;
     const answers = new Map<string, typeof asked>();
     for (const gate of asked) {
-      const key = positionKey(gate);
+      const key = placeOf(gate);
       answers.set(key, [...(answers.get(key) ?? []), gate]);
     }
     const answered = (list: typeof placed) =>
       list.flatMap((at) => {
-        const given = answers.get(positionKey(at)) ?? [];
+        const given = answers.get(placeOf(at)) ?? [];
         // One that nobody answered, or that was approved, is not a no.
         if (given.length === 0 || given.some((gate) => gate.status !== 'rejected')) return [];
         return [{ item_id: Number(at.item_id), gate_id: Math.max(...given.map((gate) => toId(gate.id))) }];
@@ -2119,7 +2416,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         });
         if (state === 'rejected') continue;
         onHand.set(comp.key, Number(comp.dto.quantity_after));
-        if (!settled) waiting.add(comp.key);
+        // What the units without batch of its warehouse will see.
+        if (comp.place) onHand.set(comp.place.key, (onHand.get(comp.place.key) ?? comp.place.quantity) - comp.change);
+        if (!settled) for (const key of [comp.key, comp.place?.key]) if (key) waiting.add(key);
       } catch (error) {
         if (!onError) throw error;
         onError(item, error as Error);
@@ -2196,6 +2495,72 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
 
   // ── Load (§5.3.2, §9.2) ────────────────────────────────────────────────────
 
+  /**
+   * «Crear esta bodega» (§5.3.2): writes, with the warehouses target, the ones
+   * the rows of the page name and nobody has. Committed before the page, with
+   * their own items, so the undo of Bodegas takes them. A row that is not
+   * going to load leaves no warehouse behind, and one that is already there
+   * (another page, a retry) is not written again.
+   */
+  async prepareReferences(
+    stagingRows: ImportStagingRow[],
+    ctx: ApplyCtx,
+    decisions?: ImportValidateScope['decisions'],
+  ): Promise<PreparedRunItem[]> {
+    const target = createsLocations(decisions) ? this.warehouses() : null;
+    if (!target || !importCanLoad('locations', 'create', ctx.snapshot.permissions)) return [];
+    const { store_id, run_id } = ctx.snapshot;
+    const options = (ctx as Partial<ImportApplyPageCtx>).options;
+    const movement = stockMovement(options?.movement);
+    if (!movement) return [];
+    const parsed = stagingRows.flatMap((row) => {
+      if (row.status === 'excluded' || row.status === 'error' || this.leftOut(row, movement)) return [];
+      const values = this.parse(row.data, movement).parsed;
+      return values?.location ? [{ row, sku: values.sku, location: values.location }] : [];
+    });
+    if (parsed.length === 0) return [];
+    const catalog = await this.loadCatalog(ctx.tx, store_id, parsed.map(({ sku }) => sku), run_id);
+    await this.withFileLocations(catalog, ctx.tx, store_id, run_id, { loading: true });
+    const loads = parsed.filter(({ sku }) => {
+      const product = catalog.products.get(sku);
+      return !!product && !('error' in product) && (movement !== 'initial_stock' || product.by_run);
+    });
+    const names = this.unknownLocations(catalog, loads.map(({ location }) => location));
+    if (names.length === 0) return [];
+    const taken = new Set(
+      (await ctx.tx.inventory_locations.findMany({ where: { store_id }, select: { code: true } })).map(({ code }) => textKey(code) as string),
+    );
+    const items: PreparedRunItem[] = [];
+    for (const name of names) {
+      const used = loads.filter(({ location }) => looseKey(location) === looseKey(name)).map(({ row }) => row);
+      // The one an undo turned off comes back as it was.
+      const code = namedLocation(catalog.file?.undone ?? [], name)?.code ?? freeLocationCode(name, taken);
+      const [result] = await target.applyPage(
+        [{ ...used[0], existing_id: null, action: 'create', status: 'valid', issues: [], data: { name, code } }],
+        ctx,
+      );
+      if (result?.status !== 'created' || !result.entity_id) {
+        // Its rows say on the page that the warehouse does not exist.
+        this.logger.warn(`inventory import: warehouse not created (${result?.error?.code ?? result?.status})`);
+        continue;
+      }
+      taken.add(textKey(code) as string);
+      const id = result.entity_id;
+      const after = ((await target.captureAfter([id], [], ctx))[id] ?? {}) as Record<string, unknown>;
+      items.push({
+        entity: target.key,
+        entity_id: id,
+        action: 'created',
+        before: null,
+        after,
+        after_hash: computeImportAfterHash(after, Object.keys(after)),
+        row_ids: used.map((row) => row.id),
+        group_key: null,
+      });
+    }
+    return items;
+  }
+
   async applyPage(
     stagingRows: ImportStagingRow[],
     ctx: ApplyCtx & { options?: { movement?: MovementKind | null } },
@@ -2217,7 +2582,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       tx,
       importScopedSql`
         SELECT d."kind", d."chosen", d."table_id"::text AS table_id,
-          CASE WHEN d."kind" = ${SUBLEDGERS_KIND} THEN d."suggested" END AS suggested
+          CASE WHEN d."kind" IN (${SUBLEDGERS_KIND}, 'location') THEN d."suggested" END AS suggested
         FROM "import_decisions" d
         WHERE d."run_id" = ${toId(run.id)} AND ${tenantSql(store, 'd')}
           AND d."status" = 'resolved'
@@ -2257,9 +2622,11 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       stagingRows.flatMap((row) => text(row.data.sku) ?? []),
       toId(run.id),
     );
+    await this.withFileLocations(catalog, tx, storeId, toId(run.id), { loading: true });
     const mark = importSourceModule(ctx.run_public_id);
     const results: InventoryApplyRowResult[] = [];
     const seen = await this.seenInLoad(tx, { id: toId(run.id), store_id: storeId }, catalog);
+    const batched = [...tableMovement.values()].includes('initial_stock') ? await this.inBatches(tx, storeId, toId(run.id)) : null;
     const governedStore = await this.storeIsGoverned();
     let savepoints = 0;
     const writer = rememberFixedReads(tx);
@@ -2278,11 +2645,15 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       const now = await this.balanceNow(tx, { store_id: storeId, organization_id: organizationId }, toId(run.id), reviewed?.stores ?? [stockStore]);
       if (!reviewed) return now && OPENING_UNANSWERED_MESSAGE;
       // «No» was the only answer, because it brought nothing.
-      if (!included_yes) return now?.left?.gt(0) ? OPENING_BRINGS_MESSAGE : null;
+      if (!included_yes) return now && newlyBrought(reviewed, now) ? OPENING_BRINGS_MESSAGE : null;
       // The balance of this import loads after its stock: if it fails, the result says so (`opening_missing`).
       if (reviewed.subject !== null && countsOnRun(reviewed.subject)) {
         if (!now) return countsOnBoth(reviewed.subject) ? OPENING_GONE_MESSAGE : null;
-        return now.subject === reviewed.subject ? null : OPENING_CHANGED_MESSAGE;
+        if (now.subject !== reviewed.subject) return OPENING_CHANGED_MESSAGE;
+        if (!countsOnBoth(reviewed.subject)) return null;
+        // The one that was already there is compared by itself: another import may have used part of it.
+        if (!now.live || !reviewed.live) return OPENING_CHANGED_MESSAGE;
+        return now.live.eq(reviewed.live) ? null : openingLeftMessage(reviewed.live, now.live);
       }
       if (!now) return OPENING_GONE_MESSAGE;
       if (now.subject !== reviewed.subject || !now.left) return OPENING_CHANGED_MESSAGE;
@@ -2331,8 +2702,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         results.push({
           row_id: rowId,
           status: 'skipped',
-          existing: { matched_by: 'sku', existing_id: product.product_id, issue: STOCK_OF_EXISTING_ISSUE },
+          existing: { matched_by: 'sku', existing_id: product.product_id, issue: this.existingIssue },
         });
+        continue;
+      }
+      if (movement === 'initial_stock' && batched?.has(textKey(row.data.sku) ?? '')) {
+        results.push({ row_id: rowId, status: 'skipped' });
         continue;
       }
       if (!parsed) {
@@ -2349,10 +2724,11 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       if (movement !== 'stock_adjustment') {
         // Same rule as the preview: a count or an initial load sets the
         // quantity, so a repeated (product, location) in the page is an error.
-        const key = `${tableId}:${at.product_id}:${at.variant_id ?? 'base'}:${loc.id}`;
+        const key = `${tableId}:${this.repeatKey(at, loc.id, parsed)}`;
         const first = seen.get(key);
         if (first !== undefined) {
-          fail('duplicate', `SKU repetido en el archivo para la misma bodega (fila ${first})`, 'sku');
+          const repeated = this.repeatIssue(first, parsed);
+          fail(repeated.code, repeated.message, repeated.field);
           continue;
         }
         seen.set(key, row.row_number);
@@ -2377,7 +2753,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       // Asked of what is written: an initial stock that loads as a count says
       // nothing about the balance, and «Revisar» does not ask about it.
       const question = plan.movement === 'initial_stock' ? await unanswered() : null;
-      if (question) {
+      // Without a value it changes no books, and «Revisar» did not ask about it either.
+      if (question && (included !== null || (await this.costsSomething(tx, organizationId, storeId, at, loc.id, parsed.unit_cost)))) {
         fail(INVENTORY_OPENING_UNANSWERED, `${question}. ${this.openingRetry}`);
         continue;
       }
@@ -2397,19 +2774,20 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       // What `plan` writes as a count is not the opening balance either.
       const emit = emits || plan.movement !== 'initial_stock';
 
-      // Own name per row, prefixed with the handler key: never shadows a
+      // Own name per row, prefixed with this writer (the batches use it too): never shadows a
       // savepoint the runner opened around the page.
       savepoints += 1;
       const savepoint = `import_inventory_adjustments_row_${savepoints}`;
       const watched = watchDbFailure(writer);
       await tx.$executeRawUnsafe(`SAVEPOINT ${savepoint}`);
       try {
+        const ready = await this.prepareWrite(watched.db, { store_id: storeId, organization_id: organizationId, parsed, product: at, plan });
         const written = await this.writeRow(watched.db, {
           organizationId,
           storeId,
           product: at,
           locationId: loc.id,
-          plan,
+          plan: ready,
           decision,
           mark,
           emit,
@@ -2420,7 +2798,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         results.push({
           row_id: rowId,
           status: 'created',
-          entity_id: written.adjustment_id,
+          entity_id: this.recordId(ready, written.adjustment_id),
           effects: written.effects,
           movement: plan.movement,
           adjustment_type: written.adjustment_type,
@@ -2435,7 +2813,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         if (isWriteLost(error)) throw new ImportStockWriteLostError((error as Error).message);
         if (!(error instanceof HttpException)) throw error;
         this.logger.warn(`[ImportStock] run=${ctx.run_public_id} row=${row.id} refused: ${error.message}`);
-        fail('write_failed', refusalMessage(error));
+        if (error instanceof StockRowRefused) fail(error.code, error.message);
+        else fail('write_failed', refusalMessage(error));
       }
     }
     return results;
@@ -2564,6 +2943,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       this.adjustments.createAdjustmentInTransaction(tx, plan.dto, {
         approval: input.decision,
         source_module: input.mark,
+        ...(plan.beside_batches ? { beside_batches: true } : {}),
       }),
     );
     const adjustmentId = toId(result.adjustment.id);
@@ -2834,7 +3214,15 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     /** What was already read for all of them. */
     reads?: RevertReads,
   ): Promise<
-    | { key: string; dto: CreateAdjustmentDto; adjustment: ImportRunEffect; current: StockRow | null; change: number }
+    | {
+        key: string;
+        dto: CreateAdjustmentDto;
+        adjustment: ImportRunEffect;
+        current: StockRow | null;
+        change: number;
+        /** Only a batch: the warehouse its units leave too, and what it has now. */
+        place?: { key: string; quantity: number };
+      }
     | { blocked: RevertBlockReason; incomplete?: true }
     | null
   > {
@@ -2949,15 +3337,58 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       await probe.reservationsShort(probed, effects),
       entry,
       await this.costRule(probe, probed, costEffects, ctx),
+      await this.ownActivity(probed, effects, ctx),
     );
     return { probed, effects, signals };
   }
 
+  /** The warehouse of each adjustment: stock that stays only keeps its own (§9.3, u6-07). */
+  async revertReferences(items: ImportRunItem[], { tx }: Pick<RevertCtx, 'tx'>): Promise<RevertItemReference[]> {
+    if (items.length === 0) return [];
+    const found = await rows<{ item_id: bigint | number; location_id: number }>(
+      tx,
+      importScopedSql`SELECT DISTINCT f."item_id", f."location_id" FROM "import_run_effects" f
+        WHERE ${tenantSql({ store_id: items[0].store_id }, 'f')} AND f."item_id" = ANY(${items.map((item) => item.id)}::bigint[])
+          AND f."location_id" IS NOT NULL`,
+    );
+    const places = found.map((row) => ({ item_id: toId(row.item_id), entity: 'locations', entity_id: toId(row.location_id) }));
+    return this.key === STOCK_KEY ? [...places, ...(await this.batchReferences(items, tx))] : places;
+  }
+
+  /**
+   * The batches of the same import a stock item stands on: only the ones of
+   * its product or variant. The others are named by nobody (`0`): without a
+   * reference, undoing the batches would take with them the stock of every
+   * product, and one that stays would hold them all (§9.3, u6-08).
+   */
+  private async batchReferences(items: ImportRunItem[], tx: Db): Promise<RevertItemReference[]> {
+    const store: ImportTenantScope = { store_id: items[0].store_id };
+    const batches = await rows<{ batch_id: number; product_id: number; variant_id: number | null }>(
+      tx,
+      importScopedSql`SELECT DISTINCT i."entity_id" AS batch_id, f."product_id", f."variant_id"
+        FROM "import_run_items" i JOIN "import_run_effects" f ON f."item_id" = i."id"
+        WHERE ${tenantSql(store, 'i')} AND ${tenantSql(store, 'f')} AND i."run_id" = ANY(${[...new Set(items.map((item) => item.run_id))]}::int[])
+          AND i."entity" = ${BATCHES_KEY} AND f."kind" = 'inventory_adjustment'`,
+    );
+    if (batches.length === 0) return [];
+    const own = await rows<{ item_id: bigint | number; product_id: number; variant_id: number | null }>(
+      tx,
+      importScopedSql`SELECT f."item_id", f."product_id", f."variant_id" FROM "import_run_effects" f
+        WHERE ${tenantSql(store, 'f')} AND f."item_id" = ANY(${items.map((item) => item.id)}::bigint[]) AND f."kind" = 'inventory_adjustment'`,
+    );
+    const batchesOf = new Map<string, number[]>();
+    const at = (row: { product_id: number; variant_id: number | null }): string => `${row.product_id}:${row.variant_id ?? 0}`;
+    for (const batch of batches) batchesOf.set(at(batch), [...(batchesOf.get(at(batch)) ?? []), toId(batch.batch_id)]);
+    return own.flatMap((row) =>
+      (batchesOf.get(at(row)) ?? [NO_BATCH]).map((entity_id) => ({ item_id: toId(row.item_id), entity: BATCHES_KEY, entity_id })),
+    );
+  }
+
   /** The balance that loaded later already took this stock out of itself (§6.4). */
-  async revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db, may_read = true): Promise<string[]> {
+  async revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db, may_read = true, going: readonly number[] = undoing): Promise<string[]> {
     return [
       ...((await discountedByOpening(db, run, undoing)) ? [STOCK_DISCOUNTED_NOTICE] : []),
-      ...(await keptInBalance(db, run, undoing, STOCK_SUBLEDGER, may_read)),
+      ...(await keptInBalance(db, run, undoing, STOCK_SUBLEDGER, may_read, going)),
     ];
   }
 

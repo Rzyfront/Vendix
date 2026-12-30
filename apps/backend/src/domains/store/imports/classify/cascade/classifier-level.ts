@@ -27,7 +27,7 @@ import {
 import type { TypedQuestion } from '../../contracts/import-target-handler.types';
 import { isClassifierSafeText } from '../masker';
 import { formatCriteria, type FormatDoubt } from './format-ops';
-import { IMPORT_FORMAT_TARGETS, type CascadeTargetSpec } from './target-catalog';
+import { IMPORT_DEFERRED_TAKEN_BY, IMPORT_FORMAT_TARGETS, type CascadeTargetSpec } from './target-catalog';
 import {
   IMPORT_DEFERRED_LABELS,
   IMPORT_IGNORE_COLUMN,
@@ -105,12 +105,16 @@ function targetCriteria(
   for (const kind of Object.keys(deferredKinds) as ImportDeferredKind[]) {
     // Also an archive kind (warehouses until O6): one choice, never two for the same data.
     if (isImportUnsupportedKind(kind)) continue;
+    // Its data go to a module that is on (batches until O6): that one is the choice.
+    if ((IMPORT_DEFERRED_TAKEN_BY[kind] ?? '') in criteria) continue;
     const description = IMPORT_TARGET_DESCRIPTIONS[kind as ImportTargetKey] ?? IMPORT_DEFERRED_LABELS[kind];
     criteria[`${DEFERRED_CHOICE_PREFIX}${kind}`] = `${IMPORT_DEFERRED_LABELS[kind]}: ${description}`;
   }
   for (const kind of IMPORT_ARCHIVE_KINDS) {
     // Set by the reader (u6-21a), never by the content of the table.
     if (kind === 'hidden_sheet') continue;
+    // Its module is on (warehouses, u6-07): one choice, never two for the same data.
+    if (kind in criteria) continue;
     criteria[`${UNSUPPORTED_CHOICE_PREFIX}${kind}`] =
       `${IMPORT_UNSUPPORTED_LABELS[kind]}: ${IMPORT_UNSUPPORTED_DESCRIPTIONS[kind]}`;
   }

@@ -152,6 +152,8 @@ const ORG_STOCK = 'org_inventory_adjustments';
 const CENTRAL = 0;
 /** `import_run_items.id` is a BigInt and `accounting_entries.source_id` an Int (§6.1). */
 const SOURCE_ID_MAX = 2_147_483_647n;
+/** Every code starts with it: entries of the import whatever the account they move. */
+const EVERY_ACCOUNT = '';
 
 /** The opening of the same run, for the preview: it is not in the books yet. */
 export type ComingOpeningReader = Pick<OpeningBalancesImportTarget, 'comingOpening'>;
@@ -308,7 +310,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       importScopedSql`SELECT t."id"::text AS id, t."target_key" FROM "import_tables" t
           WHERE t."run_id" = ${run_id} AND ${tenantSql(store, 't')} AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES, 'applied', 'failed']}::text[])
             AND (t."decided_by" -> 'replaced_by') IS NULL
-            AND ((t."target_key" IN ('inventory_adjustments', ${ORG_STOCK}) AND t."movement" = 'initial_stock')
+            AND ((t."target_key" IN ('inventory_adjustments', 'inventory_batches', ${ORG_STOCK}) AND t."movement" = 'initial_stock')
               OR t."column_map" @> '[{"movement": "initial_stock"}]'::jsonb)
         ORDER BY t."id"`,
     );
@@ -391,7 +393,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       db,
       importScopedSql`SELECT d."kind", d."suggested" FROM "import_decisions" d
         WHERE d."run_id" = ${run_id} AND d."table_id" = ${BigInt(table_id)} AND ${tenantSql({ store_id }, 'd')}
-          AND d."kind" IN ('opening_overlap', 'auto_entries_overlap', 'period') AND d."status" = 'resolved'
+          AND d."kind" IN ('opening_overlap', 'auto_entries_overlap', 'period', 'stock_difference') AND d."status" = 'resolved'
         ORDER BY d."id"`,
     );
     const details = (kind: string) => record(record(cards.filter((c) => c.kind === kind).at(-1)?.suggested).details);
@@ -399,7 +401,9 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     const cutoff = details('opening_overlap').cutoff_date;
     const overlap = details('auto_entries_overlap');
     const { periods } = details('period');
+    const { account } = details('stock_difference');
     return {
+      difference_account: typeof account === 'string' ? account : null,
       cutoff_date: typeof cutoff === 'string' ? cutoff : null,
       new_periods: Array.isArray(periods) ? periods.map(String) : [],
       periods: items(overlap.periods).map((p) => Number(p.id)),
@@ -921,7 +925,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
           AND t."target_key" = ${this.key} AND t."status" = 'failed' AND t."id" < ${BigInt(table_id)} ORDER BY t."id" LIMIT 1`,
       );
       if (failed) {
-        return `Esta hoja no se cargó porque antes falló otra hoja de asientos de esta importación${failed.name ? ` («${failed.name}»)` : ''}: sin ella, el inventario ya no es el que revisaste. Corrige lo que dice esa hoja y usa «Reintentar filas con error» para cargar las dos`;
+        return `Esta hoja no se cargó porque antes falló otra hoja de asientos de esta importación${failed.name ? ` («${failed.name}»)` : ''}: sin ella, el inventario ya no es el que revisaste. Corrige lo que dice esa hoja y usa «Corregir ahora» para cargar las dos`;
       }
     }
     return `${card.message}. ${again}`;
@@ -1069,10 +1073,30 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     const answer = options?.decisions?.stock_difference;
     if (!isAcceptedStockDifference(answer)) return;
     const run = table?.run ?? (await this.runOf(tx, { id: snapshot.run_id, store_id: snapshot.store_id }));
-    for (const prefix of new Set((await this.stock.holding(tx, run)).map((r) => r.prefix))) {
+    const prefixes = new Set((await this.stock.holding(tx, run)).map((r) => r.prefix));
+    // Of one account: the others that are pending have no difference to write down.
+    const account = prefixes.size > 1 ? await this.differenceAccount(tx, run, { answer, table_id: table?.table_id ?? null }) : null;
+    for (const prefix of prefixes) {
+      if (account && prefix !== account) continue;
       const difference = acceptedStockDifference(answer, prefix);
       if (difference) await this.stock.acceptGap(tx, run, prefix, difference);
     }
+  }
+
+  /**
+   * Account of the accepted difference, when it is of only one: its answer is
+   * just the amount. Of the sheet that closes; with every row of it left out
+   * there is no sheet in hand, and its answer tells it.
+   */
+  private async differenceAccount(db: Db, run: Pick<InitialStockRun, 'id' | 'store_id'>, card_of: { answer: string; table_id: bigint | null }): Promise<string | null> {
+    const [card] = await query<{ account: string | null }>(
+      db,
+      importScopedSql`SELECT d."suggested" #>> '{details,account}' AS account FROM "import_decisions" d
+        WHERE d."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'd')} AND d."kind" = 'stock_difference' AND d."status" = 'resolved'
+          AND ${card_of.table_id === null ? Prisma.sql`d."chosen" ->> 'value' = ${card_of.answer}` : Prisma.sql`d."table_id" = ${card_of.table_id}`}
+        ORDER BY d."id" DESC LIMIT 1`,
+    );
+    return card?.account ?? null;
   }
 
   /** Every month this transaction touches, in one call (PERLA-U311 Q1). */
@@ -1129,10 +1153,24 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
         return this.serializable(fn);
       });
       for (const sheet of settled) await this.tellWaiting(db, own, sheet);
+      await this.forgetElsewhere(db, own);
       sheets.push(...settled);
     }
     await this.tellMissing(db, found);
     return { restored: sheets.reduce((n, s) => n + s.restored, 0), waiting: sheets.reduce((n, s) => n + s.waiting, 0) };
+  }
+
+  /** Without any entry of the import, nor of its retries, left in the books, an initial stock in another account is not beside anything it loaded. */
+  private async forgetElsewhere(db: Db, run: InitialStockRun): Promise<void> {
+    const key = IMPORT_TARGET_NOTICES.initialStockElsewhere;
+    const told = await query<{ id: bigint }>(
+      db,
+      importScopedSql`SELECT t."id" FROM "import_tables" t
+        WHERE t."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 't')} AND t."target_key" = ${this.key}
+          AND (t."decided_by" -> 'notices') @> ${JSON.stringify([{ key }])}::jsonb`,
+    );
+    if (told.length === 0 || (await this.stock.historical(db, run, EVERY_ACCOUNT, { any: true })).length > 0) return;
+    for (const { id } of told) await this.tell(db, run, BigInt(id), key, []);
   }
 
   /** The person reads in the sheet that part of the initial stock is still out, until it is back. */
@@ -1161,10 +1199,12 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       if (!gap?.open || (await this.stock.historical(db, run, prefix, { any: true })).length === 0) continue;
       gaps.push({ prefix, missing: gap.missing });
     }
+    // One account needs no name while it is the one the store uses.
+    const named = gaps.length > 1 || (gaps.length === 1 && gaps[0].prefix !== (await this.inventoryPrefix(run, await this.fiscalScope.findFiscalAccountingEntityId({ organization_id: run.organization_id, store_id: run.store_id }))));
     const way_out = gaps.length > 0 ? INITIAL_STOCK_WAY_OUT[await initialStockWayOut(db, run)] : '';
     const notices = gaps.map(({ prefix, missing }): ImportTableNotice => {
       const less = !missing.isNegative();
-      const account = gaps.length > 1 ? ` en la cuenta ${prefix}` : '';
+      const account = named ? ` en la cuenta ${prefix}` : '';
       const why = `la carga inicial se revirtió y los asientos que la reemplazan no ${less ? 'entraron todos' : 'coinciden con lo que revisaste'}. No podrás cerrar ese mes. ${way_out}`;
       return {
         key,

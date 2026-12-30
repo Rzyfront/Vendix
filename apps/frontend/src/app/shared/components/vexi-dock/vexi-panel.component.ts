@@ -15,6 +15,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Router } from '@angular/router';
 import { VexiFacade } from '../../../core/store/vexi/vexi.facade';
 import {
   vexiOutcomeText,
@@ -41,6 +42,34 @@ import {
 } from './vexi-avatar.component';
 import { VexiConfirmationCardComponent } from './vexi-confirmation-card.component';
 import { VexiToolTraceComponent } from './vexi-tool-trace.component';
+
+const IMPORTER_PATH = '/admin/settings/imports';
+/** An anchor as `markdownToHtml` writes it (nothing else in its output has this shape). */
+const MARKDOWN_ANCHOR = /<a href="([^"]*)" target="_blank" rel="noopener noreferrer" class="[^"]*">/g;
+
+/** Path inside the app of a link to the Importer; `null` for any other link. */
+function importerPath(href: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(href, location.origin);
+  } catch {
+    return null;
+  }
+  if (url.origin !== location.origin) return null;
+  if (url.pathname !== IMPORTER_PATH && !url.pathname.startsWith(`${IMPORTER_PATH}/`)) return null;
+  return url.pathname + url.search + url.hash;
+}
+
+/**
+ * Vexi's answer as HTML. A link to the Importer is painted as a button that
+ * opens it in this same tab (ODD §16.5); the others keep opening a new one.
+ */
+function vexiHtml(content: string): string {
+  return markdownToHtml(content).replace(MARKDOWN_ANCHOR, (anchor, href: string) => {
+    const path = importerPath(href);
+    return path === null ? anchor : `<a href="${path}" class="vexi-md__action">`;
+  });
+}
 
 /** One rendered transcript entry. `html` is only produced for Vexi's turns. */
 interface RenderedMessage {
@@ -271,6 +300,7 @@ const SUGGESTIONS: readonly string[] = [
         <div
           #scroller
           class="vexi-panel__messages"
+          (click)="onTranscriptClick($event)"
           [class.vexi-panel__messages--captions]="voiceUi()"
         >
           <!-- El estado vacío es del modo chat. En modo voz sobra y estorba: el
@@ -1348,6 +1378,19 @@ const SUGGESTIONS: readonly string[] = [
         text-decoration: underline;
       }
 
+      :host ::ng-deep .vexi-md a.vexi-md__action {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
+        margin: 4px 0;
+        padding: 0 14px;
+        border-radius: 10px;
+        background: var(--color-primary);
+        color: var(--color-text-on-primary);
+        font-weight: 600;
+        text-decoration: none;
+      }
+
       :host ::ng-deep .vexi-md img {
         max-width: 100%;
         border-radius: 8px;
@@ -1414,6 +1457,7 @@ const SUGGESTIONS: readonly string[] = [
 export class VexiPanelComponent {
   protected readonly facade = inject(VexiFacade);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly router = inject(Router);
   private readonly scroller =
     viewChild.required<ElementRef<HTMLElement>>('scroller');
   private readonly composer =
@@ -1728,13 +1772,13 @@ export class VexiPanelComponent {
         role: message.role as 'user' | 'assistant',
         text: message.content,
         html:
-          message.role === 'assistant' ? markdownToHtml(message.content) : '',
+          message.role === 'assistant' ? vexiHtml(message.content) : '',
       })),
   );
 
   protected readonly streamingHtml = computed(() => {
     const content = this.streamingContent();
-    return content ? markdownToHtml(content) : '';
+    return content ? vexiHtml(content) : '';
   });
 
   protected readonly showEmptyState = computed(
@@ -1802,6 +1846,20 @@ export class VexiPanelComponent {
       const el = this.scroller().nativeElement;
       el.scrollTop = el.scrollHeight;
     });
+  }
+
+  /**
+   * The button to the Importer navigates inside the app. The messages are
+   * `innerHTML`, so the click is read here; with a modifier or another mouse
+   * button the browser does what it always does with a link.
+   */
+  protected onTranscriptClick(event: MouseEvent): void {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = (event.target as Element | null)?.closest?.('a.vexi-md__action');
+    const path = link && importerPath(link.getAttribute('href') ?? '');
+    if (!path) return;
+    event.preventDefault();
+    void this.router.navigateByUrl(path);
   }
 
   protected onDraftInput(event: Event): void {

@@ -68,8 +68,8 @@ export const IMPORT_CONFIRM_COPY = {
     return `${STOCK_KINDS[movement]}${products}${column}${from.location ? `, en ${from.location}` : ''}: cambia tu inventario`;
   },
   /** «Conteo de 120 filas de existencias, en Bodega Principal: cambia tu inventario» */
-  stockSheet: (movement: StockMovement, rows: number, location: string): string =>
-    `${STOCK_KINDS[movement]} de ${plural(rows, 'fila', 'filas')} de existencias${location ? `, en ${location}` : ''}: cambia tu inventario`,
+  stockSheet: (movement: StockMovement, rows: number, location: string, batches = false): string =>
+    `${STOCK_KINDS[movement]} de ${batches ? plural(rows, 'lote', 'lotes') : `${plural(rows, 'fila', 'filas')} de existencias`}${location ? `, en ${location}` : ''}: cambia tu inventario`,
   /** `n` is `null` when one file may bring several invoices: nobody has counted them yet. */
   purchaseOrders: (n: number | null): string =>
     n === null
@@ -185,6 +185,7 @@ export const IMPORT_APPLY_COPY = {
 
   // Listo
   done: 'Importación completada',
+  doneWritten: '¡Listo! Ya están en tu tienda',
   partial: 'Se cargó una parte',
   partialUntil: (date: string): string => `Se cargó una parte. Puedes continuar hasta el ${date}`,
   partialForeignUntil: (date: string): string => `Se cargó una parte. Quien la empezó puede continuar hasta el ${date}`,
@@ -205,6 +206,13 @@ export const IMPORT_APPLY_COPY = {
   continueError: 'No pudimos continuar la carga; intenta de nuevo',
   back: 'Volver',
   newImport: 'Nueva importación',
+  /** «Ver lo importado» (§16.5): the list with only the records of this import. */
+  seeImported: { products: 'Ver productos importados', customers: 'Ver clientes importados' },
+  importedLabel: 'Ver lo importado',
+  /** Filter chip of those lists; the number is missing for who cannot see that import. */
+  importedChip: (n: number | null): string => (n === null ? 'Importación' : `Importación #${n}`),
+  importedChipRemove: 'Quitar el filtro de la importación',
+  createdBy: (n: number): string => `Creado por la importación #${n}`,
   /** The module the records went to; it only opens it. */
   seeModule: { products: 'Ver mis productos', customers: 'Ver mis clientes', suppliers: 'Ver mis proveedores' },
   retryOf: (n: number): string => `Reintento de la importación #${n}`,
@@ -289,8 +297,12 @@ export const IMPORT_APPLY_COPY = {
       ? '1 asiento quedó en «Partidas por clasificar» porque una cuenta dejó de servir después de «Cargar»'
       : `${importThousands(n)} asientos quedaron en «Partidas por clasificar» porque una cuenta dejó de servir después de «Cargar»`,
 
-  entriesUnread: (stores: string): string =>
-    `No pudimos comprobar si quedaron asientos en «Partidas por clasificar» en ${stores}. Recarga la página para volver a intentarlo`,
+  // The first row to correct, in the main card
+  toFix: (n: number): string => plural(n, 'fila no se cargó', 'filas no se cargaron'),
+  toFixMore: (n: number): string => plural(n, 'fila más por corregir', 'filas más por corregir'),
+  /** Without `stores`, the only one of the import. */
+  entriesUnread: (stores?: string): string =>
+    `No pudimos comprobar si quedaron asientos en «Partidas por clasificar»${stores ? ` en ${stores}` : ''}. Recarga la página para volver a intentarlo`,
 
   // Rows
   rowsTitle: 'Filas que no se cargaron',
@@ -306,7 +318,8 @@ export const IMPORT_APPLY_COPY = {
   downloadErrorsError: 'No pudimos descargar los errores; intenta de nuevo',
   downloadImported: 'Descargar lo importado',
   downloadImportedError: 'No pudimos descargar lo importado; intenta de nuevo',
-  retryErrors: 'Reintentar filas con error',
+  /** It opens Revisar with those rows, to be corrected and loaded. */
+  retryErrors: 'Corregir ahora',
   retryErrorsError: 'No pudimos preparar el reintento; intenta de nuevo',
   errorsFile: (n: number): string => `importacion-${n}-errores.xlsx`,
   importedFile: (n: number): string => `importacion-${n}.xlsx`,

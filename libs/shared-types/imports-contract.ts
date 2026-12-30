@@ -1283,6 +1283,7 @@ export const IMPORT_REVERT_SOFT_DEPENDENCIES: Readonly<
   opening_balances: [
     'inventory_adjustments',
     'org_inventory_adjustments',
+    'inventory_batches',
     'receivables_opening',
     'payables_opening',
     'wallets_opening',

@@ -337,6 +337,9 @@ const BOOKING_DATE = [...RECORD_DATE, 'fecha cita', 'fecha de cita', 'fecha de l
 /** The number of a quote; «Cotización» alone may be one more column of a product. */
 const QUOTE_NUMBER = ['no cotizacion', 'no de cotizacion', 'cotizacion no', 'codigo cotizacion', 'quote no'];
 
+/** Also a module since u6-07: while it is off, its list is of the archive. */
+const WAREHOUSES = 'locations';
+
 /**
  * More data only kept for reference (§18.3), of no module of the importer but
  * often read as one: a quote as a customer, an advance as an employee. Either
@@ -529,6 +532,8 @@ export interface HistoryReading {
   beyond?: 'ended' | 'current';
   /** `false`: leave out {@link ARCHIVE_SIGNATURES}; a module explains the table. */
   archive?: false;
+  /** The warehouses have their module on: no signature keeps their list in the archive. */
+  warehouses?: boolean;
 }
 
 interface PlanOrBooking {
@@ -672,7 +677,7 @@ function archiveEvidence(
   const { h } = t;
   const found = LIST_SHEET_NAME.test(sheet)
     ? undefined
-    : ARCHIVE_SIGNATURES.find((sig) => sig.headers?.(h) || (!!sheet && sig.sheet?.test(sheet) && sig.named?.(h)));
+    : ARCHIVE_SIGNATURES.find((sig) => !(reading.warehouses && sig.kind === WAREHOUSES) && (sig.headers?.(h) || (!!sheet && sig.sheet?.test(sheet) && sig.named?.(h))));
   if (found) {
     const evidence = strong(found.kind, found.headers?.(h) ? {} : { sheet: sheetName });
     // A payroll already paid is history, as a sale: it gives way to no module.
@@ -1444,15 +1449,49 @@ export function isInvoiceList(headers: readonly string[]): boolean {
   return h.is(...INVOICE, 'numero de factura', 'no de factura') && h.is(...RECORD_DATE) && h.is(...TOTALS);
 }
 
-/** Header shape of a deferred or unsupported kind, or `null`. */
-export function headerSignature(headers: readonly string[]): SignatureKind | null {
+/** Header shape of a deferred or unsupported kind, or `null`. `warehouses`: as in {@link HistoryReading}. */
+export function headerSignature(headers: readonly string[], { warehouses }: Pick<HistoryReading, 'warehouses'> = {}): SignatureKind | null {
   const set = new HeaderSet(headers);
   for (const sig of HEADER_SIGNATURES) {
-    if (sig.test(set)) {
+    if (!(warehouses && sig.kind === WAREHOUSES) && sig.test(set)) {
       return { outcome: sig.outcome, kind: sig.kind, via: 'headers' } as SignatureKind;
     }
   }
   return null;
+}
+
+/** A header that names a warehouse. */
+const WAREHOUSE_HEADER = ['bodega', 'bodegas', 'almacen', 'almacenes', 'sede', 'sucursal', 'warehouse'];
+
+/** What a list of customers, suppliers or employees says and one of warehouses does not: a phone or a person in charge is of both. */
+const SOMEBODY = [...EMAIL, ...SUPPLIER, 'apellido', 'apellidos', 'cliente', 'clientes', ...STAFF, ...STAFF_DATA];
+
+/** Some header is of a person or a company, not of a warehouse. */
+export const isAboutSomebody = (headers: readonly string[]): boolean => new HeaderSet(headers).has(...SOMEBODY, ...ID_DOCUMENT);
+
+/** The sheet is called «Bodegas», «Sedes»… */
+export const isWarehouseSheet = (sheetName: string): boolean =>
+  ARCHIVE_SIGNATURES.find((sig) => sig.kind === WAREHOUSES)!.sheet!.test(headerKey(sheetName));
+
+/**
+ * How sure a table is about being the list of warehouses (u6-07), by the same
+ * signatures that keep it in the archive while that module is off: `says`, it
+ * is the list; `may`, some column names one, and only a module that explains
+ * every column is that list (where each product is kept is not); `null`,
+ * nothing names one, or it is a list of people with the warehouse of each one.
+ */
+export function warehouseList(headers: readonly string[], sheetName?: string): 'says' | 'may' | null {
+  if (isAboutSomebody(headers)) return null;
+  const h = new HeaderSet(headers);
+  const sheet = headerKey(sheetName ?? '');
+  const own = ARCHIVE_SIGNATURES.find((sig) => sig.kind === WAREHOUSES)!;
+  const says =
+    own.headers!(h) ||
+    (own.sheet!.test(sheet) && own.named!(h)) ||
+    HEADER_SIGNATURES.some((sig) => sig.kind === WAREHOUSES && sig.test(h));
+  // «Bodega, Dirección, Teléfono»: a warehouse has a phone, not the code of a product.
+  if (says && !LIST_SHEET_NAME.test(sheet) && !identifiesProduct(h) && !isPriced(h) && !h.has(...PRODUCT_ONLY)) return 'says';
+  return h.has(...WAREHOUSE_HEADER) || own.sheet!.test(sheet) ? 'may' : null;
 }
 
 const SUPPLIER_WORDS = ['proveedor', 'proveedores', 'supplier', 'suppliers', 'vendor', 'vendors'];

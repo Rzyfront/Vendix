@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { failedAiPages, handwrittenPages, type HandwrittenTable } from '../extract/document/reread-pages';
 import { importLoadRowLimit, importRowLimitOptions, type ImportRowLimit } from '../extract/tabular/tabular-limits';
-import { importPendingAnalysis, STAGING_IGNORED_TABLE_STATUSES, type StagingRunRecord } from '../staging/staging.types';
+import { ADVANCES_TABLE_WHERE, importPendingAnalysis, STAGING_IGNORED_TABLE_STATUSES, type StagingRunRecord } from '../staging/staging.types';
 import type { StagingDecisionDraft } from '../staging/import-staging-decisions.service';
 import { IMPORT_COUNTED_STORAGE, importFilesRowLimit, type ImportCountedSource } from './import-split.rules';
 
@@ -78,17 +78,17 @@ export async function splitSources(db: Db, runId: number): Promise<SplitSource[]
   })) as SplitSource[];
 }
 
-/** The rows that would load: the only count that says whether the import fits (u5-43). */
+/** The rows that would load: the only count that says whether the import fits (u5-43). The advances of the bookings are not rows of the file (u6-38). */
 export function rowsToLoad(db: Db, runId: number): Promise<number> {
   return db.import_staging_rows.count({
-    where: { run_id: runId, excluded: false, table: { is: { status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] } } } },
+    where: { run_id: runId, excluded: false, table: { is: { status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] }, NOT: ADVANCES_TABLE_WHERE } } },
   });
 }
 
 /** Rows of the tables that load, also the ones left out: what the cut shares out. */
 export function splitStagedRows(db: Db, runId: number): Promise<number> {
   return db.import_staging_rows.count({
-    where: { run_id: runId, table: { is: { status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] } } } },
+    where: { run_id: runId, table: { is: { status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] }, NOT: ADVANCES_TABLE_WHERE } } },
   });
 }
 

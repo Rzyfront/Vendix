@@ -69,6 +69,8 @@ export const IMPORT_REVIEW_COPY = {
     return `Encontré ${plural(rows, one, many)}`;
   },
   foundIn: (modules: number): string => `Encontré ${plural(modules, 'módulo', 'módulos')}`,
+  /** While somebody has to say what one of them is. */
+  foundTables: (tables: number): string => `Encontré ${plural(tables, 'tabla', 'tablas')}`,
   foundInHint: (files: number, rows: number): string =>
     `${plural(files, 'archivo', 'archivos')} · ${plural(rows, 'registro', 'registros')}. Toca cualquiera para revisarlo`,
   /** Before any table, with several modules. */
@@ -124,21 +126,23 @@ export const IMPORT_REVIEW_COPY = {
   /** Under the repeated ones once the person chooses what to do with them. */
   keptHint: 'se dejan como están',
   otherStoreSummary: (n: number): string => `${plural(n, 'ya existe', 'ya existen')} en otra tienda`,
-  leftOutParts: (parts: { errors: number; excluded: number; skipped: number; leftOut: number; outOfScope: number }): string =>
+  leftOutParts: (parts: { errors: number; excluded: number; skipped: number; leftOut: number; kept: number; outOfScope: number }): string =>
     [
       parts.errors && `${importThousands(parts.errors)} con error`,
       parts.excluded && plural(parts.excluded, 'excluida', 'excluidas'),
       parts.skipped && plural(parts.skipped, 'omitida', 'omitidas'),
       parts.leftOut && `${importThousands(parts.leftOut)} en hojas que dejaste por fuera`,
+      parts.kept && plural(parts.kept, 'se guarda para consulta', 'se guardan para consulta'),
       parts.outOfScope && `${importThousands(parts.outOfScope)} fuera de alcance`,
     ]
       .filter(Boolean)
       .join(' · '),
   nothingToLoad: (reasons: string): string =>
     `No hay registros nuevos por cargar${reasons ? `: ${reasons}` : ''}. Guarda el archivo para conservarlo completo`,
-  nothingReasons: (n: { existing: number; outOfScope: number; errors: number; leftOut: number }): string =>
+  nothingReasons: (n: { existing: number; kept: number; outOfScope: number; errors: number; leftOut: number }): string =>
     [
       n.existing && plural(n.existing, 'ya existe', 'ya existen'),
+      n.kept && plural(n.kept, 'se guarda para consulta', 'se guardan para consulta'),
       n.outOfScope && `${importThousands(n.outOfScope)} fuera de alcance`,
       n.errors && `${importThousands(n.errors)} con error`,
       n.leftOut && plural(n.leftOut, 'dejado por fuera', 'dejados por fuera'),
@@ -169,6 +173,7 @@ export const IMPORT_REVIEW_COPY = {
   filesTitle: 'Archivos',
   filesSummary: (files: number, tables: number): string =>
     `${plural(files, 'archivo', 'archivos')} · ${plural(tables, 'tabla', 'tablas')}`,
+  filesKept: (n: number): string => plural(n, 'hoja se guarda para consulta', 'hojas se guardan para consulta'),
   filesNotLoaded: (n: number): string => plural(n, 'hoja no se importa', 'hojas no se importan'),
   addFile: 'Agregar archivo',
   removeFile: (name: string): string => `Quitar archivo ${name}`,
@@ -290,6 +295,16 @@ export const IMPORT_REVIEW_COPY = {
     total: 'Suma de la importación',
     difference: 'Diferencia',
   },
+  /** How the products sold by weight or measure are loaded (`format` of the whole table). */
+  measure: {
+    caption: 'Así quedan los productos',
+    quantity: 'Cantidad en inventario',
+    price: 'Precio de venta',
+    cost: 'Costo',
+    stockCost: 'Costo que se guarda',
+    value: 'Valor del inventario',
+    inexact: 'El costo no da exacto en la unidad pequeña: se guarda redondeado a dos decimales',
+  },
   /** Which initial loads the history replaces (§6.5.1, `auto_entries_overlap`). */
   stockLoads: {
     title: 'O elige qué cargas de inventario inicial reemplaza tu archivo',
@@ -353,6 +368,8 @@ export const IMPORT_REVIEW_COPY = {
   rowActions: 'Acciones',
   noRows: 'No hay filas con este filtro',
   noRowsAtAll: 'Esta tabla no tiene filas',
+  /** By the data of the notice (`will_create_reference`). */
+  createdNouns: { category_names: 'categoría', brand_name: 'marca' } as Readonly<Record<string, string | undefined>>,
   /** Categories and brands the load creates, once for all the rows on screen. */
   creates: (groups: readonly { noun: string; names: readonly string[] }[], everything: boolean): string => {
     const parts = groups.map(({ noun, names }) =>
@@ -901,6 +918,10 @@ const repeatsDocuments = (decision: Pick<ImportDecisionView, 'kind' | 'details'>
 const repeatsBalances = (decision: Pick<ImportDecisionView, 'kind' | 'details'>): boolean =>
   decision.kind === 'opening_double_count' && Number(decision.details?.['wallets'] ?? 0) > 0;
 
+/** «¿Se vende por peso?»: a `format` of the whole table, which no column answers. */
+export const importIsMeasureDecision = (decision: { kind: ImportDecisionView['kind']; column?: string | null }): boolean =>
+  decision.kind === 'format' && decision.column === 'measure';
+
 /** The card of the layaway plans that look like one already there (u6-10). */
 const repeatsLayaways = (decision: Pick<ImportDecisionView, 'kind' | 'details'>): boolean =>
   decision.kind === 'opening_double_count' && Number(decision.details?.['plans'] ?? 0) > 0;
@@ -949,10 +970,19 @@ export function importDecisionText(
       return { title: '¿Qué hacemos con estas cantidades?', name: `Cantidades de «${where.sheet}»` };
     case 'column_movement':
       return { title: `¿Qué hacemos con la columna «${where.column}»?`, name: `Columna «${where.column}»` };
-    case 'location':
+    case 'location': {
+      // «Crear esta bodega»: the warehouses the sheet names and the store does not have.
+      if (decision.column === 'new') {
+        const named = decision.details?.['names'];
+        const names = Array.isArray(named) ? named.map(String) : [];
+        return names.length === 1
+          ? { title: `No tienes la bodega «${names[0]}». ¿La creamos?`, name: 'Bodega nueva' }
+          : { title: `Hay ${names.length} bodegas que no tienes. ¿Las creamos?`, name: 'Bodegas nuevas' };
+      }
       return where.target === 'purchase_orders'
         ? { title: '¿A qué bodega llega esta compra?', name: 'Bodega de la compra' }
         : { title: '¿A qué bodega entra este inventario?', name: 'Bodega' };
+    }
     case 'supplier':
       return { title: '¿Quién es el proveedor de esta factura?', name: 'Proveedor' };
     case 'purchase_lines': {
@@ -982,6 +1012,7 @@ export function importDecisionText(
     case 'column':
       return { title: `¿Qué es la columna «${where.column}»?`, name: `Columna «${where.column}»` };
     case 'format':
+      if (importIsMeasureDecision(decision)) return { title: detail(decision, 'message') || '¿Se venden por peso o medida?', name: 'Cómo se venden' };
       if (offers('dmy')) return { title: `¿Cómo vienen las fechas de «${where.column}»?`, name: `Fechas de «${where.column}»` };
       if (offers('comma')) return { title: `¿Cómo vienen los decimales de «${where.column}»?`, name: `Decimales de «${where.column}»` };
       if (offers('split')) return { title: `¿Partimos la columna «${where.column}»?`, name: `Partir «${where.column}»` };
@@ -1004,6 +1035,8 @@ export function importDecisionText(
       };
     }
     case 'document_total':
+      // The batches of a file against its stock (u6-08): the server says both figures.
+      if (decision.column === 'batches') return { title: detail(decision, 'message') || 'Los lotes no suman la existencia de tu archivo', name: 'Lotes y existencia' };
       return { title: detail(decision, 'reason') || 'El total impreso no coincide con la suma de las líneas', name: 'Total del documento' };
     default:
       return { title: detail(decision, 'message') || 'Necesitamos que elijas cómo seguir', name: 'Decisión' };
@@ -1026,7 +1059,7 @@ const TYPED_CONSEQUENCE: Readonly<Partial<Record<ImportDecisionView['kind'], str
 };
 
 /** «Sí» of D17, `yes:<balance>:<load>` per set of books, read like the server does (`adapters/import-subledgers-answer.ts`). */
-const SUBLEDGERS_YES = /^yes:(-?\d+\.\d{2}:-?\d+\.\d{2}(?:\+-?\d+\.\d{2}:-?\d+\.\d{2})*)$/;
+const SUBLEDGERS_YES = /^yes:(-?\d+\.\d{2}:\d+\.\d{2}(?:\+-?\d+\.\d{2}:\d+\.\d{2})*)$/;
 function needsTypedSubledgers(value: string): boolean {
   const pairs = SUBLEDGERS_YES.exec(value)?.[1].split('+') ?? [];
   return pairs.some((pair) => {

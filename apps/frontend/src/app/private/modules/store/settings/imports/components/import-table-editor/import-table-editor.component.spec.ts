@@ -1,9 +1,10 @@
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
-import { Component, signal } from '@angular/core';
+import { Component, type WritableSignal, signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import {
   importColumnsFixture,
   importRepeatedFixture,
@@ -14,7 +15,7 @@ import {
 } from '../../pages/run/review/review.testing';
 import type { ImportReviewRow } from '../../services/review.api';
 import { ImportTableEditorComponent } from './import-table-editor.component';
-import { IMPORT_WIDE_SCREEN, type ImportCellsEdit } from './table-editor-model';
+import { IMPORT_WIDE_SCREEN, type ImportCellsEdit, injectImportFigures } from './table-editor-model';
 
 /** Como lo usa Revisar: una elección por fila repetida y otra para todas. */
 @Component({
@@ -88,6 +89,19 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
   });
 
   beforeEach(() => wide.set(true));
+
+  // Como dueño de una tienda que cobra en otra moneda, en la tabla, quiero ver el símbolo donde siempre va.
+  it('el símbolo de la moneda va del lado que dice la tienda, con el signo primero (u5-55)', () => {
+    TestBed.configureTestingModule({ providers: importReviewProviders() });
+    const currency = TestBed.inject(CurrencyFormatService) as unknown as { currencyPosition: WritableSignal<'before' | 'after'> };
+    const figures = TestBed.runInInjectionContext(injectImportFigures);
+    expect(figures('base_price', '28000')).toBe('$28.000');
+    expect(figures('base_price', '-28000.5')).toBe('-$28.000,5');
+    currency.currencyPosition.set('after');
+    expect(figures('base_price', '28000')).toBe('28.000$');
+    expect(figures('base_price', '-28000.5')).toBe('-28.000,5$');
+    expect(figures('stock_quantity', '1200')).toBe('1.200');
+  });
 
   it('es una cuadrícula con sus totales, una sola celda en el orden de Tab y sin la columna que no se importa', () => {
     const el = show([importRowFixture(52), importRowFixture(53)], 2, 52);

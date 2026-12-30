@@ -89,6 +89,7 @@ const stockEntry = (patch: Partial<ImportStockEntryView> = {}): ImportStockEntry
   created: 367,
   in_process: 0,
   missing: 0,
+  unclassified: 0,
   ...patch,
 });
 const done = (patch: Partial<ImportRunView> = {}): ImportRunView =>
@@ -177,10 +178,18 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
 
   // ─── Listo ────────────────────────────────────────────────────────────────
 
+  it('«Ver productos importados» sale en Listo con el filtro de esta importación (e2-11)', async () => {
+    permissions = [...permissions, 'store:products:read', 'store:customers:read'];
+    await open(done());
+    const links = Array.from(el().querySelectorAll('app-import-result-links a'));
+    expect(links.map(clean)).toEqual(['Ver productos importados']);
+    expect(links[0].getAttribute('href')).toBe('/admin/products?usage_nature=all&import_run=imp_test_1');
+  });
+
   // Como dueño, quiero leer en el resultado que falta inventario en mi
   // contabilidad y qué hacer, para no enterarme al cerrar el mes.
   describe('Inventario que falta o que espera (u5-33)', () => {
-    const missing = 'Faltan $300 de inventario: no podrás cerrar ese mes. Usa «Reintentar filas con error»';
+    const missing = 'Faltan $300 de inventario: no podrás cerrar ese mes. Usa «Corregir ahora»';
     const waiting = 'Falta 1 carga de inventario inicial por volver a contar: su periodo está cerrado';
     const sheet = (table_id: string, said: Record<string, string>) =>
       importTableFixture({
@@ -233,7 +242,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         { table_id: '10', source_id: 1, file_name: 'a.xlsx', locator: 'Hoja1', row_number: 14, outcome: 'error', failure_code: 'price_invalid', reason: 'El precio no es un número válido.' },
       ];
       await open(done());
-      expect(h1()).toBe('Importación completada');
+      expect(h1()).toBe('¡Listo! Ya están en tu tienda');
       expect(stats()[0]).toContain('Creados369');
       expect(stats()[1]).toContain('Ya existían40');
       expect(stats()[2]).toContain('Por corregir3');
@@ -246,6 +255,85 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       button('Descargar archivo original')!.click();
       http.expectOne(`${RUN}/sources/1/original`).flush(new Blob(['x']));
       expect(downloaded).toEqual(['importacion-123-errores.xlsx', 'productos_siigo.xlsx']);
+    });
+
+    /**
+     * Como dueño que acaba de cargar su lista, en Listo, quiero leer que ya está
+     * en mi tienda y ver ahí mismo la fila que falta, para corregirla de una vez.
+     */
+    describe('el título y la fila por corregir (u5-55)', () => {
+      const failed = (row_number: number, reason: string | null) =>
+        ({ table_id: '10', source_id: 1, file_name: 'a.xlsx', locator: 'Hoja1', row_number, outcome: 'error', failure_code: 'x', reason });
+      const card = (): HTMLElement | null => el().querySelector('section [data-testid="to-fix"]');
+
+      it('completa y sin errores: «¡Listo! Ya están en tu tienda», sin fila por corregir', async () => {
+        await open(done({ tally: tallyOf(tableTally(7, { created: 7 })) }));
+        expect(h1()).toBe('¡Listo! Ya están en tu tienda');
+        expect(card()).toBeNull();
+        expect(button('Corregir ahora')).toBeUndefined();
+      });
+
+      it('con una fila por corregir dice lo mismo, y la fila va en la tarjeta con su motivo y «Corregir ahora»', async () => {
+        const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+        rows = [failed(9, 'La cantidad debe ser un número entero.')];
+        await open(done({ tally: tallyOf(tableTally(8, { created: 6, updated: 1, error: 1 })) }));
+        expect(h1()).toBe('¡Listo! Ya están en tu tienda');
+        expect(card()!.closest('section')).toBe(el().querySelector('h1')!.closest('section'));
+        expect(clean(card())).toContain('Hoja1 · fila 9');
+        expect(clean(card())).toContain('La cantidad debe ser un número entero.');
+        expect(clean(card())).not.toContain('más por corregir');
+        button('Corregir ahora', card()!)!.click();
+        http.expectOne(`${RUN}/retry-errors`).flush(ok({ public_id: 'imp_2', number: 124 }));
+        expect(navigate).toHaveBeenCalledOnceWith(['/admin/settings/imports', 'imp_2']);
+      });
+
+      it('con varias, la primera y cuántas más; de otra persona, sin el botón', async () => {
+        rows = [failed(9, 'Falta el precio.'), failed(12, 'Falta el nombre.'), failed(15, null)];
+        await open(done({ actor: { name: 'Ana', is_me: false } }));
+        expect(clean(card())).toContain('Hoja1 · fila 9');
+        expect(clean(card())).toContain('Falta el precio.');
+        expect(clean(card())).not.toContain('Falta el nombre.');
+        expect(clean(card())).toContain('2 filas más por corregir');
+        expect(button('Corregir ahora')).toBeUndefined();
+      });
+
+      it('«Guardar archivo» con todas las filas en error: el título no cambia y se pueden corregir; sin errores no sale nada', async () => {
+        const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+        rows = [failed(9, 'Falta el precio.'), failed(12, 'Falta el nombre.'), failed(15, null)];
+        await open(done({ confirm_mode: 'save_only', tally: tallyOf(tableTally(3, { error: 3 })) }));
+        expect(h1()).toBe('Archivo guardado. No se cargó ningún registro');
+        expect(clean(card())).toContain('Hoja1 · fila 9');
+        expect(clean(card())).toContain('Falta el precio.');
+        button('Corregir ahora', card()!)!.click();
+        http.expectOne(`${RUN}/retry-errors`).flush(ok({ public_id: 'imp_2', number: 124 }));
+        expect(navigate).toHaveBeenCalledOnceWith(['/admin/settings/imports', 'imp_2']);
+
+        fixture.destroy();
+        rows = [];
+        await open(done({ confirm_mode: 'save_only', tally: tallyOf(tableTally(3, { out_of_scope: 3 })) }));
+        expect(card()).toBeNull();
+        expect(button('Corregir ahora')).toBeUndefined();
+      });
+
+      it('los otros títulos no cambian: parcial, nada nuevo, ninguna cargada, guardada, deshecha y recuento que no cuadra', async () => {
+        const cases: [Partial<ImportRunView>, string][] = [
+          [{ status: 'partial', can_continue_until: '2020-01-01T00:00:00.000Z' }, 'Se cargó una parte'],
+          [{ close_reason: 'auto_closed' }, 'Se cargó una parte'],
+          [{ tally: tallyOf(tableTally(5, { existing: 5 })) }, 'Importación completada'],
+          [{ tally: tallyOf(tableTally(3, { error: 3 })) }, 'Importación completada'],
+          [{ confirm_mode: 'save_only' }, 'Archivo guardado. No se cargó ningún registro'],
+          [{ status: 'reverted' }, 'Deshiciste esta importación'],
+          [{ tally: tallyOf(tableTally(10, { created: 7 })) }, 'Importación completada'],
+        ];
+        for (const [patch, title] of cases) {
+          fixture?.destroy();
+          await open(done(patch));
+          http.match((req) => req.url.includes('/revert')).forEach((request) => request.cancelled || request.flush(null, { status: 404, statusText: 'x' }));
+          await settle(2);
+          fixture.detectChanges();
+          expect(h1()).withContext(JSON.stringify(patch).slice(0, 60)).toBe(title);
+        }
+      });
     });
 
     it('dice las categorías y marcas que se crearon, aparte del recuento de filas; sin ellas, guardada o deshecha, no (u5-04)', async () => {
@@ -407,7 +495,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(kept).toContain(`3: ${moved}`);
       expect(kept).toContain('1: Estaba ocupado.');
       expect(button('Descargar errores')).toBeDefined();
-      expect(button('Reintentar filas con error')).toBeUndefined();
+      expect(button('Corregir ahora')).toBeUndefined();
     });
 
     it('solo filas de cantidad sin contar, sin nada más que decir: también salen y se descargan (u5-32)', async () => {
@@ -427,7 +515,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(part('loaded-with-notice')).toContain('1 fila quedó con un aviso');
       expect(part('loaded-with-notice')).toContain('«Descargar errores»');
       expect(stats().at(-1)).toContain('Por corregir0');
-      expect(button('Reintentar filas con error')).toBeUndefined();
+      expect(button('Corregir ahora')).toBeUndefined();
       button('Descargar errores')!.click();
       http.expectOne(`${RUN}/export/errors`).flush(new Blob(['x']));
     });
@@ -489,8 +577,11 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(request.request.params.get('outcome')).toBe('existing');
       request.flush({ ...ok(rows), meta: { total: 1 } });
       fixture.detectChanges();
-      expect(text()).toContain('Ya existe en la tienda.');
-      expect(text()).not.toContain('Motivo A');
+      const list = clean(el().querySelector('app-import-outcome-rows'));
+      expect(list).toContain('Ya existe en la tienda.');
+      expect(list).not.toContain('Motivo A');
+      // La fila por corregir sigue en la tarjeta principal (u5-55).
+      expect(part('to-fix')).toContain('Motivo A');
     });
 
     it('con saldos iniciales: el inventario valorizado contra su saldo en contabilidad, cuadre o no (§6.4)', async () => {
@@ -572,7 +663,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         expect(shown).toContain('y 1 más');
       });
 
-      it('en «Partidas por clasificar»: dice cuántos; en 0 o ausente no se ve', async () => {
+      it('en «Partidas por clasificar»: dice cuántos; en 0 no se ve', async () => {
         expect(await entries({ unclassified: 5 })).toContain('5 asientos quedaron en «Partidas por clasificar»');
         fixture.destroy();
         expect(await entries({ unclassified: 0 })).not.toContain('Partidas por clasificar');
@@ -602,6 +693,14 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         });
         expect(shown).toContain('después de «Cargar». Tienda Norte: 1');
         expect(shown).toContain('No pudimos comprobar si quedaron asientos en «Partidas por clasificar» en Tienda Sur.');
+      });
+
+      it('la única tienda no se pudo leer: también lo dice; sin asientos no hay nada que comprobar (u5-57)', async () => {
+        expect(await entries({ created: 2, missing: 0, unclassified: undefined })).toContain('No pudimos comprobar si quedaron asientos en «Partidas por clasificar». Recarga');
+        fixture.destroy();
+        expect(await entries({ created: 0, missing: 1, unclassified: undefined })).not.toContain('No pudimos comprobar');
+        fixture.destroy();
+        expect(await entries({ created: 2, missing: 0, unclassified: 0 })).not.toContain('No pudimos comprobar');
       });
 
       it('una tienda que no lleva esa contabilidad no ve asientos', async () => {
@@ -683,7 +782,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(h1()).toBe('Se cargó una parte. Quien la empezó puede continuar hasta el 31 dic. 2099');
       expect(part('subtitle')).not.toContain('Al continuar');
       expect(solids()).toEqual(['Ver historial']);
-      expect(button('Reintentar filas con error')).toBeUndefined();
+      expect(button('Corregir ahora')).toBeUndefined();
     });
 
     it('si no se puede continuar, dice el motivo del servidor', async () => {
@@ -754,16 +853,16 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(part('notice')).toContain('La importación de origen no guardó su archivo original');
     });
 
-    it('«Reintentar filas con error» abre la nueva; si ya hay una, solo su enlace', async () => {
+    it('«Corregir ahora» abre la nueva, con las filas en Revisar; si ya hay una, solo su enlace', async () => {
       const navigate = spyOn(router, 'navigate').and.resolveTo(true);
       await open(done());
-      button('Reintentar filas con error')!.click();
+      button('Corregir ahora')!.click();
       http.expectOne(`${RUN}/retry-errors`).flush(ok({ public_id: 'imp_2', number: 124 }));
       expect(navigate).toHaveBeenCalledOnceWith(['/admin/settings/imports', 'imp_2']);
       fixture.destroy();
       await open(done({ retries: [{ public_id: 'imp_2', number: 124, rows: 3, text: '3 reintentadas en la importación #124' }] }));
       expect(part('retry')).toBe('3 reintentadas en la importación #124');
-      expect(button('Reintentar filas con error')).toBeUndefined();
+      expect(button('Corregir ahora')).toBeUndefined();
     });
 
     it('pasados 7 días: detalle resumido, con recuento y sin descargas de filas ni reintento', async () => {
@@ -772,7 +871,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(part('count')).toContain('412 filas');
       expect(button('Descargar errores')).toBeUndefined();
       expect(button('Descargar lo importado')).toBeUndefined();
-      expect(button('Reintentar filas con error')).toBeUndefined();
+      expect(button('Corregir ahora')).toBeUndefined();
       expect(button('Descargar archivo original')).toBeDefined();
     });
 
@@ -1088,7 +1187,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       await settle();
       fixture.detectChanges();
       await settle();
-      expect(h1()).toBe('Importación completada');
+      expect(h1()).toBe('¡Listo! Ya están en tu tienda');
       document.body.appendChild(el());
       await answerRows();
       el().remove();
@@ -1268,7 +1367,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         [{ status: 'partially_reverted', replaced_by }, 'Saldos iniciales reemplazados por la importación #131'],
         [{ status: 'reverted' }, 'Deshiciste esta importación'],
         [{ status: 'partially_reverted' }, 'Deshiciste una parte'],
-        [{ status: 'completed', replaced_by }, 'Importación completada'],
+        [{ status: 'completed', replaced_by }, '¡Listo! Ya están en tu tienda'],
       ];
       for (const [patch, title] of cases) {
         store.reset();
@@ -1433,7 +1532,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
     it('un deshacer que se detuvo sin cambiar nada lo dice con su motivo y deja intentar de nuevo', async () => {
       await open(loaded());
       await latest(status({ status: 'failed', stop: 'lock_wait_exhausted', unrecognised: 2 }));
-      expect(h1()).toBe('Importación completada');
+      expect(h1()).toBe('¡Listo! Ya están en tu tienda');
       expect(part('revert-summary')).toBe('No se deshizo ningún registro');
       expect(part('revert-stop')).toContain('otra importación ocupaba la tienda');
       expect(part('revert-unrecognised')).toContain('2 filas quedan para revisar a mano');

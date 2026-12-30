@@ -20,6 +20,12 @@ export const IMPORT_OUTCOME_CODES = {
   pageExcluded: 'page_excluded',
   /** A received XML already in Documentos recibidos: «Cargar» does not write it. */
   registered: 'received_document_registered',
+  /** Row of a stock sheet whose product comes with batches: those are its stock (u6-08). */
+  stockInBatches: 'stock_in_batches',
+  /** Batch of a product whose stock the person chose to load without batches (u6-08). */
+  batchNotChosen: 'batch_not_chosen',
+  /** Batch without units: there is nothing to load (u6-08). */
+  batchEmpty: 'batch_empty',
   /** The module gave no answer for the row: it was not written. */
   notWritten: 'not_written',
 } as const;
@@ -75,3 +81,7 @@ export interface ImportStoredTableTally extends ImportTableTally {
 export interface ImportRunTally extends Omit<ImportRunTallyView, 'tables'> {
   tables: ImportStoredTableTally[];
 }
+
+/** What to do with a stock the answer about the balance left out: the same words in the load and in its result. */
+export const STOCK_BY_HAND =
+  'Carga su cantidad en Inventario → Ajustes → Carga con plantilla. Esa carga crea su asiento: si tu balance ya trae este inventario, quedaría dos veces en tu contabilidad y tendrías que ajustarlo con un asiento';

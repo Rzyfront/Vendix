@@ -18,6 +18,21 @@ function dayOf(text: string): string | null {
   return !Number.isNaN(real.getTime()) && real.toISOString().slice(0, 10) === date ? date : null;
 }
 
+/** Whether it is the document of somebody, with or without its type: digits, not a number with letters («FV-10482»). */
+export const isArchiveDocument = (typed: string): boolean =>
+  /^(?:(?:nit|c\.?c|c\.?e|t\.?i|c[eé]dula)[.:]?)?[\d\s.,-]+$/i.test(typed.trim()) && typed.replace(/\D/g, '').length >= DOCUMENT_DIGITS;
+
+/**
+ * What was typed inside what was chosen in «Filtrar»: a date typed never
+ * replaces the period chosen, both count. `null` when no date is in both.
+ */
+export function archiveSearchWithin(filters: ImportArchiveFilter, search: ImportArchiveFilter): ImportArchiveFilter | null {
+  const from = [filters.date_from, search.date_from].filter((date) => date !== undefined).sort().at(-1);
+  const to = [filters.date_to, search.date_to].filter((date) => date !== undefined).sort().at(0);
+  if (from && to && from > to) return null;
+  return { ...filters, ...search, ...(from ? { date_from: from } : {}), ...(to ? { date_to: to } : {}) };
+}
+
 /**
  * What the only search box may mean, in the order it is tried: the person
  * writes a number, a document, a name or a date and does not say which.

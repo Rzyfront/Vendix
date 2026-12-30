@@ -5,7 +5,7 @@ type Db = Prisma.TransactionClient;
 
 /**
  * Imports that count as one (PERLA-U311 N2): an import and the ones made from
- * it with «Reintentar filas con error», of any generation. A sheet that the
+ * it with «Corregir ahora», of any generation. A sheet that the
  * child loads replaces the same initial stock as the ones the original loaded.
  */
 const familySql = (run_id: number, organization_id: number): Prisma.Sql =>

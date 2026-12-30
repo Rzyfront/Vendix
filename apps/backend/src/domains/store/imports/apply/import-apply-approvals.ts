@@ -23,7 +23,7 @@ import { isApplyCapableHandler, isImportApprovalRequiredError, type ImportApplyH
 /** Target of the rows a quantity column derives. */
 export const STOCK_TARGET: ImportTargetKey = 'inventory_adjustments';
 /** Targets whose rows are the adjustment itself. */
-const ADJUSTMENT_TARGETS: readonly ImportTargetKey[] = [STOCK_TARGET, 'org_inventory_adjustments'];
+const ADJUSTMENT_TARGETS: readonly ImportTargetKey[] = [STOCK_TARGET, 'org_inventory_adjustments', 'inventory_batches'];
 export const STOCK_MOVEMENTS: ReadonlySet<MovementKind> = new Set(['initial_stock', 'stock_count', 'stock_adjustment']);
 
 /** A quantity column of the table writes stock. */

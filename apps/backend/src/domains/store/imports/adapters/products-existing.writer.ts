@@ -35,6 +35,7 @@ import { changeOf, nameKey, textKey, type ChangeKind } from '../match/import-exi
 import type { ImportExistingChange } from '../match/import-existing.types';
 import { PROBE_VARIANT_ENTITY } from '../revert/posterior-activity.probe';
 import { computeImportAfterHash } from './bulk-import-target.adapter';
+import { measureOf, measuredData, type RowMeasure } from './products-measure';
 import {
   IVA_EXCLUDED_LABEL,
   TAX_FIELD,
@@ -89,7 +90,9 @@ export interface ProductsChoiceServices {
 export interface ProductsExistingDeps {
   parsers: ProductTreeParsers;
   /** Snapshots the undo restores, by id. */
-  readProducts(db: Tx, storeId: number, ids: number[]): Promise<Map<number, Record<string, unknown>>>;
+  readProducts(db: Tx, storeId: number, ids: number[], units?: boolean): Promise<Map<number, Record<string, unknown>>>;
+  returnedUnits(db: Tx, before: Record<string, unknown>, measure: RowMeasure | null, cost: number | null): Promise<Record<string, unknown>>;
+  saveUnits(db: Tx, storeId: number, id: number, values: Record<string, unknown>): Promise<void>;
   readVariants(db: Tx, storeId: number, where: { productIds: number[] }): Promise<Map<number, Record<string, unknown> & { product_id: number }>>;
   /** Categories and brands an import undo archived: the load brings them back without asking. */
   undoArchived(db: Tx, storeId: number): Promise<Record<'categories' | 'brands', ReadonlySet<number>>>;
@@ -117,6 +120,7 @@ const productSelect = {
   is_sellable: true,
   brand_id: true,
   iva_excluded: true,
+  stock_uom_id: true,
   brands: { select: { name: true } },
   product_categories: { select: { category_id: true, categories: { select: { name: true } } }, orderBy: { category_id: 'asc' } },
   product_tax_assignments: {
@@ -164,6 +168,8 @@ interface ProductPatch {
   byRow: Map<number, ImportExistingPlan>;
   /** SKU that takes the quantity of each row, once written. */
   stockSku: Map<number, string>;
+  /** Of one that comes back from the archive: how it is sold and kept, and its cost when it was in another unit (u5-55). */
+  units?: Record<string, unknown>;
 }
 
 const CLAIM_SAVEPOINT = 'import_apply_claim';
@@ -396,7 +402,9 @@ export class ProductsExistingWriter {
     const { tx } = ctx;
     const { store_id } = ctx.snapshot;
     const { id } = record;
-    const before = (await this.deps.readProducts(tx, store_id, [id])).get(id) ?? {};
+    const before = (await this.deps.readProducts(tx, store_id, [id], patch.reactivates)).get(id) ?? {};
+    // The cost has no `after`: the stock of this same run moves it.
+    if (patch.units && 'cost_price' in patch.units) before.cost_price = record.cost_price === null ? null : String(record.cost_price);
     const variantsBefore = await this.deps.readVariants(tx, store_id, { productIds: [id] });
     const changesTax = !!patch.taxes || patch.data.iva_excluded !== undefined;
     const taxBefore = changesTax ? await readProductTaxState(tx, store_id, id) : null;
@@ -404,6 +412,7 @@ export class ProductsExistingWriter {
     const data: ProductColumns = { ...patch.data, ...(patch.reactivates ? { state: 'active' } : {}) };
     const touched = Object.keys(data).length > 0 || !!patch.category_ids || !!patch.taxes;
     if (touched) await tx.products.updateMany({ where: { id, store_id }, data: { ...data, updated_at: new Date() } });
+    if (patch.units) await this.deps.saveUnits(tx, store_id, id, patch.units);
     if (patch.category_ids) {
       const ids = patch.category_ids;
       await tx.product_categories.deleteMany({ where: { product_id: id, products: { store_id }, category_id: { notIn: ids } } });
@@ -428,7 +437,7 @@ export class ProductsExistingWriter {
       added.set(row_id, [...(added.get(row_id) ?? []), created.id]);
     }
 
-    const after = (await this.deps.readProducts(tx, store_id, [id])).get(id) ?? {};
+    const after = (await this.deps.readProducts(tx, store_id, [id], patch.reactivates)).get(id) ?? {};
     const variantsAfter = await this.deps.readVariants(tx, store_id, { productIds: [id] });
     const itemOf = (entity: string, entity_id: number, from: Record<string, unknown> | undefined, to: Record<string, unknown>): ImportApplyRowItem => ({
       entity,
@@ -523,6 +532,11 @@ export class ProductsExistingWriter {
     if (head) await this.productPatch(head, variants.some((v) => v.row.id === head.id && v.single), record, scope, ctx, refs, loading, patch);
     await this.variantsPatch(head, variants, record, scope, ctx, patch);
     await this.lodgingIssue(head ?? unit.rows[0], record, refs, patch);
+    if (patch.reactivates) {
+      const measure = head && variants.length === 0 && record.product_variants.length === 0 ? measureOf(head.data) : null;
+      const cost = head && filled(head.data, 'cost_price') ? this.deps.parsers.parseMoney(cellText(head.data.cost_price)) : null;
+      patch.units = await this.deps.returnedUnits(ctx.tx, { stock_uom_id: record.stock_uom_id }, measure, cost);
+    }
     this.quantities(head, variants, record, patch);
     return patch;
   }
@@ -1082,16 +1096,19 @@ export class ProductsExistingWriter {
     patch: ProductPatch,
   ): void {
     const productTracks = !!(patch.data.track_inventory ?? record.track_inventory);
-    const productCost = Number(record.cost_price ?? 0);
+    const productCost = Number((patch.units && 'cost_price' in patch.units ? patch.units.cost_price : record.cost_price) ?? 0);
     const tracksOf = (own?: VariantRecord): boolean => own?.track_inventory_override ?? productTracks;
-    const costOf = (row: ImportChosenRow): number => this.deps.parsers.parseMoney(cellText(row.data.cost_price)) ?? 0;
+    /** With the quantity and the cost in the unit of its inventory, when it comes back sold by weight. */
+    const cells = (row: ImportChosenRow) => (patch.units && row.id === head?.id ? measuredData(row.data) : row.data);
+    const costOf = (row: ImportChosenRow): number => this.deps.parsers.parseMoney(cellText(cells(row).cost_price)) ?? 0;
     const finalSku = (v: VariantRecord): string => String((patch.variants.find((p) => p.id === v.id)?.data.sku as string | undefined) ?? v.sku);
     const grows = variants.length > 0 || record.product_variants.length > 0;
+    const ofProduct = record.sku ? { product_sku: record.sku } : {};
     for (const [row_id, plan] of patch.byRow) {
       const mine = variants.filter((v) => v.row.id === row_id);
       const row = mine[0]?.row ?? (head?.id === row_id ? head : null);
       if (!row) continue;
-      const quantity = this.deps.parsers.parseInteger(cellText(row.data.stock_quantity));
+      const quantity = this.deps.parsers.parseInteger(cellText(cells(row).stock_quantity));
       const isHead = head?.id === row_id;
       const owners: ImportShownOwner[] = mine
         .filter(({ own, item }) => (!own || patch.reactivates) && text(item.sku))
@@ -1101,12 +1118,13 @@ export class ProductsExistingWriter {
           tracks: tracksOf(own),
           cost: costOf(row) || Number(own?.cost_price ?? 0),
           product_cost: productCost,
+          ...ofProduct,
         }));
       if (patch.reactivates && row_id === [...patch.byRow.keys()][0]) {
         // Its other variants come back with it.
         const named = new Set(variants.flatMap(({ own }) => own?.id ?? []));
         const rest = record.product_variants.filter((v) => !named.has(v.id));
-        owners.push(...rest.map((v) => ({ sku: v.sku, name: v.name ?? record.name, tracks: tracksOf(v), cost: Number(v.cost_price ?? 0), product_cost: productCost })));
+        owners.push(...rest.map((v) => ({ sku: v.sku, name: v.name ?? record.name, tracks: tracksOf(v), cost: Number(v.cost_price ?? 0), product_cost: productCost, ...ofProduct })));
         const sku = text(patch.data.sku) ?? record.sku;
         if (sku) {
           owners.push({

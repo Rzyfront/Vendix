@@ -72,6 +72,17 @@ describe('Mapa de relaciones (u5-03, §14.4 «Lo que encontramos»)', () => {
     expect(relate).toHaveBeenCalledTimes(1);
   });
 
+  it('junto al panorama, sin relaciones no hay sección; con una, sí (u5-55)', () => {
+    const el = show([products, orders], []);
+    fixture.componentRef.setInput('linksOnly', true);
+    fixture.detectChanges();
+    expect(el.textContent!.trim()).toBe('');
+    fixture.componentRef.setInput('relations', [uses]);
+    fixture.detectChanges();
+    expect(el.textContent).toContain('Cómo se relaciona');
+    expect(el.textContent).toContain('1 relación');
+  });
+
   it('con un solo módulo no se pinta; en el teléfono llega plegado', () => {
     expect(show([products], []).textContent!.trim()).toBe('');
     wide.set(false);

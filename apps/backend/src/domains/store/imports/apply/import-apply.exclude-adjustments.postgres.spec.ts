@@ -19,7 +19,7 @@ import { ApprovalGateProcessor } from '../../workflows/gates/approval-gate.proce
 import { withdrawGate } from '../../workflows/gates/gate-resolution';
 import { WorkflowsModule } from '../../workflows/workflows.module';
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
-import { IMPORT_WITHDRAW_RETRIES } from '../adapters/import-approval-marks';
+import { IMPORT_WITHDRAW_RETRIES, takeRequestToWithdraw } from '../adapters/import-approval-marks';
 import { OrgAdjustmentsImportTargetsRegistrar } from '../adapters/org-adjustments/org-adjustments-import-targets.registrar';
 import type { ImportTargetKey } from '../contracts/imports-contract';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
@@ -863,6 +863,24 @@ describeDestructiveE2E('u5-36 · la carga espera aprobación: excluir los ajuste
     cancel.mockRestore();
     await nextPass(run);
     expect((await gatesOf(owner)).map((g) => g.status)).toEqual(['cancelled']);
+  });
+
+  it('un proceso que muere siempre mientras la cierra: cada toma vencida cuenta, y a la quinta no hay otra (u5-57)', async () => {
+    const { owner, run, gate, cancel } = await leftOpen();
+    cancel.mockClear();
+    const scope = { organization_id: owner.organization_id };
+    for (let i = 0; i < IMPORT_WITHDRAW_RETRIES; i += 1) {
+      expect(await takeRequestToWithdraw(db(), scope, gate.id)).toBe(true);
+      // While it is taken nobody else gets it, and asking does not spend a try.
+      expect(await takeRequestToWithdraw(db(), scope, gate.id)).toBe(false);
+      const request = await requestOf(gate);
+      expect(request.withdraw_tries ?? 0).toBe(i);
+      await db().workflow_approval_gates.update({ where: { id: gate.id }, data: { request: { ...request, withdraw_taken_at: new Date(Date.now() - 30 * 60_000).toISOString() } } });
+    }
+    expect(await takeRequestToWithdraw(db(), scope, gate.id)).toBe(false);
+    await nextPass(run);
+    expect(cancel).not.toHaveBeenCalled();
+    expect((await gatesOf(owner)).map((g) => g.status)).toEqual(['pending']);
   });
 
   it('excluye y cancela la importación antes del trabajo: su solicitud se cierra; la que otra importación espera, no', async () => {

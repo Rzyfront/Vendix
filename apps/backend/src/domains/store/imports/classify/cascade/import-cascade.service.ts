@@ -15,6 +15,8 @@ import { importMovementEnabled } from '../../contracts/import-decisions';
 import { IMPORT_CLASSIFIER_PROFILE } from '../../ai/import-ai.constants';
 import { ImportClassifierQuotaService } from '../../ai/import-classifier-quota.service';
 import type { NormalizedColumn, NormalizedRow } from '../../normalize/normalize.types';
+import { isUnitColumn } from '../../normalize/unit-columns';
+import { takesColumn } from '../../staging/staging-layout';
 import { MappingCacheService, type MappingCacheHit } from '../mapping-cache.service';
 import { buildClassifierPayload, classifierPayloadSha256, serializeClassifierPayload } from '../payload-builder';
 import type {
@@ -44,6 +46,7 @@ import {
   RULE_MIN_COVERAGE,
   RULE_SYNONYM_CONFIDENCE,
   VENDIX_TEMPLATE_SYSTEM,
+  columnCells,
   defaultMovement,
   forcedTargetRule,
   isProductTarget,
@@ -66,7 +69,7 @@ import {
 import { maskClassifierText } from '../masker';
 import { ImportCascadePersistenceService } from './cascade-persistence.service';
 import { ImportSourceProfileRegistry } from './source-profiles';
-import { CascadeTargetCatalog, IMPORT_FORMAT_TARGETS, type CascadeTargetSpec } from './target-catalog';
+import { CascadeTargetCatalog, IMPORT_DEFERRED_TAKEN_BY, IMPORT_FORMAT_TARGETS, type CascadeTargetSpec } from './target-catalog';
 import {
   IMPORT_CASCADE_NOTICES,
   IMPORT_DEFERRED_LABELS,
@@ -498,8 +501,11 @@ export class ImportCascadeService {
     input: CascadeRunInput,
     specs: readonly CascadeTargetSpec[],
   ): { done?: CascadeTableResult; rule?: Extract<RuleOutcome, { kind: 'target' }> } | null {
-    const value = input.person_targets?.[cascadeTableRef(table.source_id, table.table_key)];
-    if (!value) return null;
+    const chosen = input.person_targets?.[cascadeTableRef(table.source_id, table.table_key)];
+    if (!chosen) return null;
+    // A choice from before u6-08: stock with a batch is the initial stock while its module is off.
+    const off = chosen.startsWith(DEFERRED_CHOICE_PREFIX) ? (chosen.slice(DEFERRED_CHOICE_PREFIX.length) as ImportDeferredKind) : null;
+    const value = (off && IMPORT_DEFERRED_TAKEN_BY[off]) ?? chosen;
     const personCard = (): CascadeDecisionDraft => ({
       ...this.kindCard(specs, value, 'rule', null),
       suggested: null,
@@ -606,6 +612,12 @@ export class ImportCascadeService {
     if (isProductTarget(target)) {
       for (const index of w.supplierColumns) {
         w.state.set(index, { field: null, decided_by: 'rule', confidence: 1, fixed: true });
+      }
+      // The unit of each row goes with its quantity (u5-55): it is no field, and nobody is asked for one.
+      for (const column of w.columns) {
+        if (!w.state.has(column.index) && !w.rule.columns.has(column.index) && isUnitColumn(column.header, columnCells(column.index, w.rows))) {
+          w.state.set(column.index, { field: null, decided_by: 'rule', confidence: 1, fixed: true });
+        }
       }
     }
   }
@@ -1225,7 +1237,9 @@ export class ImportCascadeService {
     for (const field of spec?.fields ?? []) {
       if (!used.has(field.key)) synonyms[field.key] = [...(field.synonyms ?? []), field.label];
     }
-    const field = mapColumnsBySynonyms([header], synonyms).get(header) ?? null;
+    // The same rule as the columns of the file: «INC» does not take the rate next to «Valor IVA».
+    const titles = [...columnMap.map((c) => c.column), header];
+    const field = mapColumnsBySynonyms([header], synonyms, (name, key) => takesColumn(name, key, titles)).get(header) ?? null;
     const at = columnMap.findIndex((c) => c.column_index === op.column_index);
     const splitOf = columnMap[at]?.column_index ?? undefined;
     const base = { column_index: null, column: header, ...(splitOf !== undefined && splitOf !== null ? { split_of: splitOf } : {}) };
