@@ -31,7 +31,7 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
   const raw = prisma.withoutScope();
   const store_prisma = new StorePrismaService();
   const settings = new LoyaltySettingsService(prisma, { log: jest.fn().mockResolvedValue(undefined) } as never);
-  const ledger = new LoyaltyLedgerService(prisma, settings, { report: jest.fn() } as never);
+  const ledger = new LoyaltyLedgerService(prisma, settings, { report: jest.fn() } as never, { announce: jest.fn() } as never);
   const evaluator = { wake: jest.fn().mockResolvedValue(undefined) };
   const cards = new LoyaltyCardsService(
     prisma,

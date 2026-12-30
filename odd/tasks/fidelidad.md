@@ -117,8 +117,8 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - [ ] T4b La tarjeta en la caja y el escaneo (`fidelidad-caja`)
 - [ ] T4c La oferta en la tienda en línea, la mesa y el pedido (`fidelidad-tienda`)
 - [x] T5a Usar el premio en caja, mesa y órdenes (`fidelidad-premio`)
-- [x] T5c Usar el premio en pedidos en línea y por WhatsApp (`fidelidad-premio-linea`)
-- [ ] T5b Saldo a favor (`fidelidad-saldo`) y botón «Usar premio» (`fidelidad-caja`)
+- [x] T5b Saldo a favor con su asiento (`fidelidad-saldo`)
+- [ ] T5c Pedidos en línea y por WhatsApp (`fidelidad-premio-linea`) y botón «Usar premio» (`fidelidad-caja`)
 - [x] T6a Emisores, cola de pases y vigilancia de vencimiento (`fidelidad-emisores`)
 - [x] T6b Google Wallet (`fidelidad-google`)
 - [ ] T6c Avisos y campañas (`fidelidad-avisos`)
@@ -171,3 +171,7 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · T5c. Sin migraciones. Para `fidelidad-tienda`: `POST ecommerce/loyalty/card/reward/:id/prepare` (el `id` es el del premio en la tarjeta) da el código, y se manda como `coupon_code` con el encabezado `x-loyalty-card` en `coupon-preview`, `checkout` y `checkout/whatsapp`. El texto de `LOYALTY_REWARD_OTHER_CUSTOMER` está escrito para el cajero: ahí hay que cambiarlo.
 - 2026-12-30 · El plan suponía que cancelar y reactivar ya servían en línea. No: dependen de `orders.coupon_id`, que el checkout no guardaba.
 - 2026-12-30 · Límites conocidos: un pedido directo por WhatsApp queda en `created` y nadie lo cancela solo, así que el premio sigue apartado hasta que la tienda lo cancele; pagado en línea, pasa de apartado a usado con el barrido de 5 minutos si ningún cobro lo hizo antes.
+- 2026-12-30 · T5b. El premio en saldo a favor entra solo al completar la tarjeta, en la billetera de la sede donde se ganó. Migración `20270704090000_seed_puc_523560_propaganda_y_publicidad` (solo inserta). Para `campanas`: acreditar con `LoyaltyCreditService.grantInTx` y avisar con `announce` después de guardar.
+- 2026-12-30 · T5b. Los asientos `loyalty.credit_granted` y `loyalty.credit_reverted` usan el número del premio. El retiro espera al del premio si sigue pendiente, y va al mismo libro con las mismas cuentas. Siguen el interruptor contable «billetera».
+- 2026-12-30 · T5b. Si el cliente ya gastó el saldo, el premio pasa a `used` y queda un sello en contra: una recarga posterior no se le descuenta.
+- 2026-12-30 · Por confirmar con el contador antes de encender: 523560 «Propaganda y Publicidad» como cuenta del premio. Es la de fábrica y se cambia en Mapeos; el catálogo ya tenía 529515 «Publicidad y Propaganda».

@@ -638,6 +638,7 @@ export function getColombiaPucAccounts(): PucAccountInput[] {
     a('523530', 'Energía Eléctrica', 'expense', 'debit', '5235'),
     a('523535', 'Teléfono e Internet', 'expense', 'debit', '5235'),
     a('523550', 'Transporte, Fletes y Acarreos', 'expense', 'debit', '5235'),
+    a('523560', 'Propaganda y Publicidad', 'expense', 'debit', '5235'),
     a('523595', 'Otros Servicios', 'expense', 'debit', '5235'),
     a('5240', 'Gastos Legales', 'expense', 'debit', '52'),
     a('524005', 'Gastos Legales de Ventas', 'expense', 'debit', '5240'),

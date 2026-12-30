@@ -13,7 +13,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { SUPPORT_ADJUSTMENT_ENTRY_SOURCE } from './support-document-entry';
 import { AutoEntryService, AutoEntryLine, ExpenseEventKind, SupportDocumentAmounts } from './auto-entry.service';
-import type { CreditSaleLifecycleEvent, EmployeeAdvanceMoneyEvent, EmployeeAdvanceStep, WalletCreditPart } from './auto-entry.service';
+import type { CreditSaleLifecycleEvent, EmployeeAdvanceMoneyEvent, EmployeeAdvanceStep, LoyaltyCreditEntryData, WalletCreditPart } from './auto-entry.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { FiscalGateService } from '../../../../common/services/fiscal-gate.service';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
@@ -3406,6 +3406,38 @@ export class AccountingEventsListener {
     } catch (error) {
       this.logger.error(
         `Failed to create auto-entry for wallet.credited wallet #${event.wallet_id} movement #${event.wallet_transaction_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
+  /** QUI-1492 — premio de la tarjeta de sellos en saldo a favor. */
+  @OnEvent('loyalty.credit_granted')
+  async handleLoyaltyCreditGranted(event: LoyaltyCreditEntryData) {
+    await this.postLoyaltyCredit('loyalty.credit_granted', event, (data) =>
+      this.auto_entry_service.onLoyaltyCreditGranted(data),
+    );
+  }
+
+  /** QUI-1492 — se devolvió la compra y el premio salió de la billetera. */
+  @OnEvent('loyalty.credit_reverted')
+  async handleLoyaltyCreditReverted(event: LoyaltyCreditEntryData) {
+    await this.postLoyaltyCredit('loyalty.credit_reverted', event, (data) =>
+      this.auto_entry_service.onLoyaltyCreditReverted(data),
+    );
+  }
+
+  private async postLoyaltyCredit(
+    name: string,
+    event: LoyaltyCreditEntryData,
+    post: (data: LoyaltyCreditEntryData) => Promise<unknown>,
+  ): Promise<void> {
+    try {
+      if (!(await this.isFlowEnabled(event.store_id, 'wallet', event.organization_id))) return;
+      await post({ ...event, amount: Number(event.amount) });
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for ${name} reward #${event.reward_id}: ${error.message}`,
         error.stack,
       );
     }
