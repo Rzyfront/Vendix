@@ -308,8 +308,12 @@
         </div>
       }
       <!-- Order summary strip: channel + delivery + credit (ultra-thin) -->
-      <div class="od-strip bg-surface border border-border rounded-lg px-3 py-1 mb-2">
-        <div class="od-strip-row flex items-center gap-2.5 text-[11px]">
+      <div
+        class="od-strip flex flex-wrap items-center gap-x-3 gap-y-1.5 border rounded-lg px-3 py-1 mb-2"
+        [ngClass]="paymentSealTint() || 'bg-surface border-border'"
+        data-testid="order-summary-strip"
+      >
+        <div class="od-strip-row flex min-w-0 basis-full sm:basis-0 grow items-center gap-2.5 text-[11px]">
           <span
             class="od-strip-label text-[10px] font-black uppercase tracking-wider text-text-secondary whitespace-nowrap"
             >Resumen de compra</span
@@ -474,14 +478,17 @@
             </div>
           }
         </div>
+        @if (paymentSeal(); as seal) {
+          <app-order-payment-seal class="shrink-0" [seal]="seal" data-testid="order-strip-seal" />
+        }
       </div>
 
       <!-- Celular (ronda 3): las columnas se vuelven `display: contents` y
            cada tarjeta toma su lugar con `order` (CSS .od-col / .od-o-*):
            Cliente → Estación/Mesa y notas/Citas/Pedido programado → Ítems →
            Gestión de envío, Plan de cuotas y Despacho/Remisiones (también
-           .od-o-items, tras Ítems por orden del DOM) → Progreso → Acciones →
-           Resumen → Historial → resto. -->
+           .od-o-items, tras Ítems por orden del DOM) → Acciones → Resumen de
+           pago → bloque de flujo → Progreso, vendedor e Historial → resto. -->
       <div class="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-3 lg:gap-5">
         <!-- ═══ COLUMNA IZQUIERDA ═══ -->
         <div class="od-col flex flex-col gap-3">
@@ -2071,6 +2078,29 @@
             </app-card>
           }
 
+          <!-- 4. PROGRESO DE LA ORDEN (QUI-1520: contraído, junto a vendedor e historial) -->
+          <app-card class="od-o-history" shadow="sm" [responsivePadding]="true" data-testid="order-progress-card">
+            <h2 class="text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider">
+              <button
+                type="button"
+                class="oi-focus flex w-full items-center gap-2 rounded text-left uppercase tracking-wider"
+                [attr.aria-expanded]="progressOpen()"
+                aria-controls="order-progress-steps"
+                data-testid="order-progress-toggle"
+                (click)="progressOpen.set(!progressOpen())"
+              >
+                <app-icon [name]="progressOpen() ? 'chevron-down' : 'chevron-right'" [size]="16" class="shrink-0 text-text-secondary" />
+                <span class="shrink-0">Progreso de la Orden</span>
+                <span class="ml-auto min-w-0 truncate text-xs font-medium normal-case tracking-normal text-text-secondary" data-testid="order-progress-summary">{{ progressSummary() }}</span>
+              </button>
+            </h2>
+            <div id="order-progress-steps">
+              @if (progressOpen()) {
+                <app-timeline class="mt-3 block" [steps]="lifecycle_steps_timeline()" [collapsible]="false" />
+              }
+            </div>
+          </app-card>
+
           <!-- QUI-1284 — Vendedor y quién cobró, datos separados. -->
           @if (sellerName() || collectorNames().length > 0 || canCorrectSeller()) {
             <app-card class="od-o-history" shadow="sm" [responsivePadding]="true" data-testid="order-seller-card">
@@ -2575,20 +2605,1048 @@
         <div class="od-col flex flex-col gap-3 lg:pt-0 pt-1">
           <!-- Gestión de envío consolidada en la card "Gestión de Envío" (columna izquierda). -->
 
-          <!-- 4. PROGRESO DE LA ORDEN -->
-          <app-card class="od-o-progress" shadow="sm" [responsivePadding]="true">
+          <!-- 6. ACCIONES DE FLUJO -->
+          <app-card class="od-o-actions" shadow="sm" [responsivePadding]="true">
             <h2
               class="od-card-title text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-3 sm:mb-4"
             >
-              Progreso de la Orden
+              Acciones
             </h2>
 
-            <app-timeline
-              [steps]="lifecycle_steps_timeline()"
-              [collapsible]="true"
-              expand_label="Ver progreso completo"
-              collapse_label="Ocultar progreso"
+            @if (orderData.active_financial_split_id) {
+              <div
+                class="bg-info-light border border-info/30 rounded-lg p-3 mb-3 flex items-center justify-between gap-3 flex-wrap"
+              >
+                <p class="text-sm text-text-primary">
+                  @if (splitSummary(); as summary) {
+                    Cuenta dividida en {{ summary.accounts }} cuentas · Cobrado
+                    {{ summary.paid | currency }} de {{ summary.total | currency }}
+                  } @else {
+                    Cuenta dividida · Cobrado {{ (orderData.total_paid ?? 0) | currency }} de
+                    {{ orderData.grand_total | currency }}
+                  }
+                </p>
+                <button
+                  type="button"
+                  class="oi-focus px-3 py-1.5 text-xs font-semibold rounded-md bg-primary text-white"
+                  (click)="focusSplitAccounts()"
+                >
+                  Ir a las cuentas
+                </button>
+              </div>
+            }
+
+            @if (showUnpaidBalanceNotice()) {
+              <div
+                role="alert"
+                class="bg-warning-light border border-warning/30 rounded-lg p-3 mb-3 flex items-start gap-3"
+              >
+                <app-icon
+                  name="alert-triangle"
+                  [size]="18"
+                  class="text-warning shrink-0 mt-0.5"
+                ></app-icon>
+                <div class="flex-1">
+                  <p class="font-semibold text-text-primary text-sm">
+                    Saldo por cobrar: {{ unpaidBalance() | currency }}
+                  </p>
+                  @if (canRegisterUnpaidPayment()) {
+                    <button
+                      type="button"
+                      class="oi-focus mt-2 px-3 py-1.5 text-xs font-semibold rounded-md bg-primary text-white disabled:opacity-50 disabled:cursor-not-allowed"
+                      [disabled]="isProcessingAction()"
+                      (click)="openPayModal()"
+                    >
+                      Registrar cobro
+                    </button>
+                  } @else {
+                    <div class="mt-1.5">
+                      <app-tooltip content="Despacha o entrega la orden para registrar el cobro." color="default" size="sm">
+                        <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="unpaid-collect-after-dispatch">
+                          <app-badge variant="info" size="sm">
+                            <span class="oi-badge-text font-semibold"><app-icon name="truck" [size]="12" />Cobro al despachar</span>
+                          </app-badge>
+                        </span>
+                      </app-tooltip>
+                    </div>
+                  }
+                </div>
+              </div>
+            }
+
+            @if (availableActions().length > 0) {
+              <div class="space-y-2">
+                @for (action of availableActions(); track action.id) {
+                  @if (action.type === "alert") {
+                    <app-alert-banner
+                      [variant]="$any(action.color)"
+                      [icon]="action.icon"
+                    >
+                      {{ action.label }}
+                    </app-alert-banner>
+                  } @else if (action.enabled === false) {
+                    <!-- Deshabilitada por regla de negocio: el motivo va en un
+                         tooltip alcanzable con teclado (mismo patrón que
+                         «Imprimir comanda») y el lector oye acción + motivo. -->
+                    <app-tooltip [content]="actionDisabledReason(action)" color="default" size="sm" class="od-action-tip">
+                      <span
+                        tabindex="0"
+                        class="oi-focus oi-disabled-wrap block rounded-xl"
+                        [attr.aria-label]="action.label + ': ' + actionDisabledReason(action)"
+                        data-testid="order-flow-action-disabled"
+                      >
+                        <app-button
+                          [variant]="
+                            action.variant === 'danger'
+                              ? 'outline-danger'
+                              : action.variant === 'warning'
+                                ? 'outline-warning'
+                                : action.variant === 'success'
+                                  ? 'success'
+                                  : 'primary'
+                          "
+                          [fullWidth]="true"
+                          [disabled]="true"
+                          [customClasses]="actionButtonClasses(action)"
+                        >
+                          <app-icon
+                            slot="icon"
+                            [name]="action.icon"
+                            size="16"
+                          ></app-icon>
+                          {{ action.label }}
+                        </app-button>
+                      </span>
+                    </app-tooltip>
+                  } @else {
+                    <app-button
+                      [variant]="
+                        action.variant === 'danger'
+                          ? 'outline-danger'
+                          : action.variant === 'warning'
+                            ? 'outline-warning'
+                            : action.variant === 'success'
+                              ? 'success'
+                              : 'primary'
+                      "
+                      [fullWidth]="true"
+                      [disabled]="isProcessingAction()"
+                      [customClasses]="actionButtonClasses(action)"
+                      (clicked)="executeAction(action.id)"
+                    >
+                      <app-icon
+                        slot="icon"
+                        [name]="action.icon"
+                        size="16"
+                      ></app-icon>
+                      {{ action.label }}
+                    </app-button>
+                  }
+                }
+              </div>
+            } @else {
+              <div
+                class="text-[10px] text-center text-text-secondary font-bold uppercase tracking-widest bg-[var(--color-surface)] py-3 rounded-xl border border-dashed border-border"
+              >
+                No hay acciones disponibles
+              </div>
+            }
+
+            @if (canFastTrack()) {
+              <div class="mt-4 pt-4 border-t border-border">
+                <!-- QUI-1520 — una sola línea; qué hace (o por qué está bloqueado) va en el tooltip. -->
+                <div class="flex items-center gap-2 px-3 py-2 bg-amber-50 rounded-xl border border-amber-200">
+                  <label
+                    class="flex min-w-0 flex-1 items-center gap-2"
+                    [class.cursor-pointer]="!fastTrackSplitBlocked()"
+                    [class.opacity-60]="fastTrackSplitBlocked()"
+                  >
+                    <input
+                      type="checkbox"
+                      [checked]="fastTrackEnabled() && !fastTrackSplitBlocked()"
+                      [disabled]="fastTrackSplitBlocked()"
+                      (change)="fastTrackEnabled.set($any($event.target).checked)"
+                    />
+                    <span class="truncate text-sm font-bold text-amber-800">Procesar orden completa</span>
+                  </label>
+                  <app-tooltip
+                    [content]="fastTrackSplitBlocked() ? splitLockedReason : 'Pago, despacho, entrega y cierre en cadena. Cada paso queda en el historial. Si alguno falla, la orden queda en el último paso completado y puedes reintentar.'"
+                    color="default"
+                    size="sm"
+                    position="left"
+                  >
+                    <span
+                      tabindex="0"
+                      class="oi-focus inline-flex rounded-full p-0.5 text-amber-700"
+                      [attr.aria-label]="fastTrackSplitBlocked() ? 'Motivo del bloqueo' : 'Más información'"
+                      data-testid="fast-track-help"
+                    >
+                      <app-icon [name]="fastTrackSplitBlocked() ? 'lock' : 'info'" [size]="14" />
+                    </span>
+                  </app-tooltip>
+                </div>
+
+                @if (fastTrackEnabled() && !fastTrackSplitBlocked()) {
+                  <app-button
+                    variant="outline-warning"
+                    [fullWidth]="true"
+                    customClasses="mt-2"
+                    (clicked)="openFastTrackModal()"
+                    [disabled]="isProcessingAction()"
+                  >
+                    <app-icon slot="icon" name="zap" size="16"></app-icon>
+                    Confirmar y procesar todo
+                  </app-button>
+                }
+              </div>
+            }
+            <app-report-payment-launcher
+              class="mt-2"
+              [orderId]="+orderData.id"
+              [refreshKey]="orderData"
+              (changed)="refreshOrder()"
             />
+          </app-card>
+
+          <!-- 8. RESUMEN DE PAGO -->
+          <app-card
+            class="od-o-payment"
+            shadow="sm"
+            [responsivePadding]="true"
+            [customClasses]="paymentSealCardTint()"
+          >
+            <h2
+              class="od-card-title text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-3 sm:mb-4"
+            >
+              Resumen de Pago
+            </h2>
+            <!-- QUI-1520 — sello de Vendix: validado o posible estafa. Sin sello, como siempre. -->
+            @if (paymentSeal(); as seal) {
+              <div class="mb-3 space-y-1.5" data-testid="payment-status-seal">
+                <span class="block text-xs font-bold text-text-secondary uppercase">Estado del Pago</span>
+                <app-order-payment-seal [seal]="seal" />
+                @if (seal.status === 'validated' && seal.validated_at) {
+                  <p class="text-xs text-text-secondary">Validado automáticamente el {{ formatDate(seal.validated_at) }}</p>
+                }
+              </div>
+            }
+
+            @if (orderData.state === 'cancelled') {
+              <div class="space-y-2.5">
+                <app-tooltip content="Orden cancelada: los importes originales se conservan para el historial." color="default" size="sm">
+                  <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="cancelled-no-balance">
+                    <app-badge variant="neutral" size="sm">
+                      <span class="oi-badge-text font-semibold"><app-icon name="ban" [size]="12" />Sin saldo por cobrar</span>
+                    </app-badge>
+                  </span>
+                </app-tooltip>
+                <div class="flex justify-between items-center text-sm">
+                  <span class="text-text-secondary">Importe original</span>
+                  <span class="font-semibold text-gray-900">{{ soldTotal() | currency }}</span>
+                </div>
+                @if (totalRefunded() > 0) {
+                  <div class="flex justify-between items-center text-sm">
+                    <span class="text-text-secondary">Reembolsado</span>
+                    <span class="font-semibold text-orange-600">-{{ totalRefunded() | currency }}</span>
+                  </div>
+                }
+                @if (interestRefunded() > 0) {
+                  <div class="flex justify-between items-center text-sm" data-testid="interest-refunded">
+                    <span class="text-text-secondary">Intereses devueltos</span>
+                    <span class="font-semibold text-orange-600">-{{ interestRefunded() | currency }}</span>
+                  </div>
+                }
+                <div class="pt-3 mt-1 border-t border-border flex justify-between items-center">
+                  <span class="text-base font-bold text-gray-900">Saldo a cobrar</span>
+                  <span class="text-xl sm:text-2xl font-black text-gray-900 font-mono tracking-tighter">{{ 0 | currency }}</span>
+                </div>
+              </div>
+            } @else {
+            <div class="space-y-2.5">
+              <!-- Desglose completo: valores persistidos tal cual (base gross).
+                   Subtotal = suma de líneas en bruto (grossSubtotal); IVA va incluido, no suma. -->
+              @if (totalsBreakdown(); as totals) {
+                <div class="flex justify-between items-center text-sm">
+                  <span class="text-text-secondary">Subtotal (sin impuesto)</span>
+                  <span class="font-semibold text-gray-900">{{
+                    totals.subtotal_base | currency
+                  }}</span>
+                </div>
+              } @else {
+                <div class="flex justify-between items-center text-sm">
+                  <span class="text-text-secondary">Subtotal</span>
+                  <span class="font-semibold text-gray-900">{{
+                    grossSubtotal() | currency
+                  }}</span>
+                </div>
+              }
+
+              <!-- Applied promotions (persisted snapshot) -->
+              @if (appliedPromotions().length > 0) {
+                <div class="pt-1 space-y-1.5">
+                  @for (promo of appliedPromotions(); track promo.id) {
+                    <div
+                      class="flex justify-between items-start text-xs sm:text-sm gap-2"
+                    >
+                      <div class="flex items-start gap-1.5 min-w-0">
+                        <app-icon
+                          name="tag"
+                          size="14"
+                          class="text-green-600 mt-0.5 flex-shrink-0"
+                        ></app-icon>
+                        <span class="text-text-secondary truncate">
+                          {{ promo.name }}
+                          @if (promo.code) {
+                            <span class="text-text-secondary/70">
+                              ({{ promo.code }})</span
+                            >
+                          }
+                        </span>
+                      </div>
+                      <span class="font-semibold text-green-600 whitespace-nowrap"
+                        >-{{ discountRows().promotions[$index] | currency }}</span
+                      >
+                    </div>
+                  }
+                </div>
+              }
+
+              <!-- Applied coupons (persisted snapshot) -->
+              @if (appliedCoupons().length > 0) {
+                <div class="pt-1 space-y-1.5">
+                  @for (cp of appliedCoupons(); track cp.id) {
+                    <div
+                      class="flex justify-between items-start text-xs sm:text-sm gap-2"
+                    >
+                      <div class="flex items-start gap-1.5 min-w-0">
+                        <app-icon
+                          name="ticket"
+                          size="14"
+                          class="text-green-600 mt-0.5 flex-shrink-0"
+                        ></app-icon>
+                        <span class="text-text-secondary truncate">
+                          Cupón
+                          @if (cp.percent) {
+                            <span class="font-semibold text-gray-900"
+                              >{{ cp.percent }} %</span
+                            >
+                          }
+                          <span class="font-semibold text-gray-900">{{
+                            cp.code
+                          }}</span>
+                          @if (cp.name) {
+                            <span class="text-text-secondary/70">
+                              — {{ cp.name }}</span
+                            >
+                          }
+                        </span>
+                      </div>
+                      <span class="font-semibold text-green-600 whitespace-nowrap"
+                        >-{{ discountRows().coupons[$index] | currency }}</span
+                      >
+                    </div>
+                  }
+                </div>
+              }
+
+              <!-- Coupon apply / replace / remove for editable unpaid orders -->
+              @if (canEditCoupon()) {
+                <div class="pt-2">
+                  <app-order-coupon-section
+                    [order]="orderData"
+                    [disabled]="isProcessingAction()"
+                    [isLoading]="isApplyingCoupon()"
+                    [errorMessage]="couponError()"
+                    [showAmount]="false"
+                    [collapsible]="true"
+                    (applyCoupon)="onApplyOrderCoupon($event)"
+                    (removeCoupon)="onRemoveOrderCoupon()"
+                  />
+                </div>
+              }
+
+              <!-- Descuento que no es de promociones ni cupones (o el único dato en órdenes antiguas) -->
+              @if (discountRows().other > 0) {
+                <div class="flex justify-between items-center text-sm">
+                  <span class="text-text-secondary">{{ hasDiscountSnapshot() ? 'Otro descuento' : 'Descuento' }}</span>
+                  <span class="font-semibold text-green-600"
+                    >-{{ discountRows().other | currency }}</span
+                  >
+                </div>
+              }
+              <!-- Impuesto por tipo (IVA 19 % / INC 8 %), leído de las filas
+                   persistidas: subtotal − descuento + impuesto = líneas. -->
+              @if (totalsBreakdown(); as totals) {
+                @for (tax of totals.taxes; track $index) {
+                  <div class="flex justify-between items-center text-sm">
+                    <span class="text-text-secondary">{{ tax.name }}</span>
+                    <span class="font-semibold text-gray-900">{{
+                      tax.amount | currency
+                    }}</span>
+                  </div>
+                }
+              }
+              <div class="flex justify-between items-center text-sm">
+                <span class="text-text-secondary">Envío</span>
+                <span class="font-semibold text-gray-900">{{
+                  orderData.shipping_cost || 0 | currency
+                }}</span>
+              </div>
+              @if (shippingTaxAmount() > 0) {
+                <div class="flex justify-between items-center text-xs -mt-1">
+                  <span class="text-text-secondary pl-3"
+                    >{{ shippingTaxPrefix() }} {{ shippingTaxLabel() }}:</span
+                  >
+                  <span class="text-text-secondary">{{
+                    shippingTaxAmount() | currency
+                  }}</span>
+                </div>
+              }
+              @if (tipAmount() > 0) {
+                <div class="flex justify-between items-center text-sm">
+                  <span class="text-text-secondary">Propina</span>
+                  <span class="font-semibold text-gray-900">{{
+                    tipAmount() | currency
+                  }}</span>
+                </div>
+              }
+              <!-- IVA incluido: informativo, fuera de la aritmética (base gross). -->
+              @if (!totalsBreakdown() && showDetailVatNote()) {
+                <div class="flex justify-between items-center text-sm">
+                  <span class="text-text-secondary">IVA incluido</span>
+                  <span class="font-semibold text-gray-900">{{
+                    orderData.tax_amount || 0 | currency
+                  }}</span>
+                </div>
+              }
+              <!-- Productos devueltos sin entregar: ya no están en las líneas de arriba. -->
+              @if (refundedOutOfTotal() > 0) {
+                <div class="flex justify-between items-center text-sm">
+                  <span class="text-text-secondary">Ya devuelto</span>
+                  <span class="font-semibold text-gray-900">{{ refundedOutOfTotal() | currency }}</span>
+                </div>
+              }
+              <div
+                class="pt-3 mt-1 border-t border-border flex justify-between items-center"
+              >
+                <span class="text-base font-bold text-gray-900">Total</span>
+                <span
+                  class="text-xl sm:text-2xl font-black text-primary-600 font-mono tracking-tighter"
+                >
+                  {{ soldTotal() | currency }}
+                </span>
+              </div>
+              <!-- QUI-576 / M1 — venta a un cliente agente retenedor: el Total
+                   no cambia; la retención es una línea propia e informativa
+                   (se declara ante la DIAN, no es saldo por cobrar); el neto
+                   recibido es lo que el cliente pagó y el saldo descuenta
+                   ambos. Sin retención este bloque no existe. -->
+              @if (withholdingSettlement(); as wh) {
+                <div
+                  class="p-3 rounded-lg border border-border bg-[var(--color-surface)] space-y-1.5"
+                  data-testid="order-withholding-settlement"
+                >
+                  @for (line of wh.lines; track line.label) {
+                    <div
+                      class="flex justify-between items-center text-sm"
+                      data-testid="order-withholding-line"
+                    >
+                      <span class="text-text-secondary">{{ line.label }}</span>
+                      <span class="font-semibold text-gray-900">{{
+                        line.amount | currency
+                      }}</span>
+                    </div>
+                  }
+                  <app-tooltip content="La practicó el cliente como agente retenedor; se declara ante la DIAN, no es saldo por cobrar." color="default" size="sm">
+                    <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="order-withholding-note">
+                      <app-badge variant="info" size="sm">
+                        <span class="oi-badge-text font-semibold"><app-icon name="info" [size]="12" />No es saldo por cobrar</span>
+                      </app-badge>
+                    </span>
+                  </app-tooltip>
+                  <div class="flex justify-between items-center text-sm">
+                    <span class="text-text-secondary">Neto recibido</span>
+                    <span
+                      class="font-semibold text-gray-900"
+                      data-testid="order-withholding-received"
+                      >{{ wh.received | currency }}</span
+                    >
+                  </div>
+                  <div class="flex justify-between items-center text-sm">
+                    <span class="text-text-secondary">Saldo pendiente</span>
+                    <span
+                      class="font-semibold text-gray-900"
+                      data-testid="order-withholding-pending"
+                      >{{ wh.pending | currency }}</span
+                    >
+                  </div>
+                </div>
+              }
+              <!-- CP-REFUND-FLOW-REDESIGN paso 8 — filas derivadas: lo
+                   vendido (`soldTotal`) arriba; Reembolsado y Neto
+                   derivados de refunds `completed`. -->
+              @if (totalRefunded() > 0) {
+                @if (refundedOffSale() > 0) {
+                  <div class="flex justify-between items-center text-sm">
+                    <span class="text-text-secondary">Reembolsado</span>
+                    <span class="font-semibold text-orange-600"
+                      >-{{ refundedOffSale() | currency }}</span
+                    >
+                  </div>
+                }
+                @if (refundedOwed() > 0) {
+                  <div class="flex justify-between items-center text-sm" data-testid="refunded-owed">
+                    <span class="text-text-secondary">{{ refundedOwedSettled() ? 'Devuelto, ya está al día' : 'Devuelto y quedó debiendo' }}</span>
+                    <span class="font-semibold text-gray-900">{{ refundedOwed() | currency }}</span>
+                  </div>
+                }
+                <div class="flex justify-between items-center">
+                  <span class="text-base font-bold text-gray-900">Neto</span>
+                  <span
+                    class="text-xl sm:text-2xl font-black text-gray-900 font-mono tracking-tighter"
+                  >
+                    {{ netTotal() | currency }}
+                  </span>
+                </div>
+              }
+              @if (interestRefunded() > 0) {
+                <div class="flex justify-between items-center text-sm" data-testid="interest-refunded">
+                  <span class="text-text-secondary">Intereses devueltos</span>
+                  <span class="font-semibold text-orange-600">-{{ interestRefunded() | currency }}</span>
+                </div>
+              }
+            </div>
+            }
+
+            <!-- Credit Payment Progress -->
+            @if (isCancelledOrder()) {
+              <!-- Cancelada no debe nada: de su crédito solo queda lo que se alcanzó a abonar. -->
+              @if (isCreditOrder() && totalPaid() > 0) {
+                <div class="flex justify-between items-center text-sm mt-2.5" data-testid="cancelled-credit-paid">
+                  <span class="text-text-secondary">Pagado</span>
+                  <span class="font-bold text-green-600">{{ totalPaid() | currency }}</span>
+                </div>
+              }
+            } @else if (isCreditOrder()) {
+              <div class="pt-3 mt-1 border-t border-border space-y-2.5">
+                <div class="flex justify-between items-center text-sm">
+                  <span class="text-text-secondary">Total a pagar</span>
+                  <span class="font-bold text-gray-900">{{
+                    creditTotal() | currency
+                  }}</span>
+                </div>
+                <div class="flex justify-between items-center text-sm">
+                  <span class="text-text-secondary">Pagado</span>
+                  <span class="font-bold text-green-600">{{
+                    totalPaid() | currency
+                  }}</span>
+                </div>
+                <div class="flex justify-between items-center text-sm">
+                  <span class="flex items-center gap-1.5 text-text-secondary">
+                    Pendiente
+                    <!-- La mora no depende solo del color del monto. -->
+                    @if (overdueCount() > 0) {
+                      <app-badge variant="error" size="sm" data-testid="credit-overdue-pill">
+                        <span class="oi-badge-text font-semibold"><app-icon name="alert-triangle" [size]="12" />En mora ({{ overdueCount() }})</span>
+                      </app-badge>
+                    }
+                  </span>
+                  <span
+                    class="font-bold"
+                    [ngClass]="
+                      overdueCount() > 0 ? 'text-red-600' : 'text-gray-900'
+                    "
+                  >
+                    {{ remainingBalance() | currency }}
+                  </span>
+                </div>
+                @if (order()?.interest_rate) {
+                  <div class="flex justify-between items-center text-xs">
+                    <span class="text-text-secondary">Tasa anual</span>
+                    <span class="font-semibold text-gray-700"
+                      >{{ (order()?.interest_rate || 0) * 100 }}%
+                      {{ interestTypeLabel() }}</span
+                    >
+                  </div>
+                  @if (totalInterestAmount() > 0) {
+                    <div class="flex justify-between items-center text-xs">
+                      <span class="text-text-secondary">Interés total</span>
+                      <span class="font-semibold text-red-500"
+                        >+ {{ totalInterestAmount() | currency }} ({{
+                          effectiveInterestPercent()
+                        }}%)</span
+                      >
+                    </div>
+                  }
+                }
+                <!-- Progress Bar -->
+                <div class="space-y-1">
+                  <div class="flex justify-between items-center">
+                    <span
+                      class="text-[10px] font-bold text-text-secondary uppercase tracking-wider"
+                      >Progreso</span
+                    >
+                    <span
+                      class="text-xs font-bold"
+                      [ngClass]="
+                        paymentProgress() >= 100
+                          ? 'text-green-600'
+                          : 'text-primary'
+                      "
+                    >
+                      {{ paymentProgress() }}%
+                    </span>
+                  </div>
+                  <div
+                    class="w-full bg-gray-100 rounded-full h-2 overflow-hidden"
+                  >
+                    <div
+                      class="h-full rounded-full transition-all duration-500"
+                      [ngClass]="
+                        paymentProgress() >= 100
+                          ? 'bg-green-500'
+                          : overdueCount() > 0
+                            ? 'bg-red-500'
+                            : 'bg-primary'
+                      "
+                      [style.width.%]="paymentProgress()"
+                    ></div>
+                  </div>
+                </div>
+              </div>
+            }
+
+            <!-- QUI-1063 — orden nacida de una reserva de hotel: reserva de
+                 origen y anticipos recibidos, visibles antes del check-in. -->
+            @if (orderData.lodging_folio?.reservation; as reservation) {
+              <div
+                class="mt-4 space-y-2"
+                data-testid="order-lodging-deposits"
+              >
+                <h3
+                  class="text-xs font-bold text-text-secondary uppercase tracking-wider"
+                >
+                  Reserva {{ reservation.reservation_number }}
+                </h3>
+                <!-- QUI-1063 — anticipo y saldo tras anticipo, visibles. Solo
+                     lectura: el anticipo sigue siendo anticipo de cliente;
+                     «Pagado» y el estado de pago no cambian. -->
+                @if (
+                  reservation.deposit_summary;
+                  as summary
+                ) {
+                  @if (hasReceivedLodgingDeposit(summary)) {
+                    <div
+                      class="p-3 rounded-lg border border-primary/30 bg-primary/5 space-y-1.5"
+                      data-testid="order-lodging-deposit-summary"
+                    >
+                      <div class="flex justify-between items-start gap-3 text-sm">
+                        <span class="text-text-secondary">
+                          Anticipo de la reserva {{ reservation.reservation_number }}
+                          @if (singleReceivedDeposit(reservation.deposits); as single) {
+                            <span class="block text-xs">
+                              {{ single.method_label }}
+                              @if (single.created_at) {
+                                · {{ lodgingDepositDate(single.created_at) }}
+                              }
+                            </span>
+                          }
+                        </span>
+                        <span
+                          class="font-bold text-gray-900"
+                          data-testid="order-lodging-deposit-received"
+                          >{{ (+summary.received) | currency }}</span
+                        >
+                      </div>
+                      @if (isLodgingOrderClosed(orderData.state)) {
+                        <!-- Orden cancelada/reembolsada: no hay saldo por
+                             cobrar y lo que quede del anticipo no se aplica
+                             a esta orden. -->
+                        @if (summary.available !== '0.00') {
+                          <div class="flex justify-between items-center text-xs">
+                            <span class="text-text-secondary"
+                              >Saldo del anticipo en la reserva (no se aplica a
+                              esta orden)</span
+                            >
+                            <span class="font-semibold text-gray-700">{{
+                              (+summary.available) | currency
+                            }}</span>
+                          </div>
+                        }
+                      } @else {
+                        @if (summary.available !== summary.received) {
+                          <div class="flex justify-between items-center text-xs">
+                            <span class="text-text-secondary"
+                              >Disponible del anticipo</span
+                            >
+                            <span class="font-semibold text-gray-700">{{
+                              (+summary.available) | currency
+                            }}</span>
+                          </div>
+                        }
+                        <div class="flex justify-between items-center text-sm">
+                          <span class="text-text-secondary"
+                            >Saldo pendiente tras anticipo</span
+                          >
+                          <span
+                            class="font-bold text-gray-900"
+                            data-testid="order-lodging-pending-balance"
+                            >{{ (+summary.pending_balance) | currency }}</span
+                          >
+                        </div>
+                      }
+                    </div>
+                  }
+                }
+                <div
+                  class="p-3 bg-[var(--color-surface)] rounded-lg border border-border"
+                >
+                  <div class="flex items-center justify-between">
+                    <span class="text-sm font-medium">
+                      <!-- @db.Date (medianoche UTC): en 'UTC' para no correrse un día en Bogotá. -->
+                      <span data-testid="order-lodging-stay">{{ reservation.arrival_date | date: 'dd/MM/yy' : 'UTC' }} →
+                      {{ reservation.departure_date | date: 'dd/MM/yy' : 'UTC' }}</span>
+                    </span>
+                    <span class="text-sm font-medium">{{
+                      (+reservation.total_amount) | currency
+                    }}</span>
+                  </div>
+                  @if (reservation.deposits.length > 0) {
+                    <p
+                      class="text-[11px] font-semibold text-text-secondary mt-2"
+                    >
+                      Anticipos recibidos
+                    </p>
+                    @for (deposit of reservation.deposits; track deposit.id) {
+                      <div
+                        class="flex items-center justify-between mt-1 text-[11px] text-text-secondary"
+                        data-testid="order-lodging-deposit"
+                      >
+                        <span [class.line-through]="deposit.status === 'cancelled'">
+                          {{ (+deposit.amount) | currency }}
+                          · {{ deposit.method_label }}
+                          @if (deposit.status_label) {
+                            · {{ deposit.status_label }}
+                          }
+                        </span>
+                        <span>{{ deposit.created_at | date: 'dd/MM/yy' }}</span>
+                      </div>
+                    }
+                  } @else {
+                    <p class="text-[11px] text-text-secondary mt-2">
+                      Sin anticipos registrados en la reserva.
+                    </p>
+                  }
+                  <!-- QUI-1063 — aplicado/retenido son débitos del mismo
+                       anticipo: aparte y rotulados, nunca como recibidos. -->
+                  @if (reservation.deposit_movements?.length) {
+                    <p
+                      class="text-[11px] font-semibold text-text-secondary mt-2"
+                    >
+                      Movimientos del anticipo
+                    </p>
+                    @for (movement of reservation.deposit_movements ?? []; track movement.id) {
+                      <div
+                        class="flex items-center justify-between mt-1 text-[11px] text-text-secondary"
+                        data-testid="order-lodging-deposit-movement"
+                      >
+                        <span>
+                          {{ movement.method_label }} · {{ (+movement.amount) | currency }}
+                        </span>
+                        <span>{{ movement.created_at | date: 'dd/MM/yy' }}</span>
+                      </div>
+                    }
+                  }
+                </div>
+              </div>
+            }
+
+            <!-- Payment History -->
+            @if (orderData.payments && orderData.payments.length > 0) {
+              <div class="mt-4 space-y-2">
+                <h3
+                  class="text-xs font-bold text-text-secondary uppercase tracking-wider"
+                >
+                  Historial de Pagos
+                </h3>
+                @for (payment of orderData.payments; track payment.id) {
+                  <div
+                    class="p-3 bg-[var(--color-surface)] rounded-lg border border-border"
+                  >
+                    <div class="flex items-center justify-between">
+                      <span class="text-sm font-medium">{{
+                        payment.amount | currency
+                      }}</span>
+                      <span
+                        class="px-2 py-0.5 text-[10px] font-black uppercase rounded-md"
+                        [ngClass]="getPaymentStateClass(isAddiUnderReview(payment) ? 'pending' : payment.state)"
+                      >
+                        {{ isAddiUnderReview(payment) ? 'Por revisar con Addi' : payment.state === 'pending' && payment.store_payment_method?.system_payment_method?.type === 'addi' ? 'Esperando a Addi' : getPaymentStateLabel(payment.state) }}
+                      </span>
+                    </div>
+                    @if (reportedBy(payment); as who) {
+                      <p class="text-[11px] font-semibold text-primary mt-1" data-testid="payment-reported-by">
+                        Avisado por {{ who }} · {{ reportRejected(payment) ? 'No llegó al banco' : 'Caja lo registra' }}
+                      </p>
+                    }
+                    @if (paymentCollectorLabel(payment); as collectedBy) {
+                      <p class="text-[11px] font-medium text-text-secondary mt-1" data-testid="payment-collected-by">
+                        Cobrado por: {{ collectedBy }}
+                      </p>
+                    }
+                    @if (payment.financial_account_label) {
+                      <span
+                        class="inline-block mt-1 px-2 py-0.5 text-[10px] font-semibold rounded-md bg-gray-100 text-text-secondary"
+                        >Cuenta: {{ payment.financial_account_label }}</span
+                      >
+                    }
+                    <!-- QUI-732 (B.5) — método de pago. Fallback chain
+                         display_name → system.display_name → system.name → '—'.
+                         El último eslabón cubre pagos huérfanos
+                         (store_payment_method_id nulo o método eliminado). -->
+                    <p class="text-[11px] font-medium text-text-secondary mt-1">
+                      {{
+                        $any(payment).store_payment_method?.display_name ||
+                          $any(payment).store_payment_method?.system_payment_method
+                            ?.display_name ||
+                          $any(payment).store_payment_method?.system_payment_method
+                            ?.name ||
+                          '—'
+                      }}
+                    </p>
+                    <!-- QUI-728 (E.2) — cuenta de destino de la transferencia.
+                         Solo aparece cuando el pago la tiene: los pagos en
+                         efectivo no la llevan, y las transferencias sin
+                         `bank_account_id` quedan en "Pagos sin asignar" hasta
+                         que alguien las asigne desde conciliación. -->
+                    @if ($any(payment).bank_account; as bankAccount) {
+                      <p
+                        class="text-[11px] text-text-secondary mt-1 flex items-center gap-1 flex-wrap"
+                      >
+                        <app-icon name="bank" size="12"></app-icon>
+                        <span class="font-medium"
+                          >{{ bankAccount.bank_name }} ·
+                          {{ bankAccount.name }}</span
+                        >
+                        <span class="text-gray-400">{{
+                          bankAccount.account_number
+                        }}</span>
+                      </p>
+                    }
+                    @if (payment.store_payment_method?.system_payment_method?.type === 'bank_transfer') {
+                      <app-transfer-mark [order]="orderData" [paymentId]="+payment.id" />
+                    }
+                    <!-- Plan 1060 (paso 4) — motivo humanizado del pago
+                         cancelado (`gateway_response.cancellation_reason`).
+                         Sin motivo, solo el badge de arriba (intacto). -->
+                    @if (paymentCancellationLabel(payment); as cancelLabel) {
+                      <p class="text-[11px] font-medium text-text-secondary mt-1">
+                        Motivo: {{ cancelLabel }}
+                      </p>
+                    }
+                    @if (addiPaymentNote(payment); as note) {
+                      <p class="mt-1 text-xs font-semibold text-warning" role="alert" data-testid="payment-addi-note">
+                        {{ note }}
+                      </p>
+                    }
+                    @if (canAnswerAddi(payment)) {
+                      <div class="mt-2 flex flex-wrap gap-2" data-testid="payment-addi-answer">
+                        <app-button
+                          variant="outline"
+                          size="xsm"
+                          [loading]="answeringAddi()?.paymentId === payment.id && answeringAddi()?.answer === 'returned'"
+                          [disabled]="answeringAddi() !== null"
+                          (clicked)="answerAddi(payment, 'returned')"
+                        >
+                          Addi ya la canceló
+                        </app-button>
+                        <app-button
+                          variant="outline"
+                          size="xsm"
+                          [loading]="answeringAddi()?.paymentId === payment.id && answeringAddi()?.answer === 'paid'"
+                          [disabled]="answeringAddi() !== null"
+                          (clicked)="answerAddi(payment, 'paid')"
+                        >
+                          Addi me la pagó
+                        </app-button>
+                      </div>
+                    }
+                    @if (isVoidedByGateway(payment)) {
+                      <p
+                        class="mt-1 text-xs font-semibold text-warning"
+                        role="alert"
+                        data-testid="payment-voided-by-gateway"
+                      >
+                        Wompi avisó que ya le devolvió este pago al cliente. No lo devuelvas otra vez por otro medio.
+                      </p>
+                    }
+                    <p class="text-[10px] text-gray-400 mt-1">
+                      {{ formatDate(payment.created_at) }}
+                    </p>
+                    @if (isPendingOnlineAbono(payment)) {
+                      <div class="mt-2 space-y-2" data-testid="online-abono-pending">
+                        <p class="text-[11px] text-text-secondary">
+                          Pago en línea por confirmar: todavía no baja el saldo.
+                        </p>
+                        @let nextStep = onlineAbonoNextStep(payment);
+                        @if (nextStep.qrImage) {
+                          <img
+                            [src]="nextStep.qrImage"
+                            alt="Código QR para pagar"
+                            class="w-40 h-40"
+                          />
+                        }
+                        @if (nextStep.url) {
+                          <a
+                            [href]="nextStep.url"
+                            target="_blank"
+                            rel="noopener"
+                            class="block text-xs font-semibold text-primary underline"
+                            >Abrir la página del banco</a
+                          >
+                        } @else if (nextStep.preparing) {
+                          <p class="text-[11px] text-text-secondary">
+                            El banco aún prepara su página de pago. Toca «Verificar pago» en unos
+                            segundos.
+                          </p>
+                        }
+                        <div class="flex flex-wrap gap-2">
+                          <app-button
+                            variant="outline"
+                            size="xsm"
+                            [loading]="verifyingPaymentId() === payment.id"
+                            [disabled]="verifyingPaymentId() !== null || discardingPaymentId() !== null"
+                            (clicked)="verifyOnlineAbono(payment.id)"
+                          >
+                            Verificar pago
+                          </app-button>
+                          <app-button
+                            variant="outline-danger"
+                            size="xsm"
+                            [loading]="discardingPaymentId() === payment.id"
+                            [disabled]="verifyingPaymentId() !== null || discardingPaymentId() !== null"
+                            (clicked)="discardOnlineAbono(payment)"
+                          >
+                            Descartar
+                          </app-button>
+                        </div>
+                      </div>
+                    }
+                    @for (done of surplusResolutions(payment); track $index) {
+                      <p class="mt-1 text-[11px] text-text-secondary" data-testid="online-surplus-resolved">
+                        {{ surplusResolutionText(done) }}
+                      </p>
+                    }
+                    @if (pendingOnlineSurplus(payment, isCreditOrder(), order()?.refunds); as unapplied) {
+                      <p
+                        class="mt-1 text-[11px] font-semibold text-warning"
+                        role="status"
+                        data-testid="online-abono-unapplied"
+                      >
+                        Por conciliar: {{ unapplied | currency }} de este pago no se aplicó al saldo.
+                      </p>
+                      @if (isCreditOrder() && (canReturnSurplus() || canApplySurplus())) {
+                        <app-button
+                          class="mt-1 inline-block"
+                          variant="outline"
+                          size="xsm"
+                          (clicked)="surplusPaymentId.set(+payment.id)"
+                        >
+                          {{ surplusActionLabel() }}
+                        </app-button>
+                      }
+                    }
+                    <!-- QUI-1351 — la misma confirmación de la mesa, desde la orden -->
+                    @if (isTablePaymentToConfirm(payment)) {
+                      <div class="mt-2" data-testid="table-payment-confirm">
+                        @if (canConfirmTablePayment()) {
+                          <app-button variant="primary" size="sm" (clicked)="openTablePaymentConfirm(payment)">
+                            <app-icon slot="icon" name="check-circle" size="14"></app-icon>
+                            Confirmar pago
+                          </app-button>
+                        } @else {
+                          <p class="flex items-center gap-1 text-xs font-semibold text-text-secondary">
+                            <app-icon name="lock" size="12"></app-icon> {{ confirmedByCashier }}
+                          </p>
+                        }
+                      </div>
+                    }
+                    @if ($any(payment).receipt_s3_key || canUploadPaymentReceipt(payment)) {
+                      <div class="mt-2 space-y-2">
+                      @if ($any(payment).receipt_s3_key) {
+                        <app-button
+                          variant="outline"
+                          size="xsm"
+                          (clicked)="viewPaymentReceipt(payment)"
+                          [disabled]="isLoadingPaymentReceipt()"
+                          [loading]="loadingPaymentReceiptId() === payment.id"
+                          [showTextWhileLoading]="true"
+                        >
+                          <app-icon
+                            slot="icon"
+                            name="receipt"
+                            size="14"
+                          ></app-icon>
+                          {{
+                            loadingPaymentReceiptId() === payment.id
+                              ? "Cargando..."
+                              : "Ver comprobante"
+                          }}
+                        </app-button>
+                      }
+                      <!-- QUI-1197: subir (archivo o cámara) o reemplazar el comprobante -->
+                      @if (canUploadPaymentReceipt(payment)) {
+                        <app-payment-receipt-upload
+                          [target]="{ kind: 'order', orderId: payment.order_id, paymentId: payment.id }"
+                          [hasReceipt]="!!$any(payment).receipt_s3_key"
+                          (uploaded)="onPaymentReceiptUploaded()"
+                        />
+                      }
+                      </div>
+                    }
+                  </div>
+                }
+              </div>
+            } @else if (!isCancelledOrder() && !paymentSeal()) {
+              <div
+                class="mt-4 p-3 bg-[var(--color-surface)] rounded-lg border border-border flex items-center justify-between"
+                data-testid="payment-status-pending"
+              >
+                <span class="text-xs font-bold text-text-secondary uppercase"
+                  >Estado del Pago</span
+                >
+                <span
+                  class="px-3 py-1 text-[10px] font-black uppercase rounded-lg tracking-wider bg-gray-500/20 text-gray-400"
+                >
+                  Pendiente
+                </span>
+              </div>
+            }
+
+            <!-- Print Ticket (oculto en celular: ya están en la cabecera) -->
+            <div class="pt-4 od-print-summary">
+              <app-button
+                variant="secondary"
+                [fullWidth]="true"
+                (clicked)="printOrder()"
+                customClasses="!bg-gray-900 hover:!bg-[var(--color-neutral-800)] !text-[var(--color-neutral-50)] !shadow-md"
+              >
+                <app-icon slot="icon" name="printer" size="16"></app-icon>
+                Imprimir Ticket
+              </app-button>
+            </div>
+            <!-- Imprimir despacho: tiquete del gate (`dispatch_ticket`).
+                 Siempre habilitado. -->
+            <div class="pt-2 od-print-summary">
+              <app-button
+                variant="secondary"
+                [fullWidth]="true"
+                (clicked)="printDispatchTicket()"
+              >
+                <app-icon slot="icon" name="package" size="16"></app-icon>
+                Imprimir despacho
+              </app-button>
+            </div>
           </app-card>
 
           <!-- EXPERIENCIA DE COMPRA (solo lectura; solo si el cliente ya calificó) -->
@@ -3244,1039 +4302,6 @@
               </div>
             </app-card>
           }
-
-          <!-- 6. ACCIONES DE FLUJO -->
-          <app-card class="od-o-actions" shadow="sm" [responsivePadding]="true">
-            <h2
-              class="od-card-title text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-3 sm:mb-4"
-            >
-              Acciones
-            </h2>
-
-            @if (orderData.active_financial_split_id) {
-              <div
-                class="bg-info-light border border-info/30 rounded-lg p-3 mb-3 flex items-center justify-between gap-3 flex-wrap"
-              >
-                <p class="text-sm text-text-primary">
-                  @if (splitSummary(); as summary) {
-                    Cuenta dividida en {{ summary.accounts }} cuentas · Cobrado
-                    {{ summary.paid | currency }} de {{ summary.total | currency }}
-                  } @else {
-                    Cuenta dividida · Cobrado {{ (orderData.total_paid ?? 0) | currency }} de
-                    {{ orderData.grand_total | currency }}
-                  }
-                </p>
-                <button
-                  type="button"
-                  class="oi-focus px-3 py-1.5 text-xs font-semibold rounded-md bg-primary text-white"
-                  (click)="focusSplitAccounts()"
-                >
-                  Ir a las cuentas
-                </button>
-              </div>
-            }
-
-            @if (showUnpaidBalanceNotice()) {
-              <div
-                role="alert"
-                class="bg-warning-light border border-warning/30 rounded-lg p-3 mb-3 flex items-start gap-3"
-              >
-                <app-icon
-                  name="alert-triangle"
-                  [size]="18"
-                  class="text-warning shrink-0 mt-0.5"
-                ></app-icon>
-                <div class="flex-1">
-                  <p class="font-semibold text-text-primary text-sm">
-                    Saldo por cobrar: {{ unpaidBalance() | currency }}
-                  </p>
-                  @if (canRegisterUnpaidPayment()) {
-                    <button
-                      type="button"
-                      class="oi-focus mt-2 px-3 py-1.5 text-xs font-semibold rounded-md bg-primary text-white disabled:opacity-50 disabled:cursor-not-allowed"
-                      [disabled]="isProcessingAction()"
-                      (click)="openPayModal()"
-                    >
-                      Registrar cobro
-                    </button>
-                  } @else {
-                    <div class="mt-1.5">
-                      <app-tooltip content="Despacha o entrega la orden para registrar el cobro." color="default" size="sm">
-                        <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="unpaid-collect-after-dispatch">
-                          <app-badge variant="info" size="sm">
-                            <span class="oi-badge-text font-semibold"><app-icon name="truck" [size]="12" />Cobro al despachar</span>
-                          </app-badge>
-                        </span>
-                      </app-tooltip>
-                    </div>
-                  }
-                </div>
-              </div>
-            }
-
-            @if (availableActions().length > 0) {
-              <div class="space-y-2">
-                @for (action of availableActions(); track action.id) {
-                  @if (action.type === "alert") {
-                    <app-alert-banner
-                      [variant]="$any(action.color)"
-                      [icon]="action.icon"
-                    >
-                      {{ action.label }}
-                    </app-alert-banner>
-                  } @else if (action.enabled === false) {
-                    <!-- Deshabilitada por regla de negocio: el motivo va en un
-                         tooltip alcanzable con teclado (mismo patrón que
-                         «Imprimir comanda») y el lector oye acción + motivo. -->
-                    <app-tooltip [content]="actionDisabledReason(action)" color="default" size="sm" class="od-action-tip">
-                      <span
-                        tabindex="0"
-                        class="oi-focus oi-disabled-wrap block rounded-xl"
-                        [attr.aria-label]="action.label + ': ' + actionDisabledReason(action)"
-                        data-testid="order-flow-action-disabled"
-                      >
-                        <app-button
-                          [variant]="
-                            action.variant === 'danger'
-                              ? 'outline-danger'
-                              : action.variant === 'warning'
-                                ? 'outline-warning'
-                                : action.variant === 'success'
-                                  ? 'success'
-                                  : 'primary'
-                          "
-                          [fullWidth]="true"
-                          [disabled]="true"
-                          [customClasses]="actionButtonClasses(action)"
-                        >
-                          <app-icon
-                            slot="icon"
-                            [name]="action.icon"
-                            size="16"
-                          ></app-icon>
-                          {{ action.label }}
-                        </app-button>
-                      </span>
-                    </app-tooltip>
-                  } @else {
-                    <app-button
-                      [variant]="
-                        action.variant === 'danger'
-                          ? 'outline-danger'
-                          : action.variant === 'warning'
-                            ? 'outline-warning'
-                            : action.variant === 'success'
-                              ? 'success'
-                              : 'primary'
-                      "
-                      [fullWidth]="true"
-                      [disabled]="isProcessingAction()"
-                      [customClasses]="actionButtonClasses(action)"
-                      (clicked)="executeAction(action.id)"
-                    >
-                      <app-icon
-                        slot="icon"
-                        [name]="action.icon"
-                        size="16"
-                      ></app-icon>
-                      {{ action.label }}
-                    </app-button>
-                  }
-                }
-              </div>
-            } @else {
-              <div
-                class="text-[10px] text-center text-text-secondary font-bold uppercase tracking-widest bg-[var(--color-surface)] py-3 rounded-xl border border-dashed border-border"
-              >
-                No hay acciones disponibles
-              </div>
-            }
-
-            @if (canFastTrack()) {
-              <div class="mt-4 pt-4 border-t border-border">
-                <!-- Ayuda larga y motivo de bloqueo en tooltip accesible
-                     (antes: párrafo de tres frases y `title` solo con ratón). -->
-                <div class="flex items-start gap-3 p-3 bg-amber-50 rounded-xl border border-amber-200">
-                  <label
-                    class="flex flex-1 items-start gap-3"
-                    [class.cursor-pointer]="!fastTrackSplitBlocked()"
-                    [class.opacity-60]="fastTrackSplitBlocked()"
-                  >
-                    <input
-                      type="checkbox"
-                      [checked]="fastTrackEnabled() && !fastTrackSplitBlocked()"
-                      [disabled]="fastTrackSplitBlocked()"
-                      (change)="fastTrackEnabled.set($any($event.target).checked)"
-                      class="mt-0.5"
-                    />
-                    <span>
-                      <span class="block text-sm font-bold text-amber-800">Procesar orden completa</span>
-                      <span class="block text-xs text-text-secondary mt-0.5">Pago, despacho, entrega y cierre en cadena.</span>
-                    </span>
-                  </label>
-                  <app-tooltip
-                    [content]="fastTrackSplitBlocked() ? splitLockedReason : 'Cada paso queda en el historial. Si alguno falla, la orden queda en el último paso completado y puedes reintentar.'"
-                    color="default"
-                    size="sm"
-                    position="left"
-                  >
-                    <span
-                      tabindex="0"
-                      class="oi-focus inline-flex rounded-full p-0.5 text-amber-700"
-                      [attr.aria-label]="fastTrackSplitBlocked() ? 'Motivo del bloqueo' : 'Más información'"
-                      data-testid="fast-track-help"
-                    >
-                      <app-icon [name]="fastTrackSplitBlocked() ? 'lock' : 'info'" [size]="14" />
-                    </span>
-                  </app-tooltip>
-                </div>
-
-                @if (fastTrackEnabled() && !fastTrackSplitBlocked()) {
-                  <app-button
-                    variant="outline-warning"
-                    [fullWidth]="true"
-                    customClasses="mt-2"
-                    (clicked)="openFastTrackModal()"
-                    [disabled]="isProcessingAction()"
-                  >
-                    <app-icon slot="icon" name="zap" size="16"></app-icon>
-                    Confirmar y procesar todo
-                  </app-button>
-                }
-              </div>
-            }
-            <app-report-payment-launcher
-              class="mt-2"
-              [orderId]="+orderData.id"
-              [refreshKey]="orderData"
-              (changed)="refreshOrder()"
-            />
-          </app-card>
-
-          <!-- 8. RESUMEN DE PAGO -->
-          <app-card class="od-o-payment" shadow="sm" [responsivePadding]="true">
-            <h2
-              class="od-card-title text-xs sm:text-sm font-bold text-gray-900 uppercase tracking-wider mb-3 sm:mb-4"
-            >
-              Resumen de Pago
-            </h2>
-
-            @if (orderData.state === 'cancelled') {
-              <div class="space-y-2.5">
-                <app-tooltip content="Orden cancelada: los importes originales se conservan para el historial." color="default" size="sm">
-                  <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="cancelled-no-balance">
-                    <app-badge variant="neutral" size="sm">
-                      <span class="oi-badge-text font-semibold"><app-icon name="ban" [size]="12" />Sin saldo por cobrar</span>
-                    </app-badge>
-                  </span>
-                </app-tooltip>
-                <div class="flex justify-between items-center text-sm">
-                  <span class="text-text-secondary">Importe original</span>
-                  <span class="font-semibold text-gray-900">{{ soldTotal() | currency }}</span>
-                </div>
-                @if (totalRefunded() > 0) {
-                  <div class="flex justify-between items-center text-sm">
-                    <span class="text-text-secondary">Reembolsado</span>
-                    <span class="font-semibold text-orange-600">-{{ totalRefunded() | currency }}</span>
-                  </div>
-                }
-                @if (interestRefunded() > 0) {
-                  <div class="flex justify-between items-center text-sm" data-testid="interest-refunded">
-                    <span class="text-text-secondary">Intereses devueltos</span>
-                    <span class="font-semibold text-orange-600">-{{ interestRefunded() | currency }}</span>
-                  </div>
-                }
-                <div class="pt-3 mt-1 border-t border-border flex justify-between items-center">
-                  <span class="text-base font-bold text-gray-900">Saldo a cobrar</span>
-                  <span class="text-xl sm:text-2xl font-black text-gray-900 font-mono tracking-tighter">{{ 0 | currency }}</span>
-                </div>
-              </div>
-            } @else {
-            <div class="space-y-2.5">
-              <!-- Desglose completo: valores persistidos tal cual (base gross).
-                   Subtotal = suma de líneas en bruto (grossSubtotal); IVA va incluido, no suma. -->
-              @if (totalsBreakdown(); as totals) {
-                <div class="flex justify-between items-center text-sm">
-                  <span class="text-text-secondary">Subtotal (sin impuesto)</span>
-                  <span class="font-semibold text-gray-900">{{
-                    totals.subtotal_base | currency
-                  }}</span>
-                </div>
-              } @else {
-                <div class="flex justify-between items-center text-sm">
-                  <span class="text-text-secondary">Subtotal</span>
-                  <span class="font-semibold text-gray-900">{{
-                    grossSubtotal() | currency
-                  }}</span>
-                </div>
-              }
-
-              <!-- Applied promotions (persisted snapshot) -->
-              @if (appliedPromotions().length > 0) {
-                <div class="pt-1 space-y-1.5">
-                  @for (promo of appliedPromotions(); track promo.id) {
-                    <div
-                      class="flex justify-between items-start text-xs sm:text-sm gap-2"
-                    >
-                      <div class="flex items-start gap-1.5 min-w-0">
-                        <app-icon
-                          name="tag"
-                          size="14"
-                          class="text-green-600 mt-0.5 flex-shrink-0"
-                        ></app-icon>
-                        <span class="text-text-secondary truncate">
-                          {{ promo.name }}
-                          @if (promo.code) {
-                            <span class="text-text-secondary/70">
-                              ({{ promo.code }})</span
-                            >
-                          }
-                        </span>
-                      </div>
-                      <span class="font-semibold text-green-600 whitespace-nowrap"
-                        >-{{ discountRows().promotions[$index] | currency }}</span
-                      >
-                    </div>
-                  }
-                </div>
-              }
-
-              <!-- Applied coupons (persisted snapshot) -->
-              @if (appliedCoupons().length > 0) {
-                <div class="pt-1 space-y-1.5">
-                  @for (cp of appliedCoupons(); track cp.id) {
-                    <div
-                      class="flex justify-between items-start text-xs sm:text-sm gap-2"
-                    >
-                      <div class="flex items-start gap-1.5 min-w-0">
-                        <app-icon
-                          name="ticket"
-                          size="14"
-                          class="text-green-600 mt-0.5 flex-shrink-0"
-                        ></app-icon>
-                        <span class="text-text-secondary truncate">
-                          Cupón
-                          @if (cp.percent) {
-                            <span class="font-semibold text-gray-900"
-                              >{{ cp.percent }} %</span
-                            >
-                          }
-                          <span class="font-semibold text-gray-900">{{
-                            cp.code
-                          }}</span>
-                          @if (cp.name) {
-                            <span class="text-text-secondary/70">
-                              — {{ cp.name }}</span
-                            >
-                          }
-                        </span>
-                      </div>
-                      <span class="font-semibold text-green-600 whitespace-nowrap"
-                        >-{{ discountRows().coupons[$index] | currency }}</span
-                      >
-                    </div>
-                  }
-                </div>
-              }
-
-              <!-- Coupon apply / replace / remove for editable unpaid orders -->
-              @if (canEditCoupon()) {
-                <div class="pt-2">
-                  <app-order-coupon-section
-                    [order]="orderData"
-                    [disabled]="isProcessingAction()"
-                    [isLoading]="isApplyingCoupon()"
-                    [errorMessage]="couponError()"
-                    [showAmount]="false"
-                    (applyCoupon)="onApplyOrderCoupon($event)"
-                    (removeCoupon)="onRemoveOrderCoupon()"
-                  />
-                </div>
-              }
-
-              <!-- Descuento que no es de promociones ni cupones (o el único dato en órdenes antiguas) -->
-              @if (discountRows().other > 0) {
-                <div class="flex justify-between items-center text-sm">
-                  <span class="text-text-secondary">{{ hasDiscountSnapshot() ? 'Otro descuento' : 'Descuento' }}</span>
-                  <span class="font-semibold text-green-600"
-                    >-{{ discountRows().other | currency }}</span
-                  >
-                </div>
-              }
-              <!-- Impuesto por tipo (IVA 19 % / INC 8 %), leído de las filas
-                   persistidas: subtotal − descuento + impuesto = líneas. -->
-              @if (totalsBreakdown(); as totals) {
-                @for (tax of totals.taxes; track $index) {
-                  <div class="flex justify-between items-center text-sm">
-                    <span class="text-text-secondary">{{ tax.name }}</span>
-                    <span class="font-semibold text-gray-900">{{
-                      tax.amount | currency
-                    }}</span>
-                  </div>
-                }
-              }
-              <div class="flex justify-between items-center text-sm">
-                <span class="text-text-secondary">Envío</span>
-                <span class="font-semibold text-gray-900">{{
-                  orderData.shipping_cost || 0 | currency
-                }}</span>
-              </div>
-              @if (shippingTaxAmount() > 0) {
-                <div class="flex justify-between items-center text-xs -mt-1">
-                  <span class="text-text-secondary pl-3"
-                    >{{ shippingTaxPrefix() }} {{ shippingTaxLabel() }}:</span
-                  >
-                  <span class="text-text-secondary">{{
-                    shippingTaxAmount() | currency
-                  }}</span>
-                </div>
-              }
-              @if (tipAmount() > 0) {
-                <div class="flex justify-between items-center text-sm">
-                  <span class="text-text-secondary">Propina</span>
-                  <span class="font-semibold text-gray-900">{{
-                    tipAmount() | currency
-                  }}</span>
-                </div>
-              }
-              <!-- IVA incluido: informativo, fuera de la aritmética (base gross). -->
-              @if (!totalsBreakdown() && showDetailVatNote()) {
-                <div class="flex justify-between items-center text-sm">
-                  <span class="text-text-secondary">IVA incluido</span>
-                  <span class="font-semibold text-gray-900">{{
-                    orderData.tax_amount || 0 | currency
-                  }}</span>
-                </div>
-              }
-              <!-- Productos devueltos sin entregar: ya no están en las líneas de arriba. -->
-              @if (refundedOutOfTotal() > 0) {
-                <div class="flex justify-between items-center text-sm">
-                  <span class="text-text-secondary">Ya devuelto</span>
-                  <span class="font-semibold text-gray-900">{{ refundedOutOfTotal() | currency }}</span>
-                </div>
-              }
-              <div
-                class="pt-3 mt-1 border-t border-border flex justify-between items-center"
-              >
-                <span class="text-base font-bold text-gray-900">Total</span>
-                <span
-                  class="text-xl sm:text-2xl font-black text-primary-600 font-mono tracking-tighter"
-                >
-                  {{ soldTotal() | currency }}
-                </span>
-              </div>
-              <!-- QUI-576 / M1 — venta a un cliente agente retenedor: el Total
-                   no cambia; la retención es una línea propia e informativa
-                   (se declara ante la DIAN, no es saldo por cobrar); el neto
-                   recibido es lo que el cliente pagó y el saldo descuenta
-                   ambos. Sin retención este bloque no existe. -->
-              @if (withholdingSettlement(); as wh) {
-                <div
-                  class="p-3 rounded-lg border border-border bg-[var(--color-surface)] space-y-1.5"
-                  data-testid="order-withholding-settlement"
-                >
-                  @for (line of wh.lines; track line.label) {
-                    <div
-                      class="flex justify-between items-center text-sm"
-                      data-testid="order-withholding-line"
-                    >
-                      <span class="text-text-secondary">{{ line.label }}</span>
-                      <span class="font-semibold text-gray-900">{{
-                        line.amount | currency
-                      }}</span>
-                    </div>
-                  }
-                  <app-tooltip content="La practicó el cliente como agente retenedor; se declara ante la DIAN, no es saldo por cobrar." color="default" size="sm">
-                    <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="order-withholding-note">
-                      <app-badge variant="info" size="sm">
-                        <span class="oi-badge-text font-semibold"><app-icon name="info" [size]="12" />No es saldo por cobrar</span>
-                      </app-badge>
-                    </span>
-                  </app-tooltip>
-                  <div class="flex justify-between items-center text-sm">
-                    <span class="text-text-secondary">Neto recibido</span>
-                    <span
-                      class="font-semibold text-gray-900"
-                      data-testid="order-withholding-received"
-                      >{{ wh.received | currency }}</span
-                    >
-                  </div>
-                  <div class="flex justify-between items-center text-sm">
-                    <span class="text-text-secondary">Saldo pendiente</span>
-                    <span
-                      class="font-semibold text-gray-900"
-                      data-testid="order-withholding-pending"
-                      >{{ wh.pending | currency }}</span
-                    >
-                  </div>
-                </div>
-              }
-              <!-- CP-REFUND-FLOW-REDESIGN paso 8 — filas derivadas: lo
-                   vendido (`soldTotal`) arriba; Reembolsado y Neto
-                   derivados de refunds `completed`. -->
-              @if (totalRefunded() > 0) {
-                @if (refundedOffSale() > 0) {
-                  <div class="flex justify-between items-center text-sm">
-                    <span class="text-text-secondary">Reembolsado</span>
-                    <span class="font-semibold text-orange-600"
-                      >-{{ refundedOffSale() | currency }}</span
-                    >
-                  </div>
-                }
-                @if (refundedOwed() > 0) {
-                  <div class="flex justify-between items-center text-sm" data-testid="refunded-owed">
-                    <span class="text-text-secondary">{{ refundedOwedSettled() ? 'Devuelto, ya está al día' : 'Devuelto y quedó debiendo' }}</span>
-                    <span class="font-semibold text-gray-900">{{ refundedOwed() | currency }}</span>
-                  </div>
-                }
-                <div class="flex justify-between items-center">
-                  <span class="text-base font-bold text-gray-900">Neto</span>
-                  <span
-                    class="text-xl sm:text-2xl font-black text-gray-900 font-mono tracking-tighter"
-                  >
-                    {{ netTotal() | currency }}
-                  </span>
-                </div>
-              }
-              @if (interestRefunded() > 0) {
-                <div class="flex justify-between items-center text-sm" data-testid="interest-refunded">
-                  <span class="text-text-secondary">Intereses devueltos</span>
-                  <span class="font-semibold text-orange-600">-{{ interestRefunded() | currency }}</span>
-                </div>
-              }
-            </div>
-            }
-
-            <!-- Credit Payment Progress -->
-            @if (isCancelledOrder()) {
-              <!-- Cancelada no debe nada: de su crédito solo queda lo que se alcanzó a abonar. -->
-              @if (isCreditOrder() && totalPaid() > 0) {
-                <div class="flex justify-between items-center text-sm mt-2.5" data-testid="cancelled-credit-paid">
-                  <span class="text-text-secondary">Pagado</span>
-                  <span class="font-bold text-green-600">{{ totalPaid() | currency }}</span>
-                </div>
-              }
-            } @else if (isCreditOrder()) {
-              <div class="pt-3 mt-1 border-t border-border space-y-2.5">
-                <div class="flex justify-between items-center text-sm">
-                  <span class="text-text-secondary">Total a pagar</span>
-                  <span class="font-bold text-gray-900">{{
-                    creditTotal() | currency
-                  }}</span>
-                </div>
-                <div class="flex justify-between items-center text-sm">
-                  <span class="text-text-secondary">Pagado</span>
-                  <span class="font-bold text-green-600">{{
-                    totalPaid() | currency
-                  }}</span>
-                </div>
-                <div class="flex justify-between items-center text-sm">
-                  <span class="flex items-center gap-1.5 text-text-secondary">
-                    Pendiente
-                    <!-- La mora no depende solo del color del monto. -->
-                    @if (overdueCount() > 0) {
-                      <app-badge variant="error" size="sm" data-testid="credit-overdue-pill">
-                        <span class="oi-badge-text font-semibold"><app-icon name="alert-triangle" [size]="12" />En mora ({{ overdueCount() }})</span>
-                      </app-badge>
-                    }
-                  </span>
-                  <span
-                    class="font-bold"
-                    [ngClass]="
-                      overdueCount() > 0 ? 'text-red-600' : 'text-gray-900'
-                    "
-                  >
-                    {{ remainingBalance() | currency }}
-                  </span>
-                </div>
-                @if (order()?.interest_rate) {
-                  <div class="flex justify-between items-center text-xs">
-                    <span class="text-text-secondary">Tasa anual</span>
-                    <span class="font-semibold text-gray-700"
-                      >{{ (order()?.interest_rate || 0) * 100 }}%
-                      {{ interestTypeLabel() }}</span
-                    >
-                  </div>
-                  @if (totalInterestAmount() > 0) {
-                    <div class="flex justify-between items-center text-xs">
-                      <span class="text-text-secondary">Interés total</span>
-                      <span class="font-semibold text-red-500"
-                        >+ {{ totalInterestAmount() | currency }} ({{
-                          effectiveInterestPercent()
-                        }}%)</span
-                      >
-                    </div>
-                  }
-                }
-                <!-- Progress Bar -->
-                <div class="space-y-1">
-                  <div class="flex justify-between items-center">
-                    <span
-                      class="text-[10px] font-bold text-text-secondary uppercase tracking-wider"
-                      >Progreso</span
-                    >
-                    <span
-                      class="text-xs font-bold"
-                      [ngClass]="
-                        paymentProgress() >= 100
-                          ? 'text-green-600'
-                          : 'text-primary'
-                      "
-                    >
-                      {{ paymentProgress() }}%
-                    </span>
-                  </div>
-                  <div
-                    class="w-full bg-gray-100 rounded-full h-2 overflow-hidden"
-                  >
-                    <div
-                      class="h-full rounded-full transition-all duration-500"
-                      [ngClass]="
-                        paymentProgress() >= 100
-                          ? 'bg-green-500'
-                          : overdueCount() > 0
-                            ? 'bg-red-500'
-                            : 'bg-primary'
-                      "
-                      [style.width.%]="paymentProgress()"
-                    ></div>
-                  </div>
-                </div>
-              </div>
-            }
-
-            <!-- QUI-1063 — orden nacida de una reserva de hotel: reserva de
-                 origen y anticipos recibidos, visibles antes del check-in. -->
-            @if (orderData.lodging_folio?.reservation; as reservation) {
-              <div
-                class="mt-4 space-y-2"
-                data-testid="order-lodging-deposits"
-              >
-                <h3
-                  class="text-xs font-bold text-text-secondary uppercase tracking-wider"
-                >
-                  Reserva {{ reservation.reservation_number }}
-                </h3>
-                <!-- QUI-1063 — anticipo y saldo tras anticipo, visibles. Solo
-                     lectura: el anticipo sigue siendo anticipo de cliente;
-                     «Pagado» y el estado de pago no cambian. -->
-                @if (
-                  reservation.deposit_summary;
-                  as summary
-                ) {
-                  @if (hasReceivedLodgingDeposit(summary)) {
-                    <div
-                      class="p-3 rounded-lg border border-primary/30 bg-primary/5 space-y-1.5"
-                      data-testid="order-lodging-deposit-summary"
-                    >
-                      <div class="flex justify-between items-start gap-3 text-sm">
-                        <span class="text-text-secondary">
-                          Anticipo de la reserva {{ reservation.reservation_number }}
-                          @if (singleReceivedDeposit(reservation.deposits); as single) {
-                            <span class="block text-xs">
-                              {{ single.method_label }}
-                              @if (single.created_at) {
-                                · {{ lodgingDepositDate(single.created_at) }}
-                              }
-                            </span>
-                          }
-                        </span>
-                        <span
-                          class="font-bold text-gray-900"
-                          data-testid="order-lodging-deposit-received"
-                          >{{ (+summary.received) | currency }}</span
-                        >
-                      </div>
-                      @if (isLodgingOrderClosed(orderData.state)) {
-                        <!-- Orden cancelada/reembolsada: no hay saldo por
-                             cobrar y lo que quede del anticipo no se aplica
-                             a esta orden. -->
-                        @if (summary.available !== '0.00') {
-                          <div class="flex justify-between items-center text-xs">
-                            <span class="text-text-secondary"
-                              >Saldo del anticipo en la reserva (no se aplica a
-                              esta orden)</span
-                            >
-                            <span class="font-semibold text-gray-700">{{
-                              (+summary.available) | currency
-                            }}</span>
-                          </div>
-                        }
-                      } @else {
-                        @if (summary.available !== summary.received) {
-                          <div class="flex justify-between items-center text-xs">
-                            <span class="text-text-secondary"
-                              >Disponible del anticipo</span
-                            >
-                            <span class="font-semibold text-gray-700">{{
-                              (+summary.available) | currency
-                            }}</span>
-                          </div>
-                        }
-                        <div class="flex justify-between items-center text-sm">
-                          <span class="text-text-secondary"
-                            >Saldo pendiente tras anticipo</span
-                          >
-                          <span
-                            class="font-bold text-gray-900"
-                            data-testid="order-lodging-pending-balance"
-                            >{{ (+summary.pending_balance) | currency }}</span
-                          >
-                        </div>
-                      }
-                    </div>
-                  }
-                }
-                <div
-                  class="p-3 bg-[var(--color-surface)] rounded-lg border border-border"
-                >
-                  <div class="flex items-center justify-between">
-                    <span class="text-sm font-medium">
-                      <!-- @db.Date (medianoche UTC): en 'UTC' para no correrse un día en Bogotá. -->
-                      <span data-testid="order-lodging-stay">{{ reservation.arrival_date | date: 'dd/MM/yy' : 'UTC' }} →
-                      {{ reservation.departure_date | date: 'dd/MM/yy' : 'UTC' }}</span>
-                    </span>
-                    <span class="text-sm font-medium">{{
-                      (+reservation.total_amount) | currency
-                    }}</span>
-                  </div>
-                  @if (reservation.deposits.length > 0) {
-                    <p
-                      class="text-[11px] font-semibold text-text-secondary mt-2"
-                    >
-                      Anticipos recibidos
-                    </p>
-                    @for (deposit of reservation.deposits; track deposit.id) {
-                      <div
-                        class="flex items-center justify-between mt-1 text-[11px] text-text-secondary"
-                        data-testid="order-lodging-deposit"
-                      >
-                        <span [class.line-through]="deposit.status === 'cancelled'">
-                          {{ (+deposit.amount) | currency }}
-                          · {{ deposit.method_label }}
-                          @if (deposit.status_label) {
-                            · {{ deposit.status_label }}
-                          }
-                        </span>
-                        <span>{{ deposit.created_at | date: 'dd/MM/yy' }}</span>
-                      </div>
-                    }
-                  } @else {
-                    <p class="text-[11px] text-text-secondary mt-2">
-                      Sin anticipos registrados en la reserva.
-                    </p>
-                  }
-                  <!-- QUI-1063 — aplicado/retenido son débitos del mismo
-                       anticipo: aparte y rotulados, nunca como recibidos. -->
-                  @if (reservation.deposit_movements?.length) {
-                    <p
-                      class="text-[11px] font-semibold text-text-secondary mt-2"
-                    >
-                      Movimientos del anticipo
-                    </p>
-                    @for (movement of reservation.deposit_movements ?? []; track movement.id) {
-                      <div
-                        class="flex items-center justify-between mt-1 text-[11px] text-text-secondary"
-                        data-testid="order-lodging-deposit-movement"
-                      >
-                        <span>
-                          {{ movement.method_label }} · {{ (+movement.amount) | currency }}
-                        </span>
-                        <span>{{ movement.created_at | date: 'dd/MM/yy' }}</span>
-                      </div>
-                    }
-                  }
-                </div>
-              </div>
-            }
-
-            <!-- Payment History -->
-            @if (orderData.payments && orderData.payments.length > 0) {
-              <div class="mt-4 space-y-2">
-                <h3
-                  class="text-xs font-bold text-text-secondary uppercase tracking-wider"
-                >
-                  Historial de Pagos
-                </h3>
-                @for (payment of orderData.payments; track payment.id) {
-                  <div
-                    class="p-3 bg-[var(--color-surface)] rounded-lg border border-border"
-                  >
-                    <div class="flex items-center justify-between">
-                      <span class="text-sm font-medium">{{
-                        payment.amount | currency
-                      }}</span>
-                      <span
-                        class="px-2 py-0.5 text-[10px] font-black uppercase rounded-md"
-                        [ngClass]="getPaymentStateClass(isAddiUnderReview(payment) ? 'pending' : payment.state)"
-                      >
-                        {{ isAddiUnderReview(payment) ? 'Por revisar con Addi' : payment.state === 'pending' && payment.store_payment_method?.system_payment_method?.type === 'addi' ? 'Esperando a Addi' : getPaymentStateLabel(payment.state) }}
-                      </span>
-                    </div>
-                    @if (reportedBy(payment); as who) {
-                      <p class="text-[11px] font-semibold text-primary mt-1" data-testid="payment-reported-by">
-                        Avisado por {{ who }} · {{ reportRejected(payment) ? 'No llegó al banco' : 'Caja lo registra' }}
-                      </p>
-                    }
-                    @if (paymentCollectorLabel(payment); as collectedBy) {
-                      <p class="text-[11px] font-medium text-text-secondary mt-1" data-testid="payment-collected-by">
-                        Cobrado por: {{ collectedBy }}
-                      </p>
-                    }
-                    @if (payment.financial_account_label) {
-                      <span
-                        class="inline-block mt-1 px-2 py-0.5 text-[10px] font-semibold rounded-md bg-gray-100 text-text-secondary"
-                        >Cuenta: {{ payment.financial_account_label }}</span
-                      >
-                    }
-                    <!-- QUI-732 (B.5) — método de pago. Fallback chain
-                         display_name → system.display_name → system.name → '—'.
-                         El último eslabón cubre pagos huérfanos
-                         (store_payment_method_id nulo o método eliminado). -->
-                    <p class="text-[11px] font-medium text-text-secondary mt-1">
-                      {{
-                        $any(payment).store_payment_method?.display_name ||
-                          $any(payment).store_payment_method?.system_payment_method
-                            ?.display_name ||
-                          $any(payment).store_payment_method?.system_payment_method
-                            ?.name ||
-                          '—'
-                      }}
-                    </p>
-                    <!-- QUI-728 (E.2) — cuenta de destino de la transferencia.
-                         Solo aparece cuando el pago la tiene: los pagos en
-                         efectivo no la llevan, y las transferencias sin
-                         `bank_account_id` quedan en "Pagos sin asignar" hasta
-                         que alguien las asigne desde conciliación. -->
-                    @if ($any(payment).bank_account; as bankAccount) {
-                      <p
-                        class="text-[11px] text-text-secondary mt-1 flex items-center gap-1 flex-wrap"
-                      >
-                        <app-icon name="bank" size="12"></app-icon>
-                        <span class="font-medium"
-                          >{{ bankAccount.bank_name }} ·
-                          {{ bankAccount.name }}</span
-                        >
-                        <span class="text-gray-400">{{
-                          bankAccount.account_number
-                        }}</span>
-                      </p>
-                    }
-                    @if (payment.store_payment_method?.system_payment_method?.type === 'bank_transfer') {
-                      <app-transfer-mark [order]="orderData" [paymentId]="+payment.id" />
-                    }
-                    <!-- Plan 1060 (paso 4) — motivo humanizado del pago
-                         cancelado (`gateway_response.cancellation_reason`).
-                         Sin motivo, solo el badge de arriba (intacto). -->
-                    @if (paymentCancellationLabel(payment); as cancelLabel) {
-                      <p class="text-[11px] font-medium text-text-secondary mt-1">
-                        Motivo: {{ cancelLabel }}
-                      </p>
-                    }
-                    @if (addiPaymentNote(payment); as note) {
-                      <p class="mt-1 text-xs font-semibold text-warning" role="alert" data-testid="payment-addi-note">
-                        {{ note }}
-                      </p>
-                    }
-                    @if (canAnswerAddi(payment)) {
-                      <div class="mt-2 flex flex-wrap gap-2" data-testid="payment-addi-answer">
-                        <app-button
-                          variant="outline"
-                          size="xsm"
-                          [loading]="answeringAddi()?.paymentId === payment.id && answeringAddi()?.answer === 'returned'"
-                          [disabled]="answeringAddi() !== null"
-                          (clicked)="answerAddi(payment, 'returned')"
-                        >
-                          Addi ya la canceló
-                        </app-button>
-                        <app-button
-                          variant="outline"
-                          size="xsm"
-                          [loading]="answeringAddi()?.paymentId === payment.id && answeringAddi()?.answer === 'paid'"
-                          [disabled]="answeringAddi() !== null"
-                          (clicked)="answerAddi(payment, 'paid')"
-                        >
-                          Addi me la pagó
-                        </app-button>
-                      </div>
-                    }
-                    @if (isVoidedByGateway(payment)) {
-                      <p
-                        class="mt-1 text-xs font-semibold text-warning"
-                        role="alert"
-                        data-testid="payment-voided-by-gateway"
-                      >
-                        Wompi avisó que ya le devolvió este pago al cliente. No lo devuelvas otra vez por otro medio.
-                      </p>
-                    }
-                    <p class="text-[10px] text-gray-400 mt-1">
-                      {{ formatDate(payment.created_at) }}
-                    </p>
-                    @if (isPendingOnlineAbono(payment)) {
-                      <div class="mt-2 space-y-2" data-testid="online-abono-pending">
-                        <p class="text-[11px] text-text-secondary">
-                          Pago en línea por confirmar: todavía no baja el saldo.
-                        </p>
-                        @let nextStep = onlineAbonoNextStep(payment);
-                        @if (nextStep.qrImage) {
-                          <img
-                            [src]="nextStep.qrImage"
-                            alt="Código QR para pagar"
-                            class="w-40 h-40"
-                          />
-                        }
-                        @if (nextStep.url) {
-                          <a
-                            [href]="nextStep.url"
-                            target="_blank"
-                            rel="noopener"
-                            class="block text-xs font-semibold text-primary underline"
-                            >Abrir la página del banco</a
-                          >
-                        } @else if (nextStep.preparing) {
-                          <p class="text-[11px] text-text-secondary">
-                            El banco aún prepara su página de pago. Toca «Verificar pago» en unos
-                            segundos.
-                          </p>
-                        }
-                        <div class="flex flex-wrap gap-2">
-                          <app-button
-                            variant="outline"
-                            size="xsm"
-                            [loading]="verifyingPaymentId() === payment.id"
-                            [disabled]="verifyingPaymentId() !== null || discardingPaymentId() !== null"
-                            (clicked)="verifyOnlineAbono(payment.id)"
-                          >
-                            Verificar pago
-                          </app-button>
-                          <app-button
-                            variant="outline-danger"
-                            size="xsm"
-                            [loading]="discardingPaymentId() === payment.id"
-                            [disabled]="verifyingPaymentId() !== null || discardingPaymentId() !== null"
-                            (clicked)="discardOnlineAbono(payment)"
-                          >
-                            Descartar
-                          </app-button>
-                        </div>
-                      </div>
-                    }
-                    @for (done of surplusResolutions(payment); track $index) {
-                      <p class="mt-1 text-[11px] text-text-secondary" data-testid="online-surplus-resolved">
-                        {{ surplusResolutionText(done) }}
-                      </p>
-                    }
-                    @if (pendingOnlineSurplus(payment, isCreditOrder(), order()?.refunds); as unapplied) {
-                      <p
-                        class="mt-1 text-[11px] font-semibold text-warning"
-                        role="status"
-                        data-testid="online-abono-unapplied"
-                      >
-                        Por conciliar: {{ unapplied | currency }} de este pago no se aplicó al saldo.
-                      </p>
-                      @if (isCreditOrder() && (canReturnSurplus() || canApplySurplus())) {
-                        <app-button
-                          class="mt-1 inline-block"
-                          variant="outline"
-                          size="xsm"
-                          (clicked)="surplusPaymentId.set(+payment.id)"
-                        >
-                          {{ surplusActionLabel() }}
-                        </app-button>
-                      }
-                    }
-                    <!-- QUI-1351 — la misma confirmación de la mesa, desde la orden -->
-                    @if (isTablePaymentToConfirm(payment)) {
-                      <div class="mt-2" data-testid="table-payment-confirm">
-                        @if (canConfirmTablePayment()) {
-                          <app-button variant="primary" size="sm" (clicked)="openTablePaymentConfirm(payment)">
-                            <app-icon slot="icon" name="check-circle" size="14"></app-icon>
-                            Confirmar pago
-                          </app-button>
-                        } @else {
-                          <p class="flex items-center gap-1 text-xs font-semibold text-text-secondary">
-                            <app-icon name="lock" size="12"></app-icon> {{ confirmedByCashier }}
-                          </p>
-                        }
-                      </div>
-                    }
-                    @if ($any(payment).receipt_s3_key || canUploadPaymentReceipt(payment)) {
-                      <div class="mt-2 space-y-2">
-                      @if ($any(payment).receipt_s3_key) {
-                        <app-button
-                          variant="outline"
-                          size="xsm"
-                          (clicked)="viewPaymentReceipt(payment)"
-                          [disabled]="isLoadingPaymentReceipt()"
-                          [loading]="loadingPaymentReceiptId() === payment.id"
-                          [showTextWhileLoading]="true"
-                        >
-                          <app-icon
-                            slot="icon"
-                            name="receipt"
-                            size="14"
-                          ></app-icon>
-                          {{
-                            loadingPaymentReceiptId() === payment.id
-                              ? "Cargando..."
-                              : "Ver comprobante"
-                          }}
-                        </app-button>
-                      }
-                      <!-- QUI-1197: subir (archivo o cámara) o reemplazar el comprobante -->
-                      @if (canUploadPaymentReceipt(payment)) {
-                        <app-payment-receipt-upload
-                          [target]="{ kind: 'order', orderId: payment.order_id, paymentId: payment.id }"
-                          [hasReceipt]="!!$any(payment).receipt_s3_key"
-                          (uploaded)="onPaymentReceiptUploaded()"
-                        />
-                      }
-                      </div>
-                    }
-                  </div>
-                }
-              </div>
-            } @else if (!isCancelledOrder()) {
-              <div
-                class="mt-4 p-3 bg-[var(--color-surface)] rounded-lg border border-border flex items-center justify-between"
-                data-testid="payment-status-pending"
-              >
-                <span class="text-xs font-bold text-text-secondary uppercase"
-                  >Estado del Pago</span
-                >
-                <span
-                  class="px-3 py-1 text-[10px] font-black uppercase rounded-lg tracking-wider bg-gray-500/20 text-gray-400"
-                >
-                  Pendiente
-                </span>
-              </div>
-            }
-
-            <!-- Print Ticket (oculto en celular: ya están en la cabecera) -->
-            <div class="pt-4 od-print-summary">
-              <app-button
-                variant="secondary"
-                [fullWidth]="true"
-                (clicked)="printOrder()"
-                customClasses="!bg-gray-900 hover:!bg-[var(--color-neutral-800)] !text-[var(--color-neutral-50)] !shadow-md"
-              >
-                <app-icon slot="icon" name="printer" size="16"></app-icon>
-                Imprimir Ticket
-              </app-button>
-            </div>
-            <!-- Imprimir despacho: tiquete del gate (`dispatch_ticket`).
-                 Siempre habilitado. -->
-            <div class="pt-2 od-print-summary">
-              <app-button
-                variant="secondary"
-                [fullWidth]="true"
-                (clicked)="printDispatchTicket()"
-              >
-                <app-icon slot="icon" name="package" size="16"></app-icon>
-                Imprimir despacho
-              </app-button>
-            </div>
-          </app-card>
         </div>
       </div>
     </div>

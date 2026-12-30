@@ -152,9 +152,8 @@ export interface KitchenTicketItem {
  * el ticket (snapshot + todo evento SSE `ticket.*`), sin un fetch por línea.
  *
  * Recetas-por-variante (paso 5): la relación es TO-MANY (una receta BASE más
- * una por variante), así que la resolución replica exactamente el guard del
- * backend `KitchenFireService.startPreparation` /
- * `resolveRecipeForVariant`:
+ * una por variante), así que la resolución replica la del backend
+ * `KitchenFireService.resolveRecipeForVariant`:
  *   1. se consideran SÓLO las recetas con `is_active === true` (una receta
  *      inactiva de la variante no bloquea la caída a la base);
  *   2. si la línea trae `product_variant_id`, gana la receta activa con ESE
@@ -163,9 +162,7 @@ export interface KitchenTicketItem {
  *      (`product_variant_id === null`);
  *   4. si no hay ninguna, la línea es «sin receta».
  *
- * Una línea sin receta activa bloquea la transición a `in_preparation`
- * (guard backend `KITCHEN_TICKET_NO_RECIPE`), así que el KDS lo anticipa en
- * la card en vez de esperar al clic fallido.
+ * Solo informa («Sin receta»): el plato avanza igual en el KDS (QUI-1521).
  */
 export function itemHasActiveRecipe(item: KitchenTicketItem): boolean {
   const recipes = item.product?.recipes;
@@ -188,8 +185,8 @@ export function itemHasActiveRecipe(item: KitchenTicketItem): boolean {
 }
 
 /**
- * Restaurant Suite — paso 4 recetas-kds: id de la receta INACTIVA que
- * bloquea el plato, o `null` si no hay ninguna que reactivar.
+ * Restaurant Suite — paso 4 recetas-kds: id de la receta INACTIVA del
+ * plato, o `null` si no hay ninguna que reactivar.
  *
  * Replica la MISMA regla exacta→base→null de `itemHasActiveRecipe`, pero
  * sobre `is_active === false`: si la línea trae variante, gana la inactiva

@@ -323,6 +323,7 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'wallet.credited': doc('Billetera', null),
   'wallet.debited': doc('Billetera', null),
   'platform_invoice.payment_received': doc('Pago de la plataforma', null),
+  'platform_invoice.payment_refunded': doc('Pago de la plataforma devuelto', null),
   'vendor_support_document.approved': doc('Documento soporte', null),
   'vendor_support_document.paid': doc('Pago de documento soporte', null),
   'vendor_support_document.voided': doc('Documento soporte anulado', null),

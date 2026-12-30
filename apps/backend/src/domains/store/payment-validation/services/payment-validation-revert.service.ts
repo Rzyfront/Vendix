@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AuditService } from '../../../../common/audit/audit.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
@@ -6,6 +7,7 @@ import { VendixHttpException } from '../../../../common/errors/vendix-http.excep
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
 import { parseValidatableRef } from '../payment-validation.types';
+import { emitCollectedChanged } from './collected-changed.util';
 import { lockVerification } from './verification-lock.util';
 
 const REASON_MIN = 3;
@@ -48,6 +50,7 @@ export class PaymentValidationRevertService {
     private readonly prisma: StorePrismaService,
     private readonly orderFlowService: OrderFlowService,
     private readonly audit: AuditService,
+    @Optional() private readonly events?: EventEmitter2,
   ) {}
 
   async revert(
@@ -196,6 +199,7 @@ export class PaymentValidationRevertService {
         payload: { money_unchanged: true },
       });
     });
+    emitCollectedChanged(this.events, this.logger, { store_id: storeId, payment_ref: ref, status: 'pending' });
     try {
       await this.audit.log({
         userId,

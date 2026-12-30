@@ -49,6 +49,8 @@ const REVIEWED_ROUTES = new Set([
   'POST /store/dispatch-notes/from-orders/validate',
   'POST /store/promotions/validate-code',
   'POST /store/promotions/quote-automatic',
+  // QUI-1492: cuántos sellos daría la venta; no crea ni aparta nada.
+  'POST /store/loyalty/preview',
   'POST /store/accounting/bank-reconciliation/transactions/import/preview',
   'POST /store/print-formats/:formatType/preview',
   'POST /store/print-formats/render',

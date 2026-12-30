@@ -8,6 +8,18 @@ export interface PaymentConfirmedEvent {
   occurred_at: string;  // ISO UTC
 }
 
+/**
+ * QUI-1492 — cambió la verificación de un cobro que ya estaba hecho: se marcó «No llegó»
+ * o se revirtió su validación. El dinero no se mueve y el cobro no cambia de estado.
+ */
+export const PAYMENT_COLLECTED_CHANGED_EVENT = 'payment_validation.collected_changed';
+
+export interface PaymentCollectedChangedEvent {
+  store_id: number;
+  payment_ref: string;
+  status: 'not_arrived' | 'pending';
+}
+
 export type BlockedAttemptReason = 'already_used' | 'no_bank_notice' | 'amount_mismatch' | 'edit_signals';
 
 export interface PaymentAttemptBlockedEvent {

@@ -196,7 +196,7 @@ function build(
     invoicing as any,
     cashSessions as any,
   );
-  return { service, prisma, tx, folios, fiscal, receivables, events, state, pdf, cashSessions };
+  return { service, prisma, tx, folios, fiscal, receivables, events, state, pdf, cashSessions, history };
 }
 
 const VERIFIER = { permissions: [{ name: 'store:lodging:folio:verify', status: 'active' }] };
@@ -356,6 +356,21 @@ describe('LodgingCheckOutService (H3.7)', () => {
       store_id: 3,
     });
     expect(fiscal.emitForOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['a la empresa: anota que antes era del huésped', 77, [{ from_customer_id: 9, to_customer_id: 77 }]],
+    ['al huésped: no anota ningún cambio', undefined, []],
+  ])('QUI-1492 — factura %s', async (_name, bill_to_customer_id, changes) => {
+    const { service, tx, history } = build();
+
+    await service.checkOut(7, { store_payment_method_id: 2, bill_to_customer_id, request_id: REQUEST }, DESK);
+
+    const events = (history.record.mock.calls as unknown as Array<[unknown, { type: string; payload?: unknown }]>)
+      .filter(([, event]) => event.type === 'customer_changed');
+    expect(events.map(([, event]) => event.payload)).toEqual(changes);
+    // En la misma transacción que cambia el cliente.
+    expect(events.every(([client]) => client === tx)).toBe(true);
   });
 
   it('el crédito exige una empresa distinta del huésped y de la tienda', async () => {

@@ -1,5 +1,5 @@
 import { ConflictException } from '@nestjs/common';
-import { BookingRequestValidator } from './booking-request-validator';
+import { BookingRequestValidator, SLOT_UNAVAILABLE_MESSAGE } from './booking-request-validator';
 
 /**
  * PR #1701 r2 (P1-1) — a package of N days whose service requires a professional
@@ -77,6 +77,33 @@ describe('BookingRequestValidator — package of N days with a guide', () => {
       free.validator.resolveProviderAndSlot(free.db as any, { ...tour, bookingMode: 'free_booking' as any }),
     ).resolves.toEqual({ providerId: null, availabilityChecked: false, serviceSlotChecked: false });
     expect(free.availability.getProvidersFreeForSpan).not.toHaveBeenCalled();
+  });
+
+  describe('QUI-1516 · `requireFreeProvider` (reservations from the chat)', () => {
+    const cut = { ...tour, isPlan: false, endTime: '10:00', endDate: null, requireFreeProvider: true };
+
+    it('refuses the hour when every professional is busy; other channels keep booking without one', async () => {
+      const { validator, db } = build();
+      await expect(validator.resolveProviderAndSlot(db as any, cut)).rejects.toThrow(
+        new ConflictException(SLOT_UNAVAILABLE_MESSAGE),
+      );
+      await expect(
+        validator.resolveProviderAndSlot(db as any, { ...cut, requireFreeProvider: undefined }),
+      ).resolves.toMatchObject({ providerId: null });
+    });
+
+    it('assigns the free one', async () => {
+      const { validator, availability, db } = build();
+      availability.getAvailableProvidersForSlot.mockResolvedValue([{ id: 4 }]);
+      availability.isSlotAvailable.mockResolvedValue(true);
+      await expect(validator.resolveProviderAndSlot(db as any, cut)).resolves.toMatchObject({ providerId: 4 });
+    });
+
+    it('a service without active professionals is still booked', async () => {
+      const { validator, db } = build();
+      db.provider_services.findMany.mockResolvedValue([]);
+      await expect(validator.resolveProviderAndSlot(db as any, cut)).resolves.toMatchObject({ providerId: null });
+    });
   });
 
   it('a regular service keeps the normal slot check (working hours included)', async () => {

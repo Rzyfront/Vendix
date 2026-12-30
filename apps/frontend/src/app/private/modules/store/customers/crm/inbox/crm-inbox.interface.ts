@@ -159,6 +159,13 @@ export interface CrmMessageMedia {
   mime: string | null;
   filename: string | null;
   url: string | null;
+  /**
+   * QUI-1524 · Small still picture of a photo or sticker. Null in older
+   * messages and in other files: use `url`. An animated sticker only moves in `url`.
+   */
+  thumb_url?: string | null;
+  /** Size of the original file; null in older messages. */
+  size_bytes?: number | null;
   error: string | null;
 }
 
@@ -463,9 +470,24 @@ export interface CrmInboxTemplates {
   templates: CrmInboxTemplate[];
 }
 
+/** QUI-1524 · What a person can attach to a WhatsApp message. */
+export type CrmAttachmentType = 'image' | 'video' | 'document';
+
+/** File stored by `POST :id/attachments`, ready to be sent. */
+export interface CrmUploadedAttachment {
+  type: CrmAttachmentType;
+  key: string;
+  filename: string;
+  mime: string;
+  size_bytes: number;
+  url: string | null;
+}
+
 export interface SendCrmMessageRequest {
+  /** With an attachment, its caption. */
   body?: string;
   template?: CrmTemplateInput;
+  attachments?: Pick<CrmUploadedAttachment, 'type' | 'key' | 'filename' | 'mime'>[];
   client_request_id: string;
 }
 

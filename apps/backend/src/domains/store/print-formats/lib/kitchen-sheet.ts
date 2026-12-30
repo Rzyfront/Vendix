@@ -200,7 +200,9 @@ export class KitchenSheet {
     const { info, size } = this;
     const order = info.order_number ? `Pedido #${info.order_number}` : '';
     const place = info.place || order;
-    const waiter = info.waiter && size === WIDE ? `Mesero: ${info.waiter}` : info.waiter;
+    // Con cliente en la hoja, dos nombres sin rótulo no dicen quién es quién.
+    const labelled = size === WIDE || !!text(info.customer);
+    const waiter = info.waiter && labelled ? `Mesero: ${info.waiter}` : info.waiter;
     const side = [
       text(info.customer),
       info.zone,

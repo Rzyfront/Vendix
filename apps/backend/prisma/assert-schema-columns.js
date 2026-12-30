@@ -708,6 +708,8 @@ const REQUIRED_TABLES = [
   'store_ai_topups',
   // QUI-1475 — tamaños de recarga (20270622110000).
   'ai_topup_offers',
+  // QUI-1502 — factura de cada recarga (20270629090000): el historial y el cobro la leen.
+  'ai_topup_invoices',
   // PR A planes — aceptación de términos en el checkout (20270121100000).
   'subscription_terms_acceptances',
   // Centros de costo por tienda (20270210090000).

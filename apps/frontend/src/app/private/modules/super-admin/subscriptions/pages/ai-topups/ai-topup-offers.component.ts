@@ -17,6 +17,7 @@ import {
   AiTopupOfferTerms,
   AiTopupOffersAdminService,
 } from '../../services/ai-topup-offers-admin.service';
+import { AiTopupInvoicingComponent } from './ai-topup-invoicing.component';
 
 const MILLION = 1_000_000;
 
@@ -62,7 +63,14 @@ function offerForm(offer: AiTopupOfferAdmin): OfferForm {
 @Component({
   selector: 'app-ai-topup-offers',
   standalone: true,
-  imports: [ReactiveFormsModule, ButtonComponent, InputComponent, ToggleComponent, PanelDatePipe],
+  imports: [
+    ReactiveFormsModule,
+    AiTopupInvoicingComponent,
+    ButtonComponent,
+    InputComponent,
+    ToggleComponent,
+    PanelDatePipe,
+  ],
   template: `
     <div class="flex flex-col gap-4 px-2 py-4 md:px-6">
       <p class="text-sm text-text-secondary">
@@ -154,6 +162,8 @@ function offerForm(offer: AiTopupOfferAdmin): OfferForm {
           }
         </section>
       }
+
+      <app-ai-topup-invoicing></app-ai-topup-invoicing>
     </div>
   `,
 })

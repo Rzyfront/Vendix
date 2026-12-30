@@ -1,4 +1,5 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { randomBytes } from 'node:crypto';
 import { simpleParser } from 'mailparser';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -10,8 +11,9 @@ import { DEFAULT_STORE_TIMEZONE, resolveStoreTimezone } from '../../../../common
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
 import { NotificationsService } from '../../notifications/notifications.service';
+import { ORDER_PAYMENTS_CHANGED_EVENT } from '../../orders/services/order-sse.service';
 import { htmlToText } from '../inbound/bancolombia-notice.parser';
-import { PaymentMatchingService, LoadedPayment, lastDigits } from '../services/payment-matching.service';
+import { PaymentMatchingService, LoadedPayment, ReceiptAlert, lastDigits } from '../services/payment-matching.service';
 import { PaymentNoticeRawService } from '../services/payment-notice-raw.service';
 import {
   AiVerdict,
@@ -119,6 +121,7 @@ export class PaymentAiOrchestratorService {
     private readonly receiptRead: ReceiptReadService,
     @Inject(PAYMENT_CLASSIFIER) private readonly classifier: PaymentClassifierPort,
     @Inject(PAYMENT_NOTICE_EXTRACTOR) private readonly extractor: NoticeExtractorPort,
+    @Optional() private readonly events?: EventEmitter2,
   ) {}
 
   private storeId(): number {
@@ -154,8 +157,39 @@ export class PaymentAiOrchestratorService {
     const nonce = opts.manual ? (opts.nonce ?? PaymentAiOrchestratorService.newNonce()) : null;
     const ctx: PaymentCtx = { storeId, ref, parsed, receiptKey: receipt.key, sha256, size, payment, nonce, opts };
 
+    // QUI-1520: la orden abierta y Ventas se releen si este análisis pone o quita la alerta.
+    const before = await this.alertOf(payment);
+    try {
+      return await this.runAnalysis(ctx, receipt.uploaded_at);
+    } finally {
+      const after = await this.alertOf(payment);
+      if (before !== undefined && after !== undefined && after !== before) this.refreshOrder(storeId, payment);
+    }
+  }
+
+  /** Alerta actual del comprobante; `undefined` si no se pudo leer. Nunca frena el análisis. */
+  private async alertOf(payment: LoadedPayment): Promise<ReceiptAlert | null | undefined> {
+    if (payment.order_id == null) return null;
+    try {
+      return (await this.matching.receiptAlerts([payment])).get(payment.ref) ?? null;
+    } catch {
+      this.logger.warn(`PAYVAL_AI alert lookup failed ref=${payment.ref}`);
+      return undefined;
+    }
+  }
+
+  private refreshOrder(storeId: number, payment: LoadedPayment): void {
+    if (payment.order_id == null) return;
+    try {
+      this.events?.emit(ORDER_PAYMENTS_CHANGED_EVENT, { store_id: storeId, order_id: payment.order_id });
+    } catch {
+      this.logger.warn(`PAYVAL_AI order refresh failed ref=${payment.ref}`);
+    }
+  }
+
+  private async runAnalysis(ctx: PaymentCtx, uploadedAt: Date | null): Promise<AnalyzeResult> {
     const read = await this.ensureRead(ctx);
-    await this.bindToReceipt(read.row, receipt.key, receipt.uploaded_at);
+    await this.bindToReceipt(read.row, ctx.receiptKey, uploadedAt);
     const retryRead = read.row.status === 'failed' && read.row.attempts < PAYMENT_AI_LIMITS.job_attempts;
     if (read.row.status === 'pending' || read.row.status === 'running') {
       // H4 r2: otra ejecución la tiene. Se reintenta con backoff: si este trabajo
@@ -747,6 +781,10 @@ export class PaymentAiOrchestratorService {
           where: { id: row.id },
           data: { result: { ...result, reuse: buildReuseSummary(merged) } },
         });
+        // Ese otro pago también quedó con alerta: su orden se relee (QUI-1520).
+        if (other.source_type === 'order_payment') {
+          this.refreshOrder(ctx.storeId, await this.matching.loadMatchablePayment(otherRef));
+        }
       } catch {
         // Solo ids: nunca el contenido de la lectura.
         this.logger.warn(`PAYVAL_AI reuse propagation failed ref=${ctx.ref} other=${otherRef}`);

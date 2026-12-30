@@ -397,6 +397,8 @@ const TRANSACTIONAL: Record<string, string> = {
     SALES_DOC,
   'domains/store/layaway/layaway.controller.ts#LayawayController.modifyInstallments':
     SALES_DOC,
+  'domains/store/loyalty/sales/loyalty-sales.controller.ts#LoyaltySalesController.preview':
+    CART,
   'domains/store/manufacturing/formulas/formulas.controller.ts#FormulasController.create':
     BOM_DOC,
   'domains/store/manufacturing/formulas/formulas.controller.ts#FormulasController.replaceItems':
@@ -614,6 +616,8 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/customers/crm/conversations/crm-conversations.controller.ts#CrmConversationsController.send':
     SINGLE_RECORD,
+  'domains/store/customers/crm/conversations/crm-conversations.controller.ts#CrmConversationsController.uploadAttachment':
+    MEDIA_OR_ATTACHMENT,
   'domains/store/customers/crm/data-sheet/customer-data-sheet.controller.ts#CustomerDataSheetController.upload':
     MEDIA_OR_ATTACHMENT,
   'domains/store/customers/crm/pipeline/crm-pipeline.controller.ts#CrmPipelineController.uploadAttachment':

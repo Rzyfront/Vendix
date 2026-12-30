@@ -7837,6 +7837,41 @@ export const ErrorCodes = {
     devMessage:
       'LOYALTY_ENCRYPTION_KEY is not set (at least 32 characters): refusing to protect or read loyalty data',
   },
+  LOYALTY_ISSUER_NOT_FOUND: {
+    code: 'LOYALTY_ISSUER_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Ese emisor de billetera no existe.',
+  },
+  LOYALTY_ISSUER_KEY_INVALID: {
+    code: 'LOYALTY_ISSUER_KEY_INVALID',
+    httpStatus: 400,
+    devMessage: 'Ese archivo no es una clave de cuenta de servicio de Google. Descárgalo de nuevo en formato JSON.',
+  },
+  LOYALTY_ISSUER_CHECK_FAILED: {
+    code: 'LOYALTY_ISSUER_CHECK_FAILED',
+    httpStatus: 422,
+    devMessage: 'La prueba del emisor falló. Revisa el motivo e inténtalo otra vez.',
+  },
+  LOYALTY_ISSUER_REVOKED: {
+    code: 'LOYALTY_ISSUER_REVOKED',
+    httpStatus: 409,
+    devMessage: 'Google rechazó la clave de este emisor. Sube una clave nueva.',
+  },
+  LOYALTY_ISSUER_ACTIVE_EXISTS: {
+    code: 'LOYALTY_ISSUER_ACTIVE_EXISTS',
+    httpStatus: 409,
+    devMessage: 'Ya hay otro emisor activo para esa organización. Desactívalo primero.',
+  },
+  LOYALTY_ISSUER_HAS_PASSES: {
+    code: 'LOYALTY_ISSUER_HAS_PASSES',
+    httpStatus: 409,
+    devMessage: 'Este emisor ya tiene tarjetas guardadas: su ID no se puede cambiar. Crea otro emisor.',
+  },
+  LOYALTY_ISSUER_CHANGED: {
+    code: 'LOYALTY_ISSUER_CHANGED',
+    httpStatus: 409,
+    devMessage: 'Otra persona cambió este emisor. Vuelve a abrirlo e inténtalo otra vez.',
+  },
 
   // MCP (Model Context Protocol)
   // Conexión de una IA externa (QUI-1385)
@@ -8992,6 +9027,16 @@ export const ErrorCodes = {
     code: 'AI_TOPUP_010',
     httpStatus: 409,
     devMessage: 'The AI top-up size was changed by someone else',
+  },
+  AI_TOPUP_011: {
+    code: 'AI_TOPUP_011',
+    httpStatus: 409,
+    devMessage: 'AI top-up invoicing is off or cannot be turned on as asked',
+  },
+  AI_TOPUP_012: {
+    code: 'AI_TOPUP_012',
+    httpStatus: 409,
+    devMessage: 'The invoice of the AI top-up is no longer waiting for that decision',
   },
 
   // Partner / reseller
@@ -11375,17 +11420,6 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'El ticket ya está listo para entregar',
   },
-  // Restaurant Suite — Fase K Gap 3: the ticket contains a `prepared`
-  // product with no active recipe; advancing to in_preparation is
-  // blocked because the kitchen would have no BOM to deduct stock
-  // from. The ticket must remain in `pending` until the operator
-  // attaches a recipe (or the operator cooks it manually and marks
-  // it delivered directly).
-  KITCHEN_TICKET_NO_RECIPE: {
-    code: 'KITCHEN_TICKET_NO_RECIPE',
-    httpStatus: 422,
-    devMessage: 'El ticket contiene un plato sin receta activa; no se puede iniciar la preparación',
-  },
   // Restaurant Suite — reversa de estado del ticket (KDS "un paso atrás"):
   // el ticket ya está en su estado inicial (`pending`) y no existe un
   // estado previo al que retroceder.
@@ -11979,6 +12013,30 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'Completa todos los datos de la plantilla antes de enviarla.',
   },
+  // QUI-1524: fotos, videos y documentos desde la Bandeja.
+  CRM_INBOX_012: {
+    code: 'CRM_INBOX_012',
+    httpStatus: 422,
+    devMessage:
+      'WhatsApp no admite ese archivo. Envía una foto JPG, PNG o WebP, un video MP4 o un documento PDF, Word, Excel, PowerPoint o TXT.',
+  },
+  CRM_INBOX_013: {
+    code: 'CRM_INBOX_013',
+    httpStatus: 413,
+    devMessage:
+      'El archivo es muy pesado. Las fotos van hasta 5 MB, los videos hasta 16 MB y los documentos hasta 100 MB.',
+  },
+  // La key no existe o no se subió para esta conversación.
+  CRM_INBOX_014: {
+    code: 'CRM_INBOX_014',
+    httpStatus: 422,
+    devMessage: 'No encontramos el archivo adjunto. Vuelve a elegirlo y envíalo de nuevo.',
+  },
+  CRM_INBOX_015: {
+    code: 'CRM_INBOX_015',
+    httpStatus: 422,
+    devMessage: 'El texto que acompaña un archivo admite hasta 1.024 caracteres. Acórtalo.',
+  },
   // QUI-1215: el estado de la IA de los flujos no está conectado en este proceso.
   CRM_AGENT_UNAVAILABLE: {
     code: 'CRM_AGENT_UNAVAILABLE',
@@ -12234,6 +12292,18 @@ export const ErrorCodes = {
     code: 'CRM_CHAT_ORDER_005',
     httpStatus: 422,
     devMessage: 'El punto de venta está fuera del horario de atención.',
+  },
+  // QUI-1516: reserva desde los mensajes seleccionados.
+  CRM_CHAT_BOOKING_001: {
+    code: 'CRM_CHAT_BOOKING_001',
+    httpStatus: 422,
+    devMessage: 'El servicio elegido ya no se puede reservar en la tienda.',
+  },
+  // `details.bookings`: las que se parecen a la que se quiere crear.
+  CRM_CHAT_BOOKING_002: {
+    code: 'CRM_CHAT_BOOKING_002',
+    httpStatus: 409,
+    devMessage: 'Ya hay una reserva parecida. Confirma si quieres crear otra.',
   },
   CRM_CHAT_QUOTE_001: {
     code: 'CRM_CHAT_QUOTE_001',

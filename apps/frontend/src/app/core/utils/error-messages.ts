@@ -881,6 +881,20 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La tarjeta de fidelidad no está disponible para esta tienda.',
   LOYALTY_ENCRYPTION_KEY_MISSING:
     'No se pudo proteger el dato de la tarjeta de fidelidad: falta una clave del servidor. Reporta este caso a soporte.',
+  LOYALTY_ISSUER_NOT_FOUND:
+    'Ese emisor de billetera no existe.',
+  LOYALTY_ISSUER_KEY_INVALID:
+    'Ese archivo no es una clave de cuenta de servicio de Google. Descárgalo de nuevo en formato JSON.',
+  LOYALTY_ISSUER_CHECK_FAILED:
+    'La prueba del emisor falló. Revisa el motivo e inténtalo otra vez.',
+  LOYALTY_ISSUER_REVOKED:
+    'Google rechazó la clave de este emisor. Sube una clave nueva.',
+  LOYALTY_ISSUER_ACTIVE_EXISTS:
+    'Ya hay otro emisor activo para esa organización. Desactívalo primero.',
+  LOYALTY_ISSUER_HAS_PASSES:
+    'Este emisor ya tiene tarjetas guardadas: su ID no se puede cambiar. Crea otro emisor.',
+  LOYALTY_ISSUER_CHANGED:
+    'Otra persona cambió este emisor. Vuelve a abrirlo e inténtalo otra vez.',
   MCP_UNAUTHORIZED: 'La llave de la conexión no es válida.',
   MCP_DISABLED:
     'La conexión con inteligencias artificiales está apagada en esta tienda.',
@@ -967,11 +981,18 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CRM_INBOX_009: 'El cliente de esta conversación ya se está creando. Espera un momento.',
   CRM_INBOX_010: 'Esa plantilla no está aprobada y activa. Elige otra de la lista o revisa su estado en Plantillas.',
   CRM_INBOX_011: 'Completa todos los datos de la plantilla antes de enviarla.',
+  // QUI-1524: fotos y documentos desde la Bandeja.
+  CRM_INBOX_012: 'WhatsApp no admite ese archivo. Envía una foto JPG, PNG o WebP, un video MP4 o un documento PDF, Word, Excel, PowerPoint o TXT.',
+  CRM_INBOX_013: 'El archivo es muy pesado. Las fotos van hasta 5 MB, los videos hasta 16 MB y los documentos hasta 100 MB.',
+  CRM_INBOX_014: 'No encontramos el archivo adjunto. Vuelve a elegirlo y envíalo de nuevo.',
+  CRM_INBOX_015: 'El texto que acompaña un archivo admite hasta 1.024 caracteres. Acórtalo.',
   CRM_CHAT_ORDER_001: 'Selecciona mensajes escritos por el cliente en esta conversación de WhatsApp.',
   CRM_CHAT_ORDER_002: 'Estos mensajes ya generaron una orden.',
   CRM_CHAT_ORDER_003: 'La forma de pago elegida ya no está disponible en la tienda. Elige otra.',
   CRM_CHAT_ORDER_004: 'No se pudo crear la orden. Intenta de nuevo.',
   CRM_CHAT_ORDER_005: 'El punto de venta está fuera del horario de atención.',
+  CRM_CHAT_BOOKING_001: 'El servicio elegido ya no se puede reservar en la tienda.',
+  CRM_CHAT_BOOKING_002: 'Ya hay una reserva parecida. Confirma si quieres crear otra.',
   CRM_PROFILE_007:
     'WhatsApp aún no permite escribir por usuario. Podrás escribirle cuando te escriba primero o si agregas su teléfono.',
   // Rejections a customer meets when booking a station online.
@@ -1046,6 +1067,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   AI_TOPUP_009: 'No encontramos esa recarga.',
   AI_TOPUP_010:
     'Otra persona cambió esta recarga. Revisa los valores actuales y vuelve a guardar.',
+  AI_TOPUP_011: 'La facturación de las recargas de IA está apagada.',
+  AI_TOPUP_012: 'La factura de esa recarga ya no espera esa decisión.',
   SUBSCRIPTION_007:
     'Tu suscripción está vencida; algunas funciones de IA están limitadas.',
   SUBSCRIPTION_008: 'Suscripción suspendida por falta de pago.',
@@ -1722,8 +1745,6 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El plato cambió de estado. Actualiza cocina.',
   KITCHEN_TICKET_INVALID_STATE:
     'No se puede realizar esta transición en el estado actual del ticket de cocina.',
-  KITCHEN_TICKET_NO_RECIPE:
-    'Este plato no tiene una receta activa: adjunta una receta antes de iniciar la preparación.',
   KITCHEN_TICKET_CANNOT_REVERT:
     'El ticket está en su estado inicial y no se puede revertir.',
   KITCHEN_TICKET_REVERT_ORDER_FINISHED:

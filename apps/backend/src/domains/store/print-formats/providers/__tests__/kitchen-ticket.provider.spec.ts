@@ -566,6 +566,57 @@ describe('KitchenTicketDataProvider', () => {
     expect(notesHtml).toContain('Alergia a nueces');
   });
 
+  describe('QUI-1525: quién creó el pedido', () => {
+    const creator = (over: any = {}) => ({
+      id: 21,
+      first_name: 'Carlos',
+      last_name: 'Ruiz',
+      user_roles: [{ store_id: 3, roles: { name: 'cashier' } }],
+      ...over,
+    });
+    const counter = (users_orders_created_by: any) =>
+      ticketRow({
+        table_id: null,
+        table: null,
+        order: orderRow({ delivery_type: 'direct_delivery', users_orders_created_by }),
+      });
+
+    it.each(['virtual', 'hybrid', 'physical'])(
+      '%s: un pedido sin mesa imprime nombre y apellido de quien lo creó',
+      async (mode) => {
+        const { provider, prisma } = build({ mode, ticket: counter(creator()) });
+        const data = await provider.fetchDocumentData(3, 1);
+        const { select } = prisma.kitchen_tickets.findFirst.mock.calls[0][0].include.order;
+        expect(select.users_orders_created_by.select).toMatchObject({
+          first_name: true, last_name: true, user_roles: expect.anything(),
+        });
+        expect(data.document.waiter_name).toBe('Carlos Ruiz');
+        expect(data.kitchen?.waiter).toBe('Carlos Ruiz');
+      },
+    );
+
+    it('en mesa sigue mandando quien la abrió', async () => {
+      const { provider } = build({
+        ticket: ticketRow({ order: orderRow({ users_orders_created_by: creator() }) }),
+        session: { id: 55, table: { id: 7, name: '4' }, opener: { first_name: 'Luis', last_name: 'Gómez' } },
+      });
+      const data = await provider.fetchDocumentData(3, 1);
+      expect(data.document.waiter_name).toBe('Luis Gómez');
+      expect(data.kitchen?.waiter).toBe('Luis');
+    });
+
+    it.each([
+      ['sin creador', null],
+      ['creador sin nombre', creator({ first_name: null, last_name: ' ' })],
+      ['el creador es el cliente', creator({ user_roles: [{ store_id: 3, roles: { name: 'customer' } }] })],
+    ])('%s: no imprime nada', async (_case, by) => {
+      const { provider } = build({ ticket: counter(by) });
+      const data = await provider.fetchDocumentData(3, 1);
+      expect(data.document.waiter_name).toBe('');
+      expect(data.kitchen?.waiter).toBe('');
+    });
+  });
+
   describe('nota informal de la mesa (QUI-898)', () => {
     const session = (informal_notes: string | null) => ({
       id: 55,

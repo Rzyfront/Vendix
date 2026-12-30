@@ -322,18 +322,6 @@ export class KdsTicketDetailModalComponent {
     return s === 'delivered' || s === 'cancelled' || s === 'expired';
   });
 
-  /**
-   * Mismo bloqueo que la card: el ticket solo es iniciable si TODOS los
-   * platos tienen receta activa (espejo del guard backend
-   * `KITCHEN_TICKET_NO_RECIPE`). El modal deshabilita "Iniciar" en
-   * consecuencia.
-   */
-  readonly canStart = computed(() =>
-    (this.ticketDisplay()?.items ?? []).every(
-      (it) => it.is_delivery_only === true || itemHasActiveRecipe(it),
-    ),
-  );
-
   /** QUI-1278 — ticket de puras líneas «Por entregar»: sin Iniciar. */
   readonly isDeliveryOnlyTicket = computed(() => isDeliveryOnlyTicket(this.ticketDisplay()));
 

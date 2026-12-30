@@ -25,6 +25,7 @@
 **/app/app-init-boot.spec.ts
 **/apps/landing-builder/landing-builder-page.component.spec.ts
 **/bank-reconciliation/bank-accounts.import.spec.ts
+**/billing-profile-form/billing-profile-form.component.spec.ts
 **/bulk-uploads/pages/bulk-upload-history-page.component.spec.ts
 **/bulk-uploads/services/bulk-upload-job.service.spec.ts
 **/core/app-update/*.spec.ts
@@ -112,6 +113,8 @@
 **/customers/components/customer-list/customer-list.component.spec.ts
 **/customers/components/customer-modal/customer-document-error.spec.ts
 **/customers/components/customer-modal/customer-modal.component.spec.ts
+**/customers/crm/inbox/chat-order/chat-order-booking.component.spec.ts
+**/customers/crm/inbox/chat-order/chat-order-booking.utils.spec.ts
 **/customers/crm/inbox/chat-order/chat-order-lines.utils.spec.ts
 **/customers/crm/inbox/chat-order/chat-order-modal.component.spec.ts
 **/customers/crm/inbox/components/agent-pending-actions.component.spec.ts
@@ -318,6 +321,7 @@
 **/orders/bulk/orders-bulk-print.service.spec.ts
 **/orders/components/credit-surplus-modal/credit-surplus-modal.component.spec.ts
 **/orders/components/generate-dispatch-wizard/generate-dispatch-wizard.component.spec.ts
+**/orders/components/order-coupon-section/order-coupon-section.collapsible.spec.ts
 **/orders/components/order-coupon-section/order-coupon-section.component.spec.ts
 **/orders/components/order-dispatch-flow/order-dispatch-flow.component.spec.ts
 **/orders/components/order-items-edit-modal/order-items-edit-modal.component.spec.ts
@@ -346,6 +350,7 @@
 **/orders/pages/order-details/order-details-page.kitchen-live.spec.ts
 **/orders/pages/order-details/order-details-page.partial-cancel.spec.ts
 **/orders/pages/order-details/order-details-page.payment-receipt.spec.ts
+**/orders/pages/order-details/order-details-page.payment-seal.spec.ts
 **/orders/pages/order-details/order-details-page.print-ticket.spec.ts
 **/orders/pages/order-details/order-details-page.resolve-refund.spec.ts
 **/orders/pages/order-details/order-details-page.shipping-quote.spec.ts
@@ -400,6 +405,7 @@
 **/payment-center/components/held-notices/held-notices.component.spec.ts
 **/payment-center/components/notice-sources/notice-sources.component.spec.ts
 **/payment-center/components/order-auto-finish-note/order-auto-finish-note.component.spec.ts
+**/payment-center/components/order-payment-seal/order-payment-seal.component.spec.ts
 **/payment-center/components/payment-disclaimer/payment-disclaimer.component.spec.ts
 **/payment-center/components/payment-receipt-control/payment-receipt-control.component.spec.ts
 **/payment-center/components/receipt-ai-reading/receipt-ai-reading.component.spec.ts
@@ -600,6 +606,7 @@
 **/restaurant-ops/kds/components/kds-item-ready.spec.ts
 **/restaurant-ops/kds/components/kds-status-confirm-modal/kds-status-confirm-modal.component.spec.ts
 **/restaurant-ops/kds/components/kds-ticket-card/kds-ticket-card.cancelled-units.spec.ts
+**/restaurant-ops/kds/components/kds-ticket-card/kds-ticket-card.waiter.spec.ts
 **/restaurant-ops/kds/components/kds-ticket-detail-modal/kds-ticket-detail-modal.addons.spec.ts
 **/restaurant-ops/kds/components/kds-ticket-list/kds-ticket-list.component.spec.ts
 **/restaurant-ops/kds/components/kds-voice-bar/kds-voice-bar.component.spec.ts
@@ -978,10 +985,11 @@
 **/super-admin/learning-routes/learning-routes.routes.spec.ts
 **/super-admin/learning-routes/pages/learning-route-editor.page.spec.ts
 **/super-admin/learning-routes/pages/learning-routes-list.page.spec.ts
+**/super-admin/learning-routes/questions/learning-inbox.page.spec.ts
 **/super-admin/learning-routes/state/learning-route-doc.spec.ts
 **/super-admin/learning-routes/state/learning-route-editor.store.spec.ts
-**/super-admin/learning-routes/questions/learning-inbox.page.spec.ts
 **/super-admin/loyalty/loyalty-admin.component.spec.ts
+**/super-admin/loyalty/loyalty-issuers.component.spec.ts
 **/super-admin/monitoring/components/slow-requests/slow-requests.component.spec.ts
 **/super-admin/monitoring/pages/alerts/monitoring-alerts.page.spec.ts
 **/super-admin/monitoring/services/monitoring-alerts.service.spec.ts
@@ -992,6 +1000,7 @@
 **/super-admin/roles/utils/superadmin-assignable-roles.spec.ts
 **/super-admin/stores/activity/components/store-activity-detail-modal.component.spec.ts
 **/super-admin/subscriptions/pages/ai-rates/ai-rates.component.spec.ts
+**/super-admin/subscriptions/pages/ai-topups/ai-topup-invoicing.component.spec.ts
 **/super-admin/subscriptions/pages/ai-topups/ai-topup-offers.component.spec.ts
 **/super-admin/subscriptions/pages/plans/plan-form.component.spec.ts
 **/super-admin/subscriptions/pages/plans/workflow-limits.util.spec.ts

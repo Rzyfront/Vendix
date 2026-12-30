@@ -16,8 +16,10 @@ import {
   assertWithinCreditBalance,
   withCreditReceivable,
 } from '../../payments/utils/order-balance-sync.util';
+import { ORDER_PAYMENTS_CHANGED_EVENT } from '../../orders/services/order-sse.service';
 import { PaymentRequestsService } from '../../payment-requests/payment-requests.service';
 import { PAYMENT_CONFIRMED_EVENT, type PaymentConfirmedEvent } from '../contracts/payment-events.contract';
+import { emitCollectedChanged } from './collected-changed.util';
 import {
   NoticeCandidate,
   parseValidatableRef,
@@ -422,7 +424,7 @@ export class PaymentValidationActionsService {
     const parsed = parseValidatableRef(ref);
     const payment = await this.assertPendingValidation(parsed.source_type, parsed.source_id, ref);
     const ctx = this.context();
-    if (payment.collected) return this.markNotArrived(ctx, ref, parsed, reason);
+    if (payment.collected) return this.markNotArrived(ctx, payment, parsed, reason);
 
     if (payment.source_type === 'order_payment') {
       await this.orderFlowService.rejectManualPayment(
@@ -473,10 +475,11 @@ export class PaymentValidationActionsService {
    */
   private async markNotArrived(
     ctx: ActionContext,
-    ref: string,
+    payment: LoadedPayment,
     parsed: { source_type: PaymentSourceType; source_id: number },
     reason: string,
   ) {
+    const ref = payment.ref;
     await this.prisma.$transaction(async (tx: any) => {
       await this.lockCollected(tx, ctx.storeId, ref, false);
       const record = await this.saveRecord(
@@ -494,6 +497,7 @@ export class PaymentValidationActionsService {
       );
       if (record) await this.addEvent(ctx, record.id, 'not_arrived', reason, { payment_ref: ref }, tx);
     });
+    emitCollectedChanged(this.events, this.logger, { store_id: ctx.storeId, payment_ref: ref, status: 'not_arrived' });
     await this.audit.log({
       userId: ctx.userId,
       storeId: ctx.storeId,
@@ -504,6 +508,7 @@ export class PaymentValidationActionsService {
       newValues: { status: 'rejected', reason },
       metadata: { payment_ref: ref, source_type: parsed.source_type, money_unchanged: true },
     });
+    this.refreshOrder(ctx.storeId, payment);
     return { payment_ref: ref, status: 'rejected' as const, reason };
   }
 
@@ -737,6 +742,21 @@ export class PaymentValidationActionsService {
       this.events.emit(PAYMENT_CONFIRMED_EVENT, event);
     } catch (error) {
       this.logger.warn(`[confirmed] ${payment.ref} sin anunciar: ${(error as Error)?.message}`);
+    }
+    this.refreshOrder(storeId, payment);
+  }
+
+  /**
+   * QUI-1520: lo que se cobra ahora ya avisa por su cobro. Verificar lo ya cobrado, o
+   * marcarlo «No llegó», no mueve dinero ni estado: sin esto, la orden abierta y Ventas
+   * no se enteran.
+   */
+  private refreshOrder(storeId: number, payment: LoadedPayment): void {
+    if (!payment.collected || payment.order_id == null) return;
+    try {
+      this.events?.emit(ORDER_PAYMENTS_CHANGED_EVENT, { store_id: storeId, order_id: payment.order_id });
+    } catch (error) {
+      this.logger.warn(`[refresh] ${payment.ref} sin refrescar la orden: ${(error as Error)?.message}`);
     }
   }
 
