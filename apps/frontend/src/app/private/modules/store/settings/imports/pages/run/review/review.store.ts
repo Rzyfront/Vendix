@@ -30,6 +30,7 @@ import {
   type ImportRowsBulkEdit,
   type ImportRowsPage,
 } from '../../../services/review.api';
+import type { ImportPagesOfSource } from '../../../services/import-run.api';
 import { isForeignImport } from '../../../state/import-run-screen';
 import { type ImportManualTable, ImportRunStore } from '../../../state/import-run.store';
 import { importAddLayoutOp } from './layout-ops';
@@ -50,8 +51,6 @@ const PAGES_ROWS = 200;
 /** `<file>:p<page>:f<row>`; one added by hand to the table of a page is `<file>:p<page>:<n>`. */
 const READ_ROW = /:p\d+(?::t\d+)?:f\d+$/;
 
-/** Values of each column the server sends (`samples`): with fewer, the column has few or none. */
-const COLUMN_SAMPLES = 3;
 const filledColumns = (row: ImportReviewRow): string[] => row.cells.filter(({ value }) => !!value.trim()).map(({ column }) => column);
 
 /** One reason of the rows with an error, in the whole table. */
@@ -181,6 +180,8 @@ export class ReviewStore {
   /** By table: grows when an edit of its rows may change which columns come empty (`empty_of`). */
   private readonly emptyStamps = signal<Readonly<Record<string, number>>>({});
   private readonly columnsRead = new Map<string, string>();
+  /** By table and column: values the edits took away since its columns were asked for. */
+  private readonly clearedSince = new Map<string, Map<string, number>>();
   /** Stamp of the columns that already arrived. */
   private readonly columnsLoaded = new Map<string, number>();
 
@@ -295,18 +296,19 @@ export class ReviewStore {
   }
 
   editRow(tableId: string, row: ImportReviewRow, cells: Record<string, string | null>): Promise<boolean> {
+    let before = row;
     return this.edit(
       (id, revision) => {
         // An earlier edit of the queue may have moved this row.
-        const current = this.rowsSig()?.rows.find((entry) => entry.row_ref === row.row_ref) ?? row;
-        return this.api.editRow(id, tableId, revision, current, cells);
+        before = this.currentRow(row);
+        return this.api.editRow(id, tableId, revision, before, cells);
       },
       {
         rowsOnly: true,
         done: (answer) => {
           if (answer.row) this.patchRow(tableId, answer.row);
           const written = Object.keys(cells).filter((column) => !!cells[column]?.trim());
-          this.checkEmptyColumns(tableId, written, filledColumns(row).filter((column) => column in cells && !written.includes(column)));
+          this.checkEmptyColumns(tableId, written, filledColumns(before).filter((column) => column in cells && !written.includes(column)));
         },
       },
     );
@@ -315,7 +317,10 @@ export class ReviewStore {
   setExcluded(tableId: string, row: ImportReviewRow, excluded: boolean): Promise<boolean> {
     return this.edit((id, revision) => this.api.setExcluded(id, tableId, revision, row.row_ref, excluded), {
       rowsOnly: true,
-      done: () => this.checkEmptyColumns(tableId, excluded ? [] : filledColumns(row), excluded ? filledColumns(row) : []),
+      done: () => {
+        const values = filledColumns(this.currentRow(row));
+        this.checkEmptyColumns(tableId, excluded ? [] : values, excluded ? values : []);
+      },
     });
   }
 
@@ -324,9 +329,9 @@ export class ReviewStore {
     return this.edit((id, revision) => this.api.editRows(id, tableId, revision, change), {
       rowsOnly: true,
       done: () => {
-        // Which rows left is not known here: any column may have lost its values.
-        if (!set) this.checkEmptyColumns(tableId, [], (this.allColumns()[tableId]?.columns ?? []).map(({ column }) => column));
-        else this.checkEmptyColumns(tableId, set.value.trim() ? [set.column] : [], set.value.trim() ? [] : [set.column]);
+        // Which rows left is not known here: any column may have lost all its values.
+        if (!set) this.checkEmptyColumns(tableId, [], (this.allColumns()[tableId]?.columns ?? []).map(({ column }) => column), Infinity);
+        else this.checkEmptyColumns(tableId, set.value.trim() ? [set.column] : [], set.value.trim() ? [] : [set.column], Infinity);
       },
     });
   }
@@ -401,7 +406,7 @@ export class ReviewStore {
   removeRow(tableId: string, row: ImportReviewRow): Promise<boolean> {
     return this.edit((id, revision) => this.api.removeRow(id, tableId, revision, row.row_ref), {
       rowsOnly: true,
-      done: () => this.checkEmptyColumns(tableId, [], filledColumns(row)),
+      done: () => this.checkEmptyColumns(tableId, [], filledColumns(this.currentRow(row))),
     });
   }
 
@@ -429,6 +434,12 @@ export class ReviewStore {
   /** «18 coinciden · 6 nuevas» of a relation still not saved. */
   relationCounts(tableId: string, relation: { column: string; to_target: ImportRelationTarget; to_field: string }): Observable<ImportRelationCounts> {
     return this.api.relationPreview(this.view()?.public_id ?? '', tableId, relation);
+  }
+
+  /** Corrections that would go with those pages, or with «Seguir sin IA», once the edits on their way are saved. */
+  async editsLost(asked?: readonly ImportPagesOfSource[]): Promise<number | null> {
+    await this.queue;
+    return this.run.editsLost(asked);
   }
 
   /** Rows that left with the pages; `null` when it was not saved. */
@@ -586,18 +597,27 @@ export class ReviewStore {
   /**
    * «Viene vacía en todas las filas» is worked out by the server over the whole
    * table. Its columns are asked again only if the edit gave a value to one it
-   * says is empty (`filled`), or took one from a column nobody assigned that has
-   * few of them (`cleared`); any other edit of a row leaves them as they are.
+   * says is empty (`filled`), or if a column nobody assigned may have none left:
+   * the edits since then took (`cleared`, `times` each) as many as the `samples`
+   * it came with, one per row. Any other edit of a row leaves them as they are.
    */
-  private checkEmptyColumns(tableId: string, filled: readonly string[], cleared: readonly string[]): void {
+  private checkEmptyColumns(tableId: string, filled: readonly string[], cleared: readonly string[], times = 1): void {
+    const gone = this.clearedSince.get(tableId) ?? new Map<string, number>();
+    for (const column of cleared) gone.set(column, (gone.get(column) ?? 0) + times);
+    this.clearedSince.set(tableId, gone);
     const table = this.tables().find((entry) => entry.table_id === tableId);
     if (!table || importReplacedRows(table) === 0) return;
     const changes = (this.allColumns()[tableId]?.columns ?? []).some(({ column, field, decided_by, empty_of, samples }) =>
       empty_of
         ? filled.includes(column)
-        : !field && decided_by !== 'user' && samples.length < COLUMN_SAMPLES && cleared.includes(column),
+        : !field && decided_by !== 'user' && (gone.get(column) ?? 0) >= Math.max(1, samples.length),
     );
     if (changes) this.emptyStamps.update((stamps) => ({ ...stamps, [tableId]: (stamps[tableId] ?? 0) + 1 }));
+  }
+
+  /** The row as the edits before this one left it, not as it was when the person pressed. */
+  private currentRow(row: ImportReviewRow): ImportReviewRow {
+    return this.rowsSig()?.rows.find((entry) => entry.row_ref === row.row_ref) ?? row;
   }
 
   private accountOf(cells: readonly ImportReviewCell[], field: string | null): { code: string; name: string } | null {
@@ -683,11 +703,15 @@ export class ReviewStore {
           const { table_id } = table;
           const mark = markOf(table);
           this.columnsRead.set(table_id, mark);
+          // The answer already comes without what was taken away until now.
+          this.clearedSince.delete(table_id);
           try {
             const columns = await firstValueFrom(this.api.columns(view.public_id, table_id));
             if (this.columnsRead.get(table_id) === mark) {
               this.columnsLoaded.set(table_id, stamp);
               this.columnsSig.update((all) => ({ ...all, [table_id]: columns }));
+              // An edit saved while they were on their way may have taken the last value.
+              this.checkEmptyColumns(table_id, [], []);
             }
           } catch {
             // Without its columns the table cannot be read: the rows say so and offer to retry.

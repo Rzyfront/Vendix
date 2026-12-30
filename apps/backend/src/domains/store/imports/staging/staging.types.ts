@@ -50,8 +50,10 @@ export const BOOKING_SERVICE_CARD = 'service:';
  * `opening_includes_subledgers` one for the stock, the receivables and the
  * payables: there it carries which (§6.4, §18.6.1). So does the `relation` card
  * of a booking, one per service the store does not have by that name (u6-11).
+ * Next to the `location` card of a table, `location:new` asks whether to create
+ * the warehouses it names (u6-07).
  */
-const COLUMN_KINDS: readonly string[] = ['opening_double_count', 'opening_includes_advances', 'opening_includes_subledgers'];
+const COLUMN_KINDS: readonly string[] = ['opening_double_count', 'opening_includes_advances', 'opening_includes_subledgers', 'location'];
 export const importDecisionKey = (kind: string, column?: string | null): string =>
   column && (COLUMN_KINDS.includes(kind) || (kind === 'relation' && column.startsWith(BOOKING_SERVICE_CARD))) ? `${kind}:${column}` : kind;
 

@@ -94,7 +94,9 @@ const WITHDRAW_TAKEN = Prisma.sql`interval '10 minutes'`;
 
 /** Tries already made (`request.withdraw_tries`) and who is making one (`request.withdraw_taken_at`): both out of its hash. */
 const TRIES = Prisma.sql`COALESCE((g."request" ->> 'withdraw_tries')::int, 0)`;
-const WORTH_A_TRY = Prisma.sql`${TRIES} < ${IMPORT_WITHDRAW_RETRIES}
+/** With the one of a process that took it and never came back to say how it went. */
+const TRIES_MADE = Prisma.sql`(${TRIES} + CASE WHEN g."request" ->> 'withdraw_taken_at' IS NULL THEN 0 ELSE 1 END)`;
+const WORTH_A_TRY = Prisma.sql`${TRIES_MADE} < ${IMPORT_WITHDRAW_RETRIES}
         AND COALESCE((g."request" ->> 'withdraw_taken_at')::timestamptz < now() - ${WITHDRAW_TAKEN}, true)`;
 
 /** Takes the request for this process, right before trying to close it; `false` = another one has it, or it had its tries. */
@@ -102,7 +104,7 @@ export async function takeRequestToWithdraw(db: Client, scope: ImportTenantScope
   const taken = await importScopedExecuteRaw(
     db,
     importScopedSql`UPDATE "workflow_approval_gates" AS g
-      SET "request" = jsonb_set(g."request", '{withdraw_taken_at}', to_jsonb(now()))
+      SET "request" = g."request" || jsonb_build_object('withdraw_taken_at', now(), 'withdraw_tries', ${TRIES_MADE})
       WHERE ${tenantSql(scope, 'g')} AND g."id" = ${id} AND g."status" = 'pending' AND ${WORTH_A_TRY}`,
   );
   return taken > 0;
@@ -121,8 +123,9 @@ export async function countWithdrawTry(db: Client, scope: ImportTenantScope, id:
 /**
  * Tables of an import whose adjustments the person left out and that still
  * have an open request nobody else may use: the load could not close it, or
- * the import was cancelled before its job. It only reads: the try counts when
- * it is made ({@link countWithdrawTry}), so a restart in between spends none.
+ * the import was cancelled before its job. It only reads: a try counts when it
+ * is made ({@link countWithdrawTry}), and one whose turn expired half way counts
+ * when the next one takes the request.
  */
 export async function importTablesToWithdraw(
   db: Client,

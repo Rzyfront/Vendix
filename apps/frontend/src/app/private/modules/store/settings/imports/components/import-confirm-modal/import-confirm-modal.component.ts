@@ -434,7 +434,7 @@ export class ImportConfirmModalComponent {
 
   /** The warehouse the person chose for a table that did not say it. */
   private warehouse(tableId: string): string {
-    const where = this.answers('location').find((decision) => decision.table_id === tableId);
+    const where = this.answers('location').find((decision) => decision.table_id === tableId && decision.column !== 'new');
     return where?.options.find(({ value }) => value === where.chosen)?.label ?? '';
   }
 

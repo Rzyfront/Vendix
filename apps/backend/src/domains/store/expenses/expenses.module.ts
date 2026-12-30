@@ -3,6 +3,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { ExpensesController } from './expenses.controller';
 import { ExpensesService } from './expenses.service';
 import { ExpenseFlowService } from './expense-flow/expense-flow.service';
+import { ExpenseOpeningService } from './expense-flow/expense-opening.service';
 import { ExpenseReceiptService } from './expense-receipt.service';
 import { ExpenseScannerService } from './expense-scanner.service';
 import { ExpenseScanProcessor } from './expense-scan.processor';
@@ -34,12 +35,14 @@ import { createExpenseCategoryTools } from '../../../ai-engine/tools/domains/sto
   providers: [
     ExpensesService,
     ExpenseFlowService,
+    ExpenseOpeningService,
     ExpenseReceiptService,
     ExpenseScannerService,
     ExpenseScanProcessor,
   ],
   // ExpenseFlowService: Flujos runs expense actions and voids gated expenses.
-  exports: [ExpensesService, ExpenseFlowService],
+  // ExpenseOpeningService: the importer asks about the same opening balances.
+  exports: [ExpensesService, ExpenseFlowService, ExpenseOpeningService],
 })
 export class ExpensesModule implements OnModuleInit {
   constructor(

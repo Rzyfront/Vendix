@@ -21,6 +21,11 @@ import { bankAccountAvailableInStoreWhere } from '../../../../common/helpers/ban
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { MovementsService } from '../../cash-registers/movements/movements.service';
 import { PayExpenseDto } from '../dto/pay-expense.dto';
+import type { ApproveExpenseDto } from './approve-expense.dto';
+import {
+  ExpenseOpeningService,
+  expenseBeforeOpeningText,
+} from './expense-opening.service';
 
 type ExpenseState =
   | 'pending'
@@ -64,6 +69,7 @@ export class ExpenseFlowService {
     private readonly prisma: StorePrismaService,
     private readonly event_emitter: EventEmitter2,
     private readonly movements: MovementsService,
+    private readonly opening: ExpenseOpeningService,
   ) {}
 
   private getContext() {
@@ -103,13 +109,17 @@ export class ExpenseFlowService {
   /**
    * Si aprobar este gasto está frenado por un flujo, sin pedir nada todavía:
    * `held` es el motivo que lo impide y `will_request` avisa que intentarlo
-   * solo enviaría la solicitud de aprobación.
+   * solo enviaría la solicitud de aprobación. `opening_cutoff` es el corte de
+   * los saldos iniciales que la persona tiene que confirmar antes.
    */
-  async previewApproval(
-    id: number,
-  ): Promise<{ held: string | null; will_request: boolean }> {
+  async previewApproval(id: number): Promise<{
+    held: string | null;
+    will_request: boolean;
+    opening_cutoff: string | null;
+  }> {
+    const opening_cutoff = await this.openingCutoff(await this.getExpense(id));
     const gateInput = await expenseApprovalGateInput(this.prisma, id);
-    if (!gateInput) return { held: null, will_request: false };
+    if (!gateInput) return { held: null, will_request: false, opening_cutoff };
     const decision = await peekApproval(this.prisma, gateInput);
     return {
       held:
@@ -117,14 +127,40 @@ export class ExpenseFlowService {
           ? await gateMessage(this.prisma, decision.gate)
           : null,
       will_request: decision.status === 'would_request',
+      opening_cutoff,
     };
   }
 
-  async approve(id: number) {
+  private async openingCutoff(expense: {
+    id: number;
+    expense_date: Date;
+  }): Promise<string | null> {
+    const { store_id, organization_id } = this.getContext();
+    if (!store_id || !organization_id) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    return this.opening.cutoffToConfirm(expense, { store_id, organization_id });
+  }
+
+  /**
+   * `opening_cutoff`: la persona vio que el gasto importado es anterior a ese
+   * corte de sus saldos iniciales y confirmó que no está incluido (u5-41).
+   */
+  async approve(id: number, { opening_cutoff }: ApproveExpenseDto = {}) {
     const expense = await this.getExpense(id);
     const context = this.getContext();
 
     this.validateTransition(expense.state, 'approved');
+
+    // Antes del flujo: sin confirmar no se abre ni se gasta ninguna solicitud.
+    const cutoff = await this.openingCutoff(expense);
+    if (cutoff !== null && cutoff !== opening_cutoff) {
+      throw new VendixHttpException(
+        ErrorCodes.EXPENSE_BEFORE_OPENING_BALANCE,
+        expenseBeforeOpeningText(cutoff),
+        { opening_cutoff: cutoff },
+      );
+    }
 
     // Flujos P1.3: a governed expense waits for its request (409 while
     // pending, from any route). An approval is used once, with the write.

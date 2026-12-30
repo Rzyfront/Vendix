@@ -16,9 +16,8 @@ import { readEntryChains } from './entry-reversal-chain';
  *
  * - of the portfolio: `included:<entries>:<documents>` (the entries, without
  *   what other loads used, and every sheet of the import that counts on them;
- *   they already
- *   have it: the documents load without one) or `post:<entries>` (with their
- *   entry);
+ *   they already have it: the documents load without one) or `post:<entries>`
+ *   (with their entry);
  * - of the entries: `exclude` or `load:<account>=<net>/<portfolio>+…`.
  */
 export const PORTFOLIO_OVERLAP_KIND = 'portfolio_overlap';

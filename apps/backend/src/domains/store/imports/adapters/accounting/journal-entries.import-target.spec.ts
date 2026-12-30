@@ -104,6 +104,32 @@ describe('condiciones de Perla antes de encender (u5-33)', () => {
     expect(plan(pair('FC-1', 200, '15/10/2026', PURCHASE), { gaps, decisions: { stock_difference: 'accept:100.00' } }).pending?.kind).toBe('stock_difference');
   });
 
+  describe('u5-57 · de qué cuenta es la diferencia', () => {
+    const gap = (prefix: string, missing: number, run_number = 12) => ({ prefix, missing: D(missing), run_number, siblings: D(0) });
+    const short = (gaps: ReturnType<typeof gap>[], said?: string, difference_account: string | null = null) =>
+      plan(pair('FC-1', 200, '15/10/2026', PURCHASE), {
+        gaps, ...(said ? { decisions: { stock_difference: said }, answered: { cutoff_date: null, new_periods: [], periods: [], groups: [], difference_account } } : {}),
+      }).pending;
+
+    it('aceptada en una cuenta, otra pendiente sin diferencia no la invalida; otro monto u otra cuenta, sí', () => {
+      expect(short([gap('1435', 300)])).toMatchObject({ options: [{ value: 'accept:100.00' }], details: { account: '1435' } });
+      expect(short([gap('1435', 300), gap('1105', 0)], 'accept:100.00', '1435')).toBeNull();
+      expect(short([gap('1435', 250), gap('1105', 0)], 'accept:100.00', '1435')?.kind).toBe('stock_difference');
+      expect(short([gap('1435', 200), gap('1105', 100)], 'accept:100.00', '1435')).toMatchObject({ kind: 'stock_difference', details: { account: '1105' } });
+    });
+
+    it('una sola cuenta: se nombra solo si no es la que se usa hoy', () => {
+      expect(short([gap('1435', 300)])!.message).not.toContain('en la cuenta');
+      expect(short([gap('1105', 300)])!.message).toContain('$300 menos en la cuenta 1105');
+    });
+
+    it('lo que falta en una cuenta no se compensa con lo que sobra en otra, y cada una dice su importación', () => {
+      const card_ = short([gap('1435', 300, 12), gap('1105', -100, 15)])!;
+      expect(card_.details).toMatchObject({ missing: '100.00', accounts: [{ account: '1435', missing: '100.00', run_number: 12 }, { account: '1105', missing: '-100.00', run_number: 15 }] });
+      expect(card_.message).toMatch(/^Las importaciones #12 y #15 revirtieron .*\$100 menos en la cuenta 1435 \(importación #12\) y \$100 más en la cuenta 1105 \(importación #15\)/);
+    });
+  });
+
   it('Q3 y N3: los avisos salen sin tarjeta, con cuentas y valor', () => {
     const elsewhere = { count: 2, accounts: [{ code: '199505', name: 'Partidas por clasificar', amount: D(400) }] };
     const p = plan(pair('CE-1', 10), { elsewhere });

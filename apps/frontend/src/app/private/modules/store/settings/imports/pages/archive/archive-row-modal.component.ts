@@ -15,18 +15,11 @@ import { ButtonComponent } from '../../../../../../../shared/components/button/b
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import { SpinnerComponent } from '../../../../../../../shared/components/spinner/spinner.component';
+import { importRecordLink } from '../../components/import-existing-match/import-record-link';
 import { IMPORT_ARCHIVE_COPY } from '../../constants/copy/archive';
 import { ImportArchiveApi, type ImportArchiveEntry, type ImportArchiveRow } from '../../services/archive.api';
 import { archiveErrorText } from './archive-error';
 import { ImportArchiveOriginalComponent } from './archive-original.component';
-
-/** Page of the record a row left in Vendix; the rest have no page of their own. */
-const RECORD_ROUTES: Readonly<Record<string, (id: number) => string>> = {
-  products: (id) => `/admin/products/edit/${id}`,
-  customers: (id) => `/admin/customers/${id}`,
-  suppliers: (id) => `/admin/inventory/suppliers/${id}`,
-  purchase_orders: (id) => `/admin/orders/purchase-orders/${id}`,
-};
 
 /** One row whole (ODD §18.5): what happened to it and every column as it came. Nothing here can be edited. */
 @Component({
@@ -59,6 +52,7 @@ const RECORD_ROUTES: Readonly<Record<string, (id: number) => string>> = {
               class="mt-2 inline-flex w-fit items-center gap-1 rounded-md text-sm font-semibold text-primary-on-tint underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
               data-testid="row-record"
               [routerLink]="link.route"
+              [queryParams]="link.query"
             >
               {{ link.label }}
               <app-icon name="chevron-right" [size]="14" aria-hidden="true" />
@@ -111,8 +105,8 @@ export class ImportArchiveRowModalComponent {
   readonly record = computed(() => {
     const row = this.row();
     if (!row || row.state !== 'loaded' || row.provisional || !row.entity || !row.entity_id) return null;
-    const route = RECORD_ROUTES[row.entity];
-    return route ? { route: route(row.entity_id), label: this.copy.rowRecord[row.entity] } : null;
+    const link = importRecordLink(row.entity, row.entity_id);
+    return link && { ...link, label: this.copy.rowRecord[row.entity] };
   });
 
   constructor() {

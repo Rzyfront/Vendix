@@ -252,6 +252,16 @@ describe('CustomerDetailsComponent (QUI-1219 profile shell)', () => {
       expect(component.barTitle()).toBe('Ana Gómez');
     });
 
+    it('u6-06 · «Compras anteriores» goes in Seguimiento, above the timeline, and not in the indicators', async () => {
+      const { host } = await renderInLayout();
+      const center = host.querySelector<HTMLElement>('[data-testid="profile-center"]')!;
+      expect([...center.children].map((zone) => zone.tagName.toLowerCase())).toEqual([
+        'app-customer-profile-follow-up',
+        'app-customer-previous-purchases',
+        'app-customer-profile-timeline',
+      ]);
+    });
+
     it('H3 · the data panel does not clip the «Responsable» results list', async () => {
       const { host } = await renderInLayout();
       const panel = host.querySelector<HTMLElement>('[data-testid="profile-side"]')!;

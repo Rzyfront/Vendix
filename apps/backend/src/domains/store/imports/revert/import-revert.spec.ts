@@ -1397,6 +1397,7 @@ describe('what stays, and who said no (u5-22)', () => {
       'imports.revert.employees.reverted',
       'imports.revert.expenses.cancelled',
       'imports.revert.failed',
+      'imports.revert.locations.deactivated',
       'imports.revert.price_tier_overrides.removed',
       'imports.revert.price_tier_overrides.restored',
       'imports.revert.product_images_zip.removed',

@@ -158,6 +158,7 @@ describe('imports contracts v2 · copias y decisiones', () => {
     'fiscal_not_ready',
     'IMPORT_ARCHIVE_KINDS',
     'opening_includes_advances',
+    'opening_includes_expenses',
     'IMPORT_DEFERRED_KINDS',
     'classifier_estimate',
     'IMPORT_SPLIT_ORDER',

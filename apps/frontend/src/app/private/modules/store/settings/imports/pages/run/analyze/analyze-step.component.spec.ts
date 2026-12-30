@@ -146,6 +146,12 @@ describe('Analizando (u5-02a, §14.4 · §18.4)', () => {
     await settle();
     harness.detectChanges();
   };
+  /** Correcciones que se irían con las páginas sin terminar. */
+  const answerEditsLost = async (edits_lost: number): Promise<void> => {
+    http.expectOne(`${url}/edits-lost`).flush({ success: true, data: { edits_lost } });
+    await settle();
+    harness.detectChanges();
+  };
   const installClock = (): void => {
     jasmine.clock().install();
     clock = true;
@@ -459,9 +465,27 @@ describe('Analizando (u5-02a, §14.4 · §18.4)', () => {
       expect(step()!.querySelector('[aria-current="step"]')!.textContent).toContain('página 1 de 40');
     });
 
+    it('«Continuar con lo leído» con 2 filas corregidas a medio leer: avisa antes, y cancelar no salta nada (u5-41)', async () => {
+      await open(paused());
+      const lost = (): HTMLElement | null => root().querySelector('app-import-edits-lost-confirm');
+      buttonByText('Continuar con lo leído', banner()).click();
+      await answerEditsLost(2);
+      expect(lost()!.textContent).toContain('Perderás 2 ediciones');
+      buttonByText('Cancelar', lost()!).click();
+      harness.detectChanges();
+      expect(lost()).toBeNull();
+      http.expectNone(`${url}/ai-read`);
+
+      buttonByText('Continuar con lo leído', banner()).click();
+      await answerEditsLost(2);
+      buttonByText('Seguir sin IA', lost()!).click();
+      expect(http.expectOne(`${url}/ai-read`).request.body).toEqual({ mode: 'skip', revision: 2 });
+    });
+
     it('«Seguir sin IA» envía skip y pasa a Revisar', async () => {
       await open(consent());
       buttonByText('Seguir sin IA', step()!).click();
+      await answerEditsLost(0);
       const skip = http.expectOne(`${url}/ai-read`);
       expect(skip.request.body).toEqual({ mode: 'skip', revision: 2 });
       skip.flush({ success: true, data: { revision: 3, status: 'ready', needs_input_reason: null } });
@@ -682,6 +706,7 @@ describe('Analizando (u5-02a, §14.4 · §18.4)', () => {
       harness.detectChanges();
 
       buttonByText('Continuar con lo leído', banner()).click();
+      await answerEditsLost(0);
       expect(http.expectOne(`${url}/ai-read`).request.body).toEqual({ mode: 'skip', revision: 2 });
     });
 

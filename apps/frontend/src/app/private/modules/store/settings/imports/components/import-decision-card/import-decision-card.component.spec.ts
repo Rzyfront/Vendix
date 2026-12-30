@@ -338,7 +338,7 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
 
   it('cada tarjeta contable tiene su propio título, y el mensaje del servidor manda', () => {
     const kinds: ImportDecisionView['kind'][] = [
-      'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers', 'opening_includes_advances', 'layaway_stock',
+      'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers', 'opening_includes_advances', 'opening_includes_expenses', 'layaway_stock',
       'opening_double_count', 'opening_exists', 'opening_overlap', 'auto_entries_overlap', 'journal_repeated', 'stock_difference', 'portfolio_overlap', 'puc_seed', 'puc_intermediate',
       'puc_existing_conflict', 'puc_nature_conflict', 'puc_leaf_with_entries', 'puc_leaf_mapped', 'reactivate_inactive',
     ];
@@ -431,6 +431,11 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
       expect(answers).toEqual([]);
     });
 
+    it('el «Sí» se lee igual que en el servidor: lo que se carga nunca es negativo (u5-57)', () => {
+      const typed = (value: string) => importNeedsTyped({ kind: 'opening_includes_subledgers', requires_typed_confirmation: true }, value);
+      expect(['yes:80.00:100.00', 'yes:-5.00:100.00', 'yes:100.00:100.00', 'yes:80.00:-5.00', 'no'].map(typed)).toEqual([true, true, false, false, false]);
+    });
+
     it('la misma cuenta de 4 dígitos con una sola subcuenta: se ofrece y nada queda marcado', () => {
       const el = show({
         kind: 'opening_double_count', impact: 'high', suggested: null,
@@ -444,6 +449,33 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
       expect(answers).toEqual([]);
       expect(el.textContent).toContain('Elige una opción');
     });
+  });
+
+  it('gastos anteriores al corte (u5-41): dice cuántos y cuánto, explica las dos salidas y no marca ninguna', () => {
+    const message =
+      'Esta importación trae 12 gastos por $3.400.000 con fecha hasta el 31/12/2026, el corte de tus saldos iniciales. ¿Tus saldos iniciales ya incluyen estos gastos?';
+    const el = show({
+      kind: 'opening_includes_expenses',
+      impact: 'high',
+      suggested: null,
+      suggested_by: null,
+      details: { message, count: 12, amount: 3400000, cutoff_date: '2026-12-31' },
+      options: [
+        { value: 'included:2026-12-31', label: 'Sí, ya los incluyen', description: 'No se cargan.' },
+        { value: 'not_included:2026-12-31', label: 'No, no los incluyen', description: 'Se cargan pendientes.' },
+      ],
+    });
+    expect(el.textContent).toContain(message);
+    expect(el.textContent).toContain('Se cargan pendientes.');
+    expect(el.textContent).not.toContain('Recomendada');
+    expect(el.querySelectorAll('input:checked').length).toBe(0);
+    button(el, 'Guardar decisión').click();
+    fixture.detectChanges();
+    expect(answers).toEqual([]);
+    el.querySelector<HTMLInputElement>('input[value="included:2026-12-31"]')!.click();
+    fixture.detectChanges();
+    button(el, 'Guardar decisión').click();
+    expect(answers).toEqual([{ value: 'included:2026-12-31' }]);
   });
 
   describe('anticipos de clientes (u6-09, §18.6.1)', () => {
@@ -512,6 +544,13 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
     expect(ask('purchase_lines', 'purchase_orders', { lines: 3 })).toBe('3 líneas no están en tu catálogo. ¿Qué hacemos con ellas?');
     expect(ask('location', 'purchase_orders')).toBe('¿A qué bodega llega esta compra?');
     expect(ask('location', 'products')).toBe('¿A qué bodega entra este inventario?');
+  });
+
+  it('una bodega que el archivo nombra y no existe pregunta si la creamos, no a qué bodega entra (u6-07)', () => {
+    const ask = (names: string[]) =>
+      importDecisionText(importDecisionFixture({ kind: 'location', column: 'new', details: { names } }), { sheet: '', column: '', target: 'inventory_adjustments' });
+    expect(ask(['Norte'])).toEqual({ title: 'No tienes la bodega «Norte». ¿La creamos?', name: 'Bodega nueva' });
+    expect(ask(['Norte', 'Sur'])).toEqual({ title: 'Hay 2 bodegas que no tienes. ¿Las creamos?', name: 'Bodegas nuevas' });
   });
 
   describe('asientos automáticos e inventario inicial (u5-31, §6.5)', () => {

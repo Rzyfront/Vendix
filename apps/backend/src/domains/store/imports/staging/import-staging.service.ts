@@ -31,7 +31,10 @@ import {
   type ImportSetExistingChoiceResult,
   type ImportSetExistingChoicesRequest,
   type RelationSpec,
+  importTargetEnabled,
 } from '../contracts/imports-contract';
+import { NEW_LOCATION_COLUMN } from '../adapters/locations/run-locations';
+import { nameKey } from '../match/import-existing.core';
 import { closeSolvedNotice } from '../split/import-split-notice';
 import { IMPORT_MISSED_TURN_CODES } from '../apply/import-chosen-rows';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
@@ -43,7 +46,7 @@ import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportRunViewService, failedPagesOf, type StagingRowView, type StagingSourceRecord } from './import-run-view.service';
-import { IMPORT_SUBLEDGERS_KIND, ImportStagingDecisionsService, decisionColumn, isDecisionAnswer, type StagingDecisionRecord } from './import-staging-decisions.service';
+import { IMPORT_SUBLEDGERS_KIND, ImportStagingDecisionsService, OPENING_EXPENSES_KIND, decisionColumn, isDecisionAnswer, type StagingDecisionRecord } from './import-staging-decisions.service';
 import { ImportStagingValidationService, type StagingEditBatch } from './import-staging-validation.service';
 import { ImportStagingRepository } from './import-staging.repository';
 import { ImportStagingWriterService, stagingRowRef } from './import-staging-writer.service';
@@ -184,12 +187,17 @@ export class ImportStagingService {
 
   /** Stock without a warehouse that no open card asks about, or an open card that offers other ones. */
   private async locationsChanged(run: StagingRunRecord, seen: Pick<Awaited<ReturnType<ImportRunViewService['view']>>, 'stock_entry'> & { decisions: ImportDecisionView[] }): Promise<boolean> {
-    const cards = (seen.decisions ?? []).filter((d) => d.kind === 'location' && d.status === 'open');
-    if (cards.length === 0 && !seen.stock_entry?.without_location) return false;
+    const open = (seen.decisions ?? []).filter((d) => d.kind === 'location' && d.status === 'open');
+    // «Crear esta bodega» offers no warehouse: it changes when somebody created one of its names.
+    const cards = open.filter((d) => d.column !== NEW_LOCATION_COLUMN);
+    const missing = new Set(open.filter((d) => d.column === NEW_LOCATION_COLUMN).flatMap((d) => (d.details?.names as string[] | undefined) ?? []).map(nameKey));
+    if (cards.length === 0 && missing.size === 0 && !seen.stock_entry?.without_location) return false;
     const active = await this.prisma.inventory_locations.findMany({
       where: { store_id: run.store_id, is_active: true },
-      select: { id: true },
+      select: { id: true, name: true, code: true },
     });
+    if (missing.size > 0 && active.some((l) => missing.has(nameKey(l.name)) || missing.has(nameKey(l.code)))) return true;
+    if (cards.length === 0 && !seen.stock_entry?.without_location) return false;
     if (cards.length === 0) return active.length > 0;
     const ids = new Set(active.map((l) => String(l.id)));
     return cards.some((card) => card.options.length !== ids.size || card.options.some((o) => !ids.has(o.value)));
@@ -197,9 +205,9 @@ export class ImportStagingService {
 
   /**
    * «Reintentar filas con error»: the rows that were fine and only missed
-   * their turn (another operation had the record, the time ran out, or the
-   * rest of a sheet that loads whole or not at all failed) are read
-   * again, so they are ready to load, with the choice they had and what they
+   * their turn (another operation had the record, the time ran out, the opening
+   * balances changed after the review, or the rest of a sheet that loads whole
+   * or not at all failed) are read again, so they are ready to load, with the choice they had and what they
    * change TODAY. The other ones keep their error until the person corrects
    * them. A failure here leaves the retry as it was; asking again repeats it.
    */
@@ -1143,7 +1151,9 @@ export class ImportStagingService {
   /**
    * After «Quitar archivo» (u6-27): the stock sheets of the other files are
    * validated again, because what they load is what the run creates, and so
-   * are the documents that said the removed file repeated them (u4-07). The file
+   * are the documents that said the removed file repeated them (u4-07). The
+   * expenses, because that file may have had their opening balances, and their
+   * question, which goes away with the last of them (u5-41). The file
    * is already gone: a failure here is not one of the removal, and the load
    * rejects by itself the stock of a product nobody creates.
    */
@@ -1154,7 +1164,10 @@ export class ImportStagingService {
     const documents = tables.filter((t) => this.validation.makesDocuments(t)).map((t) => t.id);
     if (
       documents.length === 0 &&
-      !tables.some((t) => t.target_key === BOOKINGS_TARGET || isAdvancesTable(t) || t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || ((t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock'))
+      !tables.some((t) => t.target_key === BOOKINGS_TARGET || isAdvancesTable(t) || t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || t.target_key === 'expenses' || ((t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock') ||
+        // The removed file may have brought its warehouse (u6-07).
+        (t.target_key === 'inventory_adjustments' && importTargetEnabled('locations'))) &&
+      (await this.decisions.ofRun(run.id, [OPENING_EXPENSES_KIND])).length === 0
     ) {
       return { revision };
     }
@@ -1255,6 +1268,8 @@ export class ImportStagingService {
         await this.validation.revalidateStockSheets(bumped, null, undefined, { answered: true });
       } else if (card.kind === ADVANCES_KIND) {
         await this.validation.revalidateAdvances(bumped);
+      } else if (card.kind === OPENING_EXPENSES_KIND) {
+        await this.validation.revalidateOpeningExpenses(bumped, undefined, { answered: true });
       }
       await this.settle(bumped);
       return { revision: bumped.revision };

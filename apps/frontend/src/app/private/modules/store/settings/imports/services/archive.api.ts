@@ -34,6 +34,8 @@ export interface ImportArchiveSet {
   import: { public_id: string; number: number; completed_at: string | null };
   original: ImportArchiveOriginal;
   missing_permissions: string[];
+  /** It stayed out and Vendix loads it now: «Importar ahora». */
+  can_import: boolean;
 }
 
 export interface ImportArchiveSetDetail extends ImportArchiveSet {
@@ -154,6 +156,16 @@ export class ImportArchiveApi {
   row(archiveId: number, rowNumber: number): Observable<ImportArchiveRow> {
     return this.http
       .get<{ data: ImportArchiveRow }>(`${this.base}/${archiveId}/entries/${rowNumber}`)
+      .pipe(map((res) => res.data));
+  }
+
+  /**
+   * «Importar ahora»: a new import of the kept file, with its own preview and
+   * confirmation. `again`, after the person read that it was already imported.
+   */
+  importNow(archiveId: number, again: boolean): Observable<{ public_id: string }> {
+    return this.http
+      .post<{ data: { public_id: string } }>(`${this.base}/${archiveId}/import`, again ? { again } : {})
       .pipe(map((res) => res.data));
   }
 

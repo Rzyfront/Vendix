@@ -221,18 +221,20 @@ export class ExpensesEffects {
   approveExpense$ = createEffect(() =>
     this.actions$.pipe(
       ofType(ExpensesActions.approveExpense),
-      switchMap(({ id }) =>
-        this.expensesService.approveExpense(id).pipe(
+      switchMap(({ id, opening_cutoff }) =>
+        this.expensesService.approveExpense(id, { opening_cutoff }).pipe(
           map((response) =>
             ExpensesActions.approveExpenseSuccess({ expense: response.data }),
           ),
-          catchError((error) =>
-            of(
-              ExpensesActions.approveExpenseFailure({
-                error: parseApiError(error).userMessage,
-              }),
-            ),
-          ),
+          catchError((error) => {
+            const { errorCode, details, userMessage } = parseApiError(error);
+            const cutoff: unknown = details?.opening_cutoff;
+            return of(
+              errorCode === 'EXPENSE_BEFORE_OPENING_BALANCE' && typeof cutoff === 'string'
+                ? ExpensesActions.approveExpenseAsksOpening({ id, opening_cutoff: cutoff })
+                : ExpensesActions.approveExpenseFailure({ error: userMessage }),
+            );
+          }),
         ),
       ),
     ),

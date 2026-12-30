@@ -1100,6 +1100,12 @@ function usableEmpty(rows: readonly Parsed[], input: OpeningPlanInput): Parsed[]
 /** What each kind of entry is called in the card. */
 const RECORDED_NAMES = [['stock', 'inventario'], ['portfolio', 'cartera'], ['advances', 'saldos a favor de clientes'], ['layaway', 'planes separe']] as const satisfies readonly (readonly [RecordedSource, string])[];
 
+/** «inventario, cartera y planes separe» */
+function recordedNames(recorded: readonly RecordedAmount[]): string {
+  const names = RECORDED_NAMES.filter(([source]) => recorded.some((r) => r.source === source)).map(([, name]) => name);
+  return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}`;
+}
+
 /**
  * The balance came after the entries of the initial stock, of the opening
  * portfolio, of the customer balances or of the layaway plans: loading it whole counts them twice. «Descontar» loads only what
@@ -1119,14 +1125,13 @@ function doubleCount(rows: Parsed[], empty: readonly Parsed[], input: OpeningPla
     empty.map((p) => p.code as string),
   );
   const leaves = compareLeaves(attributed, balance);
-  const names = RECORDED_NAMES.filter(([source]) => recorded.some((r) => r.source === source)).map(([, name]) => name);
-  const what = names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}`;
+  const what = recordedNames(recorded);
   const shown = leaves.slice(0, 5).map(leafText);
   if (leaves.length > shown.length) shown.push(`y ${leaves.length - shown.length} cuentas más`);
   // Recorded after the cut-off: between the two dates the books have the balance without them (PERLA-CARTERA N3).
   const last = recorded.reduce((max, r) => (r.until && r.until > max ? r.until : max), '');
   const later = last > input.cutoff.date
-    ? `Hay ${what} con asiento posterior al corte (${formatDay(input.cutoff.date)}): si descuentas, tus reportes coinciden con tu balance desde el ${formatDay(last)}; entre las dos fechas mostrarán de menos`
+    ? `Hay ${recordedNames(recorded.filter((r) => r.until && r.until > input.cutoff.date))} con asiento posterior al corte (${formatDay(input.cutoff.date)}): si descuentas, tus reportes coinciden con tu balance desde el ${formatDay(last)}; entre las dos fechas mostrarán de menos`
     : null;
   const card = add(DOUBLE_COUNT, `Ya registraste ${what} con asiento: el balance completo los contaría dos veces${later ? `. ${later}` : ''}`, [
     {
@@ -1151,7 +1156,7 @@ function doubleCount(rows: Parsed[], empty: readonly Parsed[], input: OpeningPla
       ...account.options.map((code) => ({ value: code, label: [code, accounts.get(code)?.name].filter(Boolean).join(' ') })),
       { value: NOT_IN_FILE, label: 'No está en el archivo' },
     ];
-    const group = groupInFile(account.code, balance);
+    const group = groupInFile(account, attributed, balance);
     // None hangs from it: the ones offered are its sisters, which the person has to recognise.
     const sisters = group && !account.options.some((code) => isBelow(code, account.code, (c) => accounts.get(c)?.parent_code));
     add(DOUBLE_COUNT, `¿En qué subcuenta del archivo está esto? · ${account.code} ${account.name} ${formatAmount(account.net.abs())}${sisters ? `. Tu archivo no trae ${account.code}, pero ${groupText(group, account.net)}: si es lo mismo, elígela para no contarlo dos veces` : ''}`, options, {
@@ -1206,27 +1211,39 @@ function doubleCount(rows: Parsed[], empty: readonly Parsed[], input: OpeningPla
     kept.push(head);
   }
   for (const p of emptied) skip(p, 'already_recorded', `Ya está registrado (${signed(p.net)}): no se vuelve a cargar.`);
-  const absent = attributed.filter((a) => a.how === 'absent').map((a) => ({ ...a, group: groupInFile(a.code, balance) }));
+  const absent = attributed.filter((a) => a.how === 'absent').map((a) => ({ ...a, group: groupInFile(a, attributed, balance) }));
   return { rows: kept, lines, absent, waiting: attributed.some((a) => a.how === 'asks') };
 }
 
-/** What the file brings in the account of 4 digits of a recorded one. */
+/** What the file still loads in the account of 4 digits of a recorded one. */
 interface GroupInFile {
   code: string;
   leaves: string[];
   net: Decimal;
+  /** Part of what the file brings there was already recorded, so it does not load. */
+  partly: boolean;
 }
 type AbsentAccount = RecordedAccount & { group: GroupInFile | null };
 
-function groupInFile(code: string, balance: readonly BalanceRow[]): GroupInFile | null {
-  const own = balance.filter((r) => !r.net.isZero() && sameGroup(r.code, code));
-  if (own.length === 0) return null;
-  return { code: code.slice(0, ACCOUNT_GROUP_DIGITS), leaves: [...new Set(own.map((r) => r.code))].sort(), net: own.reduce((sum, r) => sum.plus(r.net), ZERO) };
+/** What the other recorded accounts already take out of the file does not load, so it is not twice. */
+function groupInFile({ code }: RecordedAccount, attributed: readonly RecordedAccount[], balance: readonly BalanceRow[]): GroupInFile | null {
+  const taken = new Map(compareLeaves(attributed.filter((a) => a.code !== code), balance).map((l) => [l.code, l]));
+  const own = balance.filter((r) => !taken.has(r.code)).map((r) => ({ code: r.code, net: r.net }));
+  // One recorded for more than the file brings only takes out the rest.
+  for (const l of taken.values()) if (!l.contrary && !l.file.isZero()) own.push({ code: l.code, net: l.loads });
+  const loads = own.filter((r) => !r.net.isZero() && sameGroup(r.code, code));
+  if (loads.length === 0) return null;
+  return {
+    code: code.slice(0, ACCOUNT_GROUP_DIGITS),
+    leaves: [...new Set(loads.map((r) => r.code))].sort(),
+    net: loads.reduce((sum, r) => sum.plus(r.net), ZERO),
+    partly: loads.some((r) => taken.has(r.code)),
+  };
 }
 
 /** «trae $120 en 143501, de la misma cuenta 1435», and whether it is on the other side of what is recorded. */
 const groupText = (group: GroupInFile, recorded: Decimal): string =>
-  `trae $${formatAmount(group.net.abs())} en ${list(group.leaves, 3)}, de la misma cuenta ${group.code}${group.net.times(recorded).lt(0) ? ', al lado contrario de lo registrado' : ''}`;
+  `${group.partly ? 'todavía carga' : 'trae'} $${formatAmount(group.net.abs())} en ${list(group.leaves, 3)}, de la misma cuenta ${group.code}${group.net.times(recorded).lt(0) ? ', al lado contrario de lo registrado' : ''}`;
 
 /** What the file does bring in the group of an account said to be missing. */
 const twiceText = (a: AbsentAccount, before: string): string[] =>
