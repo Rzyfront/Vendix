@@ -1,5 +1,5 @@
-import { Transform } from 'class-transformer';
-import { IsBoolean, IsIn, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import { IsBoolean, IsIn, IsInt, IsNotEmpty, IsOptional, IsPositive, IsString, Max, MaxLength } from 'class-validator';
 
 /** El valor tal como llegó: la conversión implícita volvería `true` a "false". */
 const Raw = (key: string) =>
@@ -12,7 +12,22 @@ const Trimmed = () =>
 
 export const PUBLIC_CARD_SOURCES = ['store_qr', 'table_qr', 'own_qr', 'checkout'] as const;
 
-export class EnrollLoyaltyDto {
+/** Un pedido: por su enlace, o por su número si es de quien entró con su cuenta. */
+export class OrderOfferDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  order_token?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @IsPositive()
+  @Max(2_147_483_647)
+  order_id?: number;
+}
+
+export class EnrollLoyaltyDto extends OrderOfferDto {
   @Trimmed()
   @IsString()
   @IsNotEmpty()
@@ -49,12 +64,6 @@ export class EnrollLoyaltyDto {
   @IsString()
   @MaxLength(100)
   table_token?: string;
-
-  /** El enlace del pedido que acaba de hacer. */
-  @IsOptional()
-  @IsString()
-  @MaxLength(100)
-  order_token?: string;
 }
 
 export class LoyaltyPreferencesDto {

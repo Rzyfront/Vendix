@@ -1407,20 +1407,31 @@
 
             <ng-container [ngTemplateOutlet]="summaryRowsTpl" />
 
+            <!-- QUI-1492: premios de la tarjeta de fidelidad -->
+            <app-loyalty-reward-picker
+              [signedIn]="is_authenticated()"
+              [items]="cart()?.items ?? []"
+              [couponTyped]="!loyalty_reward() && !!coupon_code()"
+              [applied]="loyalty_reward()"
+              (appliedChange)="useLoyaltyReward($event)"
+            />
+
             <div class="summary-coupon">
-              <app-input
-                label="¿Tienes un cupón?"
-                size="sm"
-                placeholder="Código de cupón"
-                [prefixIcon]="true"
-                customInputClass="uppercase tracking-[0.08em] font-medium"
-                helperText="El descuento se muestra aquí y se confirma al pagar."
-                (inputChange)="
-                  coupon_code.set($event.toUpperCase().trim())
-                "
-              >
-                <app-icon slot="prefix-icon" name="ticket" [size]="16" />
-              </app-input>
+              @if (!loyalty_reward()) {
+                <app-input
+                  label="¿Tienes un cupón?"
+                  size="sm"
+                  placeholder="Código de cupón"
+                  [prefixIcon]="true"
+                  customInputClass="uppercase tracking-[0.08em] font-medium"
+                  helperText="El descuento se muestra aquí y se confirma al pagar."
+                  (inputChange)="
+                    coupon_code.set($event.toUpperCase().trim())
+                  "
+                >
+                  <app-icon slot="prefix-icon" name="ticket" [size]="16" />
+                </app-input>
+              }
               @if (couponPreviewReason()) {
                 <p class="coupon-preview-reason" role="status">
                   {{ couponPreviewReason() }}
@@ -1610,7 +1621,7 @@
               [size]="14"
               class="text-primary"
             ></app-icon>
-            <span>Cupón {{ cartCouponCode() }}</span>
+            <span>{{ loyalty_reward() ? "Premio: " + loyalty_reward()!.label : "Cupón " + cartCouponCode() }}</span>
           </span>
           <span class="text-[color:var(--vx-primary-text,var(--color-primary))]"
             >-{{ couponDiscount() | currency }}</span

@@ -4,6 +4,11 @@ import {
   planNeedsBookingStep,
 } from '../../../../../shared/utils/plan-quote.util';
 import {
+  AppliedLoyaltyReward,
+  LoyaltyRewardPickerComponent,
+} from '../../../../../public/ecommerce/pages/loyalty/loyalty-reward-picker.component';
+import { rewardErrorText } from '../../../../../public/ecommerce/pages/loyalty/loyalty-text.util';
+import {
   Component,
   ChangeDetectionStrategy,
   ElementRef,
@@ -196,6 +201,7 @@ type QuoteOutcome = [string, number] | { key: string; error: string } | null;
   selector: 'app-checkout',
   standalone: true,
   imports: [
+    LoyaltyRewardPickerComponent,
     CommonModule,
     RouterModule,
     FormsModule,
@@ -572,6 +578,8 @@ export class CheckoutComponent implements OnInit {
    * to the backend; totals are recomputed there. Empty string = no coupon.
    */
   readonly coupon_code = signal('');
+  /** QUI-1492: el premio en uso. Viaja como cupón: por eso no se junta con otro. */
+  readonly loyalty_reward = signal<AppliedLoyaltyReward | null>(null);
 
   readonly etaPreview = signal<{
     readyAt: string;
@@ -1150,6 +1158,8 @@ export class CheckoutComponent implements OnInit {
       const items = this.cart()?.items ?? [];
       untracked(() => {
         if (this.coupon_preview_timer) clearTimeout(this.coupon_preview_timer);
+        // Una respuesta del código o del carrito anterior no cambia el total.
+        this.coupon_preview_request?.unsubscribe();
         if (code.length < 3 || items.length === 0) {
           this.couponPreviewAmount.set(0);
           this.couponPreviewLoading.set(false);
@@ -1166,8 +1176,11 @@ export class CheckoutComponent implements OnInit {
         this.coupon_preview_timer = setTimeout(() => {
           if (this.coupon_code().trim().toUpperCase() !== code) return;
           this.couponPreviewLoading.set(true);
-          this.checkout_service
-            .previewCouponDiscount({ coupon_code: code, items: payloadItems })
+          this.coupon_preview_request = this.checkout_service
+            .previewCouponDiscount(
+              { coupon_code: code, items: payloadItems },
+              this.loyalty_reward()?.card_token,
+            )
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe({
               next: (res) => {
@@ -1180,7 +1193,8 @@ export class CheckoutComponent implements OnInit {
                   this.couponPreviewAmount.set(0);
                   const reasonCode = res?.data?.reason;
                   this.couponPreviewReason.set(
-                    (reasonCode && ERROR_MESSAGES[reasonCode]) ||
+                    rewardErrorText(reasonCode) ||
+                      (reasonCode && ERROR_MESSAGES[reasonCode]) ||
                       'Este cupón no aplica a tu compra.',
                   );
                 }
@@ -2705,6 +2719,7 @@ export class CheckoutComponent implements OnInit {
   /** Motivo en español cuando el cupón no aplica (ver `ERROR_MESSAGES`). */
   readonly couponPreviewReason = signal<string | null>(null);
   private coupon_preview_timer: ReturnType<typeof setTimeout> | null = null;
+  private coupon_preview_request?: Subscription;
 
   readonly couponDiscount = computed(() => this.couponPreviewAmount());
 
@@ -4199,7 +4214,7 @@ export class CheckoutComponent implements OnInit {
     this.store_ui.setWhatsappOrderInFlight(true);
     this.error_message.set('');
     this.checkout_service
-      .whatsappCheckout(request)
+      .whatsappCheckout(request, this.loyalty_reward()?.card_token)
       .pipe(finalize(() => this.store_ui.setWhatsappOrderInFlight(false)))
       .subscribe({
         next: (response) => {
@@ -4223,7 +4238,7 @@ export class CheckoutComponent implements OnInit {
           if (changed) await this.requoteChangedShipping(err);
           this.is_submitting.set(false);
           if (changed) return;
-          const msg = extractApiErrorMessage(err);
+          const msg = this.orderErrorText(err);
           this.error_message.set(msg);
           this.toast.error(msg, 'No se pudo procesar tu pedido');
         },
@@ -5279,7 +5294,7 @@ export class CheckoutComponent implements OnInit {
       const cartLines = this.cart()?.items ?? [];
 
       this.checkout_service
-        .checkout(request, receiptFile, idempotencyKey)
+        .checkout(request, receiptFile, idempotencyKey, this.loyalty_reward()?.card_token)
         .subscribe({
           next: (response) => {
             if (response.success) {
@@ -5326,7 +5341,7 @@ export class CheckoutComponent implements OnInit {
                   },
                   error: (err) => {
                     this.wompiWidgetLoading.set(false);
-                    const msg = extractApiErrorMessage(err);
+                    const msg = this.orderErrorText(err);
                     this.error_message.set(msg);
                     this.toast.error(msg, 'Error al preparar pago');
                   },
@@ -5338,7 +5353,7 @@ export class CheckoutComponent implements OnInit {
             if (changed) await this.requoteChangedShipping(err);
             this.wompiWidgetLoading.set(false);
             if (changed) return;
-            const msg = extractApiErrorMessage(err);
+            const msg = this.orderErrorText(err);
             this.error_message.set(msg);
             this.toast.error(msg, 'Error al procesar el pedido');
           },
@@ -5348,7 +5363,7 @@ export class CheckoutComponent implements OnInit {
     }
 
     this.checkout_service
-      .checkout(request, receiptFile, idempotencyKey)
+      .checkout(request, receiptFile, idempotencyKey, this.loyalty_reward()?.card_token)
       .subscribe({
         next: (response) => {
           if (response.success) {
@@ -5366,7 +5381,7 @@ export class CheckoutComponent implements OnInit {
           if (changed) await this.requoteChangedShipping(err);
           this.is_submitting.set(false);
           if (changed) return;
-          const msg = extractApiErrorMessage(err);
+          const msg = this.orderErrorText(err);
           this.error_message.set(msg);
           this.toast.error(msg, 'Error al procesar el pedido');
         },
@@ -5561,7 +5576,7 @@ export class CheckoutComponent implements OnInit {
       shippingAddress.shipping_address,
     );
 
-    this.checkout_service.checkout(request, null, idempotencyKey).subscribe({
+    this.checkout_service.checkout(request, null, idempotencyKey, this.loyalty_reward()?.card_token).subscribe({
       next: (response) => {
         this.whatsapp_fallback_submitting.set(false);
         if (!response.success) return;
@@ -5591,7 +5606,7 @@ export class CheckoutComponent implements OnInit {
       },
       error: (err) => {
         this.whatsapp_fallback_submitting.set(false);
-        const msg = extractApiErrorMessage(err);
+        const msg = this.orderErrorText(err);
         this.toast.error(msg, 'Error al procesar el pedido');
       },
     });
@@ -5812,7 +5827,9 @@ export class CheckoutComponent implements OnInit {
     try {
       if (!this.addiOrder) {
         const { data } = await firstValueFrom(
-          this.checkout_service.checkout(request, null, this.newIdempotencyKey()),
+          this.checkout_service.checkout(
+            request, null, this.newIdempotencyKey(), this.loyalty_reward()?.card_token,
+          ),
         );
         this.orderPlaced = true;
         this.rememberGuestAfterOrder();
@@ -5900,8 +5917,18 @@ export class CheckoutComponent implements OnInit {
     this.cart_service.forgetGuestOrderAtAddi();
   }
 
+  /** El premio se le explica a quien compra; lo demás sigue igual. */
+  private orderErrorText(err: unknown): string {
+    return rewardErrorText(parseApiError(err).errorCode) ?? extractApiErrorMessage(err);
+  }
+
+  useLoyaltyReward(reward: AppliedLoyaltyReward | null): void {
+    this.loyalty_reward.set(reward);
+    this.coupon_code.set(reward?.coupon_code ?? '');
+  }
+
   private showPaymentError(err: unknown, title: string): void {
-    const message = extractApiErrorMessage(err);
+    const message = this.orderErrorText(err);
     this.error_message.set(message);
     this.toast.error(message, title);
   }
