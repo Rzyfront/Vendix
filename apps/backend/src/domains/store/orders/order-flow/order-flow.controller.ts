@@ -34,6 +34,7 @@ import {
   FastTrackOrderDto,
   ReactivateOrderDto,
   UpdateOrderItemNotesDto,
+  UpdateOrderNotesDto,
 } from './dto';
 import { ResolveRefundDto } from './dto/resolve-refund.dto';
 import { ResponseService } from '@common/responses/response.service';
@@ -356,6 +357,18 @@ export class OrderFlowController {
       order,
       'Order item delivered successfully',
     );
+  }
+
+  // QUI-1512 — nota general de la orden. Mismo permiso que la nota de un ítem.
+  @Patch('notes')
+  @Permissions('store:orders:order_flow:create')
+  @HttpCode(HttpStatus.OK)
+  async updateOrderNotes(
+    @Param('orderId', ParseIntPipe) orderId: number,
+    @Body() dto: UpdateOrderNotesDto,
+  ) {
+    const result = await this.orderFlowService.updateOrderNotes(orderId, dto.notes ?? null);
+    return this.responseService.success(result, 'Order notes updated successfully');
   }
 
   // Edita la nota de un ítem de CUALQUIER orden (POS, domicilio, ecommerce).

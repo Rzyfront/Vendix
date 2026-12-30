@@ -367,6 +367,7 @@ src/domains/store/kitchen-fire/addon-return.spec.ts
 src/domains/store/kitchen-fire/auto-delivery.util.spec.ts
 src/domains/store/kitchen-fire/kds-deliverable-types.spec.ts
 src/domains/store/kitchen-fire/kds-delivery.util.spec.ts
+src/domains/store/kitchen-fire/kitchen-detail-correction.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-hybrid-print.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-item-ready.spec.ts
 src/domains/store/kitchen-fire/kitchen-fire-kds-delivery.spec.ts

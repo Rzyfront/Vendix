@@ -8,3 +8,4 @@ export * from './cancel-payment.dto';
 export * from './fast-track-order.dto';
 export * from './reactivate-order.dto';
 export * from './update-order-item-notes.dto';
+export * from './update-order-notes.dto';
