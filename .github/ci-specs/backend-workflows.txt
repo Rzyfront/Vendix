@@ -229,6 +229,7 @@ src/domains/store/brands/brands.service.spec.ts
 src/domains/store/bulk-import/bulk-import.module.spec.ts
 src/domains/store/carrier/carrier-delivery.service.assigned-route.spec.ts
 src/domains/store/carrier/carrier-delivery.service.card-terminal.spec.ts
+src/domains/store/cash-registers/cash-registers.service.spec.ts
 src/domains/store/cash-registers/sessions/cash-session-reversals.util.spec.ts
 src/domains/store/cash-registers/sessions/session-reversals.service.spec.ts
 src/domains/store/cash-registers/sessions/sessions.controller.blind-close.spec.ts

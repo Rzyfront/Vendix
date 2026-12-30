@@ -50,6 +50,7 @@ import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { LocationsService } from '../inventory/services/locations.service';
 import { InventoryLocation } from '../inventory/interfaces';
 import { extractApiErrorMessage } from '../../../../core/utils/api-error-handler';
+import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { StoreSettingsFacade } from '../../../../core/store/store-settings/store-settings.facade';
 import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
@@ -129,11 +130,14 @@ const SESSIONS_PAGE_SIZE = 50;
           <!-- Sticky search header -->
           <app-list-search-bar
             offset="header-tabs"
-            [title]="'Cajas Registradoras (' + filtered_registers().length + ')'"
+            [title]="(shows_inactive() ? 'Cajas Desactivadas (' : 'Cajas Registradoras (') + filtered_registers().length + ')'"
             placeholder="Buscar cajas..."
             [searchValue]="registers_search_term()"
             (termChange)="onRegistersSearchChange($event)"
-            [showOptions]="false"
+            [filters]="registers_filter_configs"
+            [filterValues]="registers_filter_values()"
+            (filterChange)="onRegistersFilterChange($event)"
+            (clearAllFilters)="onRegistersFilterChange({})"
           >
             <app-button
               variant="outline"
@@ -145,6 +149,12 @@ const SESSIONS_PAGE_SIZE = 50;
               <app-icon slot="icon" name="plus" [size]="18"></app-icon>
             </app-button>
           </app-list-search-bar>
+
+          @if (!is_loading_registers() && no_active_registers()) {
+            <p class="px-3 pt-3 text-sm text-text-secondary md:px-6" role="status">
+              No hay cajas activas. Activa una para poder abrir turno.
+            </p>
+          }
 
           <!-- Data View -->
           @if (!is_loading_registers() && filtered_registers().length > 0) {
@@ -186,6 +196,10 @@ const SESSIONS_PAGE_SIZE = 50;
               @if (registers_search_term()) {
                 <p class="text-sm text-text-secondary">
                   No se encontraron cajas con ese criterio
+                </p>
+              } @else if (shows_inactive()) {
+                <p class="text-sm text-text-secondary">
+                  No hay cajas desactivadas
                 </p>
               } @else {
                 <p class="text-sm text-text-secondary">
@@ -508,9 +522,36 @@ export class CashRegistersComponent {
     return { ...(date_from && { date_from }), ...(date_to && { date_to }) };
   });
 
+  readonly registers_filter_configs: FilterConfig[] = [
+    {
+      key: 'status',
+      label: 'Estado',
+      type: 'select',
+      defaultValue: 'active',
+      options: [
+        { value: 'active', label: 'Activas' },
+        { value: 'inactive', label: 'Desactivadas' },
+      ],
+    },
+  ];
+  private readonly wants_inactive = signal(false);
+  /** Hay cajas, pero todas están desactivadas. */
+  readonly no_active_registers = computed(
+    () => this.registers().length > 0 && this.active_registers_count() === 0,
+  );
+  /** Sin ninguna activa se muestran las desactivadas de una vez, sin filtrar. */
+  readonly shows_inactive = computed(
+    () => this.wants_inactive() || this.no_active_registers(),
+  );
+  readonly registers_filter_values = computed<FilterValues>(() => ({
+    status: this.shows_inactive() ? 'inactive' : 'active',
+  }));
+
   readonly filtered_registers = computed(() => {
     const term = this.registers_search_term().toLowerCase();
-    const data = this.registers();
+    const data = this.registers().filter(
+      (r) => r.is_active !== this.shows_inactive(),
+    );
     if (!term) return data;
     return data.filter(
       (r) =>
@@ -658,18 +699,18 @@ export class CashRegistersComponent {
         type: 'custom',
         colorMap: { true: '#22c55e', false: '#f59e0b' },
       },
-      transform: (value: boolean) => (value ? 'Activa' : 'Inactiva'),
+      transform: (value: boolean) => (value ? 'Activa' : 'Desactivada'),
     },
     {
       key: 'sessions',
       label: 'Sesión Activa',
       priority: 2,
-      transform: (value: CashRegisterSession[]) => {
+      transform: (value: CashRegisterSession[], item: CashRegister) => {
         if (value && value.length > 0) {
           const user = value[0].opened_by_user;
           return user ? `${user.first_name} ${user.last_name}` : 'En uso';
         }
-        return 'Libre';
+        return item.is_active ? 'Libre' : '-';
       },
     },
   ];
@@ -687,7 +728,7 @@ export class CashRegistersComponent {
       size: 'sm',
       colorMap: { true: '#22c55e', false: '#f59e0b' },
     },
-    badgeTransform: (val: boolean) => (val ? 'Activa' : 'Inactiva'),
+    badgeTransform: (val: boolean) => (val ? 'Activa' : 'Desactivada'),
     detailKeys: [
       {
         key: 'default_opening_amount',
@@ -700,12 +741,12 @@ export class CashRegistersComponent {
       {
         key: 'sessions',
         label: 'Sesión',
-        transform: (val: CashRegisterSession[]) => {
+        transform: (val: CashRegisterSession[], item: CashRegister) => {
           if (val && val.length > 0) {
             const user = val[0].opened_by_user;
             return user ? `En uso - ${user.first_name}` : 'En uso';
           }
-          return 'Libre';
+          return item.is_active ? 'Libre' : '-';
         },
       },
     ],
@@ -724,6 +765,14 @@ export class CashRegistersComponent {
       variant: 'danger',
       action: (row: CashRegister) => this.confirmDeactivateRegister(row),
       show: (row: CashRegister) => row.is_active,
+    },
+    {
+      label: 'Activar',
+      icon: 'power',
+      variant: 'success',
+      showLabel: true,
+      action: (row: CashRegister) => this.activateRegister(row),
+      show: (row: CashRegister) => !row.is_active,
     },
   ];
 
@@ -1039,6 +1088,10 @@ export class CashRegistersComponent {
     this.registers_search_term.set(term);
   }
 
+  onRegistersFilterChange(values: FilterValues): void {
+    this.wants_inactive.set(values['status'] === 'inactive');
+  }
+
   onSessionsSearchChange(term: string): void {
     this.sessions_search_term.set(term);
   }
@@ -1066,7 +1119,7 @@ export class CashRegistersComponent {
   loadRegisters(): void {
     this.is_loading_registers.set(true);
     this.cash_register_service
-      .getCashRegisters()
+      .getCashRegisters({ include_inactive: true })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (data) => {
@@ -1252,35 +1305,134 @@ export class CashRegistersComponent {
       },
       error: (err: any) => {
         this.is_saving_register.set(false);
+        const { errorCode, details } = parseApiError(err);
+        if (
+          !editing &&
+          errorCode === 'CASH_REGISTER_CODE_INACTIVE_001' &&
+          details?.register_id
+        ) {
+          this.offerActivation(details.register_id, details.register_name);
+          return;
+        }
         this.toast_service.error(extractApiErrorMessage(err));
       },
     });
   }
 
   confirmDeactivateRegister(register: CashRegister): void {
+    const open_session = register.sessions?.[0];
+    if (open_session) {
+      const user = open_session.opened_by_user;
+      this.offerSessionClose(
+        `La caja "${register.name}" tiene un turno abierto${user ? ` de ${user.first_name} ${user.last_name}` : ''}. Ciérralo antes de desactivarla.`,
+        open_session.id,
+      );
+      return;
+    }
+
+    const only_active =
+      register.is_active && this.active_registers_count() === 1;
     this.dialog_service
       .confirm({
-        title: 'Desactivar Caja',
-        message: `¿Estás seguro de desactivar la caja "${register.name}"? No podrá usarse hasta que sea reactivada.`,
+        title: only_active ? 'Desactivar la única caja activa' : 'Desactivar Caja',
+        message: only_active
+          ? `"${register.name}" es la única caja activa: nadie podrá abrir turno hasta que actives o crees otra. ¿Quieres desactivarla?`
+          : `¿Quieres desactivar la caja "${register.name}"? No podrá usarse hasta que la actives de nuevo; conserva su historial.`,
         confirmText: 'Desactivar',
         cancelText: 'Cancelar',
         confirmVariant: 'danger',
       })
       .then((confirmed) => {
-        if (confirmed) {
-          this.cash_register_service
-            .deleteRegister(register.id)
-            .pipe(takeUntilDestroyed(this.destroyRef))
-            .subscribe({
-              next: () => {
-                this.toast_service.success('Caja desactivada correctamente');
+        if (!confirmed) return;
+        this.cash_register_service
+          .deleteRegister(register.id)
+          .pipe(takeUntilDestroyed(this.destroyRef))
+          .subscribe({
+            next: () => {
+              this.toast_service.success(
+                'Caja desactivada. La encuentras con el filtro «Desactivadas».',
+              );
+              this.loadRegisters();
+            },
+            error: (err: unknown) => {
+              // Alguien abrió turno después de cargar la lista.
+              const { errorCode, details, userMessage } = parseApiError(err);
+              if (
+                errorCode === 'CASH_REGISTER_OPEN_SESSION_001' &&
+                details?.session_id
+              ) {
                 this.loadRegisters();
-              },
-              error: (err: any) => {
-                this.toast_service.error(extractApiErrorMessage(err));
-              },
-            });
-        }
+                this.offerSessionClose(userMessage, details.session_id);
+                return;
+              }
+              this.toast_service.error(extractApiErrorMessage(err));
+            },
+          });
+      });
+  }
+
+  activateRegister(register: { id: number; name: string }): void {
+    this.cash_register_service
+      .updateRegister(register.id, { is_active: true })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.toast_service.success(`Caja "${register.name}" activada`);
+          // Era la última desactivada: se vuelve a las activas.
+          if (!this.registers().some((r) => !r.is_active && r.id !== register.id)) {
+            this.wants_inactive.set(false);
+          }
+          this.loadRegisters();
+        },
+        error: (err: unknown) => {
+          this.toast_service.error(extractApiErrorMessage(err));
+        },
+      });
+  }
+
+  /** El código de la caja nueva es de una desactivada: se ofrece recuperarla. */
+  private offerActivation(id: number, name: string): void {
+    this.dialog_service
+      .confirm({
+        title: 'Ese código es de una caja desactivada',
+        message: `La caja "${name}" ya usa este código. Puedes activarla, con su historial y su bodega, o volver y escribir otro código.`,
+        confirmText: 'Activar caja',
+        cancelText: 'Volver',
+      })
+      .then((confirmed) => {
+        if (!confirmed) return;
+        this.closeRegisterModal();
+        this.activateRegister({ id, name });
+      });
+  }
+
+  /** Con turno abierto no se desactiva: avisa y ofrece ir a cerrarlo. */
+  private offerSessionClose(message: string, session_id: number): void {
+    this.dialog_service
+      .confirm({
+        title: 'La caja tiene un turno abierto',
+        message,
+        confirmText: 'Ir a cerrarlo',
+        cancelText: 'Cancelar',
+      })
+      .then((confirmed) => {
+        if (!confirmed) return;
+        this.cash_register_service
+          .getSessionDetail(session_id)
+          .pipe(takeUntilDestroyed(this.destroyRef))
+          .subscribe({
+            next: (session) => {
+              if (session.status === 'open') {
+                this.onCloseSession(session);
+                return;
+              }
+              this.toast_service.info('Ese turno ya se cerró.');
+              this.loadRegisters();
+            },
+            error: (err: unknown) => {
+              this.toast_service.error(extractApiErrorMessage(err));
+            },
+          });
       });
   }
 
@@ -1327,6 +1479,7 @@ export class CashRegistersComponent {
   onSessionClosed(): void {
     this.session_to_close.set(null);
     this.loadSessions();
+    this.loadRegisters();
   }
 
   // ========== HELPERS ==========
