@@ -3406,7 +3406,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
           expect(card.options[0].value).toBe('included:100.00:200.00');
         }
         const split = await saySo(store, await createRun(store, [other(documents_(), 'A-2', 60), other(documents_(), 'B-2', 40)]), target_key);
-        for (const card of split) expect(card.options[0]).toMatchObject({ value: 'included:100.00:100.00', description: expect.stringContaining('Coinciden entre todas las hojas') });
+        for (const card of split) expect(card.options[0]).toMatchObject({ value: 'included:100.00:100.00', description: expect.stringContaining('Coinciden en total entre todas las hojas') });
         expect([await booked(store, prefix), await loaded()]).toEqual([100 * sign, 2]);
       });
 

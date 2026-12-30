@@ -794,7 +794,7 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       expect(results[0]).toMatchObject(why === null ? { status: 'created' } : { status: 'error', error: { code: seen.subject === 'run' ? 'IMPORT_ROW_INVALID' : 'opening_unanswered', message: expect.stringContaining(why) } });
       // A row without a value changes no books: it loads whatever the balance is (u5-61).
       const free = `SKU-${uid()}`;
-      await w.product({ sku: free });
+      await w.product({ sku: free, cost_price: 0 });
       expect((await w.load('initial_stock', [{ sku: free, quantity: 3 }])).results[0]).toMatchObject({ status: 'created' });
       // Trying the balance again would bring nothing else.
       if (recorded) return expect(results[0].error?.message).toContain('Si es inventario nuevo, usa «Corregir ahora» y responde «No»');
