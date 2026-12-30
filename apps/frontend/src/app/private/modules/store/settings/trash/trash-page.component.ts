@@ -31,7 +31,7 @@ import {
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import { TrashConfirmModalComponent } from './trash-confirm-modal.component';
-import { TrashApi, type TrashItem, type TrashPage } from './trash.api';
+import { TrashApi, type TrashItem, type TrashPage, type EmptyTrashResult } from './trash.api';
 
 const PAGE_LIMIT = 20;
 /**
@@ -326,7 +326,7 @@ export class TrashPageComponent {
         let next: string | null = null;
         kept = 0;
         do {
-          const part = await firstValueFrom(this.api.empty(next));
+          const part: EmptyTrashResult = await firstValueFrom(this.api.empty(next));
           deleted += part.deleted;
           kept += part.kept;
           next = part.next;
