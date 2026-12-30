@@ -467,9 +467,28 @@ describe('ImportCascadeService · contexto como pista y varias entidades (D11)',
     const choices = Object.keys(h.bodies()[0].questions.target.criteria);
     expect(choices.filter((c) => c.endsWith('locations'))).toEqual(['unsupported:locations']);
     expect(choices).toEqual(
-      expect.arrayContaining(['deferred:inventory_batches', 'deferred:wallets_opening', 'deferred:layaway_opening', 'deferred:bookings_opening', 'unsupported:other']),
+      expect.arrayContaining(['inventory_adjustments', 'deferred:wallets_opening', 'deferred:layaway_opening', 'deferred:bookings_opening', 'unsupported:other']),
     );
     expect(choices.length).toBeLessThanOrEqual(99);
+  });
+
+  it('las existencias con lote no se ofrecen como «aún no se importa aquí»: son inventario inicial (u6-08)', async () => {
+    const h = harness({ respond: oddResponder, deferredKinds: IMPORT_DEFERRED_KINDS });
+    await h.service.classify({ ...RUN, tables: [sheet('s1', ODD_PRODUCTS)] });
+    const choices = Object.keys(h.bodies()[0].questions.target.criteria);
+    expect(choices.filter((c) => c.includes('inventory_batches'))).toEqual([]);
+    expect(choices).toContain('inventory_adjustments');
+  });
+
+  it('una tabla que alguien dejó en «Lotes y vencimientos» antes de u6-08 vuelve a inventario inicial', async () => {
+    const rows = [['Código', 'Cantidad', 'Lote', 'Vencimiento'], ['A1', '30', 'L1', '2027-05-01'], ['A1', '20', 'L2', '2027-08-01']];
+    const h = harness({ deferredKinds: IMPORT_DEFERRED_KINDS });
+    const table = sheet('s1', rows);
+    const { tables } = await h.service.classify({
+      ...RUN, ai_disabled: true, tables: [table], person_targets: { [cascadeTableRef(table.source_id, table.table_key)]: 'deferred:inventory_batches' },
+    });
+    expect(tables[0].target.key).toBe('inventory_adjustments');
+    expect(tables[0].status).not.toBe('deferred');
   });
 });
 

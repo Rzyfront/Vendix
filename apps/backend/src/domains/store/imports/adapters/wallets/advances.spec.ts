@@ -37,6 +37,45 @@ describe('u6-09 · tarjeta de anticipos', () => {
     expect(card.options[0].description).toContain('Mapeo de cuentas');
   });
 
+  it('u6-39 · los planes que empezaron después del corte: la tarjeta compara solo lo que entraría y dice cuánto queda fuera', () => {
+    const late: AdvancesPart = { ...part('layaway', 170_000), included: D(120_000), late: D(50_000) };
+    const card = ask([late], 120_000);
+    // The table under the question adds up with what is recommended.
+    expect([card.suggested, card.details.layaway, card.details.total, card.details.difference, card.details.layaway_left_out]).toEqual(['layaway', 120_000, 120_000, 0, 50_000]);
+    expect(card.details.message).toContain('$170.000 en planes separe');
+    expect(card.options.find((o) => o.value === 'layaway')!.description).toContain('No se cargan $50.000');
+    expect(card.options.find((o) => o.value === 'none')!.description).toContain('$290.000');
+    // Nothing would load with «Sí»: it is not offered.
+    expect(ask([{ ...late, included: D(0), late: D(170_000) }], 120_000).options.map((o) => o.value)).toEqual(['none']);
+    expect(ask([part('layaway', 170_000)], 120_000).details.layaway_left_out).toBe(0);
+  });
+
+  it.each([[0], [-30_000], [120_000]])('u6-39 · solo se ofrece «No» (balance %d): la tabla suma todo lo que entra, también lo posterior al corte', (net) => {
+    const late = net > 0 ? 170_000 : 50_000;
+    const card = ask([{ ...part('layaway', 170_000), included: D(170_000 - late), late: D(late) }], net);
+    expect(values(card)).toEqual(['none']);
+    expect(card.details).toMatchObject({ layaway: 170_000, total: 170_000, difference: net - 170_000, layaway_left_out: 0 });
+    // One unit for two plans: there is no «Sí» to speak of.
+    expect(ask([{ ...part('layaway', 50_000), included: D(30_000), late: D(50_000) }], 0).details.message).not.toContain('con «Sí»');
+  });
+
+  it('u6-39 · «solo los saldos a favor» dice que los planes posteriores al corte también entran con asiento', () => {
+    const card = ask([part('wallets', 60_000), { ...part('layaway', 170_000), included: D(120_000), late: D(50_000) }], 60_000);
+    const says = (value: string) => card.options.find((o) => o.value === value)!.description;
+    expect(says('wallets')).toContain('Los planes separe entran con su asiento, también los que empezaron después del corte ($50.000)');
+    expect(says('both')).not.toContain('Los planes separe entran con su asiento');
+    expect(ask(both, 50_000).options[1].description).not.toContain('después del corte');
+  });
+
+  // One unit: the plan of after the cut-off takes it, and without that plan another one loads.
+  it.each([[30_000], [120_000]])('u6-39 · el plan posterior al corte ($50.000) le quita la unidad a otro de $%d: dice los dos valores', (other) => {
+    const card = ask([{ ...part('layaway', 50_000), included: D(other), late: D(50_000) }], other);
+    expect([card.suggested, card.details.layaway, card.details.difference, card.details.layaway_left_out]).toEqual(['layaway', other, 0, 50_000]);
+    expect(card.options[0].description).toContain('No se cargan $50.000');
+    expect(card.details.message).toContain(`con «Sí» entran $${other / 1000}.000 de otros planes separe`);
+    expect(card.options.find((o) => o.value === 'none')!.description).toContain(`$${(other + 50_000) / 1000}.000`);
+  });
+
   it('dos opciones que coinciden a la vez: ninguna recomendada', () => {
     expect(ask([part('wallets', 60), part('layaway', 60)], 60).suggested).toBeNull();
   });

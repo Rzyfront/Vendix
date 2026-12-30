@@ -102,14 +102,82 @@ describeDestructiveE2E('u6-10 · planes separe en la revisión real (Postgres)',
     expect(cards.map((c: any) => c.kind)).toEqual(asked);
   });
 
+  it('u6-39 · producto nuevo con Cantidad 3 y un conteo de 5 en el mismo archivo: hay 5, no 5 y otros 3', async () => {
+    const store = await booked();
+    const juan = await w.customer(store);
+    const sku = `TV-${w.uid()}`;
+    const run = await w.preview(store, [
+      { target: 'products', rows: [{ name: `Televisor ${sku}`, sku, base_price: 300_000, cost_price: 100_000, stock_quantity: 3 }] },
+      { target: 'inventory_adjustments', movement: 'stock_count', rows: [{ sku, quantity: 5 }] },
+      plans({ plan_number: 'S-1', party_tax_id: juan.document_number, product_sku: sku, quantity: 5 }, { plan_number: 'S-2', party_tax_id: juan.document_number, product_sku: sku, quantity: 3 }),
+    ]);
+    const table = await w.db().import_tables.findFirstOrThrow({ where: { run_id: run.id, target_key: 'products' } });
+    await w.db().import_tables.update({ where: { id: table.id }, data: { column_map: table.column_map.map((c: any) => (c.field === 'stock_quantity' ? { ...c, movement: 'initial_stock' } : c)) } });
+    const counts = await w.db().import_tables.findFirstOrThrow({ where: { run_id: run.id, target_key: 'inventory_adjustments' } });
+    await w.answer(store, run, 'column_movement', 'initial_stock');
+    // As the target reads the staging, whatever the count sheet still asks.
+    await w.db().import_staging_rows.updateMany({ where: { table_id: counts.id }, data: { action: 'update', status: 'valid', errors: [], data: { sku, quantity: 5 } } });
+    const plansTable = await w.db().import_tables.findFirstOrThrow({ where: { run_id: run.id, target_key: 'layaway_opening' } });
+    const cards = await w.inStore(store, () => (w.registry.require('layaway_opening') as any).decisionCards({ table_id: String(plansTable.id), decisions: {}, pass: new Map() }));
+    const short = (cards as any[]).filter((c) => c.kind === 'layaway_stock');
+    expect(short.map((c) => c.details.count)).toEqual([1]);
+    expect(short[0].message).toContain('aparta 3 de');
+    expect(short[0].message).toContain('hay 0 en una bodega de venta');
+  });
+
+  it('u6-39 · producto nuevo con Cantidad 3 y sus lotes de 2 y 1 en el mismo archivo: hay 3, no 6', async () => {
+    const store = await booked();
+    const juan = await w.customer(store);
+    const sku = `TV-${w.uid()}`;
+    const { code: location } = await w.db().inventory_locations.findFirstOrThrow({ where: { store_id: store.store_id } });
+    const run = await w.preview(store, [
+      { target: 'products', rows: [{ name: `Televisor ${sku}`, sku, base_price: 300_000, cost_price: 100_000, stock_quantity: 3 }] },
+      { target: 'inventory_batches', movement: 'initial_stock', rows: [{ sku, batch: 'L1', location, quantity: 2, unit_cost: 100_000 }, { sku, batch: 'L2', location, quantity: 1, unit_cost: 100_000 }] },
+      plans({ plan_number: 'S-1', party_tax_id: juan.document_number, product_sku: sku, quantity: 4 }),
+    ]);
+    const table = await w.db().import_tables.findFirstOrThrow({ where: { run_id: run.id, target_key: 'products' } });
+    await w.db().import_tables.update({ where: { id: table.id }, data: { column_map: table.column_map.map((c: any) => (c.field === 'stock_quantity' ? { ...c, movement: 'initial_stock' } : c)) } });
+    await w.answer(store, run, 'column_movement', 'initial_stock');
+    expect((await w.rows(run)).map((row) => row.action).slice(0, 3)).toEqual(['create', 'create', 'create']);
+    const plansTable = await w.db().import_tables.findFirstOrThrow({ where: { run_id: run.id, target_key: 'layaway_opening' } });
+    const cards = await w.inStore(store, () => (w.registry.require('layaway_opening') as any).decisionCards({ table_id: String(plansTable.id), decisions: {}, pass: new Map() }));
+    const short = (cards as any[]).filter((c) => c.kind === 'layaway_stock');
+    expect(short.map((c) => c.details.count)).toEqual([1]);
+    expect(short[0].message).toContain('aparta 4 de');
+    expect(short[0].message).toContain('hay 3 en una bodega de venta');
+  });
+
+  it('u6-39 · dos hojas de planes: la segunda ve lo que deja la primera con la respuesta de los anticipos', async () => {
+    const store = await booked();
+    const juan = await w.customer(store);
+    const tv = await w.product(store, { track_inventory: true });
+    const { id: location_id } = await w.db().inventory_locations.findFirstOrThrow({ where: { store_id: store.store_id } });
+    await w.db().stock_levels.create({ data: { product_id: tv.id, location_id, quantity_on_hand: 1, quantity_available: 1, quantity_reserved: 0 } });
+    const of = (plan_number: string, more: WorldSheet['rows'][number] = {}) => plans({ plan_number, party_tax_id: juan.document_number, product_sku: tv.sku, ...more });
+    const run = await w.preview(store, [
+      { target: 'opening_balances', movement: 'opening_balance', date: CUTOFF, rows: [{ account_code: '110505', debit: 120_000 }, { account_code: store.code, credit: 120_000 }] },
+      of('S-1', { start_date: '05/01/2027' }),
+      of('S-2'),
+    ]);
+    const open = async (): Promise<string[]> => (await w.db().import_decisions.findMany({ where: { run_id: run.id, status: 'open', kind: 'layaway_stock' } })).map((d: any) => d.kind);
+    // Not answered yet, both would load and there is one unit.
+    expect((await open()).length).toBe(1);
+    await w.answer(store, run, ADVANCES_KIND, 'layaway');
+    expect(await open()).toEqual([]);
+    expect(await w.load(store, run)).toMatchObject({ status: 'completed', counters: { errors: 0 } });
+    expect((await plansOf(store)).map((p: any) => p.internal_notes.split('\n')[0])).toEqual(['Número original: S-2']);
+  });
+
   describe('el inventario que aparta un plan del mismo archivo', () => {
-    async function loaded() {
+    /** `known`: the store already had the product, so nothing else of the file ties its stock to the plan. */
+    async function loaded(known = false) {
       const store = await booked();
       const juan = await w.customer(store);
       const sku = `TV-${w.uid()}`;
+      if (known) await w.product(store, { sku, track_inventory: true, cost_price: 100_000 });
       const run = await w.preview(store, [
-        { target: 'products', rows: [{ name: `Televisor ${sku}`, sku, base_price: 300_000, cost_price: 100_000 }] },
-        { target: 'inventory_adjustments', movement: 'initial_stock', rows: [{ sku, quantity: 1, unit_cost: 100_000 }] },
+        ...(known ? [] : [{ target: 'products' as const, rows: [{ name: `Televisor ${sku}`, sku, base_price: 300_000, cost_price: 100_000 }] }]),
+        { target: 'inventory_adjustments', movement: known ? 'stock_count' : 'initial_stock', rows: [{ sku, quantity: 1, unit_cost: 100_000 }] },
         plans({ party_tax_id: juan.document_number, product_sku: sku }),
       ]);
       expect(await w.load(store, run)).toMatchObject({ status: 'completed', counters: { errors: 0 } });
@@ -136,17 +204,28 @@ describeDestructiveE2E('u6-10 · planes separe en la revisión real (Postgres)',
       expect(await now()).toEqual([1, 1, 'active']);
     });
 
-    it.each([
+    it.each(([
       ['tiene un abono', async (store: WorldStore, plan: any) => {
         const { layaways } = (w.registry.require('layaway_opening') as any).deps;
         await w.inStore(store, () => layaways.makePayment(plan.id, { amount: 10_000 }));
       }],
       ['tiene su mes cerrado', (store: WorldStore) => w.db().fiscal_periods.updateMany({ where: { organization_id: store.organization_id }, data: { status: 'closed' } })],
-    ])('si el plan no se puede deshacer porque %s, su inventario tampoco sale', async (_what, hold) => {
-      const { store, run, plan, now } = await loaded();
+      ['su asiento está conciliado', async (store: WorldStore, plan: any) => {
+        const { id: accounting_entry_id } = await w.db().accounting_entries.findFirstOrThrow({ where: { organization_id: store.organization_id, source_type: 'import_opening_layaway', source_id: plan.id } });
+        const bank = await w.db().bank_accounts.create({ data: { organization_id: store.organization_id, store_id: store.store_id, name: 'Banco', bank_name: 'Banco', account_number: w.digits() } });
+        const { id: reconciliation_id } = await w.db().bank_reconciliations.create({ data: { bank_account_id: bank.id, period_start: new Date('2026-12-01'), period_end: new Date('2026-12-31'), opening_balance: 0, statement_balance: 0 } });
+        await w.db().bank_reconciliation_adjustments.create({ data: { reconciliation_id, concept: 'comision', status: 'approved', amount: 1, accounting_entry_id } });
+      }],
+    ] as [string, (store: WorldStore, plan: any) => Promise<unknown>][]).flatMap(([what, hold]) => [false, true].map((known) => [what, known ? 'que ya existía' : 'del mismo archivo', known, hold] as const)))('si el plan no se puede deshacer porque %s, el inventario de su producto %s tampoco sale, y la vista previa lo anuncia igual', async (_what, _where, known, hold) => {
+      const { store, run, plan, now } = await loaded(known);
       await hold(store, plan);
+      const { preview } = await w.undoPreview(store, run);
       await w.undo(store, run).catch(() => undefined);
       expect(await now()).toEqual([1, 1, 'active']);
+      const items = await w.items(run);
+      expect(preview.to_revert).toBe(items.filter((i) => i.revert_status === 'reverted').length);
+      expect(preview.blocked_total).toBe(items.filter((i) => i.revert_status === 'blocked').length);
+      expect(items.filter((i) => ['inventory_adjustments', 'layaway_opening'].includes(i.entity)).map((i) => i.revert_status)).toEqual(['blocked', 'blocked']);
     });
   });
 

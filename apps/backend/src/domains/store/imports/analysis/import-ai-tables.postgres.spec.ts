@@ -970,15 +970,17 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       expect((await tablesOf(run)).filter((t) => t.status !== 'skipped').map((t) => t.target_key)).toEqual(Array(4).fill('purchase_orders'));
     });
 
-    /** «Volver a leer» one page, until the import is back. */
-    const reread = async (store: SpecStore, run: Row, n: number) => {
+    /** «Volver a leer» those pages: the job is queued, nobody has read yet. */
+    const askAgain = async (store: SpecStore, run: Row, ...pages: number[]): Promise<Row> => {
       const [source] = await db().import_sources.findMany({ where: { run_id: run.id } });
       const { revision } = await runOf(run);
       await inStore(store, () =>
-        app.get(PageRereadService).reread(run.public_id, { revision, confirm_replace: true, pages: [{ source_id: source.id, n }] } as never),
+        app.get(PageRereadService).reread(run.public_id, { revision, confirm_replace: true, pages: pages.map((n) => ({ source_id: source.id, n })) } as never),
       );
-      await finish(lastJob(IMPORT_ANALYZE_AI_QUEUE));
+      return lastJob(IMPORT_ANALYZE_AI_QUEUE);
     };
+    /** «Volver a leer» one page, until the import is back. */
+    const reread = async (store: SpecStore, run: Row, n: number) => finish(await askAgain(store, run, n));
 
     it('dejar por fuera TODA una factura sin módulo retira su pregunta: la otra se responde y se puede cargar; si vuelve a tener filas, pregunta una vez; dos tiendas (u5-43)', async () => {
       printed = (page) => ({ headers: UNCLEAR, header: invoice(page <= 2 ? 'FE-100' : 'FE-200') });
@@ -1178,6 +1180,161 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       }
       expect(await cards(run, 'document_total')).toHaveLength(0);
       expect((await runOf(run)).status).toBe('ready');
+      expect(await everything(b)).toBe(before);
+    });
+
+    /**
+     * u5-59 · Como dueño que deja por fuera una página de la factura de su
+     * proveedor, quiero que el total que trae otra página quede en una que sí
+     * se carga, para que Revisar lo compare y no se pierda.
+     *
+     * Pasos: Compras → Importar → la factura de 3 páginas → «Leer con IA» →
+     * Revisar → «Excluir página» 2 → «Volver a leer» la 3.
+     */
+    describe('el total de una factura con una página por fuera (u5-59)', () => {
+      const TOTAL: [string, string] = ['Total', '4.000'];
+      const totalOnly: Printed = { headers: [], no_table: true, header: [TOTAL] };
+      const pages = (third: Printed) => (page: number): Printed => (page === 3 ? third : { headers: LINES, header: invoice('FE-100') });
+      /** Tables with the printed total, by key. */
+      const totalsIn = async (run: Row): Promise<string[]> =>
+        (await tablesOf(run)).flatMap((t) => {
+          const pairs = Array.isArray(t.document_header) ? t.document_header : (t.document_header?.detected ?? t.document_header?.fields ?? []);
+          return (pairs as Row[]).filter((p) => p.key === 'Total').map(() => t.table_key);
+        });
+      const leaveOut = async (run: Row, page: number) => {
+        const [source] = await db().import_sources.findMany({ where: { run_id: run.id } });
+        await edit(a, run, (s, revision) => s.excludePages(run.public_id, source.id, { revision, pages: [page] }));
+        return source.id as number;
+      };
+      const TWO_LINES = { balanced: true, printed: 4000, lines: 4000, line_count: 2 };
+
+      it.each([
+        ['no traía nada', { headers: [], no_table: true } as Printed],
+        ['ya había traído el total', totalOnly],
+      ])('la página 3 %s: vuelta a leer con solo el total, queda en la 1, que sí carga; al incluir otra vez la 2 sigue en una sola; dos tiendas', async (_what, third) => {
+        printed = pages(third);
+        await imported(b, { 'factura.pdf': scanned(3) }, 'purchase_orders');
+        const before = await everything(b);
+        const run = await imported(a, { 'factura.pdf': scanned(3) }, 'purchase_orders');
+        const sourceId = await leaveOut(run, 2);
+
+        printed = pages(totalOnly);
+        await reread(a, run, 3);
+
+        expect(await totalsIn(run)).toEqual(['ai-p1']);
+        expect((await table(run, 'ai-p1')).document_header.check.total).toMatchObject(TWO_LINES);
+        expect(await cards(run, 'document_total')).toHaveLength(0);
+        // Read once more: the same total, once.
+        await reread(a, run, 3);
+        expect(await totalsIn(run)).toEqual(['ai-p1']);
+
+        // The page 2 is in again: its mark goes, so the reader does get it.
+        const { ai_batches } = await db().import_sources.findUniqueOrThrow({ where: { id: sourceId } });
+        await db().import_sources.update({ where: { id: sourceId }, data: { ai_batches: ai_batches.filter((x: Row) => x.status !== 'excluded') } });
+        await reread(a, run, 2);
+        const live = (await tablesOf(run)).filter((t) => t.status !== 'skipped');
+        expect(live.map((t) => t.row_count)).toEqual([2, 2]);
+        expect(await totalsIn(run)).toEqual(['ai-p1']);
+        for (const t of live) expect(t.document_header.check.total).toMatchObject({ printed: 4000, lines: 8000, line_count: 4 });
+        expect(await everything(b)).toBe(before);
+      });
+    });
+
+    /**
+     * u5-59 · Como dueño que vuelve a leer varias páginas y el servidor se
+     * reinicia a mitad, quiero que las que ya se leyeron queden en su módulo
+     * sin que me lo pregunten, y sin pagar dos veces por clasificarlas.
+     */
+    describe('una relectura cortada (u5-59)', () => {
+      const people: Printed = { headers: ['Nombres', 'Apellidos', 'Tipo de documento', 'Número de documento', 'Correo'], rows: () => [['Ana', 'Pérez', 'CC', '1020304050', 'ana@correo.test']], kind: 'list' };
+      const invoiced = (page: number): Printed => ({ headers: LINES, header: invoice(`FE-${page}00`) });
+      /** Pages 1 and 2 left no table in the first reading; 3 has its module. */
+      const start = async (): Promise<{ run: Row; before: string; job: Row; cascade: jest.SpyInstance }> => {
+        printed = (page) => (page === 3 ? people : { headers: [], no_table: true });
+        await imported(b, { 'mixto.pdf': scanned(3) }, 'purchase_orders');
+        const before = await everything(b);
+        const run = await imported(a, { 'mixto.pdf': scanned(3) }, 'purchase_orders');
+        expect((await tablesOf(run)).map((t) => t.table_key)).toEqual(['ai-p3']);
+        for (const card of await cards(run)) await answer(a, run, card, 'customers');
+        const cascade = jest.spyOn(app.get(ImportCascadeService), 'run');
+        printed = (page) => (page === 3 ? people : invoiced(page));
+        return { run, before, job: await askAgain(a, run, 1, 2, 3), cascade };
+      };
+      const expectDone = async (run: Row, before: string, cascade: jest.SpyInstance) => {
+        expect(cascade.mock.calls.map(([input]) => input.tables.map((t: Row) => t.table_key))).toEqual([['ai-p1'], ['ai-p2']]);
+        for (const key of ['ai-p1', 'ai-p2']) expect(await table(run, key)).toMatchObject({ target_key: 'purchase_orders', row_count: 2 });
+        const mine = new Set(await Promise.all(['ai-p1', 'ai-p2'].map(async (key) => String((await table(run, key)).id))));
+        expect((await cards(run)).filter((c) => mine.has(String(c.table_id)))).toEqual([]);
+        await expectValidated(run);
+        const [source] = await db().import_sources.findMany({ where: { run_id: run.id } });
+        // Nothing of the reread is left in its batches.
+        expect(source.ai_batches.flatMap((x: Row) => Object.keys(x)).filter((k: string) => ['to_classify', 'staged_from', 'asked'].includes(k))).toEqual([]);
+        expect(await everything(b)).toBe(before);
+      };
+
+      it('después de guardar un lote: al seguir, sus páginas se clasifican una sola vez y no preguntan; dos tiendas', async () => {
+        const { run, before, job, cascade } = await start();
+        let dead!: () => void;
+        const died = new Promise<void>((resolve) => (dead = resolve));
+        let calls = 0;
+        const reading = jest.spyOn(app.get(AiExtractionService) as any, 'extractWithUsage').mockImplementation(((o: Row) => {
+          if (++calls === 1) return extract(o);
+          dead();
+          return new Promise(() => undefined);
+        }) as never);
+        void slow(job).catch(() => undefined);
+        await died;
+        reading.mockRestore();
+        expect(cascade).not.toHaveBeenCalled();
+        expect((await tablesOf(run)).map((t) => t.table_key)).toEqual(expect.arrayContaining(['ai-p1', 'ai-p2']));
+
+        await finish(job);
+        await expectDone(run, before, cascade);
+      });
+
+      it('después de clasificar: al seguir no se clasifican otra vez; dos tiendas', async () => {
+        const { run, before, job, cascade } = await start();
+        const tables = app.get(ImportAiTablesService);
+        const classify = tables.classify.bind(tables);
+        let dead!: () => void;
+        const died = new Promise<void>((resolve) => (dead = resolve));
+        const classifying = jest.spyOn(tables, 'classify').mockImplementation(async (...args) => {
+          await classify(...args);
+          dead();
+          return new Promise(() => undefined);
+        });
+        void slow(job).catch(() => undefined);
+        await died;
+        classifying.mockRestore();
+        expect(cascade).toHaveBeenCalledTimes(2);
+
+        await finish(job);
+        await expectDone(run, before, cascade);
+      });
+    });
+
+    it('una página a medias que ya había pasado por la clasificación, escrita a mano, dejada por fuera y vuelta a leer: pregunta, sin clasificarla otra vez; dos tiendas (u5-59)', async () => {
+      printed = (page) => ({ headers: UNCLEAR, header: invoice(`FE-${page}00`) });
+      const cascade = jest.spyOn(app.get(ImportCascadeService), 'run').mockRejectedValue(new Error('sin clasificar'));
+      await imported(b, { 'facturas.pdf': scanned(2) });
+      const before = await everything(b);
+      const run = await imported(a, { 'facturas.pdf': scanned(2) });
+      expect(await cards(run)).toHaveLength(2);
+      // The page 1 still had a part to be read.
+      const [source] = await db().import_sources.findMany({ where: { run_id: run.id } });
+      await db().import_sources.update({ where: { id: source.id }, data: { pages_pending: [1] } });
+      // «Escribir a mano» takes its rows and its card; leaving that table out brings the page back.
+      const { table_id } = await edit(a, run, (s, revision) => s.createManualTable(run.public_id, { revision, target_key: 'purchase_orders', source_id: source.id, page: 1 } as never));
+      expect(await cards(run)).toHaveLength(1);
+      await edit(a, run, (s, revision) => s.moveTable(run.public_id, BigInt(table_id), { revision, target_key: null }));
+
+      cascade.mockClear();
+      await reread(a, run, 1);
+
+      expect(cascade).not.toHaveBeenCalled();
+      const live = (await tablesOf(run)).filter((t) => t.status !== 'skipped');
+      expect(live.map((t) => t.row_count)).toEqual([2, 2]);
+      expect((await cards(run)).map((c) => String(c.table_id)).sort()).toEqual(live.map((t) => String(t.id)).sort());
       expect(await everything(b)).toBe(before);
     });
 

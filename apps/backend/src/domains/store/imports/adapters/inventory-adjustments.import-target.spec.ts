@@ -167,6 +167,40 @@ describe('InventoryAdjustmentsImportTarget · contract', () => {
   });
 });
 
+describe('InventoryAdjustmentsImportTarget · un producto que se lleva en gramos (u5-60)', () => {
+  const target = new InventoryAdjustmentsImportTarget({} as never, {} as never, {} as never);
+  const g = { code: 'g', dimension: 'mass', factor_to_base: 1 };
+  const units = new Map([g, { code: 'kg', dimension: 'mass', factor_to_base: 1000 }].map((unit) => [unit.code, unit]));
+  const read = (quantity: string, movement: MovementKind, data: Record<string, unknown> = {}) => {
+    const row = { id: 1, data: { sku: 'QUESO', quantity, ...data } };
+    const columns = new Map([[1, [{ field: 'stock_quantity', header: 'Cantidad', text: quantity }]]]);
+    return (target as any).inStockUnit(row, movement, g, { columns, decimal: null, units });
+  };
+
+  it.each([
+    ['stock_count', '10', 10, 'Este producto lleva su inventario en g: la cantidad se lee como 10 g.'],
+    ['stock_count', '10 kg', 10_000, '10 kg entran como 10.000 g.'],
+    ['stock_adjustment', '-7,5 kg', -7_500, '-7,5 kg entran como -7.500 g.'],
+  ] as const)('%s con «%s» se lee como %s g y se dice', (movement, quantity, loaded, message) => {
+    const { parsed, issues, data } = read(quantity, movement);
+    expect(parsed.quantity).toBe(loaded);
+    expect(issues).toEqual([expect.objectContaining({ field: 'quantity', severity: 'warning', message })]);
+    expect(data.__stocked).toEqual({ unit: 'g', from: { quantity, unit_cost: undefined } });
+  });
+
+  it.each([['7,5', 'stock_unit_required'], ['10 caja', 'stock_unit_not_converted'], ['0,0005 kg', 'measure_not_exact']])('«%s» queda en error con su motivo', (quantity, code) => {
+    const { parsed, issues, data } = read(quantity, 'stock_count');
+    expect([parsed, data]).toEqual([undefined, undefined]);
+    expect(issues).toEqual([expect.objectContaining({ field: 'quantity', code, severity: 'error' })]);
+  });
+
+  it('el costo de un inventario inicial en kilos entra por gramo', () => {
+    const { parsed, data } = read('10 kg', 'initial_stock', { unit_cost: 21_000 });
+    expect(parsed).toMatchObject({ quantity: 10_000, unit_cost: 21 });
+    expect(data.__stocked.from).toEqual({ quantity: '10 kg', unit_cost: 21_000 });
+  });
+});
+
 // ─── Postgres (two stores) ───────────────────────────────────────────────────
 
 type Method = 'weighted_average' | 'fifo';
@@ -475,6 +509,22 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
     );
 
   // ── Load ───────────────────────────────────────────────────────────────────
+
+  it('un producto en gramos cuya fila no se leyó en gramos no se carga: su existencia queda igual (u5-60)', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const [gram] = await w.all<{ id: number }>(Prisma.sql`SELECT id FROM units_of_measure WHERE code = 'g' LIMIT 1`);
+      const uom = gram?.id ?? ((await h.insert('units_of_measure', { code: 'g', name: 'Gramo', dimension: 'mass', factor_to_base: 1, is_base: true, updated_at: new Date() })) as number);
+      const id = await w.product({ sku: 'QUESO-G', stock_uom_id: uom });
+      await w.stock(id, 12_375, 21);
+      const unread = await w.load('stock_count', [{ sku: 'QUESO-G', quantity: 10 }], { existing: true });
+      expect(unread.results[0]).toMatchObject({ status: 'error' });
+      expect((await stockOf(w, id)).quantity_on_hand).toBe(12_375);
+      const read = await w.load('stock_count', [{ sku: 'QUESO-G', quantity: 10_000, __stocked: { unit: 'g', from: { quantity: '10 kg' } } }], { existing: true });
+      expect(read.results[0]).toMatchObject({ status: 'created' });
+      expect((await stockOf(w, id)).quantity_on_hand).toBe(10_000);
+    });
+  });
 
   it('initial_stock: writes with the run mark and records adjustment, movement, layer, cost and emit_pending effects', async () => {
     await withTwoStores(async (h) => {

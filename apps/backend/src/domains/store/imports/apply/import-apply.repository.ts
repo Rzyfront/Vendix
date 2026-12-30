@@ -519,8 +519,7 @@ export class ImportApplyRepository {
   /**
    * Stores the group of each row (`group_key`). The ids go twice on purpose:
    * with old statistics Postgres crossed the whole sheet with each batch (39 s
-   * for 5.000 of 73.412 rows; 2,4 s with `= ANY`). Without that line 9 of the
-   * 87 cases of `import-split.service.spec` ran out of their 120 s; with it, none.
+   * for 5.000 of 73.412 rows; 2,4 s with `= ANY`).
    */
   async saveGroupKeys(
     db: ImportApplyDb,
@@ -959,8 +958,8 @@ export class ImportApplyRepository {
         SELECT o.row_id FROM owned o
         WHERE (SELECT count(*) FROM "inventory_transactions" t
             WHERE t."product_id" = o.product_id AND t."product_variant_id" IS NOT DISTINCT FROM o.variant_id AND t."created_at" >= o.since)
-          > (SELECT count(*) FROM "import_run_items" i JOIN "inventory_adjustments" j ON j."id" = i."entity_id"
-            WHERE i."run_id" = ${runId} AND ${tenantSql(store(storeId), 'i')} AND i."entity" = 'inventory_adjustments'
+          > (SELECT count(*) FROM "import_run_effects" f JOIN "inventory_adjustments" j ON j."id" = f."ref_id"
+            WHERE f."run_id" = ${runId} AND ${tenantSql(store(storeId), 'f')} AND f."kind" = 'inventory_adjustment'
               AND j."product_id" = o.product_id AND j."product_variant_id" IS NOT DISTINCT FROM o.variant_id AND j."created_at" >= o.since)`,
     );
     return new Set(found.map((row) => Number(row.row_id)));

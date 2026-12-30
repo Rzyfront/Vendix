@@ -206,7 +206,7 @@ type SoftDependency = ImportRevertPreview['soft_dependencies'][number];
 const PORTFOLIO: ReadonlySet<ImportRevertNode> = new Set(['receivables_opening', 'payables_opening']);
 /** What customers already gave: neither stock nor portfolio. */
 const ADVANCES: ReadonlySet<ImportRevertNode> = new Set(['wallets_opening', 'layaway_opening']);
-const STOCK: ReadonlySet<ImportRevertNode> = new Set(['inventory_adjustments', 'org_inventory_adjustments']);
+const STOCK: ReadonlySet<ImportRevertNode> = new Set(['inventory_adjustments', 'org_inventory_adjustments', 'inventory_batches']);
 
 /** One warning of D17 with its «Deshacer también» box: it never stops the undo. */
 export interface ImportRevertSoft {

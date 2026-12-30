@@ -1223,7 +1223,7 @@ export function importRevertNotices(
   }
   const named = (nodes: ReadonlySet<ImportRevertNode>) => {
     const portfolio = nodes.has('receivables_opening') || nodes.has('payables_opening');
-    const stock = nodes.has('inventory_adjustments') || nodes.has('org_inventory_adjustments');
+    const stock = nodes.has('inventory_adjustments') || nodes.has('org_inventory_adjustments') || nodes.has('inventory_batches');
     const wallets = nodes.has('wallets_opening');
     const plans = nodes.has('layaway_opening');
     const labels = [

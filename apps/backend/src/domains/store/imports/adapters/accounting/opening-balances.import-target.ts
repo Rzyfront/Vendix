@@ -625,7 +625,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     const stock = tables.filter((t) =>
       t.target_key === 'products'
         ? stockColumnMovement(t.column_map) === 'initial_stock'
-        : (t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock');
+        : (t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments' || t.target_key === 'inventory_batches') && t.movement === 'initial_stock');
     const portfolio = tables.filter((t) => t.target_key === 'receivables_opening' || t.target_key === 'payables_opening');
     const head = portfolio[0] ?? stock[0];
     if (!head) return { asked: {}, excluded: false, stock_tables: [] };
@@ -772,7 +772,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
           AND (p."store_id" = ${tenant.store_id} OR p."store_id" IS NULL) AND p."balance" > 0) AS payables`,
     );
     return {
-      stock: !!found?.stock || targets.has('inventory_adjustments') || targets.has('org_inventory_adjustments'),
+      stock: !!found?.stock || targets.has('inventory_adjustments') || targets.has('org_inventory_adjustments') || targets.has('inventory_batches'),
       receivables: !!found?.receivables || targets.has('receivables_opening'),
       payables: !!found?.payables || targets.has('payables_opening'),
     };

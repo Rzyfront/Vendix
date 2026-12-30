@@ -1663,7 +1663,8 @@ export class PosteriorActivityProbe {
    * Reservations: compensating an entry of `qty` must not leave the available
    * stock of the level below zero → `stock_moved_after`. When a layaway plan
    * holds it, the plan is named: a plan is never left without its reservation
-   * (u6-10). The ones this undo cancels first do not count.
+   * (u6-10). The ones this undo cancels first do not count; one whose entry
+   * cannot be reversed (closed month, reconciliation) is not among them.
    */
   async reservationsShort(
     items: readonly ImportRunItem[],
@@ -1671,6 +1672,7 @@ export class PosteriorActivityProbe {
   ): Promise<Found[]> {
     const targets = this.stockTargets(items, effects).filter((t) => t.qty > 0);
     if (targets.length === 0) return [];
+    const held = await this.heldLayaways();
     const rows = await raw<{ item_id: string; level_id: number; plan_id: number | null }>(
       this.tx,
       importScopedSql`
@@ -1678,6 +1680,7 @@ export class PosteriorActivityProbe {
           SELECT p."id" FROM "import_run_items" i JOIN "layaway_plans" p ON p."id" = i."entity_id" AND p."store_id" = i."store_id"
           WHERE i."run_id" = ${this.run.run_id} AND ${tenantSql(this.storeScope, 'i')} AND i."entity" = 'layaway_opening'
             AND i."id" = ANY(${this.going_item_ids.map(BigInt)}::bigint[]) AND i."revert_status" <> 'reverted'
+            AND i."id" <> ALL(${held.map(BigInt)}::bigint[])
             -- One with something paid stays, and so does its reservation.
             AND p."state"::text NOT IN ('completed', 'cancelled') AND p."paid_amount" = p."down_payment_amount"
             AND NOT EXISTS (SELECT 1 FROM "layaway_payments" y WHERE y."layaway_plan_id" = p."id")
@@ -1712,6 +1715,21 @@ export class PosteriorActivityProbe {
         ? { ref: { ref_table: 'stock_levels', ref_id: toId(r.level_id) } }
         : { ref: { ref_table: 'layaway_plans', ref_id: toId(r.plan_id) }, message_key: LAYAWAY_RESERVED_KEY }),
     }));
+  }
+
+  /** Layaway plans of this undo that stay because their opening entry cannot be reversed, with the rules of that entry. */
+  private async heldLayaways(): Promise<number[]> {
+    if (this.going_item_ids.length === 0) return [];
+    const found = await raw<{ id: string; entry_id: number }>(
+      this.tx,
+      importScopedSql`SELECT i."id"::text AS id, (i."receipt" ->> 'opening_entry_id')::int AS entry_id FROM "import_run_items" i
+        WHERE i."run_id" = ${this.run.run_id} AND ${tenantSql(this.storeScope, 'i')} AND i."entity" = 'layaway_opening'
+          AND i."id" = ANY(${this.going_item_ids.map(BigInt)}::bigint[]) AND i."revert_status" <> 'reverted'
+          AND i."receipt" ->> 'opening_entry_id' IS NOT NULL`,
+    );
+    return (await this.blockedEntries(found.map((f) => ({ item_id: Number(f.id), entry_id: toId(f.entry_id) }))))
+      .filter((f) => f.reason !== 'already_reverted')
+      .map((f) => f.item_id);
   }
 
   /**
@@ -1862,9 +1880,15 @@ export class PosteriorActivityProbe {
    * `period_closed` (same rules as `resolveVoidPlacement`, read only).
    */
   async postedEntries(items: readonly ImportRunItem[]): Promise<Found[]> {
-    const targets = this.probed(items).filter(
-      (item) => item.action === 'posted' && item.entity_id !== null,
+    return this.blockedEntries(
+      this.probed(items).flatMap((item) =>
+        item.action === 'posted' && item.entity_id !== null ? [{ item_id: item.id, entry_id: item.entity_id }] : [],
+      ),
     );
+  }
+
+  /** {@link postedEntries}, by the entry each item reverses. */
+  private async blockedEntries(targets: readonly { item_id: number; entry_id: number }[]): Promise<Found[]> {
     if (targets.length === 0) return [];
     const nowIso = this.now.toISOString();
     const rows = await raw<{
@@ -1903,16 +1927,16 @@ export class PosteriorActivityProbe {
             ORDER BY p."id" LIMIT 1) AS open_period_id
         FROM "accounting_entries" e
         JOIN "fiscal_periods" fp ON fp."id" = e."fiscal_period_id"
-        WHERE e."id" = ANY(${targets.map((t) => t.entity_id as number)}::int[])
+        WHERE e."id" = ANY(${targets.map((t) => t.entry_id)}::int[])
           AND ${tenantSql(this.orgScope, 'e')}`,
     );
     const byId = new Map(rows.map((r) => [toId(r.id), r]));
     const found: Found[] = [];
-    for (const item of targets) {
-      const entry = byId.get(item.entity_id as number);
+    for (const { item_id, entry_id } of targets) {
+      const entry = byId.get(entry_id);
       const block = (reason: RevertBlockReason, ref?: Found['ref']): void => {
         found.push({
-          item_id: item.id,
+          item_id,
           reason,
           ...(ref ? { ref } : {}),
           effect_kind: 'accounting_entry',

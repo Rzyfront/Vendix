@@ -71,7 +71,8 @@ export function rereadMarkOf(run: {
 /**
  * A reread batch while it is read (u5-29). Its calls (the two halves of a cut
  * page, a retry) share one `dedup_id`, so the call in the air is known by how
- * many were already recorded. Never in a closed batch.
+ * many were already recorded. Of all this, a closed batch only keeps
+ * `to_classify`, until the reread ends.
  */
 export interface ImportRereadBatch extends ImportAiBatch {
   /**
@@ -80,6 +81,12 @@ export interface ImportRereadBatch extends ImportAiBatch {
    * is in the air.
    */
   asked?: { before: number; estimate: number } | null;
+  /**
+   * Tables of a saved batch nobody has classified yet (u5-59): the same job,
+   * after being cut, classifies them. It leaves when the reread closes; the
+   * rescue does not read it, it asks where they go.
+   */
+  to_classify?: string[];
 }
 
 /** Batches of that reread nobody has closed yet. */

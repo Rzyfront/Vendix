@@ -17,7 +17,7 @@ import { advancesCards, advancesColumn, advancesWithoutEntry, type AdvancesBooks
  */
 
 /** What one target brings in this import, in the account its key resolves to. */
-export interface RunAdvances extends Pick<AdvancesPart, 'source' | 'account' | 'amount'> {
+export interface RunAdvances extends Pick<AdvancesPart, 'source' | 'account' | 'amount' | 'included' | 'late'> {
   cutoff: string;
   /** Stores that share the books; `null`: each one keeps its own. */
   shared: number | null;
@@ -76,6 +76,8 @@ export class AdvancesLedger {
           source,
           account,
           amount: own.filter((p) => p.source === source).reduce((sum, p) => sum.plus(p.amount), D(0)),
+          included: own.filter((p) => p.source === source).reduce((sum, p) => sum.plus(p.included ?? p.amount), D(0)),
+          late: own.filter((p) => p.source === source).reduce((sum, p) => sum.plus(p.late ?? 0), D(0)),
           already: (await advancesWithoutEntry(db, booksTenant(tenant, shared), asked)).amount,
           elsewhere: (await advancesWithoutEntry(db, booksTenant(tenant, shared), { ...asked, not_run_id: run_id })).amount,
         });

@@ -39,6 +39,7 @@ import { PrismaImportApplyTransactions, SystemImportApplyClock } from '../../app
 import { ImportApplyRepository } from '../../apply/import-apply.repository';
 import { ImportApplyRunner } from '../../apply/import-apply.runner';
 import type { ImportApplyJobData } from '../../apply/import-apply.types';
+import { IMPORT_LIMITS } from '../../contracts/import-decisions';
 import { useImportScope } from '../../contracts/testing/import-scope.testing';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { PrismaImportRevertInterruptedPages } from '../../revert/import-revert-interrupted';
@@ -642,6 +643,44 @@ describeDestructiveE2E('u6-10 · planes separe vigentes por el runner real (Post
     expect([(await plansOf(store)).length, await owed(store), await unitsOf(tv)]).toEqual([1, 120_000, [5, 1, 4]]);
   });
 
+  // ── u6-39 · ni de más ni de menos ────────────────────────────────────────
+
+  it('u6-39 · «2 · 150.000» en la primera cuota y vacío en la segunda: aparta 2; el cancelado, el entregado y lo que no se entiende no pasan callados', async () => {
+    const { store, juan, tv } = await ready();
+    const radio = await productOf(store);
+    const cuota = (n: number) => ({ installment_number: n, installment_amount: 90_000, installment_date: inDays(30 * n) });
+    const job = await createRun(store, [plans(
+      of(juan, tv, { plan_number: 'A', ...cuota(1), quantity: 2, unit_price: 150_000 }),
+      of(juan, tv, { plan_number: 'A', ...cuota(2) }),
+      of(juan, tv, { plan_number: 'B', status: 'Vigente' }),
+      of(juan, radio, { plan_number: 'B', status: 'Cancelado' }),
+      of(juan, radio, { plan_number: 'C', status: 'Pagado y entregado', paid: 300_000 }),
+      of(juan, radio, { plan_number: 'D', status: 'Devuelto', paid: 0 }),
+    )]);
+    const seen = await review(store, job, 'layaway_opening');
+    expect(seen.rows).toEqual([['create', []], ['create', []], ['create', []], ['skip', ['plan_line_cancelled']], ['skip', ['plan_ended']], ['create', ['status_unknown']]]);
+    await execute(store, job);
+    expect(await errorsOf(job)).toEqual([]);
+    const found = await plansOf(store);
+    expect(found.map((p) => p.layaway_items.map((i: any) => [i.product_id, i.quantity]))).toEqual([[[tv.id, 2]], [[tv.id, 1]], [[radio.id, 1]]]);
+    expect((await reservations(store, found[0].id)).map((r) => [r.quantity, r.status])).toEqual([[2, 'active']]);
+    expect([await unitsOf(tv), await unitsOf(radio), await owed(store)]).toEqual([[5, 3, 2], [5, 1, 4], 240_000]);
+  });
+
+  it('u6-39 · 1.000 planes en una hoja cargan en una transacción, lejos de su límite', async () => {
+    const store = await createStore();
+    const tv = await productOf(store, 1_000);
+    const customers = await Promise.all(Array.from({ length: 20 }, () => customerOf(store)));
+    const job = await createRun(store, [plans(...Array.from({ length: 1_000 }, (_, i) => of(customers[i % 20], tv)))]);
+    const clock = async (fn: () => Promise<unknown>) => { const from = Date.now(); await fn(); return Date.now() - from; };
+    const previewed = await clock(() => review(store, job, 'layaway_opening'));
+    const loaded = await clock(() => execute(store, job));
+    process.stdout.write(`\nu6-39 · 1.000 planes: vista previa ${previewed} ms, carga ${loaded} ms (límite de la transacción ${IMPORT_LIMITS.tx.accountingTable.timeout} ms)\n`);
+    expect([await errorsOf(job), await statusOf(job)]).toEqual([[], 'completed']);
+    expect([await db().layaway_plans.count({ where: { store_id: store.store_id } }), await unitsOf(tv), await owed(store)]).toEqual([1_000, [1_000, 1_000, 0], 120_000_000]);
+    expect(loaded).toBeLessThan(IMPORT_LIMITS.tx.accountingTable.timeout / 2);
+  }, 900_000);
+
   // ── Llaves, periodo y contabilidad ───────────────────────────────────────
 
   it.each([[LAYAWAY_ADVANCE_KEY, 120_000], ['opening_balance.equity', 120_000], [LAYAWAY_ADVANCE_KEY, 0]])('%s en una cuenta que no sirve (abonado %d) bloquea la vista previa y la carga', async (mapping_key, paid) => {
@@ -771,6 +810,41 @@ describeDestructiveE2E('u6-10 · planes separe vigentes por el runner real (Post
       expect([await owed(store), await available(store, juan), (await plansOf(store)).length, await unitsOf(tv)]).toEqual([left, 50_000, 1, [5, 1, 4]]);
       const posted = await entriesOf(store, { source_type: { in: ['import_opening_layaway', 'import_opening_wallet'] } });
       expect(posted.map((e) => e.source_type)).toEqual(suggested === 'both' ? [] : ['import_opening_layaway']);
+    });
+
+    it.each([
+      ['layaway', 120_000, [120_000]],
+      ['none', 170_000, [120_000, 50_000]],
+    ])('u6-39 · un plan que empezó después del corte, con la respuesta «%s»: la tarjeta anuncia $%d y eso entra', async (value, announced, paid) => {
+      const { store, juan, tv } = await ready();
+      await load(store, [await balance(store, 120_000)]);
+      const job = await createRun(store, [plans(of(juan, tv), of(juan, tv, { paid: 50_000, start_date: '05/01/2027' }))]);
+      const [card] = await advances(store, job);
+      expect([card.suggested, card.details.layaway, card.details.difference, card.details.layaway_left_out]).toEqual(['layaway', 120_000, 0, 50_000]);
+      expect(card.details.message).toContain('$50.000 son de planes que empezaron después del corte');
+      expect(value === 'none' ? card.details.layaway + card.details.layaway_left_out : card.details.layaway).toBe(announced);
+      await answer(job, null, ADVANCES_KIND, value, card);
+      // Answered, it is the same card: it does not ask again.
+      expect((await advances(store, job))[0].subject).toBe(card.subject);
+      await review(store, job, 'layaway_opening');
+      await execute(store, job);
+      expect(await errorsOf(job)).toEqual([]);
+      expect((await plansOf(store)).map((p) => Number(p.paid_amount))).toEqual(paid);
+      expect([paid.reduce((sum, n) => sum + n, 0), await owed(store), (await unitsOf(tv))[1]]).toEqual([announced, value === 'none' ? 290_000 : 120_000, paid.length]);
+    });
+
+    it.each([30_000, 120_000])('u6-39 · con una sola unidad, el plan posterior al corte se la quita a otro de $%d: la tarjeta dice lo que entra con «Sí» y lo que queda fuera', async (paid) => {
+      const { store, juan, tv } = await ready();
+      await db().stock_levels.updateMany({ where: { product_id: tv.id }, data: { quantity_on_hand: 1, quantity_available: 1 } });
+      await load(store, [await balance(store, paid)]);
+      const job = await createRun(store, [plans(of(juan, tv, { paid: 50_000, start_date: '05/01/2027' }), of(juan, tv, { paid }))]);
+      const [card] = await advances(store, job);
+      expect([card.suggested, card.details.layaway, card.details.layaway_left_out]).toEqual(['layaway', paid, 50_000]);
+      await answer(job, null, ADVANCES_KIND, 'layaway', card);
+      await review(store, job, 'layaway_opening');
+      await execute(store, job);
+      expect(await errorsOf(job)).toEqual([]);
+      expect([(await plansOf(store)).map((p) => Number(p.paid_amount)), await owed(store), await unitsOf(tv)]).toEqual([[paid], paid, [1, 1, 0]]);
     });
 
     it('sin respuesta no carga; el que ya está cargado sin asiento toma su parte de la cuenta', async () => {

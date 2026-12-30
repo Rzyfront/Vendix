@@ -130,6 +130,7 @@ import {
   asksMeasure,
   canAskMeasure,
   doubtfulQuantity,
+  howToWrite,
   measureCard,
   measureNotices,
   measureNumber,
@@ -140,11 +141,18 @@ import {
   readMeasureAnswer,
   readsDecimal,
   settlesDoubt,
+  stockBasis,
+  stockUnitOf,
+  stockedOf,
+  stockedRow,
   unitAsSize,
   unusedMeasure,
   withMeasure,
+  withStocked,
   withoutMeasure,
+  type MeasureAnswer,
   type MeasureCard,
+  type MeasuredProduct,
   type RowMeasure,
 } from './products-measure';
 import { TAX_NOT_APPROVED, bringsIva, loadChangesTaxes, readProductTaxState, recordProductTaxChange, saysTaxNotApproved } from './products-tax-change';
@@ -548,15 +556,74 @@ const hasVariantSignals = (data: Record<string, unknown>): boolean =>
   VARIANT_AXIS_FIELDS.some((f) => filled(data, f)) ||
   VARIANT_ATTR_INDEXES.some((n) => filled(data, `attr_name_${n}`) && filled(data, `attr_value_${n}`));
 
-/** What to write so a quantity with two readings has one: «12,3750» is never twelve thousand. */
-const howToWrite = ({ decimal, thousands }: { decimal: number; thousands: number }): string => {
-  const [whole, digits = ''] = String(decimal).split('.');
-  return `Escribe ${thousands} si son ${measureNumber(thousands)}, o ${whole},${digits.length === 3 ? `${digits}0` : digits || '0'} si es ${measureNumber(decimal)}.`;
-};
-
 /** A new product that keeps inventory and has no variants: the only one a file can sell by weight (u5-55). */
 const canBeMeasured = (data: Record<string, unknown>, parsers: ProductTreeParsers): boolean =>
   !hasVariantSignals(data) && newProductTracks(data.product_type, parsers.parseBoolean(data.track_inventory));
+
+/** What a row in another unit needs of its product (u5-60). */
+const LIVE_MEASURED_SELECT = {
+  sku: true,
+  barcode: true,
+  base_price: true,
+  sale_price: true,
+  cost_price: true,
+  track_inventory: true,
+  pricing_type: true,
+  price_unit_quantity: true,
+  stock_uom: { select: { code: true, dimension: true, factor_to_base: true } },
+  product_variants: { select: { sku: true, barcode: true, price_override: true, sale_price: true, cost_price: true, track_inventory_override: true } },
+} satisfies Prisma.productsSelect;
+
+interface LiveMeasured extends MeasuredProduct {
+  id: number;
+  sku: string | null;
+  barcode: string | null;
+  base_price: unknown;
+  sale_price: unknown;
+  cost_price: unknown;
+  track_inventory: boolean | null;
+  product_variants: { sku: string | null; barcode: string | null; price_override: unknown; sale_price: unknown; cost_price: unknown; track_inventory_override: boolean | null }[];
+}
+
+/** The record is the one of the SKU or the barcode of the row. */
+const namedBy = (data: Record<string, unknown>) => {
+  const [sku, barcode] = [textKey(data.sku), textKey(data.barcode)];
+  return (record: { sku: string | null; barcode: string | null }): boolean =>
+    (sku !== null && textKey(record.sku) === sku) || (barcode !== null && textKey(record.barcode) === barcode);
+};
+
+/** The cells of a row in the units of `product`, or of its variant the row names; only for one with {@link stockUnitOf}. */
+function readLiveRow(
+  data: Record<string, unknown>,
+  product: LiveMeasured,
+  { catalog, answer, parsers, priceOnly, addsVariant }: { catalog: ReadonlyMap<string, UomRef>; answer: MeasureAnswer | null; parsers: ProductTreeParsers; priceOnly: boolean; addsVariant: boolean },
+): ReturnType<typeof stockedRow> {
+  const has = namedBy(data);
+  const variants = product.product_variants ?? [];
+  const variant = has(product) ? undefined : variants.find(has);
+  const ofVariant = !!variant || addsVariant || hasVariantSignals(data);
+  const tracks = variant?.track_inventory_override ?? (!!product.track_inventory || parsers.parseBoolean(data.track_inventory) === true);
+  const money = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value));
+  return stockedRow({
+    data,
+    product,
+    stock: stockUnitOf(product) as UomRef,
+    catalog,
+    answer,
+    counts: priceOnly
+      ? false
+      : !ofVariant && variants.length > 0
+        ? 'el producto tiene variantes y su inventario va por variante'
+        : tracks || 'este producto no controla inventario',
+    adds: ofVariant && !variant && !has(product),
+    file: { base_price: parsers.parseMoney(data.base_price), sale_price: parsers.parseMoney(data.sale_price), cost_price: parsers.parseMoney(data.cost_price) },
+    stored: {
+      base_price: money(variant?.price_override ?? product.base_price),
+      sale_price: money((variant ?? product).sale_price),
+      cost_price: money((variant ?? product).cost_price),
+    },
+  });
+}
 
 /** `group` with only the rows in `ids`; `null` when its product row is not one of them. */
 function onlyRows(group: ProductsPreviewGroup, ids: ReadonlySet<number>): ProductsPreviewGroup | null {
@@ -848,7 +915,7 @@ function buildGroups(
   const byUnit = new Set(nodes.filter((node) => node.variants.length > 0 || node.is_orphan_variant).flatMap((node) => [node.row_number, ...node.source_rows]));
   if ([...byUnit].some((position) => measureOf(byPosition.get(position)?.data ?? {}))) {
     const rows = new Set([...byUnit].map((position) => byPosition.get(position)));
-    nodes = build((row) => (rows.has(row) ? withoutMeasure(row.data) : measuredData(row.data)));
+    nodes = build((row) => (rows.has(row) && measureOf(row.data) ? withoutMeasure(row.data) : measuredData(row.data)));
   }
   const groups: ProductsPreviewGroup[] = [];
   const roles = new Map<number, TreeRole>();
@@ -975,21 +1042,98 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
   ): Promise<ImportRowValidation[]> {
     // What an earlier validation decided of the measure of a row says nothing now.
     const now = rows.map((row) => ({ ...row, data: withoutMeasure(row.data) }));
-    return this.withMeasures(await this.refineRows(validations, now, scope), now, scope);
+    const roles = new Map<number, TreeRole>();
+    const { validations: refined, live } = await this.withStockUnits(await this.refineRows(validations, now, scope, roles), now, scope, roles);
+    return this.withMeasures(refined, now, scope, live);
+  }
+
+  /**
+   * Rows of a product the store keeps in grams, millilitres… (u5-60): their
+   * quantity goes in that unit and the row says it, or asks for its own. It
+   * keeps its units, whatever the card answered. `live`: the rows it settled.
+   */
+  private async withStockUnits(
+    validations: ImportRowValidation[],
+    rows: ImportStagingRow[],
+    scope: ImportValidateScope,
+    roles: ReadonlyMap<number, TreeRole>,
+  ): Promise<{ validations: ImportRowValidation[]; live: ReadonlySet<number> }> {
+    const live = new Set<number>();
+    const rowById = new Map(rows.map((row) => [row.id, row]));
+    const asked = validations.flatMap((validation) => {
+      const row = rowById.get(validation.row_id);
+      if (!row || validation.action === 'skip') return [];
+      const role = roles.get(row.id);
+      const id = (isChosenRow(row) ? row.existing_id : validation.existing_id) ?? null;
+      // A variant of the file finds its product by the row of that product.
+      const sku = id === null && role?.kind === 'variant' ? keyValue(role.group.node.sku) : null;
+      return id !== null || sku ? [{ row_id: row.id, id, sku }] : [];
+    });
+    const products = await this.measuredProducts(asked.flatMap(({ id }) => id ?? []), asked.flatMap(({ sku }) => sku ?? []));
+    if (products.length === 0) return { validations, live };
+    const byId = new Map(products.map((product) => [product.id, product]));
+    const bySku = new Map(products.flatMap((product) => (keyValue(product.sku) ? [[keyValue(product.sku) as string, product] as const] : [])));
+    const owner = new Map(asked.map(({ row_id, id, sku }) => [row_id, id !== null ? byId.get(id) : bySku.get(sku as string)]));
+    const catalog = await this.units();
+    const answer = readMeasureAnswer((scope.decisions as Partial<Record<string, string>> | undefined)?.[MEASURE_DECISION]);
+    const settled = validations.map((validation) => {
+      const product = owner.get(validation.row_id);
+      const row = rowById.get(validation.row_id);
+      const role = roles.get(validation.row_id);
+      if (!product || !row) return validation;
+      live.add(row.id);
+      const priceOnly = scope.movement === 'price_update';
+      const { stocked, reads, issues } = readLiveRow(row.data, product, { catalog, answer, parsers: this.parsers, priceOnly, addsVariant: role?.kind === 'variant' || role?.kind === 'store_variant' });
+      const priced = priceOnly && !!stocked && (stocked.base_price !== undefined || stocked.sale_price !== undefined);
+      const data = stocked ? withStocked(row.data, stocked) : row.data;
+      const kept = validation.issues.filter(
+        (i) => !(reads && !priceOnly && i.field === 'stock_quantity' && i.code === 'invalid_type') && !(priced && i.code === 'price_change'),
+      );
+      return settle({
+        ...validation,
+        data,
+        issues: [
+          ...kept,
+          ...issues.map((i) => issue(i.field, i.code, i.message, i.severity)),
+          ...(priced
+            ? this.priceChangeIssues({ ...row, data: measuredData(data) }, { base_price: Number(product.base_price), sale_price: product.sale_price === null ? null : Number(product.sale_price) })
+            : []),
+        ],
+      });
+    });
+    return { validations: settled, live };
+  }
+
+  /** The products of the store with those ids or SKUs that keep their inventory by weight, volume or length. */
+  private async measuredProducts(ids: number[], skus: string[]): Promise<LiveMeasured[]> {
+    const wanted = [...new Set(skus)];
+    const found: LiveMeasured[] = [];
+    const read = async (which: Prisma.productsWhereInput) => {
+      const page = (await this.prisma.products.findMany({
+        where: { state: { not: 'archived' }, stock_uom_id: { not: null }, ...which },
+        select: { id: true, ...LIVE_MEASURED_SELECT },
+      })) as unknown as LiveMeasured[] | undefined;
+      found.push(...(page ?? []).filter((product) => stockUnitOf(product)));
+    };
+    if (ids.length > 0) await read({ id: { in: [...new Set(ids)] } });
+    for (let i = 0; i < wanted.length; i += PARENT_LOOKUP_CHUNK) {
+      await read(await withSku(this.prisma.withoutScope() as unknown as ExistingRawClient, requestReadScope(this.key).store_id, wanted.slice(i, i + PARENT_LOOKUP_CHUNK)));
+    }
+    return [...new Map(found.map((product) => [product.id, product])).values()];
   }
 
   /**
    * Quantities with decimals (u5-55). With «se venden por peso» the row is
    * loaded converted; while nobody answers it waits, and with «por unidad» it
    * keeps its error. Only a new product without variants takes a measure, or
-   * one that comes back from the archive: one of the store keeps its units.
+   * one that comes back from the archive: one of the store keeps its units (`settled`: {@link withStockUnits}).
    */
-  private async withMeasures(validations: ImportRowValidation[], rows: ImportStagingRow[], scope: ImportValidateScope): Promise<ImportRowValidation[]> {
+  private async withMeasures(validations: ImportRowValidation[], rows: ImportStagingRow[], scope: ImportValidateScope, settled: ReadonlySet<number>): Promise<ImportRowValidation[]> {
     const decision = (scope.decisions as Partial<Record<string, string>> | undefined)?.[MEASURE_DECISION];
     const answer = readMeasureAnswer(decision);
     const byUnit = decision === SOLD_BY_UNIT;
     const rowById = new Map(rows.map((row) => [row.id, row]));
-    const said = (row: ImportStagingRow): boolean => !!answer || asksMeasure(row.data) || doubtfulQuantity(row.data) !== null;
+    const said = (row: ImportStagingRow): boolean => !settled.has(row.id) && (!!answer || asksMeasure(row.data) || doubtfulQuantity(row.data) !== null);
     const live = validations.flatMap((v) => {
       const row = rowById.get(v.row_id);
       return row && v.action !== 'skip' && said(row) ? [row] : [];
@@ -1102,6 +1246,8 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
     validations: ImportRowValidation[],
     rows: ImportStagingRow[],
     scope: ImportValidateScope,
+    /** Filled with where each row sits in the tree. */
+    roles: Map<number, TreeRole>,
   ): Promise<ImportRowValidation[]> {
     if (scope.movement === 'price_update') {
       // A price row only needs the SKU and a price (checked in validateRowData).
@@ -1125,6 +1271,10 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
     // A row that repeats a record of the store is not loaded, but it still
     // counts in the tree: its variants are not left without a product.
     const tree = await this.tree(rows.filter((row) => !isLeftOutRow(row)), rows, scope, anchor);
+    for (const row of rows) {
+      const role = tree.roles.get(row.id);
+      if (role) roles.set(row.id, role);
+    }
     const barcodeIssues = await this.findBarcodesInUse(
       active.filter((row) => {
         const role = tree.roles.get(row.id);
@@ -2358,6 +2508,7 @@ export class ProductsImportTargetAdapter
       select: {
         id: true,
         name: true,
+        state: true,
         sku: true,
         barcode: true,
         base_price: true,
@@ -2368,21 +2519,32 @@ export class ProductsImportTargetAdapter
         description: true,
         weight: true,
         track_inventory: true,
+        pricing_type: true,
+        price_unit_quantity: true,
+        stock_uom: LIVE_MEASURED_SELECT.stock_uom,
         brands: { select: { name: true } },
         product_categories: { select: { categories: { select: { name: true } } } },
         product_tax_assignments: { select: { tax_categories: { select: { name: true } } } },
         product_variants: {
-          select: { id: true, sku: true, barcode: true, price_override: true, cost_price: true, stock_quantity: true, is_on_sale: true, sale_price: true },
+          select: { id: true, sku: true, barcode: true, price_override: true, cost_price: true, stock_quantity: true, is_on_sale: true, sale_price: true, track_inventory_override: true },
         },
       },
     });
     const byId = new Map(products.map((product) => [product.id, product]));
-    for (const { id, existing_id, matched_by, data } of described) {
+    const measured = products.some((product) => product.state !== 'archived' && stockUnitOf(product));
+    const catalog = measured ? await this.validator.units() : new Map<string, UomRef>();
+    for (const { id, existing_id, matched_by, data: cells } of described) {
       const product = byId.get(existing_id);
       if (!product) continue;
-      const [sku, barcode] = [textKey(data.sku), textKey(data.barcode)];
-      const has = (record: { sku: string | null; barcode: string | null }) =>
-        (sku !== null && textKey(record.sku) === sku) || (barcode !== null && textKey(record.barcode) === barcode);
+      const has = namedBy(cells);
+      // In the units of the product, as it would be loaded; what cannot be read in them is asked after choosing.
+      let data = cells;
+      if (product.state !== 'archived' && stockUnitOf(product)) {
+        const own = withoutMeasure(cells);
+        const { stocked } = readLiveRow(own, product, { catalog, answer: null, parsers: this.parsers, priceOnly: false, addsVariant: !has(product) && matched_by !== 'name' });
+        const { stock_quantity: _quantity, ...rest } = own;
+        data = stocked ? measuredData(withStocked(own, stocked)) : rest;
+      }
       const money = (field: string) => this.parsers.parseMoney(data[field]);
       const own = (record: { sku: unknown; barcode: unknown; cost_price: unknown; stock_quantity: unknown; is_on_sale: unknown; sale_price: unknown }, price: unknown) => [
         ...changeOf('sku', record.sku, data.sku),
@@ -3767,14 +3929,16 @@ export class ProductsImportTargetAdapter
     // Existing products (live, by SKU) and their variants, before the writer.
     const skus = [...new Set(groups.map((g) => keyValue(g.node.sku)).filter((s): s is string => s !== null))];
     const liveBySku = new Map<string, number>();
+    const basisOf = new Map<number, string | null>();
     if (skus.length > 0) {
       const live = (await ctx.tx.products.findMany({
         where: { store_id: storeId, state: { not: 'archived' }, ...(await withSku(ctx.tx, storeId, skus)) },
-        select: { id: true, sku: true },
-      })) as { id: number; sku: string | null }[];
+        select: { id: true, sku: true, pricing_type: true, price_unit_quantity: true, stock_uom: LIVE_MEASURED_SELECT.stock_uom },
+      })) as unknown as ({ id: number; sku: string | null } & MeasuredProduct)[];
       for (const p of live) {
         const sku = keyValue(p.sku);
         if (sku && !liveBySku.has(sku)) liveBySku.set(sku, p.id);
+        basisOf.set(p.id, stockBasis(p));
       }
     }
     const beforeProducts = await readProducts(ctx.tx, storeId, [...liveBySku.values()]);
@@ -3815,6 +3979,10 @@ export class ProductsImportTargetAdapter
       }
       if (existingId !== null && !cameBack && group.node.variants.length === 0 && measureOf(head.data)) {
         fail(group, MEASURE_ON_LIVE);
+        continue;
+      }
+      if (existingId !== null && !cameBack && group.row_ids.some((id) => (stockedOf(rowById.get(id)?.data ?? {})?.basis ?? null) !== (basisOf.get(existingId) ?? null))) {
+        fail(group, STOCK_UNIT_CHANGED);
         continue;
       }
       if ((movement === 'update' || movement === 'price_update') && existingId === null) {
@@ -4163,6 +4331,13 @@ const MEASURE_ON_LIVE = {
   code: 'measure_product_exists',
   field: 'stock_quantity',
   message: 'Este producto ya está en tu tienda y conserva la unidad que tiene: la fila no se cargó y el producto queda igual. Corrige la cantidad en su unidad de inventario.',
+};
+
+/** The units of the product are not the ones its rows were converted to (u5-60). */
+const STOCK_UNIT_CHANGED = {
+  code: 'stock_unit_changed',
+  field: 'stock_quantity',
+  message: 'La unidad de inventario de este producto no es la que tenía cuando revisaste el archivo: la fila no se cargó y el producto queda igual. Revisa la cantidad y vuelve a cargarla.',
 };
 
 /** Pending item this run holds for a product (merged into by later pages). */

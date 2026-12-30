@@ -220,6 +220,8 @@ export interface ImportShownStock {
 /** A variant the row adds, or a product or variant an undo archived and the row brings back. */
 export interface ImportShownOwner {
   sku: string;
+  /** Only variants: SKU its product has in the store, whose batches they all share. */
+  product_sku?: string;
   name: string;
   tracks: boolean;
   /** Its own cost and the one of its product (0 = none). */

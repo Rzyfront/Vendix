@@ -22,7 +22,7 @@ import {
   importLoadRowLimit,
   importSplitAsked,
 } from '../extract/tabular/tabular-limits';
-import { refreshNotice, releaseNotice, rowLimitCard, rowsToLoad, waitsForUnsolvedPages } from '../split/import-split-notice';
+import { hasSomethingUnread, refreshNotice, releaseNotice, rowLimitCard, rowsToLoad, waitsForUnsolvedPages } from '../split/import-split-notice';
 import { ImportRunAccessService } from './import-run-access.service';
 import { ImportStagingDecisionsService } from './import-staging-decisions.service';
 import { ImportStagingValidationService } from './import-staging-validation.service';
@@ -374,15 +374,22 @@ export class ImportStagingWriterService {
    * `needs_input(decisions)`. Returns `true` when the cap was exceeded.
    *
    * Pages read again under the notice «Quedaron páginas sin leer»: it closes
-   * if everything fits now; over the cap, «Dividir» stays there and nothing is
-   * cut until the person asks for it (u5-43).
+   * if everything fits now and nothing is left to read (u5-59), and stays as it
+   * was if something is, also with `true`; over the cap, «Dividir» stays there
+   * and nothing is cut until the person asks for it (u5-43).
    */
   async closeAiRead(run: StagingRunRecord): Promise<boolean> {
     await this.askUndecided(run, new Set());
     await this.checkDocuments(run);
     const limit = importLoadRowLimit(await rowsToLoad(this.prisma, run.id));
     const noticed = await this.noticed(run.id);
-    if (noticed && !limit) await releaseNotice(this.prisma, this.decisions, noticed);
+    if (noticed && !limit) {
+      if (await hasSomethingUnread(this.prisma, noticed)) {
+        await this.moveToDecisions(run);
+        return true;
+      }
+      await releaseNotice(this.prisma, this.decisions, noticed);
+    }
     // «Dividir» already asked: the cut at the end of the analysis takes these rows (u2-10).
     const cutPending = !noticed && limit?.can_split === null && (await this.splitPending(run.id));
     if (!limit || cutPending) {

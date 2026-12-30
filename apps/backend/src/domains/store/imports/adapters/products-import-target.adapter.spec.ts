@@ -158,6 +158,33 @@ describe('ProductsImportTargetAdapter · contract', () => {
   });
 });
 
+describe('ProductsImportTargetAdapter · un producto que la tienda lleva en gramos (u5-60)', () => {
+  const g = { id: 1, code: 'g', dimension: 'mass', factor_to_base: 1 };
+  const kg = { id: 2, code: 'kg', dimension: 'mass', factor_to_base: 1000 };
+  /** «Lo que cambia» of a row, before anybody chooses. */
+  const changes = async (data: Record<string, unknown>, stock_uom: object | null) => {
+    const product = {
+      id: 5, name: 'Queso', sku: 'QUESO', barcode: null, state: 'active', base_price: 32_000, cost_price: 21, stock_quantity: 12_375, track_inventory: true,
+      is_on_sale: false, sale_price: null, description: null, weight: null, brands: null, product_categories: [], product_tax_assignments: [], product_variants: [],
+      stock_uom, price_unit_quantity: stock_uom ? 1000 : 1, pricing_type: stock_uom ? 'weight' : 'unit',
+    };
+    const prisma = { products: { findMany: jest.fn(async () => [product]) }, units_of_measure: { findMany: jest.fn(async () => [g, kg]) } };
+    const target = new ProductsImportTargetAdapter({ entity: 'products' } as never, prisma as never, {} as never, parsers);
+    const described = { id: 1, existing_id: 5, matched_by: 'sku', data: { sku: 'QUESO', ...data } };
+    return JSON.stringify([...(await (target as any).describeExisting([described], { tx: prisma, snapshot: { store_id: 7 } })).values()]);
+  };
+
+  it('la cantidad se compara en gramos, y sin unidad no se compara', async () => {
+    const said = await changes({ stock_quantity: '10', __stated_units: { quantity: 'kg' } }, g);
+    expect(said).toContain('10000');
+    expect(await changes({ stock_quantity: '777' }, g)).not.toContain('777');
+  });
+
+  it('uno por unidades se compara como hoy', async () => {
+    expect(await changes({ stock_quantity: '777' }, null)).toContain('777');
+  });
+});
+
 describe('ProductsImportTargetAdapter · page isolation', () => {
   it('applyPage refuses a page transaction that is not READ COMMITTED (it could not read what the writer committed)', async () => {
     const target = new ProductsImportTargetAdapter({ entity: 'products' } as never, {} as never, { uploadProducts: jest.fn() } as never, parsers);

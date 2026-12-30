@@ -3,7 +3,8 @@ import { Prisma } from '@prisma/client';
 import { dropReadRows } from '../archive/import-rows-archive';
 import { importDocumentRowRef, type ImportAiBatch, type ImportAiBatchReason } from '../contracts/imports-contract';
 import type { ImportRowLedger } from '../normalize/row-ledger';
-import { STAGING_IGNORED_TABLE_STATUSES, isStagingTableReplaced } from '../staging/staging.types';
+import { STAGING_IGNORED_TABLE_STATUSES, isStagingTableReplaced, type StagingTableRecord } from '../staging/staging.types';
+import { aiTablePeers } from './ai-table-groups';
 
 /**
  * What stays in the staging of a page the AI did not finish (u4-04, u6-23).
@@ -82,6 +83,16 @@ const EMPTIED_KEY = 'page_emptied';
 export const isEmptiedTable = (table: { decided_by: unknown }): boolean =>
   isRecord(table.decided_by) && table.decided_by[EMPTIED_KEY] === true;
 
+/**
+ * `decided_by` key of an emptied table whose module had already been asked
+ * (its own card, or the one of its group): the card leaves with the rows, and
+ * without this the page would be classified, and charged, again (u5-59).
+ */
+const TARGET_ASKED_KEY = 'target_asked';
+
+export const wasTargetAsked = (table: { decided_by: unknown }): boolean =>
+  isRecord(table.decided_by) && table.decided_by[TARGET_ASKED_KEY] === true;
+
 /** `decided_by` for a table that takes the place of an emptied one. */
 export const withoutEmptied = (decidedBy: unknown): unknown => {
   if (!isRecord(decidedBy)) return decidedBy;
@@ -125,6 +136,7 @@ export async function dropUnfinishedPages(db: Db, mine: Mine, source: Source, pa
       select: { id: true, table_key: true, status: true, decided_by: true },
     })) as (Pick<HalfTable, 'id' | 'table_key'> & { status: string; decided_by: unknown })[]
   ).filter((t) => key.test(t.table_key) && !isStagingTableReplaced(t));
+  const asked = await askedTables(db, mine, tables.map((t) => t.id));
   for (const { id, status, decided_by } of tables) {
     // `<source>:p<page>:…`: a row added in «Revisar» carries the key of its table instead.
     await db.import_staging_rows.deleteMany({
@@ -137,12 +149,37 @@ export async function dropUnfinishedPages(db: Db, mine: Mine, source: Source, pa
       data: {
         row_count: left,
         ...(left === 0 && !STAGING_IGNORED_TABLE_STATUSES.includes(status) ? { status: 'skipped' } : {}),
-        ...(left === 0 ? { decided_by: json({ ...(isRecord(decided_by) ? decided_by : {}), [EMPTIED_KEY]: true }) } : {}),
+        ...(left === 0
+          ? {
+              decided_by: json({
+                ...(isRecord(decided_by) ? decided_by : {}),
+                [EMPTIED_KEY]: true,
+                ...(asked.has(id) ? { [TARGET_ASKED_KEY]: true } : {}),
+              }),
+            }
+          : {}),
       },
     });
   }
   await dropHeaderOf(db, mine, source.id, half);
   return half;
+}
+
+/** Of those tables, the ones whose module was asked, open or not: one card speaks for all its group. */
+async function askedTables(db: Db, mine: Mine, ids: readonly bigint[]): Promise<Set<bigint>> {
+  if (!ids.length) return new Set();
+  const cards = (await db.import_decisions.findMany({
+    where: { ...mine, kind: 'target', table_id: { not: null } },
+    select: { table_id: true },
+  })) as { table_id: bigint }[];
+  if (!cards.length) return new Set();
+  const asked = new Set(cards.map((c) => c.table_id));
+  const all = (await db.import_tables.findMany({
+    where: mine,
+    omit: { row_ledger: true },
+    orderBy: { id: 'asc' },
+  })) as unknown as StagingTableRecord[];
+  return new Set(ids.filter((id) => asked.has(id) || aiTablePeers(all, { id }).some((t) => asked.has(t.id))));
 }
 
 async function dropTable(db: Db, mine: Mine, id: bigint): Promise<void> {
@@ -152,7 +189,7 @@ async function dropTable(db: Db, mine: Mine, id: bigint): Promise<void> {
 }
 
 /** Takes the document data those pages gave out of the tables of the file. */
-async function dropHeaderOf(db: Db, mine: Mine, sourceId: number, pages: readonly number[]): Promise<void> {
+export async function dropHeaderOf(db: Pick<Db, 'import_tables'>, mine: Mine, sourceId: number, pages: readonly number[]): Promise<void> {
   const refs = new Set<unknown>(pages.map((page) => importDocumentRowRef(sourceId, page, 1)));
   const tables = (await db.import_tables.findMany({
     where: { ...mine, source_id: sourceId, is_manual: false },

@@ -64,10 +64,12 @@ import {
 import type { ImportSourceProfileRegistry, SourceProfile, SourceProfileMatch } from './source-profiles';
 import {
   IMPORT_FORMAT_TARGETS,
+  IMPORT_DEFERRED_TAKEN_BY,
   IMPORT_TARGET_SIGNAL_FIELDS,
   IMPORT_TARGET_SIGNAL_NAMES,
   IMPORT_TARGET_SPECIALIZES,
   IMPORT_TARGET_YIELDS_TO,
+  movesStock,
   type CascadeTargetSpec,
 } from './target-catalog';
 import { IMPORT_IGNORE_COLUMN, IMPORT_STOCK_FIELDS } from './target-labels';
@@ -627,8 +629,9 @@ export function ruleLevel(input: CascadeTableInput, given: RuleLevelOptions): Ru
 }
 
 function readTable(input: CascadeTableInput, given: RuleLevelOptions): RuleOutcome {
-  // A module that is off and whose data the archive keeps meanwhile (warehouses, u6-07) is only a kind of the archive.
-  const options = { ...given, catalog: given.catalog.filter((spec) => !(given.deferredKinds[spec.key] && isImportUnsupportedKind(spec.key))) };
+  // A module that is off and whose data the archive keeps meanwhile (warehouses, u6-07) is only a kind of the archive;
+  // one whose data another module takes (batches, u6-08) leaves them to it.
+  const options = { ...given, catalog: given.catalog.filter((spec) => !(given.deferredKinds[spec.key] && (isImportUnsupportedKind(spec.key) || IMPORT_DEFERRED_TAKEN_BY[spec.key]))) };
   const named = ruleByName(input, options);
   const titles = input.titles ?? [];
   if (titles.length === 0 || !input.table || named.kind !== 'target' || named.source_system) return named;
@@ -802,6 +805,12 @@ function ruleByName(input: CascadeTableInput, options: RuleLevelOptions): RuleOu
     const named = IMPORT_TARGET_SIGNAL_NAMES[candidate.key];
     if (named && ![...headers, input.sheet_name ?? ''].some((name) => named.test(headerKey(name)))) candidate.missing_signal = true;
     if (candidate.key === 'locations' && !isWarehouses(candidate, headers, tableName(input))) candidate.missing_signal = true;
+  }
+  const batches = scored.find((c) => c.key === 'inventory_batches');
+  if (batches) {
+    const reason = [...(scored.find((c) => c.key === 'inventory_adjustments')?.columns ?? [])].find(([, field]) => field === 'adjustment_type')?.[0];
+    const reasons = reason === undefined ? [] : table.rows.map((row) => row.cells[reason]?.raw ?? '');
+    if (movesStock({ sheet: tableName(input), headers, files: input.file_names ?? [] }, reasons)) batches.missing_signal = true;
   }
   for (const candidate of scored) {
     const yields = IMPORT_TARGET_YIELDS_TO[candidate.key];
