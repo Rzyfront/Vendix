@@ -47,6 +47,13 @@ describe('A qué venta pertenece un archivo, por su nombre (u6-14)', () => {
   it('entre FV-10482 y FV-10482-1 gana el que está escrito igual', () => {
     expect(linkAttachment('FV-10482-1.pdf', known('FV-10482', 'FV-10482-1'))).toBe('FV-10482-1');
   });
+
+  it('«FV-1032.pdf» es de la venta 1032 cuando el prefijo venía aparte, y solo entre ventas', () => {
+    expect(linkAttachment('FV-1032.pdf', known('1032', '1033'), true)).toBe('1032');
+    expect(linkAttachment('FV-1032.pdf', known('1032', 'FV-1032'), true)).toBe('FV-1032');
+    expect(linkAttachment('RC-1032.pdf', known('1032'), true)).toBeNull();
+    expect(linkAttachment('FV-1032.pdf', known('1032'))).toBeNull();
+  });
 });
 
 describe('Revisión del ZIP de adjuntos (u6-14, §11.6)', () => {

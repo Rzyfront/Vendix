@@ -109,7 +109,9 @@ describeTwoStores('Documentos adjuntos del archivo histórico · Postgres (u6-14
       w.hooks.before = (name, input) => {
         if (name === 'PutObjectCommand' && String(input.Key).includes('/attachments/') && ++puts > 1) throw new Error('S3 down');
       };
-      expect((await send(w, sets[0], files)).status).toBe(503);
+      const cut = await send(w, sets[0], files);
+      expect(cut.status).toBe(503);
+      expect(JSON.stringify(cut.body)).toContain('Sube el mismo ZIP otra vez');
       w.hooks.before = undefined;
       // Only what is whole is shown.
       const { body } = await http(w).get(`${BASE}/${sets[0]}/attachments`);
@@ -117,6 +119,28 @@ describeTwoStores('Documentos adjuntos del archivo histórico · Postgres (u6-14
       expect((await send(w, sets[0], files)).body.data).toMatchObject({ saved: 2, repeated: 1 });
       expect((await send(w, sets[0], files)).body.data).toMatchObject({ saved: 0, repeated: 3 });
       expect(kept(w)).toHaveLength(3);
+    });
+  });
+
+  it('el mismo PDF en dos carpetas del ZIP cuenta una vez, y «FV-1032» se une a la venta 1032', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [{ table: SALES_TABLE, result: out, lines: [SALES, ['1032', ...sale(1032).slice(1)]] }]);
+      const file = { name: 'a/FV-1032.pdf', data: pdf('1032') };
+      expect((await send(w, sets[0], [file, { ...file, name: 'b/FV-1032.pdf' }])).body.data).toMatchObject({ saved: 1, linked: 1, repeated: 1 });
+    });
+  });
+
+  it('un conjunto eliminado mientras esperaba el turno responde que ya no está, sin dejar nada', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [{ table: SALES_TABLE, result: out, lines: [SALES, sale(1)] }]);
+      const hold = w.lock.hold.bind(w.lock);
+      jest.spyOn(w.lock, 'hold').mockImplementationOnce(async (store_id: number, work: () => Promise<any>) => {
+        await h.tx.import_archive_entries.deleteMany({ where: { archive_id: sets[0], store_id: h.a.store_id } });
+        await h.tx.import_archives.deleteMany({ where: { id: sets[0], store_id: h.a.store_id } });
+        return hold(store_id, work);
+      });
+      expect((await send(w, sets[0], [{ name: 'FV-1.pdf', data: pdf('1') }])).status).toBe(404);
+      expect([...kept(w), ...uploads(w)]).toEqual([]);
     });
   });
 

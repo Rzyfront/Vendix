@@ -9,6 +9,8 @@ const PLAIN_WORDS = new Set(
   ('FACTURA FACTURAS FACT VENTA VENTAS DE DEL LA EL ELECTRONICA RECIBO COMPROBANTE DOCUMENTO DOC NO NRO NUM NUMERO COPIA COPY ' +
     'PDF SCAN ESCANEADO ESCANEADA FIRMADA FIRMADO ORIGINAL ANULADA ANULADO').split(' '),
 );
+/** «FV-1032.pdf» when the other system keeps «FV» in a column of its own: only among sales, or it could be the receipt 1032 of somebody else. */
+const SALE_WORDS = new Set(['FV', 'FE', 'FVE']);
 /** Past these words it is a text, not a number. */
 const MAX_WORDS = 12;
 
@@ -33,16 +35,17 @@ export function attachmentStem(fileName: string): string {
 }
 
 /** What may be a document number in that name, as {@link attachmentNumberKey}. */
-export function attachmentNumberKeys(fileName: string): string[] {
+export function attachmentNumberKeys(fileName: string, isSales = false): string[] {
   const words = wordsOf(attachmentStem(fileName));
   if (words.length === 0 || words.length > MAX_WORDS) return [];
+  const isPlain = (word: string): boolean => PLAIN_WORDS.has(word) || (isSales && SALE_WORDS.has(word));
   const found = new Set<string>();
   for (let from = 0; from < words.length; from += 1) {
     for (let to = from + 1; to <= words.length; to += 1) {
       const key = words.slice(from, to).join('');
       const rest = [...words.slice(0, from), ...words.slice(to)];
       // «10482» alone may be a date or a phone: only with words that name an invoice around.
-      const sure = /[A-Z]/.test(key) || rest.every((word) => PLAIN_WORDS.has(word));
+      const sure = /[A-Z]/.test(key) || rest.every(isPlain);
       if (/\d/.test(key) && key.length <= 64 && sure) found.add(key);
     }
   }
@@ -57,8 +60,8 @@ export interface AttachmentNumber {
 }
 
 /** The only number of `known` that name is of, or `null`. */
-export function linkAttachment(fileName: string, known: ReadonlyMap<string, readonly AttachmentNumber[]>): string | null {
-  const found = attachmentNumberKeys(fileName).flatMap((key) => known.get(key) ?? []);
+export function linkAttachment(fileName: string, known: ReadonlyMap<string, readonly AttachmentNumber[]>, isSales = false): string | null {
+  const found = attachmentNumberKeys(fileName, isSales).flatMap((key) => known.get(key) ?? []);
   const stem = wordsOf(attachmentStem(fileName)).join(' ');
   // «FV-10482_1» with FV-10482 and FV-10482-1 both there: the one written just like that.
   const same = found.filter(({ number }) => wordsOf(number).join(' ') === stem);

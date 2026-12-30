@@ -33,6 +33,7 @@ const NOT_UPLOADED_TEXT = 'El ZIP no terminó de subir. Súbelo de nuevo.';
 const NOTHING_TEXT = 'El ZIP no trae ningún PDF ni imagen.';
 const NOT_WHOLE_TEXT = 'Todavía estamos guardando estos datos. Cuando terminen puedes agregar sus documentos.';
 const NO_READ_TEXT = 'Para agregar documentos también necesitas permiso para consultar los datos del sistema anterior.';
+const CUT_TEXT = 'No pudimos guardar todos los documentos. Sube el mismo ZIP otra vez en un momento: los que ya quedaron no se repiten.';
 const LOST_TEXT = 'No encontramos ese documento. Ya avisamos a soporte.';
 const NOT_FOUND_TEXT = 'No encontramos ese documento.';
 
@@ -100,7 +101,7 @@ export class ImportArchiveAttachmentsService {
     if (!/\.zip$/i.test(dto.file_name.trim())) throw refused(ONLY_ZIP_TEXT);
     if (dto.size_bytes > MAX_ZIP_BYTES) throw new VendixHttpException(ErrorCodes.DOCUMENT_TOO_LARGE, TOO_LARGE_TEXT);
     const upload_id = randomUUID();
-    const { url, headers } = await this.s3.getPresignedPutUrl(this.uploadKey(set, upload_id), {
+    const { url, headers } = await this.s3.getPresignedPutUrl(this.uploadKey(set.run, upload_id), {
       contentType: ZIP_MIME,
       contentLength: dto.size_bytes,
       expiresIn: IMPORT_UPLOAD_URL_TTL_SECONDS,
@@ -113,21 +114,26 @@ export class ImportArchiveAttachmentsService {
    * cut it goes on where it was: a file that is already there is not kept twice.
    */
   async save(archiveId: string, uploadId: string): Promise<ImportAttachmentsSaved> {
-    const set = await this.openToAdd(archiveId);
-    const key = this.uploadKey(set, uploadId);
-    return this.lock.hold(set.run.store_id, async () => {
+    const { run } = await this.openToAdd(archiveId);
+    const key = this.uploadKey(run, uploadId);
+    return this.lock.hold(run.store_id, async () => {
       try {
+        // Again: whoever had the turn before may have deleted it.
+        const set = await this.openToAdd(archiveId);
         const { files, skipped } = await this.read(key);
         if (files.length === 0) throw refused(NOTHING_TEXT);
+        const isSales = set.kind === 'historical_sales';
         const owner = attachmentsOwner(set);
         // What a deletion left half-way: the same file may be coming back.
         await this.purgeCondemned(owner);
-        const known = await this.repo.numbers(owner, [...new Set(files.flatMap((file) => attachmentNumberKeys(file.file_name)))]);
+        const known = await this.repo.numbers(owner, [...new Set(files.flatMap((file) => attachmentNumberKeys(file.file_name, isSales)))]);
         const done: ImportAttachmentsSaved = { saved: 0, linked: 0, unlinked: 0, repeated: 0, skipped };
-        const left = [...files];
+        // The same file in two folders is one.
+        const left = [...new Map(files.map((file) => [`${file.sha256}/${file.file_name}`, file])).values()];
+        done.repeated = files.length - left.length;
         const keeper = async (): Promise<void> => {
           for (let file = left.shift(); file; file = left.shift()) {
-            const number = linkAttachment(file.file_name, known);
+            const number = linkAttachment(file.file_name, known, isSales);
             if (await this.keep(set, file, number)) {
               done.saved += 1;
               if (number === null) done.unlinked += 1;
@@ -159,7 +165,7 @@ export class ImportArchiveAttachmentsService {
     } catch (error) {
       if (error instanceof VendixHttpException) throw error;
       if (error instanceof ImportExtractError) throw refused(error.message, error.reason);
-      throw this.unavailable('read a ZIP of attachments', error);
+      throw this.unavailable('read a ZIP of attachments', error, CUT_TEXT);
     }
   }
 
@@ -174,7 +180,7 @@ export class ImportArchiveAttachmentsService {
     try {
       await this.s3.putObjectEncrypted(row.s3_key, await file.read(), mime);
     } catch (error) {
-      throw this.unavailable('keep an attachment', error);
+      throw this.unavailable('keep an attachment', error, CUT_TEXT);
     }
     if (await this.repo.markStored(owner, row.id, number)) return true;
     // Its store was deleted, and its files with it, before this one arrived.
@@ -254,13 +260,13 @@ export class ImportArchiveAttachmentsService {
     return set;
   }
 
-  private uploadKey(set: ImportArchiveSet, uploadId: string): string {
-    return `${importAttachmentsUploadPrefix(set.run)}${uploadId.toLowerCase()}.zip`;
+  private uploadKey(run: ImportArchiveSet['run'], uploadId: string): string {
+    return `${importAttachmentsUploadPrefix(run)}${uploadId.toLowerCase()}.zip`;
   }
 
-  private unavailable(what: string, error: unknown): VendixHttpException {
+  private unavailable(what: string, error: unknown, text = 'No pudimos completar esta acción. Intenta de nuevo en un momento.'): VendixHttpException {
     this.logger.error(`Could not ${what}: ${(error as Error)?.message ?? error}`);
-    return new VendixHttpException(ErrorCodes.IMPORT_INFRA_UNAVAILABLE, 'No pudimos completar esta acción. Intenta de nuevo en un momento.');
+    return new VendixHttpException(ErrorCodes.IMPORT_INFRA_UNAVAILABLE, text);
   }
 }
 
