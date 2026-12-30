@@ -1257,6 +1257,9 @@ export abstract class TableAccountActions {
               ? 'Cliente removido de la cuenta'
               : 'Cliente asignado a la cuenta',
           );
+          if (s.loyalty_reward_released) {
+            this.toastService.info('El premio volvió a la tarjeta del cliente anterior.');
+          }
         },
         error: (err: unknown) => {
           this.isAssigningCustomer.set(false);

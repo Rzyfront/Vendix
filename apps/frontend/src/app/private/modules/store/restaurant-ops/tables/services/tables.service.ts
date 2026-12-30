@@ -830,9 +830,9 @@ export class TablesService {
   assignCustomer(
     sessionId: number,
     customerId: number | null,
-  ): Observable<TableSession> {
+  ): Observable<TableSession & { loyalty_reward_released?: boolean }> {
     return this.http
-      .patch<ApiResponse<TableSession>>(
+      .patch<ApiResponse<TableSession & { loyalty_reward_released?: boolean }>>(
         `${this.apiUrl}/store/table-sessions/${sessionId}/customer`,
         { customer_id: customerId },
       )

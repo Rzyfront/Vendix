@@ -7833,20 +7833,34 @@ export class OrdersService {
       }
       if (!isDraft && couponChanged) {
         if (currentCode && existingOrder.coupon_id) {
-          const dec = await tx.coupons.updateMany({
-            where: {
-              id: existingOrder.coupon_id,
-              store_id: storeId,
-              current_uses: { gt: 0 },
-            },
-            data: { current_uses: { decrement: 1 } },
-          });
-          if (dec.count === 0) {
-            throw new VendixHttpException(
-              ErrorCodes.ORD_EDIT_COUPON_COMMIT_001,
-              undefined,
-              { stage: 'decrement', coupon_id: existingOrder.coupon_id },
-            );
+          // QUI-1492 — soltar el premio ya dejó en 0 el contador de su cupón.
+          const releasedReward =
+            existingOrder.coupon_id === couponId
+              ? null
+              : await tx.coupons.findFirst({
+                  where: {
+                    id: existingOrder.coupon_id,
+                    store_id: storeId,
+                    loyalty_reward_id: { not: null },
+                  },
+                  select: { id: true },
+                });
+          if (!releasedReward) {
+            const dec = await tx.coupons.updateMany({
+              where: {
+                id: existingOrder.coupon_id,
+                store_id: storeId,
+                current_uses: { gt: 0 },
+              },
+              data: { current_uses: { decrement: 1 } },
+            });
+            if (dec.count === 0) {
+              throw new VendixHttpException(
+                ErrorCodes.ORD_EDIT_COUPON_COMMIT_001,
+                undefined,
+                { stage: 'decrement', coupon_id: existingOrder.coupon_id },
+              );
+            }
           }
           if (tx.coupon_uses?.deleteMany) {
             await tx.coupon_uses.deleteMany({

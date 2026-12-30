@@ -746,6 +746,104 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
     expect([(await rewardOf(id)).status, pesos((await saved(check.order_id)).total)]).toEqual(['available', 30_000]);
   });
 
+  describe('modificar en la caja una orden creada sin cobrar que tiene un premio', () => {
+    const newCoupon = (w: World, code: string) =>
+      db.coupons.create({
+        data: {
+          store_id: w.shop.store_id, code: `${code}${run}${++next}`, name: 'Diez', discount_type: 'PERCENTAGE',
+          discount_value: 10, valid_from: new Date(Date.now() - 86_400_000),
+          valid_until: new Date(Date.now() + 86_400_000),
+        } as any,
+      });
+    const edit = (w: World, order_id: number, coupon_code?: string) =>
+      as(w.shop, () =>
+        orders.updateOrderFromEditor(order_id, {
+          customer_id: w.customer_id, coupon_code, items: itemsOf([{ item: w.burger }, { item: w.lemonade }]),
+        } as any),
+      );
+    /** Orden en `created` con el premio puesto desde el detalle o desde el editor. */
+    const created = async (from_editor = false) => {
+      const w = await newWorld();
+      await db.store_users.create({ data: { store_id: w.shop.store_id, user_id: w.customer_id } });
+      const reward_id = await newReward(w);
+      const { coupon_code } = await prepare(w.shop, reward_id);
+      const { id: order_id } = await db.orders.create({
+        data: {
+          store_id: w.shop.store_id, order_number: `E-${run}-${++next}`, state: 'created', customer_id: w.customer_id,
+          subtotal_amount: 0, grand_total: 0,
+          order_items: {
+            create: [w.burger, w.lemonade].map(({ id, price }) => ({
+              product_id: id, product_name: `P${id}`, quantity: 1, unit_price: price, total_price: price,
+            })),
+          },
+        } as any,
+      });
+      await edit(w, order_id, from_editor ? coupon_code : undefined);
+      if (!from_editor) await as(w.shop, () => orders.applyOrderCoupon(order_id, { coupon_code }));
+      expect(await rewardOf(reward_id)).toMatchObject({ status: 'reserved', order_id });
+      return { w, reward_id, coupon_code, order_id };
+    };
+    const usesOf = async (code: string) =>
+      (await db.coupons.findFirstOrThrow({ where: { code } })).current_uses;
+
+    it.each([['el detalle', false], ['el editor', true]])('puesto desde %s: se quita y se puede volver a poner', async (_name, from_editor) => {
+      const { w, reward_id, coupon_code, order_id } = await created(from_editor);
+      await edit(w, order_id);
+      const without = await saved(order_id);
+      expect([pesos(without.total), without.coupon_id, without.coupon_uses.length]).toEqual([30_000, null, 0]);
+      expect(await rewardOf(reward_id)).toMatchObject({ status: 'available', order_id: null });
+      expect(await usesOf(coupon_code)).toBe(0);
+
+      await edit(w, order_id, coupon_code);
+      const again = await saved(order_id);
+      expect([pesos(again.total), again.coupon_uses.length, await usesOf(coupon_code)]).toEqual([8_000, 1, 1]);
+      expect(await rewardOf(reward_id)).toMatchObject({ status: 'reserved', order_id });
+    });
+
+    it('se cambia por un cupón normal y de vuelta por el premio', async () => {
+      const { w, reward_id, coupon_code, order_id } = await created();
+      const { code } = await newCoupon(w, 'NORMAL');
+      await edit(w, order_id, code);
+      expect(pesos((await saved(order_id)).total)).toBe(27_000);
+      expect((await rewardOf(reward_id)).status).toBe('available');
+      expect([await usesOf(coupon_code), await usesOf(code)]).toEqual([0, 1]);
+      await edit(w, order_id, coupon_code);
+      expect(pesos((await saved(order_id)).total)).toBe(8_000);
+      expect((await rewardOf(reward_id)).status).toBe('reserved');
+      expect([await usesOf(coupon_code), await usesOf(code)]).toEqual([1, 0]);
+    });
+
+    it('se cambia por otro premio, y el mismo código en minúsculas no lo cuenta dos veces', async () => {
+      const { w, reward_id, coupon_code, order_id } = await created();
+      const other = await newReward(w);
+      const { coupon_code: other_code } = await prepare(w.shop, other);
+      await edit(w, order_id, other_code);
+      expect([(await rewardOf(reward_id)).status, (await rewardOf(other)).status]).toEqual(['available', 'reserved']);
+      expect([await usesOf(coupon_code), await usesOf(other_code)]).toEqual([0, 1]);
+      await edit(w, order_id, other_code.toLowerCase());
+      const order = await saved(order_id);
+      expect([pesos(order.total), order.coupon_uses.length, await usesOf(other_code)]).toEqual([8_000, 1, 1]);
+      expect((await rewardOf(other)).status).toBe('reserved');
+    });
+  });
+
+  it('mesa: al cambiar o quitar el cliente, el premio vuelve a su dueño y la cuenta lo dice', async () => {
+    const w = await newWorld();
+    const id = await newReward(w);
+    const { coupon_code } = await prepare(w.shop, id);
+    const stranger = await newCustomer('Luis');
+    for (const customer_id of [stranger, null]) {
+      const check = await openCheck(w, [w.burger, w.lemonade], coupon_code);
+      const assign = (value: number | null) => as(w.shop, () => tables.assignCustomer(check.session_id, value));
+      expect((await assign(w.customer_id)).loyalty_reward_released).toBeUndefined();
+      expect([(await rewardOf(id)).status, (await saved(check.order_id)).total]).toEqual(['reserved', 8_000]);
+      expect((await assign(customer_id)).loyalty_reward_released).toBe(true);
+      expect(await rewardOf(id)).toMatchObject({ status: 'available', order_id: null });
+      const order = await saved(check.order_id);
+      expect([pesos(order.total), order.customer_id, order.coupon_id]).toEqual([30_000, customer_id, null]);
+    }
+  });
+
   it('el respaldo suelta el de una orden cancelada y cierra el de una vendida', async () => {
     const w = await newWorld();
     const { reward_id, order } = await sellPrize(w);

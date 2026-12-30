@@ -4490,7 +4490,7 @@ export class TableSessionsService {
   async assignCustomer(
     sessionId: number,
     customerId: number | null,
-  ): Promise<TableSessionView> {
+  ): Promise<TableSessionView & { loyalty_reward_released?: true }> {
     const { storeId } = this.requireContext();
 
     // findOne is store-scoped (StorePrismaService), so a session from
@@ -4515,21 +4515,46 @@ export class TableSessionsService {
       }
     }
 
+    const priorCustomerId = session.order?.customer?.id ?? null;
+    const hadReward =
+      priorCustomerId !== customerId && (await this.hasLoyaltyReward(session.order_id));
+
     // Tenant-guarded write: updateMany with the store filter so a cross
     // store order can never be mutated.
-    await this.prisma.orders.updateMany({
+    const write = {
       where: { id: session.order_id, store_id: storeId },
       // ADR-9 (CP-POLLO-ARABE-727 A.3): alias↔cliente mutuamente excluyentes
       // (CHECK orders_customer_xor_alias). Al fijar customer_id (o al
       // desasociarlo) garantizamos que customer_alias quede NULL; el CHECK
       // respondería 500 si ambos se poblaran en la misma fila.
       data: { customer_id: customerId, customer_alias: null, updated_at: new Date() },
-    });
+    };
+    if (hadReward) {
+      // QUI-1492 — el premio es del cliente anterior: al recotizar con el nuevo vuelve a
+      // su tarjeta. Una cuenta dividida ya repartió ese descuento y no se recotiza.
+      await this.prisma.$transaction(
+        async (tx: any) => {
+          await tx.$queryRaw`
+            SELECT id FROM orders WHERE id = ${session.order_id} AND store_id = ${storeId} FOR UPDATE
+          `;
+          await tx.orders.updateMany(write);
+          const order = await tx.orders.findFirst({
+            where: { id: session.order_id },
+            select: { active_financial_split_id: true },
+          });
+          if (order?.active_financial_split_id == null) {
+            await this.repriceAccountInTx(tx, session.order_id);
+          }
+        },
+        { timeout: 20_000, maxWait: 5_000 },
+      );
+    } else {
+      await this.prisma.orders.updateMany(write);
+    }
 
     // Plan order-truth-and-invoice-tz (Step 6) — sólo se registra si el
     // cliente vinculado realmente cambió (asignar el mismo cliente dos veces
     // o desasignar una mesa ya anónima no es un cambio).
-    const priorCustomerId = session.order?.customer?.id ?? null;
     if (priorCustomerId !== customerId) {
       await this.orderHistory.record(this.prisma, {
         orderId: session.order_id,
@@ -4547,7 +4572,10 @@ export class TableSessionsService {
       }: session=${sessionId} order=${session.order_id}`,
     );
 
-    return this.findOne(sessionId);
+    const view = await this.findOne(sessionId);
+    if (!hadReward || (await this.hasLoyaltyReward(session.order_id))) return view;
+    this.announceAccountItemsChanged(storeId, session.order_id);
+    return { ...view, loyalty_reward_released: true as const };
   }
 
   // --------------------------------------------------- C3 — staff payments
