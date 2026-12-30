@@ -2376,11 +2376,12 @@ export class CustomersService {
     // Segmento: el controlador ya resolvio los ids con el compilador de reglas.
     // `in: []` no devuelve filas, que es justo lo que se quiere cuando el
     // segmento no tiene a nadie.
-    if (query?.customer_ids !== undefined) {
+    if (query?.customer_ids !== undefined && query.import_run === undefined) {
       where.id = { in: query.customer_ids };
     }
 
-    // En AND: convive con el segmento (`id`) y con la búsqueda (`OR`).
+    // En AND: convive con la búsqueda (`OR`). Con un segmento quedan los ids de
+    // ambos: dos listas largas no caben en los parámetros de una consulta.
     if (query?.import_run !== undefined) {
       where.AND = [
         await importRunEntitiesWhere(
@@ -2388,6 +2389,7 @@ export class CustomersService {
           storeId,
           query.import_run,
           'customers',
+          query.customer_ids,
         ),
       ];
     }

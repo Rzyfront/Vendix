@@ -70,11 +70,12 @@ describe('CustomersService — filtros por etiqueta y segmento', () => {
 
       const where = users.findMany.mock.calls[0][0].where;
       expect(where).toMatchObject({
-        id: { in: [41, 90] },
-        AND: [{ id: { gte: 40, lte: 79 } }],
+        // Del segmento, los que son de la importación.
+        AND: [{ id: { in: [41] } }],
         store_users: { some: { store_id: STORE } },
         crm_customer_tags: { some: { store_id: STORE } },
       });
+      expect(where.id).toBeUndefined();
       expect(where.OR.length).toBeGreaterThan(0);
       expect(users.count.mock.calls[0][0].where).toEqual(where);
       expect(queryRaw.mock.calls[0][0].values).toEqual(expect.arrayContaining([STORE, RUN, 'customers']));
