@@ -1232,10 +1232,12 @@ export function createVariantTools(deps: VariantToolDeps): RegisteredTool[] {
             return toolError(resolved.message, resolved.nextStep);
           }
 
-          await productsService.removeVariant(resolved.value.variantId);
+          const removed = await productsService.removeVariant(resolved.value.variantId);
 
           return JSON.stringify({
-            summary: `Variante "${resolved.value.label}" eliminada.`,
+            summary: [`Variante "${resolved.value.label}" eliminada.`, removed?.loyalty_notice]
+              .filter(Boolean)
+              .join(' '),
             data: {
               product_id: resolved.value.productId,
               product_variant_id: resolved.value.variantId,

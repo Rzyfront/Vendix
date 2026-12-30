@@ -674,6 +674,14 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/invoicing/resolutions/resolutions.controller.ts#ResolutionsController.update':
     SINGLE_RECORD,
+  'domains/store/loyalty/loyalty.controller.ts#LoyaltyController.create':
+    SINGLE_RECORD,
+  'domains/store/loyalty/loyalty.controller.ts#LoyaltyController.estimate':
+    READ_ONLY,
+  'domains/store/loyalty/loyalty.controller.ts#LoyaltyController.share':
+    SINGLE_RECORD,
+  'domains/store/loyalty/loyalty.controller.ts#LoyaltyController.update':
+    SINGLE_RECORD,
   'domains/store/manufacturing/plants/manufacturing-plants.controller.ts#ManufacturingPlantsController.create':
     SINGLE_RECORD,
   'domains/store/manufacturing/plants/manufacturing-plants.controller.ts#ManufacturingPlantsController.update':

@@ -4689,8 +4689,9 @@ export class ProductCreatePageComponent {
     // If the variant exists in DB, delete it via API first
     if (variant.id) {
       try {
-        await this.productsService.deleteProductVariant(variant.id).toPromise();
+        const notice = await this.productsService.deleteProductVariant(variant.id).toPromise();
         this.toastService.success('Variante eliminada correctamente');
+        if (notice) this.toastService.warning(notice);
       } catch (err: unknown) {
         // El motivo (existencias, reservas) le dice al usuario qué hacer.
         this.toastService.error(
@@ -6603,6 +6604,7 @@ export class ProductCreatePageComponent {
         // admin marcó "Es insumo" y la respuesta vino desmarcada, NO celebres un
         // campo que no se guardó: avisa con un warning en lugar del toast verde.
         const finish = () => {
+          if (savedProduct?.loyalty_notice) this.toastService.warning(savedProduct.loyalty_notice);
           const requestedIngredient = !!formValue.is_ingredient;
           const savedIngredient = !!savedProduct?.is_ingredient;
           if (requestedIngredient && !savedIngredient) {

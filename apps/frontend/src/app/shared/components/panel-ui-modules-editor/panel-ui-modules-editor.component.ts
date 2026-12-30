@@ -73,6 +73,8 @@ export class PanelUiModulesEditorComponent {
   readonly preview = input(false, { transform: booleanAttribute });
   /** `store_settings.apps.enabled`; leave it when the store is not known. */
   readonly appsEnabled = input(true);
+  /** Vendix offers the loyalty card to the store; otherwise its switch does not show. */
+  readonly loyaltyAvailable = input(false);
   readonly order = input<PanelOrder | null>(null);
 
   readonly valueChange = output<PanelModules>();
@@ -92,7 +94,7 @@ export class PanelUiModulesEditorComponent {
 
   /** Tree of the panel, in the order it shows. The organization has no order. */
   private readonly tree = computed<readonly PanelModuleNode[]>(() => {
-    const tree = panelModulesTree(this.appType(), this.appsEnabled());
+    const tree = panelModulesTree(this.appType(), this.appsEnabled(), this.loyaltyAvailable());
     if (this.appType() !== 'STORE_ADMIN') return tree;
     const { modules, submodules } = this.order() ?? RECOMMENDED;
     const keyOf = (node: PanelModuleNode) => node.key;

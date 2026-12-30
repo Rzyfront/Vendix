@@ -27,6 +27,10 @@ export const PLATFORM_SWITCHES = [
   'mute_reward_expiring',
 ] as const satisfies ReadonlyArray<keyof LoyaltyPlatform>;
 
+/** Vendix la ofrece a esa tienda: a todas, o por estar en la lista. */
+export const allows = (platform: LoyaltyPlatform, store_id: number): boolean =>
+  platform.all_stores || platform.stores.includes(store_id);
+
 /** Solo `true` enciende: un valor raro o ausente es apagado. */
 export function parseLoyaltyPlatform(value: unknown): LoyaltyPlatform {
   const raw = (value ?? {}) as Partial<Record<keyof LoyaltyPlatform, unknown>>;
@@ -52,10 +56,22 @@ export async function readLoyaltyPlatform(
   return parseLoyaltyPlatform(row?.value);
 }
 
-/** Con la función apagada, las pantallas de roles no muestran sus permisos. */
+/**
+ * Con la función apagada, las pantallas de roles no muestran sus permisos. Con
+ * `store_id`, tampoco si Vendix no se la ofrece a esa tienda o se la bloqueó.
+ */
 export async function hideLoyaltyPermissions(
-  prisma: Pick<PrismaClient, 'platform_settings'>,
+  prisma: Pick<PrismaClient, 'platform_settings' | 'store_loyalty_settings'>,
+  store_id?: number,
 ): Promise<{ NOT?: { name: { startsWith: string } } }> {
-  const { enabled } = await readLoyaltyPlatform(prisma);
-  return enabled ? {} : { NOT: { name: { startsWith: LOYALTY_PERMISSION_PREFIX } } };
+  const { enabled, all_stores, stores } = await readLoyaltyPlatform(prisma);
+  const offered = store_id == null || all_stores || stores.includes(store_id);
+  const blocked =
+    enabled && offered && store_id != null
+      ? await prisma.store_loyalty_settings.findFirst({
+          where: { store_id, blocked: true },
+          select: { store_id: true },
+        })
+      : null;
+  return enabled && offered && !blocked ? {} : { NOT: { name: { startsWith: LOYALTY_PERMISSION_PREFIX } } };
 }

@@ -2727,6 +2727,36 @@ describe('MenuFilterService — Importación inteligente (u5-05)', () => {
     });
   });
 
+  describe('Fidelidad, según la ofrezca Vendix (QUI-1492)', () => {
+    const offered = signal(false);
+    const marketing = async () => {
+      const group = STORE_ADMIN_MENU_ITEMS.find((item) => item.label === 'Marketing')!;
+      const tree = await firstValueFrom(service.filterMenuItems([group]).pipe(take(1)));
+      return (tree[0]?.children ?? []).map((child) => child.label);
+    };
+    const why = () => service.diagnoseModule('marketing_loyalty', [...STORE_ADMIN_MENU_ITEMS]);
+
+    beforeEach(() => {
+      offered.set(false);
+      Object.assign(TestBed.inject(AccessGateService), { loyaltyAvailable: offered });
+      setUserPanel({ marketing: true, marketing_coupons: true, marketing_loyalty: true });
+    });
+
+    it('sin ofrecerla no aparece ni se nombra, aunque la persona la tenga encendida', async () => {
+      expect(await marketing()).toEqual(['Cupones']);
+      expect(why()).toEqual(jasmine.objectContaining({ visible: false, unlisted: true, fixPath: null }));
+    });
+
+    it('ofrecida, aparece junto a Cupones y respeta el interruptor de la persona', async () => {
+      offered.set(true);
+      expect(await marketing()).toEqual(['Cupones', 'Fidelidad']);
+      expect(why().visible).toBeTrue();
+      setUserPanel({ marketing: true, marketing_coupons: true });
+      expect(await marketing()).toEqual(['Cupones']);
+      expect(why().unlisted).toBeUndefined();
+    });
+  });
+
   it('la llave está en el editor de módulos, el catálogo y las industrias', () => {
     expect(allStoreAdminKeys()).toContain('settings_imports');
     expect(MODULE_ROUTES['settings_imports']).toBe('/admin/settings/imports');

@@ -11,6 +11,10 @@
     "veces": 1,
     "motivo": "Documento de lote en hoja carta."
   },
+  "private/modules/store/marketing/loyalty/services/loyalty-poster.service.ts": {
+    "veces": 1,
+    "motivo": "Cartel con el QR de fidelidad en hoja A4 o media carta."
+  },
   "private/modules/store/planillas-rutas/pages/planilla-detail-page/planilla-detail-page.component.ts": {
     "veces": 1,
     "motivo": "Visor de PDF de la guía de ruta: solo se abre si no salió directo (sin una impresora de su papel)."

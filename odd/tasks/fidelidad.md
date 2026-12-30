@@ -46,9 +46,23 @@
 - A crédito, la base es lo que se pagó: ni la nota de lo no entregado, ni una cuota condonada, ni los intereses dan sellos.
 - Con todas las sedes del programa apagadas, sellos y premios quedan guardados y no vencen.
 
+**Configurar** (Marketing › Fidelidad, `loyalty/programs/`, `loyalty/cards/loyalty-customers.service.ts`)
+- El menú, el enlace directo, el editor de módulos, los permisos y Vex la nombran solo si Vendix la ofrece a la tienda. No se anuncia como módulo nuevo ni pone nada en el panel principal.
+- El programa es de la tienda que lo creó; las demás lo comparten y no lo cambian. Una tienda tiene uno a la vez.
+- Las reglas de un programa activo no se editan: nace una versión y la tarjeta empezada termina con la suya. El diseño sí cambia para todas.
+- Compartir pide `store:loyalty:manage` en las dos tiendas y el producto equivalente de cada una. Si cambia el premio, cada tienda vuelve a escoger el suyo.
+- El costo se calcula con las ventas de 90 días y se ve antes de activar. Sin costo registrado usa el precio, y lo dice.
+- Terminar pide el último día y muestra las tarjetas a medias. La fecha queda en las condiciones y marca los pases para volverse a pintar. Pausar y reanudar la conservan; se quita con `DELETE programs/:id/end`.
+- La hora de la pausa se guarda: lo pagado antes conserva su sello aunque se mida después.
+- Corregir sellos: de 1 a 3, motivo de 10 letras, y nunca deja la tarjeta debiendo.
+- Cambiar los productos de una tienda que la comparte sí vale para las tarjetas empezadas; la pantalla lo avisa antes.
+- Al activar otra tarjeta, las de la anterior se buscan en Clientes › Tarjeta anterior. Una tienda que se retiró antes del final no las ve.
+- El QR propio guarda la dirección impresa; si el dominio cambia, avisa. Sin dominio principal usa el activo de la tienda en línea.
+
 **Google Wallet** (`loyalty/passes/google/`)
 - Una clase por programa y un objeto por enlace; el identificador lleva el ambiente (`NODE_ENV`). Si Google rechaza una clase, falla solo ese comercio.
 - El pase sale de `LoyaltyCardsService.progress`, la misma vista del enlace: sin confirmar, ni el nombre guardado ni el avance completo. El enlace secreto no se manda a Google; el pase lleva al inicio de la tienda.
+- Lleva el producto de la sede donde se activó y, si hay fecha de fin, «Último día para sumar sellos». Al cambiar cualquiera de los dos, los pases se vuelven a pintar.
 - Una petición cada 110 ms entre todos los servidores (`GoogleWalletLimiter`). Sin Redis no se llama a Google. 429 y 5xx se intentan 3 veces y luego sigue la cola.
 - Tocar el botón no gasta intentos de la cola, y cada tarjeta envía como mucho una vez cada 20 segundos.
 - Una tarjeta eliminada con su emisor detenido conserva el nombre en Google hasta que el emisor vuelva: Vendix recibe un aviso cada mañana mientras no esté abierto ya.
@@ -131,7 +145,7 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 
 ## Tasks
 - [x] T1 Tablas, interruptores y permisos (`fidelidad-base`)
-- [ ] T2 Configurar el programa (`fidelidad-config`)
+- [x] T2 Configurar el programa (`fidelidad-config`)
 - [x] T3a Cálculo de sellos y libro de movimientos (`fidelidad-reglas`)
 - [x] T3b Avisos de venta, barrido y vencimientos que despiertan el cálculo (`fidelidad-sellos`)
 - [x] T4a Activar y ver la tarjeta por enlace (`fidelidad-activar`)
@@ -157,6 +171,14 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-29 · El premio en saldo a favor nace `available`; `fidelidad-saldo` lo acredita y lo pasa a `credited`.
 - 2026-12-29 · Al soltar un premio (`fidelidad-premio`), volver a evaluar la compra que lo ganó.
 - 2026-12-29 · T3a, corrección 1. El sello de regalo puede completar la tarjeta: el premio queda a nombre de la última compra que dio sello.
+- 2026-12-29 · Pendiente en `fidelidad-sellos`: si el avance guardado no es la suma del libro, abrir un incidente; hoy solo queda en el registro del servidor.
+- 2026-12-29 · T2. Pantalla con Configurar y Clientes; Resultados llega con `fidelidad-resultados`. Migración `loyalty_paused_at`: dos columnas vacías.
+- 2026-12-29 · T2. Pasar de «Termina» a «Empieza otra» no reabre las tarjetas completas; la pantalla lo avisa al guardar.
+- 2026-12-29 · T2. Se guarda solo la última pausa: con dos seguidas, una compra de la primera medida después de la segunda recibe su sello.
+- 2026-12-30 · T2, corrección 7. El enlace y `/fidelidad` ya dicen la fecha de inicio y de fin, y el producto de premio de cada sede (`programView`). En la billetera, desde la corrección 8. El QR impreso apunta a `/fidelidad`.
+- 2026-12-29 · Pendiente en `fidelidad-caja`: bloquear una tarjeta y anular su enlace, y guardar la hora del bloqueo.
+- 2026-12-30 · T2, corrección 1. Reanudar borraba la fecha de fin; clientes y premios de la tarjeta anterior dejaban de verse al activar otra; el QR exigía dominio principal. No encender en ninguna tienda antes de publicar `/fidelidad`.
+- 2026-12-30 · Volver a agregar una tienda reinicia su fecha de ingreso, a propósito: conservarla daría sellos a compras hechas mientras no estaba.
 - 2026-12-29 · Pendiente en `fidelidad-config`: guardar la hora de la pausa (y del bloqueo de una tarjeta). Hoy una compra pagada antes de la pausa y evaluada después se queda sin sello, porque nadie sabe cuándo se pausó.
 - 2026-12-29 · Por confirmar en `fidelidad-config`: pasar de «Termina» a «Empieza otra» no reabre las tarjetas ya completas. Si se deja así, la pantalla debe avisarlo.
 - 2026-12-29 · T4a. Migración `20270701090000_loyalty_card_link_answers`: seis columnas opcionales en `loyalty_cards`. Para la caja queda `POST store/loyalty/cards/:id/confirm`; si varios clientes tienen ese celular, responde `LOYALTY_CARD_CUSTOMER_REQUIRED` con la lista.
@@ -172,6 +194,7 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-29 · T3b. El barrido mira también abonos de Cartera, separados y verificaciones, no solo pagos y devoluciones. No mira lo anterior a la entrada de la sede al programa.
 - 2026-12-29 · T3b. El descuadre entre avance y libro ya abre un incidente (`loyalty_ledger`).
 - 2026-12-30 · T3b, corrección 1. Anular el pago, corregir el cliente y cobrar de nuevo dejaba el sello en la tarjeta del primero, y `preview` mostraba sus premios al segundo. La salida del hotel anota `customer_changed` al facturar a una empresa: el sello es del huésped que pagó.
+- 2026-12-30 · T2, corrección 5. Borrar una presentación que fue premio de una versión vieja chocaba con la base y el producto no se guardaba. Ahora se suelta sola si nadie la necesita; si es el premio de hoy o la gana una tarjeta en curso, dice dónde cambiarla. Una sede desactivada ya no impide cambiar el premio y se puede quitar. `loyalty_paused_at` pasa a `20270703090000`.
 - 2026-12-30 · T4a, corrección 2. Con tiquetes ajenos se podía llenar una tarjeta que ya existía. Al unir `fidelidad-sellos`, si medir la compra falla al activar, se pide otra vez con `LoyaltyEvaluatorService.wake`.
 - 2026-12-30 · Por confirmar con Rafael: quien ya tiene tarjeta y compra en línea sin entrar a su cuenta no suma después con el enlace del pedido, si la compra ya estaba pagada y sin cliente.
 - 2026-12-30 · T6b, corrección 2. Se une la corrección 2 de `fidelidad-activar` (incluye su prueba de cocina, que tenía «Frontend» en rojo).
@@ -188,6 +211,8 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · Límites conocidos: devolver solo algunas unidades de la línea del premio no lo devuelve; una línea con descuento no deja cancelar solo unas unidades sin entregar; con lista de precios menor al catálogo, un adicional puede quedar cubierto hasta el precio de catálogo.
 - 2026-12-30 · Encontrado, sin tocar: 20 cobros a la vez en un mismo proceso agotan las 20 conexiones a la base (`DATABASE_POOL_MAX`) y todos fallan a los 20 segundos, con premio o sin él.
 - 2026-12-30 · T6b, corrección 4. Se une `fidelidad-activar` hasta su corrección 4. El pase va atado al enlace: cuando el dueño recibe uno propio, el pase del anterior se vence y el botón guarda el nuevo.
+- 2026-12-30 · T2, corrección 8. Quitar una presentación avisa cuántos premios ganados quedan sin reclamar, y el premio guarda su nombre completo («Café · Grande»). Donde Vendix no ofrece la función se quita sin preguntar: si después se vuelve a encender, el premio de ese programa queda como «cualquier presentación» y hay que revisarlo antes. Los valores salen en la moneda de cada tienda.
+- 2026-12-30 · Antes de encender: revisión en pantalla de Marketing › Fidelidad a 360 px, en oscuro, con teclado y con el cartel impreso.
 - 2026-12-30 · T5a, corrección 6. La caja no reconocía los rechazos `LOYALTY_*`: decía «el sistema no pudo» y frenaba el cobro. Ahora muestra el motivo y quita el código, igual que con un cupón. Una venta ya confirmada (contra entrega, por cobrar o enviada) se cobra aunque cambie el cliente de la orden; una sin confirmar (`draft`, `created`) sigue exigiendo al dueño o quitar el código. En la mesa, quitar un producto que no pasa por cocina también avisa que el premio volvió.
 - 2026-12-30 · Preguntas abiertas antes de encender, sin tocar: (1) premio de porcentaje o de valor fuera de una mesa: al cancelar un producto conserva su descuento completo (50 % sobre $30.000 y se cancela la hamburguesa de $22.000: la limonada queda en $0). Lo decide Rafael. (2) IVA del premio: hoy va igual que promociones y cupones (T268); falta que lo confirme el contador.
 - 2026-12-30 · T6c. Migración `20270705090000_loyalty_notice_delivery`: columnas en `loyalty_notices` y `store_loyalty_settings`. `PassPlatform` gana `notify`; quien agregue otra billetera debe implementarlo sin repetir un `id`.
@@ -195,6 +220,8 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · Las campañas de publicidad miden el horario en hora de Colombia; los avisos, en la de la sede, como pide el ticket. Los topes cuentan solo avisos de la tarjeta, no campañas ni cobranza.
 - 2026-12-30 · Eliminar la tarjeta borra también su historial de avisos: si la persona la activa otra vez esa semana, los topes empiezan de cero.
 - 2026-12-30 · Pendiente antes de encender: el texto de activación aún no dice que la tarjeta avisa de sellos, premios y beneficios. Lo revisa el abogado.
+- 2026-12-30 · T2, corrección 9. Al borrar una presentación ya ganada, el premio valía por cualquier otra del producto. Ahora descuenta `fallback_value` (el premio se queda sin `product_id`) y la sede pierde ese equivalente; la venta donde se usó lo reconoce por su cupón. Una sede que tuvo la tarjeta hasta el último día entrega sus premios aunque la dueña no haya abierto otra; una que se retiró antes, no, tampoco cuando el programa queda `ended`.
+- 2026-12-30 · Condición para encender: «QR de la tienda y de las mesas» y «Al terminar una compra en línea» (`fidelidad-tienda`) y «Pedir la tarjeta para entregar el premio» (`fidelidad-caja`) se guardan, pero todavía nadie los lee. No encender la función en ninguna tienda antes de esas dos partes.
 - 2026-12-30 · T5c. Sin migraciones. Para `fidelidad-tienda`: `POST ecommerce/loyalty/card/reward/:id/prepare` (el `id` es el del premio en la tarjeta) da el código, y se manda como `coupon_code` con el encabezado `x-loyalty-card` en `coupon-preview`, `checkout` y `checkout/whatsapp`. El texto de `LOYALTY_REWARD_OTHER_CUSTOMER` está escrito para el cajero: ahí hay que cambiarlo.
 - 2026-12-30 · El plan suponía que cancelar y reactivar ya servían en línea. No: dependen de `orders.coupon_id`, que el checkout no guardaba.
 - 2026-12-30 · Límites conocidos: un pedido directo por WhatsApp queda en `created` y nadie lo cancela solo, así que el premio sigue apartado hasta que la tienda lo cancele; pagado en línea, pasa de apartado a usado con el barrido de 5 minutos si ningún cobro lo hizo antes.
@@ -203,3 +230,5 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · T5b. Si el cliente ya gastó el saldo, el premio pasa a `used` y queda un sello en contra: una recarga posterior no se le descuenta.
 - 2026-12-30 · Por confirmar con el contador antes de encender: 523560 «Propaganda y Publicidad» como cuenta del premio. Es la de fábrica y se cambia en Mapeos; el catálogo ya tenía 529515 «Publicidad y Propaganda».
 - 2026-12-30 · T6c, corrección 1. La cola iba en orden de organización: una campaña de 5.000 demoraba el «Premio listo» de otra tienda unos 18 minutos. También: «Te esperamos» a quien compró sin ganar sello, premio por vencer perdido por un pase sin terminar, cupo gastado por avisos que Google no recibió, correos repetidos tras un corte y plantilla borrada al cambiar de medio. Sin migraciones.
+- 2026-12-30 · T2, corrección 10. Al activar otra tarjeta, el enlace de la anterior dejaba de abrir, la caja no listaba sus premios y el barrido nocturno ya no los vencía: cuatro sitios miraban solo `active`. La regla «sede que cuenta para ver y entregar» vive ahora en `programs/program-stores.ts` (`keepsRewards`, `rewardStores`); sumar sellos, activar, compartir y unir siguen exigiendo `active`. Una sede que se retiró antes del final responde `LOYALTY_CARD_STORE_LEFT` con las tiendas donde se reclaman los premios. En pausa, el enlace y el pase dicen «Tu tarjeta está en pausa». Al quitar la presentación equivalente de una sede también se cuentan los premios ganados en otra. `loyalty_paused_at` pasa a `20270704100000`.
+- 2026-12-30 · Condición para encender: el interruptor «Fidelidad» no aparece en tres editores de módulos, que no pasan `loyaltyAvailable`: usuarios de la organización (`user-config-modal.component.ts`), superadmin (`tenant-modules.component.ts`) y configuración general (`general-settings-form.component.html`). Va en otro PR. Sigue vigente la de los tres interruptores de «Dónde se ofrece» que se guardan y no hacen nada.

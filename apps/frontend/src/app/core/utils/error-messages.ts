@@ -879,8 +879,23 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   LOYALTY_NOT_AVAILABLE:
     'La tarjeta de fidelidad no está disponible para esta tienda.',
+  LOYALTY_PROGRAM_NOT_FOUND: 'Esa tarjeta de fidelidad no existe en esta tienda.',
+  LOYALTY_PROGRAM_NOT_OWNER: 'Solo la tienda que creó la tarjeta puede cambiarla.',
+  LOYALTY_PROGRAM_STATE:
+    'La tarjeta de fidelidad cambió de estado. Vuelve a abrir la pantalla.',
+  LOYALTY_STORE_HAS_PROGRAM: 'Esa tienda ya tiene una tarjeta de fidelidad.',
+  LOYALTY_RULES_INVALID: 'Revisa las reglas de la tarjeta de fidelidad.',
+  LOYALTY_STORE_ITEMS_MISSING:
+    'Falta elegir los productos equivalentes de cada tienda.',
+  LOYALTY_SHARE_FORBIDDEN:
+    'Necesitas permiso para configurar la fidelidad en las dos tiendas.',
+  LOYALTY_REWARD_VARIANT_IN_USE:
+    'Esa presentación es un premio de la tarjeta de fidelidad. Cambia el premio primero.',
+  LOYALTY_ADJUST_NOT_ALLOWED: 'No se pudo corregir el avance de esta tarjeta.',
   LOYALTY_CARD_NOT_FOUND:
     'Esta tarjeta no está disponible. Actívala de nuevo en la tienda.',
+  LOYALTY_CARD_STORE_LEFT:
+    'Esta tienda ya no tiene esta tarjeta. Los premios ganados se reclaman en las otras sedes de la promoción.',
   LOYALTY_TERMS_CHANGED:
     'Las condiciones de la tarjeta cambiaron. Léelas de nuevo y vuelve a activarla.',
   LOYALTY_ENROLL_BUSY:
