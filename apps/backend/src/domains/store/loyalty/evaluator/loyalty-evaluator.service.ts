@@ -10,6 +10,9 @@ import { LoyaltyEvaluateQueue } from './loyalty-evaluate.queue';
 
 const HOUR = 3_600_000;
 
+/** Cuánto se recuerda el interruptor de Vendix entre avisos de venta. */
+const SWITCH_TTL = 60_000;
+
 /** Hasta dónde mira cada barrido. */
 export const SWEEP_WINDOWS = {
   /** Cada 5 minutos. */
@@ -28,6 +31,7 @@ type SourceRow = { source_type: LoyaltySourceType; source_id: number };
 @Injectable()
 export class LoyaltyEvaluatorService {
   private readonly logger = new Logger(LoyaltyEvaluatorService.name);
+  private platform_switch: { until: number; enabled: Promise<boolean> } | null = null;
 
   constructor(
     private readonly prisma: GlobalPrismaService,
@@ -117,10 +121,28 @@ export class LoyaltyEvaluatorService {
   }
 
   private async isOpen(store_id: number | undefined): Promise<boolean> {
+    if (!(await this.platformEnabled())) return false;
     // Sin tienda en el aviso decide `ledger.evaluate`, que la busca en la venta.
-    return store_id == null
-      ? (await this.settings.platform()).enabled
-      : isLoyaltyOpen(await this.settings.switches(store_id));
+    return store_id == null || isLoyaltyOpen(await this.settings.switches(store_id));
+  }
+
+  /**
+   * Con la función apagada un cobro no hace ni una consulta de más. Un minuto de atraso
+   * no daña nada: al encender, lo recoge el barrido; al apagar, `ledger.evaluate` vuelve
+   * a leer los interruptores antes de escribir.
+   */
+  private platformEnabled(): Promise<boolean> {
+    const now = Date.now();
+    if (!this.platform_switch || this.platform_switch.until <= now) {
+      const enabled = this.settings.platform().then((platform) => platform.enabled);
+      const read = { until: now + SWITCH_TTL, enabled };
+      this.platform_switch = read;
+      // Un fallo no se recuerda: el siguiente aviso vuelve a leer.
+      enabled.catch(() => {
+        if (this.platform_switch === read) this.platform_switch = null;
+      });
+    }
+    return this.platform_switch.enabled;
   }
 
   private lost(what: string, error: unknown): void {

@@ -97,6 +97,23 @@ describe('LoyaltyEvaluatorService', () => {
     expect(prisma.withoutScope).not.toHaveBeenCalled();
   });
 
+  it('apagada en Vendix, los avisos de un cobro no leen la base cada vez; al minuto vuelve a mirar', async () => {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const { service, settings, queue } = build({ ...OPEN, platform_enabled: false });
+    await Promise.all([1, 2, 3].map((id) => service.wake(3, { type: 'order', id })));
+    await service.wakeByPayment(3, 'order_payment:5');
+    expect(settings.platform).toHaveBeenCalledTimes(1);
+    expect(settings.switches).not.toHaveBeenCalled();
+
+    settings.platform.mockRejectedValueOnce(new Error('base caída')).mockResolvedValue({ enabled: true });
+    settings.switches.mockResolvedValue(OPEN);
+    clock.mockReturnValue(1_060_000);
+    await service.wake(3, { type: 'order', id: 4 });
+    expect(queue.add).not.toHaveBeenCalled();
+    await service.wake(3, { type: 'order', id: 5 });
+    expect(queue.add).toHaveBeenCalledWith([{ type: 'order', id: 5 }]);
+  });
+
   it('apagada en Vendix, las tareas de cada noche no miran ninguna tabla', async () => {
     const { service, prisma, queue, ledger, alert } = build({ ...OPEN, platform_enabled: false });
     expect(await service.sweep(SWEEP_WINDOWS.nightly)).toBe(0);
