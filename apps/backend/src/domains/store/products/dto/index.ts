@@ -880,6 +880,14 @@ export class CreateProductDto {
   @IsBoolean()
   kds_delivery?: boolean | null;
 
+  /**
+   * QUI-1518 — «Incluir en la comanda» (papel) de un producto que no se prepara.
+   * null = según la tienda (por defecto), true = Sí, false = No.
+   */
+  @IsOptional()
+  @IsBoolean()
+  paper_delivery?: boolean | null;
+
   // Consultation-specific fields
   @IsOptional()
   @IsBoolean()
@@ -1576,6 +1584,14 @@ export class UpdateProductDto {
   @IsOptional()
   @IsBoolean()
   kds_delivery?: boolean | null;
+
+  /**
+   * QUI-1518 — «Incluir en la comanda» (papel) de un producto que no se prepara.
+   * null = según la tienda (por defecto), true = Sí, false = No.
+   */
+  @IsOptional()
+  @IsBoolean()
+  paper_delivery?: boolean | null;
 
   // Consultation-specific fields
   @IsOptional()

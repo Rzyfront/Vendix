@@ -3968,11 +3968,14 @@ export class TableSessionsService {
         forStaff ? withCreditReceivable(this.prisma, order) : null,
         this.signLineImages(signImages ? (order?.order_items ?? []) : []),
         forStaff ? readDeliveredCancelGate(this.prisma, order) : null,
-        // QUI-1507 — cocina física: lo elegido que va en la comanda sin prepararse.
-        // Sin una línea viva que no pase por cocina no hay nada que leer.
+        // QUI-1507 — lo elegido que va en la comanda sin prepararse. Sin una línea
+        // viva que no se cocine no hay nada que leer.
         forStaff &&
         order.order_items.some(
-          (it) => it.product_id != null && !it.cancelled_at && !it.kitchen_ticket_items?.length,
+          (it) =>
+            it.product_id != null &&
+            !it.cancelled_at &&
+            !it.kitchen_ticket_items?.some((row) => !row.is_delivery_only),
         )
           ? loadKitchenPaperView(this.prisma, order.store_id, order.id, settings)
           : null,

@@ -495,6 +495,7 @@ const ORDER_ITEM_CANCEL_SELECT = {
       id: true,
       status: true,
       kitchen_ticket_id: true,
+      is_delivery_only: true,
       kitchen_ticket: {
         select: { id: true, status: true },
       },
@@ -637,7 +638,7 @@ export interface OrderItemCancelEffects {
   correctionDocumentIds?: string[];
   /** QUI-1484 — la corrección quedó en la cola de comandas del servidor. */
   printsCentrally?: boolean;
-  /** QUI-1507 — línea sin fila de cocina en un restaurante: pudo salir en una hoja. */
+  /** QUI-1507 — línea que no se prepara en un restaurante: pudo salir en una hoja. */
   maybeOnPaper?: boolean;
   /** QUI-1333 — audit de la disposición parcial (origen de su asiento). */
   partialDispositionId?: number;
@@ -9086,7 +9087,12 @@ export class OrderFlowService {
       });
       if (reduced) effects.creditReduced = order;
     }
-    if (!activeKti && storeIsRestaurant(order.stores?.industries)) effects.maybeOnPaper = true;
+    if (
+      (!activeKti || activeKti.is_delivery_only) &&
+      storeIsRestaurant(order.stores?.industries)
+    ) {
+      effects.maybeOnPaper = true;
+    }
     return effects;
   }
 
@@ -9306,7 +9312,6 @@ export class OrderFlowService {
     const kti = classification.latestKitchenItem;
     let ticketUnitsCancelled = 0;
     let ticketUnitsBefore = 0;
-    let ticketRowDeliveryOnly = false;
     if (kti && kti.status !== 'cancelled' && kti.status !== 'delivered') {
       // QUI-892 — un reenvío `remake_dish` deja viva la fila anterior (otro
       // ticket) hasta que la nueva se entrega (`closeSupersededKitchenRows`):
@@ -9330,7 +9335,7 @@ export class OrderFlowService {
       }
       const fresh = await tx.kitchen_ticket_items.findFirst({
         where: { id: kti.id },
-        select: { status: true, quantity: true, is_delivery_only: true },
+        select: { status: true, quantity: true },
       });
       if (!fresh || fresh.status !== kti.status) {
         throw new VendixHttpException(
@@ -9341,7 +9346,6 @@ export class OrderFlowService {
       const keepOnTicket = Math.max(1, fresh.quantity - units);
       ticketUnitsCancelled = fresh.quantity - keepOnTicket;
       ticketUnitsBefore = fresh.quantity;
-      ticketRowDeliveryOnly = fresh.is_delivery_only === true;
       await tx.kitchen_ticket_items.update({
         where: { id: kti.id },
         data: {
@@ -9443,7 +9447,9 @@ export class OrderFlowService {
     }
 
     // QUI-1507 — lo que ya salió en papel, antes de bajar la cantidad.
-    const paper = kti ? null : await loadKitchenPaper(tx, order.store_id, orderId);
+    // Una fila «Por entregar» del KDS no dice nada del papel (QUI-1518).
+    const notADish = !kti || kti.is_delivery_only === true;
+    const paper = notADish ? await loadKitchenPaper(tx, order.store_id, orderId) : null;
     await this.writeReducedLineInTx(tx, orderItemId, split);
 
     const event = await this.orderHistoryService?.record(tx, {
@@ -9485,8 +9491,9 @@ export class OrderFlowService {
 
     // Comanda de corrección: cocina física (siempre en papel) o híbrida cuyo
     // ticket ya salió impreso, solo o a mano. Virtual solo ve el SSE. Una fila
-    // «Por entregar» (`is_delivery_only`) no es un plato de cocina: sin hoja.
-    if (effects.updatedTicketId != null && !ticketRowDeliveryOnly) {
+    // «Por entregar» (`is_delivery_only`) no es un plato de cocina: solo se corrige
+    // si salió en una hoja por el ajuste del papel.
+    if (effects.updatedTicketId != null && !notADish) {
       const mode = await resolveKitchenMode(tx, order.store_id);
       let printed = mode === 'physical';
       if (mode === 'hybrid') {
@@ -9518,14 +9525,14 @@ export class OrderFlowService {
         if (central) effects.printsCentrally = true;
         else effects.correctionDocumentIds = [documentId];
       }
-    } else if (!kti) {
+    } else if (notADish) {
       await this.correctPaperLine(tx, order, paper, orderItemId, split.keepUnits, effects);
     }
     return effects;
   }
 
   /**
-   * QUI-1507 — cocina física: la línea no pasa por cocina pero ya salió en una
+   * QUI-1507 — la línea no se prepara pero ya salió en una
    * hoja. La corrección usa su id en negativo (`kitchen-paper.util.ts`).
    */
   private async correctPaperLine(
@@ -10588,7 +10595,7 @@ export class OrderFlowService {
         // / `auditPreparedDispositionInTx`). Mirrors the select in `cancelOrderItem`.
         kitchen_ticket_items: {
           orderBy: { id: 'desc' },
-          select: { kitchen_ticket_id: true },
+          select: { kitchen_ticket_id: true, is_delivery_only: true },
         },
       },
     });
@@ -10599,6 +10606,8 @@ export class OrderFlowService {
       );
     }
 
+    // QUI-1518 — sin preparación pudo salir en una hoja, vaya o no a la pantalla.
+    const notADish = orderItem.kitchen_ticket_items.every((row) => row.is_delivery_only);
     // H2/H4 — most recent kitchen ticket this order item was fired under
     // (kitchen_ticket_items comes desc by id, [0] is the latest).
     const ticketId = orderItem.kitchen_ticket_items[0]?.kitchen_ticket_id ?? null;
@@ -10931,7 +10940,7 @@ export class OrderFlowService {
         // La línea sigue entregada con lo que el cliente conserva; el historial y
         // los reportes toman las unidades de este evento, como toda parcial.
         const paper =
-          ticketId == null && storeIsRestaurant((order as any).stores?.industries)
+          notADish && storeIsRestaurant((order as any).stores?.industries)
             ? await loadKitchenPaper(tx, order.store_id, orderId)
             : null;
         await this.writeReducedLineInTx(tx, orderItemId, partial.split);
@@ -11131,7 +11140,7 @@ export class OrderFlowService {
     } catch (error) {
       this.logger.warn(`Table notice failed for order #${orderId}: ${(error as Error).message}`);
     }
-    if (partialUnits == null && !kdsSync && storeIsRestaurant((order as any).stores?.industries)) {
+    if (partialUnits == null && (notADish || !kdsSync) && storeIsRestaurant((order as any).stores?.industries)) {
       requestKitchenPrint(this.eventEmitter, {
         store_id: order.store_id,
         order_id: orderId,

@@ -1508,6 +1508,12 @@ export interface RestaurantSettings {
    */
   kds_delivery_mode?: KdsDeliveryMode;
   /**
+   * QUI-1518 — «Incluir en la comanda productos que no se preparan» (absent/null
+   * => 'off'). Paper only, physical and hybrid kitchens; unrelated to
+   * `kds_delivery_mode`. Read only via `kitchen-fire/kds-delivery.util.ts`.
+   */
+  paper_delivery_mode?: KdsDeliveryMode;
+  /**
    * QUI-1313 — «No permitir cerrar mesa sin pago» (absent/null => off). When
    * on, closing a table session or freeing its table is rejected while its
    * order still has a balance to collect. Read via

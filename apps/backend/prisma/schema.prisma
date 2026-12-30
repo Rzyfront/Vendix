@@ -2984,6 +2984,12 @@ model products {
   /// false = No. La regla vive en `kitchen-fire/kds-delivery.util.ts`.
   kds_delivery Boolean?
 
+  /// QUI-1518 — «Incluir en la comanda» (papel) de un producto que no se
+  /// prepara. Independiente de `kds_delivery`. NULL = según la tienda
+  /// (`store_settings.settings.restaurant.paper_delivery_mode`), true = Sí,
+  /// false = No. La regla vive en `kitchen-fire/kds-delivery.util.ts`.
+  paper_delivery Boolean?
+
   /// QUI-655 — back-relations de exclusion: este producto figura como el
   /// COMPONENTE excluido de la receta de otro plato.
   excluded_in_order_items   order_item_exclusions[]          @relation("order_item_exclusion_component")

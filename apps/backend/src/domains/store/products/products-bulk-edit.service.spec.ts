@@ -1772,6 +1772,19 @@ describe('ProductsBulkEditService', () => {
         expect(result.items[0].status).toBe('warning');
       });
 
+      it('QUI-1518: «No» al KDS con «Sí» en la comanda usa la estación: no avisa', async () => {
+        prisma.kds.findFirst.mockResolvedValue({ id: 7 });
+        prisma.products.findMany.mockResolvedValue([
+          makeProduct({ id: 1, product_type: ProductType.PHYSICAL }),
+        ]);
+
+        const result = await service.preview(
+          makeDto([1], { kds_id: 7, kds_delivery: false, paper_delivery: true } as any),
+        );
+
+        expect(result.items[0].status).toBe('ok');
+      });
+
       it('kds_id null no consulta la base (limpiar)', async () => {
         prisma.products.findMany.mockResolvedValue([makeProduct({ id: 1 })]);
 

@@ -7,7 +7,7 @@ import {
 import { normalizeKitchenMode, resolveHybridPrintPolicyFrom } from './kitchen-mode.util';
 import { kitchenRoundDocumentId } from './kitchen-station-document.util';
 import { kitchenCorrectionDocumentId } from './kitchen-correction-document.util';
-import type { KitchenPaper } from './kitchen-paper.util';
+import { isHybridPaper, type KitchenPaper } from './kitchen-paper.util';
 
 /**
  * QUI-1484 — «Enviar a cocina al pedir» (`restaurant.kitchen_auto_fire`). Regla
@@ -376,7 +376,7 @@ export async function queueCorrectionInTx(
 }
 
 /**
- * QUI-1507 — cocina física: una línea que solo va en papel queda con menos
+ * QUI-1507 — una línea que va en la hoja sin prepararse queda con menos
  * unidades (cancelar una parte o «Modificar productos»). `paper` se lee ANTES de
  * bajar la cantidad. Se corrige lo que ya pudo salir; una hoja en cola saldrá con
  * la cantidad nueva. `null` = ninguna hoja dice de más.
@@ -405,11 +405,28 @@ export async function correctPaperLineInTx(
     },
     select: { kitchen_ticket_id: true, status: true, error_code: true, claim_id: true },
   });
+  // QUI-1518 — en híbrida la comanda puede no haber salido («Al preparar», «Solo si la pides»).
+  const printed = isHybridPaper(args.paper!)
+    ? new Set(
+        (
+          await tx.kitchen_tickets.findMany({
+            where: {
+              store_id: args.store_id,
+              id: { in: sends.map((send) => send.ticket_id) },
+              OR: [{ auto_printed_at: { not: null } }, { manual_printed_at: { not: null } }],
+            },
+            select: { id: true },
+          })
+        ).map((ticket) => ticket.id),
+      )
+    : null;
   // Sin fila en la cola la imprimió una pantalla.
   const onPaper = sends.filter((send) => {
     const own = tasks.filter((task) => task.kitchen_ticket_id === send.ticket_id);
-    return own.length === 0 || own.some(comandaMayBeOnPaper);
+    if (own.length > 0) return own.some(comandaMayBeOnPaper);
+    return !printed || printed.has(send.ticket_id);
   });
+  if (onPaper.length === 0) return null;
   const before = onPaper.reduce((total, send) => total + send.quantity, 0);
   if (before <= args.keep) return null;
   const { ticket_id } = onPaper[onPaper.length - 1];

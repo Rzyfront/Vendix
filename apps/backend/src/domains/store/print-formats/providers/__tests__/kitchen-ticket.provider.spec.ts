@@ -627,7 +627,7 @@ describe('KitchenTicketDataProvider', () => {
     const soda = (over: any = {}) => ({
       id: 50, product_id: 500, product_variant_id: null, quantity: 2, notes: 'Bien fría',
       cancelled_at: null, delivered_at: null, product_variants: { name: 'Manzana' },
-      products: { id: 500, name: 'Gaseosa', sku: null, product_type: 'physical', kds_delivery: true, kds_id: 12 },
+      products: { id: 500, name: 'Gaseosa', sku: null, product_type: 'physical', paper_delivery: true, kds_id: 12 },
       unit_price: 3000, total_price: 6000, tax_amount_item: 0, discount_amount: 0, order_item_taxes: [],
       ...over,
     });
@@ -638,9 +638,10 @@ describe('KitchenTicketDataProvider', () => {
         paper_items: [{ order_item_id: id, product_id: 500, product_variant_id: null, quantity }],
       },
     });
-    const paper = (opts: { lines?: any[]; events?: any[]; mode?: string; ticket?: any } = {}) => {
-      const built = build({ mode: 'physical', ticket: opts.ticket });
-      const settings = { restaurant: { kitchen_mode: 'physical', kds_delivery_mode: opts.mode ?? 'selected' } };
+    const paper = (opts: { lines?: any[]; events?: any[]; mode?: string; ticket?: any; kitchen?: string } = {}) => {
+      const kitchen_mode = opts.kitchen ?? 'physical';
+      const built = build({ mode: kitchen_mode as any, ticket: opts.ticket });
+      const settings = { restaurant: { kitchen_mode, paper_delivery_mode: opts.mode ?? 'selected' } };
       Object.assign(built.prisma, {
         store_settings: { findFirst: jest.fn().mockResolvedValue({ settings }) },
         stores: { findFirst: jest.fn().mockResolvedValue({ industries: ['restaurant'] }) },
@@ -699,6 +700,33 @@ describe('KitchenTicketDataProvider', () => {
       expect(data.items).toMatchObject([
         { product_name: 'Gaseosa', quantity: 1, kitchen: { cancelled: { units: 2, before: 3, left: 1 } } },
       ]);
+    });
+
+    describe('QUI-1518: cocina híbrida', () => {
+      const withDelivery = () => {
+        const base = ticketRow();
+        const [dish] = base.items;
+        const water = {
+          ...dish, id: 99, order_item_id: 60, product_id: 600, is_delivery_only: true,
+          product: { ...dish.product, id: 600, name: 'Agua' },
+          order_item: { ...dish.order_item, id: 60 },
+        };
+        return ticketRow({ items: [dish, water] });
+      };
+
+      it('lo «Por entregar» del KDS no sale en la comanda; lo elegido para el papel sí', async () => {
+        const both = await paper({ kitchen: 'hybrid', ticket: withDelivery() })
+          .provider.fetchDocumentData(3, '1:round');
+        expect(names(both)).toEqual([[1, 'Plato 1'], [2, 'Gaseosa']]);
+        const off = await paper({ kitchen: 'hybrid', mode: 'off', ticket: withDelivery() })
+          .provider.fetchDocumentData(3, '1:round');
+        expect(names(off)).toEqual([[1, 'Plato 1']]);
+      });
+
+      it('la comanda de otra estación no repite lo que ya salió en esta', async () => {
+        const data = await paper({ kitchen: 'hybrid', events: [fire(2, 2)] }).provider.fetchDocumentData(3, 1);
+        expect(names(data)).toEqual([[1, 'Plato 1']]);
+      });
     });
 
     it('cancelar una parte dice cuántas quedan', async () => {

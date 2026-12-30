@@ -138,7 +138,7 @@ const PURCHASE_FACTOR_DERIVED_MESSAGE =
   'El factor de compra de este producto lo calcula el catálogo de unidades; cambia las unidades en vez del factor.';
 
 const KDS_ONLY_PREPARED_MESSAGE =
-  'La estación de cocina solo aplica a platos preparados y a productos con entrega por KDS.';
+  'La estación de cocina solo aplica a platos preparados y a productos que van al KDS o a la comanda.';
 
 /** Mismo texto que `assertTiersAllowed()` (tiers-variants-exclusive.util). */
 const tiersOverVariantsMessage = (total: number): string =>
@@ -263,6 +263,7 @@ const BULK_EDITABLE_FIELDS: readonly string[] = [
   'account_code',
   'kds_id',
   'kds_delivery',
+  'paper_delivery',
   'buffer_minutes',
   'is_eligible_for_home_service',
   'offer_loose_unit',
@@ -2890,17 +2891,23 @@ export class ProductsBulkEditService {
     }
 
     // La estación de cocina tiene efecto en platos preparados y, desde
-    // QUI-1278, en productos con entrega por KDS (no marcados «No»).
+    // QUI-1278, en productos con entrega por KDS (no marcados «No»). QUI-1518 —
+    // también en los elegidos para la comanda de papel.
     const effectiveProductType =
       effective.payload.product_type ?? product.product_type;
     const effectiveKdsDelivery =
       effective.payload.kds_delivery !== undefined
         ? effective.payload.kds_delivery
         : (product.kds_delivery ?? null);
+    const effectivePaperDelivery =
+      effective.payload.paper_delivery !== undefined
+        ? effective.payload.paper_delivery
+        : (product.paper_delivery ?? null);
     if (
       effective.payload.kds_id != null &&
       effectiveProductType !== ProductType.PREPARED &&
-      (effectiveProductType === ProductType.SERVICE || effectiveKdsDelivery === false)
+      (effectiveProductType === ProductType.SERVICE ||
+        (effectiveKdsDelivery === false && effectivePaperDelivery !== true))
     ) {
       warnings.push(KDS_ONLY_PREPARED_MESSAGE);
     }

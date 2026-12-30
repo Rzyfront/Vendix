@@ -1,14 +1,18 @@
 import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import {
   TERMINAL_ORDER_STATES,
-  isKdsDeliveryLine,
+  isKitchenPaperLine,
   resolveKitchenPaperPolicy,
   type KdsDeliveryStorePolicy,
 } from './kds-delivery.util';
+import { normalizeKitchenMode, resolveHybridPrintPolicyFrom } from './kitchen-mode.util';
 
 /**
- * QUI-1507 — cocina física: la comanda también lista, al final, los productos que
- * no se preparan y que la tienda eligió (`kds_delivery_mode` + `kds_delivery`).
+ * QUI-1507 — la comanda de papel también lista, al final, los productos que no se
+ * preparan y que la tienda eligió (`paper_delivery_mode` + `paper_delivery`).
+ *
+ * QUI-1518 — aplica en cocina física e híbrida, y no mira lo que va al KDS: un
+ * producto «Por entregar» en pantalla sale en papel solo si se eligió aquí.
  *
  * Cambia SOLO el papel. No hay fila de cocina: ni inventario, ni estados, ni
  * entregas se enteran. Qué salió ya en papel queda en el historial de la orden,
@@ -20,6 +24,8 @@ export interface KitchenPaperRecord {
   product_id: number;
   product_variant_id: number | null;
   quantity: number;
+  /** Híbrida: la comanda donde salió. Sin ella, la primera del envío. */
+  ticket_id?: number;
 }
 
 const LINE_SELECT = {
@@ -38,9 +44,9 @@ const LINE_SELECT = {
   variant_sku: true,
   product_variants: { select: { name: true } },
   products: {
-    select: { id: true, name: true, sku: true, product_type: true, kds_delivery: true, kds_id: true },
+    select: { id: true, name: true, sku: true, product_type: true, paper_delivery: true, kds_id: true },
   },
-  kitchen_ticket_items: { take: 1, select: { id: true } },
+  kitchen_ticket_items: { select: { id: true, is_delivery_only: true } },
   // Lo que la hoja lee de la línea: para llevar, adiciones y valor (QUI-1506).
   is_takeaway: true,
   weight: true,
@@ -124,8 +130,9 @@ export function readKitchenPaper(
     if (!Number.isInteger(ticket_id)) continue;
     for (const record of payload.paper_items as KitchenPaperRecord[]) {
       const line = byId.get(record.order_item_id);
-      if (line) sends.push({ ticket_id, line, quantity: Number(record.quantity) || 0 });
-      else orphans.push({ ...record, ticket_id });
+      const sheet = record.ticket_id ?? ticket_id;
+      if (line) sends.push({ ticket_id: sheet, line, quantity: Number(record.quantity) || 0 });
+      else orphans.push({ ...record, ticket_id: sheet });
     }
   }
   // Editar la orden borra las líneas y las crea de nuevo: el mismo producto ya salió.
@@ -172,7 +179,7 @@ export async function loadKitchenPaper(
             select: { settings: true },
           })
         )?.settings ?? null);
-  // Sin industria aún: si el ajuste está en «No» o hay pantalla, no se lee más.
+  // Sin industria aún: si el ajuste está en «No» o no hay papel, no se lee más.
   if (!resolveKitchenPaperPolicy({ industries: ['restaurant'], settings }).enabled) return null;
   const store = await client.stores.findFirst({
     where: { id: storeId },
@@ -244,10 +251,11 @@ export function pendingPaperOf(
         // Con «Entregas automáticas» queda entregado al pedirlo: igual va en el papel.
         (!line.delivered_at || paper.autoDelivery || paidAhead) &&
         !line.inventory_consumed_at_fire &&
-        !line.kitchen_ticket_items?.length &&
+        // Un plato ya sale por su comanda; la fila «Por entregar» es solo del KDS.
+        !line.kitchen_ticket_items?.some((row: any) => !row.is_delivery_only) &&
         bookingMarkersOf(line.notes).length === 0 &&
         (!opts.orderItemIds || opts.orderItemIds.includes(line.id)) &&
-        isKdsDeliveryLine(paper.policy, {
+        isKitchenPaperLine(paper.policy, {
           product: line.products,
           fulfillment_destination: line.fulfillment_destination,
           skip_kds: line.skip_kds,
@@ -260,6 +268,41 @@ export function pendingPaperOf(
       quantity: line.quantity - sum(paper.sends, line.id),
     }))
     .filter((record) => record.quantity > 0);
+}
+
+export const isHybridPaper = (paper: KitchenPaper): boolean =>
+  normalizeKitchenMode(
+    (paper.settings as { restaurant?: { kitchen_mode?: unknown } } | null)?.restaurant
+      ?.kitchen_mode,
+  ) === 'hybrid';
+
+/** ¿Esa estación saca comanda en papel? En física, todas. */
+export const stationPrintsPaper = (paper: KitchenPaper, kdsId: number): boolean =>
+  !isHybridPaper(paper) ||
+  !resolveHybridPrintPolicyFrom(
+    (paper.settings as { restaurant?: unknown }).restaurant,
+  ).screenOnlyKdsIds.has(kdsId);
+
+/**
+ * QUI-1518 — híbrida: cada estación imprime su comanda y alguna puede ser solo de
+ * pantalla. Lo de papel sale en la de su estación; si esa no imprime, en la
+ * primera que sí. `null` = ninguna del envío imprime: necesita su propia hoja.
+ */
+export function placeHybridPaper(
+  paper: KitchenPaper,
+  records: readonly KitchenPaperRecord[],
+  tickets: ReadonlyArray<{ id: number; kds_id: number }>,
+  defaultKdsId: number | null,
+): KitchenPaperRecord[] | null {
+  const printing = tickets.filter((ticket) => stationPrintsPaper(paper, ticket.kds_id));
+  if (printing.length === 0) return null;
+  const stationOf = new Map(
+    paper.lines.map((line) => [line.id, line.products?.kds_id ?? defaultKdsId]),
+  );
+  return records.map((record) => {
+    const own = printing.find((ticket) => ticket.kds_id === stationOf.get(record.order_item_id));
+    return { ...record, ticket_id: (own ?? printing[0]).id };
+  });
 }
 
 /**

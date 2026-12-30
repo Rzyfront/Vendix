@@ -548,6 +548,11 @@ export class BulkEditableChangesDto {
   @IsBoolean()
   kds_delivery?: boolean | null;
 
+  /** QUI-1518 — «Incluir en la comanda». Null = según la tienda; true = Sí; false = No. */
+  @IsOptional()
+  @IsBoolean()
+  paper_delivery?: boolean | null;
+
   // ===== Precios =====
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })

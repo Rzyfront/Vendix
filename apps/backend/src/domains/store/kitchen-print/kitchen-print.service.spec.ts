@@ -424,7 +424,7 @@ describe('queueCorrectionInTx', () => {
 
   describe('QUI-1507: lo que solo va en papel', () => {
     const withSoda = (ticket: Record<string, unknown> = {}) => {
-      const t = setup({ ...ON, kds_delivery_mode: 'selected' });
+      const t = setup({ ...ON, paper_delivery_mode: 'selected' });
       const { printers } = t.linkAgent(STORE, 'Cocina');
       t.route(STORE, 'kitchen_ticket', printers[0]);
       t.db.add('stores', { id: STORE, store_id: STORE, industries: ['restaurant'] });
