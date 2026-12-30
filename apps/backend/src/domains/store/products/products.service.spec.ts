@@ -1447,7 +1447,7 @@ describe('ProductsService', () => {
     it('si quedan premios sin reclamar, guarda y dice cuántos', async () => {
       mockPrismaService.$queryRaw
         .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([{ variant_id: 7, store_id: 1, owner_store_id: 1, rewards: 2 }])
+        .mockResolvedValueOnce([{ variant_id: 7, store_id: 1, owner_store_id: 1, earned: true, rewards: 2 }])
         .mockResolvedValueOnce(offered);
       jest.spyOn(service, 'findOne').mockResolvedValue({ id: 1 } as never);
       await expect(save(false)).resolves.toEqual({

@@ -9,6 +9,7 @@ import { LoyaltyCustomersService } from '../cards/loyalty-customers.service';
 import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
 import { quoteLoyaltyCoupon } from '../rewards/loyalty-coupon.validation';
 import { LoyaltyRewardsService } from '../rewards/loyalty-rewards.service';
+import { LoyaltySalesService } from '../sales/loyalty-sales.service';
 import type { LoyaltyActor } from '../settings/loyalty-actor';
 import { LoyaltySettingsService } from '../settings/loyalty-settings.service';
 import { LoyaltyStoreSettingsService } from '../settings/loyalty-store-settings.service';
@@ -30,11 +31,12 @@ describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)'
   const prisma = new GlobalPrismaService();
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
   const settings = new LoyaltySettingsService(prisma, audit as never);
-  const ledger = new LoyaltyLedgerService(prisma, settings, { report: jest.fn() } as never);
+  const ledger = new LoyaltyLedgerService(prisma, settings, { report: jest.fn() } as never, { announce: jest.fn() } as never);
   const catalog = new LoyaltyCatalogService(prisma, { signUrl: async (key?: string | null) => key ?? undefined } as never);
   const programs = new LoyaltyProgramsService(prisma, settings, catalog, audit as never);
   const customers = new LoyaltyCustomersService(prisma, programs, ledger, audit as never);
   const rewards = new LoyaltyRewardsService(prisma, settings);
+  const sales = new LoyaltySalesService(prisma, settings, ledger);
   const qr = { generateDataUrl: jest.fn().mockResolvedValue('data:image/png;base64,AA==') };
   const options = new LoyaltyStoreSettingsService(prisma, settings, audit as never, qr as never);
   const variants = new ProductVariantService(prisma as never, {} as never, {} as never, {} as never, {} as never);
@@ -478,7 +480,10 @@ describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)'
     await expect(discount(store_id, card, here)).rejects.toEqual(code('LOYALTY_REWARD_PRODUCT_MISSING'));
     await expect(discount(branch, card, there)).rejects.toEqual(code('LOYALTY_REWARD_PRODUCT_MISSING'));
 
-    await variants.removeVariant(mini);
+    // Se ganó en la otra sede y aquí se entrega con esta: también se avisa.
+    await expect(variants.removeVariant(mini)).resolves.toMatchObject({
+      loyalty_notice: 'Queda 1 premio de fidelidad ganado en otra sede que aquí se entrega con «Mini». En la caja descontará lo que valía al ganarlo.',
+    });
     expect(await discount(branch, card, there)).toBe(6_000);
     await variants.removeVariant(small);
     expect(await discount(store_id, card, here)).toBe(6_000);
@@ -510,12 +515,31 @@ describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)'
     const line = { product_id: stayed.reward_product_id, variant_id: null, line_total: 22_000 };
     expect(await discount(stayed.branch, card, line)).toBe(22_000);
 
+    // La caja de esa sede se lo lista, aunque la clienta todavía no tenga la tarjeta nueva.
+    const { customer_id } = await prisma.loyalty_accounts.findUniqueOrThrow({ where: { id: card } });
+    const listed = async (branch: number, status: 'active' | 'blocked' = 'active') => {
+      await prisma.loyalty_accounts.update({ where: { id: card }, data: { status } });
+      const preview = await sales.preview(branch, { customer_id, items: [{ quantity: 1, total: 22_000 }] });
+      expect(preview.card).toBeNull();
+      return preview.rewards.map(({ id }) => id);
+    };
+    expect(await listed(stayed.branch)).toEqual([reward_id]);
+    expect(await listed(stayed.branch, 'blocked')).toEqual([]);
+    expect(await listed(left.branch)).toEqual([]);
+
     // También después de que la dueña abre la suya.
     const next_card = await programs.create(actor, { design: DESIGN, rules: program.rules }, later(10));
     await programs.activate(actor, next_card.id, true, later(10));
     expect(await claim(stayed.branch, reward_id)).toMatchObject({ product_id: stayed.reward_product_id });
     expect(await claim(store_id, reward_id)).toMatchObject({ product_id: program.rules.reward_product_id });
     await expect(claim(left.branch, reward_id)).rejects.toEqual(code('LOYALTY_REWARD_STORE'));
+    expect(await listed(store_id)).toEqual([reward_id]);
+
+    // Sin ninguna sede activa en el programa viejo, el premio igual vence en su fecha.
+    expect(await prisma.loyalty_program_stores.count({ where: { program_id: program.id, active: true } })).toBe(0);
+    await prisma.loyalty_rewards.update({ where: { id: reward_id }, data: { expires_at: later(20) } });
+    await ledger.expire(card, later(21));
+    expect(await prisma.loyalty_rewards.findUnique({ where: { id: reward_id } })).toMatchObject({ status: 'expired' });
   });
 
   it('donde Vendix no ofrece la función, la presentación se quita aunque sea el premio de hoy', async () => {

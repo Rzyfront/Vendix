@@ -39,6 +39,21 @@ type Preference = keyof LoyaltyCardView['preferences'];
           </a>
         </section>
       }
+      @case ('left') {
+        <section class="mx-auto my-6 max-w-md px-4 text-center" role="alert" data-testid="left">
+          <h1 class="text-lg font-bold text-text-primary">Esta tienda ya no tiene esta tarjeta</h1>
+          @if (claimStores().length) {
+            <p class="mt-1 text-sm text-text-secondary">Los premios que ganaste los reclamas en:</p>
+            <ul class="mt-2 text-sm font-semibold text-text-primary">
+              @for (store of claimStores(); track $index) {
+                <li>{{ store }}</li>
+              }
+            </ul>
+          } @else {
+            <p class="mt-1 text-sm text-text-secondary">Los premios que ganaste los reclamas en las otras sedes de la promoción.</p>
+          }
+        </section>
+      }
       @case ('deleted') {
         <section class="mx-auto my-6 max-w-md px-4 text-center" role="status">
           <h1 class="text-lg font-bold text-text-primary">Eliminamos tu tarjeta</h1>
@@ -225,8 +240,10 @@ export class LoyaltyCardComponent {
   private readonly router = inject(Router);
   private token = inject(ActivatedRoute).snapshot.paramMap.get('token') ?? '';
 
-  readonly state = signal<'loading' | 'ready' | 'off' | 'missing' | 'deleted' | 'error'>('loading');
+  readonly state = signal<'loading' | 'ready' | 'off' | 'missing' | 'left' | 'deleted' | 'error'>('loading');
   readonly card = signal<LoyaltyCardView | null>(null);
+  /** Dónde se reclaman los premios si esta sede dejó la tarjeta. */
+  readonly claimStores = signal<string[]>([]);
   readonly qr = signal<string | null>(null);
   readonly saving = signal(false);
   readonly asking = signal(false);
@@ -382,8 +399,13 @@ export class LoyaltyCardComponent {
   }
 
   private fail(error: unknown): void {
-    const { errorCode } = parseApiError(error);
+    const { errorCode, details } = parseApiError(error);
     if (errorCode === 'LOYALTY_CARD_NOT_FOUND') this.state.set('missing');
+    else if (errorCode === 'LOYALTY_CARD_STORE_LEFT') {
+      const stores: unknown = details?.stores;
+      this.claimStores.set(Array.isArray(stores) ? stores.filter((name) => typeof name === 'string') : []);
+      this.state.set('left');
+    }
     else if (errorCode === 'LOYALTY_NOT_AVAILABLE') this.state.set('off');
     // Un fallo de conexión al refrescar no quita la tarjeta de la pantalla.
     else if (!this.card()) this.state.set('error');

@@ -10,6 +10,7 @@ import type { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { resolvePreDiscountLineTax } from '../../promotions/open-order-promotion.util';
 import { calculateVariantFinalPrice } from '../../taxes/utils/final-price.util';
+import { keepsRewards } from '../programs/program-stores';
 import {
   isRewardReturned,
   type RewardedProduct,
@@ -103,13 +104,6 @@ export function assertRewardUsable(
   }
 }
 
-/**
- * La sede tuvo la tarjeta hasta el último día: al abrir otra, la salida queda anotada con esa
- * fecha. Una que se retiró antes no conserva los premios.
- */
-export const stayedToTheEnd = (left_at: Date | null, ends_at: Date | null): boolean =>
-  left_at != null && ends_at != null && left_at >= ends_at;
-
 /** La sede sigue en el programa, o estaba cuando el programa terminó. */
 export async function isStoreInProgram(
   tx: LoyaltyTx,
@@ -120,7 +114,7 @@ export async function isStoreInProgram(
     where: { program_id_store_id: { program_id, store_id } },
     select: { active: true, left_at: true, program: { select: { ends_at: true } } },
   });
-  return joined != null && (joined.active || stayedToTheEnd(joined.left_at, joined.program.ends_at));
+  return joined != null && keepsRewards(joined, joined.program.ends_at);
 }
 
 const PRICED_PRODUCT = {

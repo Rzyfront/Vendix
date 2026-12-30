@@ -18,6 +18,7 @@ import {
   storeReward,
 } from '../../store/loyalty/cards/loyalty-cards.service';
 import { GooglePassService } from '../../store/loyalty/passes/google/google-pass.service';
+import { rewardStores } from '../../store/loyalty/programs/program-stores';
 import {
   isLoyaltyAvailable,
   isLoyaltyOpen,
@@ -222,7 +223,7 @@ export class EcommerceLoyaltyService {
       reward: { ...storeReward(version, store_id), claim_days: version.claim_days },
       inactivity_months: version.inactivity_months,
       program_terms: version.terms_text,
-      many_stores: program.stores.length > 1,
+      many_stores: rewardStores(program).length > 1,
       ...(await this.cards.validity(program)),
     };
   }

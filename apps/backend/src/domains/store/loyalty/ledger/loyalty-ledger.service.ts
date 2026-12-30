@@ -5,6 +5,7 @@ import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.s
 import { calculateVariantFinalPrice } from '../../taxes/utils/final-price.util';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { LOYALTY_MAX_ADJUSTMENT, LOYALTY_MIN_REASON } from '../loyalty.constants';
+import { PROGRAM_STORE, rewardStores } from '../programs/program-stores';
 import { type LoyaltyCreditEvent, LoyaltyCreditService } from '../rewards/loyalty-credit.service';
 import {
   cardExpiresAt,
@@ -358,7 +359,10 @@ export class LoyaltyLedgerService {
 
   // ── La tarjeta y su turno ──────────────────────────────────────────────────
 
-  /** Como `withCard`, si alguna sede del programa tiene la función encendida. */
+  /**
+   * Como `withCard`, si alguna sede que entrega sus premios tiene la función encendida:
+   * los de un programa que ya terminó también vencen.
+   */
   private async withOpenCard(
     account_id: number,
     now: Date,
@@ -367,10 +371,10 @@ export class LoyaltyLedgerService {
     const account = await this.prisma.loyalty_accounts.findUnique({
       where: { id: account_id },
       select: {
-        program: { select: { stores: { where: { active: true }, select: { store_id: true } } } },
+        program: { select: { ends_at: true, stores: { select: PROGRAM_STORE } } },
       },
     });
-    for (const { store_id } of account?.program.stores ?? []) {
+    for (const store_id of account ? rewardStores(account.program) : []) {
       if (isLoyaltyOpen(await this.settings.switches(store_id))) {
         return this.withCard(account_id, now, work);
       }

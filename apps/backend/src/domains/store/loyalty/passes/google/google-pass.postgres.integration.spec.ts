@@ -294,6 +294,14 @@ describeDestructiveE2E('Tarjeta en Google Wallet contra Postgres real (QUI-1492)
     await programs.clearEnd(actor, program_id);
     await drain();
     expect(texts()).not.toHaveProperty('fin');
+
+    await programs.pause(actor, program_id);
+    await drain();
+    expect(texts()).toHaveProperty('pausa');
+    expect(JSON.stringify(onlyObject().textModulesData)).toContain('Tu tarjeta está en pausa');
+    await programs.activate(actor, program_id, true);
+    await drain();
+    expect(texts()).not.toHaveProperty('pausa');
   });
 
   it('una compra cambia el avance sola, sin sonar ni crear otro pase', async () => {

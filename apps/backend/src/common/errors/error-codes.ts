@@ -7881,6 +7881,11 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage: 'La tarjeta no existe, se dio de baja o es de otra tienda.',
   },
+  LOYALTY_CARD_STORE_LEFT: {
+    code: 'LOYALTY_CARD_STORE_LEFT',
+    httpStatus: 404,
+    devMessage: 'Esta tienda ya no tiene esa tarjeta: sus premios se reclaman en las demás sedes.',
+  },
   LOYALTY_TERMS_CHANGED: {
     code: 'LOYALTY_TERMS_CHANGED',
     httpStatus: 409,

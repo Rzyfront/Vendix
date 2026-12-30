@@ -321,6 +321,21 @@ describe('/fidelidad/:token: la tarjeta (QUI-1492)', () => {
     expect(el.textContent).not.toContain('Ana');
   });
 
+  it('la tienda dejó la tarjeta: dice dónde se reclaman los premios y no ofrece activar otra', async () => {
+    const left = (details?: unknown) => () =>
+      throwError(() => new HttpErrorResponse({ status: 404, error: { error_code: 'LOYALTY_CARD_STORE_LEFT', message: '', details } }));
+    const { el } = await render(LoyaltyCardComponent, { card: left({ stores: ['Sede Centro', 'Sede Norte'] }) });
+    const text = el.querySelector('[data-testid="left"]')?.textContent;
+    expect(text).toContain('Esta tienda ya no tiene esta tarjeta');
+    expect(text).toContain('Sede Centro');
+    expect(text).toContain('Sede Norte');
+    expect(el.textContent).not.toContain('no está disponible');
+    expect(el.querySelector('a')).toBeNull();
+    TestBed.resetTestingModule();
+    const unnamed = await render(LoyaltyCardComponent, { card: left() });
+    expect(unnamed.el.textContent).toContain('en las otras sedes de la promoción');
+  });
+
   it('enlace de otra tienda o anulado: no disponible; apagada: 404', async () => {
     const missing = await render(LoyaltyCardComponent, { card: () => failure('LOYALTY_CARD_NOT_FOUND', 404) });
     expect(missing.el.textContent).toContain('Esta tarjeta no está disponible');

@@ -23,8 +23,9 @@ import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
 import { readLoyaltySale } from '../ledger/sale-facts.reader';
 import { hasEnded } from '../programs/loyalty-programs.service';
 import { rewardProductName } from '../programs/program-rules';
+import { PROGRAM_STORE, rewardStores } from '../programs/program-stores';
 import { LoyaltySecretsService } from '../loyalty-secrets.service';
-import { isLoyaltyAvailable, LoyaltySettingsService } from '../settings/loyalty-settings.service';
+import { isLoyaltyAvailable, isLoyaltyOpen, LoyaltySettingsService } from '../settings/loyalty-settings.service';
 import { isCardToken, newCardToken, newScanCode } from './card-codes';
 import {
   type CardSource,
@@ -55,7 +56,7 @@ const VERSION = {
 
 const PROGRAM = {
   current_version: { include: VERSION },
-  stores: { where: { active: true }, select: { store_id: true } },
+  stores: { select: PROGRAM_STORE },
 } as const;
 
 export type LoyaltyVersion = Prisma.loyalty_program_versionsGetPayload<{ include: typeof VERSION }>;
@@ -277,7 +278,7 @@ export class LoyaltyCardsService {
     }
 
     const contact = { kind: 'phone', value: phone } as const;
-    const others = program.stores.map((row) => row.store_id).filter((id) => id !== store_id);
+    const others = rewardStores(program).filter((id) => id !== store_id);
     for (const id of [store_id, ...others]) {
       const owners = await findStoreCustomersByContact(this.prisma, id, contact);
       if (owners.length) return known(await this.pickOwner(owners, input));
@@ -617,14 +618,34 @@ export class LoyaltyCardsService {
 
   private worksIn(card: LoyaltyCard, store_id: number): boolean {
     const { program, status } = card.account;
-    return status !== 'closed' && program.stores.some((row) => row.store_id === store_id);
+    return status !== 'closed' && rewardStores(program).includes(store_id);
   }
 
-  private usableIn(card: LoyaltyCard | null, store_id: number): LoyaltyCard {
-    if (!card || card.link_status === 'revoked' || !this.worksIn(card, store_id)) {
+  private async usableIn(card: LoyaltyCard | null, store_id: number): Promise<LoyaltyCard> {
+    if (!card || card.link_status === 'revoked' || card.account.status === 'closed') {
       throw new VendixHttpException(ErrorCodes.LOYALTY_CARD_NOT_FOUND);
     }
-    return card;
+    if (this.worksIn(card, store_id)) return card;
+    const { program } = card.account;
+    const had_it = program.stores.some((row) => row.store_id === store_id);
+    const stores = had_it ? await this.claimStores(program) : [];
+    if (!stores.length) throw new VendixHttpException(ErrorCodes.LOYALTY_CARD_NOT_FOUND);
+    throw new VendixHttpException(
+      ErrorCodes.LOYALTY_CARD_STORE_LEFT,
+      `Esta tienda ya no tiene esta tarjeta. Los premios ganados se reclaman en: ${stores.join(', ')}.`,
+      { stores },
+    );
+  }
+
+  /** Los nombres de las sedes donde hoy se reclaman los premios de la tarjeta. */
+  private async claimStores(program: LoyaltyProgram): Promise<string[]> {
+    const rows = await this.prisma.stores.findMany({
+      where: { id: { in: rewardStores(program) }, is_active: true },
+      orderBy: { name: 'asc' },
+      select: { id: true, name: true },
+    });
+    const open = await Promise.all(rows.map(async ({ id }) => isLoyaltyOpen(await this.settings.switches(id))));
+    return rows.filter((_, index) => open[index]).map(({ name }) => name);
   }
 
   /** La tarjeta de un pase; `null` si su enlace ya no vale. */
@@ -654,9 +675,10 @@ export class LoyaltyCardsService {
    */
   async progress({ id, link_status, account }: LoyaltyCard): Promise<CardProgress> {
     const whole = seesWholeCard(link_status);
+    const { program } = account;
     const version = whole
       ? account.cycle_version
-      : (account.program.current_version ?? account.cycle_version);
+      : (program.current_version ?? account.cycle_version);
     const [stamps, rewards] = await Promise.all([
       whole ? account.stamps_balance : this.stampsOfThisPhone(id, account.id, version),
       whole ? this.rewards(account.id) : [],
@@ -664,7 +686,10 @@ export class LoyaltyCardsService {
     return {
       version,
       stamps: Math.min(Math.max(stamps, 0), version.stamps_required),
-      paused: whole && account.status === 'blocked',
+      // La pausa del programa la ven todos; el bloqueo de la tarjeta, solo su dueño.
+      paused:
+        (whole && account.status === 'blocked') ||
+        (program.status === 'paused' && !hasEnded(program, new Date())),
       rewards,
     };
   }
@@ -724,14 +749,14 @@ export class LoyaltyCardsService {
       opened.link_status === 'confirmed' ||
       !this.worksIn(opened, store_id)
     ) {
-      return { card: this.usableIn(opened, store_id) };
+      return { card: await this.usableIn(opened, store_id) };
     }
     const owner = await this.sessionCustomer(session_customer_id, store_id);
-    if (!owner) return { card: this.usableIn(opened, store_id) };
+    if (!owner) return { card: await this.usableIn(opened, store_id) };
 
     const { id, card_token } = await this.ownLink(opened, store_id, owner);
     const card = await this.prisma.loyalty_cards.findUnique({ where: { id }, include: CARD });
-    return { card: this.usableIn(card, store_id), card_token };
+    return { card: await this.usableIn(card, store_id), card_token };
   }
 
   /**
@@ -806,7 +831,7 @@ export class LoyaltyCardsService {
     if (!isLoyaltyAvailable(await this.settings.switches(store_id))) {
       throw new VendixHttpException(ErrorCodes.LOYALTY_NOT_AVAILABLE);
     }
-    const card = this.usableIn(
+    const card = await this.usableIn(
       await this.prisma.loyalty_cards.findUnique({
         where: { public_id: input.card_public_id },
         include: CARD,

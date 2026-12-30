@@ -24,6 +24,8 @@ interface VariantOf {
 }
 
 interface LiveRewards extends VariantOf {
+  /** Se ganó con esta presentación. Si no, se ganó en otra sede y aquí se entrega con ella. */
+  earned: boolean;
   rewards: number;
 }
 
@@ -96,17 +98,36 @@ export async function releaseRewardVariants(
      ORDER BY is_current DESC, u.variant_id`);
 
   const live = await tx.$queryRaw<LiveRewards[]>(Prisma.sql`
-    SELECT r.variant_id, d.store_id, p.owner_store_id, COUNT(*)::int AS rewards
-      FROM loyalty_rewards r
-      JOIN loyalty_accounts a ON a.id = r.account_id
-      JOIN loyalty_programs p ON p.id = a.program_id
-      JOIN product_variants v ON v.id = r.variant_id
-      JOIN products d ON d.id = v.product_id
-     WHERE r.variant_id IN (${ids})
-       AND r.status IN ('available', 'reserved')
-       AND (r.expires_at IS NULL OR r.expires_at > ${now})
-     GROUP BY r.variant_id, d.store_id, p.owner_store_id
-     ORDER BY r.variant_id`);
+    WITH claims AS (
+      SELECT r.id AS reward_id, r.variant_id, d.store_id, true AS earned
+        FROM loyalty_rewards r
+        JOIN product_variants v ON v.id = r.variant_id
+        JOIN products d ON d.id = v.product_id
+       WHERE r.variant_id IN (${ids})
+      UNION
+      -- El equivalente de una sede que entrega los premios: la regla de keepsRewards.
+      SELECT r.id, i.variant_id, i.store_id, false
+        FROM loyalty_program_store_items i
+        JOIN loyalty_program_versions v ON v.id = i.version_id
+        JOIN loyalty_programs p ON p.id = v.program_id
+        JOIN loyalty_program_stores s
+          ON s.program_id = p.id AND s.store_id = i.store_id AND (s.active OR s.left_at >= p.ends_at)
+        JOIN loyalty_rewards r ON r.program_version_id = v.id
+       WHERE i.role = 'reward' AND i.variant_id IN (${ids})
+    ), live AS (
+      SELECT DISTINCT ON (r.id) c.variant_id, c.store_id, c.earned, p.owner_store_id
+        FROM claims c
+        JOIN loyalty_rewards r ON r.id = c.reward_id
+        JOIN loyalty_accounts a ON a.id = r.account_id
+        JOIN loyalty_programs p ON p.id = a.program_id
+       WHERE r.status IN ('available', 'reserved')
+         AND (r.expires_at IS NULL OR r.expires_at > ${now})
+       ORDER BY r.id, c.earned DESC, c.variant_id
+    )
+    SELECT variant_id, store_id, owner_store_id, earned, COUNT(*)::int AS rewards
+      FROM live
+     GROUP BY variant_id, store_id, owner_store_id, earned
+     ORDER BY variant_id`);
 
   const offered = await whereOffered(tx, [...uses, ...live]);
   const needed = uses.filter(offered);
@@ -154,12 +175,26 @@ function nameOf(variants: RewardVariant[], id: number): string {
 }
 
 function liveNotice(variants: RewardVariant[], live: LiveRewards[]): string | null {
-  const total = live.reduce((sum, { rewards }) => sum + rewards, 0);
-  if (!total) return null;
-  const names = [...new Set(live.map(({ variant_id }) => nameOf(variants, variant_id)))].join(', ');
-  return total === 1
-    ? `Queda 1 premio de fidelidad sin reclamar de ${names}. El cliente lo sigue viendo con ese nombre y en la caja descuenta lo que valía al ganarlo.`
-    : `Quedan ${total} premios de fidelidad sin reclamar de ${names}. Los clientes los siguen viendo con ese nombre y en la caja descuentan lo que valían al ganarlos.`;
+  const count = (earned: boolean) => {
+    const rows = live.filter((row) => row.earned === earned);
+    return {
+      total: rows.reduce((sum, { rewards }) => sum + rewards, 0),
+      names: [...new Set(rows.map(({ variant_id }) => nameOf(variants, variant_id)))].join(', '),
+    };
+  };
+  const [own, others] = [count(true), count(false)];
+  const notices: string[] = [];
+  if (own.total === 1) {
+    notices.push(`Queda 1 premio de fidelidad sin reclamar de ${own.names}. El cliente lo sigue viendo con ese nombre y en la caja descuenta lo que valía al ganarlo.`);
+  } else if (own.total > 1) {
+    notices.push(`Quedan ${own.total} premios de fidelidad sin reclamar de ${own.names}. Los clientes los siguen viendo con ese nombre y en la caja descuentan lo que valían al ganarlos.`);
+  }
+  if (others.total === 1) {
+    notices.push(`Queda 1 premio de fidelidad ganado en otra sede que aquí se entrega con ${others.names}. En la caja descontará lo que valía al ganarlo.`);
+  } else if (others.total > 1) {
+    notices.push(`Quedan ${others.total} premios de fidelidad ganados en otras sedes que aquí se entregan con ${others.names}. En la caja descontarán lo que valían al ganarlos.`);
+  }
+  return notices.join(' ') || null;
 }
 
 function refusal(name: string, first: RewardUse, uses: RewardUse[]): string {

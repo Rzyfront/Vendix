@@ -778,6 +778,8 @@ export const TOOL_ERROR_MESSAGES_ES: Readonly<Record<string, string>> = {
   LOYALTY_ADJUST_NOT_ALLOWED: 'No se pudo corregir el avance de esta tarjeta.',
   LOYALTY_CARD_NOT_FOUND:
     'Esta tarjeta no está disponible. Actívala de nuevo en la tienda.',
+  LOYALTY_CARD_STORE_LEFT:
+    'Esta tienda ya no tiene esta tarjeta. Los premios ganados se reclaman en las otras sedes de la promoción.',
   LOYALTY_TERMS_CHANGED:
     'Las condiciones de la tarjeta cambiaron. Léelas de nuevo y vuelve a activarla.',
   LOYALTY_ENROLL_BUSY:

@@ -5,6 +5,7 @@ import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.s
 import type { LoyaltyPreviewDto } from '../dto/loyalty-sales.dto';
 import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
 import { type LoyaltySale, readLoyaltySale } from '../ledger/sale-facts.reader';
+import { keepsRewards } from '../programs/program-stores';
 import type { LoyaltyReason } from '../rules/loyalty-rules.types';
 import { isLoyaltyOpen, LoyaltySettingsService } from '../settings/loyalty-settings.service';
 
@@ -42,7 +43,7 @@ export interface LoyaltyPreviewResult {
   stamps: number;
   reason: LoyaltyReason | null;
   card: CardProgress | null;
-  /** Los premios que el cliente tiene para usar. */
+  /** Los que el cliente puede usar aquí, también de una tarjeta que ya terminó. */
   rewards: Reward[];
 }
 
@@ -104,11 +105,13 @@ export class LoyaltySalesService {
       reason,
       card: await this.progress(account_id),
       rewards:
-        account_id == null
+        dto.customer_id == null
           ? []
           : await this.prisma.loyalty_rewards.findMany({
               where: {
-                account_id,
+                account_id: { in: await this.accountsOf(store_id, dto.customer_id) },
+                // Con la tarjeta bloqueada o eliminada la caja no lo acepta.
+                account: { status: 'active' },
                 status: 'available',
                 OR: [{ expires_at: null }, { expires_at: { gt: new Date() } }],
               },
@@ -149,11 +152,26 @@ export class LoyaltySalesService {
 
   private async accountOf(store_id: number, customer_id: number | null): Promise<number | null> {
     if (customer_id == null) return null;
-    const account = await this.prisma.loyalty_accounts.findFirst({
-      where: { customer_id, program: { stores: { some: { store_id, active: true } } } },
-      select: { id: true },
+    const [account_id] = await this.accountsOf(store_id, customer_id);
+    return account_id ?? null;
+  }
+
+  /** Las tarjetas del cliente con las que esta sede entrega premios: primero la de hoy. */
+  private async accountsOf(store_id: number, customer_id: number): Promise<number[]> {
+    const rows = await this.prisma.loyalty_program_stores.findMany({
+      where: { store_id, program: { accounts: { some: { customer_id } } } },
+      select: {
+        active: true,
+        left_at: true,
+        program: {
+          select: { ends_at: true, accounts: { where: { customer_id }, select: { id: true } } },
+        },
+      },
+      orderBy: [{ active: 'desc' }, { left_at: 'desc' }],
     });
-    return account?.id ?? null;
+    return rows
+      .filter((row) => keepsRewards(row, row.program.ends_at))
+      .flatMap((row) => row.program.accounts.map(({ id }) => id));
   }
 
   private async progress(account_id: number | null): Promise<CardProgress | null> {

@@ -4,7 +4,6 @@ import { AuditResource, AuditService } from '@common/audit/audit.service';
 import { localDateString, zonedWallClockToUtc } from '@common/utils/store-timezone.util';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
-import { stayedToTheEnd } from '../rewards/loyalty-reward-claim.util';
 import type { LoyaltyEarnMode } from '../rules/loyalty-rules.types';
 import type { LoyaltyActor } from '../settings/loyalty-actor';
 import { isLoyaltyAvailable, LoyaltySettingsService } from '../settings/loyalty-settings.service';
@@ -26,6 +25,7 @@ import {
   sameRules,
   unreadableDesign,
 } from './program-rules';
+import { keepsRewards } from './program-stores';
 import { FINISHED_CARD_REWARD } from './reward-variant.guard';
 
 type Tx = Prisma.TransactionClient;
@@ -132,12 +132,12 @@ export class LoyaltyProgramsService {
   async past(store_id: number): Promise<Array<{ id: number; name: string; ends_at: Date | null }>> {
     const rows = await this.db.loyalty_program_stores.findMany({
       where: { store_id, active: false },
-      select: { left_at: true, program: { select: { id: true, name: true, ends_at: true } } },
+      select: { active: true, left_at: true, program: { select: { id: true, name: true, ends_at: true } } },
       orderBy: { left_at: 'desc' },
     });
     // `leaveEndedProgram` anota como salida el último día del programa.
     return rows
-      .filter(({ left_at, program }) => stayedToTheEnd(left_at, program.ends_at))
+      .filter((row) => keepsRewards(row, row.program.ends_at))
       .map(({ program }) => program);
   }
 
@@ -431,6 +431,7 @@ export class LoyaltyProgramsService {
           updated_by: actor.user_id,
         },
       });
+      await this.touchCards(tx, program_id);
       return program.status;
     });
     if (from === 'draft') await this.settings.setEnabled(actor, true);
@@ -446,6 +447,7 @@ export class LoyaltyProgramsService {
         where: { id: program_id },
         data: { status: 'paused', paused_at: now, resumed_at: null, updated_by: actor.user_id },
       });
+      await this.touchCards(tx, program_id);
     });
     await this.log(actor, 'LOYALTY_PROGRAM_PAUSED', program_id, { paused_at: now });
     return this.read(actor, program_id, now);
