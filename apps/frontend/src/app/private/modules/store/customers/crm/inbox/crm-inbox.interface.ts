@@ -158,7 +158,11 @@ export interface CrmMessageMedia {
   type: string | null;
   mime: string | null;
   filename: string | null;
+  /** Original file, by signed URL. */
   url: string | null;
+  /** QUI-1524 · Compressed preview; older messages do not have it. */
+  thumb_url?: string | null;
+  size_bytes?: number | null;
   error: string | null;
 }
 
