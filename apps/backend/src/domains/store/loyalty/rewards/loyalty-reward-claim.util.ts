@@ -356,9 +356,15 @@ export async function releaseCancelledLoyaltyRewardInTx(
   return 'released';
 }
 
-/** Suelta el premio y deja la orden sin su cupón. */
+/**
+ * Suelta el premio y deja la orden sin su cupón. También borra su uso: «Modificar», la caja
+ * y el detalle leen de `coupon_uses` el cupón de una orden que no lo tiene en la cabecera.
+ */
 export async function dropLoyaltyRewardInTx(tx: LoyaltyTx, order_id: number): Promise<void> {
   await releaseLoyaltyRewardInTx(tx, { order_id });
+  await tx.coupon_uses.deleteMany({
+    where: { order_id, coupon: { loyalty_reward_id: { not: null } } },
+  });
   await tx.orders.update({
     where: { id: order_id },
     data: { coupon_id: null, coupon_code: null },
@@ -400,7 +406,8 @@ async function freeReward(tx: LoyaltyTx, reward: LoyaltyReward): Promise<void> {
       cost_amount: null,
     },
   });
-  // El cupón se puede volver a usar; la fila de `coupon_uses` queda como historia.
+  // El cupón se puede volver a usar. Su fila de `coupon_uses` queda mientras la orden
+  // conserve el cupón; si lo pierde, la borra `dropLoyaltyRewardInTx`.
   await tx.coupons.updateMany({
     where: { loyalty_reward_id: reward.id },
     data: { current_uses: 0 },

@@ -89,6 +89,7 @@ import { hasOpenServiceSession } from '../utils/open-service-session.util';
 import { resolveLineDestinations } from '../utils/line-destination.loader';
 import { ResolvedLineDestination } from '../utils/resolve-line-destination.util';
 import { couponDiscountByLine } from '../../coupons/coupon-line-discount.util';
+import { claimLoyaltyRewardInTx } from '../../loyalty/rewards/loyalty-reward-claim.util';
 import { promotionDiscountByLine } from '../../promotions/promotion-line-discount.util';
 import { isAwaitedTablePayment } from '../../payment-validation/awaited-transfer.util';
 import { resolveGrossPromotionByLine } from '../../taxes/utils/order-discount-tax.util';
@@ -246,7 +247,7 @@ interface ItemChangesPlan {
   /** `coupon_uses.discount_applied` de ESTA orden cuando el descuento del cupón cambió. */
   couponUseSync: { id: number; discount_applied: number } | null;
   /** QUI-1492 — lo que descuenta ahora el premio de fidelidad de ESTA orden. */
-  rewardSync: { id: number; discount_gross: number } | null;
+  rewardClaim: { coupon_id: number; discount_gross: number } | null;
   /** Bloqueo a nivel plan (p.ej. falló la re-cotización de promociones). */
   planBlock: VendixHttpException | null;
   blockedCodes: Map<string, string>; // line key -> error code
@@ -359,6 +360,17 @@ export class OrderItemChangesService {
         const order = { ...plan.order, id: orderId };
         if (plan.emptied === 'same_order') {
           await this.orderFlowService.reopenEmptiedOrderInTx(tx, orderId);
+        }
+
+        // QUI-1492 — si el cambio descuenta un premio, queda apartado para esta orden
+        // antes de tocar el inventario; si ya lo estaba, solo cambia su valor.
+        if (plan.rewardClaim) {
+          await claimLoyaltyRewardInTx(tx, {
+            ...plan.rewardClaim,
+            order_id: orderId,
+            user_id: userId,
+            settled: false,
+          });
         }
 
         const reserveWarnings: InsufficientStockItem[] = [];
@@ -528,16 +540,6 @@ export class OrderItemChangesService {
           await tx.coupon_uses.update({
             where: { id: plan.couponUseSync.id },
             data: { discount_applied: new Prisma.Decimal(plan.couponUseSync.discount_applied) },
-          });
-        }
-        if (plan.rewardSync) {
-          await tx.loyalty_rewards.updateMany({
-            where: {
-              id: plan.rewardSync.id,
-              order_id: orderId,
-              status: { in: ['reserved', 'used'] },
-            },
-            data: { discount_gross: plan.rewardSync.discount_gross },
           });
         }
         // order_promotions: se reconcilia con la re-cotización EN SITIO por
@@ -2045,7 +2047,7 @@ export class OrderItemChangesService {
         ticketsByLine,
         promotionSync: null,
         couponUseSync: null,
-        rewardSync: null,
+        rewardClaim: null,
         planBlock: orderBlock
           ? new VendixHttpException(orderBlock.code, orderBlock.message)
           : null,
@@ -2116,7 +2118,7 @@ export class OrderItemChangesService {
     let redistributedDiscount: number | null = null;
     let promotionSync: Array<{ promotion_id: number; discount_amount: number }> | null = null;
     let couponUseSync: { id: number; discount_applied: number } | null = null;
-    let rewardSync: { id: number; discount_gross: number } | null = null;
+    let rewardClaim: { coupon_id: number; discount_gross: number } | null = null;
     let couponUseRow: { id: number; discount_applied: unknown } | null = null;
     let requotedCouponDiscount: number | null = null;
     // Convención de la orden. line-driven: Σ descuentos de línea ≈ cabecera.
@@ -2345,7 +2347,7 @@ export class OrderItemChangesService {
           couponByLine = couponLinesOf(validation?.discount_by_line);
           requotedCouponDiscount = couponDiscount;
           if (validation?.loyalty_reward_id != null) {
-            rewardSync = { id: validation.loyalty_reward_id, discount_gross: couponDiscount };
+            rewardClaim = { coupon_id: validation.coupon_id, discount_gross: couponDiscount };
           }
         } catch (err) {
           // `validate` solo encuentra cupones activos (eliminar = desactivar).
@@ -2721,7 +2723,7 @@ export class OrderItemChangesService {
       discountOverride,
       promotionSync,
       couponUseSync,
-      rewardSync,
+      rewardClaim,
       planBlock,
       blockedCodes,
       allowOversell,

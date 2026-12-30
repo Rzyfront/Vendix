@@ -29,6 +29,7 @@ import {
   projectOrderInvoiceLines,
   selectBillableOrderInvoiceLines,
 } from '../../invoicing/utils/order-invoice-lines.util';
+import { OrderItemChangesService } from '../../orders/item-changes/order-item-changes.service';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
 import { RefundCalculationService } from '../../orders/order-flow/services/refund-calculation.service';
 import { RefundFlowService } from '../../orders/order-flow/services/refund-flow.service';
@@ -133,6 +134,11 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
   const orders = new OrdersService(
     prisma, quiet(), events, settings, quiet(), stock, allocator, quiet(), orderFlow, engine, coupons, quiet(),
     quiet({ pushOrderEvent: () => undefined }), undefined, undefined, history, validator,
+  );
+  const itemChanges = new OrderItemChangesService(
+    prisma, orderFlow, orders, quiet({ sendDeliveryLinesInTx: async () => ({ createdTicketIds: [] }) }), stock, validator,
+    allocator, quiet({ pushOrderEvent: () => undefined }), quiet(), engine, coupons, new PriceResolverService(), events,
+    history,
   );
   const mapping = new AccountMappingService(prisma, quiet(), quiet({ keys: async () => [] }), fiscal);
   const listener = Object.assign(Object.create(AccountingEventsListener.prototype), {
@@ -934,6 +940,69 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
       expect([order.total, pesos(order.tax_amount)]).toEqual([8_000, 593]);
       expect(order.coupon_id).not.toBeNull();
       expect(await rewardOf(id)).toMatchObject({ status: 'reserved', order_id });
+    });
+  });
+
+  describe('«Modificar Orden» después de cancelar el producto del premio', () => {
+    const modify = (w: World, order_id: number, changes: object) =>
+      as(w.shop, async () => {
+        const { version } = await itemChanges.preview(order_id, changes as any);
+        return itemChanges.apply(order_id, { ...changes, expected_version: version } as any);
+      });
+    const add = (...items: Item[]) => ({ add: items.map(({ id }) => ({ product_id: id, quantity: 1 })) });
+    const pay = (w: World, order_id: number) =>
+      as(w.shop, () =>
+        orderFlow.payOrder(order_id, {
+          store_payment_method_id: w.shop.cash_id, payment_type: 'direct', amount_received: 60_000,
+        } as any),
+      );
+    const cancelled = async (all: boolean) => {
+      const w = await newWorld();
+      const { id, coupon_code, order_id } = await looseOrder(w, [[w.burger, 1], [w.lemonade, 1]]);
+      const before = await saved(order_id);
+      expect(before.coupon_uses).toHaveLength(1);
+      await cancelLine(w, order_id, lineOf(before, w.burger).id);
+      if (all) await cancelLine(w, order_id, lineOf(before, w.lemonade).id);
+      expect((await saved(order_id)).coupon_uses).toHaveLength(0);
+      expect(await rewardOf(id)).toMatchObject({ status: 'available', order_id: null });
+      return { w, id, coupon_code, order_id };
+    };
+
+    it.each([['la hamburguesa', false], ['los dos productos', true]])(
+      'se cancela y se vuelve a agregar %s: se cobra completo y el premio sirve en otra venta, una vez',
+      async (_name, all) => {
+        const { w, id, coupon_code, order_id } = await cancelled(all);
+        await modify(w, order_id, add(...(all ? [w.burger, w.lemonade] : [w.burger])));
+        expect(headerOf(await saved(order_id))).toEqual({ total: 30_000, discount: 0, tax: 2_222, coupon_id: null });
+        await pay(w, order_id);
+        expect((await saved(order_id)).payments.map((p) => pesos(p.amount))).toEqual([30_000]);
+        expect((await rewardOf(id)).status).toBe('available');
+
+        const sale = [{ item: w.burger }, { item: w.lemonade }];
+        const other = await charge(w, sale, { coupon_code });
+        expect(pesos((await saved(other.order.id)).total)).toBe(8_000);
+        expect(await rewardOf(id)).toMatchObject({ status: 'used', order_id: other.order.id });
+        expect(await codeOf(charge(w, sale, { coupon_code }))).toBe('LOYALTY_REWARD_TAKEN');
+      },
+    );
+
+    it('se puede cambiar lo que queda sin que el premio soltado lo impida', async () => {
+      const { w, order_id } = await cancelled(false);
+      const { id } = lineOf(await saved(order_id), w.lemonade);
+      await modify(w, order_id, { update: [{ order_item_id: id, quantity: 2 }] });
+      expect(pesos((await saved(order_id)).total)).toBe(16_000);
+    });
+
+    it('nunca descuenta un premio sin apartarlo', async () => {
+      const w = await newWorld();
+      const { id, coupon_code, order_id } = await looseOrder(w, [[w.burger, 1], [w.lemonade, 1]]);
+      await db.loyalty_rewards.update({ where: { id }, data: { status: 'available', order_id: null } });
+      await modify(w, order_id, add(w.lemonade));
+      expect(pesos((await saved(order_id)).total)).toBe(16_000);
+      const reward = await rewardOf(id);
+      expect(reward).toMatchObject({ status: 'reserved', order_id });
+      expect(pesos(reward.discount_gross)).toBe(22_000);
+      expect(await codeOf(charge(w, [{ item: w.burger }], { coupon_code }))).toBe('LOYALTY_REWARD_TAKEN');
     });
   });
 
