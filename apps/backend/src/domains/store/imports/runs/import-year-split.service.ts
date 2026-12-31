@@ -550,7 +550,6 @@ export class ImportYearSplitService extends ImportPeriodsStage {
     if (!part || part === first) return false;
     const periods = importPeriodsOf(part.context) as ImportPeriodsContext;
     if (periods.stopped) return false;
-    const { skip_invalid } = record(record(first.context).confirm);
     if (part.status === 'uploaded') {
       await this.renew(parts);
       await this.setPeriods(part, { ...periods, auto_revision: part.revision + 1 });
@@ -568,13 +567,14 @@ export class ImportYearSplitService extends ImportPeriodsStage {
     }
     if (part.status !== 'ready') return false;
     await this.stepped(part, async () => {
-      if (skip_invalid !== true && (await this.leavesOut(part, before))) return false;
+      // «Cargar sin las filas con error» was said of the ones the person saw, not of these.
+      if (await this.leavesOut(part, before)) return false;
       if (!(await this.sameSums(part, first))) {
         this.logger.error(`[ImportPeriods] run=${part.public_id} part=${part.split_part}: its rows are not the ones of the file`);
         return false;
       }
       const revision = (await this.splitter.assertConfirmOrder(part.public_id, part.revision)) ?? part.revision;
-      await this.lifecycle.confirm(part.public_id, { revision, skip_invalid: skip_invalid === true });
+      await this.lifecycle.confirm(part.public_id, { revision, skip_invalid: false });
     });
     return false;
   }
