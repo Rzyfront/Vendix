@@ -82,9 +82,9 @@ async function closeExtras(page: Page): Promise<void> {
 /** Abre por el QR de la mesa y pasa la bienvenida como un cliente que no se registra. */
 async function sitDown(page: Page): Promise<void> {
   await page.goto(`${SHOP}/?mesa=qb-1`);
+  // Se mira el botón: la etiqueta del componente mide cero y Playwright la da por oculta.
   const welcome = page.locator('app-table-welcome-wizard');
-  await expect(welcome).toBeVisible({ timeout: 60_000 });
-  await welcome.getByRole('button', { name: 'Continuar', exact: true }).click();
+  await welcome.getByRole('button', { name: 'Continuar', exact: true }).click({ timeout: 60_000 });
   await welcome.getByRole('button', { name: /Continuar sin registrarme/ }).click();
   await expect(welcome).toHaveCount(0);
   await settle(page);
