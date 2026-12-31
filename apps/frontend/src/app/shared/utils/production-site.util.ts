@@ -23,6 +23,11 @@ export function productionSiteVisible(industries: Industries, isBatchProduced: b
   return has(industries, 'manufacturing') && isBatchProduced === true;
 }
 
+/** Solo cocina: restaurante sin manufactura, no hay órdenes con fórmula. */
+export function kitchenOnlyProduction(industries: Industries): boolean {
+  return has(industries, 'restaurant') && !has(industries, 'manufacturing');
+}
+
 /** Restaurante + manufactura: la industria no decide, el producto debe decirlo. */
 export function productionSiteRequired(industries: Industries, isBatchProduced: boolean): boolean {
   return productionSiteVisible(industries, isBatchProduced) && has(industries, 'restaurant');

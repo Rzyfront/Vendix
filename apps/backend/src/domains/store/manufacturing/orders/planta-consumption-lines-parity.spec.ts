@@ -88,6 +88,7 @@ function makeWorld(initialLines: any[], orderOver: Record<string, unknown> = {})
     inventory_locations: { findFirst: jest.fn(async () => ({ id: 1 })) },
     // QUI-1013 fase 2: no plant assigned to the user → sees every plant.
     manufacturing_plant_users: { findMany: jest.fn(async () => []) },
+    manufacturing_plants: { findFirst: jest.fn(async () => null) },
     $transaction: jest.fn(async (cb: any) => cb(tx)),
   };
   const validator = {
@@ -308,6 +309,40 @@ describe('QUI-1013 — plant locations through the real engine', () => {
       [97, 'consumption', 11],
       [50, 'production', 12],
     ]);
+  });
+
+  describe('QUI-1532 — a kitchen order without plant', () => {
+    /** The default plant of the store is the 3. */
+    const withDefaultPlant = (orderOver: Record<string, unknown> = {}) => {
+      const w = withPlant({ plant_id: null, planned_qty: D(8), ...orderOver });
+      w.prisma.manufacturing_plants.findFirst = jest.fn(async ({ where }: any) =>
+        where.is_active || where.id === 3
+          ? { id: 3, input_location_id: 11, output_location_id: 12 }
+          : null,
+      );
+      return w;
+    };
+
+    it('works with the locations of the default plant and keeps that plant', async () => {
+      const w = withDefaultPlant({ production_site: 'kitchen' });
+      await w.production.complete(1, { produced_qty: 8 } as any);
+      expect(moves(w)).toEqual([
+        [99, 'consumption', 11],
+        [98, 'consumption', 11],
+        [97, 'consumption', 11],
+        [50, 'production', 12],
+      ]);
+      expect(w.tx.production_orders.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ plant_id: 3 }) }),
+      );
+    });
+
+    it('a plant order keeps its own rule: no default plant is taken', async () => {
+      const w = withDefaultPlant({ production_site: 'plant' });
+      await w.production.complete(1, { produced_qty: 8 } as any);
+      expect(w.prisma.manufacturing_plants.findFirst).not.toHaveBeenCalled();
+      expect(w.stock.getDefaultLocationForProduct).toHaveBeenCalled();
+    });
   });
 
   it('without a plant nothing changes: per-product defaults and a store-wide pre-check', async () => {

@@ -165,4 +165,18 @@ describe('ProductionOrderFormPageComponent — plant of the order (QUI-1532)', (
       TestBed.resetTestingModule();
     }
   });
+
+  it('the plant of an old link is not sent unseen; only when the plants could not be read', async () => {
+    for (const [over, sent] of [
+      [{ plants: [NORTE], link: '8' }, undefined],
+      [{ plants: [], link: '8' }, undefined],
+      [{ fails: true, link: '8' }, 8],
+    ] as const) {
+      await setup({ ...over, plants: 'plants' in over ? [...over.plants] : undefined });
+      fill();
+      fixture.componentInstance.onSubmit();
+      expect(create.calls.mostRecent().args[0].plant_id).toBe(sent);
+      TestBed.resetTestingModule();
+    }
+  });
 });

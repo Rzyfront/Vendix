@@ -22,6 +22,7 @@ import {
 import {
   createKitchenScreenTools,
   createProductOptionGroupTools,
+  createProductionPlantTools,
   createServiceStationTools,
 } from './venue-lists.tools';
 
@@ -1103,5 +1104,29 @@ describe('listas de solo consulta', () => {
     });
     const { rows } = await read(tool);
     expect(rows.map((row: any) => row.created_at)).toEqual(['2026-12-23', '2026-12-24']);
+  });
+});
+
+describe('plantas de producción (QUI-1532)', () => {
+  const list = async (allowed: string[]) => {
+    const findAll = jest.fn().mockResolvedValue([]);
+    const tool = pick(
+      createProductionPlantTools({
+        plantsService: { findAll },
+        lookups,
+        moduleGate: {
+          blockFor: async (key: string) => (allowed.includes(key) ? null : 'no está disponible'),
+        },
+      } as never),
+      'list_production_plants',
+    );
+    await tool.handler({}, CONTEXT);
+    return findAll;
+  };
+
+  it('las leen las tiendas de manufactura y las de restaurante, como la pantalla', async () => {
+    expect(await list(['manufacturing_settings'])).toHaveBeenCalled();
+    expect(await list(['restaurant_ops_production'])).toHaveBeenCalled();
+    expect(await list([])).not.toHaveBeenCalled();
   });
 });

@@ -1,4 +1,5 @@
 import {
+  kitchenOnlyProduction,
   productionOrderDetailRoute,
   productionScopeFor,
   productionSiteMissing,
@@ -17,6 +18,13 @@ describe('production-site.util — dónde se produce', () => {
     expect(usesProductionDestinations(both)).toBe(true);
     expect(usesProductionDestinations(['retail'])).toBe(false);
     expect(usesProductionDestinations([])).toBe(false);
+  });
+
+  it('only a restaurant without manufacturing makes everything in the kitchen', () => {
+    expect(kitchenOnlyProduction(['restaurant'])).toBe(true);
+    expect(kitchenOnlyProduction(both)).toBe(false);
+    expect(kitchenOnlyProduction(['manufacturing'])).toBe(false);
+    expect(kitchenOnlyProduction([])).toBe(false);
   });
 
   it('restaurant only never shows the field (everything goes to Cocina, as before)', () => {

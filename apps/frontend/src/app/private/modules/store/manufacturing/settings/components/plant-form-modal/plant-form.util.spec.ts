@@ -93,9 +93,9 @@ describe('plant-form.util (QUI-1013)', () => {
   });
 
   it('the card says what the plant makes and who works in it', () => {
-    expect(plantCountsLabel(8, 3)).toBe('8 fórmulas · 3 personas');
-    expect(plantCountsLabel(1, 1)).toBe('1 fórmula · 1 persona');
-    expect(plantCountsLabel(0, 0)).toBe('0 fórmulas · todo el equipo');
+    expect(plantCountsLabel(8, 3)).toBe('8 productos · 3 personas');
+    expect(plantCountsLabel(1, 1)).toBe('1 producto · 1 persona');
+    expect(plantCountsLabel(0, 0)).toBe('0 productos · todo el equipo');
   });
 
   describe('QUI-1532 — código y qué produce', () => {

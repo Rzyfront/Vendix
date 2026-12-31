@@ -35,6 +35,8 @@ import { SettingRowComponent } from '../../../../settings/center/components/sett
 import { SettingsGroupComponent } from '../../../../settings/center/components/settings-group.component';
 import { sameValue } from '../../../../settings/center/same-value';
 import { registerEmbeddedDraft } from '../../../../settings/center/settings-embedded-draft';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { kitchenOnlyProduction } from '../../../../../../../shared/utils/production-site.util';
 import { InventoryService } from '../../../../inventory/services/inventory.service';
 
 interface SettingsFormShape {
@@ -69,7 +71,10 @@ export class PlantSettingsPageComponent implements OnInit {
   private readonly inventoryService = inject(InventoryService);
   private readonly toastService = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly auth = inject(AuthFacade);
 
+  /** The kitchen does not use these defaults, costing method nor required lot. */
+  readonly showOrderDefaults = computed(() => !kitchenOnlyProduction(this.auth.storeIndustries()));
   readonly isLoading = signal(false);
   readonly isSaving = signal(false);
   readonly locationOptions = signal<SelectorOption[]>([]);
@@ -121,7 +126,7 @@ export class PlantSettingsPageComponent implements OnInit {
     discard: () => this.form.reset(this.savedValue()),
   });
 
-  readonly headerActions = computed<StickyHeaderActionButton[]>(() => this.embedded ? [] : [
+  readonly headerActions = computed<StickyHeaderActionButton[]>(() => this.embedded || !this.showOrderDefaults() ? [] : [
     {
       id: 'save',
       label: 'Guardar cambios',

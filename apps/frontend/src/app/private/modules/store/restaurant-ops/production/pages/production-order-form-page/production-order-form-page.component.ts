@@ -96,6 +96,7 @@ export class ProductionOrderFormPageComponent implements OnInit {
 
   /** `true` once the plants answered (or failed): an order never goes to the default plant unseen. */
   readonly plantsReady = signal(false);
+  private readonly plantsFailed = signal(false);
   readonly plantOptions = computed<SelectorOption[]>(() =>
     this.session.plants().map((p) => ({ value: p.id, label: p.name })),
   );
@@ -334,7 +335,10 @@ export class ProductionOrderFormPageComponent implements OnInit {
           this.plantsReady.set(true);
         },
         // Without the plants the form works as before, with the plant of the link.
-        error: () => this.plantsReady.set(true),
+        error: () => {
+          this.plantsFailed.set(true);
+          this.plantsReady.set(true);
+        },
       });
   }
 
@@ -453,8 +457,10 @@ export class ProductionOrderFormPageComponent implements OnInit {
       return;
     }
 
-    // The selector may hand back the id as a string.
-    const plantId = raw.plant_id != null ? Number(raw.plant_id) : this.linkPlantId;
+    // The selector may hand back the id as a string. The plant of the link only
+    // counts unseen when the plants could not be read: it may be inactive.
+    const linkPlantId = this.plantsFailed() ? this.linkPlantId : null;
+    const plantId = raw.plant_id != null ? Number(raw.plant_id) : linkPlantId;
     const dto: CreateProductionOrderDto = {
       product_id: Number(raw.product_id),
       recipe_id: Number(raw.recipe_id),

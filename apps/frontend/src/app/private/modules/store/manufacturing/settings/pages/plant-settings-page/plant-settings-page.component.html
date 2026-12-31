@@ -30,7 +30,11 @@
         </div>
       } @else if (plants().length === 0) {
         <p class="text-sm text-text-secondary">
-          Aún no hay plantas: las órdenes usan las bodegas por defecto.
+          {{
+            showOrderDefaults()
+              ? 'Aún no hay plantas: las órdenes usan las bodegas por defecto.'
+              : 'Aún no hay plantas: cada producto usa su propia bodega por defecto.'
+          }}
         </p>
       } @else {
         <ul class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -99,6 +103,7 @@
       </div>
     </app-settings-group>
 
+    @if (showOrderDefaults()) {
     <form [formGroup]="form" class="flex flex-col gap-4">
       <app-settings-group label="Bodegas por defecto">
         <app-setting-row
@@ -165,6 +170,7 @@
         </app-setting-row>
       </app-settings-group>
     </form>
+    }
   </div>
 
   <app-plant-form-modal

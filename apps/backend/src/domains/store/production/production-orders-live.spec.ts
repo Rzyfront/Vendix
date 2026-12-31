@@ -31,7 +31,10 @@ describe('ProductionOrdersService — Producción activa (QUI-1002)', () => {
 
   beforeEach(() => {
     prisma = {
-      manufacturing_plants: { findFirst: jest.fn().mockResolvedValue(null) },
+      manufacturing_plants: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       // Hotfix G — findDay reads the sale lines' kitchen notes.
       order_items: { findMany: jest.fn().mockResolvedValue([]) },
       production_orders: {

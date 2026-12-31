@@ -279,13 +279,16 @@ export function createProductionPlantTools(
     one: 'planta',
     many: 'plantas',
     feminine: true,
-    gate: () => moduleGate.blockFor('manufacturing_settings'),
+    // Same two modules as the plants controller: manufacturing or restaurant.
+    gate: async () =>
+      (await moduleGate.blockFor('manufacturing_settings')) &&
+      (await moduleGate.blockFor('restaurant_ops_production')),
     load: () => plantsService.findAll({ include_inactive: true }),
     name: (row) => row.name,
     read: {
       tool: 'list_production_plants',
       description:
-        'Lista las plantas de producción: de qué bodega toman insumos, a cuál entregan lo terminado y quién responde. Úsala para «¿qué plantas tengo?» o «¿quién maneja la planta norte?». No la uses para bodegas comunes (get_inventory_locations). Requiere el módulo de manufactura. Devuelve cada planta, cuántos productos fabrica y cuál es la principal.',
+        'Lista las plantas de producción: de qué bodega toman insumos, a cuál entregan lo terminado y quién responde. Úsala para «¿qué plantas tengo?» o «¿quién maneja la planta norte?». No la uses para bodegas comunes (get_inventory_locations). Requiere una tienda de manufactura o restaurante. Devuelve cada planta, cuántos productos fabrica y cuál es la principal.',
       permissions: ['store:manufacturing:settings:read'],
       synonyms: ['plantas de producción', 'fábricas', 'plantas de manufactura'],
       isActive: (row) => row.is_active !== false,

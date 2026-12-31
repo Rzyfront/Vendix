@@ -131,9 +131,9 @@ export function managerName(
   return name || null;
 }
 
-/** QUI-1532 — card of the plant: «8 fórmulas · 3 personas» («todo el equipo» when nobody is assigned). */
+/** QUI-1532 — card of the plant: «8 productos · 3 personas» («todo el equipo» when nobody is assigned). */
 export function plantCountsLabel(products: number, users: number): string {
-  const made = products === 1 ? '1 fórmula' : `${Math.max(products, 0)} fórmulas`;
+  const made = products === 1 ? '1 producto' : `${Math.max(products, 0)} productos`;
   const team = users <= 0 ? 'todo el equipo' : users === 1 ? '1 persona' : `${users} personas`;
   return `${made} · ${team}`;
 }
