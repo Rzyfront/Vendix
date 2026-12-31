@@ -92,6 +92,7 @@
 **/core/utils/ai-job-error.spec.ts
 **/core/utils/async-job-poll.util.spec.ts
 **/core/utils/backend-availability.util.spec.ts
+**/core/utils/charge-ticket.util.spec.ts
 **/core/utils/color-contrast.spec.ts
 **/core/utils/domain-preload.util.spec.ts
 **/core/utils/keyboard-modality.util.spec.ts
@@ -439,6 +440,7 @@
 **/payment-center/pages/payments-protected-page/payments-protected-page.component.spec.ts
 **/payment-center/payment-center-rules.spec.ts
 **/payment-center/services/payment-actions.service.spec.ts
+**/payment-requests/components/payment-request-detail-modal/payment-request-detail-modal.component.spec.ts
 **/payment-requests/payment-requests-access.spec.ts
 **/payroll/components/advances/advance-detail/advance-detail.component.spec.ts
 **/payroll/components/payroll-runs/payroll-item-detail/payroll-item-detail.component.spec.ts
@@ -458,6 +460,7 @@
 **/planillas-rutas/components/stop-release-modal/stop-release-modal.component.spec.ts
 **/planillas-rutas/components/stop-settle-modal/stop-settle-modal.component.spec.ts
 **/planillas-rutas/pages/planilla-detail-page/planilla-detail-page.not-found.spec.ts
+**/planillas-rutas/services/planillas-rutas.ticket.spec.ts
 **/planillas-rutas/utils/dispatchable-orders-picker.spec.ts
 **/pop-checkout-shell/steps/pop-confirm-step.component.spec.ts
 **/pop/components/pop-product-selection.import.spec.ts
