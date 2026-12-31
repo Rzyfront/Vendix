@@ -139,12 +139,69 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     const run = (flow: object) => {
       const self = page(of({}));
       Object.assign(self, { showFastTrackModal: signal(true), fastTrackEnabled: signal(true) });
-      self.ordersService.flowFastTrack = () => of({ state: 'finished' });
+      self.ordersService.flowFastTrack = () => of({ state: 'processing' });
       self.submitFastTrack({ flow });
       return self.saleTicket.afterCharge;
     };
     expect(run({ payment: {} })).toHaveBeenCalledOnceWith('5');
     expect(run({})).not.toHaveBeenCalled();
+  });
+
+  describe('procesar la orden completa: tiquete de despacho', () => {
+    const run = async (choice: string, over: Record<string, any> = {}) => {
+      const calls: string[] = [];
+      const self = page(of({}));
+      const delivery_type = over['delivery_type'] ?? 'home_delivery';
+      Object.assign(self, {
+        order: signal<any>({ id: 5, state: over['before'] ?? 'created', delivery_type: 'pickup' }),
+        showFastTrackModal: signal(true),
+        fastTrackEnabled: signal(true),
+        dispatchTicketPrint: {
+          saleDecision: () => ['on_sale', 'both'].includes(choice),
+          printsOnDispatch: (order: any) =>
+            order.delivery_type === 'home_delivery' && ['on_dispatch', 'both'].includes(choice),
+        },
+        autoPrintDispatchTicket: async (_order: unknown, moment: string) => void calls.push(moment),
+      });
+      self.saleTicket.afterCharge.and.callFake(async () => void calls.push('ticket'));
+      self.ordersService.flowFastTrack = () => of({ state: over['after'] ?? 'finished' });
+      // El envío se asignó en esta misma ventana: vale la orden releída.
+      self.ordersService.getOrderById = () => of({ id: 5, state: 'finished', delivery_type });
+      self.submitFastTrack({ flow: over['paid'] ? {} : { payment: {} } });
+      await new Promise((resolve) => setTimeout(resolve));
+      return calls;
+    };
+
+    for (const [choice, expected] of Object.entries({
+      never: ['ticket'],
+      on_sale: ['ticket', 'sale'],
+      on_dispatch: ['ticket', 'dispatch'],
+      both: ['ticket', 'sale', 'dispatch'],
+    })) {
+      it(`${choice}: ${expected.join(' → ')}`, async () => {
+        expect(await run(choice)).toEqual(expected);
+      });
+    }
+
+    it('ya pagada saca solo el del despacho', async () => {
+      expect(await run('both', { paid: true })).toEqual(['dispatch']);
+    });
+
+    it('sin envío, sin despachar o ya despachada antes no lo saca', async () => {
+      expect(await run('both', { delivery_type: 'pickup' })).toEqual(['ticket']);
+      expect(await run('both', { after: 'processing' })).toEqual(['ticket']);
+      expect(await run('both', { before: 'shipped' })).toEqual(['ticket']);
+    });
+  });
+
+  it('avisa que quedó contra entrega; una transferencia por verificar no lo es', () => {
+    const charge = (response: object) => {
+      const self = page(of({ payment: {}, payment_recorded: false, ...response }), false);
+      self.onPaymentSubmitted({ ...combined, legs: undefined, wompi: undefined });
+      return self.saleTicket.afterCharge.calls.mostRecent().args;
+    };
+    expect(charge({})).toEqual(['5', { cashOnDelivery: true }]);
+    expect(charge({ awaiting_transfer: true })).toEqual(['5']);
   });
 
   it('envía cada método con su monto, la cuota, el medio en línea y una clave de intento', () => {

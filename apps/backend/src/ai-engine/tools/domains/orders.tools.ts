@@ -52,6 +52,8 @@ import { requiresPaymentRegistration } from '../../../domains/store/orders/order
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
 import { SessionsService } from '../../../domains/store/cash-registers/sessions/sessions.service';
 import { order_channel_enum, order_state_enum } from '@prisma/client';
+import type { DispatchTicketQueueService } from '../../../domains/store/vendix-print/services/dispatch-ticket-queue.service';
+import { unprintedTicketsNotice } from '../../../domains/store/vendix-print/utils/unprinted-tickets.util';
 import {
   StockControlReader,
   describeOff,
@@ -94,6 +96,7 @@ export interface OrdersToolDeps {
   dispatchNotesService: DispatchNotesService;
   sessionsService: SessionsService;
   orderFlowService: OrderFlowService;
+  dispatchTickets: DispatchTicketQueueService;
   refundFlowService: RefundFlowService;
   stockValidatorService: StockValidatorService;
   ordersBulkService: OrdersBulkService;
@@ -517,6 +520,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
     dispatchNotesService,
     sessionsService,
     orderFlowService,
+    dispatchTickets,
     refundFlowService,
     stockValidatorService,
     ordersBulkService,
@@ -2295,6 +2299,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           }
           before = orderFootprint(fresh);
           await orderFlowService.shipOrder(orderId, validated.dto);
+          // Sin pantalla que lo imprima: lo encola el servidor. Nunca lanza.
+          const tickets = await dispatchTickets.printShipped(orderId);
           const check = await readOrderBack(orderId, (order) => ({
             numero: order.order_number,
             estado: String(order.state),
@@ -2310,6 +2316,7 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               ['shipped', 'delivered', 'finished'],
               'La orden quedó despachada y sus reservas de stock se consumieron.',
             ),
+            ...unprintedTicketsNotice(tickets, 'La orden quedó despachada'),
           });
         } catch (error: any) {
           const info = describeToolError(error);

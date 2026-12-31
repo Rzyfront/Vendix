@@ -2,6 +2,7 @@ import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from 'src/common/errors';
+import { DispatchTicketQueueService } from '../vendix-print/services/dispatch-ticket-queue.service';
 import { CarrierDeliveryService } from './carrier-delivery.service';
 
 /**
@@ -19,6 +20,8 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
   let routeFlow: any;
   let dispatchNotes: any;
   let eventEmitter: { emit: jest.Mock };
+  let printJobs: { enqueue: jest.Mock };
+  let printFormats: { getStoreFormatDetail: jest.Mock };
   let service: CarrierDeliveryService;
 
   const assignedRoute = (overrides: Record<string, unknown> = {}) => ({
@@ -64,6 +67,8 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
         .mockResolvedValue({ id: 92, updated: true }),
     };
     eventEmitter = { emit: jest.fn() };
+    printJobs = { enqueue: jest.fn().mockResolvedValue({ jobs: [{}], browser_documents: [] }) };
+    printFormats = { getStoreFormatDetail: jest.fn().mockResolvedValue({ is_active: true }) };
     service = new CarrierDeliveryService(
       prisma,
       dispatchNotes,
@@ -72,6 +77,7 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
       routeFlow,
       eventEmitter as unknown as EventEmitter2,
       {} as any,
+      new DispatchTicketQueueService(prisma, printJobs as any, printFormats as any),
     );
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
       store_id: STORE_ID,
@@ -425,7 +431,7 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
           items: [],
           route_assignment: { mode: 'existing', route_id: 400 },
         },
-        { awaiting_carrier: true },
+        { deliver_dishes: true, awaiting_carrier: true },
       );
     });
 
@@ -447,6 +453,117 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
       expect(addStops).toHaveBeenCalledWith(400, {
         stops: [{ dispatch_note_id: 91 }, { dispatch_note_id: 92 }],
       });
+    });
+  });
+
+  // La app de Repartos no puede leer órdenes ni imprimir: lo encola el servidor.
+  describe('tiquete al confirmar', () => {
+    const settings = (ticket_print: string | null, kitchen_mode = 'virtual') =>
+      prisma.store_settings.findFirst.mockResolvedValue({
+        settings: { dispatch: { ticket_print }, restaurant: { kitchen_mode } },
+      });
+
+    beforeEach(() => {
+      prisma.dispatch_routes.findFirst.mockResolvedValue(assignedRoute({ status: 'draft' }));
+      routeFlow.dispatch.mockResolvedValue({
+        id: 300,
+        confirmed_dispatch_notes: [
+          { id: 91, order_id: 55 },
+          { id: 92, order_id: 56 },
+        ],
+      });
+      // La 56 no es un envío a domicilio: la consulta la deja fuera.
+      prisma.orders.findMany = jest
+        .fn()
+        .mockResolvedValue([{ id: 55, order_number: 'ORD-55' }]);
+    });
+
+    it.each([
+      ['on_dispatch', 'virtual'],
+      ['both', 'virtual'],
+      [null, 'physical'],
+    ])('iniciar recorrido con %s y cocina %s: sale el de cada envío', async (choice, mode) => {
+      settings(choice, mode);
+      const result = await service.dispatch(300);
+      expect(printJobs.enqueue.mock.calls).toEqual([
+        [{ format_type: 'dispatch_ticket', document_id: '55:note:91', trigger: 'auto' }],
+      ]);
+      expect(prisma.orders.findMany.mock.calls[0][0].where).toMatchObject({
+        store_id: STORE_ID,
+        delivery_type: 'home_delivery',
+      });
+      expect(result).toMatchObject({ id: 300 });
+      expect(result).not.toHaveProperty('unprinted_ticket_orders');
+    });
+
+    it.each([
+      ['never', 'physical'],
+      ['on_sale', 'physical'],
+      [null, 'virtual'],
+    ])('con %s y cocina %s no imprime', async (choice, mode) => {
+      settings(choice, mode);
+      await service.dispatch(300);
+      expect(printJobs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('formato apagado: ni imprime ni avisa', async () => {
+      settings('on_dispatch');
+      printFormats.getStoreFormatDetail.mockResolvedValue({ is_active: false });
+      expect(await service.dispatch(300)).not.toHaveProperty('unprinted_ticket_orders');
+      expect(printJobs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('sin impresora, o si falla, la ruta sale y dice de qué orden falta el tiquete', async () => {
+      settings('on_dispatch');
+      printJobs.enqueue.mockResolvedValueOnce({ jobs: [], browser_documents: ['55:note:91'] });
+      expect(await service.dispatch(300)).toMatchObject({
+        id: 300,
+        unprinted_ticket_orders: ['ORD-55'],
+      });
+      printJobs.enqueue.mockRejectedValueOnce(new Error('sin red'));
+      expect(await service.dispatch(300)).toMatchObject({ unprinted_ticket_orders: ['ORD-55'] });
+    });
+
+    it('si falla antes de la cola, la ruta sale y avisa sin nombrar órdenes', async () => {
+      settings('on_dispatch');
+      printFormats.getStoreFormatDetail.mockRejectedValueOnce(new Error('sin red'));
+      expect(await service.dispatch(300)).toMatchObject({ id: 300, unprinted_ticket_orders: [] });
+      expect(printJobs.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('tomar un pedido imprime solo lo que se confirmó al tomarlo', async () => {
+      settings('on_dispatch');
+      prisma.orders.updateMany.mockResolvedValue({ count: 1 });
+      prisma.dispatch_notes = { findMany: jest.fn().mockResolvedValue([{ id: 90 }, { id: 91 }]) };
+      prisma.dispatch_route_stops.findFirst.mockResolvedValue({ id: 9 });
+      // La 90 ya estaba confirmada: su tiquete salió en la tienda.
+      const addStops = jest
+        .fn()
+        .mockResolvedValue({ confirmed_dispatch_notes: [{ id: 91, order_id: 55 }] });
+      Object.assign(service, { dispatchRoutesService: { addStops } });
+      await service.claim(55);
+      expect(printJobs.enqueue.mock.calls.map(([job]) => job.document_id)).toEqual(['55:note:91']);
+    });
+
+    it.each([
+      ['in_transit', { unprinted_ticket_orders: ['ORD-55'] }],
+      ['draft', {}],
+    ])('tomar un borrador con seriales pendientes en una ruta %s', async (status, notice) => {
+      settings('on_dispatch');
+      prisma.orders.updateMany.mockResolvedValue({ count: 1 });
+      prisma.dispatch_notes = {
+        findMany: jest.fn().mockResolvedValue([{ id: 91, status: 'draft' }]),
+      };
+      prisma.dispatch_route_stops.findFirst.mockResolvedValue({ id: 9 });
+      const addStops = jest.fn().mockResolvedValue({ status, confirmed_dispatch_notes: [] });
+      Object.assign(service, { dispatchRoutesService: { addStops } });
+      await expect(service.claim(55)).resolves.toEqual({
+        route_id: 300,
+        stop_id: 9,
+        order_id: 55,
+        ...notice,
+      });
+      expect(printJobs.enqueue).not.toHaveBeenCalled();
     });
   });
 });

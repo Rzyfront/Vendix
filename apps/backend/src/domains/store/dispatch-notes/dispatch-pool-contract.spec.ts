@@ -132,6 +132,8 @@ describe('DispatchNotesService.sendToDispatchPool — idempotencia', () => {
 
     prismaMock = {
       orders: { findFirst: jest.fn(), updateMany: jest.fn() },
+      refund_items: { findMany: jest.fn().mockResolvedValue([]) },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       dispatch_notes: {
         findMany: jest.fn().mockResolvedValue([]),
         findFirst: jest.fn().mockResolvedValue(null),

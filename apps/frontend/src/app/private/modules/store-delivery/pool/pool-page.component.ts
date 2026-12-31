@@ -30,6 +30,7 @@ import {
 import { PoolSseService } from '../services/pool-sse.service';
 import { PoolEmptyStateComponent } from './components/pool-empty-state.component';
 import { ActiveRouteStore } from '../state/active-route.store';
+import { warnUnprintedTickets } from '../utils/unprinted-tickets.util';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import type { PoolItem } from '../interfaces/repartos.interface';
@@ -309,7 +310,7 @@ export class PoolPageComponent implements OnInit {
         finalize(() => this.takingId.set(null)),
       )
       .subscribe({
-        next: () => {
+        next: (claim) => {
           // Quitar la orden del pool localmente (respuesta optimista).
           this.poolItems.update((items) =>
             items.filter((i) => i.order_id !== orderId),
@@ -320,6 +321,7 @@ export class PoolPageComponent implements OnInit {
           // que se vuelve a ella aunque hubiera una planilla asignada elegida.
           this.activeRouteStore.selectPoolRoute();
           this.toast.success('Orden agregada a tu ruta', 'Tomada');
+          warnUnprintedTickets(this.toast, claim?.unprinted_ticket_orders);
           this.router.navigate(['/repartos/ruta']);
         },
         error: (err: RepartosApiError) => {

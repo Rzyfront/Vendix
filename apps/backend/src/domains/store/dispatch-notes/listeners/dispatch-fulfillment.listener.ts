@@ -3,6 +3,7 @@ import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { dispatch_fulfillment_enum } from '@prisma/client';
 import { ORDER_DISPATCH_UPDATED_EVENT } from '../../orders/services/order-sse.service';
 import { isAnnexedReplacementNote } from '../utils/return-replacement.util';
+import { returnedUnitsByLine } from '../../inventory/shared/helpers/partially-dispatched-lines.helper';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 
 /**
@@ -86,7 +87,8 @@ export class DispatchFulfillmentListener {
    *
    * Replicates the backfill of migration 20260716120005 and EXTENDS it with a
    * legacy fallback (QUI-497):
-   *  - per order line that is not cancelled: ordered_qty = order_items.quantity.
+   *  - per order line with product that is not cancelled: ordered_qty =
+   *    order_items.quantity - refunded_qty, the same units `pendingOrderLines` sees.
    *  - PRIMARY link: SUM(dispatch_note_items.dispatched_quantity) WHERE
    *    dispatch_note_items.sales_order_item_id = order_items.id AND
    *    dispatch_notes.status <> 'voided'.
@@ -122,13 +124,15 @@ export class DispatchFulfillmentListener {
         oi.id AS order_item_id,
         oi.product_id,
         oi.product_variant_id,
-        oi.quantity::numeric AS ordered_qty
+        (oi.quantity - COALESCE(oi.refunded_qty, 0))::numeric AS ordered_qty
       FROM order_items oi
       JOIN orders o ON o.id = oi.order_id
       WHERE oi.order_id = $1
         AND o.store_id = $2
         -- Lo cancelado no se despacha: no cuenta como pendiente.
         AND oi.cancelled_at IS NULL
+        -- Un ítem libre no va en una remisión.
+        AND oi.product_id IS NOT NULL
       ORDER BY oi.id ASC
       `,
       order_id,
@@ -144,6 +148,7 @@ export class DispatchFulfillmentListener {
         product_id: number | null;
         product_variant_id: number | null;
         qty: number | string;
+        status: string;
       }>
     >(
       `
@@ -151,7 +156,8 @@ export class DispatchFulfillmentListener {
         dni.sales_order_item_id,
         dni.product_id,
         dni.product_variant_id,
-        dni.dispatched_quantity::numeric AS qty
+        dni.dispatched_quantity::numeric AS qty,
+        dn.status::text AS status
       FROM dispatch_note_items dni
       JOIN dispatch_notes dn ON dn.id = dni.dispatch_note_id
       WHERE dn.order_id = $1
@@ -202,6 +208,21 @@ export class DispatchFulfillmentListener {
       }
     }
 
+    // Lo entregado que ya volvió no está remitido (misma regla que `withReturnedUnits`).
+    const delivered_ids = dispatchedItems
+      .filter((it) => it.status === 'delivered' || it.status === 'invoiced')
+      .flatMap((it) => (it.sales_order_item_id == null ? [] : Number(it.sales_order_item_id)));
+    if (delivered_ids.length > 0) {
+      const back = await returnedUnitsByLine(this.prisma, order_id, [
+        ...new Set(delivered_ids),
+      ]);
+      for (const [id, units] of back) {
+        const line = byItemId.get(id);
+        // Devuelta completa: no queda nada por remitir y sigue contando como remitida.
+        if (line && line.ordered_qty > 0) line.dispatched -= units;
+      }
+    }
+
     // FALLBACK: distribute each NULL-linked pool across matching lines,
     // claim-once, filling remaining need first (deterministic by order_item id).
     for (const [key, poolQtyRaw] of nullPool) {
@@ -218,11 +239,13 @@ export class DispatchFulfillmentListener {
       }
     }
 
-    const totalLines = lines.length;
+    // Reembolsada completa sin haber salido: no hay nada que remitir de ella.
+    const owed = lines.filter((l) => l.ordered_qty > 0 || l.dispatched > 0);
+    const totalLines = owed.length;
     let fullLines = 0;
     let partialLines = 0;
-    for (const l of lines) {
-      if (l.ordered_qty > 0 && l.dispatched >= l.ordered_qty) fullLines++;
+    for (const l of owed) {
+      if (l.dispatched > 0 && l.dispatched >= l.ordered_qty) fullLines++;
       else if (l.dispatched > 0 && l.dispatched < l.ordered_qty) partialLines++;
     }
 

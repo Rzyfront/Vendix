@@ -83,11 +83,18 @@ import {
   LEFT_TO_DISPATCH_NOTE_SELECT,
   dispatchedUnitsByLine,
   keptUnits,
+  FREE_ITEMS_ONLY_MESSAGE,
+  hasOnlyFreeItems,
   isEveryLineCancelled,
   pendingOrderLines,
   unitsWithoutNote,
 } from './utils/pending-order-lines.util';
-import { partiallyDispatchedLines, type PartlyOut } from '../inventory/shared/helpers/partially-dispatched-lines.helper';
+import {
+  partiallyDispatchedLines,
+  returnedUnitsByLine,
+  withReturnedUnits,
+  type PartlyOut,
+} from '../inventory/shared/helpers/partially-dispatched-lines.helper';
 import { DispatchNoteFlowService } from './dispatch-note-flow/dispatch-note-flow.service';
 import { RouteNumberGenerator } from '../dispatch-routes/utils/route-number-generator';
 import { activeStopWhere } from '../dispatch-routes/utils/active-stop';
@@ -237,7 +244,7 @@ export interface CreateFromOrderOptions {
   /**
    * Entrega también los platos que permita el ajuste de la tienda, solo si la
    * remisión nace confirmada: un borrador los entrega al confirmarse. Lo piden
-   * «Despachar» y el lote; repartidores y agentes esperan a que la cocina entregue.
+   * «Despachar», el lote y el asistente; al tomar un pedido se espera a la cocina.
    */
   deliver_dishes?: boolean;
   /** La remisión nace entregada, en la misma transacción. */
@@ -2271,6 +2278,7 @@ export class DispatchNotesService {
         order_items: {
           select: {
             id: true,
+            product_id: true,
             product_name: true,
             quantity: true,
             cancelled_at: true,
@@ -2497,6 +2505,9 @@ export class DispatchNotesService {
       const existingNotes = await this.prisma.dispatch_notes.findMany({
         where: { order_id, status: { not: 'voided' } },
         select: {
+          id: true,
+          status: true,
+          direction: true,
           dispatch_note_items: {
             select: {
               sales_order_item_id: true,
@@ -2507,7 +2518,9 @@ export class DispatchNotesService {
       });
       effective_items = pendingOrderLines(
         order.order_items,
-        dispatchedUnitsByLine(existingNotes),
+        dispatchedUnitsByLine(
+          await withReturnedUnits(this.prisma, order_id, existingNotes),
+        ),
       ).map(
         (line) =>
           ({
@@ -2521,7 +2534,9 @@ export class DispatchNotesService {
           ErrorCodes.DSP_ORDER_STATE_001,
           isEveryLineCancelled(order.order_items)
             ? `La orden #${order_id} no se puede remitir. ${EVERY_LINE_CANCELLED_MESSAGE}.`
-            : `La orden #${order_id} no tiene unidades pendientes por remitir. Revise las remisiones existentes antes de intentar crear otra.`,
+            : hasOnlyFreeItems(order.order_items)
+              ? `La orden #${order_id} no se puede remitir. ${FREE_ITEMS_ONLY_MESSAGE}.`
+              : `La orden #${order_id} no tiene unidades pendientes por remitir. Revise las remisiones existentes antes de intentar crear otra.`,
         );
       }
     }
@@ -2564,6 +2579,12 @@ export class DispatchNotesService {
 
       if (!order_item) {
         throw new VendixHttpException(ErrorCodes.DSP_ORDER_ITEM_001);
+      }
+      if (order_item.product_id === null) {
+        throw new VendixHttpException(
+          ErrorCodes.DSP_ORDER_ITEM_001,
+          `«${order_item.product_name}» es un ítem libre y no va en una remisión. Quítalo y vuelve a despachar.`,
+        );
       }
 
       // Bodega POR LÍNEA (QUI-557): la reserva de ESTE producto manda sobre la
@@ -2918,7 +2939,13 @@ export class DispatchNotesService {
       select: {
         state: true,
         order_items: {
-          select: { id: true, quantity: true, refunded_qty: true, cancelled_at: true },
+          select: {
+            id: true,
+            product_id: true,
+            quantity: true,
+            refunded_qty: true,
+            cancelled_at: true,
+          },
         },
       },
     });
@@ -2935,7 +2962,8 @@ export class DispatchNotesService {
     });
     const [last] = notes;
     if (!last) return null;
-    if (pendingOrderLines(order.order_items, dispatchedUnitsByLine(notes)).length > 0) {
+    const current = await withReturnedUnits(this.prisma, order_id, notes);
+    if (pendingOrderLines(order.order_items, dispatchedUnitsByLine(current)).length > 0) {
       return null;
     }
     const waiting = notes.filter(
@@ -3041,10 +3069,13 @@ export class DispatchNotesService {
       undefined,
       tx,
     );
+    // Lo devuelto ya no está remitido: se puede volver a enviar lo que falta.
+    const back = await returnedUnitsByLine(tx, order.id, [...sent.keys()]);
     for (const line of order.order_items) {
       const units = requested.get(line.id);
       if (units === undefined || !(Number(line.quantity) > 0)) continue;
-      const pending = Math.max(0, keptUnits(line) - (sent.get(line.id)?.units ?? 0));
+      const sent_units = (sent.get(line.id)?.units ?? 0) - (back.get(line.id) ?? 0);
+      const pending = Math.max(0, keptUnits(line) - sent_units);
       if (units <= pending) continue;
       throw new VendixHttpException(
         ErrorCodes.DSP_VALIDATE_005,
@@ -4057,7 +4088,10 @@ export class DispatchNotesService {
       );
     }
 
-    return this.prisma.dispatch_notes.delete({ where: { id } });
+    const removed = await this.prisma.dispatch_notes.delete({ where: { id } });
+    // Sin ese borrador puede que ya no falte nada por salir: la orden se pone al día.
+    await this.noteFlow?.shipOrderSentInFull(removed);
+    return removed;
   }
 
   async getStats() {
@@ -4241,7 +4275,11 @@ export class DispatchNotesService {
         (note.status === 'draft' || note.status === 'confirmed') &&
         note.dispatch_route_stops.length === 0,
     );
-    const left = unitsWithoutNote(order.order_items, notes, order.delivery_type);
+    const left = unitsWithoutNote(
+      order.order_items,
+      await withReturnedUnits(this.prisma, order_id, notes),
+      order.delivery_type,
+    );
     if (notes.length > 0 && takeable.length === 0 && left.length === 0) {
       throw new VendixHttpException(
         ErrorCodes.DSP_ORDER_STATE_001,
@@ -4405,7 +4443,8 @@ export class DispatchNotesService {
       },
     });
 
-    return dispatch_notes;
+    // Con lo que ya volvió de cada una: las ventanas calculan ahí lo pendiente.
+    return withReturnedUnits(this.prisma, order_id, dispatch_notes);
   }
 
   async getPendingInvoicing(query: DispatchNoteQueryDto) {

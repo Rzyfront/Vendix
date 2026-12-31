@@ -62,6 +62,8 @@ describe('OrdersBulkEditService', () => {
     const prisma: any = {
       $transaction: jest.fn(async (cb: any) => cb(prisma)),
       $queryRaw: jest.fn(),
+      refund_items: { findMany: jest.fn().mockResolvedValue([]) },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       orders: {
         findMany: jest.fn().mockResolvedValue(rows),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),

@@ -11,6 +11,7 @@ import {
   OrderFlowService,
   isActualCodTender,
   isManualConfirmationPending,
+  IN_STORE_NOTE_WHERE,
 } from './order-flow.service';
 import { OrderFlowController } from './order-flow.controller';
 import { PERMISSIONS_KEY } from '../../../auth/decorators/permissions.decorator';
@@ -1911,9 +1912,13 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
     } | null;
     notes?: Note[];
     openRouteStop?: { id: number } | null;
+    /** Remisiones que siguen en la tienda (`IN_STORE_NOTE_WHERE`). */
+    inStore?: number;
     mode?: 'live' | 'on_close';
   }) => {
     const prismaMock: any = {
+      refund_items: { findMany: jest.fn().mockResolvedValue([]) },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       orders: {
         findFirst: jest.fn().mockResolvedValue(
@@ -1925,6 +1930,7 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
       },
       dispatch_notes: {
         findMany: jest.fn().mockResolvedValue(opts.notes ?? []),
+        count: jest.fn().mockResolvedValue(opts.inStore ?? 0),
       },
       dispatch_route_stops: {
         findFirst: jest.fn().mockResolvedValue(opts.openRouteStop ?? null),
@@ -2039,8 +2045,11 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
       notes: Note[],
       order_items: unknown[] = [line(SODA), line(DISH)],
       order: object = {},
+      inStore = 0,
+      options?: { note_voided?: boolean },
     ) => {
-      const { service, updateSpy } = buildService({
+      const { service, updateSpy, prismaMock } = buildService({
+        inStore,
         order: {
           state: 'processing',
           delivery_type: 'home_delivery',
@@ -2050,7 +2059,12 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
         },
         notes,
       });
-      await service.reconcileOrderFromDispatch(ORDER_ID, STORE_ID);
+      await service.reconcileOrderFromDispatch(ORDER_ID, STORE_ID, options);
+      if (inStore > 0) {
+        expect(prismaMock.dispatch_notes.count).toHaveBeenCalledWith({
+          where: { order_id: ORDER_ID, store_id: STORE_ID, ...IN_STORE_NOTE_WHERE },
+        });
+      }
       return targets(updateSpy);
     };
 
@@ -2117,10 +2131,42 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
       ).toEqual(['shipped', 'delivered', 'finished']);
     });
 
-    it('la orden que ya estaba enviada sigue su curso: ya no admite otra remisión', async () => {
+    it('el plato está confirmado en otra planilla sin despachar: la orden no avanza ni se cierra', async () => {
+      const waiting = noteWith(2, 'confirmed', DISH);
+      // Sale la planilla de la gaseosa; luego se entrega.
+      expect(await run([noteWith(1, 'confirmed', SODA), waiting], undefined, {}, 1)).toEqual([]);
+      expect(await run([noteWith(1, 'delivered', SODA), waiting], undefined, {}, 1)).toEqual([]);
+      // Se anula la del plato: sigue faltando y admite otra remisión.
+      expect(await run([noteWith(1, 'delivered', SODA)])).toEqual([]);
+      // Sale su planilla: ahora sí.
+      expect(await run([noteWith(1, 'delivered', SODA), waiting])).toEqual(['shipped']);
+    });
+
+    it('la orden ya enviada no se cierra sola con algo por salir; sin nada pendiente, sí', async () => {
+      const soda = [noteWith(1, 'delivered', SODA)];
+      expect(await run(soda, undefined, { state: 'shipped' })).toEqual([]);
+      expect(await run(soda, [line(SODA)], { state: 'shipped' })).toEqual(['delivered', 'finished']);
+    });
+
+    it('anular una de dos remisiones devuelve la orden enviada a preparación', async () => {
+      const voided = { note_voided: true };
+      const shipped = { state: 'shipped' };
+      for (const status of ['confirmed', 'delivered', 'draft']) {
+        const left = [noteWith(1, status, SODA)];
+        expect(await run(left, undefined, shipped, 0, voided)).toEqual(['processing']);
+      }
       expect(
-        await run([noteWith(1, 'delivered', SODA)], undefined, { state: 'shipped' }),
-      ).toEqual(['delivered', 'finished']);
+        await run(
+          [noteWith(1, 'confirmed', SODA)], undefined,
+          { ...shipped, remaining_balance: 5000 }, 0, voided,
+        ),
+      ).toEqual(['pending_payment']);
+      // Lo anulado ya va en otra remisión: sigue enviada.
+      expect(
+        await run(
+          [noteWith(1, 'confirmed', SODA), noteWith(2, 'confirmed', DISH)], undefined, shipped, 0, voided,
+        ),
+      ).toEqual([]);
     });
   });
 
@@ -4204,6 +4250,7 @@ describe('OrderFlowService.cancelDeliveredOrderItem — reversa (1060 paso 2)', 
         findFirst: jest.fn().mockResolvedValue(null),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
       inventory_transactions: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
       order_items: {
         // Línea sin adiciones descontadas, salvo que la prueba diga otra cosa.

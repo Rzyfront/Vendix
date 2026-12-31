@@ -971,13 +971,15 @@ export class RouteFlowService {
       // reservation to consume. If all notes already arrive confirmed, no-op.
       // Reuses the SAME mechanism as route create/addStops.
       // Units with serial never leave without saying which ones they are.
+      // Una parada liberada ya no va en esta ruta: su remisión sigue como estaba.
+      const leaving = updated_route.stops.filter(isActiveStop);
       await assignMissingSerials(
         tx,
         this.dispatchNoteFlow,
-        await findMissingSerialLines(tx, updated_route.stops, 'leaving'),
+        await findMissingSerialLines(tx, leaving, 'leaving'),
         item_serials,
       );
-      const notes: ConfirmableNote[] = updated_route.stops
+      const notes: ConfirmableNote[] = leaving
         .map((stop) => stop.dispatch_note)
         .filter((note): note is NonNullable<typeof note> => !!note);
       confirmedEventPayloads = await this.confirmDraftNotesInTx(

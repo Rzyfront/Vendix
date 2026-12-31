@@ -1,7 +1,4 @@
-import {
-  NOT_ANNEXED_REPLACEMENT_WHERE,
-  isAnnexedReplacementNote,
-} from '../utils/return-replacement.util';
+import { isAnnexedReplacementNote } from '../utils/return-replacement.util';
 import {
   deliverOrderNoteDishesInTx,
 } from '../utils/deliver-dishes.util';
@@ -38,7 +35,7 @@ import { SerialNumberEnforcementService } from '../../inventory/serial-numbers/s
 import { InventorySerialNumbersService } from '../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { Turns } from 'src/common/utils/turns.util';
-import { OrderFlowService, SENT_NOTE_WHERE } from '../../orders/order-flow/order-flow.service';
+import { IN_STORE_NOTE_WHERE, OrderFlowService } from '../../orders/order-flow/order-flow.service';
 import { CreditNoteBalanceService } from '../../invoicing/credit-notes/credit-note-balance.service';
 import {
   OPEN_RETURN_NOTE_WHERE,
@@ -311,9 +308,7 @@ export class DispatchNoteFlowService {
       const in_store = await this.prisma.dispatch_notes.count({
         where: {
           order_id: order.id,
-          status: { in: ['draft', 'confirmed'] },
-          ...NOT_ANNEXED_REPLACEMENT_WHERE,
-          NOT: SENT_NOTE_WHERE,
+          ...IN_STORE_NOTE_WHERE,
         },
       });
       if (in_store > 0) return;

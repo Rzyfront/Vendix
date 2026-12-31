@@ -41,6 +41,8 @@ export interface AfterChargeOptions {
   route?: RouteCharge;
   /** `false`: este cobro no emite la factura; el ticket no la espera. */
   invoice?: boolean;
+  /** Quedó contra entrega: la venta está confirmada, aunque falte cobrarla. */
+  cashOnDelivery?: boolean;
 }
 
 export type RouteCharge = 'settle' | 'close';
@@ -103,7 +105,14 @@ export class SaleTicketAutoPrintService {
     orderId: number | string | null | undefined,
     options: AfterChargeOptions = {},
   ): Promise<void> {
-    const { dispatch = true, paymentId, route, awaitPayment = !!route, invoice = true } = options;
+    const {
+      dispatch = true,
+      paymentId,
+      route,
+      awaitPayment = !!route,
+      invoice = true,
+      cashOnDelivery = false,
+    } = options;
     const id = Number(orderId);
     if (!Number.isInteger(id) || id <= 0) return;
 
@@ -123,7 +132,13 @@ export class SaleTicketAutoPrintService {
     if (order.active_financial_split_id) {
       return this.injector.get(SplitAccountTicketService).afterPayment(id, paymentId);
     }
-    if (!isOrderPaidInFull(order)) return;
+    if (!isOrderPaidInFull(order)) {
+      // Como en el POS: vendido contra entrega, «Al vender» saca solo el tiquete.
+      if (cashOnDelivery && dispatch && this.dispatchTicketPrint.saleDecision(order) === true) {
+        await this.printDispatchTicket(id, order);
+      }
+      return;
+    }
     const payments = settledPaymentsKey(order);
     if (this.handled.get(id) === payments) return;
     this.handled.set(id, payments);
@@ -290,12 +305,16 @@ export class SaleTicketAutoPrintService {
    */
   private async printDispatchTicket(id: number, order: Order): Promise<void> {
     if (order.delivery_type !== 'home_delivery' || NO_DISPATCH_STATES.has(order.state)) return;
-    // Con «Al vender», el envío guardado con saldo ya sacó su tiquete en el POS.
+    // Con «Al vender», el envío vendido con saldo ya sacó su tiquete en el POS.
     if (this.dispatchTicketPrint.saleTicketPrinted(id)) return;
     const data = dispatchData(order);
     try {
-      const format = await firstValueFrom(this.printGateway.getFormatDetail('dispatch_ticket'));
-      if (format?.definition?.paper?.auto_print_after_pos_sale !== true) return;
+      // Un pedido web, o uno guardado en el POS sin cobrar, no ha sacado su tiquete: manda
+      // «Al vender». Si ya salió en otro equipo, el servidor no lo repite.
+      if (this.dispatchTicketPrint.saleDecision(order) !== true) {
+        const format = await firstValueFrom(this.printGateway.getFormatDetail('dispatch_ticket'));
+        if (format?.definition?.paper?.auto_print_after_pos_sale !== true) return;
+      }
       await this.enqueue(() =>
         this.dispatchTicketPrint.printFromPos(data, {
           origin: 'sale_completed',
@@ -308,7 +327,7 @@ export class SaleTicketAutoPrintService {
       this.offer(
         'Tiquete de despacho',
         printFailureMessage(error, 'No se pudo imprimir el tiquete de despacho.'),
-        () => this.dispatchTicketPrint.printDispatchTicket(data, 'explicit'),
+        () => this.dispatchTicketPrint.reprintSaleTicket(data),
       );
     }
   }

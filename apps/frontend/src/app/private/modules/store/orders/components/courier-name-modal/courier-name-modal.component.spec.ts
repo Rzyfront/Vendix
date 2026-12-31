@@ -142,6 +142,24 @@ describe('CourierNameModalComponent — nombres rápidos', () => {
     expect(emitted).toEqual(['Pedro']);
   });
 
+  it('unir, borrar o renombrar el elegido no deja escrito el nombre viejo', async () => {
+    const { fixture, cmp } = await setup();
+    const manage = async (picked: string, after: DispatchCourier[]) => {
+      service.list.and.returnValue(of([courier(1, 'Juan'), courier(2, 'Juan P.')]));
+      cmp.managing.set(true);
+      cmp.onManaged();
+      cmp.form.controls.courier_name.setValue(picked);
+      await fixture.whenStable();
+      service.list.and.returnValue(of(after));
+      cmp.managing.set(true);
+      cmp.onManaged();
+      return cmp.form.controls.courier_name.value;
+    };
+    expect(await manage('Juan P.', [courier(1, 'Juan')])).toBe('');
+    expect(await manage('Juan P.', [courier(1, 'Juan'), courier(2, 'Juan Pérez')])).toBe('Juan Pérez');
+    expect(await manage('Juan', [courier(1, 'Juan')])).toBe('Juan');
+  });
+
   it('«Gestionar» pide permiso, y al cerrarla recarga los nombres sin perder lo escrito', async () => {
     const { fixture, cmp, root } = await setup();
     cmp.form.controls.courier_name.setValue('Pedro');

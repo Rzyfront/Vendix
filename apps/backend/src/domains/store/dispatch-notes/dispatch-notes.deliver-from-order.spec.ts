@@ -1,7 +1,7 @@
 import { DispatchNotesService } from './dispatch-notes.service';
 import { DispatchNotesController } from './dispatch-notes.controller';
 import { DispatchNoteFlowService } from './dispatch-note-flow/dispatch-note-flow.service';
-import { SENT_NOTE_WHERE } from '../orders/order-flow/order-flow.service';
+import { IN_STORE_NOTE_WHERE } from '../orders/order-flow/order-flow.service';
 import { linesLeftToDispatch } from './utils/pending-order-lines.util';
 import { RequestContextService } from '@common/context/request-context.service';
 
@@ -75,7 +75,12 @@ function setup(kitchen_mode: string, statuses: Array<string | null>, chosen?: bo
     db.rows.filter((row) => row.order_item_id === id).sort((a, b) => b.id - a.id).slice(0, 1);
   const withKitchen = (l: Line) => ({ ...l, kitchen_ticket_items: lastRow(l.id) });
 
+  const refund_items: any[] = [];
   const client: any = {
+    withoutScope: () => client,
+    refund_items: { findMany: jest.fn(async () => refund_items) },
+    order_events: { findMany: jest.fn(async () => []) },
+    inventory_transactions: { findMany: jest.fn(async () => []) },
     $queryRaw: jest.fn(async () => [{ state: db.state }]),
     stores: { findFirst: jest.fn(async () => ({ industries: ['restaurant'] })) },
     users: { findUnique: jest.fn(async () => ({ id: 9, state: 'active' })) },
@@ -249,7 +254,7 @@ function setup(kitchen_mode: string, statuses: Array<string | null>, chosen?: bo
   Object.assign(service, { noteFlow: flow });
   const stock = jest.spyOn(service as any, 'validateDispatchItemsStock').mockResolvedValue(undefined);
   const delivered = () => events.emit.mock.calls.filter(([name]) => name === 'dispatch_note.delivered');
-  return { service, flow, events, fulfillment, orderFlow, client, couriers, kitchenFire, stock, delivered, db: () => db };
+  return { service, flow, events, fulfillment, orderFlow, client, couriers, kitchenFire, stock, delivered, refund_items, db: () => db };
 }
 
 describe('DispatchNotesService.deliverFromOrder — despacho rápido', () => {
@@ -277,6 +282,37 @@ describe('DispatchNotesService.deliverFromOrder — despacho rápido', () => {
     expect(t.delivered()).toHaveLength(1);
     expect(t.couriers.recordUse).toHaveBeenCalledTimes(1);
     expect(t.kitchenFire.emitTicketUpdatedEvent).toHaveBeenCalledWith(70);
+  });
+
+  it('devueltas 2 de las 6 entregadas y anulada la de 4: despacha las 4 que faltan', async () => {
+    const t = setup('physical', [null]);
+    Object.assign(t.db().lines[0], { quantity: 10, refunded_qty: 2, products: { product_type: 'physical' } });
+    const note = (id: number, status: string, units: number, over: object) => ({
+      id, order_id: ORDER_ID, store_id: STORE_ID, dispatch_number: `REM-${id}`, status, direction: 'outbound',
+      created_at: new Date(id), delivered_at: null, voided_at: null, dispatch_route_stops: [],
+      dispatch_note_items: [
+        { sales_order_item_id: 1, product_id: 301, product_variant_id: null, dispatched_quantity: units },
+      ],
+      ...over,
+    });
+    t.db().notes.push(
+      note(1, 'delivered', 6, { delivered_at: new Date(2) }),
+      note(2, 'voided', 4, { voided_at: new Date(9) }),
+    );
+    t.refund_items.push({
+      order_item_id: 1, quantity: 2, inventory_action: 'restock', route_returned_quantity: null, created_at: new Date(5),
+    });
+    t.client.dispatch_notes.findMany.mockImplementation(async ({ where }: any) =>
+      t.db().notes.filter((n) => (where.status?.in ? where.status.in.includes(n.status) : n.status !== 'voided')),
+    );
+
+    const [first] = (await t.service.getByOrder(ORDER_ID)) as any[];
+    expect(first.dispatch_note_items[0]).toMatchObject({ dispatched_quantity: 6, returned_quantity: 2 });
+    await t.service.deliverFromOrder(ORDER_ID, {});
+    expect(t.db().notes.at(-1)!.dispatch_note_items[0]).toMatchObject({
+      sales_order_item_id: 1,
+      dispatched_quantity: 4,
+    });
   });
 
   it.each(['virtual', 'hybrid'])('%s encendida: con todo listo despacha', async (mode) => {
@@ -422,6 +458,23 @@ describe('DispatchNotesService.deliverFromOrder — despacho rápido', () => {
     expect(t.db().notes.map((n) => n.dispatch_note_items[0].dispatched_quantity)).toEqual([4, 4]);
   });
 
+  it('con un ítem libre desde la venta: sale lo demás y el reintento reconoce el despacho', async () => {
+    const t = setup('physical', ['in_preparation']);
+    t.db().lines.push({ ...line(2, 'Ítem libre', 'physical'), product_id: null as never });
+    const first: any = await t.service.deliverFromOrder(ORDER_ID, {});
+    expect(t.db().notes[0].dispatch_note_items.map((item: any) => item.sales_order_item_id)).toEqual([1]);
+    expect(await t.service.deliverFromOrder(ORDER_ID, {})).toMatchObject({ id: first.id, already_dispatched: true });
+    expect(t.db().notes).toHaveLength(1);
+  });
+
+  it('solo con ítems libres: lo dice, no que ya se despachó', async () => {
+    const t = setup('physical', []);
+    t.db().lines.splice(0, Infinity, { ...line(2, 'Ítem libre', 'physical'), product_id: null as never });
+    await expect(t.service.deliverFromOrder(ORDER_ID, {})).rejects.toMatchObject({
+      message: expect.stringContaining('Solo tiene ítems libres'),
+    });
+  });
+
   it('un plato con unidades reembolsadas sale con las que quedan', async () => {
     const t = setup('physical', ['in_preparation']);
     Object.assign(t.db().lines[0], { quantity: 3, refunded_qty: 1 });
@@ -522,6 +575,19 @@ describe('Remisión en borrador (D5): la cocina cambia al confirmar', () => {
     expect(t.db().state).toBe('processing');
   });
 
+  it('eliminar el borrador pone la orden al día: puede que ya no falte nada', async () => {
+    const removed = { id: 3, order_id: ORDER_ID, store_id: STORE_ID };
+    const flow = { shipOrderSentInFull: jest.fn() };
+    // Vale también para el asistente, que llama al servicio sin pasar por el controlador.
+    const service = Object.assign(Object.create(DispatchNotesService.prototype), {
+      prisma: { dispatch_notes: { delete: jest.fn(async () => removed) } },
+      findOne: jest.fn(async () => ({ ...removed, status: 'draft' })),
+      noteFlow: flow,
+    }) as DispatchNotesService;
+    await service.remove(3);
+    expect(flow.shipOrderSentInFull).toHaveBeenCalledWith(removed);
+  });
+
   it('anular el borrador no deja nada que devolver', async () => {
     const t = setup('physical', ['in_preparation']);
     await draft(t);
@@ -611,8 +677,7 @@ describe('Remisión en borrador (D5): la cocina cambia al confirmar', () => {
     expect(t.db().notes[0].status).toBe('confirmed');
     expect(t.orderFlow.reconcileOrderFromDispatch).not.toHaveBeenCalled();
     expect(t.client.dispatch_notes.count.mock.calls[0][0].where).toMatchObject({
-      status: { in: ['draft', 'confirmed'] },
-      NOT: SENT_NOTE_WHERE,
+      ...IN_STORE_NOTE_WHERE,
     });
   });
 

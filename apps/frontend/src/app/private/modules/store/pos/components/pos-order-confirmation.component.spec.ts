@@ -1818,6 +1818,29 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       expect(sent).toEqual(['tiquete']);
     });
 
+    it('«Ver detalle» mientras responde la DIAN: sale el ticket y detrás el tiquete', async () => {
+      let ticketDone: () => void = () => undefined;
+      mockSaleTicket.afterCharge.and.callFake(
+        () =>
+          new Promise<void>((resolve) => {
+            ticketDone = () => {
+              sent.push('ticket');
+              resolve();
+            };
+          }),
+      );
+      sell('on_sale');
+      await settle();
+      component.goToOrderDetail();
+      fixture.destroy();
+      await settle();
+      expect(mockSaleTicket.afterCharge).toHaveBeenCalledTimes(1);
+      expect(sent).toEqual([]);
+      ticketDone();
+      await settle();
+      expect(sent).toEqual(['ticket', 'tiquete']);
+    });
+
     it('transferencia por verificar: no hay ticket que esperar y sale el tiquete', async () => {
       sell('on_sale', { ...unpaid, awaiting_transfer: true });
       await settle();

@@ -494,7 +494,7 @@ describe('writes.tools · update_order_status sobre un crédito cancelado (QUI-1
       })),
       forceOrderState: jest.fn(async () => ({})),
     } as any;
-    const tool = createOrderWriteTools({ orderFlowService, dispatchNotesService: {} as any })
+    const tool = createOrderWriteTools({ orderFlowService, dispatchNotesService: {} as any, dispatchTickets: {} as any })
       .find((item) => item.name === 'update_order_status')!;
     return { orderFlowService, tool };
   };
@@ -656,5 +656,36 @@ describe('writes.tools · update_product_price con impuesto', () => {
         },
       },
     });
+  });
+});
+
+describe('writes.tools · create_dispatch_note confirmada', () => {
+  it('entrega los platos según la tienda, pide el tiquete y dice si no salió', async () => {
+    const createFromOrder = jest.fn(async () => ({ id: 6, dispatch_number: 'R-6', status: 'confirmed' }));
+    const printCreated = jest.fn(async () => ({ unprinted_ticket_orders: ['ORD-4'] }));
+    const tool = createOrderWriteTools({
+      orderFlowService: {} as any,
+      dispatchNotesService: {
+        findOrderForDispatchPlanForAgent: jest.fn(async () => ({
+          state: 'processing',
+          delivery_type: 'pickup',
+          order_items: [{ id: 1, product_id: 5, quantity: 2, refunded_qty: 0 }],
+        })),
+        getByOrder: jest.fn(async () => []),
+        createFromOrder,
+        findOne: jest.fn(async () => ({ id: 6, dispatch_note_items: [] })),
+      } as any,
+      dispatchTickets: { printCreated } as any,
+    }).find((item) => item.name === 'create_dispatch_note')!;
+
+    const answer = JSON.parse(
+      await tool.handler!(
+        { order_id: 4, target_status: 'confirmed' },
+        { store_id: 10, organization_id: 6 } as any,
+      ),
+    );
+    expect(createFromOrder).toHaveBeenCalledWith(4, expect.anything(), { deliver_dishes: true });
+    expect(printCreated).toHaveBeenCalledWith([6]);
+    expect(answer.tiquete_despacho).toContain('ORD-4');
   });
 });

@@ -1,4 +1,5 @@
-import { linesFreedByVoid } from '../helpers/partially-dispatched-lines.helper';
+import { unitsWithoutNote } from '../../../dispatch-notes/utils/pending-order-lines.util';
+import { linesFreedByVoid, partiallyDispatchedLines, unitsNeverOut, withReturnedUnits } from '../helpers/partially-dispatched-lines.helper';
 import { OrderStockCommitService } from './order-stock-commit.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { StockLevelManager } from './stock-level-manager.service';
@@ -1601,6 +1602,7 @@ describe('línea repartida en varias remisiones', () => {
     const notes: any[] = [];
     const exits: any[] = [];
     const refund_items: any[] = [];
+    const events: any[] = [];
     let clock = 0;
     const exitOf = (order_item_id: number, reason: string, product: number, units: number) => ({
       order_item_id, notes: reason, product, units, product_id: product, quantity_change: units,
@@ -1613,7 +1615,7 @@ describe('línea repartida en varias remisiones', () => {
       products: { findMany: jest.fn(async () => order.order_items.map((item) => item.products)) },
       product_variants: { findMany: jest.fn().mockResolvedValue([]) },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
-      order_events: { findMany: jest.fn().mockResolvedValue([]) },
+      order_events: { findMany: jest.fn(async () => events) },
       stock_reservations: { findMany: jest.fn().mockResolvedValue([]) },
       order_items: {
         findMany: jest.fn(async ({ where }: any) =>
@@ -1631,7 +1633,11 @@ describe('línea repartida en varias remisiones', () => {
           notes.filter((note) => !where.status?.in || where.status.in.includes(note.status)),
         ),
       },
-      inventory_transactions: { findMany: jest.fn(async () => exits) },
+      inventory_transactions: {
+        findMany: jest.fn(async ({ where }: any) =>
+          exits.filter((row) => where.quantity_change === undefined || row.units < 0),
+        ),
+      },
       refund_items: { findMany: jest.fn(async () => refund_items) },
     };
     const stock: any = {
@@ -1660,6 +1666,7 @@ describe('línea repartida en varias remisiones', () => {
     const note = (id: number, order_item_id: number, units: number) => ({
       id, store_id: 7, order_id: 1, sales_order_id: null, dispatch_location_id: 3,
       status: 'delivered', direction: 'outbound', delivered_at: null as Date | null,
+      created_at: new Date(++clock), voided_at: null as Date | null,
       dispatch_note_items: [
         {
           product_id: order.order_items.find((item) => item.id === order_item_id)!.product_id,
@@ -1670,7 +1677,7 @@ describe('línea repartida en varias remisiones', () => {
     });
     const deliver = async (row: ReturnType<typeof note>) => {
       if (!notes.some((other) => other.id === row.id)) notes.push(row);
-      row.delivered_at = new Date();
+      row.delivered_at = new Date(++clock);
       return service.commitDispatchDelivery(
         row,
         { movementType: 'stock_out', blockOnInsufficient: false, consumeSerials: false, reason: `Despacho remisión #${row.id}` },
@@ -1697,12 +1704,26 @@ describe('línea repartida en varias remisiones', () => {
       }
     };
     /** Reembolso parcial de la línea 10: lo devuelto deja de deberse. */
-    const refund = (units: number) => {
-      refund_items.push({ order_item_id: 10, quantity: units, created_at: new Date(++clock) });
+    const refund = (units: number, inventory_action = 'restock') => {
+      refund_items.push({
+        order_item_id: 10, quantity: units, inventory_action, created_at: new Date(++clock),
+      });
       const item = order.order_items[0];
       item.refunded_qty = Number(item.refunded_qty ?? 0) + units;
     };
-    return { deliver, finish, voidNote, refund, note, notes, out, stock, exits, exitOf, order };
+    /** Cancelar unidades entregadas: la línea baja y queda el evento. */
+    const cancel = (units: number, units_never_out?: number) => {
+      events.push({
+        order_item_id: 10, created_at: new Date(++clock),
+        payload: { partial: true, delivered: true, quantity_cancelled: units, units_never_out },
+      });
+      const item = order.order_items[0] as { quantity: number; delivered_at: Date | null };
+      item.quantity -= units;
+      item.delivered_at = new Date(clock);
+    };
+    return {
+      tx, deliver, finish, voidNote, refund, cancel, note, notes, out, stock, exits, exitOf, order, refund_items,
+    };
   };
 
   it('6 y luego 4: salen 10 con su costo, y repetir la entrega no descuenta más', async () => {
@@ -1917,6 +1938,343 @@ describe('línea repartida en varias remisiones', () => {
     await t.voidNote(first);
     await t.finish();
     expect(t.out(SODA)).toEqual([4, 6, 4]);
+  });
+
+  describe('remisión anulada y unidades reembolsadas: el cierre sin otra remisión', () => {
+    const stockUnits = { quantity: 5, stock_units_consumed: null as number | null };
+
+    it.each(['restock', 'no_return'])('reembolsar 1 (%s) que nunca salió y anular: salen 4', async (action) => {
+      const t = setup(stockUnits);
+      const first = t.note(1, 10, 2);
+      await t.deliver(first);
+      t.refund(1, action);
+      await t.voidNote(first);
+      expect(t.order.order_items[0].inventory_committed).toBe(false);
+      await t.finish();
+      expect(t.out(SODA)).toEqual([2, 4]);
+      await t.finish();
+      expect(t.out(SODA)).toEqual([2, 4]);
+    });
+
+    it('anular y luego reembolsar 1: salen 4', async () => {
+      const t = setup(stockUnits);
+      const first = t.note(1, 10, 2);
+      await t.deliver(first);
+      await t.voidNote(first);
+      t.refund(1);
+      await t.finish();
+      expect(t.out(SODA)).toEqual([2, 4]);
+    });
+
+    it('vendida por empaque: sale el inventario de las 4', async () => {
+      const t = setup({ quantity: 5, stock_units_consumed: 50 });
+      const first = t.note(1, 10, 2);
+      await t.deliver(first);
+      t.refund(1);
+      await t.voidNote(first);
+      await t.finish();
+      expect(t.out(SODA)).toEqual([20, 40]);
+    });
+
+    it('dañada sin salir: ya se dio de baja, salen 4', async () => {
+      const t = setup(stockUnits);
+      const first = t.note(1, 10, 2);
+      await t.deliver(first);
+      t.exits.push(t.exitOf(10, 'Refund write-off #1: rota', SODA, -1));
+      t.refund(1, 'write_off');
+      await t.voidNote(first);
+      await t.finish();
+      expect(t.out(SODA)).toEqual([2, 1, 4]);
+    });
+
+    it.each(['restock', 'write_off'])(
+      'la reembolsada (%s) sí había salido: anular repone las 5 y el cierre saca 5',
+      async (action) => {
+        const t = setup(stockUnits);
+        const first = t.note(1, 10, 5);
+        await t.deliver(first);
+        if (action === 'restock') t.exits.push(t.exitOf(10, 'Refund #1: no la quiso', SODA, 1));
+        t.refund(1, action);
+        await t.voidNote(first);
+        await t.finish();
+        expect(t.out(SODA).filter((units) => units > 0)).toEqual([5, 5]);
+      },
+    );
+
+    it('las del cierre se reembolsaron con reingreso y luego se anuló: salen solo las 4', async () => {
+      const t = setup();
+      const first = t.note(1, 10, 4);
+      await t.deliver(first);
+      await t.finish();
+      t.exits.push(t.exitOf(10, 'Refund #1: no las quiso', SODA, 6));
+      t.refund(6);
+      await t.voidNote(first);
+      await t.finish();
+      expect(t.out(SODA).filter((units) => units > 0)).toEqual([4, 6, 4]);
+    });
+  });
+
+  it('cancelar 1 tras el cierre, anular la remisión y remitir 4: salen las 2 que faltan', async () => {
+    const t = setup({ quantity: 5 });
+    const first = t.note(1, 10, 2);
+    await t.deliver(first);
+    await t.finish();
+    t.cancel(1);
+    await t.voidNote(first);
+    await t.deliver(t.note(2, 10, 4));
+    // 5 salieron, volvieron 1 y 2: con 2 más el cliente queda con sus 4.
+    expect(t.out(SODA)).toEqual([2, 3, 2]);
+  });
+
+  describe('devolver algo de la entregada y anular la que llevaba el resto', () => {
+    /** Lo que se puede volver a remitir de la línea 10, como lo cuenta el despacho. */
+    const left = async (t: ReturnType<typeof setup>) => {
+      const live = t.notes.filter((row) => row.status !== 'voided');
+      return (
+        unitsWithoutNote(t.order.order_items, await withReturnedUnits(t.tx, 1, live), 'home_delivery')
+          .find(({ line }) => line.id === 10)?.units ?? 0
+      );
+    };
+    const arrange = async (units: number, how: string, over: Record<string, unknown> = {}) => {
+      const t = setup();
+      await t.deliver(t.note(1, 10, 6));
+      Object.assign(t.order.order_items[0].products, over);
+      const second = { ...t.note(2, 10, 4), status: 'confirmed' };
+      t.notes.push(second);
+      if (how === 'cancelar') {
+        t.cancel(units);
+      } else {
+        if (how === 'restock') t.exits.push(t.exitOf(10, 'Refund #1: no las quiso', SODA, units));
+        t.refund(units, how);
+      }
+      return { t, second };
+    };
+
+    it.each([
+      [2, 'restock'], [2, 'write_off'], [2, 'cancelar'], [2, 'no_return'], [6, 'restock'],
+    ])('vuelven %i (%s): se remiten las 4 que faltan y no queda nada', async (units, how) => {
+      const { t, second } = await arrange(units, how);
+      expect(await left(t)).toBe(0);
+      await t.voidNote(second);
+      expect(await left(t)).toBe(4);
+      await t.deliver(t.note(3, 10, 4));
+      expect(await left(t)).toBe(0);
+      await t.finish();
+      expect(t.out(SODA).filter((out) => out > 0)).toEqual([6, 4]);
+    });
+
+    it('un combo, sin movimiento que diga cuánto volvió, también', async () => {
+      const { t, second } = await arrange(2, 'write_off', { is_combo: true });
+      await t.voidNote(second);
+      expect(await left(t)).toBe(4);
+    });
+
+    it('sin otra remisión, lo reembolsado sale de lo que sigue en la tienda', async () => {
+      const t = setup();
+      await t.deliver(t.note(1, 10, 6));
+      t.refund(2, 'no_return');
+      expect(await left(t)).toBe(2);
+    });
+
+    it('lo que volvió de una remisión ya anulada no resta de la que salió después', async () => {
+      const t = setup();
+      const first = t.note(1, 10, 6);
+      await t.deliver(first);
+      t.notes.push({ ...t.note(2, 10, 4), status: 'confirmed' });
+      t.exits.push(t.exitOf(10, 'Refund #1: no las quiso', SODA, 2));
+      t.refund(2);
+      await t.voidNote(first);
+      t.notes[1].status = 'delivered';
+      await t.deliver(t.notes[1]);
+      expect(await left(t)).toBe(4);
+    });
+
+    it('las que volvieron con la ruta, aunque se registren antes de cerrar la entrega', async () => {
+      const t = setup();
+      const first = t.note(1, 10, 10);
+      t.notes.push(first);
+      t.refund(2, 'restock');
+      Object.assign(t.refund_items[0], { route_returned_quantity: 2 });
+      await t.deliver(first);
+      expect(await left(t)).toBe(0);
+      const [row] = await withReturnedUnits(t.tx, 1, t.notes);
+      expect(row.dispatch_note_items[0].returned_quantity).toBe(2);
+    });
+
+    it('sin nada devuelto no lee más que las devoluciones', async () => {
+      const t = setup();
+      await t.deliver(t.note(1, 10, 6));
+      t.tx.dispatch_notes.findMany.mockClear();
+      expect(await left(t)).toBe(4);
+      expect(t.tx.dispatch_notes.findMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('unidades que nunca salieron, al reembolsar o cancelar', () => {
+    const neverOut = async (t: ReturnType<typeof setup>, returning: number) =>
+      (
+        await unitsNeverOut(t.tx, {
+          order_id: 1,
+          lines: [{ id: 10, quantity: t.order.order_items[0].quantity, returning }],
+        })
+      ).get(10) ?? 0;
+
+    it('de 10 salieron 6: primero se toman las 4 que siguen en la tienda', async () => {
+      const t = setup();
+      await t.deliver(t.note(1, 10, 6));
+      expect(await neverOut(t, 3)).toBe(3);
+      expect(await neverOut(t, 7)).toBe(4);
+      t.refund(3);
+      expect(await neverOut(t, 3)).toBe(1);
+    });
+
+    it('salió todo, con remisiones o al cerrar la orden: todo vuelve', async () => {
+      const t = setup();
+      await t.deliver(t.note(1, 10, 6));
+      await t.finish();
+      expect(await neverOut(t, 10)).toBe(0);
+    });
+
+    it('cerrada y con la remisión de 4 anulada: vuelven las 6 del cierre y las 4 no', async () => {
+      const t = setup();
+      const first = t.note(1, 10, 4);
+      await t.deliver(first);
+      await t.finish();
+      await t.voidNote(first);
+      expect(await neverOut(t, 6)).toBe(0);
+      expect(await neverOut(t, 10)).toBe(4);
+      t.refund(6);
+      expect(await neverOut(t, 4)).toBe(4);
+    });
+
+    it('entregada la de 4 y la de 6 en camino: las 3 devueltas sí vuelven, y quedan afuera 7', async () => {
+      const t = setup();
+      await t.deliver(t.note(1, 10, 4));
+      const second = t.note(2, 10, 6);
+      for (const status of ['draft', 'confirmed']) {
+        second.status = status;
+        if (!t.notes.includes(second)) t.notes.push(second);
+        expect(await neverOut(t, 3)).toBe(0);
+      }
+      t.exits.push(t.exitOf(10, 'Refund #1: no las quiso', SODA, 3));
+      t.refund(3);
+      // Afuera queda 1: lo demás sigue en la tienda, con la otra remisión.
+      expect(await neverOut(t, 1)).toBe(0);
+      expect(await neverOut(t, 3)).toBe(2);
+      second.status = 'delivered';
+      await t.deliver(second);
+      expect(t.out(SODA)).toEqual([4, -3, 6]);
+      expect(await neverOut(t, 7)).toBe(0);
+    });
+
+    describe('devueltas 3 de la entregada (4) y anulada la que iba en camino (6)', () => {
+      const arrange = async (how: string) => {
+        const t = setup();
+        await t.deliver(t.note(1, 10, 4));
+        const second = { ...t.note(2, 10, 6), status: 'confirmed' };
+        t.notes.push(second);
+        if (how === 'cancelar') {
+          t.cancel(3);
+        } else {
+          if (how === 'restock') t.exits.push(t.exitOf(10, 'Refund #1: no las quiso', SODA, 3));
+          t.refund(3, how);
+        }
+        await t.voidNote(second);
+        return t;
+      };
+
+      it.each(['restock', 'write_off', 'cancelar'])(
+        '%s: de las 7 que quedan, solo 1 está afuera',
+        async (how) => {
+          expect(await neverOut(await arrange(how), 7)).toBe(6);
+        },
+      );
+
+      it.each(['restock', 'write_off', 'cancelar'])('%s: el cierre saca las 6', async (how) => {
+        const t = await arrange(how);
+        await t.finish();
+        expect(t.out(SODA).filter((units) => units > 0)).toEqual([4, 6]);
+        await t.finish();
+        expect(t.out(SODA).filter((units) => units > 0)).toEqual([4, 6]);
+      });
+    });
+
+    it('cancelar 3 con la remisión ya anulada: salen solo las 7 que quedan', async () => {
+      const t = setup();
+      const first = t.note(1, 10, 10);
+      await t.deliver(first);
+      await t.voidNote(first);
+      t.cancel(3, 3);
+      await t.deliver(t.note(2, 10, 7));
+      await t.finish();
+      expect(t.out(SODA)).toEqual([10, 7]);
+    });
+
+    it('cancelar 1 que ya había salido y anular: el cierre repone la que volvió dos veces', async () => {
+      const t = setup();
+      const first = t.note(1, 10, 7);
+      await t.deliver(first);
+      t.notes.push({ ...t.note(2, 10, 3), status: 'draft' });
+      t.cancel(1); // +1
+      await t.voidNote(first); // +7
+      await t.finish();
+      // Volvieron 8 de 7: con 10 más, el cliente queda con sus 9.
+      expect(t.out(SODA)).toEqual([7, 10]);
+    });
+
+    it('empaque ×6: cancelar 5 de las 6 que salieron y anular: el cliente queda con sus 5', async () => {
+      const t = setup({ stock_units_consumed: 60 });
+      const first = t.note(1, 10, 6);
+      await t.deliver(first); // −36
+      t.notes.push({ ...t.note(2, 10, 4), status: 'draft' });
+      t.cancel(5); // +30
+      Object.assign(t.order.order_items[0], { stock_units_consumed: 30 });
+      await t.voidNote(first); // +30: la línea ya es de 5.
+      await t.finish();
+      // −36 + 30 + 30 − 54 = −30
+      expect(t.out(SODA)).toEqual([36, 54]);
+    });
+
+    it.each(['restock', 'write_off'])('combo remitido en parte y %s del resto: el cierre no saca más', async (how) => {
+      const t = setup();
+      await t.deliver(t.note(1, 10, 7));
+      t.order.order_items[0].products.is_combo = true;
+      t.refund(3, how);
+      expect(await neverOut(t, 7)).toBe(0);
+      const partial = await partiallyDispatchedLines(t.tx, { order_id: 1, line_ids: [10] });
+      expect(partial.get(10)).toEqual({ out: 7, sent: 7 });
+    });
+
+    it('cancelar 3 que nunca salieron no resta de lo entregado', async () => {
+      const t = setup();
+      await t.deliver(t.note(1, 10, 4));
+      t.cancel(3, 3);
+      expect(await neverOut(t, 7)).toBe(3);
+      await t.finish();
+      expect(t.out(SODA)).toEqual([4, 3]);
+    });
+
+    it('la otra ya se entregó pero aún no descuenta: tampoco cuenta como sin salir', async () => {
+      const t = setup();
+      await t.deliver(t.note(1, 10, 4));
+      t.notes.push(t.note(2, 10, 6));
+      expect(await neverOut(t, 3)).toBe(0);
+    });
+
+    it('con 2 sin remitir y 4 en camino, primero se toman las 2', async () => {
+      const t = setup();
+      await t.deliver(t.note(1, 10, 4));
+      t.notes.push({ ...t.note(2, 10, 4), status: 'confirmed' });
+      expect(await neverOut(t, 3)).toBe(2);
+      expect(await neverOut(t, 6)).toBe(2);
+      expect(await neverOut(t, 8)).toBe(4);
+    });
+
+    it('una línea sin remisiones no se toca', async () => {
+      const t = setup();
+      await t.finish();
+      expect(await neverOut(t, 10)).toBe(0);
+    });
   });
 
   it('anular dos veces tras cerrar: la siguiente entrega descuenta la línea completa', async () => {

@@ -482,7 +482,10 @@ export class DispatchNoteWizardService {
       });
     }
 
-    const newItems: WizardItem[] = (order.order_items ?? []).map((oi: OrderItem) => {
+    const newItems: WizardItem[] = (order.order_items ?? [])
+      // Un ítem libre no tiene producto y no cabe en una remisión.
+      .filter((oi: OrderItem) => oi.product_id !== null)
+      .map((oi: OrderItem) => {
       const product: Product | undefined = oi.products;
       const already = existingDispatchedByItem.get(oi.id) ?? 0;
       // Lo reembolsado ya no se debe: la misma cuenta del servidor.

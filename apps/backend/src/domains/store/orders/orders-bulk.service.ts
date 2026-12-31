@@ -13,6 +13,8 @@ import {
   NOTE_EXCESS_CODE,
   NOTE_LOAD_SELECT,
   compareNotesWithOrder,
+  FREE_ITEMS_ONLY_MESSAGE,
+  hasOnlyFreeItems,
   isEveryLineCancelled,
   openRouteStopWhere,
   pendingUnits,
@@ -20,6 +22,7 @@ import {
   type OrderNoteLoad,
   type OrderNotesComparison,
 } from '../dispatch-notes/utils/pending-order-lines.util';
+import { withReturnedUnits } from '../inventory/shared/helpers/partially-dispatched-lines.helper';
 import { DispatchRoutesService } from '../dispatch-routes/dispatch-routes.service';
 import {
   PRINT_FORMATS,
@@ -829,6 +832,15 @@ export class OrdersBulkService {
         };
       }
 
+      if (hasOnlyFreeItems(order.order_items)) {
+        return {
+          ...base,
+          status: 'error' as const,
+          code: 'ORD_BULK_CUSTOM_LINE',
+          message: FREE_ITEMS_ONLY_MESSAGE,
+        };
+      }
+
       const pendingLines = load.pending;
       const pending = pendingUnits(pendingLines);
       if (pending <= 0) {
@@ -874,17 +886,6 @@ export class OrdersBulkService {
           status: 'error' as const,
           code: 'DISPATCH_NOTE_NO_SHIPPING_ADDRESS',
           message: 'La orden no tiene dirección de envío',
-        };
-      }
-
-      // La remisión exige un producto del catálogo en cada línea.
-      const custom = pendingLines.find((line) => line.product_id == null);
-      if (custom) {
-        return {
-          ...base,
-          status: 'error' as const,
-          code: 'ORD_BULK_CUSTOM_LINE',
-          message: `«${custom.product_name || 'Una línea'}» no es un producto del catálogo: no puede ir en una remisión`,
         };
       }
 
@@ -952,18 +953,17 @@ export class OrdersBulkService {
       if (rows) rows.push(note);
       else byOrder.set(note.order_id, [note]);
     }
-    return new Map(
-      orders.map(
-        (order) =>
-          [
-            order.id,
-            compareNotesWithOrder(
-              order.order_items,
-              byOrder.get(order.id) ?? [],
-            ),
-          ] as const,
-      ),
-    );
+    const result = new Map<number, OrderNotesComparison<T>>();
+    for (const order of orders) {
+      result.set(
+        order.id,
+        compareNotesWithOrder(
+          order.order_items,
+          await withReturnedUnits(this.prisma, order.id, byOrder.get(order.id) ?? []),
+        ),
+      );
+    }
+    return result;
   }
 
   /** `compareNotes` con lo que hay AHORA en la base, para guardar. */

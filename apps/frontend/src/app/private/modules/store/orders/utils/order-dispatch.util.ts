@@ -127,11 +127,18 @@ export const NOTE_GENERATED = 'Remisión generada';
 
 /**
  * Qué decir tras generar una remisión confirmada, con la orden ya releída: el
- * servidor la marca enviada solo si con ella salió todo lo que faltaba.
+ * servidor la marca enviada solo si con ella salió todo lo que faltaba. Con
+ * todo remitido y la orden aún en preparación, falta que salgan todas sus
+ * remisiones (confirmar un borrador, o la ruta).
  */
-export function generatedNoteMessage(order: Pick<Order, 'state'>): string {
+export function generatedNoteMessage(
+  order: Pick<Order, 'state' | 'dispatch_fulfillment'>,
+): string {
   if (order.state === 'shipped') return 'Orden despachada y marcada como enviada';
   if (order.state === 'processing' || order.state === 'pending_payment') {
+    if (order.dispatch_fulfillment === 'full') {
+      return 'Remisión generada. La orden queda enviada cuando salgan todas sus remisiones.';
+    }
     return 'Remisión generada. La orden sigue en preparación: falta despachar el resto.';
   }
   return NOTE_GENERATED;

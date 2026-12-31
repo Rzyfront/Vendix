@@ -35,7 +35,12 @@ import {
 import { StockValidatorService } from './stock-validator.service';
 import { DELIVERED_STOCK_COST_EVENTS, deliveredStockCostOf } from '../helpers/delivered-stock-cost.helper';
 import { loadComboLeaves, type ComboLeaf } from '../helpers/combo-availability.helper';
-import { partiallyDispatchedLines, type PartlyOut } from '../helpers/partially-dispatched-lines.helper';
+import {
+  partiallyDispatchedLines,
+  withReturnedUnits,
+  unitsToCommitAfterVoid,
+  type PartlyOut,
+} from '../helpers/partially-dispatched-lines.helper';
 import {
   LEFT_TO_DISPATCH_LINE_SELECT,
   LEFT_TO_DISPATCH_NOTE_SELECT,
@@ -520,6 +525,19 @@ export class OrderStockCommitService {
       order.order_items ?? [],
     );
 
+    // Con una remisión anulada, lo reembolsado que nunca salió no se descuenta. Sin
+    // reembolsos solo se mira la que figura entregada: pudo tener unidades canceladas.
+    const after_void = await unitsToCommitAfterVoid(tx, {
+      order_id: orderId,
+      lines: (order.order_items ?? []).filter(
+        (line: any) =>
+          !line.inventory_committed &&
+          !line.inventory_consumed_at_fire &&
+          !line.cancelled_at &&
+          (Number(line.refunded_qty ?? 0) > 0 || line.delivered_at != null),
+      ),
+    });
+
     // One pool per commit run: two lines cannot take the same batch stock.
     const addonPool = new Map();
     // One unit converter per commit run: its catalog / stock-unit cache is
@@ -535,6 +553,17 @@ export class OrderStockCommitService {
       const remainder = partly
         ? stockUnitsAfter(item, partly.sent >= kept ? kept : partly.out, kept)
         : null;
+      const units_due = after_void.get(item.id);
+      const due =
+        units_due !== undefined
+          ? // Puede pasar de la línea: lo que volvió dos veces sale además.
+            stockUnitsAfter(item, 0, Math.min(units_due, Number(item.quantity))) +
+            Math.round(
+              (Math.max(0, units_due - Number(item.quantity)) *
+                resolveLineStockUnits(item.quantity, item.quantity, item.stock_units_consumed)) /
+                Number(item.quantity),
+            )
+          : Number(item.stock_units_consumed ?? item.quantity);
 
       // QUI-999: a `stock` line consumes its add-ons where the line is
       // consumed (here); `kds` lines at the kitchen fire, `production` lines
@@ -561,6 +590,7 @@ export class OrderStockCommitService {
           addonToStock,
           tx,
           remainder,
+          due,
         );
         if (combo.handled) {
           totalCost += combo.cost;
@@ -579,7 +609,7 @@ export class OrderStockCommitService {
         product_variant_id: item.product_variant_id ?? undefined,
         // D4 multi-tarifa: deduct the real stock units when a price tier
         // resolved a pack size > 1, else the logical line quantity.
-        quantity: remainder ?? item.stock_units_consumed ?? item.quantity,
+        quantity: remainder ?? due,
         is_remainder: remainder != null,
         track_inventory: !!effectiveTracking,
         product_type: item.products?.product_type ?? null,
@@ -760,6 +790,8 @@ export class OrderStockCommitService {
     tx: Prisma.TransactionClient,
     /** Unidades que faltan de un combo que una remisión sacó en parte. */
     remainder: number | null = null,
+    /** Unidades que descuenta la línea si todavía no ha salido nada de ella. */
+    due = Number(item.stock_units_consumed ?? item.quantity),
   ): Promise<{ handled: boolean; cost: number; committed: boolean }> {
     const notHandled = { handled: false, cost: 0, committed: false };
     if (
@@ -791,7 +823,7 @@ export class OrderStockCommitService {
     ) {
       return done;
     }
-    const units = Number(remainder ?? item.stock_units_consumed ?? item.quantity);
+    const units = remainder ?? due;
     if (!Number.isFinite(units) || units <= 0) return done;
 
     // Explode BEFORE claiming: an active recipe without components (e.g. a
@@ -1526,7 +1558,13 @@ export class OrderStockCommitService {
         select: LEFT_TO_DISPATCH_NOTE_SELECT,
       }),
     ]);
-    return linesLeftToDispatch(order?.order_items, notes, order?.delivery_type).length > 0;
+    return (
+      linesLeftToDispatch(
+        order?.order_items,
+        await withReturnedUnits(db, note.order_id, notes),
+        order?.delivery_type,
+      ).length > 0
+    );
   }
 
   /**

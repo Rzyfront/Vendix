@@ -204,6 +204,7 @@ export class DispatchCouriersService {
 /**
  * El nombre más largo que sea su comienzo por palabras: «juan» de «juan p». Solo
  * si se usa igual o más: al unir queda ese, y no debe ganar el que casi no se usa.
+ * Al revés, «juan» sugiere «juan p» si se usa menos y es el único que empieza así.
  */
 function similarTo(
   row: CourierRow,
@@ -213,6 +214,12 @@ function similarTo(
   for (let size = words.length - 1; size > 0; size--) {
     const match = byName.get(words.slice(0, size).join(' '));
     if (match && match.uses_count >= row.uses_count) return { id: match.id, name: match.name };
+  }
+  const longer = [...byName.values()].filter((other) =>
+    other.normalized_name.startsWith(`${row.normalized_name} `),
+  );
+  if (longer.length === 1 && longer[0].uses_count > row.uses_count) {
+    return { id: longer[0].id, name: longer[0].name };
   }
   return null;
 }
