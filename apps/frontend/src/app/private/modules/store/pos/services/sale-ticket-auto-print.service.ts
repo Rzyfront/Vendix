@@ -1,0 +1,227 @@
+import { Injectable, inject } from '@angular/core';
+import { EMPTY, expand, filter, firstValueFrom, map, race, switchMap, timer } from 'rxjs';
+
+import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { DocumentPrintService } from '../../../../../shared/services/print/document-print.service';
+import { PrintGatewayClientService } from '../../../../../shared/services/print/print-gateway-client.service';
+import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
+import type { DispatchTicketData } from '../../dispatch-ticket/models/dispatch-ticket-data.model';
+import { DispatchTicketPrintService } from '../../dispatch-ticket/services/dispatch-ticket-print.service';
+import { dispatchTicketLineTexts } from '../../dispatch-ticket/utils/dispatch-ticket-line.util';
+import { LoyaltyCounterService } from '../../loyalty-counter/loyalty-counter.service';
+import type { Order } from '../../orders/interfaces/order.interface';
+import { StoreOrdersService } from '../../orders/services/store-orders.service';
+import { isOrderPaidInFull, settledPaymentsKey } from '../../orders/utils/order-settlement.util';
+import {
+  FISCAL_POLL_DELAYS_MS,
+  FISCAL_PRINT_TIMEOUT_MESSAGE,
+  FISCAL_PRINT_TIMEOUT_MS,
+  emitsInvoiceAutomatically,
+  invoiceFailedMessage,
+  invoiceIssuedMessage,
+} from '../utils/fiscal-print.util';
+import { PosFiscalService, type PosFiscalStatus } from './pos-fiscal.service';
+
+export interface AfterChargeOptions {
+  /** `false`: la pantalla ya imprime su propio tiquete de despacho después. */
+  dispatch?: boolean;
+}
+
+/** Una orden en estos estados ya salió (o se anuló): su tiquete de despacho no aplica. */
+const NO_DISPATCH_STATES = new Set(['shipped', 'delivered', 'finished', 'cancelled', 'refunded']);
+
+/**
+ * El ticket de venta de una orden guardada sale solo cuando el personal la cobra.
+ *
+ * Toda pantalla que cobra una orden existente llama a `afterCharge` cuando el cobro
+ * respondió bien. Vive en la raíz porque la pantalla puede cerrarse enseguida (la
+ * mesa vuelve al plano) mientras se espera la factura. La venta directa del POS no
+ * pasa por aquí: la imprime su confirmación.
+ */
+@Injectable({ providedIn: 'root' })
+export class SaleTicketAutoPrintService {
+  private readonly orders = inject(StoreOrdersService);
+  private readonly documentPrint = inject(DocumentPrintService);
+  private readonly printGateway = inject(PrintGatewayClientService);
+  private readonly dispatchTicketPrint = inject(DispatchTicketPrintService);
+  private readonly fiscal = inject(PosFiscalService);
+  private readonly loyalty = inject(LoyaltyCounterService);
+  private readonly auth = inject(AuthFacade);
+  private readonly settings = inject(StoreSettingsFacade);
+  private readonly toast = inject(ToastService);
+
+  /** Orden → pagos con los que ya se atendió. Un cobro nuevo tras anular vuelve a imprimir. */
+  private readonly handled = new Map<number, string>();
+
+  /**
+   * Un cobro de esta orden respondió bien. Se relee la orden: solo imprime si quedó
+   * pagada por completo (ni abono, ni transferencia por verificar, ni cobro sin
+   * dinero). Nunca lanza: el cobro ya está hecho.
+   */
+  async afterCharge(
+    orderId: number | string | null | undefined,
+    { dispatch = true }: AfterChargeOptions = {},
+  ): Promise<void> {
+    const id = Number(orderId);
+    if (!Number.isInteger(id) || id <= 0) return;
+
+    let order: Order;
+    try {
+      order = await firstValueFrom(this.orders.getOrderById(String(id)));
+    } catch (error) {
+      console.warn('[Ticket al cobrar] No se pudo leer la orden:', error);
+      if (await this.documentPrint.canAutoPrint('pos_sale_ticket')) this.offerReprint(id, error);
+      return;
+    }
+
+    // Las cuentas divididas imprimen el ticket de cada cuenta, no el de la orden.
+    if (order.active_financial_split_id || !isOrderPaidInFull(order)) return;
+    const payments = settledPaymentsKey(order);
+    if (this.handled.get(id) === payments) return;
+    this.handled.set(id, payments);
+
+    try {
+      await this.printTicket(id, order);
+    } catch (error) {
+      console.error('[Ticket al cobrar] No se pudo imprimir:', error);
+      this.offerReprint(id, error);
+    }
+    if (dispatch) await this.printDispatchTicket(id, order);
+  }
+
+  private async printTicket(id: number, order: Order): Promise<void> {
+    if (this.loyalty.open() && order.customer_id) await this.loyalty.saleReady(id);
+
+    if (emitsInvoiceAutomatically(this.auth.activeFiscalAreas(), this.settings.settings())) {
+      // Sin ningún formato que salga solo, no se espera ni se avisa nada.
+      const enabled =
+        (await this.documentPrint.canAutoPrint('pos_electronic_invoice')) ||
+        (await this.documentPrint.canAutoPrint('pos_sale_ticket'));
+      if (!enabled) return;
+      this.announce(await this.fiscalOutcome(id));
+    }
+    // El servicio de impresión comprueba el ajuste de la tienda para el formato final.
+    await this.documentPrint.resolveAndPrint({
+      documentType: 'pos_order',
+      documentId: id,
+      trigger: 'automatic',
+    });
+  }
+
+  /** Desenlace de la factura, o `null` si la DIAN no respondió a tiempo. */
+  private fiscalOutcome(id: number): Promise<PosFiscalStatus | null> {
+    const settled$ = this.fiscal.getFiscalStatus(id).pipe(
+      expand((status, attempt) =>
+        status.state === 'pending'
+          ? timer(FISCAL_POLL_DELAYS_MS[Math.min(attempt, FISCAL_POLL_DELAYS_MS.length - 1)]).pipe(
+              switchMap(() => this.fiscal.getFiscalStatus(id)),
+            )
+          : EMPTY,
+      ),
+      filter((status) => status.state !== 'pending'),
+    );
+    return firstValueFrom(
+      race<[PosFiscalStatus, null]>(settled$, timer(FISCAL_PRINT_TIMEOUT_MS).pipe(map(() => null))),
+    );
+  }
+
+  private announce(status: PosFiscalStatus | null): void {
+    if (!status) this.toast.warning(FISCAL_PRINT_TIMEOUT_MESSAGE);
+    else if (status.state === 'issued') this.toast.success(invoiceIssuedMessage(status.invoice_number));
+    else if (status.state === 'contingency') this.toast.warning(status.message);
+    else if (status.state === 'failed') this.toast.warning(invoiceFailedMessage(status));
+  }
+
+  /**
+   * El tiquete de despacho de un envío, siempre detrás del ticket, solo si la tienda
+   * lo imprime al quedar pagada la venta. En las demás tiendas ya salió al guardar.
+   */
+  private async printDispatchTicket(id: number, order: Order): Promise<void> {
+    if (order.delivery_type !== 'home_delivery' || NO_DISPATCH_STATES.has(order.state)) return;
+    const data = dispatchData(order);
+    try {
+      const format = await firstValueFrom(this.printGateway.getFormatDetail('dispatch_ticket'));
+      if (format?.definition?.paper?.auto_print_after_pos_sale !== true) return;
+      await this.dispatchTicketPrint.printFromPos(data, {
+        origin: 'sale_completed',
+        order,
+        counterEnabled: this.settings.receipts()?.print_dispatch_ticket_on_counter ?? false,
+      });
+    } catch (error) {
+      console.error('[Ticket al cobrar] No se pudo imprimir el tiquete de despacho:', error);
+      this.offer(
+        'Tiquete de despacho',
+        printFailureMessage(error, 'No se pudo imprimir el tiquete de despacho.'),
+        () => this.dispatchTicketPrint.printDispatchTicket(data, 'explicit'),
+      );
+    }
+  }
+
+  private offerReprint(id: number, error: unknown): void {
+    this.offer(
+      'Ticket de venta',
+      printFailureMessage(error, 'El cobro quedó registrado, pero el ticket no se imprimió.'),
+      () =>
+        this.documentPrint.resolveAndPrint({
+          documentType: 'pos_order',
+          documentId: id,
+          trigger: 'explicit',
+          markPreBill: true,
+        }),
+    );
+  }
+
+  /** Aviso que no se cierra solo, con «Reimprimir»; si vuelve a fallar, se ofrece otra vez. */
+  offer(title: string, description: string, reprint: () => Promise<unknown>): void {
+    const toastId = this.toast.show({
+      title,
+      description,
+      variant: 'error',
+      duration: 0,
+      action: {
+        label: 'Reimprimir',
+        onClick: () => {
+          this.toast.dismiss(toastId);
+          reprint().catch((error: unknown) =>
+            this.offer(title, printFailureMessage(error, description), reprint),
+          );
+        },
+      },
+    });
+  }
+}
+
+/** Respaldo local del tiquete de despacho, por si la plantilla de la tienda no responde. */
+function dispatchData(order: Order): DispatchTicketData {
+  const address =
+    order.addresses_orders_shipping_address_idToaddresses ??
+    (order.shipping_address_snapshot as { address_line1?: string; address_line2?: string; city?: string } | null);
+  const user = order.users;
+  return {
+    orderId: order.id,
+    orderNumber: order.order_number,
+    dateFormatted: new Date().toLocaleString(),
+    storeName: order.stores?.name || 'Vendix',
+    customer: {
+      name:
+        order.customer_alias?.trim() ||
+        user?.legal_name?.trim() ||
+        `${user?.first_name || ''} ${user?.last_name || ''}`.trim() ||
+        'Consumidor Final',
+      addressLine1: address?.address_line1 || '',
+      addressLine2: address?.address_line2,
+      city: address?.city,
+    },
+    items: (order.order_items || [])
+      .filter((item) => item.cancelled_at == null)
+      .map((item) => ({
+        sku: item.products?.sku || item.product_variants?.sku || item.variant_sku || '',
+        productName: item.product_name,
+        orderedQty: Number(item.quantity || 0),
+        dispatchedQty: Number(item.quantity || 0),
+        ...dispatchTicketLineTexts(item),
+      })),
+  };
+}

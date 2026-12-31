@@ -18,6 +18,7 @@ import {
   PosFiscalState,
   PosFiscalStatus,
 } from '../services/pos-fiscal.service';
+import { FISCAL_POLL_DELAYS_MS } from '../utils/fiscal-print.util';
 import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
 
 /**
@@ -158,7 +159,6 @@ export class PosFiscalStatusComponent {
    * sigue vendiendo.
    */
   private static readonly MAX_POLLS = 12;
-  private static readonly POLL_DELAYS_MS = [1500, 2500, 4000];
 
   private poll_timer: ReturnType<typeof setTimeout> | null = null;
   private poll_attempts = 0;
@@ -423,8 +423,8 @@ export class PosFiscalStatusComponent {
       return;
     }
     const delay =
-      this.poll_attempts < PosFiscalStatusComponent.POLL_DELAYS_MS.length
-        ? PosFiscalStatusComponent.POLL_DELAYS_MS[this.poll_attempts]
+      this.poll_attempts < FISCAL_POLL_DELAYS_MS.length
+        ? FISCAL_POLL_DELAYS_MS[this.poll_attempts]
         : 4000;
     this.poll_attempts += 1;
     this.poll_timer = setTimeout(() => {

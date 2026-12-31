@@ -53,6 +53,13 @@ import {
 } from '../../../../../shared/services/print/dispatch-ticket-autoprint';
 import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
 import type { PrintTrigger } from '../../../../../shared/services/print';
+import {
+  FISCAL_PRINT_TIMEOUT_MESSAGE,
+  FISCAL_PRINT_TIMEOUT_MS,
+  emitsInvoiceAutomatically,
+  invoiceFailedMessage,
+  invoiceIssuedMessage,
+} from '../utils/fiscal-print.util';
 import type { PrintOptions } from '../models/ticket.model';
 import { DispatchTicketData } from '../../dispatch-ticket/models/dispatch-ticket-data.model';
 import { dispatchTicketLineTexts } from '../../dispatch-ticket/utils/dispatch-ticket-line.util';
@@ -941,7 +948,6 @@ export class PosOrderConfirmationComponent {
 
   /** Temporizador de salvaguarda de 10s para no bloquear la caja ante caídas de la DIAN. */
   private fiscalPrintTimer: ReturnType<typeof setTimeout> | null = null;
-  private static readonly FISCAL_PRINT_TIMEOUT_MS = 10_000;
 
   /**
    * Tope del loading de «Factura». Mayor que `PosFiscalService.EMIT_TIMEOUT_MS`
@@ -1763,13 +1769,10 @@ private authFacade = inject(AuthFacade);
   private shouldWaitForFiscalEmission(): boolean {
     if (this.fiscalStatus()?.state === 'not_applicable') return false;
 
-    const activeAreas = (this.authFacade.activeFiscalAreas() || []) as string[];
-    const hasInvoicing = activeAreas.includes('invoicing');
-    if (!hasInvoicing) return false;
-
-    const settings = this.settingsFacade.settings() as any;
-    const autoEmit = settings?.invoicing?.pos?.auto_emit ?? false;
-    return Boolean(autoEmit);
+    return emitsInvoiceAutomatically(
+      this.authFacade.activeFiscalAreas(),
+      this.settingsFacade.settings(),
+    );
   }
 
   private async maybeAutoPrint(): Promise<void> {
@@ -1822,12 +1825,7 @@ private authFacade = inject(AuthFacade);
         const currentFiscalState = this.fiscalStatus()?.state;
         if (currentFiscalState === 'issued') {
           this.autoPrintedOrderId = orderId;
-          const invoiceNumber = this.fiscalStatus()?.invoice_number;
-          this.toastService.success(
-            invoiceNumber
-              ? `Factura ${invoiceNumber} aceptada por la DIAN`
-              : 'Factura aceptada por la DIAN',
-          );
+          this.toastService.success(invoiceIssuedMessage(this.fiscalStatus()?.invoice_number));
           this.printReceipt('automatic');
           void this.printDispatchTicketIfNeeded('automatic');
           return;
@@ -1843,8 +1841,7 @@ private authFacade = inject(AuthFacade);
         }
         if (currentFiscalState === 'failed') {
           this.autoPrintedOrderId = orderId;
-          const reason = this.fiscalStatus()?.message || 'Error en validación DIAN';
-          const msg = `No se pudo emitir la factura electrónica (${reason}). El comprobante de contingencia está disponible para imprimir.`;
+          const msg = invoiceFailedMessage(this.fiscalStatus());
           this.fiscalFallbackNotice.set(msg);
           this.toastService.warning(msg);
           this.printReceipt('automatic');
@@ -1882,14 +1879,13 @@ private authFacade = inject(AuthFacade);
       ) {
         this.awaitingFiscalPrint.set(false);
         this.autoPrintedOrderId = this.orderId;
-        const msg =
-          'La DIAN tardó más de lo esperado en responder. El comprobante de contingencia está disponible para imprimir.';
+        const msg = FISCAL_PRINT_TIMEOUT_MESSAGE;
         this.fiscalFallbackNotice.set(msg);
         this.toastService.warning(msg);
         this.printReceipt('automatic');
         void this.printDispatchTicketIfNeeded('automatic');
       }
-    }, PosOrderConfirmationComponent.FISCAL_PRINT_TIMEOUT_MS);
+    }, FISCAL_PRINT_TIMEOUT_MS);
   }
 
   private cleanupFiscalPrintTimeout(): void {
@@ -2363,11 +2359,7 @@ private authFacade = inject(AuthFacade);
         this.awaitingFiscalPrint.set(false);
         this.autoPrintedOrderId = this.orderId;
         this.autoPrintedFeOrderId = this.orderId;
-        this.toastService.success(
-          status.invoice_number
-            ? `Factura ${status.invoice_number} aceptada por la DIAN`
-            : 'Factura aceptada por la DIAN',
-        );
+        this.toastService.success(invoiceIssuedMessage(status.invoice_number));
         this.printReceipt('automatic');
         void this.printDispatchTicketIfNeeded('automatic');
       } else if (status.state === 'contingency') {
@@ -2384,8 +2376,7 @@ private authFacade = inject(AuthFacade);
         this.cleanupFiscalPrintTimeout();
         this.awaitingFiscalPrint.set(false);
         this.autoPrintedOrderId = this.orderId;
-        const reason = status.message || 'Error en validación DIAN';
-        const msg = `No se pudo emitir la factura electrónica (${reason}). El comprobante de contingencia está disponible para imprimir.`;
+        const msg = invoiceFailedMessage(status);
         this.fiscalFallbackNotice.set(msg);
         this.toastService.warning(msg);
         this.printReceipt('automatic');
@@ -2437,11 +2428,7 @@ private authFacade = inject(AuthFacade);
 
     switch (status.state) {
       case 'issued':
-        this.toastService.success(
-          status.invoice_number
-            ? `Factura ${status.invoice_number} aceptada por la DIAN`
-            : 'Factura aceptada por la DIAN',
-        );
+        this.toastService.success(invoiceIssuedMessage(status.invoice_number));
         this.printManualInvoice();
         break;
       case 'contingency':

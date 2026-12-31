@@ -523,6 +523,7 @@
 **/pos/services/pos-seller-code.service.spec.ts
 **/pos/services/pos-service-station-integration.service.spec.ts
 **/pos/services/pos-ticket.service.spec.ts
+**/pos/services/sale-ticket-auto-print.service.spec.ts
 **/pos/utils/cod-free-credit.util.spec.ts
 **/pos/utils/credit-sale-replacement.util.spec.ts
 **/pos/utils/customer-document-requirement.util.spec.ts
