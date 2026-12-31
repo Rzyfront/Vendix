@@ -471,3 +471,12 @@ export function compareNotesWithOrder<T extends ComparableOrderLine>(
       : null,
   };
 }
+
+/** La orden solo lleva ítems libres (sin contar lo cancelado): no hay qué remitir. */
+export const FREE_ITEMS_ONLY_MESSAGE = 'Solo tiene ítems libres, que no van en una remisión';
+export function hasOnlyFreeItems(
+  lines: ReadonlyArray<{ product_id: number | null; cancelled_at?: Date | string | null }>,
+): boolean {
+  const live = lines.filter((line) => !line.cancelled_at);
+  return live.length > 0 && live.every((line) => line.product_id === null);
+}

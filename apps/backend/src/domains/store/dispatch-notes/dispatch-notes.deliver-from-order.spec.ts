@@ -431,6 +431,14 @@ describe('DispatchNotesService.deliverFromOrder — despacho rápido', () => {
     expect(t.db().notes).toHaveLength(1);
   });
 
+  it('solo con ítems libres: lo dice, no que ya se despachó', async () => {
+    const t = setup('physical', []);
+    t.db().lines.splice(0, Infinity, { ...line(2, 'Ítem libre', 'physical'), product_id: null as never });
+    await expect(t.service.deliverFromOrder(ORDER_ID, {})).rejects.toMatchObject({
+      message: expect.stringContaining('Solo tiene ítems libres'),
+    });
+  });
+
   it('un plato con unidades reembolsadas sale con las que quedan', async () => {
     const t = setup('physical', ['in_preparation']);
     Object.assign(t.db().lines[0], { quantity: 3, refunded_qty: 1 });

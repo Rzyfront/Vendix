@@ -83,6 +83,8 @@ import {
   LEFT_TO_DISPATCH_NOTE_SELECT,
   dispatchedUnitsByLine,
   keptUnits,
+  FREE_ITEMS_ONLY_MESSAGE,
+  hasOnlyFreeItems,
   isEveryLineCancelled,
   pendingOrderLines,
   unitsWithoutNote,
@@ -2522,7 +2524,9 @@ export class DispatchNotesService {
           ErrorCodes.DSP_ORDER_STATE_001,
           isEveryLineCancelled(order.order_items)
             ? `La orden #${order_id} no se puede remitir. ${EVERY_LINE_CANCELLED_MESSAGE}.`
-            : `La orden #${order_id} no tiene unidades pendientes por remitir. Revise las remisiones existentes antes de intentar crear otra.`,
+            : hasOnlyFreeItems(order.order_items)
+              ? `La orden #${order_id} no se puede remitir. ${FREE_ITEMS_ONLY_MESSAGE}.`
+              : `La orden #${order_id} no tiene unidades pendientes por remitir. Revise las remisiones existentes antes de intentar crear otra.`,
         );
       }
     }
