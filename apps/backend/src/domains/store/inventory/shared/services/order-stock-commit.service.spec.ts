@@ -64,6 +64,7 @@ describe('OrderStockCommitService — claim atómico anti doble-descuento', () =
       order_items: { updateMany: jest.fn() },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
       order_events: { findMany: jest.fn().mockResolvedValue([]) },
+      dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
       inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
       order_return_decisions: { findMany: jest.fn().mockResolvedValue([]) },
       // reservationReader = tx (tx presente) → sin reserva activa.
@@ -1073,6 +1074,7 @@ describe('OrderStockCommitService — add-ons of a stock line (QUI-999 B1)', () 
       },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
       order_events: { findMany: jest.fn().mockResolvedValue([]) },
+      dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
       inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
       order_return_decisions: { findMany: jest.fn().mockResolvedValue([]) },
       stock_reservations: { findMany: jest.fn().mockResolvedValue([]) },
@@ -1307,6 +1309,7 @@ describe('OrderStockCommitService — combos outside restaurants (QUI-432)', () 
       },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
       order_events: { findMany: jest.fn().mockResolvedValue([]) },
+      dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
       stock_reservations: { findMany: jest.fn().mockResolvedValue([]) },
       recipes: {
         findMany: jest.fn().mockResolvedValue([{ id: 40, product_variant_id: null }]),
@@ -1566,5 +1569,166 @@ describe('OrderStockCommitService — combos outside restaurants (QUI-432)', () 
     await service.commitOrderDelivery(1, OPTS, txMock);
     expect(stockLevelManagerMock.updateStock).not.toHaveBeenCalled();
     expect(recipesMock.explodeBom).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Despacho parcial: la primera remisión de una línea marca `inventory_committed`,
+ * pero solo saca sus unidades. Lo que falta sale con la siguiente remisión, o con
+ * el cierre de la orden, y nunca dos veces.
+ */
+describe('línea repartida en varias remisiones', () => {
+  const SODA = 500;
+  const CHAIR = 501;
+
+  const setup = (over: Record<string, unknown> = {}) => {
+    const line = (id: number, product_id: number, quantity: number, extra = {}) => ({
+      id, product_id, product_variant_id: null, quantity, stock_units_consumed: null,
+      refunded_qty: 0, inventory_committed: false, inventory_consumed_at_fire: false,
+      cancelled_at: null, delivered_at: null, skip_kds: false, fulfillment_destination: null,
+      product_variants: null, order_item_options: [],
+      products: {
+        id: product_id, name: 'Producto', track_inventory: true, product_type: 'physical', is_combo: false,
+      },
+      ...extra,
+    });
+    const order = {
+      id: 1, store_id: 7, state: 'processing', delivery_type: 'home_delivery',
+      stores: { organization_id: 1, industries: ['retail'] },
+      order_items: [line(10, SODA, 10, over), line(11, CHAIR, 1)],
+    };
+    const notes: any[] = [];
+    const exits: any[] = [];
+    const tx: any = {
+      orders: { findUnique: jest.fn(async () => order), findFirst: jest.fn(async () => order) },
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 1, state: 'processing' }]),
+      stores: { findUnique: jest.fn().mockResolvedValue({ industries: ['retail'] }) },
+      products: { findMany: jest.fn(async () => order.order_items.map((item) => item.products)) },
+      product_variants: { findMany: jest.fn().mockResolvedValue([]) },
+      production_orders: { findMany: jest.fn().mockResolvedValue([]) },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
+      stock_reservations: { findMany: jest.fn().mockResolvedValue([]) },
+      order_items: {
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          const item = order.order_items.find((row) => row.id === where.id);
+          if (!item || item.inventory_committed !== where.inventory_committed) return { count: 0 };
+          Object.assign(item, data);
+          return { count: 1 };
+        }),
+      },
+      dispatch_notes: {
+        findMany: jest.fn(async ({ where }: any) => notes.filter((note) => note.id !== where.id?.not)),
+      },
+      inventory_transactions: { findMany: jest.fn(async () => exits) },
+    };
+    const stock: any = {
+      getDefaultLocationForProduct: jest.fn().mockResolvedValue(3),
+      releaseReservationsByReference: jest.fn().mockResolvedValue(undefined),
+      releaseReservationQuantity: jest.fn().mockResolvedValue(0),
+      updateStock: jest.fn(async (p: any) => {
+        exits.push({ order_item_id: p.order_item_id, notes: p.reason, product: p.product_id, units: p.quantity_change });
+        return { cost_snapshot: { total_cost: -p.quantity_change * 100 } };
+      }),
+    };
+    const real = new SellableStockAllocator({} as any);
+    const allocator: any = {
+      absorbShortfall: real.absorbShortfall.bind(real),
+      allocateForLine: jest.fn(async (_s, _p, _v, qty, preferred = []) =>
+        real.allocate(qty, [{ location_id: 3, quantity_available: 100 }], preferred),
+      ),
+    };
+    const service = new OrderStockCommitService(
+      { withoutScope: jest.fn(() => tx) } as unknown as StorePrismaService,
+      stock as StockLevelManager,
+      allocator as SellableStockAllocator,
+      { isSerialized: jest.fn().mockResolvedValue(false) } as any,
+      {} as InventorySerialNumbersService,
+    );
+    const note = (id: number, order_item_id: number, units: number) => ({
+      id, store_id: 7, order_id: 1, sales_order_id: null, dispatch_location_id: 3,
+      status: 'delivered', direction: 'outbound',
+      dispatch_note_items: [
+        {
+          product_id: order.order_items.find((item) => item.id === order_item_id)!.product_id,
+          product_variant_id: null, sales_order_item_id: order_item_id,
+          dispatched_quantity: units, location_id: 3,
+        },
+      ],
+    });
+    const deliver = async (row: ReturnType<typeof note>) => {
+      if (!notes.some((other) => other.id === row.id)) notes.push(row);
+      return service.commitDispatchDelivery(
+        row,
+        { movementType: 'stock_out', blockOnInsufficient: false, consumeSerials: false, reason: `Despacho remisión #${row.id}` },
+        tx,
+      );
+    };
+    const finish = () =>
+      service.commitOrderDelivery(
+        1,
+        { movementType: 'sale', blockOnInsufficient: true, consumeSerials: false, reason: 'Order completed' },
+        tx,
+      );
+    const out = (product: number) =>
+      exits.filter((exit) => exit.product === product).map((exit) => -exit.units);
+    return { deliver, finish, note, out, stock, exits, order };
+  };
+
+  it('6 y luego 4: salen 10 con su costo, y repetir la entrega no descuenta más', async () => {
+    const t = setup();
+    expect((await t.deliver(t.note(1, 10, 6))).totalCost).toBe(600);
+    const second = t.note(2, 10, 4);
+    expect((await t.deliver(second)).totalCost).toBe(400);
+    expect(t.out(SODA)).toEqual([6, 4]);
+
+    expect((await t.deliver(second)).totalCost).toBe(0);
+    expect(t.out(SODA)).toEqual([6, 4]);
+  });
+
+  it('la primera entrega suelta solo su apartado; el barrido espera a que salga todo', async () => {
+    const t = setup();
+    await t.deliver(t.note(1, 10, 6));
+    expect(t.stock.releaseReservationQuantity).toHaveBeenCalledWith(
+      'order', 1, SODA, null, 6, 'consumed', expect.anything(), { decrementOnHand: false },
+    );
+    expect(t.stock.releaseReservationsByReference).not.toHaveBeenCalled();
+
+    await t.deliver(t.note(2, 10, 4));
+    await t.deliver(t.note(3, 11, 1));
+    expect(t.stock.releaseReservationsByReference).toHaveBeenCalledTimes(1);
+  });
+
+  it('vendida por empaque, las partes suman lo mismo que la línea', async () => {
+    const t = setup({ quantity: 3, stock_units_consumed: 10 });
+    await t.deliver(t.note(1, 10, 1));
+    await t.deliver(t.note(2, 10, 1));
+    await t.deliver(t.note(3, 10, 1));
+    expect(t.out(SODA)).toEqual([3, 4, 3]);
+  });
+
+  it('si el resto se entrega al cerrar la orden, el cierre descuenta solo lo que falta', async () => {
+    const t = setup();
+    await t.deliver(t.note(1, 10, 6));
+    await t.finish();
+    expect(t.out(SODA)).toEqual([6, 4]);
+    expect(t.out(CHAIR)).toEqual([1]);
+
+    await t.finish();
+    expect(t.out(SODA)).toEqual([6, 4]);
+  });
+
+  it('lo reembolsado antes de salir no se descuenta al cerrar', async () => {
+    const t = setup({ refunded_qty: 4 });
+    await t.deliver(t.note(1, 10, 6));
+    await t.finish();
+    expect(t.out(SODA)).toEqual([6]);
+  });
+
+  it('una línea que ya salió completa al cobrar no se descuenta con sus remisiones', async () => {
+    const t = setup({ inventory_committed: true });
+    t.exits.push({ order_item_id: 10, notes: 'POS Sale', product: SODA, units: -10 });
+    await t.deliver(t.note(1, 10, 6));
+    await t.deliver(t.note(2, 10, 4));
+    expect(t.out(SODA)).toEqual([10]);
   });
 });

@@ -1080,6 +1080,21 @@ describe('DispatchNoteEventsListener — handleDelivered → sello de order_item
     // Remisión antigua sin vínculo: por producto, como antes.
     await (listener as any).releaseCommittedOrderItems(note);
     expect(prismaMock.order_items.updateMany.mock.calls[1][0].where.id.in).toEqual([11]);
+
+    // Línea partida: otra remisión entregada todavía tiene unidades de la 12 afuera.
+    prismaMock.dispatch_notes.findMany.mockResolvedValue([
+      { id: 9, dispatch_note_items: [{ sales_order_item_id: 12, dispatched_quantity: 4 }] },
+    ]);
+    prismaMock.inventory_transactions = {
+      findMany: jest.fn().mockResolvedValue([
+        { order_item_id: 12, notes: 'Despacho remisión #9' },
+      ]),
+    };
+    await (listener as any).releaseCommittedOrderItems({
+      ...note,
+      dispatch_note_items: [{ ...note.dispatch_note_items[0], sales_order_item_id: 12 }],
+    });
+    expect(prismaMock.order_items.updateMany).toHaveBeenCalledTimes(2);
   });
 
   it('(q) orden sin nada por remitir: sella TODA línea sin entregar, incluida la que nunca viajó en la remisión', async () => {

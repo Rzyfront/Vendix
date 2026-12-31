@@ -47,6 +47,7 @@ import {
   type ReturnedLine,
   type ReturnedPart,
 } from '../../orders/shared/returned-parts.util';
+import { partiallyDispatchedLines } from '../../inventory/shared/helpers/partially-dispatched-lines.helper';
 import { runStockBatch, stockBatchOf } from '../../inventory/shared/helpers/stock-batch.helper';
 import {
   LEFT_TO_DISPATCH_LINE_SELECT,
@@ -2107,13 +2108,22 @@ export class DispatchNoteEventsListener {
       }
       if (toRelease.length === 0) return;
 
+      // Línea partida: si otra remisión entregada ya sacó unidades, la marca se
+      // queda y la próxima salida descuenta solo lo que falta.
+      const still_out = await partiallyDispatchedLines(this.prisma.withoutScope(), {
+        order_id: dispatch_note.order_id,
+        line_ids: toRelease,
+      });
+      const released = toRelease.filter((id) => !still_out.has(id));
+      if (released.length === 0) return;
+
       await this.prisma.order_items.updateMany({
-        where: { id: { in: toRelease }, inventory_committed: true },
+        where: { id: { in: released }, inventory_committed: true },
         data: { inventory_committed: false, inventory_committed_at: null },
       });
 
       this.logger.log(
-        `[voided] Remisión #${dispatch_note.dispatch_number}: ${toRelease.length} order_item(s) liberados (inventory_committed=false)`,
+        `[voided] Remisión #${dispatch_note.dispatch_number}: ${released.length} order_item(s) liberados (inventory_committed=false)`,
       );
     } catch (err: any) {
       this.logger.error(
