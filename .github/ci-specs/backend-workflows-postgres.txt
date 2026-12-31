@@ -39,6 +39,7 @@ src/domains/store/loyalty/notices/loyalty-notices.postgres.integration.spec.ts
 src/domains/store/loyalty/passes/google/google-pass.postgres.integration.spec.ts
 src/domains/store/loyalty/passes/passes.postgres.integration.spec.ts
 src/domains/store/loyalty/programs/loyalty-programs.postgres.integration.spec.ts
+src/domains/store/loyalty/results/loyalty-results.postgres.integration.spec.ts
 src/domains/store/loyalty/rewards/loyalty-credit.postgres.integration.spec.ts
 src/domains/store/loyalty/rewards/loyalty-reward-use.postgres.integration.spec.ts
 src/domains/store/memberships/membership-renewal-accounting.postgres.integration.spec.ts
