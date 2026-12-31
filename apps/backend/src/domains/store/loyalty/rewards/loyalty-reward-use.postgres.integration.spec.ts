@@ -712,6 +712,23 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
     expect([(await rewardOf(id)).status, (await saved(check.order_id)).total]).toEqual(['reserved', 0]);
   });
 
+  it('mesa: al cobrar, el premio cuesta lo que cuesta su producto; sin costo escrito, no se inventa', async () => {
+    const w = await newWorld();
+    const costOf = async () => {
+      const id = await newReward(w);
+      const { coupon_code } = await prepare(w.shop, id);
+      const check = await openCheck(w, [w.burger, w.lemonade], coupon_code);
+      // La línea de mesa nace sin costo: de ahí no puede salir.
+      expect(lineOf(await saved(check.order_id), w.burger).cost_price).toBeNull();
+      await charge(w, [], { table_session_id: check.session_id });
+      const { status, cost_amount } = await rewardOf(id);
+      return [status, cost_amount == null ? null : Number(cost_amount)];
+    };
+    expect(await costOf()).toEqual(['used', 8_000]);
+    await db.products.update({ where: { id: w.burger.id }, data: { cost_price: null } });
+    expect(await costOf()).toEqual(['used', null]);
+  });
+
   it('mesa: al agregar productos actualiza lo que vale un premio de porcentaje', async () => {
     const w = await newWorld();
     const id = await newReward(w, { reward_type: 'percent', reward_value: 10, product_id: null, fallback_value: null });

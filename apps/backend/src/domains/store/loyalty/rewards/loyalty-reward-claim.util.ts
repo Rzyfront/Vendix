@@ -6,8 +6,9 @@
  * orden → tarjeta → premio → saldo. Mientras una orden tenga un cupón de premio, el
  * premio está apartado o usado para ella.
  */
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
+import { resolveCostPrice } from '../../orders/utils/resolve-cost-price';
 import { resolvePreDiscountLineTax } from '../../promotions/open-order-promotion.util';
 import { calculateVariantFinalPrice } from '../../taxes/utils/final-price.util';
 import { rewardProductName } from '../programs/program-rules';
@@ -441,10 +442,16 @@ async function freeReward(tx: LoyaltyTx, reward: LoyaltyReward): Promise<void> {
 const asNumber = (value: Prisma.Decimal | null): number | null =>
   value == null ? null : Number(value);
 
+interface CostedLine extends SoldLine {
+  /** Por unidad de inventario. Una línea de mesa nace sin él. */
+  cost_price: Prisma.Decimal | null;
+  stock_units_consumed: number | null;
+}
+
 async function readSoldLines(
   tx: LoyaltyTx,
   order_id: number,
-): Promise<{ store_id: number; lines: Array<SoldLine & { unit_cost: Prisma.Decimal | null }> }> {
+): Promise<{ store_id: number; lines: CostedLine[] }> {
   const order = await tx.orders.findUniqueOrThrow({
     where: { id: order_id },
     select: {
@@ -474,11 +481,8 @@ async function readSoldLines(
         // Se guarda sin impuesto; el premio se anota con él.
         discount: base > 0 ? (Number(line.discount_amount ?? 0) * line_total) / base : 0,
         catalog_price: asNumber(line.catalog_final_price),
-        // `cost_price` es por unidad de inventario: una caja de 6 cuesta seis veces eso.
-        unit_cost:
-          line.cost_price && line.stock_units_consumed != null && line.quantity > 0
-            ? line.cost_price.mul(line.stock_units_consumed).div(line.quantity)
-            : line.cost_price,
+        cost_price: line.cost_price,
+        stock_units_consumed: line.stock_units_consumed,
         cancelled_at: line.cancelled_at,
         returned: line.refund_items.reduce((sum, row) => sum + row.quantity, 0),
       };
@@ -523,7 +527,10 @@ async function rewardedProduct(
   };
 }
 
-/** Lo que le costó a la tienda la unidad regalada; `null` si no se sabe. */
+/**
+ * Lo que le costó a la tienda la unidad regalada; `null` si no se sabe. Las líneas de
+ * mesa y las agregadas a una orden no guardan su costo: vale el del producto al entregarlo.
+ */
 async function rewardCost(
   tx: LoyaltyTx,
   reward: LoyaltyReward,
@@ -534,5 +541,13 @@ async function rewardCost(
   const product = await rewardedProduct(tx, reward, store_id, discount_gross);
   if (!product) return null;
   const { lines } = await readSoldLines(tx, order_id);
-  return rewardedLine(lines, product)?.unit_cost ?? null;
+  const line = rewardedLine(lines, product);
+  if (!line) return null;
+  const cost =
+    line.cost_price ?? (await resolveCostPrice(tx, product.product_id, line.product_variant_id));
+  if (cost == null) return null;
+  // El costo es por unidad de inventario: una caja de 6 cuesta seis veces eso.
+  return line.stock_units_consumed != null && line.quantity > 0
+    ? new Prisma.Decimal(cost).mul(line.stock_units_consumed).div(line.quantity)
+    : new Prisma.Decimal(cost);
 }
