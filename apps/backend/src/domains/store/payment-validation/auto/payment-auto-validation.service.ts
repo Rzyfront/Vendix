@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { isCounterSale } from '../../orders/shared/sale-lane.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
@@ -400,7 +401,7 @@ export class PaymentAutoValidationService {
       },
       select: {
         id: true, amount: true, state: true, created_at: true, paid_at: true, bank_account_id: true, store_payment_method_id: true,
-        gateway_response: true, orders: { select: { channel: true } },
+        gateway_response: true, orders: { select: { channel: true, created_by_user_id: true } },
       },
     });
     const twins = others.filter((other) => {
@@ -417,7 +418,8 @@ export class PaymentAutoValidationService {
       // La venta directa del POS no guarda `paid_at`: se cobró al crearse.
       const minutesBefore = (date: Date) => (at - date.getTime()) / 60_000;
       const settledEarlier =
-        other.orders?.channel === 'pos' &&
+        other.orders != null &&
+        isCounterSale(other.orders) &&
         PAID_STATES.includes(other.state) &&
         minutesBefore(other.paid_at ?? other.created_at ?? occurredAt) > settings.pos_window_minutes;
       return !settledEarlier;

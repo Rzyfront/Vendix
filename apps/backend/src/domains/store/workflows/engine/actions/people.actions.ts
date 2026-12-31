@@ -17,6 +17,7 @@ import { ReservationsService } from '../../../reservations/reservations.service'
 import { CreateBookingDto } from '../../../reservations/dto/create-booking.dto';
 import { CancelBookingDto } from '../../../reservations/dto/cancel-booking.dto';
 import { RescheduleBookingDto } from '../../../reservations/dto/reschedule-booking.dto';
+import { startedFromWhatsappChat } from '../../inbound/workflow-whatsapp-conversation';
 import { WorkflowAssignmentService } from '../workflow-assignment.service';
 import {
   WorkflowActionContext,
@@ -230,7 +231,14 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
     const providerId = i.id('provider_id');
     const variantId = i.id('product_variant_id');
     const notes = i.text('notes', 500);
+    // QUI-1533: the booking, and the order it creates, say they came from WhatsApp.
+    const fromWhatsapp = await startedFromWhatsappChat(
+      this.prisma.withoutScope() as never,
+      ctx.instance.store_id,
+      ctx.instance,
+    );
     const dto = validated(CreateBookingDto, {
+      ...(fromWhatsapp && { channel: 'whatsapp' }),
       product_id: must(i.id('product_id'), 'product_id'),
       date: must(i.date('date'), 'date'),
       start_time: startTime,

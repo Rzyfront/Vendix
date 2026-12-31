@@ -1,4 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { isCounterSale } from '../../orders/shared/sale-lane.util';
 import { PaymentEncryptionService } from './payment-encryption.service';
 import * as crypto from 'crypto';
 import { requestKitchenAutoFire } from '../../kitchen-fire/kitchen-auto-fire.util';
@@ -346,7 +347,7 @@ export class PaymentGatewayService {
         payments: (payment?.orders.payments ?? []).filter((row) => row.id !== paymentId),
       });
       if (!payment || payment.orders.store_id !== storeId ||
-          payment.orders.channel !== 'pos' || payment.orders.active_financial_split_id ||
+          !isCounterSale(payment.orders) || payment.orders.active_financial_split_id ||
           (methodType !== 'wallet' && methodType !== 'wompi') ||
           (isPending && (locked.state !== 'pending_payment' || marker?.payment_type !== 'online' ||
             payment.store_payment_method?.state !== 'enabled' ||
@@ -1264,7 +1265,7 @@ export class PaymentGatewayService {
       });
       // QUI-1484 — este camino no emite `order.status_changed`: un pedido en
       // línea recién pagado entra solo a cocina si la tienda lo pidió.
-      if (newState === 'processing' && order.channel !== 'pos') {
+      if (newState === 'processing' && !isCounterSale(order)) {
         requestKitchenAutoFire(this.eventEmitter, {
           store_id: order.store_id,
           order_id: orderId,

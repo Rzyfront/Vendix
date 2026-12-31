@@ -1,3 +1,4 @@
+import { COUNTER_SALE_WHERE, isCounterSale, type SaleLaneOrder } from '../shared/sale-lane.util';
 import { currentCollectorUserId } from '../../sellers/payment-collector.util';
 import { chargeSavedOrderWithSeller, readSellerCodePolicy } from '../../sellers/pos-seller.util';
 import { NOT_ANNEXED_REPLACEMENT_WHERE } from '../../dispatch-notes/utils/return-replacement.util';
@@ -3019,10 +3020,10 @@ export class OrderFlowService {
    * (`strictKitchenPending`) entrega todo enseguida y no lo pide.
    */
   private requestKitchenAfterCharge(
-    order: { id: number; store_id: number; channel: string; service_session_id?: number | null },
+    order: SaleLaneOrder & { id: number; store_id: number; service_session_id?: number | null },
     options: { strictKitchenPending?: boolean } | undefined,
   ): void {
-    const source = autoFireSourceOf(order.channel);
+    const source = autoFireSourceOf(order);
     if (!source || options?.strictKitchenPending || order.service_session_id != null) return;
     requestKitchenAutoFire(this.eventEmitter, {
       store_id: order.store_id,
@@ -3037,16 +3038,15 @@ export class OrderFlowService {
    * enviados: cerrada no se podrían enviar.
    */
   private async awaitsKitchenAutoFire(
-    order: {
+    order: SaleLaneOrder & {
       id: number;
-      channel: string;
       service_session_id?: number | null;
       stores?: { industries?: unknown } | null;
     },
     options: { strictKitchenPending?: boolean } | undefined,
     settings: unknown,
   ): Promise<boolean> {
-    const source = autoFireSourceOf(order.channel);
+    const source = autoFireSourceOf(order);
     if (!source || options?.strictKitchenPending || order.service_session_id != null) return false;
     const restaurant = (settings as { restaurant?: unknown } | null | undefined)?.restaurant;
     if (!autoFiresSource(restaurant, source)) return false;
@@ -5560,7 +5560,7 @@ export class OrderFlowService {
       where: { id: orderId, store_id: order.store_id },
       include: { order_items: { include: { products: { select: { requires_serial_numbers: true } } } } },
     });
-    if (current?.channel === 'pos' && current.delivery_type === 'direct_delivery' &&
+    if (current && isCounterSale(current) && current.delivery_type === 'direct_delivery' &&
         !current.order_items.some((line) => line.products?.requires_serial_numbers)) {
       // docs/plans/no-overselling-stock-guard-plan.md step 5 (reverses
       // QUI-557): a financial-split source order is a real sale closing out
@@ -5993,7 +5993,7 @@ export class OrderFlowService {
       });
       // QUI-1484 — lo de caja se pide aquí: el oyente de ese aviso solo atiende
       // la tienda en línea y el chat.
-      if (autoFireSourceOf(result.order.channel) === 'counter') {
+      if (autoFireSourceOf(result.order) === 'counter') {
         this.requestKitchenAfterCharge(result.order, undefined);
       }
     }
@@ -15885,13 +15885,13 @@ export class OrderFlowService {
     // Pass 1 — Ecommerce / retail (24h):
     // Orders in 'delivered' for >24h, EXCLUDING restaurant-POS orders (those
     // are handled by pass 2 with a shorter 4h window). A restaurant-POS order
-    // is `channel='pos'` AND has at least one kitchen ticket.
+    // is a counter sale (`isCounterSale`) AND has at least one kitchen ticket.
     const ecommerceOrders = await this.prisma.orders.findMany({
       where: {
         state: 'delivered',
         updated_at: { lte: cutoff24h },
         // QUI-1507 — una hoja sin platos no convierte la venta en una de cocina.
-        NOT: { channel: 'pos', kitchen_tickets: { some: { items: { some: {} } } } },
+        NOT: { ...COUNTER_SALE_WHERE, kitchen_tickets: { some: { items: { some: {} } } } },
       },
       select: { id: true },
     });
@@ -15908,7 +15908,7 @@ export class OrderFlowService {
     // ya paso por entrega (`delivered`).
     const restaurantOrders = await this.prisma.orders.findMany({
       where: {
-        channel: 'pos',
+        ...COUNTER_SALE_WHERE,
         kitchen_tickets: { some: { items: { some: {} } } },
         state: { in: ['processing', 'delivered'] },
         updated_at: { lte: cutoff4h },
@@ -20135,7 +20135,7 @@ export class OrderFlowService {
    * `PosSaleCompletedListener` sea el único dueño de la emisión.
    *
    * Compuertas (todas contra la orden PERSISTIDA, después del commit):
-   *  - venta presencial (`isPresentialPosSale`): `channel = 'pos'` o mesa
+   *  - venta presencial (`isPresentialPosSale`): `isCounterSale` o mesa
    *    abierta por QR (`channel = 'ecommerce'` + `delivery_type = 'dine_in'`),
    *    que se factura como venta de mostrador. El ecommerce de domicilio /
    *    recogida se factura por su propio carril (checkout + webhook).
@@ -20177,6 +20177,7 @@ export class OrderFlowService {
           store_id: true,
           order_number: true,
           channel: true,
+          created_by_user_id: true,
           delivery_type: true,
           state: true,
           grand_total: true,
@@ -20326,6 +20327,7 @@ export class OrderFlowService {
           store_id: true,
           order_number: true,
           channel: true,
+          created_by_user_id: true,
           delivery_type: true,
           state: true,
           payment_form: true,
