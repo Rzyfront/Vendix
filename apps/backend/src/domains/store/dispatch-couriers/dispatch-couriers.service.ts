@@ -201,7 +201,10 @@ export class DispatchCouriersService {
   }
 }
 
-/** El nombre más largo que sea su comienzo por palabras: «juan» de «juan p». */
+/**
+ * El nombre más largo que sea su comienzo por palabras: «juan» de «juan p». Solo
+ * si se usa igual o más: al unir queda ese, y no debe ganar el que casi no se usa.
+ */
 function similarTo(
   row: CourierRow,
   byName: Map<string, CourierRow>,
@@ -209,7 +212,7 @@ function similarTo(
   const words = row.normalized_name.split(' ');
   for (let size = words.length - 1; size > 0; size--) {
     const match = byName.get(words.slice(0, size).join(' '));
-    if (match) return { id: match.id, name: match.name };
+    if (match && match.uses_count >= row.uses_count) return { id: match.id, name: match.name };
   }
   return null;
 }

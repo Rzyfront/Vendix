@@ -199,6 +199,19 @@ describe('DispatchCouriersService — domiciliarios rápidos (S7, S8)', () => {
     });
   });
 
+  it('no propone unir el nombre más usado a uno que casi no se usa', async () => {
+    const row = { store_id: 1, last_used_at: null };
+    db.rows = [
+      { ...row, id: 1, name: 'Juan', normalized_name: 'juan', uses_count: 0 },
+      { ...row, id: 2, name: 'Juan Pérez', normalized_name: 'juan perez', uses_count: 86 },
+    ];
+    const similar = async () =>
+      (await service.findAll()).find((c) => c.id === 2)?.similar_to ?? null;
+    await expect(similar()).resolves.toBeNull();
+    db.rows[0].uses_count = 86;
+    await expect(similar()).resolves.toEqual({ id: 1, name: 'Juan' });
+  });
+
   it('unir suma los despachos y conserva el último uso; borrar quita el nombre; las remisiones no cambian', async () => {
     const old = new Date('2026-01-01');
     const recent = new Date('2026-12-30');
