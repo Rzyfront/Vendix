@@ -1,5 +1,6 @@
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Router } from '@angular/router';
 import { SubscriptionAdminService } from '../../services/subscription-admin.service';
 import { StoreSubscription } from '../../interfaces/subscription-admin.interface';
 import {
@@ -149,6 +150,7 @@ import { initialPageSize } from '../../../../../../shared/utils/panel-reading.ut
 export class ActiveSubscriptionsComponent {
   private service = inject(SubscriptionAdminService);
   private destroyRef = inject(DestroyRef);
+  private router = inject(Router);
 
   readonly subscriptions = signal<StoreSubscription[]>([]);
   readonly loading = signal(false);
@@ -255,6 +257,14 @@ export class ActiveSubscriptionsComponent {
   ];
 
   actions: TableAction[] = [
+    {
+      label: 'Gestionar',
+      icon: 'settings',
+      variant: 'primary',
+      action: (item: StoreSubscription) => {
+        void this.router.navigate(['/super-admin/stores', item.store_id, 'subscription']);
+      },
+    },
     {
       label: 'Detalle',
       icon: 'eye',

@@ -11,6 +11,7 @@ import {
   isTrialPlan,
   pickTrialMirror,
 } from '../types/trial-mirror';
+import { rewardPlanInForce } from '../types/reward-plan';
 import { withAgentsOn } from '../types/agents-always-on';
 import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
@@ -50,6 +51,7 @@ interface CachedPayload {
   currentPeriodStart?: string | null;
   capabilityPlanId?: number | null;
   capabilityPlanCode?: string | null;
+  rewardPlanId?: number | null;
 }
 
 /**
@@ -159,6 +161,7 @@ export class SubscriptionResolverService {
           : null,
         capabilityPlanId: payload.capabilityPlanId ?? null,
         capabilityPlanCode: payload.capabilityPlanCode ?? null,
+        rewardPlanId: payload.rewardPlanId ?? null,
       };
     } catch (err) {
       this.logger.warn(
@@ -198,6 +201,7 @@ export class SubscriptionResolverService {
           : null,
         capabilityPlanId: resolved.capabilityPlanId ?? null,
         capabilityPlanCode: resolved.capabilityPlanCode ?? null,
+        rewardPlanId: resolved.rewardPlanId ?? null,
       };
       await this.redis.set(
         this.cacheKey(storeId),
@@ -222,6 +226,7 @@ export class SubscriptionResolverService {
       include: {
         plan: true,
         paid_plan: true,
+        reward_plan: true,
         promotional_plan: true,
         partner_override: {
           include: { base_plan: true },
@@ -252,12 +257,15 @@ export class SubscriptionResolverService {
       };
     }
 
-    const effectivePlan =
+    const billedPlan =
       sub.state === 'trial' ? sub.plan : (sub.paid_plan ?? null);
+    // QUI-1531: a better plan given as a reward, while it lasts.
+    const rewardPlan = rewardPlanInForce(sub);
+    const effectivePlan = rewardPlan ?? billedPlan;
 
     // RNC-39: stores in 'no_plan' state have no plan assigned. Paid states use
     // paid_plan_id as the feature source; trial uses plan_id as its grant.
-    if (!effectivePlan) {
+    if (!effectivePlan || !billedPlan) {
       return {
         found: true,
         storeId,
@@ -316,7 +324,8 @@ export class SubscriptionResolverService {
     // Persist resolved_features snapshot if stale relative to source rows.
     // This is a best-effort denormalization; the source of truth for the gate
     // remains the live resolution above.
-    await this.maybeSnapshotResolved(sub, features);
+    // A given plan ends by itself, so its features are never written down.
+    if (!rewardPlan) await this.maybeSnapshotResolved(sub, features);
 
     return {
       found: true,
@@ -332,14 +341,15 @@ export class SubscriptionResolverService {
       overlayActive,
       overlayExpiresAt,
       features,
-      gracePeriodSoftDays: effectivePlan.grace_period_soft_days,
-      gracePeriodHardDays: effectivePlan.grace_period_hard_days,
+      gracePeriodSoftDays: billedPlan.grace_period_soft_days,
+      gracePeriodHardDays: billedPlan.grace_period_hard_days,
       currentPeriodEnd: sub.current_period_end,
       // AI pool windows (week, month) count from the payment date; in a
       // trial this is the trial start (R16, R29).
       currentPeriodStart: sub.current_period_start,
       capabilityPlanId: capabilityPlan.id,
       capabilityPlanCode: capabilityPlan.code,
+      rewardPlanId: rewardPlan?.id ?? null,
       aiPool: mergeAiPoolLimits(
         aiPoolLimitsFromPlan(capabilityPlan),
         overlayActive && sub.promotional_plan

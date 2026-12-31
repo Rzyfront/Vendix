@@ -39,6 +39,10 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- QUI-1531 plan superior de regalo (20270706130000) ---
+  // Prisma las nombra en cada lectura de la suscripción: sin ellas no abre ninguna tienda.
+  'store_subscriptions.reward_plan_id',
+  'store_subscriptions.reward_plan_until',
   // --- QUI-1517 mensajes de WhatsApp editados (20270629110000) ---
   // Prisma las nombra en cada lectura de mensajes: sin la migración, la Bandeja da 500.
   'crm_messages.edited_at',
@@ -724,6 +728,8 @@ const REQUIRED_TABLES = [
   'ai_topup_offers',
   // QUI-1502 — factura de cada recarga (20270629090000): el historial y el cobro la leen.
   'ai_topup_invoices',
+  // QUI-1531 — recompensas a tiendas (20270706130000).
+  'store_subscription_rewards',
   // PR A planes — aceptación de términos en el checkout (20270121100000).
   'subscription_terms_acceptances',
   // Centros de costo por tienda (20270210090000).

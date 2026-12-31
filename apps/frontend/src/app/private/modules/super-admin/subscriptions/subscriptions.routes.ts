@@ -93,6 +93,13 @@ export const SUBSCRIPTIONS_ROUTES: Routes = [
           ),
       },
       {
+        path: 'rewards',
+        loadComponent: () =>
+          import('./pages/rewards/rewards.component').then(
+            (c) => c.RewardsComponent,
+          ),
+      },
+      {
         path: 'events',
         pathMatch: 'full',
         redirectTo: 'active',

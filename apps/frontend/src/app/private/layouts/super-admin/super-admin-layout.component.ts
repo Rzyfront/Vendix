@@ -270,6 +270,7 @@ export class SuperAdminLayoutComponent {
     '/super-admin/subscriptions/ai-rates': 'Equivalencias de IA',
     '/super-admin/subscriptions/plans': 'Planes',
     '/super-admin/subscriptions/active': 'Suscripciones',
+    '/super-admin/subscriptions/rewards': 'Recompensas',
     '/super-admin/subscriptions/metrics': 'Métricas SaaS',
     '/super-admin/subscriptions/ai-topups': 'Recargas de IA',
     '/super-admin/fiscal': 'Fiscal Vendix',
@@ -399,6 +400,11 @@ export class SuperAdminLayoutComponent {
             label: 'Suscripciones',
             icon: 'circle',
             route: '/super-admin/subscriptions/active',
+          },
+          {
+            label: 'Recompensas',
+            icon: 'circle',
+            route: '/super-admin/subscriptions/rewards',
           },
           {
             label: 'Métricas SaaS',

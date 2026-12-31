@@ -213,6 +213,11 @@ export interface TenantSubscription {
   readonly auto_renew: boolean | null;
   readonly lock_reason: string | null;
   readonly plan: TenantSubscriptionPlan | null;
+  /** Plan con pago confirmado; sin él no hay recompensas (QUI-1531). */
+  readonly paid_plan_id?: number | null;
+  /** QUI-1531: plan superior dado como recompensa y hasta cuándo. */
+  readonly reward_plan?: { readonly id: number; readonly name: string } | null;
+  readonly reward_plan_until?: string | null;
 }
 
 /**
