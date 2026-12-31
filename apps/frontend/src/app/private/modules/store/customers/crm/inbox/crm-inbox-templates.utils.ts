@@ -1,4 +1,3 @@
-import type { SelectorOption } from '../../../../../../shared/components';
 import {
   WA_TEMPLATE_CATEGORY_LABEL,
   WA_TEMPLATE_LANGUAGES,
@@ -10,24 +9,35 @@ import { fold } from './crm-quick-replies.utils';
 /** Values typed for a template, by field key. */
 export type TemplateValues = Readonly<Record<string, string>>;
 
-const EXCERPT_LENGTH = 90;
+const EXCERPT_LENGTH = 160;
+
+/** What the list of templates shows of each one, next to its miniature. */
+export interface TemplateCard {
+  id: number;
+  name: string;
+  /** Category and language. */
+  detail: string;
+  excerpt: string;
+  design: WaTemplateDesign;
+}
 
 export function templateLanguageLabel(code: string): string {
   return WA_TEMPLATE_LANGUAGES.find((language) => language.code === code)?.label ?? code;
 }
 
 /** Name, category, language and an excerpt of the message. */
-export function templateOption(template: CrmInboxTemplate): SelectorOption {
+export function templateCard(template: CrmInboxTemplate): TemplateCard {
   const text = template.design.body.text
     .replace(/\{\{\s*\d+\s*\}\}/g, '…')
     .replace(/\s+/g, ' ')
     .trim();
-  const excerpt = text.length > EXCERPT_LENGTH ? `${text.slice(0, EXCERPT_LENGTH).trimEnd()}…` : text;
   const category = WA_TEMPLATE_CATEGORY_LABEL[template.category] ?? template.category;
   return {
-    value: template.id,
-    label: template.name,
-    detail: `${category} · ${templateLanguageLabel(template.language)}\n${excerpt}`,
+    id: template.id,
+    name: template.name,
+    detail: `${category} · ${templateLanguageLabel(template.language)}`,
+    excerpt: text.length > EXCERPT_LENGTH ? `${text.slice(0, EXCERPT_LENGTH).trimEnd()}…` : text,
+    design: template.design,
   };
 }
 

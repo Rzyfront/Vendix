@@ -1,6 +1,10 @@
+import { DOCUMENT } from '@angular/common';
 import {
   Component,
+  DestroyRef,
+  ElementRef,
   Injector,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -9,6 +13,7 @@ import {
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
@@ -18,7 +23,7 @@ import {
   IconComponent,
   InputComponent,
   ModalComponent,
-  SelectorComponent,
+  InputsearchComponent,
   SpinnerComponent,
 } from '../../../../../../../shared/components';
 import { canOpenModuleTab } from '../../../../../../../shared/components/module-tabs-shell/module-tab.model';
@@ -37,15 +42,16 @@ import {
   designWithValues,
   filterTemplates,
   templateInput,
+  templateCard,
   templateLanguageLabel,
-  templateOption,
 } from '../crm-inbox-templates.utils';
 import { formatColombiaDateTime } from '../../shared/crm.utils';
 
 /**
  * QUI-1337 · Template to send on WhatsApp: a searchable list of the approved
- * ones, a field per variable with the customer's data already filled, and the
- * message as the customer gets it. The language is the template's own.
+ * ones with their miniature, a field per variable with the customer's data
+ * already filled, and the message as the customer gets it. The language is the
+ * template's own. On a phone the list and the chosen one take turns.
  */
 @Component({
   selector: 'app-crm-template-picker-modal',
@@ -57,7 +63,7 @@ import { formatColombiaDateTime } from '../../shared/crm.utils';
     IconComponent,
     InputComponent,
     ModalComponent,
-    SelectorComponent,
+    InputsearchComponent,
     SpinnerComponent,
     WhatsappTemplatePreviewComponent,
   ],
@@ -67,11 +73,10 @@ import { formatColombiaDateTime } from '../../shared/crm.utils';
       (isOpenChange)="isOpen.set($event)"
       title="Enviar plantilla"
       subtitle="Elige una plantilla aprobada y revisa cómo le llega al cliente."
-      size="md"
+      size="lg"
       [fullScreenOnMobile]="true"
     >
-      <!-- min-h: the open list of the selector fits without scrolling the modal. -->
-      <div class="flex min-h-80 flex-col gap-4">
+      <div class="flex min-h-80 flex-col gap-4" data-testid="template-picker">
         @if (loading()) {
           <div class="flex justify-center py-8" data-testid="templates-loading">
             <app-spinner></app-spinner>
@@ -83,63 +88,127 @@ import { formatColombiaDateTime } from '../../shared/crm.utils';
           </div>
         } @else if (catalog(); as data) {
           @if (data.templates.length) {
-            <app-selector
-              label="Plantilla"
-              placeholder="Busca y elige una plantilla"
-              searchPlaceholder="Escribe parte del nombre o del mensaje"
-              [searchable]="true"
-              [remoteSearch]="true"
-              [options]="options()"
-              [value]="selectedId()"
-              [disabled]="sending()"
-              (searchChange)="query.set($event)"
-              (valueChange)="select($event)"
-            ></app-selector>
+            <div class="grid grid-cols-1 gap-4 md:h-[60vh] md:grid-cols-2 md:gap-6">
+              <section
+                class="min-h-0 min-w-0 flex-col gap-3 md:flex"
+                [class.flex]="listOnPhone()"
+                [class.hidden]="!listOnPhone()"
+                aria-label="Plantillas"
+                data-testid="template-list"
+              >
+                <app-inputsearch
+                  class="block shrink-0"
+                  placeholder="Escribe parte del nombre o del mensaje"
+                  ariaLabel="Buscar plantilla"
+                  [disabled]="sending()"
+                  (searchChange)="query.set($event)"
+                ></app-inputsearch>
+                <ul class="flex min-h-0 flex-col gap-2 p-1 md:flex-1 md:overflow-y-auto">
+                  @for (card of cards(); track card.id) {
+                    <li>
+                      <button
+                        type="button"
+                        class="flex w-full items-start gap-3 rounded-xl border p-2 text-left transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-60"
+                        [class]="
+                          card.id === selectedId()
+                            ? 'border-primary bg-primary/10'
+                            : 'border-border bg-surface hover:border-primary'
+                        "
+                        [attr.aria-pressed]="card.id === selectedId()"
+                        [disabled]="sending()"
+                        data-testid="template-option"
+                        (click)="choose(card.id)"
+                      >
+                        <app-wa-template-preview
+                          class="h-36 w-32 shrink-0 rounded-lg"
+                          [design]="card.design"
+                          [thumbnail]="true"
+                        ></app-wa-template-preview>
+                        <span class="flex min-w-0 flex-1 flex-col gap-1">
+                          <span class="text-sm font-semibold text-text-primary [overflow-wrap:anywhere]">{{ card.name }}</span>
+                          <span class="text-xs text-text-secondary">{{ card.detail }}</span>
+                          <span class="line-clamp-4 text-sm text-text-primary [overflow-wrap:anywhere]">{{ card.excerpt }}</span>
+                        </span>
+                      </button>
+                    </li>
+                  } @empty {
+                    <li class="py-6 text-center text-sm text-text-secondary" role="status" data-testid="templates-no-match">
+                      Ninguna plantilla coincide con la búsqueda.
+                    </li>
+                  }
+                </ul>
+              </section>
 
-            @if (selected(); as template) {
-              <p class="text-xs text-text-secondary" data-testid="template-language">
-                Idioma: {{ language() }}
-              </p>
-              @if (template.fields.length) {
-                <div class="flex flex-col gap-3" data-testid="template-fields">
-                  @for (field of template.fields; track field.key) {
-                    <app-input
-                      [label]="field.label"
-                      [placeholder]="field.example ? 'Ej.: ' + field.example : ''"
-                      [maxlength]="1024"
-                      [required]="true"
-                      [disabled]="sending()"
-                      [ngModel]="values()[field.key]"
-                      (ngModelChange)="setValue(field.key, $event)"
-                    ></app-input>
-                  }
-                  @if (!complete()) {
-                    <p class="text-xs text-text-secondary" data-testid="template-incomplete">
-                      Completa todos los datos para poder enviarla.
+              <section
+                #details
+                tabindex="-1"
+                class="min-h-0 min-w-0 flex-col gap-4 focus:outline-none md:flex md:overflow-y-auto md:p-1"
+                [class.flex]="!listOnPhone()"
+                [class.hidden]="listOnPhone()"
+                aria-label="Plantilla elegida"
+                data-testid="template-details"
+              >
+                @if (selected(); as template) {
+                  <div class="md:hidden" data-testid="template-back">
+                    <app-button variant="outline" size="sm" [disabled]="sending()" (clicked)="backToList()">
+                      <app-icon slot="icon" name="arrow-left" [size]="14"></app-icon>
+                      Elegir otra
+                    </app-button>
+                  </div>
+                  <div class="flex flex-col gap-1">
+                    <p class="text-base font-semibold text-text-primary [overflow-wrap:anywhere]" data-testid="template-name">
+                      {{ template.name }}
                     </p>
+                    <p class="text-xs text-text-secondary" data-testid="template-language">
+                      Idioma: {{ language() }}
+                    </p>
+                  </div>
+                  @if (template.fields.length) {
+                    <div class="flex flex-col gap-3" data-testid="template-fields">
+                      @for (field of template.fields; track field.key) {
+                        <app-input
+                          [label]="field.label"
+                          [placeholder]="field.example ? 'Ej.: ' + field.example : ''"
+                          [maxlength]="1024"
+                          [required]="true"
+                          [disabled]="sending()"
+                          [ngModel]="values()[field.key]"
+                          (ngModelChange)="setValue(field.key, $event)"
+                        ></app-input>
+                      }
+                      @if (!complete()) {
+                        <p class="text-xs text-text-secondary" data-testid="template-incomplete">
+                          Completa todos los datos para poder enviarla.
+                        </p>
+                      }
+                    </div>
                   }
-                </div>
-              }
-              @if (waitsUntil(); as until) {
-                <div
-                  class="flex items-start gap-2 rounded-xl border border-warning/25 bg-warning/10 p-3 text-sm text-text-primary"
-                  role="status"
-                  data-testid="template-advertising-wait"
-                >
-                  <app-icon name="calendar-clock" [size]="16" class="mt-0.5 shrink-0"></app-icon>
-                  <p>
-                    Es publicidad y ahora no se puede enviar. Si la envías, saldrá el
-                    <strong>{{ until }}</strong>, la siguiente hora permitida.
+                  @if (waitsUntil(); as until) {
+                    <div
+                      class="flex items-start gap-2 rounded-xl border border-warning/25 bg-warning/10 p-3 text-sm text-text-primary"
+                      role="status"
+                      data-testid="template-advertising-wait"
+                    >
+                      <app-icon name="calendar-clock" [size]="16" class="mt-0.5 shrink-0"></app-icon>
+                      <p>
+                        Es publicidad y ahora no se puede enviar. Si la envías, saldrá el
+                        <strong>{{ until }}</strong>, la siguiente hora permitida.
+                      </p>
+                    </div>
+                  }
+                  @if (preview(); as design) {
+                    <div class="flex flex-col gap-2">
+                      <span class="text-xs font-semibold text-text-primary">Así le llega al cliente</span>
+                      <app-wa-template-preview [design]="design"></app-wa-template-preview>
+                    </div>
+                  }
+                } @else {
+                  <p class="m-auto max-w-xs py-8 text-center text-sm text-text-secondary" data-testid="template-none-chosen">
+                    Elige una plantilla para ver cómo le llega al cliente.
                   </p>
-                </div>
-              }
-              @if (preview(); as design) {
-                <div class="flex flex-col gap-2">
-                  <span class="text-xs font-semibold text-text-primary">Así le llega al cliente</span>
-                  <app-wa-template-preview [design]="design"></app-wa-template-preview>
-                </div>
-              }
-            }
+                }
+              </section>
+            </div>
           } @else {
             <div
               class="flex flex-col gap-2 rounded-xl border border-warning/25 bg-warning/10 p-3 text-sm text-text-primary"
@@ -200,6 +269,11 @@ import { formatColombiaDateTime } from '../../shared/crm.utils';
 export class TemplatePickerModalComponent {
   private readonly inbox = inject(CrmInboxService);
   private readonly injector = inject(Injector);
+  private readonly document = inject(DOCUMENT);
+  private readonly modal = viewChild<ModalComponent, ElementRef<HTMLElement>>(ModalComponent, {
+    read: ElementRef,
+  });
+  private readonly details = viewChild<ElementRef<HTMLElement>>('details');
 
   readonly isOpen = model(false);
   readonly conversationId = input.required<number>();
@@ -213,11 +287,13 @@ export class TemplatePickerModalComponent {
   protected readonly query = signal('');
   protected readonly selectedId = signal<number | null>(null);
   protected readonly values = signal<TemplateValues>({});
+  /** Below `md` only one of the two fits: the list, or the chosen template. */
+  protected readonly listOnPhone = signal(true);
   /** Only the answer of the last opening counts. */
   private loadId = 0;
 
-  protected readonly options = computed(() =>
-    filterTemplates(this.catalog()?.templates ?? [], this.query()).map(templateOption),
+  protected readonly cards = computed(() =>
+    filterTemplates(this.catalog()?.templates ?? [], this.query()).map(templateCard),
   );
   protected readonly selected = computed(
     () => this.catalog()?.templates.find((template) => template.id === this.selectedId()) ?? null,
@@ -242,6 +318,15 @@ export class TemplatePickerModalComponent {
   });
 
   constructor() {
+    // The composer also lives inside the modal of the customer profile, whose
+    // `transform` would shrink this one to its box: it opens from the page.
+    let moved: HTMLElement | undefined;
+    effect(() => {
+      const modal = this.modal()?.nativeElement;
+      if (this.isOpen() && modal) moved = this.document.body.appendChild(modal);
+    });
+    inject(DestroyRef).onDestroy(() => moved?.remove());
+
     // Each opening starts clean, with the data of the current conversation.
     effect(() => {
       void this.conversationId();
@@ -268,6 +353,7 @@ export class TemplatePickerModalComponent {
     this.error.set(null);
     this.query.set('');
     this.select(null);
+    this.listOnPhone.set(true);
     this.loading.set(true);
     try {
       const catalog = await firstValueFrom(this.inbox.templates(this.conversationId()));
@@ -279,8 +365,38 @@ export class TemplatePickerModalComponent {
     }
   }
 
-  protected select(value: string | number | null): void {
-    this.selectedId.set(value === null ? null : Number(value));
+  /** Touching the chosen one again keeps what was typed. */
+  protected choose(id: number): void {
+    if (this.sending()) return;
+    if (id !== this.selectedId()) this.select(id);
+    this.listOnPhone.set(false);
+    afterNextRender(
+      () => {
+        const details = this.details()?.nativeElement;
+        if (!details) return;
+        details.scrollTop = 0;
+        // On a phone the touched card is hidden now: the focus follows the content.
+        if (this.chosenCard()?.getClientRects().length) return;
+        details.focus({ preventScroll: true });
+        details.scrollIntoView({ block: 'start' });
+      },
+      { injector: this.injector },
+    );
+  }
+
+  protected backToList(): void {
+    this.listOnPhone.set(true);
+    afterNextRender(() => this.chosenCard()?.focus(), { injector: this.injector });
+  }
+
+  private chosenCard(): HTMLElement | null | undefined {
+    return this.modal()?.nativeElement.querySelector<HTMLElement>(
+      '[data-testid="template-option"][aria-pressed="true"]',
+    );
+  }
+
+  private select(id: number | null): void {
+    this.selectedId.set(id);
     this.values.set(
       Object.fromEntries((this.selected()?.fields ?? []).map((field) => [field.key, field.value])),
     );

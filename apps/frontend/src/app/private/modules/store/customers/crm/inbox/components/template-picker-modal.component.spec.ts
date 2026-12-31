@@ -1,10 +1,12 @@
-import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { Component, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { NEVER, of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { MenuFilterService } from '../../../../../../../core/services/menu-filter.service';
+import { ModalComponent } from '../../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
+import { phoneLayout } from '../../../../../../../shared/testing/phone-layout';
 import { CrmInboxService } from '../crm-inbox.service';
 import { CrmInboxTemplate, CrmInboxTemplates, CrmTemplateInput } from '../crm-inbox.interface';
 import { TemplatePickerModalComponent } from './template-picker-modal.component';
@@ -38,14 +40,31 @@ const SIMPLE: CrmInboxTemplate = {
 };
 const CATALOG: CrmInboxTemplates = { connected: true, hidden_count: 0, templates: [PROMO, SIMPLE] };
 
+/** The profile of the customer opens the picker from inside its own modal. */
+@Component({
+  imports: [ModalComponent, TemplatePickerModalComponent],
+  template: `
+    <app-modal [isOpen]="true" title="Enviar WhatsApp" size="sm">
+      <app-crm-template-picker-modal [isOpen]="true" [conversationId]="5"></app-crm-template-picker-modal>
+    </app-modal>
+  `,
+})
+class ProfileHostComponent {}
+
 describe('TemplatePickerModalComponent (QUI-1337)', () => {
-  let fixture: ComponentFixture<TemplatePickerModalComponent>;
+  let fixture: ComponentFixture<unknown>;
   let inbox: jasmine.SpyObj<CrmInboxService>;
   let picked: CrmTemplateInput[];
-  const host = () => fixture.nativeElement as HTMLElement;
+  /** The window of the picker: it opens from the page, not from its component. */
+  const host = () =>
+    document.querySelector('[data-testid="template-picker"]')!.closest<HTMLElement>('[data-vendix-modal-wrapper]')!;
   const find = <T extends HTMLElement>(selector: string) => host().querySelector<T>(selector);
   const button = (text: string) =>
     Array.from(host().querySelectorAll('button')).find((b) => b.textContent?.includes(text))!;
+
+  const options = () => Array.from(host().querySelectorAll<HTMLButtonElement>('[data-testid="template-option"]'));
+  /** The message in full size, not the miniatures of the list. */
+  const message = () => find('[data-testid="template-details"] [data-testid="wa-preview-body"]');
 
   async function settle() {
     fixture.detectChanges();
@@ -55,7 +74,7 @@ describe('TemplatePickerModalComponent (QUI-1337)', () => {
     await fixture.whenStable();
   }
 
-  async function open(response: ReturnType<CrmInboxService['templates']>, canOpenTemplates = true) {
+  function configure(response: ReturnType<CrmInboxService['templates']>, canOpenTemplates = true) {
     inbox = jasmine.createSpyObj<CrmInboxService>('CrmInboxService', ['templates']);
     inbox.templates.and.returnValue(response);
     TestBed.configureTestingModule({
@@ -78,24 +97,27 @@ describe('TemplatePickerModalComponent (QUI-1337)', () => {
         },
       ],
     });
-    fixture = TestBed.createComponent(TemplatePickerModalComponent);
-    fixture.componentRef.setInput('conversationId', 5);
-    fixture.componentRef.setInput('isOpen', true);
+  }
+
+  async function open(response: ReturnType<CrmInboxService['templates']>, canOpenTemplates = true) {
+    configure(response, canOpenTemplates);
+    const picker = TestBed.createComponent(TemplatePickerModalComponent);
+    fixture = picker;
+    picker.componentRef.setInput('conversationId', 5);
+    picker.componentRef.setInput('isOpen', true);
     picked = [];
-    fixture.componentInstance.picked.subscribe((value) => picked.push(value));
+    picker.componentInstance.picked.subscribe((value) => picked.push(value));
     await settle();
   }
 
   async function search(text: string) {
-    if (!find('input[placeholder^="Escribe parte"]')) {
-      find<HTMLButtonElement>('app-selector button')!.click();
-      await settle();
-    }
     const box = find<HTMLInputElement>('input[placeholder^="Escribe parte"]')!;
     box.value = text;
     box.dispatchEvent(new Event('input'));
+    // The search box waits for a pause in the typing.
+    await new Promise((resolve) => setTimeout(resolve, 320));
     await settle();
-    return Array.from(host().querySelectorAll<HTMLButtonElement>('app-selector .py-1 button'));
+    return options();
   }
 
   it('busca por nombre o por texto sin acentos y muestra categoría, idioma y extracto', async () => {
@@ -111,6 +133,7 @@ describe('TemplatePickerModalComponent (QUI-1337)', () => {
 
     expect((await search('horario navidad')).length).toBe(1);
     expect((await search('zzz')).length).toBe(0);
+    expect(find('[data-testid="templates-no-match"]')!.textContent).toContain('Ninguna plantilla coincide');
   });
 
   it('toma el idioma de la plantilla, no deja enviar incompleta y previsualiza lo escrito', async () => {
@@ -121,7 +144,7 @@ describe('TemplatePickerModalComponent (QUI-1337)', () => {
     expect(find('[data-testid="template-language"]')!.textContent).toContain('Español (Colombia)');
     const inputs = Array.from(host().querySelectorAll<HTMLInputElement>('[data-testid="template-fields"] input'));
     expect(inputs.map((input) => input.value)).toEqual(['Ana', '']);
-    expect(find('[data-testid="wa-preview-body"]')!.textContent).toBe(
+    expect(message()!.textContent).toBe(
       'Hola Ana, conoce la facturación para {{2}} hoy.',
     );
     expect(button('Enviar plantilla').disabled).toBeTrue();
@@ -130,7 +153,7 @@ describe('TemplatePickerModalComponent (QUI-1337)', () => {
     inputs[1].value = ' restaurantes ';
     inputs[1].dispatchEvent(new Event('input'));
     await settle();
-    expect(find('[data-testid="wa-preview-body"]')!.textContent).toBe(
+    expect(message()!.textContent).toBe(
       'Hola Ana, conoce la facturación para restaurantes hoy.',
     );
     button('Enviar plantilla').click();
@@ -219,19 +242,78 @@ describe('TemplatePickerModalComponent (QUI-1337)', () => {
     inbox.templates.and.returnValue(of(CATALOG));
     button('Reintentar').click();
     await settle();
-    expect(find('app-selector')).not.toBeNull();
+    expect(options().length).toBe(2);
   });
 
-  it('en 390 px ni la lista ni la vista previa se salen de la ventana', async () => {
+  it('cada plantilla lleva su miniatura, fuera del teclado, y la elegida se ve completa', async () => {
     await open(of(CATALOG));
-    const content = find<HTMLElement>('.min-h-80')!;
-    // 390 px minus the padding of the full-screen modal.
-    content.style.width = '342px';
-    const options = await search('');
-    expect(content.scrollWidth).toBeLessThanOrEqual(342);
-    options[0].click();
+    expect(find('[data-testid="template-none-chosen"]')).not.toBeNull();
+    expect(message()).toBeNull();
+    const miniatures = options().map((option) => option.querySelector<HTMLElement>('app-wa-template-preview')!);
+    expect(miniatures.map((miniature) => miniature.hasAttribute('inert'))).toEqual([true, true]);
+    expect(miniatures[0].textContent).toContain('Hola María, conoce la facturación para tu negocio hoy.');
+
+    options()[1].click();
     await settle();
-    expect(find('[data-testid="wa-preview"]')).not.toBeNull();
-    expect(content.scrollWidth).toBeLessThanOrEqual(342);
+    expect(options().map((option) => option.getAttribute('aria-pressed'))).toEqual(['false', 'true']);
+    expect(find('[data-testid="template-name"]')!.textContent).toContain('horario_navidad');
+    expect(message()!.textContent).toBe('Abrimos hasta las 8.');
+    expect(message()!.closest('app-wa-template-preview')!.hasAttribute('inert')).toBeFalse();
+  });
+
+  it('volver a tocar la elegida conserva lo escrito', async () => {
+    await open(of(CATALOG));
+    options()[0].click();
+    await settle();
+    const input = host().querySelectorAll<HTMLInputElement>('[data-testid="template-fields"] input')[1];
+    input.value = 'restaurantes';
+    input.dispatchEvent(new Event('input'));
+    await settle();
+    options()[0].click();
+    await settle();
+    expect(message()!.textContent).toContain('para restaurantes hoy');
+  });
+
+  it('desde el modal del perfil cubre la pantalla, no el recuadro del perfil, y se retira con él', async () => {
+    configure(of(CATALOG));
+    fixture = TestBed.createComponent(ProfileHostComponent);
+    await settle();
+    const box = host().getBoundingClientRect();
+    expect(Math.round(box.width)).toBe(document.documentElement.clientWidth);
+    expect(Math.round(box.height)).toBe(document.documentElement.clientHeight);
+    expect(host().querySelector('[role="dialog"]')!.className).toContain('md:max-w-5xl');
+
+    fixture.destroy();
+    expect(document.querySelector('[data-testid="template-picker"]')).toBeNull();
+  });
+
+  it('en un teléfono de 390 px la lista y la elegida se turnan a pantalla completa', async () => {
+    await open(of(CATALOG));
+    const phone = (controls: string[]) => phoneLayout(host(), { root: '[role="dialog"]', width: 390, controls });
+    const list = '[data-testid="template-list"]';
+    const details = '[data-testid="template-details"]';
+    // The phone of the helper is 640 px high.
+    expect(await phone([list, details])).toEqual({ viewportWidth: 390, height: 640, clipped: [details] });
+    options()[0].click();
+    await settle();
+    expect((await phone([list])).clipped).toEqual([list]);
+    expect(find('[data-testid="template-details"]')!.classList).toContain('flex');
+
+    button('Elegir otra').click();
+    await settle();
+    expect((await phone([list, details])).clipped).toEqual([details]);
+    expect(options()[0].getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('en 390 px ni la lista ni la plantilla elegida se salen de la ventana', async () => {
+    await open(of(CATALOG));
+    const content = find('[data-testid="template-picker"]')!;
+    // 390 px minus the padding of the full-screen modal.
+    content.style.width = '366px';
+    expect(content.scrollWidth).toBeLessThanOrEqual(366);
+    options()[0].click();
+    await settle();
+    expect(message()).not.toBeNull();
+    expect(content.scrollWidth).toBeLessThanOrEqual(366);
   });
 });
