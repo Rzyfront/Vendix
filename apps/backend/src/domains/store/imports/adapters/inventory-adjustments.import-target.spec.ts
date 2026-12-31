@@ -1990,6 +1990,24 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
     });
   });
 
+  it('the items of one undo ask once who governs the store, and which import they are of (u6-12)', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const skus = [`UNO-${uid()}`, `DOS-${uid()}`];
+      const products = [await w.product({ sku: skus[0] }), await w.product({ sku: skus[1] })];
+      const { items } = await w.load('initial_stock', skus.map((sku) => ({ sku, quantity: 4, unit_cost: 10 })));
+      await h.tx.$executeRaw(Prisma.sql`UPDATE import_run_effects SET ref_status = 'pending' WHERE run_id = ${w.run.id} AND kind = 'accounting_entry'`);
+      const governs = jest.spyOn(w.target as any, 'storeIsGoverned');
+      const heads = jest.spyOn(h.tx, '$queryRaw');
+      expect((await w.revert(items)).map((outcome) => outcome.status)).toEqual(['reverted', 'reverted']);
+      expect(governs).toHaveBeenCalledTimes(1);
+      const asked = heads.mock.calls.filter(([sql]) => (sql as unknown as Prisma.Sql).strings?.join('?').includes('SELECT r."number", r."organization_id"'));
+      expect(asked).toHaveLength(1);
+      heads.mockRestore();
+      expect(await Promise.all(products.map(async (id) => num((await stockOf(w, id)).quantity_on_hand)))).toEqual([0, 0]);
+    });
+  });
+
   it('an item whose store does not own its run is not found (fails closed)', async () => {
     await withTwoStores(async (h) => {
       const b = await world(h, { store: h.b });

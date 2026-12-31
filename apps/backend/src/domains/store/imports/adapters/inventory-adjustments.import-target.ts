@@ -639,6 +639,12 @@ interface RevertApproval {
   waits: boolean;
 }
 
+/** What the undo of an item needs of its run. */
+interface RunHead {
+  number: number;
+  organization_id: number;
+}
+
 /** What `revertApprovals` needs of a request. */
 interface RevertGate {
   id: number;
@@ -2239,6 +2245,20 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     return this.governs();
   }
 
+  /** What one call of {@link revert} reads once, by its `tx`: it ends with it (u6-12). */
+  private readonly undoing = new WeakMap<object, { governed?: Promise<boolean>; heads: Map<string, Promise<RunHead | null>> }>();
+
+  /** {@link storeIsGoverned}, asked once for all the items of the same undo, like a page of the load. A failure is not remembered. */
+  private governedIn(db: object): Promise<boolean> {
+    const known = this.undoing.get(db);
+    if (!known) return this.storeIsGoverned();
+    known.governed ??= this.storeIsGoverned().catch((error: unknown) => {
+      known.governed = undefined;
+      throw error;
+    });
+    return known.governed;
+  }
+
   /** Whether a flow governs an adjustment of `amount` units, of any amount without it. */
   private governs(amount?: number): Promise<boolean> {
     return operationIsGoverned(
@@ -3406,13 +3426,26 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   // ── Undo (§9.3, §9.4) ──────────────────────────────────────────────────────
 
   /** Run number («Importación #N») of an item, store explicit. */
-  private async runNumber(db: Pick<Db, '$queryRaw'>, item: ImportRunItem): Promise<number> {
-    const found = await rows<{ number: number }>(
-      db,
-      importScopedSql`SELECT r."number" FROM "import_runs" r
+  /** Number and organization of the run of `item`: they never change, so an undo reads them once. */
+  private headOf(db: Pick<Db, '$queryRaw'>, item: ImportRunItem): Promise<RunHead | null> {
+    const read = async (): Promise<RunHead | null> => {
+      const found = await rows<{ number: number; organization_id: number }>(
+        db,
+        importScopedSql`SELECT r."number", r."organization_id" FROM "import_runs" r
         WHERE r."id" = ${item.run_id} AND ${tenantSql({ store_id: item.store_id }, 'r')}`,
-    );
-    return toNum(found[0]?.number ?? 0);
+      );
+      return found[0] ? { number: toNum(found[0].number), organization_id: toId(found[0].organization_id) } : null;
+    };
+    const heads = this.undoing.get(db)?.heads;
+    if (!heads) return read();
+    const key = `${item.store_id}:${item.run_id}`;
+    const known = heads.get(key) ?? read();
+    heads.set(key, known);
+    return known;
+  }
+
+  private async runNumber(db: Pick<Db, '$queryRaw'>, item: ImportRunItem): Promise<number> {
+    return (await this.headOf(db, item))?.number ?? 0;
   }
 
   private async effectsOf(db: Pick<Db, '$queryRaw'>, item: ImportRunItem): Promise<ImportRunEffect[]> {
@@ -3518,13 +3551,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   }
 
   private async organizationOf(db: Pick<Db, '$queryRaw'>, item: ImportRunItem): Promise<number> {
-    const found = await rows<{ organization_id: number }>(
-      db,
-      importScopedSql`SELECT r."organization_id" FROM "import_runs" r
-        WHERE r."id" = ${item.run_id} AND ${tenantSql({ store_id: item.store_id }, 'r')}`,
-    );
-    if (!found[0]) throw new Error(`Import run ${item.run_id} is not of store ${item.store_id}`);
-    return toId(found[0].organization_id);
+    const head = await this.headOf(db, item);
+    if (!head) throw new Error(`Import run ${item.run_id} is not of store ${item.store_id}`);
+    return head.organization_id;
   }
 
   /**
@@ -3536,7 +3565,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const { probed, effects, signals } = await this.activityBesidesGate(items, ctx);
     // Asked once, like the load: nothing to read item by item in a store
     // without flows. If it cannot be read, every item asks (fail closed).
-    const governed = probed.length > 0 && (await this.storeIsGoverned().catch(() => true));
+    const governed = probed.length > 0 && (await this.governedIn(ctx.tx).catch(() => true));
     if (!governed) return signals;
     const stays = new Set(signals.map((signal) => signal.item_id));
     const approval: LaterActivity[] = [];
@@ -3658,6 +3687,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const outcomes: RevertOutcome[] = [];
     // What no item changes (store, location, settings) is read once for all of them.
     const once = { ...ctx, tx: rememberFixedReads(ctx.tx) };
+    this.undoing.set(once.tx, { heads: new Map() });
     for (const item of items) outcomes.push(await this.revertItem(item, once));
     return outcomes;
   }
@@ -3802,7 +3832,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       }
     }
     // Gate (SP21): the compensation is not exempt.
-    const approval = await this.approvalOf(dto, tx, item.store_id);
+    const approval = await this.approvalOf(dto, tx, item.store_id, await this.governedIn(tx).catch(() => true));
     if (approval.state !== 'free' && approval.state !== 'approved') {
       return this.blocked(item, 'approval_required');
     }
