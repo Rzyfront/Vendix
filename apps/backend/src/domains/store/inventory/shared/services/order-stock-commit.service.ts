@@ -37,6 +37,7 @@ import { DELIVERED_STOCK_COST_EVENTS, deliveredStockCostOf } from '../helpers/de
 import { loadComboLeaves, type ComboLeaf } from '../helpers/combo-availability.helper';
 import {
   partiallyDispatchedLines,
+  withReturnedUnits,
   unitsToCommitAfterVoid,
   type PartlyOut,
 } from '../helpers/partially-dispatched-lines.helper';
@@ -1557,7 +1558,13 @@ export class OrderStockCommitService {
         select: LEFT_TO_DISPATCH_NOTE_SELECT,
       }),
     ]);
-    return linesLeftToDispatch(order?.order_items, notes, order?.delivery_type).length > 0;
+    return (
+      linesLeftToDispatch(
+        order?.order_items,
+        await withReturnedUnits(db, note.order_id, notes),
+        order?.delivery_type,
+      ).length > 0
+    );
   }
 
   /**

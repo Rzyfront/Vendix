@@ -1917,6 +1917,8 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
     mode?: 'live' | 'on_close';
   }) => {
     const prismaMock: any = {
+      refund_items: { findMany: jest.fn().mockResolvedValue([]) },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       orders: {
         findFirst: jest.fn().mockResolvedValue(

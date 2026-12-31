@@ -349,9 +349,192 @@ export async function unitsToCommitAfterVoid(
   return result;
 }
 
+interface NoteWithItems {
+  id: number;
+  status: string;
+  direction?: string | null;
+  dispatch_note_items?: ReadonlyArray<{
+    sales_order_item_id: number | null;
+    dispatched_quantity: unknown;
+  }> | null;
+}
+
+const isOut = (note: { status: string; direction?: string | null }) =>
+  (note.status === 'delivered' || note.status === 'invoiced') && note.direction !== 'inbound';
+
+/**
+ * Las remisiones vigentes de una orden con lo que volvió de cada una
+ * (`returned_quantity`): lo devuelto dejó de estar remitido, así que
+ * `dispatchedUnitsByLine` lo resta. Sin esto, devolver algo ya entregado y anular la
+ * remisión que llevaba el resto dejaba unidades que nadie podía volver a remitir.
+ */
+export async function withReturnedUnits<T extends NoteWithItems>(
+  db: any,
+  order_id: number,
+  notes: ReadonlyArray<T>,
+): Promise<T[]> {
+  const line_ids = [
+    ...new Set(
+      notes
+        .filter(isOut)
+        .flatMap((note) => note.dispatch_note_items ?? [])
+        .flatMap((item) => item.sales_order_item_id ?? []),
+    ),
+  ];
+  const back = await returnedUnitsByLine(db, order_id, line_ids);
+  if (back.size === 0) return [...notes];
+  return notes.map((note) => {
+    if (!isOut(note)) return note;
+    return {
+      ...note,
+      dispatch_note_items: (note.dispatch_note_items ?? []).map((item) => {
+        const left = back.get(item.sales_order_item_id ?? 0) ?? 0;
+        const returned_quantity = Math.min(left, Number(item.dispatched_quantity ?? 0));
+        if (returned_quantity <= 0) return item;
+        back.set(item.sales_order_item_id!, left - returned_quantity);
+        return { ...item, returned_quantity };
+      }),
+    };
+  });
+}
+
+/**
+ * Unidades de cada línea que salieron con una remisión todavía vigente y ya volvieron.
+ *
+ * Manda el inventario (`unitsBack`). Lo que no deja un movimiento que medir (combos,
+ * platos, productos sin inventario, «no se devuelve») se deduce de las fechas: primero
+ * se reembolsa lo que ninguna remisión llevaba y después lo ya entregado. Lo devuelto
+ * antes de que saliera una remisión vigente era de otra, ya anulada: no cuenta.
+ *
+ * `client`: transacción o servicio; del de tienda usa el cliente sin alcance, que es
+ * el que tiene `refund_items` (la orden ya viene comprobada).
+ */
+export async function returnedUnitsByLine(
+  client: any,
+  order_id: number,
+  line_ids: number[],
+): Promise<Map<number, number>> {
+  const result = new Map<number, number>();
+  if (line_ids.length === 0) return result;
+  const db = typeof client.withoutScope === 'function' ? client.withoutScope() : client;
+  const [refunds, cancels] = await Promise.all([
+    db.refund_items.findMany({
+      where: {
+        order_item_id: { in: line_ids },
+        refunds: { state: { in: [...REFUND_LEDGER_STATES] } },
+      },
+      select: {
+        order_item_id: true,
+        quantity: true,
+        inventory_action: true,
+        route_returned_quantity: true,
+        created_at: true,
+      },
+    }) as Promise<
+      Array<{
+        order_item_id: number;
+        quantity: number;
+        inventory_action: string | null;
+        route_returned_quantity: number | null;
+        created_at: Date | null;
+      }>
+    >,
+    deliveredCancels(db, order_id, line_ids),
+  ]);
+  const time = (date: Date | null | undefined) => date?.getTime() ?? 0;
+  const returns = [
+    ...refunds.map((row) => ({
+      line_id: row.order_item_id,
+      at: time(row.created_at),
+      action: row.inventory_action,
+      units: Number(row.quantity),
+      by_route: Number(row.route_returned_quantity ?? 0),
+    })),
+    ...cancels.map((row) => ({
+      line_id: row.order_item_id,
+      at: time(row.created_at),
+      action: 'cancel',
+      units: row.quantity,
+      by_route: 0,
+    })),
+  ].sort((a, b) => a.at - b.at);
+  if (returns.length === 0) return result;
+
+  const ids = [...new Set(returns.map((row) => row.line_id))];
+  const [notes, moves, lines]: [
+    NoteUnits[],
+    LineExit[],
+    Array<Parameters<typeof isUnmeasured>[0] & { id: number; quantity: unknown }>,
+  ] = await Promise.all([
+    notesOfLines(db, order_id, ids, ['draft', 'confirmed', 'delivered', 'invoiced', 'voided']),
+    db.inventory_transactions.findMany({
+      where: { order_items: { order_id } },
+      select: {
+        order_item_id: true,
+        product_id: true,
+        quantity_change: true,
+        notes: true,
+        transaction_date: true,
+      },
+    }),
+    db.order_items.findMany({
+      where: { id: { in: ids } },
+      select: {
+        id: true,
+        quantity: true,
+        skip_kds: true,
+        products: { select: { is_combo: true, product_type: true } },
+      },
+    }),
+  ]);
+  const measured_back = await unitsBack(db, order_id, ids, moves, notes);
+
+  for (const line of lines) {
+    const rows = returns.filter((row) => row.line_id === line.id);
+    const measured =
+      !isUnmeasured(line) &&
+      moves.some((move) => move.order_item_id === line.id && noteOf(move) != null);
+    const sum = (group: ReadonlyArray<NoteUnits>) =>
+      group.reduce((total, note) => total + carriedBy(line.id, note), 0);
+    /** Lo que se debía antes de cada devolución: una cancelación ya bajó la cantidad. */
+    let owed =
+      Number(line.quantity) +
+      rows.filter((row) => row.action === 'cancel').reduce((total, row) => total + row.units, 0);
+    let walked = 0;
+    let back = measured ? (measured_back.get(line.id) ?? 0) : 0;
+    /** Lo que cabe en las remisiones vigentes que ya habían salido. */
+    let live = 0;
+    for (const { at, action, units, by_route } of rows) {
+      const then = notes.filter(
+        (note) => time(note.created_at) <= at && !(note.voided_at && time(note.voided_at) <= at),
+      );
+      const delivered = then.filter(
+        (note) =>
+          note.status !== 'draft' && note.status !== 'confirmed' && time(note.delivered_at) <= at,
+      );
+      const free = Math.max(0, owed - (sum(then) - walked));
+      const by_hand = Math.min(
+        Math.max(0, units - by_route - free),
+        Math.max(0, sum(delivered) - walked),
+      );
+      walked += by_hand + by_route;
+      if (!measured) back += by_hand + by_route;
+      else if (action === 'no_return') back += by_hand;
+      owed -= units;
+      // La devolución en ruta se registra antes de cerrar la entrega.
+      const room = sum((by_route > 0 ? notes : delivered).filter(isOut));
+      live = Math.max(live, Math.min(live + units, room));
+    }
+    const units = Math.min(back, live);
+    if (units > 0) result.set(line.id, units);
+  }
+  return result;
+}
+
 type NoteUnits = Parameters<typeof dispatchedUnitsByLine>[0][number] & {
   id: number;
   status: string;
+  created_at?: Date | null;
   delivered_at: Date | null;
   voided_at?: Date | null;
 };
@@ -386,6 +569,7 @@ function notesOfLines(
     select: {
       id: true,
       status: true,
+      created_at: true,
       delivered_at: true,
       voided_at: true,
       dispatch_note_items: {
@@ -478,14 +662,7 @@ async function unitsBack(
   });
   // El reembolso de un combo o de un plato no dice cuánto había salido: primero cuenta
   // lo que sigue en la tienda, así que no se resta de lo que está afuera.
-  const unmeasured = new Set(
-    rows
-      .filter(
-        ({ products, skip_kds }) =>
-          products?.is_combo === true || (products?.product_type === 'prepared' && skip_kds !== true),
-      )
-      .map((row) => row.id),
-  );
+  const unmeasured = new Set(rows.filter(isUnmeasured).map((row) => row.id));
   const result = new Map<number, number>();
   for (const line_id of line_ids) {
     const own = moves.filter((move) => move.order_item_id === line_id);
@@ -529,6 +706,15 @@ async function unitsBack(
   }
   return result;
 }
+
+/** Un combo o un plato: su reembolso no mueve la línea, sino sus componentes o insumos. */
+const isUnmeasured = ({
+  products,
+  skip_kds,
+}: {
+  skip_kds: boolean | null;
+  products: { is_combo: boolean | null; product_type: string | null } | null;
+}) => products?.is_combo === true || (products?.product_type === 'prepared' && skip_kds !== true);
 
 interface DeliveredCancel {
   order_item_id: number;

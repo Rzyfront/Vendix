@@ -3,6 +3,7 @@ import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { dispatch_fulfillment_enum } from '@prisma/client';
 import { ORDER_DISPATCH_UPDATED_EVENT } from '../../orders/services/order-sse.service';
 import { isAnnexedReplacementNote } from '../utils/return-replacement.util';
+import { returnedUnitsByLine } from '../../inventory/shared/helpers/partially-dispatched-lines.helper';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 
 /**
@@ -147,6 +148,7 @@ export class DispatchFulfillmentListener {
         product_id: number | null;
         product_variant_id: number | null;
         qty: number | string;
+        status: string;
       }>
     >(
       `
@@ -154,7 +156,8 @@ export class DispatchFulfillmentListener {
         dni.sales_order_item_id,
         dni.product_id,
         dni.product_variant_id,
-        dni.dispatched_quantity::numeric AS qty
+        dni.dispatched_quantity::numeric AS qty,
+        dn.status::text AS status
       FROM dispatch_note_items dni
       JOIN dispatch_notes dn ON dn.id = dni.dispatch_note_id
       WHERE dn.order_id = $1
@@ -202,6 +205,21 @@ export class DispatchFulfillmentListener {
       } else {
         const k = idKey(it.product_id, it.product_variant_id);
         nullPool.set(k, (nullPool.get(k) ?? 0) + qty);
+      }
+    }
+
+    // Lo entregado que ya volvió no está remitido (misma regla que `withReturnedUnits`).
+    const delivered_ids = dispatchedItems
+      .filter((it) => it.status === 'delivered' || it.status === 'invoiced')
+      .flatMap((it) => (it.sales_order_item_id == null ? [] : Number(it.sales_order_item_id)));
+    if (delivered_ids.length > 0) {
+      const back = await returnedUnitsByLine(this.prisma, order_id, [
+        ...new Set(delivered_ids),
+      ]);
+      for (const [id, units] of back) {
+        const line = byItemId.get(id);
+        // Devuelta completa: no queda nada por remitir y sigue contando como remitida.
+        if (line && line.ordered_qty > 0) line.dispatched -= units;
       }
     }
 

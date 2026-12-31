@@ -22,6 +22,7 @@ import {
   type OrderNoteLoad,
   type OrderNotesComparison,
 } from '../dispatch-notes/utils/pending-order-lines.util';
+import { withReturnedUnits } from '../inventory/shared/helpers/partially-dispatched-lines.helper';
 import { DispatchRoutesService } from '../dispatch-routes/dispatch-routes.service';
 import {
   PRINT_FORMATS,
@@ -952,18 +953,17 @@ export class OrdersBulkService {
       if (rows) rows.push(note);
       else byOrder.set(note.order_id, [note]);
     }
-    return new Map(
-      orders.map(
-        (order) =>
-          [
-            order.id,
-            compareNotesWithOrder(
-              order.order_items,
-              byOrder.get(order.id) ?? [],
-            ),
-          ] as const,
-      ),
-    );
+    const result = new Map<number, OrderNotesComparison<T>>();
+    for (const order of orders) {
+      result.set(
+        order.id,
+        compareNotesWithOrder(
+          order.order_items,
+          await withReturnedUnits(this.prisma, order.id, byOrder.get(order.id) ?? []),
+        ),
+      );
+    }
+    return result;
   }
 
   /** `compareNotes` con lo que hay AHORA en la base, para guardar. */

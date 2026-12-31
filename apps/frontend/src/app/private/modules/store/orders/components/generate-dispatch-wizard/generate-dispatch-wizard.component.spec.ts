@@ -143,6 +143,15 @@ describe('GenerateDispatchWizardComponent — la orden se relee con la ventana a
     expect(wizard.quantities()).toEqual({ 7: 4 });
   });
 
+  it('lo entregado que ya volvió no cuenta como remitido', () => {
+    const sent = {
+      dispatch_note_items: [{ sales_order_item_id: 7, dispatched_quantity: 6, returned_quantity: 2 }],
+    } as DispatchNote;
+    const { wizard, show } = open(of([sent]));
+    show(1, [{ ...chair, quantity: 10, refunded_qty: 2 }]);
+    expect(wizard.quantities()).toEqual({ 7: 4 });
+  });
+
   it('salir mientras genera no deja la confirmada sin tiquete, y lo pide una sola vez', () => {
     for (const status of ['confirmed', 'draft']) {
       TestBed.resetTestingModule();

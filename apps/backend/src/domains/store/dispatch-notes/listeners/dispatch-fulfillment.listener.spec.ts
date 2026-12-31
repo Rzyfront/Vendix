@@ -68,6 +68,42 @@ describe('DispatchFulfillmentListener — reposición anexada a la orden origina
     });
   });
 
+  it('lo entregado que volvió deja de contar: con la otra anulada, falta por remitir', async () => {
+    const { listener, prisma, recompute } = build(false);
+    recompute.mockRestore();
+    // De 10: 6 entregadas, 2 devueltas, y anulada la remisión de las otras 4.
+    const note = {
+      id: 1, status: 'delivered', created_at: new Date(1), delivered_at: new Date(2), voided_at: null,
+      dispatch_note_items: [{ sales_order_item_id: 1, dispatched_quantity: 6 }],
+    };
+    const voided = {
+      id: 2, status: 'voided', created_at: new Date(3), delivered_at: null, voided_at: new Date(5),
+      dispatch_note_items: [{ sales_order_item_id: 1, dispatched_quantity: 4 }],
+    };
+    prisma.withoutScope = () => ({
+      refund_items: {
+        findMany: async () => [
+          { order_item_id: 1, quantity: 2, inventory_action: 'no_return', created_at: new Date(4) },
+        ],
+      },
+      order_events: { findMany: async () => [] },
+      inventory_transactions: { findMany: async () => [] },
+      order_items: { findMany: async () => [{ id: 1, quantity: 10, skip_kds: false, products: null }] },
+      dispatch_notes: { findMany: async () => [note, voided] },
+    });
+    prisma.$queryRawUnsafe
+      .mockResolvedValueOnce([
+        { order_item_id: 1, product_id: 5, product_variant_id: null, ordered_qty: 4 },
+      ])
+      .mockResolvedValueOnce([
+        { sales_order_item_id: 1, product_id: 5, product_variant_id: null, qty: 4, status: 'delivered' },
+      ]);
+    await listener.recomputeOrderFulfillment(7777, 100);
+    expect(prisma.orders.updateMany.mock.calls[0][0].data).toEqual({
+      dispatch_fulfillment: 'partial',
+    });
+  });
+
   it('ni lo reembolsado ni un ítem libre cuentan como pendientes de remitir', async () => {
     const { listener, prisma, recompute } = build(false);
     recompute.mockRestore();

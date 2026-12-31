@@ -43,7 +43,7 @@ import {
   returnedRefunds,
 } from '../shared/emptied-order.util';
 import { lockOrderLifecycle } from './order-lifecycle-lock.util';
-import { unitsNeverOut } from '../../inventory/shared/helpers/partially-dispatched-lines.helper';
+import { unitsNeverOut, withReturnedUnits } from '../../inventory/shared/helpers/partially-dispatched-lines.helper';
 import { restockAtSoldCost, restockLeafAtCost } from '../../inventory/shared/helpers/restock-at-sold-cost.helper';
 import {
   ORDER_ITEM_RESTOCK_COST_EVENT,
@@ -12271,7 +12271,11 @@ export class OrderFlowService {
       const shippedRank = RECONCILE_LADDER.indexOf('shipped');
       const hasUnitsLeft =
         currentRank <= shippedRank &&
-        linesLeftToDispatch(order.order_items, notes, order.delivery_type).length > 0;
+        linesLeftToDispatch(
+          order.order_items,
+          await withReturnedUnits(this.prisma, order_id, notes),
+          order.delivery_type,
+        ).length > 0;
       if (
         notes.length === 0 ||
         (options.note_voided && currentState === 'shipped' && hasUnitsLeft)

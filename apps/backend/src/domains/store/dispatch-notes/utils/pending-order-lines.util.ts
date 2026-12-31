@@ -23,12 +23,22 @@ export const keptUnits = (
   line: Pick<DispatchableOrderLine, 'quantity' | 'refunded_qty'>,
 ): number => Number(line.quantity ?? 0) - Number(line.refunded_qty ?? 0);
 
-/** Unidades de cada línea de la orden que ya llevan sus remisiones vigentes. */
+/** Lo que una línea de remisión sigue llevando: sin lo que ya volvió. */
+const carriedUnits = (item: {
+  dispatched_quantity: unknown;
+  returned_quantity?: number;
+}): number => Number(item.dispatched_quantity ?? 0) - (item.returned_quantity ?? 0);
+
+/**
+ * Unidades de cada línea de la orden que ya llevan sus remisiones vigentes. Para saber
+ * lo pendiente, las remisiones pasan antes por `withReturnedUnits`.
+ */
 export function dispatchedUnitsByLine(
   notes: ReadonlyArray<{
     dispatch_note_items?: ReadonlyArray<{
       sales_order_item_id: number | null;
       dispatched_quantity: unknown;
+      returned_quantity?: number;
     }> | null;
   }>,
 ): Map<number, number> {
@@ -38,8 +48,7 @@ export function dispatchedUnitsByLine(
       if (item.sales_order_item_id == null) continue;
       units.set(
         item.sales_order_item_id,
-        (units.get(item.sales_order_item_id) ?? 0) +
-          Number(item.dispatched_quantity ?? 0),
+        (units.get(item.sales_order_item_id) ?? 0) + carriedUnits(item),
       );
     }
   }
@@ -236,6 +245,8 @@ export interface OrderNoteLoad {
     product_id: number;
     product_variant_id: number | null;
     dispatched_quantity: unknown;
+    /** Lo que ya volvió (`withReturnedUnits`). */
+    returned_quantity?: number;
     product?: { name: string } | null;
   }>;
   /** Solo las de `openRouteStopWhere`: vacío = remisión suelta. */
@@ -340,7 +351,7 @@ function carriedProducts(
       .map((item) => ({
         note,
         item,
-        quantity: toUnits(item.dispatched_quantity),
+        quantity: carriedUnits(item),
         line:
           item.sales_order_item_id == null
             ? undefined

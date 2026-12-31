@@ -381,7 +381,10 @@ export class GenerateDispatchWizardComponent {
     for (const line of notes.flatMap((note) => note.dispatch_note_items ?? [])) {
       const id = line.sales_order_item_id;
       if (id == null) continue;
-      sent.set(id, (sent.get(id) ?? 0) + Number(line.dispatched_quantity));
+      sent.set(
+        id,
+        (sent.get(id) ?? 0) + Number(line.dispatched_quantity) - (line.returned_quantity ?? 0),
+      );
     }
     return sent;
   }

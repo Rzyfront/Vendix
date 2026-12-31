@@ -89,7 +89,12 @@ import {
   pendingOrderLines,
   unitsWithoutNote,
 } from './utils/pending-order-lines.util';
-import { partiallyDispatchedLines, type PartlyOut } from '../inventory/shared/helpers/partially-dispatched-lines.helper';
+import {
+  partiallyDispatchedLines,
+  returnedUnitsByLine,
+  withReturnedUnits,
+  type PartlyOut,
+} from '../inventory/shared/helpers/partially-dispatched-lines.helper';
 import { DispatchNoteFlowService } from './dispatch-note-flow/dispatch-note-flow.service';
 import { RouteNumberGenerator } from '../dispatch-routes/utils/route-number-generator';
 import { activeStopWhere } from '../dispatch-routes/utils/active-stop';
@@ -2500,6 +2505,9 @@ export class DispatchNotesService {
       const existingNotes = await this.prisma.dispatch_notes.findMany({
         where: { order_id, status: { not: 'voided' } },
         select: {
+          id: true,
+          status: true,
+          direction: true,
           dispatch_note_items: {
             select: {
               sales_order_item_id: true,
@@ -2510,7 +2518,9 @@ export class DispatchNotesService {
       });
       effective_items = pendingOrderLines(
         order.order_items,
-        dispatchedUnitsByLine(existingNotes),
+        dispatchedUnitsByLine(
+          await withReturnedUnits(this.prisma, order_id, existingNotes),
+        ),
       ).map(
         (line) =>
           ({
@@ -2952,7 +2962,8 @@ export class DispatchNotesService {
     });
     const [last] = notes;
     if (!last) return null;
-    if (pendingOrderLines(order.order_items, dispatchedUnitsByLine(notes)).length > 0) {
+    const current = await withReturnedUnits(this.prisma, order_id, notes);
+    if (pendingOrderLines(order.order_items, dispatchedUnitsByLine(current)).length > 0) {
       return null;
     }
     const waiting = notes.filter(
@@ -3058,10 +3069,13 @@ export class DispatchNotesService {
       undefined,
       tx,
     );
+    // Lo devuelto ya no está remitido: se puede volver a enviar lo que falta.
+    const back = await returnedUnitsByLine(tx, order.id, [...sent.keys()]);
     for (const line of order.order_items) {
       const units = requested.get(line.id);
       if (units === undefined || !(Number(line.quantity) > 0)) continue;
-      const pending = Math.max(0, keptUnits(line) - (sent.get(line.id)?.units ?? 0));
+      const sent_units = (sent.get(line.id)?.units ?? 0) - (back.get(line.id) ?? 0);
+      const pending = Math.max(0, keptUnits(line) - sent_units);
       if (units <= pending) continue;
       throw new VendixHttpException(
         ErrorCodes.DSP_VALIDATE_005,
@@ -4261,7 +4275,11 @@ export class DispatchNotesService {
         (note.status === 'draft' || note.status === 'confirmed') &&
         note.dispatch_route_stops.length === 0,
     );
-    const left = unitsWithoutNote(order.order_items, notes, order.delivery_type);
+    const left = unitsWithoutNote(
+      order.order_items,
+      await withReturnedUnits(this.prisma, order_id, notes),
+      order.delivery_type,
+    );
     if (notes.length > 0 && takeable.length === 0 && left.length === 0) {
       throw new VendixHttpException(
         ErrorCodes.DSP_ORDER_STATE_001,
@@ -4425,7 +4443,8 @@ export class DispatchNotesService {
       },
     });
 
-    return dispatch_notes;
+    // Con lo que ya volvió de cada una: las ventanas calculan ahí lo pendiente.
+    return withReturnedUnits(this.prisma, order_id, dispatch_notes);
   }
 
   async getPendingInvoicing(query: DispatchNoteQueryDto) {

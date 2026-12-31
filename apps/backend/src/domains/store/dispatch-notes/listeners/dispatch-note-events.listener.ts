@@ -47,7 +47,7 @@ import {
   type ReturnedLine,
   type ReturnedPart,
 } from '../../orders/shared/returned-parts.util';
-import { linesFreedByVoid } from '../../inventory/shared/helpers/partially-dispatched-lines.helper';
+import { linesFreedByVoid, withReturnedUnits } from '../../inventory/shared/helpers/partially-dispatched-lines.helper';
 import { runStockBatch, stockBatchOf } from '../../inventory/shared/helpers/stock-batch.helper';
 import {
   LEFT_TO_DISPATCH_LINE_SELECT,
@@ -664,8 +664,11 @@ export class DispatchNoteEventsListener {
       });
       allFulfilled =
         !order ||
-        linesLeftToDispatch(order.order_items, notes, order.delivery_type)
-          .length === 0;
+        linesLeftToDispatch(
+          order.order_items,
+          await withReturnedUnits(db, order_id, notes),
+          order.delivery_type,
+        ).length === 0;
     }
 
     let targetIds: number[];
