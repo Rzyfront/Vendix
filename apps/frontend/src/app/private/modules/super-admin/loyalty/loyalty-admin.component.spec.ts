@@ -68,7 +68,7 @@ describe('Súper administrador · tarjeta de fidelidad (QUI-1492)', () => {
     const fixture = await mount({ ...OFF, enabled: true });
     page = fixture.nativeElement as HTMLElement;
     const section = () => page.querySelector('[data-testid="loyalty-health"]')!.textContent!;
-    expect(section()).toContain('todavía sin sumar');
+    expect(section()).toContain('siguen sin revisar');
     expect(section()).toContain('coinciden con el historial de cada tarjeta');
     expect(section()).not.toContain('Google');
 

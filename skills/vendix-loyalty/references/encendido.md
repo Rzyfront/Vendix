@@ -37,7 +37,7 @@ Antes de llegar a todas, publica el artículo «Tarjeta de fidelidad» en el Cen
 
 En **Estado**, dentro de esa misma pantalla:
 
-- **Ventas sin sellos** en 0. Si se queda arriba, revisa que el worker esté corriendo; al volver, el barrido se pone al día.
+- **Ventas sin revisar** en 0. Si se queda arriba, revisa que el worker esté corriendo; al volver, el barrido se pone al día.
 - **Tarjetas que no cuadran** en 0. Si aparece una, no la corrijas a mano en la base: la suma del libro es la verdad.
 
 En la tienda, con el dueño:

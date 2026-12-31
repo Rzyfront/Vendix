@@ -243,11 +243,11 @@ export class LoyaltyAdminComponent {
     if (!health) return [];
     const rows: HealthRow[] = [
       {
-        label: 'Ventas sin sellos',
+        label: 'Ventas sin revisar',
         count: health.late_sales,
         alert: true,
-        fine: 'Las ventas pagadas ya sumaron.',
-        todo: 'Pagadas hace más de 10 minutos y todavía sin sumar.',
+        fine: 'Todas las ventas están revisadas.',
+        todo: 'Tuvieron un pago, una devolución o una verificación hace más de 10 minutos y sus sellos siguen sin revisar.',
       },
       {
         label: 'Tarjetas que no cuadran',
