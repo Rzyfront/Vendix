@@ -251,13 +251,16 @@ describe('Cuadre contra el sistema anterior (u6-13, §18.2, S26b)', () => {
     await paint();
     http.expectOne(`${BASE}/imports`).flush({
       data: [
-        { public_id: 'imp_a', number: 120, file_names: ['clientes.xlsx'], with: [121, 122], date: '28/12/2026', included: true },
-        { public_id: 'imp_b', number: 119, file_names: ['productos.xlsx'], with: [], date: '27/12/2026', included: false },
+        { public_id: 'imp_a', number: 120, file_names: ['clientes.xlsx'], with: [121, 122], date: '28/12/2026', state: 'Todavía no termina.', included: true },
+        { public_id: 'imp_b', number: 119, file_names: ['productos.xlsx'], with: [], date: '27/12/2026', state: null, included: false },
       ],
     });
     await paint();
     // A family is one box: its retries come and go with it.
     expect(text(dialog())).toContain('Incluye también #121, #122');
+    // One of the report without totals is on the list, marked: saving does not take it out unseen.
+    expect(Array.from(dialog().querySelectorAll('[data-testid="import-state"]')).map((node) => text(node))).toEqual(['Todavía no termina.']);
+    expect(dialog().querySelector<HTMLInputElement>('[data-import="imp_a"]')!.checked).toBeTrue();
     expect(text(dialog())).not.toContain('100 importaciones más recientes');
     dialog().querySelector<HTMLInputElement>('[data-import="imp_b"]')!.click();
     button('Guardar', dialog()).click();

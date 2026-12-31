@@ -81,6 +81,8 @@ export interface ReconciliationCandidate {
   with: number[];
   /** Already in the format of the store. */
   date: string;
+  /** Why its totals are not in the report; `null`, they are. */
+  state: string | null;
   included: boolean;
 }
 

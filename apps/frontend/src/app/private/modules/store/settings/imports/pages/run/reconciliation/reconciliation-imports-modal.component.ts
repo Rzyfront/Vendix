@@ -36,6 +36,9 @@ import { IMPORT_RECONCILIATION_COPY } from './reconciliation.copy';
                   <span class="min-w-0">
                     <span class="block font-semibold text-text-primary">{{ copy.importName(candidate.number) }} · {{ candidate.date }}</span>
                     <span class="block break-words text-text-secondary">{{ candidate.file_names.join(', ') }}</span>
+                    @if (candidate.state) {
+                      <span class="block break-words text-xs text-text-primary" data-testid="import-state">{{ candidate.state }}</span>
+                    }
                     @if (candidate.with.length > 0) {
                       <span class="block break-words text-xs text-text-secondary">{{ copy.groupWith(candidate.with) }}</span>
                     }
