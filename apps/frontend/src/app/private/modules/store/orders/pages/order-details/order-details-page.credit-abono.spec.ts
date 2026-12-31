@@ -189,6 +189,18 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     // Los dos ya salieron al aparecer pagada la orden: el reintento no los repite.
     self.saleTicket.attended.and.returnValue(true);
     expect(await retryAfter(0)).toEqual([]);
+
+    // Falló en esta orden y se pasó a otra, que confirmó otra caja: su ticket no se repite.
+    self.saleTicket.attended.and.returnValue(false);
+    calls.length = 0;
+    self.ordersService.flowConfirmPayment = () => apiError(0);
+    self.confirmPayment();
+    await new Promise((resolve) => setTimeout(resolve));
+    self.orderId = '6';
+    self.ordersService.flowConfirmPayment = () => of({ payment_confirmation_applied: false });
+    self.confirmPayment();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(calls).toEqual([]);
   });
 
   it('«Confirmar Pago» sin dinero nuevo no repite el ticket, ni el tiquete que salió con «Addi me la pagó»', async () => {

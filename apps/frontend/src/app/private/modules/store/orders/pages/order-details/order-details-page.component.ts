@@ -5014,7 +5014,7 @@ export class OrderDetailsPageComponent {
   }
 
   /** Falló «Confirmar pago» en esta pantalla: el reintento sí pide el ticket. */
-  private confirmFailedSince: number | null = null;
+  private confirmFailed: { orderId: string; since: number } | null = null;
 
   /** El abono en línea ya se resolvió: pide el ticket aunque se salga de la orden. */
   private abonoTicket(orderId: string | null) {
@@ -6088,8 +6088,9 @@ export class OrderDetailsPageComponent {
               // El ticket de venta sale primero; el de despacho, detrás.
               // Si otra caja ya lo había confirmado, ella imprimió los dos; tras un
               // error aquí, la fecha del pago dice si fue el intento perdido.
-              const lostSince = this.confirmFailedSince;
-              this.confirmFailedSince = null;
+              // Un fallo de otra orden vista antes aquí no cuenta.
+              const lostSince = this.confirmFailed?.orderId === id ? this.confirmFailed.since : null;
+              this.confirmFailed = null;
               if (confirmed?.payment_confirmation_applied === false) {
                 if (lostSince === null || this.saleTicket.attended(id)) return;
                 void this.saleTicket
@@ -6127,7 +6128,9 @@ export class OrderDetailsPageComponent {
             },
             error: (err) => {
               // Un rechazo no confirmó nada: si luego lo confirma otra caja, ella imprime.
-              if (mayHaveCharged(err)) this.confirmFailedSince ??= since;
+              if (mayHaveCharged(err) && this.confirmFailed?.orderId !== id) {
+                this.confirmFailed = { orderId: id, since };
+              }
               this.isProcessingAction.set(false);
               this.toastService.error(
                 err.message || 'Error al confirmar el pago',
