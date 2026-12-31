@@ -3320,6 +3320,13 @@ export class OrderFlowService {
     let paymentCompensated = false;
     // QUI-1488 — total y propina de una orden que ya espera una transferencia.
     let awaitedTotals: Prisma.ordersUncheckedUpdateManyInput | null = null;
+    const restoreAwaitedTotals = async (): Promise<void> => {
+      if (!awaitedTotals) return;
+      await this.prisma.orders.updateMany({
+        where: { id: orderId, state: 'processing' },
+        data: { ...awaitedTotals, updated_at: new Date() },
+      });
+    };
     try {
     let order = await this.getOrder(orderId);
     draftStoreId = order.store_id;
@@ -3898,6 +3905,14 @@ export class OrderFlowService {
         paymentCompensated = true;
         // El borrador lo reabre el catch externo (libera además sus reservas).
         if (preClaimState !== 'draft') {
+          // Antes del estado: solo se devuelve mientras la orden sigue tomada.
+          try {
+            await restoreAwaitedTotals();
+          } catch (totalsError) {
+            this.logger.error(
+              `[flow/pay coupon totals] order=${orderId}: ${(totalsError as Error)?.message ?? totalsError}`,
+            );
+          }
           await this.restorePreClaimState(orderId, preClaimState);
         }
         try {
@@ -4941,12 +4956,7 @@ export class OrderFlowService {
               draftReservations,
             );
           } else {
-            if (awaitedTotals) {
-              await this.prisma.orders.updateMany({
-                where: { id: orderId, state: 'processing' },
-                data: { ...awaitedTotals, updated_at: new Date() },
-              });
-            }
+            await restoreAwaitedTotals();
             await this.restorePreClaimState(orderId, preClaimState);
           }
         } catch (compensationError) {

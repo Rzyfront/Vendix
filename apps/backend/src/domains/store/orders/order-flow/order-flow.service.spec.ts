@@ -5408,6 +5408,41 @@ describe('OrderFlowService.payOrder — finish-falla restaura estado (1060 paso 
     },
   );
 
+  it('cupón agotado con propina y otra transferencia en espera: el total vuelve antes de reabrir la orden', async () => {
+    const { service, prismaMock } = buildService();
+    prismaMock.orders.findFirst.mockResolvedValue({ state: 'pending_payment', coupon_id: 5, store_id: 4 });
+    prismaMock.orders.update = jest.fn().mockResolvedValue({});
+    (service as any).settingsService = {
+      getSettings: jest.fn().mockResolvedValue({ pos: { tips: { enabled: true } } }),
+    };
+    // El cobro confirma en su sitio la transferencia que esperaba.
+    prismaMock.payments.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    prismaMock.payments.findFirst = jest.fn().mockResolvedValue({ ...CREATED_PAYMENT, id: 7 });
+    prismaMock.coupons.findFirst.mockResolvedValue({ id: 5, is_active: true, current_uses: 1, max_uses: 1 });
+    prismaMock.order_events = { findMany: jest.fn().mockResolvedValue([]) };
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue({
+      id: 1,
+      state: 'processing',
+      delivery_type: 'direct_delivery',
+      grand_total: 4000,
+      tip_amount: 0,
+      currency: 'COP',
+      store_id: 4,
+      payments: [{ id: 7, state: 'pending', amount: 4000, gateway_response: { metadata: { awaiting_bank: true } } }],
+      remaining_balance: 4000,
+    });
+
+    await expect(
+      service.payOrder(1, { ...DTO, tip_amount: 500, tip_type: 'fixed', tip_value: 500 }),
+    ).rejects.toMatchObject({ errorCode: 'ORD_EDIT_COUPON_COMMIT_001' });
+
+    const writes = prismaMock.orders.updateMany.mock.calls.map(([call]: any) => call.data);
+    const totals = writes.findIndex((data: any) => data.grand_total === 4000 && data.tip_amount === 0);
+    const reopened = writes.findIndex((data: any) => data.state === 'pending_payment');
+    expect(totals).toBeGreaterThanOrEqual(0);
+    expect(reopened).toBeGreaterThan(totals);
+  });
+
   it('finish OK: NO restaura (el claim es el único updateMany)', async () => {
     const { service, prismaMock } = buildService();
     jest
