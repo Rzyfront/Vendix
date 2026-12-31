@@ -153,7 +153,9 @@ const columnAt = (_: unknown, at: number): string => `Columna ${at + 1}`;
  * in its column of kinds. So a voucher is always data; an amount, or a word
  * that comes again right below, unless every word is a known header; and a
  * date, by what its column has below («31/01/2024» may head a column of sales).
- * In doubt it is data: the names as they came are in S3.
+ * An e-mail or an address is data too, and so is a code numbered like the ones
+ * below it («C001» over «C002»), or a name over names when no word of the row
+ * is of a header. In doubt it is data: the names as they came are in S3.
  */
 function isDataRow(names: readonly string[], below: readonly (readonly string[])[]): boolean {
   const written = names
@@ -164,17 +166,52 @@ function isDataRow(names: readonly string[], below: readonly (readonly string[])
   const everyKnown = all.length > 0 && known.length === all.length;
   const mostKnown = known.length > 0 && known.length * 2 >= all.length;
   const under = (at: number): string[] => below.map((row) => (row[at] ?? '').trim()).filter((value) => value !== '');
+  if (known.length === 0 && !all.some(({ name }) => startsAHeader(name)) && written.some(({ name, at }) => isNameOverNames(name, under(at)))) return true;
   return written.some(({ name, at, kind }) => {
-    if (kind === 'voucher') return true;
+    if (kind === 'voucher' || kind === 'contact') return true;
+    if (kind === 'street') return !mostKnown;
     if (kind === 'amount') return !everyKnown;
     const values = under(at);
-    if (kind === null) return !everyKnown && /\p{L}/u.test(name) && values.includes(name);
+    if (kind === null) {
+      if (!/\p{L}/u.test(name)) return false;
+      return values.includes(name) ? !everyKnown : isCodeOfTheRows(name, values, mostKnown, known.length === 0);
+    }
     const sameBelow = values.length > 0 && values.every((value) => valueKind(value) === kind);
     if (kind === 'month') return sameBelow && !everyKnown;
     return sameBelow || !(values.length ? mostKnown : everyKnown);
   });
 }
 const isKnownHeader = (name: string): boolean => headerSemantic(name) !== null || needsPermission([name]) !== '' || HEADER_WORDS.some((words) => has(name, words));
+
+/** Words a column starts with that {@link isKnownHeader} does not know: with one of them the row is not taken for names. */
+const HEADER_START =
+  /^ (codigo|cod|nombre|referencia|ref|marca|categoria|subcategoria|grupo|subgrupo|linea|sublinea|familia|unidad|bodega|centro|detalle|concepto|observacion(es)?|tipo|clase|estado|forma|medio|metodo|numero|num|no|nro|id|lista|precio|costo|cantidad|existencias?|stock|modelo|serie|serial|lote|color|talla|pais|departamento|usuario|plan|canal|motivo|origen|destino) /;
+/** The place alone names a column; «Zona Norte» and «Barrio Norte» are in a row. */
+const PLACE_ALONE = /^ (zona|barrio|sector|region|sede|sucursal|vereda|corregimiento|ruta) $/;
+const startsAHeader = (name: string): boolean => has(name, HEADER_START) || has(name, PLACE_ALONE);
+/** «Laura Gómez», «Ana de la Cruz», «LAURA GÓMEZ»: words written the way a name is. */
+const WRITTEN_LIKE_NAMES = [/^\p{Lu}[\p{Ll}']+(\s+(de|del|la|las|los|y))*(\s+\p{Lu}[\p{Ll}']+\.?){1,5}$/u, /^\p{Lu}{2,}(\s+\p{Lu}[\p{Lu}']*\.?){1,6}$/u];
+function isNameOverNames(name: string, values: readonly string[]): boolean {
+  return values.length > 0 && WRITTEN_LIKE_NAMES.some((like) => [name, ...values].every((text) => like.test(text.normalize('NFC'))));
+}
+
+/** «C001», «CL-1», «12A»: letters and figures in one short word. */
+const isCode = (text: string): boolean => /^[a-z\d]+([-_./#][a-z\d]+)*$/.test(text) && /[a-z]/.test(text) && /\d/.test(text) && text.replace(/[^a-z]/g, '').length <= 6;
+/**
+ * A code and not the name of a column: its letters come again below with other
+ * figures («C001» over «C002», «Socio 12» over «Socio 13»), or the column has
+ * codes. With nothing below, or zeros in front, only when no word of the row is
+ * a known header: «Q1» may be one.
+ */
+function isCodeOfTheRows(name: string, values: readonly string[], mostKnown: boolean, noneKnown: boolean): boolean {
+  const text = plainText(name).trim();
+  if (!/\d/.test(text)) return false;
+  const below = values.map((value) => plainText(value).trim());
+  const lettersOf = (written: string) => written.replace(/[^a-z]+/g, ' ').trim();
+  const sameLetters = below.some((value) => value !== text && /\d/.test(value) && lettersOf(value) === lettersOf(text));
+  if (!isCode(text)) return sameLetters && !mostKnown;
+  return sameLetters || (!mostKnown && below.some(isCode)) || (noneKnown && (!below.length || /^[a-z]+[-_./#]?0\d+$/.test(text)));
+}
 
 /** Out of a row of data, the words without which nobody would ask for the payroll permission. */
 function onlyWhatIsNeeded(names: readonly string[], needed: string): string[] {
@@ -197,9 +234,21 @@ const needsPermission = (headers: readonly string[]): string =>
   importArchivePayrollPermissions([{ target_key: null, deferred_kind: null, unsupported_kind: null, column_map: headers.map((header) => ({ header })) }])
     .sort()
     .join();
-/** What a row has and a column is not called: the number of a voucher, an amount or a figure, a date. «2024-02» and «2024» may head a column. */
-function valueKind(name: string): 'voucher' | 'amount' | 'date' | 'month' | null {
+const EMAIL_OR_SITE = /[^\s@]@[^\s@]+\.[a-z]{2,}|^(https?:\/\/|www\.)\S/;
+const STREET = '(calle|cll?|carrera|cra|kra|cr|kr|avenida|avda?|av|transversal|transv|tv|diagonal|diag|dg|circular|circunvalar|autopista|manzana|mz|kilometro|km)';
+/** «Calle 10 # 5-20», «Cra 5 No. 12-30», «Av. 3N 25-10»: a street and the number of the door. */
+const ADDRESS = new RegExp(`(^|[^a-z])${STREET}[.\\s]*\\d+\\s*[a-z]{0,4}(\\s+(bis|sur|norte|este|oeste))*[\\s,.]*(#|n[°o]?\\.?|num(ero)?|nro\\.?|-|casa|lote|lt)?[\\s.]*\\d+`);
+/** «Calle 5»: also what a column of streets could be called. */
+const STREET_ALONE = new RegExp(`^${STREET}[.\\s]*\\d+\\s*[a-z]{0,2}(?![a-z])`);
+/**
+ * What a row has and a column is not called: the number of a voucher, an
+ * amount or a figure, a date, how to reach somebody. «2024-02» and «2024» may
+ * head a column.
+ */
+function valueKind(name: string): 'voucher' | 'contact' | 'street' | 'amount' | 'date' | 'month' | null {
   const text = plainText(name).trim();
+  if (EMAIL_OR_SITE.test(text) || ADDRESS.test(text)) return 'contact';
+  if (STREET_ALONE.test(text)) return 'street';
   if (VOUCHER.test(text) || VOUCHER_IN_PARTS.test(text)) return 'voucher';
   if (/^(19|20)\d{2}(\D?\d{2})?$/.test(text)) return 'month';
   if (isDateLike(text)) return 'date';
@@ -365,6 +414,9 @@ function readsAsAName(number: string, places: ReadonlySet<string>): boolean {
   const loose = (from: number) => text.split(/[^a-z]+/).filter((word) => strange(word, from));
   if (MAY_BRING_A_NAME.test(text) && loose(2).some((word) => !JOINS_WORDS.test(word))) return true;
   const likeAName = new Set((number.normalize('NFC').match(/(?<!\p{L})\p{Lu}\p{Ll}{2,}(?!\p{L})/gu) ?? []).map(plainText));
+  // Of two letters, only by itself: in «FA01-10000234» they are of the prefix.
+  const short = (number.normalize('NFC').match(/(?<![\p{L}\d])\p{L}{2}(?![\p{L}\d])/gu) ?? []).filter((word) => strange(plainText(word), 2) && !JOINS_WORDS.test(plainText(word)));
+  if (figuresOf(text).some((figure) => short.some((word) => mayBeOfAShortName(word, figure)))) return true;
   if (figuresOf(text).some((figure) => loose(3).some((word) => mayBeTheirDocument(word, figure, likeAName.has(word))))) return true;
   const some = (words: Iterable<string>) => [...words].filter((word) => strange(plainText(word), 3)).length;
   if (some(text.replace(/^\D*\d+/, '').match(/(?<![a-z\d])[a-z]+(?![a-z\d])/g) ?? []) > 1) return true;
@@ -383,6 +435,9 @@ function mayBeTheirDocument(word: string, figure: string, likeAName: boolean): b
   if (figure.length === 7 && word.length > 3) return true;
   return !figure.startsWith('0') && (figure.length === 7 ? /[aeiouy]/.test(word) : likeAName || word.length > 4);
 }
+/** «Li 52123456», «JO-5212345», «Li 521234». «AB 52123456» can be said by nobody, and zeros in front are of a consecutive. */
+const mayBeOfAShortName = (word: string, figure: string): boolean =>
+  /[aeiouy]/.test(plainText(word)) && /^[1-9]\d{5,9}$/.test(figure) && (figure.length > 6 || /^\p{Lu}\p{Ll}$/u.test(word));
 /** «SOL-120», «EPM 123456»: one prefix and its number, which a company may take from its own name. */
 const PREFIX_AND_NUMBER = /^[a-z]+[\d\s./#_-]*\d$/;
 /** «Vendedor: Web», «Usuario: admin»: a channel or a job, nobody's name. */

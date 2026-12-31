@@ -638,6 +638,28 @@ describe('Índice de una fila archivada (u6-02)', () => {
     [['2024-01-31', 'Laura Gómez', 'Saldo inicial', '100'], []],
     [['Laura Gómez', 'Cliente frecuente', '100'], []],
     [['2024-01', 'Laura Gómez', 'Recibo'], [['2024-02', 'Ana Ruiz', 'Factura']]],
+    // A code numbered like the ones below it, with or without a known word in the row.
+    [['C001', 'Laura Gómez', 'Cali'], [['C002', 'Ana Ruiz', 'Bogotá']]],
+    [['CL-1', 'Laura Gómez', 'Cali'], [['CL-2', 'Ana Ruiz', 'Bogotá']]],
+    [['P-0001', 'Laura Gómez', 'Barrio Norte'], [['P-0002', 'Ana Ruiz', 'Barrio Sur']]],
+    [['12A', 'laura gómez', 'cali'], [['13B', 'ana ruiz', 'bogotá']]],
+    [['CL-1', 'laura gómez', 'cali'], [['PR-2', 'ana ruiz', 'bogotá']]],
+    [['Socio 12', 'laura gómez'], [['Socio 13', 'ana ruiz']]],
+    [['C001', 'Cliente Laura Gómez'], [['C002', 'Cliente Ana Ruiz']]],
+    [['C001', 'Laura Gómez', 'CC'], [['C002', 'Ana Ruiz', 'NIT']]],
+    [['C001', 'Laura Gómez', 'Cali'], []],
+    // How to reach somebody, also with nothing below or a known word next to it.
+    [['Laura Gómez', 'Calle 10 # 5-20', 'Bogotá'], [['Ana Ruiz', 'Carrera 7 # 12-30', 'Cali']]],
+    [['Laura Gómez', 'laura@x.co', 'Cra 5 # 12-30', 'Cali'], [['Ana Ruiz', 'ana@x.co', 'Cl 8 # 1-2', 'Pasto']]],
+    [['laura gómez', 'laura@x.co'], []],
+    [['Cliente Laura Gómez', 'laura@x.co'], []],
+    ...['Calle 10 # 5-20', 'CL 10 5 20', 'Cra. 5 No. 12-30', 'KR 7A # 12-30', 'Av. 3N 25-10', 'Carrera 15 Bis Sur # 4-10', 'Dg 40 N° 8-15', 'Mz 4 casa 5', 'Transversal 9 # 3 – 21', 'Calle 5'].map(
+      (address): [string[], string[][]] => [['laura gómez', 'medellín', address], [['ana ruiz', 'cali', 'sin dato']]],
+    ),
+    // Only words, written as names over names, with none of a header.
+    [['Laura Gómez', 'Cali'], [['Ana Ruiz', 'Bogotá'], ['Luis de la Paz', 'Pasto']]],
+    [['LAURA GÓMEZ', 'CALI'], [['ANA RUIZ', 'BOGOTÁ']]],
+    [['Laura Gómez', 'Zona Norte'], [['Ana Ruiz', 'Zona Sur']]],
   ])('la primera fila %j son datos: ningún pedazo queda en las columnas (u6-12)', (first, below) => {
     expect(maskArchiveColumns(first, below)).toEqual(first.map((_, at) => `Columna ${at + 1}`));
   });
@@ -651,10 +673,28 @@ describe('Índice de una fila archivada (u6-02)', () => {
       ['Factura', 'Nota rara', '31/01/2024'],
       // Every one is known, also when the report writes its header again.
       ['Factura', 'Cliente', 'Forma de pago', '30', '60', '90'],
+      ['Rubro', 'Q1', 'Q2'],
+      ['Zona', 'Precio 1', 'Dirección 1'],
     ]) {
       expect(maskArchiveColumns(headers, [['a', 'b', 'c']])).toEqual(headers);
     }
     expect(maskArchiveColumns(['Factura', 'Cliente', 'Total'], [['FV-1', 'Ana', '100'], ['Factura', 'Cliente', 'Total']])).toEqual(['Factura', 'Cliente', 'Total']);
+  });
+
+  it.each<[string[], string[][]]>([
+    [['Código', 'Nombre', 'Ciudad'], [['C001', 'Laura Gómez', 'Cali'], ['C002', 'Ana Ruiz', 'Pasto']]],
+    [['Producto', 'Precio 1', 'Precio 2'], [['Camisa', '1000', '2000']]],
+    [['Nombre', 'Dirección 1', 'Dirección 2'], [['Laura Gómez', 'Calle 10 # 5-20', 'Cra 7 # 1-2']]],
+    [['Rubro', 'Campo 1', 'Campo 2'], [['Aseo', 'C001', 'C002']]],
+    [['Producto', 'REF1', 'REF2'], [['Camisa', 'B22', 'C33']]],
+    [['Zona', 'Q1', 'Q2'], [['Norte', '100', '200']]],
+    [['Cliente', 'Correo', 'Calle 1'], [['Laura Gómez', 'laura@x.co', 'Norte']]],
+    [['Asesor Comercial', 'Punto Venta'], [['Laura Gómez', 'Sala Norte']]],
+    [['Nombre Comercial', 'Grupo Principal'], [['Laura Gómez', 'Aseo Hogar']]],
+    [['Barrio', 'Dueño Actual'], [['Granada', 'Laura Gómez']]],
+    [['Rubro', 'Encargado'], [['Aseo Hogar', 'Laura Gómez']]],
+  ])('el encabezado real %j se conserva encima de datos (u6-12)', (headers, below) => {
+    expect(maskArchiveColumns(headers, below)).toEqual(headers);
   });
 
   it('tapar un encabezado no hace perder los permisos de nómina (u6-12)', () => {
@@ -701,11 +741,12 @@ describe('Índice de una fila archivada (u6-02)', () => {
       'Cuenta por pagar Laura 12', 'Cuentas por cobrar Carolina 12', 'Cuenta por cobrar a Laura 12', 'Mercancia Laura 12', 'Remesa Carolina 12', 'Traslado entre bodegas Ana 12', 'Laura Terraza 5', 'Mesa Laura Terraza 5',
       'Ana 5212345', 'Luz 5212345', 'Laura 521234', 'ANA-1234567', '5212345 Ana', 'Ana 521234', 'Luz-521234',
       // Names of two letters.
-      'Cuenta por pagar Li 12', 'Cuenta por cobrar a Jo 12', 'Pagar a Li 12', 'Remesa Li 12', 'Li entre bodegas 12', 'Li-4 por cobrar', 'Li Wu-4 por cobrar'].map(
+      'Cuenta por pagar Li 12', 'Cuenta por cobrar a Jo 12', 'Pagar a Li 12', 'Remesa Li 12', 'Li entre bodegas 12', 'Li-4 por cobrar', 'Li Wu-4 por cobrar',
+      'Li 52123456', 'LI-52123456', '52123456 Jo', 'Li 5212345', 'Li 521234', 'Li 1012345678', 'Li 52.123.456'].map(
       (value): [string[], string[], null] => [['Factura', 'Total'], [value, '100'], null],
     ),
     [['Factura', 'Total'], ['SETP990000001', '100'], 'SETP990000001'],
-    ...['PAGO 100234', 'Cuenta por pagar 12', 'Cuenta por pagar al 12', 'Cuenta por pagar de la sede 12', 'Remesa a la bodega 12', 'Cuenta por pagar FV-12', 'TIQ-123456', 'CCF-1234567', 'PEPA-123456', 'TIQ-0001234'].map((value): [string[], string[], string] => [['Factura', 'Total'], [value, '100'], value]),
+    ...['PAGO 100234', 'Cuenta por pagar 12', 'Cuenta por pagar al 12', 'Cuenta por pagar de la sede 12', 'Remesa a la bodega 12', 'Cuenta por pagar FV-12', 'TIQ-123456', 'CCF-1234567', 'PEPA-123456', 'TIQ-0001234', 'FV-12345678', 'OC-52123456', 'BG-52123456', 'EA-00123456', 'FA01-10000234'].map((value): [string[], string[], string] => [['Factura', 'Total'], [value, '100'], value]),
   ])('%j = %j deja el número %j (u6-12)', (columns, cells, number) => {
     const indexer = new ImportArchiveIndexer(columns, [cells], false, { secret: 's', store_id: 4 });
     expect(indexer.read(cells).document_number).toBe(number);
