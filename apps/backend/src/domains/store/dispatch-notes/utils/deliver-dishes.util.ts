@@ -85,7 +85,7 @@ export async function deliverDishesInTx(
     throw new VendixHttpException(
       ErrorCodes.DSP_ORDER_CONCURRENT_001,
       input.from_draft
-        ? `«${cancelled.product_name}» se canceló en la orden. Edita el borrador o anúlalo.`
+        ? `«${cancelled.product_name}» se canceló en la orden. Anula el borrador y crea otra remisión.`
         : `Acaban de cancelar «${cancelled.product_name}». Actualiza la orden y vuelve a despachar.`,
     );
   }

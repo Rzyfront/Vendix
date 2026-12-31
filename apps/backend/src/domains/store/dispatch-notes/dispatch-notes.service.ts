@@ -239,7 +239,7 @@ export interface CreateFromOrderOptions {
   /**
    * Entrega también los platos que permita el ajuste de la tienda, solo si la
    * remisión nace confirmada: un borrador los entrega al confirmarse. Lo piden
-   * «Despachar» y el lote; repartidores y agentes esperan a que la cocina entregue.
+   * «Despachar», el lote y el asistente; al tomar un pedido se espera a la cocina.
    */
   deliver_dishes?: boolean;
   /** La remisión nace entregada, en la misma transacción. */
@@ -4074,7 +4074,10 @@ export class DispatchNotesService {
       );
     }
 
-    return this.prisma.dispatch_notes.delete({ where: { id } });
+    const removed = await this.prisma.dispatch_notes.delete({ where: { id } });
+    // Sin ese borrador puede que ya no falte nada por salir: la orden se pone al día.
+    await this.noteFlow?.shipOrderSentInFull(removed);
+    return removed;
   }
 
   async getStats() {

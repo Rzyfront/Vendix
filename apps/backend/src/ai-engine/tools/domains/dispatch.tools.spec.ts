@@ -1131,6 +1131,8 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
         expect.objectContaining({
           items: [expect.objectContaining({ order_item_id: 7 })],
         }),
+        // Confirmarla entrega los platos con la misma regla de «Despachar».
+        { deliver_dishes: true },
       );
       expect(answer.remision.dispatch_number).toBe('REM-0101');
       expect(answer.next_step).toMatch(/planilla/);

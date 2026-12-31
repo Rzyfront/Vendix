@@ -542,14 +542,13 @@ describe('Remisión en borrador (D5): la cocina cambia al confirmar', () => {
   it('eliminar el borrador pone la orden al día: puede que ya no falte nada', async () => {
     const removed = { id: 3, order_id: ORDER_ID, store_id: STORE_ID };
     const flow = { shipOrderSentInFull: jest.fn() };
-    const controller = new DispatchNotesController(
-      { remove: jest.fn(async () => removed) } as never,
-      flow as never,
-      {} as never,
-      {} as never,
-      { deleted: jest.fn() } as never,
-    );
-    await controller.remove(3);
+    // Vale también para el asistente, que llama al servicio sin pasar por el controlador.
+    const service = Object.assign(Object.create(DispatchNotesService.prototype), {
+      prisma: { dispatch_notes: { delete: jest.fn(async () => removed) } },
+      findOne: jest.fn(async () => ({ ...removed, status: 'draft' })),
+      noteFlow: flow,
+    }) as DispatchNotesService;
+    await service.remove(3);
     expect(flow.shipOrderSentInFull).toHaveBeenCalledWith(removed);
   });
 

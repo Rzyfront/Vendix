@@ -2109,6 +2109,8 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
               const created = await dispatchNotesService.createFromOrder(
                 orderId,
                 validated.dto,
+                // La misma regla del botón «Despachar» y del lote.
+                { deliver_dishes: true },
               );
               return JSON.stringify({
                 remision: compactNote(created),

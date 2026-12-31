@@ -2408,6 +2408,8 @@ export function createOrderWriteTools(
           const note: any = await dispatchNotesService.createFromOrder(
             plan.orderId,
             checkedDispatch.dto,
+            // La misma regla del botón «Despachar» y del lote.
+            { deliver_dishes: true },
           );
 
           return JSON.stringify({
