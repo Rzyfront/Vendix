@@ -539,7 +539,7 @@ describe('ServiceStationsService — ticket al liquidar el anticipo', () => {
         provideZonelessChangeDetection(),
         {
           provide: HttpClient,
-          useValue: { get: () => of({ data: { order_id: 9 } }), post: () => of({ data: { order_id: 9 } }) },
+          useValue: { get: () => of({ data: { order_id: 9 } }), post: () => of({ data: { order_id: 9, applied: '50000.00' } }) },
         },
         { provide: CurrencyFormatService, useValue: {} },
         { provide: SaleTicketAutoPrintService, useValue: { afterCharge: ticket } },

@@ -31,7 +31,7 @@ describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
         { provide: StreamTicketService, useValue: {} },
         { provide: VexiVoiceSafetyService, useValue: {} },
         { provide: VexiVoicePipelineService, useValue: {} },
-        { provide: PanelVoicePreferencesService, useValue: {} },
+        { provide: PanelVoicePreferencesService, useValue: { mode: () => 'auto' } },
       ],
     });
     http = TestBed.inject(HttpTestingController);
