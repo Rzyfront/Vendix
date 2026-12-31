@@ -380,8 +380,8 @@ test.describe.serial('Tarjeta de fidelidad', () => {
     expect(sale).toMatchObject({ total: 15000, discount: 5000 });
     expect(before - (await stock('QB-4-1'))).toBe(1);
     expect(await one('select status from loyalty_rewards where id=$1', [reward])).toBe('used');
-    const again = await call('owner', 'POST', `store/loyalty/rewards/${reward}/prepare`, {});
-    expect(again.status).toBeGreaterThanOrEqual(400);
+    const again = await call('owner', 'POST', `store/loyalty/rewards/${reward}/prepare`, { store_id: STORE });
+    expect(again.body.error_code).toBe('LOYALTY_REWARD_TAKEN');
 
     // El asiento sale después del cobro.
     const books = () =>
@@ -435,7 +435,7 @@ test.describe.serial('Tarjeta de fidelidad', () => {
     const stranger = await one(`select id from users where username='qb-cli2'`);
     const reward = await one(`select id from loyalty_rewards where account_id=$1 and status='available'`, [account]);
     expect(reward).toBeTruthy(); // volvió al anular la venta
-    const { coupon_code } = await api('owner', 'POST', `store/loyalty/rewards/${reward}/prepare`, {});
+    const { coupon_code } = await api('owner', 'POST', `store/loyalty/rewards/${reward}/prepare`, { store_id: STORE });
     const p = await product('QB-4-1');
     const res = await call('owner', 'POST', 'store/payments/pos', {
       items: [{ product_id: p.id, product_name: p.name, quantity: 1, unit_price: p.price, total_price: p.price, tax_rate: 0 }],
@@ -443,7 +443,7 @@ test.describe.serial('Tarjeta de fidelidad', () => {
       delivery_type: 'direct_delivery', store_payment_method_id: await cash(), amount_received: p.price,
       customer_id: stranger, coupon_code,
     });
-    expect(res.status, JSON.stringify(res.body).slice(0, 400)).toBeGreaterThanOrEqual(400);
+    expect(res.body.error_code, JSON.stringify(res.body).slice(0, 400)).toBe('LOYALTY_REWARD_OTHER_CUSTOMER');
     expect(await one('select status from loyalty_rewards where id=$1', [reward])).toBe('available');
     facts.push('4 · Un enlace cambiado no abre nada y el premio de Ana se rechaza en la venta de otro cliente.');
   });
