@@ -1,3 +1,4 @@
+import { ORDER_REFERENCE_SELECT, invoiceOrderReference } from '../../print-formats/lib/order-reference';
 import { Injectable, Logger } from '@nestjs/common';
 import { isEmail } from 'class-validator';
 import AdmZip = require('adm-zip');
@@ -276,6 +277,7 @@ export class InvoiceDeliveryService {
           },
         },
         invoice_items: true,
+        order: { select: ORDER_REFERENCE_SELECT },
       },
     });
 
@@ -364,6 +366,7 @@ export class InvoiceDeliveryService {
     const email_data: InvoiceEmailData = {
       invoice_number: invoice.invoice_number,
       invoice_type: invoice.invoice_type,
+      order_reference: invoiceOrderReference(invoice),
       customer_name,
       issuer_name: issuer?.legal_name ?? store_name,
       issue_date: this.formatDate(invoice.issue_date, tz),

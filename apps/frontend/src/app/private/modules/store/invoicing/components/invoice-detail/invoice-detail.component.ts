@@ -23,6 +23,7 @@ import {
   InvoiceTax,
   resolveInvoiceAiuTaxableBasis,
 } from '../../interfaces/invoice.interface';
+import { invoiceOrderReference } from '../../utils/invoice-order-reference.util';
 import { canEditContractInvoice } from '../../interfaces/invoice-contract-editability';
 import { InvoicingService } from '../../services/invoicing.service';
 import { DocumentPrintService } from '../../../../../../shared/services/print/document-print.service';
@@ -500,6 +501,12 @@ import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/temp
               <p class="text-[11px] uppercase tracking-wide text-text-secondary">Operación</p>
               <p class="text-sm font-medium text-text-primary">{{ operationTypeLabel() }}</p>
             </div>
+            @if (orderReference(); as order) {
+              <div class="col-span-2 rounded-lg border border-border px-3 py-2">
+                <p class="text-[11px] uppercase tracking-wide text-text-secondary">{{ order.label }}</p>
+                <p class="break-all text-sm font-medium text-text-primary">{{ order.code }}</p>
+              </div>
+            }
           </div>
 
           @if (exchangeDeclaration(); as fx) {
@@ -1698,6 +1705,9 @@ export class InvoiceDetailComponent {
   // que el snapshot dejó en null — que es el caso normal de una factura creada
   // desde el modal, donde el nombre no se teclea a mano.
   // ───────────────────────────────────────────────────────────────────────────
+
+  /** QUI-1536 — orden de origen; `null` en la facturación directa. */
+  readonly orderReference = computed(() => invoiceOrderReference(this.detail()));
 
   readonly acquirerName = computed(() => {
     const inv = this.detail();

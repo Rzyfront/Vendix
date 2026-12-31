@@ -583,6 +583,7 @@ src/domains/store/payroll/settlements/settlement-cases.spec.ts
 src/domains/store/payroll/settlements/settlement-flow.service.spec.ts
 src/domains/store/price-tiers/price-tiers.service.spec.ts
 src/domains/store/print-formats/lib/__tests__/kitchen-sheet.spec.ts
+src/domains/store/print-formats/lib/__tests__/order-reference.spec.ts
 src/domains/store/print-formats/lib/__tests__/roll-table-columns.spec.ts
 src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
 src/domains/store/print-formats/providers/__tests__/cash-session-close.provider.spec.ts
