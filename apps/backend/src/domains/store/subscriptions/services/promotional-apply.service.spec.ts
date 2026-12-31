@@ -52,6 +52,7 @@ describe('PromotionalApplyService', () => {
         update: jest.fn().mockResolvedValue({}),
       },
     };
+    prismaMock.$transaction = jest.fn(async (cb: any) => cb(prismaMock));
     resolverMock = { invalidate: jest.fn().mockResolvedValue(undefined) };
     eventEmitterMock = { emit: jest.fn() };
     redisMock = { del: jest.fn().mockResolvedValue(1) };
@@ -65,9 +66,10 @@ describe('PromotionalApplyService', () => {
     };
     stateServiceMock = {
       transition: jest.fn().mockResolvedValue({}),
-      ensureOperational: jest
-        .fn()
-        .mockResolvedValue({ finalState: 'active', path: ['active'] }),
+      ensureOperational: jest.fn(async (_storeId: number, _ctx: unknown, alsoWrite?: any) => {
+        await alsoWrite?.(prismaMock);
+        return { finalState: 'active', path: ['active'] };
+      }),
     };
 
     service = new PromotionalApplyService(
@@ -397,7 +399,7 @@ describe('PromotionalApplyService', () => {
       );
       expect(days).toBe(30);
       // The feature overlay itself is still applied.
-      expect(prismaMock.store_subscriptions.update).toHaveBeenCalled();
+      expect(h.row.promotional_plan_id).toBe(99);
     });
 
     it('the promo window is written by the seam, never by the overlay update', async () => {
@@ -405,8 +407,9 @@ describe('PromotionalApplyService', () => {
 
       await service.apply(10, 99);
 
-      const overlayData =
-        prismaMock.store_subscriptions.update.mock.calls[0][0].data;
+      const overlayData = h.tx.store_subscriptions.update.mock.calls
+        .map(([args]: any) => args.data)
+        .find((data: any) => data.promotional_plan_id);
       // No duplicated period/scheduling policy in this service any more.
       expect(overlayData.current_period_start).toBeUndefined();
       expect(overlayData.current_period_end).toBeUndefined();
@@ -434,7 +437,7 @@ describe('PromotionalApplyService', () => {
 
       await expect(service.apply(10, 99)).rejects.toBeDefined();
       // The overlay must NOT be written when the store is still degraded.
-      expect(prismaMock.store_subscriptions.update).not.toHaveBeenCalled();
+      expect(h.row.promotional_plan_id).toBeUndefined();
     });
   });
 
@@ -552,6 +555,28 @@ describe('PromotionalApplyService', () => {
         from_end: paid.toISOString(),
         to_end: later.toISOString(),
       });
+    });
+
+    it('is saved in the transaction that moves the period, or nothing is', async () => {
+      const h = withStoreInState('active');
+      Object.assign(h.row, { current_period_start: start, current_period_end: paid });
+      prismaMock.subscription_plans.findFirst = jest.fn(async () => promoPlan());
+      prismaMock.store_subscriptions.findUnique.mockResolvedValue(
+        subFixture({ current_period_start: start, current_period_end: paid }),
+      );
+      h.tx.store_subscriptions.findUnique = jest.fn(async () => ({ ...h.row }));
+      h.tx.subscription_invoices = { count: jest.fn(async () => 0) };
+      h.tx.subscription_events.create.mockRejectedValueOnce(new Error('cut'));
+
+      await expect(service.applyCoupon(10, 'HOLA', 3)).rejects.toThrow('cut');
+      expect(resolverMock.invalidate).not.toHaveBeenCalled();
+      expect(eventEmitterMock.emit).not.toHaveBeenCalled();
+
+      await service.applyCoupon(10, 'HOLA', 3);
+      const saved = h.events.filter((e) => e.type === 'promotional_applied');
+      expect(saved).toHaveLength(1);
+      expect(saved[0].payload.promo_plan_id).toBe(99);
+      expect(prismaMock.store_subscriptions.update).not.toHaveBeenCalled();
     });
 
     it.each([

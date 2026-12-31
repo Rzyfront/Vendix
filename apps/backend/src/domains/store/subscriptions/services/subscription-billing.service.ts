@@ -91,6 +91,8 @@ export class SubscriptionBillingService {
       changeKind?: subscription_change_kind_enum | null;
       invoicePreview?: InvoicePreview;
       skipPendingCredit?: boolean;
+      /** Renewal cron: bill only if the next charge is still due by then. */
+      dueBefore?: Date;
     } = {},
   ): Promise<subscription_invoices | null> {
     if (!Number.isInteger(storeSubscriptionId) || storeSubscriptionId <= 0) {
@@ -113,6 +115,17 @@ export class SubscriptionBillingService {
             partner_override: { include: { base_plan: true } },
           },
         });
+
+        // QUI-1531: days given after the cron made its list moved the charge.
+        if (
+          opts.dueBefore &&
+          !(sub.next_billing_at && sub.next_billing_at <= opts.dueBefore)
+        ) {
+          this.logger.log(
+            `INVOICE_SKIPPED_NOT_DUE sub=${sub.id} next=${sub.next_billing_at?.toISOString() ?? 'none'}`,
+          );
+          return null;
+        }
 
         // RNC-39: subscriptions in 'no_plan' have no plan_id. They MUST NOT
         // emit invoices — there is nothing to bill. Log and bail.

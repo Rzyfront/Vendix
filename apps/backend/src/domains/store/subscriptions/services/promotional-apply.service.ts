@@ -71,6 +71,8 @@ export interface CouponValidationResult {
 export interface CouponApplyOptions {
   /** Never shorten the period of an active store that already paid past the coupon. */
   keepPaidPeriod?: boolean;
+  /** Saved together with the coupon and its period, or not at all. */
+  record?: (tx: Prisma.TransactionClient) => Promise<void>;
 }
 
 @Injectable()
@@ -221,29 +223,32 @@ export class PromotionalApplyService {
       return;
     }
 
-    await this.apply(storeId, promoPlan.id, options);
-    const extension = await this.paidPeriodExtended(sub);
-
     const rules = (promoPlan.promo_rules ?? {}) as {
       duration_days?: number;
     };
 
-    await this.prisma.subscription_events.create({
-      data: {
-        store_subscription_id: sub.id,
-        type: 'promotional_applied',
-        from_state: null,
-        to_state: null,
-        payload: {
-          redemption_code: normalized,
-          promo_plan_id: promoPlan.id,
-          promo_plan_code: promoPlan.code,
-          duration_days: rules.duration_days ?? null,
-          overlay_features: this.coerceFeatures(promoPlan.ai_feature_flags),
-          redeemed_by_user_id: triggeredByUserId,
-          ...extension,
-        } as unknown as Prisma.InputJsonValue,
-        triggered_by_user_id: triggeredByUserId,
+    await this.apply(storeId, promoPlan.id, {
+      ...options,
+      record: async (tx) => {
+        const extension = await this.paidPeriodExtended(tx, sub);
+        await tx.subscription_events.create({
+          data: {
+            store_subscription_id: sub.id,
+            type: 'promotional_applied',
+            from_state: null,
+            to_state: null,
+            payload: {
+              redemption_code: normalized,
+              promo_plan_id: promoPlan.id,
+              promo_plan_code: promoPlan.code,
+              duration_days: rules.duration_days ?? null,
+              overlay_features: this.coerceFeatures(promoPlan.ai_feature_flags),
+              redeemed_by_user_id: triggeredByUserId,
+              ...extension,
+            } as unknown as Prisma.InputJsonValue,
+            triggered_by_user_id: triggeredByUserId,
+          },
+        });
       },
     });
   }
@@ -288,22 +293,25 @@ export class PromotionalApplyService {
    * QUI-1531 — writes down what an active store had before the coupon moved the
    * end of its period: the days of the coupon are not money when it upgrades.
    */
-  private async paidPeriodExtended(before: {
-    id: number;
-    state: store_subscription_state_enum;
-    current_period_start: Date | null;
-    current_period_end: Date | null;
-  }): Promise<object> {
+  private async paidPeriodExtended(
+    tx: Prisma.TransactionClient,
+    before: {
+      id: number;
+      state: store_subscription_state_enum;
+      current_period_start: Date | null;
+      current_period_end: Date | null;
+    },
+  ): Promise<object> {
     const end = before.current_period_end;
     if (before.state !== 'active' || !end) return {};
-    const after = await this.prisma.store_subscriptions.findUnique({
+    const after = await tx.store_subscriptions.findUnique({
       where: { id: before.id },
       select: { current_period_end: true },
     });
     const until = after?.current_period_end;
     if (!until || until.getTime() <= end.getTime()) return {};
     // Paying an open invoice may keep these dates: then those days are paid.
-    const open = await this.prisma.subscription_invoices.count({
+    const open = await tx.subscription_invoices.count({
       where: {
         store_subscription_id: before.id,
         state: { in: ['issued', 'overdue'] },
@@ -406,10 +414,9 @@ export class PromotionalApplyService {
     // guard re-reads the row and throws if the store did not end up
     // operational, so a 200 from here now means what it says.
     //
-    // Runs FIRST, in the seam's own Serializable transaction. If the overlay
-    // write below fails, a retry is NOT short-circuited by applyCoupon()'s
-    // `promotional_plan_id` idempotency guard: the state is already `active`
-    // and the overlay write simply re-runs.
+    // Runs in the seam's own Serializable transaction, and `write` (overlay +
+    // record) runs in it too: if anything fails nothing is saved, and a retry
+    // starts from the period the store really had (QUI-1531).
     //
     // `periodEnd` is passed as the promo window base. The seam owns the whole
     // scheduling cleanup from here on — `scheduled_cancel_at`, `auto_renew`,
@@ -426,29 +433,38 @@ export class PromotionalApplyService {
       currentState === 'active' &&
       !!sub.current_period_end &&
       sub.current_period_end.getTime() > periodEnd.getTime();
-    if (!paidPastCoupon) {
-      await this.stateService.ensureOperational(storeId, {
-        reason: 'promotional_coupon_reactivation',
-        periodEnd,
-        payload: {
-          promo_plan_id: effectivePromoPlan.id,
-          previous_state: currentState,
-          duration_days: durationDays,
-          current_period_end: periodEnd.toISOString(),
+    const write = async (tx: Prisma.TransactionClient) => {
+      await tx.store_subscriptions.update({
+        where: { id: sub.id },
+        data: {
+          promotional_plan_id: effectivePromoPlan.id,
+          promotional_applied_at: now,
+          resolved_features:
+            resolvedFeatures as unknown as Prisma.InputJsonValue,
+          resolved_at: now,
+          updated_at: now,
         },
       });
+      await options.record?.(tx);
+    };
+    if (paidPastCoupon) {
+      await this.prisma.$transaction(write);
+    } else {
+      await this.stateService.ensureOperational(
+        storeId,
+        {
+          reason: 'promotional_coupon_reactivation',
+          periodEnd,
+          payload: {
+            promo_plan_id: effectivePromoPlan.id,
+            previous_state: currentState,
+            duration_days: durationDays,
+            current_period_end: periodEnd.toISOString(),
+          },
+        },
+        write,
+      );
     }
-
-    await this.prisma.store_subscriptions.update({
-      where: { id: sub.id },
-      data: {
-        promotional_plan_id: effectivePromoPlan.id,
-        promotional_applied_at: now,
-        resolved_features: resolvedFeatures as unknown as Prisma.InputJsonValue,
-        resolved_at: now,
-        updated_at: now,
-      },
-    });
 
     // Invalidate AFTER the state transition + overlay write so the next
     // resolve reflects both the new state and the overlay features.

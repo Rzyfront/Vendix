@@ -515,17 +515,29 @@ export class SubscriptionStateService {
    * holding a `FOR UPDATE` row lock for the whole path, so a competing
    * webhook/cron writer either waits or finds the store already operational
    * and no-ops.
+   *
+   * `alsoWrite` runs in that same transaction once the store is operational:
+   * what the caller records and the new period are saved together or not at all.
    */
   async ensureOperational(
     storeId: number,
     ctx: EnsureOperationalContext,
+    alsoWrite?: (tx: Prisma.TransactionClient) => Promise<void>,
   ): Promise<EnsureOperationalResult> {
     if (!Number.isInteger(storeId) || storeId <= 0) {
       throw new VendixHttpException(ErrorCodes.SUBSCRIPTION_INTERNAL_ERROR);
     }
 
     const result = await this.prisma.$transaction(
-      async (tx: any) => this.ensureOperationalInTxInternal(tx, storeId, ctx),
+      async (tx: any) => {
+        const outcome = await this.ensureOperationalInTxInternal(
+          tx,
+          storeId,
+          ctx,
+        );
+        await alsoWrite?.(tx);
+        return outcome;
+      },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
 

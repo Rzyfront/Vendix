@@ -114,7 +114,9 @@ describe('SubscriptionRenewalBillingJob', () => {
 
     await job.handleRenewalBilling();
 
-    expect(billing.issueInvoice).toHaveBeenCalledWith(subRow.id);
+    expect(billing.issueInvoice).toHaveBeenCalledWith(subRow.id, {
+      dueBefore: expect.any(Date),
+    });
     expect(payment.chargeInvoice).toHaveBeenCalledWith(invoice.id);
     expect(retryQueue.add).not.toHaveBeenCalled();
   });
@@ -247,7 +249,9 @@ describe('SubscriptionRenewalBillingJob', () => {
 
     // La factura sí se emite: es la vía del cliente para pagar a mano y lo que el
     // tablero de mora suma como deuda.
-    expect(billing.issueInvoice).toHaveBeenCalledWith(subRow.id);
+    expect(billing.issueInvoice).toHaveBeenCalledWith(subRow.id, {
+      dueBefore: expect.any(Date),
+    });
     // Pero no se golpea la pasarela ni se abre la escalera de reintentos.
     expect(payment.chargeInvoice).not.toHaveBeenCalled();
     expect(retryQueue.add).not.toHaveBeenCalled();

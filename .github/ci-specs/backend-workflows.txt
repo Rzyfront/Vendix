@@ -651,6 +651,7 @@ src/domains/store/subscriptions/services/ai-topup-plan-advice.service.spec.ts
 src/domains/store/subscriptions/services/ai-topup.service.spec.ts
 src/domains/store/subscriptions/services/promotional-apply.service.spec.ts
 src/domains/store/subscriptions/services/subscription-billing-profile.service.spec.ts
+src/domains/store/subscriptions/services/subscription-billing.service.spec.ts
 src/domains/store/subscriptions/services/subscription-proration.service.spec.ts
 src/domains/store/subscriptions/services/subscription-resolver.service.spec.ts
 src/domains/store/subscriptions/types/ai-pool-rates.spec.ts
@@ -793,6 +794,7 @@ src/domains/superadmin/subscriptions/services/ai-pool-rates-admin.service.spec.t
 src/domains/superadmin/subscriptions/services/plans.service.spec.ts
 src/domains/superadmin/subscriptions/services/store-plan-activation-catalog.service.spec.ts
 src/domains/superadmin/support/support.service.stats.spec.ts
+src/domains/superadmin/tenant-config/tenant-directory.subscription.spec.ts
 src/domains/superadmin/workflows-ops/workflows-ops-alerts.service.spec.ts
 src/domains/superadmin/workflows-ops/workflows-ops-metrics.service.spec.ts
 src/domains/superadmin/workflows-ops/workflows-ops.controller.spec.ts
@@ -805,4 +807,5 @@ src/jobs/booking-proximity.job.spec.ts
 src/jobs/booking-reminders.job.spec.ts
 src/jobs/membership-aforo.job.spec.ts
 src/jobs/payment-timeout-cleanup.job.spec.ts
+src/jobs/subscription-renewal-billing.job.spec.ts
 src/prisma/services/store-prisma.workflows.spec.ts

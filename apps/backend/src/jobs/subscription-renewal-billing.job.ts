@@ -175,10 +175,12 @@ export class SubscriptionRenewalBillingJob {
             continue;
           }
 
-          const invoice = await this.billingService.issueInvoice(sub.id);
+          const invoice = await this.billingService.issueInvoice(sub.id, {
+            dueBefore: tomorrow,
+          });
 
           if (!invoice) {
-            // Free-plan / zero-price skip — no charge needed.
+            // Free-plan / zero-price skip, or no longer due — no charge needed.
             this.logger.log(
               `Subscription ${sub.id}: no invoice issued (zero-price or skipped)`,
             );

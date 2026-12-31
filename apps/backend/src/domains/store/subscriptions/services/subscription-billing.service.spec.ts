@@ -125,6 +125,33 @@ describe('SubscriptionBillingService', () => {
   });
 
   describe('issueInvoice', () => {
+    describe('dueBefore: el cron cobra solo lo que todavía toca (QUI-1531)', () => {
+      const cutoff = new Date('2026-05-02T02:00:00Z');
+      const issue = async (next_billing_at: Date | null, opts = {}) => {
+        prismaMock.$queryRaw.mockResolvedValue([{ id: 1 }]);
+        prismaMock.store_subscriptions.findUniqueOrThrow = jest
+          .fn()
+          .mockResolvedValue(subFixture({ next_billing_at }));
+        prismaMock.subscription_invoices.create.mockImplementation(
+          async ({ data }: any) => ({ id: 9, ...data }),
+        );
+        return service.issueInvoice(1, opts);
+      };
+
+      it('no factura si le dieron días después de armar la lista', async () => {
+        const moved = new Date('2026-05-16T00:00:00Z');
+        expect(await issue(moved, { dueBefore: cutoff })).toBeNull();
+        expect(prismaMock.subscription_invoices.create).not.toHaveBeenCalled();
+        expect(prismaMock.store_subscriptions.update).not.toHaveBeenCalled();
+      });
+
+      it('factura si el cobro sigue tocando, y sin la opción no mira la fecha', async () => {
+        const due = new Date('2026-05-01T00:00:00Z');
+        expect(await issue(due, { dueBefore: cutoff })).toMatchObject({ id: 9 });
+        expect(await issue(new Date('2027-01-01T00:00:00Z'))).toMatchObject({ id: 9 });
+      });
+    });
+
     it('free plan (base_price=0, no partner) → skips invoice, advances period', async () => {
       prismaMock.$queryRaw.mockResolvedValue([{ id: 1 }]);
       prismaMock.store_subscriptions.findUniqueOrThrow = jest
