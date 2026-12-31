@@ -483,8 +483,12 @@ export class RentalPrepayService {
     const transactionId = `SVC-RENTAL-IP-${bookingId}-${dto.request_id ?? randomUUID().slice(0, 8)}`;
     const block = await this.summary(bookingId);
     // A retry of the same dialog (same key) answers with what is already registered, never pays twice.
-    if (dto.request_id && (await this.prisma.payments.findFirst({ where: { transaction_id: transactionId }, select: { id: true } }))) {
-      return this.inPersonState(block);
+    if (dto.request_id) {
+      const registered = await this.prisma.payments.findFirst({
+        where: { transaction_id: transactionId },
+        select: { id: true, order_id: true },
+      });
+      if (registered) return this.inPersonState(block, registered.order_id);
     }
     if (!PAYABLE_STATUSES.includes(booking.status)) throw new VendixHttpException(ErrorCodes.RENTAL_PREPAY_004);
     const remainingCents = block ? toCents(block.remaining) : 0;
@@ -582,25 +586,35 @@ export class RentalPrepayService {
     });
     for (const linkId of linkIds) await this.deactivateWompiLink(linkId);
     // The same key won the race in another request: answer with the registered state.
-    if (result.duplicate && dto.request_id) return this.inPersonState(await this.summary(bookingId));
+    if (result.duplicate && dto.request_id) return this.inPersonState(await this.summary(bookingId), booking.order_id);
     if (!result.registered) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_015);
     const after = await this.summary(bookingId);
-    // `order_id`: con él la pantalla que aprobó el cobro saca el ticket.
-    // `invoice: false`: se factura con la visita, así que el ticket no espera la factura.
-    const awaitsVisit = orderId != null && (await this.awaitsStationVisit(orderId).catch(() => false));
     return {
       paid_amount: after?.paid_amount ?? Number(amount),
       fully_paid: result.fullyPaid,
-      order_id: orderId,
-      ...(awaitsVisit && { invoice: false as const }),
+      ...(await this.ticketOf(orderId)),
     };
   }
 
+  /**
+   * `order_id`: con él la pantalla que aprobó el cobro saca el ticket.
+   * `invoice: false`: se factura con la visita, así que el ticket no espera la factura.
+   */
+  private async ticketOf(orderId?: number | null): Promise<{ order_id?: number; invoice?: false }> {
+    if (orderId == null) return {};
+    const awaitsVisit = await this.awaitsStationVisit(orderId).catch(() => false);
+    return { order_id: orderId, ...(awaitsVisit && { invoice: false as const }) };
+  }
+
   /** Response of an in-person payment already registered (idempotent retry). */
-  private inPersonState(block: BookingPrepayBlock | null): { paid_amount: number; fully_paid: boolean } {
+  private async inPersonState(block: BookingPrepayBlock | null, orderId?: number | null) {
     const paidCents = block ? toCents(block.paid_amount) : 0;
     const totalCents = block ? toCents(block.order_total) : 0;
-    return { paid_amount: paidCents / 100, fully_paid: !!block && totalCents - paidCents <= 0 };
+    return {
+      paid_amount: paidCents / 100,
+      fully_paid: !!block && totalCents - paidCents <= 0,
+      ...(await this.ticketOf(orderId)),
+    };
   }
 
   /**
