@@ -2,6 +2,7 @@ import { Injectable, Injector, effect, inject, signal } from '@angular/core';
 import { HttpClient, HttpParams, HttpResponse } from '@angular/common/http';
 import { Observable, map, tap, catchError, of } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
+import { finishInBackground } from '../../../../../core/utils/finish-in-background.util';
 import {
   Booking,
   BookingStats,
@@ -345,6 +346,7 @@ export class ReservationsService {
       .pipe(
         map((response) => response.data || response),
         tap(() => this.printPrepaidOrderTicket(id)),
+        finishInBackground(),
       );
   }
 

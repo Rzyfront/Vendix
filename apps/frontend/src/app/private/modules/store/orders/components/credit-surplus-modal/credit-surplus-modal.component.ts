@@ -1,8 +1,9 @@
 import { Component, DestroyRef, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormControl, ReactiveFormsModule } from '@angular/forms';
-import { Subscription } from 'rxjs';
+import { Subscription, tap } from 'rxjs';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
+import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
 import { InputComponent } from '../../../../../../shared/components/input/input.component';
 import { ModalComponent } from '../../../../../../shared/components/modal/modal.component';
 import {
@@ -200,9 +201,14 @@ export class CreditSurplusModalComponent {
             ? { reference: this.reference.value.trim() }
             : {}),
         });
-    request$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (result: CreditSurplusResult) => {
+    request$.pipe(
+      tap(() => {
         if (target) void this.saleTicket.afterCharge(target.order_id);
+      }),
+      finishInBackground(),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe({
+      next: (result: CreditSurplusResult) => {
         this.saving.set(false);
         const money = this.currencyService.format(result.resolution.amount);
         this.toastService.success(

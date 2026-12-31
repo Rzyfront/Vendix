@@ -1,6 +1,7 @@
 import { VexiVoiceSafetyService } from '../../../../../core/services/vexi-voice-safety.service';
 import { Injectable, Injector, inject } from '@angular/core';
 import { printChargeTicket } from '../../../../../core/utils/charge-ticket.util';
+import { finishInBackground } from '../../../../../core/utils/finish-in-background.util';
 import { HttpClient } from '@angular/common/http';
 import { Observable, catchError, map, of, tap } from 'rxjs';
 import {
@@ -450,6 +451,7 @@ export class VexApiService {
       .pipe(
         map((res) => res.data),
         tap((data) => void printChargeTicket(this.injector, data)),
+        finishInBackground(),
       );
   }
 
@@ -475,6 +477,7 @@ export class VexApiService {
       .pipe(
         map((res) => res.data),
         tap((data) => void printChargeTicket(this.injector, data)),
+        finishInBackground(),
       );
   }
 
@@ -871,6 +874,7 @@ export class VexApiService {
       .pipe(
         map((res) => res.data),
         tap((data) => void printChargeTicket(this.injector, data?.output)),
+        finishInBackground(),
       );
   }
 
@@ -911,6 +915,7 @@ export class VexApiService {
       .pipe(
         map((res) => res.data),
         tap((data) => void printChargeTicket(this.injector, data?.output)),
+        finishInBackground(),
       );
   }
 

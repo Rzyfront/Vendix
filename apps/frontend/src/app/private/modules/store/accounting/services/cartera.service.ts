@@ -30,6 +30,7 @@ import {
   toUpcomingPayable,
 } from '../utils/cartera-response.util';
 import { SaleTicketAutoPrintService } from '../../pos/services/sale-ticket-auto-print.service';
+import { finishInBackground } from '../../../../../core/utils/finish-in-background.util';
 
 @Injectable({ providedIn: 'root' })
 export class CarteraService {
@@ -76,6 +77,7 @@ export class CarteraService {
           void this.injector.get(SaleTicketAutoPrintService).afterCharge(ar.source_id);
         }
       }),
+      finishInBackground(),
     );
   }
 

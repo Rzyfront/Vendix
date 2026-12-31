@@ -4841,9 +4841,14 @@ export class OrderDetailsPageComponent {
   verifyOnlineAbono(paymentId: number): void {
     if (this.verifyingPaymentId() !== null || this.discardingPaymentId() !== null) return;
     this.verifyingPaymentId.set(paymentId);
+    const orderId = this.orderId;
     this.ordersService
       .verifyOnlineAbono(paymentId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        tap((status) => this.printAbonoTicket(orderId, status)),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (status) => {
           this.verifyingPaymentId.set(null);
@@ -4870,9 +4875,14 @@ export class OrderDetailsPageComponent {
     if (!confirmed) return;
     const paymentId = Number(payment.id);
     this.discardingPaymentId.set(paymentId);
+    const orderId = this.orderId;
     this.ordersService
       .discardOnlineAbono(paymentId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        tap((status) => this.printAbonoTicket(orderId, status)),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (status) => {
           this.discardingPaymentId.set(null);
@@ -4918,12 +4928,18 @@ export class OrderDetailsPageComponent {
     if (!confirmed || this.answeringAddi() !== null) return;
     const paymentId = Number(payment.id);
     this.answeringAddi.set({ paymentId, answer });
+    const orderId = this.orderId;
     this.ordersService
       .answerAddiLatePayment(paymentId, answer)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        tap(() => {
+          if (paid) void this.saleTicket.afterCharge(orderId);
+        }),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: ({ message }) => {
-          if (paid) void this.saleTicket.afterCharge(this.orderId);
           this.answeringAddi.set(null);
           this.toastService.success(message);
           this.loadData();
@@ -4934,6 +4950,13 @@ export class OrderDetailsPageComponent {
           this.loadData();
         },
       });
+  }
+
+  /** El abono en línea ya se resolvió: pide el ticket aunque se salga de la orden. */
+  private printAbonoTicket(orderId: string | null, status: OnlineAbonoStatus): void {
+    // Un descarte devuelve `failed`; `afterCharge` solo imprime si quedó pagada.
+    if (['pending', 'authorized', 'failed'].includes(status.state)) return;
+    void this.saleTicket.afterCharge(orderId);
   }
 
   /** Muestra lo que de verdad pasó con el pago y refresca la orden si cambió. */
@@ -4954,7 +4977,6 @@ export class OrderDetailsPageComponent {
       );
       return;
     }
-    void this.saleTicket.afterCharge(this.orderId);
     const unapplied = status.unapplied_amount ?? 0;
     if (status.state !== 'succeeded' && status.state !== 'captured') {
       this.toastService.error('El pago en línea no se aprobó. El saldo no cambió.');

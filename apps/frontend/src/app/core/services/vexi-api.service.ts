@@ -10,6 +10,7 @@ import { HttpClient } from '@angular/common/http';
 import { Observable, map, tap, throwError } from 'rxjs';
 import { voiceClickRequest } from './vexi-voice-consent.model';
 import { printChargeTicket } from '../utils/charge-ticket.util';
+import { finishInBackground } from '../utils/finish-in-background.util';
 import {
   VexiReplayCursor,
   replayEventSource,
@@ -587,6 +588,7 @@ export class VexiApiService {
         map((res) => res.data),
         tap((data) => this.relayVoiceNotice(data.voice_notice)),
         tap((data) => void printChargeTicket(this.injector, data.output)),
+        finishInBackground(),
       );
   }
 
@@ -624,6 +626,7 @@ export class VexiApiService {
         map((response) => response.data),
         tap((data) => this.relayVoiceNotice(data.voice_notice)),
         tap((data) => void printChargeTicket(this.injector, data.output)),
+        finishInBackground(),
       );
   }
 

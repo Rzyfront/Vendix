@@ -64,6 +64,17 @@ describe('Ticket al cobrar en planillas y rutas', () => {
     expect(tickets.afterCharge).not.toHaveBeenCalled();
   });
 
+  it('salir antes de la respuesta no pierde el ticket', () => {
+    const service = TestBed.inject(PlanillasRutasService);
+    service.settleStop(7, 55, {} as never).subscribe().unsubscribe();
+    answer('/stops/55/settle', { id: 55, collected_order_id: 340 });
+    service.quickClose(7, {} as never).subscribe().unsubscribe();
+    answer('/7/quick-close', { already_closed: false, collected_order_ids: [341] });
+    service.confirmScan(7, new File([''], 'hoja.pdf'), { stops: [] }).subscribe().unsubscribe();
+    answer('/7/scan/confirm', { collected_order_ids: [342] });
+    expect(tickets.afterCharge.calls.allArgs().map(([id]) => id)).toEqual([340, 341, 342]);
+  });
+
   it('confirmar la hoja escaneada pide el ticket de lo cobrado', () => {
     TestBed.inject(PlanillasRutasService)
       .confirmScan(7, new File([''], 'hoja.pdf'), { stops: [] })

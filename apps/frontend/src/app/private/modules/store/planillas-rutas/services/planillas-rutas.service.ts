@@ -4,6 +4,7 @@ import { Observable, of, throwError } from 'rxjs';
 import { catchError, map, shareReplay, tap } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { finishInBackground } from '../../../../../core/utils/finish-in-background.util';
 import {
   StoreScopedCache,
   activeStoreId,
@@ -283,6 +284,7 @@ export class PlanillasRutasService {
       .pipe(
         map((r) => r.data),
         tap((stop) => this.printSaleTickets([stop?.collected_order_id])),
+        finishInBackground(),
         // Keep the backend error_code: the pages react to
         // DISPATCH_ROUTE_STOP_ALREADY_SETTLED by code, not by message text.
         catchError((e) =>
@@ -372,6 +374,7 @@ export class PlanillasRutasService {
           // En una ruta larga el pago se sigue registrando tras la respuesta.
           this.printSaleTickets(result.collected_order_ids, true);
         }),
+        finishInBackground(),
       );
   }
 
@@ -483,6 +486,7 @@ export class PlanillasRutasService {
           this.invalidateStatsCache();
           this.printSaleTickets(result.collected_order_ids);
         }),
+        finishInBackground(),
         catchError((e) => throwError(() => new Error(this.extractMessage(e)))),
       );
   }

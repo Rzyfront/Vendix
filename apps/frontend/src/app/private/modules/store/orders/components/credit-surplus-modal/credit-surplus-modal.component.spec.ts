@@ -84,6 +84,18 @@ describe('CreditSurplusModalComponent', () => {
     expect(afterCharge).toHaveBeenCalledOnceWith(2);
   });
 
+  it('cerrar antes de la respuesta no pierde el ticket', () => {
+    const answer = new Subject<any>();
+    orders.applyCreditSurplus.and.returnValue(answer);
+    open();
+    fixture.componentInstance.choice.set('ar:92');
+    fixture.componentInstance.submit();
+    fixture.destroy();
+    answer.next({ resolution: { amount: 8000 } });
+    expect(afterCharge).toHaveBeenCalledOnceWith(2);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it('solo ofrece lo que la persona tiene permiso de hacer', () => {
     const values = () => fixture.componentInstance.choices().map((choice) => choice.value);
     open(8000, { canReturn: true, canApply: false });

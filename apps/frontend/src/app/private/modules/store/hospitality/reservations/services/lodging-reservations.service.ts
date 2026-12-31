@@ -4,6 +4,7 @@ import { Observable, of, throwError } from 'rxjs';
 import { catchError, map, tap } from 'rxjs/operators';
 import { environment } from '../../../../../../../environments/environment';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
 import { hospitalityErrorMessage } from '../../shared/hospitality-errors';
 import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import type { SplitFinancialAccount } from '../../../restaurant-ops/tables/interfaces';
@@ -552,6 +553,7 @@ export class LodgingReservationsService {
       .pipe(
         map((res) => res.data),
         tap((result) => this.printCheckOutTicket(result)),
+        finishInBackground(),
         catchError(this.handleError),
       );
   }
@@ -608,6 +610,7 @@ export class LodgingReservationsService {
       .pipe(
         map((res) => res.data),
         tap((split) => this.printSplitTicket(split, accountId)),
+        finishInBackground(),
         catchError(this.handleError),
       );
   }
