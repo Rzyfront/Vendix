@@ -2,6 +2,7 @@ import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import {
@@ -20,6 +21,7 @@ describe('DispatchCouriersModalComponent — «Domiciliarios rápidos»', () => 
   };
   let service: jasmine.SpyObj<DispatchCouriersService>;
   let toast: jasmine.SpyObj<ToastService>;
+  let dialog: jasmine.SpyObj<DialogService>;
 
   async function open() {
     const fixture = TestBed.createComponent(DispatchCouriersModalComponent);
@@ -42,6 +44,8 @@ describe('DispatchCouriersModalComponent — «Domiciliarios rápidos»', () => 
     ]);
     service.list.and.returnValue(of([juan, juanP]));
     toast = jasmine.createSpyObj('ToastService', ['success', 'error']);
+    dialog = jasmine.createSpyObj('DialogService', ['confirm']);
+    dialog.confirm.and.resolveTo(true);
     TestBed.configureTestingModule({
       imports: [DispatchCouriersModalComponent],
       providers: [
@@ -52,6 +56,7 @@ describe('DispatchCouriersModalComponent — «Domiciliarios rápidos»', () => 
         },
         { provide: DispatchCouriersService, useValue: service },
         { provide: ToastService, useValue: toast },
+        { provide: DialogService, useValue: dialog },
         { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
       ],
     });
@@ -66,12 +71,25 @@ describe('DispatchCouriersModalComponent — «Domiciliarios rápidos»', () => 
     expect(rows[1]).toContain('Unir');
   });
 
-  it('unir suma el repetido al nombre que queda y recarga', async () => {
+  it('unir pide confirmación diciendo cuál nombre queda; luego suma el repetido y recarga', async () => {
     service.merge.and.returnValue(of(juan));
     const { click } = await open();
     await click('Unir');
+    expect(dialog.confirm).toHaveBeenCalledTimes(1);
+    expect(dialog.confirm.calls.mostRecent().args[0].message).toBe(
+      '«Juan P» se une a «Juan». Queda «Juan».',
+    );
     expect(service.merge).toHaveBeenCalledOnceWith(2, 1);
     expect(service.list).toHaveBeenCalledTimes(2);
+  });
+
+  it('si no confirma, no une nada', async () => {
+    dialog.confirm.and.resolveTo(false);
+    const { click } = await open();
+    await click('Unir');
+    expect(dialog.confirm).toHaveBeenCalledTimes(1);
+    expect(service.merge).not.toHaveBeenCalled();
+    expect(service.list).toHaveBeenCalledTimes(1);
   });
 
   it('agrega, edita y borra', async () => {

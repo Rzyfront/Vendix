@@ -17,6 +17,7 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { AlertBannerComponent } from '../../../../../../shared/components/alert-banner/alert-banner.component';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
+import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { InputComponent } from '../../../../../../shared/components/input/input.component';
 import { ModalComponent } from '../../../../../../shared/components/modal/modal.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
@@ -141,6 +142,7 @@ import { DispatchCouriersService, type DispatchCourier } from '../../services/di
 export class DispatchCouriersModalComponent {
   private readonly service = inject(DispatchCouriersService);
   private readonly toast = inject(ToastService);
+  private readonly dialog = inject(DialogService);
   private readonly settings = inject(StoreSettingsFacade);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -210,7 +212,15 @@ export class DispatchCouriersModalComponent {
     this.run(this.service.remove(courier.id), `${courier.name} ya no sale como opción`);
   }
 
-  merge(courier: DispatchCourier, target: { id: number; name: string }): void {
+  async merge(courier: DispatchCourier, target: { id: number; name: string }): Promise<void> {
+    if (this.saving()) return;
+    const accepted = await this.dialog.confirm({
+      title: 'Unir domiciliarios',
+      message: `«${courier.name}» se une a «${target.name}». Queda «${target.name}».`,
+      confirmText: 'Unir',
+      cancelText: 'Cancelar',
+    });
+    if (!accepted) return;
     this.run(this.service.merge(courier.id, target.id), `${courier.name} quedó unido a ${target.name}`);
   }
 
