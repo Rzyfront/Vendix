@@ -89,6 +89,17 @@ describe('la fidelidad se ofrece tienda por tienda', () => {
       'list_expiring_loyalty_rewards',
     ]);
   });
+
+  it('a quien no tiene esos permisos solo se le dice que le faltan donde existe', async () => {
+    const registry = registryWith(available);
+    const denied = (store_id: number) =>
+      RequestContextService.runIsolated(contextOf(store_id, ['store:other']) as never, async () => {
+        await registry.loadHiddenDomains();
+        return registry.getDeniedPermissions(['store:other']);
+      });
+    expect(await denied(8)).toEqual(['store:orders:read']);
+    expect(await denied(OFFERED_STORE)).toEqual(expect.arrayContaining(['store:loyalty:adjust', 'store:orders:read']));
+  });
 });
 
 describe('una IA externa', () => {

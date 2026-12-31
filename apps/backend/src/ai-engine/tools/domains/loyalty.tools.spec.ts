@@ -316,6 +316,17 @@ describe('proponer cambios', () => {
     for (const write of writes()) expect(write).not.toHaveBeenCalled();
   });
 
+  it.each(WRITES.filter(([name, , current]) => current && name !== 'adjust_loyalty_stamps'))(
+    '%s: al guardar se vuelve a comparar con lo aprobado',
+    async (name, args, current) => {
+      const { preview, run, writes } = setup(current);
+      const { approvedState } = await preview(name, args);
+      await run(name, { ...args, [APPROVED_STATE_ARG]: approvedState });
+      const [call] = writes().flatMap((write) => write.mock.calls);
+      expect(call.at(-1)).toBe((approvedState as { program: string }).program);
+    },
+  );
+
   it.each(WRITES.slice(0, 3))('%s: solo la tienda que creó la tarjeta', async (name, args, current) => {
     const { preview, run, writes } = setup({ ...(current as object), is_owner: false });
     expect(await preview(name, args)).toMatchObject({ status: 'error', message: expect.stringContaining('Sede Norte') });
@@ -336,7 +347,7 @@ describe('proponer cambios', () => {
     // El diseño no cambió: no se manda.
     expect(deps.programs.update).toHaveBeenCalledWith(ACTOR, 5, {
       rules: expect.objectContaining({ min_purchase: 20_000, reward_product_id: 9 }),
-    });
+    }, undefined, expect.any(String));
   });
 
   it('una tarjeta nueva queda en borrador y dice qué le falta', async () => {
@@ -386,7 +397,7 @@ describe('proponer cambios', () => {
     expect((await run('activate_loyalty_program')).error).toContain('la marca y el logo');
     expect(deps.programs.activate).not.toHaveBeenCalled();
     await run('activate_loyalty_program', { accept_brand: true });
-    expect(deps.programs.activate).toHaveBeenCalledWith(ACTOR, 5, true);
+    expect(deps.programs.activate).toHaveBeenCalledWith(ACTOR, 5, true, undefined, expect.any(String));
   });
 
   it('el mismo ajuste aprobado lleva la misma llave; otra vista previa, otra', async () => {

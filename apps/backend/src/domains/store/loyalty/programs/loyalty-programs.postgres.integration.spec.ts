@@ -15,7 +15,7 @@ import { LoyaltySettingsService } from '../settings/loyalty-settings.service';
 import { LoyaltyStoreSettingsService } from '../settings/loyalty-store-settings.service';
 import { LoyaltyCatalogService } from './loyalty-catalog.service';
 import { LoyaltyProgramsService } from './loyalty-programs.service';
-import { EXAMPLE_RULES, type LoyaltyProgramRules } from './program-rules';
+import { EXAMPLE_RULES, type LoyaltyProgramRules, loyaltyProgramState } from './program-rules';
 
 const CORE = join(__dirname, '../../../../../prisma/migrations/20270626090000_loyalty_core/migration.sql');
 const NOW = new Date('2027-07-05T17:00:00Z');
@@ -802,6 +802,32 @@ describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)'
     expect(await customers.expiringRewards(actor, { days: 7, limit: 10 }, later(3))).toMatchObject({ total: 1 });
     const stranger = await newShop();
     expect(await customers.expiringRewards(stranger.actor, { days: 7, limit: 10 }, NOW)).toEqual({ total: 0, data: [] });
+  });
+
+  it('Vex: si la tarjeta cambió después de aprobarla, al guardar no se aplica nada', async () => {
+    const { actor, rules, program } = await activeShop();
+    const approved = loyaltyProgramState(program);
+    const cheaper = { ...rules, min_purchase: 5_000 };
+    const attempts = () => [
+      programs.update(actor, program.id, { rules: cheaper }, NOW, approved),
+      programs.pause(actor, program.id, NOW, approved),
+      programs.activate(actor, program.id, true, NOW, approved),
+    ];
+    for (const change of [
+      () => programs.update(actor, program.id, { design: { ...DESIGN, name: 'Otra' } }, NOW),
+      () => programs.update(actor, program.id, { design: DESIGN, rules: { ...rules, min_purchase: 30_000 } }, NOW),
+    ]) {
+      const { rules: kept, design } = await change();
+      for (const attempt of await Promise.allSettled(attempts())) {
+        expect(attempt).toMatchObject({ status: 'rejected', reason: code('LOYALTY_PROGRAM_STATE') });
+      }
+      expect((await programs.overview(actor, NOW)).program).toMatchObject({ status: 'active', rules: kept, design });
+    }
+    // Aprobado sobre lo que hay hoy, sí se guarda.
+    const today = loyaltyProgramState((await programs.overview(actor, NOW)).program!);
+    expect(await programs.update(actor, program.id, { rules: cheaper }, NOW, today)).toMatchObject({
+      rules: { min_purchase: 5_000 },
+    });
   });
 
   it('Vex: el costo del ajuste es el del premio prometido a esa tarjeta, no el de las reglas nuevas', async () => {

@@ -617,12 +617,14 @@ export class AIToolRegistry {
   /**
    * Permissions the caller lacks among the tools hidden from them, sorted and
    * deduplicated. Lets the turn tell the model which areas the role cannot use
-   * (T13) without listing the hidden tools themselves.
+   * (T13) without listing the hidden tools themselves. A domain this store does
+   * not have is never named: no role would give it.
    */
   getDeniedPermissions(userPermissions?: string[]): string[] {
     const held = new Set(userPermissions ?? []);
     const denied = new Set<string>();
     for (const tool of this.tools.values()) {
+      if (this.isDomainHidden(tool.domain)) continue;
       if (this.isPermitted(tool, userPermissions)) continue;
       for (const p of tool.requiredPermissions ?? []) {
         if (!held.has(p)) denied.add(p);

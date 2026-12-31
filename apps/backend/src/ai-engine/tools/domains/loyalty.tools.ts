@@ -23,6 +23,7 @@ import {
   exampleDesign,
   invalidRule,
   type LoyaltyProgramRules,
+  loyaltyProgramState,
   missingRule,
   rewardLabel,
   sameEarnItems,
@@ -147,18 +148,8 @@ function actorOf(context: ToolExecutionContext): LoyaltyActor | null {
 }
 const NO_STORE = 'Entra a una tienda: la tarjeta de fidelidad se maneja en cada una.';
 
-/** Lo que mostró la vista previa. Es un texto porque la base reordena las llaves de un objeto. */
-const programState = (program: Program | null): string =>
-  program
-    ? JSON.stringify([
-        program.id,
-        program.status,
-        program.version,
-        program.ends_on,
-        DESIGN_FIELDS.map((key) => program.design[key]),
-        cleanRules(program.rules),
-      ])
-    : 'sin tarjeta';
+/** Lo que mostró la vista previa. El servicio lo vuelve a comparar al guardar. */
+const programState = (program: Program | null): string => (program ? loyaltyProgramState(program) : 'sin tarjeta');
 
 const moved = (args: Args, current: string): boolean => {
   const approved = approvedState<{ program: string }>(args);
@@ -806,7 +797,8 @@ export function createLoyaltyTools(deps: LoyaltyToolDeps): RegisteredTool[] {
       const { program, rules, design, new_rules, new_design } = plan;
       if (moved(args, programState(program))) return loyaltyRefusal(MOVED);
       if (program) {
-        await programs.update(actor, program.id, { ...(new_design && { design }), ...(new_rules && { rules }) });
+        const change = { ...(new_design && { design }), ...(new_rules && { rules }) };
+        await programs.update(actor, program.id, change, undefined, programState(program));
       } else {
         await programs.create(actor, { design, rules });
       }
@@ -894,7 +886,7 @@ export function createLoyaltyTools(deps: LoyaltyToolDeps): RegisteredTool[] {
       const plan = await planActivate(args, actor);
       if (!plan.ok) return loyaltyRefusal(plan.error);
       if (moved(args, programState(plan.program))) return loyaltyRefusal(MOVED);
-      await programs.activate(actor, plan.program.id, args.accept_brand === true);
+      await programs.activate(actor, plan.program.id, args.accept_brand === true, undefined, programState(plan.program));
       return loyaltyAnswer({
         summary: `La tarjeta «${plan.program.design.name}» quedó activa.`,
         ...(await reread(actor)),
@@ -948,7 +940,7 @@ export function createLoyaltyTools(deps: LoyaltyToolDeps): RegisteredTool[] {
       const plan = await planPause(actor);
       if (!plan.ok) return loyaltyRefusal(plan.error);
       if (moved(args, programState(plan.program))) return loyaltyRefusal(MOVED);
-      await programs.pause(actor, plan.program.id);
+      await programs.pause(actor, plan.program.id, undefined, programState(plan.program));
       return loyaltyAnswer({
         summary: `La tarjeta «${plan.program.design.name}» quedó en pausa.`,
         ...(await reread(actor)),

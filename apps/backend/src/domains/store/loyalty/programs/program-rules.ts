@@ -330,3 +330,26 @@ export function estimateReward(
     percent: sales_per_reward ? Math.round((reward_cost / sales_per_reward) * 1000) / 10 : null,
   };
 }
+
+/**
+ * Todo lo que una persona aprueba de su tarjeta, para saber si cambió antes de guardar.
+ * Es un texto porque la base reordena las llaves de un objeto.
+ */
+export const loyaltyProgramState = (program: {
+  id: number;
+  status: string;
+  version: number;
+  ends_at: Date | null;
+  design: LoyaltyDesign & { name: string; card_title: string | null; icon: string };
+  rules: LoyaltyProgramRules;
+}): string => {
+  const { name, card_title, bg_color, fg_color, accent_color, icon } = program.design;
+  return JSON.stringify([
+    program.id,
+    program.status,
+    program.version,
+    program.ends_at,
+    [name, card_title, bg_color, fg_color, accent_color, icon],
+    cleanRules(program.rules),
+  ]);
+};

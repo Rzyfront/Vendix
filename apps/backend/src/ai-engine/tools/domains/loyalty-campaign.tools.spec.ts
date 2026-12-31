@@ -17,6 +17,7 @@ function setup(estimate: Record<string, unknown> = {}) {
     }),
     create: jest.fn().mockResolvedValue({ id: 6, name: 'Vuelve', estimate: { recipients: 12 } }),
     get: jest.fn().mockResolvedValue({ id: 6, name: 'Vuelve', status: 'draft', body: ARGS.message }),
+    timezone: jest.fn().mockResolvedValue('America/Bogota'),
     send: jest.fn(),
     launch: jest.fn(),
   };
@@ -59,6 +60,20 @@ describe('prepare_loyalty_campaign', () => {
     expect(shown.message).toContain('no se envía nada');
     expect(campaigns.create).not.toHaveBeenCalled();
   });
+
+  it.each(['2027-01-03T23:59:00-05:00', '2027-01-04T04:59:00Z'])(
+    'dice hasta cuándo dura el doble sello con el día y la hora de la tienda (%s)',
+    async (double_stamp_until) => {
+      const { campaigns, preview, run } = setup();
+      const over = { benefit: 'double_stamp', double_stamp_until };
+      const until = (await preview(over)).changes.find(({ field }) => field === 'double_stamp_until')?.to;
+      expect(String(until)).toMatch(/^domingo, 3 de enero de 2027.*11:59\sp\.\sm\.$/);
+      await run(over);
+      expect(campaigns.create).toHaveBeenCalledWith(
+        expect.objectContaining({ loyalty_benefit: expect.objectContaining({ ends_at: double_stamp_until }) }),
+      );
+    },
+  );
 
   it('guarda un solo borrador por la tarjeta, lo relee y no lo envía', async () => {
     const { campaigns, run } = setup();

@@ -34,6 +34,10 @@ const BENEFIT: Record<LoyaltyBenefitKind, string> = {
 /** Sin la zona horaria no se sabe a qué hora termina en la tienda. */
 const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
 
+/** «domingo, 3 de enero de 2027, 11:59 p. m.», con el reloj de la tienda. */
+const localMoment = (instant: string, timeZone: string): string =>
+  new Intl.DateTimeFormat('es-CO', { dateStyle: 'full', timeStyle: 'short', timeZone }).format(new Date(instant));
+
 function parse(args: Record<string, any>): { ok: true; dto: CreateCrmCampaignDto } | { ok: false; message: string } {
   const fail = (message: string) => ({ ok: false as const, message });
   const segments = parseIdList(args.segment_ids, MAX_SEGMENTS, 'segmentos');
@@ -124,6 +128,8 @@ export function createLoyaltyCampaignTools(deps: LoyaltyCampaignToolDeps): Regis
         const segments: string[] = [];
         for (const id of dto.segment_ids ?? []) segments.push((await crmSegmentsService.get(id)).name);
         const estimate = await crmCampaignsService.estimate(dto);
+        const { kind, ends_at } = dto.loyalty_benefit!;
+        const until = ends_at && localMoment(ends_at, await crmCampaignsService.timezone());
         const warnings = [
           estimate.notices_off && 'La tienda apagó los avisos por la tarjeta: así no le llega a nadie.',
           !estimate.notices_off && estimate.recipients === 0 && 'Ninguna persona de esos segmentos la recibiría.',
@@ -138,10 +144,8 @@ export function createLoyaltyCampaignTools(deps: LoyaltyCampaignToolDeps): Regis
           label: `Preparar la campaña «${dto.name}»`,
           changes: [
             row('segments', segments.length > 1 ? 'Segmentos' : 'Segmento', segments.join(', ')),
-            row('benefit', 'Qué recibe la tarjeta', BENEFIT[dto.loyalty_benefit!.kind]),
-            ...(dto.loyalty_benefit!.ends_at
-              ? [row('double_stamp_until', 'El doble sello dura hasta', dto.loyalty_benefit!.ends_at)]
-              : []),
+            row('benefit', 'Qué recibe la tarjeta', BENEFIT[kind]),
+            ...(until ? [row('double_stamp_until', 'El doble sello dura hasta', until)] : []),
             row('message', 'Mensaje', dto.body),
             row('recipients', 'Personas que la recibirían', estimate.recipients),
             row('prize_cost', 'Costo estimado', prizeCostText(estimate.prize_cost)),

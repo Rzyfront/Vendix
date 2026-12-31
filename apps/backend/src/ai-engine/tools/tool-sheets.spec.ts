@@ -25,8 +25,10 @@ import {
  * 603_800: the four tools of the importer (import_start, import_status,
  * import_resolve, import_confirm), which replace the bulk_ tools as the way
  * Vex loads a file, now with the whole sheet of the others.
+ * 614_000: the ten tools of the loyalty card (about 10_200), a whole area Vex
+ * did not have. They only reach the stores where Vendix offers it.
  */
-const CATALOG_WEIGHT_BASE = 603_800;
+const CATALOG_WEIGHT_BASE = 614_000;
 const MAX_GROWTH = 0.02;
 
 /** Shared words (4+ letters) over all words of two sheets. */
