@@ -3,6 +3,7 @@ import {
   WA_TEMPLATE_LANGUAGES,
   WaTemplateDesign,
 } from '../../../../../../shared/constants/whatsapp-templates';
+import { parseWaFormatting } from '../../../settings/templates/whatsapp/lib/whatsapp-text-format';
 import { CrmInboxTemplate, CrmTemplateInput } from './crm-inbox.interface';
 import { fold } from './crm-quick-replies.utils';
 
@@ -27,7 +28,9 @@ export function templateLanguageLabel(code: string): string {
 
 /** Name, category, language and an excerpt of the message. */
 export function templateCard(template: CrmInboxTemplate): TemplateCard {
-  const text = template.design.body.text
+  const text = parseWaFormatting(template.design.body.text)
+    .map((segment) => segment.text)
+    .join('')
     .replace(/\{\{\s*\d+\s*\}\}/g, '…')
     .replace(/\s+/g, ' ')
     .trim();

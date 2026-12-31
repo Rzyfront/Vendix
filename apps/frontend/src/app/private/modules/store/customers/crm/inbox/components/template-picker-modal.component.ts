@@ -72,7 +72,7 @@ import { formatColombiaDateTime } from '../../shared/crm.utils';
       [isOpen]="isOpen()"
       (isOpenChange)="isOpen.set($event)"
       title="Enviar plantilla"
-      subtitle="Elige una plantilla aprobada y revisa cómo le llega al cliente."
+      subtitle="Elige una y revisa cómo le llega al cliente."
       size="lg"
       [fullScreenOnMobile]="true"
     >

@@ -35,7 +35,7 @@ const SIMPLE: CrmInboxTemplate = {
   id: 32,
   name: 'horario_navidad',
   category: 'UTILITY',
-  design: { ...PROMO.design, body: { text: 'Abrimos hasta las 8.', examples: [] } },
+  design: { ...PROMO.design, body: { text: 'Abrimos *hasta las 8*.', examples: [] } },
   fields: [],
 };
 const CATALOG: CrmInboxTemplates = { connected: true, hidden_count: 0, templates: [PROMO, SIMPLE] };
@@ -131,7 +131,11 @@ describe('TemplatePickerModalComponent (QUI-1337)', () => {
     expect(byText.textContent).toContain('Marketing · Español (Colombia)');
     expect(byText.textContent).toContain('Hola …, conoce la facturación');
 
-    expect((await search('horario navidad')).length).toBe(1);
+    const [byName, ...others] = await search('horario navidad');
+    expect(others.length).toBe(0);
+    // Without the marks of the format of WhatsApp.
+    expect(byName.textContent).toContain('Abrimos hasta las 8.');
+    expect(byName.textContent).not.toContain('*');
     expect((await search('zzz')).length).toBe(0);
     expect(find('[data-testid="templates-no-match"]')!.textContent).toContain('Ninguna plantilla coincide');
   });
