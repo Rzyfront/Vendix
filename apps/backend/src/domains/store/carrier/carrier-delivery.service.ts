@@ -18,9 +18,7 @@ import { RouteNumberGenerator } from '../dispatch-routes/utils/route-number-gene
 import { withLiveRouteTotals } from '../dispatch-routes/utils/release-note-stops';
 import { CreateFromOrderDto } from '../dispatch-notes/dto/create-from-order.dto';
 import { UpdateDispatchNoteAddressDto } from '../dispatch-notes/dto';
-import { PrintFormatsService } from '../print-formats/services/print-formats.service';
-import { PrintJobsService } from '../vendix-print/services/print-jobs.service';
-import { printsTicketOnDispatch } from '../settings/utils/dispatch-kitchen-policy.util';
+import { DispatchTicketQueueService } from '../vendix-print/services/dispatch-ticket-queue.service';
 import { ConfirmDispatchNoteItemSerialsDto } from '../dispatch-notes/dto/confirm-dispatch-note.dto';
 import {
   SettleStopDto,
@@ -135,8 +133,7 @@ export class CarrierDeliveryService {
     private readonly routeFlowService: RouteFlowService,
     private readonly eventEmitter: EventEmitter2,
     private readonly routeTrackingService: RouteTrackingService,
-    private readonly printJobs: PrintJobsService,
-    private readonly printFormats: PrintFormatsService,
+    private readonly dispatchTickets: DispatchTicketQueueService,
   ) {}
 
   // ── Context helper ──────────────────────────────────────────────────────
@@ -272,76 +269,8 @@ export class CarrierDeliveryService {
     );
     return {
       ...dispatched,
-      ...(await this.printDispatchTickets(dispatched.confirmed_dispatch_notes)),
+      ...(await this.dispatchTickets.printConfirmed(dispatched.confirmed_dispatch_notes)),
     };
-  }
-
-  /**
-   * El tiquete de cada remisión que se acaba de confirmar. Lo encola el servidor:
-   * la app de Repartos no puede leer órdenes ni imprimir. Solo envíos, y solo si
-   * la tienda lo pide al despachar. Va tras el commit y nunca falla la acción.
-   *
-   * `unprinted_ticket_orders`: órdenes cuyo tiquete no llegó a una impresora. Vacío:
-   * falló antes de saber cuáles.
-   */
-  private async printDispatchTickets(
-    notes: ReadonlyArray<{ id: number; order_id: number }> | undefined,
-  ): Promise<{ unprinted_ticket_orders?: string[] }> {
-    if (!notes?.length) return {};
-    const unprinted: string[] = [];
-    try {
-      const { store_id } = this.requireContext();
-      const row = await this.prisma.store_settings.findFirst({
-        where: { store_id },
-        select: { settings: true },
-      });
-      if (!printsTicketOnDispatch(row?.settings)) return {};
-      const format = await this.printFormats.getStoreFormatDetail(store_id, 'dispatch_ticket');
-      if (!format.is_active) return {};
-      const orders: Array<{ id: number; order_number: string }> =
-        await this.prisma.orders.findMany({
-          where: {
-            id: { in: notes.map((note) => note.order_id) },
-            store_id,
-            delivery_type: 'home_delivery',
-          },
-          select: { id: true, order_number: true },
-        });
-      const numbers = new Map<number, string>(
-        orders.map((order) => [order.id, order.order_number]),
-      );
-      for (const note of notes) {
-        const order_number = numbers.get(note.order_id);
-        if (order_number === undefined) continue;
-        if (!(await this.enqueueDispatchTicket(note))) unprinted.push(order_number);
-      }
-    } catch (error) {
-      this.logger.error(
-        `[carrier] No se pudieron imprimir los tiquetes de despacho: ${(error as Error).message}`,
-      );
-      return { unprinted_ticket_orders: [] };
-    }
-    return unprinted.length > 0 ? { unprinted_ticket_orders: [...new Set(unprinted)] } : {};
-  }
-
-  /** `true`: quedó en cola. Sin impresora de Vendix Print no hay por dónde sacarlo. */
-  private async enqueueDispatchTicket(note: {
-    id: number;
-    order_id: number;
-  }): Promise<boolean> {
-    try {
-      const { browser_documents } = await this.printJobs.enqueue({
-        format_type: 'dispatch_ticket',
-        document_id: `${note.order_id}:note:${note.id}`,
-        trigger: 'auto',
-      });
-      return browser_documents.length === 0;
-    } catch (error) {
-      this.logger.warn(
-        `[carrier] Tiquete de la remisión #${note.id} sin imprimir: ${(error as Error).message}`,
-      );
-      return false;
-    }
   }
 
   /**
@@ -1032,7 +961,7 @@ export class CarrierDeliveryService {
       route_id,
       stop_id: stop?.id ?? 0,
       order_id,
-      ...(await this.printDispatchTickets(confirmedNow)),
+      ...(await this.dispatchTickets.printConfirmed(confirmedNow)),
     };
   }
 

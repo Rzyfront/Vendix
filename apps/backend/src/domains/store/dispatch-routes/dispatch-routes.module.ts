@@ -32,6 +32,8 @@ import { ReminderSourceRegistry } from '../notifications/reminders/reminder-sour
 import { DispatchRouteReminderSource } from './reminders/dispatch-route-reminders.source';
 import { DispatchRouteRemindersJob } from './reminders/dispatch-route-reminders.job';
 import { createVehicleListTools } from '../../../ai-engine/tools/domains/store-lists-read.tools';
+import { VendixPrintModule } from '../vendix-print/vendix-print.module';
+import { DispatchTicketQueueService } from '../vendix-print/services/dispatch-ticket-queue.service';
 import { StoreModuleGateService } from '../../../common/access/store-module-gate.service';
 
 @Module({
@@ -59,6 +61,9 @@ import { StoreModuleGateService } from '../../../common/access/store-module-gate
     // QUI-1383: CreditNotesService. InvoicingModule no importa (ni
     // transitivamente) DispatchRoutesModule → acíclico.
     InvoicingModule,
+    // El asistente de IA confirma remisiones: el servidor manda su tiquete.
+    // VendixPrintModule no importa (ni transitivamente) DispatchRoutesModule → acíclico.
+    VendixPrintModule,
   ],
   controllers: [
     DispatchRoutesController,
@@ -101,6 +106,7 @@ export class DispatchRoutesModule implements OnModuleInit {
     private readonly reminderSources: ReminderSourceRegistry,
     private readonly dispatchRouteReminderSource: DispatchRouteReminderSource,
     private readonly storeModuleGate: StoreModuleGateService,
+    private readonly dispatchTickets: DispatchTicketQueueService,
   ) {}
 
   /**
@@ -115,6 +121,7 @@ export class DispatchRoutesModule implements OnModuleInit {
         routeFlowService: this.routeFlowService,
         dispatchNotesService: this.dispatchNotesService,
         vehiclesService: this.vehiclesService,
+        dispatchTickets: this.dispatchTickets,
       }),
     );
     this.toolRegistry.registerMany(

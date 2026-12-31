@@ -38,6 +38,8 @@ import { ORDER_STATE_LABELS } from '../../../domains/store/orders/utils/order-la
 import { getSettledOrderAmount } from '../../../domains/store/payments/services/payment-validator.service';
 import { isCancelledCreditSale } from '../../../domains/store/orders/order-flow/credit-sale-closed.util';
 import { DispatchNotesService } from '../../../domains/store/dispatch-notes/dispatch-notes.service';
+import type { DispatchTicketQueueService } from '../../../domains/store/vendix-print/services/dispatch-ticket-queue.service';
+import { unprintedTicketsNotice } from '../../../domains/store/vendix-print/utils/unprinted-tickets.util';
 import {
   EVERY_LINE_CANCELLED_MESSAGE,
   dispatchedUnitsByLine,
@@ -1877,6 +1879,8 @@ export interface OrderWriteToolDeps {
    */
   orderFlowService: OrderFlowService;
   dispatchNotesService: DispatchNotesService;
+  /** Ninguna pantalla imprime lo que confirma el asistente: lo encola el servidor. */
+  dispatchTickets: DispatchTicketQueueService;
 }
 
 /**
@@ -1933,7 +1937,7 @@ interface DispatchPlan {
 export function createOrderWriteTools(
   deps: OrderWriteToolDeps,
 ): RegisteredTool[] {
-  const { orderFlowService, dispatchNotesService } = deps;
+  const { orderFlowService, dispatchNotesService, dispatchTickets } = deps;
 
   async function resolveTransition(
     args: Record<string, any>,
@@ -2302,7 +2306,7 @@ export function createOrderWriteTools(
       domain: 'orders',
       requiresConfirmation: true,
       description:
-        'Genera la remisión de una orden con todas las unidades que falten por despachar. Úsala para «hazle la remisión al pedido 412». No la uses para confirmar, anular o editar remisiones que ya existen (manage_dispatch_notes) ni para solo ver cómo va (get_dispatch_status). Requiere la orden en processing o pending_payment con cobro contra entrega, con dirección (o recogida en tienda), sin estar ya totalmente remisionada, sin platos pendientes de cocina y, si la entrega está por definir, con método de envío. Nace en borrador salvo que pidas confirmarla. Devuelve número, estado y unidades. Ejemplo: order_id 412, target_status "draft".',
+        'Genera la remisión de una orden con todas las unidades que falten por despachar. Úsala para «hazle la remisión al pedido 412». No la uses para confirmar, anular o editar remisiones que ya existen (manage_dispatch_notes) ni para solo ver cómo va (get_dispatch_status). Requiere la orden en processing o pending_payment con cobro contra entrega, con dirección (o recogida en tienda), sin estar ya totalmente remisionada y, si la entrega está por definir, con método de envío. Nace en borrador salvo que pidas confirmarla; al confirmar se entregan los platos según el ajuste de la tienda, y si la cocina lo impide la respuesta dice cuál falta. Devuelve número, estado y unidades. Ejemplo: order_id 412, target_status "draft".',
       parameters: {
         type: 'object',
         properties: {
@@ -2412,7 +2416,10 @@ export function createOrderWriteTools(
             { deliver_dishes: true },
           );
 
+          const tickets = await dispatchTickets.printCreated(note?.id ? [note.id] : []);
+
           return JSON.stringify({
+            ...unprintedTicketsNotice(tickets),
             summary: `Remisión ${note?.dispatch_number ?? note?.id} creada para la ${plan.label} (${plan.pendingUnits} unidad(es)).`,
             data: {
               dispatch_note_id: note?.id,

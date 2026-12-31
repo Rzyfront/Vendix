@@ -209,6 +209,7 @@ src/domains/store/taxes/utils/sales-tax-type.util.spec.ts
 src/domains/store/taxes/utils/tax-inclusive-mirror.parity.spec.ts
 src/domains/store/template-flows/customer-flow-sender.service.spec.ts
 src/domains/store/template-flows/whatsapp-template.sender.spec.ts
+src/domains/store/vendix-print/dispatch-ticket-queue.service.spec.ts
 src/domains/store/vendix-print/vendix-print.choices.spec.ts
 src/domains/store/vendix-print/vendix-print.contract.spec.ts
 src/domains/store/vendix-print/vendix-print.delivery.spec.ts

@@ -382,6 +382,7 @@ export const CATALOG_CASES: ReadBackCase[] = [
           createFromOrder: ok({ id: 6 }),
           findOne: read,
         },
+        dispatchTickets: { printCreated: ok({}) },
       } as any),
     before: [],
     saved: {

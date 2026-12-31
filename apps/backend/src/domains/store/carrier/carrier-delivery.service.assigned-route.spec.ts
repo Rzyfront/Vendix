@@ -2,6 +2,7 @@ import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from 'src/common/errors';
+import { DispatchTicketQueueService } from '../vendix-print/services/dispatch-ticket-queue.service';
 import { CarrierDeliveryService } from './carrier-delivery.service';
 
 /**
@@ -76,8 +77,7 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
       routeFlow,
       eventEmitter as unknown as EventEmitter2,
       {} as any,
-      printJobs as any,
-      printFormats as any,
+      new DispatchTicketQueueService(prisma, printJobs as any, printFormats as any),
     );
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
       store_id: STORE_ID,
