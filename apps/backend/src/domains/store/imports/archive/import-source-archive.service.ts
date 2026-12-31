@@ -39,6 +39,8 @@ export const IMPORT_INHERITED_COPY_GONE_TEXT =
   'Pide al dueño de la tienda que entre a la importación de origen y elimine su archivo original; después podrás cargar estas filas, sin copia.';
 /** One alert per import and lost copy, however many times it is tried. */
 const GONE_ALERT_TTL_SECONDS = 30 * 24 * 60 * 60;
+/** Said when another «Importar» of the group is still copying, or was cut short and its lock has not ended. */
+export const IMPORT_ORIGINAL_COPYING = 'copying';
 const COPYING_TEXT = 'Ya estamos guardando tu archivo para cargarlo. Espera un momento.';
 
 const DELETED_TEXT = 'El archivo original ya se eliminó.';
@@ -171,7 +173,7 @@ export class ImportSourceArchiveService {
     let locked = false;
     try {
       locked = (await this.redis.set(lockKey, token, 'EX', LOCK_TTL_SECONDS, 'NX')) === 'OK';
-      if (!locked) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, COPYING_TEXT);
+      if (!locked) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, COPYING_TEXT, { reason: IMPORT_ORIGINAL_COPYING });
       return await this.secureSources(run);
     } catch (error) {
       throw await this.refusal(run, error);

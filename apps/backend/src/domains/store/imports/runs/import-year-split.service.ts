@@ -13,6 +13,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { JOURNAL_ENTRIES_IMPORT_FIELDS, JOURNAL_VALUES, journalLineOf } from '../adapters/accounting/journal-entries.plan';
 import { ImportTableAnalysisService, type WholeTable } from '../analysis/import-table-analysis.service';
 import { ImportApplyPermissionsReader } from '../apply/import-apply.ports';
+import { IMPORT_ORIGINAL_COPYING } from '../archive/import-source-archive.service';
 import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, importScopedTx, tenantSql } from '../common/import-tenant-sql';
 import { IMPORT_LIMITS, importCanContinueUntil } from '../contracts/import-decisions';
 import { IMPORT_LARGE_MODES, IMPORT_PERMISSIONS, type ImportLargeMode, type ImportPeriodPart } from '../contracts/imports-contract';
@@ -39,7 +40,7 @@ import {
   type PeriodsInput,
 } from '../split/import-periods.rules';
 import { ImportSplitService } from '../split/import-split.service';
-import { ImportRunAccessService, STAGING_EDIT_LEASE_KEY } from '../staging/import-run-access.service';
+import { ImportRunAccessService, STAGING_EDIT_LEASE_KEY, stagingEditLease, type StagingRequestContext } from '../staging/import-run-access.service';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
 import { ImportStagingService } from '../staging/import-staging.service';
@@ -75,6 +76,7 @@ const AMBIGUOUS_DATE_MESSAGE = 'No se sabe si las fechas del archivo vienen con 
 const LARGE_OFF_MESSAGE = 'Los archivos de este tamaño llegan en una próxima versión. Divide el archivo y súbelo por partes.';
 const GONE_MESSAGE = 'El archivo de esta parte ya no está guardado. Vuelve a subir los asientos que faltan en otra importación: los que ya se cargaron se reconocen y no se repiten.';
 
+const NEVER_CONFIRMED_MESSAGE = 'La parte 1 terminó sin que la confirmaras, así que no se cargó ningún asiento. Vuelve a subir el archivo.';
 const TAKEN_MESSAGE = 'Ya estamos continuando esta parte.';
 
 /** Answers that say how to read or load the whole file, not what to do with the books of some months. */
@@ -95,6 +97,10 @@ const SWEEP_GROUPS = 200;
 
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+/** A service that did not answer, or a copy of the files still under way: another try may do. */
+const passes = (error: unknown): boolean =>
+  !(error instanceof VendixHttpException) || error.getStatus() >= 500 || record(record(error.getResponse()).details).reason === IMPORT_ORIGINAL_COPYING;
 
 type Part = StagingRunRecord & { split_group_id: string; split_part: number };
 
@@ -553,6 +559,8 @@ export class ImportYearSplitService extends ImportPeriodsStage {
     }
     // Once the person touched it, it is theirs to confirm.
     if (part.revision !== periods.auto_revision) return false;
+    // Left by a step that was cut short: it goes on when the lease ends.
+    if (stagingEditLease(part)) return false;
     const before = parts.slice(0, parts.indexOf(part));
     if (part.status === 'needs_input' && part.needs_input_reason === 'decisions') {
       // Its move to «Lista» was told before its revision was noted: it goes on from here.
@@ -623,7 +631,6 @@ export class ImportYearSplitService extends ImportPeriodsStage {
       await this.staging.decide(part.public_id, card.id, { revision, value: said.get(card.kind) as string });
       const now = await this.access.reload(part);
       revision = now.revision;
-      await this.setPeriods(now as Part, { ...importPeriodsOf(now.context), auto_revision: revision });
       if (now.status === 'ready') return true;
     }
     return false;
@@ -670,6 +677,8 @@ export class ImportYearSplitService extends ImportPeriodsStage {
         await this.lifecycle.analyze(answer.public_id, { revision: 0 });
         return answer;
       }
+    } else if (first && !part.confirmed_at && ['failed', 'expired', 'cancelled'].includes(part.status)) {
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, NEVER_CONFIRMED_MESSAGE, answer);
     } else {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, `La parte ${part.split_part} te está esperando: ábrela para revisarla.`, answer);
     }
@@ -772,7 +781,7 @@ export class ImportYearSplitService extends ImportPeriodsStage {
   private async stepped(part: Part, step: () => Promise<unknown>): Promise<boolean> {
     let passing = false;
     const outcome = await this.as(part, step).catch((error: unknown) => {
-      passing = !(error instanceof VendixHttpException) || error.getStatus() >= 500;
+      passing = passes(error);
       this.logger.warn(`[ImportPeriods] run=${part.public_id} part=${part.split_part} ${passing ? 'not now' : 'stopped'}: ${(error as Error)?.message ?? error}`);
       return false;
     });
@@ -798,16 +807,15 @@ export class ImportYearSplitService extends ImportPeriodsStage {
     const snapshot = { run_id: part.id, public_id: part.public_id, user_id, store_id, organization_id, roles: [], permissions: [], request_id: `import-periods-${part.public_id}` };
     const granted = (await this.permissions?.current(snapshot, store_id)) ?? [];
     if (granted !== 'all' && !granted.includes(IMPORT_PERMISSIONS.use)) return false;
-    return RequestContextService.runIsolated(
-      {
-        ...snapshot,
-        is_super_admin: granted === 'all',
-        is_owner: false,
-        roles: granted === 'all' ? ['super_admin'] : [],
-        permissions: granted === 'all' ? [] : [...granted],
-      },
-      fn,
-    );
+    const context: StagingRequestContext = {
+      ...snapshot,
+      is_super_admin: granted === 'all',
+      is_owner: false,
+      roles: granted === 'all' ? ['super_admin'] : [],
+      permissions: granted === 'all' ? [] : [...granted],
+      periods_step: true,
+    };
+    return RequestContextService.runIsolated(context, fn);
   }
 
   /** Writes only its key: the rest of the context may have changed since it was read. */

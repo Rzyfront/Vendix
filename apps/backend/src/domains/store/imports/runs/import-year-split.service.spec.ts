@@ -5,8 +5,14 @@ import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../te
 import { FULL_IMPORT_SCOPE, useImportScope } from '../contracts/testing/import-scope.testing';
 import { importPeriodsOf } from '../extract/tabular/tabular-limits';
 import { IMPORT_ANALYZE_QUEUE, IMPORT_APPLY_QUEUE } from '../contracts/imports-contract';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { IMPORT_ORIGINAL_COPYING } from '../archive/import-source-archive.service';
+import { ImportRunAccessService, STAGING_EDIT_LEASE_KEY } from '../staging/import-run-access.service';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
+import { ImportStagingService } from '../staging/import-staging.service';
+import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
 import { ImportSplitService } from '../split/import-split.service';
+import { ImportRunTransitionHooks } from './import-run-hooks';
 import { LEDGER_HEADERS, lineCells, LargeFilesWorld, ledger, ledgerCsv, sumsByYear, type LargeRun, type LargeStore, type Line } from './import-large-files.pg-fixtures-spec';
 
 /**
@@ -477,6 +483,144 @@ describeDestructiveE2E('u6-12 · asientos de varios años por periodos (Postgres
     expect(new Set((await world.parts(run)).map((p) => p.status))).toEqual(new Set(['completed']));
   });
 
+  describe('un paso que se corta después de cambiar la revisión de la parte', () => {
+    /** Up to where the first part is loaded and the second one meets what `cut` breaks. */
+    async function chain(cut: (part: string) => jest.SpyInstance) {
+      const store = await world.store();
+      const lines = book();
+      const run = await divided(store, lines);
+      const { split_group_id } = await world.row(run);
+      const second = async () => (await world.parts(run))[1];
+      const down = cut((await second()).public_id);
+      const again = async (times: number) => {
+        for (let i = 0; i < times; i += 1) await world.periods.advance({ store_id: store.store_id, split_group_id });
+        await world.pump();
+      };
+      return { store, lines, run, second, down, again };
+    }
+    const loaded = async (store: LargeStore, run: LargeRun, lines: Line[]) => {
+      expect(new Set((await world.parts(run)).map((p) => p.status))).toEqual(new Set(['completed']));
+      expect(await sumsOf(store)).toEqual(sumsByYear(lines));
+    };
+    /** `confirm` of that part fails those times; the rest is the real one. */
+    const confirmFails = (error: () => Error, times = Infinity) => (part: string) => {
+      const lifecycle = world.get(ImportRunLifecycleService);
+      const confirm = lifecycle.confirm.bind(lifecycle);
+      let left = times;
+      return jest.spyOn(lifecycle, 'confirm').mockImplementation(async (...args) => {
+        if (args[0] !== part || left <= 0) return confirm(...args);
+        left -= 1;
+        throw error();
+      });
+    };
+
+    it.each<[string, () => Error]>([
+      ['no hay conexión', () => new Error('connect ECONNREFUSED')],
+      ['la cola no responde', () => new VendixHttpException(ErrorCodes.IMPORT_RUN_ENQUEUE_FAILED)],
+      ['otra copia del archivo no ha terminado', () => new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'x', { reason: IMPORT_ORIGINAL_COPYING })],
+    ])('%s una vez al confirmarla: la cadena sigue sola y carga todo', async (_, error) => {
+      const { store, lines, run, down, again } = await chain(confirmFails(error, 1));
+      try {
+        await world.confirm(store, run);
+        await again(1);
+      } finally {
+        down.mockRestore();
+      }
+      await loaded(store, run, lines);
+    });
+
+    it('si nunca responde, se detiene y avisa una vez; al confirmarla la persona sigue el resto', async () => {
+      const { store, lines, run, second, down, again } = await chain(confirmFails(() => new Error('connect ECONNREFUSED')));
+      const told = jest.spyOn(world.get(ImportRunTransitionHooks), 'afterMove');
+      try {
+        await world.confirm(store, run);
+        expect([(await second()).status, await stoppedAt(store, run)]).toEqual(['ready', undefined]);
+        told.mockClear();
+        await again(8);
+        expect(await stoppedAt(store, run)).toBe(2);
+        expect(told.mock.calls.map(([move]) => [move.run_id, move.to.status])).toEqual([[(await second()).id, 'ready']]);
+      } finally {
+        told.mockRestore();
+        down.mockRestore();
+      }
+      await world.confirm(store, await second());
+      await loaded(store, run, lines);
+    });
+
+    it('un corte entre la revisión y la confirmación, o a mitad de la revisión, no la deja como si la persona la hubiera tocado', async () => {
+      const seen: [number, number | undefined][] = [];
+      const { store, lines, run, second, down, again } = await chain((part) => {
+        const validation = world.get(ImportStagingValidationService);
+        const revalidate = validation.revalidateTable.bind(validation);
+        let cut = false;
+        return jest.spyOn(validation, 'revalidateTable').mockImplementation(async (...args) => {
+          const row = await world.db().import_runs.findUniqueOrThrow({ where: { id: args[0].id } });
+          if (row.public_id !== part || row.status !== 'ready' || cut) return revalidate(...args);
+          cut = true;
+          seen.push([row.revision, importPeriodsOf(row.context)?.auto_revision]);
+          throw new Error('Connection terminated unexpectedly');
+        });
+      });
+      try {
+        await world.confirm(store, run);
+        // What a process that dies there leaves in the database.
+        expect(seen).toEqual([[seen[0][0], seen[0][0]]]);
+        // Its lease is still alive: it waits, and does not call the person.
+        const { id, context } = await second();
+        const lease = { token: 'x', revision: 0, until: new Date(Date.now() + 60_000).toISOString() };
+        await world.db().import_runs.update({ where: { id }, data: { context: { ...context, [STAGING_EDIT_LEASE_KEY]: lease } } });
+        await again(6);
+        expect([(await second()).status, await stoppedAt(store, run)]).toEqual(['ready', undefined]);
+        await world.db().import_runs.update({ where: { id }, data: { context } });
+        await again(1);
+      } finally {
+        down.mockRestore();
+      }
+      await loaded(store, run, lines);
+    });
+
+    it('lo que la persona cambia en la parte sigue siendo de ella: la cadena no la confirma', async () => {
+      const { store, run, second, down, again } = await chain(confirmFails(() => new Error('connect ECONNREFUSED'), 1));
+      try {
+        await world.confirm(store, run);
+        const access = world.get(ImportRunAccessService);
+        const part = await second();
+        await world.as(store, () => access.edit(part, part.revision, async () => undefined));
+        await again(8);
+        const now = await second();
+        expect([now.status, now.revision, down.mock.calls.filter(([id]) => id === part.public_id).length]).toEqual(['ready', part.revision + 1, 1]);
+        expect(new Set((await world.parts(run)).slice(2).map((p) => p.status))).toEqual(new Set(['uploaded']));
+      } finally {
+        down.mockRestore();
+      }
+    });
+  });
+
+  it('un corte después de repetir la respuesta de la persona en otra parte no detiene la cadena', async () => {
+    const store = await world.store();
+    const lines = book();
+    const run = await divided(store, lines);
+    const staging = world.get(ImportStagingService);
+    const decide = staging.decide.bind(staging);
+    let cut = 0;
+    const down = jest.spyOn(staging, 'decide').mockImplementation(async (...args) => {
+      const done = await decide(...args);
+      if (cut++ === 0) throw new Error('Connection terminated unexpectedly');
+      return done;
+    });
+    try {
+      await world.confirm(store, run);
+      const { split_group_id } = await world.row(run);
+      await world.periods.advance({ store_id: store.store_id, split_group_id });
+      await world.pump();
+    } finally {
+      down.mockRestore();
+    }
+    expect(cut).toBeGreaterThan(0);
+    expect(new Set((await world.parts(run)).map((p) => p.status))).toEqual(new Set(['completed']));
+    expect(await sumsOf(store)).toEqual(sumsByYear(lines));
+  });
+
   it('a quien le quitaron el permiso no le siguen cargando partes', async () => {
     const store = await world.store();
     const run = await divided(store, book());
@@ -521,5 +665,7 @@ describeDestructiveE2E('u6-12 · asientos de varios años por periodos (Postgres
     const { split_group_id } = await world.row(run);
     await world.periods.advance({ store_id: store.store_id, split_group_id });
     expect(new Set((await world.parts(run)).map((p) => p.status))).toEqual(new Set(['cancelled']));
+    // It was never confirmed: there is no part to open and review.
+    await expect(world.as(store, () => world.periods.resume(run.public_id))).rejects.toMatchObject({ message: expect.stringContaining('Vuelve a subir el archivo') });
   });
 });
