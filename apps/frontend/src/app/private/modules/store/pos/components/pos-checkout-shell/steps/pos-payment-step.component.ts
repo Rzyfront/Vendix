@@ -13,7 +13,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Observable, Subscription, finalize, firstValueFrom, switchMap } from 'rxjs';
+import { Observable, Subscription, finalize, firstValueFrom, switchMap, tap } from 'rxjs';
 
 import {
   SpinnerComponent,
@@ -55,6 +55,7 @@ import { CartState } from '../../../models/cart.model';
 import { PosCartService } from '../../../services/pos-cart.service';
 import { PosRestaurantIntegrationService } from '../../../services/pos-restaurant-integration.service';
 import { extractApiError } from '../../../../../../../shared/utils/http-error.util';
+import { finishInBackground } from '../../../../../../../core/utils/finish-in-background.util';
 import { isTipPolicyActive } from '../../../../../../../core/utils/tip-policy.util';
 import { isOnscreenKeypadEnabled } from '../../../../../../../core/utils/onscreen-keypad.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
@@ -1639,7 +1640,15 @@ export class PosPaymentStepComponent implements OnInit {
           .pipe(switchMap(charge))
       : charge();
 
-    obs.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    // Una orden guardada queda cobrada aunque se salga antes de la respuesta.
+    const charge$ = editingId == null
+      ? obs
+      : obs.pipe(
+          tap((response) => this.printAfterLeaving(editingId, response)),
+          finishInBackground(),
+        );
+
+    charge$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: (response) => {
           // CP-POS-MODAL-SCOPE-001 / Phase F.11 — flowPayOrder's response
           // shape (PayOrderResponse) does NOT carry a top-level `success`
@@ -1728,6 +1737,21 @@ export class PosPaymentStepComponent implements OnInit {
         },
       });
   }
+
+  /**
+   * La respuesta llegó con la pantalla ya cerrada: nadie abre la confirmación,
+   * que es la que imprime, y el ticket sale desde aquí.
+   */
+  private printAfterLeaving(orderId: number, response: PosSalePaymentResponse): void {
+    if (!this.destroyRef.destroyed || response.success === false) return;
+    const paymentId = response.payment?.id;
+    if (response.nextAction && response.nextAction.type !== 'none') {
+      if (typeof paymentId === 'number') this.saleTicket.trackPending(orderId, paymentId);
+      return;
+    }
+    void this.saleTicket.afterCharge(orderId);
+  }
+
   /**
    * Desglose por método para el tiquete local. Prefiere `response.payments`
    * (contrato del backend: misma forma que `payment`, solo presente si se

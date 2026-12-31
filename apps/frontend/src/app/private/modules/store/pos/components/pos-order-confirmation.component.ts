@@ -60,6 +60,7 @@ import {
   invoiceFailedMessage,
   invoiceIssuedMessage,
 } from '../utils/fiscal-print.util';
+import { SaleTicketAutoPrintService } from '../services/sale-ticket-auto-print.service';
 import type { PrintOptions } from '../models/ticket.model';
 import { DispatchTicketData } from '../../dispatch-ticket/models/dispatch-ticket-data.model';
 import { dispatchTicketLineTexts } from '../../dispatch-ticket/utils/dispatch-ticket-line.util';
@@ -1647,6 +1648,7 @@ private authFacade = inject(AuthFacade);
       }
     });
     this.destroyRef.onDestroy(() => {
+      this.handOverPendingPrint();
       this.cleanupFiscalPrintTimeout();
       this.clearInvoiceWatchdog();
       this.clearPrintWatchdog();
@@ -1658,6 +1660,7 @@ private authFacade = inject(AuthFacade);
    * resolved POS document/format, not by the local settings snapshot.
    */
   private autoPrintedOrderId: string | null = null;
+  private readonly saleTicket = inject(SaleTicketAutoPrintService);
   /** Prevents overlapping server preflights while the signal effect re-runs. */
   private autoPrintPreflightOrderId: string | null = null;
 
@@ -1915,10 +1918,24 @@ private authFacade = inject(AuthFacade);
     }
   }
 
+  /**
+   * Se cierra la ventana con el ticket aún por salir (la DIAN no ha respondido o
+   * se está leyendo el ajuste de la tienda): lo saca el servicio que sobrevive a
+   * esta pantalla. El tiquete de despacho ya lo pide `pos.component` al cobrar.
+   */
+  private handOverPendingPrint(): void {
+    const orderId = this.orderId;
+    if (!orderId || this.autoPrintedOrderId === orderId) return;
+    if (!this.awaitingFiscalPrint() && this.autoPrintPreflightOrderId !== orderId) return;
+    this.autoPrintedOrderId = orderId;
+    void this.saleTicket.afterCharge(orderId, { dispatch: false });
+  }
+
   onModalClosed(): void {
     // Ocultamiento programático mientras despacha: el ticket vuelve al
     // cerrar/cancelar el flujo, no es un cierre real de la pantalla.
     if (this.isDispatchFlowOpen()) return;
+    this.handOverPendingPrint();
     this.cleanupFiscalPrintTimeout();
     this.awaitingFiscalPrint.set(false);
     this.manualInvoicePrintFor = null;
@@ -2056,6 +2073,7 @@ private authFacade = inject(AuthFacade);
   }
 
   startNewSale(): void {
+    this.handOverPendingPrint();
     this.cleanupFiscalPrintTimeout();
     this.awaitingFiscalPrint.set(false);
     this.fiscalFallbackNotice.set(null);

@@ -11,6 +11,7 @@ import { PosTicketService } from '../services/pos-ticket.service';
 import { RepartosService } from '../../../store-delivery/services/repartos.service';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
+import { SaleTicketAutoPrintService } from '../services/sale-ticket-auto-print.service';
 import { DispatchTicketPrintService } from '../../dispatch-ticket/services/dispatch-ticket-print.service';
 import { DispatchNotesService } from '../../dispatch-notes/services/dispatch-notes.service';
 import { StoreOrdersService } from '../../orders/services/store-orders.service';
@@ -123,6 +124,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
   let mockStoreSettingsFacade: any;
   let mockStore: any;
   let mockDispatchTicketPrint: any;
+  let mockSaleTicket: { afterCharge: jasmine.Spy };
   const isRestaurantSignal = signal(false);
   const kitchenModeSignal = signal<'virtual' | 'physical' | 'hybrid'>('virtual');
   let mockKitchenPrint: {
@@ -203,6 +205,8 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       dispatch: jasmine.createSpy('dispatch'),
     };
 
+    mockSaleTicket = { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo() };
+
     mockDispatchTicketPrint = {
       printFromPos: jasmine.createSpy('printFromPos').and.returnValue(Promise.resolve(null)),
       printDispatchTicket: jasmine.createSpy('printDispatchTicket').and.returnValue(Promise.resolve(true)),
@@ -223,6 +227,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       providers: [
         { provide: AuthFacade, useValue: mockAuthFacade },
         { provide: ToastService, useValue: mockToastService },
+        { provide: SaleTicketAutoPrintService, useValue: mockSaleTicket },
         { provide: PosTicketService, useValue: mockTicketService },
         { provide: LoyaltyCounterService, useValue: mockLoyalty },
         { provide: RepartosService, useValue: mockRepartosService },
@@ -1153,9 +1158,44 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       jasmine.clock().tick(10000);
       // El timeout cancelado no debe disparar printTicket
       expect(mockTicketService.printTicket).not.toHaveBeenCalled();
+      // El ticket no se pierde: lo saca el servicio que sigue vivo, una sola vez.
+      component.onModalClosed();
+      expect(mockSaleTicket.afterCharge).toHaveBeenCalledOnceWith('1001', { dispatch: false });
     } finally {
       jasmine.clock().uninstall();
     }
+  });
+
+  it('cerrar o salir mientras se espera la factura entrega el ticket; si ya salió, no', async () => {
+    const open = async (id: number) => {
+      fixture.componentRef.setInput('orderData', { ...sampleOrder, id });
+      fixture.componentRef.setInput('isOpen', true);
+      fixture.detectChanges();
+      await fixture.whenStable();
+    };
+    activeFiscalAreasSignal.set(['invoicing']);
+    mockTicketService.shouldAutoPrint.and.resolveTo(true);
+    await open(1001);
+    expect(component.awaitingFiscalPrint()).toBe(true);
+    component.onModalClosed();
+    expect(mockSaleTicket.afterCharge).toHaveBeenCalledOnceWith('1001', { dispatch: false });
+
+    await open(1002);
+    expect(component.awaitingFiscalPrint()).toBe(true);
+    fixture.destroy();
+    expect(mockSaleTicket.afterCharge.calls.allArgs().map(([id]: [string]) => id)).toEqual(['1001', '1002']);
+  });
+
+  it('cerrar con el ticket ya impreso no lo pide otra vez', async () => {
+    activeFiscalAreasSignal.set([]);
+    mockTicketService.shouldAutoPrint.and.resolveTo(true);
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('orderData', sampleOrder);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+    component.onModalClosed();
+    expect(mockSaleTicket.afterCharge).not.toHaveBeenCalled();
   });
 
   /**

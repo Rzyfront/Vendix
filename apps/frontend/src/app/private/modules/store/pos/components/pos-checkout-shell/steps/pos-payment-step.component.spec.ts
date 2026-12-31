@@ -123,6 +123,7 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
       pendingPartialSubmit: null,
       cashRegisterEnabled: () => false,
       autoCreateDefaultRegister: () => true,
+      printAfterLeaving: (PosPaymentStepComponent.prototype as any).printAfterLeaving,
       ...overrides,
     };
     return { step, charge, completed };
@@ -228,6 +229,43 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
       expect(flowPayOrder).toHaveBeenCalledTimes(1);
       expect(ensureTableIsFree).not.toHaveBeenCalled();
     });
+  });
+
+  it('salir con el cobro de una orden guardada en curso no pierde el ticket', () => {
+    const leave = (editingId: number, response: object) => {
+      const response$ = new Subject<object>();
+      const onDestroy: Array<() => void> = [];
+      const destroyRef = {
+        destroyed: false,
+        onDestroy: (callback: () => void) => {
+          onDestroy.push(callback);
+          return () => undefined;
+        },
+      };
+      const saleTicket = jasmine.createSpyObj('saleTicket', ['afterCharge', 'trackPending']);
+      const { step, completed } = makeStep({
+        destroyRef, saleTicket, editingOrderId: () => editingId,
+        ordersService: { flowPayOrder: () => response$ },
+        paymentService: { whenOrderSaved: (_cart: unknown, _id: unknown, run: () => unknown) => run() },
+        resolveChargeRoute: () => ({
+          route: 'flow_pay', immediateSerials: false, walletMultiInExistingOrder: false,
+        }),
+      });
+      PosPaymentStepComponent.prototype.onCollectorSubmit.call(step, {
+        mode: 'contado', method: { id: '1', type: 'cash' },
+      } as any);
+      destroyRef.destroyed = true;
+      onDestroy.forEach((callback) => callback());
+      response$.next(response);
+      expect(completed).not.toHaveBeenCalled();
+      return saleTicket;
+    };
+
+    expect(leave(5, { success: true, payment: { id: 8 } }).afterCharge).toHaveBeenCalledOnceWith(5);
+    const online = leave(5, { success: true, payment: { id: 8 }, nextAction: { type: 'await' } });
+    expect(online.trackPending).toHaveBeenCalledOnceWith(5, 8);
+    expect(online.afterCharge).not.toHaveBeenCalled();
+    expect(leave(5, { success: false }).afterCharge).not.toHaveBeenCalled();
   });
 
   it('V12: con el cupón recalculándose no cobra; con el descuento al día sí', () => {
