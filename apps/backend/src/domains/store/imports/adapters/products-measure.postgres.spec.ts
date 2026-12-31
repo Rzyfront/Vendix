@@ -66,6 +66,9 @@ interface Sheet {
   fields: string[];
   headers?: string[];
   rows: Cells[];
+  /** When it is not the one of the rest of the file. */
+  target_key?: ImportTargetKey;
+  movement?: string;
 }
 
 const JOB = 'import-apply-u555';
@@ -153,7 +156,7 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
       data: { ...tenant, run_id: run.id, file_name: 'lista.xlsx', sha256: 'a'.repeat(64), size_bytes: 1, storage_status: 'stored' },
     });
     const out: Preview[] = [];
-    for (const [index, { fields, headers, rows }] of sheets.entries()) {
+    for (const [index, { fields, headers, rows, ...own }] of sheets.entries()) {
       const key = `s${index + 1}`;
       const table = await db().import_tables.create({
         data: {
@@ -162,8 +165,8 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
           source_id: source.id,
           table_key: key,
           locator: `Hoja ${index + 1}`,
-          target_key,
-          movement,
+          target_key: own.target_key ?? target_key,
+          movement: own.movement ?? movement,
           status: 'ready',
           layout: 'grid',
           row_ledger: { first_row: 2, last_row: rows.length + 1, discarded: [] },
@@ -320,6 +323,76 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
       } as any),
     );
   }
+
+  describe('el informe de cuadre (u6-13)', () => {
+    const totalOf = async (store: SpecStore, cells: Cells[], text: string, headers = HEADERS): Promise<any> => {
+      const p = await preview(store, 'products', PRODUCT, cells, headers);
+      const plain = text.replace(/[.,]/g, '');
+      await db().import_tables.update({ where: { id: p.table_id }, data: { source_totals: { row_number: cells.length + 2, values: { 4: plain }, texts: { 4: text } } } });
+      return p;
+    };
+    const kept = async (p: Preview): Promise<any> => (await db().import_runs.findUniqueOrThrow({ where: { id: p.run.id } })).reconciliation.tables;
+
+    it.each([
+      ['coma', ['12,375', '24,5', '1,25'], '38,125'],
+      ['punto', ['12.375', '24.5', '1.25'], '38.125'],
+    ])('el total en kilos (%s) se lee como sus filas: 38,125 y no 38.125', async (_name, quantities, total) => {
+      const a = await createStore('A');
+      const p = await totalOf(a, quantities.map((quantity, i) => [`Queso ${i}`, `T${i}-${uid()}`, 32_000, 20_000, quantity, 'kg']), total);
+      const card = await cardOf(p);
+      await answer(a, p, card.options[0].value);
+      await load(a, p);
+      const [table] = await kept(p);
+      expect(table.printed).toMatchObject({ inventory_units: '38.125' });
+      expect(await reconciled(p)).toMatchObject({ inventory_units: { file: '38.125', vendix: '38.125', unread: 0 } });
+    });
+
+    it('unidades enteras con «1.500» de total son mil quinientas, y «38,500» junto a pesos con punto son treinta y ocho mil quinientas', async () => {
+      const a = await createStore('A');
+      const whole = await totalOf(a, [['Gaseosa', `U-${uid()}`, 3_000, 2_000, '900', 'und'], ['Jugo', `V-${uid()}`, 3_000, 2_000, '600', 'und']], '1.500');
+      await load(a, whole);
+      expect((await kept(whole))[0].printed).toEqual({ inventory_units: '1500' });
+
+      const weighed = await totalOf(a, [['Queso', `W-${uid()}`, 32_000, 20_000, '20 kg', 'kg'], ['Jamón', `X-${uid()}`, 32_000, 20_000, '18.5 kg', 'kg']], '38,500');
+      await answer(a, weighed, (await cardOf(weighed)).options[0].value);
+      await load(a, weighed);
+      // Its rows write decimals with a point: the comma of the total is of thousands.
+      expect((await kept(weighed))[0].printed).toEqual({ inventory_units: '38500' });
+    });
+
+    it('la existencia que está en Productos y en su hoja de inventario cuenta una vez, como en Vendix', async () => {
+      const a = await createStore('A');
+      const [sku, plain] = [`D-${uid()}`, `E-${uid()}`];
+      const [p, sheet] = await previewSheets(a, 'products', [
+        { fields: PRODUCT, headers: HEADERS, rows: [['Gaseosa', sku, 3_000, 100, '9', 'und'], ['Jugo', plain, 3_000, 100, '', 'und']] },
+        { target_key: 'inventory_adjustments', movement: 'initial_stock', fields: ['sku', 'quantity', 'unit_cost'], headers: ['SKU', 'Cantidad', 'Costo'], rows: [[sku, '9', '100'], [plain, '5', '100']] },
+      ]);
+      const repeated = (await rowsOf(a, sheet))[0];
+      expect([repeated.status, codes(repeated)]).toEqual(['warning', ['stock_already_loaded']]);
+      await db().import_tables.update({ where: { id: p.table_id }, data: { source_totals: { row_number: 9, values: { 4: '9' } } } });
+      await db().import_tables.update({ where: { id: sheet.table_id }, data: { source_totals: { row_number: 9, values: { 1: '14' } } } });
+      await load(a, p);
+      const product = await db().products.findFirstOrThrow({ where: { store_id: a.store_id, sku } });
+      expect(await stockOf(product.id)).toBe(9);
+
+      const tables = await kept(p);
+      expect(tables.map((t: any) => [t.target_key, t.printed.inventory_units])).toEqual([['products', '9'], ['inventory_adjustments', '5']]);
+      expect(await reconciled(p, 0)).toMatchObject({ inventory_units: { file: '9', vendix: '9' }, inventory_value: { file: '900', vendix: '900' } });
+      expect(await reconciled(p, 1)).toMatchObject({ inventory_units: { file: '5', vendix: '5' }, inventory_value: { file: '500', vendix: '500' } });
+    });
+
+    it('una hoja que solo repite la existencia de Productos no pide su total ni la suma', async () => {
+      const a = await createStore('A');
+      const sku = `F-${uid()}`;
+      const [p, sheet] = await previewSheets(a, 'products', [
+        { fields: PRODUCT, headers: HEADERS, rows: [['Gaseosa', sku, 3_000, 100, '9', 'und']] },
+        { target_key: 'inventory_adjustments', movement: 'initial_stock', fields: ['sku', 'quantity'], headers: ['SKU', 'Cantidad'], rows: [[sku, '9']] },
+      ]);
+      await db().import_tables.update({ where: { id: sheet.table_id }, data: { source_totals: { row_number: 9, values: { 1: '9' } } } });
+      await load(a, p);
+      expect((await kept(p)).map((t: any) => [Object.keys(t.lines), t.printed])).toEqual([[['products', 'inventory_units', 'inventory_value'], {}], [[], {}]]);
+    });
+  });
 
   it.each([
     ['coma', '12,375'],

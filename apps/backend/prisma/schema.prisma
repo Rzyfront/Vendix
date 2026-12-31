@@ -3136,7 +3136,8 @@ model import_migrations {
   id              Int           @id @default(autoincrement())
   store_id        Int
   organization_id Int
-  // { línea: { amount, by, at } }: solo cifras.
+  // { línea: [{ amount, by, at, runs }] }: cada total con las importaciones para
+  // las que se escribió. Solo cifras.
   source_totals   Json          @default("{}")
   created_by      Int?
   created_at      DateTime      @default(now()) @db.Timestamptz(6)
@@ -3266,7 +3267,8 @@ model import_tables {
   // valores (§18.1, u6-21a). No se purga.
   row_ledger         Json?
   // Cifras de la fila «Total» del archivo: { row_number, values: { columna:
-  // cifra } }. Solo números, nunca un documento (§18.2, u6-13). No se purga.
+  // cifra }, texts: { columna: cifra como la escribió el archivo } }. Solo
+  // números, nunca un documento (§18.2, u6-13). No se purga.
   source_totals      Json?
   apply_order        Int?
   apply_cursor       Json?
@@ -3430,6 +3432,9 @@ model import_row_outcomes {
   // Lo que valía una fila que no cargó, por línea del cuadre: { línea: cifra }.
   // Solo números (u6-13).
   figures         Json?
+  // Qué registro es, para reconocerlo en otro archivo de la misma migración:
+  // huellas de sus llaves, cifras e ids; nunca un dato del archivo (u6-13).
+  record          Json?
   created_at      DateTime       @default(now()) @db.Timestamptz(6)
   updated_at      DateTime       @default(now()) @updatedAt @db.Timestamptz(6)
   run             import_runs    @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)

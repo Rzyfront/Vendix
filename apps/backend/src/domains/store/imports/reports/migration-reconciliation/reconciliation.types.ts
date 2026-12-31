@@ -213,6 +213,8 @@ export interface ReconciliationCandidate {
   public_id: string;
   number: number;
   file_names: string[];
+  /** Its retries and the other parts of its file: they come and go with it. */
+  with: number[];
   date: string;
   included: boolean;
 }

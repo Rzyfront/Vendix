@@ -6,6 +6,9 @@
 -- `import_row_outcomes.figures`: lo que valía una fila que no cargó, por línea
 -- del informe (solo números). Se escribe al cerrar la carga, cuando la vista
 -- previa todavía existe.
+-- `import_row_outcomes.record`: huellas de las llaves de la fila (número, tercero,
+-- fecha), sus cifras y los ids que dejó, para reconocer el mismo registro en otro
+-- archivo de la migración. Nunca un dato del archivo.
 -- `import_runs.reconciliation`: lo que traía el archivo y lo que quedó en
 -- Vendix por hoja y línea, en el momento de la carga. No se recalcula.
 -- `import_migrations`: las importaciones que forman una misma migración y los
@@ -23,6 +26,7 @@ SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE "import_tables" ADD COLUMN IF NOT EXISTS "source_totals" JSONB;
 ALTER TABLE "import_row_outcomes" ADD COLUMN IF NOT EXISTS "figures" JSONB;
+ALTER TABLE "import_row_outcomes" ADD COLUMN IF NOT EXISTS "record" JSONB;
 ALTER TABLE "import_runs" ADD COLUMN IF NOT EXISTS "reconciliation" JSONB;
 ALTER TABLE "import_runs" ADD COLUMN IF NOT EXISTS "migration_id" INTEGER;
 

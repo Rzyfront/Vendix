@@ -14,7 +14,8 @@ import { ReconciliationService } from './reconciliation.service';
  * Informe de cuadre contra el sistema anterior (§18.2, S26b; u6-13). Reads as
  * the rest of the import: its author, or whoever has `store:imports:read`;
  * each line also asks for the read permission of its module. Only the author
- * writes totals or says which imports are of the same migration.
+ * writes totals or says which imports are of the same migration; the ones of
+ * other people come in while they are in no other report, and it is said.
  */
 @Controller('store/imports/:public_id/reconciliation')
 @UseGuards(PermissionsGuard)

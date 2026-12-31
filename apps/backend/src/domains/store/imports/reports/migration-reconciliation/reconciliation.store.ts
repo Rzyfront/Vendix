@@ -4,17 +4,19 @@ import { IMPORT_STOCK_NOT_LOADED } from '../../apply/import-apply.types';
 import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, importScopedTx, tenantSql, tenantWhere } from '../../common/import-tenant-sql';
 import type { ImportTargetKey } from '../../contracts/imports-contract';
 import { IMPORT_EXISTING_CODES } from '../../match/import-existing.types';
+import { quantityTotal } from '../../staging/quantity-decimals';
 import { STAGING_IGNORED_TABLE_STATUSES, STAGING_REPLACED_BY_KEY } from '../../staging/staging.types';
 import { IMPORT_OUTCOME_CODES } from '../../outcomes/import-row-outcomes.types';
 import { periodOrigin } from '../../split/import-periods.rules';
-import { STOCK_TARGETS, hasBalances, printedLines } from './reconciliation-totals';
+import { STOCK_TARGETS, hasBalances, printedLines, unitsTotalText } from './reconciliation-totals';
+import type { RepeatedRecords, StoredRecord } from './reconciliation.records';
 import type { MissingGroup, RetriedFigures, StoredLine, StoredReconciliation, StoredReconciliationTable } from './reconciliation.types';
 
 /**
  * Figures of the report (S26b). They are written once, when the load ends and
  * in its same transaction: the preview is purged seven days later and what
  * Vendix has changes with the first sale, so nobody could work them out again.
- * Amounts, row numbers and ids only.
+ * Amounts, row numbers, ids and fingerprints only: no value of the file.
  */
 
 type Db = Prisma.TransactionClient;
@@ -27,6 +29,9 @@ const TARGETS: readonly ImportTargetKey[] = [
 const LOADED = ['created', 'updated', 'unchanged'];
 /** Not a row of the list, or its stock is the one of another row of the file. */
 const NOT_ITS_OWN: string[] = ['total_row', 'zero_balance', IMPORT_OUTCOME_CODES.stockInBatches, IMPORT_OUTCOME_CODES.batchNotChosen];
+
+/** Warning of the preview (`STOCK_ALREADY_LOADED`): another sheet or column of the import brings the same quantity. */
+const STOCK_ALREADY_LOADED = 'stock_already_loaded';
 
 const text = (field: string): Prisma.Sql => Prisma.sql`btrim(COALESCE(s."data" ->> ${field}::text, ''))`;
 /** Figure of a cell; NULL when it cannot be read. */
@@ -83,6 +88,34 @@ const rowFigures = Prisma.sql`CASE
       ELSE jsonb_build_object('opening_debit', NULL, 'opening_credit', NULL) END
   END`;
 
+/** Fingerprint of a key of a record, of its store alone. */
+const print = (value: Prisma.Sql, length: number): Prisma.Sql => Prisma.sql`left(md5(s."store_id" || '|' || NULLIF(${value}, '')), ${length}::int)`;
+const plain = (field: string): Prisma.Sql => Prisma.sql`regexp_replace(lower(${text(field)}), '\\s+', ' ', 'g')`;
+/** «900.123.456-7» and «900123456» are the same party. */
+const taxId = (field: string): Prisma.Sql => Prisma.sql`regexp_replace(split_part(lower(${text(field)}), '-', 1), '[^[:alnum:]]', '', 'g')`;
+const isoDate = (value: Prisma.Sql): Prisma.Sql => Prisma.sql`COALESCE(substring(${value} FROM '^[0-9]{4}-[0-9]{2}-[0-9]{2}'), '')`;
+const key = (kind: string, value: Prisma.Sql): Prisma.Sql => print(Prisma.sql`${kind}::text || NULLIF(${value}, '')`, 16);
+const keysOf = (names: Prisma.Sql[], party: Prisma.Sql = Prisma.sql`''`, date: Prisma.Sql = Prisma.sql`''`): Prisma.Sql =>
+  Prisma.sql`jsonb_build_object('k', to_jsonb(array_remove(ARRAY[${Prisma.join(names)}]::text[], NULL)), 'p', ${print(party, 8)}, 'd', ${print(date, 8)})`;
+const size = Prisma.sql`concat_ws('|', ${plain('name')}, ${plain('variant_size')}, ${plain('variant_color')}, ${plain('variant_diameter')}, ${plain('variant_material')})`;
+const customerName = Prisma.sql`COALESCE(NULLIF(${plain('full_name')}, ''), NULLIF(${plain('legal_name')}, ''), btrim(${plain('first_name')} || ' ' || ${plain('last_name')}))`;
+
+/**
+ * What tells that a row of another file is of the same record
+ * ({@link StoredRecord}): the invoice by its number, its party and its date.
+ */
+const rowKeys = Prisma.sql`CASE s."target_key"
+    WHEN 'customers' THEN jsonb_build_object('own', ${keysOf([key('doc:', taxId('document_number')), key('mail:', plain('email')), key('name:', customerName)], taxId('document_number'))})
+    WHEN 'products' THEN jsonb_build_object('own', ${keysOf([key('sku:', plain('sku')), key('bar:', plain('barcode')), key('name:', plain('name'))], plain('sku'))},
+      'stock', ${keysOf([key('sku:', plain('sku')), Prisma.sql`CASE WHEN ${text('sku')} = '' THEN ${key('name:', size)} END`])})
+    WHEN 'receivables_opening' THEN jsonb_build_object('own', ${keysOf([key('', plain('document_number'))], taxId('party_tax_id'), isoDate(text('due_date')))})
+    WHEN 'payables_opening' THEN jsonb_build_object('own', ${keysOf([key('', plain('document_number'))], taxId('party_tax_id'), isoDate(text('due_date')))})
+    WHEN 'wallets_opening' THEN jsonb_build_object('own', ${keysOf([key('doc:', taxId('party_tax_id')), Prisma.sql`CASE WHEN ${text('party_tax_id')} = '' THEN ${key('name:', plain('party_name'))} END`])})
+    WHEN 'layaway_opening' THEN jsonb_build_object('own', ${keysOf([key('', plain('plan_number'))], taxId('party_tax_id'))})
+    WHEN 'opening_balances' THEN jsonb_build_object('own', ${keysOf([key('', plain('account_code'))], taxId('third_party_tax_id'))})
+    WHEN 'journal_entries' THEN jsonb_build_object('own', ${keysOf([key('', Prisma.sql`s.entry_voucher`)], undefined, isoDate(Prisma.sql`s.entry_on`))})
+    ELSE jsonb_build_object('stock', ${keysOf([key('sku:', plain('sku'))], plain('location'), plain('batch'))}) END`;
+
 const mapsField = (field: string): Prisma.Sql => Prisma.sql`t."column_map" @> ${JSON.stringify([{ field }])}::jsonb`;
 
 interface FileLineRow {
@@ -96,11 +129,53 @@ interface FileLineRow {
   unvalued: number;
   kept: string;
   rounding: string;
+  /** Rows whose stock another sheet of the import already brought, what they add up to and how many do not say it. */
+  twice: number;
+  twice_amount: string;
+  twice_silent: number;
 }
 
 /**
+ * Stock each row left, in the unit of its row («12,375 kg»), the one of the
+ * total of the previous system: `entered`, by table and row.
+ */
+const enteredStock = (run: Run): Prisma.Sql => {
+  const store = { store_id: run.store_id };
+  return Prisma.sql`receipts AS MATERIALIZED (
+        SELECT t."id" AS table_id, t."target_key", i."movement", i."row_ref", e."kind", e."ref_table", e."ref_id", e."qty", e."amount"
+        FROM "import_run_effects" e
+        JOIN "import_run_items" i ON i."id" = e."item_id" AND i."run_id" = e."run_id"
+        JOIN "import_tables" t ON t."id" = i."table_id" AND t."run_id" = i."run_id"
+        WHERE e."run_id" = ${run.id} AND ${tenantSql(store, 'e')} AND e."kind" IN ('accounting_entry', 'inventory_adjustment')
+          AND t."target_key" = ANY(${[...TARGETS]}::text[])
+      ), measured AS MATERIALIZED (
+        SELECT s."table_id", s."row_ref", ${said('quantity')} AS said, ${keptUnits} AS kept
+        FROM "import_tables" t JOIN "import_staging_rows" s ON s."table_id" = t."id" AND s."run_id" = t."run_id" AND ${tenantSql(store, 's')}
+        WHERE t."run_id" = ${run.id} AND ${tenantSql(store, 't')} AND t."target_key" = ANY(${[...STOCK_TARGETS]}::text[]) AND ${said('quantity')} IS NOT NULL
+      ), stock AS (
+        SELECT r.table_id, r."movement", r."ref_id", MAX(r."row_ref") AS row_ref, MAX(r."qty") FILTER (WHERE r."kind" = 'inventory_adjustment') AS qty,
+          abs(MAX(r."amount") FILTER (WHERE r."kind" = 'accounting_entry')) AS cost
+        FROM receipts r WHERE r."ref_table" = 'inventory_adjustments' GROUP BY r.table_id, r."movement", r."ref_id"
+      ), adjusted AS (
+        -- A count leaves what the file says; the rest adds to what there was.
+        SELECT s.table_id, s.row_ref, s."movement", CASE WHEN s."movement" = 'stock_count' THEN a."quantity_after" ELSE s.qty END AS units, s.qty, COALESCE(s.cost, 0) AS cost,
+          concat_ws(':', a."product_id", COALESCE(a."product_variant_id", 0), a."location_id", a."batch_id") AS place
+        FROM stock s JOIN "inventory_adjustments" a ON a."id" = s."ref_id"
+          AND a."organization_id" = (SELECT r."organization_id" FROM "import_runs" r WHERE r."id" = ${run.id} AND ${tenantSql(store, 'r')})
+      ), entered AS MATERIALIZED (
+        SELECT j.table_id, j.row_ref, MAX(j."movement") AS movement, CASE WHEN COUNT(*) = 1 THEN MAX(j.place) END AS place,
+          -- A product with variants is loaded by unit even if its row says a measure: what entered is already what the file says.
+          SUM(CASE WHEN m.said IS NULL OR COALESCE(m.kept, 0) = 0 OR (abs(j.units) = abs(m.said) AND abs(j.units) <> abs(m.kept)) THEN j.units ELSE round(j.units * m.said / m.kept, 6) END) AS units,
+          SUM(CASE WHEN j.qty = 0 THEN 0 ELSE round(j.units * j.cost / abs(j.qty), 2) END) AS value
+        FROM adjusted j LEFT JOIN measured m ON m."table_id" = j.table_id AND m."row_ref" = j.row_ref
+        GROUP BY j.table_id, j.row_ref
+      )`;
+};
+
+/**
  * What the rows of the file add up to, by table and line, and what each row
- * that did not load was worth (`import_row_outcomes.figures`). Rows of the
+ * that did not load was worth (`import_row_outcomes.figures`), with what tells
+ * it from the ones of other files (`record`). Rows of the
  * staging and results are put together by grouping: a join turns quadratic
  * while Postgres has no statistics of the run.
  *
@@ -119,37 +194,46 @@ function fileLines(tx: Db, run: Run): Promise<FileLineRow[]> {
         WHERE t."run_id" = ${run.id} AND ${tenantSql(store, 't')} AND t."target_key" = ANY(${[...TARGETS]}::text[])
           AND t."row_ledger" IS NOT NULL AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES]}::text[])
           AND COALESCE(t."decided_by" ->> ${STAGING_REPLACED_BY_KEY}::text, '') = ''
-      ), moved AS MATERIALIZED (
-        SELECT DISTINCT i."table_id", i."row_ref" FROM "import_run_effects" e
-        JOIN "import_run_items" i ON i."id" = e."item_id" AND i."run_id" = e."run_id"
-        WHERE e."run_id" = ${run.id} AND ${tenantSql(store, 'e')} AND e."kind" = 'inventory_adjustment'
-      ), staged AS MATERIALIZED (
+      ), ${enteredStock(run)}, staged AS MATERIALIZED (
         SELECT t."id" AS table_id, t."source_id", t."table_key", t."target_key", t.has_stock, t.only_movements,
           s."row_number", s."data", CASE WHEN t."target_key" = 'products' THEN COALESCE(s."group_key", s."row_ref") END AS product,
-          ${roundedCost} AS rounded, (s."table_id", s."row_ref") IN (SELECT m."table_id", m."row_ref" FROM moved m) AS moved,
+          s."store_id", ${roundedCost} AS rounded, n.table_id IS NOT NULL AS moved, n.place, COALESCE(n.movement, t."movement") AS movement,
+          CASE WHEN n.table_id IS NOT NULL THEN jsonb_build_object('inventory_units', n.units::text, 'inventory_value', n.value::text) END AS left_in,
+          -- Another sheet of the import already brings this same quantity: the load did not add it again.
+          s."errors" @> ${JSON.stringify([{ code: STOCK_ALREADY_LOADED, severity: 'warning' }])}::jsonb AS repeated,
           CASE WHEN t."target_key" = 'layaway_opening' THEN MIN(s."row_number") OVER (PARTITION BY s."table_id",
             COALESCE(NULLIF(lower(btrim(COALESCE(s."data" ->> 'plan_number', ''))), ''), '#' || s."row_number")) END AS plan_head,
           -- Only the first line of an entry may bring its date.
-          CASE WHEN t."target_key" = 'journal_entries' THEN COALESCE(substring(COALESCE(
-            NULLIF(btrim(COALESCE(s."data" ->> 'entry_date', '')), ''),
-            MAX(NULLIF(btrim(COALESCE(s."data" ->> 'entry_date', '')), '')) OVER (PARTITION BY s."table_id", COALESCE(s."group_key", '#' || s."row_number"))
-          ) FROM '^([0-9]{4})-[0-9]{2}-[0-9]{2}'), 'none') END AS year
+          CASE WHEN t."target_key" = 'journal_entries' THEN COALESCE(NULLIF(${text('entry_date')}, ''), MAX(NULLIF(${text('entry_date')}, '')) OVER entry) END AS entry_on,
+          CASE WHEN t."target_key" = 'journal_entries' THEN COALESCE(NULLIF(${plain('voucher')}, ''), MAX(NULLIF(${plain('voucher')}, '')) OVER entry, '') END AS entry_voucher
         FROM tables t JOIN "import_staging_rows" s ON s."table_id" = t."id" AND s."run_id" = ${run.id} AND ${tenantSql(store, 's')}
+          LEFT JOIN entered n ON n.table_id = s."table_id" AND n.row_ref = s."row_ref"
+        WINDOW entry AS (PARTITION BY s."table_id", COALESCE(s."group_key", '#' || s."row_number"))
+      ), read AS MATERIALIZED (
+        SELECT t.*, COALESCE(substring(t.entry_on FROM '^([0-9]{4})-[0-9]{2}-[0-9]{2}'), 'none') AS year FROM staged t
       ), result AS MATERIALIZED (
         SELECT x."source_id", x."table_key", x."row_number", MAX(x.id) AS id, MAX(x.table_id) AS table_id, MAX(x.outcome) AS outcome, MAX(x.code) AS code,
-          MAX(x.product) AS product, MAX(x.rounded) AS rounded, BOOL_OR(x.moved) AS moved, (array_agg(x.figures) FILTER (WHERE x.figures IS NOT NULL))[1] AS figures
+          MAX(x.product) AS product, MAX(x.rounded) AS rounded, BOOL_OR(x.moved) AS moved, (array_agg(x.figures) FILTER (WHERE x.figures IS NOT NULL))[1] AS figures,
+          MAX(x.target) AS target, MAX(x.movement) AS movement, BOOL_OR(x.repeated) AS repeated, MAX(x.place) AS place, MAX(x.entity) AS entity,
+          (array_agg(x.left_in) FILTER (WHERE x.left_in IS NOT NULL))[1] AS left_in, (array_agg(x.keys) FILTER (WHERE x.keys IS NOT NULL))[1] AS keys
         FROM (
-          SELECT s."source_id", s."table_key", s."row_number", s.table_id, NULL::bigint AS id, NULL::text AS outcome, NULL::text AS code, s.product, s.rounded, s.moved, ${rowFigures} AS figures
-          FROM staged s
+          SELECT s."source_id", s."table_key", s."row_number", s.table_id, NULL::bigint AS id, NULL::text AS outcome, NULL::text AS code, s.product, s.rounded, s.moved, ${rowFigures} AS figures,
+            s."target_key" AS target, s.movement, s.repeated, s.place, NULL::text AS entity, s.left_in, ${rowKeys} AS keys
+          FROM read s
           UNION ALL
-          SELECT o."source_id", o."table_key", o."row_number", NULL::bigint, o."id", o."outcome", o."failure_code", NULL::text, NULL::numeric, NULL::boolean, NULL::jsonb
+          SELECT o."source_id", o."table_key", o."row_number", NULL::bigint, o."id", o."outcome", o."failure_code", NULL::text, NULL::numeric, NULL::boolean, NULL::jsonb,
+            NULL::text, NULL::text, NULL::boolean, NULL::text, CASE WHEN o."entity" IN ('products', 'customers') THEN o."entity_id"::text END, NULL::jsonb, NULL::jsonb
           FROM "import_row_outcomes" o
           WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')} AND o."outcome" NOT IN ('discarded', 'out_of_scope')
         ) x
         GROUP BY x."source_id", x."table_key", x."row_number"
         HAVING MAX(x.id) IS NOT NULL AND MAX(x.table_id) IS NOT NULL
       ), graded AS MATERIALIZED (
-        SELECT r.*, r."row_number" = MIN(r."row_number") FILTER (WHERE COALESCE(r.code, '') <> ALL(${NOT_ITS_OWN}::text[])) OVER product AS first_row,
+        SELECT r.*, r."row_number" = MIN(r."row_number") FILTER (WHERE COALESCE(r.code, '') <> ALL(${[...NOT_ITS_OWN, IMPORT_OUTCOME_CODES.duplicateInFile]}::text[])) OVER product AS first_row,
+          MAX(r.entity) OVER product AS record_id,
+          -- The load skips it: its quantity is the one another sheet of the import already put.
+          (COALESCE(r.repeated, false) OR (r.target IN ('inventory_adjustments', 'org_inventory_adjustments') AND r.movement = 'initial_stock' AND r.outcome = 'unchanged'))
+            AND NOT COALESCE(r.moved, false) AS twice,
           BOOL_OR(r.outcome = ANY(${[...LOADED, 'existing']}::text[]) AND r.code IS DISTINCT FROM ${IMPORT_EXISTING_CODES.otherStore}) OVER product AS product_in
         FROM result r WINDOW product AS (PARTITION BY r.table_id, COALESCE(r.product, '#' || r."row_number"))
       ), lined AS MATERIALIZED (
@@ -159,70 +243,59 @@ function fileLines(tx: Db, run: Run): Promise<FileLineRow[]> {
             WHEN f.key LIKE 'inventory%' THEN r.outcome = ANY(${LOADED}::text[]) AND r.code IS DISTINCT FROM ${IMPORT_STOCK_NOT_LOADED}
             ELSE r.outcome = ANY(${LOADED}::text[]) END AS loaded,
           -- A count that found what the file says moves nothing, and it is in Vendix.
-          f.key LIKE 'inventory%' AND r.outcome IN ('unchanged', 'updated') AND NOT COALESCE(r.moved, false) AS same_stock
+          f.key LIKE 'inventory%' AND r.outcome IN ('unchanged', 'updated') AND NOT COALESCE(r.moved, false) AS same_stock,
+          f.key LIKE 'inventory%' AND r.twice AS twice
         FROM graded r CROSS JOIN LATERAL jsonb_each(r.figures) AS f(key, value)
         WHERE COALESCE(r.code, '') <> ALL(${NOT_ITS_OWN}::text[]) AND (f.key <> 'products' OR r.first_row)
+          -- The same customer once more in the file is not another one.
+          AND NOT (f.key = 'customers' AND r.code IS NOT DISTINCT FROM ${IMPORT_OUTCOME_CODES.duplicateInFile})
       ), left_out AS MATERIALIZED (
         SELECT l.id, jsonb_object_agg(l.line, l.amount::text) AS figures FROM lined l
-        WHERE NOT l.loaded AND NOT l.silent AND l.amount IS DISTINCT FROM 0 GROUP BY l.id
+        WHERE NOT l.loaded AND NOT l.silent AND NOT l.twice AND l.amount IS DISTINCT FROM 0 GROUP BY l.id
+      ), told AS MATERIALIZED (
+        SELECT l.id, jsonb_object_agg(l.line, l.amount::text) AS said FROM lined l WHERE NOT l.silent AND NOT l.twice GROUP BY l.id
       ), saved AS (
-        UPDATE "import_row_outcomes" o SET "figures" = n.figures
+        UPDATE "import_row_outcomes" o SET "figures" = n.figures, "record" = CASE WHEN n.said IS NOT NULL THEN n.record || jsonb_build_object('said', n.said) END
         FROM (
-          SELECT x.id, (array_agg(x.figures) FILTER (WHERE x.figures IS NOT NULL))[1] AS figures
-          FROM (SELECT r.id, NULL::jsonb AS figures FROM result r UNION ALL SELECT l.id, l.figures FROM left_out l) x GROUP BY x.id
+          SELECT x.id, (array_agg(x.figures) FILTER (WHERE x.figures IS NOT NULL))[1] AS figures, (array_agg(x.record) FILTER (WHERE x.record IS NOT NULL))[1] AS record,
+            (array_agg(x.said) FILTER (WHERE x.said IS NOT NULL))[1] AS said
+          FROM (
+            SELECT r.id, NULL::jsonb AS figures, jsonb_strip_nulls(r.keys || jsonb_build_object('entity', r.record_id, 'place', r.place, 'left', r.left_in,
+              'move', CASE WHEN r.movement = 'stock_count' OR (r.target = 'products' AND r.outcome IN ('updated', 'unchanged')) THEN 'count' WHEN r.movement = 'stock_adjustment' THEN 'delta' END)) AS record, NULL::jsonb AS said FROM graded r
+            UNION ALL SELECT l.id, l.figures, NULL::jsonb, NULL::jsonb FROM left_out l
+            UNION ALL SELECT d.id, NULL::jsonb, NULL::jsonb, d.said FROM told d
+          ) x GROUP BY x.id
         ) n
-        WHERE o."id" = n.id AND ${tenantSql(store, 'o')} AND o."figures" IS DISTINCT FROM n.figures
+        WHERE o."id" = n.id AND ${tenantSql(store, 'o')}
       )
-      SELECT l.table_id::text AS table_id, l.line, COALESCE(SUM(l.amount), 0)::text AS file, COUNT(l.amount)::int AS read,
-        (COUNT(*) FILTER (WHERE l.amount IS NULL AND NOT l.silent))::int AS unread, (COUNT(*) FILTER (WHERE l.silent))::int AS silent,
-        (COUNT(*) FILTER (WHERE l.silent AND l.loaded AND l.same_stock))::int AS unvalued,
+      SELECT l.table_id::text AS table_id, l.line, COALESCE(SUM(l.amount) FILTER (WHERE NOT l.twice), 0)::text AS file, (COUNT(l.amount) FILTER (WHERE NOT l.twice))::int AS read,
+        (COUNT(*) FILTER (WHERE l.amount IS NULL AND NOT l.silent AND NOT l.twice))::int AS unread, (COUNT(*) FILTER (WHERE l.silent AND NOT l.twice))::int AS silent,
+        (COUNT(*) FILTER (WHERE l.twice))::int AS twice, COALESCE(SUM(l.amount) FILTER (WHERE l.twice), 0)::text AS twice_amount,
+        (COUNT(*) FILTER (WHERE l.twice AND l.amount IS NULL))::int AS twice_silent,
+        (COUNT(*) FILTER (WHERE l.silent AND NOT l.twice AND l.loaded AND l.same_stock))::int AS unvalued,
         COALESCE(SUM(l.rounded) FILTER (WHERE l.line = 'inventory_value' AND l.loaded AND NOT l.same_stock), 0)::text AS rounding,
-        COALESCE(SUM(l.amount) FILTER (WHERE l.loaded AND (l.same_stock OR l.line IN ('products', 'customers'))), 0)::text AS kept
+        COALESCE(SUM(l.amount) FILTER (WHERE l.loaded AND NOT l.twice AND (l.same_stock OR l.line IN ('products', 'customers'))), 0)::text AS kept
       FROM lined l GROUP BY l.table_id, l.line`,
   );
 }
 
 /**
  * What the load left in Vendix, by table and line: its own receipts, read in
- * its transaction. Stock kept in grams goes back to the unit of its row
- * («12,375 kg»), the one of the total of the previous system.
+ * its transaction.
  */
 function vendixLines(tx: Db, run: Run): Promise<{ table_id: string; line: string; amount: string }[]> {
   const store = { store_id: run.store_id };
   return importScopedQueryRaw(
     tx,
-    importScopedSql`WITH receipts AS MATERIALIZED (
-        SELECT t."id" AS table_id, t."target_key", i."movement", i."row_ref", e."kind", e."ref_table", e."ref_id", e."qty", e."amount"
-        FROM "import_run_effects" e
-        JOIN "import_run_items" i ON i."id" = e."item_id" AND i."run_id" = e."run_id"
-        JOIN "import_tables" t ON t."id" = i."table_id" AND t."run_id" = i."run_id"
-        WHERE e."run_id" = ${run.id} AND ${tenantSql(store, 'e')} AND e."kind" IN ('accounting_entry', 'inventory_adjustment')
-          AND t."target_key" = ANY(${[...TARGETS]}::text[])
-      ), measured AS MATERIALIZED (
-        SELECT s."table_id", s."row_ref", ${said('quantity')} AS said, ${keptUnits} AS kept
-        FROM "import_tables" t JOIN "import_staging_rows" s ON s."table_id" = t."id" AND s."run_id" = t."run_id" AND ${tenantSql(store, 's')}
-        WHERE t."run_id" = ${run.id} AND ${tenantSql(store, 't')} AND t."target_key" = ANY(${[...STOCK_TARGETS]}::text[]) AND ${said('quantity')} IS NOT NULL
-      ), stock AS (
-        SELECT r.table_id, r."movement", r."ref_id", MAX(r."row_ref") AS row_ref, MAX(r."qty") FILTER (WHERE r."kind" = 'inventory_adjustment') AS qty,
-          abs(MAX(r."amount") FILTER (WHERE r."kind" = 'accounting_entry')) AS cost
-        FROM receipts r WHERE r."ref_table" = 'inventory_adjustments' GROUP BY r.table_id, r."movement", r."ref_id"
-      ), adjusted AS (
-        -- A count leaves what the file says; the rest adds to what there was.
-        SELECT s.table_id, s.row_ref, CASE WHEN s."movement" = 'stock_count' THEN a."quantity_after" ELSE s.qty END AS units, s.qty, COALESCE(s.cost, 0) AS cost
-        FROM stock s JOIN "inventory_adjustments" a ON a."id" = s."ref_id"
-          AND a."organization_id" = (SELECT r."organization_id" FROM "import_runs" r WHERE r."id" = ${run.id} AND ${tenantSql(store, 'r')})
-      ), entries AS (
+    importScopedSql`WITH ${enteredStock(run)}, entries AS (
         SELECT DISTINCT r.table_id, r."target_key", e."id", e."total_debit", e."total_credit", to_char(e."entry_date", 'YYYY') AS year
         FROM receipts r JOIN "accounting_entries" e ON e."id" = r."ref_id"
           AND e."organization_id" = (SELECT n."organization_id" FROM "import_runs" n WHERE n."id" = ${run.id} AND ${tenantSql(store, 'n')})
         WHERE r."ref_table" = 'accounting_entries' AND r."target_key" IN ('journal_entries', 'opening_balances')
       )
       SELECT x.table_id::text AS table_id, x.line, SUM(x.amount)::text AS amount FROM (
-        -- A product with variants is loaded by unit even if its row says a measure: what entered is already what the file says.
-        SELECT j.table_id, 'inventory_units' AS line,
-          CASE WHEN m.said IS NULL OR COALESCE(m.kept, 0) = 0 OR (abs(j.units) = abs(m.said) AND abs(j.units) <> abs(m.kept)) THEN j.units ELSE round(j.units * m.said / m.kept, 6) END AS amount
-        FROM adjusted j LEFT JOIN measured m ON m."table_id" = j.table_id AND m."row_ref" = j.row_ref
-        UNION ALL SELECT table_id, 'inventory_value', CASE WHEN qty = 0 THEN 0 ELSE round(units * cost / abs(qty), 2) END FROM adjusted
+        SELECT table_id, 'inventory_units' AS line, units AS amount FROM entered
+        UNION ALL SELECT table_id, 'inventory_value', value FROM entered
         UNION ALL SELECT table_id, CASE "target_key" WHEN 'receivables_opening' THEN 'receivables' WHEN 'payables_opening' THEN 'payables'
             WHEN 'wallets_opening' THEN 'wallets' ELSE 'layaway' END, round("amount", 2)
           FROM receipts WHERE "kind" = 'accounting_entry'
@@ -282,10 +355,10 @@ export async function saveReconciliation(tx: Db, run: Run): Promise<void> {
 async function writeReconciliation(tx: Db, run: Run): Promise<void> {
   const store = { store_id: run.store_id };
   const tables = await importScopedQueryRaw<
-    { table_id: string; source_id: number; table_key: string; sha256: string; target_key: ImportTargetKey; retry: boolean; column_map: unknown; source_totals: unknown; layout_ops: unknown; origin_ref: string | null; staged: boolean; plans_repeat: boolean }[]
+    { table_id: string; source_id: number; table_key: string; sha256: string; target_key: ImportTargetKey; retry: boolean; column_map: unknown; source_totals: unknown; layout_ops: unknown; decided_by: unknown; origin_ref: string | null; staged: boolean; plans_repeat: boolean }[]
   >(
     tx,
-    importScopedSql`SELECT t."id"::text AS table_id, t."source_id", t."table_key", c."sha256", t."target_key", t."column_map", t."source_totals", t."layout_ops", c."origin_ref",
+    importScopedSql`SELECT t."id"::text AS table_id, t."source_id", t."table_key", c."sha256", t."target_key", t."column_map", t."source_totals", t."layout_ops", t."decided_by", c."origin_ref",
         COALESCE((t."row_ledger" ->> 'retry')::boolean, false) AS retry,
         EXISTS (SELECT 1 FROM "import_staging_rows" s WHERE s."run_id" = t."run_id" AND s."table_id" = t."id" AND ${tenantSql(store, 's')}) AS staged,
         t."target_key" = 'layaway_opening' AND EXISTS (SELECT 1 FROM "import_staging_rows" p WHERE p."run_id" = t."run_id" AND p."table_id" = t."id" AND ${tenantSql(store, 'p')}
@@ -302,8 +375,13 @@ async function writeReconciliation(tx: Db, run: Run): Promise<void> {
     ? await withoutLoops(tx, async () => [await fileLines(tx, run), await vendixLines(tx, run)] as const)
     : [[], []];
   const wholes = await wholeTables(tx, run.store_id, tables.map((table) => table.origin_ref));
+  const totals = new Map<string, string | null>();
+  for (const { table_id, retry, target_key, column_map, source_totals, layout_ops, decided_by, staged } of tables) {
+    const written = staged && !retry ? unitsTotalText(target_key, column_map, source_totals, layout_ops) : null;
+    if (written !== null) totals.set(table_id, await quantityTotal(tx, { id: BigInt(table_id), run_id: run.id, ...store, target_key, column_map, layout_ops, decided_by }, written));
+  }
   const result: StoredReconciliation = {
-    tables: tables.map(({ column_map, source_totals, layout_ops, origin_ref, staged, plans_repeat, ...table }): StoredReconciliationTable => {
+    tables: tables.map(({ column_map, source_totals, layout_ops, decided_by: _decided, origin_ref, staged, plans_repeat, ...table }): StoredReconciliationTable => {
       const kept = earlier.get(table.table_id);
       // Closed again with the preview already purged: what it said then stays.
       if (!staged && kept) return kept;
@@ -313,6 +391,11 @@ async function writeReconciliation(tx: Db, run: Run): Promise<void> {
       for (const row of files) {
         if (row.table_id !== table.table_id) continue;
         const { silent, unvalued, unread, rounding } = row;
+        // All of it is in another sheet of the import: this one brings no stock.
+        if (row.twice > 0 && row.read + unread + silent === 0) {
+          delete lines[row.line];
+          continue;
+        }
         // A sum with rows that say nothing is not the one of the file, and neither is the one of no row.
         const file = silent > 0 || (unread > 0 && row.read === 0) ? null : row.file;
         Object.assign(line(row.line), { file, unread, vendix: row.kept, ...(silent > 0 ? { silent } : {}), ...(unvalued > 0 ? { unvalued } : {}), ...(Number(rounding) !== 0 ? { rounding } : {}) });
@@ -327,7 +410,14 @@ async function writeReconciliation(tx: Db, run: Run): Promise<void> {
       }
       const whole = wholes.get(origin_ref ?? '');
       if (whole && !table.retry) return { ...table, lines, ...whole };
-      return { ...table, lines, printed: table.retry ? {} : printedLines(table.target_key, column_map, source_totals, { plans_repeat, lines: Object.keys(lines), layout_ops }) };
+      const printed = table.retry ? {} : printedLines(table.target_key, column_map, source_totals, { plans_repeat, lines: Object.keys(lines), layout_ops, units: totals.get(table.table_id) });
+      for (const row of files) {
+        if (row.table_id !== table.table_id || row.twice === 0 || printed[row.line] === undefined) continue;
+        // Its «Total» has what the other sheet already brought.
+        if (row.twice_silent > 0 || !lines[row.line]) delete printed[row.line];
+        else printed[row.line] = new Prisma.Decimal(printed[row.line]).sub(row.twice_amount).toFixed();
+      }
+      return { ...table, lines, printed };
     }),
   };
   await tx.import_runs.updateMany({
@@ -395,9 +485,10 @@ const inVendix = (line: Prisma.Sql): Prisma.Sql => Prisma.sql`(y."outcome" = ANY
 /**
  * Each row of the file once, with its last result (§18.1): a row is the same
  * one in every import by its file, its table and its number. It is not here
- * when some import of the group did load it.
+ * when some import of the group did load it, nor when a row of another file is
+ * the same record (`solved`). `runIds`: in the order they were loaded.
  */
-const lastResults = (store_id: number, runIds: readonly number[], line?: string): Prisma.Sql => Prisma.sql`
+const lastResults = (store_id: number, runIds: readonly number[], solved: RepeatedRecords['solved'], line?: string): Prisma.Sql => Prisma.sql`
     SELECT DISTINCT ON (c."sha256", o."table_key", o."row_number", f.key)
       o."id", o."store_id", o."run_id", o."source_id", o."table_key", o."row_number", o."outcome", o."failure_code", f.key AS line, f.value::numeric AS amount
     FROM "import_row_outcomes" o
@@ -405,18 +496,42 @@ const lastResults = (store_id: number, runIds: readonly number[], line?: string)
     CROSS JOIN LATERAL jsonb_each_text(o."figures") AS f(key, value)
     WHERE o."run_id" = ANY(${[...runIds]}::int[]) AND ${tenantSql({ store_id }, 'o')} AND o."figures" IS NOT NULL
       ${line ? Prisma.sql`AND f.key = ${line}` : Prisma.empty}
+      ${solved.length > 0 ? Prisma.sql`AND (o."id", f.key) NOT IN (SELECT u.id, u.line FROM unnest(${solved.map(({ id }) => id)}::bigint[], ${solved.map((row) => row.line)}::text[]) AS u(id, line))` : Prisma.empty}
       AND NOT EXISTS (
         SELECT 1 FROM "import_sources" z JOIN "import_row_outcomes" y ON y."run_id" = z."run_id" AND y."source_id" = z."id"
         WHERE z."run_id" = ANY(${[...runIds]}::int[]) AND z."run_id" <> o."run_id" AND z."sha256" = c."sha256"
           AND ${tenantSql({ store_id }, 'y')} AND y."table_key" = o."table_key" AND y."row_number" = o."row_number"
           AND ${inVendix(Prisma.sql`f.key`)})
-    ORDER BY c."sha256", o."table_key", o."row_number", f.key, o."run_id" DESC`;
+    ORDER BY c."sha256", o."table_key", o."row_number", f.key, array_position(${[...runIds]}::int[], o."run_id") DESC`;
 
-export function missingGroups(db: Reader, store_id: number, runIds: readonly number[]): Promise<MissingGroup[]> {
+export interface KeptRecord {
+  id: string;
+  run_id: number;
+  source_id: number;
+  table_key: string;
+  row_number: number;
+  record: StoredRecord;
+  out: string[];
+}
+
+/** The rows of some tables with what tells their record: to find the ones several files have. */
+export function keptRecords(db: Reader, store_id: number, tables: readonly { run_id: number; source_id: number; table_key: string }[]): Promise<KeptRecord[]> {
+  return importScopedQueryRaw<KeptRecord[]>(
+    db,
+    importScopedSql`SELECT o."id"::text AS id, o."run_id", o."source_id", o."table_key", o."row_number", o."record",
+        ARRAY(SELECT jsonb_object_keys(COALESCE(o."figures", '{}'::jsonb))) AS out
+      FROM "import_row_outcomes" o
+      WHERE ${tenantSql({ store_id }, 'o')} AND o."record" IS NOT NULL AND (o."run_id", o."source_id", o."table_key") IN
+        (SELECT u.run_id, u.source_id, u.table_key FROM unnest(${tables.map((t) => t.run_id)}::int[], ${tables.map((t) => t.source_id)}::int[], ${tables.map((t) => t.table_key)}::text[]) AS u(run_id, source_id, table_key))
+      ORDER BY o."id"`,
+  );
+}
+
+export function missingGroups(db: Reader, store_id: number, runIds: readonly number[], solved: RepeatedRecords['solved'] = []): Promise<MissingGroup[]> {
   return importScopedQueryRaw<MissingGroup[]>(
     db,
     importScopedSql`SELECT l.line, l."outcome", l."failure_code" AS code, COUNT(*)::int AS rows, COALESCE(SUM(l.amount), 0)::text AS amount
-      FROM (${lastResults(store_id, runIds)}) l WHERE ${tenantSql({ store_id }, 'l')}
+      FROM (${lastResults(store_id, runIds, solved)}) l WHERE ${tenantSql({ store_id }, 'l')}
       GROUP BY l.line, l."outcome", l."failure_code" ORDER BY COUNT(*) DESC, l."failure_code"`,
   );
 }
@@ -466,7 +581,7 @@ export function missingRows(
   store_id: number,
   runIds: readonly number[],
   line: string,
-  { offset, limit, archive }: { offset: number; limit: number; archive: boolean },
+  { offset, limit, archive, solved }: { offset: number; limit: number; archive: boolean; solved: RepeatedRecords['solved'] },
 ): Promise<MissingRow[]> {
   const store = { store_id };
   const named = Prisma.join(NAMED_BY.map((field) => Prisma.sql`NULLIF(btrim(COALESCE(s."data" ->> ${field}::text, '')), '')`), ', ');
@@ -476,7 +591,7 @@ export function missingRows(
     : Prisma.sql`NULL`;
   return importScopedQueryRaw<MissingRow[]>(
     db,
-    importScopedSql`WITH found AS MATERIALIZED (${lastResults(store_id, runIds, line)}), paged AS MATERIALIZED (
+    importScopedSql`WITH found AS MATERIALIZED (${lastResults(store_id, runIds, solved, line)}), paged AS MATERIALIZED (
         SELECT l.*, (COUNT(*) OVER ())::int AS total FROM found l WHERE ${tenantSql(store, 'l')}
         ORDER BY abs(l.amount) DESC NULLS LAST, l."run_id", l."source_id", l."table_key", l."row_number"
         OFFSET ${offset}::int LIMIT ${limit}::int

@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { importOutcomeReasonText } from '../../outcomes/import-row-outcomes.labels';
 import type { ImportRowOutcome } from '../../contracts/imports-contract';
+import { NO_REPEATED, type RecordChain, type RepeatedRecords } from './reconciliation.records';
 import {
   RECONCILIATION_BASES,
   baseOf,
@@ -109,6 +110,8 @@ export interface ReconciliationInput {
   missing: readonly MissingGroup[];
   retried: readonly RetriedFigures[];
   declared: DeclaredTotals;
+  /** The same record in several files, or counted again. */
+  repeated?: RepeatedRecords;
   currency: string;
 }
 
@@ -119,7 +122,9 @@ interface Reading {
   runs: ReadonlySet<number>;
 }
 
-const fileOf = (table: StoredReconciliationTable): string => table.whole ?? `${table.sha256}|${table.table_key}`;
+const last = (chain: RecordChain): RecordChain['said'][number] => chain.said[chain.said.length - 1];
+
+export const fileOf = (table: StoredReconciliationTable): string => table.whole ?? `${table.sha256}|${table.table_key}`;
 
 function readings(runs: readonly CountedRun[]): Map<string, Reading> {
   const files = new Map<string, { by: Map<string, StoredReconciliationTable[]>; runs: Set<number> }>();
@@ -129,6 +134,8 @@ function readings(runs: readonly CountedRun[]): Map<string, Reading> {
       const group = run.split_group_id ?? String(run.run_id);
       file.by.set(group, [...(file.by.get(group) ?? []), table]);
       file.runs.add(run.run_id);
+      // In the order of the last time each one was loaded.
+      files.delete(fileOf(table));
       files.set(fileOf(table), file);
     }
   }
@@ -146,13 +153,16 @@ interface Said {
   partial: boolean;
 }
 
-export function reconcile({ runs, missing, retried, declared, currency }: ReconciliationInput): ReconciliationLineView[] {
+export function reconcile({ runs, missing, retried, declared, repeated = NO_REPEATED, currency }: ReconciliationInput): ReconciliationLineView[] {
   const all = runs.flatMap((run) => run.tables);
   const files = readings(runs);
   const once = [...files.values()].flatMap((file) => file.tables);
   const again = all.filter((t) => t.retry);
   /** Its rows are the ones of a file that is already here. */
   const alone = again.filter((t, i) => !files.has(fileOf(t)) && again.findIndex((other) => fileOf(other) === fileOf(t)) === i);
+
+  const chainsIn = (key: string): RecordChain[] =>
+    repeated.chains.filter((chain) => (yearOf(key) === 'all' ? baseOf(chain.line) === baseOf(key) : chain.line === key));
 
   /**
    * The total of every file of the line: the one the person wrote for its
@@ -161,24 +171,48 @@ export function reconcile({ runs, missing, retried, declared, currency }: Reconc
    */
   const saidOf = (key: string): Said => {
     const base = baseOf(key);
+    const chains = chainsIn(key);
     const has = (table: StoredReconciliationTable) => (yearOf(key) === 'all' ? Object.keys(table.lines).some((line) => baseOf(line) === base) : key in table.lines);
-    const own = [...files.values()].filter((file) => file.tables.some(has));
-    const covered = new Set<Reading>();
+    const own = [...files].flatMap(([name, file]) => (file.tables.some(has) ? [{ ...file, name }] : []));
+    const covered = new Set<(typeof own)[number]>();
     const spoken = new Set<number>();
-    const amounts: string[] = [];
+    const totals: { files: Set<string>; amount: string }[] = [];
     // The last one written wins over the ones of the same files.
     for (const entry of [...(declared[key] ?? [])].sort((a, b) => b.at.localeCompare(a.at))) {
       const of = own.filter((file) => entry.runs.some((id) => file.runs.has(id)));
       if (!runs.some((run) => entry.runs.includes(run.run_id)) || of.some((file) => covered.has(file)) || entry.runs.some((id) => spoken.has(id))) continue;
       for (const file of of) covered.add(file);
       for (const id of entry.runs) spoken.add(id);
-      amounts.push(entry.amount);
+      totals.push({ files: new Set(of.map((file) => file.name)), amount: entry.amount });
     }
-    const written = amounts.length;
-    const printed = own.filter((file) => !covered.has(file)).map((file) => file.tables.find((table) => table.printed[key] !== undefined)?.printed[key]);
-    const totals = printed.filter((total): total is string => total !== undefined);
-    if (totals.length < printed.length || (own.length === 0 && written === 0)) return { total: null, from: null, written, partial: written > 0 };
-    return { total: sum([...amounts, ...totals]), from: written > 0 ? 'person' : 'file_total', written, partial: false };
+    const written = totals.length;
+    const silent: string[] = [];
+    for (const file of own.filter((f) => !covered.has(f))) {
+      const amount = file.tables.find((table) => table.printed[key] !== undefined)?.printed[key];
+      if (amount === undefined) silent.push(file.name);
+      else totals.push({ files: new Set([file.name]), amount });
+    }
+    const none: Said = { total: null, from: null, written, partial: written > 0 };
+    const spokenFor = new Set(totals.flatMap((total) => [...total.files]));
+    // A file without a total adds nothing when everything it brings is in the ones that have it.
+    const brings = (file: string) => chains.filter((chain) => chain.said.some((said) => said.file === file));
+    if (silent.some((file) => brings(file).length === 0 || brings(file).some((chain) => !chain.said.some((said) => spokenFor.has(said.file))))) return none;
+    if (totals.length === 0) return none;
+    // What two totals have in common counts in the last one that was loaded.
+    const names = [...files.keys()];
+    const turn = (total: { files: Set<string> }) => Math.max(-1, ...[...total.files].map((file) => names.indexOf(file)));
+    totals.sort((a, b) => turn(b) - turn(a));
+    let total = sum(totals.map((one) => one.amount));
+    for (const chain of chains) {
+      if (chain.said.length < 2) continue;
+      const [, ...again] = totals.filter((one) => chain.said.some((said) => one.files.has(said.file)));
+      for (const one of again) {
+        const { amount } = chain.said.filter((said) => one.files.has(said.file)).at(-1)!;
+        if (amount === null) return none;
+        total = total.sub(amount);
+      }
+    }
+    return { total, from: written > 0 ? 'person' : 'file_total', written, partial: false };
   };
 
   const keys = new Set([...all.flatMap((table) => Object.keys(table.lines)), ...Object.keys(declared)]);
@@ -203,14 +237,21 @@ export function reconcile({ runs, missing, retried, declared, currency }: Reconc
       const mine = missing.filter((group) => own(group.line) && group.rows > 0);
       // A product loaded again is one of the file, even if only the row of one of its variants was.
       const before = counts ? [] : retried.filter((group) => own(group.line));
-      const fileLines = linesOf([...once, ...(counts ? alone : again)]);
+      const chains = chainsIn(key);
+      const twice = chains.filter((chain) => chain.said.length > 1);
+      // Said again in full by the files that came later: not even what it does not say matters.
+      const gone = new Set(before.length > 0 || twice.length === 0 ? [] : [...files.keys()].filter((file) => chains.some((c) => c.said.some((s) => s.file === file)) && chains.every((c) => last(c).file !== file)));
+      const fileLines = linesOf([...once, ...(counts ? alone : again)].filter((table) => !gone.has(fileOf(table))));
+      const repeats = twice.flatMap((chain) => chain.said.slice(0, -1).filter(({ file }) => !gone.has(file)));
       const known = fileLines.length > 0 && fileLines.every((line) => line.file !== null);
-      const rows = known ? sum(fileLines.map((line) => line.file as string)).sub(sum(before.map((group) => group.amount))) : null;
-      const unread = Math.max(0, adds(fileLines, 'unread') - before.reduce((n, group) => n + group.unread, 0));
+      const rows = known
+        ? sum(fileLines.map((line) => line.file as string)).sub(sum(before.map((group) => group.amount))).sub(sum(repeats.map(({ amount }) => amount ?? '0')))
+        : null;
+      const unread = Math.max(0, adds(fileLines, 'unread') - before.reduce((n, group) => n + group.unread, 0) - repeats.filter(({ amount }) => amount === null).length);
       const silent = adds(fileLines, 'silent');
       const missed = sum(mine.map((group) => group.amount));
       // Rows on both sides: what is in Vendix is what the files brought and did not miss.
-      const vendix = counts && rows ? rows.sub(missed) : sum(linesOf(all).map((line) => line.vendix));
+      const vendix = counts && rows ? rows.sub(missed) : sum(linesOf(all).map((line) => line.vendix)).sub(repeated.replaced[key] ?? '0');
       const rounding = sum(linesOf(all).map((line) => line.rounding ?? '0'));
 
       const { total, from, written, partial } = saidOf(key);
@@ -233,6 +274,10 @@ export function reconcile({ runs, missing, retried, declared, currency }: Reconc
       }));
 
       const notes: string[] = [];
+      if (twice.length > 0) {
+        const [one, many] = ROW_NAMES[base];
+        notes.push(`${count(twice.length)} ${twice.length === 1 ? `${one} está en más de un archivo o en más de una hoja: cuenta` : `${many} están en más de un archivo o en más de una hoja: cada una cuenta`} una sola vez, con lo último que cargaste.`);
+      }
       if (partial) notes.push('El total que escribiste es solo de una parte de estas importaciones. Escribe el de todas juntas para compararlo.');
       else if (status === 'no_data' && rows && !rows.isZero()) {
         const brings = counts ? `El archivo trae ${text(rows)} ${ROW_NAMES[base][rows.equals(1) ? 0 : 1]}` : `Lo que cargaste suma ${text(rows)}`;

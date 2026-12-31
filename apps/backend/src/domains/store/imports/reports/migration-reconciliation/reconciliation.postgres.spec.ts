@@ -92,6 +92,8 @@ interface Sheet {
   at?: number[];
   /** Rows the preview left with an error. */
   bad?: number[];
+  /** Rows the person left out in Revisar. */
+  out?: number[];
   key?: string;
   /** Product of each row, as the preview groups its variants. */
   groups?: string[];
@@ -174,7 +176,7 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
           ...tenant, run_id: run.id, table_id: table.id, row_ref: `${source.id}:${key}:${at[i]}`, row_number: at[i], group_key: sheet.groups?.[i] ?? null, action: 'create', data: data as Prisma.InputJsonValue,
           ...(sheet.bad?.includes(at[i])
             ? { status: 'error', errors: [{ field: 'party_tax_id', code: 'party_required', message: 'No trae cliente', severity: 'error' }] }
-            : { status: 'valid' }),
+            : sheet.out?.includes(at[i]) ? { status: 'excluded', excluded: true } : { status: 'valid' }),
         })),
       });
     }
@@ -367,6 +369,100 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     expect(await code(() => report.group(one.public_id, [theirs.public_id]))).toBe(missing);
     expect(await code(() => report.view(theirs.public_id))).toBe(missing);
     expect(await db().import_runs.count({ where: { id: theirs.run_id, migration_id: null } })).toBe(1);
+  });
+
+  it('la factura que falló y se corrigió en otro archivo deja de faltar al juntar las importaciones, y el informe puede cuadrar', async () => {
+    const store = await createStore();
+    const first = await load(store, [portfolio(store)]);
+    const fixed = await load(store, [portfolio(store, { bad: [], rows: [bill(store, 'fv-3', '50000')] })]);
+    expect(line(await view(store, first), 'receivables').missing_rows).toBe(1);
+
+    const both = await as(store, () => report.group(first.public_id, [fixed.public_id]));
+    expect(line(both, 'receivables')).toMatchObject({ vendix_text: '$12.400.000', missing_rows: 0, headline: null, status: 'no_data' });
+    expect(both.lines).toHaveLength(1);
+    expect((await as(store, () => report.rows(first.public_id, { line: 'receivables' }))).total).toBe(0);
+    const total = await as(store, () => report.saveTotal(first.public_id, 'receivables', '12400000'));
+    expect(says(line(total, 'receivables'))).toEqual(['$12.400.000', '$12.400.000', '$0', 'Cuadra']);
+    // What is kept to tell them apart is no value of the file.
+    const kept = JSON.stringify((await db().import_row_outcomes.findMany({ where: { run_id: { in: [first.run_id, fixed.run_id] } }, select: { record: true } })));
+    expect(kept).toContain('"own"');
+    for (const value of ['FV-3', 'fv-3', store.customer, '2027-01-30']) expect(kept).not.toContain(value);
+    // Purged, it says the same.
+    for (const job of [first, fixed]) await purge(job);
+    expect((await view(store, fixed)).lines).toEqual(total.lines);
+  });
+
+  it('el archivo completo vuelto a subir con la factura corregida no se suma dos veces', async () => {
+    const store = await createStore();
+    const total = { balance: '12400000' };
+    const first = await load(store, [portfolio(store, { total })]);
+    const rows = [bill(store, 'FV-1', '12000000'), bill(store, 'FV-2', '350000'), bill(store, 'FV-3', '50000')];
+    // The two that are already in Cartera are left out in Revisar: loading them again would double the debt.
+    const whole = await load(store, [portfolio(store, { bad: [], out: [1, 2], rows, total })]);
+    const seen = await as(store, () => report.group(whole.public_id, [first.public_id]));
+    expect(says(line(seen, 'receivables'))).toEqual(['$12.400.000', '$12.400.000', '$0', 'Cuadra']);
+  });
+
+  it('dos conteos del mismo producto, y una carga inicial contada después, dejan lo último que se contó', async () => {
+    const store = await createStore();
+    const { id: location_id } = await db().inventory_locations.create({ data: { organization_id: store.organization_id, store_id: store.store_id, name: 'Bodega', code: `C-${tag}-${++sequence}`, type: 'store', is_active: true, is_default: true } });
+    const sku = `K-${tag}`;
+    const product = await db().products.create({ data: { store_id: store.store_id, name: sku, slug: sku.toLowerCase(), sku, base_price: 10, cost_price: 10, state: 'active', track_inventory: true } });
+    const stock = async () => Number((await db().stock_levels.findFirstOrThrow({ where: { product_id: product.id, location_id } })).quantity_on_hand);
+    const count = (quantity: string): Sheet => ({ target: 'inventory_adjustments', movement: 'stock_count', rows: [{ sku, quantity, unit_cost: '10' }], total: { quantity } });
+    const first = await load(store, [count('5')]);
+    const second = await load(store, [count('9')]);
+    const third = await load(store, [count('9')]);
+    expect(await stock()).toBe(9);
+    const seen = await as(store, () => report.group(first.public_id, [second.public_id, third.public_id]));
+    expect(says(line(seen, 'inventory_units'))).toEqual(['9', '9', '0', 'Cuadra']);
+    expect(line(seen, 'inventory_value').vendix_text).toBe('$90');
+  });
+
+  it('los mismos clientes en dos archivos cuentan una vez, y el repetido dentro del archivo no falta', async () => {
+    const store = await createStore();
+    const names = ['Ana', 'Luis', 'Eva'];
+    const rows = names.map((name, i) => ({ full_name: name, document_number: `10${i}` }));
+    const ids = await Promise.all(names.map(async () => (await user(store.organization_id, 'c')).id));
+    const people = async (outcome: string) => {
+      const job = await settle(store, [{ target: 'customers', movement: 'create', rows: [...rows, rows[0]] }], { 's1:1': 'applied', 's1:2': 'applied', 's1:3': 'applied' });
+      const at = { run_id: job.run_id };
+      for (const [i, entity_id] of ids.entries()) await db().import_row_outcomes.updateMany({ where: { ...at, row_number: i + 1 }, data: { outcome, entity: 'customers', entity_id } });
+      await db().import_row_outcomes.updateMany({ where: { ...at, row_number: 4 }, data: { outcome: 'excluded', failure_code: 'duplicate_in_file' } });
+      await db().$transaction((tx: any) => saveReconciliation(tx, { id: job.run_id, store_id: store.store_id }));
+      return job;
+    };
+    const first = await people('created');
+    expect(says(line(await as(store, () => report.saveTotal(first.public_id, 'customers', '3')), 'customers'))).toEqual(['3', '3', '0', 'Cuadra']);
+    const again = await people('existing');
+    await as(store, () => report.group(first.public_id, [again.public_id]));
+    expect(says(line(await as(store, () => report.saveTotal(first.public_id, 'customers', '3')), 'customers'))).toEqual(['3', '3', '0', 'Cuadra']);
+  });
+
+  it('para sumar: cada familia sale una vez, las propias siempre están y nadie desarma el informe de otra persona', async () => {
+    const store = await createStore();
+    const sha = 'a1'.padEnd(64, '0');
+    const mine = await load(store, [portfolio(store)]);
+    const other = await user(store.organization_id, 'otra');
+    const theirs = await load(store, [portfolio(store, { rows: [bill(store, 'OT-1', '10'), bill(store, 'OT-2', '20', { party_tax_id: '' })], bad: [2] })], { sha, user_id: other.id });
+    const retry = await load(store, [portfolio(store, { rows: [bill(store, 'OT-2', '20')], at: [2], bad: [] })], { sha, retry: true, parent_run_id: theirs.run_id, user_id: other.id });
+    // Whoever does not read the ones of others is not offered them.
+    expect(await as(store, () => report.imports(mine.public_id))).toEqual([]);
+    const reader = { permissions: [...PERMISSIONS, 'store:imports:read'] };
+    const offered = await as(store, () => report.imports(mine.public_id), reader);
+    const { number } = await db().import_runs.findUniqueOrThrow({ where: { id: retry.run_id } });
+    expect(offered).toEqual([expect.objectContaining({ public_id: theirs.public_id, with: [number], included: false })]);
+
+    const seen = await as(store, () => report.group(mine.public_id, [theirs.public_id]), reader);
+    expect(seen.imports).toHaveLength(3);
+    expect(seen.notices).toContainEqual(expect.stringMatching(/las hizo otra persona: su informe muestra estos mismos totales/));
+    // Without reading them, a missing row may be in one of them and it is said.
+    expect((await view(store, mine)).notices).toContainEqual(expect.stringContaining('puede estar cargada en ellas'));
+    await as(store, () => report.group(mine.public_id, []), reader);
+
+    await as(store, () => report.saveTotal(theirs.public_id, 'receivables', '30'), { ...reader, user_id: other.id });
+    expect(await as(store, () => report.imports(mine.public_id), reader)).toEqual([]);
+    await expect(as(store, () => report.group(mine.public_id, [theirs.public_id]), reader)).rejects.toThrow();
   });
 
   it('quien no puede ver la cartera no ve su total ni sus filas, y solo el autor escribe', async () => {
