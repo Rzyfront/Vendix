@@ -152,6 +152,17 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - Cancelar detiene lo que falta y no quita lo entregado. Los mensajes `loyalty:{cuenta}` no están en la Bandeja.
 - Cada canal se describe en `Record` completos: uno nuevo no compila hasta escribirlo todo. `messaging` no depende de `loyalty`: lo une `LoyaltyCardChannelRegistry`.
 
+**Resultados** (T6e, `loyalty/results/`)
+- Marketing › Fidelidad › Resultados, con descarga en Excel. Todo es de la tienda en la que se está y por el día de su zona horaria. Pantalla y archivo salen de `LoyaltyResultsService.read`.
+- Pide `store:loyalty:adjust` (dueño, administrador, gerente y supervisor): el de leer lo tiene cada cajero, y aquí están los costos y lo que hizo cada uno.
+- Vendido a clientes con tarjeta: órdenes pagadas y entregadas, sin impuesto y sin lo devuelto; cuenta en el día de la orden, como el resumen de Ventas. Nunca se dice que la tarjeta las causó.
+- Costo del premio: el producto, su costo real; el saldo, su valor; un descuento, lo descontado. Lo descontado va aparte y no se suma. Sin costo registrado se avisa; si no se sabe ninguno, «Sin datos».
+- Volvió en 30 días: de quienes compraron hace 60 a 30 días, cuántos compraron otro día en los 30 siguientes. Así todos tuvieron su plazo.
+- Tarjetas activas: con compra, premio o inscripción aquí en 90 días.
+- El cambio frente al periodo anterior solo sale si la tarjeta ya existía todo ese periodo.
+- Por cajero: la venta es de quien recibió el último pago; el premio, de quien lo entregó.
+- Actividad inusual: 3 compras o más con la misma tarjeta en un día. La pantalla muestra 20; el archivo, todas.
+
 **Se reutiliza**: `platform_settings`, cupones, campañas, avisos y el patrón de `mcp/settings`.
 
 **Permisos**
@@ -178,6 +189,7 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - [x] T6b Google Wallet (`fidelidad-google`)
 - [x] T6c Avisos (`fidelidad-avisos`)
 - [x] T6d Campañas (`fidelidad-campanas`)
+- [x] T6e Resultados (`fidelidad-resultados`)
 
 ## Log
 - 2026-12-29 · T1. Módulo `store/loyalty`, pantalla de superadministrador en Sistema › Tarjeta de fidelidad y 12 migraciones. Las columnas nuevas de cupones y campañas no salen en las respuestas de hoy: quien las necesite debe pedirlas.
@@ -272,3 +284,6 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · T6d. Una campaña guardada que se envía otro día corre su doble sello a la misma hora de ese día, y la pantalla muestra hasta cuándo dura.
 - 2026-12-30 · T6d, corrección 1. Al adelantar una campaña, el doble sello seguía empezando en la fecha vieja. Ahora `movedTo` lo empieza siempre con el envío y conserva el fin escogido, que es el que dice el mensaje; si ya pasó, corre a la misma hora de otro día, y si quedara de más de 7 días no se acepta. La fecha y el beneficio se guardan juntos. El costo de los premios usa la versión prometida a cada tarjeta, no pasa de los usos que le quedan al cupón y también sale en los resultados y en el Excel. Con 0 avisos por semana, el resumen dice que están apagados.
 - 2026-12-30 · T6d, corrección 2. Nada controlaba lo que se confirmaba: el envío cuesta $0 y solo se comparaba eso. Ahora `crm_campaigns` guarda las personas y el costo de los premios confirmados (migración `20270706120000_crm_campaign_confirmed_prizes`) y se comparan al enviar, lanzar, cambiar la fecha, actualizar lo programado y salir, con el 10 % de los otros canales. Vex no envía campañas de la tarjeta: manda a la pantalla mientras llega su parte (`fidelidad-vex`). En un programa que «Termina», el premio adelantado cuenta como el único (`FINISHED_CARD_REWARD`). Un borrador empieza su doble sello al salir, no cuando se guardó, y el resumen se calcula para la fecha escogida.
+- 2026-12-30 · T6e. Sin migraciones ni permisos nuevos. El plan pedía `store:loyalty:read` para esta pestaña; se usa `store:loyalty:adjust` porque el cajero también tiene el de leer. `summary` y `series` van en una sola respuesta para que no se contradigan.
+- 2026-12-30 · T6e. El costo de un premio que era un paquete se guardaba como el de una sola unidad (`rewardCost`). Ahora es el del paquete entero.
+- 2026-12-30 · Límite conocido: las compras por separado (plan separe) dan sello, pero no suman en lo vendido porque no son una orden.
