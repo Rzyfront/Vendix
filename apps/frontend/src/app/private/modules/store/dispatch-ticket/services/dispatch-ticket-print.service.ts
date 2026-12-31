@@ -73,6 +73,23 @@ const HOLD_LIMIT_MS = 60_000;
 const DISPATCH_PRINTED_KEY = 'vendix_dispatch_ticket_printed';
 const DISPATCH_PRINTED_LIMIT = 400;
 const printedNoteKey = (noteId: number): string => `note:${noteId}`;
+const printedSaleKey = (orderId: number | string): string => `sale:${orderId}`;
+
+/**
+ * Identificador fijo (UUID) del tiquete «Al vender» de una orden: el servidor lo
+ * recibe una sola vez, salga del POS o del detalle, en este equipo o en otro. Lleva
+ * el total: si la orden cambió, es otro tiquete. `undefined`: no se conoce el total.
+ */
+export function saleTicketOnceId(orderId: unknown, total: unknown): string | undefined {
+  const id = Number(orderId);
+  const cents = Math.round(Number(total ?? NaN) * 100);
+  if (!Number.isInteger(id) || id <= 0 || !Number.isSafeInteger(cents) || cents < 0) {
+    return undefined;
+  }
+  const hex = (value: number, size: number) => value.toString(16).padStart(size, '0');
+  const [order, amount] = [hex(id, 8), hex(cents, 12)];
+  return order.length > 8 || amount.length > 12 ? undefined : `${order}-0000-4000-8000-${amount}`;
+}
 
 /**
  * Servicio canónico para imprimir el tiquete de despacho (dispatch_ticket).
@@ -131,8 +148,6 @@ export class DispatchTicketPrintService {
   private readonly heldSales = new Map<string, HeldSaleTicket>();
   /** Ventas con su tiquete en espera o imprimiéndose: el del despacho va después. */
   private readonly pendingSales = new Map<string, Promise<void>>();
-  /** Ventas cuyo tiquete ya salió solo: «Imprimir» no lo repite. */
-  private readonly printedSales = new Set<string>();
   /** Remisiones que ya imprimieron su tiquete de despacho. */
   private readonly dispatchedNotes = new Set<number>();
 
@@ -192,9 +207,9 @@ export class DispatchTicketPrintService {
         : held.context;
     try {
       const result = await this.printFromPos(held.data, context);
-      if ((result?.copies ?? 0) > 0) this.printedSales.add(key);
+      this.rememberPrinted(result, printedSaleKey(key));
     } catch (err) {
-      this.offerReprint(err, held.data);
+      this.offerReprint(err, held.data, printedSaleKey(key));
     } finally {
       if (!this.heldSales.has(key)) this.pendingSales.delete(key);
       held.resolve();
@@ -209,7 +224,7 @@ export class DispatchTicketPrintService {
     data: DispatchTicketData,
     { order, counterEnabled }: Pick<PosDispatchPrintContext, 'order' | 'counterEnabled'>,
   ): Promise<void> {
-    if (this.printedSales.has(String(data.orderId))) return;
+    if (this.printedKeys().includes(printedSaleKey(data.orderId))) return;
     if (isShippingOrder(order) && printsTicketOnSale(this.policy()) !== null) return;
     if (
       !shouldAutoPrintDispatchTicket('explicit', {
@@ -252,9 +267,12 @@ export class DispatchTicketPrintService {
     return this.printsOnDispatch(order) && !this.formatOff();
   }
 
-  /** El tiquete de esta venta ya salió solo en este equipo. */
+  /** El tiquete de esta venta ya salió solo en este equipo, o espera su turno. */
   saleTicketPrinted(orderId: number | string): boolean {
-    return this.printedSales.has(String(orderId));
+    return (
+      this.pendingSales.has(String(orderId)) ||
+      this.printedKeys().includes(printedSaleKey(orderId))
+    );
   }
 
   /**
@@ -262,12 +280,12 @@ export class DispatchTicketPrintService {
    * remisión (reintento); sin él, alguno de la orden: finalizar no lo repite.
    */
   dispatchTicketPrinted(orderId: number | string, noteId?: number): boolean {
-    return this.printedOnDispatch().includes(
+    return this.printedKeys().includes(
       noteId == null ? String(orderId) : printedNoteKey(noteId),
     );
   }
 
-  private printedOnDispatch(): string[] {
+  private printedKeys(): string[] {
     try {
       const saved: unknown = JSON.parse(localStorage.getItem(DISPATCH_PRINTED_KEY) ?? '[]');
       return Array.isArray(saved) ? saved.map(String) : [];
@@ -281,9 +299,16 @@ export class DispatchTicketPrintService {
     result: PrintResult | null,
     noteId?: number,
   ): void {
+    this.rememberPrinted(
+      result,
+      String(orderId),
+      ...(noteId == null ? [] : [printedNoteKey(noteId)]),
+    );
+  }
+
+  private rememberPrinted(result: PrintResult | null, ...keys: string[]): void {
     if ((result?.copies ?? 0) === 0) return;
-    const keys = [String(orderId), ...(noteId == null ? [] : [printedNoteKey(noteId)])];
-    const printed = [...this.printedOnDispatch().filter((id) => !keys.includes(id)), ...keys];
+    const printed = [...this.printedKeys().filter((id) => !keys.includes(id)), ...keys];
     try {
       localStorage.setItem(
         DISPATCH_PRINTED_KEY,
@@ -385,8 +410,19 @@ export class DispatchTicketPrintService {
     }
   }
 
-  /** Aviso que no se va solo, con «Reimprimir». */
-  private offerReprint(err: unknown, reprint: DispatchTicketData | (() => Promise<void>)): void {
+  /** «Reimprimir» el tiquete de una venta: cuenta como el suyo, y cobrarla no saca otro. */
+  async reprintSaleTicket(data: DispatchTicketData): Promise<PrintResult | null> {
+    const result = await this.printDispatchTicket(data, 'explicit');
+    this.rememberPrinted(result, printedSaleKey(data.orderId));
+    return result;
+  }
+
+  /** Aviso que no se va solo, con «Reimprimir». `keys`: lo que ya no debe salir solo. */
+  private offerReprint(
+    err: unknown,
+    reprint: DispatchTicketData | (() => Promise<void>),
+    ...keys: string[]
+  ): void {
     const again =
       typeof reprint === 'function'
         ? reprint
@@ -396,9 +432,10 @@ export class DispatchTicketPrintService {
               if (!result && (await this.formatIsActive()) !== false) {
                 throw new Error('El tiquete no salió');
               }
+              this.rememberPrinted(result, ...keys);
               this.announcePrinted(result);
             } catch (error) {
-              this.offerReprint(error, reprint);
+              this.offerReprint(error, reprint, ...keys);
             }
           };
     const id = this.toast.show({
@@ -433,7 +470,12 @@ export class DispatchTicketPrintService {
       ) {
         return null;
       }
-      return this.printDispatchTicket(data, 'automatic', { decided: true });
+      const result = await this.printDispatchTicket(data, 'automatic', {
+        decided: true,
+        onceId: saleTicketOnceId(data.orderId, context.order.grand_total),
+      });
+      this.rememberPrinted(result, printedSaleKey(data.orderId));
+      return result;
     }
 
     let detail: StorePrintFormatDetail;
@@ -566,10 +608,12 @@ export class DispatchTicketPrintService {
     {
       decided = false,
       occasion,
+      onceId,
       noteId,
     }: {
       decided?: boolean;
       occasion?: string;
+      onceId?: string;
       /** La remisión que se acaba de despachar: su domiciliario y sus cantidades, aun en borrador. */
       noteId?: number;
     } = {},
@@ -605,6 +649,7 @@ export class DispatchTicketPrintService {
           throwIfUnanswered: true,
           ...(decided && { autoPrintDecided: true }),
           ...(occasion && { occasion }),
+          ...(onceId && { onceId }),
         });
 
         this.logPrintOutcome(data, trigger, result);
@@ -653,7 +698,16 @@ export class DispatchTicketPrintService {
    */
   async autoPrintDispatchTicket(
     data: DispatchTicketData,
-    { decided, onDispatch }: { decided?: boolean; onDispatch?: boolean } = {},
+    {
+      decided,
+      onDispatch,
+      saleTotal,
+    }: {
+      decided?: boolean;
+      onDispatch?: boolean;
+      /** Es el de «Al vender» de una orden con este total. */
+      saleTotal?: unknown;
+    } = {},
   ): Promise<void> {
     try {
       // `copies === 0` con trigger 'automatic' significa que el comercio pidió no
@@ -662,11 +716,18 @@ export class DispatchTicketPrintService {
         decided,
         // Con su propia clave, «Ambos» saca los dos aunque se despache enseguida.
         ...(onDispatch && { occasion: `dispatch-order:${data.orderId}` }),
+        ...(saleTotal != null && { onceId: saleTicketOnceId(data.orderId, saleTotal) }),
       });
+      if (saleTotal != null) this.rememberPrinted(result, printedSaleKey(data.orderId));
       if (onDispatch) this.rememberDispatchPrint(data.orderId, result);
       this.announcePrinted(result);
     } catch (err) {
-      this.offerReprint(err, data);
+      this.offerReprint(
+        err,
+        data,
+        ...(saleTotal != null ? [printedSaleKey(data.orderId)] : []),
+        ...(onDispatch ? [String(data.orderId)] : []),
+      );
       throw err;
     }
   }

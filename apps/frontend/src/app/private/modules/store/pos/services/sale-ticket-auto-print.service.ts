@@ -290,13 +290,13 @@ export class SaleTicketAutoPrintService {
    */
   private async printDispatchTicket(id: number, order: Order): Promise<void> {
     if (order.delivery_type !== 'home_delivery' || NO_DISPATCH_STATES.has(order.state)) return;
-    // Con «Al vender», el envío guardado con saldo ya sacó su tiquete en el POS.
+    // Con «Al vender», el envío vendido con saldo ya sacó su tiquete en el POS.
     if (this.dispatchTicketPrint.saleTicketPrinted(id)) return;
     const data = dispatchData(order);
     try {
-      // Un pedido que no pasó por la caja no ha sacado su tiquete: manda «Al vender».
-      const decided = order.channel !== 'pos' && this.dispatchTicketPrint.saleDecision(order) === true;
-      if (!decided) {
+      // Un pedido web, o uno guardado en el POS sin cobrar, no ha sacado su tiquete: manda
+      // «Al vender». Si ya salió en otro equipo, el servidor no lo repite.
+      if (this.dispatchTicketPrint.saleDecision(order) !== true) {
         const format = await firstValueFrom(this.printGateway.getFormatDetail('dispatch_ticket'));
         if (format?.definition?.paper?.auto_print_after_pos_sale !== true) return;
       }
@@ -312,7 +312,7 @@ export class SaleTicketAutoPrintService {
       this.offer(
         'Tiquete de despacho',
         printFailureMessage(error, 'No se pudo imprimir el tiquete de despacho.'),
-        () => this.dispatchTicketPrint.printDispatchTicket(data, 'explicit'),
+        () => this.dispatchTicketPrint.reprintSaleTicket(data),
       );
     }
   }

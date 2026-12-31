@@ -16,6 +16,7 @@ import { orderDispatchTicketData } from '../utils/dispatch-ticket-data.util';
 import {
   DispatchTicketPrintService,
   PosDispatchPrintContext,
+  saleTicketOnceId,
 } from './dispatch-ticket-print.service';
 
 describe('DispatchTicketPrintService POS auto-print policy', () => {
@@ -538,6 +539,30 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
       expect(prints().map((p) => p.documentId)).toEqual([2, 4]);
     });
 
+    it('«Al vender» lleva el mismo identificador desde el POS y desde el detalle; con otro total, otro', async () => {
+      choose('on_sale');
+      const context = makeContext({ order: unpaid });
+      service.holdForSale(data, context);
+      // Todavía espera al ticket: cobrar desde otra pantalla no lo adelanta.
+      expect(service.saleTicketPrinted(41)).toBeTrue();
+      await service.releaseSale(41);
+      expect(service.saleTicketPrinted(41)).toBeTrue();
+      const { onceId } = prints()[0];
+      expect(onceId).toMatch(/^[0-9a-f]{8}-0000-4000-8000-[0-9a-f]{12}$/);
+      // La orden releída trae el total como texto o número.
+      expect(saleTicketOnceId('41', 119.25)).toBe(onceId);
+      expect(saleTicketOnceId(41, '130')).not.toBe(onceId);
+      expect(saleTicketOnceId(41, undefined)).toBeUndefined();
+    });
+
+    it('que el de la venta ya salió sobrevive a recargar y no cuenta como el del despacho', async () => {
+      choose('both');
+      await service.autoPrintDispatchTicket(data, { decided: true, saleTotal: '119.25' });
+      const reloaded = TestBed.runInInjectionContext(() => new DispatchTicketPrintService());
+      expect(reloaded.saleTicketPrinted(41)).toBeTrue();
+      expect(reloaded.dispatchTicketPrinted(41)).toBeFalse();
+    });
+
     it('no imprime una venta anulada ni con el formato inactivo', async () => {
       choose('on_sale');
       await service.printFromPos(data, makeContext({ order: { state: 'cancelled' } }));
@@ -718,6 +743,31 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
       (toast.show.calls.mostRecent().args[0] as { action: { label: string; onClick: () => void } })
         .action;
     const tick = () => new Promise((resolve) => setTimeout(resolve));
+
+    it('«Reimprimir» el de la venta cuenta como el suyo: cobrarla después no saca otro', async () => {
+      choose('on_sale');
+      const attempts = [
+        async () => {
+          service.holdForSale(data, makeContext());
+          await service.releaseSale(41, { afterReceipt: true });
+        },
+        () =>
+          service
+            .autoPrintDispatchTicket(data, { decided: true, saleTotal: '119.25' })
+            .catch(() => undefined),
+      ];
+      for (const attempt of attempts) {
+        localStorage.clear();
+        documentPrint.printViaGateway.and.rejectWith(new Error('Impresora desconectada'));
+        await attempt();
+        expect(service.saleTicketPrinted(41)).toBeFalse();
+        documentPrint.printViaGateway.and.resolveTo(printResult);
+        reprintAction().onClick();
+        await tick();
+        expect(prints().at(-1)!.trigger).toBe('explicit');
+        expect(service.saleTicketPrinted(41)).toBeTrue();
+      }
+    });
 
     it('si la impresión no devuelve nada ofrece «Reimprimir», también al reimprimir', async () => {
       choose('on_dispatch');

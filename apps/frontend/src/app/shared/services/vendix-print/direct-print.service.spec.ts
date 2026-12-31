@@ -114,6 +114,15 @@ describe('DirectPrintService', () => {
     expect(api.send.calls.mostRecent().args[0].request_id).toBeTruthy();
   });
 
+  it('una salida automática con identificador fijo lo manda tal cual; a mano, no', async () => {
+    const onceId = '00000037-0000-4000-8000-000000002710';
+    const sale = { formatType: 'dispatch_ticket', documentId: 55, onceId };
+    await direct.send({ ...sale, automatic: true });
+    expect(api.send.calls.mostRecent().args[0].request_id).toBe(onceId);
+    await direct.send({ ...sale, automatic: false });
+    expect(api.send.calls.mostRecent().args[0].request_id).not.toBe(onceId);
+  });
+
   it('dos toques seguidos son una sola hoja; volver a imprimir después es otra', async () => {
     await direct.send(TICKET);
     await direct.send(TICKET);

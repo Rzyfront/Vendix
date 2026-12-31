@@ -7306,7 +7306,11 @@ export class OrderDetailsPageComponent {
     try {
       await this.dispatchTicketPrint.autoPrintDispatchTicket(
         this.buildDispatchTicketData(order),
-        { decided, onDispatch: moment === 'dispatch' },
+        {
+          decided,
+          onDispatch: moment === 'dispatch',
+          ...(moment === 'sale' && decided && { saleTotal: order.grand_total }),
+        },
       );
     } catch (err) {
       // El servicio ya mostró el toast persistente; aquí sólo dejamos rastro.

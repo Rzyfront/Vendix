@@ -645,6 +645,8 @@ export class DocumentPrintService {
     autoPrintDecided?: boolean;
     /** See `DirectPrintRequest.occasion`. */
     occasion?: string;
+    /** See `DirectPrintRequest.onceId`. */
+    onceId?: string;
   }): Promise<PrintResult | null> {
     if (
       params.trigger === 'automatic' &&
@@ -666,6 +668,7 @@ export class DocumentPrintService {
         automatic: params.trigger === 'automatic',
         quiet: params.quiet ?? params.trigger === 'automatic',
         ...(params.occasion && { occasion: params.occasion }),
+        ...(params.onceId && { onceId: params.onceId }),
       });
       if (direct) {
         if (!direct.browserDocuments.length) return direct.result;
