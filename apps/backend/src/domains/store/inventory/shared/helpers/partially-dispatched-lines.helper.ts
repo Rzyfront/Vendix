@@ -349,7 +349,7 @@ export async function unitsToCommitAfterVoid(
   return result;
 }
 
-interface NoteWithItems {
+export interface NoteWithItems {
   status: string;
   direction?: string | null;
   dispatch_note_items?: ReadonlyArray<{
