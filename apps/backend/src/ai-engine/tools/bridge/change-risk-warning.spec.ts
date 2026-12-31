@@ -210,11 +210,12 @@ describe('automatic validation risk on the approval card', () => {
     const settled = { result: 'delivered', collected_amount: 1000, payment_method: 'cash' };
     const stops = { stops: [{ stop_id: 4, ...settled }] };
     const paid = (order_id: number) => ({ order_id, await_payment: true });
+    const routed = (order_id: number) => ({ ...paid(order_id), route: 'settle' });
     it.each([
-      ['store/dispatch-routes/:id/stops/:stopId/settle', 'store/dispatch-routes/3/stops/4/settle', settled, { id: 4, collected_order_id: 41 }, [paid(41)]],
+      ['store/dispatch-routes/:id/stops/:stopId/settle', 'store/dispatch-routes/3/stops/4/settle', settled, { id: 4, collected_order_id: 41 }, [routed(41)]],
       ['store/dispatch-routes/:id/stops/:stopId/settle', 'store/dispatch-routes/3/stops/4/settle', settled, { id: 4 }, undefined],
       // Una planilla larga se recorta para la IA; sus cobros no.
-      ['store/dispatch-routes/:id/scan/confirm', 'store/dispatch-routes/3/scan/confirm', stops, { route: 'x'.repeat(8000), collected_order_ids: [41, 42, 41] }, [paid(41), paid(42)]],
+      ['store/dispatch-routes/:id/scan/confirm', 'store/dispatch-routes/3/scan/confirm', stops, { route: 'x'.repeat(8000), collected_order_ids: [41, 42, 41] }, [routed(41), routed(42)]],
       ['store/accounts-receivable/:id/payment', 'store/accounts-receivable/9/payment', { amount: 1000, payment_method: 'cash' }, { ar: { id: 9, source_type: 'credit_sale', source_id: 43 } }, [{ order_id: 43 }]],
       ['store/accounts-receivable/:id/payment', 'store/accounts-receivable/9/payment', { amount: 1000, payment_method: 'cash' }, { ar: { id: 9, source_type: 'manual', source_id: 43 } }, undefined],
       ['store/payment-requests/:id/confirm', 'store/payment-requests/8/confirm', {}, { order_id: 44, await_payment: true }, [paid(44)]],

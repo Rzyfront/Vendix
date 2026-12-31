@@ -474,7 +474,7 @@ export class RentalPrepayService {
   async registerInPerson(
     bookingId: number,
     dto: { store_payment_method_id: number; bank_account_id?: number; amount?: number; reference?: string; request_id?: string },
-  ): Promise<{ paid_amount: number; fully_paid: boolean }> {
+  ): Promise<{ paid_amount: number; fully_paid: boolean; order_id?: number }> {
     const storeId = this.requireStoreId();
     const userId = RequestContextService.getUserId() ?? null;
     const booking = await this.loadBookingForPayment(storeId, bookingId);
@@ -549,6 +549,7 @@ export class RentalPrepayService {
 
     const amount = new Prisma.Decimal(amountCents).div(100);
     const linkIds: number[] = [];
+    let orderId: number | undefined;
     const result = await this.registerPrepayPayment({
       storeId,
       booking,
@@ -562,6 +563,7 @@ export class RentalPrepayService {
       rejectIfExceedsRemaining: true,
       maxSettledCents: paidCents + payableMaxCents,
       inTx: async (tx, ctx) => {
+        orderId = ctx.orderId;
         // QUI-1166 «Registrar anticipo y confirmar»: the minimum is in, so a pending booking whose slot is
         // already confirmed (agenda) is reserved too. A held slot is confirmed by `registerPrepayPayment`.
         await tx.bookings.updateMany({
@@ -583,7 +585,8 @@ export class RentalPrepayService {
     if (result.duplicate && dto.request_id) return this.inPersonState(await this.summary(bookingId));
     if (!result.registered) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_015);
     const after = await this.summary(bookingId);
-    return { paid_amount: after?.paid_amount ?? Number(amount), fully_paid: result.fullyPaid };
+    // `order_id`: con él la pantalla que aprobó el cobro saca el ticket.
+    return { paid_amount: after?.paid_amount ?? Number(amount), fully_paid: result.fullyPaid, order_id: orderId };
   }
 
   /** Response of an in-person payment already registered (idempotent retry). */

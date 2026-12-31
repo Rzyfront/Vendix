@@ -1286,6 +1286,7 @@ export function createApiBridgeTools({
             `${method} ${entry.path}`,
             requestPath(args.path),
             responseBody,
+            args.body,
           );
 
           return JSON.stringify({

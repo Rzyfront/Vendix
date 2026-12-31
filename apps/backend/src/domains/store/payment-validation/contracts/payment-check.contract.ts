@@ -47,6 +47,10 @@ export interface ChargeTicketRef {
   payment_id?: number;
   /** El pago de la orden se registra después de responder. */
   await_payment?: boolean;
+  /** Cobro en ruta: parada liquidada o ruta cerrada. La orden se entrega, y factura, después. */
+  route?: 'settle' | 'close';
+  /** `false`: sin tiquete de despacho (la remisión ya lo es). */
+  dispatch?: false;
 }
 
 export interface PaymentCheckAnswer {

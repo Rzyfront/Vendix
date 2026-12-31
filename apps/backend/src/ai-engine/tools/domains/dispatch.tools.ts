@@ -1561,6 +1561,7 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                     ticket_cobro: {
                       order_id: Number(updated.collected_order_id),
                       await_payment: true,
+                      route: 'settle',
                     },
                   }),
                 next_step:

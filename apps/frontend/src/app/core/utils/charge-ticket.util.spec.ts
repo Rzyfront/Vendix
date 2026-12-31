@@ -2,6 +2,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { Injector, provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { ToastService } from '../../shared/components/toast/toast.service';
 import { SaleTicketAutoPrintService } from '../../private/modules/store/pos/services/sale-ticket-auto-print.service';
 import { VexApiService } from '../../private/modules/store/vex/services/vex-api.service';
 import { PanelVoicePreferencesService } from '../services/panel-voice-preferences.service';
@@ -50,6 +51,18 @@ describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
     ]);
   });
 
+  it('si la impresión no carga, avisa que el ticket no salió', async () => {
+    const warning = jasmine.createSpy('warning');
+    const injector = Injector.create({
+      providers: [
+        { provide: SaleTicketAutoPrintService, useFactory: () => { throw new Error('sin red'); }, deps: [] },
+        { provide: ToastService, useValue: { warning } },
+      ],
+    });
+    await printChargeTicket(injector, output);
+    expect(warning).toHaveBeenCalledOnceWith(jasmine.stringContaining('el ticket no se imprimió'));
+  });
+
   it('sin ticket_cobro, o con texto suelto, no imprime', async () => {
     const injector = TestBed.inject(Injector);
     for (const value of ['{"order_id":7}', 'Orden 7 pagada', null, undefined, {}]) {
@@ -74,6 +87,25 @@ describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
         [8, { paymentId: undefined }],
       ]);
     }
+  });
+
+  it('dos cuentas de una misma orden salen las dos; el mismo pago, una vez', async () => {
+    const injector = TestBed.inject(Injector);
+    await printChargeTicket(injector, {
+      tickets_cobro: [
+        { order_id: 7, payment_id: 10 },
+        { order_id: 7, payment_id: 11 },
+        { order_id: 7, payment_id: 10 },
+        { order_id: 8, await_payment: true, dispatch: false },
+        { order_id: 9, await_payment: true, route: 'close' },
+      ],
+    });
+    expect(afterCharge.calls.allArgs()).toEqual([
+      [7, { paymentId: 10 }],
+      [7, { paymentId: 11 }],
+      [8, { paymentId: undefined, awaitPayment: true, dispatch: false }],
+      [9, { paymentId: undefined, awaitPayment: true, route: 'close' }],
+    ]);
   });
 
   it('aprobar en Vexi saca el ticket', async () => {
