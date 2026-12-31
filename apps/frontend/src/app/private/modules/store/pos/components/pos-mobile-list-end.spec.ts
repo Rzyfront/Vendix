@@ -19,7 +19,10 @@ import { PosProductOptionsService } from '../services/pos-product-options.servic
 import { PosProductSortPreferenceService } from '../services/pos-product-sort-preference.service';
 import { PosProductService } from '../services/pos-product.service';
 import { PosRestaurantIntegrationService } from '../services/pos-restaurant-integration.service';
-import { PosSaleUnitService } from '../services/pos-sale-unit.service';
+import {
+  PIECE_SALE_UNIT,
+  PosSaleUnitService,
+} from '../services/pos-sale-unit.service';
 import { PosScaleService } from '../services/pos-scale.service';
 import { PosMobileFooterComponent } from './pos-mobile-footer.component';
 import { PosProductSelectionComponent } from './pos-product-selection.component';
@@ -159,6 +162,7 @@ describe('POS en celular — final de la lista de productos (QUI-1534)', () => {
           stub(PosCartService, {
             cartState: signal(null),
             cartItems: signal([]),
+            allowNegativeStock: signal(false),
           }),
           stub(DialogService),
           stub(Router),
@@ -167,7 +171,7 @@ describe('POS en celular — final de la lista de productos (QUI-1534)', () => {
             format: (value: number) => `$${value}`,
           }),
           stub(PosScaleService, { setReadingUnit: () => undefined }),
-          stub(PosSaleUnitService),
+          stub(PosSaleUnitService, { configFor: () => PIECE_SALE_UNIT }),
           stub(SerialNumbersService),
           stub(PosProductOptionsService),
         ],
