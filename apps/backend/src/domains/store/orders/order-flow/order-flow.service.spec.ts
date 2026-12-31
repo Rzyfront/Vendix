@@ -11,6 +11,7 @@ import {
   OrderFlowService,
   isActualCodTender,
   isManualConfirmationPending,
+  IN_STORE_NOTE_WHERE,
 } from './order-flow.service';
 import { OrderFlowController } from './order-flow.controller';
 import { PERMISSIONS_KEY } from '../../../auth/decorators/permissions.decorator';
@@ -1911,6 +1912,8 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
     } | null;
     notes?: Note[];
     openRouteStop?: { id: number } | null;
+    /** Remisiones que siguen en la tienda (`IN_STORE_NOTE_WHERE`). */
+    inStore?: number;
     mode?: 'live' | 'on_close';
   }) => {
     const prismaMock: any = {
@@ -1925,6 +1928,7 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
       },
       dispatch_notes: {
         findMany: jest.fn().mockResolvedValue(opts.notes ?? []),
+        count: jest.fn().mockResolvedValue(opts.inStore ?? 0),
       },
       dispatch_route_stops: {
         findFirst: jest.fn().mockResolvedValue(opts.openRouteStop ?? null),
@@ -2039,8 +2043,10 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
       notes: Note[],
       order_items: unknown[] = [line(SODA), line(DISH)],
       order: object = {},
+      inStore = 0,
     ) => {
-      const { service, updateSpy } = buildService({
+      const { service, updateSpy, prismaMock } = buildService({
+        inStore,
         order: {
           state: 'processing',
           delivery_type: 'home_delivery',
@@ -2051,6 +2057,11 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
         notes,
       });
       await service.reconcileOrderFromDispatch(ORDER_ID, STORE_ID);
+      if (inStore > 0) {
+        expect(prismaMock.dispatch_notes.count).toHaveBeenCalledWith({
+          where: { order_id: ORDER_ID, store_id: STORE_ID, ...IN_STORE_NOTE_WHERE },
+        });
+      }
       return targets(updateSpy);
     };
 
@@ -2115,6 +2126,17 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
       expect(
         await run([part(1, 0.1), part(2, 0.2)], [line(SODA, { quantity: 0.3 })]),
       ).toEqual(['shipped', 'delivered', 'finished']);
+    });
+
+    it('el plato está confirmado en otra planilla sin despachar: la orden no avanza ni se cierra', async () => {
+      const waiting = noteWith(2, 'confirmed', DISH);
+      // Sale la planilla de la gaseosa; luego se entrega.
+      expect(await run([noteWith(1, 'confirmed', SODA), waiting], undefined, {}, 1)).toEqual([]);
+      expect(await run([noteWith(1, 'delivered', SODA), waiting], undefined, {}, 1)).toEqual([]);
+      // Se anula la del plato: sigue faltando y admite otra remisión.
+      expect(await run([noteWith(1, 'delivered', SODA)])).toEqual([]);
+      // Sale su planilla: ahora sí.
+      expect(await run([noteWith(1, 'delivered', SODA), waiting])).toEqual(['shipped']);
     });
 
     it('la orden que ya estaba enviada sigue su curso: ya no admite otra remisión', async () => {

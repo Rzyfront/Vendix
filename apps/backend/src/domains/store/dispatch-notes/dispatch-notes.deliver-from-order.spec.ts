@@ -1,7 +1,7 @@
 import { DispatchNotesService } from './dispatch-notes.service';
 import { DispatchNotesController } from './dispatch-notes.controller';
 import { DispatchNoteFlowService } from './dispatch-note-flow/dispatch-note-flow.service';
-import { SENT_NOTE_WHERE } from '../orders/order-flow/order-flow.service';
+import { IN_STORE_NOTE_WHERE } from '../orders/order-flow/order-flow.service';
 import { linesLeftToDispatch } from './utils/pending-order-lines.util';
 import { RequestContextService } from '@common/context/request-context.service';
 
@@ -611,8 +611,7 @@ describe('Remisión en borrador (D5): la cocina cambia al confirmar', () => {
     expect(t.db().notes[0].status).toBe('confirmed');
     expect(t.orderFlow.reconcileOrderFromDispatch).not.toHaveBeenCalled();
     expect(t.client.dispatch_notes.count.mock.calls[0][0].where).toMatchObject({
-      status: { in: ['draft', 'confirmed'] },
-      NOT: SENT_NOTE_WHERE,
+      ...IN_STORE_NOTE_WHERE,
     });
   });
 

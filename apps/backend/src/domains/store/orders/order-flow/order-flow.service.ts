@@ -781,6 +781,12 @@ export const SENT_NOTE_WHERE: Prisma.dispatch_notesWhereInput = {
     },
   ],
 };
+/** Lo contrario: remisiones vigentes de la orden que siguen en la tienda. */
+export const IN_STORE_NOTE_WHERE: Prisma.dispatch_notesWhereInput = {
+  status: { in: ['draft', 'confirmed'] },
+  ...NOT_ANNEXED_REPLACEMENT_WHERE,
+  NOT: SENT_NOTE_WHERE,
+};
 
 /**
  * Monotonic reconciliation ladder for `reconcileOrderFromDispatch`.
@@ -12167,8 +12173,9 @@ export class OrderFlowService {
    *     the notes: `on_close` → cap at `shipped`; `live` → cap at `delivered`.
    *     No open route → no cap.
    *   - Cap at `processing` while units are left to dispatch and the order is
-   *     not `shipped` yet ({@link linesLeftToDispatch}): a partial remisión
-   *     never ships or closes the order.
+   *     not `shipped` yet ({@link linesLeftToDispatch}), or while another
+   *     remisión is still in the store ({@link IN_STORE_NOTE_WHERE}): a partial
+   *     dispatch never ships or closes the order.
    *
    * Best-effort: any failure is logged and swallowed (never rethrown), mirroring
    * the dispatch-route COD listener — a reconciliation glitch must not break the
@@ -12312,13 +12319,17 @@ export class OrderFlowService {
         cappedRank = Math.min(cappedRank, capRank);
       }
 
-      // Un despacho parcial no envía la orden: con unidades por remitir sigue en
-      // preparación y admite otra remisión. La que ya se marcó enviada no se
-      // frena, porque desde ahí ya no se le puede crear una.
+      // Un despacho parcial no envía la orden: con unidades por remitir, o con una
+      // remisión que sigue en la tienda, sigue en preparación y admite otra. La que
+      // ya se marcó enviada no se frena, porque desde ahí ya no se le puede crear una.
       if (
         currentRank < RECONCILE_LADDER.indexOf('shipped') &&
-        linesLeftToDispatch(order.order_items, notes, order.delivery_type)
-          .length > 0
+        (linesLeftToDispatch(order.order_items, notes, order.delivery_type)
+          .length > 0 ||
+          (!allFulfilled &&
+            (await this.prisma.dispatch_notes.count({
+              where: { order_id, store_id, ...IN_STORE_NOTE_WHERE },
+            })) > 0))
       ) {
         cappedRank = balanceZero
           ? RECONCILE_LADDER.indexOf('processing')

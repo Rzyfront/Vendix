@@ -1637,6 +1637,7 @@ describe('OrderFlowService.reconcileOrderFromDispatch — source listener', () =
           { id: 1, status: 'delivered' },
           { id: 2, status: 'confirmed' },
         ]),
+        count: jest.fn().mockResolvedValue(0),
       },
       dispatch_route_stops: { findFirst: jest.fn().mockResolvedValue(null) },
     };
