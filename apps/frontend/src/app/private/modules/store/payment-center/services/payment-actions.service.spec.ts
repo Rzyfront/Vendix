@@ -74,6 +74,13 @@ describe('PaymentActionsService (QUI-1197)', () => {
     expect(afterCharge).not.toHaveBeenCalled();
   });
 
+  it('un «cobro para reservar» pide el ticket de la orden que devuelve el servidor', async () => {
+    dialog.confirm.and.resolveTo(true);
+    api.validate.and.returnValue(of({ payment_ref: 'payment_request:3', status: 'validated', notice_id: null, score: null, explanation: null, warning: null, order_id: 7, await_payment: true }));
+    await service.validate({ ...item, ref: 'payment_request:3', source_type: 'payment_request', origin: { ...origin, order_id: null } });
+    expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: undefined, awaitPayment: true });
+  });
+
   it('validate with a notice sends it and reports success', async () => {
     dialog.confirm.and.resolveTo(true);
     api.validate.and.returnValue(of({ payment_ref: item.ref, status: 'validated', notice_id: 4, score: 90, explanation: 'x', warning: null }));

@@ -38,7 +38,20 @@ export interface PaymentCheckSaleOption {
   receipt_warning?: string;
 }
 
+/**
+ * Cobro de una orden hecho ahora mismo: con esto el panel saca su ticket.
+ * Solo viaja en la respuesta de la acción; nunca se guarda.
+ */
+export interface ChargeTicketRef {
+  order_id: number;
+  payment_id?: number;
+  /** El pago de la orden se registra después de responder. */
+  await_payment?: boolean;
+}
+
 export interface PaymentCheckAnswer {
+  /** Solo en la respuesta de «Aplicar»: la venta que se acaba de cobrar. */
+  ticket_cobro?: ChargeTicketRef;
   outcome: 'answered';
   check_id: number;
   status: PaymentCheckStatus;

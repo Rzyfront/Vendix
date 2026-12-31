@@ -160,6 +160,7 @@ export function createPaymentCheckTools({ checks, blocks, channelOf }: PaymentCh
             buildToolSuccessEnvelope(APPLY_PAYMENT_CHECK, {
               applied_to: answer.applied_to,
               amount: answer.bank_notice?.amount ?? answer.asked_amount,
+              ...(answer.ticket_cobro && { ticket_cobro: answer.ticket_cobro }),
               message: `✅ Pago aplicado a ${answer.applied_to?.order_label ?? 'la venta'}.${answer.warning ? ` ⚠️ ${APPLIED_WARNING}` : ''}`,
             }),
           );

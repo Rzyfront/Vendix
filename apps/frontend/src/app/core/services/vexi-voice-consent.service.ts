@@ -1,4 +1,5 @@
-import { DestroyRef, Injectable, effect, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, Injector, effect, inject, signal } from '@angular/core';
+import { printChargeTicket } from '../utils/charge-ticket.util';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { environment } from '../../../environments/environment';
@@ -35,6 +36,7 @@ type ConsentState =
 @Injectable()
 export class VexiVoiceConsentService {
   private readonly http = inject(HttpClient);
+  private readonly injector = inject(Injector);
   private readonly safety = inject(VexiVoiceSafetyService);
   private readonly pipeline = inject(VexiVoicePipelineService);
   private readonly realtime = inject(VexiRealtimeService);
@@ -308,6 +310,7 @@ export class VexiVoiceConsentService {
           form,
         ),
       );
+      void printChargeTicket(this.injector, result.data.output);
       callback?.({
         context: binding.context,
         confirmationToken: binding.proposal.confirmationToken,

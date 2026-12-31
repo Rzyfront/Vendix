@@ -106,7 +106,8 @@ describe('Pagos · páginas con el asistente apagado o encendido (R2 P2-1)', () 
     api.validate.and.returnValue(of({ payment_ref: 'order_payment:10', status: 'validated', notice_id: 4, score: 92, explanation: null, warning: null }));
     (TestBed.inject(DialogService) as jasmine.SpyObj<DialogService>).confirm.and.resolveTo(true);
     await page.validateVerified();
-    expect(TestBed.inject(PaymentActionsService).ticketAfterValidate).toHaveBeenCalledOnceWith(row());
+    expect(TestBed.inject(PaymentActionsService).ticketAfterValidate)
+      .toHaveBeenCalledOnceWith(row(), jasmine.objectContaining({ status: 'validated' }));
   });
 
   it('queue with the assistant on: column, badge and verified rows for the batch', () => {

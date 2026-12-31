@@ -94,8 +94,8 @@ export class PaymentActionsService {
     if (!ok) return false;
     const done = await this.runValidate(() => this.api.validate(item.ref, noticeId ? { notice_id: noticeId } : {}),
       (acks) => this.api.validate(item.ref, { notice_id: noticeId, ...acks }));
-    if (done) this.ticketAfterValidate(item);
-    return done;
+    if (done) this.ticketAfterValidate(item, done.result);
+    return !!done;
   }
 
   async linkNotice(
@@ -110,16 +110,24 @@ export class PaymentActionsService {
     if (!ok) return false;
     const done = await this.runValidate(() => this.api.linkNotice(notice.id, payment.ref),
       (acks) => this.api.linkNotice(notice.id, payment.ref, acks));
-    if (done) this.ticketAfterValidate(payment);
-    return done;
+    if (done) this.ticketAfterValidate(payment, done.result);
+    return !!done;
   }
 
   /** Verificar la transferencia de una orden la puede dejar pagada: sale su ticket. */
-  ticketAfterValidate(item: Partial<Pick<PaymentCenterItem, 'ref' | 'collected' | 'origin'>>): void {
+  ticketAfterValidate(
+    item: Partial<Pick<PaymentCenterItem, 'ref' | 'collected' | 'origin'>>,
+    result?: ValidateResult | null,
+  ): void {
     // Lo ya cobrado no registra dinero al verificarlo: su ticket salió al cobrar.
     if (item.collected) return;
-    const paymentId = Number(/^order_payment:(\d+)$/.exec(item.ref ?? '')?.[1]) || undefined;
-    void this.saleTicket.afterCharge(item.origin?.order_id, { paymentId });
+    const paymentId =
+      Number(/^order_payment:(\d+)$/.exec(item.ref ?? '')?.[1]) || result?.payment_id;
+    // Un «cobro para reservar» no trae orden en la fila: la devuelve el servidor.
+    void this.saleTicket.afterCharge(item.origin?.order_id ?? result?.order_id, {
+      paymentId,
+      ...(result?.await_payment && { awaitPayment: true }),
+    });
   }
 
   async reject(item: Pick<PaymentCenterItem, 'ref' | 'amount' | 'source_type' | 'collected'>): Promise<boolean> {
@@ -217,14 +225,15 @@ export class PaymentActionsService {
   private async runValidate(
     first: () => ReturnType<PaymentCenterService['validate']>,
     acknowledged: (acks: Acknowledgements) => ReturnType<PaymentCenterService['validate']>,
-  ): Promise<boolean> {
+  ): Promise<false | { result: ValidateResult | null }> {
     let acks: Acknowledgements | null = null;
     // The backend lists every pending risk at once; a second round only covers
     // a risk that appeared in between (e.g. the notice changed meanwhile).
     for (let round = 0; round < 3; round++) {
       try {
-        this.notifyValidated(await firstValueFrom(acks ? acknowledged(acks) : first()));
-        return true;
+        const result = await firstValueFrom(acks ? acknowledged(acks) : first());
+        this.notifyValidated(result);
+        return { result };
       } catch (error) {
         const parsed = parseApiError(error);
         const prompt = round < 2 ? acknowledgementPrompt(parsed.errorCode, parsed.details) : null;

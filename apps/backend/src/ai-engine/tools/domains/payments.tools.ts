@@ -155,22 +155,29 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
         ),
       };
     }
-    return {
-      resumen: status === 'pending' || status === 'authorized' ? text.pending : text.done,
-      resultado: withoutGatewayData(charge),
-      ...(await readBack(
-        async () =>
-          charge?.transactionId
-            ? paymentsService.getSavedPayment(charge.transactionId, buildUser(context))
-            : null,
-        (saved) => ({
+    // Para que el panel saque el ticket: solo con el pago releído.
+    let ticket: { order_id: number; payment_id: number } | undefined;
+    const check = await readBack(
+      async () =>
+        charge?.transactionId
+          ? paymentsService.getSavedPayment(charge.transactionId, buildUser(context))
+          : null,
+      (saved) => {
+        ticket = { order_id: saved.order_id, payment_id: saved.id };
+        return {
           estado: saved.state,
           monto: saved.amount,
           order_id: saved.order_id,
           orden: saved.order_number,
-        }),
-        'get_order',
-      )),
+        };
+      },
+      'get_order',
+    );
+    return {
+      resumen: status === 'pending' || status === 'authorized' ? text.pending : text.done,
+      resultado: withoutGatewayData(charge),
+      ...(ticket && { ticket_cobro: ticket }),
+      ...check,
     };
   }
 

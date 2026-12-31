@@ -5,10 +5,11 @@ import type {
   VoiceConsentContext,
   VoiceConsentReceipt,
 } from './vexi-voice-consent.model';
-import { Injectable, inject } from '@angular/core';
+import { Injectable, Injector, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable, map, tap, throwError } from 'rxjs';
 import { voiceClickRequest } from './vexi-voice-consent.model';
+import { printChargeTicket } from '../utils/charge-ticket.util';
 import {
   VexiReplayCursor,
   replayEventSource,
@@ -264,6 +265,7 @@ export interface PaginatedConversations {
 
 @Injectable({ providedIn: 'root' })
 export class VexiApiService {
+  private readonly injector = inject(Injector);
   private http = inject(HttpClient);
   private readonly streamTicket = inject(StreamTicketService);
   private readonly voiceSafety = inject(VexiVoiceSafetyService);
@@ -584,6 +586,7 @@ export class VexiApiService {
       .pipe(
         map((res) => res.data),
         tap((data) => this.relayVoiceNotice(data.voice_notice)),
+        tap((data) => void printChargeTicket(this.injector, data.output)),
       );
   }
 
@@ -620,6 +623,7 @@ export class VexiApiService {
       .pipe(
         map((response) => response.data),
         tap((data) => this.relayVoiceNotice(data.voice_notice)),
+        tap((data) => void printChargeTicket(this.injector, data.output)),
       );
   }
 

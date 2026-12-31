@@ -11,6 +11,11 @@ import {
 
 type Envelope<T> = { data?: T } | T;
 
+/** La orden que paga la solicitud, cuando paga una: su pago se registra después de responder. */
+export interface PaymentRequestConfirmation {
+  data?: { order_id?: number; await_payment?: boolean };
+}
+
 /**
  * Admin API of the payment page (`store/payment-requests`). The list endpoint wraps its rows as
  * `{ data: { data: rows, pagination } }`; both that and a flat `{ data: rows, meta }` are accepted.
@@ -33,8 +38,8 @@ export class PaymentRequestsService {
     return this.http.get<Envelope<PaymentRequestDetail>>(`${this.base}/${id}`).pipe(map((r) => this.unwrap(r)));
   }
 
-  confirm(id: number): Observable<unknown> {
-    return this.http.post<unknown>(`${this.base}/${id}/confirm`, {});
+  confirm(id: number): Observable<PaymentRequestConfirmation> {
+    return this.http.post<PaymentRequestConfirmation>(`${this.base}/${id}/confirm`, {});
   }
 
   reject(id: number, reason: string): Observable<unknown> {

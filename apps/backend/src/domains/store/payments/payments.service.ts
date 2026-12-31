@@ -996,6 +996,7 @@ export class PaymentsService {
     const payment = await this.prisma.payments.findFirst({
       where: { transaction_id: paymentId },
       select: {
+        id: true,
         state: true,
         amount: true,
         order_id: true,
@@ -1005,6 +1006,7 @@ export class PaymentsService {
     if (!payment) return null;
     await this.validateUserAccess(user, payment.orders.store_id);
     return {
+      id: payment.id,
       state: payment.state,
       amount: Number(payment.amount),
       order_id: payment.order_id,

@@ -182,7 +182,7 @@ describe('PaymentValidationActionsService.validate', () => {
       paymentId: 10,
       manualValidation: true,
     });
-    expect(result).toMatchObject({ payment_ref: 'order_payment:10', status: 'validated', notice_id: null });
+    expect(result).toMatchObject({ payment_ref: 'order_payment:10', status: 'validated', notice_id: null, order_id: 910, payment_id: 10 });
     expect(state.uses).toHaveLength(0);
     expect(state.records[0]).toMatchObject({
       store_id: 100,
@@ -287,9 +287,19 @@ describe('PaymentValidationActionsService.validate', () => {
     const { service, orderFlow, requests } = build({
       payment: loaded({ ref: 'payment_request:7', source_type: 'payment_request', source_id: 7, order_id: null }),
     });
-    await service.validate('payment_request:7');
+    const result = await service.validate('payment_request:7');
     expect(requests.confirm).toHaveBeenCalledWith(7, { bankVerified: true });
     expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+    // Un anticipo sin orden no tiene a qué sacarle ticket.
+    expect(result).not.toHaveProperty('order_id');
+  });
+
+  it('cobro para reservar: devuelve la orden que la solicitud dejó pagada', async () => {
+    const { service, requests } = build({
+      payment: loaded({ ref: 'payment_request:7', source_type: 'payment_request', source_id: 7, order_id: null }),
+    });
+    requests.confirm.mockResolvedValue({ data: { order_id: 412, await_payment: true } });
+    expect(await service.validate('payment_request:7')).toMatchObject({ order_id: 412, await_payment: true });
   });
 
   it('con aviso: reserva el uso ANTES de confirmar, guarda puntaje y eventos', async () => {
