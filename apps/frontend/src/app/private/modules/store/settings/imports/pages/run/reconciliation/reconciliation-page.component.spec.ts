@@ -227,6 +227,23 @@ describe('Cuadre contra el sistema anterior (u6-13, §18.2, S26b)', () => {
     expect(button('Cambiar el total de Saldos a favor')).toBeTruthy();
   });
 
+  it('las unidades se escriben con los decimales de un peso: 12,375', async () => {
+    await open(report({ lines: [silent({ key: 'inventory_units', label: 'Unidades en inventario', money: false })], status: 'no_data' }));
+    button('Escribir el total de Unidades en inventario').click();
+    await paint();
+    const modal = harness.fixture.debugElement.query(By.directive(ReconciliationTotalModalComponent)).componentInstance as ReconciliationTotalModalComponent;
+    modal.write('1,1234567');
+    modal.save();
+    await paint();
+    expect(text(dialog())).toContain('máximo seis decimales');
+    modal.write('12,375');
+    modal.save();
+    const request = http.expectOne(`${BASE}/source-totals`);
+    expect(request.request.body).toEqual({ line: 'inventory_units', amount: '12.375' });
+    request.flush({ data: report() });
+    await paint();
+  });
+
   it('suma otras importaciones de la misma migración', async () => {
     await open();
     button('Sumar otras importaciones').click();

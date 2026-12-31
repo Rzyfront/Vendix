@@ -33,6 +33,7 @@ export const IMPORT_RECONCILIATION_COPY = {
   totalHint: 'Escribe el total tal como sale en el reporte de tu sistema anterior, a la fecha en que sacaste el archivo.',
   totalLabel: 'Total del sistema anterior',
   totalInvalid: 'Escribe solo el número, con máximo dos decimales.',
+  unitsInvalid: 'Escribe solo el número, con máximo seis decimales.',
   totalError: 'No pudimos guardar el total; intenta de nuevo',
   remove: 'Quitar',
   save: 'Guardar',

@@ -11,6 +11,8 @@ import { IMPORT_RECONCILIATION_COPY } from './reconciliation.copy';
 
 /** What a number of the browser keeps exact, cents included. */
 const AMOUNT = /^-?\d{1,13}(\.\d{1,2})?$/;
+/** «12,375 kg»: units have more decimals than money. */
+const UNITS = /^-?\d{1,9}(\.\d{1,6})?$/;
 
 /** The total the person reads in the previous system: nobody else can say it. */
 @Component({
@@ -80,8 +82,9 @@ export class ReconciliationTotalModalComponent {
 
   save(): void {
     const text = String(this.amount() ?? '').trim().replace(',', '.');
-    if (AMOUNT.test(text)) this.send(text);
-    else this.problem.set(this.copy.totalInvalid);
+    const { money } = this.line();
+    if ((money ? AMOUNT : UNITS).test(text)) this.send(text);
+    else this.problem.set(money ? this.copy.totalInvalid : this.copy.unitsInvalid);
   }
 
   send(amount: string | null): void {
