@@ -735,6 +735,18 @@ function ident(name: string, alias?: string): Prisma.Sql {
   return Prisma.raw(alias ? `"${alias}"."${name}"` : `"${name}"`);
 }
 
+/**
+ * `e`: the records of `table` with these ids, one lookup by key each
+ * (`OFFSET 0`). With `"id" = ANY(…)` next to the tenant, and no statistics of
+ * the table, the planner takes `(store_id, id)` by the store alone and reads
+ * every record of it for each one: undoing 50.000 products went through all
+ * of them several times per product (u6-12). `products` never has statistics
+ * by itself: autoanalyze fails there on the indexes of `immutable_unaccent`.
+ */
+function byKey(table: string, ids: readonly number[]): Prisma.Sql {
+  return Prisma.sql`unnest(${[...new Set(ids)]}::int[]) AS k(id) CROSS JOIN LATERAL (SELECT x.* FROM ${ident(table)} x WHERE x."id" = k.id OFFSET 0) e`;
+}
+
 type RawClient = { $queryRaw<T>(query: Prisma.Sql): Promise<T> };
 
 function raw<T>(
@@ -1090,20 +1102,20 @@ export class PosteriorActivityProbe {
 
   // ── Ownership ──────────────────────────────────────────────────────────────
 
-  /** `SELECT e.id FROM <table> e [JOIN parent] WHERE e.id = ANY(ids) AND tenant`. */
+  /** Ids of `<table> e [JOIN parent]` that exist and are of the tenant. */
   private ownershipSql(
     table: ProbeEntityTable,
     ids: readonly number[],
   ): ImportScopedSql {
     if (table.via) {
       return importScopedSql`
-        SELECT e."id" FROM ${ident(table.table)} e
+        SELECT e."id" FROM ${byKey(table.table, ids)}
         JOIN ${ident(table.via.table)} p ON p."id" = ${ident(table.via.fk, 'e')}
-        WHERE e."id" = ANY(${[...ids]}::int[]) AND ${tenantSql(this.scopeFor(table.via.tenant), 'p')}`;
+        WHERE ${tenantSql(this.scopeFor(table.via.tenant), 'p')}`;
     }
     return importScopedSql`
-      SELECT e."id" FROM ${ident(table.table)} e
-      WHERE e."id" = ANY(${[...ids]}::int[]) AND ${tenantSql(this.scopeFor(table.tenant ?? 'store_id'), 'e')}`;
+      SELECT e."id" FROM ${byKey(table.table, ids)}
+      WHERE ${tenantSql(this.scopeFor(table.tenant ?? 'store_id'), 'e')}`;
   }
 
   /** Ids among `ids` whose record exists and belongs to the run's tenant. */
@@ -1183,8 +1195,8 @@ export class PosteriorActivityProbe {
       this.tx,
       importScopedSql`
         WITH owned AS MATERIALIZED (
-          SELECT e."id" FROM ${ident(owner.table)} e ${ownerJoin}
-          WHERE e."id" = ANY(${[...ids]}::int[]) AND ${tenantSql(ownerScope, owner.via ? 'p' : 'e')}
+          SELECT e."id" FROM ${byKey(owner.table, ids)} ${ownerJoin}
+          WHERE ${tenantSql(ownerScope, owner.via ? 'p' : 'e')}
         )
         SELECT DISTINCT ON (f.entity_id) f.at, f.entity_id, f.ref_id
         FROM (${Prisma.join(branches, ' UNION ALL ')}) f
@@ -1458,8 +1470,8 @@ export class PosteriorActivityProbe {
       this.tx,
       importScopedSql`
         SELECT e."id" AS __probe_id ${select}
-        FROM ${ident(table.table)} e ${join}
-        WHERE e."id" = ANY(${[...ids]}::int[]) AND ${tenantSql(scope, table.via ? 'p' : 'e')}`,
+        FROM ${byKey(table.table, ids)} ${join}
+        WHERE ${tenantSql(scope, table.via ? 'p' : 'e')}`,
     );
     return new Map(
       rows.map((row) => {
