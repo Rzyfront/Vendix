@@ -5401,6 +5401,10 @@ describe('OrderFlowService.payOrder — finish-falla restaura estado (1060 paso 
         where: { id: 1, state: 'processing' },
         data: expect.objectContaining({ state: from }),
       });
+      // Una sola vez: la segunda se la quitaría a otra caja que ya la tomó.
+      expect(
+        prismaMock.orders.updateMany.mock.calls.filter(([call]: any) => call.data.state === from),
+      ).toHaveLength(1);
       expect(update).not.toHaveBeenCalled();
       expect(
         emitter.emitAsync.mock.calls.filter((c: any[]) => c[0] === 'payment.received'),

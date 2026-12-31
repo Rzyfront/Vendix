@@ -3318,6 +3318,8 @@ export class OrderFlowService {
     let draftStoreId: number | null = null;
     let paymentPersisted = false;
     let paymentCompensated = false;
+    // Ya se devolvió la orden: otra caja puede haberla tomado, no se devuelve dos veces.
+    let claimRestored = false;
     // QUI-1488 — total y propina de una orden que ya espera una transferencia.
     let awaitedTotals: Prisma.ordersUncheckedUpdateManyInput | null = null;
     const restoreAwaitedTotals = async (): Promise<void> => {
@@ -3914,6 +3916,7 @@ export class OrderFlowService {
             );
           }
           await this.restorePreClaimState(orderId, preClaimState);
+          claimRestored = true;
         }
         try {
           await this.cancelDeferredCashSignalAfterRestore(
@@ -4947,7 +4950,7 @@ export class OrderFlowService {
       // projection fails. A pre-payment failure must reopen every claimed
       // state, not only draft: otherwise an invalid payment method strands a
       // created order in processing with zero payments (and allows finishing).
-      if (!paymentPersisted || paymentCompensated) {
+      if (!claimRestored && (!paymentPersisted || paymentCompensated)) {
         try {
           if (preClaimState === 'draft' && draftStoreId != null) {
             await this.compensateClaimedDraftPayment(
