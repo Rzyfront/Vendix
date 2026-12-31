@@ -124,7 +124,7 @@ describeDestructiveE2E('Cierre detallado de ruta contra Postgres real (QUI-1376)
     prisma, {} as any, events, {} as any, { getSettings: async () => ({}) } as any,
   );
   const carrier = new CarrierDeliveryService(
-    prisma, {} as any, {} as any, {} as any, routes, events, {} as any,
+    prisma, {} as any, {} as any, {} as any, routes, events, {} as any, {} as any, {} as any,
   );
   on('payment.received', (e) => payments.handlePaymentReceived(e));
   on('dispatch_note.delivered', (e) => notes.handleDelivered(e));

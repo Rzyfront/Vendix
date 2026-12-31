@@ -86,7 +86,16 @@ export interface CarrierClaimResult {
   route_id: number;
   stop_id: number;
   order_id: number;
+  unprinted_ticket_orders?: string[];
 }
+
+/**
+ * `POST /store/carrier/route/dispatch` → `data`. El servidor manda los tiquetes
+ * a la impresora de la tienda; aquí llegan las órdenes cuyo tiquete no salió.
+ */
+export type CarrierDispatchResult = DispatchRoute & {
+  unprinted_ticket_orders?: string[];
+};
 
 /** `GET /store/carrier/route` → `data`. `route: null` si no hay ruta activa. */
 export interface CarrierActiveRouteResponse {
