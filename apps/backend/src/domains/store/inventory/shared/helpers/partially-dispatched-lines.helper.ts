@@ -1,6 +1,7 @@
 import { NOT_ANNEXED_REPLACEMENT_WHERE } from '../../../dispatch-notes/utils/return-replacement.util';
 import { dispatchedUnitsByLine } from '../../../dispatch-notes/utils/pending-order-lines.util';
 import { dispatchOfNote } from '../../../orders/shared/booked-sale-cost.util';
+import { resolveLineStockUnits } from '../../../products/services/packaging.util';
 import { REFUND_LEDGER_STATES } from '../../../orders/order-flow/services/refund-calculation.service';
 
 export interface PartlyOut {
@@ -20,7 +21,7 @@ export interface PartlyOut {
  * Una salida que no es de una remisión (el cierre, la entrega a mano) lleva lo que
  * faltaba en ese momento. Si después se anula una remisión, lo suyo volvió a la
  * bodega y la línea queda otra vez a medias: fuera sigue solo lo de esa salida,
- * menos lo que se reembolsó después de ella.
+ * menos lo que se reembolsó o se canceló después de ella.
  *
  * `out` es lo que ya se descontó. Vale 0 cuando la línea sí salió pero todo volvió
  * a la bodega (remisión anulada, cierre reembolsado): la marca quedó encendida y
@@ -44,25 +45,8 @@ export async function partiallyDispatchedLines(
   },
 ): Promise<Map<number, PartlyOut>> {
   if (p.line_ids.length === 0) return new Map();
-  const notes: NoteUnits[] = await db.dispatch_notes.findMany({
-    where: {
-      order_id: p.order_id,
-      // Las anuladas dicen cuánto inventario lleva cada unidad de la línea.
-      status: { in: ['delivered', 'invoiced', 'voided'] },
-      direction: 'outbound',
-      dispatch_note_items: { some: { sales_order_item_id: { in: p.line_ids } } },
-      ...NOT_ANNEXED_REPLACEMENT_WHERE,
-    },
-    select: {
-      id: true,
-      status: true,
-      delivered_at: true,
-      dispatch_note_items: {
-        where: { sales_order_item_id: { in: p.line_ids } },
-        select: { sales_order_item_id: true, dispatched_quantity: true },
-      },
-    },
-  });
+  // Las anuladas dicen cuánto inventario lleva cada unidad de la línea.
+  const notes = await notesOfLines(db, p.order_id, p.line_ids, ['delivered', 'invoiced', 'voided']);
   if (notes.length === 0) return new Map();
 
   const exits: LineExit[] = await db.inventory_transactions.findMany({
@@ -90,7 +74,7 @@ export async function partiallyDispatchedLines(
       (note.id === p.voided_note_id || (note.status === 'voided' && note.delivered_at != null)),
   );
   const undone_ids = new Set(undone.map((note) => note.id));
-  const refunded = await refundedAfterExit(db, sold, p.refund?.id);
+  const refunded = await returnedAfterExit(db, p.order_id, sold, p.refund?.id);
   const partial = new Map<number, PartlyOut>();
   /** Con una salida que no es de remisión: solo está a medias si no suma la línea. */
   const with_other_exit: number[] = [];
@@ -222,6 +206,107 @@ export async function linesFreedByVoid(
   return candidates.filter((id) => !with_exit.has(id));
 }
 
+/**
+ * Cuántas unidades descuenta el cierre de una línea sin marca (`inventory_committed`)
+ * con remisiones anuladas y unidades reembolsadas: las que conserva el cliente. Solo
+ * trae esas líneas; las demás descuentan todo, como siempre.
+ *
+ * Anular repone todo lo que llevaba la remisión. Si un reembolso ya había devuelto
+ * parte de eso, quedó sumado dos veces: esas unidades se descuentan además. Lo
+ * reembolsado que nunca salió no se reingresó, y no se descuenta.
+ */
+export async function unitsToCommitAfterVoid(
+  db: any,
+  p: {
+    order_id: number;
+    lines: ReadonlyArray<{
+      id: number;
+      product_id: number | null;
+      quantity: number;
+      stock_units_consumed?: number | null;
+      refunded_qty?: unknown;
+    }>;
+  },
+): Promise<Map<number, number>> {
+  const result = new Map<number, number>();
+  if (p.lines.length === 0) return result;
+  const line_ids = p.lines.map((line) => line.id);
+  const voided = await notesOfLines(db, p.order_id, line_ids, ['voided']);
+  if (voided.length === 0) return result;
+  const moves: LineExit[] = await db.inventory_transactions.findMany({
+    where: { order_items: { order_id: p.order_id } },
+    select: {
+      order_item_id: true,
+      product_id: true,
+      quantity_change: true,
+      notes: true,
+      transaction_date: true,
+    },
+  });
+  const moved_by = new Set(moves.filter((move) => move.quantity_change < 0).map(noteOf));
+  const undone = voided.filter((note) => note.delivered_at != null && moved_by.has(note.id));
+  if (undone.length === 0) return result;
+  const refunds: Array<{
+    order_item_id: number;
+    quantity: number;
+    inventory_action: string | null;
+    route_returned_quantity: number | null;
+  }> = await db.refund_items.findMany({
+    where: {
+      order_item_id: { in: line_ids },
+      refunds: { state: { in: [...REFUND_LEDGER_STATES] } },
+    },
+    select: {
+      order_item_id: true,
+      quantity: true,
+      inventory_action: true,
+      route_returned_quantity: true,
+    },
+  });
+
+  for (const line of p.lines) {
+    const own = moves.filter((move) => move.order_item_id === line.id);
+    const write_offs = own.filter((move) => move.notes?.startsWith(REFUND_WRITE_OFF));
+    const sold = own.filter((move) => move.quantity_change < 0 && !write_offs.includes(move));
+    const carried = dispatchedUnitsByLine(undone).get(line.id) ?? 0;
+    if (carried === 0 || sold.length === 0) continue;
+    /** Unidades de la orden de esos movimientos; un combo se mide por sus componentes. */
+    const unitsOf = (rows: readonly LineExit[]) =>
+      Math.max(
+        0,
+        ...[...new Set(rows.map((row) => row.product_id))].map((product_id) => {
+          const per_unit =
+            product_id === line.product_id
+              ? resolveLineStockUnits(line.quantity, line.quantity, line.stock_units_consumed) /
+                line.quantity
+              : stockPerUnit(line.id, product_id, sold, undone);
+          const stock = rows
+            .filter((row) => row.product_id === product_id)
+            .reduce((sum, row) => sum + Math.abs(Number(row.quantity_change)), 0);
+          return per_unit > 0 ? stock / per_unit : 0;
+        }),
+      );
+    const refunded = refunds.filter((row) => row.order_item_id === line.id);
+    const damaged = refunded
+      .filter((row) => row.inventory_action === 'write_off')
+      .reduce((sum, row) => sum + Number(row.quantity), 0);
+    const by_route = refunded
+      .filter((row) => row.inventory_action !== 'write_off')
+      .reduce((sum, row) => sum + Number(row.route_returned_quantity ?? 0), 0);
+    const came_back =
+      unitsOf(
+        own.filter((move) => move.quantity_change > 0 && move.notes?.startsWith(REFUND_RESTOCK)),
+      ) +
+      by_route +
+      // Lo dañado que sí había salido no deja salida propia; lo que no, sí.
+      Math.max(0, damaged - unitsOf(write_offs));
+    const twice = Math.min(came_back, Math.max(0, came_back + carried - unitsOf(sold)));
+    const kept = Number(line.quantity) - Number(line.refunded_qty ?? 0);
+    result.set(line.id, Math.min(Number(line.quantity), Math.max(0, Math.round(kept + twice))));
+  }
+  return result;
+}
+
 type NoteUnits = Parameters<typeof dispatchedUnitsByLine>[0][number] & {
   id: number;
   status: string;
@@ -237,11 +322,43 @@ interface LineExit {
 }
 
 const REFUND_WRITE_OFF = 'Refund write-off #';
+const REFUND_RESTOCK = 'Refund #';
 const noteOf = (exit: LineExit) => dispatchOfNote(exit.notes ?? '');
 
-/** Unidades de cada línea reembolsadas después de su primera salida que no es de remisión. */
-async function refundedAfterExit(
+/** Remisiones de venta de esas líneas, con las unidades que llevan de cada una. */
+function notesOfLines(
   db: any,
+  order_id: number,
+  line_ids: number[],
+  statuses: string[],
+): Promise<NoteUnits[]> {
+  return db.dispatch_notes.findMany({
+    where: {
+      order_id,
+      status: { in: statuses },
+      direction: 'outbound',
+      dispatch_note_items: { some: { sales_order_item_id: { in: line_ids } } },
+      ...NOT_ANNEXED_REPLACEMENT_WHERE,
+    },
+    select: {
+      id: true,
+      status: true,
+      delivered_at: true,
+      dispatch_note_items: {
+        where: { sales_order_item_id: { in: line_ids } },
+        select: { sales_order_item_id: true, dispatched_quantity: true },
+      },
+    },
+  });
+}
+
+/**
+ * Unidades de cada línea reembolsadas, o canceladas ya entregadas, después de su
+ * primera salida que no es de remisión.
+ */
+async function returnedAfterExit(
+  db: any,
+  order_id: number,
   exits: ReadonlyArray<LineExit>,
   current_refund_id?: number,
 ): Promise<Map<number, number>> {
@@ -262,12 +379,54 @@ async function refundedAfterExit(
       },
       select: { order_item_id: true, quantity: true, created_at: true },
     });
-  for (const row of rows) {
-    if ((row.created_at?.getTime() ?? 0) < since.get(row.order_item_id)!) continue;
+  const cancelled: Array<{ order_item_id: number; created_at: Date | null; payload: any }> =
+    (await db.order_events?.findMany({
+      where: {
+        order_id,
+        order_item_id: { in: [...since.keys()] },
+        event_type: 'item_cancelled',
+      },
+      select: { order_item_id: true, created_at: true, payload: true },
+    })) ?? [];
+  const cancelled_units = cancelled
+    .filter(({ payload }) => payload?.partial && payload.delivered)
+    .map(({ payload, ...event }) => ({
+      ...event,
+      quantity: Number(payload.quantity_cancelled ?? 0),
+    }));
+  for (const row of [...rows, ...cancelled_units]) {
+    const at = since.get(row.order_item_id);
+    if (at === undefined || (row.created_at?.getTime() ?? 0) < at) continue;
     units.set(row.order_item_id, (units.get(row.order_item_id) ?? 0) + Number(row.quantity));
   }
   return units;
 }
+
+const carriedBy = (line_id: number, note: NoteUnits) =>
+  dispatchedUnitsByLine([note]).get(line_id) ?? 0;
+
+const stockMovedBy = (
+  exits: ReadonlyArray<LineExit>,
+  note_id: number | null,
+  product_id: number,
+) =>
+  exits
+    .filter((exit) => noteOf(exit) === note_id && exit.product_id === product_id)
+    .reduce((sum, exit) => sum + Math.abs(Number(exit.quantity_change)), 0);
+
+/** Mayor inventario por unidad: la que descontó solo una parte da de menos. */
+const stockPerUnit = (
+  line_id: number,
+  product_id: number,
+  exits: ReadonlyArray<LineExit>,
+  notes: ReadonlyArray<NoteUnits>,
+) =>
+  Math.max(
+    0,
+    ...notes
+      .filter((note) => carriedBy(line_id, note) > 0)
+      .map((note) => stockMovedBy(exits, note.id, product_id) / carriedBy(line_id, note)),
+  );
 
 /**
  * Unidades de la orden que siguen afuera por movimientos que no son de una
@@ -283,29 +442,17 @@ function unitsOutWithoutNote(
   notes: ReadonlyArray<NoteUnits>,
   undone: ReadonlyArray<NoteUnits>,
 ): number | null {
-  const carried = (note: NoteUnits) => dispatchedUnitsByLine([note]).get(line_id) ?? 0;
-  const stockOf = (note_id: number | null, product_id: number) =>
-    exits
-      .filter((exit) => noteOf(exit) === note_id && exit.product_id === product_id)
-      .reduce((sum, exit) => sum + Math.abs(Number(exit.quantity_change)), 0);
-  /** Mayor inventario por unidad: la que descontó solo una parte da de menos. */
-  const perUnit = (product_id: number) =>
-    Math.max(
-      0,
-      ...notes
-        .filter((note) => carried(note) > 0)
-        .map((note) => stockOf(note.id, product_id) / carried(note)),
-    );
-
   let units: number | null = null;
   for (const product_id of new Set(exits.map((exit) => exit.product_id))) {
-    const rate = perUnit(product_id);
+    const rate = stockPerUnit(line_id, product_id, exits, notes);
     if (rate <= 0) continue;
     const excess = undone.reduce(
-      (sum, note) => sum + Math.max(0, carried(note) - stockOf(note.id, product_id) / rate),
+      (sum, note) =>
+        sum +
+        Math.max(0, carriedBy(line_id, note) - stockMovedBy(exits, note.id, product_id) / rate),
       0,
     );
-    const left = Math.round(stockOf(null, product_id) / rate - excess);
+    const left = Math.round(stockMovedBy(exits, null, product_id) / rate - excess);
     units = Math.max(units ?? 0, left);
   }
   return units;
