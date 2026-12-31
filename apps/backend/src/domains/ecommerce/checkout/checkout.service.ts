@@ -3635,8 +3635,9 @@ export class CheckoutService {
             // collection) and the order auto-finished unpaid. Scoped to
             // ON_DELIVERY only: online/transfer methods keep their historical
             // shape (their confirmation settles the order).
-            // QUI-1543: también el pago por acordar, que nadie ha cobrado.
-            ...(dto.pending_payment_agreement ||
+            // QUI-1543: también los pedidos sin forma de pago (pago o envío
+            // por acordar), que nadie ha cobrado.
+            ...(without_payment ||
             payment_method?.system_payment_method?.processing_mode ===
               payment_processing_mode_enum.ON_DELIVERY
               ? { total_paid: 0, remaining_balance: grand_total }

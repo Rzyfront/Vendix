@@ -166,6 +166,12 @@ import { homeDeliveryRequiresLocation } from '../../../../../shared/utils/home-d
  */
 const WOMPI_RETRY_MS = 90 * 60 * 1000;
 
+/**
+ * Cuánto se repite la misma clave si no llegó la respuesta del pedido. Corto a
+ * propósito: si el servidor se cayó a mitad, la clave queda ocupada.
+ */
+const ORDER_RETRY_MS = 10 * 60 * 1000;
+
 /** r5 P1-2: a plan in the cart without the people (or event) chosen in /book. */
 const PLAN_NEEDS_BOOKING_MESSAGE =
   'Elige personas y fecha del plan antes de pagar.';
@@ -618,7 +624,10 @@ export class CheckoutComponent implements OnInit {
   });
 
   /** La tienda ya respondió qué formas de pago tiene para esta entrega. */
-  private readonly payment_methods_loaded = signal(false);
+  readonly payment_methods_loaded = signal(false);
+  /** La consulta falló: no se sabe qué formas de pago tiene la tienda. */
+  readonly payment_methods_failed = signal(false);
+  private paymentMethodsShippingType?: string;
   /** Sin forma de pago para esta entrega: se pide igual y el pago se acuerda. */
   readonly canAgreePayment = computed(
     () =>
@@ -3742,6 +3751,8 @@ export class CheckoutComponent implements OnInit {
 
     this.loading_payment_methods = true;
     this.payment_methods_loaded.set(false);
+    this.payment_methods_failed.set(false);
+    this.paymentMethodsShippingType = shippingType;
     this.checkout_service
       .getPaymentMethods(effectiveShippingType)
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -3796,16 +3807,22 @@ export class CheckoutComponent implements OnInit {
               }
             }
           }
+          this.payment_methods_failed.set(!response.success);
           this.loading_payment_methods = false;
         },
         error: () => {
           this.loading_payment_methods = false;
+          this.payment_methods_failed.set(true);
           this.toast.error(
             'No pudimos cargar los métodos de pago. Intenta de nuevo.',
             'Error',
           );
         },
       });
+  }
+
+  retryPaymentMethods(): void {
+    this.loadPaymentMethods(this.paymentMethodsShippingType);
   }
 
   mapAddressToCalc(addr: Address) {
@@ -4197,6 +4214,8 @@ export class CheckoutComponent implements OnInit {
         this.guideTo(
           this.payment_methods().length > 0
             ? 'Elige el método de pago para continuar.'
+            : !this.payment_methods_loaded()
+            ? 'Aún no cargan las formas de pago. Intenta de nuevo.'
             : 'La tienda no tiene formas de pago disponibles para esta entrega.',
           '[data-guide="payment"]',
         );
@@ -4868,17 +4887,37 @@ export class CheckoutComponent implements OnInit {
     return {};
   }
 
+  /** Intento sin respuesta: la misma compra lo repite con la misma clave. */
+  private orderAttempt: { key: string; purchase: string; at: number } | null = null;
+
   /**
-   * A.4 CP-facturacion-fixes: one key per purchase attempt. Retries of the
-   * SAME attempt reuse it (the backend returns the first response); a new
-   * attempt (after a visible error) generates another. Extracted from
-   * `placeOrder()` so `submitWhatsappFallbackOrder()` shares the exact same
-   * generation logic.
+   * A.4 CP-facturacion-fixes: one key per purchase. While no answer arrived,
+   * retrying the SAME purchase reuses it: if the order was created and only the
+   * answer got lost, the backend returns that order instead of another
+   * (QUI-1543). A failed attempt releases its key on the server.
    */
-  private newIdempotencyKey(): string {
-    return typeof crypto !== 'undefined' && 'randomUUID' in crypto
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  private idempotencyKeyFor(request: CheckoutRequest, receipt: File | null = null): string {
+    const purchase = JSON.stringify([
+      request,
+      receipt && [receipt.name, receipt.size, receipt.lastModified],
+      this.loyalty_reward()?.card_token,
+    ]);
+    const last = this.orderAttempt;
+    if (last?.purchase === purchase && Date.now() - last.at < ORDER_RETRY_MS) {
+      return last.key;
+    }
+    const key =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    this.orderAttempt = { key, purchase, at: Date.now() };
+    return key;
+  }
+
+  /** El pedido existe: la próxima compra lleva otra clave. */
+  private markOrderPlaced(): void {
+    this.orderPlaced = true;
+    this.orderAttempt = null;
   }
 
   /** El pedido ya se hizo: vuelve a llevar a su página en vez de crear otro. */
@@ -5057,8 +5096,6 @@ export class CheckoutComponent implements OnInit {
       return;
     }
 
-    const idempotencyKey = this.newIdempotencyKey();
-
     const receiptFile = this.requiresPaymentInstructions()
       ? this.payment_receipt_file()
       : null;
@@ -5075,14 +5112,15 @@ export class CheckoutComponent implements OnInit {
         waiting?.request === requestKey && Date.now() - waiting.at < WOMPI_RETRY_MS
           ? of({ success: true, data: waiting.data })
           : this.checkout_service.checkout(
-              request, receiptFile, idempotencyKey, this.loyalty_reward()?.card_token,
+              request, receiptFile, this.idempotencyKeyFor(request, receiptFile),
+              this.loyalty_reward()?.card_token,
             );
 
       created$
         .subscribe({
           next: (response) => {
             if (response.success) {
-              this.orderPlaced = true;
+              this.markOrderPlaced();
               const orderId = response.data.order_id;
               const publicOrderToken = response.data.public_order_token;
               // Use the backend-authoritative total returned in the order
@@ -5146,11 +5184,14 @@ export class CheckoutComponent implements OnInit {
     }
 
     this.checkout_service
-      .checkout(request, receiptFile, idempotencyKey, this.loyalty_reward()?.card_token)
+      .checkout(
+        request, receiptFile, this.idempotencyKeyFor(request, receiptFile),
+        this.loyalty_reward()?.card_token,
+      )
       .subscribe({
         next: (response) => {
           if (response.success) {
-            this.orderPlaced = true;
+            this.markOrderPlaced();
             this.is_submitting.set(false);
             this.completePlacedOrder(response.data);
           }
@@ -5373,14 +5414,12 @@ export class CheckoutComponent implements OnInit {
         : {}),
     };
 
-    const idempotencyKey = this.newIdempotencyKey();
-
-    this.checkout_service.checkout(request, null, idempotencyKey, this.loyalty_reward()?.card_token).subscribe({
+    this.checkout_service.checkout(request, null, this.idempotencyKeyFor(request), this.loyalty_reward()?.card_token).subscribe({
       next: (response) => {
         this.whatsapp_fallback_submitting.set(false);
         if (!response.success) return;
         this.show_whatsapp_fallback_modal.set(false);
-        this.orderPlaced = true;
+        this.markOrderPlaced();
         this.completePlacedOrder(response.data);
       },
       error: (err) => {
@@ -5561,10 +5600,10 @@ export class CheckoutComponent implements OnInit {
       if (!this.addiOrder) {
         const { data } = await firstValueFrom(
           this.checkout_service.checkout(
-            request, null, this.newIdempotencyKey(), this.loyalty_reward()?.card_token,
+            request, null, this.idempotencyKeyFor(request), this.loyalty_reward()?.card_token,
           ),
         );
-        this.orderPlaced = true;
+        this.markOrderPlaced();
         // QUI-1492: un premio dejó el pedido en $0: Addi no tiene nada que financiar.
         if (data.nothing_to_pay) {
           this.is_submitting.set(false);
@@ -5718,7 +5757,7 @@ export class CheckoutComponent implements OnInit {
           this.wompiWidgetLoading.set(false);
 
           if (transaction.status === 'APPROVED') {
-            this.orderPlaced = true;
+            this.markOrderPlaced();
             if (publicOrderToken) {
               this.cart_service.clearAllCart();
             }

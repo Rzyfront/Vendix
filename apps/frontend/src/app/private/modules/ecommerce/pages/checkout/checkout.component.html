@@ -1147,7 +1147,21 @@
                 La tienda no tiene formas de pago disponibles para esta entrega.
                 Haz tu pedido y acuerda el pago con la tienda por WhatsApp.
               </p>
-            } @else if (!loading_payment_methods && payment_methods().length === 0) {
+            } @else if (payment_methods_failed() && payment_methods().length === 0) {
+              <div class="shipping-coverage-empty" role="alert" data-testid="checkout-payment-methods-error">
+                <p class="shipping-coverage-empty__body">
+                  No pudimos cargar las formas de pago. Revisa tu conexión.
+                </p>
+                <app-button
+                  variant="outline"
+                  size="sm"
+                  data-testid="checkout-payment-methods-retry"
+                  (clicked)="retryPaymentMethods()"
+                >
+                  Reintentar
+                </app-button>
+              </div>
+            } @else if (payment_methods_loaded() && payment_methods().length === 0) {
               <p class="shipping-coverage-empty" role="status" data-testid="checkout-no-payment-methods">
                 La tienda no tiene formas de pago disponibles para esta entrega.
                 Comunícate con la tienda para completar tu pedido.

@@ -251,6 +251,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ECOM_CHECKOUT_001: 'Error en el proceso de compra.',
   ECOM_CHECKOUT_002: 'Método de pago inválido.',
   ECOM_CHECKOUT_003: 'Método de envío inválido.',
+  ECOM_CHECKOUT_006:
+    'Tu pedido se está procesando. Espera unos segundos y vuelve a intentar.',
   ECOM_CHECKOUT_PENDING_SHIPPING_001:
     'Esta tienda no recibe pedidos por WhatsApp. Marca tu ubicación en el mapa para calcular el envío.',
   // Ecommerce checkout — validación cliente de dirección de envío

@@ -3043,6 +3043,10 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(capturedOrderData.shipping_method_id).toBeNull();
       expect(capturedOrderData.shipping_rate_id).toBeNull();
       expect(capturedOrderData.state).toBe('pending_payment');
+      // QUI-1543: nace por cobrar; con saldo 0 la ruta lo daba por pagado.
+      expect(capturedOrderData.total_paid).toBe(0);
+      expect(capturedOrderData.grand_total).toBeGreaterThan(0);
+      expect(capturedOrderData.remaining_balance).toBe(capturedOrderData.grand_total);
       // Aviso operativo staff-only en `internal_notes`; `notes` queda libre
       // para la observación del comprador (el KDS la lee de ahí).
       expect(capturedOrderData.internal_notes).toEqual(

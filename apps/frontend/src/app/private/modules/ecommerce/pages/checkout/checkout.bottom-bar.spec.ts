@@ -605,6 +605,45 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
       expect(query('[data-testid="checkout-agree-payment"]')).toBeNull();
     });
 
+    it('si las formas de pago no cargan, no culpa a la tienda y deja reintentar', async () => {
+      await render([line()], { whatsapp: waOn, authenticated: true });
+      const service = TestBed.inject(CheckoutService);
+      const load = spyOn(service, 'getPaymentMethods').and.returnValue(throwError(() => new Error('red')));
+      withShipping(0);
+      cmp.loadPaymentMethods('delivery');
+      cmp.step.set(cmp.paymentStep);
+      await settle();
+      expect(query('[data-testid="checkout-no-payment-methods"]')).toBeNull();
+      expect(query('[data-testid="checkout-agree-payment"]')).toBeNull();
+
+      load.and.returnValue(of({ success: true, data: [CASH, TRANSFER] }) as never);
+      query('[data-testid="checkout-payment-methods-retry"] button')!.click();
+      await settle();
+      expect(load.calls.mostRecent().args[0]).toBe('delivery');
+      expect(query('[data-testid="checkout-payment-methods-error"]')).toBeNull();
+      expect(query('[data-guide="payment"] [role="radio"]')).not.toBeNull();
+    });
+
+    it('si se pierde la respuesta, reintentar la misma compra repite la clave; si cambió, no', async () => {
+      await render([line()], { authenticated: true });
+      checkoutSpy.and.returnValue(throwError(() => new Error('red')));
+      withShipping(0);
+      methods(CASH);
+      cmp.selected_payment_method_id.set(CASH.id);
+      cmp.step.set(cmp.confirmStep);
+      const attempt = async () => {
+        cmp.placeOrder();
+        await wait(0);
+        return checkoutSpy.calls.mostRecent().args[2] as string;
+      };
+      const first = await attempt();
+      expect(first).toBeTruthy();
+      expect(await attempt()).toBe(first);
+      cmp.notes.set('Sin cebolla');
+      expect(await attempt()).not.toBe(first);
+      expect(checkoutSpy).toHaveBeenCalledTimes(3);
+    });
+
     it('sin formas de pago pero con WhatsApp: deja pedir, acordar el pago y conserva el envío', async () => {
       await render([line()], { whatsapp: waOn, authenticated: true });
       spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);

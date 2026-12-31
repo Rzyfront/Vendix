@@ -268,6 +268,30 @@ describe('GuestOrderSummaryComponent · cierre en WhatsApp', () => {
     expect(component.justPurchased()).toBeTrue();
   });
 
+  it('con IVA y cupón, productos + envío − descuento da el total del mensaje', () => {
+    summary = {
+      ...summary,
+      order: {
+        ...summary.order,
+        items: [
+          { product_name: 'Tampico', quantity: 1, unit_price: 100000, total_price: 100000, line_total_gross: 119000, product_type: 'physical' },
+        ],
+        // Como lo guarda el servidor: descuento sin impuesto ($11.900 con IVA).
+        discount_amount: 10000,
+        subtotal_amount: 100000,
+        tax_amount: 17100,
+        shipping_cost: 5000,
+        grand_total: 112100,
+      },
+    };
+    create();
+    reviewLoads(false);
+    expect(text()).toContain('$119000');
+    expect(text()).toContain('*Descuento:* -$11900');
+    expect(text()).toContain('*Envío:* $5000');
+    expect(text()).toContain('*Total:* $112100');
+  });
+
   it('rescate sin tarifa: el envío queda por definir y el pago por acordar', () => {
     summary = {
       ...summary,

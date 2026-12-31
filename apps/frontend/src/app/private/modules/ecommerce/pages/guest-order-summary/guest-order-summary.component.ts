@@ -2506,7 +2506,7 @@ export class GuestOrderSummaryComponent implements OnInit {
       {
         order_number: String(order.order_number),
         total: order.grand_total,
-        discount_amount: order.discount_amount,
+        discount_amount: this.grossDiscount(order),
         shipping_cost: order.shipping_cost,
         items: items.map((i) => ({
           name: i.product_name,
@@ -2534,6 +2534,20 @@ export class GuestOrderSummaryComponent implements OnInit {
         // Rescate sin tarifa; con el pago por acordar el envío sí tiene valor.
         pendingShipping: order.channel === 'whatsapp' && order.delivery_type === 'other',
       },
+    );
+  }
+
+  /**
+   * Descuento CON impuesto, el que vio el cliente. `discount_amount` va sin
+   * impuesto y no cuadra con productos y total, que sí lo llevan.
+   */
+  private grossDiscount(order: GuestOrderData): number {
+    if (!(Number(order.discount_amount) > 0)) return 0;
+    const beforeDiscount =
+      sumGrossSubtotal(order.items) + Number(order.shipping_cost ?? 0);
+    return Math.max(
+      0,
+      Math.round((beforeDiscount - Number(order.grand_total)) * 100) / 100,
     );
   }
 
