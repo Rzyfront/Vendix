@@ -43,7 +43,7 @@ export type AiToolCallOutcome =
       /** QUI-1215: what a read tool found (handed to the AI, never stored). */
       data?: unknown;
       /** The order a person just charged by approving: their screen prints its ticket. */
-      ticket_cobro?: { order_id: number };
+      ticket_cobro?: { order_id: number; invoice?: false };
     }
   | { status: 'pending_approval'; call_key: string }
   | { status: 'rejected'; call_key: string }

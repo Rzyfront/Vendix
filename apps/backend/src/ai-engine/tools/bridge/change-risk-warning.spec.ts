@@ -216,7 +216,7 @@ describe('automatic validation risk on the approval card', () => {
       ['store/dispatch-routes/:id/stops/:stopId/settle', 'store/dispatch-routes/3/stops/4/settle', settled, { id: 4 }, undefined],
       // Una planilla larga se recorta para la IA; sus cobros no.
       ['store/dispatch-routes/:id/scan/confirm', 'store/dispatch-routes/3/scan/confirm', stops, { route: 'x'.repeat(8000), collected_order_ids: [41, 42, 41] }, [routed(41), routed(42)]],
-      ['store/accounts-receivable/:id/payment', 'store/accounts-receivable/9/payment', { amount: 1000, payment_method: 'cash' }, { ar: { id: 9, source_type: 'credit_sale', source_id: 43 } }, [{ order_id: 43 }]],
+      ['store/accounts-receivable/:id/payment', 'store/accounts-receivable/9/payment', { amount: 1000, payment_method: 'cash' }, { ar: { id: 9, source_type: 'credit_sale', source_id: 43 } }, [{ order_id: 43, invoice: false }]],
       ['store/accounts-receivable/:id/payment', 'store/accounts-receivable/9/payment', { amount: 1000, payment_method: 'cash' }, { ar: { id: 9, source_type: 'manual', source_id: 43 } }, undefined],
       ['store/payment-requests/:id/confirm', 'store/payment-requests/8/confirm', {}, { order_id: 44, await_payment: true }, [paid(44)]],
       ['store/service-sessions/:id/close-pending', 'store/service-sessions/5/close-pending', {}, { id: 5, order_id: 45 }, undefined],
@@ -230,8 +230,12 @@ describe('automatic validation risk on the approval card', () => {
       expect(out.tickets_cobro).toEqual(tickets);
     });
 
-    it.each(['pay', 'credit-payment', 'confirm-payment'])('store/orders/:orderId/flow/%s prints the order of its path', (step) => {
-      expect(bridgeChargeTickets(`POST store/orders/:orderId/flow/${step}`, `store/orders/47/flow/${step}`, '{}')).toEqual([{ order_id: 47 }]);
+    it.each([
+      ['pay', { order_id: 47 }],
+      ['credit-payment', { order_id: 47, invoice: false }],
+      ['confirm-payment', { order_id: 47 }],
+    ])('store/orders/:orderId/flow/%s prints the order of its path', (step, ticket) => {
+      expect(bridgeChargeTickets(`POST store/orders/:orderId/flow/${step}`, `store/orders/47/flow/${step}`, '{}')).toEqual([ticket]);
     });
   });
 

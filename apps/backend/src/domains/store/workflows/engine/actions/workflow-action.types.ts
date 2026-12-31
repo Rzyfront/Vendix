@@ -58,7 +58,7 @@ export interface WorkflowActionResult {
    * The order this action charged, so the screen where a person approved it
    * prints its ticket. Never stored; a run without a person ignores it.
    */
-  ticket_cobro?: { order_id: number };
+  ticket_cobro?: { order_id: number; invoice?: false };
 }
 
 export type WorkflowActionHandler = (
