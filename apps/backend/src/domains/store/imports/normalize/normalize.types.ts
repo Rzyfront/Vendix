@@ -212,6 +212,8 @@ export interface NormalizedRow {
 export interface NormalizedSourceTotals {
   row_number: number;
   values: Record<string, string>;
+  /** The digits and separators of the ones written as text: the person may say later which one is the decimal. */
+  texts?: Record<string, string>;
 }
 
 export interface NormalizedTable {
