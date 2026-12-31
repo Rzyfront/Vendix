@@ -179,8 +179,7 @@ jobs:
           done
           tail -80 "$RUNNER_TEMP/api.log"; exit 1
       - name: Recorrido
-        working-directory: apps/frontend/e2e/loyalty
-        run: npx playwright test --config playwright.config.ts
+        run: node node_modules/@playwright/test/cli.js test --config apps/frontend/e2e/loyalty/playwright.config.ts
       - name: Últimos errores de la API
         if: failure()
         run: grep -E "ERROR|WARN" "$RUNNER_TEMP/api.log" | tail -80 || true

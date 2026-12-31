@@ -7,7 +7,8 @@ import { defineConfig } from '@playwright/test';
  */
 export default defineConfig({
   testDir: '.',
-  testMatch: /loyalty\.spec\.ts$/,
+  // No se llama `.spec.ts` para que la suite general de `e2e/` no lo recoja.
+  testMatch: /recorrido\.ts$/,
   timeout: 420_000,
   expect: { timeout: 20_000 },
   fullyParallel: false,
