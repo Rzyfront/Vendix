@@ -91,6 +91,7 @@ describe('ProductionOrdersService — complete() (Fase C smoke)', () => {
   >;
   let eventEmitter: jest.Mocked<Pick<EventEmitter2, 'emit'>>;
   let prismaMock: {
+    manufacturing_plants: { findFirst: jest.Mock };
     production_orders: {
       findFirst: jest.Mock;
       count: jest.Mock;
