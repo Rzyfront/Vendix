@@ -601,7 +601,7 @@ export class StoreOrdersService {
   answerAddiLatePayment(
     paymentId: number,
     answer: AddiLateAnswer,
-  ): Observable<{ status: string; message: string }> {
+  ): Observable<{ status: string; message: string; payment_applied?: boolean }> {
     return this.http
       .post<any>(`${this.apiUrl}/store/payments/addi/late-payment/${paymentId}`, { answer })
       .pipe(

@@ -4987,8 +4987,9 @@ export class OrderDetailsPageComponent {
       .answerAddiLatePayment(paymentId, answer)
       .pipe(
         tap({
-          next: () => {
-            if (paid) void this.saleTicket.afterCharge(orderId);
+          next: ({ payment_applied }) => {
+            // `false`: la orden ya estaba pagada y este dinero quedó por devolver.
+            if (paid && payment_applied !== false) void this.saleTicket.afterCharge(orderId);
           },
           // Se perdió la respuesta: pudo quedar pagada.
           error: (error: unknown) => {

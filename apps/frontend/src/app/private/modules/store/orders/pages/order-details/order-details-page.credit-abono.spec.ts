@@ -123,6 +123,11 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     await paid.answerAddi(late, 'paid');
     expect(paid.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5');
 
+    // La orden ya estaba pagada por otro medio: ese dinero queda por devolver.
+    const surplus = page(of({ message: 'Devuélvelo', payment_applied: false }), false);
+    await surplus.answerAddi(late, 'paid');
+    expect(surplus.saleTicket.afterCharge).not.toHaveBeenCalled();
+
     const returned = page(of({ message: 'Listo' }), false);
     await returned.answerAddi(late, 'returned');
     expect(returned.saleTicket.afterCharge).not.toHaveBeenCalled();
