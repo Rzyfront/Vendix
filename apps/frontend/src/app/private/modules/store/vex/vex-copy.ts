@@ -321,8 +321,11 @@ export const VEX_COPY = {
       paused: 'Lo que digas ahora es solo para confirmar el cambio',
     },
     closed: 'Terminaste la conversación en vivo. El micrófono quedó cerrado.',
-    closed_unsent:
-      'Terminaste la conversación en vivo. Lo último que dijiste no se envió.',
+    /** Se agrega al aviso de cierre o de fallo. */
+    unsent: 'Lo último que dijiste no se envió.',
+    unsent_written:
+      'Lo último que dijiste no se envió: te dejé escrito lo que alcancé a entender.',
+    muted_unsent: 'Silencié el micrófono. Lo que estabas diciendo no se envió.',
     closed_idle:
       'Cerré la conversación en vivo porque pasó un rato sin que hablaras. El micrófono quedó cerrado.',
     closed_hidden:

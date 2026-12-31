@@ -9,6 +9,7 @@ class FakeAudio {
   static instances: FakeAudio[] = [];
   src = '';
   muted = false;
+  currentTime = 0;
   paused = true;
   playedSrcs: string[] = [];
   playImpl: () => Promise<void> = () => Promise.resolve();
@@ -105,6 +106,20 @@ describe('VexiVoicePipelineService · voz del dispositivo frase por frase', () =
     await settle();
     expect(service.activeTurnId()).toBeNull();
     expect(service.state()).toBe('idle');
+  });
+
+  it('dice qué frase va leyendo, y cuál fue la anterior', async () => {
+    expect(service.reading()).toBeNull();
+    service.startDeviceTurn('t1', prefs);
+    service.pushDeviceText('t1', 'Uno listo. ');
+    service.finishDeviceTurn('t1', 'Uno listo. Dos listos.');
+    expect(service.reading()).toEqual(jasmine.objectContaining({ text: 'Uno listo.', before: '' }));
+    finish[0]();
+    await settle();
+    expect(service.reading()!.text!.trim()).toBe('Dos listos.');
+    expect(service.reading()!.before).toBe('Uno listo.');
+    service.interrupt();
+    expect(service.reading()).toBeNull();
   });
 
   it('al detenerla no lee lo que faltaba', async () => {
@@ -231,6 +246,26 @@ describe('VexiVoicePipelineService playback ordering and continuity', () => {
     expect(service.activeTurnId()).toBeNull();
     // Same single HTMLAudioElement reused across every segment.
     expect(FakeAudio.instances).toHaveSize(1);
+  });
+
+  it('cuenta lo que ha sonado de la respuesta, sin el relleno', () => {
+    service.primeAudio();
+    const player = FakeAudio.instances[0];
+    service.startTurn('turn-1');
+    service.enqueue('turn-1', frame(0, 'filler', true));
+    player.currentTime = 2;
+    expect(service.reading()).toEqual(jasmine.objectContaining({ text: null, heard_ms: 0 }));
+    service.enqueue('turn-1', frame(1, 'part-1'));
+    service.enqueue('turn-1', frame(2, 'part-2'));
+    player.emit('ended');
+    player.currentTime = 3;
+    player.emit('ended');
+    player.currentTime = 1.5;
+    expect(service.reading()!.heard_ms).toBe(4500);
+    service.startTurn('turn-2');
+    service.enqueue('turn-2', frame(0, 'part-0'));
+    player.currentTime = 0;
+    expect(service.reading()!.heard_ms).toBe(0);
   });
 
   it('does not double-advance when play() rejects and an error event also fires', async () => {

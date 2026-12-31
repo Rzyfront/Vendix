@@ -6,6 +6,7 @@ import {
 } from '../../../../../core/services/live-microphone.service';
 import { PanelVoicePreferencesService } from '../../../../../core/services/panel-voice-preferences.service';
 import {
+  type VexiReading,
   VexiVoicePipelineService,
   micIssueFrom,
   micLevelFromFloat,
@@ -20,7 +21,7 @@ import { VoiceCueService } from '../../../../../core/services/voice-cue.service'
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { VEX_COPY } from '../vex-copy';
 import { VexChatStore } from './vex-chat.store';
-import { isUsableTranscript, soundsLikeEcho } from './vex-live.util';
+import { isUsableTranscript, readingWindow, soundsLikeEcho } from './vex-live.util';
 
 export type VexLivePhase =
   | 'off'
@@ -45,6 +46,9 @@ type ClipResult = { text: string } | { error: unknown };
 /** Un mensaje hablado: sus pedazos se pasan a texto mientras la persona sigue. */
 interface Phrase {
   over_speaker: boolean;
+  /** Lo que Vex respondía al empezar, y el tramo que leía si estaba hablando. */
+  answer: string;
+  reading: string;
   conversation_id: number | null;
   clips: Promise<ClipResult>[];
 }
@@ -106,6 +110,10 @@ export class VexLiveStore {
   private run = 0;
   private mic: LiveMicrophone | null = null;
   private phrase: Phrase | null = null;
+  /** Ya terminados de decir; falta su texto. En el orden en que se dijeron. */
+  private settling: Phrase[] = [];
+  /** Por dónde iba la voz de Vex la última vez que sonó; `null` si ya pasó. */
+  private vex_reading: VexiReading | null = null;
   private queue: Promise<void> = Promise.resolve();
   private outbox: string[] = [];
   private outbox_conversation: number | null = null;
@@ -128,8 +136,9 @@ export class VexLiveStore {
     inject(DestroyRef).onDestroy(() => {
       document.removeEventListener('visibilitychange', hidden);
       if (!this.active()) return;
+      const pending = this.pending();
       this.close();
-      this.toast.info(this.copy.closed_left);
+      this.toast.info(this.withTail(this.copy.closed_left, pending && this.copy.unsent));
     });
   }
 
@@ -173,8 +182,7 @@ export class VexLiveStore {
   /** Un toque para terminar. Vex también se calla. */
   stop(): void {
     if (!this.active()) return;
-    const pending = this._phase() === 'hearing' || this.transcribing() || this.outbox.length > 0;
-    this.end(pending ? this.copy.closed_unsent : this.copy.closed, false);
+    this.end(this.copy.closed, false);
   }
 
   toggleMute(): void {
@@ -183,6 +191,7 @@ export class VexLiveStore {
     this._muted.set(muted);
     this.mic.setEnabled(!muted);
     this.last_activity = Date.now();
+    if (this._phase() === 'hearing') this.say(this.copy.muted_unsent);
     this.dropPhrase();
   }
 
@@ -207,6 +216,8 @@ export class VexLiveStore {
     const now = Date.now();
     if (this.pipeline.speaking() || this.speech.speaking()) this.speaker_until = now + SPEAKER_TAIL_MS;
     const speaker = now < this.speaker_until;
+    if (this.pipeline.speaking()) this.vex_reading = this.pipeline.reading();
+    else if (!speaker) this.vex_reading = null;
     this.detector.sensitivity = this.prefs.sensitivity();
     this.detector.push(samples, speaker);
     // La respuesta empezó a sonar mientras la persona ya hablaba.
@@ -221,7 +232,15 @@ export class VexLiveStore {
   }
 
   private onStarted(over_speaker: boolean): void {
-    this.phrase = { over_speaker, conversation_id: this.chat.activeNumericId(), clips: [] };
+    const answer = this.answerBeingRead();
+    const now = this.vex_reading;
+    this.phrase = {
+      over_speaker,
+      answer,
+      reading: now ? readingWindow(now, answer) : '',
+      conversation_id: this.chat.activeNumericId(),
+      clips: [],
+    };
     this._phase.set('hearing');
     if (this.pipeline.speaking()) this.chat.stopAudio();
   }
@@ -260,6 +279,7 @@ export class VexLiveStore {
     if (!phrase?.clips.length) return this.flush();
     const run = this.run;
     this._transcribing.update((count) => count + 1);
+    this.settling.push(phrase);
     // En fila: dos mensajes seguidos llegan en el orden en que se dijeron.
     this.queue = this.queue.then(() => this.settle(phrase, run));
   }
@@ -277,26 +297,36 @@ export class VexLiveStore {
     const results = await Promise.all(phrase.clips);
     if (run !== this.run) return;
     this._transcribing.update((count) => count - 1);
+    this.settling.shift();
+    const text = this.understood(phrase, results);
     const failed = results.find((result): result is { error: unknown } => 'error' in result);
     if (failed) {
-      this.onFailure(failed.error);
+      this.last_activity = Date.now();
+      // Incompleto no se envía, pero lo que sí se entendió no se pierde.
+      if (text) this.outbox.push(text);
+      this.onFailure(failed.error, text !== '');
       if (run === this.run) this.flush();
       return;
     }
     this.failures = 0;
-    const text = results
-      .map((result) => ('text' in result ? result.text.trim() : ''))
-      .filter(Boolean)
-      .join(' ');
-    const usable =
-      isUsableTranscript(text) && !(phrase.over_speaker && soundsLikeEcho(text, this.lastAnswer()));
-    this.detector.feedback(usable);
-    if (usable) {
+    this.detector.feedback(text !== '');
+    if (text) {
       this.empties = 0;
+      this.last_activity = Date.now();
       this.outbox.push(text);
       this.outbox_conversation = phrase.conversation_id;
     } else if (++this.empties === NOISY_AFTER) this.say(this.copy.noisy);
     this.flush();
+  }
+
+  /** Lo que dijo la persona; vacío si no dijo nada o era la voz de Vex. */
+  private understood(phrase: Phrase, results: ClipResult[]): string {
+    const text = results
+      .map((result) => ('text' in result ? result.text.trim() : ''))
+      .filter(Boolean)
+      .join(' ');
+    const echo = phrase.over_speaker && soundsLikeEcho(text, phrase.answer, phrase.reading);
+    return isUsableTranscript(text) && !echo ? text : '';
   }
 
   /** Envía lo dicho. Si la persona ya siguió hablando, espera y va todo junto. */
@@ -306,7 +336,7 @@ export class VexLiveStore {
     this.outbox = [];
     this.last_activity = Date.now();
     if (this.chat.activeNumericId() !== this.outbox_conversation) {
-      this._unsent.set(text);
+      this.leaveWritten([text]);
       return this.say(this.copy.left_written);
     }
     // Respondía a lo anterior: se detiene y atiende lo nuevo.
@@ -315,7 +345,12 @@ export class VexLiveStore {
     this.chat.sendMessage(text);
   }
 
-  private onFailure(error: unknown): void {
+  private leaveWritten(texts: string[]): void {
+    this._unsent.update((before) => [before, ...texts].filter(Boolean).join(' '));
+  }
+
+  /** `partial`: hay algo entendido en `outbox` que queda escrito, no enviado. */
+  private onFailure(error: unknown, partial: boolean): void {
     const { status, error: body } = (error ?? {}) as {
       status?: number;
       error?: { message?: unknown };
@@ -329,11 +364,19 @@ export class VexLiveStore {
           ? server
           : VEX_COPY.composer.voice_issue[issue];
     if (REFUSED.includes(status ?? 0) || ++this.failures >= 2) this.end(text, true);
-    else this.say(text);
+    else if (partial) {
+      this.leaveWritten(this.outbox);
+      this.outbox = [];
+      this.say(this.withTail(text, this.copy.unsent_written));
+    } else this.say(text);
   }
 
-  private lastAnswer(): string {
+  /** El mensaje que suena («Escuchar» puede leer uno anterior) o el último. */
+  private answerBeingRead(): string {
     const messages = this.chat.active_conversation()?.messages ?? [];
+    const spoken_id = this.chat.spoken_message_id();
+    const spoken = this.vex_reading && messages.find((message) => message.id === spoken_id);
+    if (spoken && spoken.role === 'agent' && spoken.content) return spoken.content;
     for (let i = messages.length - 1; i >= 0; i--)
       if (messages[i].role === 'agent' && messages[i].content) return messages[i].content;
     return '';
@@ -342,23 +385,50 @@ export class VexLiveStore {
   // --- encendido y apagado ---------------------------------------------------
 
   private checkIdle(): void {
-    const busy =
-      this.detector.speaking ||
-      this.transcribing() ||
-      this.chat.is_agent_typing() ||
-      this.pipeline.speaking();
-    // Un ruido que parecía voz no cuenta como actividad; esperar a Vex, sí.
-    if (busy && !this.detector.speaking) this.last_activity = Date.now();
+    // Esperar u oír a Vex cuenta como actividad. Un ruido que parecía voz, no:
+    // lo dicho cuenta cuando llega su texto (`settle`).
+    if (this.chat.is_agent_typing() || this.pipeline.speaking()) this.last_activity = Date.now();
+    const busy = this.detector.speaking || this.transcribing();
     if (!busy && Date.now() - this.last_activity >= LIVE_IDLE_MS)
       this.end(this.copy.closed_idle, true);
   }
 
   private end(text: string, sticky: boolean): void {
+    const pending = this.pending();
+    const outbox = this.outbox;
+    const phrases = this.phrase ? [...this.settling, this.phrase] : this.settling;
     this.close();
     if (!this.voice_was_on && this.chat.voice_mode()) this.chat.toggleVoiceMode();
     else this.chat.stopAudio();
     this.cues.play('end');
-    this.say(text, sticky);
+    this.say(this.withTail(text, pending && this.copy.unsent), sticky);
+    if (pending) void this.rescue(outbox, phrases, text, sticky);
+  }
+
+  /** Se cerró con algo sin enviar: lo que ya iba a texto queda escrito en la caja. */
+  private async rescue(
+    texts: string[],
+    phrases: Phrase[],
+    reason: string,
+    sticky: boolean,
+  ): Promise<void> {
+    const run = this.run;
+    const rest: string[] = [];
+    for (const phrase of phrases)
+      rest.push(this.understood(phrase, await Promise.all(phrase.clips)));
+    const written = [...texts, ...rest].filter(Boolean);
+    if (!written.length) return;
+    this.leaveWritten(written);
+    if (run === this.run) this.say(this.withTail(reason, this.copy.unsent_written), sticky);
+  }
+
+  /** ¿Hay algo dicho que aún no se ha enviado? */
+  private pending(): boolean {
+    return this._phase() === 'hearing' || this.transcribing() || this.outbox.length > 0;
+  }
+
+  private withTail(text: string, tail: string | false): string {
+    return tail ? `${text} ${tail}` : text;
   }
 
   /** Suelta el micrófono y la pantalla. No toca la voz de Vex. */
@@ -372,6 +442,8 @@ export class VexLiveStore {
     this.wake_lock = null;
     this.detector.reset();
     this.phrase = null;
+    this.settling = [];
+    this.vex_reading = null;
     this.outbox = [];
     this.queue = Promise.resolve();
     this.speaker_until = 0;

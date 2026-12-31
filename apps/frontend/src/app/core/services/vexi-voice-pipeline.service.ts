@@ -178,6 +178,17 @@ export function transcriptionIssueFrom(error: unknown): VexiVoiceIssue {
   return 'transcription';
 }
 
+/** Por dónde va la lectura en voz alta. */
+export interface VexiReading {
+  /** Lo que lee la voz del dispositivo; `null`: la de Vendix, que llega sin su texto. */
+  text: string | null;
+  /** La frase anterior de la voz del dispositivo: su final pudo oírse también. */
+  before: string;
+  /** Cuánto lleva sonando `text` o, si es `null`, toda la respuesta. */
+  heard_ms: number;
+  rate: number;
+}
+
 interface DeviceTurn {
   id: string;
   prefs: Pick<VoiceReadoutPrefs, 'voiceURI' | 'rate' | 'volume'>;
@@ -309,6 +320,11 @@ export class VexiVoicePipelineService {
   private turnFinished = false;
   /** Respuesta que la voz del dispositivo va leyendo mientras Vex la escribe. */
   private deviceTurn: DeviceTurn | null = null;
+  /** Lo que la voz del dispositivo está diciendo y desde cuándo. */
+  private utterance: { text: string; before: string; rate: number; since: number } | null = null;
+  /** Cuánto ha sonado ya de la respuesta con la voz de Vendix, sin rellenos ni esperas. */
+  private heardMs = 0;
+  private playingFiller = false;
 
   /**
    * Unlocks the reusable `HTMLAudioElement` synchronously inside a user
@@ -737,16 +753,21 @@ export class VexiVoicePipelineService {
     prefs: Pick<VoiceReadoutPrefs, 'voiceURI' | 'rate' | 'volume'>,
     wanted: () => boolean,
   ): Promise<BrowserSpeakResult> {
-    return this.spoken.turn('vex', async () =>
-      wanted()
-        ? this.browserSpeech.speak(text, {
-            voiceURI: prefs.voiceURI,
-            rate: prefs.rate,
-            volume: prefs.volume / 100,
-            stripMarkdown: true,
-          })
-        : { ok: false, reason: 'cancelled' },
-    );
+    return this.spoken.turn('vex', async () => {
+      if (!wanted()) return { ok: false, reason: 'cancelled' };
+      this.utterance = {
+        text,
+        before: this.utterance?.text ?? '',
+        rate: prefs.rate,
+        since: Date.now(),
+      };
+      return this.browserSpeech.speak(text, {
+        voiceURI: prefs.voiceURI,
+        rate: prefs.rate,
+        volume: prefs.volume / 100,
+        stripMarkdown: true,
+      });
+    });
   }
 
   private settleDevice(turnId: string, result: BrowserSpeakResult | null): void {
@@ -757,6 +778,16 @@ export class VexiVoicePipelineService {
     if (result.reason === 'blocked') this.blockedTurnId.set(turnId);
     else if (result.reason === 'no_spanish_voice') this.notice(NO_SPANISH_VOICE_MESSAGE);
     else if (result.reason === 'unsupported') this.notice(UNSUPPORTED_BROWSER_SPEECH_MESSAGE);
+  }
+
+  /** Por dónde va la lectura; `null` si no está hablando. */
+  reading(): VexiReading | null {
+    if (!this.speaking()) return null;
+    if (this.utterance) {
+      const { since, ...rest } = this.utterance;
+      return { ...rest, heard_ms: Date.now() - since };
+    }
+    return { text: null, before: '', rate: 1, heard_ms: this.heardMs + this.segmentMs() };
   }
 
   /** Stops playback and drops everything queued. */
@@ -962,6 +993,7 @@ export class VexiVoicePipelineService {
     }
 
     this.playing = true;
+    this.playingFiller = item.filler;
     this.currentUrl = item.url;
     audio.muted = false;
     audio.src = item.url;
@@ -991,6 +1023,7 @@ export class VexiVoicePipelineService {
       // into the next one — that queue belongs to an answer nobody is waiting on.
       if (generation !== this.generation) return;
 
+      this.heardMs += this.segmentMs();
       this.playing = false;
 
       if (this.pending.size) {
@@ -1022,6 +1055,12 @@ export class VexiVoicePipelineService {
         finish();
       });
     }
+  }
+
+  /** Lo que ha sonado del pedazo actual, si es parte de la respuesta. */
+  private segmentMs(): number {
+    if (!this.playing || this.playingFiller) return 0;
+    return (this.player?.currentTime || 0) * 1000;
   }
 
   private ensurePlayer(): HTMLAudioElement | null {
@@ -1057,6 +1096,8 @@ export class VexiVoicePipelineService {
   private resetPlayback(): void {
     this.generation++;
     this.deviceTurn = null;
+    this.utterance = null;
+    this.heardMs = 0;
     this.clearHoleTimer();
     this.detachListeners();
     // El anuncio de un pago o de la cocina no es de Vex: termina de sonar.

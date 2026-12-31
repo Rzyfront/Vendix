@@ -96,6 +96,8 @@ original proposal expiry. Never automatically fall back to click after failure. 
 - While a dedicated consent is in course (`VexiVoiceSafetyService.consentInCourse`) the live mic drops the audio: the approval phrase must never become a chat message.
 - Each piece of audio is transcribed once; silence and rejected noise never reach the server. Do not send overlapping or speculative audio: it would be charged twice.
 - Only a real transcript stops the answer in course; a noise just silences the reading.
+- Vex goes quiet as soon as the detector fires, so his own echo is 2–4 words. Those are dropped only if they copy what he was reading at that moment (`VexiVoicePipelineService.reading()` + `readingWindow`); compare the whole answer only for 5+ words, or the person cannot repeat a short piece of it.
+- Nothing half-understood is sent: if a piece fails or the conversation closes, what was understood is left written in the box and the notice says so.
 
 ## Verification and rollout
 

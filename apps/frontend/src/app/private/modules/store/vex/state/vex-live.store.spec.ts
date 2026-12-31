@@ -23,6 +23,8 @@ describe('VexLiveStore · conversar en vivo (QUI-1540)', () => {
   const voice_mode = signal(false);
   const active_id = signal<number | null>(7);
   const answer = signal('');
+  /** Cuánto lleva sonando la respuesta con la voz de Vendix. */
+  let heard_ms: number;
   let now: number;
   let mic: LiveMicrophoneHandlers;
   let handle: { setEnabled: jasmine.Spy; close: jasmine.Spy };
@@ -38,6 +40,14 @@ describe('VexLiveStore · conversar en vivo (QUI-1540)', () => {
       now += 20;
       mic.audio(audio.slice(at, at + 320));
     }
+  };
+  /** Suena fuerte solo hasta que Vex se calla: así llega su propio eco. */
+  const leakUntilQuiet = () => {
+    const leak = voice(3000, 0.4);
+    let at = 0;
+    for (; speaking() && at < leak.length; at += 320) hear(leak.slice(at, at + 320));
+    expect(at).toBeLessThan(leak.length);
+    hear(quiet(1500));
   };
   const settle = async () => {
     for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -56,6 +66,7 @@ describe('VexLiveStore · conversar en vivo (QUI-1540)', () => {
     for (const flag of [speaking, announcing, typing, resuming, voice_mode]) flag.set(false);
     active_id.set(7);
     answer.set('');
+    heard_ms = 3000;
     replies = [];
     handle = { setEnabled: jasmine.createSpy('setEnabled'), close: jasmine.createSpy('close') };
     transcribeClip = jasmine.createSpy('transcribeClip').and.callFake(
@@ -66,7 +77,8 @@ describe('VexLiveStore · conversar en vivo (QUI-1540)', () => {
       is_agent_typing: typing,
       is_resuming: resuming,
       activeNumericId: active_id,
-      active_conversation: () => ({ messages: [{ role: 'agent', content: answer() }] }),
+      active_conversation: () => ({ messages: [{ id: 'a1', role: 'agent', content: answer() }] }),
+      spoken_message_id: () => 'a1',
       ensureVoiceConversation: jasmine.createSpy('ensure').and.callFake(() => {
         active_id.set(8);
         return Promise.resolve(8);
@@ -85,7 +97,13 @@ describe('VexLiveStore · conversar en vivo (QUI-1540)', () => {
         { provide: VexChatStore, useValue: chat },
         {
           provide: VexiVoicePipelineService,
-          useValue: { speaking, transcribeClip, primeAudio: () => undefined, cancelTurn: () => undefined },
+          useValue: {
+            speaking,
+            reading: () => (speaking() ? { text: null, before: '', rate: 1, heard_ms } : null),
+            transcribeClip,
+            primeAudio: () => undefined,
+            cancelTurn: () => undefined,
+          },
         },
         { provide: BrowserSpeechService, useValue: { speaking: announcing } },
         {
@@ -181,20 +199,40 @@ describe('VexLiveStore · conversar en vivo (QUI-1540)', () => {
   });
 
   it('no se responde a sí mismo aunque el micrófono lo oiga', async () => {
-    answer.set('Hoy vendiste mucho más que ayer en la tienda del centro');
+    answer.set('El producto más vendido fue la hamburguesa doble');
+    for (const echo of ['El producto más', 'más vendido fue la', 'producto más vendido fue la hamburguesa']) {
+      speaking.set(true);
+      hear(voice(3000, 0.04));
+      leakUntilQuiet();
+      await settle();
+      replies.shift()!.resolve(echo);
+      await settle();
+    }
+    expect(transcribeClip).toHaveBeenCalledTimes(3);
+    expect(chat.stopStream).not.toHaveBeenCalled();
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('repetir algo corto de la respuesta vale si Vex no lo está leyendo', async () => {
+    const later = 'palabras de relleno para que falte mucho '.repeat(10);
+    answer.set(`Hoy vendiste más. ${later} ¿Quieres ver las ventas de ayer?`);
     speaking.set(true);
     hear(voice(3000, 0.04));
-    hear(voice(900, 0.4));
-    hear(quiet(1500));
+    leakUntilQuiet();
     await settle();
-    replies[0].resolve('vendiste mucho más que ayer en la tienda');
+    replies.shift()!.resolve('las ventas de ayer');
     await settle();
-    expect(chat.sendMessage).not.toHaveBeenCalled();
+    expect(chat.sendMessage).toHaveBeenCalledOnceWith('las ventas de ayer');
+    // Ya terminó de hablar: responder con sus mismas palabras también vale.
+    hear(quiet(1000));
+    await say('Hoy vendiste más');
+    expect(chat.sendMessage).toHaveBeenCalledTimes(2);
   });
 
   it('silenciado no oye, y lo que se estaba diciendo no se envía', async () => {
     hear(voice(600));
     live.toggleMute();
+    expect(live.notice()!.text).toContain('no se envió');
     expect(handle.setEnabled).toHaveBeenCalledWith(false);
     hear(voice(2000));
     hear(quiet(1500));
@@ -254,6 +292,48 @@ describe('VexLiveStore · conversar en vivo (QUI-1540)', () => {
     expect(voice_mode()).toBeFalse();
   });
 
+  it('el ruido que parecía voz no alarga la conversación', async () => {
+    const check = () => (live as unknown as { checkIdle(): void }).checkIdle();
+    now += LIVE_IDLE_MS - 10_000;
+    hear(voice(900));
+    hear(quiet(1500));
+    check();
+    await settle();
+    replies.shift()!.resolve('');
+    await settle();
+    now += 10_000;
+    check();
+    expect(live.active()).toBeFalse();
+  });
+
+  it('si falla un pedazo, no envía el mensaje a medias y deja escrito lo entendido', async () => {
+    hear(voice(1200));
+    hear(quiet(700));
+    hear(voice(1200));
+    hear(quiet(1500));
+    replies[0].resolve('Quiero ver las ventas');
+    replies[1].reject({ status: 500 });
+    await settle();
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+    expect(live.active()).toBeTrue();
+    expect(live.unsent()).toBe('Quiero ver las ventas');
+    expect(live.notice()!.text).toContain('te dejé escrito');
+  });
+
+  it('si se cierra mientras pasa a texto, avisa y deja escrito lo que llegue', async () => {
+    hear(voice(900));
+    hear(quiet(1500));
+    await settle();
+    spyOnProperty(document, 'visibilityState').and.returnValue('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(live.notice()!.text).toContain('no se envió');
+    replies[0].resolve('Muéstrame los gastos');
+    await settle();
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+    expect(live.unsent()).toBe('Muéstrame los gastos');
+    expect(live.notice()).toEqual(jasmine.objectContaining({ sticky: true }));
+  });
+
   it('se cierra al bloquear la pantalla, y lo avisa', () => {
     spyOnProperty(document, 'visibilityState').and.returnValue('hidden');
     document.dispatchEvent(new Event('visibilitychange'));
@@ -288,5 +368,6 @@ describe('VexLiveStore · conversar en vivo (QUI-1540)', () => {
     replies[0].resolve('Bórralo todo');
     await settle();
     expect(chat.sendMessage).not.toHaveBeenCalled();
+    expect(live.unsent()).toBe('Bórralo todo');
   });
 });
