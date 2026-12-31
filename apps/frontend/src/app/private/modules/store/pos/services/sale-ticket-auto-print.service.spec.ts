@@ -1,6 +1,6 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
@@ -444,6 +444,63 @@ describe('SaleTicketAutoPrintService', () => {
     expect(resolveAndPrint).toHaveBeenCalledTimes(1);
   });
 
+  const unpaid = { total_paid: '0', remaining_balance: '100', payments: [] };
+
+  it('un cobro sin respuesta que el servidor termina después saca el ticket una vez', async () => {
+    load(unpaid);
+    await charge({ uncertain: true });
+    expect(resolveAndPrint).not.toHaveBeenCalled();
+    load();
+    await tick(2000);
+    expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+    await tick(15_000);
+    expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+  });
+
+  describe('recoverLostCharge — cobro que imprime la confirmación del POS', () => {
+    const attempt = () => {
+      const charge$ = new Subject<object>();
+      charge$.pipe(service.recoverLostCharge(7, { invoicesNow: true })).subscribe({ error: () => undefined });
+      return charge$;
+    };
+
+    it('si se pierde la respuesta y la orden quedó pagada, saca el ticket', async () => {
+      attempt().error({ cause: { status: 0 } });
+      await settle();
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+    });
+
+    it('un cobro que respondió, un rechazo o un aviso de la pantalla no lo sacan', async () => {
+      attempt().next({ success: true });
+      attempt().error({ cause: { status: 409 } });
+      attempt().error(Object.assign(new Error('Actualiza la orden'), { cause: new Error('Actualiza la orden') }));
+      await settle();
+      expect(getOrderById).not.toHaveBeenCalled();
+    });
+
+    it('si el reintento cobra, solo imprime la confirmación', async () => {
+      load(unpaid);
+      attempt().error({ status: 504 });
+      await settle();
+      const retry$ = attempt();
+      load();
+      retry$.next({ success: true });
+      await tick(15_000);
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+    });
+
+    it('si el reintento se rechaza porque ya estaba cobrada, sale el ticket', async () => {
+      load(unpaid);
+      attempt().error({ status: 504 });
+      await settle();
+      const retry$ = attempt();
+      load();
+      retry$.error({ status: 409 });
+      await settle();
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('un domicilio cobrado como venta del POS espera la factura; al cobrarlo después no', async () => {
     areas.set(['invoicing']);
     load({ delivery_type: 'home_delivery', state: 'processing' });
@@ -507,6 +564,29 @@ describe('SaleTicketAutoPrintService', () => {
       });
       await charge();
       expect(printFromPos).toHaveBeenCalledTimes(1);
+    });
+
+    it('con «Al vender» sale el de un borrador del POS cobrado después, sin importar la casilla del formato', async () => {
+      saleDecision.and.returnValue(true);
+      load({ delivery_type: 'home_delivery', state: 'processing', charged_from_draft: true });
+      await charge();
+      expect(resolveAndPrint).toHaveBeenCalledBefore(printFromPos);
+      expect(printFromPos).toHaveBeenCalledTimes(1);
+    });
+
+    it('con «Al vender» sale el de una venta del POS que nadie confirmó', async () => {
+      saleDecision.and.returnValue(true);
+      await charge({ invoicesNow: true });
+      expect(printFromPos).toHaveBeenCalledTimes(1);
+    });
+
+    it('si la tienda eligió no imprimirlo al vender, no sale aunque la casilla esté encendida', async () => {
+      afterPosSale.set(true);
+      saleDecision.and.returnValue(false);
+      load({ channel: 'ecommerce', delivery_type: 'home_delivery', state: 'processing', charged_from_draft: true });
+      await charge();
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+      expect(printFromPos).not.toHaveBeenCalled();
     });
 
     it('no sale si la tienda no lo imprime al vender o si la pantalla ya lo hace', async () => {

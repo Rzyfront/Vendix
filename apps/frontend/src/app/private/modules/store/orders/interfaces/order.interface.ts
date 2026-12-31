@@ -260,6 +260,8 @@ export interface Order {
   pending_balance?: number;
   /** Detalle: lo que una ruta condonó por no entregado (`grand_total` no baja). */
   written_off_amount?: number;
+  /** Detalle: era un borrador y no se cobró como venta del POS (que ya habría sacado su tiquete de despacho). */
+  charged_from_draft?: boolean;
   /** Presentation-only badge derived from state + completed refund coverage. */
   list_state?: OrderState | 'partially_refunded';
   /**

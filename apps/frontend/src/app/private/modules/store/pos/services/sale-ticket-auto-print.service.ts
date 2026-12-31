@@ -1,9 +1,24 @@
 import { DestroyRef, Injectable, Injector, inject } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { EMPTY, expand, filter, firstValueFrom, map, race, switchMap, take, takeWhile, timer } from 'rxjs';
+import {
+  EMPTY,
+  type MonoTypeOperatorFunction,
+  defer,
+  expand,
+  filter,
+  firstValueFrom,
+  map,
+  race,
+  switchMap,
+  take,
+  takeWhile,
+  tap,
+  timer,
+} from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
+import { mayHaveCharged, neverSent } from '../../../../../core/utils/request-outcome.util';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { DocumentPrintService } from '../../../../../shared/services/print/document-print.service';
 import { PrintGatewayClientService } from '../../../../../shared/services/print/print-gateway-client.service';
@@ -43,7 +58,8 @@ export interface AfterChargeOptions {
   invoice?: boolean;
   /**
    * El cobro entró como venta del POS (`/payments/pos`), que factura al cobrar aunque
-   * la orden lleve domicilio: el ticket espera la factura.
+   * la orden lleve domicilio: el ticket espera la factura. Nadie abrió su confirmación,
+   * así que el tiquete de despacho también sale desde aquí.
    */
   invoicesNow?: boolean;
   /** La petición falló y no se sabe si alcanzó a cobrar: se imprime solo si la orden quedó pagada. */
@@ -54,6 +70,9 @@ export type RouteCharge = 'settle' | 'close';
 
 /** Pausas entre lecturas mientras el servidor termina de registrar el pago. */
 const AWAIT_PAYMENT_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 8000, 15000, 30000];
+
+/** Se perdió la respuesta: el servidor puede seguir cobrando unos segundos más. */
+const UNCERTAIN_DELAYS_MS: readonly number[] = [2000, 4000, 8000];
 
 /** Pausas entre lecturas mientras la orden cobrada en ruta pasa a entregada (15 s). */
 const AWAIT_DELIVERY_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 8000];
@@ -100,6 +119,9 @@ export class SaleTicketAutoPrintService {
   /** Pago en línea por confirmar iniciado por el personal en este equipo → su orden. */
   private readonly pending = new Map<number, number>();
 
+  /** Cobro sin respuesta que se está releyendo → su turno; uno nuevo de esa orden lo reemplaza. */
+  private readonly watching = new Map<number, symbol>();
+
   /** Verificar pagos en lote o cerrar una planilla pide varios tickets: salen de a uno. */
   private printing: Promise<unknown> = Promise.resolve();
 
@@ -116,16 +138,25 @@ export class SaleTicketAutoPrintService {
     const id = Number(orderId);
     if (!Number.isInteger(id) || id <= 0) return;
 
+    const watch = options.uncertain ? Symbol('cobro sin respuesta') : null;
+    const watched = () => !watch || this.watching.get(id) === watch;
+    if (watch) this.watching.set(id, watch);
+
     let order: Order;
     try {
-      order = await this.readOrder(id, awaitPayment);
+      const delays = awaitPayment ? AWAIT_PAYMENT_DELAYS_MS : watch ? UNCERTAIN_DELAYS_MS : [];
+      order = await this.readOrder(id, delays, watched);
+      if (!watched()) return;
     } catch (error) {
+      if (!watched()) return;
       console.warn('[Ticket al cobrar] No se pudo leer la orden:', error);
       // Sin red tampoco se lee el ajuste: solo se calla si se sabe que no imprime sola.
       if (await this.documentPrint.readAutoPrint('pos_sale_ticket').catch(() => true)) {
         this.offerRetry(id, options, error);
       }
       return;
+    } finally {
+      if (watch && watched()) this.watching.delete(id);
     }
 
     // Las cuentas divididas imprimen el ticket de cada cuenta, no el de la orden.
@@ -159,7 +190,28 @@ export class SaleTicketAutoPrintService {
       console.error('[Ticket al cobrar] No se pudo imprimir:', error);
       this.offerReprint(id, error);
     }
-    if (dispatch) await this.printDispatchTicket(id, order);
+    if (dispatch) await this.printDispatchTicket(id, order, invoicesNow);
+  }
+
+  /**
+   * Para los cobros cuyo ticket imprime la confirmación del POS. Si se pierde la
+   * respuesta, la confirmación no abre: el ticket sale desde aquí cuando la orden
+   * aparece pagada. Un reintento detiene esa espera, para que no salgan dos.
+   */
+  recoverLostCharge<T>(orderId: number, options: AfterChargeOptions = {}): MonoTypeOperatorFunction<T> {
+    return (charge$) =>
+      defer(() => {
+        const pending = this.watching.delete(orderId);
+        return charge$.pipe(
+          tap({
+            error: (error: unknown) => {
+              if (pending || (mayHaveCharged(error) && !neverSent(error))) {
+                void this.afterCharge(orderId, { ...options, uncertain: true });
+              }
+            },
+          }),
+        );
+      });
   }
 
   /**
@@ -200,12 +252,13 @@ export class SaleTicketAutoPrintService {
     }
   }
 
-  private async readOrder(id: number, awaitPayment: boolean): Promise<Order> {
+  /** Lee la orden y la relee tras cada pausa hasta verla pagada o dejar de hacer falta. */
+  private async readOrder(id: number, delays: readonly number[], needed: () => boolean): Promise<Order> {
     let order = await firstValueFrom(this.orders.getOrderById(String(id)));
-    if (!awaitPayment) return order;
-    for (const delay of AWAIT_PAYMENT_DELAYS_MS) {
+    for (const delay of delays) {
       if (order.active_financial_split_id || isOrderPaidInFull(order)) break;
       await firstValueFrom(timer(delay));
+      if (!needed()) break;
       order = await firstValueFrom(this.orders.getOrderById(String(id)));
     }
     return order;
@@ -305,18 +358,22 @@ export class SaleTicketAutoPrintService {
    * El tiquete de despacho de un envío, siempre detrás del ticket, solo si la tienda
    * lo imprime al quedar pagada la venta. En las demás tiendas ya salió al guardar.
    */
-  private async printDispatchTicket(id: number, order: Order): Promise<void> {
+  private async printDispatchTicket(id: number, order: Order, leftPos = false): Promise<void> {
     if (order.delivery_type !== 'home_delivery' || NO_DISPATCH_STATES.has(order.state)) return;
     // Con «Al vender», el envío guardado con saldo ya sacó su tiquete en el POS.
     if (this.dispatchTicketPrint.saleTicketPrinted(id)) return;
-    // Si la tienda eligió cuándo sale en los envíos, el del POS ya salió al guardar o
-    // saldrá al despachar, quizás en otro equipo. Un pedido que no se guardó en el POS
-    // (web, WhatsApp) no lo ha sacado: con «Al vender» sale aquí.
-    if (order.channel === 'pos' && this.dispatchTicketPrint.saleDecision(order) !== null) return;
+    // Si la tienda eligió cuándo sale en los envíos, manda esa elección y no el formato.
+    const decision = this.dispatchTicketPrint.saleDecision(order);
+    if (decision === false) return;
+    // Con «Al vender», la venta del POS ya lo sacó, quizás en otro equipo. No lo han
+    // sacado un pedido web o de WhatsApp, un borrador ni una venta que nadie confirmó.
+    if (decision && order.channel === 'pos' && !order.charged_from_draft && !leftPos) return;
     const data = dispatchData(order);
     try {
-      const format = await firstValueFrom(this.printGateway.getFormatDetail('dispatch_ticket'));
-      if (format?.definition?.paper?.auto_print_after_pos_sale !== true) return;
+      if (decision === null) {
+        const format = await firstValueFrom(this.printGateway.getFormatDetail('dispatch_ticket'));
+        if (format?.definition?.paper?.auto_print_after_pos_sale !== true) return;
+      }
       await this.enqueue(() =>
         this.dispatchTicketPrint.printFromPos(data, {
           origin: 'sale_completed',
