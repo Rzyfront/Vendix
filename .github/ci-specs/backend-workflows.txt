@@ -59,6 +59,8 @@ src/ai-engine/tools/domains/fiscal.tools.spec.ts
 src/ai-engine/tools/domains/inventory.tools.spec.ts
 src/ai-engine/tools/domains/invoicing.tools.spec.ts
 src/ai-engine/tools/domains/kitchen.tools.spec.ts
+src/ai-engine/tools/domains/loyalty-campaign.tools.spec.ts
+src/ai-engine/tools/domains/loyalty.tools.spec.ts
 src/ai-engine/tools/domains/marketing.tools.spec.ts
 src/ai-engine/tools/domains/memberships.tools.spec.ts
 src/ai-engine/tools/domains/orders.tools.spec.ts
@@ -86,6 +88,7 @@ src/ai-engine/tools/domains/workflows.tools.spec.ts
 src/ai-engine/tools/domains/write-readback.spec.ts
 src/ai-engine/tools/domains/writes.tools.spec.ts
 src/ai-engine/tools/fiscal-responsibility-coverage.spec.ts
+src/ai-engine/tools/loyalty-availability.spec.ts
 src/ai-engine/tools/parallel-reads.spec.ts
 src/ai-engine/tools/read-many.spec.ts
 src/ai-engine/tools/tool-error-guide.spec.ts

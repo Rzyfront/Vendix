@@ -780,6 +780,46 @@ describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)'
     expect(await adjust(actor, card, -1)).toMatchObject({ stamps: 2, rewards: 0, reward_history: [{ status: 'voided' }] });
   });
 
+  it('Vex: los premios por vencer son de esta tienda, sin los usados ni los vencidos, y con el celular oculto', async () => {
+    const { actor, store_id, program } = await activeShop({ stamps_required: 3, welcome_stamps: 0, claim_days: 10 });
+    const [first, second, used] = [
+      await newCard(program.id, store_id), await newCard(program.id, store_id), await newCard(program.id, store_id),
+    ];
+    for (const card of [second, first, used]) await adjust(actor, card, 3);
+    await prisma.loyalty_rewards.updateMany({ where: { account_id: first }, data: { expires_at: later(2) } });
+    await prisma.loyalty_rewards.updateMany({ where: { account_id: second }, data: { status: 'reserved', expires_at: later(5) } });
+    await prisma.loyalty_rewards.updateMany({ where: { account_id: used }, data: { status: 'voided', expires_at: later(1) } });
+
+    const week = await customers.expiringRewards(actor, { days: 7, limit: 10 }, NOW);
+    expect(week.total).toBe(2);
+    expect(week.data).toMatchObject([
+      { card_id: first, label: 'Hamburguesa gratis', reserved: false },
+      { card_id: second, reserved: true },
+    ]);
+    expect(JSON.stringify(week)).not.toContain('3000000000');
+    expect(await customers.expiringRewards(actor, { days: 3, limit: 10 }, NOW)).toMatchObject({ total: 1 });
+    expect(await customers.expiringRewards(actor, { days: 7, limit: 1 }, NOW)).toMatchObject({ total: 2, data: [{ card_id: first }] });
+    expect(await customers.expiringRewards(actor, { days: 7, limit: 10 }, later(3))).toMatchObject({ total: 1 });
+    const stranger = await newShop();
+    expect(await customers.expiringRewards(stranger.actor, { days: 7, limit: 10 }, NOW)).toEqual({ total: 0, data: [] });
+  });
+
+  it('Vex: el costo del ajuste es el del premio prometido a esa tarjeta, no el de las reglas nuevas', async () => {
+    const { actor, store_id, rules, program } = await activeShop();
+    const card = await newCard(program.id, store_id);
+    await adjust(actor, card, 1);
+    const reward_product_id = await newProduct(store_id, 'Malteada', { cost_price: 4_000 });
+    await programs.update(actor, program.id, { rules: { ...rules, reward_product_id } }, NOW);
+    expect(await programs.rewardOfCard(store_id, card, NOW)).toMatchObject({
+      label: 'Hamburguesa gratis', estimate: { reward_cost: 9_000 }, ended: false,
+    });
+    const names = await catalog.itemNames(store_id, { ...rules, reward_product_id });
+    expect(names).toEqual({ reward: 'Malteada', earn_products: [], earn_categories: [] });
+    const stranger = await newShop();
+    await expect(programs.rewardOfCard(stranger.store_id, card, NOW)).rejects.toEqual(code('LOYALTY_CARD_NOT_FOUND'));
+    await expect(catalog.itemNames(stranger.store_id, { ...rules, reward_product_id })).rejects.toBeDefined();
+  });
+
   it('avisa si cambió la dirección del QR impreso', async () => {
     const { actor, store_id } = await newShop();
     await expect(options.ownQr(actor, NOW)).rejects.toEqual(code('ORG_DOMAIN_001'));

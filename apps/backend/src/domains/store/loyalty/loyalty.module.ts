@@ -1,10 +1,13 @@
 import { BullModule } from '@nestjs/bullmq';
-import { Module } from '@nestjs/common';
+import { Module, type OnModuleInit } from '@nestjs/common';
 import { ResponseModule } from '@common/responses/response.module';
 import { PlatformOrgService } from '@common/services/platform-org.service';
 import { QrService } from '@common/services/qr.service';
 import { S3Module } from '@common/services/s3.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
+import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
+import { createLoyaltyTools } from '../../../ai-engine/tools/domains/loyalty.tools';
+import { LOYALTY_TOOL_DOMAIN } from '../../../ai-engine/tools/domains/loyalty-tools.shared';
 import { CrmUnsubscribeService } from '../customers/crm/campaigns/crm-unsubscribe.service';
 import { CustomersModule } from '../customers/customers.module';
 import { OrderHistoryModule } from '../orders/order-history/order-history.module';
@@ -54,7 +57,7 @@ import { LoyaltyRewardSweepJob } from './rewards/loyalty-reward-sweep.job';
 import { LoyaltyRewardsController } from './rewards/loyalty-rewards.controller';
 import { LoyaltyRewardsService } from './rewards/loyalty-rewards.service';
 import { LoyaltyAdminController } from './settings/loyalty-admin.controller';
-import { LoyaltySettingsService } from './settings/loyalty-settings.service';
+import { isLoyaltyAvailable, LoyaltySettingsService } from './settings/loyalty-settings.service';
 import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.service';
 
 /** QUI-1492 — tarjeta de fidelidad (`odd/tasks/fidelidad.md`). */
@@ -141,4 +144,24 @@ import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.s
     LoyaltyNoticePlanner,
   ],
 })
-export class LoyaltyModule {}
+export class LoyaltyModule implements OnModuleInit {
+  constructor(
+    private readonly tools: AIToolRegistry,
+    private readonly settings: LoyaltySettingsService,
+    private readonly programs: LoyaltyProgramsService,
+    private readonly catalog: LoyaltyCatalogService,
+    private readonly storeSettings: LoyaltyStoreSettingsService,
+    private readonly customers: LoyaltyCustomersService,
+    private readonly sales: LoyaltySalesService,
+    private readonly results: LoyaltyResultsService,
+  ) {}
+
+  /** Vex solo nombra la fidelidad en las tiendas donde Vendix la ofrece. */
+  onModuleInit(): void {
+    const { programs, catalog, storeSettings, customers, sales, results } = this;
+    this.tools.registerAvailability(LOYALTY_TOOL_DOMAIN, async (store_id) =>
+      isLoyaltyAvailable(await this.settings.switches(store_id)),
+    );
+    this.tools.registerMany(createLoyaltyTools({ programs, catalog, storeSettings, customers, sales, results }));
+  }
+}

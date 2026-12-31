@@ -203,6 +203,47 @@ export class LoyaltyProgramsService {
     });
   }
 
+  /**
+   * Lo que gana una tarjeta empezada y cuánto cuesta: vale lo que se le prometió, con el
+   * producto que entrega esta sede.
+   */
+  async rewardOfCard(store_id: number, card_id: number, now = new Date()) {
+    const card = await this.db.loyalty_accounts.findFirst({
+      where: { id: card_id, program: { stores: { some: { store_id } } } },
+      select: {
+        program: { select: { status: true, ends_at: true, owner_store_id: true } },
+        cycle_version: { include: VERSION },
+      },
+    });
+    if (!card) throw new VendixHttpException(ErrorCodes.LOYALTY_CARD_NOT_FOUND);
+    const { program, cycle_version: version } = card;
+    const own = version.store_items.find((item) => item.store_id === store_id && item.role === 'reward');
+    const rules = rulesOf(version);
+    const given =
+      own && rules.reward_type === 'product'
+        ? { ...rules, reward_product_id: own.product_id, reward_variant_id: own.variant_id }
+        : rules;
+    const [currency, product, variant, estimate] = await Promise.all([
+      storeCurrency(this.db, store_id),
+      given.reward_product_id
+        ? this.db.products.findUnique({ where: { id: given.reward_product_id }, select: { name: true } })
+        : null,
+      given.reward_variant_id
+        ? this.db.product_variants.findUnique({
+            where: { id: given.reward_variant_id },
+            select: { name: true, sku: true },
+          })
+        : null,
+      this.catalog.estimate(own ? store_id : program.owner_store_id, given, now),
+    ]);
+    return {
+      label: rewardLabel(given, rewardProductName(product, variant), currency),
+      estimate,
+      currency,
+      ended: hasEnded(program, now),
+    };
+  }
+
   private async view(program: Program, actor: LoyaltyActor, now: Date) {
     const version = program.current_version!;
     const rules = rulesOf(version);

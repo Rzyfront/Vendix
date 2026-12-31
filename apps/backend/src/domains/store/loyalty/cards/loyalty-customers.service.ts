@@ -45,6 +45,25 @@ export const maskPhone = (phone: string | null): string | null => {
 const nameOf = (person: { first_name: string; last_name: string } | null | undefined) =>
   person ? `${person.first_name} ${person.last_name}`.trim() : null;
 
+const labelOf = (
+  reward: {
+    reward_type: string;
+    reward_value: Prisma.Decimal | null;
+    max_discount: Prisma.Decimal | null;
+    product_name: string | null;
+  },
+  currency: string,
+) =>
+  rewardLabel(
+    {
+      reward_type: reward.reward_type as LoyaltyProgramRules['reward_type'],
+      reward_value: reward.reward_value && Number(reward.reward_value),
+      reward_max_discount: reward.max_discount && Number(reward.max_discount),
+    },
+    reward.product_name,
+    currency,
+  );
+
 const summary = (row: CardRow, rewards: number) => ({
   id: row.id,
   status: row.status,
@@ -176,20 +195,56 @@ export class LoyaltyCustomersService {
       ledger_truncated: row.ledger.length === LEDGER_ROWS,
       reward_history: row.rewards.map((reward) => ({
         id: reward.id,
-        label: rewardLabel(
-          {
-            reward_type: reward.reward_type as LoyaltyProgramRules['reward_type'],
-            reward_value: reward.reward_value && Number(reward.reward_value),
-            reward_max_discount: reward.max_discount && Number(reward.max_discount),
-          },
-          reward.product_name,
-          currency,
-        ),
+        label: labelOf(reward, currency),
         // Venció aunque el trabajo de la noche no lo haya marcado.
         status: reward.status === 'available' && !live(reward) ? 'expired' : reward.status,
         expires_at: reward.expires_at,
         used_at: reward.used_at,
         used_store: reward.used_store?.name ?? null,
+      })),
+    };
+  }
+
+  /** Los premios sin usar que vencen en los próximos `days` días, del más próximo al más lejano. */
+  async expiringRewards(
+    actor: LoyaltyActor,
+    { days, limit }: { days: number; limit: number },
+    now = new Date(),
+  ) {
+    const { current, past } = await this.programIds(actor);
+    const where: Prisma.loyalty_rewardsWhereInput = {
+      account: { program_id: { in: [...current, ...past] }, status: 'active' },
+      status: { in: ['available', 'reserved'] },
+      expires_at: { gt: now, lte: new Date(now.getTime() + days * 86_400_000) },
+    };
+    const [currency, total, rows] = await Promise.all([
+      storeCurrency(this.db, actor.store_id),
+      this.db.loyalty_rewards.count({ where }),
+      this.db.loyalty_rewards.findMany({
+        where,
+        orderBy: [{ expires_at: 'asc' }, { id: 'asc' }],
+        take: limit,
+        select: {
+          reward_type: true,
+          reward_value: true,
+          max_discount: true,
+          product_name: true,
+          status: true,
+          expires_at: true,
+          account: { select: { id: true, customer: CARD.customer } },
+        },
+      }),
+    ]);
+    return {
+      total,
+      data: rows.map((row) => ({
+        card_id: row.account.id,
+        customer_name: nameOf(row.account.customer),
+        phone: maskPhone(row.account.customer.phone),
+        label: labelOf(row, currency),
+        /** Apartado en una cuenta sin cobrar. */
+        reserved: row.status === 'reserved',
+        expires_at: row.expires_at,
       })),
     };
   }

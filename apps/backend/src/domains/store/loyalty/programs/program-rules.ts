@@ -167,7 +167,7 @@ const day = (date: Date, timezone: string) =>
   localDateString(date, timezone).split('-').reverse().join('/');
 const count = (value: number, one: string, many: string) => `${value} ${value === 1 ? one : many}`;
 
-function waiting(minutes: number): string {
+export function waiting(minutes: number): string {
   if (minutes % 1440 === 0) return count(minutes / 1440, 'día', 'días');
   return minutes % 60 === 0 ? count(minutes / 60, 'hora', 'horas') : count(minutes, 'minuto', 'minutos');
 }

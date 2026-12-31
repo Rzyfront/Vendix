@@ -173,6 +173,16 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 | Cajero, mesero | ✓ | ✓ | ✓ | | |
 | Los demás | | | | | |
 
+**Vex** (`ai-engine/tools/domains/loyalty*.ts`)
+- Consulta: cómo está la tarjeta, resultados, la tarjeta de un cliente, por qué una venta no dio sello y los premios por vencer. Propone: crear o cambiar la tarjeta, activarla, pausarla, ajustar sellos y preparar una campaña.
+- Cada propuesta muestra qué cambia y el costo. Al aprobar se vuelve a mirar: si la tarjeta cambió, no se aplica nada. El ajuste lleva una llave que nace con la vista previa, así no se anota dos veces.
+- Pide los mismos permisos que la pantalla. Los resultados piden `store:loyalty:adjust`.
+- No ve emisores ni enlaces y no usa un premio en una venta. El puente genérico (`NOT_FOR_AGENTS`) tampoco llega a las rutas de fidelidad. `conceal` tapa enlaces y celulares de los textos libres.
+- Las herramientas solo aparecen en las tiendas donde Vendix ofrece la función (`registerAvailability`). Si no se puede saber, no aparecen.
+- La campaña queda en borrador: la persona la envía en Clientes › Campañas.
+- Se hace en pantalla: terminar la tarjeta en una fecha y, con varias sedes, cambiar el premio o los productos.
+- Para una IA externa solo hay consultas.
+
 ## Tasks
 - [x] T1 Tablas, interruptores y permisos (`fidelidad-base`)
 - [x] T2 Configurar el programa (`fidelidad-config`)
@@ -190,6 +200,7 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - [x] T6c Avisos (`fidelidad-avisos`)
 - [x] T6d Campañas (`fidelidad-campanas`)
 - [x] T6e Resultados (`fidelidad-resultados`)
+- [x] T7 Vex consulta y propone (`fidelidad-vex`)
 
 ## Log
 - 2026-12-29 · T1. Módulo `store/loyalty`, pantalla de superadministrador en Sistema › Tarjeta de fidelidad y 12 migraciones. Las columnas nuevas de cupones y campañas no salen en las respuestas de hoy: quien las necesite debe pedirlas.
@@ -288,3 +299,4 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · T6e. El costo de un premio que era un paquete se guardaba como el de una sola unidad (`rewardCost`). Ahora es el del paquete entero.
 - 2026-12-30 · Límite conocido: las compras por separado (plan separe) dan sello, pero no suman en lo vendido porque no son una orden.
 - 2026-12-30 · T6e, corrección 1. El premio cobrado en una mesa, o agregado a una orden, quedaba «sin costo registrado» aunque su producto lo tuviera: esas líneas nacen con `cost_price` vacío. `rewardCost` toma entonces el de la variante o el producto al entregarlo (`resolveCostPrice`). Los ya entregados no se recalculan. Un premio en línea sin `used_by` sale «En línea» por el canal de la orden, y una venta a crédito cuenta para quien recibió el último abono en Cartera.
+- 2026-12-30 · T7. Sin migraciones ni permisos nuevos. Vex no terminaba de quedar oculto con el interruptor apagado: el puente genérico alcanzaba las rutas de fidelidad, incluidos los emisores. Ahora no las lista. El plan no decía cómo ocultar herramientas por tienda: se agregó `registerAvailability` al registro, que sirve para cualquier área.
