@@ -1,5 +1,6 @@
 import { createHash } from 'crypto';
 import { Inject, Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PlatformIncidentService } from '@common/incidents';
 import { PlatformOrgService } from '@common/services/platform-org.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
@@ -70,8 +71,11 @@ export class IssuerHealthService {
     return this.platforms.map((item) => item.platform);
   }
 
-  find(id: number): Promise<StoredIssuer | null> {
-    return this.prisma.loyalty_wallet_issuers.findFirst({
+  find(
+    id: number,
+    db: Pick<Prisma.TransactionClient, 'loyalty_wallet_issuers'> = this.prisma,
+  ): Promise<StoredIssuer | null> {
+    return db.loyalty_wallet_issuers.findFirst({
       where: { id, platform: 'google' },
       select: STORED_ISSUER,
     });

@@ -21,6 +21,7 @@ import {
   orderPaymentStatus,
   writtenOffForOrder,
 } from './utils/ap-order-payable.util';
+import { PURCHASE_DISCOUNT_METHODS } from './utils/ap-purchase-discount.util';
 import { pendingInstallments, sumInstallments } from './utils/ap-pending-installments.util';
 import { ApQueryDto } from './dto/ap-query.dto';
 import { RegisterApPaymentDto } from './dto/register-ap-payment.dto';
@@ -214,7 +215,11 @@ export class AccountsPayableService {
       }),
       pendingInstallments(this.prisma),
       this.prisma.ap_payments.aggregate({
-        where: { payment_date: { gte: start_of_month } },
+        where: {
+          payment_date: { gte: start_of_month },
+          // Descuentos de un documento soporte: no salió dinero.
+          payment_method: { notIn: [...PURCHASE_DISCOUNT_METHODS] },
+        },
         _sum: { amount: true },
       }),
       // Una cuenta con cuotas programadas vence por sus cuotas; las demás,

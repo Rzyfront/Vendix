@@ -948,6 +948,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Este premio es saldo a favor: se usa como medio de pago.',
   LOYALTY_REWARD_PRODUCT_MISSING:
     'Agrega a la venta el producto del premio.',
+  LOYALTY_NOTICE_TEMPLATE_INVALID:
+    'Esa plantilla de WhatsApp no sirve para los avisos de la tarjeta.',
   MCP_UNAUTHORIZED: 'La llave de la conexión no es válida.',
   MCP_DISABLED:
     'La conexión con inteligencias artificiales está apagada en esta tienda.',

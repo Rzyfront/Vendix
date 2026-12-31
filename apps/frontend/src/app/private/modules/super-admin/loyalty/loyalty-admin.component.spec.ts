@@ -7,7 +7,7 @@ import { LoyaltyAdminComponent } from './loyalty-admin.component';
 import { LoyaltyAdminService } from './loyalty-admin.service';
 
 const STORE = { store_id: 7, name: 'Sol', organization_name: 'Org', enabled: false, allowed: false };
-const OFF = { enabled: false, all_stores: false, google: false };
+const OFF = { enabled: false, all_stores: false, google: false, mute_reward_ready: false, mute_reward_expiring: false };
 
 describe('Súper administrador · tarjeta de fidelidad (QUI-1492)', () => {
   let api: jasmine.SpyObj<LoyaltyAdminService>;
@@ -55,6 +55,14 @@ describe('Súper administrador · tarjeta de fidelidad (QUI-1492)', () => {
     await page.turn(switchOf(page, 'enabled'), true);
     expect(api.update).toHaveBeenCalledOnceWith({ enabled: true });
     expect(page.platform()).toEqual({ ...OFF, enabled: true });
+  });
+
+  it('silencia un aviso sin tocar lo demás', async () => {
+    const { componentInstance: page } = await mount();
+    dialog.confirm.and.resolveTo(true);
+    await page.turn(switchOf(page, 'mute_reward_ready'), true);
+    expect(api.update).toHaveBeenCalledOnceWith({ mute_reward_ready: true });
+    expect(page.platform()).toEqual({ ...OFF, mute_reward_ready: true });
   });
 
   it('permitir en todas vuelve a leer la lista', async () => {

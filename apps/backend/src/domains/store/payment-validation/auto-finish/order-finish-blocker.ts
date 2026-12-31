@@ -21,7 +21,8 @@ export type FinishBlocker =
 
 export interface FinishFacts {
   state: string;
-  channel: string | null;
+  /** Quién la atiende (`saleLane`), no de dónde vino. */
+  lane: string | null;
   delivery_type: string | null;
   industries: unknown;
   /** Venta a crédito: ya saldada, puede seguir en `created` o `pending_payment`. */
@@ -86,7 +87,7 @@ function handedOverAtCounter(facts: FinishFacts, restaurant: boolean): boolean {
   return (
     !(restaurant && facts.lines.some(goesThroughKitchen)) &&
     !facts.scheduled &&
-    facts.channel === 'pos' &&
+    facts.lane === 'pos' &&
     (facts.delivery_type === 'direct_delivery' || facts.delivery_type === 'other') &&
     !facts.lines.some(
       (line) => !line.cancelled_at && (line.service_line_kind != null || line.fulfillment_destination === 'production'),

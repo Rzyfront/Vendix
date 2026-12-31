@@ -1,3 +1,5 @@
+import { isCounterSale, type SaleLaneOrder } from '../../orders/shared/sale-lane.util';
+
 /**
  * `orders.fiscal_alert_code` que pinta el banner «Factura sin emitir» del
  * detalle de la orden (frontend `fiscal-alert-dictionary.ts`, CTA «Emitir
@@ -19,7 +21,8 @@ export const INVOICE_AUTO_SEND_FAILED_ALERT = 'INVOICE_AUTO_SEND_FAILED';
  *    `invoicing.pos` o `invoicing.ecommerce`).
  *
  * El carril lo decide DÓNDE se consume la venta, no el canal por el que nació:
- *  - `channel = 'pos'` es siempre mostrador.
+ *  - `channel = 'pos'` es siempre mostrador, y también el pedido de WhatsApp
+ *    que registró la tienda desde el chat o un flujo (`isCounterSale`).
  *  - `delivery_type = 'dine_in'` también, aunque el `channel` sea `ecommerce`:
  *    una mesa abierta por QR nace con `channel:'ecommerce'` +
  *    `delivery_type:'dine_in'` (`TableSessionsService.openTableSessionPublic`)
@@ -32,9 +35,8 @@ export const INVOICE_AUTO_SEND_FAILED_ALERT = 'INVOICE_AUTO_SEND_FAILED';
  * `home_delivery` u `other`) y esas órdenes siguen facturándose por su carril
  * (`CheckoutService` crea el borrador, el webhook lo envía).
  */
-export function isPresentialPosSale(order: {
-  channel?: string | null;
+export function isPresentialPosSale(order: SaleLaneOrder & {
   delivery_type?: string | null;
 }): boolean {
-  return order.channel === 'pos' || order.delivery_type === 'dine_in';
+  return isCounterSale(order) || order.delivery_type === 'dine_in';
 }

@@ -243,6 +243,22 @@ describe('QuotationsService — impuesto resuelto en servidor (P1-1)', () => {
     },
   );
 
+  // QUI-1533: convertida dentro de un chat, la orden dice que vino de WhatsApp.
+  it.each([
+    ['desde la pantalla conserva el canal de la cotización', undefined, 'pos'],
+    ['desde un chat queda con WhatsApp', { channel: 'whatsapp' as const }, 'whatsapp'],
+  ])('convertToOrder %s', async (_name, options, channel) => {
+    const { service, prisma, ordersCreate } = buildService({ 7: { base_price: 10000, rates: [IVA_EXCL] } });
+    prisma.quotations.findFirst.mockResolvedValue({
+      id: 1, status: 'accepted', destination: 'sale', customer_id: 3, quotation_number: 'QT-9', channel: 'pos',
+      quotation_items: [
+        { product_id: 7, product_name: 'P', quantity: 1, unit_price: 10000, discount_amount: 0, price_unit_quantity: null },
+      ],
+    });
+    await RequestContextService.run(requestContext as any, () => service.convertToOrder(1, options));
+    expect(ordersCreate.mock.calls[0][0].channel).toBe(channel);
+  });
+
   it('precio manual distinto del catálogo = bruto declarado (regla POS)', async () => {
     const { service, prisma, ordersCreate } = buildService({
       7: { base_price: 10000, rates: [IVA_EXCL] },

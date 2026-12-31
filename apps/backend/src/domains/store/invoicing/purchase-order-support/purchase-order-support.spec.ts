@@ -335,11 +335,11 @@ describe('PurchaseOrderSupportDocumentService (QUI-684)', () => {
   describe('precarga (GET support-document-draft)', () => {
     it.each([
       ['immediate', 'unpaid', null, '1'],
-      ['partial', 'partial', new Date('2026-12-05T12:00:00Z'), '2'],
-      ['deferred', 'unpaid', new Date('2026-12-05T12:00:00Z'), '2'],
-      ['installments', 'unpaid', new Date('2026-12-05T12:00:00Z'), '2'],
+      ['partial', 'partial', new Date('2026-12-05T00:00:00Z'), '2'],
+      ['deferred', 'unpaid', new Date('2026-12-05T00:00:00Z'), '2'],
+      ['installments', 'unpaid', new Date('2026-12-05T00:00:00Z'), '2'],
       [null, 'paid', null, '1'],
-      [null, 'unpaid', new Date('2026-12-05T12:00:00Z'), '2'],
+      [null, 'unpaid', new Date('2026-12-05T00:00:00Z'), '2'],
     ])(
       'payment_plan=%s payment_status=%s (due %s) -> payment_form %s',
       async (plan, status, due, expected) => {

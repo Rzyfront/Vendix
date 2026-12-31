@@ -1,7 +1,12 @@
 import { setTimeout as sleep } from 'timers/promises';
 import { Inject, Injectable } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { type IssuerCredentials, PassIssuerRevokedError, PassPlatformError } from '../pass-platform';
+import {
+  type IssuerCredentials,
+  PassIssuerRevokedError,
+  PassNoticeUnknownError,
+  PassPlatformError,
+} from '../pass-platform';
 import { GoogleWalletLimiter } from './google-wallet.limiter';
 
 export interface GoogleWalletUrls {
@@ -37,6 +42,11 @@ interface GoogleCall {
   body?: object;
   /** Respuestas de error que quien llama sabe manejar. */
   accept?: number[];
+  /**
+   * Repetirla haría sonar el aviso dos veces: se intenta una sola vez, y si no se sabe
+   * si Google la recibió lanza `PassNoticeUnknownError`.
+   */
+  once?: boolean;
 }
 
 /**
@@ -68,7 +78,8 @@ export class GoogleWalletClient {
       answer = await this.authorized(issuer, call, signal);
     }
     if (answer.status < 300 || call.accept?.includes(answer.status)) return answer;
-    throw new PassPlatformError(
+    const Failure = call.once && answer.status >= 500 ? PassNoticeUnknownError : PassPlatformError;
+    throw new Failure(
       answer.status === 403
         ? 'Google no le da permiso a esta cuenta en el emisor'
         : `Google respondió ${answer.status}${reasonOf(answer.body)}`,
@@ -104,6 +115,7 @@ export class GoogleWalletClient {
         body: call.body && JSON.stringify(call.body),
       },
       signal,
+      call.once,
     );
   }
 
@@ -145,12 +157,20 @@ export class GoogleWalletClient {
   }
 
   /** Repite 429, 5xx y cortes de red. Repetir no duplica: cada tarjeta tiene su identificador. */
-  private async send(url: string, init: RequestInit, signal: AbortSignal): Promise<GoogleAnswer> {
+  private async send(
+    url: string,
+    init: RequestInit,
+    signal: AbortSignal,
+    once = false,
+  ): Promise<GoogleAnswer> {
+    const tries = once ? 1 : TRIES;
+    let Failure = PassPlatformError;
     try {
       for (let attempt = 1; ; attempt++) {
         await this.limiter.wait(signal);
-        const last = attempt === TRIES;
+        const last = attempt === tries;
         let wait = RETRY_MS * 2 ** (attempt - 1) * (1 + Math.random());
+        if (once) Failure = PassNoticeUnknownError;
         try {
           const response = await fetch(url, { ...init, signal, redirect: 'error' });
           const body = ((await response.json().catch(() => null)) ?? {}) as Json;
@@ -160,12 +180,12 @@ export class GoogleWalletClient {
           if (seconds > 0) wait = Math.min(seconds * 1_000, MAX_RETRY_AFTER_MS);
         } catch (error) {
           if (signal.aborted) throw error;
-          if (last) throw new PassPlatformError('No hubo conexión con Google');
+          if (last) throw new Failure('No hubo conexión con Google');
         }
         await sleep(wait, undefined, { signal });
       }
     } catch (error) {
-      if (signal.aborted) throw new PassPlatformError('Google no respondió a tiempo');
+      if (signal.aborted) throw new Failure('Google no respondió a tiempo');
       throw error;
     }
   }

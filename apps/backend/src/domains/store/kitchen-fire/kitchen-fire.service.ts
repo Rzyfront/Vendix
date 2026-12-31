@@ -85,7 +85,7 @@ import {
 } from './kitchen-table-note.util';
 import { stripTicketItemBookingMarkers } from './kitchen-ticket-item-notes.util';
 import type { UomRef } from '../../../common/money-kernel/uom-conversion';
-import { costLayerUnits } from '../inventory/shared/helpers/cost-layer-units.helper';
+import { restockLeafAtCost } from '../inventory/shared/helpers/restock-at-sold-cost.helper';
 import { ACTIVE_SERVICE_SESSION_STATUSES } from '../service-sessions/utils/session-status.util';
 import {
   ConsumptionLine,
@@ -5962,13 +5962,11 @@ export class KitchenFireService {
             const locationId = await this.stockLevelManager.getDefaultLocationForProduct(
               ct.product_id, ct.product_variant_id ?? undefined, tx,
             );
-            const returned = await this.stockLevelManager.updateStock({
+            await restockLeafAtCost(tx, this.stockLevelManager, ct.organization_id, unitCost, {
               product_id: ct.product_id,
               variant_id: ct.product_variant_id ?? undefined,
               location_id: locationId,
               quantity_change: quantity,
-              movement_type: 'return',
-              movement_unit_cost: unitCost > 0 ? unitCost : undefined,
               reason: `REUSO-INSUMO: ticket KDS #${ticketId}, ítem #${orderItemId}`,
               source_module: 'kitchen_ticket_cancellation',
               create_movement: true,
@@ -5978,17 +5976,6 @@ export class KitchenFireService {
               // by exactly `quantity`, not floor the whole location to zero.
               allow_negative: true,
               afterCommit,
-            }, tx);
-            await tx.inventory_cost_layers.create({
-              data: {
-                organization_id: ct.organization_id,
-                product_id: ct.product_id,
-                product_variant_id: ct.product_variant_id,
-                location_id: locationId,
-                quantity_remaining: costLayerUnits(returned?.stock_level?.quantity_on_hand, quantity),
-                unit_cost: new Prisma.Decimal(unitCost),
-                received_at: new Date(),
-              },
             });
           }
         }

@@ -830,6 +830,29 @@ describe('ConversationThreadComponent order from messages', () => {
     expect(modal.initialIds).toEqual([1, 2]);
   });
 
+  it('an internal note is chosen as context, but alone it is not an order (QUI-1529)', async () => {
+    await render();
+    const notes = host.querySelectorAll<HTMLInputElement>('[data-testid="select-note"]');
+    const create = () => find('create-order-from-chat') as HTMLButtonElement;
+    // The automatic line «Orden ORD90 creada» is not a note of a person.
+    expect(notes.length).toBe(1);
+    notes[0].click();
+    await settle();
+    expect(find('selection-count')?.textContent).toContain('1 nota interna');
+    expect(find('only-notes')).not.toBeNull();
+    expect(create().disabled).toBeTrue();
+    boxes()[0].click();
+    await settle();
+    expect(find('selection-count')?.textContent?.trim()).toBe('1 mensaje y 1 nota interna');
+    expect(create().disabled).toBeFalse();
+    create().click();
+    await settle();
+    await new Promise((resolve) => setTimeout(resolve));
+    await settle();
+    const modal = host.querySelector('app-crm-chat-order-modal') as HTMLElement & { initialIds: number[] };
+    expect(modal.initialIds).toEqual([3, 1]);
+  });
+
   it('on a phone, holding selects and then a tap adds or removes', async () => {
     await render();
     row(1).dispatchEvent(pointer('pointerdown'));
