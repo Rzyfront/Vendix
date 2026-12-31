@@ -3907,7 +3907,7 @@ export class PosComponent {
       this.mode.set('create-draft');
       this.initialEntrega.set(this.resolveDefaultEntrega());
       if (paymentData.order) {
-        void this.printDispatchTicketIfNeededForOrder(paymentData.order);
+        this.holdDispatchTicket(paymentData.order);
       }
     }
 
@@ -4970,7 +4970,10 @@ export class PosComponent {
       this.paymentTableId.set(null);
       this.endOrderEdit();
       if (shippingData.order) {
-        void this.printDispatchTicketIfNeededForOrder(shippingData.order);
+        this.holdDispatchTicket(
+          shippingData.order,
+          shippingData.deliveryType === 'pickup' ? 'pickup' : 'shipping',
+        );
       }
     }
 
@@ -6301,10 +6304,10 @@ export class PosComponent {
   }
 
   /**
-   * Encadena el tiquete al resultado POS exitoso. La política fresca de
-   * formato y la validación del snapshot de pago viven en el servicio.
+   * Reserva el tiquete de despacho de la venta. Sale cuando la confirmación termina
+   * el ticket o la factura; la política de impresión vive en el servicio.
    */
-  private async printDispatchTicketIfNeededForOrder(order: any): Promise<void> {
+  private holdDispatchTicket(order: any, delivery?: 'shipping' | 'pickup'): void {
     if (!order) return;
     const receipts = this.settingsFacade.receipts();
     const counterEnabled =
@@ -6358,14 +6361,19 @@ export class PosComponent {
       items,
     };
 
-    try {
-      await this.dispatchTicketPrint.printFromPos(data, {
+    const pickup = delivery === 'pickup';
+    this.dispatchTicketPrint.holdForSale(
+      data,
+      {
         origin: 'sale_completed',
-        order,
+        order: {
+          ...order,
+          ...(pickup && !order.delivery_type && { delivery_type: 'pickup' }),
+          ...(delivery === 'shipping' && { isShippingSale: true }),
+        },
         counterEnabled,
-      });
-    } catch (err) {
-      console.error('[QUI-764] Error al imprimir tiquete de despacho:', err);
-    }
+      },
+      { pickup },
+    );
   }
 }

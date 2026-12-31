@@ -93,7 +93,7 @@ describe('POS: al terminar con una orden guardada, la venta siguiente es nueva',
       entregaChoiceForEditingOrder: () => 'enviar',
       focusSearchSoon: () => undefined,
       fetchPaymentMethodsCatalog: () => undefined,
-      printDispatchTicketIfNeededForOrder: () => Promise.resolve(),
+      holdDispatchTicket: () => undefined,
       restaurantIntegration: {
         currentTableSession: tableSession,
         clearTableSession: () => tableSession.set(null),

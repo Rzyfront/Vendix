@@ -8,6 +8,8 @@ import {
   enabledDispatchMethods,
   injectOrderDispatchMethods,
   isMissingShippingAddress,
+  noDispatchMethodMessage,
+  presetDispatchMethod,
 } from './order-dispatch.util';
 
 describe('order-dispatch.util (QUI-1460)', () => {
@@ -19,6 +21,34 @@ describe('order-dispatch.util (QUI-1460)', () => {
     expect(
       enabledDispatchMethods({ enable_dispatch_direct_delivery: false, enable_dispatch_to_pool: false }),
     ).toEqual(['with-note']);
+  });
+
+  it('sin formas de despacho dice si faltan en la tienda o es el permiso', () => {
+    expect(noDispatchMethodMessage(null)).toContain('No tienes permiso');
+    expect(
+      noDispatchMethodMessage({
+        enable_dispatch_with_remision: false,
+        enable_dispatch_direct_delivery: false,
+        enable_dispatch_to_pool: false,
+      }),
+    ).toContain('Configuración → Industria → Despachos');
+  });
+
+  it('el método predeterminado se salta la pregunta solo si sigue activo', () => {
+    const all = enabledDispatchMethods(null);
+    expect(presetDispatchMethod(all, null)).toBeNull();
+    expect(presetDispatchMethod(all, { default_method: 'ask' })).toBeNull();
+    expect(presetDispatchMethod(all, { default_method: 'direct' })).toBe('direct');
+    expect(presetDispatchMethod(['with-note', 'to-dispatch'], { default_method: 'direct' })).toBeNull();
+    expect(presetDispatchMethod([], { default_method: 'direct' })).toBeNull();
+  });
+
+  it('salta la pregunta con un solo método en la tienda, no por tener permiso para uno', () => {
+    const onlyNote = { enable_dispatch_direct_delivery: false, enable_dispatch_to_pool: false };
+    expect(presetDispatchMethod(['with-note'], onlyNote)).toBe('with-note');
+    expect(presetDispatchMethod([], onlyNote)).toBeNull();
+    const two = { enable_dispatch_direct_delivery: false, default_method: 'ask' as const };
+    expect(presetDispatchMethod(['to-dispatch'], two)).toBeNull();
   });
 
   it('en la fila manda `can_send`, y el estado en vivo la apaga', () => {

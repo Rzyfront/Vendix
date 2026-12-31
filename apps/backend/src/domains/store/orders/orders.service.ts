@@ -28,6 +28,11 @@ import {
 import { loadSessionIntakeAnswers } from '../service-sessions/utils/session-intake-answers.util';
 import { assertNoActiveFinancialSplit } from './shared/financial-split-policy';
 import { normalizeKitchenMode } from '../kitchen-fire/kitchen-mode.util';
+import {
+  loadDeliverDishesPolicy,
+  resolveDeliverDishesPolicy,
+  type DeliverDishesPolicy,
+} from '../settings/utils/dispatch-kitchen-policy.util';
 import { Injectable, ConflictException, Logger, Optional, Inject, forwardRef, BadRequestException, NotFoundException } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
@@ -189,6 +194,7 @@ import {
   canCollectViaShip,
   computeItemActions,
   hasKitchenLinesAwaitingHandoff,
+  kitchenDispatchBlocker,
   isZeroTotalFinishCandidate,
   canFinishZeroTotalOrder,
   OrderActionSnapshot,
@@ -2024,7 +2030,10 @@ export class OrdersService {
       this.prisma.orders.count({ where }),
     ]);
 
-    const emptiedFacts = await this.loadEmptiedCancelFacts(orders);
+    const [emptiedFacts, deliverDishes] = await Promise.all([
+      this.loadEmptiedCancelFacts(orders),
+      this.listDeliverDishesPolicy(orders),
+    ]);
 
     return {
       data: orders.map((order) => {
@@ -2056,7 +2065,7 @@ export class OrdersService {
         return {
           ...listOrder,
           cancellation_policy,
-          can_send: this.canSendOrder(order),
+          can_send: this.canSendOrder(order, deliverDishes),
           // Lo que «Cancelar» le pedirá devolver a Wompi o a Addi.
           ...(wompiMoney.gt(0) ? { wompi_money: wompiMoney.toNumber() } : {}),
           ...(addiMoney.gt(0) ? { addi_money: addiMoney.toNumber() } : {}),
@@ -2143,6 +2152,7 @@ export class OrdersService {
   private canSendOrder(
     order: Parameters<typeof canSendFromList>[0] &
       Parameters<typeof isEmptiedOrder>[0] & { stores?: { industries?: unknown } | null },
+    deliverDishes: DeliverDishesPolicy,
   ): boolean {
     return (
       !isEmptiedOrder(order) &&
@@ -2150,8 +2160,24 @@ export class OrdersService {
         isRestaurant: storeIsRestaurant(
           order.stores?.industries as Parameters<typeof storeIsRestaurant>[0],
         ),
+        deliverDishes,
       })
     );
+  }
+
+  /** Una lectura por página, y solo si algún plato sigue sin entregar. */
+  private async listDeliverDishesPolicy(
+    orders: ReadonlyArray<{
+      store_id: number;
+      order_items: ReadonlyArray<{ kitchen_ticket_items: ReadonlyArray<{ status: string }> }>;
+    }>,
+  ): Promise<DeliverDishesPolicy> {
+    const waiting = orders.find((order) =>
+      order.order_items?.some((item) =>
+        ['pending', 'in_preparation', 'ready'].includes(item.kitchen_ticket_items?.[0]?.status),
+      ),
+    );
+    return waiting ? loadDeliverDishesPolicy(this.prisma, waiting.store_id) : 'off';
   }
 
   /** Store-scoped labels for the sales-list payment-method filter. */
@@ -2979,6 +3005,7 @@ export class OrdersService {
       hasLiveAdvance,
       refundInvoiceLocked,
       zeroTotalDraftOwned,
+      kitchenReads.deliverDishes,
     );
     const orderHasSettledPayment = (order.payments ?? []).some((p: any) =>
       SETTLED_PAYMENT_STATES.has(p.state),
@@ -3239,6 +3266,7 @@ export class OrdersService {
     return {
       kitchenPaper,
       kitchenMode: normalizeKitchenMode(restaurant?.kitchen_mode),
+      deliverDishes: resolveDeliverDishesPolicy(settings),
       kds_delivery_pending_item_ids,
     };
   }
@@ -3487,6 +3515,7 @@ export class OrdersService {
     invoiceLocked = false,
     /** QUI-1307 — a table, attention or hotel folio owns this $0 draft. */
     zeroTotalDraftOwned = false,
+    deliverDishes: DeliverDishesPolicy = 'off',
   ): Array<{ code: string; label_key: string; enabled: boolean; reason?: string }> {
     const actions: Array<{
       code: string;
@@ -3513,9 +3542,16 @@ export class OrdersService {
       (order.order_items ?? []) as any[],
       { isRestaurant: storeIsRestaurant(order.stores?.industries) },
     );
+    // «Despachar» puede entregar platos por su cuenta.
+    const hasKitchenBlockingDispatch =
+      kitchenDispatchBlocker((order.order_items ?? []) as any[], {
+        isRestaurant: storeIsRestaurant(order.stores?.industries),
+        deliverDishes,
+      }) !== null;
     const offersDispatchFlow = requiresDispatch || isKitchenOrder;
 
     const snapshot: OrderActionSnapshot & {
+      hasKitchenBlockingDispatch?: boolean;
       delivery_type?: string | null;
       shipping_method_id?: number | null;
       payment_form?: string | null;
@@ -3526,6 +3562,7 @@ export class OrdersService {
       ...order,
       refunds: order.refunds ?? [],
       hasPendingKitchen,
+      hasKitchenBlockingDispatch,
       isKitchenOrder,
       hasOrderItems: (order.order_items ?? []).length > 0,
       hasIssuedSalesInvoice,

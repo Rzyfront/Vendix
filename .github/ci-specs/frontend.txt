@@ -188,6 +188,8 @@
 **/dian-config/dian-config.component.redirect.spec.ts
 **/dian-test-set-panel/dian-test-set-panel.component.spec.ts
 **/dispatch-note-list/dispatch-note-list.import.spec.ts
+**/dispatch-notes/bulk/dispatch-notes-bulk-page.component.spec.ts
+**/dispatch-notes/components/dispatch-couriers-modal/dispatch-couriers-modal.component.spec.ts
 **/dispatch-notes/components/dispatch-note-list/dispatch-note-list.component.spec.ts
 **/dispatch-notes/components/dispatch-note-serials-modal/dispatch-note-serials-modal.component.spec.ts
 **/dispatch-notes/components/undelivered-returns/undelivered-returns.component.spec.ts
@@ -341,6 +343,7 @@
 **/orders/bulk/orders-bulk-invoice.util.spec.ts
 **/orders/bulk/orders-bulk-page.selection.spec.ts
 **/orders/bulk/orders-bulk-print.service.spec.ts
+**/orders/components/courier-name-modal/courier-name-modal.component.spec.ts
 **/orders/components/credit-surplus-modal/credit-surplus-modal.component.spec.ts
 **/orders/components/generate-dispatch-wizard/generate-dispatch-wizard.component.spec.ts
 **/orders/components/order-coupon-section/order-coupon-section.collapsible.spec.ts
@@ -374,6 +377,7 @@
 **/orders/pages/order-details/order-details-page.payment-receipt.spec.ts
 **/orders/pages/order-details/order-details-page.payment-seal.spec.ts
 **/orders/pages/order-details/order-details-page.print-ticket.spec.ts
+**/orders/pages/order-details/order-details-page.quick-dispatch.spec.ts
 **/orders/pages/order-details/order-details-page.resolve-refund.spec.ts
 **/orders/pages/order-details/order-details-page.shipping-quote.spec.ts
 **/orders/pages/order-details/order-details-page.undelivered-returns.spec.ts
@@ -389,6 +393,7 @@
 **/orders/services/order-ticket.service.spec.ts
 **/orders/services/orders-list-sse.service.spec.ts
 **/orders/utils/cancel-credit-note.util.spec.ts
+**/orders/utils/dispatch-dishes.util.spec.ts
 **/orders/utils/dispatch-line-value.util.spec.ts
 **/orders/utils/emptied-order.util.spec.ts
 **/orders/utils/fiscal-alert-dictionary.spec.ts
@@ -461,6 +466,7 @@
 **/planillas-rutas/components/stop-release-modal/stop-release-modal.component.spec.ts
 **/planillas-rutas/components/stop-settle-modal/stop-settle-modal.component.spec.ts
 **/planillas-rutas/pages/planilla-detail-page/planilla-detail-page.not-found.spec.ts
+**/planillas-rutas/services/planillas-rutas.service.spec.ts
 **/planillas-rutas/utils/dispatchable-orders-picker.spec.ts
 **/pop-checkout-shell/steps/pop-confirm-step.component.spec.ts
 **/pop/components/pop-product-selection.import.spec.ts
@@ -729,6 +735,7 @@
 **/session-items-panel/session-items-panel.component.spec.ts
 **/session-page/components/session-cancel-modal/session-cancel-modal.reason-chips.spec.ts
 **/settings/center/**/*.spec.ts
+**/settings/center/pages/industry/dispatch-industry.page.spec.ts
 **/settings/general/components/hospitality-settings-form/hospitality-settings-form.component.spec.ts
 **/settings/general/components/kitchen-settings-form/kitchen-settings-form.component.spec.ts
 **/settings/general/components/notice-recipients/notice-recipients.component.spec.ts
@@ -737,6 +744,7 @@
 **/settings/general/pages/hospitality-settings.page.spec.ts
 **/settings/imports/**/*.spec.ts
 **/settings/payments/payments-settings.component.spec.ts
+**/settings/print-formats/components/print-properties-panel/__tests__/paper-panel.component.spec.ts
 **/settings/print-formats/components/print-sections-editor/print-sections-editor.component.spec.ts
 **/settings/shipping/components/add-rate-wizard-modal/add-rate-wizard-modal.component.spec.ts
 **/settings/shipping/components/method-zones-inline/method-zones-inline.component.spec.ts
@@ -840,6 +848,7 @@
 **/shared/services/list-url-state.service.spec.ts
 **/shared/services/panel-history.service.spec.ts
 **/shared/services/pricing/price-resolver.service.spec.ts
+**/shared/services/print/dispatch-ticket-autoprint.spec.ts
 **/shared/services/print/document-print.service.spec.ts
 **/shared/services/print/print-gateway-client.service.spec.ts
 **/shared/services/report-download.service.spec.ts

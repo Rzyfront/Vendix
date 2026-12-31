@@ -1817,7 +1817,26 @@ export interface DispatchSettings {
   enable_dispatch_with_remision?: boolean;
   enable_dispatch_direct_delivery?: boolean;
   enable_dispatch_to_pool?: boolean;
+
+  // Despacho rápido. Sin valor en los defaults a propósito: ausente o `null` es
+  // «la tienda no ha elegido» y lo que rige depende del modo de cocina actual.
+  /**
+   * Al despachar se entregan los platos. Sin elegir: encendido en cocina
+   * física, apagado en las demás. Se lee con `resolveDeliverDishesPolicy`.
+   */
+  deliver_dishes_on_dispatch?: boolean | null;
+  /**
+   * Cuándo se imprime solo el tiquete de despacho. Sin elegir: la venta sigue
+   * el `paper.auto_print` de `dispatch_ticket`; el despacho, encendido solo en
+   * cocina física.
+   */
+  ticket_print?: DispatchTicketPrint | null;
+  /** Método con que abre «Despachar». Sin elegir o inactivo: preguntar. */
+  default_method?: DispatchDefaultMethod | null;
 }
+
+export type DispatchTicketPrint = 'never' | 'on_sale' | 'on_dispatch' | 'both';
+export type DispatchDefaultMethod = 'ask' | 'direct' | 'with-note' | 'to-dispatch';
 
 /**
  * Venta cruzada antes de pagar (QUI-1138). Productos puntuales y/o categorías

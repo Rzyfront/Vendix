@@ -1518,6 +1518,36 @@ export class DispatchSettingsDto {
   @IsOptional()
   @IsBoolean()
   enable_dispatch_to_pool?: boolean;
+
+  @ApiProperty({
+    required: false,
+    nullable: true,
+    description:
+      'Entregar los platos al despachar. null = según el modo de cocina (física: sí; las demás: no).',
+  })
+  @IsOptional()
+  @IsBoolean()
+  deliver_dishes_on_dispatch?: boolean | null;
+
+  @ApiProperty({
+    enum: ['never', 'on_sale', 'on_dispatch', 'both'],
+    required: false,
+    nullable: true,
+    description: 'Cuándo se imprime solo el tiquete de despacho. null = sin elegir.',
+  })
+  @IsOptional()
+  @IsIn(['never', 'on_sale', 'on_dispatch', 'both'])
+  ticket_print?: 'never' | 'on_sale' | 'on_dispatch' | 'both' | null;
+
+  @ApiProperty({
+    enum: ['ask', 'direct', 'with-note', 'to-dispatch'],
+    required: false,
+    nullable: true,
+    description: 'Método predeterminado de «Despachar». null = preguntar siempre.',
+  })
+  @IsOptional()
+  @IsIn(['ask', 'direct', 'with-note', 'to-dispatch'])
+  default_method?: 'ask' | 'direct' | 'with-note' | 'to-dispatch' | null;
 }
 
 const HH_MM = /^([01]\d|2[0-3]):[0-5]\d$/;

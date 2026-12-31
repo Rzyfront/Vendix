@@ -29,9 +29,7 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
   const createCallbackHarness = () => {
     const component = Object.create(PosComponent.prototype) as any;
     const dispatchTicketPrint = {
-      printFromPos: jasmine
-        .createSpy('printFromPos')
-        .and.returnValue(Promise.resolve(null)),
+      holdForSale: jasmine.createSpy('holdForSale'),
     };
     Object.assign(component, {
       cartState: signal({
@@ -97,8 +95,8 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
     payment.component.onPaymentCompleted({ success: false, order: settledOrder() });
     shipping.component.onShippingCompleted({ success: false, order: settledOrder() });
 
-    expect(payment.dispatchTicketPrint.printFromPos).not.toHaveBeenCalled();
-    expect(shipping.dispatchTicketPrint.printFromPos).not.toHaveBeenCalled();
+    expect(payment.dispatchTicketPrint.holdForSale).not.toHaveBeenCalled();
+    expect(shipping.dispatchTicketPrint.holdForSale).not.toHaveBeenCalled();
   });
 
   it('passes the raw successful payment snapshot and counter context to the sale policy', () => {
@@ -107,13 +105,14 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
 
     component.onPaymentCompleted({ success: true, order });
 
-    expect(dispatchTicketPrint.printFromPos).toHaveBeenCalledWith(
+    expect(dispatchTicketPrint.holdForSale).toHaveBeenCalledWith(
       jasmine.objectContaining({ orderId: order.id }),
       jasmine.objectContaining({
         origin: 'sale_completed',
         order,
         counterEnabled: true,
       }),
+      { pickup: false },
     );
     expect(component.completedOrder().kitchenExpected).toBeTrue();
     expect(component.completedOrder().cart_discount_rows).toEqual({ promotions: { 5: 5000 }, coupon: null });
@@ -129,16 +128,17 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
     for (const component of [saved, wompi.component]) {
       expect(component.completedOrder()).toEqual(jasmine.objectContaining({ ...totals, subtotal: '16000' }));
     }
-    expect(wompi.dispatchTicketPrint.printFromPos).not.toHaveBeenCalled();
+    expect(wompi.dispatchTicketPrint.holdForSale).not.toHaveBeenCalled();
   });
 
   it('una venta para recoger no avisa que va con envío', () => {
-    const { component } = createCallbackHarness();
+    const { component, dispatchTicketPrint } = createCallbackHarness();
 
     component.onShippingCompleted({ success: true, order: settledOrder(), deliveryType: 'pickup' });
 
     expect(component.completedOrder().isPickupSale).toBeTrue();
     expect(component.toastService.success).toHaveBeenCalledOnceWith('Pedido para recoger creado correctamente');
+    expect(dispatchTicketPrint.holdForSale.calls.mostRecent().args[2]).toEqual({ pickup: true });
   });
 
   it('sin líneas del servidor, el tiquete lleva caja, adición, nota y peso del carrito', () => {
@@ -165,7 +165,7 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
       component[complete]({ success: true, order });
 
       const [box, shirt, cheese, simple] =
-        dispatchTicketPrint.printFromPos.calls.mostRecent().args[0].items;
+        dispatchTicketPrint.holdForSale.calls.mostRecent().args[0].items;
       expect(box.orderedQty).toBe(2);
       expect(box.details).toEqual(['2 cajas ×6 (12 unidades)']);
       expect(shirt.details).toEqual(['Talla: M', '+ Tocineta — poca', 'Nota: Regalo']);
@@ -207,16 +207,17 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
     missingPaymentOrder.component.onPaymentCompleted({ success: true });
     missingShippingOrder.component.onShippingCompleted({ success: true });
 
-    expect(shipping.dispatchTicketPrint.printFromPos).toHaveBeenCalledWith(
+    expect(shipping.dispatchTicketPrint.holdForSale).toHaveBeenCalledWith(
       jasmine.objectContaining({ orderId: order.id }),
       jasmine.objectContaining({
         origin: 'sale_completed',
-        order,
+        order: { ...order, isShippingSale: true },
         counterEnabled: true,
       }),
+      { pickup: false },
     );
-    expect(missingPaymentOrder.dispatchTicketPrint.printFromPos).not.toHaveBeenCalled();
-    expect(missingShippingOrder.dispatchTicketPrint.printFromPos).not.toHaveBeenCalled();
+    expect(missingPaymentOrder.dispatchTicketPrint.holdForSale).not.toHaveBeenCalled();
+    expect(missingShippingOrder.dispatchTicketPrint.holdForSale).not.toHaveBeenCalled();
   });
 });
 

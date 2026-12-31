@@ -1,4 +1,4 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, Injector, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable, of, throwError } from 'rxjs';
 import { catchError, map, shareReplay, tap } from 'rxjs/operators';
@@ -12,6 +12,10 @@ import {
   AiScanJobOptions,
   AiScanJobService,
 } from '../../../../../core/services/ai-scan-job.service';
+import {
+  DispatchTicketPrintService,
+  type ConfirmedDispatchNote,
+} from '../../dispatch-ticket/services/dispatch-ticket-print.service';
 import { ConfirmDispatchNoteItemSerialsDto } from '../../dispatch-notes/interfaces/dispatch-note.interface';
 import {
   AddStopDto,
@@ -52,6 +56,7 @@ export class PlanillasRutasService {
   private readonly http = inject(HttpClient);
   private readonly aiScanJobs = inject(AiScanJobService);
   private readonly authFacade = inject(AuthFacade);
+  private readonly injector = inject(Injector);
 
   list(query: DispatchRouteQuery = {}): Observable<PaginatedDispatchRoutesResponse> {
     const params = new URLSearchParams();
@@ -168,10 +173,29 @@ export class PlanillasRutasService {
     return this.http
       .post<any>(`${this.apiUrl}/store/dispatch-routes`, dto)
       .pipe(
+        (request$) => this.confirming(request$),
         map((r) => r.data as DispatchRoute),
-        tap(() => this.invalidateStatsCache()),
         catchError((e) => throwError(() => new Error(this.extractMessage(e)))),
       );
+  }
+
+  /**
+   * La petición confirma remisiones: salir de la pantalla suelta la suscripción
+   * de quien llamó, no la petición, para que su tiquete salga igual.
+   */
+  private confirming<R extends { data?: { confirmed_dispatch_notes?: ConfirmedDispatchNote[] } }>(
+    request$: Observable<R>,
+  ): Observable<R> {
+    return request$.pipe(
+      tap((r) => this.printConfirmed(r?.data?.confirmed_dispatch_notes)),
+      tap(() => this.invalidateStatsCache()),
+      shareReplay({ bufferSize: 1, refCount: false }),
+    );
+  }
+
+  /** La planilla confirma los borradores que recibe: aquí sale el tiquete de cada uno. */
+  private printConfirmed(notes: ConfirmedDispatchNote[] | undefined): void {
+    if (notes?.length) void this.injector.get(DispatchTicketPrintService).printConfirmed(notes);
   }
 
   /**
@@ -190,8 +214,8 @@ export class PlanillasRutasService {
     return this.http
       .post<any>(`${this.apiUrl}/store/dispatch-routes/${routeId}/stops`, dto)
       .pipe(
+        (request$) => this.confirming(request$),
         map((r) => r.data as DispatchRouteStop[]),
-        tap(() => this.invalidateStatsCache()),
         // `details` says which serials are missing (`app-route-serials`).
         catchError((e) =>
           throwError(() =>
@@ -235,8 +259,8 @@ export class PlanillasRutasService {
         item_serials ? { item_serials } : {},
       )
       .pipe(
+        (request$) => this.confirming(request$),
         map((r) => r.data as DispatchRoute),
-        tap(() => this.invalidateStatsCache()),
         // Original HttpErrorResponse is rethrown on purpose: the page needs
         // `error_code` (DISPATCH_ROUTE_NOT_RESPONSIBLE) for parseApiError.
       );

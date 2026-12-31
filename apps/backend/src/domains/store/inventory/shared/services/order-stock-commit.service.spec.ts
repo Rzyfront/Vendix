@@ -1,3 +1,4 @@
+import { linesFreedByVoid } from '../helpers/partially-dispatched-lines.helper';
 import { OrderStockCommitService } from './order-stock-commit.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { StockLevelManager } from './stock-level-manager.service';
@@ -64,6 +65,7 @@ describe('OrderStockCommitService — claim atómico anti doble-descuento', () =
       order_items: { updateMany: jest.fn() },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
       order_events: { findMany: jest.fn().mockResolvedValue([]) },
+      dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
       inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
       order_return_decisions: { findMany: jest.fn().mockResolvedValue([]) },
       // reservationReader = tx (tx presente) → sin reserva activa.
@@ -1073,6 +1075,7 @@ describe('OrderStockCommitService — add-ons of a stock line (QUI-999 B1)', () 
       },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
       order_events: { findMany: jest.fn().mockResolvedValue([]) },
+      dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
       inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
       order_return_decisions: { findMany: jest.fn().mockResolvedValue([]) },
       stock_reservations: { findMany: jest.fn().mockResolvedValue([]) },
@@ -1307,6 +1310,7 @@ describe('OrderStockCommitService — combos outside restaurants (QUI-432)', () 
       },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
       order_events: { findMany: jest.fn().mockResolvedValue([]) },
+      dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
       stock_reservations: { findMany: jest.fn().mockResolvedValue([]) },
       recipes: {
         findMany: jest.fn().mockResolvedValue([{ id: 40, product_variant_id: null }]),
@@ -1464,6 +1468,40 @@ describe('OrderStockCommitService — combos outside restaurants (QUI-432)', () 
       expect(stockLevelManagerMock.updateStock).not.toHaveBeenCalled();
     });
 
+    it('same product on two order lines: the remisión claims its own line, and each leaves once', async () => {
+      setupDispatch(['restaurant']);
+      const BEER = 900;
+      const [base] = row.order_items;
+      const beer = (id: number, quantity: number) => ({
+        ...base, id, product_id: BEER, quantity, inventory_committed: false, inventory_consumed_at_fire: false,
+      });
+      row.order_items = [beer(10, 1), beer(11, 3)];
+      txMock.products.findMany = jest.fn(async () => [
+        { id: BEER, name: 'Cerveza', track_inventory: true, product_type: 'physical', is_combo: false },
+      ]);
+      levels[BEER] = 50;
+      const send = (sales_order_item_id: number, dispatched_quantity: number) =>
+        service.commitDispatchDelivery(
+          {
+            ...note,
+            dispatch_note_items: [
+              { product_id: BEER, product_variant_id: null, sales_order_item_id, dispatched_quantity, location_id: 3 },
+            ],
+          },
+          OPTS,
+          txMock,
+        );
+
+      await send(11, 3);
+      expect(row.order_items.map((line: any) => line.inventory_committed)).toEqual([false, true]);
+      await send(10, 1);
+      await send(11, 3);
+      expect(deductions()).toEqual([
+        [BEER, -3],
+        [BEER, -1],
+      ]);
+    });
+
     it('restaurants keep today’s remisión behavior (the combo line is not exploded)', async () => {
       setupDispatch(['restaurant']);
 
@@ -1532,5 +1570,366 @@ describe('OrderStockCommitService — combos outside restaurants (QUI-432)', () 
     await service.commitOrderDelivery(1, OPTS, txMock);
     expect(stockLevelManagerMock.updateStock).not.toHaveBeenCalled();
     expect(recipesMock.explodeBom).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Despacho parcial: la primera remisión de una línea marca `inventory_committed`,
+ * pero solo saca sus unidades. Lo que falta sale con la siguiente remisión, o con
+ * el cierre de la orden, y nunca dos veces.
+ */
+describe('línea repartida en varias remisiones', () => {
+  const SODA = 500;
+  const CHAIR = 501;
+
+  const setup = (over: Record<string, unknown> = {}) => {
+    const line = (id: number, product_id: number, quantity: number, extra = {}) => ({
+      id, product_id, product_variant_id: null, quantity, stock_units_consumed: null,
+      refunded_qty: 0, inventory_committed: false, inventory_consumed_at_fire: false,
+      cancelled_at: null, delivered_at: null, skip_kds: false, fulfillment_destination: null,
+      product_variants: null, order_item_options: [],
+      products: {
+        id: product_id, name: 'Producto', track_inventory: true, product_type: 'physical', is_combo: false,
+      },
+      ...extra,
+    });
+    const order = {
+      id: 1, store_id: 7, state: 'processing', delivery_type: 'home_delivery',
+      stores: { organization_id: 1, industries: ['retail'] },
+      order_items: [line(10, SODA, 10, over), line(11, CHAIR, 1)],
+    };
+    const notes: any[] = [];
+    const exits: any[] = [];
+    const refund_items: any[] = [];
+    let clock = 0;
+    const exitOf = (order_item_id: number, reason: string, product: number, units: number) => ({
+      order_item_id, notes: reason, product, units, product_id: product, quantity_change: units,
+      transaction_date: new Date(++clock),
+    });
+    const tx: any = {
+      orders: { findUnique: jest.fn(async () => order), findFirst: jest.fn(async () => order) },
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 1, state: 'processing' }]),
+      stores: { findUnique: jest.fn().mockResolvedValue({ industries: ['retail'] }) },
+      products: { findMany: jest.fn(async () => order.order_items.map((item) => item.products)) },
+      product_variants: { findMany: jest.fn().mockResolvedValue([]) },
+      production_orders: { findMany: jest.fn().mockResolvedValue([]) },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
+      stock_reservations: { findMany: jest.fn().mockResolvedValue([]) },
+      order_items: {
+        findMany: jest.fn(async ({ where }: any) =>
+          order.order_items.filter((row) => where.id.in.includes(row.id)),
+        ),
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          const item = order.order_items.find((row) => row.id === where.id);
+          if (!item || item.inventory_committed !== where.inventory_committed) return { count: 0 };
+          Object.assign(item, data);
+          return { count: 1 };
+        }),
+      },
+      dispatch_notes: {
+        findMany: jest.fn(async ({ where }: any) =>
+          notes.filter((note) => !where.status?.in || where.status.in.includes(note.status)),
+        ),
+      },
+      inventory_transactions: { findMany: jest.fn(async () => exits) },
+      refund_items: { findMany: jest.fn(async () => refund_items) },
+    };
+    const stock: any = {
+      getDefaultLocationForProduct: jest.fn().mockResolvedValue(3),
+      releaseReservationsByReference: jest.fn().mockResolvedValue(undefined),
+      releaseReservationQuantity: jest.fn().mockResolvedValue(0),
+      updateStock: jest.fn(async (p: any) => {
+        exits.push(exitOf(p.order_item_id, p.reason, p.product_id, p.quantity_change));
+        return { cost_snapshot: { total_cost: -p.quantity_change * 100 } };
+      }),
+    };
+    const real = new SellableStockAllocator({} as any);
+    const allocator: any = {
+      absorbShortfall: real.absorbShortfall.bind(real),
+      allocateForLine: jest.fn(async (_s, _p, _v, qty, preferred = []) =>
+        real.allocate(qty, [{ location_id: 3, quantity_available: 100 }], preferred),
+      ),
+    };
+    const service = new OrderStockCommitService(
+      { withoutScope: jest.fn(() => tx) } as unknown as StorePrismaService,
+      stock as StockLevelManager,
+      allocator as SellableStockAllocator,
+      { isSerialized: jest.fn().mockResolvedValue(false) } as any,
+      {} as InventorySerialNumbersService,
+    );
+    const note = (id: number, order_item_id: number, units: number) => ({
+      id, store_id: 7, order_id: 1, sales_order_id: null, dispatch_location_id: 3,
+      status: 'delivered', direction: 'outbound', delivered_at: null as Date | null,
+      dispatch_note_items: [
+        {
+          product_id: order.order_items.find((item) => item.id === order_item_id)!.product_id,
+          product_variant_id: null, sales_order_item_id: order_item_id,
+          dispatched_quantity: units, location_id: 3,
+        },
+      ],
+    });
+    const deliver = async (row: ReturnType<typeof note>) => {
+      if (!notes.some((other) => other.id === row.id)) notes.push(row);
+      row.delivered_at = new Date();
+      return service.commitDispatchDelivery(
+        row,
+        { movementType: 'stock_out', blockOnInsufficient: false, consumeSerials: false, reason: `Despacho remisión #${row.id}` },
+        tx,
+      );
+    };
+    const finish = () =>
+      service.commitOrderDelivery(
+        1,
+        { movementType: 'sale', blockOnInsufficient: true, consumeSerials: false, reason: 'Order completed' },
+        tx,
+      );
+    const out = (product: number) =>
+      exits.filter((exit) => exit.product === product).map((exit) => -exit.units);
+    /** Anular, como `releaseCommittedOrderItems`: lo suyo vuelve y la marca se apaga si no queda nada afuera. */
+    const voidNote = async (row: ReturnType<typeof note>) => {
+      const line_id = row.dispatch_note_items[0].sales_order_item_id;
+      const freed = await linesFreedByVoid(tx, {
+        order_id: 1, line_ids: [line_id], voided_note_id: row.id,
+      });
+      row.status = 'voided';
+      if (freed.includes(line_id)) {
+        order.order_items.find((item) => item.id === line_id)!.inventory_committed = false;
+      }
+    };
+    /** Reembolso parcial de la línea 10: lo devuelto deja de deberse. */
+    const refund = (units: number) => {
+      refund_items.push({ order_item_id: 10, quantity: units, created_at: new Date(++clock) });
+      const item = order.order_items[0];
+      item.refunded_qty = Number(item.refunded_qty ?? 0) + units;
+    };
+    return { deliver, finish, voidNote, refund, note, notes, out, stock, exits, exitOf, order };
+  };
+
+  it('6 y luego 4: salen 10 con su costo, y repetir la entrega no descuenta más', async () => {
+    const t = setup();
+    expect((await t.deliver(t.note(1, 10, 6))).totalCost).toBe(600);
+    const second = t.note(2, 10, 4);
+    expect((await t.deliver(second)).totalCost).toBe(400);
+    expect(t.out(SODA)).toEqual([6, 4]);
+
+    expect((await t.deliver(second)).totalCost).toBe(0);
+    expect(t.out(SODA)).toEqual([6, 4]);
+  });
+
+  it('la primera entrega suelta solo su apartado; el barrido espera a que salga todo', async () => {
+    const t = setup();
+    await t.deliver(t.note(1, 10, 6));
+    expect(t.stock.releaseReservationQuantity).toHaveBeenCalledWith(
+      'order', 1, SODA, null, 6, 'consumed', expect.anything(), { decrementOnHand: false },
+    );
+    expect(t.stock.releaseReservationsByReference).not.toHaveBeenCalled();
+
+    await t.deliver(t.note(2, 10, 4));
+    await t.deliver(t.note(3, 11, 1));
+    expect(t.stock.releaseReservationsByReference).toHaveBeenCalledTimes(1);
+  });
+
+  it('vendida por empaque, las partes suman lo mismo que la línea', async () => {
+    const t = setup({ quantity: 3, stock_units_consumed: 10 });
+    await t.deliver(t.note(1, 10, 1));
+    await t.deliver(t.note(2, 10, 1));
+    await t.deliver(t.note(3, 10, 1));
+    expect(t.out(SODA)).toEqual([3, 4, 3]);
+  });
+
+  it('si el resto se entrega al cerrar la orden, el cierre descuenta solo lo que falta', async () => {
+    const t = setup();
+    await t.deliver(t.note(1, 10, 6));
+    await t.finish();
+    expect(t.out(SODA)).toEqual([6, 4]);
+    expect(t.out(CHAIR)).toEqual([1]);
+
+    await t.finish();
+    expect(t.out(SODA)).toEqual([6, 4]);
+  });
+
+  it('una remisión entregada que aún no descuenta: el cierre le deja lo suyo', async () => {
+    const t = setup();
+    await t.deliver(t.note(1, 10, 6));
+    const late = t.note(2, 10, 4);
+    t.notes.push(late);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([6]);
+
+    await t.deliver(late);
+    expect(t.out(SODA)).toEqual([6, 4]);
+  });
+
+  it('con otra entrega pendiente y algo sin remitir, entre el cierre y ella salen 10', async () => {
+    const t = setup();
+    await t.deliver(t.note(1, 10, 6));
+    const late = t.note(2, 10, 2);
+    t.notes.push(late);
+    await t.finish();
+    await t.deliver(late);
+    expect(t.out(SODA)).toEqual([6, 4]);
+  });
+
+  it('lo reembolsado antes de salir no se descuenta al cerrar', async () => {
+    const t = setup({ refunded_qty: 4 });
+    await t.deliver(t.note(1, 10, 6));
+    await t.finish();
+    expect(t.out(SODA)).toEqual([6]);
+  });
+
+  it('una línea que ya salió completa al cobrar no se descuenta con sus remisiones', async () => {
+    const t = setup({ inventory_committed: true });
+    t.exits.push(t.exitOf(10, 'POS Sale', SODA, -10));
+    await t.deliver(t.note(1, 10, 6));
+    await t.deliver(t.note(2, 10, 4));
+    expect(t.out(SODA)).toEqual([10]);
+  });
+
+  it('anular la parcial tras cerrar la orden: el siguiente cierre saca solo lo que volvió', async () => {
+    const t = setup();
+    const first = t.note(1, 10, 4);
+    await t.deliver(first);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 6]);
+
+    await t.voidNote(first); // Vuelven 4: siguen afuera las 6 del cierre.
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 6, 4]); // Neto: 10.
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+  });
+
+  it('anular la parcial tras cerrar y remitir otra vez: sale solo lo que volvió', async () => {
+    const t = setup();
+    const first = t.note(1, 10, 4);
+    await t.deliver(first);
+    await t.finish();
+    await t.voidNote(first);
+    await t.deliver(t.note(2, 10, 4));
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+  });
+
+  it('lo mismo con una línea vendida por empaque', async () => {
+    const t = setup({ quantity: 3, stock_units_consumed: 30 });
+    const first = t.note(1, 10, 1);
+    await t.deliver(first);
+    await t.finish();
+    await t.voidNote(first);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([10, 20, 10]);
+  });
+
+  it('anular una remisión que no movió nada no repone: la línea sigue afuera completa', async () => {
+    const t = setup();
+    const first = t.note(1, 10, 4);
+    await t.deliver(first);
+    await t.finish();
+    const extra = t.note(2, 10, 6);
+    await t.deliver(extra);
+    await t.voidNote(extra);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 6]);
+
+    await t.voidNote(first); // Vuelven 4: las 6 del cierre siguen afuera.
+    await t.deliver(t.note(3, 10, 10));
+    expect(t.out(SODA)).toEqual([4, 6, 4]); // Neto: 10.
+  });
+
+  it('cerrar, reembolsar 6 y anular la parcial: remitir las 4 que quedan las descuenta', async () => {
+    const t = setup();
+    const first = t.note(1, 10, 4);
+    await t.deliver(first);
+    await t.finish();
+    t.refund(6);
+    await t.voidNote(first);
+    await t.deliver(t.note(2, 10, 4));
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+  });
+
+  it('cerrar, anular la parcial y luego reembolsar 6: remitir las 4 que quedan las descuenta', async () => {
+    const t = setup();
+    const first = t.note(1, 10, 4);
+    await t.deliver(first);
+    await t.finish();
+    await t.voidNote(first);
+    expect(t.order.order_items[0].inventory_committed).toBe(true); // Por las 6 del cierre.
+    t.refund(6);
+    const second = t.note(2, 10, 4);
+    await t.deliver(second);
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+    await t.deliver(second);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+  });
+
+  it('lo mismo, pero se finaliza sin otra remisión: el cierre descuenta solo las 4', async () => {
+    const t = setup();
+    const first = t.note(1, 10, 4);
+    await t.deliver(first);
+    await t.finish();
+    await t.voidNote(first);
+    t.refund(6);
+    await t.finish();
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+  });
+
+  it('anular una remisión que no movió nada deja la marca de lo que salió al cobrar', async () => {
+    const t = setup({ inventory_committed: true });
+    t.exits.push(t.exitOf(10, 'POS Sale', SODA, -10));
+    const first = t.note(1, 10, 6);
+    await t.deliver(first);
+    await t.voidNote(first);
+    expect(t.order.order_items[0].inventory_committed).toBe(true);
+    await t.deliver(t.note(2, 10, 6));
+    expect(t.out(SODA)).toEqual([10]);
+  });
+
+  it('una salida de una remisión antigua sin vínculo cuenta como completa', async () => {
+    const t = setup({ inventory_committed: true });
+    t.exits.push(t.exitOf(10, 'Despacho remisión #90', SODA, -10));
+    await t.deliver(t.note(1, 10, 4));
+    expect(t.out(SODA)).toEqual([10]);
+  });
+
+  it('un reembolso anterior al cierre no se resta de lo que sacó el cierre', async () => {
+    const t = setup();
+    const first = t.note(1, 10, 4);
+    await t.deliver(first);
+    t.refund(2);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 4]);
+    await t.voidNote(first);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 4, 4]); // Neto: las 8 que conserva el cliente.
+  });
+
+  it('una remisión anulada sin entregar no repuso nada: no cambia lo que falta', async () => {
+    const t = setup();
+    const first = t.note(1, 10, 4);
+    await t.deliver(first);
+    await t.finish();
+    t.notes.push({ ...t.note(9, 10, 6), status: 'voided' });
+    await t.voidNote(first);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+  });
+
+  it('anular dos veces tras cerrar: la siguiente entrega descuenta la línea completa', async () => {
+    const t = setup();
+    const first = t.note(1, 10, 4);
+    await t.deliver(first);
+    await t.finish();
+    await t.voidNote(first); // +4
+    const second = t.note(2, 10, 10);
+    await t.deliver(second);
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+    await t.voidNote(second); // +10: ya no queda nada afuera.
+    await t.deliver(t.note(3, 10, 10));
+    expect(t.out(SODA)).toEqual([4, 6, 4, 10]);
   });
 });

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { FinancialSplitErrors } from 'src/common/errors/financial-split-error-codes';
 import { ErrorCodes } from 'src/common/errors/error-codes';
+import { VendixHttpException } from 'src/common/errors/vendix-http.exception';
 import {
   CANCELABLE_ORDER_STATES,
   FULFILLED_PAYMENT_CANCELABLE_STATES,
@@ -12,6 +13,7 @@ import {
   OrderCancellationSnapshot,
 } from './order-cancellation-policy.util';
 import type { KitchenMode } from '../../settings/interfaces/store-settings.interface';
+import type { DeliverDishesPolicy } from '../../settings/utils/dispatch-kitchen-policy.util';
 import { isFinancialSplitSettled } from '../shared/financial-split-policy';
 import {
   RETAINED_TOLERANCE,
@@ -1001,6 +1003,12 @@ export interface DispatchFlowSnapshot {
   isKitchenOrder?: boolean;
   /** At least one fired line has not been handed off by KDS. */
   hasPendingKitchen?: boolean;
+  /**
+   * Lo mismo, visto por «Despachar»: el despacho puede entregar platos él mismo
+   * (`kitchenDispatchBlocker`). Solo lo lee `canDispatchOrder`; sin él vale
+   * `hasPendingKitchen`.
+   */
+  hasKitchenBlockingDispatch?: boolean;
 }
 
 export interface KitchenHandoffLine {
@@ -1108,6 +1116,75 @@ export function hasKitchenLinesAwaitingHandoff(
   return kitchenHandoffBlocker(items, ctx) !== null;
 }
 
+const DELIVERED_BY_DISPATCH: Record<DeliverDishesPolicy, readonly string[]> = {
+  off: [],
+  ready: ['ready'],
+  all: ['pending', 'in_preparation', 'ready'],
+};
+
+/** ¿El despacho entrega este plato? Manda su última fila de cocina. */
+export function isDeliveredByDispatch(
+  item: KitchenHandoffLine,
+  policy: DeliverDishesPolicy,
+): boolean {
+  const status = item.kitchen_ticket_items?.[0]?.status;
+  return !item.cancelled_at && status != null && DELIVERED_BY_DISPATCH[policy].includes(status);
+}
+
+export interface KitchenDispatchBlocker extends KitchenHandoffBlocker {
+  /** Platos que frenan, para nombrarlos todos. `not_sent`: sin comanda. */
+  dishes: Array<{ order_item_id: number | null; name: string; status: string }>;
+}
+
+/**
+ * Compuerta de cocina SOLO para despachar: `kitchenHandoffBlocker` sobre lo que
+ * el despacho no entrega por su cuenta. Con `off` es idéntica a ella. Un plato
+ * que nunca se envió frena siempre: todavía no descontó sus insumos.
+ */
+export function kitchenDispatchBlocker(
+  items: ReadonlyArray<KitchenHandoffLine & { id?: number }>,
+  ctx: KitchenHandoffContext & { deliverDishes: DeliverDishesPolicy },
+): KitchenDispatchBlocker | null {
+  const held = items.filter((item) => !isDeliveredByDispatch(item, ctx.deliverDishes));
+  const blocker = kitchenHandoffBlocker(held, ctx);
+  if (!blocker) return null;
+  const dishes = held
+    .filter((item) => kitchenHandoffBlocker([item], ctx) !== null)
+    .map((item) => ({
+      order_item_id: item.id ?? null,
+      name: item.product_name || 'este producto',
+      status: item.kitchen_ticket_items?.[0]?.status ?? 'not_sent',
+    }));
+  return { ...blocker, dishes };
+}
+
+/** Error de la compuerta. Con el ajuste apagado, el mismo mensaje de siempre. */
+export function kitchenDispatchError(
+  blocker: KitchenDispatchBlocker,
+  policy: DeliverDishesPolicy,
+): VendixHttpException {
+  const names = (wanted: (status: string) => boolean) =>
+    blocker.dishes
+      .filter((dish) => wanted(dish.status))
+      .map((dish) => dish.name)
+      .join(', ');
+  const notSent = names((status) => status === 'not_sent');
+  const notReady = names((status) => status !== 'not_sent' && status !== 'cancelled');
+  const message =
+    describeKitchenHandoffBlocker(blocker) ??
+    (policy === 'off'
+      ? undefined
+      : [
+          notReady && `Falta que la cocina marque listo: ${notReady}.`,
+          notSent && `Falta enviar a cocina: ${notSent}.`,
+        ]
+          .filter(Boolean)
+          .join(' '));
+  return new VendixHttpException(ErrorCodes.ORDER_HAS_PENDING_KITCHEN_ITEMS, message, {
+    dishes: blocker.dishes,
+  });
+}
+
 function normalizedDeliveryType(order: DispatchFlowSnapshot): string {
   return order.delivery_type || 'direct_delivery';
 }
@@ -1128,7 +1205,7 @@ const DISPATCHABLE_ORDER_STATES = new Set(['pending_payment', 'processing']);
  * `processing` (standard post-payment dispatch). */
 export function canDispatchOrder(order: DispatchFlowSnapshot): OrderActionResult {
   if (!DISPATCHABLE_ORDER_STATES.has(order.state)) return { enabled: false };
-  if (order.hasPendingKitchen) return { enabled: false, reason: ErrorCodes.ORDER_HAS_PENDING_KITCHEN_ITEMS.code };
+  if (order.hasKitchenBlockingDispatch ?? order.hasPendingKitchen) return { enabled: false, reason: ErrorCodes.ORDER_HAS_PENDING_KITCHEN_ITEMS.code };
   return { enabled: canOfferDispatchFlow(order) && canGenerateRemisionFlow(order) };
 }
 
@@ -1142,7 +1219,7 @@ export function canSendFromList(
     dispatch_fulfillment?: string | null;
     order_items?: ReadonlyArray<KitchenHandoffLine> | null;
   },
-  ctx: KitchenHandoffContext,
+  ctx: KitchenHandoffContext & { deliverDishes?: DeliverDishesPolicy },
 ): boolean {
   if (order.dispatch_fulfillment === 'full') return false;
   const items = order.order_items ?? [];
@@ -1150,7 +1227,8 @@ export function canSendFromList(
     state: order.state,
     delivery_type: order.delivery_type,
     isKitchenOrder: items.some((item) => (item.kitchen_ticket_items ?? []).length > 0),
-    hasPendingKitchen: hasKitchenLinesAwaitingHandoff(items, ctx),
+    hasPendingKitchen:
+      kitchenDispatchBlocker(items, { ...ctx, deliverDishes: ctx.deliverDishes ?? 'off' }) !== null,
   }).enabled;
 }
 

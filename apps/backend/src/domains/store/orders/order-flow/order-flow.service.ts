@@ -2,6 +2,11 @@ import { COUNTER_SALE_WHERE, isCounterSale, type SaleLaneOrder } from '../shared
 import { currentCollectorUserId } from '../../sellers/payment-collector.util';
 import { chargeSavedOrderWithSeller, readSellerCodePolicy } from '../../sellers/pos-seller.util';
 import { NOT_ANNEXED_REPLACEMENT_WHERE } from '../../dispatch-notes/utils/return-replacement.util';
+import {
+  LEFT_TO_DISPATCH_LINE_SELECT,
+  LEFT_TO_DISPATCH_NOTE_SELECT,
+  linesLeftToDispatch,
+} from '../../dispatch-notes/utils/pending-order-lines.util';
 import { assertNoLiveDepositAdvance as assertNoLiveDepositAdvanceOf, hasLiveDepositAdvance, liveDepositAdvanceIds } from './utils/deposit-advance-guard.util';
 import { ORDER_ITEM_CANCELLED_EVENT, OrderItemCancelledEvent } from './order-item-cancelled.event';
 import { isDepositAdvancePayment } from '../../service-deposits/deposit-advance-payment.util';
@@ -89,6 +94,7 @@ import {
   canDirectDeliver,
   canCollectViaShip,
   hasKitchenLinesAwaitingHandoff,
+  kitchenDispatchBlocker,
   computePendingOrderFingerprint,
   describeKitchenHandoffBlocker,
   kitchenHandoffBlocker,
@@ -222,6 +228,7 @@ import { requestAutoDelivery, type AutoDeliveryTrigger } from '../../kitchen-fir
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import { DELIVERY_REOPENED_ACTION } from '../../kitchen-fire/kds-delivery.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
+import { loadDeliverDishesPolicy } from '../../settings/utils/dispatch-kitchen-policy.util';
 import {
   autoFireSourceOf,
   autoFiresSource,
@@ -753,6 +760,27 @@ export interface KitchenBridgeResult {
   transitioned: boolean;
   previousState: order_state_enum | null;
 }
+
+/** Una orden con algo despachado que todavía puede ponerse al día. */
+const AWAITING_DISPATCH_STATES: order_state_enum[] = ['processing', 'pending_payment'];
+/**
+ * Lo que ya salió de la tienda. Una remisión confirmada que espera repartidor, o
+ * en una planilla sin despachar, sigue en la tienda: la pone al día su salida.
+ */
+export const SENT_NOTE_WHERE: Prisma.dispatch_notesWhereInput = {
+  OR: [
+    { status: { in: ['delivered', 'invoiced'] } },
+    {
+      status: 'confirmed',
+      NOT: {
+        OR: [
+          { order: { dispatch_pool_at: { not: null }, claimed_by_carrier_user_id: null } },
+          { dispatch_route_stops: { some: { ...activeStopWhere(), route: { status: 'draft' } } } },
+        ],
+      },
+    },
+  ],
+};
 
 /**
  * Monotonic reconciliation ladder for `reconcileOrderFromDispatch`.
@@ -7195,6 +7223,14 @@ export class OrderFlowService {
     const hasPendingKitchen = hasKitchenLinesAwaitingHandoff(itemsWithKitchen, {
       isRestaurant: storeIsRestaurant((order as any).stores?.industries),
     });
+    // «Despachar» puede entregar platos por su cuenta; sin platos por entregar
+    // no hace falta leer el ajuste.
+    const hasKitchenBlockingDispatch =
+      hasPendingKitchen &&
+      kitchenDispatchBlocker(itemsWithKitchen, {
+        isRestaurant: storeIsRestaurant((order as any).stores?.industries),
+        deliverDishes: await loadDeliverDishesPolicy(this.prisma, order.store_id),
+      }) !== null;
     const offersDispatchFlow = requiresDispatch || isKitchenOrder;
 
     const snapshot: OrderActionSnapshot & {
@@ -7202,12 +7238,14 @@ export class OrderFlowService {
       shipping_method_id?: number | null;
       payment_form?: string | null;
       isKitchenOrder?: boolean;
+      hasKitchenBlockingDispatch?: boolean;
       hasOrderItems?: boolean;
       remaining_balance?: Prisma.Decimal | number | string | null;
     } = {
       ...order,
       refunds,
       hasPendingKitchen,
+      hasKitchenBlockingDispatch,
       isKitchenOrder,
       hasOrderItems: (order.order_items ?? []).length > 0,
       // Only the refund predicate reads it: resolved for the refundable states alone.
@@ -7683,6 +7721,9 @@ export class OrderFlowService {
         state: true,
         delivery_type: true,
         order_number: true,
+        store_id: true,
+        // En la misma consulta: dice si hay despachos con los que ponerse al día.
+        _count: { select: { dispatch_notes: { where: SENT_NOTE_WHERE } } },
       },
     });
     if (!order) {
@@ -7773,12 +7814,45 @@ export class OrderFlowService {
     autoDelivery?: AutoDeliveryTrigger,
   ): Promise<void> {
     try {
-      await (autoDelivery
+      const { order, transitioned } = await (autoDelivery
         ? this.syncOrderDeliveryFromItems(orderId, direction, {}, autoDelivery)
         : this.syncOrderDeliveryFromItems(orderId, direction));
+      // Misma regla que `reconcileIfNothingLeftToDispatch`, con lo ya leído: la
+      // mayoría de las ventas no lleva remisión y no paga otra consulta.
+      if (
+        direction === 'advance' &&
+        !transitioned &&
+        AWAITING_DISPATCH_STATES.includes(order?.state) &&
+        order._count?.dispatch_notes > 0
+      ) {
+        await this.reconcileOrderFromDispatch(orderId, order.store_id);
+      }
     } catch (error) {
       this.logger.warn(
         `Delivery sync (${direction}) failed for order #${orderId}: ${(error as Error).message}`,
+      );
+    }
+  }
+
+  /**
+   * La orden espera a que salga todo lo suyo. Si lo que faltaba se canceló, se
+   * reembolsó o se entregó a mano, ninguna otra remisión la moverá: se pone al
+   * día aquí. Va después de guardar y nunca falla la acción que la llama.
+   */
+  async reconcileIfNothingLeftToDispatch(orderId: number): Promise<void> {
+    try {
+      const order = await this.prisma.orders.findFirst({
+        where: {
+          id: orderId,
+          state: { in: AWAITING_DISPATCH_STATES },
+          dispatch_notes: { some: SENT_NOTE_WHERE },
+        },
+        select: { store_id: true },
+      });
+      if (order?.store_id) await this.reconcileOrderFromDispatch(orderId, order.store_id);
+    } catch (error) {
+      this.logger.warn(
+        `Dispatch reconcile failed for order #${orderId}: ${(error as Error).message}`,
       );
     }
   }
@@ -11478,6 +11552,8 @@ export class OrderFlowService {
       requestKitchenPrint(this.eventEmitter, { store_id: order.store_id, order_id: orderId });
     }
     if (closesSale) await this.closeMarkedSale(orderId);
+    // A domicilio, lo «entregado» en cocina podía ser lo único que faltaba por salir.
+    await this.reconcileIfNothingLeftToDispatch(orderId);
 
     return {
       ...(await this.getOrder(orderId)),
@@ -12090,6 +12166,9 @@ export class OrderFlowService {
    *   - Cap when an OPEN route (draft/dispatched/in_transit) still holds any of
    *     the notes: `on_close` → cap at `shipped`; `live` → cap at `delivered`.
    *     No open route → no cap.
+   *   - Cap at `processing` while units are left to dispatch and the order is
+   *     not `shipped` yet ({@link linesLeftToDispatch}): a partial remisión
+   *     never ships or closes the order.
    *
    * Best-effort: any failure is logged and swallowed (never rethrown), mirroring
    * the dispatch-route COD listener — a reconciliation glitch must not break the
@@ -12108,7 +12187,8 @@ export class OrderFlowService {
           delivery_type: true,
           remaining_balance: true,
           order_items: {
-            select: { cancelled_at: true, quantity: true, refunded_qty: true },
+            select: LEFT_TO_DISPATCH_LINE_SELECT,
+            orderBy: { id: 'asc' },
           },
         },
       });
@@ -12149,7 +12229,7 @@ export class OrderFlowService {
           status: { not: 'voided' },
           ...NOT_ANNEXED_REPLACEMENT_WHERE,
         },
-        select: { id: true, status: true },
+        select: LEFT_TO_DISPATCH_NOTE_SELECT,
       });
       if (notes.length === 0) {
         // Cero remisiones activas que respalden la orden. Si está en un peldaño
@@ -12230,6 +12310,19 @@ export class OrderFlowService {
             ? RECONCILE_LADDER.indexOf('delivered')
             : RECONCILE_LADDER.indexOf('shipped');
         cappedRank = Math.min(cappedRank, capRank);
+      }
+
+      // Un despacho parcial no envía la orden: con unidades por remitir sigue en
+      // preparación y admite otra remisión. La que ya se marcó enviada no se
+      // frena, porque desde ahí ya no se le puede crear una.
+      if (
+        currentRank < RECONCILE_LADDER.indexOf('shipped') &&
+        linesLeftToDispatch(order.order_items, notes, order.delivery_type)
+          .length > 0
+      ) {
+        cappedRank = balanceZero
+          ? RECONCILE_LADDER.indexOf('processing')
+          : currentRank;
       }
 
       const finalRank = Math.max(currentRank, cappedRank);

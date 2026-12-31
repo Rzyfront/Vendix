@@ -1,3 +1,4 @@
+import { LEFT_TO_DISPATCH_NOTE_SELECT } from '../../dispatch-notes/utils/pending-order-lines.util';
 import { AUTO_DELIVERY_EVENT } from '../../kitchen-fire/auto-delivery.util';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
@@ -1899,13 +1900,14 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
   const STORE_ID = 10;
   const ORDER_ID = 55;
 
-  type Note = { id: number; status: string };
+  type Note = { id: number; status: string; dispatch_note_items?: unknown[] };
 
   const buildService = (opts: {
     order: {
       state: string;
       delivery_type: string;
       remaining_balance: number;
+      order_items?: unknown[];
     } | null;
     notes?: Note[];
     openRouteStop?: { id: number } | null;
@@ -2002,7 +2004,123 @@ describe('OrderFlowService.reconcileOrderFromDispatch — tabla de derivación',
           },
         ],
       },
-      select: { id: true, status: true },
+      select: LEFT_TO_DISPATCH_NOTE_SELECT,
+    });
+  });
+
+  // Despacho rápido: la gaseosa sale y el plato sigue en cocina.
+  describe('con unidades por remitir', () => {
+    const SODA = 11;
+    const DISH = 12;
+    const line = (id: number, over: object = {}) => ({
+      id,
+      product_id: id * 10,
+      product_variant_id: null,
+      quantity: 1,
+      refunded_qty: null,
+      cancelled_at: null,
+      delivered_at: null,
+      ...over,
+    });
+    const noteWith = (id: number, status: string, item: number, over: object = {}) => ({
+      id,
+      status,
+      dispatch_note_items: [
+        {
+          sales_order_item_id: item,
+          product_id: item * 10,
+          product_variant_id: null,
+          dispatched_quantity: 1,
+          ...over,
+        },
+      ],
+    });
+    const run = async (
+      notes: Note[],
+      order_items: unknown[] = [line(SODA), line(DISH)],
+      order: object = {},
+    ) => {
+      const { service, updateSpy } = buildService({
+        order: {
+          state: 'processing',
+          delivery_type: 'home_delivery',
+          remaining_balance: 0,
+          order_items,
+          ...order,
+        },
+        notes,
+      });
+      await service.reconcileOrderFromDispatch(ORDER_ID, STORE_ID);
+      return targets(updateSpy);
+    };
+
+    it('la planilla sale solo con la gaseosa: la orden no queda enviada', async () => {
+      expect(await run([noteWith(1, 'confirmed', SODA)])).toEqual([]);
+    });
+
+    it('la gaseosa ya se entregó: la orden no queda entregada ni finalizada', async () => {
+      expect(await run([noteWith(1, 'delivered', SODA)])).toEqual([]);
+    });
+
+    it('el plato solo está en un borrador: tampoco avanza', async () => {
+      expect(await run([noteWith(1, 'delivered', SODA), noteWith(2, 'draft', DISH)])).toEqual([]);
+    });
+
+    it('contra entrega ya cobrada: pasa a preparación y espera el plato', async () => {
+      expect(
+        await run([noteWith(1, 'delivered', SODA)], undefined, { state: 'pending_payment' }),
+      ).toEqual(['processing']);
+    });
+
+    it('al entregar el resto se finaliza', async () => {
+      expect(
+        await run([noteWith(1, 'delivered', SODA), noteWith(2, 'delivered', DISH)]),
+      ).toEqual(['shipped', 'delivered', 'finished']);
+    });
+
+    it('si el plato se cancela o se devuelve, lo entregado cierra la orden', async () => {
+      const full = ['shipped', 'delivered', 'finished'];
+      const soda = [noteWith(1, 'delivered', SODA)];
+      expect(await run(soda, [line(SODA), line(DISH, { cancelled_at: new Date() })])).toEqual(full);
+      expect(await run(soda, [line(SODA), line(DISH, { refunded_qty: 1 })])).toEqual(full);
+    });
+
+    it('a domicilio, un plato entregado en cocina pero sin remisión sigue faltando', async () => {
+      const items = [line(SODA), line(DISH, { delivered_at: new Date() })];
+      const soda = [noteWith(1, 'delivered', SODA)];
+      expect(await run(soda, items)).toEqual([]);
+      // Fuera de domicilio, entregado a mano es entregado al cliente.
+      expect(await run(soda, items, { delivery_type: 'other' })).toEqual([
+        'shipped', 'delivered', 'finished',
+      ]);
+    });
+
+    it('una remisión antigua sin vínculo cuenta por producto', async () => {
+      expect(
+        await run([noteWith(1, 'delivered', SODA, { sales_order_item_id: null })], [line(SODA)]),
+      ).toEqual(['shipped', 'delivered', 'finished']);
+      // Un renglón repetido no se cubre dos veces con la misma unidad.
+      expect(
+        await run(
+          [noteWith(1, 'delivered', SODA, { sales_order_item_id: null })],
+          [line(SODA), line(DISH, { product_id: SODA * 10 })],
+        ),
+      ).toEqual([]);
+    });
+
+    it('0,3 kg en remisiones de 0,1 y 0,2: el residuo decimal no frena la orden', async () => {
+      const part = (id: number, dispatched_quantity: number) =>
+        noteWith(id, 'delivered', SODA, { dispatched_quantity });
+      expect(await run([part(1, 0.1)], [line(SODA, { quantity: 0.3 })])).toEqual([]);
+      expect(
+        await run([part(1, 0.1), part(2, 0.2)], [line(SODA, { quantity: 0.3 })]),
+      ).toEqual(['shipped', 'delivered', 'finished']);
+    });
+
+    it('la orden que ya estaba enviada sigue su curso: ya no admite otra remisión', async () => {
+      expect(
+        await run([noteWith(1, 'delivered', SODA)], undefined, { state: 'shipped' }),
+      ).toEqual(['delivered', 'finished']);
     });
   });
 

@@ -228,7 +228,7 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
           .filter(([name]) => name === 'order_item.accounting.restocked')
           .map(([, event]) => event);
     };
-    return { service, cancel, line, header, payments, tx, stock, history, money, kds, soldAtCost };
+    return { service, cancel, line, other, header, payments, tx, stock, history, money, kds, soldAtCost };
   };
 
   const advance = { id: 1, state: 'succeeded', amount: 50000, transaction_id: 'SVC-9-ADVANCE-1' };
@@ -240,6 +240,37 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
     expect(ctx.header).toMatchObject({ grand_total: 60000, remaining: 10000 });
     expect(ctx.stock.updateStock).toHaveBeenCalledTimes(1);
     expect(ctx.money.refund).not.toHaveBeenCalled();
+  });
+
+  it('domicilio: cancelar lo único que faltaba por salir pone la orden al día con su remisión', async () => {
+    const ctx = build({ payments: [{ id: 1, state: 'succeeded', amount: 50000 }] });
+    Object.assign(ctx.other, { id: 201, product_id: 12, product_variant_id: null, delivered_at: new Date() });
+    const read = ctx.tx.orders.findFirst.getMockImplementation()!;
+    ctx.tx.orders.findFirst.mockImplementation(async () => ({
+      ...(await read()), delivery_type: 'home_delivery', order_items: [ctx.line, ctx.other],
+    }) as any);
+    // Solo salió el otro producto; el plato quedó «entregado» en cocina.
+    Object.assign(ctx.service['prisma'], {
+      dispatch_notes: {
+        findMany: jest.fn().mockResolvedValue([{
+          id: 1, status: 'delivered', direction: 'outbound',
+          dispatch_note_items: [
+            { sales_order_item_id: 201, product_id: 12, product_variant_id: null, dispatched_quantity: 1 },
+          ],
+        }]),
+      },
+      dispatch_route_stops: { findFirst: jest.fn().mockResolvedValue(null) },
+    });
+    const move = jest.spyOn(ctx.service as any, 'updateOrderState').mockResolvedValue(undefined);
+    jest.spyOn(ctx.service as any, 'emitDeliveredOrderInvoiceIfReady').mockResolvedValue(undefined);
+
+    await ctx.service.reconcileIfNothingLeftToDispatch(ORDER);
+    expect(move).not.toHaveBeenCalled();
+
+    await ctx.cancel();
+    expect(ctx.line.cancelled_at).toBeInstanceOf(Date);
+    // Quedan 10.000 por cobrar: llega a entregada, no a finalizada.
+    expect(move.mock.calls.map((call) => call[1])).toEqual(['shipped', 'delivered']);
   });
 
   it('la cuenta abierta de un huésped de hotel no se cancela desde aquí: ni reembolso ni cambio de total', async () => {

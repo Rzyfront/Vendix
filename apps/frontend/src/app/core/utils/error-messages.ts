@@ -994,6 +994,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esta orden no admite remisión en su estado actual. Revísala antes de despacharla.',
   DSP_ORDER_CONCURRENT_001:
     'Otra persona acaba de despachar esta orden. Revisa su remisión antes de volver a enviarla.',
+  DSP_COURIER_FIND_001: 'Ese nombre ya no está en la lista. Actualiza la pantalla.',
+  DSP_COURIER_DUP_001: 'Ese nombre ya está guardado.',
+  DSP_COURIER_NAME_001: 'Escribe un nombre con letras o números.',
+  DSP_COURIER_MERGE_001: 'Elige otro nombre para unirlo.',
 
   // ICA Municipal Tax
   ICA_RATE_NOT_FOUND: 'No se encontró tarifa ICA para el municipio.',

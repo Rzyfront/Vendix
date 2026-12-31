@@ -5,6 +5,7 @@ import { of } from 'rxjs';
 import { ToastService } from '../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { DispatchTicketPrintService } from '../../dispatch-ticket/services/dispatch-ticket-print.service';
 import { DispatchNotesService } from '../services/dispatch-notes.service';
 import { DispatchNotePrintService } from '../services/dispatch-note-print.service';
 import { DispatchNote } from '../interfaces/dispatch-note.interface';
@@ -40,9 +41,11 @@ describe('DispatchNotesBulkPageComponent entrega (QUI-1023)', () => {
     },
   ] as DispatchNote[];
   let service: jasmine.SpyObj<DispatchNotesService>;
+  let ticketPrint: jasmine.SpyObj<DispatchTicketPrintService>;
 
   beforeEach(() => {
     service = jasmine.createSpyObj<DispatchNotesService>('DispatchNotesService', [
+      'confirm',
       'deliver',
       'getDispatchNotes',
       'invalidateCache',
@@ -52,6 +55,7 @@ describe('DispatchNotesBulkPageComponent entrega (QUI-1023)', () => {
       of({ data: notes, pagination: { total: 3 } } as any),
     );
 
+    ticketPrint = jasmine.createSpyObj('DispatchTicketPrintService', ['printOnConfirm']);
     TestBed.configureTestingModule({
       imports: [DispatchNotesBulkPageComponent],
       providers: [
@@ -60,6 +64,7 @@ describe('DispatchNotesBulkPageComponent entrega (QUI-1023)', () => {
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
         { provide: CurrencyFormatService, useValue: { format: () => '$0' } },
         { provide: DispatchNotePrintService, useValue: {} },
+        { provide: DispatchTicketPrintService, useValue: ticketPrint },
         { provide: Router, useValue: { navigate: () => Promise.resolve(true) } },
         { provide: AuthFacade, useValue: { hasPermission: () => true } },
       ],
@@ -86,6 +91,18 @@ describe('DispatchNotesBulkPageComponent entrega (QUI-1023)', () => {
       [1, { courier_name: 'Juan Pérez' }],
       [2, { courier_name: 'Juan Pérez' }],
     ]);
+  });
+
+  it('confirmar en lote imprime el tiquete de cada remisión confirmada', async () => {
+    const drafts = notes.slice(0, 2).map((n) => ({ ...n, status: 'draft' }) as DispatchNote);
+    service.getDispatchNotes.and.returnValue(of({ data: drafts, pagination: { total: 2 } } as any));
+    service.confirm.and.callFake((id: number) => of(notes.find((n) => n.id === id)!));
+    const page = pageWithSelection();
+    page.openAction('confirm');
+
+    await page.runAction();
+
+    expect(ticketPrint.printOnConfirm.calls.allArgs()).toEqual([[notes[0]], [notes[1]]]);
   });
 
   it('sin nombre entrega igual que antes (sin cuerpo)', async () => {

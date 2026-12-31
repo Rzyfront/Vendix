@@ -211,6 +211,7 @@ describe('OrdersBulkEditService', () => {
 
       expect(t.notes.createFromOrdersBatch).toHaveBeenCalledTimes(1);
       expect(t.notes.createFromOrdersBatch.mock.calls[0][0].orders).toEqual([1]);
+      expect((t.notes.createFromOrdersBatch.mock.calls[0] as unknown[])[1]).toEqual({ awaiting_carrier: true });
       expect(t.routes.create).toHaveBeenCalledTimes(1);
       const [route] = t.routes.create.mock.calls[0];
       expect(route.driver_user_id).toBe(9);
@@ -437,6 +438,66 @@ describe('OrdersBulkEditService', () => {
       expect(result.successful).toBe(250);
     });
 
+    it('un borrador con un plato sin terminar no frena la ruta de las demás', async () => {
+      const t = build([
+        order(1),
+        order(2, { dispatch_notes: [looseNote(20)] }),
+        order(3),
+      ]);
+      t.routes.create.mockRejectedValueOnce(
+        new VendixHttpException(
+          ErrorCodes.ORDER_HAS_PENDING_KITCHEN_ITEMS,
+          'Falta que la cocina marque listo: Sopa.',
+          { dishes: [{ order_item_id: 77, name: 'Sopa', status: 'pending' }] },
+        ),
+      );
+      t.prisma.order_items = {
+        findMany: jest.fn().mockResolvedValue([{ order_id: 2 }]),
+      };
+      const result = await t.service.apply(dto([1, 2, 3]));
+
+      expect(t.routes.create).toHaveBeenCalledTimes(2);
+      expect(
+        t.routes.create.mock.calls[1][0].stops.map((stop: any) => [
+          stop.dispatch_note_id,
+          stop.stop_sequence,
+        ]),
+      ).toEqual([
+        [1001, 1],
+        [1003, 2],
+      ]);
+      expect(result).toMatchObject({ successful: 2, failed: 1 });
+      expect(result.results.find((row) => row.id === 2)).toMatchObject({
+        status: 'error',
+        code: 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
+        message: 'Falta que la cocina marque listo: Sopa.',
+      });
+      expect(t.prisma.orders.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ id: { in: [1, 3] } }),
+        }),
+      );
+    });
+
+    it('si la cocina frena todas, cada una lo dice y no hay ruta', async () => {
+      const t = build([order(1)]);
+      t.routes.create.mockRejectedValue(
+        new VendixHttpException(
+          ErrorCodes.ORDER_HAS_PENDING_KITCHEN_ITEMS,
+          'Falta que la cocina marque listo: Sopa.',
+          { dishes: [{ order_item_id: 77, name: 'Sopa', status: 'pending' }] },
+        ),
+      );
+      t.prisma.order_items = {
+        findMany: jest.fn().mockResolvedValue([{ order_id: 1 }]),
+      };
+      const result = await t.service.apply(dto([1]));
+      expect(t.routes.create).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ successful: 0, failed: 1 });
+      expect(result.results).toHaveLength(1);
+      expect(t.prisma.orders.updateMany).not.toHaveBeenCalled();
+    });
+
     it('si la ruta falla lo dice por orden, sin darlas por hechas', async () => {
       const t = build([order(1)]);
       t.routes.create.mockRejectedValue(new Error('sin número'));
@@ -553,9 +614,17 @@ describe('OrdersBulkEditService', () => {
 });
 
 describe('compareNotesWithOrder: lo que falta y lo que sobra', () => {
+  it('lo reembolsado no queda pendiente', () => {
+    const line = {
+      id: 1, product_id: 5, product_variant_id: null, quantity: 10, refunded_qty: 2, cancelled_at: null,
+    };
+    expect(compareNotesWithOrder([line], []).pending).toMatchObject([{ id: 1, pending: 8 }]);
+  });
+
   const line = (id: number, quantity: number, extra: object = {}) => ({
     id,
     quantity,
+    refunded_qty: 0,
     cancelled_at: null,
     product_id: 100 + id,
     product_variant_id: null,

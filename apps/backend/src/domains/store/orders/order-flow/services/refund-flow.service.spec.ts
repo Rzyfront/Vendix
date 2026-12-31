@@ -1194,6 +1194,11 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         expect.objectContaining({ product_id: 77, quantity_change: 1, movement_type: 'return' }),
         expect.anything(),
       );
+      // Este aviso es el que pone la orden al día con sus remisiones.
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'refund.completed',
+        expect.objectContaining({ order_id: 8101, store_id: 10 }),
+      );
     });
 
     it('una orden finalizada se reembolsa como hoy (sin cancelar líneas)', async () => {

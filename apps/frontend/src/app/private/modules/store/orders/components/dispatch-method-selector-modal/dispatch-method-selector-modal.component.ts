@@ -53,7 +53,7 @@ export type DispatchMethod = 'with-note' | 'direct' | 'to-dispatch';
             <div class="font-semibold">Crear remisión con ruta de despacho</div>
             <div class="text-sm text-text-secondary">
               Genera una remisión (documento de despacho) y, opcionalmente,
-              asígnala a una ruta. La orden se marca como enviada.
+              asígnala a una ruta. Al confirmarla, la orden queda enviada.
             </div>
           </div>
         </button>

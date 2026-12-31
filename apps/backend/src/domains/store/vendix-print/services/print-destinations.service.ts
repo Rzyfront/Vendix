@@ -28,6 +28,7 @@ import {
 } from '../../kitchen-fire/kitchen-auto-fire.util';
 import { loadAutoDeliveryStore } from '../../kitchen-fire/auto-delivery.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
+import { parseDispatchTicketDocumentId } from '../../print-formats/lib/dispatch-ticket-document.util';
 import {
   ALL_ROUTE_FORMATS,
   BROWSER_AGENT,
@@ -636,8 +637,13 @@ export class PrintDestinationsService {
     general: GeneralPrintAgent[],
     user_id: number | null,
   ): Promise<PrintDestination> {
-    const id = Number(request.document_id);
-    if (!isDbId(id)) throw notFound();
+    // El tiquete de una remisión (`<orden>:note:<remisión>`) sale como el de su orden.
+    const dispatched =
+      request.format_type === 'dispatch_ticket'
+        ? parseDispatchTicketDocumentId(request.document_id)
+        : null;
+    const id = dispatched?.orderId ?? Number(request.document_id);
+    if (!isDbId(id) || (dispatched && !isDbId(dispatched.noteId))) throw notFound();
 
     let orderId: number | null = null;
     let registerId: number | null = null;

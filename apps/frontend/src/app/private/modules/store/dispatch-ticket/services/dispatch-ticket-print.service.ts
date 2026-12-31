@@ -1,5 +1,5 @@
 import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
-import { Injectable, inject } from '@angular/core';
+import { Injectable, Injector, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import Decimal from 'decimal.js';
 import {
@@ -9,7 +9,19 @@ import {
 } from '../../../../../shared/services/print/document-print.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { PrintGatewayClientService } from '../../../../../shared/services/print/print-gateway-client.service';
-import { shouldAutoPrintDispatchTicket } from '../../../../../shared/services/print/dispatch-ticket-autoprint';
+import {
+  dispatchTicketSettings,
+  isShippingOrder,
+  printsTicketOnDispatch,
+  printsTicketOnSale,
+  shouldAutoPrintDispatchTicket,
+  type DispatchTicketSettings,
+} from '../../../../../shared/services/print/dispatch-ticket-autoprint';
+import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
+import type { DispatchNote } from '../../dispatch-notes/interfaces/dispatch-note.interface';
+import type { Order } from '../../orders/interfaces/order.interface';
+import { StoreOrdersService } from '../../orders/services/store-orders.service';
+import { orderDispatchTicketData } from '../utils/dispatch-ticket-data.util';
 import { DispatchTicketData } from '../models/dispatch-ticket-data.model';
 import type { StorePrintFormatDetail } from '../../../../../core/models/print-formats.model';
 
@@ -29,6 +41,39 @@ export interface PosDispatchPrintContext {
   };
 }
 
+/** Un despacho ya hecho, para su tiquete. */
+export interface DispatchedTicket {
+  orderId: number | string;
+  noteId: number;
+  courierName?: string | null;
+  order: Order | (() => Promise<Order>);
+}
+
+/** Remisión de una orden recién confirmada en el servidor. */
+export interface ConfirmedDispatchNote {
+  id: number;
+  order_id: number;
+}
+
+interface HeldSaleTicket {
+  data: DispatchTicketData;
+  context: PosDispatchPrintContext;
+  pickup: boolean;
+  /** El ticket ya salió; el tiquete espera la factura pedida a mano. */
+  awaitingInvoice?: boolean;
+  timer: ReturnType<typeof setTimeout>;
+  /** El tiquete de la venta ya salió o se descartó. */
+  resolve: () => void;
+}
+
+/** Más que la espera de la DIAN (10 s) y la de la impresora (30 s) juntas. */
+const HOLD_LIMIT_MS = 60_000;
+
+/** Órdenes y remisiones cuyo tiquete de despacho ya salió en este equipo; sobrevive a recargar. */
+const DISPATCH_PRINTED_KEY = 'vendix_dispatch_ticket_printed';
+const DISPATCH_PRINTED_LIMIT = 400;
+const printedNoteKey = (noteId: number): string => `note:${noteId}`;
+
 /**
  * Servicio canónico para imprimir el tiquete de despacho (dispatch_ticket).
  *
@@ -37,8 +82,8 @@ export interface PosDispatchPrintContext {
  * transparente al emisor local) y, si el gateway falla, renderiza un cuerpo
  * legacy a partir de `DispatchTicketData`.
  *
- * Los dos disparadores (POS auto en `pos-order-confirmation maybeAutoPrint/printReceipt`,
- * botón manual en `order-details-page`) consumen este mismo método para no
+ * Los disparadores (venta del POS con `holdForSale`/`releaseSale`, despacho con
+ * `printOnDispatch`, botón manual en `order-details-page`) consumen este mismo método para no
  * divergir — un cambio de formato o de copy applies uniform.
  *
  * QUI-731 (D.2): la cola FIFO (concurrencia 1) vive AQUÍ, no en
@@ -59,6 +104,8 @@ export class DispatchTicketPrintService {
   private readonly documentPrint = inject(DocumentPrintService);
   private readonly toast = inject(ToastService);
   private readonly printGateway = inject(PrintGatewayClientService);
+  private readonly settings = inject(StoreSettingsFacade);
+  private readonly injector = inject(Injector);
 
   /**
    * Cola FIFO (concurrencia 1) para los tiquetes de despacho.
@@ -72,37 +119,323 @@ export class DispatchTicketPrintService {
   private printChain: Promise<void> = Promise.resolve();
 
   /**
-   * Deduplicación de impresiones automáticas (QUI-764).
-   *
-   * El tiquete de despacho puede dispararse desde dos cadenas distintas
-   * para la misma orden (POS):
-   *   1. `pos-order-confirmation.maybeAutoPrint` → al abrir el modal de
-   *      confirmación, encadena `printDispatchTicket('automatic')`.
-   *   2. `pos.component.printDispatchTicketIfNeededForOrder` → en los hooks
-   *      `onPaymentCompleted` y `onShippingCompleted`, encadena la cadena
-   *      defense-in-depth (también `'automatic'`).
-   *
-   * Cuando `pos.auto_print_receipt` está ON y el admin activa además
-   * `print_dispatch_ticket_on_counter`, AMBAS cadenas pasan el predicado
-   * y emiten impresión → tiquete duplicado en la misma venta.
-   *
-   * Esta deduplicación vive en el servicio (singleton) para que ambas
-   * cadenas compartan el mismo registro sin acoplamiento de componentes.
-   * Se aplica SOLO a `trigger === 'automatic'`; el reprint manual (botón
-   * "Imprimir") sigue siendo siempre permitido.
-   *
-   * Ventana: 30 segundos. Es holgada para cubrir el ciclo
-   * `onPaymentCompleted → modal abre → maybeAutoPrint` sin afectar
-   * reimpresiones legítimas separadas por más tiempo.
+   * Deduplicación de impresiones automáticas (QUI-764): el mismo hecho (la venta de
+   * una orden) no saca dos tiquetes en 30 s. El despacho lleva su propia clave, así
+   * «Ambos» saca los dos. Reimprimir a mano siempre se puede.
    */
   private static readonly AUTO_DEDUP_WINDOW_MS = 30_000;
   private recentAutoPrints = new Map<string | number, number>();
+
+  // ─── Venta del POS: un solo camino, siempre detrás del ticket o la factura ───
+
+  private readonly heldSales = new Map<string, HeldSaleTicket>();
+  /** Ventas con su tiquete en espera o imprimiéndose: el del despacho va después. */
+  private readonly pendingSales = new Map<string, Promise<void>>();
+  /** Ventas cuyo tiquete ya salió solo: «Imprimir» no lo repite. */
+  private readonly printedSales = new Set<string>();
+  /** Remisiones que ya imprimieron su tiquete de despacho. */
+  private readonly dispatchedNotes = new Set<number>();
+
+  /**
+   * Reserva el tiquete de una venta. Lo libera la confirmación cuando termina el
+   * ticket o la factura (`releaseSale`); si nadie lo hace, sale solo.
+   */
+  holdForSale(
+    data: DispatchTicketData,
+    context: PosDispatchPrintContext,
+    { pickup = false }: { pickup?: boolean } = {},
+  ): void {
+    const key = String(data.orderId);
+    const previous = this.heldSales.get(key);
+    if (previous) clearTimeout(previous.timer);
+    let resolve = previous?.resolve ?? (() => undefined);
+    if (!previous) this.pendingSales.set(key, new Promise<void>((r) => (resolve = r)));
+    this.heldSales.set(key, {
+      data,
+      context,
+      pickup,
+      resolve,
+      timer: setTimeout(() => void this.releaseSale(key), HOLD_LIMIT_MS),
+    });
+  }
+
+  hasHeldSale(orderId: number | string | null | undefined): boolean {
+    return orderId != null && this.heldSales.has(String(orderId));
+  }
+
+  /** Salió el ticket, pero falta la factura: la reserva sigue, con su mismo tope. */
+  deferUntilInvoice(orderId: number | string | null | undefined): void {
+    const held = this.heldSales.get(String(orderId));
+    if (held) held.awaitingInvoice = true;
+  }
+
+  awaitsInvoice(orderId: number | string | null | undefined): boolean {
+    return !!this.heldSales.get(String(orderId))?.awaitingInvoice;
+  }
+
+  /**
+   * Imprime el tiquete reservado, si lo hay. `afterReceipt`: salió el ticket de la
+   * venta; una recogida solo lleva tiquete en ese caso, como siempre. Nunca lanza.
+   */
+  async releaseSale(
+    orderId: number | string | null | undefined,
+    { afterReceipt = false }: { afterReceipt?: boolean } = {},
+  ): Promise<void> {
+    const key = String(orderId);
+    const held = this.heldSales.get(key);
+    if (!held) return;
+    this.heldSales.delete(key);
+    clearTimeout(held.timer);
+    const context =
+      held.pickup && (afterReceipt || held.awaitingInvoice)
+        ? { ...held.context, order: { ...held.context.order, isShippingSale: true } }
+        : held.context;
+    try {
+      const result = await this.printFromPos(held.data, context);
+      if ((result?.copies ?? 0) > 0) this.printedSales.add(key);
+    } catch (err) {
+      this.offerReprint(err, held.data);
+    } finally {
+      if (!this.heldSales.has(key)) this.pendingSales.delete(key);
+      held.resolve();
+    }
+  }
+
+  /**
+   * El tiquete que acompaña a «Imprimir» en la confirmación. No sale si ya salió
+   * solo ni en un envío cuya tienda eligió cuándo imprimirlo.
+   */
+  async printAfterManualReceipt(
+    data: DispatchTicketData,
+    { order, counterEnabled }: Pick<PosDispatchPrintContext, 'order' | 'counterEnabled'>,
+  ): Promise<void> {
+    if (this.printedSales.has(String(data.orderId))) return;
+    if (isShippingOrder(order) && printsTicketOnSale(this.policy()) !== null) return;
+    if (
+      !shouldAutoPrintDispatchTicket('explicit', {
+        printDispatchTicketEnabled: true,
+        counterEnabled,
+        deliveryType: order.delivery_type,
+        isShippingSale: order.isShippingSale,
+      })
+    ) {
+      return;
+    }
+    try {
+      await this.printDispatchTicket(data, 'explicit');
+    } catch (err) {
+      this.offerReprint(err, data);
+    }
+  }
+
+  // ─── Despacho: una vez por remisión, con el nombre del domiciliario ──────────
+
+  private policy(): DispatchTicketSettings {
+    return dispatchTicketSettings(this.settings.settings());
+  }
+
+  /** Esta orden imprime su tiquete al despachar. */
+  printsOnDispatch(order: PosDispatchPrintContext['order'] | null | undefined): boolean {
+    return isShippingOrder(order) && printsTicketOnDispatch(this.policy());
+  }
+
+  /** Apagado en Formatos de impresión, según la última consulta. */
+  private readonly formatOff = signal(false);
+
+  /** Al abrir una ventana que anuncia el tiquete: consulta si el formato está activo. */
+  async checkFormat(): Promise<void> {
+    this.formatOff.set((await this.formatIsActive()) === false);
+  }
+
+  /** Para avisarlo antes de despachar: con el formato apagado no saldrá. */
+  announcesOnDispatch(order: PosDispatchPrintContext['order'] | null | undefined): boolean {
+    return this.printsOnDispatch(order) && !this.formatOff();
+  }
+
+  /** El tiquete de esta venta ya salió solo en este equipo. */
+  saleTicketPrinted(orderId: number | string): boolean {
+    return this.printedSales.has(String(orderId));
+  }
+
+  /**
+   * El tiquete del despacho ya salió en este equipo. Con `noteId`, el de esa
+   * remisión (reintento); sin él, alguno de la orden: finalizar no lo repite.
+   */
+  dispatchTicketPrinted(orderId: number | string, noteId?: number): boolean {
+    return this.printedOnDispatch().includes(
+      noteId == null ? String(orderId) : printedNoteKey(noteId),
+    );
+  }
+
+  private printedOnDispatch(): string[] {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(DISPATCH_PRINTED_KEY) ?? '[]');
+      return Array.isArray(saved) ? saved.map(String) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private rememberDispatchPrint(
+    orderId: number | string,
+    result: PrintResult | null,
+    noteId?: number,
+  ): void {
+    if ((result?.copies ?? 0) === 0) return;
+    const keys = [String(orderId), ...(noteId == null ? [] : [printedNoteKey(noteId)])];
+    const printed = [...this.printedOnDispatch().filter((id) => !keys.includes(id)), ...keys];
+    try {
+      localStorage.setItem(
+        DISPATCH_PRINTED_KEY,
+        JSON.stringify(printed.slice(-DISPATCH_PRINTED_LIMIT)),
+      );
+    } catch {
+      // Sin almacenamiento, finalizar puede repetir el tiquete: mejor que perderlo.
+    }
+  }
+
+  /** Lo que la tienda decidió para la venta de esta orden; `null` = como siempre. */
+  saleDecision(order: PosDispatchPrintContext['order']): boolean | null {
+    return isShippingOrder(order) ? printsTicketOnSale(this.policy()) : null;
+  }
+
+  /**
+   * El despacho ya quedó hecho: imprime su tiquete si la tienda lo pide. Un fallo
+   * ofrece reimprimir y nunca lanza. `order` puede cargarse aquí, solo si hace falta.
+   */
+  async printOnDispatch({ orderId, noteId, courierName, order }: DispatchedTicket): Promise<void> {
+    if (!printsTicketOnDispatch(this.policy()) || this.dispatchedNotes.has(noteId)) return;
+    this.dispatchedNotes.add(noteId);
+    // El de la venta va primero, si todavía espera al ticket o a la factura.
+    await this.pendingSales.get(String(orderId));
+
+    const print = async (trigger: PrintTrigger): Promise<void> => {
+      try {
+        const loaded = typeof order === 'function' ? await order() : order;
+        if (!isShippingOrder(loaded)) return;
+        // También al «Reimprimir»: el formato apagado es el único caso sin aviso.
+        if ((await this.formatIsActive()) === false) return;
+        const result = await this.printDispatchTicket(
+          orderDispatchTicketData(loaded, { courierName: courierName?.trim() || undefined }),
+          trigger,
+          { decided: true, occasion: `dispatch:${noteId}`, noteId },
+        );
+        if (!result) throw new Error('El tiquete no salió');
+        this.rememberDispatchPrint(orderId, result, noteId);
+        this.announcePrinted(result);
+      } catch (err) {
+        this.offerReprint(err, () => print('explicit'));
+      }
+    };
+    await print('automatic');
+  }
+
+  /**
+   * Se confirmó una remisión: sale su tiquete, igual que al despachar. Las
+   * entradas, los traslados y las reposiciones anexas no llevan.
+   */
+  async printOnConfirm(note: DispatchNote): Promise<void> {
+    const annexed = note.reason === 'replacement_shipment' && note.related_dispatch_id != null;
+    if (
+      note.order_id == null ||
+      note.status !== 'confirmed' ||
+      annexed ||
+      (note.direction ?? 'outbound') !== 'outbound' ||
+      (note.subtype ?? 'customer_delivery') !== 'customer_delivery'
+    ) {
+      return;
+    }
+    await this.printConfirmed([{ id: note.id, order_id: note.order_id }], note.courier_name);
+  }
+
+  /**
+   * Varias confirmadas de una vez (planilla o lote): un tiquete por remisión, en
+   * orden. Repetir «Enviar a despacho» las devuelve otra vez: la que ya salió en
+   * este equipo no se repite.
+   */
+  async printConfirmed(
+    notes: ReadonlyArray<ConfirmedDispatchNote> | null | undefined,
+    courierName?: string | null,
+  ): Promise<void> {
+    for (const { id, order_id } of notes ?? []) {
+      if (this.dispatchTicketPrinted(order_id, id)) continue;
+      await this.printOnDispatch({
+        orderId: order_id,
+        noteId: id,
+        courierName,
+        order: () =>
+          firstValueFrom(this.injector.get(StoreOrdersService).getOrderById(String(order_id))),
+      });
+    }
+  }
+
+  /** `false`: apagado (o 403). `null`: no se pudo consultar; no es razón para dejar de imprimir. */
+  private async formatIsActive(): Promise<boolean | null> {
+    try {
+      return !!(await firstValueFrom(this.printGateway.getFormatDetail('dispatch_ticket')))?.is_active;
+    } catch (err) {
+      return (err as { status?: unknown } | null)?.status === 403 ? false : null;
+    }
+  }
+
+  private announcePrinted(result: PrintResult | null): void {
+    // Con Vendix Print puede que ya se haya avisado (equipo desconectado).
+    if (!result?.announced && (result?.copies ?? 0) > 0 && (result?.documents ?? 0) > 0) {
+      this.toast.success('Tiquete de despacho enviado a imprimir');
+    }
+  }
+
+  /** Aviso que no se va solo, con «Reimprimir». */
+  private offerReprint(err: unknown, reprint: DispatchTicketData | (() => Promise<void>)): void {
+    const again =
+      typeof reprint === 'function'
+        ? reprint
+        : async () => {
+            try {
+              const result = await this.printDispatchTicket(reprint, 'explicit');
+              if (!result && (await this.formatIsActive()) !== false) {
+                throw new Error('El tiquete no salió');
+              }
+              this.announcePrinted(result);
+            } catch (error) {
+              this.offerReprint(error, reprint);
+            }
+          };
+    const id = this.toast.show({
+      title: 'Tiquete de despacho',
+      description: printFailureMessage(err, 'No se pudo imprimir el tiquete de despacho.'),
+      variant: 'error',
+      duration: 0,
+      action: {
+        label: 'Reimprimir',
+        onClick: () => {
+          this.toast.dismiss(id);
+          void again();
+        },
+      },
+    });
+  }
 
   /** Fresh, store-owned print policy and payment settlement gate for POS. */
   async printFromPos(
     data: DispatchTicketData,
     context: PosDispatchPrintContext,
   ): Promise<PrintResult | null> {
+    // Envío con elección de la tienda: manda `dispatch.ticket_print`, no el formato.
+    const decision = context?.order ? this.saleDecision(context.order) : null;
+    if (decision !== null) {
+      const { state, status } = context.order;
+      if (
+        !decision ||
+        this.isVoided(state) ||
+        this.isVoided(status) ||
+        (await this.formatIsActive()) === false
+      ) {
+        return null;
+      }
+      return this.printDispatchTicket(data, 'automatic', { decided: true });
+    }
+
     let detail: StorePrintFormatDetail;
     try {
       detail = await firstValueFrom(
@@ -160,6 +493,13 @@ export class DispatchTicketPrintService {
     }
 
     return this.printDispatchTicket(data, 'automatic');
+  }
+
+  private isVoided(value: unknown): boolean {
+    return (
+      typeof value === 'string' &&
+      ['cancelled', 'canceled', 'refunded'].includes(value.toLowerCase())
+    );
   }
 
   private hasCanonicalDocumentId(value: unknown): boolean {
@@ -223,10 +563,20 @@ export class DispatchTicketPrintService {
   async printDispatchTicket(
     data: DispatchTicketData,
     trigger: PrintTrigger = 'explicit',
+    {
+      decided = false,
+      occasion,
+      noteId,
+    }: {
+      decided?: boolean;
+      occasion?: string;
+      /** La remisión que se acaba de despachar: su domiciliario y sus cantidades, aun en borrador. */
+      noteId?: number;
+    } = {},
   ): Promise<PrintResult | null> {
     // QUI-764 — deduplicación automática. Solo aplica al trigger automático;
     // un reprint manual del cajero siempre debe poder ejecutarse.
-    if (trigger === 'automatic' && this.isDuplicateAutoPrint(data.orderId)) {
+    if (trigger === 'automatic' && this.isDuplicateAutoPrint(occasion ?? data.orderId)) {
       console.info(
         '[QUI-764] Tiquete de despacho duplicado suprimido',
         this.logContext(data, trigger),
@@ -234,21 +584,27 @@ export class DispatchTicketPrintService {
       return null;
     }
     return this.enqueuePrint(async () => {
-      const fallbackRequest = {
-        document: 'dispatch_ticket' as const,
-        body: this.buildLegacyBody(data),
-        title: `Despacho #${data.orderNumber}`,
-        trigger,
-      };
+      // El respaldo local solo conoce la orden completa: para una remisión parcial
+      // mentiría en las cantidades. Ahí se avisa y se ofrece «Reimprimir».
+      const fallbackRequest = noteId
+        ? undefined
+        : {
+            document: 'dispatch_ticket' as const,
+            body: this.buildLegacyBody(data),
+            title: `Despacho #${data.orderNumber}`,
+            trigger,
+          };
 
       try {
         const result = await this.documentPrint.printViaGateway({
           formatType: 'dispatch_ticket',
-          documentId: data.orderId,
+          documentId: noteId ? `${data.orderId}:note:${noteId}` : data.orderId,
           title: `Despacho #${data.orderNumber}`,
           trigger,
-          fallbackRequest,
+          ...(fallbackRequest && { fallbackRequest }),
           throwIfUnanswered: true,
+          ...(decided && { autoPrintDecided: true }),
+          ...(occasion && { occasion }),
         });
 
         this.logPrintOutcome(data, trigger, result);
@@ -264,19 +620,19 @@ export class DispatchTicketPrintService {
   }
 
   /**
-   * Devuelve `true` si el mismo `orderId` ya pasó por la cola automática
+   * Devuelve `true` si la misma clave (orden o despacho) ya pasó por la cola automática
    * dentro de la ventana de dedup. Registra el primer hit para que el
    * segundo sea rechazado. Limpia entradas oportunistamente si el mapa
    * crece demasiado para que no acumule memoria entre ventas.
    */
-  private isDuplicateAutoPrint(orderId: string | number | undefined): boolean {
-    if (orderId == null) return false;
+  private isDuplicateAutoPrint(key: string | number | undefined): boolean {
+    if (key == null) return false;
     const now = Date.now();
-    const last = this.recentAutoPrints.get(orderId);
+    const last = this.recentAutoPrints.get(key);
     if (last !== undefined && now - last < DispatchTicketPrintService.AUTO_DEDUP_WINDOW_MS) {
       return true;
     }
-    this.recentAutoPrints.set(orderId, now);
+    this.recentAutoPrints.set(key, now);
 
     // Limpieza oportunista: si la map supera 200 entradas, podar las viejas.
     if (this.recentAutoPrints.size > 200) {
@@ -291,35 +647,26 @@ export class DispatchTicketPrintService {
   /**
    * Auto-impresión con feedback visible para el operador (QUI-731 / D.2).
    *
-   * El POS NO usa este método — conserva su comportamiento idéntico vía
-   * `printDispatchTicket` (sin toast). Este wrapper añade el toast discreto de
-   * éxito y el toast persistente y accionable de fallo, y re-lanza para que el
+   * El POS NO usa este método (no anuncia el éxito). Añade el toast discreto de
+   * éxito y el persistente de fallo con «Reimprimir», y re-lanza para que el
    * caller pueda dejar rastro si lo desea.
    */
-  async autoPrintDispatchTicket(data: DispatchTicketData): Promise<void> {
+  async autoPrintDispatchTicket(
+    data: DispatchTicketData,
+    { decided, onDispatch }: { decided?: boolean; onDispatch?: boolean } = {},
+  ): Promise<void> {
     try {
-      const result = await this.printDispatchTicket(data, 'automatic');
-      // CP-POLLO-ARABE-727 F.1 — el éxito solo se anuncia si realmente salió
-      // algo a la impresora: `copies > 0` AND `documents > 0`. `copies === 0`
-      // con trigger 'automatic' significa que el comercio pidió no imprimir
-      // (no es fallo, no se avisa); una plantilla con `documents >= 1` pero
-      // `copies === 0` no debe mostrar un "enviado a imprimir" engañoso.
-      // Con Vendix Print puede que ya se haya avisado (equipo desconectado).
-      if (!result?.announced && (result?.copies ?? 0) > 0 && (result?.documents ?? 0) > 0) {
-        this.toast.success('Tiquete de despacho enviado a imprimir');
-      }
-      // `copies === 0` con trigger 'automatic' significa que el comercio pidió
-      // no imprimir este documento: no es un fallo, no hay nada que avisar. El
-      // log ya lo registra como omitido.
+      // `copies === 0` con trigger 'automatic' significa que el comercio pidió no
+      // imprimir este documento: no es un fallo y no se avisa.
+      const result = await this.printDispatchTicket(data, 'automatic', {
+        decided,
+        // Con su propia clave, «Ambos» saca los dos aunque se despache enseguida.
+        ...(onDispatch && { occasion: `dispatch-order:${data.orderId}` }),
+      });
+      if (onDispatch) this.rememberDispatchPrint(data.orderId, result);
+      this.announcePrinted(result);
     } catch (err) {
-      this.toast.error(
-        printFailureMessage(
-          err,
-          'No se pudo imprimir el tiquete de despacho. Puedes reintentarlo con el botón «Imprimir» de la orden.',
-        ),
-        'Tiquete de despacho',
-        0, // persistente: no se auto-descarta
-      );
+      this.offerReprint(err, data);
       throw err;
     }
   }
@@ -397,7 +744,7 @@ export class DispatchTicketPrintService {
         <p>${data.customer.addressLine1}</p>
         <p>${data.customer.addressLine2 || ''}</p>
         <p>${data.customer.city || ''}</p>
-        ${data.courierName ? `<p>Domiciliario: ${data.courierName}</p>` : ''}
+        ${data.courierName ? `<p>Domiciliario: ${this.escapeHtml(data.courierName)}</p>` : ''}
       </section>
       <table class="dt-items">
         <thead><tr><th style="width: 6%;">#</th><th style="width: 20%;">SKU</th><th style="width: 38%;">Producto</th><th style="width: 18%;">Pedida</th><th style="width: 18%;">Desp.</th></tr></thead>

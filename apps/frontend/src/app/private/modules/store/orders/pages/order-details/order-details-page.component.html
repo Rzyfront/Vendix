@@ -4676,9 +4676,16 @@
     <app-courier-name-modal
       [isOpen]="showCourierNameModal()"
       (isOpenChange)="showCourierNameModal.set($event)"
+      [orderNumber]="order()?.order_number ?? ''"
+      [notice]="deliveryNotice()"
       (confirmed)="onCourierNameConfirmed($event)"
       (closed)="onCourierNameClosed()"
     ></app-courier-name-modal>
+
+    <app-dispatch-blocked-modal
+      [block]="dispatchBlock()"
+      (closed)="dispatchBlock.set(null)"
+    ></app-dispatch-blocked-modal>
 
     <!-- GENERATE DISPATCH NOTE WIZARD (Items → Datos/Estado → Ruta) -->
     <app-generate-dispatch-wizard
@@ -4693,7 +4700,7 @@
     <app-modal
       [isOpen]="showDispatchGeneratedModal()"
       (closed)="dismissDispatchGeneratedModal()"
-      title="Remisión generada"
+      [title]="dispatchGeneratedContext().draft ? 'Remisión en borrador' : 'Remisión generada'"
       size="sm"
     >
       <div class="p-4">
@@ -4707,10 +4714,14 @@
           ></app-icon>
           <div>
             <p class="text-sm font-bold text-emerald-800">
-              La remisión se creó correctamente
+              {{
+                dispatchGeneratedContext().draft
+                  ? draftNoteSaved
+                  : 'La remisión se creó correctamente'
+              }}
             </p>
             <p class="text-xs text-emerald-600 mt-0.5">
-              Quedo asignada a una ruta. Puedes ver la remisión o ir a la ruta.
+              Quedó asignada a una ruta. Puedes ver la remisión o ir a la ruta.
             </p>
           </div>
         </div>

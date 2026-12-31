@@ -41,6 +41,9 @@ import {
 // interfaces del dominio junto al resto de DTOs de remisión.
 // ============================================================================
 
+/** Remisión entregada; `already_dispatched`: la orden ya se había despachado. */
+export type DeliveredFromOrder = DispatchNote & { already_dispatched: boolean };
+
 /**
  * Body para `POST /store/dispatch-notes/from-orders`. Mirror del backend
  * `CreateFromOrdersBatchDto`.
@@ -225,6 +228,22 @@ export class DispatchNotesService {
       // la traducción a mensaje la hace el componente vía extractApiError().
       catchError((error) => throwError(() => error)),
     );
+  }
+
+  /**
+   * «Entrega completa» en una sola operación: platos, remisión y entrega. Repetirla
+   * no crea otra remisión (`already_dispatched`).
+   */
+  deliverFromOrder(orderId: number, dto: { courier_name?: string }): Observable<DeliveredFromOrder> {
+    return this.http
+      .post<{ data: DeliveredFromOrder }>(
+        `${this.apiUrl}/store/dispatch-notes/from-order/${orderId}/deliver`,
+        dto,
+      )
+      .pipe(
+        map((r) => r.data),
+        tap(() => this.invalidateCache()),
+      );
   }
 
   /**

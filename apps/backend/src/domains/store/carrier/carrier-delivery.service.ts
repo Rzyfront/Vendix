@@ -28,6 +28,8 @@ import {
 import { PoolQueryDto } from './dto/pool-query.dto';
 import { RouteHistoryQueryDto } from './dto/route-history-query.dto';
 import { poolMembershipWhere } from './carrier-pool.contract';
+import { activeStopWhere } from '../dispatch-routes/utils/active-stop';
+import { NOT_ANNEXED_REPLACEMENT_WHERE } from '../dispatch-notes/utils/return-replacement.util';
 import {
   CARD_TERMINAL_DUE_ORDER_SELECT,
   CardTerminalDueOrder,
@@ -889,23 +891,30 @@ export class CarrierDeliveryService {
 
     // STEP 3 — Adjuntar remisión a mi ruta.
     //
-    // Con el nuevo flujo de despacho, la orden pooleada YA trae una remisión
-    // ACTIVA (creada al enviarla al pool en sendToDispatchPool). En ese caso la
-    // ADJUNTAMOS a mi ruta con addStops en vez de crear otra: un createFromOrder
-    // aquí haría quick-accept SIN unidades pendientes → fallaría (DSP_ORDER_
-    // STATE_001) o duplicaría la remisión. Sólo si NO existe remisión activa
-    // (orden pooleada por un flujo antiguo, sin remisión) creamos una nueva.
+    // Con el nuevo flujo de despacho, la orden pooleada YA trae sus remisiones
+    // (creadas o confirmadas al enviarla al pool en sendToDispatchPool). En ese
+    // caso las ADJUNTAMOS a mi ruta con addStops en vez de crear otra. Solo las
+    // que siguen en la tienda: una entregada o en otra ruta no se puede llevar.
+    // Si no hay ninguna (orden pooleada por un flujo antiguo) se remite lo
+    // pendiente; si tampoco queda nada, el rechazo lo dice.
     let dispatchNoteId: number;
     try {
-      const existingNote = await this.prisma.dispatch_notes.findFirst({
-        where: { order_id, status: { not: 'voided' } },
+      const existingNotes = await this.prisma.dispatch_notes.findMany({
+        where: {
+          order_id,
+          direction: 'outbound',
+          status: { in: ['draft', 'confirmed'] },
+          dispatch_route_stops: { none: activeStopWhere() },
+          ...NOT_ANNEXED_REPLACEMENT_WHERE,
+        },
         select: { id: true },
+        orderBy: { id: 'asc' },
       });
-      if (existingNote) {
+      if (existingNotes.length > 0) {
         await this.dispatchRoutesService.addStops(route_id, {
-          stops: [{ dispatch_note_id: existingNote.id }],
+          stops: existingNotes.map((note) => ({ dispatch_note_id: note.id })),
         });
-        dispatchNoteId = existingNote.id;
+        dispatchNoteId = existingNotes[0].id;
       } else {
         const dto: CreateFromOrderDto = {
           target_status: 'confirmed',
@@ -916,6 +925,7 @@ export class CarrierDeliveryService {
         const note = await this.dispatchNotesService.createFromOrder(
           order_id,
           dto,
+          { awaiting_carrier: true },
         );
         dispatchNoteId = note.id;
       }
