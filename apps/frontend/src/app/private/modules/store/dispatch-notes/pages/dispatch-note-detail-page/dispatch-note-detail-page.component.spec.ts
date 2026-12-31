@@ -370,6 +370,7 @@ describe('Reposición desde la devolución (QUI-1127 fase 2, destino elegido)', 
           { provide: ToastService, useValue: toast },
           { provide: DialogService, useValue: {} },
           { provide: DispatchNotePrintService, useValue: notePrint },
+          { provide: DispatchTicketPrintService, useValue: ticketPrint },
         ],
       });
       TestBed.overrideComponent(DispatchNoteDetailPageComponent, {

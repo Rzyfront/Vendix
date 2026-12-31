@@ -231,6 +231,7 @@ describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
         { provide: ToastService, useValue: toast },
         { provide: CurrencyFormatService, useValue: { format: (v: number) => `$${v}` } },
         { provide: DispatchNotePrintService, useValue: {} },
+        { provide: DispatchTicketPrintService, useValue: {} },
         { provide: Router, useValue: { navigate: () => Promise.resolve(true) } },
         {
           provide: AuthFacade,
