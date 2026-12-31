@@ -297,15 +297,18 @@ export class CarrierDeliveryService {
       if (!printsTicketOnDispatch(row?.settings)) return {};
       const format = await this.printFormats.getStoreFormatDetail(store_id, 'dispatch_ticket');
       if (!format.is_active) return {};
-      const orders = await this.prisma.orders.findMany({
-        where: {
-          id: { in: notes.map((note) => note.order_id) },
-          store_id,
-          delivery_type: 'home_delivery',
-        },
-        select: { id: true, order_number: true },
-      });
-      const numbers = new Map(orders.map((order) => [order.id, order.order_number]));
+      const orders: Array<{ id: number; order_number: string }> =
+        await this.prisma.orders.findMany({
+          where: {
+            id: { in: notes.map((note) => note.order_id) },
+            store_id,
+            delivery_type: 'home_delivery',
+          },
+          select: { id: true, order_number: true },
+        });
+      const numbers = new Map<number, string>(
+        orders.map((order) => [order.id, order.order_number]),
+      );
       for (const note of notes) {
         const order_number = numbers.get(note.order_id);
         if (order_number === undefined) continue;
