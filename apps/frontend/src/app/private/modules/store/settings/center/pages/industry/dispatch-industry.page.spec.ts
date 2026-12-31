@@ -9,6 +9,7 @@ import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { ToggleComponent } from '../../../../../../../shared/components/toggle/toggle.component';
 import { PrintGatewayClientService } from '../../../../../../../shared/services/print/print-gateway-client.service';
 import { DispatchCouriersService } from '../../../../dispatch-notes/services/dispatch-couriers.service';
 import { StoreSettingsService } from '../../../general/services/store-settings.service';
@@ -127,6 +128,54 @@ describe('Industria › Despachos — despacho rápido', () => {
       dispatch: Record<string, unknown>;
     };
     expect(saved.dispatch['default_method']).toBe('ask');
+  });
+
+  const savedDispatch = async () => {
+    expect(await TestBed.inject(SettingsDraftService).save()).toBeTrue();
+    return (api.saveSettingsNow.calls.mostRecent().args[0] as unknown as { dispatch: Record<string, unknown> }).dispatch;
+  };
+  const dishes = () =>
+    fixture.debugElement
+      .queryAll(By.directive(ToggleComponent))
+      .find((toggle) => toggle.componentInstance.ariaLabel() === DISHES)!.componentInstance as ToggleComponent;
+  const setDishes = async (value: boolean) => {
+    dishes().changed.emit(value);
+    await fixture.whenStable();
+  };
+
+  it('apagar y volver a encender los platos sin elección previa no guarda ninguna', async () => {
+    await open({ restaurant: { kitchen_mode: 'physical' } });
+    await setDishes(false);
+    await setDishes(true);
+    expect(TestBed.inject(SettingsDraftService).dirty()).toBeFalse();
+  });
+
+  it('si el apagado ya se guardó, volver a encender lo deja sin elegir (null)', async () => {
+    await open({ restaurant: { kitchen_mode: 'physical' } });
+    await setDishes(false);
+    api.saveSettingsNow.and.callFake(
+      () =>
+        of({
+          success: true,
+          data: { restaurant: { kitchen_mode: 'physical' }, dispatch: { deliver_dishes_on_dispatch: false } },
+        }) as never,
+    );
+    api.getSettings.and.callFake(
+      () =>
+        of({
+          success: true,
+          data: { restaurant: { kitchen_mode: 'physical' }, dispatch: { deliver_dishes_on_dispatch: false } },
+        }) as never,
+    );
+    expect((await savedDispatch())['deliver_dishes_on_dispatch']).toBeFalse();
+    await setDishes(true);
+    expect((await savedDispatch())['deliver_dishes_on_dispatch']).toBeNull();
+  });
+
+  it('con elección guardada, encender la deja explícita', async () => {
+    await open({ restaurant: { kitchen_mode: 'physical' }, dispatch: { deliver_dishes_on_dispatch: false } });
+    await setDishes(true);
+    expect((await savedDispatch())['deliver_dishes_on_dispatch']).toBeTrue();
   });
 
   it('los platos solo salen en restaurantes', async () => {

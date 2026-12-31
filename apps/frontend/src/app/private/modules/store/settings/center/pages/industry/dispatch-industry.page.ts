@@ -97,7 +97,7 @@ const METHOD_LABELS: Record<DispatchMethod, string> = {
                 <app-toggle
                   [checked]="deliversDishes()"
                   ariaLabel="Entregar los platos al despachar"
-                  (changed)="draft.update('dispatch', { deliver_dishes_on_dispatch: $event })"
+                  (changed)="setDeliversDishes($event)"
                 />
               </app-setting-row>
             }
@@ -193,6 +193,15 @@ export class DispatchIndustryPage {
     restaurant: this.draft.restaurant(),
   }));
   protected readonly deliversDishes = computed(() => deliversDishesOnDispatch(this.effective()));
+  /** Volver al valor de entrada sin elección previa no elige: sigue el modo de cocina. */
+  protected setDeliversDishes(value: boolean): void {
+    const byDefault = deliversDishesOnDispatch({ restaurant: this.draft.restaurant() });
+    const chosen = typeof this.draft.openedValue('dispatch', 'deliver_dishes_on_dispatch') === 'boolean';
+    // `null` = sin elegir: el servidor mezcla por clave y no sabe borrarla.
+    this.draft.update('dispatch', {
+      deliver_dishes_on_dispatch: !chosen && value === byDefault ? null : value,
+    });
+  }
 
   protected readonly ticketOptions = DISPATCH_TICKET_PRINT_OPTIONS;
   /** `undefined`: cargando. `null`: no se pudo consultar. */

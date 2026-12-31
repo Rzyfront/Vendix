@@ -27,7 +27,11 @@ import {
   storeToday,
   toStoreWallClock,
 } from '../../../../../../shared/utils/date.util';
-import { DispatchCouriersService, type DispatchCourier } from '../../services/dispatch-couriers.service';
+import {
+  DispatchCouriersService,
+  courierNameKey,
+  type DispatchCourier,
+} from '../../services/dispatch-couriers.service';
 
 /**
  * «Domiciliarios rápidos»: agregar, editar, unir y borrar los nombres de la
@@ -202,6 +206,14 @@ export class DispatchCouriersModalComponent {
     if (!this.canSave()) return;
     const name = this.name.value.trim();
     const courier = this.editing();
+    // Editar hacia un nombre que ya tiene otro es unirlos, no un error.
+    const taken =
+      courier &&
+      this.couriers().find((c) => c.id !== courier.id && courierNameKey(c.name) === courierNameKey(name));
+    if (courier && taken) {
+      void this.merge(courier, taken);
+      return;
+    }
     this.run(
       courier ? this.service.rename(courier.id, name) : this.service.create(name),
       courier ? 'Nombre actualizado' : `${name} quedó guardado`,

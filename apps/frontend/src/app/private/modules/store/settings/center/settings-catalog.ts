@@ -54,8 +54,8 @@ export interface SettingsGroupDef {
   readonly industry?: SettingsIndustry;
   /** The screen shows these settings only when the kitchen prints (`kitchen_mode` `'physical'` or `'hybrid'`). */
   readonly paperKitchen?: boolean;
-  /** The screen shows these settings only to industries that have this module. */
-  readonly industryModule?: string;
+  /** The screen shows these settings only to industries that have this module (a list: any of them). */
+  readonly industryModule?: string | readonly string[];
   /** Module the person needs, when `menu` is an entry that gathers several. */
   readonly openModule?: string;
   /** The screen shows these settings only to the owner. */
@@ -1400,7 +1400,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         menu: GENERAL,
         route: LOGISTICA,
         fragment: 'section-dispatch',
-        industryModule: 'dispatch',
+        // También restaurantes: les quedan encendidos el tiquete y los platos al despachar.
+        industryModule: ['dispatch', 'restaurant_ops'],
         former: ['General › Logística', 'Despacho y Logística'],
         settings: [
           {
@@ -1425,7 +1426,6 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         route: LOGISTICA,
         fragment: 'section-dispatch',
         industry: 'restaurant',
-        industryModule: 'dispatch',
         settings: [
           { id: 'entregar-platos', name: 'Entregar los platos al despachar', hint: 'Los marca como entregados', keywords: 'cocina kds despacho' },
         ],

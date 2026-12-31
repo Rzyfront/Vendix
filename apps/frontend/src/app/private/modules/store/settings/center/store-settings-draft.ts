@@ -75,6 +75,8 @@ export class StoreSettingsDraft {
   private readonly invalid = signal<ReadonlySet<string>>(new Set());
   /** What is being saved now; `null` = nothing. */
   private sent: Partial<Record<DraftSection, Block>> | null = null;
+  /** As the page found it. */
+  private opened: StoreSettings | null = null;
 
   readonly loading = signal(true);
   readonly error = signal<string | null>(null);
@@ -101,12 +103,19 @@ export class StoreSettingsDraft {
     this.loading.set(true);
     this.error.set(null);
     try {
-      this.stored.set(await this.read());
+      const settings = await this.read();
+      this.opened ??= settings;
+      this.stored.set(settings);
     } catch (error) {
       this.error.set(parseApiError(error).userMessage);
     } finally {
       this.loading.set(false);
     }
+  }
+
+  /** What the store had saved when the page opened; saving in between does not change it. */
+  openedValue<S extends DraftSection>(section: S, key: keyof NonNullable<StoreSettings[S]> & string): unknown {
+    return (this.opened?.[section] as Block | undefined)?.[key];
   }
 
   update<S extends DraftSection>(section: S, patch: Partial<NonNullable<StoreSettings[S]>>): void {

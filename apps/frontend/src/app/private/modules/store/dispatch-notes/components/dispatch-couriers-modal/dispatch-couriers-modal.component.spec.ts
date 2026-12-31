@@ -115,6 +115,34 @@ describe('DispatchCouriersModalComponent — «Domiciliarios rápidos»', () => 
     expect(service.remove).toHaveBeenCalledOnceWith(1);
   });
 
+  it('editar hacia un nombre que ya existe ofrece unir y dice cuál queda', async () => {
+    const perez = { ...juan, name: 'Juan Pérez' };
+    const peres = { ...juanP, name: 'Juan Peres', similar_to: null };
+    service.list.and.returnValue(of([perez, peres]));
+    service.merge.and.returnValue(of(perez));
+    const { cmp, click } = await open();
+    await click('Editar', 1);
+    cmp.name.setValue(' juan  perez ');
+    await click('Guardar');
+    expect(dialog.confirm.calls.mostRecent().args[0].message).toBe(
+      '«Juan Peres» se une a «Juan Pérez». Queda «Juan Pérez».',
+    );
+    expect(service.merge).toHaveBeenCalledOnceWith(2, 1);
+    expect(service.rename).not.toHaveBeenCalled();
+    expect(cmp.formOpen()).toBeFalse();
+  });
+
+  it('si no confirma la unión desde «Editar», no cambia nada y el formulario sigue', async () => {
+    dialog.confirm.and.resolveTo(false);
+    const { cmp, click } = await open();
+    await click('Editar', 1);
+    cmp.name.setValue('juan');
+    await click('Guardar');
+    expect(service.merge).not.toHaveBeenCalled();
+    expect(service.rename).not.toHaveBeenCalled();
+    expect(cmp.formOpen()).toBeTrue();
+  });
+
   it('un nombre repetido dice por qué y no cierra la ventana', async () => {
     service.create.and.returnValue(
       throwError(() => ({
