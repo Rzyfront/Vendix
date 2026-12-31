@@ -57,6 +57,7 @@ import { PosOversellBadgeComponent } from '../pos-oversell-badge/pos-oversell-ba
 import { PosPlanPaxStepperComponent } from '../pos-plan-pax-stepper/pos-plan-pax-stepper.component';
 import { PosSellerCodeFieldComponent } from '../pos-seller-code-field/pos-seller-code-field.component';
 import { PosSessionStatusBarComponent } from '../pos-session-status-bar.component';
+import { PosLoyaltyComponent } from '../pos-loyalty/pos-loyalty.component';
 
 /** Preferencia de este equipo: datos de la orden abiertos o resumidos. */
 export const DOCUMENT_HEADER_KEY = 'vendix.pos.document.headerOpen';
@@ -88,6 +89,7 @@ const CART_SAVE_POLL_MS = 50;
     ModalComponent,
     PosCustomItemModalComponent,
     PosCustomerTierButtonComponent,
+    PosLoyaltyComponent,
     PosOversellBadgeComponent,
     PosPlanPaxStepperComponent,
     PosSellerCodeFieldComponent,
@@ -503,6 +505,9 @@ ${POS_CART_LINE_QUANTITY}
 
       <footer class="doc__footer">
         <div class="doc__benefits">
+          @if (!isQuotationMode() && !isLayawayMode()) {
+            <app-pos-loyalty />
+          }
 ${POS_CART_COUPON}
 ${POS_CART_PROMOTIONS}
           @if (getPromotionDiscounts().length > 0 || getAppliedCoupon()) {

@@ -38,6 +38,7 @@ import {
   type ConsentSource,
 } from './consent/customer-consent';
 import { AuditResource } from '../../../common/audit/audit.service';
+import { recordArchive } from '../../../common/audit/archive-audit.util';
 import * as bcrypt from 'bcrypt';
 import { toTitleCase } from '@common/utils/format.util';
 import { emailEquals, normalizeEmail } from '@common/utils/email.util';
@@ -3200,7 +3201,7 @@ export class CustomersService {
       return user;
     }
 
-    return this.prisma.users.update({
+    const archived = await this.prisma.users.update({
       where: { id: user.id },
       data: {
         state: user_state_enum.archived,
@@ -3208,6 +3209,13 @@ export class CustomersService {
       },
       omit: CUSTOMER_PRIVATE_COLUMNS,
     });
+    await recordArchive(this.prisma, {
+      action: 'CUSTOMER_ARCHIVE',
+      resource: 'customers',
+      resourceId: user.id,
+      storeId,
+    });
+    return archived;
   }
 
   /**

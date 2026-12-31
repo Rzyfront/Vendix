@@ -16,9 +16,14 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { CAMPAIGN_CHANNELS, CampaignChannel } from '../crm-campaign-audience';
+import {
+  LOYALTY_BENEFIT_KINDS,
+  type LoyaltyBenefitKind,
+} from '../../../../../../messaging/queue/loyalty-card-channel.registry';
 import { CAMPAIGN_RESULTS, type CampaignResult } from '../campaign-recipients.sql';
 
 const toInt = ({ value }: { value: unknown }) =>
@@ -45,6 +50,42 @@ export class CrmCampaignTemplateDto {
   @IsString({ each: true })
   @MaxLength(200, { each: true })
   variables?: string[];
+}
+
+/** QUI-1492 · What a «Tarjeta de fidelidad» campaign gives. */
+export class CrmCampaignLoyaltyBenefitDto {
+  @IsIn(LOYALTY_BENEFIT_KINDS)
+  kind!: LoyaltyBenefitKind;
+
+  /** Double stamp only; without it, from the send. */
+  @IsOptional()
+  @IsDateString()
+  starts_at?: string;
+
+  /** Double stamp only. */
+  @IsOptional()
+  @IsDateString()
+  ends_at?: string;
+
+  /** Coupon only. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  coupon_id?: number;
+}
+
+/** «Tarjeta de fidelidad» only: the people and the cost of the rewards the person saw (QUI-1492). */
+export class CrmCampaignConfirmedPrizesDto {
+  @IsInt()
+  @Min(0)
+  recipients!: number;
+
+  /** `null` when the estimate had not enough data to tell. */
+  @ValidateIf((dto: CrmCampaignConfirmedPrizesDto) => dto.prize_cost !== null)
+  @IsNumber()
+  @Min(0)
+  prize_cost!: number | null;
 }
 
 /** Most segments one send may combine (QUI-1133). */
@@ -126,6 +167,26 @@ export class CrmCampaignContentDto {
   @IsInt()
   @Min(1)
   coupon_id?: number;
+
+  /** «Tarjeta de fidelidad» only; its message is `body`. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CrmCampaignLoyaltyBenefitDto)
+  loyalty_benefit?: CrmCampaignLoyaltyBenefitDto;
+}
+
+/** Estimate before saving: the benefit of the card is checked against its date. */
+export class EstimateCrmCampaignDto extends CrmCampaignContentDto {
+  @IsOptional()
+  @IsDateString()
+  scheduled_at?: string;
+}
+
+/** Estimate of a saved campaign: without a date, for the one it has. */
+export class EstimateSavedCrmCampaignDto {
+  @IsOptional()
+  @IsDateString()
+  scheduled_at?: string;
 }
 
 export class CreateCrmCampaignDto extends CrmCampaignContentDto {
@@ -163,6 +224,12 @@ export class UpdateCrmCampaignDto extends CreateCrmCampaignDto {
   @IsNumber({ maxDecimalPlaces: 4 })
   @Min(0)
   confirm_scheduled_cost?: number;
+
+  /** The same for the rewards of a loyalty card campaign, in total. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CrmCampaignConfirmedPrizesDto)
+  confirm_scheduled_prizes?: CrmCampaignConfirmedPrizesDto;
 }
 
 /** New date of a scheduled send, confirming its current cost (QUI-1482). */
@@ -175,6 +242,12 @@ export class RescheduleCrmCampaignDto {
   @IsNumber({ maxDecimalPlaces: 4 })
   @Min(0)
   confirm_estimated_cost!: number;
+
+  /** Required to send a loyalty card campaign. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CrmCampaignConfirmedPrizesDto)
+  confirm_prizes?: CrmCampaignConfirmedPrizesDto;
 }
 
 /** Segments of one launch of a prepared campaign (QUI-1133). */
@@ -187,19 +260,26 @@ export class CrmCampaignLaunchAudienceDto {
   @IsInt({ each: true })
   @Min(1, { each: true })
   segment_ids!: number[];
+
+  /** Without a date it goes out when confirmed. */
+  @IsOptional()
+  @IsDateString()
+  scheduled_at?: string;
 }
 
 /** Launches a prepared campaign now or at `scheduled_at`, confirming its cost. */
 export class LaunchCrmCampaignDto extends CrmCampaignLaunchAudienceDto {
-  @IsOptional()
-  @IsDateString()
-  scheduled_at?: string;
-
   /** Must equal the current estimate (USD, 4 decimals). */
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 4 })
   @Min(0)
   confirm_estimated_cost!: number;
+
+  /** Required to send a loyalty card campaign. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CrmCampaignConfirmedPrizesDto)
+  confirm_prizes?: CrmCampaignConfirmedPrizesDto;
 }
 
 export class SendCrmCampaignDto {
@@ -208,6 +288,12 @@ export class SendCrmCampaignDto {
   @IsNumber({ maxDecimalPlaces: 4 })
   @Min(0)
   confirm_estimated_cost!: number;
+
+  /** Required to send a loyalty card campaign. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CrmCampaignConfirmedPrizesDto)
+  confirm_prizes?: CrmCampaignConfirmedPrizesDto;
 }
 
 export const CAMPAIGN_RECIPIENT_STATUSES = [
@@ -347,6 +433,11 @@ export class CrmCampaignSendWindowQueryDto {
   @IsOptional()
   @IsDateString({ strict: true })
   at?: string;
+
+  /** The card follows the hours of the store, not the ones of advertising (QUI-1492). */
+  @IsOptional()
+  @IsIn(CAMPAIGN_CHANNELS)
+  channel?: CampaignChannel;
 }
 
 /** Groups of a send that can be followed up (QUI-1482). */

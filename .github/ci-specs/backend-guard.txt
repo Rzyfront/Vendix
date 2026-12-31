@@ -58,6 +58,7 @@ src/domains/auth/services/concurrent-sessions.service.spec.ts
 src/domains/auth/services/intended-plan.service.spec.ts
 src/domains/auth/store-security-permission.spec.ts
 src/domains/auth/strategies/jwt.strategy.spec.ts
+src/domains/auth/trash-permissions.spec.ts
 src/domains/auth/vendix-print-permissions.spec.ts
 src/domains/auth/waiter-address-permissions.spec.ts
 src/domains/ecommerce/cart/cart-oversell.spec.ts
@@ -94,11 +95,16 @@ src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
 src/domains/store/addresses/addresses.store-permissions.spec.ts
 src/domains/store/attendance/attendance-rules.spec.ts
 src/domains/store/cash-registers/close-notice/close-notice.spec.ts
+src/domains/store/customers/crm/campaigns/campaign-channels.regression.spec.ts
+src/domains/store/customers/crm/campaigns/crm-campaign-audience.spec.ts
+src/domains/store/customers/crm/campaigns/crm-campaign-history.service.spec.ts
 src/domains/store/customers/crm/campaigns/crm-campaign.dispatcher.spec.ts
+src/domains/store/customers/crm/campaigns/crm-campaigns.service.spec.ts
 src/domains/store/customers/crm/conversations/crm-attachments.service.spec.ts
 src/domains/store/customers/crm/conversations/crm-conversations.service.spec.ts
 src/domains/store/customers/crm/conversations/crm-inbox-templates.service.spec.ts
 src/domains/store/customers/crm/conversations/dto/crm-conversations.dto.spec.ts
+src/domains/store/customers/crm/segments/segment-filter.compiler.spec.ts
 src/domains/store/data-collection/template-json/template-json.contract.parity.spec.ts
 src/domains/store/data-collection/template-json/template-json.contract.spec.ts
 src/domains/store/imports/architecture.spec.ts
@@ -130,6 +136,7 @@ src/domains/store/invoicing/invoicing.shipping-tax.e2e-chain.spec.ts
 src/domains/store/invoicing/providers/dian-direct/xml/dian-totals.validator.spec.ts
 src/domains/store/invoicing/providers/dian-direct/xml/ubl-support-document.builder.spec.ts
 src/domains/store/invoicing/providers/issuer-address-owner.spec.ts
+src/domains/store/invoicing/purchase-order-support/purchase-order-support.spec.ts
 src/domains/store/invoicing/services/invoice-calculator-aiu-contrato-pinning.spec.ts
 src/domains/store/invoicing/services/invoice-calculator.service.spec.ts
 src/domains/store/invoicing/services/invoice-retry.listener.spec.ts
@@ -235,6 +242,7 @@ src/domains/superadmin/users/users.remove.spec.ts
 src/domains/video-library/learning-routes/community/community-text.spec.ts
 src/domains/video-library/learning-routes/learning-route-content.spec.ts
 src/messaging/advertising-window.spec.ts
+src/messaging/messaging.service.spec.ts
 src/messaging/providers/meta-cloud.provider.spec.ts
 src/messaging/queue/crm-outbound.processor.spec.ts
 src/prisma/base/metered-pool.spec.ts

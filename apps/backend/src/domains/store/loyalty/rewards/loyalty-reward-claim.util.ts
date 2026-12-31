@@ -10,6 +10,7 @@ import type { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { resolvePreDiscountLineTax } from '../../promotions/open-order-promotion.util';
 import { calculateVariantFinalPrice } from '../../taxes/utils/final-price.util';
+import { rewardProductName } from '../programs/program-rules';
 import { keepsRewards } from '../programs/program-stores';
 import {
   isRewardReturned,
@@ -137,7 +138,7 @@ export async function resolveRewardProduct(
   tx: LoyaltyTx,
   reward: LoyaltyReward,
   store_id: number,
-): Promise<(RewardProduct & { name: string; is_archived: boolean }) | null> {
+): Promise<(RewardProduct & { name: string; label: string | null; is_archived: boolean }) | null> {
   if (reward.reward_type !== 'product') return null;
   const equivalent = await tx.loyalty_program_store_items.findFirst({
     where: { version_id: reward.program_version_id, store_id, role: 'reward' },
@@ -162,9 +163,25 @@ export async function resolveRewardProduct(
     product_id: product.id,
     variant_id: variant?.id ?? null,
     name: product.name,
+    label: rewardProductName(product, variant),
     is_archived: product.state === 'archived',
     final_price: finalPrice(product, variant),
   };
+}
+
+/** Lo que esa sede entrega hoy por el premio, para decirlo: igual que al reclamarlo en la caja. */
+export async function rewardInStore(tx: LoyaltyTx, reward: LoyaltyReward, store_id: number) {
+  const promised = {
+    type: reward.reward_type,
+    name: reward.product_name,
+    value: asNumber(reward.reward_value),
+    max_discount: asNumber(reward.max_discount),
+  };
+  if (reward.reward_type !== 'product') return promised;
+  const product = await resolveRewardProduct(tx, reward, store_id);
+  if (product && !product.is_archived) return { ...promised, name: product.label };
+  const value = asNumber(reward.fallback_value) ?? 0;
+  return value > 0 ? { type: 'fixed', name: null, value, max_discount: null } : promised;
 }
 
 export interface ClaimLoyaltyReward {

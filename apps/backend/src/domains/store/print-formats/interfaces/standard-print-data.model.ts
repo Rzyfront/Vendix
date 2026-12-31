@@ -148,6 +148,8 @@ export interface StandardPrintDataModel {
      * tienda activó `show_on_ticket`; el footer la pinta solo si viene presente.
      */
     cancellation_policy_text?: string;
+    /** QUI-1492 — avance de la tarjeta de fidelidad con esta venta. Solo `pos_sale_ticket` y solo si tiene. */
+    loyalty_text?: string;
     payment_method?: string;
     /**
      * Suma de los cobros que nombra `payment_method`: lo que de verdad se pagó.
@@ -178,6 +180,8 @@ export interface StandardPrintDataModel {
     reference_document_number?: string;
     shipping_carrier?: string;
     shipping_tracking_number?: string;
+    /** QUI-1536 — «Orden POS: #…» en la factura que nace de una orden. */
+    order_reference?: string;
     /** QUI-1526 — envío del pedido (tiquete POS y facturas); ausentes sin envío. */
     shipping_name?: string;
     shipping_address?: string;

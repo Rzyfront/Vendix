@@ -7,6 +7,7 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../testing/destructive-e2e.guard';
 import { CustomersService } from '../../store/customers/customers.service';
 import { LoyaltyCardsService } from '../../store/loyalty/cards/loyalty-cards.service';
+import { LoyaltyCounterService } from '../../store/loyalty/counter/loyalty-counter.service';
 import { LoyaltyTurnService } from '../../store/loyalty/cards/loyalty-turn.service';
 import { LoyaltyLedgerService } from '../../store/loyalty/ledger/loyalty-ledger.service';
 import { LoyaltyRewardsService } from '../../store/loyalty/rewards/loyalty-rewards.service';
@@ -14,6 +15,7 @@ import { LoyaltySecretsService } from '../../store/loyalty/loyalty-secrets.servi
 import { LoyaltySettingsService } from '../../store/loyalty/settings/loyalty-settings.service';
 import { evaluateOrderHolder } from '../../store/invoicing/utils/order-acquirer-holder.util';
 import { OrderHistoryService } from '../../store/orders/order-history/order-history.service';
+import type { CreateLoyaltyCardDto } from '../../store/loyalty/dto/loyalty-cards.dto';
 import type { EnrollLoyaltyDto } from './dto/loyalty-public.dto';
 import { EcommerceLoyaltyService } from './ecommerce-loyalty.service';
 
@@ -56,6 +58,13 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
     new LoyaltyRewardsService(prisma, settings),
   );
   loyalty.enroll_floor_ms = 0;
+  const counter = new LoyaltyCounterService(
+    prisma,
+    settings,
+    cards,
+    { available: async () => false } as never,
+    { generateDataUrl: async (url: string) => `qr:${url}` } as never,
+  );
 
   const run = Date.now();
   const previous_key = process.env.LOYALTY_ENCRYPTION_KEY;
@@ -319,6 +328,188 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
         errorCode: 'LOYALTY_REWARD_NOT_FOUND',
       });
     });
+
+    it('«Pedir la tarjeta» no lo frena: ya mostró la suya con el enlace o con su cuenta', async () => {
+      const w = await world();
+      await raw.store_loyalty_settings.update({
+        where: { store_id: w.store_id }, data: { redeem_requires_card: true },
+      });
+      const token = await enroll(w, newPhone());
+      const { account } = await linkOf(token);
+      const id = await newReward(w, account.id);
+      await expect(prepare(w, token, id)).rejects.toMatchObject({ errorCode: 'LOYALTY_REWARD_SIGN_IN' });
+      const { coupon_code } = await prepare(w, token, id, account.customer_id);
+      await confirm(w, token);
+      await expect(prepare(w, token, id)).resolves.toMatchObject({ coupon_code });
+    });
+  });
+
+  describe('la oferta en la tienda en línea', () => {
+    /** Un pedido hecho en la tienda en línea, con el enlace que recibe quien compra. */
+    const buyOnline = async (w: World, customer_id: number | null, data: Record<string, unknown> = {}) => {
+      const { id } = await sell(w.store_id, customer_id, { paid: false });
+      await prisma.orders.update({ where: { id }, data: { channel: 'ecommerce', state: 'processing', ...data } });
+      return { order_id: id, order_token: await orderToken(w.store_id, id) };
+    };
+    const invite = (w: World, dto: { order_token?: string; order_id?: number }, customer_id: number | null = null, token?: string) =>
+      loyalty.orderOffer(site(w.store_id, customer_id), dto, token);
+    const OFFERED = expect.objectContaining({ stamps_required: 8, welcome_stamps: 1 });
+
+    it('la franja sigue el interruptor de la tienda y no se ofrece a quien entró y ya la tiene', async () => {
+      const w = await world();
+      await expect(loyalty.offer(site(w.store_id))).resolves.toMatchObject({ on_store_qr: true });
+      const { customer_id } = (await linkOf(await enroll(w, newPhone()))).account;
+      await expect(loyalty.offer(site(w.store_id, customer_id))).resolves.toMatchObject({ on_store_qr: false });
+      const other = await newCustomer(w.store_id, newPhone());
+      await expect(loyalty.offer(site(w.store_id, other))).resolves.toMatchObject({ on_store_qr: true });
+      await prisma.store_loyalty_settings.update({
+        where: { store_id: w.store_id }, data: { offer_on_store_qr: false },
+      });
+      // `/fidelidad` y el QR propio siguen abriendo.
+      await expect(loyalty.offer(site(w.store_id))).resolves.toMatchObject({ on_store_qr: false, stamps_required: 8 });
+    });
+
+    it('junto al pedido: se ofrece, la compra se junta una vez y no se vuelve a ofrecer', async () => {
+      const w = await world();
+      const { order_id, order_token } = await buyOnline(w, null);
+      await expect(invite(w, { order_token })).resolves.toEqual(OFFERED);
+      const phone = newPhone();
+      const token = await enroll(w, phone, { source: 'checkout', order_token });
+      await pay(order_id);
+      await expect(see(w, token)).resolves.toMatchObject({ stamps: 2 });
+      await expect(invite(w, { order_token })).resolves.toBeNull();
+      const again = await enroll(w, phone, { source: 'checkout', order_token });
+      await ledger.evaluate({ type: 'order', id: order_id });
+      expect(await raw.loyalty_ledger.count({ where: { source_type: 'order', source_id: order_id } })).toBe(1);
+      expect((await linkOf(again)).account.stamps_balance).toBe(2);
+    });
+
+    it('con la tarjeta en el teléfono: el pedido se junta a esa y no baja lo que se ve', async () => {
+      const w = await world();
+      const phone = newPhone();
+      const token = await enroll(w, phone);
+      const { account, link_status } = await linkOf(token);
+      expect(link_status).toBe('new');
+      const first = await sell(w.store_id, account.customer_id);
+      await ledger.evaluate({ type: 'order', id: first.id });
+      await expect(see(w, token)).resolves.toMatchObject({ stamps: 2 });
+
+      const { order_id, order_token } = await buyOnline(w, null);
+      await expect(invite(w, { order_token })).resolves.toMatchObject({ has_card: false });
+      await expect(invite(w, { order_token }, null, token)).resolves.toMatchObject({ has_card: true });
+      const join = () => loyalty.joinOrder(site(w.store_id), token, { order_token });
+      await Promise.all([join(), join()]);
+      await pay(order_id);
+      await expect(see(w, token)).resolves.toMatchObject({ stamps: 3 });
+      expect(await raw.loyalty_cards.count({ where: { account_id: account.id } })).toBe(1);
+      await expect(invite(w, { order_token }, null, token)).resolves.toBeNull();
+    });
+
+    it('juntar no toma la compra de otra persona ni una ya pagada sin cliente', async () => {
+      const w = await world();
+      const token = await enroll(w, newPhone());
+      const stranger = await newCustomer(w.store_id, newPhone());
+      const foreign = await buyOnline(w, stranger);
+      const paid = await buyOnline(w, null);
+      await pay(paid.order_id);
+      for (const { order_id, order_token } of [foreign, paid]) {
+        // Responde igual: no dice de quién es el pedido.
+        await expect(loyalty.joinOrder(site(w.store_id), token, { order_token })).resolves.toEqual({ received: true });
+        expect(await raw.loyalty_card_orders.count({ where: { order_id } })).toBe(0);
+      }
+      expect((await orderNow(foreign.order_id)).customer_id).toBe(stranger);
+      await expect(see(w, token)).resolves.toMatchObject({ stamps: 1 });
+    });
+
+    it('no invita con una compra que no da sello', async () => {
+      const w = await world();
+      const { order_id, order_token } = await buyOnline(w, null);
+      await expect(invite(w, { order_token })).resolves.toEqual(OFFERED);
+      const minimum = (min_purchase: number) =>
+        prisma.loyalty_program_versions.update({ where: { id: w.version_id }, data: { min_purchase } });
+      await minimum(20_001);
+      await expect(invite(w, { order_token })).resolves.toBeNull();
+      await pay(order_id);
+      await expect(invite(w, { order_token })).resolves.toBeNull();
+      await minimum(20_000);
+      await expect(invite(w, { order_token })).resolves.toEqual(OFFERED);
+    });
+
+    it('en la cuenta: solo el dueño del pedido, y desde ahí se junta', async () => {
+      const w = await world();
+      const phone = newPhone();
+      const owner = await newCustomer(w.store_id, phone);
+      const stranger = await newCustomer(w.store_id, newPhone());
+      const { order_id, order_token } = await buyOnline(w, owner);
+      await expect(invite(w, { order_id })).resolves.toBeNull();
+      await expect(invite(w, { order_id }, stranger)).resolves.toBeNull();
+      await expect(invite(w, { order_token }, stranger)).resolves.toBeNull();
+      await expect(invite(w, { order_id }, owner)).resolves.toEqual(OFFERED);
+
+      const strange = await enroll(w, newPhone(), { source: 'checkout', order_id });
+      expect(await raw.loyalty_card_orders.count({ where: { order_id } })).toBe(0);
+      expect((await linkOf(strange)).account.customer_id).not.toBe(owner);
+
+      const token = await enroll(w, phone, { source: 'checkout', order_id }, owner);
+      await pay(order_id);
+      await expect(see(w, token, owner)).resolves.toMatchObject({ verified: true, stamps: 2 });
+      const next_order = await buyOnline(w, owner);
+      await expect(invite(w, { order_id: next_order.order_id }, owner)).resolves.toBeNull();
+    });
+
+    it('no se ofrece si la tienda lo apagó, ni en un pedido que no se puede juntar', async () => {
+      const w = await world();
+      const cancelled = await buyOnline(w, null, { state: 'cancelled' });
+      const counter = await buyOnline(w, null, { channel: 'pos' });
+      const billed = await buyOnline(w, null);
+      await invoice(w.store_id, billed.order_id, 'accepted');
+      for (const { order_token } of [cancelled, counter, billed]) {
+        await expect(invite(w, { order_token })).resolves.toBeNull();
+      }
+      const other = await world();
+      const { order_token } = await buyOnline(w, null);
+      await expect(invite(other, { order_token })).resolves.toBeNull();
+      await expect(invite(w, { order_token })).resolves.toEqual(OFFERED);
+      await prisma.store_loyalty_settings.update({
+        where: { store_id: w.store_id }, data: { offer_after_checkout: false },
+      });
+      await expect(invite(w, { order_token })).resolves.toBeNull();
+    });
+  });
+
+  describe('los premios al pagar en línea', () => {
+    it('con la cuenta no hace falta el enlace; sin confirmar no dice nada del celular', async () => {
+      const w = await world();
+      const phone = newPhone();
+      const owner = await newCustomer(w.store_id, phone);
+      const own = await enroll(w, phone, {}, owner);
+      const { account_id } = await linkOf(own);
+      const { public_id } = await raw.loyalty_rewards.create({
+        data: {
+          organization_id, account_id, program_version_id: w.version_id, cycle_no: ++next, source: 'manual',
+          earned_store_id: w.store_id, reward_type: 'percent', reward_value: 10, status: 'available',
+        },
+      });
+      const list = (token?: string, customer_id: number | null = null) =>
+        loyalty.onlineRewards(site(w.store_id, customer_id), token);
+      const READY = { can_use: true, rewards: [expect.objectContaining({ id: public_id, reserved: false })] };
+      await expect(list(undefined, owner)).resolves.toEqual(READY);
+      await expect(list(own)).resolves.toEqual(READY);
+      // El celular del dueño y uno que nadie tenía responden lo mismo.
+      const hidden = { can_use: false, rewards: [] };
+      await expect(list(await enroll(w, phone))).resolves.toEqual(hidden);
+      await expect(list(await enroll(w, newPhone()))).resolves.toEqual(hidden);
+      await expect(list()).resolves.toBeNull();
+      await expect(list(own, await newCustomer(w.store_id, newPhone()))).resolves.toBeNull();
+      const elsewhere = await world();
+      await expect(loyalty.onlineRewards(site(elsewhere.store_id, owner), own)).resolves.toBeNull();
+
+      const { coupon_code } = await RequestContextService.runIsolated(
+        { store_id: w.store_id, organization_id } as never,
+        () => loyalty.prepareReward(site(w.store_id, owner), undefined, public_id),
+      );
+      expect(coupon_code).toMatch(/^PREMIO-/);
+    });
   });
 
   describe('el dueño abre con su sesión un enlace que creó otra persona', () => {
@@ -528,6 +719,102 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
       await expect(
         prisma.loyalty_accounts.findFirstOrThrow({ where: { program_id: w.program_id, customer_id: first } }),
       ).resolves.toMatchObject({ status: 'closed', phone_key: null });
+    });
+  });
+
+  describe('en la caja', () => {
+    const give = async (w: World, phone: string, change: Partial<CreateLoyaltyCardDto> = {}) =>
+      counter.enroll(w.store_id, await cashier(), {
+        first_name: 'Ana', phone, marketing_opt_in: false, terms_version: `1.${w.version_id}`, ...change,
+      });
+
+    it('celular nuevo: crea el cliente y la tarjeta queda confirmada; escanearla dice de quién es', async () => {
+      const w = await world();
+      const host = `caja-${run}-${++next}.example.com`;
+      await raw.domain_settings.create({
+        data: { hostname: host, store_id: w.store_id, organization_id, domain_type: 'ecommerce', status: 'active', config: {} } as never,
+      });
+      const given = await give(w, newPhone());
+      expect(given).toMatchObject({ link_status: 'confirmed', candidates: [], customer: { name: expect.stringContaining('Ana') } });
+      const token = given.link!.url.replace(`https://${host}/fidelidad/`, '');
+      expect(given.link!.qr).toBe(`qr:${given.link!.url}`);
+      expect(await linkOf(token)).toMatchObject({
+        created_via: 'pos', confirmed_how: 'counter', confirmed_by: await cashier(), account: { stamps_balance: 1 },
+      });
+      await expect(counter.scan(w.store_id, ` ${given.code.toLowerCase()} `)).resolves.toMatchObject({
+        card_id: given.card_id, customer: given.customer, link_status: 'confirmed',
+      });
+    });
+
+    it('al cliente que ya está en la venta le da la tarjeta y le completa el celular', async () => {
+      const w = await world();
+      const [phone, taken] = [newPhone(), newPhone()];
+      const customer_id = await newCustomer(w.store_id, '');
+      await newCustomer(w.store_id, taken);
+      await expect(give(w, phone, { customer_id })).resolves.toMatchObject({
+        link_status: 'confirmed', customer: { id: customer_id },
+      });
+      expect(await prisma.users.findUniqueOrThrow({ where: { id: customer_id } })).toMatchObject({ phone });
+      // El celular de otro cliente no se le pone a este.
+      const other = await newCustomer(w.store_id, '');
+      await expect(give(w, taken, { customer_id: other })).resolves.toMatchObject({ customer: { id: other } });
+      expect(await prisma.users.findUniqueOrThrow({ where: { id: other } })).toMatchObject({ phone: '' });
+    });
+
+    it('«Consumidor final» no recibe tarjeta: es una venta sin cliente', async () => {
+      const w = await world();
+      const shared = await newCustomer(w.store_id, '');
+      await prisma.users.update({ where: { id: shared }, data: { document_number: '222222222222' } });
+      const record = () => prisma.users.findUniqueOrThrow({ where: { id: shared } });
+      const before = [await record(), await consentOf(w.store_id, shared)];
+
+      const given = await give(w, newPhone(), { customer_id: shared, marketing_opt_in: true });
+      expect(given.link_status).toBe('confirmed');
+      expect(given.customer!.id).not.toBe(shared);
+      expect([await record(), await consentOf(w.store_id, shared)]).toEqual(before);
+
+      // Aunque alguien ya le haya guardado su celular a esa ficha.
+      const phone = newPhone();
+      await prisma.users.update({ where: { id: shared }, data: { phone } });
+      await expect(give(w, phone)).rejects.toMatchObject({ errorCode: 'SYS_VALIDATION_001' });
+      expect(await prisma.loyalty_accounts.count({ where: { customer_id: shared } })).toBe(0);
+    });
+
+    it('celular que ya es de un cliente: espera a que la caja confirme quién es', async () => {
+      const w = await world();
+      const phone = newPhone();
+      const owner = await newCustomer(w.store_id, phone);
+      const given = await give(w, phone);
+      expect(given).toMatchObject({
+        link_status: 'unconfirmed', holder_name: 'Ana', customer: { id: owner }, candidates: [{ id: owner }],
+      });
+    });
+
+    it('la tarjeta de otra sede del programa se reconoce aquí; la de otro programa, no', async () => {
+      const w = await world(2);
+      const given = await give(w, newPhone());
+      const { id: user_id } = given.customer;
+      await expect(counter.scan(w.stores[1], given.code)).resolves.toMatchObject({ customer: { id: user_id } });
+      expect(await prisma.store_users.count({ where: { store_id: w.stores[1], user_id } })).toBe(1);
+      await expect(counter.scan((await world()).store_id, given.code)).rejects.toMatchObject(NOT_FOUND);
+      await expect(counter.scan(w.store_id, 'VXF-7702001')).rejects.toMatchObject(NOT_FOUND);
+    });
+
+    it('apagada, la caja no la muestra y no la lee ni la da', async () => {
+      const w = await world();
+      const given = await give(w, newPhone());
+      await expect(counter.status(w.store_id)).resolves.toMatchObject({
+        open: true, requires_card: false, offer: { terms_version: `1.${w.version_id}` },
+      });
+      await settings.updatePlatform({ enabled: false }, null);
+      try {
+        const off = { errorCode: 'LOYALTY_NOT_AVAILABLE' };
+        await expect(counter.status(w.store_id)).resolves.toEqual({ open: false, requires_card: false, offer: null });
+        await expect(counter.scan(w.store_id, given.code)).rejects.toMatchObject(off);
+        await expect(give(w, newPhone())).rejects.toMatchObject(off);
+      } finally {
+        await settings.updatePlatform({ enabled: true, all_stores: true }, null);
+      }
     });
   });
 
@@ -940,6 +1227,7 @@ describeDestructiveE2E('Activar y ver la tarjeta contra Postgres real (QUI-1492)
     try {
       const off = { errorCode: 'LOYALTY_NOT_AVAILABLE' };
       await expect(loyalty.offer(site(w.store_id))).resolves.toBeNull();
+      await expect(loyalty.onlineRewards(site(w.store_id), token)).resolves.toBeNull();
       await expect(enroll(w, newPhone())).rejects.toMatchObject(off);
       await expect(see(w, token)).rejects.toMatchObject(off);
       await expect(confirm(w, token)).rejects.toMatchObject(off);

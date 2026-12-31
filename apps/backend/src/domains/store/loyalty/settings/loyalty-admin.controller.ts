@@ -20,6 +20,7 @@ import {
   UpdateLoyaltyStoreDto,
 } from '../dto/loyalty-admin.dto';
 import { LOYALTY_ADMIN_PERMISSION } from '../loyalty.constants';
+import { type LoyaltyPlatform, PLATFORM_SWITCHES } from './loyalty-platform';
 import { LoyaltySettingsService } from './loyalty-settings.service';
 
 /** Vendix enciende la tarjeta de fidelidad para todas las tiendas o para algunas. */
@@ -35,24 +36,19 @@ export class LoyaltyAdminController {
 
   @Get('config')
   async config() {
-    const { enabled, all_stores, google } = await this.settings.platform();
-    return this.response.success({ enabled, all_stores, google });
+    return this.response.success(switchesOf(await this.settings.platform()));
   }
 
   @Patch('config')
   async updateConfig(@Body() dto: UpdateLoyaltyPlatformDto) {
     // Solo lo que llegó: un campo ausente no apaga nada.
     const patch = Object.fromEntries(
-      (['enabled', 'all_stores', 'google'] as const)
-        .filter((key) => dto[key] !== undefined && dto[key] !== null)
-        .map((key) => [key, dto[key]]),
-    );
-    const { enabled, all_stores, google } = await this.settings.updatePlatform(
-      patch,
-      currentUser(),
+      PLATFORM_SWITCHES.filter((key) => dto[key] !== undefined && dto[key] !== null).map(
+        (key) => [key, dto[key]],
+      ),
     );
     return this.response.updated(
-      { enabled, all_stores, google },
+      switchesOf(await this.settings.updatePlatform(patch, currentUser())),
       'Configuración guardada',
     );
   }
@@ -74,6 +70,9 @@ export class LoyaltyAdminController {
     );
   }
 }
+
+const switchesOf = (platform: LoyaltyPlatform) =>
+  Object.fromEntries(PLATFORM_SWITCHES.map((key) => [key, platform[key]]));
 
 function currentUser(): number | null {
   return RequestContextService.getContext()?.user_id ?? null;

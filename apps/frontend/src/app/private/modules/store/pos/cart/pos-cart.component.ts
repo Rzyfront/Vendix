@@ -99,6 +99,7 @@ import {
   EMPTY_CART_INLINE_HINT,
 } from '../../../../../core/utils/error-messages';
 import { PosOversellBadgeComponent } from '../components/pos-oversell-badge/pos-oversell-badge.component';
+import { PosLoyaltyComponent } from '../components/pos-loyalty/pos-loyalty.component';
 import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
 
 @Component({
@@ -122,6 +123,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
     StationDepositLegendComponent,
     PosSessionStatusBarComponent,
     PosCartCancelledLinesComponent,
+    PosLoyaltyComponent,
   ],
   template: `
     <div
@@ -713,6 +715,9 @@ ${POS_CART_LINE_QUANTITY}                  </div>
               </div>
             }
 
+            @if (!isQuotationMode() && !isLayawayMode()) {
+              <app-pos-loyalty [compact]="true" />
+            }
 ${POS_CART_PROMOTIONS}            <!--
               Total destacado ultra-compacto (< 80px):
               Etiqueta + Trigger clickable del Modal de Cupón / Código Promo +

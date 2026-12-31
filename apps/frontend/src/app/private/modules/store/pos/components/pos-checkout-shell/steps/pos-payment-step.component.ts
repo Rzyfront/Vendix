@@ -98,6 +98,7 @@ import { MultiSelectorOption } from '../../../../../../../shared/components/mult
 import { SavedSaleTotals, savedSaleTotals } from '../../../utils/saved-sale-totals.util';
 import { randomUuid } from '../../../../../../../shared/utils/random-uuid.util';
 import { panelClock } from '../../../../../../../shared/utils/panel-reading.util';
+import { PosLoyaltyComponent } from '../../pos-loyalty/pos-loyalty.component';
 
 /**
  * Cobro multimétodo de contado: traduce los tramos del collector al DTO del
@@ -195,6 +196,7 @@ export function isAdoptedOrEditedOrder(
     DepositPaymentModalComponent,
     PosSellerCodeFieldComponent,
     PosSaleReplacementNoticeComponent,
+    PosLoyaltyComponent,
   ],
   templateUrl: './pos-payment-step.component.html',
   styleUrl: './pos-payment-step.component.scss',
@@ -332,6 +334,13 @@ export class PosPaymentStepComponent implements OnInit {
   protected readonly replacesCreditSale = computed(
     () =>
       !this.isAnonymous() && !this.isAlias() && this.saleReplacement.matches(this.cartState()),
+  );
+  protected readonly loyaltyAllowed = computed(
+    () =>
+      this.editingOrderId() == null &&
+      this.sessionId() == null &&
+      this.reservationContext() == null &&
+      this.cartState()?.linkedOrderId == null,
   );
   private readonly paymentService = inject(PosPaymentService);
   private readonly serialNumbersService = inject(SerialNumbersService);

@@ -1,4 +1,4 @@
-import { Signal, WritableSignal, provideZonelessChangeDetection } from '@angular/core';
+import { Signal, WritableSignal, provideZonelessChangeDetection, signal } from '@angular/core';
 import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
@@ -9,6 +9,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { WhatsappTemplatesService } from '../../../settings/templates/whatsapp/lib/whatsapp-templates.service';
 import { ToastService } from '../../../../../../shared/components';
+import { AccessGateService } from '../../../../../../core/services/access-gate.service';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CampaignChannel, CampaignEstimate, CrmCampaignWithEstimate, CrmSegment } from '../shared/crm-segments.interface';
 import { CampaignWizardModalComponent } from './campaign-wizard-modal.component';
@@ -94,6 +95,7 @@ describe('CampaignWizardModalComponent — email template (QUI-1131)', () => {
     await TestBed.configureTestingModule({
       imports: [CampaignWizardModalComponent],
       providers: [
+        { provide: AccessGateService, useValue: { loyaltyAvailable: signal(false) } },
         provideZonelessChangeDetection(),
         provideHttpClient(),
         provideHttpClientTesting(),

@@ -62,6 +62,7 @@ import {
 } from '../lib/order-shipping-address';
 import { printedVariantAttributes } from '../lib/printed-variant-attributes';
 import { creditUnappliedAmount, fromCents, toCents } from '../../payments/utils/credit-payment-legs.util';
+import { loyaltyTicketText } from '../../loyalty/sales/loyalty-ticket.util';
 import { formatFiscalMoney } from './fiscal-document-print.mapper';
 import {
   ORDER_CREATOR_SELECT,
@@ -362,7 +363,23 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     // S7 (abono general): ABONO/SALDO de una venta de contado abonada,
     // ADITIVA en `custom_variables` con el mismo contrato. Nunca lanza.
     this.attachPartialPaymentSection(order, model);
+    // QUI-1492 — avance de la tarjeta de fidelidad. Sin tarjeta, el papel de siempre.
+    await this.attachLoyalty(order, model, tz);
     return model;
+  }
+
+  /** Nunca lanza: sin el dato la tirilla sale como siempre. */
+  private async attachLoyalty(
+    order: Pick<orders, 'id' | 'store_id' | 'customer_id'>,
+    model: StandardPrintDataModel,
+    tz: string,
+  ): Promise<void> {
+    try {
+      const text = await loyaltyTicketText(this.prisma.withoutScope(), order, tz);
+      if (text) model.document.loyalty_text = text;
+    } catch (error) {
+      this.logger.warn(`Tiquete ${order.id} sin tarjeta de fidelidad: ${(error as Error).message}`);
+    }
   }
 
   /**

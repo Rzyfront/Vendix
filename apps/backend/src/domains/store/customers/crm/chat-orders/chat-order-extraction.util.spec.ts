@@ -259,3 +259,70 @@ describe('QUI-1312 · lectura de los mensajes', () => {
     });
   });
 });
+
+describe('QUI-1529 · notas internas como contexto', () => {
+  const texts = sources('una de 45', 'y una 1.5');
+  const notes = ['es una salchipapa grande', 'es una Coca-Cola'].map((text, index) => ({
+    note_id: 11 + index, text, created_at: at,
+  }));
+  const fries = { phrase: 'una de 45', message_id: 1, product: 'Salchipapa', quantity: 1 };
+  const coke = { phrase: 'una 1.5', message_id: 2, product: 'Coca-Cola', quantity: 1, variant: '1.5' };
+
+  it('la nota dice el producto y queda como origen, no como texto del pedido', () => {
+    const { lines, unconfirmed } = readExtraction({ lines: [fries, coke] }, texts, undefined, notes);
+    expect(lines).toEqual([
+      expect.objectContaining({
+        phrase: 'una de 45', message_id: 1, product: 'Salchipapa', note: null,
+        internal_note: 'es una salchipapa grande',
+      }),
+      expect.objectContaining({
+        phrase: 'una 1.5', message_id: 2, product: 'Coca-Cola', variant: '1.5', said_variant: '1.5',
+        internal_note: 'es una Coca-Cola',
+      }),
+    ]);
+    expect(unconfirmed).toEqual([]);
+  });
+
+  it('la variante que solo dice la nota sirve para buscar, pero no para escribirla', () => {
+    const read = (variant: string) =>
+      readExtraction({ lines: [{ ...fries, variant }] }, texts, undefined, notes).lines[0];
+    expect(read('grande')).toMatchObject({ variant: 'grande', said_variant: null });
+    expect(read('45 grande')).toMatchObject({ variant: '45 grande', said_variant: '45' });
+    expect(readExtraction({ lines: [{ ...fries, variant: 'grande' }] }, texts).lines[0].variant).toBeNull();
+  });
+
+  it('una nota sola no crea líneas ni se copia en notas o adiciones', () => {
+    const result = readExtraction(
+      {
+        lines: [
+          { phrase: 'es una Coca-Cola', message_id: 12, product: 'Coca-Cola', quantity: 1 },
+          { ...fries, note: 'salchipapa de 45', additions: ['salchipapa grande'] },
+        ],
+        order_note: 'salchipapa de 45',
+      },
+      texts, undefined, notes,
+    );
+    expect(result.lines).toHaveLength(1);
+    expect(result.lines[0]).toMatchObject({ note: null, additions: [] });
+    expect(result.order_note).toBeNull();
+    expect(result.unconfirmed).toContain('Coca-Cola');
+  });
+
+  it('viajan aparte de los mensajes; sin notas la entrada es la misma de siempre', () => {
+    const later = new Date(at.getTime() + 60_000);
+    const input = JSON.parse(
+      buildExtractionInput(
+        [texts[0], { ...texts[1], created_at: later }],
+        undefined,
+        [notes[0], { ...notes[1], created_at: later }],
+      ),
+    );
+    expect(input.messages).toHaveLength(2);
+    expect(input.internal_notes).toEqual([
+      { note_id: 11, text: 'es una salchipapa grande', after_message_id: 1 },
+      { note_id: 12, text: 'es una Coca-Cola', after_message_id: 2 },
+    ]);
+    expect(buildExtractionInput(texts, undefined, [])).toBe(buildExtractionInput(texts));
+    expect(buildExtractionInput(texts)).not.toContain('internal_notes');
+  });
+});

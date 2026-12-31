@@ -6,6 +6,7 @@ import type { LoyaltyPreviewDto } from '../dto/loyalty-sales.dto';
 import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
 import { type LoyaltySale, readLoyaltySale } from '../ledger/sale-facts.reader';
 import { keepsRewards } from '../programs/program-stores';
+import { rewardDiscountByLine } from '../rewards/loyalty-reward.rules';
 import type { LoyaltyReason } from '../rules/loyalty-rules.types';
 import { isLoyaltyOpen, LoyaltySettingsService } from '../settings/loyalty-settings.service';
 
@@ -20,10 +21,31 @@ const REWARD = {
   expires_at: true,
 } as const;
 
-interface CardProgress {
+const RULES = {
+  stamps_required: true,
+  min_purchase: true,
+  amount_per_stamp: true,
+  reward_type: true,
+  reward_value: true,
+  reward_max_discount: true,
+  reward_product: { select: { name: true } },
+  reward_variant: { select: { name: true } },
+} as const;
+
+export interface CardProgress {
   id: number;
   stamps_balance: number;
   stamps_required: number;
+  /** Lo que gana al completarla. */
+  next_reward: Pick<Reward, 'reward_type' | 'reward_value' | 'max_discount' | 'product_name'>;
+}
+
+/** Con qué se explica por qué la venta no dio sello. */
+export interface ReasonFacts {
+  min_purchase: number;
+  amount_per_stamp: number | null;
+  /** La compra anterior que sí sumó. */
+  last_stamp_at: Date | null;
 }
 type Reward = Prisma.loyalty_rewardsGetPayload<{ select: typeof REWARD }>;
 
@@ -34,6 +56,7 @@ export interface LoyaltyOrderResult {
   has_card: boolean;
   stamps: number;
   reason: LoyaltyReason | null;
+  reason_facts: ReasonFacts | null;
   card: CardProgress | null;
   /** Los premios que se ganaron con esta venta. */
   rewards: Reward[];
@@ -42,6 +65,7 @@ export interface LoyaltyOrderResult {
 export interface LoyaltyPreviewResult {
   stamps: number;
   reason: LoyaltyReason | null;
+  reason_facts: ReasonFacts | null;
   card: CardProgress | null;
   /** Los que el cliente puede usar aquí, también de una tarjeta que ya terminó. */
   rewards: Reward[];
@@ -63,7 +87,7 @@ export class LoyaltySalesService {
     if (!sale) throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
     const evaluation = await this.prisma.loyalty_evaluations.findUnique({
       where: { source_type_source_id: { source_type: 'order', source_id: id } },
-      select: { account_id: true, desired_stamps: true, reason_code: true, paid_at: true },
+      select: { account_id: true, desired_stamps: true, reason_code: true, paid_at: true, version: true },
     });
     const done = evaluation != null && this.isCurrent(evaluation, sale);
     // Mientras se calcula, la tarjeta es la de quien pagó: la medida pudo ser de otro.
@@ -74,6 +98,10 @@ export class LoyaltySalesService {
       has_card: account_id != null,
       stamps: done ? evaluation.desired_stamps : 0,
       reason: done ? (evaluation.reason_code as LoyaltyReason | null) : null,
+      reason_facts:
+        done && evaluation.reason_code
+          ? await this.reasonFacts(account_id, evaluation.paid_at ?? new Date(), evaluation.version)
+          : null,
       card: await this.progress(account_id),
       rewards:
         !done || account_id == null
@@ -103,6 +131,7 @@ export class LoyaltySalesService {
     return {
       stamps,
       reason,
+      reason_facts: reason ? await this.reasonFacts(account_id, new Date()) : null,
       card: await this.progress(account_id),
       rewards:
         dto.customer_id == null
@@ -178,36 +207,123 @@ export class LoyaltySalesService {
     if (account_id == null) return null;
     const { id, stamps_balance, cycle_version } = await this.prisma.loyalty_accounts.findUniqueOrThrow({
       where: { id: account_id },
-      select: { id: true, stamps_balance: true, cycle_version: { select: { stamps_required: true } } },
+      select: { id: true, stamps_balance: true, cycle_version: { select: RULES } },
     });
-    return { id, stamps_balance, stamps_required: cycle_version.stamps_required };
+    return {
+      id,
+      stamps_balance,
+      stamps_required: cycle_version.stamps_required,
+      next_reward: {
+        reward_type: cycle_version.reward_type,
+        reward_value: cycle_version.reward_value,
+        max_discount: cycle_version.reward_max_discount,
+        product_name:
+          [cycle_version.reward_product?.name, cycle_version.reward_variant?.name].filter(Boolean).join(' · ') ||
+          null,
+      },
+    };
   }
 
-  /** Los descuentos de la venta se reparten por valor; el último centavo va en la última línea. */
-  private async lines(store_id: number, { items, discounts = 0 }: LoyaltyPreviewDto) {
-    const ids = items.flatMap((item) => item.product_id ?? []);
-    const products = await this.prisma.products.findMany({
-      where: { id: { in: ids }, store_id },
-      select: { id: true, product_categories: { select: { category_id: true } } },
+  /** `version`: las reglas con que se midió; sin ella, las de la tarjeta de hoy. */
+  private async reasonFacts(account_id: number | null, before: Date, version = 0): Promise<ReasonFacts | null> {
+    if (account_id == null) return null;
+    const { program_id, cycle_version } = await this.prisma.loyalty_accounts.findUniqueOrThrow({
+      where: { id: account_id },
+      select: { program_id: true, cycle_version: { select: RULES } },
     });
-    const total = items.reduce((sum, item) => sum + item.total, 0);
-    let left = Math.min(discounts, total);
-    let rest = total;
-    return items.map((item) => {
-      const share = rest > 0 ? Math.round(((left * item.total) / rest) * 100) / 100 : 0;
+    const [measured, last] = await Promise.all([
+      version > 0
+        ? this.prisma.loyalty_program_versions.findUnique({
+            where: { program_id_version: { program_id, version } },
+            select: RULES,
+          })
+        : null,
+      this.prisma.loyalty_evaluations.findFirst({
+        where: { account_id, desired_stamps: { gt: 0 }, paid_at: { lt: before } },
+        orderBy: { paid_at: 'desc' },
+        select: { paid_at: true },
+      }),
+    ]);
+    const { min_purchase, amount_per_stamp } = measured ?? cycle_version;
+    return {
+      min_purchase: Number(min_purchase),
+      amount_per_stamp: amount_per_stamp == null ? null : Number(amount_per_stamp),
+      last_stamp_at: last?.paid_at ?? null,
+    };
+  }
+
+  /** El premio puesto sale de su producto; los demás descuentos se reparten por valor. */
+  private async lines(store_id: number, { items, discounts = 0, coupon_code }: LoyaltyPreviewDto) {
+    const ids = items.flatMap((item) => item.product_id ?? []);
+    const [products, reward] = await Promise.all([
+      this.prisma.products.findMany({
+        where: { id: { in: ids }, store_id },
+        select: { id: true, product_categories: { select: { category_id: true } } },
+      }),
+      coupon_code
+        ? this.prisma.coupons.findFirst({
+            where: { store_id, code: coupon_code, loyalty_reward_id: { not: null } },
+            select: {
+              discount_value: true,
+              coupon_products: { select: { product_id: true } },
+              loyalty_reward: {
+                select: {
+                  variant_id: true,
+                  // El equivalente de esta sede manda sobre el producto que se ganó.
+                  program_version: {
+                    select: {
+                      store_items: { where: { store_id, role: 'reward' }, select: { variant_id: true } },
+                    },
+                  },
+                },
+              },
+            },
+          })
+        : null,
+    ]);
+    let left = Math.min(discounts, items.reduce((sum, item) => sum + item.total, 0));
+    const product_id = reward?.coupon_products[0]?.product_id;
+    // La misma regla que descuenta el premio elige aquí su línea.
+    const gifts =
+      product_id == null
+        ? []
+        : rewardDiscountByLine(
+            items.map((item) => ({
+              product_id: item.product_id,
+              variant_id: item.variant_id ?? null,
+              quantity: item.quantity,
+              line_total: item.total,
+            })),
+            {
+              product_id,
+              variant_id: (reward!.loyalty_reward!.program_version.store_items[0] ?? reward!.loyalty_reward!).variant_id,
+              final_price: Number(reward!.discount_value),
+            },
+            1,
+          );
+    const free = gifts.findIndex((value) => value > 0);
+    const free_amount = free < 0 ? 0 : Math.min(left, gifts[free]);
+    left -= free_amount;
+    const totals = items.map((item, i) => cents(item.total - (i === free ? free_amount : 0)));
+    let rest = totals.reduce((sum, total) => sum + total, 0);
+    return items.map((item, i) => {
+      // El último centavo va en la última línea.
+      const share = rest > 0 ? cents((left * totals[i]) / rest) : 0;
       left -= share;
-      rest -= item.total;
+      rest -= totals[i];
       const product = products.find((row) => row.id === item.product_id);
       return {
         product_id: product?.id ?? null,
         variant_id: item.variant_id ?? null,
         category_ids: (product?.product_categories ?? []).map((row) => row.category_id),
         quantity: item.quantity,
-        net_amount: Math.round((item.total - share) * 100) / 100,
+        net_amount: cents(totals[i] - share),
         refunded_quantity: 0,
         refunded_amount: 0,
-        reward_units: 0,
+        reward_units: i === free ? 1 : 0,
       };
     });
   }
 }
+
+const cents = (value: number): number => Math.round(value * 100) / 100;

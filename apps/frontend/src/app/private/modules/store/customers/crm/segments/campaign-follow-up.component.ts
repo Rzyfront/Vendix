@@ -13,6 +13,7 @@ import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CampaignFollowUpGroup, CrmCampaignDetail } from '../shared/crm-segments.interface';
 import { fromLocalInput } from '../shared/crm.utils';
+import { CAMPAIGN_CHANNEL_COPY } from './segments.utils';
 
 /** Tasks and opportunities are created one by one (`FOLLOW_UP_MAX_EACH` in the API). */
 const MAX_EACH = 100;
@@ -144,21 +145,22 @@ export class CampaignFollowUpComponent {
 
   protected readonly groups = computed(() => {
     const { channel, metrics } = this.campaign();
+    const copy = CAMPAIGN_CHANNEL_COPY[channel];
     const replied = metrics.replied ?? 0;
     const follow = metrics.follow_up;
     const rows: Array<{ id: CampaignFollowUpGroup; label: string; count: number }> =
-      // An SMS tells neither who read it nor who answered.
-      channel === 'sms'
-        ? [{ id: 'no_reply', label: 'Todos los que la recibieron', count: follow?.no_reply ?? Math.max(0, metrics.sent - replied) }]
+      // An SMS tells neither who read it nor who answered; the card, who has not come back.
+      !copy.reads
+        ? [{ id: 'no_reply', label: copy.replies ? copy.follow.unread : 'Todos los que la recibieron', count: follow?.no_reply ?? Math.max(0, metrics.sent - replied) }]
         : [
-            { id: 'unread', label: channel === 'email' ? 'No lo abrieron' : 'No la leyeron', count: follow?.unread ?? metrics.unread ?? 0 },
+            { id: 'unread', label: copy.follow.unread, count: follow?.unread ?? metrics.unread ?? 0 },
             {
               id: 'read_no_reply',
-              label: channel === 'email' ? 'Lo abrieron y no contestaron' : 'La leyeron y no contestaron',
+              label: copy.follow.readNoReply,
               count: follow?.read_no_reply ?? metrics.read_no_reply ?? 0,
             },
           ];
-    if (channel !== 'sms') rows.push({ id: 'replied', label: 'Contestaron', count: follow?.replied ?? replied });
+    if (copy.replies) rows.push({ id: 'replied', label: copy.reply.figure, count: follow?.replied ?? replied });
     const counted = this.counted();
     return rows.map((row) => (counted?.group === row.id ? { ...row, count: counted.customers } : row));
   });

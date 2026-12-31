@@ -101,6 +101,7 @@ import { ProductionOrdersModule } from './production/production.module';
 import { ManufacturingModule } from './manufacturing/manufacturing.module';
 import { KitchenFireModule } from './kitchen-fire/kitchen-fire.module';
 import { TablesModule } from './tables/tables.module';
+import { TrashModule } from './trash/trash.module';
 import { MenusModule } from './menus/menus.module';
 import { MembershipPlansModule } from './membership-plans/membership-plans.module';
 import { MembershipsModule } from './memberships/memberships.module';
@@ -232,6 +233,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     ManufacturingModule,
     KitchenFireModule,
     TablesModule,
+    TrashModule,
     MenusModule,
     MembershipPlansModule,
     MembershipsModule,

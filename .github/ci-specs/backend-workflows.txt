@@ -399,9 +399,13 @@ src/domains/store/layaway/layaway.cancel-refund.spec.ts
 src/domains/store/layaway/layaway.cash-movement.spec.ts
 src/domains/store/layaway/layaway.create-reservation.spec.ts
 src/domains/store/layaway/layaway.http-contract.spec.ts
+src/domains/store/loyalty/campaigns/campaign-benefit.rules.spec.ts
+src/domains/store/loyalty/cards/card-codes.spec.ts
 src/domains/store/loyalty/cards/card-link.rules.spec.ts
 src/domains/store/loyalty/evaluator/loyalty-evaluator.spec.ts
 src/domains/store/loyalty/loyalty-secrets.service.spec.ts
+src/domains/store/loyalty/notices/loyalty-notice-template.spec.ts
+src/domains/store/loyalty/notices/notice-rules.spec.ts
 src/domains/store/loyalty/passes/google/google-wallet.spec.ts
 src/domains/store/loyalty/passes/issuer-key.spec.ts
 src/domains/store/loyalty/passes/pass-images.service.spec.ts
@@ -582,11 +586,13 @@ src/domains/store/payroll/settlements/settlement-cases.spec.ts
 src/domains/store/payroll/settlements/settlement-flow.service.spec.ts
 src/domains/store/price-tiers/price-tiers.service.spec.ts
 src/domains/store/print-formats/lib/__tests__/kitchen-sheet.spec.ts
+src/domains/store/print-formats/lib/__tests__/order-reference.spec.ts
 src/domains/store/print-formats/lib/__tests__/roll-table-columns.spec.ts
 src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
 src/domains/store/print-formats/providers/__tests__/cash-session-close.provider.spec.ts
 src/domains/store/print-formats/providers/__tests__/kitchen-ticket.provider.spec.ts
 src/domains/store/print-formats/providers/dispatch-ticket-line-details.spec.ts
+src/domains/store/print-formats/providers/pos-sale-ticket-loyalty.spec.ts
 src/domains/store/print-formats/providers/pos-sale-ticket-paid-amount.spec.ts
 src/domains/store/print-formats/providers/ticket-credit-section.spec.ts
 src/domains/store/print-formats/providers/ticket-refunds-section.spec.ts
@@ -666,6 +672,7 @@ src/domains/store/taxes/utils/order-discount-tax.util.spec.ts
 src/domains/store/template-flows/customer-notices.listener.spec.ts
 src/domains/store/template-flows/template-token-resolver.service.spec.ts
 src/domains/store/templates/variables/print-variables.real-print.spec.ts
+src/domains/store/trash/trash.spec.ts
 src/domains/store/vendix-whatsapp-assistant/payment-check-replies.spec.ts
 src/domains/store/vex/services/plan-approval.service.spec.ts
 src/domains/store/vex/services/vex-block.service.spec.ts

@@ -942,10 +942,14 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Este premio no se puede usar en esta sede.',
   LOYALTY_REWARD_CARD_BLOCKED:
     'La tarjeta de fidelidad de este cliente está bloqueada.',
+  LOYALTY_REWARD_CARD_REQUIRED:
+    'Escanea la tarjeta del cliente para usar el premio.',
   LOYALTY_REWARD_STORE_CREDIT:
     'Este premio es saldo a favor: se usa como medio de pago.',
   LOYALTY_REWARD_PRODUCT_MISSING:
     'Agrega a la venta el producto del premio.',
+  LOYALTY_NOTICE_TEMPLATE_INVALID:
+    'Esa plantilla de WhatsApp no sirve para los avisos de la tarjeta.',
   MCP_UNAUTHORIZED: 'La llave de la conexión no es válida.',
   MCP_DISABLED:
     'La conexión con inteligencias artificiales está apagada en esta tienda.',
@@ -2388,6 +2392,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   BUDGET_CANNOT_CLOSE: 'Solo se pueden cerrar presupuestos activos.',
   INTERCOMPANY_TRANSACTION_NOT_FOUND:
     'No encontramos la transacción entre empresas. Puede que se haya eliminado.',
+
+  // Papelera de reciclaje (QUI-1530)
+  TRASH_ITEM_NOT_FOUND: 'Ese elemento ya no está en la papelera.',
+  TRASH_ITEM_IN_USE:
+    'No se puede eliminar porque otros registros lo están usando.',
 };
 
 export const EMPTY_CART_MESSAGE = 'El carrito está vacío.';

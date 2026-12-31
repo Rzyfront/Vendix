@@ -31,9 +31,11 @@ import {
   CHAT_ORDER_APP_KEY,
   ChatOrderCalendar,
   ChatOrderExtraction,
+  ChatOrderNote,
   ChatOrderSource,
   emptyExtraction,
   ExtractedLine,
+  INTERNAL_NOTES_PROMPT,
   readExtraction,
 } from './chat-order-extraction.util';
 import {
@@ -141,6 +143,7 @@ export class ChatOrdersService {
     this.assertAllowed();
     const { store_id } = resolveInboxViewer();
     const messages = await this.selectedMessages(conversationId, dto.message_ids);
+    const notes = await this.selectedNotes(conversationId, dto.note_ids ?? []);
     const timezone = await resolveStoreTimezoneOrDefault(this.prisma, store_id);
     const today = localDateString(new Date(), timezone);
 
@@ -169,7 +172,7 @@ export class ChatOrdersService {
     }
 
     const [reading, methods, orders] = await Promise.all([
-      this.read(sources, { today, dayOf: (date) => localDateString(date, timezone) }),
+      this.read(sources, { today, dayOf: (date) => localDateString(date, timezone) }, notes),
       this.paymentOptions(store_id, user),
       findChatOrders(this.prisma, store_id, conversationId, firstDate(messages)),
     ]);
@@ -318,17 +321,46 @@ export class ChatOrdersService {
     return assertWhatsappMessages(this.prisma, this.conversations, conversationId, ids);
   }
 
+  /**
+   * QUI-1529 · Notes the team wrote in this conversation. The automatic lines
+   * («Orden creada…») share the channel and are not notes of a person.
+   */
+  private async selectedNotes(conversationId: number, ids: number[]): Promise<ChatOrderNote[]> {
+    if (!ids.length) return [];
+    const notes = await this.prisma.crm_messages.findMany({
+      where: {
+        id: { in: ids },
+        conversation_id: conversationId,
+        channel: 'internal_note',
+        is_automatic: false,
+      },
+      orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
+      select: { id: true, body: true, created_at: true },
+    });
+    if (notes.length !== ids.length) {
+      throw new VendixHttpException(ErrorCodes.CRM_CHAT_ORDER_001);
+    }
+    return notes.flatMap(({ id, body, created_at }) => {
+      const text = body?.trim().slice(0, MAX_SOURCE_TEXT);
+      return text ? [{ note_id: id, text, created_at }] : [];
+    });
+  }
+
   /** One AI call with only the selected texts. Any failure opens the form empty. */
   private async read(
     sources: ChatOrderSource[],
     calendar: ChatOrderCalendar,
+    notes: ChatOrderNote[],
   ): Promise<{ extraction: ChatOrderExtraction; status: ChatOrderAiStatus }> {
     if (!sources.length) return { extraction: emptyExtraction(), status: 'no_text' };
     try {
       const response = await this.ai.run(
         CHAT_ORDER_APP_KEY,
         {},
-        [{ role: 'user', content: buildExtractionInput(sources, calendar) }],
+        [
+          ...(notes.length ? [{ role: 'system' as const, content: INTERNAL_NOTES_PROMPT }] : []),
+          { role: 'user', content: buildExtractionInput(sources, calendar, notes) },
+        ],
         { deadlineMs: Date.now() + AI_DEADLINE_MS },
       );
       if (!response.success || !response.content?.trim()) {
@@ -336,7 +368,7 @@ export class ChatOrdersService {
         return { extraction: emptyExtraction(), status: 'unavailable' };
       }
       return {
-        extraction: readExtraction(parseAiJson(response.content), sources, calendar),
+        extraction: readExtraction(parseAiJson(response.content), sources, calendar, notes),
         status: 'ok',
       };
     } catch (error) {
@@ -413,7 +445,9 @@ export class ChatOrdersService {
       phrase: line.phrase,
       message_id: line.message_id,
       product_text: line.product,
-      variant_text: line.variant,
+      // Without a variant of the store this text is written in the order.
+      variant_text: line.said_variant,
+      internal_note: line.internal_note,
       quantity: line.quantity,
       note: line.note,
       status,

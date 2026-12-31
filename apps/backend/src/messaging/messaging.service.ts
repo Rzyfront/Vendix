@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { consentGranted } from '../domains/store/customers/consent/customer-consent';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -6,6 +6,7 @@ import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { ChannelEncryptionService } from '../domains/store/integrations/channels/channel-encryption.service';
 import { resolveMetaWhatsappPlatformConfig } from '../domains/store/integrations/channels/meta-whatsapp-platform-config.resolver';
 import {
+  MessagingChannel,
   MessagingErrorCode,
   MessagingProviderName,
   OutboundMedia,
@@ -18,6 +19,7 @@ import { ConsoleMessagingProvider } from './providers/console.provider';
 import { MetaCloudMessagingProvider } from './providers/meta-cloud.provider';
 import { SnsSmsMessagingProvider } from './providers/sns-sms.provider';
 import { SesEmailMessagingProvider } from './providers/ses-email.provider';
+import { loyaltyAccountId, LoyaltyCardChannelRegistry } from './queue/loyalty-card-channel.registry';
 import { SmsSpendService } from './spend/sms-spend.service';
 import { maskAddress } from './utils/mask-address.util';
 import {
@@ -68,6 +70,17 @@ export interface SendMediaInput extends BaseSendInput {
 export class MessagingService {
   private readonly logger = new Logger(MessagingService.name);
 
+  /** How each channel leaves; a new one does not compile without its sender. */
+  private readonly senders: Record<
+    MessagingChannel,
+    (message: OutboundMessage) => Promise<SendResult>
+  > = {
+    whatsapp: (message) => this.sendWhatsapp(message),
+    sms: (message) => this.sendSms(message),
+    email: (message) => this.sendEmail(message),
+    loyalty_card: (message) => this.sendLoyaltyCard(message),
+  };
+
   constructor(
     private readonly prisma: GlobalPrismaService,
     private readonly config: ConfigService,
@@ -78,6 +91,8 @@ export class MessagingService {
     private readonly sesEmail: SesEmailMessagingProvider,
     private readonly smsSpend: SmsSpendService,
     private readonly eventEmitter: EventEmitter2,
+    @Optional()
+    private readonly loyaltyCards?: LoyaltyCardChannelRegistry,
   ) {}
 
   sendText(input: SendTextInput): Promise<SendResult> {
@@ -142,32 +157,21 @@ export class MessagingService {
         );
       }
 
-      if (this.isDryRun()) {
+      // Nothing leaves Vendix here: the benefit is written on the card, and its
+      // notice follows its own rules. So it does not depend on the dry-run.
+      if (message.channel !== 'loyalty_card' && this.isDryRun()) {
         return this.consoleProvider.send(message);
       }
 
-      if (message.channel === 'sms') return await this.sendSms(message);
-      if (message.channel === 'email') return await this.sendEmail(message);
-      if (message.channel !== 'whatsapp') {
+      const sender: ((m: OutboundMessage) => Promise<SendResult>) | undefined =
+        this.senders[message.channel];
+      if (!sender) {
         return this.failure(
           'CHANNEL_NOT_CONFIGURED',
           `No provider for ${message.channel as string}`,
         );
       }
-
-      const channel = await this.resolveWhatsappChannel(message.store_id);
-      if (!channel) {
-        return this.failure(
-          'CHANNEL_NOT_CONFIGURED',
-          'The store has no connected WhatsApp channel',
-        );
-      }
-
-      const result = await this.metaCloud.send(message, channel);
-      if (result.status === 'failed' && result.error_code === 'AUTH') {
-        await this.markChannelError(message.store_id, channel.id, result);
-      }
-      return result;
+      return await sender(message);
     } catch (error) {
       this.logger.error(
         `Unexpected error sending ${message.channel} to ${maskAddress(message.to)} (store ${message.store_id}, message ${message.idempotency_key}): ${(error as Error)?.message}`,
@@ -198,6 +202,22 @@ export class MessagingService {
     return (
       now.getTime() - new Date(lastInboundAt).getTime() < WHATSAPP_WINDOW_MS
     );
+  }
+
+  private async sendWhatsapp(message: OutboundMessage): Promise<SendResult> {
+    const channel = await this.resolveWhatsappChannel(message.store_id);
+    if (!channel) {
+      return this.failure(
+        'CHANNEL_NOT_CONFIGURED',
+        'The store has no connected WhatsApp channel',
+      );
+    }
+
+    const result = await this.metaCloud.send(message, channel);
+    if (result.status === 'failed' && result.error_code === 'AUTH') {
+      await this.markChannelError(message.store_id, channel.id, result);
+    }
+    return result;
   }
 
   /**
@@ -288,6 +308,19 @@ export class MessagingService {
     return this.sesEmail.send(message, channel);
   }
 
+  /** Gives the benefit of the campaign to one card (QUI-1492). */
+  private async sendLoyaltyCard(message: OutboundMessage): Promise<SendResult> {
+    const channel = this.loyaltyCards?.get();
+    const account_id = loyaltyAccountId(message.to);
+    if (!channel || !account_id || !message.campaign_id) {
+      return {
+        ...this.failure('CHANNEL_NOT_CONFIGURED', 'La tarjeta de fidelidad no está disponible'),
+        provider: 'loyalty_card',
+      };
+    }
+    return channel.deliver({ campaign_id: message.campaign_id, store_id: message.store_id, account_id });
+  }
+
   /**
    * Consent read at send time (PLAN-CRM §6): an opt-out after the campaign
    * was built still stops the message. WhatsApp marketing needs a «sí»
@@ -303,9 +336,14 @@ export class MessagingService {
     });
     if (!link) return false;
     // QUI-1217 decision 7C: `unknown` follows UNKNOWN_CONSENT_COUNTS_AS.
-    if (message.channel === 'whatsapp') return consentGranted(link.whatsapp_consent);
-    const consent = message.channel === 'sms' ? link.sms_consent : link.email_consent;
-    return consent !== 'opted_out';
+    const allowed: Record<MessagingChannel, () => boolean> = {
+      whatsapp: () => consentGranted(link.whatsapp_consent),
+      sms: () => link.sms_consent !== 'opted_out',
+      email: () => link.email_consent !== 'opted_out',
+      // The benefits of the card are part of having it; its notices have their own switch.
+      loyalty_card: () => true,
+    };
+    return allowed[message.channel]();
   }
 
   private async customerOptedOut(

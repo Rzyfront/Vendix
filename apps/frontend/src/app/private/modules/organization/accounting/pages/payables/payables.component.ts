@@ -850,6 +850,9 @@ export class OrgPayablesComponent {
       cash: 'Efectivo',
       bank_transfer: 'Transferencia',
       check: 'Cheque',
+      // Descuentos del documento soporte: no sale dinero.
+      withholding: 'Retención (sin salida de dinero)',
+      adjustment_note: 'Nota de ajuste (sin salida de dinero)',
     };
     return labels[method] || method;
   }

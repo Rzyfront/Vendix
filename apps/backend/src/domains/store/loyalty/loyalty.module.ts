@@ -5,9 +5,11 @@ import { PlatformOrgService } from '@common/services/platform-org.service';
 import { QrService } from '@common/services/qr.service';
 import { S3Module } from '@common/services/s3.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
+import { CrmUnsubscribeService } from '../customers/crm/campaigns/crm-unsubscribe.service';
 import { CustomersModule } from '../customers/customers.module';
 import { OrderHistoryModule } from '../orders/order-history/order-history.module';
 import { WalletModule } from '../wallet/wallet.module';
+import { LoyaltyCampaignChannel } from './campaigns/loyalty-campaign-channel.service';
 import { LoyaltyCardsController } from './cards/loyalty-cards.controller';
 import { LoyaltyCardsService } from './cards/loyalty-cards.service';
 import { LoyaltyCustomersService } from './cards/loyalty-customers.service';
@@ -17,6 +19,8 @@ import { GooglePassPlatform } from './passes/google/google-pass.platform';
 import { GooglePassService } from './passes/google/google-pass.service';
 import { GOOGLE_WALLET, GOOGLE_WALLET_URLS, GoogleWalletClient } from './passes/google/google-wallet.client';
 import { GoogleWalletLimiter } from './passes/google/google-wallet.limiter';
+import { LoyaltyCounterController } from './counter/loyalty-counter.controller';
+import { LoyaltyCounterService } from './counter/loyalty-counter.service';
 import { LoyaltyEvaluateListener } from './evaluator/loyalty-evaluate.listener';
 import { LoyaltyEvaluateProcessor } from './evaluator/loyalty-evaluate.processor';
 import { LOYALTY_EVALUATE_QUEUE, LoyaltyEvaluateQueue } from './evaluator/loyalty-evaluate.queue';
@@ -36,6 +40,11 @@ import { PassImagesService } from './passes/pass-images.service';
 import { PassLogoController } from './passes/pass-logo.controller';
 import { PASS_PLATFORMS } from './passes/pass-platform';
 import { PassSyncJob } from './passes/pass-sync.job';
+import { LoyaltyNoticeMessages } from './notices/loyalty-notice-messages.service';
+import { LoyaltyNoticePlanner } from './notices/loyalty-notice-planner.service';
+import { LoyaltyNoticeSettingsController } from './notices/loyalty-notice-settings.controller';
+import { LoyaltyNoticeSettingsService } from './notices/loyalty-notice-settings.service';
+import { LoyaltyNoticesJob } from './notices/loyalty-notices.job';
 import { LoyaltyCatalogService } from './programs/loyalty-catalog.service';
 import { LoyaltyProgramsService } from './programs/loyalty-programs.service';
 import { LoyaltyCreditService } from './rewards/loyalty-credit.service';
@@ -61,10 +70,12 @@ import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.s
     LoyaltyAdminController,
     LoyaltyController,
     LoyaltyCardsController,
+    LoyaltyCounterController,
     LoyaltySalesController,
     LoyaltyIssuersController,
     LoyaltyRewardsController,
     PassLogoController,
+    LoyaltyNoticeSettingsController,
   ],
   providers: [
     LoyaltySettingsService,
@@ -72,6 +83,8 @@ import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.s
     LoyaltyLedgerService,
     LoyaltyTurnService,
     LoyaltyCardsService,
+    LoyaltyCounterService,
+    QrService,
     LoyaltyBalanceAlert,
     LoyaltyRewardsService,
     LoyaltyCreditService,
@@ -100,11 +113,16 @@ import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.s
       useFactory: (google: GooglePassPlatform) => [google],
       inject: [GooglePassPlatform],
     },
+    LoyaltyNoticePlanner,
+    LoyaltyNoticeMessages,
+    LoyaltyNoticesJob,
+    LoyaltyNoticeSettingsService,
+    CrmUnsubscribeService,
     LoyaltyStoreSettingsService,
     LoyaltyCatalogService,
     LoyaltyProgramsService,
     LoyaltyCustomersService,
-    QrService,
+    LoyaltyCampaignChannel,
   ],
   exports: [
     LoyaltySettingsService,
@@ -116,6 +134,7 @@ import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.s
     IssuerResolver,
     PassImagesService,
     GooglePassService,
+    LoyaltyNoticePlanner,
   ],
 })
 export class LoyaltyModule {}

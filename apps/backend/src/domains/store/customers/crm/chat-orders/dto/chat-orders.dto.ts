@@ -22,7 +22,7 @@ import { CreatePosPaymentDto } from '../../../../payments/dto/create-pos-payment
 export const MAX_SELECTED_MESSAGES = 50;
 
 /** QUI-1312 · Messages the person selected. Nothing else of the chat is read. */
-export class DraftChatOrderDto {
+class SelectedMessagesDto {
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(MAX_SELECTED_MESSAGES)
@@ -31,6 +31,21 @@ export class DraftChatOrderDto {
   @IsInt({ each: true })
   @Min(1, { each: true })
   message_ids!: number[];
+}
+
+export class DraftChatOrderDto extends SelectedMessagesDto {
+  /**
+   * QUI-1529 · Internal notes of the same conversation, only to understand the
+   * messages. Not in the other requests: the order does not come from them.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_SELECTED_MESSAGES)
+  @ArrayUnique()
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  note_ids?: number[];
 }
 
 /** How the customer said they will pay. It never registers a payment. */
@@ -48,7 +63,7 @@ export class AgreedPaymentDto {
   amount?: number;
 }
 
-export class CreateChatOrderDto extends DraftChatOrderDto {
+export class CreateChatOrderDto extends SelectedMessagesDto {
   /** Same id on a retry returns the order already created. */
   @IsString()
   @Matches(/^[A-Za-z0-9_-]{8,64}$/, {
@@ -79,7 +94,7 @@ const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
  * QUI-1516 · The reservation as the person left it. The agenda applies its own
  * rules (hours, free places, professional): nothing here skips them.
  */
-export class CreateChatBookingDto extends DraftChatOrderDto {
+export class CreateChatBookingDto extends SelectedMessagesDto {
   /** Same id on a retry returns the reservation already created. */
   @IsString()
   @Matches(/^[A-Za-z0-9_-]{8,50}$/, {

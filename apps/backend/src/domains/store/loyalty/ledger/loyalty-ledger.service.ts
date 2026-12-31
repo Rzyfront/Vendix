@@ -21,6 +21,7 @@ import type {
   LoyaltySourceType,
 } from '../rules/loyalty-rules.types';
 import { rewardProductName } from '../programs/program-rules';
+import { FINISHED_CARD_REWARD } from '../programs/reward-variant.guard';
 import { compareSales, type LoyaltyOwedStamps, owedStamps } from '../rules/sale-stamps';
 import {
   isLoyaltyOpen,
@@ -68,6 +69,14 @@ export interface LoyaltyAdjustment {
   /** Repetir la misma no vuelve a escribir. */
   idempotency_key: string;
 }
+
+/** `already`: ya lo tenía. Los tres últimos: no se le puede dar. */
+export type CampaignBenefitOutcome =
+  | 'granted'
+  | 'already'
+  | 'card_closed'
+  | 'program_off'
+  | 'not_eligible';
 
 export interface LoyaltyEvaluation {
   account_id: number | null;
@@ -119,6 +128,14 @@ const refused = (message: string) =>
 
 /** La venta cambió de cliente entre buscar la tarjeta y tomar su turno. */
 class CardMoved extends Error {}
+
+const earnRules = (version: Version) => ({
+  earn_mode: version.earn_mode as LoyaltyEarnMode,
+  min_purchase: Number(version.min_purchase),
+  amount_per_stamp: version.amount_per_stamp == null ? null : Number(version.amount_per_stamp),
+  max_stamps_per_sale: version.max_stamps_per_sale,
+  cooldown_minutes: version.cooldown_minutes,
+});
 
 const sourceKey = (source: LoyaltySource) => ({
   source_type: source.type,
@@ -357,6 +374,56 @@ export class LoyaltyLedgerService {
     });
   }
 
+  /**
+   * Entrega el beneficio de una campaña a una tarjeta, una sola vez. «Premio adelantado»
+   * da ya el premio y la tarjeta vuelve a 0; el doble sello y el cupón solo quedan
+   * anotados. Lo entregado no se quita al cancelar la campaña.
+   */
+  async grantCampaignBenefit(
+    benefit_id: number,
+    account_id: number,
+    now = new Date(),
+  ): Promise<CampaignBenefitOutcome> {
+    return this.withCard(account_id, now, async (locked) => {
+      const { tx, card } = locked;
+      const id = { benefit_id, account_id };
+      if (await tx.loyalty_benefit_accounts.findUnique({ where: { benefit_id_account_id: id } })) {
+        return 'already';
+      }
+      const benefit = await tx.loyalty_benefits.findUniqueOrThrow({ where: { id: benefit_id } });
+      if (card.status !== 'active' || benefit.program_id !== card.program_id) return 'card_closed';
+      if (stoppedAt(card.program, now)) return 'program_off';
+      const early = benefit.kind === 'early_reward';
+      // Debe sellos, o ya completó la única tarjeta que da el programa.
+      if (early && (locked.balance < 0 || (await this.isFull(locked)))) return 'not_eligible';
+
+      await tx.loyalty_benefit_accounts.create({ data: id });
+      // La tarjeta muestra el beneficio.
+      locked.changed = true;
+      if (!early) return 'granted';
+
+      const trigger = { store_id: benefit.store_id };
+      const reward = await this.createReward(locked, trigger, { source: 'campaign', benefit_id });
+      // El libro no guarda movimientos de 0 sellos.
+      if (locked.balance > 0) {
+        await this.append(locked, {
+          store_id: benefit.store_id,
+          kind: 'campaign_close',
+          stamps: -locked.balance,
+          source_type: 'reward',
+          source_id: reward.id,
+          reward_id: reward.id,
+          benefit_id,
+          idempotency_key: `campaign_close:${benefit_id}:${account_id}`,
+        });
+      }
+      card.cycle_no += 1;
+      await this.useCurrentVersion(locked);
+      await this.grantCredits(locked);
+      return 'granted';
+    });
+  }
+
   // ── La tarjeta y su turno ──────────────────────────────────────────────────
 
   /**
@@ -590,13 +657,7 @@ export class LoyaltyLedgerService {
       : owedStamps(
           { ...sale, lines: await this.earningLines(tx, sale, version) },
           sale.source,
-          {
-            earn_mode: version.earn_mode as LoyaltyEarnMode,
-            min_purchase: Number(version.min_purchase),
-            amount_per_stamp: version.amount_per_stamp == null ? null : Number(version.amount_per_stamp),
-            max_stamps_per_sale: version.max_stamps_per_sale,
-            cooldown_minutes: version.cooldown_minutes,
-          },
+          earnRules(version),
           {
             stamped: await this.stampedBefore(locked, sale, version.cooldown_minutes),
             multiplier: benefit?.multiplier ?? 1,
@@ -714,6 +775,24 @@ export class LoyaltyLedgerService {
     return paid_at < card.created_at && !sale.enrolled_from_sale ? 'before_card' : null;
   }
 
+  /**
+   * Si la compra, ya pagada, cumple para dar sello con esas condiciones. No mira la espera
+   * ni la tarjeta. Solo lee.
+   */
+  async qualifies(source: LoyaltySource, version: Version): Promise<boolean> {
+    const db = this.prisma.withoutScope();
+    const sale = await readLoyaltySale(db, source);
+    if (!sale) return false;
+    const lines = await this.earningLines(db, sale, version);
+    const facts =
+      sale.balance_due > 0.01 || !sale.paid_at
+        ? // Lo que falta por pagar no es algo que la ruta dejó de entregar.
+          { ...sale, lines, balance_due: 0, paid_at: new Date(), undelivered_amount: 0 }
+        : { ...sale, lines };
+    const context = { stamped: [], multiplier: 1, card_full: false };
+    return owedStamps(facts, source, earnRules(version), context).stamps > 0;
+  }
+
   private async earningLines(tx: Tx, sale: LoyaltySale, version: Version) {
     if (version.earn_mode !== 'product') {
       return sale.lines.map((line) => ({ ...line, earns: false }));
@@ -827,7 +906,7 @@ export class LoyaltyLedgerService {
   ): Promise<void> {
     const key = `${sale.source.type}:${sale.source.id}`;
     const rows = await locked.tx.loyalty_ledger.findMany({
-      where: { account_id: locked.card.id, kind: { notIn: ['complete', 'reward_void'] } },
+      where: { account_id: locked.card.id, kind: { notIn: ['complete', 'reward_void', 'campaign_close'] } },
       select: { id: true, kind: true, stamps: true, source_type: true, source_id: true, idempotency_key: true },
       orderBy: { id: 'asc' },
     });
@@ -873,12 +952,7 @@ export class LoyaltyLedgerService {
   private async isFull({ tx, card }: LockedCard): Promise<boolean> {
     return (
       (await tx.loyalty_rewards.count({
-        where: {
-          account_id: card.id,
-          source: 'cycle',
-          status: { not: 'voided' },
-          program_version: { on_complete: 'stop' },
-        },
+        where: { account_id: card.id, ...FINISHED_CARD_REWARD },
       })) > 0
     );
   }
@@ -966,15 +1040,36 @@ export class LoyaltyLedgerService {
   }
 
   private async complete(locked: LockedCard, trigger: Trigger): Promise<void> {
-    const { tx, card, now } = locked;
+    const { card } = locked;
+    const { stamps_required } = card.cycle_version;
+    const reward = await this.createReward(locked, trigger, { source: 'cycle' });
+    await this.append(locked, {
+      store_id: trigger.store_id,
+      kind: 'complete',
+      stamps: -stamps_required,
+      source_type: 'reward',
+      source_id: reward.id,
+      reward_id: reward.id,
+      idempotency_key: `complete:${reward.id}`,
+    });
+    card.cycle_no += 1;
+    await this.useCurrentVersion(locked);
+  }
+
+  /** El premio de la tarjeta empezada, con las condiciones que se le prometieron. */
+  private async createReward(
+    { tx, card, now }: LockedCard,
+    trigger: Trigger,
+    origin: { source: 'cycle' } | { source: 'campaign'; benefit_id: number },
+  ) {
     const version = card.cycle_version;
-    const reward = await tx.loyalty_rewards.create({
+    return tx.loyalty_rewards.create({
       data: {
         organization_id: card.organization_id,
         account_id: card.id,
         program_version_id: version.id,
         cycle_no: card.cycle_no,
-        source: 'cycle',
+        ...origin,
         earned_store_id: trigger.store_id,
         earned_source_type: trigger.source?.type,
         earned_source_id: trigger.source?.id,
@@ -991,17 +1086,6 @@ export class LoyaltyLedgerService {
             : rewardExpiresAt(now, version.claim_days, await this.timezone(tx, trigger.store_id)),
       },
     });
-    await this.append(locked, {
-      store_id: trigger.store_id,
-      kind: 'complete',
-      stamps: -version.stamps_required,
-      source_type: 'reward',
-      source_id: reward.id,
-      reward_id: reward.id,
-      idempotency_key: `complete:${reward.id}`,
-    });
-    card.cycle_no += 1;
-    await this.useCurrentVersion(locked);
   }
 
   /** La tarjeta empezada conserva sus reglas; la que empieza toma las de hoy. */

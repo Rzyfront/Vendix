@@ -7,6 +7,7 @@ import { GlobalPrismaService } from '../../prisma/services/global-prisma.service
 import { RequestContextService } from '../../common/context/request-context.service';
 import { MessagingService } from '../messaging.service';
 import {
+  MessagingChannel,
   MessagingMediaType,
   OutboundMessage,
   OutboundCarouselCard,
@@ -27,7 +28,13 @@ import { optedOutWhileWaiting } from '../../domains/store/customers/crm/contact-
 import { CrmInboxEventsService } from '../events/crm-inbox-events.service';
 import { CampaignEmailRendererRegistry } from './campaign-email-renderer.registry';
 
-const SENDABLE_CHANNELS = ['whatsapp', 'sms', 'email'] as const;
+/** Complete on purpose: a new channel must say whether this queue delivers it. */
+const SENDABLE_CHANNELS: Record<MessagingChannel, boolean> = {
+  whatsapp: true,
+  sms: true,
+  email: true,
+  loyalty_card: true,
+};
 /** The links of a message that waited longer than this are signed again. */
 const FRESH_LINKS_MS = 30 * 60 * 1000;
 const MEDIA_URL_TTL_SECONDS = 60 * 60;
@@ -86,9 +93,7 @@ export class CrmOutboundProcessor extends WorkerHost {
       !message ||
       (message.status !== 'queued' && message.status !== 'sending') ||
       message.direction !== 'outbound' ||
-      !SENDABLE_CHANNELS.includes(
-        message.channel as (typeof SENDABLE_CHANNELS)[number],
-      )
+      !SENDABLE_CHANNELS[message.channel as MessagingChannel]
     ) {
       this.logger.warn(
         `Skipping crm-outbound job for message ${messageId}: ${message ? `${message.direction}/${message.channel}/${message.status}` : 'not found'}`,
@@ -96,7 +101,10 @@ export class CrmOutboundProcessor extends WorkerHost {
       return;
     }
 
-    if (message.status === 'sending') {
+    // The card gives its benefit once however many times it is asked, so an
+    // interrupted attempt is simply finished.
+    const onCard = message.channel === 'loyalty_card';
+    if (message.status === 'sending' && !onCard) {
       this.logger.warn(
         `crm-outbound message ${messageId} was left sending by an interrupted attempt; marking it failed without resending`,
       );
@@ -127,7 +135,8 @@ export class CrmOutboundProcessor extends WorkerHost {
       return;
     }
 
-    await this.waitForAdvertisingHours(job, message, token);
+    // The benefit is given at once; its notice waits for the hours of the store.
+    if (!onCard) await this.waitForAdvertisingHours(job, message, token);
 
     if (await this.optedOutMeanwhile(message)) {
       const stopped = await this.prisma.crm_messages.updateMany({
@@ -189,7 +198,7 @@ export class CrmOutboundProcessor extends WorkerHost {
     }
 
     const claimed = await this.prisma.crm_messages.updateMany({
-      where: { id: messageId, status: 'queued' },
+      where: { id: messageId, status: onCard ? { in: ['queued', 'sending'] } : 'queued' },
       data: { status: 'sending' },
     });
     if (claimed.count === 0) {
@@ -226,7 +235,8 @@ export class CrmOutboundProcessor extends WorkerHost {
           error_code: null,
           error_message: null,
           // r7 H3: the reason of a failed attempt (QUI-1198 recorder) goes too.
-          status_reason_code: null,
+          // On the card it tells why its notice did not sound: it may be there already.
+          ...(onCard ? {} : { status_reason_code: null }),
         },
       });
       if (sent.count > 0) {
@@ -397,16 +407,19 @@ export class CrmOutboundProcessor extends WorkerHost {
     });
   }
 
-  private notify(
+  /** Tells the open inboxes; the messages of a card are not in them. */
+  private async notify(
     message: {
       id: number;
+      channel: string;
       store_id: number;
       conversation_id: number;
       conversation: { assigned_user_id: number | null };
     },
     status: 'sent' | 'failed',
   ): Promise<void> {
-    return this.events.publish({
+    if (message.channel === 'loyalty_card') return;
+    await this.events.publish({
       type: 'crm.message',
       store_id: message.store_id,
       conversation_id: message.conversation_id,
@@ -447,6 +460,7 @@ export class CrmOutboundProcessor extends WorkerHost {
     if (message.subject) outbound.subject = message.subject;
     if (message.campaign_id) {
       outbound.marketing = true;
+      outbound.campaign_id = message.campaign_id;
       outbound.campaign_name = message.campaign?.name ?? null;
     }
     if (message.channel === 'whatsapp') {

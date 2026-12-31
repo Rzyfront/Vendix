@@ -57,6 +57,20 @@ const SWITCHES: readonly PlatformSwitch[] = [
     turnOn: 'Los clientes podrán guardar la tarjeta en Google Wallet.',
     turnOff: 'La tarjeta seguirá abriendo con su enlace.',
   },
+  {
+    key: 'mute_reward_ready',
+    label: 'Silenciar «Premio listo»',
+    hint: 'Encendido, el teléfono no suena cuando alguien gana un premio.',
+    turnOn: 'Ese aviso dejará de sonar en todas las tiendas. El premio se sigue viendo en la tarjeta.',
+    turnOff: 'Volverá a sonar cuando alguien gane un premio.',
+  },
+  {
+    key: 'mute_reward_expiring',
+    label: 'Silenciar «Premio por vencer»',
+    hint: 'Encendido, no se avisa que a un premio le quedan tres días.',
+    turnOn: 'Ese aviso dejará de salir en todas las tiendas. La fecha se sigue viendo en la tarjeta.',
+    turnOff: 'Se volverá a avisar tres días antes de que venza un premio.',
+  },
 ];
 
 /** QUI-1492 · Súper administrador → Sistema → Tarjeta de fidelidad. */

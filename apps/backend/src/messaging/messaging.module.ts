@@ -15,6 +15,7 @@ import { CRM_OUTBOUND_QUEUE } from './queue/crm-outbound.constants';
 import { CrmOutboundQueue } from './queue/crm-outbound.queue';
 import { CrmOutboundProcessor } from './queue/crm-outbound.processor';
 import { CampaignEmailRendererRegistry } from './queue/campaign-email-renderer.registry';
+import { LoyaltyCardChannelRegistry } from './queue/loyalty-card-channel.registry';
 import { CrmInboxEventsService } from './events/crm-inbox-events.service';
 import { OutboundEmailStatusService } from '../email/outbound-log/outbound-email-status.service';
 import { SesEmailEventsSqsConsumer } from '../email/outbound-log/ses-email-events-sqs-consumer.service';
@@ -40,6 +41,7 @@ import { SesEmailEventsSqsConsumer } from '../email/outbound-log/ses-email-event
     CrmOutboundProcessor,
     CrmInboxEventsService,
     CampaignEmailRendererRegistry,
+    LoyaltyCardChannelRegistry,
     // QUI-1198 S6: delivery events of outbound emails (next to the inbox
     // events they publish; EmailModule cannot import this module).
     OutboundEmailStatusService,
@@ -50,6 +52,7 @@ import { SesEmailEventsSqsConsumer } from '../email/outbound-log/ses-email-event
     CrmOutboundQueue,
     CrmInboxEventsService,
     CampaignEmailRendererRegistry,
+    LoyaltyCardChannelRegistry,
     SmsSpendService,
     MessagingPricesService,
   ],

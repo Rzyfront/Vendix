@@ -1,4 +1,4 @@
-import { Signal, WritableSignal, provideZonelessChangeDetection } from '@angular/core';
+import { Signal, WritableSignal, provideZonelessChangeDetection, signal } from '@angular/core';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
@@ -7,6 +7,7 @@ import { of } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
 import { ToastService } from '../../../../../../shared/components';
+import { AccessGateService } from '../../../../../../core/services/access-gate.service';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CampaignContentInput, CampaignEstimate, CrmSegment } from '../shared/crm-segments.interface';
 import { WaTemplateRow } from '../../../settings/templates/whatsapp/lib/whatsapp-templates.interface';
@@ -100,6 +101,7 @@ describe('QUI-1132 · P2-1 · campaña de WhatsApp con «Enviar este WhatsApp» 
     await TestBed.configureTestingModule({
       imports: [CampaignWizardModalComponent],
       providers: [
+        { provide: AccessGateService, useValue: { loyaltyAvailable: signal(false) } },
         provideZonelessChangeDetection(),
         provideHttpClient(),
         provideHttpClientTesting(),

@@ -1633,7 +1633,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
   {
     id: 'datos',
     label: 'Datos',
-    hint: 'Historial de cargas',
+    hint: 'Cargas y papelera',
     icon: 'database',
     groups: [
       {
@@ -1659,6 +1659,23 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             name: 'Importación inteligente',
             hint: 'Trae tus datos de un archivo',
             keywords: 'importar excel csv productos clientes proveedores existencias',
+          },
+        ],
+      },
+      {
+        // QUI-1530: owner and admin only; it deletes for good.
+        id: 'papelera',
+        label: 'Papelera de reciclaje',
+        hosted: true,
+        menu: GENERAL,
+        route: `${SETTINGS_CENTER_ROUTE}/datos/papelera`,
+        permissionAnyOf: ['store:trash:read'],
+        settings: [
+          {
+            id: 'papelera-reciclaje',
+            name: 'Papelera de reciclaje',
+            hint: 'Lo eliminado: verlo y borrarlo para siempre',
+            keywords: 'basura borrados archivados eliminar definitivamente vaciar productos clientes',
           },
         ],
       },

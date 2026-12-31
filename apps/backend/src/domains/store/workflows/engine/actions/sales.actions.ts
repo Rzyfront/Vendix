@@ -1,5 +1,6 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { startedFromWhatsappChat } from '../../inbound/workflow-whatsapp-conversation';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import {
   resolveStoreTimezone,
@@ -97,6 +98,15 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     }
   }
 
+  /** QUI-1533: what a flow sells inside a WhatsApp chat says it came from WhatsApp. */
+  private fromWhatsappChat(ctx: WorkflowActionContext): Promise<boolean> {
+    return startedFromWhatsappChat(
+      this.prisma.withoutScope() as never,
+      ctx.instance.store_id,
+      ctx.instance,
+    );
+  }
+
   readonly handlers: WorkflowActionHandlerMap = {
     'vendix.order.create': (ctx) => this.createOrder(ctx),
     'vendix.receivable.register_payment': (ctx) => this.registerReceivablePayment(ctx),
@@ -121,6 +131,7 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     const customerId = input.id('customer_id');
     const notes = input.text('notes', 500);
 
+    const fromWhatsapp = await this.fromWhatsappChat(ctx);
     const created = await ctx.asPublisher(async () => {
       await this.assertStoreCustomer(customerId, 'de la venta');
       const line = await this.productLine(productId, variantId);
@@ -132,6 +143,7 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
       // the publisher holds `store:pos:price_override`). A price equal to the
       // shelf price is not an edit: the service drops the mark.
       const dto = validated(CreateOrderDto, {
+        ...(fromWhatsapp && { channel: 'whatsapp' }),
         ...(customerId !== undefined && { customer_id: customerId }),
         ...(notes && { notes }),
         subtotal: total,
@@ -175,12 +187,14 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     const validUntil = input.date('valid_until');
     const notes = input.text('notes', 500);
 
+    const fromWhatsapp = await this.fromWhatsappChat(ctx);
     const created = await ctx.asPublisher(async () => {
       await this.assertStoreCustomer(customerId, 'de la cotización');
       const line = await this.productLine(productId, variantId);
       const unitPrice = declaredPrice ?? line.shelfPrice;
       const total = Math.round(quantity * unitPrice * 100) / 100;
       const dto = validated(CreateQuotationDto, {
+        ...(fromWhatsapp && { channel: 'whatsapp' }),
         destination: 'sale',
         ...(customerId !== undefined && { customer_id: customerId }),
         ...(validUntil && { valid_until: validUntil }),
@@ -208,7 +222,12 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
   private async convertQuotation(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
     const input = actionInputs('vendix.quotation.convert_to_order', ctx.map);
     const quotationId = must(input.id('quotation_id'), 'quotation_id');
-    const converted = await ctx.asPublisher(() => this.quotations.convertToOrder(quotationId));
+    const fromWhatsapp = await this.fromWhatsappChat(ctx);
+    const converted = await ctx.asPublisher(() =>
+      fromWhatsapp
+        ? this.quotations.convertToOrder(quotationId, { channel: 'whatsapp' })
+        : this.quotations.convertToOrder(quotationId),
+    );
     const orderId = (converted as { converted_order_id?: unknown } | null)?.converted_order_id;
     const record_id = returnedId({ id: orderId }, 'Quotation conversion');
     // QUI-1484: like the sale a flow creates, it goes to the kitchen by itself.

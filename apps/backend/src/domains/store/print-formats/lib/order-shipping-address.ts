@@ -144,9 +144,13 @@ export function orderShippingFields(order: any): OrderShippingFields {
   };
 }
 
+/** Facturas de venta: las notas y los documentos soporte no lo son. */
+export const isSaleInvoiceType = (invoice_type: unknown): boolean =>
+  INVOICE_TYPES_WITH_SHIPPING.includes(String(invoice_type));
+
 /** Lo mismo desde una factura con `order` cargada (`ORDER_SHIPPING_SELECT`). */
 export function invoiceShippingFields(invoice: any): OrderShippingFields {
-  return INVOICE_TYPES_WITH_SHIPPING.includes(invoice?.invoice_type)
+  return isSaleInvoiceType(invoice?.invoice_type)
     ? orderShippingFields(invoice.order)
     : {};
 }

@@ -1,3 +1,4 @@
+import { saleLane } from './shared/sale-lane.util';
 import { REFUND_INTEREST_SELECT } from './shared/credit-interest-return.util';
 import { ORDER_LINK_EVENTS, continuesInNewOrder, isEmptiedOrder, readOrderLinks, retainedMoney } from './shared/emptied-order.util';
 import {
@@ -5158,7 +5159,7 @@ export class OrdersService {
     try {
       const order = await this.prisma.orders.findFirst({
         where: { id: order_id, store_id },
-        select: { channel: true, delivery_type: true, service_session_id: true },
+        select: { channel: true, created_by_user_id: true, delivery_type: true, service_session_id: true },
       });
       if (order && goesToKitchenOnSave(order)) {
         requestKitchenAutoFire(this.eventEmitter, { store_id, order_id, source });
@@ -8950,7 +8951,7 @@ export class OrdersService {
       ? { user_id: creator.id, name: personName(creator) }
       : null;
     for (const payment of order.payments ?? []) {
-      payment.collector = paymentCollector(payment, order.channel);
+      payment.collector = paymentCollector(payment, saleLane(order));
       delete payment.cash_register_movements;
       delete payment.collected_by;
     }

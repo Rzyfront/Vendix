@@ -1,5 +1,6 @@
 import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { saleLane } from '../../orders/shared/sale-lane.util';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -351,6 +352,7 @@ export class OrderAutoFinishService {
       select: {
         state: true,
         channel: true,
+        created_by_user_id: true,
         delivery_type: true,
         payment_form: true,
         finish_pending_at: true,
@@ -388,7 +390,7 @@ export class OrderAutoFinishService {
     const scheduled = order.fulfillment_schedule?.status;
     const blocker = finishBlocker({
       state,
-      channel: order.channel,
+      lane: saleLane(order),
       delivery_type: order.delivery_type,
       industries: order.stores?.industries,
       on_credit: order.payment_form === '2',

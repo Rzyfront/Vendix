@@ -338,19 +338,21 @@ export class PrintLayoutComposerService {
       rendered.splice(barIdx + 1, 0, { section: { type: 'kitchen_mark' }, html: kitchenMark });
     }
 
+    // QUI-1536 — código de la orden de origen, ADITIVO y antes de los productos:
+    // solo lo publican las facturas que nacen de una orden.
+    const orderReferenceHtml =
+      mode === 'tokenized' ? '' : this.renderOrderReference(data, rendered);
+    if (orderReferenceHtml) {
+      this.insertBeforeItems(rendered, 'order_reference_section', orderReferenceHtml);
+    }
+
     // QUI-1526 — datos de envío ADITIVOS, antes de los productos. La presencia
     // de `document.shipping_address_line1` es la compuerta: solo la publican el
     // tiquete POS y las facturas; sin envío la salida queda byte-idéntica.
     const shippingHtml =
       mode === 'tokenized' ? '' : this.renderOrderShippingSection(data, rendered);
     if (shippingHtml) {
-      const before = ['items_table', 'totals_summary', 'footer']
-        .map((type) => rendered.findIndex((r) => r.section?.type === type))
-        .find((idx) => idx >= 0);
-      rendered.splice(before ?? rendered.length, 0, {
-        section: { type: 'order_shipping_section' },
-        html: shippingHtml,
-      });
+      this.insertBeforeItems(rendered, 'order_shipping_section', shippingHtml);
     }
 
     // CP-REFUND-FLOW-REDESIGN paso 9b — sección Reembolsos ADITIVA en la
@@ -2297,6 +2299,36 @@ export class PrintLayoutComposerService {
     `;
   }
 
+  /** Bloque aditivo antes de los productos; sin ellos, antes de los totales o del pie. */
+  private insertBeforeItems(
+    rendered: Array<{ section: any; html: string }>,
+    type: string,
+    html: string,
+  ): void {
+    const before = ['items_table', 'totals_summary', 'footer']
+      .map((t) => rendered.findIndex((r) => r.section?.type === t))
+      .find((idx) => idx >= 0);
+    rendered.splice(before ?? rendered.length, 0, { section: { type }, html });
+  }
+
+  /**
+   * QUI-1536 — «Orden POS: #…» de la factura. No se repite si la tienda ya puso
+   * la variable `document.order_reference` en el contenido propio de una sección.
+   */
+  private renderOrderReference(
+    data: StandardPrintDataModel,
+    rendered: Array<{ section: any; html: string }>,
+  ): string {
+    const reference = data.document?.order_reference;
+    if (!reference) return '';
+    if (rendered.some((r) => /\bdocument\.order_reference\b/.test(r.section?.custom_content ?? ''))) return '';
+    return `
+      <div class="print-section section-order-reference" data-section-id="sec_order_reference">
+        <div class="field-row" data-element-id="f_order_reference" data-section-id="sec_order_reference" data-token="document.order_reference"><span class="field-val">${this.compiler.escapeHtml(reference)}</span></div>
+      </div>
+    `;
+  }
+
   /**
    * QUI-1526 — bloque ENVÍO: a nombre de quién, dirección, ciudad y teléfono.
    * `rendered` es lo ya compuesto: no se repite lo que dice el bloque del
@@ -2625,10 +2657,16 @@ export class PrintLayoutComposerService {
       ? `<div class="footer-cancellation-policy" data-element-id="f_cancellation_policy" data-section-id="sec_footer" data-token="document.cancellation_policy_text">${this.compiler.escapeHtml(policyText)}</div>`
       : '';
 
+    // QUI-1492 — tarjeta de fidelidad: sin dato la salida queda idéntica.
+    const loyaltyText = data.document?.loyalty_text;
+    const loyaltyLine = loyaltyText
+      ? `<div class="footer-msg" data-element-id="f_loyalty" data-section-id="sec_footer" data-token="document.loyalty_text">${this.compiler.escapeHtml(loyaltyText)}</div>`
+      : '';
+
     return `
       <div class="print-section section-footer" data-section-id="sec_footer">
         ${showMsg ? `<div class="footer-msg" data-element-id="f_msg" data-section-id="sec_footer" data-token="receipts.receipt_footer">${msgVal}</div>` : ''}
-        ${extraFooter}${courierLine ? `\n        ${courierLine}` : ''}${routeLine ? `\n        ${routeLine}` : ''}${policyLine ? `\n        ${policyLine}` : ''}${legendLine ? `\n        ${legendLine}` : ''}
+        ${extraFooter}${loyaltyLine ? `\n        ${loyaltyLine}` : ''}${courierLine ? `\n        ${courierLine}` : ''}${routeLine ? `\n        ${routeLine}` : ''}${policyLine ? `\n        ${policyLine}` : ''}${legendLine ? `\n        ${legendLine}` : ''}
         ${showPowered ? `<div class="powered-by" data-element-id="f_powered" data-section-id="sec_footer" data-token="system.powered_by">${poweredVal}</div>` : ''}
       </div>
     `;

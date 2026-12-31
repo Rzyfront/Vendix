@@ -143,8 +143,11 @@
 **/customers/crm/pipeline/pipeline.component.spec.ts
 **/customers/crm/segments/campaign-detail-modal.component.spec.ts
 **/customers/crm/segments/campaign-history.component.spec.ts
+**/customers/crm/segments/campaign-loyalty.utils.spec.ts
 **/customers/crm/segments/campaign-send-window.component.spec.ts
 **/customers/crm/segments/campaign-wizard-modal.component.spec.ts
+**/customers/crm/segments/campaign-wizard-modal.loyalty.spec.ts
+**/customers/crm/segments/campaign-wizard-modal.whatsapp.spec.ts
 **/customers/crm/segments/segment-conditions.utils.spec.ts
 **/customers/crm/segments/segment-form-modal.component.spec.ts
 **/customers/crm/segments/segment-members.utils.spec.ts
@@ -309,6 +312,10 @@
 **/layouts/store-ecommerce/store-ecommerce-layout.bottom-bar.spec.ts
 **/layouts/store-ecommerce/store-ecommerce-layout.mesa-link.spec.ts
 **/legal/document-viewer/legal-document-metadata.spec.ts
+**/loyalty-counter/loyalty-card-window.component.spec.ts
+**/loyalty-counter/loyalty-counter.service.spec.ts
+**/loyalty-counter/loyalty-counter.util.spec.ts
+**/loyalty-counter/loyalty-panel.component.spec.ts
 **/manufacturing/orders/components/complete-order-modal/complete-order-modal.component.spec.ts
 **/manufacturing/orders/pages/order-detail-page/order-detail-page.component.spec.ts
 **/manufacturing/orders/pages/orders-list-page/orders-list-page.plant-url.spec.ts
@@ -498,6 +505,7 @@
 **/pos/models/pos-line-option-ids.spec.ts
 **/pos/pos-checkout-shortcut.spec.ts
 **/pos/pos.component.customer-edit.spec.ts
+**/pos/pos.component.loyalty-scan.spec.ts
 **/pos/pos.component.mark-saved.spec.ts
 **/pos/pos.component.order-edit-end.spec.ts
 **/pos/pos.component.settings-read.spec.ts
@@ -506,6 +514,7 @@
 **/pos/services/pos-cart.service.spec.ts
 **/pos/services/pos-cash-register.service.spec.ts
 **/pos/services/pos-customer.service.spec.ts
+**/pos/services/pos-loyalty.service.spec.ts
 **/pos/services/pos-order.service.spec.ts
 **/pos/services/pos-payment.service.spec.ts
 **/pos/services/pos-pre-cuenta-print.service.spec.ts
@@ -580,6 +589,7 @@
 **/public/comparisons/comparison-page.component.spec.ts
 **/public/dynamic-landing/**/*.spec.ts
 **/public/ecommerce/pages/loyalty/loyalty-pages.spec.ts
+**/public/ecommerce/pages/loyalty/loyalty-store-offer.spec.ts
 **/public/implementation/implementation-page.component.spec.ts
 **/public/landing-page/landing-offer.component.spec.ts
 **/public/landing-page/landing-page.service.spec.ts
@@ -735,6 +745,7 @@
 **/settings/templates/print/ticket-logo-size.component.spec.ts
 **/settings/templates/shared/template-editor-layout.component.spec.ts
 **/settings/templates/shared/template-removal.component.spec.ts
+**/settings/trash/**/*.spec.ts
 **/settings/users/components/store-user-edit-modal.component.spec.ts
 **/shared/components/ai-job-progress/ai-job-progress.component.spec.ts
 **/shared/components/ai-usage/ai-usage.util.spec.ts
@@ -904,6 +915,7 @@
 **/store/invoicing/components/note-refund-question/note-refund-question.component.spec.ts
 **/store/invoicing/pages/invoice-create-page/invoice-create-page.component.spec.ts
 **/store/invoicing/utils/invoice-line-math.spec.ts
+**/store/invoicing/utils/invoice-order-reference.util.spec.ts
 **/store/list-return-filters.spec.ts
 **/store/my-notifications/my-notice-rules.component.spec.ts
 **/store/my-notifications/my-notifications.component.spec.ts
@@ -918,6 +930,7 @@
 **/store/payment-requests/interfaces/payment-request.interface.spec.ts
 **/store/payroll/pages/payroll-runs-page.component.spec.ts
 **/store/platform-crm/*.spec.ts
+**/store/pos/components/pos-mobile-list-end.spec.ts
 **/store/pos/components/pos-session-detail-modal.component.spec.ts
 **/store/products/components/bulk-image-upload-modal/bulk-image-upload-modal.component.spec.ts
 **/store/products/components/fiscal-category-picker.component.spec.ts

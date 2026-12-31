@@ -63,6 +63,7 @@ describe('CategoriesService', () => {
       findMany: jest.fn(),
       updateMany: jest.fn(),
     },
+    audit_logs: { create: jest.fn() },
     $transaction: jest.fn((fn: any) => fn(mockPrismaService)),
   };
 
@@ -687,6 +688,15 @@ describe('CategoriesService', () => {
           // Prisma stamps updated_at via @updatedAt; the service no longer sets it.
           state: 'archived',
         },
+      });
+      // QUI-1530: its own action, the generic DELETE is shared with expense categories.
+      expect(mockPrismaService.audit_logs.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          action: 'CATEGORY_ARCHIVE',
+          resource: 'categories',
+          resource_id: 1,
+          store_id: 1,
+        }),
       });
     });
 

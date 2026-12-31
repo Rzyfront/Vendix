@@ -1,3 +1,4 @@
+import { saleLane } from '../../orders/shared/sale-lane.util';
 import {
   OrderCreator,
   OrderPerson,
@@ -19,6 +20,7 @@ export interface PrintPeopleOrder {
   /** Tienda de la orden: solo cuentan los roles del creador en ella. */
   store_id: number;
   channel?: string | null;
+  created_by_user_id?: number | null;
   users_orders_seller?: OrderPerson | null;
   users_orders_created_by?: OrderCreator | null;
   payments?: Array<Parameters<typeof paymentCollector>[0]> | null;
@@ -41,7 +43,10 @@ export function resolvePrintCashierNames(
   if (!isSellerFeatureOn(settings)) return undefined;
   const names: string[] = [];
   for (const payment of order.payments ?? []) {
-    const collector = paymentCollector(payment, order.channel);
+    const collector = paymentCollector(
+      payment,
+      saleLane({ channel: order.channel, created_by_user_id: order.created_by_user_id }),
+    );
     if (collector?.kind === 'user' && collector.name && !names.includes(collector.name)) {
       names.push(collector.name);
     }

@@ -159,7 +159,7 @@ describe('lo que se ve en Google Wallet', () => {
       version: {
         stamps_required: 8,
       } as never,
-      stamps: 5, paused: false, rewards: [],
+      stamps: 5, paused: false, rewards: [], benefits: [],
     },
     goal: { type: 'product', name: 'Hamburguesa', value: null, max_discount: null },
     ends_on: null,
@@ -198,6 +198,37 @@ describe('lo que se ve en Google Wallet', () => {
       '$10.000 de descuento · hasta el 28 de enero',
       '$10.000 de descuento · apartado en una compra en curso',
     ]);
+  });
+
+  it('muestra el beneficio de una campaña con su sede y hasta cuándo', () => {
+    const benefit = {
+      kind: 'double_stamp' as const, message: 'Hoy sumas doble', ends_at: new Date('2027-01-29T02:00:00Z'),
+      coupon_code: null, store_name: 'Sede Norte', timezone: 'America/Bogota',
+    };
+    const [stamp, coupon] = googleObject({
+      ...base,
+      progress: {
+        ...base.progress,
+        benefits: [benefit, { ...benefit, kind: 'coupon', coupon_code: 'VUELVE', ends_at: null }],
+      },
+    }).textModulesData;
+    expect(stamp).toMatchObject({ id: 'beneficio_1', header: 'Doble sello' });
+    expect(stamp.body).toMatch(/^Hoy sumas doble · Sede Norte · hasta el 28 de enero.*9:00/);
+    expect(coupon).toEqual({ id: 'beneficio_2', header: 'Cupón VUELVE', body: 'Hoy sumas doble · Sede Norte' });
+  });
+
+  it('con beneficios y muchos premios nunca pasa de diez textos', () => {
+    const reward = {
+      id: 'r', type: 'fixed', name: null, value: 10_000, max_discount: null, reserved: false, expires_at: null,
+    };
+    const benefit = {
+      kind: 'double_stamp' as const, message: 'x', ends_at: null, coupon_code: null, store_name: 'S', timezone: null,
+    };
+    const pass = googleObject({
+      ...base, ends_on: '2027-07-31', verified: false,
+      progress: { ...base.progress, paused: true, rewards: Array(9).fill(reward), benefits: Array(4).fill(benefit) },
+    });
+    expect(pass.textModulesData.length).toBeLessThanOrEqual(10);
   });
 
   it('sin confirmar o en pausa, lo dice', () => {

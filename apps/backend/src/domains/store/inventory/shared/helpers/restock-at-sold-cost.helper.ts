@@ -3,6 +3,7 @@ import type {
   StockLevelManager,
   UpdateStockParams,
 } from '../services/stock-level-manager.service';
+import { costLayerUnits } from './cost-layer-units.helper';
 
 /**
  * QUI-1419 — costo unitario con el que estos movimientos sacaron el producto del inventario.
@@ -78,4 +79,42 @@ export async function restockAtSoldCost(
     unit_cost ? (cost * lot.share * (lot.unit_cost ?? unit_cost)) / unit_cost : cost * lot.share,
   );
   return { moved, cost, costs };
+}
+
+/**
+ * QUI-1419 — devuelve a la bodega un insumo de un plato, al costo con el que salió: repone
+ * su capa y promedia el costo del saldo, igual que un producto. Si salió sin costo guardado
+ * no se inventa uno: queda una capa a $0, que es la de costo desconocido.
+ */
+export async function restockLeafAtCost(
+  tx: Prisma.TransactionClient,
+  stockLevels: Pick<StockLevelManager, 'updateStock'>,
+  organization_id: number,
+  unit_cost: number,
+  params: Omit<UpdateStockParams, 'movement_type' | 'movement_unit_cost' | 'restores_cost'>,
+): Promise<void> {
+  const has_cost = unit_cost > 0;
+  const moved = await stockLevels.updateStock(
+    {
+      ...params,
+      movement_type: 'return',
+      ...(has_cost && { movement_unit_cost: unit_cost, restores_cost: true }),
+    },
+    tx,
+  );
+  if (has_cost) return;
+  await tx.inventory_cost_layers.create({
+    data: {
+      organization_id,
+      product_id: params.product_id,
+      product_variant_id: params.variant_id ?? null,
+      location_id: params.location_id,
+      quantity_remaining: costLayerUnits(
+        moved?.stock_level?.quantity_on_hand,
+        params.quantity_change,
+      ),
+      unit_cost: new Prisma.Decimal(0),
+      received_at: new Date(),
+    },
+  });
 }

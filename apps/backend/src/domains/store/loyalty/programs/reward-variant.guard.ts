@@ -3,9 +3,12 @@ import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { LOYALTY_PLATFORM_SETTINGS_KEY } from '../loyalty.constants';
 import { allows, parseLoyaltyPlatform } from '../settings/loyalty-platform';
 
-/** Tarjetas que ya se completaron y no empiezan otra: no van a ganar nada más. */
+/**
+ * El único premio de un programa que «Termina» al completar, ganado o adelantado por
+ * una campaña: esas tarjetas no van a ganar nada más.
+ */
 export const FINISHED_CARD_REWARD = {
-  source: 'cycle',
+  source: { in: ['cycle', 'campaign'] },
   status: { not: 'voided' },
   program_version: { on_complete: 'stop' },
 } satisfies Prisma.loyalty_rewardsWhereInput;
@@ -82,7 +85,7 @@ export async function releaseRewardVariants(
             SELECT 1
               FROM loyalty_rewards r
               JOIN loyalty_program_versions rv ON rv.id = r.program_version_id
-             WHERE r.account_id = a.id AND r.source = 'cycle' AND r.status <> 'voided'
+             WHERE r.account_id = a.id AND r.source IN ('cycle', 'campaign') AND r.status <> 'voided'
                AND rv.on_complete = 'stop')
      ) c
      WHERE p.status <> 'ended'

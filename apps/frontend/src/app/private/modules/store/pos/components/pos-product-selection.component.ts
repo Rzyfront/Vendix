@@ -958,6 +958,19 @@ export function scannedPriceTierIdOf(product: {
             </div>
           }
 
+          <!-- QUI-1534 — en celular y tableta, el resto de la lista. -->
+          @if (hasMoreResults() || loadingMore()) {
+            <button
+              #loadMoreButton
+              type="button"
+              class="lg:hidden mt-3 min-h-11 w-full rounded-xl border border-primary/30 bg-white px-4 py-2.5 text-sm font-bold text-primary shadow-2xs disabled:cursor-wait disabled:opacity-70"
+              [disabled]="loadingMore()"
+              [attr.aria-busy]="loadingMore()"
+              (click)="loadMore()"
+            >
+              {{ loadMoreText() }}
+            </button>
+          }
         }
       </div>
 

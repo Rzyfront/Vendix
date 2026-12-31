@@ -44,6 +44,7 @@ import {
   PaymentTablePendingView,
 } from '../../modules/ecommerce/services/table-context.service';
 import { SearchAutocompleteComponent } from '../../modules/ecommerce/components/search-autocomplete';
+import { LoyaltyOfferBannerComponent } from '../../../public/ecommerce/pages/loyalty/loyalty-offer-banner.component';
 import { QuickFiltersBarComponent } from '../../modules/ecommerce/components/quick-filters-bar';
 import { quickFiltersEnabled } from '../../modules/ecommerce/utils/quick-filters.util';
 import { TableReceiptUploadComponent } from '../../modules/ecommerce/components/table-receipt-upload/table-receipt-upload.component';
@@ -146,6 +147,7 @@ interface FooterSettings {
     NotificationsDropdownComponent,
     // QUI-1292 — filtros rápidos (opt-in) bajo el navbar.
     QuickFiltersBarComponent,
+    LoyaltyOfferBannerComponent,
     // QUI-1351 — comprobante del pago de mesa.
     TableReceiptUploadComponent,
     // QUI-1519 — avisar, corregir o retirar un pago de la mesa.
@@ -281,7 +283,7 @@ export class StoreEcommerceLayoutComponent {
     '/preconsulta',
   ];
   private static readonly PRODUCT_DETAIL_PATH = /^\/(products|productos|catalog)\/[^/]+$/;
-  private readonly current_path = computed<string>(
+  protected readonly current_path = computed<string>(
     () => this.current_url().split(/[?#]/)[0].replace(/\/+$/, '') || '/',
   );
   /** Detalle de producto de la tienda (`/products|productos|catalog/<slug>`). */

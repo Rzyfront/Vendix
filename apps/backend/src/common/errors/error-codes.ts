@@ -8022,6 +8022,11 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'La tarjeta de fidelidad de este cliente está bloqueada.',
   },
+  LOYALTY_REWARD_CARD_REQUIRED: {
+    code: 'LOYALTY_REWARD_CARD_REQUIRED',
+    httpStatus: 422,
+    devMessage: 'Esta tienda pide escanear la tarjeta del cliente para usar el premio.',
+  },
   LOYALTY_REWARD_STORE_CREDIT: {
     code: 'LOYALTY_REWARD_STORE_CREDIT',
     httpStatus: 422,
@@ -8031,6 +8036,11 @@ export const ErrorCodes = {
     code: 'LOYALTY_REWARD_PRODUCT_MISSING',
     httpStatus: 422,
     devMessage: 'Agrega a la venta el producto del premio.',
+  },
+  LOYALTY_NOTICE_TEMPLATE_INVALID: {
+    code: 'LOYALTY_NOTICE_TEMPLATE_INVALID',
+    httpStatus: 422,
+    devMessage: 'Esa plantilla de WhatsApp no sirve para los avisos de la tarjeta.',
   },
 
   // MCP (Model Context Protocol)
@@ -8207,6 +8217,17 @@ export const ErrorCodes = {
     code: 'BULK_JOB_NO_HANDLER',
     httpStatus: 500,
     devMessage: 'No hay procesador registrado para este tipo de carga.',
+  },
+  // Papelera de reciclaje (QUI-1530).
+  TRASH_ITEM_NOT_FOUND: {
+    code: 'TRASH_ITEM_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Ese elemento ya no está en la papelera.',
+  },
+  TRASH_ITEM_IN_USE: {
+    code: 'TRASH_ITEM_IN_USE',
+    httpStatus: 409,
+    devMessage: 'No se puede eliminar porque otros registros lo están usando.',
   },
   // Importador universal: run, análisis y cancelación (odd/tasks/importador-universal.md T0.5).
   IMPORT_RUN_NOT_FOUND: {

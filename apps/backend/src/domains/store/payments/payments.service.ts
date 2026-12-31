@@ -1,3 +1,4 @@
+import { isCounterSale } from '../orders/shared/sale-lane.util';
 import {
   readSellerCodePolicy,
   ORDER_SELLER_SELECT,
@@ -565,10 +566,10 @@ export class PaymentsService {
     try {
       const order = await this.prisma.orders.findFirst({
         where: { id: order_id, store_id },
-        select: { state: true, channel: true, service_session_id: true },
+        select: { state: true, channel: true, created_by_user_id: true, service_session_id: true },
       });
       // Con un abono la orden todavía no pasa a `processing`.
-      if (order?.state !== 'processing' || order.channel !== 'pos') return;
+      if (order?.state !== 'processing' || !isCounterSale(order)) return;
       if (order.service_session_id != null) return;
       requestKitchenAutoFire(this.eventEmitter, { store_id, order_id, source });
     } catch (error) {
@@ -4372,7 +4373,7 @@ export class PaymentsService {
         // otra vez. Lo del chat lo pide quien crea esa orden, con su propio origen.
         const kitchen_auto_fire =
           !createPosPaymentDto.chat_origin &&
-          goesToKitchenOnSave({ channel: 'pos', delivery_type: createPosPaymentDto.delivery_type })
+          goesToKitchenOnSave({ channel: 'pos', created_by_user_id: null, delivery_type: createPosPaymentDto.delivery_type })
             ? await awaitKitchenAutoFire(this.eventEmitter, {
                 store_id: ctxStoreId,
                 order_id: result.order.id,
@@ -9331,7 +9332,8 @@ export class PaymentsService {
             ? { seller_user_id: dto.resolved_seller_user_id }
             : {}),
           state: dto.is_draft ? 'draft' : 'created',
-          channel: 'pos', // POS orders are assigned 'pos' channel
+          // QUI-1533: la que nace de un chat de la Bandeja dice que vino de WhatsApp.
+          channel: dto.chat_origin ? 'whatsapp' : 'pos',
           subtotal_amount: calculatedSubtotal,
           tax_amount: calculatedTaxAmount,
           discount_amount: totalDiscount,

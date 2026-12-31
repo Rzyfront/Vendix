@@ -73,6 +73,8 @@ import { cartOptionLines } from '../models/cart.model';
 import { orderDiscountRows, OrderDiscountRows } from '../../orders/utils/order-discount-rows.util';
 import type { CartDiscountRows } from '../utils/pos-discount-tax.util';
 import { panelHour } from '../../../../../shared/utils/panel-reading.util';
+import { LoyaltyCounterService } from '../../loyalty-counter/loyalty-counter.service';
+import { LoyaltySaleResultComponent } from '../../loyalty-counter/loyalty-sale-result.component';
 
 @Component({
   selector: 'app-pos-order-confirmation',
@@ -90,6 +92,7 @@ import { panelHour } from '../../../../../shared/utils/panel-reading.util';
     DispatchBlockedModalComponent,
     GenerateDispatchWizardComponent,
     ShippingAddressModalComponent,
+    LoyaltySaleResultComponent,
 ],
   providers: [OrderDispatchFlowService],
   template: `
@@ -291,6 +294,8 @@ import { panelHour } from '../../../../../shared/utils/panel-reading.util';
             }
           </div>
     
+          <app-loyalty-sale-result [orderId]="paidOrderId()" />
+
           <!-- Payment Info -->
           <!-- B15(3) — cobro multimétodo: antes solo se mostraba paymentInfo
                (el primer tramo, data.payment); con 2+ tramos se muestra el
@@ -1006,6 +1011,12 @@ export class PosOrderConfirmationComponent {
   );
   /** QUI-1488 — la venta quedó pendiente hasta que la transferencia llegue al banco. */
   readonly awaitsTransfer = computed(() => this.orderData()?.awaiting_transfer === true);
+  private readonly loyalty = inject(LoyaltyCounterService);
+  /** QUI-1492 — la venta pagada cuyo resultado se le muestra al cliente con tarjeta. */
+  readonly paidOrderId = computed(() =>
+    this.isOpen() && this.derivedIsPaid() ? Number(this.orderData()?.id) || null : null,
+  );
+
   readonly derivedIsPaid = computed(() => {
     const d = this.orderData();
     if (!d) return false;
@@ -1794,6 +1805,9 @@ private authFacade = inject(AuthFacade);
 
     this.autoPrintPreflightOrderId = orderId;
     try {
+      // QUI-1492 — solo con la tarjeta de fidelidad encendida y un cliente en la venta.
+      if (this.loyalty.open() && this.orderData()?.customer?.id) await this.loyalty.saleReady(documentId);
+
       // The provisional POS ticket and the eventual FE are separate print
       // formats with separate policies. Do not let the provisional ticket's
       // auto-print setting suppress waiting for an automatically emitted FE;
