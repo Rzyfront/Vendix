@@ -50,6 +50,8 @@ export const OPEN_INVOICE_HELP =
 export interface Period {
   start: Date | null;
   end: Date;
+  /** Length (ms) of a renewal already paid that starts when this one ends. */
+  prepaid?: number;
 }
 
 /** Time nobody paid for, at the end of the period of a store. */
@@ -71,14 +73,27 @@ export interface GivenTime {
  * also have cut what was paid: never more than the days the store has left.
  */
 export function paidPeriod(
-  sub: { current_period_start?: Date | null; current_period_end: Date | null },
+  sub: {
+    current_period_start?: Date | null;
+    current_period_end: Date | null;
+    prepaid?: number;
+  },
   given: GivenTime[],
+  now: Date = new Date(),
 ): Period | null {
   if (!sub.current_period_end) return null;
-  let period: Period = {
-    start: sub.current_period_start ?? null,
-    end: sub.current_period_end,
-  };
+  const { current_period_end: end, prepaid = 0 } = sub;
+  const paid = withoutGivenTime(
+    { start: sub.current_period_start ?? null, end, prepaid },
+    given,
+    now,
+  );
+  const until = new Date(end.getTime() + prepaid);
+  return paid.end > until ? { ...paid, end: until } : paid;
+}
+
+function withoutGivenTime(from: Period, given: GivenTime[], now: Date): Period {
+  let period: Period = { start: from.start, end: from.end };
   const left = given
     .filter(({ days, previous }) => previous || days)
     .sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
@@ -89,15 +104,60 @@ export function paidPeriod(
         (previous || created_at.getTime() >= (period.start?.getTime() ?? 0)),
     );
     if (last < 0) break;
-    const [{ days, previous }] = left.splice(last, 1);
-    period = previous ?? {
+    const [{ days, previous, created_at }] = left.splice(last, 1);
+    if (previous) {
+      period = withoutGivenTime(previous, left, created_at);
+      break;
+    }
+    period = {
       start: period.start,
       end: new Date(period.end.getTime() - days! * 86_400_000),
     };
   }
-  return period.end > sub.current_period_end
-    ? { start: period.start, end: sub.current_period_end }
-    : period;
+  if (!from.prepaid) return period;
+  // The renewal paid ahead is whole until the current period ends, even if what
+  // is left of the current one was given.
+  const usedUntil = Math.min(
+    Math.max(period.end.getTime(), now.getTime()),
+    from.end.getTime(),
+  );
+  return {
+    start: period.start,
+    end: new Date(usedUntil + from.prepaid),
+    prepaid: from.prepaid,
+  };
+}
+
+/**
+ * QUI-1531 — length (ms) of the renewal the store already paid ahead, or 0. The
+ * daily renewal charges the day before and only moves `next_billing_at`; the
+ * period stays where it was. Given days move both dates the same, so what is
+ * between them is the period of that invoice.
+ */
+export async function prepaidRenewal(
+  db: Pick<Prisma.TransactionClient, 'subscription_invoices'>,
+  sub: {
+    id: number;
+    current_period_end: Date | null;
+    next_billing_at?: Date | null;
+  },
+): Promise<number> {
+  if (!sub.current_period_end || !sub.next_billing_at) return 0;
+  const ahead = sub.next_billing_at.getTime() - sub.current_period_end.getTime();
+  if (ahead <= 0) return 0;
+  const renewal = await db.subscription_invoices.findFirst({
+    where: {
+      store_subscription_id: sub.id,
+      // The renewal leaves it empty; plan changes and purchases do not.
+      OR: [{ change_kind: null }, { change_kind: 'renewal' }],
+    },
+    orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+    select: { state: true, period_start: true, period_end: true },
+  });
+  return renewal?.state === 'paid' &&
+    renewal.period_end.getTime() - renewal.period_start.getTime() === ahead
+    ? ahead
+    : 0;
 }
 
 /**
@@ -114,6 +174,7 @@ export const couponExtensionPayload = (
     from_start: previous.start?.toISOString() ?? null,
     from_end: previous.end.toISOString(),
     to_end: until.toISOString(),
+    ...(previous.prepaid ? { from_prepaid_ms: previous.prepaid } : {}),
     ...(openInvoiceIds.length ? { open_invoice_ids: openInvoiceIds } : {}),
   },
 });
@@ -130,6 +191,7 @@ const extendedPeriod = (event: CouponEvent) =>
         from_start: string | null;
         from_end: string;
         to_end: string;
+        from_prepaid_ms?: number;
         open_invoice_ids?: number[];
       };
     } | null
@@ -146,6 +208,7 @@ function couponExtension(event: CouponEvent, paidInvoices: Set<number>): GivenTi
       previous: {
         start: extended.from_start ? new Date(extended.from_start) : null,
         end: new Date(extended.from_end),
+        prepaid: extended.from_prepaid_ms,
       },
     },
   ];
@@ -161,9 +224,11 @@ export async function readPaidPeriod(
     id: number;
     current_period_start?: Date | null;
     current_period_end: Date | null;
+    next_billing_at?: Date | null;
   },
 ): Promise<Period | null> {
-  const [rewards, coupons] = await Promise.all([
+  const [prepaid, rewards, coupons] = await Promise.all([
+    prepaidRenewal(db, sub),
     db.store_subscription_rewards.findMany({
       where: { store_subscription_id: sub.id, kind: 'plan_days' },
       select: { days: true, valid_until: true, created_at: true },
@@ -187,7 +252,7 @@ export async function readPaidPeriod(
       })
     : [];
   const paidInvoices = new Set(paid.map(({ id }) => id));
-  return paidPeriod(sub, [
+  return paidPeriod({ ...sub, prepaid }, [
     ...rewards,
     ...coupons.flatMap((event) => couponExtension(event, paidInvoices)),
   ]);

@@ -61,6 +61,7 @@ function build(opts: {
   invoices?: any[];
   givenDays?: any[];
   coupons?: any[];
+  renewal?: any;
   store?: any;
 }) {
   const prisma: any = {
@@ -84,6 +85,7 @@ function build(opts: {
     },
     subscription_invoices: {
       findMany: jest.fn().mockResolvedValue(opts.invoices ?? []),
+      findFirst: jest.fn().mockResolvedValue(opts.renewal ?? null),
     },
     store_subscription_rewards: {
       findMany: jest.fn().mockResolvedValue(opts.givenDays ?? []),
@@ -257,6 +259,31 @@ describe('StorePlanActivationCatalogService', () => {
       expect(res.warnings.find((w) => w.code === 'UNUSED_PERIOD_LOST')?.data).toEqual({
         days_remaining: 60,
         estimated_value: '15000.00',
+      });
+    });
+
+    it('the renewal charged ahead is lost too, at its whole price (QUI-1531)', async () => {
+      const end = new Date(now.getTime() + DAY);
+      const next = new Date(end.getTime() + 30 * DAY);
+      const h = build({
+        planById: plan(),
+        sub: {
+          id: 5,
+          state: 'active',
+          plan_id: 3,
+          effective_price: D(30000),
+          current_period_start: new Date(end.getTime() - 30 * DAY),
+          current_period_end: end,
+          next_billing_at: next,
+          metadata: null,
+          partner_override: null,
+        },
+        renewal: { state: 'paid', period_start: end, period_end: next },
+      });
+      const res = await h.svc.preview(1, { plan_id: 1 } as any, now);
+      expect(res.warnings.find((w) => w.code === 'UNUSED_PERIOD_LOST')?.data).toEqual({
+        days_remaining: 31,
+        estimated_value: '31000.00',
       });
     });
 

@@ -55,7 +55,10 @@ describe('PromotionalApplyService', () => {
       },
     };
     prismaMock.$queryRaw = jest.fn(async () => [{ id: 1 }]);
-    prismaMock.subscription_invoices = { findMany: jest.fn(async () => []) };
+    prismaMock.subscription_invoices = {
+      findMany: jest.fn(async () => []),
+      findFirst: jest.fn(async () => null),
+    };
     prismaMock.$transaction = jest.fn(async (cb: any) => cb(prismaMock));
     resolverMock = { invalidate: jest.fn().mockResolvedValue(undefined) };
     eventEmitterMock = { emit: jest.fn() };
@@ -572,6 +575,88 @@ describe('PromotionalApplyService', () => {
     });
   });
 
+  describe('with the renewal charged ahead (QUI-1531)', () => {
+    const DAY = 86_400_000;
+    const NOW = new Date('2026-12-30T15:00:00Z');
+    const inDays = (days: number) => new Date(NOW.getTime() + days * DAY);
+    const bySuperAdmin = {
+      keepPaidPeriod: true,
+      keepRenewalChoice: true,
+      rejectOpenInvoice: true,
+    };
+    // 1 day left; the next 30 were charged this morning. Coupon of 15 days.
+    const store = (couponDays = 15, over: object = {}, state = 'paid') => {
+      const h = withStoreInState('active');
+      Object.assign(h.row, subFixture(), {
+        current_period_start: inDays(-29),
+        current_period_end: inDays(1),
+        next_billing_at: inDays(31),
+        auto_renew: true,
+        ...over,
+      });
+      prismaMock.store_subscriptions.findUnique.mockImplementation(async () => ({ ...h.row }));
+      prismaMock.subscription_plans.findUnique.mockResolvedValue(
+        promoPlan({ promo_rules: { duration_days: couponDays } }),
+      );
+      prismaMock.subscription_invoices.findFirst.mockResolvedValue({
+        state,
+        period_start: inDays(1),
+        period_end: inDays(31),
+      });
+      return h;
+    };
+
+    beforeEach(() => {
+      jest.useFakeTimers({ now: NOW });
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('a shorter coupon keeps the dates and the window says so', async () => {
+      const h = store();
+      expect(await service.datesWithCoupon(10, 99)).toEqual({
+        period_end: inDays(31),
+        next_billing_at: inDays(31),
+        cancels_at: null,
+      });
+      await service.apply(10, 99, bySuperAdmin);
+      expect(h.row).toMatchObject({
+        promotional_plan_id: 99,
+        current_period_end: inDays(1),
+        next_billing_at: inDays(31),
+      });
+    });
+
+    it('a longer coupon moves them', async () => {
+      const h = store(60);
+      expect((await service.datesWithCoupon(10, 99)).next_billing_at).toEqual(inDays(60));
+      await service.apply(10, 99, bySuperAdmin);
+      expect(h.row.next_billing_at).toEqual(inDays(60));
+    });
+
+    it('if it asked to cancel, it leaves when what it paid ends', async () => {
+      const h = store(15, { scheduled_cancel_at: inDays(1), auto_renew: false });
+      expect(await service.datesWithCoupon(10, 99)).toEqual({
+        period_end: inDays(31),
+        next_billing_at: null,
+        cancels_at: inDays(31),
+      });
+      await service.apply(10, 99, bySuperAdmin);
+      expect(h.row).toMatchObject({
+        current_period_end: inDays(31),
+        scheduled_cancel_at: inDays(31),
+        auto_renew: false,
+      });
+    });
+
+    it('a charge that was refunded does not count', async () => {
+      const h = store(15, {}, 'refunded');
+      await service.apply(10, 99, bySuperAdmin);
+      expect(h.row.next_billing_at).toEqual(inDays(15));
+    });
+  });
+
   describe('with an invoice to pay (QUI-1531)', () => {
     const inDays = (days: number) => new Date(Date.now() + days * 86_400_000);
     const bySuperAdmin = {
@@ -840,7 +925,13 @@ describe('PromotionalApplyService', () => {
       const charge = async (
         state: string,
         daysLeft: number,
-        { owed = [] as number[], paidLater = [] as number[], options = {} } = {},
+        {
+          owed = [] as number[],
+          paidLater = [] as number[],
+          options = {},
+          couponDays = 60,
+          prepaid = false,
+        } = {},
       ) => {
         const h = withStoreInState(state);
         const plan = (id: number) => ({
@@ -859,8 +950,18 @@ describe('PromotionalApplyService', () => {
           paid_plan_id: 5,
           current_period_start: new Date(end.getTime() - 30 * DAY),
           current_period_end: end,
+          next_billing_at: new Date(end.getTime() + (prepaid ? 30 * DAY : 0)),
         });
-        const coupon = promoPlan({ promo_rules: { duration_days: 60 } });
+        prismaMock.subscription_invoices.findFirst.mockImplementation(async ({ where }: any) =>
+          prepaid && where.OR
+            ? {
+                state: 'paid',
+                period_start: end,
+                period_end: new Date(end.getTime() + 30 * DAY),
+              }
+            : null,
+        );
+        const coupon = promoPlan({ promo_rules: { duration_days: couponDays } });
         prismaMock.subscription_plans.findFirst = jest.fn(async () => coupon);
         prismaMock.subscription_plans.findUnique.mockImplementation(async ({ where }: any) =>
           where.id === 99 ? coupon : plan(where.id),
@@ -872,7 +973,9 @@ describe('PromotionalApplyService', () => {
 
         await service.applyCoupon(10, 'HOLA', 3, options);
         expect(h.row.state).toBe('active');
-        expect(h.row.current_period_end.getTime()).toBeGreaterThan(NOW.getTime() + 30 * DAY);
+        if (!prepaid) {
+          expect(h.row.current_period_end.getTime()).toBeGreaterThan(NOW.getTime() + 30 * DAY);
+        }
 
         const proration = new SubscriptionProrationService(
           {
@@ -922,6 +1025,18 @@ describe('PromotionalApplyService', () => {
       it('cancelled with 6 paid days left: only those count', async () => {
         expect(await charge('cancelled', 6, { options: bySuperAdmin })).toBe('180000.00');
       });
+
+      it.each([
+        ['the super admin, 15 days', bySuperAdmin, 15, '100000.00'],
+        ['the super admin, 60 days', bySuperAdmin, 60, '100000.00'],
+        ['the store itself, 30 days', {}, 30, '100000.00'],
+        ['the store itself, 60 days', {}, 60, '100000.00'],
+      ])(
+        'the renewal was charged ahead: that whole month counts (%s)',
+        async (_label, options, couponDays, expected) => {
+          expect(await charge('active', 1, { options, couponDays, prepaid: true })).toBe(expected);
+        },
+      );
 
       it('owing an invoice: the coupon counts as paid only if it was paid later', async () => {
         expect(await charge('grace_soft', -5, { owed: [70] })).toBe('200000.00');

@@ -22,7 +22,11 @@ import {
   FeatureConfig,
   ResolvedFeatures,
 } from '../types/access.types';
-import { couponExtensionPayload, OPEN_INVOICE_HELP } from '../types/reward-plan';
+import {
+  couponExtensionPayload,
+  OPEN_INVOICE_HELP,
+  prepaidRenewal,
+} from '../types/reward-plan';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { PromotionalRulesEvaluator } from '../evaluators/promotional-rules.evaluator';
 
@@ -359,15 +363,18 @@ export class PromotionalApplyService {
     const couponEnd = new Date(
       now.getTime() + this.resolvePromoDurationDays(promoPlan) * DAY_MS,
     );
-    const keepsDates = this.paidPast(sub, couponEnd);
+    const prepaid = await prepaidRenewal(this.prisma, sub);
+    const { keepsDates, periodEnd } = this.withPaidPeriod(sub, couponEnd, prepaid);
     if (!keepsDates) await this.requireNoOpenInvoice(this.prisma, sub.id);
     const period_end = keepsDates
-      ? sub.current_period_end!
+      ? new Date(
+          sub.current_period_end!.getTime() + (sub.scheduled_cancel_at ? 0 : prepaid),
+        )
       : this.stateService.computeReactivationWindow({
           now,
           originalPeriodEnd: sub.current_period_end,
           cycleDays: 0,
-          requestedPeriodEnd: couponEnd,
+          requestedPeriodEnd: periodEnd,
         }).periodEnd;
     const staysCancelled =
       (sub.state === 'active' || sub.state === 'trial') &&
@@ -390,19 +397,28 @@ export class PromotionalApplyService {
     };
   }
 
-  /** An active store that already paid past the end of the coupon. */
-  private paidPast(
+  /**
+   * A coupon never cuts what an active store already paid, also when it paid
+   * the next period ahead (`prepaid`): it keeps its dates. If it asked to cancel,
+   * its period goes up to what it paid, and the cancellation with it.
+   */
+  private withPaidPeriod(
     sub: {
       state: store_subscription_state_enum;
       current_period_end: Date | null;
+      scheduled_cancel_at: Date | null;
     },
     couponEnd: Date,
-  ): boolean {
-    return (
-      sub.state === 'active' &&
-      !!sub.current_period_end &&
-      sub.current_period_end.getTime() > couponEnd.getTime()
-    );
+    prepaid: number,
+  ): { keepsDates: boolean; periodEnd: Date } {
+    const end = sub.state === 'active' ? sub.current_period_end : null;
+    if (!end) return { keepsDates: false, periodEnd: couponEnd };
+    const paidUntil = new Date(end.getTime() + prepaid);
+    if (paidUntil <= couponEnd) return { keepsDates: false, periodEnd: couponEnd };
+    return {
+      keepsDates: end > couponEnd || !sub.scheduled_cancel_at,
+      periodEnd: paidUntil,
+    };
   }
 
   /** The coupon of the store, unless its days are over. */
@@ -429,6 +445,7 @@ export class PromotionalApplyService {
       id: number;
       current_period_start: Date | null;
       current_period_end: Date | null;
+      next_billing_at: Date | null;
     },
   ): Promise<object> {
     const end = before.current_period_end;
@@ -440,7 +457,11 @@ export class PromotionalApplyService {
     const until = after?.current_period_end;
     if (!until || until.getTime() === end.getTime()) return {};
     return couponExtensionPayload(
-      { start: before.current_period_start, end },
+      {
+        start: before.current_period_start,
+        end,
+        prepaid: await prepaidRenewal(tx, before),
+      },
       until,
       await this.openInvoiceIds(tx, before.id),
     );
@@ -559,7 +580,7 @@ export class PromotionalApplyService {
             ? currentPromo
             : promoPlan;
         const durationDays = this.resolvePromoDurationDays(effectivePromoFull);
-        const periodEnd = new Date(now.getTime() + durationDays * DAY_MS);
+        const couponEnd = new Date(now.getTime() + durationDays * DAY_MS);
 
         // BUSINESS RULE — applying a free plan or a coupon IS an activation like
         // any other: the store must come out operational no matter which state it
@@ -595,8 +616,9 @@ export class PromotionalApplyService {
         //
         // QUI-1531: with `keepPaidPeriod`, a store that already paid past the
         // coupon keeps its dates; the coupon only adds its features.
-        const paidPastCoupon =
-          options.keepPaidPeriod === true && this.paidPast(sub, periodEnd);
+        const { keepsDates: paidPastCoupon, periodEnd } = options.keepPaidPeriod
+          ? this.withPaidPeriod(sub, couponEnd, await prepaidRenewal(tx, sub))
+          : { keepsDates: false, periodEnd: couponEnd };
         if (options.rejectOpenInvoice && !paidPastCoupon) {
           await this.requireNoOpenInvoice(tx, sub.id);
         }

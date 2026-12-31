@@ -3,6 +3,7 @@ import {
   GivenTime,
   monthlyPlanPrice,
   paidPeriod,
+  prepaidRenewal,
   readPaidPeriod,
   rewardPlanInForce,
 } from './reward-plan';
@@ -86,6 +87,33 @@ describe('días regalados (QUI-1531)', () => {
     expect(paidPeriodEnd(period(plus(30)), [first, second])).toEqual(paid);
     // One that cut paid days: never more than the days left.
     expect(paidPeriodEnd(period(plus(-5)), [coupon(paid, plus(-5), now)])).toEqual(plus(-5));
+  });
+
+  it('la renovación cobrada por adelantado cuenta entera, con días regalados o sin ellos', () => {
+    const prepaid = 30 * DAY;
+    const end = (until: Date, given: GivenTime[], at = now) =>
+      paidPeriod({ ...period(until), prepaid }, given, at)?.end;
+    // 1 day left and the next 30 paid.
+    expect(end(paid, [])).toEqual(plus(30));
+    // Days given after the charge do not count as paid...
+    expect(end(plus(15), [gift(15, plus(15))])).toEqual(plus(30));
+    // ...nor the ones given before it, and the paid month is still whole.
+    expect(end(plus(15), [gift(15, plus(15))], plus(10))).toEqual(plus(40));
+    // The new month already started.
+    expect(end(paid, [], plus(3))).toEqual(plus(30));
+  });
+
+  it('sin renovación pagada por adelantado no se cuenta nada de más', async () => {
+    const read = (invoice: object | null) =>
+      prepaidRenewal(
+        { subscription_invoices: { findFirst: async () => invoice } } as any,
+        { id: 1, current_period_end: paid, next_billing_at: plus(30) },
+      );
+    const renewal = { state: 'paid', period_start: paid, period_end: plus(30) };
+    expect(await read(renewal)).toBe(30 * DAY);
+    expect(await read({ ...renewal, state: 'issued' })).toBe(0);
+    expect(await read({ ...renewal, period_end: plus(90) })).toBe(0);
+    expect(await read(null)).toBe(0);
   });
 
   it('sin fin de periodo no hay nada que restar', () => {
