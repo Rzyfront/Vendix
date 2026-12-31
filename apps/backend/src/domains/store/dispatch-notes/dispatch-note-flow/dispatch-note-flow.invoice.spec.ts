@@ -23,8 +23,10 @@ describe('DispatchNoteFlowService.invoice — cash gate of an off-route contra e
     const prisma = {
       dispatch_notes: {
         findFirst: jest.fn().mockResolvedValue(current),
+        findFirstOrThrow: jest.fn().mockResolvedValue(current),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      $transaction: jest.fn(async (run: (tx: unknown) => Promise<unknown>): Promise<unknown> => run(prisma)),
       orders: { findFirst: jest.fn().mockResolvedValue({ remaining_balance: 50000 }) },
     };
     const eventEmitter = { emit: jest.fn() };
@@ -112,8 +114,23 @@ describe('DispatchNoteFlowService.invoice — cash gate of an off-route contra e
     prisma.dispatch_notes.updateMany.mockResolvedValue({ count: 0 });
     await expect(service.invoice(900)).rejects.toMatchObject({ errorCode: 'DSP_VALIDATE_001' });
     expect(prisma.dispatch_notes.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 900, status: 'delivered' } }),
+      expect.objectContaining({ where: { id: 900, store_id: 100, status: 'delivered' } }),
     );
+    expect(eventEmitter.emit).not.toHaveBeenCalled();
+  });
+
+  it('si falla la lectura, el cambio se devuelve con ella: no queda cerrada sin cobrar', async () => {
+    const { service, prisma, eventEmitter } = build();
+    let committed = false;
+    prisma.$transaction.mockImplementation(async (run) => {
+      const result = await run(prisma);
+      committed = true;
+      return result;
+    });
+    prisma.dispatch_notes.findFirstOrThrow.mockRejectedValue(new Error('sin base'));
+    await expect(service.invoice(900)).rejects.toThrow('sin base');
+    expect(prisma.dispatch_notes.updateMany).toHaveBeenCalledTimes(1);
+    expect(committed).toBe(false);
     expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
 
