@@ -210,7 +210,7 @@ describe('automatic validation risk on the approval card', () => {
     const settled = { result: 'delivered', collected_amount: 1000, payment_method: 'cash' };
     const stops = { stops: [{ stop_id: 4, ...settled }] };
     const paid = (order_id: number) => ({ order_id, await_payment: true });
-    const routed = (order_id: number) => ({ ...paid(order_id), route: 'settle' });
+    const routed = (order_id: number) => ({ ...paid(order_id), route: 'settle', dispatch: false });
     it.each([
       ['store/dispatch-routes/:id/stops/:stopId/settle', 'store/dispatch-routes/3/stops/4/settle', settled, { id: 4, collected_order_id: 41 }, [routed(41)]],
       ['store/dispatch-routes/:id/stops/:stopId/settle', 'store/dispatch-routes/3/stops/4/settle', settled, { id: 4 }, undefined],

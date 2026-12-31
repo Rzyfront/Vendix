@@ -86,14 +86,14 @@ const checkOut: OrdersOf = ({ data }) => {
     ? [{ order_id: folio.order_id }]
     : [];
 };
-/** El recaudo de la planilla registra el pago de la orden después de responder. */
+/** El recaudo de la planilla registra el pago después de responder; la mercancía ya salió. */
 const routeOrders =
   (route: 'settle' | 'close'): OrdersOf =>
   ({ data }) =>
     (Array.isArray(data.collected_order_ids)
       ? data.collected_order_ids
       : [data.collected_order_id]
-    ).map((order_id) => ({ order_id, await_payment: true, route }));
+    ).map((order_id) => ({ order_id, await_payment: true, route, dispatch: false }));
 /** Verificar, enlazar un aviso o confirmar una solicitud. */
 const validated: OrdersOf = ({ data }) => [
   { order_id: data.order_id, payment_id: data.payment_id, await_payment: data.await_payment === true, ...noInvoice(data) },

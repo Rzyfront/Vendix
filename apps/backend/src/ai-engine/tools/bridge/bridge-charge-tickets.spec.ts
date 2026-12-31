@@ -197,7 +197,7 @@ describe('cobros del puente: qué ticket sale de cada respuesta', () => {
 
   it('el cierre rápido de una ruta espera la entrega de sus órdenes', () => {
     expect(tickets('POST store/dispatch-routes/:id/quick-close', { collected_order_ids: [7] })).toEqual([
-      { order_id: 7, await_payment: true, route: 'close' },
+      { order_id: 7, await_payment: true, route: 'close', dispatch: false },
     ]);
   });
 
