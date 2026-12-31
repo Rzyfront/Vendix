@@ -489,6 +489,9 @@ export class DispatchRoutesService {
         status: true,
         sales_order_id: true,
         order_id: true,
+        // Una reposición anexa no lleva tiquete de la orden.
+        reason: true,
+        related_dispatch_id: true,
         grand_total: true,
         needs_collection: true,
         invoice: { select: { id: true, status: true, payment_date: true } },
@@ -1013,6 +1016,9 @@ export class DispatchRoutesService {
         status: true,
         sales_order_id: true,
         order_id: true,
+        // Una reposición anexa no lleva tiquete de la orden.
+        reason: true,
+        related_dispatch_id: true,
         grand_total: true,
         needs_collection: true,
         invoice: { select: { id: true, status: true, payment_date: true } },

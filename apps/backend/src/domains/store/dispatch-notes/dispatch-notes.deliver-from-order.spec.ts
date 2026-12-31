@@ -207,6 +207,7 @@ function setup(kitchen_mode: string, statuses: Array<string | null>, chosen?: bo
       db.state = 'shipped';
     }),
   };
+  const fulfillment = { recomputeOrderFulfillment: jest.fn() };
   const flow = new DispatchNoteFlowService(
     client,
     events as never,
@@ -216,10 +217,11 @@ function setup(kitchen_mode: string, statuses: Array<string | null>, chosen?: bo
     couriers as never,
     { recordMany: jest.fn(async (_tx: unknown, rows: any[]) => db.history.push(...rows)) } as never,
     kitchenFire as never,
+    fulfillment as never,
   );
   const stock = jest.spyOn(service as any, 'validateDispatchItemsStock').mockResolvedValue(undefined);
   const delivered = () => events.emit.mock.calls.filter(([name]) => name === 'dispatch_note.delivered');
-  return { service, flow, orderFlow, client, couriers, kitchenFire, stock, delivered, db: () => db };
+  return { service, flow, fulfillment, orderFlow, client, couriers, kitchenFire, stock, delivered, db: () => db };
 }
 
 describe('DispatchNotesService.deliverFromOrder — despacho rápido', () => {
@@ -510,6 +512,24 @@ describe('Remisión en borrador (D5): la cocina cambia al confirmar', () => {
     await t.flow.confirm(2);
     expect(statuses(t)).toEqual(['delivered', 'delivered']);
     expect(t.orderFlow.reconcileOrderFromDispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('la orden queda enviada según lo despachado en ese momento, no lo que decía antes', async () => {
+    const t = setup('physical', ['in_preparation']);
+    await draft(t);
+    // Se borró otro borrador: al recalcular, la orden ya no está completa.
+    let full = true;
+    t.fulfillment.recomputeOrderFulfillment.mockImplementation(async () => {
+      full = false;
+    });
+    const read = t.client.orders.findFirst.getMockImplementation();
+    t.client.orders.findFirst.mockImplementation(async (args: any) =>
+      args.where?.dispatch_fulfillment === 'full' && !full ? null : read(args),
+    );
+    await t.flow.confirm(1);
+    expect(t.fulfillment.recomputeOrderFulfillment).toHaveBeenCalledWith(ORDER_ID, STORE_ID);
+    expect(statuses(t)).toEqual(['delivered']);
+    expect(t.orderFlow.reconcileOrderFromDispatch).not.toHaveBeenCalled();
   });
 
   it('lote: confirmadas entregan sus platos; en borrador no', async () => {

@@ -177,6 +177,24 @@ describe('DispatchRoutesService — create (route assembly + numbering)', () => 
     expect(route.confirmed_dispatch_notes).toEqual([{ id: draft.id, order_id: 55 }]);
   });
 
+  it('despacho rápido: una reposición anexa en borrador se confirma sin tiquete de la orden', async () => {
+    const [draft, other] = buildExistingNotes() as any[];
+    // Como la base: solo devuelve los campos pedidos.
+    prismaMock.dispatch_notes.findMany.mockImplementation(async ({ select }: any) =>
+      [
+        { ...draft, status: 'draft', order_id: 55, reason: 'replacement_shipment', related_dispatch_id: 3 },
+        { ...other, status: 'confirmed', order_id: 56 },
+      ].map((note) =>
+        select ? Object.fromEntries(Object.entries(note).filter(([field]) => select[field])) : note,
+      ),
+    );
+    prismaMock.dispatch_route_stops.findMany.mockResolvedValue([]);
+    prismaMock.dispatch_routes.create.mockImplementation((args: any) => ({ id: 1, ...args.data }));
+
+    const route: any = await service.create(baseDto() as any);
+    expect(route.confirmed_dispatch_notes).toEqual([]);
+  });
+
   it('despacho rápido: si falta un plato en cocina, el borrador no se confirma', async () => {
     const [draft] = buildExistingNotes() as any[];
     prismaMock.dispatch_notes.findMany.mockResolvedValue(

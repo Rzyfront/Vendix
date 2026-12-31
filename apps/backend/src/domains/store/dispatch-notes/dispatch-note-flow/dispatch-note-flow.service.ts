@@ -12,6 +12,7 @@ import {
   Logger,
   Optional,
 } from '@nestjs/common';
+import { DispatchFulfillmentListener } from '../listeners/dispatch-fulfillment.listener';
 import { DispatchCouriersService } from '../../dispatch-couriers/dispatch-couriers.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -159,6 +160,7 @@ export class DispatchNoteFlowService {
     // Confirmar entrega los platos: historial de la orden y tableros de cocina.
     @Optional() private readonly orderHistory?: OrderHistoryService,
     @Optional() private readonly kitchenFire?: KitchenFireService,
+    @Optional() private readonly dispatchFulfillment?: DispatchFulfillmentListener,
   ) {}
 
   /**
@@ -199,6 +201,9 @@ export class DispatchNoteFlowService {
   }): Promise<void> {
     if (note.order_id == null || !this.orderFlowService) return;
     try {
+      // El evento lo recalcula sin que nadie lo espere, y borrar o editar un
+      // borrador no lo recalcula: aquí se decide con el valor al día.
+      await this.dispatchFulfillment?.recomputeOrderFulfillment(note.order_id, note.store_id);
       const order = await this.prisma.orders.findFirst({
         where: {
           id: note.order_id,

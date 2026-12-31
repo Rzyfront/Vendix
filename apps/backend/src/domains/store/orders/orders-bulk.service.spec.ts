@@ -28,7 +28,7 @@ describe('OrdersBulkService', () => {
     orders: { findMany: jest.Mock; findFirst: jest.Mock };
     dispatch_notes: { findMany: jest.Mock };
     cash_register_sessions: { findFirst: jest.Mock };
-    store_settings: { findUnique: jest.Mock };
+    store_settings: { findUnique: jest.Mock; findFirst: jest.Mock };
   };
   let lease_keys: Map<string, string>;
   let ordersServiceMock: { assignShipping: jest.Mock };
@@ -57,7 +57,7 @@ describe('OrdersBulkService', () => {
       },
       dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
       cash_register_sessions: { findFirst: jest.fn() },
-      store_settings: { findUnique: jest.fn() },
+      store_settings: { findUnique: jest.fn(), findFirst: jest.fn() },
     };
     ordersServiceMock = {
       assignShipping: jest.fn().mockResolvedValue(undefined),
@@ -675,6 +675,29 @@ describe('OrdersBulkService', () => {
         message: 'Cocina todavía no ha entregado «Pizza»',
       });
       expect(items[2].message).toContain('comanda cancelada');
+    });
+
+    it('despacho rápido: anticipa lo mismo que hará la remisión según el ajuste y la cocina', async () => {
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1 } as any);
+      const dish = (status: string) =>
+        line({ products: { product_type: 'prepared' }, kitchen_ticket_items: [{ status }] });
+      const rows = [order(1, [dish('in_preparation')]), order(2, [dish('ready')])];
+      const statuses = async (kitchen_mode: string, deliver_dishes_on_dispatch: boolean) => {
+        prisma.store_settings.findFirst.mockResolvedValue({
+          settings: { restaurant: { kitchen_mode }, dispatch: { deliver_dishes_on_dispatch } },
+        });
+        return preview(rows);
+      };
+
+      expect((await statuses('physical', true)).map((item) => item.status)).toEqual(['ok', 'ok']);
+      const screen = await statuses('virtual', true);
+      expect(screen.map((item) => item.status)).toEqual(['error', 'ok']);
+      expect(screen[0].message).toContain('Falta que la cocina marque listo: Pizza');
+      const off = await statuses('physical', false);
+      expect(off.map((item) => item.message)).toEqual([
+        'Cocina todavía no ha entregado «Pizza»',
+        'Cocina todavía no ha entregado «Pizza»',
+      ]);
     });
 
     it('frena envío sin método, dirección vacía y productos fuera del catálogo', async () => {
