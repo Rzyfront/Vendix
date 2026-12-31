@@ -546,13 +546,23 @@ export class LodgingReservationsService {
       .pipe(map((res) => res.data), catchError(this.handleError));
   }
 
+  /** Reservas cuya salida falló aquí sin saberse si se cobró: su reintento sí saca el ticket. */
+  private readonly checkOutFailed = new Set<number>();
+
   /** H3.7 — check-out: pays the balance, closes the folio and emits the invoice. */
   checkOut(reservationId: number, body: CheckOutRequest): Observable<CheckOutResult> {
     return this.http
       .post<ApiResponse<CheckOutResult>>(`${this.baseUrl}/${reservationId}/check-out`, body)
       .pipe(
         map((res) => res.data),
-        tap((result) => this.printCheckOutTicket(result)),
+        tap({
+          next: (result) => {
+            const retried = this.checkOutFailed.delete(reservationId);
+            // Otro equipo ya hizo esta salida y sacó su ticket.
+            if (!result.already_checked_out || retried) this.printCheckOutTicket(result);
+          },
+          error: () => this.checkOutFailed.add(reservationId),
+        }),
         finishInBackground(),
         catchError(this.handleError),
       );

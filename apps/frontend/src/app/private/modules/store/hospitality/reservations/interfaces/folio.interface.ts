@@ -141,6 +141,8 @@ export interface CheckOutResult {
   invoice: FolioInvoiceStatus | null;
   /** H3.8 — present only when the folio was split: one invoice per account. */
   invoices?: SplitAccountInvoice[];
+  /** La salida ya estaba hecha: esta respuesta no cobró nada. */
+  already_checked_out?: boolean;
 }
 
 export interface FolioChargeRequest {

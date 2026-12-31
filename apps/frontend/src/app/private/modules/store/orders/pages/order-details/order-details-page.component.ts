@@ -7016,6 +7016,9 @@ export class OrderDetailsPageComponent {
     this.confirmingPaymentId.set(null);
   }
 
+  /** El intento anterior falló sin saberse si el pago entró: su reintento sí saca el ticket. */
+  private confirmTablePaymentFailed = false;
+
   confirmTablePayment(paymentId: number): void {
     const session = this.tableSession();
     if (!session || this.isConfirmingTablePayment()) return;
@@ -7024,7 +7027,12 @@ export class OrderDetailsPageComponent {
     this.tablesService
       .confirmPayment(session.id, paymentId)
       .pipe(
-        tap(() => void this.saleTicket.afterCharge(orderId)),
+        tap((result) => {
+          // Otro equipo ya confirmó este pago y sacó su ticket.
+          const repeated = result?.payment_confirmation_applied === false && !this.confirmTablePaymentFailed;
+          this.confirmTablePaymentFailed = false;
+          if (!repeated) void this.saleTicket.afterCharge(orderId, { invoice: false });
+        }),
         finishInBackground(),
         takeUntilDestroyed(this.destroyRef),
       )
@@ -7043,6 +7051,7 @@ export class OrderDetailsPageComponent {
         },
         error: (err: unknown) => {
           this.isConfirmingTablePayment.set(false);
+          this.confirmTablePaymentFailed = true;
           this.toastService.error(typeof err === 'string' ? err : 'No se pudo confirmar el pago');
           // La cuenta pudo cambiar en otro equipo: se trae el estado real.
           this.refreshOrder();

@@ -2,7 +2,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { HttpClient } from '@angular/common/http';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 
 import { CheckOutModalComponent } from './check-out-modal.component';
 import { LodgingReservationsService } from '../../services/lodging-reservations.service';
@@ -144,6 +144,7 @@ describe('LodgingReservationsService — ticket al cobrar en el hotel', () => {
   let ticket: jasmine.Spy;
   let splitTicket: jasmine.Spy;
   let response: unknown;
+  let offline = false;
   let service: LodgingReservationsService;
 
   const desk = { collected_online: false };
@@ -154,12 +155,13 @@ describe('LodgingReservationsService — ticket al cobrar en el hotel', () => {
   };
 
   beforeEach(() => {
+    offline = false;
     ticket = jasmine.createSpy('afterCharge');
     splitTicket = jasmine.createSpy('splitAfterCharge');
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
-        { provide: HttpClient, useValue: { get: () => of(response), post: () => of(response) } },
+        { provide: HttpClient, useValue: { get: () => of(response), post: () => (offline ? throwError(() => new Error('sin red')) : of(response)) } },
         { provide: SaleTicketAutoPrintService, useValue: { afterCharge: ticket } },
         { provide: SplitAccountTicketService, useValue: { afterCharge: splitTicket } },
       ],
@@ -184,6 +186,18 @@ describe('LodgingReservationsService — ticket al cobrar en el hotel', () => {
     out([]);
     service.getFolio(9).subscribe();
     expect(ticket).not.toHaveBeenCalled();
+  });
+
+  it('la salida que otro equipo ya hizo no repite el ticket; el reintento propio sí lo saca', () => {
+    out([desk], { already_checked_out: true });
+    expect(ticket).not.toHaveBeenCalled();
+
+    offline = true;
+    service.checkOut(9, { request_id: 'r' }).subscribe({ error: () => undefined });
+    offline = false;
+    out([desk], { already_checked_out: true });
+    out([desk], { already_checked_out: true });
+    expect(ticket).toHaveBeenCalledOnceWith(61);
   });
 
   it('folio dividido: la salida no saca otro ticket', () => {
