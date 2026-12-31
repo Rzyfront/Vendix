@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { isCounterSale, saleLane, type SaleLaneOrder } from '../orders/shared/sale-lane.util';
 import { VendixHttpException } from '../../../common/errors';
 import {
   type KitchenAutoFireSource,
@@ -99,12 +100,11 @@ export async function awaitKitchenAutoFire(
  * ¿Esta orden de caja va a cocina apenas se guarda, sin cobrar? Un domicilio
  * espera el cobro y una estación de servicio se envía a mano.
  */
-export const goesToKitchenOnSave = (order: {
-  channel?: string | null;
+export const goesToKitchenOnSave = (order: SaleLaneOrder & {
   delivery_type?: string | null;
   service_session_id?: number | null;
 }): boolean =>
-  order.channel === 'pos' &&
+  isCounterSale(order) &&
   order.delivery_type !== 'home_delivery' &&
   order.service_session_id == null;
 
@@ -119,8 +119,9 @@ export function requestKitchenPrint(
   }
 }
 
-/** Origen que decide si un pedido ya guardado va solo a cocina, según su canal. */
-export function autoFireSourceOf(channel: string | null | undefined): KitchenAutoFireSource | null {
+/** Origen que decide si un pedido ya guardado va solo a cocina, según quién lo atiende. */
+export function autoFireSourceOf(order: SaleLaneOrder): KitchenAutoFireSource | null {
+  const channel = saleLane(order);
   if (channel === 'pos') return 'counter';
   if (channel === 'whatsapp') return 'delivery_chat';
   return channel === 'ecommerce' || channel === 'marketplace' ? 'online' : null;
@@ -254,7 +255,7 @@ export async function loadRestaurantSettings(client: any, store_id: number): Pro
 /**
  * Pedido de caja con la caja apagada en «Ajustar por origen»: la comanda la
  * imprime el equipo que cobra, como antes. Solo consulta si la caja está apagada.
- * Los pedidos del chat, Vex y los flujos también se guardan con canal `pos`: por
+ * Los pedidos del chat, Vex y los flujos también son del carril de caja: por
  * eso lo que envía el servidor (`from_server`) no pasa por esta pregunta.
  */
 async function printsAtCounter(
@@ -268,13 +269,15 @@ async function printsAtCounter(
     where: { id: order_id, store_id },
     select: {
       channel: true,
+      created_by_user_id: true,
       service_session_id: true,
       fulfillment_schedule: { select: { id: true } },
       table_sessions: { take: 1, select: { id: true } },
     },
   });
   return (
-    order?.channel === 'pos' &&
+    order != null &&
+    isCounterSale(order) &&
     order.service_session_id == null &&
     order.fulfillment_schedule == null &&
     order.table_sessions.length === 0

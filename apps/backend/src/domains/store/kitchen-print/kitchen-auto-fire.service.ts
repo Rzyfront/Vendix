@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
+import { saleLane, type SaleLaneOrder } from '../orders/shared/sale-lane.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import {
   autoFiresSource,
@@ -19,7 +20,7 @@ import { dueSchedulesWhere, scheduleSendExpired } from './kitchen-print.constant
 
 const CLOSED_STATES = new Set(['cancelled', 'refunded', 'shipped', 'delivered', 'finished']);
 const UNPAID_STATES = new Set(['draft', 'created', 'pending_payment']);
-const ONLINE_CHANNELS = new Set(['ecommerce', 'whatsapp', 'marketplace']);
+const ONLINE_LANES = new Set(['ecommerce', 'whatsapp', 'marketplace']);
 
 /**
  * Un pago contra entrega por cobrar: el cliente ya confirmó el pedido y la plata
@@ -35,8 +36,8 @@ const COD_PROMISE = {
 } as const satisfies Prisma.orders$paymentsArgs;
 
 /** En línea solo al quedar pagado o confirmado; contra entrega, al pedir. */
-const awaitsPayment = (order: { state: string; channel: string; payments: unknown[] }): boolean =>
-  ONLINE_CHANNELS.has(order.channel) &&
+const awaitsPayment = (order: SaleLaneOrder & { state: string; payments: unknown[] }): boolean =>
+  ONLINE_LANES.has(saleLane(order) ?? '') &&
   UNPAID_STATES.has(order.state) &&
   !(order.state === 'pending_payment' && order.payments.length > 0);
 
@@ -71,6 +72,7 @@ export class KitchenAutoFireService {
       select: {
         state: true,
         channel: true,
+        created_by_user_id: true,
         order_number: true,
         fulfillment_schedule: {
           select: { id: true, status: true, scheduled_start: true, scheduled_end: true },
@@ -150,7 +152,11 @@ export class KitchenAutoFireService {
       select: {
         id: true,
         order_id: true,
-        order: { select: { state: true, channel: true, order_number: true, payments: COD_PROMISE } },
+        order: {
+          select: {
+            state: true, channel: true, created_by_user_id: true, order_number: true, payments: COD_PROMISE,
+          },
+        },
       },
     });
     for (const { id, order_id, order } of due) {

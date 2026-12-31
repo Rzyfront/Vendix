@@ -1,3 +1,4 @@
+import { isCounterSale, saleLane } from '../../orders/shared/sale-lane.util';
 import { SplitAccountPaymentService } from '../../tables/split-account-payment.service';
 import { ErrorCodes } from '../../../../common/errors';
 import { fiscalErrorCodeOf } from '../../invoicing/services/invoice-emission-gate.service';
@@ -14,7 +15,6 @@ import {
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
   Prisma,
-  order_channel_enum,
   order_delivery_type_enum,
   payments_state_enum,
 } from '@prisma/client';
@@ -1394,7 +1394,7 @@ export class WebhookHandlerService {
           // store context: never throws into the confirmation path.
           await this.autoSendOrderInvoice(
             orderId,
-            order.channel,
+            saleLane(order),
             order.delivery_type,
           );
         },
@@ -1423,7 +1423,7 @@ export class WebhookHandlerService {
    * La compuerta reproduce, contra la orden PERSISTIDA, el mismo predicado que
    * el POS evaluaba al cobrar (`isDirectDeliveryFinished`):
    *
-   *  - `channel = 'pos'` — sólo el mostrador da por entregada la mercancía al
+   *  - venta de caja (`isCounterSale`) — sólo el mostrador da por entregada la mercancía al
    *    cobrar. Una orden de ecommerce conserva su reserva hasta que el flujo
    *    de orden llega a `finished`; consumirla aquí sería adelantar la salida
    *    de un pedido que todavía no se despachó.
@@ -1461,6 +1461,7 @@ export class WebhookHandlerService {
           id: true,
           store_id: true,
           channel: true,
+          created_by_user_id: true,
           delivery_type: true,
           order_items: {
             select: {
@@ -1471,7 +1472,7 @@ export class WebhookHandlerService {
       });
       if (!order) return;
 
-      if (order.channel !== order_channel_enum.pos) return;
+      if (!isCounterSale(order)) return;
       if (order.delivery_type === order_delivery_type_enum.home_delivery) {
         return;
       }
@@ -1560,7 +1561,7 @@ export class WebhookHandlerService {
    */
   private async autoSendOrderInvoice(
     orderId: number,
-    channel: order_channel_enum,
+    lane: string | null,
     deliveryType: order_delivery_type_enum,
   ): Promise<void> {
     try {
@@ -1581,7 +1582,8 @@ export class WebhookHandlerService {
       // mitad `dine_in`, apagar "tienda en línea" dejaría sin facturar las
       // mesas de un restaurante entero.
       const isCounterLane = isPresentialPosSale({
-        channel,
+        channel: lane,
+        created_by_user_id: null,
         delivery_type: deliveryType,
       });
       const invoicingSettings = isCounterLane

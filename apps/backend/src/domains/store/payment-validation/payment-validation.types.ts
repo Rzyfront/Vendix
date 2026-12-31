@@ -138,7 +138,7 @@ export interface MatchablePayment {
   amount: number;
   /** Momento en que se registró el pago (inicio de la ventana). */
   registered_at: Date;
-  /** `pos` usa la ventana ±pos_window_minutes. */
+  /** Quién atiende la orden (`saleLane`), no el canal que se muestra: `pos` usa la ventana ±pos_window_minutes. */
   channel: string | null;
   customer_name: string | null;
   bank_account_id: number | null;

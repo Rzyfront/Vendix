@@ -136,6 +136,16 @@ describe('KitchenAutoFireService (QUI-1484)', () => {
     expect(off.fire.fireOrderItems).not.toHaveBeenCalled();
   });
 
+  it('QUI-1533: el pedido de WhatsApp que registró la tienda entra sin pagar; el del cliente espera el pago', async () => {
+    const draft = { channel: 'whatsapp', state: 'draft' };
+    const staff = setup({ order: { ...draft, created_by_user_id: 5 } });
+    await staff.listener.handleAutoFire({ ...request, source: 'counter' });
+    expect(staff.fire.fireOrderItems).toHaveBeenCalledTimes(1);
+    const customer = setup({ order: { ...draft, created_by_user_id: null } });
+    await customer.listener.handleAutoFire(request);
+    expect(customer.fire.fireOrderItems).not.toHaveBeenCalled();
+  });
+
   it('apagado no envía nada', async () => {
     const t = setup({ on: { enabled: false } });
     await t.service.send(request);
@@ -190,11 +200,14 @@ describe('KitchenAutoFireService (QUI-1484)', () => {
   });
 
   it('al guardar solo va lo de caja que no es domicilio ni de una estación', () => {
-    expect(goesToKitchenOnSave({ channel: 'pos', delivery_type: 'direct_delivery' })).toBe(true);
-    expect(goesToKitchenOnSave({ channel: 'pos' })).toBe(true);
-    expect(goesToKitchenOnSave({ channel: 'pos', delivery_type: 'home_delivery' })).toBe(false);
-    expect(goesToKitchenOnSave({ channel: 'pos', service_session_id: 3 })).toBe(false);
-    expect(goesToKitchenOnSave({ channel: 'ecommerce' })).toBe(false);
+    expect(goesToKitchenOnSave({ created_by_user_id: 5, channel: 'pos', delivery_type: 'direct_delivery' })).toBe(true);
+    expect(goesToKitchenOnSave({ created_by_user_id: 5, channel: 'pos' })).toBe(true);
+    expect(goesToKitchenOnSave({ created_by_user_id: 5, channel: 'pos', delivery_type: 'home_delivery' })).toBe(false);
+    expect(goesToKitchenOnSave({ created_by_user_id: 5, channel: 'pos', service_session_id: 3 })).toBe(false);
+    expect(goesToKitchenOnSave({ created_by_user_id: 5, channel: 'ecommerce' })).toBe(false);
+    // QUI-1533: el pedido de WhatsApp que registró la tienda va como uno de caja.
+    expect(goesToKitchenOnSave({ created_by_user_id: 5, channel: 'whatsapp' })).toBe(true);
+    expect(goesToKitchenOnSave({ created_by_user_id: null, channel: 'whatsapp' })).toBe(false);
   });
 
   it('un programado se envía hasta que termina su franja, y como mínimo 2 horas', () => {

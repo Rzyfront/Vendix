@@ -54,6 +54,7 @@ describe('PaymentCenterQueryService', () => {
     receipt_s3_key: 'receipts/secret-key.png',
     receipt_uploaded_at: new Date('2027-03-01T10:00:00Z'),
     channel: 'ecommerce',
+    lane: 'ecommerce',
     reference: 'TRX-1',
     order_state: 'pending_payment',
     created_at: new Date('2027-03-01T09:00:00Z'),
