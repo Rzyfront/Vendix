@@ -9,8 +9,10 @@ import { DispatchNotesService } from '../../services/dispatch-notes.service';
 import { DispatchNote, ReturnReplacementView } from '../../interfaces/dispatch-note.interface';
 import { DispatchNoteDetailComponent } from '../../components/dispatch-note-detail/dispatch-note-detail.component';
 import { DispatchNoteDetailPageComponent } from './dispatch-note-detail-page.component';
+import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
 import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
 
+const ticketPrint = { printOnConfirm: jasmine.createSpy('printOnConfirm') };
 const notePrint = { printDirect: jasmine.createSpy('printDirect') };
 
 /** QUI-1023 — registrar y corregir el domiciliario desde el detalle de la remisión. */
@@ -20,6 +22,7 @@ describe('DispatchNoteDetailPageComponent (QUI-1023 domiciliario)', () => {
 
   beforeEach(() => {
     service = jasmine.createSpyObj<DispatchNotesService>('DispatchNotesService', [
+      'confirm',
       'deliver',
       'updateCourier',
       'getDispatchNote',
@@ -37,6 +40,7 @@ describe('DispatchNoteDetailPageComponent (QUI-1023 domiciliario)', () => {
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
         { provide: DialogService, useValue: {} },
         { provide: DispatchNotePrintService, useValue: notePrint },
+        { provide: DispatchTicketPrintService, useValue: ticketPrint },
       ],
     });
     TestBed.overrideComponent(DispatchNoteDetailPageComponent, {
@@ -57,6 +61,14 @@ describe('DispatchNoteDetailPageComponent (QUI-1023 domiciliario)', () => {
       actual_delivery_date: '2026-12-03',
       courier_name: 'Juan',
     });
+  });
+
+  it('al confirmar sale el tiquete de esa remisión', () => {
+    ticketPrint.printOnConfirm.calls.reset();
+    service.confirm.and.returnValue(of(note));
+    create().onSerialsConfirmed([]);
+    expect(service.confirm).toHaveBeenCalledOnceWith(5, { item_serials: [] });
+    expect(ticketPrint.printOnConfirm).toHaveBeenCalledOnceWith(note);
   });
 
   it('la corrección llama al endpoint nuevo con el nombre recortado', () => {

@@ -17,9 +17,11 @@ import {
 } from '../utils/dispatch-dishes.util';
 import {
   deliverWholeOrder,
+  DRAFT_NOTE_SAVED,
   enabledDispatchMethods,
   presetDispatchMethod,
 } from '../utils/order-dispatch.util';
+import type { DispatchNote } from '../../dispatch-notes/interfaces/dispatch-note.interface';
 import {
   StoreOrdersService,
   type CreateAddressPayload,
@@ -32,7 +34,7 @@ export interface OrderDispatchFlowHost {
   /** El despacho terminó bien. */
   completed: () => void;
   /** Remisión creada; sin este gancho el flujo avisa y termina. */
-  noteGenerated?: (dispatchNoteId: number) => void;
+  noteGenerated?: (note: Pick<DispatchNote, 'id' | 'status'>) => void;
   /** Falló la entrega completa; sin este gancho se avisa el mensaje. */
   deliveryFailed?: (error: unknown) => void;
   /** La orden acaba de recibir su dirección de entrega. */
@@ -279,22 +281,26 @@ export class OrderDispatchFlowService {
     }
   }
 
-  /** Remisión generada desde el wizard: avisa y termina, o sigue el anfitrión. */
-  onDispatchGenerated(dispatchNoteId: number): void {
+  /**
+   * Remisión generada desde el wizard: avisa y termina, o sigue el anfitrión.
+   * Un borrador todavía no despacha nada: su tiquete sale al confirmarlo.
+   */
+  onDispatchGenerated(note: Pick<DispatchNote, 'id' | 'status'>): void {
     this.showDispatchModal.set(false);
     const order = this.fullDispatchOrder() as Order | null;
-    if (order) {
+    const draft = note.status === 'draft';
+    if (order && !draft) {
       void this.dispatchTicketPrint.printOnDispatch({
         orderId: order.id,
-        noteId: dispatchNoteId,
+        noteId: note.id,
         order,
       });
     }
     if (this.host.noteGenerated) {
-      this.host.noteGenerated(dispatchNoteId);
+      this.host.noteGenerated(note);
       return;
     }
-    this.toastService.success('Remisión generada');
+    this.toastService.success(draft ? DRAFT_NOTE_SAVED : 'Remisión generada');
     this.host.completed();
   }
 

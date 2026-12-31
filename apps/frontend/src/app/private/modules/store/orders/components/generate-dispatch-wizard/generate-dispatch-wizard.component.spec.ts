@@ -126,6 +126,22 @@ describe('GenerateDispatchWizardComponent — la orden se relee con la ventana a
       .toEqual([{ order_item_id: 7, dispatched_quantity: 1 }]);
   });
 
+  it('avisa si la remisión quedó en borrador o confirmada, para que solo la confirmada despache', () => {
+    for (const status of ['draft', 'confirmed']) {
+      TestBed.resetTestingModule();
+      const { wizard, show, toast, createFromOrder } = open();
+      createFromOrder.and.returnValue(of({ id: 1, dispatch_number: 'R-1', status }));
+      const generated = jasmine.createSpy('generated');
+      wizard.generated.subscribe(generated);
+      show(1);
+      wizard.submit();
+      expect(generated).toHaveBeenCalledOnceWith({ id: 1, status });
+      expect(toast.success).toHaveBeenCalledOnceWith(
+        status === 'draft' ? 'Remisión R-1 guardada en borrador' : 'Remisión R-1 generada exitosamente',
+      );
+    }
+  });
+
   it('QUI-1460: mientras lee lo remitido no deja enviar; si no se puede leer, usa la orden', () => {
     const sent = new Subject<DispatchNote[]>();
     const { wizard, show } = open(sent);

@@ -1,5 +1,5 @@
 import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
-import { Injectable, inject } from '@angular/core';
+import { Injectable, Injector, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import Decimal from 'decimal.js';
 import {
@@ -18,7 +18,9 @@ import {
   type DispatchTicketSettings,
 } from '../../../../../shared/services/print/dispatch-ticket-autoprint';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
+import type { DispatchNote } from '../../dispatch-notes/interfaces/dispatch-note.interface';
 import type { Order } from '../../orders/interfaces/order.interface';
+import { StoreOrdersService } from '../../orders/services/store-orders.service';
 import { orderDispatchTicketData } from '../utils/dispatch-ticket-data.util';
 import { DispatchTicketData } from '../models/dispatch-ticket-data.model';
 import type { StorePrintFormatDetail } from '../../../../../core/models/print-formats.model';
@@ -45,6 +47,12 @@ export interface DispatchedTicket {
   noteId: number;
   courierName?: string | null;
   order: Order | (() => Promise<Order>);
+}
+
+/** Remisión de una orden recién confirmada en el servidor. */
+export interface ConfirmedDispatchNote {
+  id: number;
+  order_id: number;
 }
 
 interface HeldSaleTicket {
@@ -94,6 +102,7 @@ export class DispatchTicketPrintService {
   private readonly toast = inject(ToastService);
   private readonly printGateway = inject(PrintGatewayClientService);
   private readonly settings = inject(StoreSettingsFacade);
+  private readonly injector = inject(Injector);
 
   /**
    * Cola FIFO (concurrencia 1) para los tiquetes de despacho.
@@ -284,6 +293,40 @@ export class DispatchTicketPrintService {
       }
     };
     await print('automatic');
+  }
+
+  /**
+   * Se confirmó una remisión: sale su tiquete, igual que al despachar. Las
+   * entradas, los traslados y las reposiciones anexas no llevan.
+   */
+  async printOnConfirm(note: DispatchNote): Promise<void> {
+    const annexed = note.reason === 'replacement_shipment' && note.related_dispatch_id != null;
+    if (
+      note.order_id == null ||
+      note.status !== 'confirmed' ||
+      annexed ||
+      (note.direction ?? 'outbound') !== 'outbound' ||
+      (note.subtype ?? 'customer_delivery') !== 'customer_delivery'
+    ) {
+      return;
+    }
+    await this.printConfirmed([{ id: note.id, order_id: note.order_id }], note.courier_name);
+  }
+
+  /** Varias confirmadas de una vez (planilla o lote): un tiquete por remisión, en orden. */
+  async printConfirmed(
+    notes: ReadonlyArray<ConfirmedDispatchNote> | null | undefined,
+    courierName?: string | null,
+  ): Promise<void> {
+    for (const { id, order_id } of notes ?? []) {
+      await this.printOnDispatch({
+        orderId: order_id,
+        noteId: id,
+        courierName,
+        order: () =>
+          firstValueFrom(this.injector.get(StoreOrdersService).getOrderById(String(order_id))),
+      });
+    }
   }
 
   /** `null`: no se pudo consultar; no es razón para dejar de imprimir. */

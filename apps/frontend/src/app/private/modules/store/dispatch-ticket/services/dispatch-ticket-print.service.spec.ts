@@ -6,6 +6,8 @@ import { DocumentPrintService } from '../../../../../shared/services/print/docum
 import { PrintGatewayClientService } from '../../../../../shared/services/print/print-gateway-client.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
+import type { DispatchNote } from '../../dispatch-notes/interfaces/dispatch-note.interface';
+import { StoreOrdersService } from '../../orders/services/store-orders.service';
 import type { Order } from '../../orders/interfaces/order.interface';
 import { DispatchTicketData } from '../models/dispatch-ticket-data.model';
 import type { CartItem } from '../../pos/models/cart.model';
@@ -21,6 +23,7 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
   let gateway: jasmine.SpyObj<PrintGatewayClientService>;
   let detail: any;
   let toast: jasmine.SpyObj<ToastService>;
+  let orders: jasmine.SpyObj<StoreOrdersService>;
   const settings = signal<any>(null);
 
   const data: DispatchTicketData = {
@@ -94,12 +97,15 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'show', 'dismiss']);
     toast.show.and.returnValue('toast-1');
 
+    orders = jasmine.createSpyObj<StoreOrdersService>('StoreOrdersService', ['getOrderById']);
+
     TestBed.configureTestingModule({
       providers: [
         DispatchTicketPrintService,
         { provide: DocumentPrintService, useValue: documentPrint },
         { provide: PrintGatewayClientService, useValue: gateway },
         { provide: ToastService, useValue: toast },
+        { provide: StoreOrdersService, useValue: orders },
         { provide: StoreSettingsFacade, useValue: { settings } },
       ],
     });
@@ -562,6 +568,37 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
       await service.printOnDispatch({ orderId: 41, noteId: 9, order: order() });
       await service.printDispatchTicket(data, 'explicit');
       expect(prints().map((p) => p.documentId)).toEqual(['41:note:9', 41]);
+    });
+
+    it('al confirmar la remisión sale su tiquete una vez, con su domiciliario', async () => {
+      choose('on_dispatch');
+      orders.getOrderById.and.returnValue(of(order()) as never);
+      const note = { id: 9, order_id: 41, status: 'confirmed', courier_name: 'Juan' } as DispatchNote;
+      await Promise.all([service.printOnConfirm(note), service.printOnConfirm(note)]);
+      expect(prints().map((p) => p.documentId)).toEqual(['41:note:9']);
+      expect(prints()[0].fallbackRequest!.body).toContain('Juan');
+    });
+
+    it('un borrador, una entrada, una reposición anexa o una remisión sin orden no imprimen', async () => {
+      choose('on_dispatch');
+      const note = { id: 9, order_id: 41, status: 'confirmed' } as DispatchNote;
+      const others: Partial<DispatchNote>[] = [
+        { status: 'draft' },
+        { direction: 'inbound' },
+        { reason: 'replacement_shipment', related_dispatch_id: 3 },
+        { order_id: undefined },
+      ];
+      for (const over of others) await service.printOnConfirm({ ...note, ...over });
+      expect(orders.getOrderById).not.toHaveBeenCalled();
+      expect(prints().length).toBe(0);
+    });
+
+    it('varias confirmadas de una vez: un tiquete por remisión', async () => {
+      choose('on_dispatch');
+      orders.getOrderById.and.callFake((id: string) => of(order({ id: Number(id) as never })) as never);
+      await service.printConfirmed([{ id: 9, order_id: 41 }, { id: 10, order_id: 42 }]);
+      await service.printConfirmed(undefined);
+      expect(prints().map((p) => p.documentId)).toEqual(['41:note:9', '42:note:10']);
     });
 
     it('recuerda el tiquete del despacho solo si salió, también al recargar', async () => {

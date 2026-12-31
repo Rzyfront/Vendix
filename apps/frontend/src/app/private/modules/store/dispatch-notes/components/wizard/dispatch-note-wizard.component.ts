@@ -19,6 +19,7 @@ import {
   ToastService,
   DialogService,
 } from '../../../../../../shared/components';
+import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 
 import { DispatchNoteWizardService } from '../../services/dispatch-note-wizard.service';
@@ -222,6 +223,7 @@ export class DispatchNoteWizardComponent {
   private readonly dialog = inject(DialogService);
   private readonly router = inject(Router);
   private readonly printService = inject(DispatchNotePrintService);
+  private readonly ticketPrint = inject(DispatchTicketPrintService);
   private readonly bulkUploadLog = inject(BulkUploadLogService);
 
   // Inputs
@@ -401,6 +403,7 @@ export class DispatchNoteWizardComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (confirmed) => {
+          void this.ticketPrint.printOnConfirm(confirmed);
           this._finishCreated(confirmed);
           this.toast.success('Remisión confirmada y asignada a la ruta');
         },

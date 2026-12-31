@@ -133,7 +133,7 @@ export class GenerateDispatchWizardComponent {
   readonly order = input<Order | null>(null);
 
   /** Emitted once the dispatch note is created; payload = new dispatch note id. */
-  readonly generated = output<number>();
+  readonly generated = output<Pick<DispatchNote, 'id' | 'status'>>();
   readonly closed = output<void>();
 
   /**
@@ -668,9 +668,11 @@ export class GenerateDispatchWizardComponent {
         next: (dispatchNote) => {
           this.submitting.set(false);
           this.toast.success(
-            `Remisión ${dispatchNote.dispatch_number || ''} generada exitosamente`.trim(),
+            dispatchNote.status === 'draft'
+              ? `Remisión ${dispatchNote.dispatch_number || ''} guardada en borrador`
+              : `Remisión ${dispatchNote.dispatch_number || ''} generada exitosamente`,
           );
-          this.generated.emit(dispatchNote.id);
+          this.generated.emit({ id: dispatchNote.id, status: dispatchNote.status });
         },
         error: (err) => {
           this.submitting.set(false);

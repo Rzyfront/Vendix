@@ -106,6 +106,10 @@ export function deliverWholeOrder(
   );
 }
 
+/** Un borrador no despacha: ni entrega platos, ni imprime, ni cambia la orden. */
+export const DRAFT_NOTE_SAVED =
+  'Remisión guardada en borrador. Confírmala para despachar la orden.';
+
 /**
  * Marca la orden como enviada después de generar su remisión: `processing` por
  * el flujo de envío; contra entrega (`pending_payment`) por cambio manual, sin

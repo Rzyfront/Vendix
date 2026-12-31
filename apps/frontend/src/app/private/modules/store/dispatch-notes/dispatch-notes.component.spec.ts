@@ -6,6 +6,7 @@ import { BehaviorSubject, of } from 'rxjs';
 
 import { DispatchNotesComponent } from './dispatch-notes.component';
 import { DispatchNotesService } from './services/dispatch-notes.service';
+import { DispatchTicketPrintService } from '../dispatch-ticket/services/dispatch-ticket-print.service';
 import { DispatchNotePrintService } from './services/dispatch-note-print.service';
 import { DispatchNoteWizardComponent } from './components/wizard/dispatch-note-wizard.component';
 import { BulkUploadLogService } from '../bulk-uploads/services/bulk-upload-log.service';
@@ -173,6 +174,7 @@ describe('DispatchNoteWizardComponent — importación pendiente (u5-20)', () =>
       providers: [
         provideZonelessChangeDetection(),
         { provide: DispatchNotesService, useValue: {} },
+        { provide: DispatchTicketPrintService, useValue: {} },
         { provide: DispatchNotePrintService, useValue: {} },
         { provide: BulkUploadLogService, useValue: {} },
         { provide: Router, useValue: {} },

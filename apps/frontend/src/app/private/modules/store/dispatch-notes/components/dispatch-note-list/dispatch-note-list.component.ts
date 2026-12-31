@@ -64,6 +64,7 @@ import {
   urlOneOf,
 } from '../../../../../../shared/services/list-url-state.service';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
+import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 import {
   canCloseWithoutCollection,
@@ -116,6 +117,7 @@ export class DispatchNoteListComponent {
   private currencyService = inject(CurrencyFormatService);
   private dispatchNotesService = inject(DispatchNotesService);
   private printService = inject(DispatchNotePrintService);
+  private readonly ticketPrint = inject(DispatchTicketPrintService);
   private dialogService = inject(DialogService);
   private toastService = inject(ToastService);
   private destroyRef = inject(DestroyRef);
@@ -651,11 +653,13 @@ export class DispatchNoteListComponent {
       .confirm(dn.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (confirmed) => {
           this.toastService.success('Remisión confirmada');
+          void this.ticketPrint.printOnConfirm(confirmed);
           this.loadDispatchNotes();
         },
-        error: () => this.toastService.error('Error al confirmar la remisión'),
+        error: (err: unknown) =>
+          this.toastService.error(extractApiError(err).message || 'Error al confirmar la remisión'),
       });
   }
 

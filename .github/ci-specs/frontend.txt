@@ -186,6 +186,7 @@
 **/dian-config/dian-config.component.redirect.spec.ts
 **/dian-test-set-panel/dian-test-set-panel.component.spec.ts
 **/dispatch-note-list/dispatch-note-list.import.spec.ts
+**/dispatch-notes/bulk/dispatch-notes-bulk-page.component.spec.ts
 **/dispatch-notes/components/dispatch-couriers-modal/dispatch-couriers-modal.component.spec.ts
 **/dispatch-notes/components/dispatch-note-list/dispatch-note-list.component.spec.ts
 **/dispatch-notes/components/dispatch-note-serials-modal/dispatch-note-serials-modal.component.spec.ts

@@ -128,6 +128,8 @@ export interface BulkOrderResultItem {
    * hay que cancelar desde Reservas). Solo llega cuando hay alguno.
    */
   warnings?: string[];
+  /** Remisiones que la acción confirmó, para su tiquete de despacho. */
+  dispatch_note_ids?: number[];
 }
 
 /** Espejo de `BulkOrdersResultDto`. */

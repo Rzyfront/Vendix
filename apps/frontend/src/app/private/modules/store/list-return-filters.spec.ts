@@ -15,6 +15,7 @@ import { ContractDetailComponent } from './contracts/pages/contract-detail/contr
 import { ContractsService } from './contracts/services/contracts.service';
 import { DispatchNotesBulkPageComponent } from './dispatch-notes/bulk/dispatch-notes-bulk-page.component';
 import { DispatchNoteListComponent } from './dispatch-notes/components/dispatch-note-list/dispatch-note-list.component';
+import { DispatchTicketPrintService } from './dispatch-ticket/services/dispatch-ticket-print.service';
 import { DispatchNotePrintService } from './dispatch-notes/services/dispatch-note-print.service';
 import { DispatchNotesService } from './dispatch-notes/services/dispatch-notes.service';
 import { AdminReviewsService } from './customers/reviews/services/reviews.service';
@@ -126,7 +127,7 @@ describe('Los filtros se conservan al volver del detalle', () => {
           provideZonelessChangeDetection(),
           { provide: Router, useValue: router },
           { provide: ActivatedRoute, useValue: { queryParamMap: of(convertToParamMap({})) } },
-          ...[ContractsService, DispatchNotePrintService, MemberBulkScannerService, DialogService, ToastService, CurrencyFormatService].map(
+          ...[ContractsService, DispatchNotePrintService, DispatchTicketPrintService, MemberBulkScannerService, DialogService, ToastService, CurrencyFormatService].map(
             (provide) => ({ provide, useValue: { loadCurrency: () => undefined, format: String } }),
           ),
           {
@@ -382,6 +383,7 @@ describe('«Volver» conserva los filtros de la lista (QUI-1372)', () => {
       services: [
         [DispatchNotesService, { getDispatchNotes: () => EMPTY }],
         [DispatchNotePrintService, {}],
+        [DispatchTicketPrintService, {}],
         [CurrencyFormatService, { loadCurrency: () => undefined }],
       ],
     },

@@ -60,6 +60,7 @@ import {
 import { CourierNameModalComponent } from '../../orders/components/courier-name-modal/courier-name-modal.component';
 import { DispatchBlockedModalComponent } from '../../orders/components/dispatch-blocked-modal/dispatch-blocked-modal.component';
 import { GenerateDispatchWizardComponent } from '../../orders/components/generate-dispatch-wizard/generate-dispatch-wizard.component';
+import type { DispatchNote } from '../../dispatch-notes/interfaces/dispatch-note.interface';
 import { OrderDispatchFlowService } from '../../orders/services/order-dispatch-flow.service';
 import {
   StoreOrdersService,
@@ -2146,8 +2147,8 @@ private authFacade = inject(AuthFacade);
     this.dispatchFlow.onCourierNameClosed();
   }
 
-  onDispatchGenerated(dispatchNoteId: number): void {
-    this.dispatchFlow.onDispatchGenerated(dispatchNoteId);
+  onDispatchGenerated(note: Pick<DispatchNote, 'id' | 'status'>): void {
+    this.dispatchFlow.onDispatchGenerated(note);
   }
 
   onDispatchNeedsAddress(): void {

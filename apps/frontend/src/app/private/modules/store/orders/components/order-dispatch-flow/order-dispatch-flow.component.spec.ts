@@ -8,6 +8,7 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
 import { ToastService } from '../../../../../../shared/components/index';
 import { DispatchNotesService } from '../../../dispatch-notes/services/dispatch-notes.service';
 import { RepartosService } from '../../../../store-delivery/services/repartos.service';
+import type { DispatchNote } from '../../../dispatch-notes/interfaces/dispatch-note.interface';
 import type { Order } from '../../interfaces/order.interface';
 import { StoreOrdersService } from '../../services/store-orders.service';
 import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
@@ -48,7 +49,7 @@ class BlockedStub {
 class WizardStub {
   readonly isOpen = input(false);
   readonly order = input<Order | null>(null);
-  readonly generated = output<number>();
+  readonly generated = output<Pick<DispatchNote, 'id' | 'status'>>();
   readonly requestAddress = output<void>();
   readonly closed = output<void>();
 }
@@ -251,12 +252,26 @@ describe('OrderDispatchFlowComponent (QUI-1460)', () => {
     orders.flowShipOrder.and.returnValue(of(order({ state: 'shipped' })));
     await open(['with-note']);
     expect(child(WizardStub)!.isOpen()).toBeTrue();
-    child(WizardStub)!.generated.emit(55);
+    child(WizardStub)!.generated.emit({ id: 55, status: 'confirmed' });
     await settle();
+    expect(print.printOnDispatch).toHaveBeenCalledOnceWith(jasmine.objectContaining({ noteId: 55 }));
     expect(orders.flowShipOrder).toHaveBeenCalledOnceWith('12', {});
     expect(toast.show.calls.mostRecent().args[0]).toEqual(
       jasmine.objectContaining({ action: jasmine.objectContaining({ label: 'Ver remisión' }) }),
     );
+    expect(finished).toHaveBeenCalledTimes(1);
+  });
+
+  it('remisión en borrador: ni imprime ni marca la orden enviada; dice que falta confirmarla', async () => {
+    await open(['with-note']);
+    child(WizardStub)!.generated.emit({ id: 55, status: 'draft' });
+    await settle();
+    expect(print.printOnDispatch).not.toHaveBeenCalled();
+    expect(orders.flowShipOrder).not.toHaveBeenCalled();
+    expect(orders.updateOrderStatus).not.toHaveBeenCalled();
+    const shown = toast.show.calls.mostRecent().args[0] as object;
+    expect(JSON.stringify(shown)).toContain('guardada en borrador');
+    expect(JSON.stringify(shown)).toContain('Ver remisión');
     expect(finished).toHaveBeenCalledTimes(1);
   });
 

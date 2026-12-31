@@ -17,6 +17,7 @@ import {
   runningLine,
   settle,
 } from '../../../../../../shared/testing/import-entry.testing';
+import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
 import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
 import { DispatchNoteListComponent } from './dispatch-note-list.component';
@@ -42,6 +43,7 @@ describe('DispatchNoteListComponent · Importar (u5-19)', () => {
           useValue: { getDispatchNotes: () => of({ data: [], meta: { total: 0 } }) },
         },
         { provide: DispatchNotePrintService, useValue: {} },
+        { provide: DispatchTicketPrintService, useValue: {} },
       ],
     });
     fixture = TestBed.createComponent(DispatchNoteListComponent);

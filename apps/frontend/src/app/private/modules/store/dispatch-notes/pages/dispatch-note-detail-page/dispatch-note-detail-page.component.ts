@@ -3,6 +3,7 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
+import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
 import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
@@ -168,6 +169,7 @@ export class DispatchNoteDetailPageComponent {
   private toastService = inject(ToastService);
   private dialogService = inject(DialogService);
   private notePrint = inject(DispatchNotePrintService);
+  private readonly ticketPrint = inject(DispatchTicketPrintService);
   private destroyRef = inject(DestroyRef);
 
   dispatch_note = signal<DispatchNote | null>(null);
@@ -317,8 +319,9 @@ export class DispatchNoteDetailPageComponent {
     this.dispatchNotesService.confirm(id, body)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (confirmed) => {
           this.toastService.success('Remisión confirmada');
+          void this.ticketPrint.printOnConfirm(confirmed);
           this.loadDispatchNote(id);
         },
         error: (err: Error) =>

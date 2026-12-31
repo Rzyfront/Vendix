@@ -15,10 +15,12 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../../../../../../shared/components/index';
+import type { DispatchNote } from '../../../dispatch-notes/interfaces/dispatch-note.interface';
 import type { Order } from '../../interfaces/order.interface';
 import { OrderDispatchFlowService } from '../../services/order-dispatch-flow.service';
 import { StoreOrdersService } from '../../services/store-orders.service';
 import {
+  DRAFT_NOTE_SAVED,
   canSendOrder,
   isMissingShippingAddress,
   presetDispatchMethod,
@@ -113,7 +115,7 @@ export class OrderDispatchFlowComponent implements OnInit {
   protected readonly flow = inject(OrderDispatchFlowService).connect({
     orderId: () => String(this.order().id),
     completed: () => undefined,
-    noteGenerated: (id) => this.shipWithNote(id),
+    noteGenerated: (note) => this.shipWithNote(note),
     deliveryFailed: (error) =>
       showDispatchError(
         { toast: this.toast, router: this.router },
@@ -201,8 +203,12 @@ export class OrderDispatchFlowComponent implements OnInit {
     else this.dispatch();
   }
 
-  /** Igual que el detalle: con la remisión creada, la orden queda enviada. */
-  private shipWithNote(noteId: number): void {
+  /** Igual que el detalle: con la remisión confirmada, la orden queda enviada. */
+  private shipWithNote({ id: noteId, status }: Pick<DispatchNote, 'id' | 'status'>): void {
+    if (status === 'draft') {
+      this.announceNote(DRAFT_NOTE_SAVED, noteId);
+      return;
+    }
     const order = this.flow.fullDispatchOrder() as Order;
     const ship$ = shipAfterDispatchNote(this.orders, String(order.id), order.state);
     if (!ship$) {

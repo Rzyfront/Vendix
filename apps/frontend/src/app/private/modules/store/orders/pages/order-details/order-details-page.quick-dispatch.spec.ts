@@ -181,6 +181,19 @@ describe('OrderDetailsPageComponent — despacho rápido', () => {
     );
   });
 
+  it('remisión en borrador: no imprime ni marca la orden enviada; ofrece verla', () => {
+    configure(true, 'physical');
+    const { page, http } = open(order(true, dish(1, 'Arroz', 'pending')));
+    const prompt = spyOn(
+      page as unknown as { promptViewDispatchNote(id: number, message?: string): Promise<void> },
+      'promptViewDispatchNote',
+    ).and.resolveTo();
+    page.onDispatchGenerated({ id: 55, status: 'draft' });
+    expect(ticket.printOnDispatch).not.toHaveBeenCalled();
+    http.expectNone((r) => r.method !== 'GET');
+    expect(prompt).toHaveBeenCalledOnceWith(55, jasmine.stringContaining('guardada en borrador'));
+  });
+
   it('confirmar el pago no repite el tiquete de la venta ni contradice la elección', async () => {
     const { page } = open(order(true));
     const print = (moment: string) =>

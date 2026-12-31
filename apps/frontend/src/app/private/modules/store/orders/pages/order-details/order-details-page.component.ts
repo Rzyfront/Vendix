@@ -189,6 +189,7 @@ import {
 } from '../../utils/emptied-order.util';
 import { orderGuestContact } from '../../utils/order-guest-contact.util';
 import {
+  DRAFT_NOTE_SAVED,
   deliverWholeOrder,
   enabledDispatchMethods,
   presetDispatchMethod,
@@ -5776,10 +5777,15 @@ export class OrderDetailsPageComponent {
    * Called by the generate-dispatch wizard once the dispatch note (and, if
    * requested, its route) is created in a single backend transaction. The
    * remisión is the document; here we make the flow converge by advancing the
-   * order to `shipped`, then offer navigation to the new remisión.
+   * order to `shipped`, then offer navigation to the new remisión. A draft
+   * dispatches nothing yet: confirming it does (dishes, ticket, order state).
    */
-  onDispatchGenerated(dispatchNoteId: number): void {
+  onDispatchGenerated({ id: dispatchNoteId, status }: Pick<DispatchNote, 'id' | 'status'>): void {
     this.showDispatchModal.set(false);
+    if (status === 'draft') {
+      void this.promptViewDispatchNote(dispatchNoteId, DRAFT_NOTE_SAVED);
+      return;
+    }
     const order = this.order();
     if (order) {
       void this.dispatchTicketPrint.printOnDispatch({
@@ -5836,7 +5842,10 @@ export class OrderDetailsPageComponent {
     });
   }
 
-  private async promptViewDispatchNote(dispatchNoteId: number): Promise<void> {
+  private async promptViewDispatchNote(
+    dispatchNoteId: number,
+    message = 'La remisión se creó correctamente. Deseas verla ahora?',
+  ): Promise<void> {
     // La remisión recién creada puede haber quedado asignada a una ruta
     // (planilla) en la misma transacción. Para ofrecer "Ver ruta" necesitamos
     // sus `dispatch_route_stops`, que el evento del wizard no entrega (solo el
@@ -5863,7 +5872,7 @@ export class OrderDetailsPageComponent {
     // Sin ruta: comportamiento clásico (solo "Ver remisión").
     const confirmed = await this.dialogService.confirm({
       title: 'Remisión generada',
-      message: 'La remisión se creó correctamente. Deseas verla ahora?',
+      message,
       confirmText: 'Ver remisión',
       cancelText: 'Seguir aquí',
       confirmVariant: 'primary',

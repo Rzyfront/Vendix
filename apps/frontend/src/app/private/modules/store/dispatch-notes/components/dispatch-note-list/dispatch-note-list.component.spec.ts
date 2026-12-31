@@ -6,6 +6,7 @@ import { DialogService, ToastService } from '../../../../../../shared/components
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
+import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
 import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
 import { DispatchNote } from '../../interfaces/dispatch-note.interface';
 import { DispatchNoteListComponent } from './dispatch-note-list.component';
@@ -33,9 +34,11 @@ describe('DispatchNoteListComponent.deliverDispatchNote (QUI-1023)', () => {
   } as DispatchNote;
   let service: jasmine.SpyObj<DispatchNotesService>;
   let dialog: jasmine.SpyObj<DialogService>;
+  let ticketPrint: jasmine.SpyObj<DispatchTicketPrintService>;
 
   beforeEach(() => {
     service = jasmine.createSpyObj<DispatchNotesService>('DispatchNotesService', [
+      'confirm',
       'deliver',
       'receive',
       'void',
@@ -46,6 +49,8 @@ describe('DispatchNoteListComponent.deliverDispatchNote (QUI-1023)', () => {
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm', 'prompt']);
     dialog.confirm.and.resolveTo(true);
 
+    ticketPrint = jasmine.createSpyObj('DispatchTicketPrintService', ['printOnConfirm']);
+
     TestBed.configureTestingModule({
       imports: [DispatchNoteListComponent],
       providers: [
@@ -55,6 +60,7 @@ describe('DispatchNoteListComponent.deliverDispatchNote (QUI-1023)', () => {
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
         { provide: CurrencyFormatService, useValue: { format: () => '$0' } },
         { provide: DispatchNotePrintService, useValue: {} },
+        { provide: DispatchTicketPrintService, useValue: ticketPrint },
         { provide: Router, useValue: { navigate: () => Promise.resolve(true) } },
         {
           provide: AuthFacade,
@@ -68,6 +74,19 @@ describe('DispatchNoteListComponent.deliverDispatchNote (QUI-1023)', () => {
   });
 
   const list = () => TestBed.createComponent(DispatchNoteListComponent).componentInstance;
+
+  it('confirmar un borrador imprime su tiquete; si falta un plato, muestra cuál y no imprime', async () => {
+    const draft = { ...note, status: 'draft' } as DispatchNote;
+    service.confirm.and.returnValue(of(note));
+    await list().confirmDispatchNote(draft);
+    expect(ticketPrint.printOnConfirm).toHaveBeenCalledOnceWith(note);
+
+    ticketPrint.printOnConfirm.calls.reset();
+    service.confirm.and.returnValue(throwError(() => new Error('Falta en cocina: 1 × Sopa')));
+    await list().confirmDispatchNote(draft);
+    expect(ticketPrint.printOnConfirm).not.toHaveBeenCalled();
+    expect(TestBed.inject(ToastService).error).toHaveBeenCalledOnceWith('Falta en cocina: 1 × Sopa');
+  });
 
   it('envío: una sola ventana con «Domiciliario (opcional)» y envía el nombre recortado', async () => {
     dialog.prompt.and.resolveTo('  Juan Pérez ');
