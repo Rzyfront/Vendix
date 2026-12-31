@@ -562,6 +562,7 @@ export class DocumentPrintService {
         widthMm: paper.paperWidthMm,
         printableWidthMm: paper.printableWidthMm,
         contentWidthMm: paper.contentWidthMm,
+        ...(request.trigger === 'automatic' && { automatic: true }),
       });
       if (sent) return { ...sent, documents: bodies.length, format: paper.format };
     }
@@ -901,6 +902,8 @@ export class DocumentPrintService {
      * papel sale como siempre.
      */
     markPreBill?: boolean;
+    /** Automatic only: the format whose store setting decides, instead of the resolved one. */
+    autoPrintFormat?: PrintFormatType;
     /** The caller reports the result: Vendix Print only warns about an offline computer. */
     quiet?: boolean;
   }): Promise<PrintResult> {
@@ -910,7 +913,10 @@ export class DocumentPrintService {
       params.markPreBill === true,
     );
 
-    if (params.trigger === 'automatic' && !(await this.canAutoPrint(resolved.format_type))) {
+    if (
+      params.trigger === 'automatic' &&
+      !(await this.canAutoPrint(params.autoPrintFormat ?? resolved.format_type))
+    ) {
       return {
         documents: 0,
         pages: 0,

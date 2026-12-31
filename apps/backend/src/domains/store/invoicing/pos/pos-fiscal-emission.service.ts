@@ -10,7 +10,7 @@ import { InvoiceRetryQueueService } from '../services/invoice-retry-queue.servic
 import { FiscalDocumentFinding } from '../validators/fiscal-document.validator';
 import type { EmitReadinessFinding } from '../invoice-flow/emit-readiness.contract';
 import { PosFiscalState, PosFiscalStatus } from './pos-fiscal-status.interface';
-import { INVOICE_AUTO_SEND_FAILED_ALERT } from './presential-pos-sale';
+import { INVOICE_AUTO_SEND_FAILED_ALERT, isPresentialPosSale } from './presential-pos-sale';
 // Plan order-truth-and-invoice-tz (Step 6) — writer único de order_events.
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import { CreditNoteBalanceService } from '../credit-notes/credit-note-balance.service';
@@ -955,18 +955,28 @@ export class PosFiscalEmissionService {
 
   /**
    * ¿Hay una emisión automática que vaya a crear el documento de esta venta?
-   * Sólo con `auto_emit` encendido y la venta tocada hace menos de
+   * Sólo con el `auto_emit` de su carril encendido (mostrador o tienda en línea,
+   * igual que quien la dispara) y la venta tocada hace menos de
    * `IN_FLIGHT_WINDOW_MS`. Sin fecha legible se asume en vuelo (conservador:
    * es lo que se respondía antes).
    */
   private async automaticEmissionInFlight(order_id: number): Promise<boolean> {
-    const settings = await this.invoicing.getPosInvoicingSettings();
-    if (settings?.auto_emit !== true) return false;
-
     const order = await this.prisma.orders.findFirst({
       where: { id: order_id },
-      select: { created_at: true, updated_at: true },
+      select: {
+        created_at: true,
+        updated_at: true,
+        channel: true,
+        created_by_user_id: true,
+        delivery_type: true,
+      },
     });
+    const settings =
+      !order || isPresentialPosSale(order)
+        ? await this.invoicing.getPosInvoicingSettings()
+        : await this.invoicing.getEcommerceInvoicingSettings();
+    if (settings?.auto_emit !== true) return false;
+
     const last_touch = this.latestTime(order?.created_at, order?.updated_at);
     if (last_touch === null) return true;
     return Date.now() - last_touch < IN_FLIGHT_WINDOW_MS;

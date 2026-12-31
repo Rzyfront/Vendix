@@ -1,3 +1,5 @@
+import { PERMISSIONS_KEY } from '../../../auth/decorators/permissions.decorator';
+import { PosFiscalController } from './pos-fiscal.controller';
 import { PosFiscalEmissionService } from './pos-fiscal-emission.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { mockRequestContext } from 'src/testing/prisma-mock';
@@ -975,7 +977,7 @@ describe('PosFiscalEmissionService', () => {
       const { service, prisma, invoicing } = createService();
       prisma.invoices.findFirst.mockResolvedValue(null);
       invoicing.getPosInvoicingSettings.mockResolvedValue({ auto_emit: true, on_failure: 'block' });
-      prisma.orders.findFirst.mockResolvedValue({ id: 1, created_at: new Date(), updated_at: new Date() });
+      prisma.orders.findFirst.mockResolvedValue({ id: 1, channel: 'pos', created_at: new Date(), updated_at: new Date() });
 
       const result = await service.getStatusForOrder(1);
 
@@ -1109,12 +1111,36 @@ describe('PosFiscalEmissionService', () => {
       const { service, prisma, invoicing } = createService();
       prisma.invoices.findFirst.mockResolvedValue(null);
       invoicing.getPosInvoicingSettings.mockResolvedValue({ auto_emit: true, on_failure: 'block' });
-      prisma.orders.findFirst.mockResolvedValue({ id: 1, created_at: minutesAgo(10), updated_at: minutesAgo(10) });
+      prisma.orders.findFirst.mockResolvedValue({ id: 1, channel: 'pos', created_at: minutesAgo(10), updated_at: minutesAgo(10) });
 
       const result = await service.getStatusForOrder(1);
 
       expect(result.state).toBe('not_applicable');
       expect(result.reason).toBe('not_emitted');
+    });
+
+    // El pedido en línea se factura con su propio ajuste, no con el del mostrador.
+    it.each([
+      ['en línea, solo ecommerce encendido', { channel: 'ecommerce' }, false, true, 'pending'],
+      ['en línea, solo pos encendido', { channel: 'ecommerce' }, true, false, 'not_applicable'],
+      ['mesa abierta por QR, solo pos encendido', { channel: 'ecommerce', delivery_type: 'dine_in' }, true, false, 'pending'],
+      ['WhatsApp registrado por la tienda, solo pos encendido', { channel: 'whatsapp', created_by_user_id: 3 }, true, false, 'pending'],
+    ])('la emisión en vuelo mira el ajuste del carril: %s', async (_name, order, pos, ecommerce, state) => {
+      const { service, prisma, invoicing } = createService({
+        invoicing: { getEcommerceInvoicingSettings: jest.fn().mockResolvedValue({ auto_emit: ecommerce }) },
+      });
+      prisma.invoices.findFirst.mockResolvedValue(null);
+      invoicing.getPosInvoicingSettings.mockResolvedValue({ auto_emit: pos, on_failure: 'block' });
+      prisma.orders.findFirst.mockResolvedValue({ id: 1, ...order, created_at: new Date(), updated_at: new Date() });
+
+      expect((await service.getStatusForOrder(1)).state).toBe(state);
+    });
+
+    it('consultar el estado admite a quien lee órdenes; emitir sigue siendo de la caja', () => {
+      const permissions = (method: 'getFiscalStatus' | 'emit') =>
+        Reflect.getMetadata(PERMISSIONS_KEY, PosFiscalController.prototype[method]);
+      expect(permissions('getFiscalStatus')).toEqual(['store:pos:access', 'store:orders:read']);
+      expect(permissions('emit')).toEqual(['store:pos:access']);
     });
 
     it('validada con la transmisión en error hace 5 min y sin reintento vivo ⇒ failed reintentable', async () => {

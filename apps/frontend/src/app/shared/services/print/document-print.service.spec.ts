@@ -539,6 +539,9 @@ describe('DocumentPrintService Print Formats gates', () => {
       expect(sent).toEqual(
         jasmine.objectContaining({ document: 'layaway', documentId: 4, copies: 2, widthMm: 80 }),
       );
+      expect(sent.automatic).toBeUndefined();
+      await service.print({ ...sheet, overrides: { format: 'thermal_80', copies: 1 }, trigger: 'automatic' });
+      expect(sendLocal.calls.mostRecent().args[0].automatic).toBeTrue();
       // Las copias las saca la impresora: la hoja va una vez.
       expect(sent.html.match(/<p>Plan<\/p>/g)?.length).toBe(1);
       expect(printer()).toHaveBeenCalledTimes(1);

@@ -19,6 +19,7 @@ const paidOrder = (overrides: Record<string, unknown> = {}) => ({
   id: 7,
   order_number: 'V-7',
   state: 'finished',
+  channel: 'pos',
   payment_form: '1',
   delivery_type: 'dine_in',
   grand_total: '100',
@@ -43,6 +44,7 @@ describe('SaleTicketAutoPrintService', () => {
   const areas = signal<string[]>([]);
   const loyaltyOpen = signal(false);
   const afterPosSale = signal(false);
+  const autoEmit = signal({ pos: true, ecommerce: false });
 
   const load = (overrides: Record<string, unknown> = {}) =>
     getOrderById.and.returnValue(of(paidOrder(overrides)));
@@ -64,6 +66,7 @@ describe('SaleTicketAutoPrintService', () => {
     areas.set([]);
     loyaltyOpen.set(false);
     afterPosSale.set(false);
+    autoEmit.set({ pos: true, ecommerce: false });
     getOrderById = jasmine.createSpy('getOrderById').and.returnValue(of(paidOrder()));
     canAutoPrint = jasmine.createSpy('canAutoPrint').and.resolveTo(true);
     resolveAndPrint = jasmine.createSpy('resolveAndPrint').and.resolveTo({ documents: 1, copies: 1 });
@@ -92,7 +95,12 @@ describe('SaleTicketAutoPrintService', () => {
         {
           provide: StoreSettingsFacade,
           useValue: {
-            settings: signal({ invoicing: { pos: { auto_emit: true } } }),
+            settings: () => ({
+              invoicing: {
+                pos: { auto_emit: autoEmit().pos },
+                ecommerce: { auto_emit: autoEmit().ecommerce },
+              },
+            }),
             receipts: signal(null),
           },
         },
@@ -108,11 +116,9 @@ describe('SaleTicketAutoPrintService', () => {
   it('imprime una sola vez la orden pagada por completo', async () => {
     await charge();
     await charge();
-    expect(resolveAndPrint).toHaveBeenCalledOnceWith({
-      documentType: 'pos_order',
-      documentId: 7,
-      trigger: 'automatic',
-    });
+    expect(resolveAndPrint).toHaveBeenCalledOnceWith(
+      jasmine.objectContaining({ documentType: 'pos_order', documentId: 7, trigger: 'automatic' }),
+    );
   });
 
   it('vuelve a imprimir si se anula el pago y se cobra de nuevo', async () => {
@@ -153,6 +159,47 @@ describe('SaleTicketAutoPrintService', () => {
     expect(resolveAndPrint).toHaveBeenCalledTimes(1);
   });
 
+  describe('cuando el pago se registra después de responder', () => {
+    const unpaid = { payments: [], total_paid: '0', remaining_balance: '100' };
+
+    it('relee la orden hasta verla pagada', async () => {
+      getOrderById.and.returnValues(of(paidOrder(unpaid)), of(paidOrder()));
+      await charge({ awaitPayment: true });
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+      await tick(1000);
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+    });
+
+    it('si nunca queda pagada deja de leer y no imprime', async () => {
+      load(unpaid);
+      await charge({ awaitPayment: true });
+      for (const ms of [1000, 2000, 4000, 60_000]) await tick(ms);
+      expect(getOrderById).toHaveBeenCalledTimes(4);
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+    });
+  });
+
+  it('varios cobros seguidos imprimen de a uno', async () => {
+    let finishFirst!: () => void;
+    getOrderById.and.callFake((id: string) => of(paidOrder({ id: Number(id) })));
+    resolveAndPrint.and.returnValues(new Promise<void>((done) => (finishFirst = done)), Promise.resolve());
+    void service.afterCharge(7);
+    void service.afterCharge(8);
+    await settle();
+    expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+    finishFirst();
+    await settle();
+    expect(resolveAndPrint).toHaveBeenCalledTimes(2);
+  });
+
+  it('con el ajuste apagado no consulta el formato ni avisa de una falla', async () => {
+    canAutoPrint.and.resolveTo(false);
+    resolveAndPrint.and.rejectWith(new Error('sin red'));
+    await charge();
+    expect(resolveAndPrint).not.toHaveBeenCalled();
+    expect(toast.show).not.toHaveBeenCalled();
+  });
+
   it('espera los sellos del cliente antes de imprimir', async () => {
     loyaltyOpen.set(true);
     load({ customer_id: 5 });
@@ -190,6 +237,36 @@ describe('SaleTicketAutoPrintService', () => {
       expect(toast.warning.calls.mostRecent().args[0]).toContain('Falta el NIT');
     });
 
+    describe('carril de la orden', () => {
+      const waits: Array<[string, boolean, Record<string, unknown>, { pos: boolean; ecommerce: boolean }]> = [
+        ['pedido en línea entregado', true, { channel: 'ecommerce', delivery_type: 'home_delivery', state: 'delivered' }, { pos: false, ecommerce: true }],
+        ['pedido en línea con solo el mostrador encendido', false, { channel: 'ecommerce', delivery_type: 'home_delivery', state: 'delivered' }, { pos: true, ecommerce: false }],
+        ['pedido en línea sin entregar', false, { channel: 'ecommerce', delivery_type: 'pickup', state: 'processing' }, { pos: true, ecommerce: true }],
+        ['reserva de alquiler en línea', true, { channel: 'ecommerce', delivery_type: 'other', state: 'processing', bookings: [{ id: 1 }] }, { pos: false, ecommerce: true }],
+        ['domicilio de la caja sin entregar', false, { delivery_type: 'home_delivery', state: 'processing' }, { pos: true, ecommerce: true }],
+        ['domicilio de la caja entregado', true, { delivery_type: 'home_delivery', state: 'delivered' }, { pos: true, ecommerce: false }],
+        ['mesa abierta por QR', true, { channel: 'ecommerce', delivery_type: 'dine_in' }, { pos: true, ecommerce: false }],
+        ['WhatsApp registrado por la tienda', true, { channel: 'whatsapp', created_by_user_id: 3, delivery_type: 'pickup' }, { pos: true, ecommerce: false }],
+      ];
+      for (const [name, wait, order, flags] of waits) {
+        it(`${wait ? 'espera la factura' : 'no espera factura'}: ${name}`, async () => {
+          autoEmit.set(flags);
+          load(order);
+          await charge();
+          expect(getFiscalStatus).toHaveBeenCalledTimes(wait ? 1 : 0);
+          expect(resolveAndPrint).toHaveBeenCalledTimes(wait ? 0 : 1);
+        });
+      }
+
+      it('sin emisión en el mostrador manda el ajuste del ticket', async () => {
+        autoEmit.set({ pos: false, ecommerce: true });
+        load({ channel: 'ecommerce', delivery_type: 'home_delivery', state: 'delivered' });
+        getFiscalStatus.and.returnValue(of({ state: 'issued', invoice_number: 'FE-2' }));
+        await charge();
+        expect(resolveAndPrint.calls.mostRecent().args[0].autoPrintFormat).toBe('pos_sale_ticket');
+      });
+    });
+
     it('no espera ni avisa si la tienda no imprime sola', async () => {
       canAutoPrint.and.resolveTo(false);
       await charge();
@@ -215,6 +292,13 @@ describe('SaleTicketAutoPrintService', () => {
     await charge();
     expect(resolveAndPrint).not.toHaveBeenCalled();
     expect(toast.show).toHaveBeenCalledTimes(1);
+
+    // «Reimprimir» vuelve a aplicar la regla: un abono con saldo no imprime.
+    load({ payments: [{ id: 1, amount: '40', state: 'succeeded' }], remaining_balance: '60' });
+    toast.show.calls.mostRecent().args[0].action.onClick();
+    await settle();
+    expect(getOrderById).toHaveBeenCalledTimes(2);
+    expect(resolveAndPrint).not.toHaveBeenCalled();
   });
 
   describe('tiquete de despacho', () => {

@@ -1775,6 +1775,20 @@ private authFacade = inject(AuthFacade);
     );
   }
 
+  /**
+   * El ticket sale al cobrar, no al guardar: ni un abono con saldo ni un envío que se
+   * cobra después lo imprimen aquí. Lo imprime el cobro que completa la orden.
+   */
+  private owesMoney(): boolean {
+    if (this.isPartialOrder()) return true;
+    if (!this.derivedIsShippingSale()) return false;
+    const order = this.orderData();
+    if (Number(order?.remaining_balance ?? 0) > 0.01) return true;
+    // Un contra entrega nace con saldo 0: lo delata que no haya pago recibido.
+    if (order?.payment_status) return !['succeeded', 'captured', 'paid'].includes(order.payment_status);
+    return !order?.payment && !order?.payments?.length;
+  }
+
   private async maybeAutoPrint(): Promise<void> {
     if (!this.isOpen()) return;
     // CP-POS-MODAL-SCOPE-001 / Phase F.15 — only PAID orders emit a
@@ -1818,6 +1832,12 @@ private authFacade = inject(AuthFacade);
         !this.derivedIsPaid() ||
         this.autoPrintedOrderId === orderId
       ) return;
+
+      if (this.owesMoney()) {
+        this.autoPrintedOrderId = orderId;
+        void this.printDispatchTicketIfNeeded('automatic');
+        return;
+      }
 
       // CP-POS-FE-AUTOPRINT — If the store emits FE automatically, wait for its
       // final status so the ticket does not precede the official document.

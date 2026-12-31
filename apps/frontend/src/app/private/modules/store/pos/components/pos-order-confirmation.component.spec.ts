@@ -1465,6 +1465,31 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     expect(mockDispatchTicketPrint.printDispatchTicket).not.toHaveBeenCalled();
   });
 
+  describe('guardar con saldo no imprime el ticket de venta', () => {
+    const shipping = { ...sampleOrder, state: undefined, status: 'processing', delivery_type: 'home_delivery', isShippingSale: true };
+    const cases: Array<[string, Record<string, unknown>, boolean]> = [
+      ['un abono', { ...sampleOrder, is_partial: true, amount_paid: 20000, remaining_balance: 30000 }, false],
+      ['un envío contra entrega', { ...shipping, payment: null, payment_status: 'pending', remaining_balance: '0' }, false],
+      ['un envío con saldo', { ...shipping, payment_status: 'succeeded', remaining_balance: '10000' }, false],
+      ['un envío pagado', { ...shipping, payment_status: 'succeeded', remaining_balance: '0' }, true],
+      ['una venta pagada', sampleOrder, true],
+    ];
+    for (const [name, order, prints] of cases) {
+      it(`${name}: ${prints ? 'sale' : 'no sale'}, y el despacho sí`, async () => {
+        activeFiscalAreasSignal.set([]);
+        mockTicketService.shouldAutoPrint.and.resolveTo(true);
+        const printReceipt = spyOn(component, 'printReceipt');
+        fixture.componentRef.setInput('isOpen', true);
+        fixture.componentRef.setInput('orderData', order);
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        expect(printReceipt).toHaveBeenCalledTimes(prints ? 1 : 0);
+        expect(mockDispatchTicketPrint.printFromPos).toHaveBeenCalledTimes(1);
+      });
+    }
+  });
+
   it('keeps explicit dispatch-ticket reprints on the existing manual method', async () => {
     const order = {
       ...sampleOrder,

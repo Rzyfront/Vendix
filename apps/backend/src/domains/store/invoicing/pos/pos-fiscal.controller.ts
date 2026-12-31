@@ -61,8 +61,9 @@ export class PosFiscalController {
   /**
    * Estado fiscal de una venta, para el indicador NO MODAL del POS. Sólo lee.
    *
-   * Mismo permiso que emitir: quien puede pedir el documento puede ver en qué
-   * estado quedó. Separarlos daría un cajero capaz de emitir a ciegas.
+   * Quien puede pedir el documento puede ver en qué estado quedó. También quien
+   * lee órdenes: el supervisor cobra desde el detalle sin `store:pos:access`, y
+   * su ticket debe esperar la factura. Emitir sigue exigiendo `store:pos:access`.
    *
    * `ParseIntPipe` en el `orderId`: con `+order_id` a secas, un identificador no
    * numérico llegaba como `NaN` a la columna `Int` de Prisma y el indicador del
@@ -70,7 +71,7 @@ export class PosFiscalController {
    * corresponde a una ruta mal formada.
    */
   @Get('orders/:orderId/fiscal-status')
-  @Permissions('store:pos:access')
+  @Permissions('store:pos:access', 'store:orders:read')
   async getFiscalStatus(@Param('orderId', ParseIntPipe) order_id: number) {
     const result = await this.emission.getStatusForOrder(order_id);
     return this.response_service.success(result);
