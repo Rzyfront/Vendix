@@ -4965,8 +4965,9 @@ export class OrderFlowService {
   }
 
   /** A projection error is reported after the payment has committed; it must
-   * never enter the charge/finish compensation path. */
-  private async projectPaidOrderToTable(orderId: number, paymentId: number | null): Promise<void> {
+   * never enter the charge/finish compensation path. The error says whether THIS
+   * call collected (`details.payment_applied`), so the screen still prints its ticket. */
+  private async projectPaidOrderToTable(orderId: number, paymentId: number | null, paymentApplied = true): Promise<void> {
     // Resolve lazily: TableSessionsService itself injects OrderFlowService, so
     // constructor injection here would create a provider (and CJS) cycle.
     // Legacy service-only specs construct this class without Nest's ModuleRef.
@@ -4985,7 +4986,11 @@ export class OrderFlowService {
         `[flow/pay table projection failed] order=${orderId} payment=${paymentId}: ${(error as Error)?.message ?? String(error)}`,
         error instanceof Error ? error.stack : undefined,
       );
-      throw new VendixHttpException(ErrorCodes.POS_TABLE_SESSION_PROJECTION_FAILED_001);
+      throw new VendixHttpException(
+        ErrorCodes.POS_TABLE_SESSION_PROJECTION_FAILED_001,
+        undefined,
+        paymentApplied ? { payment_applied: true } : undefined,
+      );
     }
   }
 
@@ -5402,7 +5407,7 @@ export class OrderFlowService {
       await this.emitPosSaleCompletedIfFullyPaid(orderId, 'pay_order.finish_resumed');
     }
     if (marker.payment_ids[0] != null) {
-      await this.projectPaidOrderToTable(orderId, marker.payment_ids[0]);
+      await this.projectPaidOrderToTable(orderId, marker.payment_ids[0], false);
     }
   }
 
@@ -5913,7 +5918,7 @@ export class OrderFlowService {
           const paymentId = settledPayments.reduce((latest, payment) =>
             payment.id > latest.id ? payment : latest,
           ).id;
-          await this.projectPaidOrderToTable(orderId, paymentId);
+          await this.projectPaidOrderToTable(orderId, paymentId, result.applied);
         }
       } catch (error) {
         // Do not hide a committed payment or skip its remaining post-commit
@@ -12081,7 +12086,7 @@ export class OrderFlowService {
 
     this.validateTransition(order.state as OrderState, 'finished');
     // El abono de Cartera no pasó por la mesa: queda pagada antes de cerrar la orden.
-    if (settledCredit) await this.projectPaidOrderToTable(orderId, null);
+    if (settledCredit) await this.projectPaidOrderToTable(orderId, null, false);
     const metadata = { finished_at: new Date() };
     const updatedOrder = await (automatic
       ? this.updateOrderState(orderId, 'finished', metadata, automatic)
@@ -13149,7 +13154,7 @@ export class OrderFlowService {
    * a contra entrega invoiced on credit before delivery: its (cancelled)
    * ON_DELIVERY promise remains (cod-auto-invoicing S6).
    */
-  private async isStandaloneCodCollectable(order: {
+  async isStandaloneCodCollectable(order: {
     id: number;
     payment_form: string | null;
   }): Promise<boolean> {

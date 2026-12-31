@@ -5293,6 +5293,8 @@ export class TableSessionsService {
     if (projectionError) {
       throw new VendixHttpException(
         ErrorCodes.POS_TABLE_SESSION_PROJECTION_FAILED_001,
+        undefined,
+        result.noop ? undefined : { payment_applied: true },
       );
     }
 

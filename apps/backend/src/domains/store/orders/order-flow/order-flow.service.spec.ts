@@ -10807,7 +10807,7 @@ describe('OrderFlowService.confirmPayment — rechaza al personal sobre pago man
       expect(order).toMatchObject({ state: 'processing', total_paid: 100000, remaining_balance: 0 });
       expect(result.payment_confirmation_applied).toBe(true);
       // La mesa se da por pagada con el pago de Wompi; ahí se anulan los pedidos.
-      expect(project).toHaveBeenCalledWith(ORDER_ID, 5011);
+      expect(project).toHaveBeenCalledWith(ORDER_ID, 5011, true);
     });
 
     it('a crédito: el pago en línea que otro comensal dejó abierto no la detiene', async () => {
@@ -11711,7 +11711,7 @@ describe('OrderFlowService.resumeFinishPendingAfterPayment (B07/B11)', () => {
       { historyFromState: 'created' },
     );
     expect(spies.voidMarkers).toHaveBeenCalledWith([54]);
-    expect(spies.project).toHaveBeenCalledWith(7, 55);
+    expect(spies.project).toHaveBeenCalledWith(7, 55, false);
     expect(movements.deliverDeferredSaleCashMovement).toHaveBeenCalledWith(81);
     expect(spies.append).toHaveBeenCalledWith(
       7,

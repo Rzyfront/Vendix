@@ -30,6 +30,7 @@ describe('DispatchNoteFlowService.invoice — cash gate of an off-route contra e
     const eventEmitter = { emit: jest.fn() };
     const orderFlow = {
       assertStandaloneCodInvoiceCashSession: jest.fn().mockResolvedValue(true),
+      isStandaloneCodCollectable: jest.fn().mockResolvedValue(true),
     };
     const service = new DispatchNoteFlowService(
       prisma as never,
@@ -97,6 +98,10 @@ describe('DispatchNoteFlowService.invoice — cash gate of an off-route contra e
     const paid = build();
     paid.prisma.orders.findFirst.mockResolvedValue({ remaining_balance: 0 });
     expect(await paid.service.invoice(900)).toMatchObject({ collects_balance: false });
+
+    const credit = build();
+    credit.orderFlow.isStandaloneCodCollectable.mockResolvedValue(false);
+    expect(await credit.service.invoice(900)).toMatchObject({ collects_balance: false });
 
     const sales_order = build({ sales_order_id: 55 });
     expect(await sales_order.service.invoice(900)).toMatchObject({ collects_balance: false });

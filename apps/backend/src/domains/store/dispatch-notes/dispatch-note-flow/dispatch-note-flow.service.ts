@@ -970,14 +970,18 @@ export class DispatchNoteFlowService {
           userId: user_id,
         })) ?? false)
       : false;
-    // Con saldo, facturar la remisión cobra la orden: solo entonces hay ticket.
+    // Con saldo, facturar la remisión cobra la orden: solo entonces hay ticket. Un
+    // crédito sin contra entrega no se cobra aquí (misma regla que el cobro).
     const order = settles_order
       ? await this.prisma.orders.findFirst({
           where: { id: dispatch_note.order_id!, store_id: dispatch_note.store_id },
-          select: { remaining_balance: true },
+          select: { id: true, remaining_balance: true, payment_form: true },
         })
       : null;
-    const collects_balance = Number(order?.remaining_balance ?? 0) > 0;
+    const collects_balance =
+      order != null &&
+      Number(order.remaining_balance) > 0 &&
+      ((await this.orderFlowService?.isStandaloneCodCollectable(order)) ?? false);
 
     const updated = await this.prisma.dispatch_notes.update({
       where: { id },
