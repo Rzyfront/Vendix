@@ -433,7 +433,7 @@ function prizesOf(
     : null;
 }
 
-/** Columns that keep what was confirmed; empty for a send without rewards. */
+/** Columns that keep what was confirmed; `null` clears them if an edit removes the rewards. */
 function confirmedColumns(prizes: ConfirmedPrizes | null) {
   return {
     confirmed_recipients: prizes?.recipients ?? null,
@@ -960,7 +960,7 @@ export class CrmCampaignsService {
         data: {
           scheduled_at: scheduledAt,
           estimated_cost: estimate.estimated_cost,
-          ...confirmedColumns(prizes),
+          ...(prizes && confirmedColumns(prizes)),
         },
       });
       if (moved.count === 0) throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_011);
@@ -1024,7 +1024,10 @@ export class CrmCampaignsService {
       : wanted;
     const movedToLegalHours = sendAt.getTime() !== wanted.getTime();
     const scheduled = !!campaign.scheduled_at || movedToLegalHours;
-    const confirmed = { estimated_cost: estimate.estimated_cost, ...confirmedColumns(prizes) };
+    const confirmed = {
+      estimated_cost: estimate.estimated_cost,
+      ...(prizes && confirmedColumns(prizes)),
+    };
     // The start of the benefit is kept with the send, or neither is.
     await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
       const claimed = await tx.crm_campaigns.updateMany({
