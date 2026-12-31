@@ -1835,7 +1835,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
 
     it('al cobrar pide el ticket de la orden una vez, antes de releer la mesa', () => {
       component.session.set(account(false, 20000));
-      api.payTableSession.and.returnValue(of({} as never));
+      api.payTableSession.and.returnValue(of({}));
       api.getSession.and.returnValue(new Subject<TableSession>());
       component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
       expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(30);
