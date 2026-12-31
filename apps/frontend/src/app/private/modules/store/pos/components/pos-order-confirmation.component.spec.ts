@@ -224,6 +224,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       printAfterManualReceipt: jasmine.createSpy('printAfterManualReceipt').and.resolveTo(undefined),
       printsOnDispatch: jasmine.createSpy('printsOnDispatch').and.returnValue(false),
       printOnDispatch: jasmine.createSpy('printOnDispatch').and.resolveTo(undefined),
+      printConfirmed: jasmine.createSpy('printConfirmed').and.resolveTo(undefined),
       dispatchTicketPrinted: jasmine.createSpy('dispatchTicketPrinted').and.returnValue(false),
     };
 
@@ -1391,6 +1392,9 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
   });
 
   it('QUI-844 — Despachar con una sola vía activa la ejecuta sin modal', () => {
+    // Un tiquete por cada remisión que confirmó el envío.
+    const sent = [{ id: 7, order_id: 1001 }, { id: 8, order_id: 1001 }];
+    mockRepartosService.publishToPool.and.returnValue(of({ confirmed_dispatch_notes: sent }));
     mockStoreSettingsFacade.dispatch = signal({
       enable_dispatch_with_remision: false,
       enable_dispatch_direct_delivery: false,
@@ -1401,6 +1405,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     component.dispatchOrder();
     expect(component.showDispatchSelector()).toBeFalse();
     expect(mockRepartosService.publishToPool).toHaveBeenCalledWith(1001);
+    expect(mockDispatchTicketPrint.printConfirmed).toHaveBeenCalledOnceWith(sent);
   });
 
   it('QUI-844 — Elegir remisión abre el wizard y Entrega pide domiciliario', () => {
