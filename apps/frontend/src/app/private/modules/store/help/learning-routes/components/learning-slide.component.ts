@@ -35,6 +35,8 @@ const TEXT_SIZE = { eyebrow: 20, title: 54, text: 28, list: 26, button: 24 } as 
       [class.ls-only-media]="hasMedia() && !hasBody()"
       [class.ls-expanded]="stageVideo() !== null"
       [class.ls-tall]="player.isTall(stageVideo())"
+      [class.ls-pinned]="pinnedVideo() !== null"
+      [style.--pin-ratio]="pinnedVideo() === null ? null : player.shapeOf(pinnedVideo()!)"
       [style.--main-ratio]="item.video ? player.shapeOf(item.video.id) : null"
     >
       @if (hasMedia()) {
@@ -108,6 +110,7 @@ const TEXT_SIZE = { eyebrow: 20, title: 54, text: 28, list: 26, button: 24 } as 
                     <app-learning-video
                       class="ls-inline-video"
                       [class.ls-on]="stageVideo() === block.video.id"
+                      [class.ls-pin]="pinnedVideo() === block.video.id"
                       [class.ls-inline-tall]="player.isTall(block.video.id)"
                       [fit]="true"
                       (shape)="player.videoShape(block.video.id, $event)"
@@ -187,6 +190,20 @@ export class LearningSlideComponent {
    */
   protected readonly stageVideo = computed(() => {
     if (this.current()) return this.player.textShown() ? null : this.player.watchingId();
+    return this.firstVideo();
+  });
+
+  /**
+   * El video horizontal del texto que está de turno. Con el celular parado sube al
+   * comienzo de la diapositiva: en su lugar puede quedar fuera de la vista.
+   */
+  protected readonly pinnedVideo = computed(() => {
+    const id = this.current() ? this.player.videoId() : this.firstVideo();
+    return id === null || this.repeatsMain(id) || this.player.isTall(id) ? null : id;
+  });
+
+  /** El video con el que arranca la diapositiva, si no empieza por voz o lectura. */
+  private readonly firstVideo = computed(() => {
     const [first] = slideSegments(this.slide());
     return first?.kind === 'video' ? first.video.id : null;
   });

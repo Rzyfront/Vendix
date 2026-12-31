@@ -40,6 +40,7 @@ const ANSWER_MS = 10_000;
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '[class.lv-fit]': 'fit()',
+    '[class.lv-turn]': 'turn()',
     '[style.--video-ratio]': 'fit() ? ratio() : null',
   },
   template: `

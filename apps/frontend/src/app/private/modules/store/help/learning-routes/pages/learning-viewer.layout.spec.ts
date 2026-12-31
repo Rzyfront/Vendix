@@ -71,7 +71,7 @@ function slide(source: Source, layout: Layout, inline: boolean, shape: Shape): L
   };
 }
 
-const view = (item: LearningSlideView): LearningRouteView => ({
+const view = (slides: LearningSlideView[]): LearningRouteView => ({
   id: 7,
   slug: 'ejemplo',
   title: 'Ruta de ejemplo',
@@ -81,7 +81,7 @@ const view = (item: LearningSlideView): LearningRouteView => ({
   thumbnail_url: null,
   industries: [],
   roles: [],
-  slide_count: 1,
+  slide_count: slides.length,
   duration_seconds: 60,
   has_exam: false,
   published_at: '2026-12-29T00:00:00.000Z',
@@ -93,7 +93,7 @@ const view = (item: LearningSlideView): LearningRouteView => ({
     finished_at: null,
     updated_at: null,
   },
-  slides: [item],
+  slides,
   exam: null,
   exam_result: null,
 });
@@ -122,14 +122,18 @@ describe('LearningViewerPage: el video usa todo el espacio en el celular (QUI-15
     expect([innerWidth, innerHeight]).toEqual([width, height]);
   }
 
-  async function play(item: LearningSlideView, size: readonly [number, number]): Promise<void> {
+  async function play(
+    item: LearningSlideView,
+    size: readonly [number, number],
+    ...following: LearningSlideView[]
+  ): Promise<void> {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       imports: [LearningViewerPage],
       providers: [
         {
           provide: LearningRoutesService,
-          useValue: { get: () => of(view(item)), list: () => of(null), saveProgress: () => of({}) },
+          useValue: { get: () => of(view([item, ...following])), list: () => of(null), saveProgress: () => of({}) },
         },
         { provide: LearningPathsService, useValue: { list: () => of([]) } },
         { provide: PanelHistoryService, useValue: { back: () => undefined } },
@@ -212,10 +216,17 @@ describe('LearningViewerPage: el video usa todo el espacio en el celular (QUI-15
                 const most = Math.min(stage.width, stage.height * ratio);
                 expect(width).withContext(`${context} ancho`).toBeGreaterThan(most - 1.5);
                 if (size === upright && shape === 'wide')
-                  expect(width).withContext(`${context} borde a borde`).toBeCloseTo(innerWidth, 0);
+                  expect(width)
+                    .withContext(`${context} borde a borde`)
+                    .toBeCloseTo(document.documentElement.clientWidth, 0);
                 if (size !== upright)
                   expect(stage.height).withContext(`${context} alto`).toBeCloseTo(innerHeight, 0);
-                if (!inline || size !== upright || shape === 'tall') expectClear(context);
+                const clip = video();
+                expect(clip.top).withContext(`${context} arriba`).toBeGreaterThan(stage.top - 1.5);
+                expect(clip.bottom).withContext(`${context} abajo`).toBeLessThan(stage.bottom + 1.5);
+                if (size === upright && shape === 'wide')
+                  expect(box('.ls-title').top).withContext(`${context} texto`).toBeGreaterThan(clip.bottom - 1);
+                expectClear(context);
               }
             }
           }
@@ -275,6 +286,101 @@ describe('LearningViewerPage: el video usa todo el espacio en el celular (QUI-15
     expect(box('.ls-title').right).toBeLessThan(video().left + 1);
     expect(video().height).toBeCloseTo(box('.lv-stage').height, 0);
     expect(box('[data-testid="viewer-text"]').width).toBe(0);
+  });
+
+  it('parado, el video entre un texto largo se ve completo y el texto se lee debajo', async () => {
+    shape = 'wide';
+    for (const layout of LAYOUTS) {
+      const item = slide('DIRECT_S3', layout, true, shape);
+      const long = { id: 'l', type: 'text', text: 'Revisa el total antes de cobrar. '.repeat(40) } as LearningBlock;
+      item.content.blocks.splice(2, 0, long);
+      await play(item, UPRIGHT[0]);
+      const stage = box('.lv-stage');
+      const clip = video();
+      expect(clip.top).withContext(layout).toBeGreaterThan(stage.top - 1.5);
+      expect(clip.bottom).withContext(layout).toBeLessThan(stage.bottom + 1.5);
+      const over = document.elementFromPoint(clip.left + clip.width / 2, clip.top + clip.height / 2);
+      expect(over?.closest('app-learning-video')).withContext(`${layout} a la vista`).not.toBeNull();
+      const title = box('.ls-title');
+      expect(title.top).withContext(`${layout} texto`).toBeGreaterThan(clip.bottom - 1);
+      const read = document.elementFromPoint(title.left + 5, title.top + title.height / 2);
+      expect(read?.closest('.ls-title')).withContext(`${layout} se lee`).not.toBeNull();
+    }
+  });
+
+  it('en iPhone, pantalla completa abre el video de turno y no el de una vecina ni el principal', async () => {
+    supported = false;
+    shape = 'wide';
+    const opened: HTMLVideoElement[] = [];
+    const prototype = HTMLVideoElement.prototype as unknown as { webkitEnterFullscreen?: () => void };
+    const native = Object.getOwnPropertyDescriptor(prototype, 'webkitEnterFullscreen');
+    Object.defineProperty(prototype, 'webkitEnterFullscreen', {
+      configurable: true,
+      value(this: HTMLVideoElement) {
+        opened.push(this);
+      },
+    });
+    try {
+      // La segunda lleva su video y otro entre el texto.
+      const second = slide('DIRECT_S3', 'image_top', false, shape);
+      second.key = 'b';
+      second.video = { ...clip('DIRECT_S3', shape), id: 5 };
+      second.content.blocks = [
+        ...TEXT,
+        { id: 'v', type: 'video', video_id: 6, video: { ...clip('DIRECT_S3', shape), id: 6 } },
+      ];
+      await play(slide('DIRECT_S3', 'image_top', false, shape), UPRIGHT[0], second);
+      const player = (fixture.componentInstance as unknown as {
+        player: { next(): void; videoRequested(id: number): void };
+      }).player;
+      const [first, main, inline] = document.querySelectorAll<HTMLVideoElement>('.lv video');
+      const open = () => find('[data-testid="viewer-fullscreen"]')!.click();
+      open();
+      player.next();
+      await settle();
+      open();
+      player.videoRequested(6);
+      await settle();
+      open();
+      expect(inline).toBeDefined();
+      expect(opened.map((video) => [first, main, inline].indexOf(video))).toEqual([0, 1, 2]);
+    } finally {
+      if (native) Object.defineProperty(prototype, 'webkitEnterFullscreen', native);
+      else delete prototype.webkitEnterFullscreen;
+    }
+  });
+
+  it('acostado por pantalla completa, vuelve a girar cuando sigue un video vertical', async () => {
+    shape = 'wide';
+    const lock = jasmine.createSpy('lock').and.resolveTo();
+    const unlock = jasmine.createSpy('unlock');
+    const orientation = screen.orientation as unknown as Record<string, unknown>;
+    Object.defineProperty(orientation, 'lock', { configurable: true, value: lock });
+    Object.defineProperty(orientation, 'unlock', { configurable: true, value: unlock });
+    try {
+      const wide = { ...slide('DIRECT_S3', 'image_top', false, 'wide'), key: 'b' };
+      wide.video = { ...clip('DIRECT_S3', 'wide'), id: 5 };
+      const tall = { ...slide('DIRECT_S3', 'image_top', false, 'tall'), key: 'c' };
+      tall.video = { ...clip('DIRECT_S3', 'tall'), id: 6 };
+      await play(slide('DIRECT_S3', 'image_top', false, shape), UPRIGHT[0], wide, tall);
+      find('[data-testid="viewer-fullscreen"]')!.click();
+      await settle();
+      expect(lock).toHaveBeenCalledOnceWith('landscape');
+      const player = (fixture.componentInstance as unknown as { player: { next(): void } }).player;
+      player.next();
+      await settle();
+      expect(unlock).not.toHaveBeenCalled();
+      player.next();
+      await settle();
+      const last = [...document.querySelectorAll<HTMLVideoElement>('.lv video')].at(-1)!;
+      if (last.readyState < last.HAVE_METADATA)
+        await new Promise((done) => last.addEventListener('loadedmetadata', done, { once: true }));
+      await settle();
+      expect(unlock).toHaveBeenCalledTimes(1);
+    } finally {
+      delete orientation['lock'];
+      delete orientation['unlock'];
+    }
   });
 
   it('el botón de pantalla completa sale donde el navegador la permite', async () => {

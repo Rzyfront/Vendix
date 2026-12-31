@@ -46,7 +46,8 @@ export const LANDING_MODULES: readonly string[] = [
 
 /**
  * QUI-1542 · Same rule inside a module, only where it differs from the menu:
- * whoever has nothing but Ayuda still starts in Soporte.
+ * whoever has nothing but Ayuda still starts in Soporte. It is also the order an
+ * older saved list was made with, so what that list lacks keeps its place.
  */
 export const LANDING_SUBMODULES: Readonly<Record<string, readonly string[]>> = {
   help: ['help_support', 'help_pqrs', 'help_center', 'help_learning_routes', 'help_videos'],
@@ -95,10 +96,14 @@ export function resolvePanelOrder(
   inside: Readonly<Record<string, readonly string[]>> = {},
 ): PanelOrder {
   const sources = [asRecord(user), asRecord(store)];
-  const resolve = (recommended: readonly string[], read: (source: Record<string, unknown>) => unknown) => {
+  const resolve = (
+    recommended: readonly string[],
+    read: (source: Record<string, unknown>) => unknown,
+    neighbors = recommended,
+  ) => {
     for (const source of sources) {
       const list = source && savedList(read(source), recommended);
-      if (list) return withMissing(list, recommended);
+      if (list) return withMissing(list, neighbors);
     }
     return [...recommended];
   };
@@ -106,7 +111,11 @@ export function resolvePanelOrder(
   const submodules: Record<string, string[]> = {};
   for (const { key, children } of RECOMMENDED_PANEL_ORDER) {
     if (children)
-      submodules[key] = resolve(inside[key] ?? children, (source) => asRecord(source['submodules'])?.[key]);
+      submodules[key] = resolve(
+        inside[key] ?? children,
+        (source) => asRecord(source['submodules'])?.[key],
+        LANDING_SUBMODULES[key],
+      );
   }
   return {
     modules: resolve(modules, (source) => source['modules']),

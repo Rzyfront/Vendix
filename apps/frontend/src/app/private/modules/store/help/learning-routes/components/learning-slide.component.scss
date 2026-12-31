@@ -311,6 +311,40 @@
     align-self: center;
     width: min(100%, calc(70cqh * var(--video-ratio)));
   }
+
+  /* El video del texto que está de turno va arriba, en el lugar de la imagen, y el texto debajo. */
+  .ls-slide.ls-pinned[data-layout] {
+    --pin-height: min(calc(100cqw / var(--pin-ratio)), 60cqh);
+
+    isolation: isolate;
+    grid-template: var(--pin-height) minmax(0, 1fr) / minmax(0, 1fr);
+
+    .ls-media {
+      visibility: hidden;
+    }
+
+    /* La imagen de fondo sigue detrás del texto. */
+    &[data-layout='image_full'] .ls-media {
+      z-index: -1;
+      visibility: visible;
+    }
+
+    .ls-body {
+      position: static;
+      grid-row: 2;
+    }
+
+    .ls-blocks {
+      margin-block: 0 auto;
+    }
+
+    .ls-inline-video.ls-pin {
+      position: absolute;
+      inset: 0 0 auto;
+      width: calc(var(--pin-height) * var(--pin-ratio));
+      margin: 0 auto;
+    }
+  }
 }
 
 /* Celular acostado. El ancho mínimo descarta un celular parado con el teclado abierto. */

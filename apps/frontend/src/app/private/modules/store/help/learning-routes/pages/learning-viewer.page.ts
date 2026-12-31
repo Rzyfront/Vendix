@@ -176,6 +176,8 @@ export class LearningViewerPage {
   });
   /** La abrió este visor: al salir la cierra, y respeta la que ya estaba puesta. */
   private openedFullscreen = false;
+  /** Este visor acostó la pantalla para un video horizontal. */
+  private laidDown = false;
   protected readonly remaining = computed(() => minutesLabel(this.player.remainingSeconds()));
   protected readonly minutes = minutesLabel;
 
@@ -204,6 +206,11 @@ export class LearningViewerPage {
     });
     effect(() => {
       if (this.player.phase() === 'finished') untracked(() => this.suggest());
+    });
+    // Lo que sigue no es un video horizontal: el celular vuelve a girar libremente.
+    effect(() => {
+      const video = this.player.phase() === 'playing' ? this.player.videoId() : null;
+      if (video === null || this.player.isTall(video)) untracked(() => this.standUp());
     });
   }
 
@@ -290,8 +297,9 @@ export class LearningViewerPage {
   protected async toggleFullscreen(): Promise<void> {
     try {
       if (!this.pageFullscreen) {
+        // Solo el de turno: las diapositivas vecinas también tienen su video montado.
         this.stage()
-          ?.nativeElement.querySelector<PhoneVideo>('.ls-on video, .ls-player video')
+          ?.nativeElement.querySelector<PhoneVideo>('.lv-turn video')
           ?.webkitEnterFullscreen?.();
         return;
       }
@@ -314,7 +322,15 @@ export class LearningViewerPage {
     const orientation = view.screen.orientation as ScreenOrientation & {
       lock?: (to: 'landscape') => Promise<void>;
     };
-    await orientation?.lock?.('landscape');
+    if (!orientation?.lock) return;
+    this.laidDown = true;
+    await orientation.lock('landscape');
+  }
+
+  private standUp(): void {
+    if (!this.laidDown) return;
+    this.laidDown = false;
+    this.document.defaultView?.screen.orientation.unlock();
   }
 
   /** Al escribir se pausa: la pregunta queda en la diapositiva que la motivó. */

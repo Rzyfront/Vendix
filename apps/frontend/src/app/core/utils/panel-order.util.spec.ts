@@ -94,6 +94,16 @@ describe('resolvePanelOrder (QUI-1392)', () => {
     expect(resolvePanelOrder(saved, null).submodules['help']).toEqual(mine);
     expect(resolvePanelOrder(null, saved).submodules['help']).toEqual(mine);
 
+    // Ordenó Ayuda antes de que existieran las rutas: siguen después de Centro de Ayuda.
+    const older = { submodules: { help: ['help_videos', 'help_center', 'help_support', 'help_pqrs'] } };
+    expect(resolvePanelOrder(older, null).submodules['help']).toEqual([
+      'help_videos',
+      'help_center',
+      'help_learning_routes',
+      'help_support',
+      'help_pqrs',
+    ]);
+
     // La primera pantalla no cambia: quien solo tiene Ayuda sigue entrando a Soporte.
     const landing = (user: unknown) =>
       resolvePanelOrder(user, null, LANDING_MODULES, LANDING_SUBMODULES).submodules['help'];
