@@ -121,6 +121,52 @@ describe('SaleTicketAutoPrintService', () => {
     );
   });
 
+  describe('pago en línea iniciado por el personal', () => {
+    const online = (state: string, balance = '100') =>
+      load({
+        payment_form: '2',
+        total_paid: balance === '0' ? '100' : '0',
+        remaining_balance: balance,
+        payments: [{ id: 8, amount: '100', state }],
+      });
+
+    it('sale el ticket cuando la pasarela lo aprueba sola, una vez', async () => {
+      online('pending');
+      service.trackPending('7', 8);
+      await tick(10_000);
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+
+      online('succeeded', '0');
+      await tick(10_000);
+      await tick(10_000);
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+    });
+
+    it('un aviso en vivo lo adelanta; rechazado no imprime y deja de mirar', async () => {
+      online('succeeded', '0');
+      await service.checkPending(7);
+      expect(getOrderById).not.toHaveBeenCalled();
+
+      online('failed');
+      service.trackPending(7, 8);
+      await service.checkPending(7);
+      online('succeeded', '0');
+      await service.checkPending(7);
+      await tick(10_000);
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+      expect(getOrderById).toHaveBeenCalledTimes(1);
+    });
+
+    it('una lectura fallida no pierde el ticket', async () => {
+      getOrderById.and.returnValue(throwError(() => new Error('red')));
+      service.trackPending(7, 8);
+      await tick(10_000);
+      online('succeeded', '0');
+      await tick(10_000);
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('vuelve a imprimir si se anula el pago y se cobra de nuevo', async () => {
     await charge();
     load({ payments: [{ id: 1, amount: '100', state: 'cancelled' }, { id: 2, amount: '100', state: 'succeeded' }] });

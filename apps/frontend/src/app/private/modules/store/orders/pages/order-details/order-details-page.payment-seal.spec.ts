@@ -91,7 +91,7 @@ describe('OrderDetailsPageComponent — sello de pago y orden de las secciones',
             tipPolicy: () => null,
           },
         },
-        { provide: SaleTicketAutoPrintService, useValue: {} },
+        { provide: SaleTicketAutoPrintService, useValue: { checkPending: () => Promise.resolve() } },
         { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, canPrintTickets: () => false } },
         {
           provide: OrderDetailSseService,

@@ -90,7 +90,9 @@ export class SplitAccountTicketService {
       if (!(await this.injector.get(DocumentPrintService).canAutoPrint('pos_sale_ticket'))) return;
 
       try {
-        await this.print(orderId, account, 'automatic');
+        await this.injector
+          .get(SaleTicketAutoPrintService)
+          .enqueue(() => this.print(orderId, account, 'automatic'));
       } catch (error) {
         console.error('[Ticket al cobrar] No se pudo imprimir la cuenta:', error);
         this.injector

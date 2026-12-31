@@ -58,7 +58,8 @@ describe('SplitAccountTicketService', () => {
     printer = jasmine.createSpyObj('DocumentPrintService', ['print', 'canAutoPrint']);
     printer.canAutoPrint.and.resolveTo(true);
     printer.print.and.resolveTo(undefined as never);
-    saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['offer']);
+    saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['offer', 'enqueue']);
+    saleTicket.enqueue.and.callFake((job) => job());
     tables = jasmine.createSpyObj('TablesService', ['getFinancialSplit']);
     const tickets = jasmine.createSpyObj('PosTicketService', ['generateTicketHTML']);
     tickets.generateTicketHTML.and.resolveTo('<p>ticket</p>');
@@ -81,6 +82,14 @@ describe('SplitAccountTicketService', () => {
     await service.afterCharge(41, account());
     expect(printer.canAutoPrint).toHaveBeenCalledWith('pos_sale_ticket');
     expect(printer.print).toHaveBeenCalledTimes(1);
+  });
+
+  it('el ticket automático entra a la fila común de impresión', async () => {
+    saleTicket.enqueue.and.returnValue(new Promise(() => undefined));
+    void service.afterCharge(41, account());
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(saleTicket.enqueue).toHaveBeenCalledTimes(1);
+    expect(printer.print).not.toHaveBeenCalled();
   });
 
   it('con saldo pendiente, o con los pagos previos a la división, no imprime', async () => {

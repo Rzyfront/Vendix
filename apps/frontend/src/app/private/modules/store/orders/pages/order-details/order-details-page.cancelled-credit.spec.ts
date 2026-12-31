@@ -119,7 +119,7 @@ describe('OrderDetailsPageComponent — venta a crédito cancelada', () => {
             tipPolicy: () => null,
           },
         },
-        { provide: SaleTicketAutoPrintService, useValue: {} },
+        { provide: SaleTicketAutoPrintService, useValue: { checkPending: () => Promise.resolve() } },
         { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, isHybridKitchen: () => false, canPrintTickets: () => false } },
         {
           provide: OrderDetailSseService,

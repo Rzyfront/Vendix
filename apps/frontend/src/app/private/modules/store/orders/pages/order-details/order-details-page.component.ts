@@ -113,7 +113,7 @@ import {
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
 import { REPLACE_ORDER_PARAM } from '../../../pos/utils/credit-sale-replacement.util';
 import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-interop';
-import { defer, EMPTY, forkJoin, firstValueFrom, of, Subject, timer } from 'rxjs';
+import { defer, EMPTY, forkJoin, firstValueFrom, of, Subject, timer, tap } from 'rxjs';
 import { debounceTime, switchMap, finalize, catchError, filter, map, retry, take } from 'rxjs/operators';
 import {
   StoreOrdersService,
@@ -1663,6 +1663,7 @@ import { AppImageDirective } from '../../../../../../shared/directives/app-image
 import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 import { panelHour, prefersReducedMotion } from '../../../../../../shared/utils/panel-reading.util';
 import { PanelClockPipe } from '../../../../../../shared/pipes/panel-clock.pipe';
+import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
 
 /** QUI-1288 — `return_to` aceptado: ruta interna de la app, nunca otro host. */
 export function isInternalReturnUrl(url: string | null | undefined): url is string {
@@ -4382,6 +4383,7 @@ export class OrderDetailsPageComponent {
           untracked(() => this.applyProductionOrderEvent(evt.raw));
         }
         untracked(() => this.splitRefreshKey.update((value) => value + 1));
+        void this.saleTicket.checkPending(this.orderId);
         this.loadData();
       }
     });
@@ -5224,9 +5226,19 @@ export class OrderDetailsPageComponent {
       ? this.ordersService.flowCreditPayment(this.orderId, dto)
       : this.ordersService.flowPayOrder(this.orderId, dto);
 
-    request$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    const orderId = this.orderId;
+    request$.pipe(
+      tap((res) => {
+        void this.saleTicket.afterCharge(orderId);
+        const online = res.online_payment;
+        if (online?.state === 'pending' || online?.state === 'authorized') {
+          this.saleTicket.trackPending(orderId, online.payment_id);
+        }
+      }),
+      finishInBackground(),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe({
       next: (res) => {
-        void this.saleTicket.afterCharge(this.orderId);
         this.showPayModal.set(false);
         this.isProcessingAction.set(false);
         const changeMsg = res.payment?.change
@@ -5935,13 +5947,9 @@ export class OrderDetailsPageComponent {
         this.isProcessingAction.set(true);
         this.ordersService
           .flowConfirmPayment(id)
-          .pipe(takeUntilDestroyed(this.destroyRef))
-          .subscribe({
-            next: () => {
+          .pipe(
+            tap(() => {
               const order = this.order();
-              this.isProcessingAction.set(false);
-              this.toastService.success('Pago confirmado exitosamente');
-              this.loadData();
               // QUI-731 (D.2): auto-imprimir tiquete de despacho tras confirmar
               // el pago. Se desacopla de `isProcessingAction` para no congelar
               // el resto de acciones mientras el print (hasta 18 s) corre; la
@@ -5951,6 +5959,15 @@ export class OrderDetailsPageComponent {
               void this.saleTicket.afterCharge(id, { dispatch: false }).then(() => {
                 if (order) void this.autoPrintDispatchTicket(order);
               });
+            }),
+            finishInBackground(),
+            takeUntilDestroyed(this.destroyRef),
+          )
+          .subscribe({
+            next: () => {
+              this.isProcessingAction.set(false);
+              this.toastService.success('Pago confirmado exitosamente');
+              this.loadData();
             },
             error: (err) => {
               this.isProcessingAction.set(false);
@@ -6682,10 +6699,16 @@ export class OrderDetailsPageComponent {
             ),
           )
       : this.ordersService.flowFastTrack(this.orderId, submission.flow);
-    process$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (result) => {
+    const orderId = this.orderId;
+    process$.pipe(
+      tap(() => {
         // Sin `payment` no se cobró nada: la orden ya venía pagada.
-        if (submission.flow.payment) void this.saleTicket.afterCharge(this.orderId);
+        if (submission.flow.payment) void this.saleTicket.afterCharge(orderId);
+      }),
+      finishInBackground(),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe({
+      next: (result) => {
         this.isProcessingAction.set(false);
         this.showFastTrackModal.set(false);
         this.fastTrackEnabled.set(false);
@@ -6964,12 +6987,16 @@ export class OrderDetailsPageComponent {
     const session = this.tableSession();
     if (!session || this.isConfirmingTablePayment()) return;
     this.isConfirmingTablePayment.set(true);
+    const orderId = this.orderId;
     this.tablesService
       .confirmPayment(session.id, paymentId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        tap(() => void this.saleTicket.afterCharge(orderId)),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (result) => {
-          void this.saleTicket.afterCharge(this.orderId);
           this.isConfirmingTablePayment.set(false);
           this.closeTablePaymentConfirm();
           if (result?.awaiting_transfer) {

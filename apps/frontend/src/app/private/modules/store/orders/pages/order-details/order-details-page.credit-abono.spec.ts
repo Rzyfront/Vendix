@@ -36,7 +36,7 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
       answeringAddi: signal<unknown>(null),
       dialogService: { confirm: jasmine.createSpy('confirm').and.resolveTo(true) },
       abonoAttempt: null,
-      saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo() },
+      saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo(), trackPending: jasmine.createSpy('trackPending') },
       settingsFacade: { tipPolicy: signal({ manualEnabled: false }) },
       currencyService: { format: (n: number) => `$${n}` },
       toastService: jasmine.createSpyObj('toast', ['success', 'error', 'info', 'warning']),
@@ -60,6 +60,17 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     const rejected = page(throwError(() => new Error('red')));
     rejected.onPaymentSubmitted(combined);
     expect(rejected.saleTicket.afterCharge).not.toHaveBeenCalled();
+  });
+
+  it('un abono en línea por confirmar queda en seguimiento; uno aprobado o rechazado no', () => {
+    const abonar = (state: string) => {
+      const self = page(of({ payment: {}, payment_recorded: false, online_payment: { payment_id: 8, amount: 50000, state, next_action: null } }));
+      self.onPaymentSubmitted(combined);
+      return self.saleTicket.trackPending;
+    };
+    expect(abonar('pending')).toHaveBeenCalledOnceWith('5', 8);
+    expect(abonar('succeeded')).not.toHaveBeenCalled();
+    expect(abonar('failed')).not.toHaveBeenCalled();
   });
 
   it('«Verificar pago» pide el ticket; descartar un pago no', async () => {
@@ -342,7 +353,7 @@ describe('OrderDetailsPageComponent — «Registrar Pago» con un solo método',
       toastService: jasmine.createSpyObj('toast', ['success', 'error']),
       loadData: jasmine.createSpy('loadData'),
       maybeOfferCloseTableAfterPayment: jasmine.createSpy('cerrarMesa'),
-      saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo() },
+      saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo(), trackPending: jasmine.createSpy('trackPending') },
       ordersService: { flowPayOrder: jasmine.createSpy('flowPayOrder').and.returnValue(response$) },
     });
     self.onPaymentSubmitted({

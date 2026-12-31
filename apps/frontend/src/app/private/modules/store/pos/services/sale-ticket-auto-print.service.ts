@@ -1,5 +1,6 @@
-import { Injectable, Injector, inject } from '@angular/core';
-import { EMPTY, expand, filter, firstValueFrom, map, race, switchMap, timer } from 'rxjs';
+import { DestroyRef, Injectable, Injector, inject } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { EMPTY, expand, filter, firstValueFrom, map, race, switchMap, take, takeWhile, timer } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
@@ -38,6 +39,10 @@ export interface AfterChargeOptions {
 /** Pausas entre lecturas mientras el servidor termina de registrar el pago. */
 const AWAIT_PAYMENT_DELAYS_MS: readonly number[] = [1000, 2000, 4000];
 
+/** Pago en línea por confirmar: se relee la orden cada 10 s durante 5 minutos. */
+const PENDING_POLL_MS = 10_000;
+const PENDING_POLL_TRIES = 30;
+
 /** Una impresión que no termina no detiene a las siguientes más de esto. */
 const PRINT_QUEUE_TIMEOUT_MS = 30_000;
 
@@ -66,9 +71,13 @@ export class SaleTicketAutoPrintService {
   private readonly auth = inject(AuthFacade);
   private readonly settings = inject(StoreSettingsFacade);
   private readonly toast = inject(ToastService);
+  private readonly destroyRef = inject(DestroyRef);
 
   /** Orden → pagos con los que ya se atendió. Un cobro nuevo tras anular vuelve a imprimir. */
   private readonly handled = new Map<number, string>();
+
+  /** Pago en línea por confirmar iniciado por el personal en este equipo → su orden. */
+  private readonly pending = new Map<number, number>();
 
   /** Verificar pagos en lote o cerrar una planilla pide varios tickets: salen de a uno. */
   private printing: Promise<unknown> = Promise.resolve();
@@ -118,6 +127,44 @@ export class SaleTicketAutoPrintService {
     if (dispatch) await this.printDispatchTicket(id, order);
   }
 
+  /**
+   * El personal inició un pago en línea que quedó por confirmar: cuando se apruebe
+   * sale el ticket, aunque la pantalla ya no esté.
+   */
+  trackPending(orderId: number | string, paymentId: number): void {
+    const id = Number(orderId);
+    this.pending.set(paymentId, id);
+    timer(PENDING_POLL_MS, PENDING_POLL_MS)
+      .pipe(
+        take(PENDING_POLL_TRIES),
+        takeWhile(() => this.pending.has(paymentId)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(() => void this.checkPending(id));
+  }
+
+  /** La orden cambió: si un pago propio ya se aprobó, sale su ticket. Nunca lanza. */
+  async checkPending(orderId: number | string): Promise<void> {
+    const id = Number(orderId);
+    if (![...this.pending.values()].includes(id)) return;
+    let order: Order;
+    try {
+      order = await firstValueFrom(this.orders.getOrderById(String(id)));
+    } catch {
+      return; // Se vuelve a mirar en la siguiente vuelta.
+    }
+    for (const [paymentId, pendingOrderId] of this.pending) {
+      if (pendingOrderId !== id) continue;
+      const state = order.payments?.find((payment) => Number(payment.id) === paymentId)?.state;
+      if (!state || state === 'pending' || state === 'authorized') continue;
+      this.pending.delete(paymentId);
+      // El saldo puede bajar un instante después de que el pago quede aprobado.
+      if (state === 'succeeded' || state === 'captured') {
+        void this.afterCharge(id, { paymentId, awaitPayment: true });
+      }
+    }
+  }
+
   private async readOrder(id: number, awaitPayment: boolean): Promise<Order> {
     let order = await firstValueFrom(this.orders.getOrderById(String(id)));
     if (!awaitPayment) return order;
@@ -154,7 +201,8 @@ export class SaleTicketAutoPrintService {
     );
   }
 
-  private enqueue<T>(job: () => Promise<T>): Promise<T> {
+  /** Pone una impresión automática en la fila: salen de a una. */
+  enqueue<T>(job: () => Promise<T>): Promise<T> {
     const run = this.printing.then(job);
     this.printing = Promise.race([
       run.catch(() => undefined),
