@@ -235,6 +235,14 @@ export const needsColumn = (text: string): boolean => {
   return separatorUse(figure)?.use === 'thousands' && !provesDecimal(figure);
 };
 
+/** The two readings of a cell that {@link needsColumn}. */
+export function twoReadings(text: string): { separator: Separator; decimal: string; thousands: string } | null {
+  if (!needsColumn(text)) return null;
+  const figure = figureIn(text);
+  const separator: Separator = figure.includes(',') ? ',' : '.';
+  return { separator, decimal: canonicalNumberText(figure.replace(separator, '.')), thousands: canonicalNumberText(figure.replace(separator, '')) };
+}
+
 export const statedUnits = (data: Record<string, unknown>): StatedUnits => (isRecord(data[STATED_KEY]) ? (data[STATED_KEY] as StatedUnits) : {});
 export const measureOf = (data: Record<string, unknown>): RowMeasure | null =>
   isRecord(data[MEASURE_KEY]) ? (data[MEASURE_KEY] as unknown as RowMeasure) : null;
