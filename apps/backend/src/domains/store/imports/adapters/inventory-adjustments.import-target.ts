@@ -3425,7 +3425,6 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
 
   // ── Undo (§9.3, §9.4) ──────────────────────────────────────────────────────
 
-  /** Run number («Importación #N») of an item, store explicit. */
   /** Number and organization of the run of `item`: they never change, so an undo reads them once. */
   private headOf(db: Pick<Db, '$queryRaw'>, item: ImportRunItem): Promise<RunHead | null> {
     const read = async (): Promise<RunHead | null> => {
@@ -3444,6 +3443,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     return known;
   }
 
+  /** Run number («Importación #N») of an item, store explicit. */
   private async runNumber(db: Pick<Db, '$queryRaw'>, item: ImportRunItem): Promise<number> {
     return (await this.headOf(db, item))?.number ?? 0;
   }
