@@ -55,6 +55,20 @@ describe('dispatch-dishes.util — platos al despachar', () => {
     expect(dispatchDishesNotice(order(dish(1, 'Sopa', 'pending')), 'ready', true)).toBe('');
   });
 
+  it('no cuenta lo reembolsado', () => {
+    const dishes = order(
+      dish(1, 'Arroz', 'ready', { quantity: 2, refunded_qty: 1 }),
+      dish(2, 'Sopa', 'ready'),
+      dish(3, 'Jugo', 'ready', { refunded_qty: 1 }),
+    );
+    expect(dispatchDishesNotice(dishes, 'ready', false)).toBe(
+      'Los 2 platos listos se marcarán como entregados.',
+    );
+    const refunded = order(dish(1, 'Jugo', 'ready', { refunded_qty: 1 }));
+    expect(dispatchDishesNotice(refunded, 'ready', true)).toBe('');
+    expect(dispatchDishesNotice(refunded, 'all', true)).toBe('');
+  });
+
   it('el rechazo del servidor lista los platos listos y los que faltan', () => {
     const dishes = order(dish(1, 'Arroz', 'ready'), dish(2, 'Sopa', 'in_preparation'));
     const error = pending([{ order_item_id: 2, name: 'Sopa', status: 'in_preparation' }]);

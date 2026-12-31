@@ -3388,8 +3388,11 @@ export class OrderDetailsPageComponent {
     const dispatch = this.order()?.available_actions?.find(
       (action) => action.code === 'dispatch_order',
     );
+    // Si el servidor deja despachar, no manda la copia de ajustes de este equipo,
+    // que puede estar vieja.
+    if (dispatch?.enabled) return false;
     if (dispatch && this.dishesPolicy() !== 'off') {
-      return !dispatch.enabled && dispatch.reason === 'ORDER_HAS_PENDING_KITCHEN_ITEMS';
+      return dispatch.reason === 'ORDER_HAS_PENDING_KITCHEN_ITEMS';
     }
     return this.unfiredKitchenItems().length > 0 || this.undeliveredKitchenItems().length > 0;
   });

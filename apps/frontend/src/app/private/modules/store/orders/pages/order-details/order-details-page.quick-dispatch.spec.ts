@@ -158,11 +158,20 @@ describe('OrderDetailsPageComponent — despacho rápido', () => {
 
   it('con el ajuste apagado bloquea y avisa como siempre', () => {
     configure(false, 'virtual');
-    const { page } = open(order(true, dish(1, 'Arroz', 'ready')));
+    const { page } = open(order(false, dish(1, 'Arroz', 'ready')));
     page.openDispatchSelector();
     expect(page.kitchenBlocksWholeOrder()).toBeTrue();
     expect(page.dispatchBlock()).toBeNull();
     expect(toast.warning).toHaveBeenCalledTimes(1);
+  });
+
+  it('ajuste viejo en el equipo: si el servidor deja despachar, no se bloquea', () => {
+    configure(false, 'physical');
+    const { page } = open(order(true, dish(1, 'Arroz', 'pending')));
+    expect(page.kitchenBlocksWholeOrder()).toBeFalse();
+    page.openDispatchSelector();
+    expect(page.showDispatchSelector()).toBeTrue();
+    expect(toast.warning).not.toHaveBeenCalled();
   });
 
   it('el método predeterminado abre directo la ventana del domiciliario', () => {

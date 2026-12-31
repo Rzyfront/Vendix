@@ -6,6 +6,7 @@ import type { Order } from '../interfaces/order.interface';
 import {
   canSendOrder,
   enabledDispatchMethods,
+  generatedNoteMessage,
   injectOrderDispatchMethods,
   isMissingShippingAddress,
   noDispatchMethodMessage,
@@ -99,5 +100,17 @@ describe('order-dispatch.util (QUI-1460)', () => {
     expect(methods()).toEqual(['with-note', 'to-dispatch']);
     granted.set(['store:dispatch_notes:create', 'store:dispatch_notes:deliver']);
     expect(methods()).toEqual(['with-note', 'direct', 'to-dispatch']);
+  });
+
+  it('con todo remitido y sin salir la ruta, no dice que falta despachar el resto', () => {
+    expect(generatedNoteMessage(order({ dispatch_fulfillment: 'full' }))).toBe(
+      'Remisión generada. La orden queda enviada cuando salga la ruta.',
+    );
+    expect(generatedNoteMessage(order({ dispatch_fulfillment: 'partial' }))).toBe(
+      'Remisión generada. La orden sigue en preparación: falta despachar el resto.',
+    );
+    expect(generatedNoteMessage(order({ state: 'shipped', dispatch_fulfillment: 'full' }))).toBe(
+      'Orden despachada y marcada como enviada',
+    );
   });
 });

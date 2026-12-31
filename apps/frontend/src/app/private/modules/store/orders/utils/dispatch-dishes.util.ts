@@ -37,8 +37,11 @@ function dishStatus(item: OrderItem): string | null {
   return item.cancelled_at ? null : (item.kitchen_ticket_items?.[0]?.status ?? null);
 }
 
+/** Platos que quedan en la línea; 0 si ya se reembolsó toda. */
 function units(item: OrderItem): number {
-  const quantity = Number(item.quantity);
+  const refunded = Number(item.refunded_qty ?? 0);
+  if (refunded > 0 && refunded >= Number(item.quantity)) return 0;
+  const quantity = Number(item.quantity) - refunded;
   // Un plato por peso cuenta como uno.
   return Number.isInteger(quantity) && quantity > 0 ? quantity : 1;
 }
@@ -89,7 +92,7 @@ function buildBlock(blocking: BlockedDish[], order: Order | null | undefined, me
   const items = order?.order_items ?? [];
   const blockingIds = new Set(blocking.map((dish) => dish.order_item_id));
   const line = (name: string, status: string, item?: OrderItem) => ({
-    label: item ? `${units(item)} × ${name}` : name,
+    label: item && units(item) > 0 ? `${units(item)} × ${name}` : name,
     status: DISH_STATUS[status] ?? 'Pendiente',
     ready: status === 'ready',
   });
@@ -98,7 +101,9 @@ function buildBlock(blocking: BlockedDish[], order: Order | null | undefined, me
     dishes: [
       // Los que ya están listos también se muestran: así se ve cuál falta.
       ...items
-        .filter((item) => dishStatus(item) === 'ready' && !blockingIds.has(item.id))
+        .filter(
+          (item) => dishStatus(item) === 'ready' && !blockingIds.has(item.id) && units(item) > 0,
+        )
         .map((item) => line(item.product_name, 'ready', item)),
       ...blocking.map((dish) =>
         line(dish.name, dish.status, items.find((item) => item.id === dish.order_item_id)),

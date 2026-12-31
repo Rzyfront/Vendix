@@ -103,7 +103,7 @@ export async function deliverDishesInTx(
     const names = split.map((dish) => dish.product_name).join(', ');
     throw new VendixHttpException(
       ErrorCodes.ORDER_HAS_PENDING_KITCHEN_ITEMS,
-      `Para enviar solo una parte, entrégalo antes en cocina: ${names}. O despáchalo completo.`,
+      `Para enviar solo una parte, entrégalo antes desde el detalle de la orden: ${names}. O despáchalo completo.`,
       {
         dishes: split.map((dish) => ({
           order_item_id: dish.id,

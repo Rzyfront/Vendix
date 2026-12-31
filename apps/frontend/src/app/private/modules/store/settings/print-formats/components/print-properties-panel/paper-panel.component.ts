@@ -24,6 +24,7 @@ import {
   effectiveTicketPrint,
 } from '../../../../../../../shared/services/print/dispatch-ticket-autoprint';
 import { SETTINGS_CENTER_ROUTE } from '../../../center/settings-center.constant';
+import { openGroupIds } from '../../../center/settings-open-groups';
 import {
   CALIBRATION_MAX_PRINTABLE_MM,
   CalibrationRollFormat,
@@ -53,6 +54,27 @@ const PAPER_FORMAT_OPTIONS: SelectorOption[] = [
   { value: 'custom', label: 'Personalizado (en mm)' },
 ];
 
+/** Enlace a Industria → Despachos, solo si la persona puede abrir esa página. */
+@Component({
+  selector: 'app-dispatch-settings-link',
+  standalone: true,
+  imports: [RouterLink],
+  template: `
+    @if (open().has('despachos')) {
+      <a
+        [routerLink]="route"
+        [queryParams]="{ ajuste: 'tiquete-despacho' }"
+        class="font-medium underline"
+      >Cambiar en Industria → Despachos</a>
+    }
+  `,
+})
+class DispatchSettingsLinkComponent {
+  readonly route = `${SETTINGS_CENTER_ROUTE}/industria/despachos`;
+  /** La misma regla que gobierna la página. */
+  readonly open = openGroupIds();
+}
+
 /** Cast helper — PAPER_GEOMETRY is keyed by a closed set, but the
  *  editor dropdown also exposes `custom`. Unknown keys fall through to
  *  the defaults below. */
@@ -71,7 +93,15 @@ function lookupGeometry(format: PrintPaperFormat) {
 @Component({
   selector: 'app-print-paper-panel',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, IconComponent, ButtonComponent, SelectorComponent],
+  imports: [
+    CommonModule,
+    FormsModule,
+    RouterLink,
+    IconComponent,
+    ButtonComponent,
+    SelectorComponent,
+    DispatchSettingsLinkComponent,
+  ],
   template: `
     <section class="vendix-subpanel">
       <h4 class="text-xs font-bold uppercase tracking-wider text-text-secondary mb-2">
@@ -326,11 +356,7 @@ function lookupGeometry(format: PrintPaperFormat) {
           @if (formatType() === 'dispatch_ticket') {
             <p class="mt-2 text-xs text-text-secondary" data-testid="shipping-ticket-print">
               Envíos a domicilio: <strong>{{ shippingTicketPrint() }}</strong>.
-              <a
-                [routerLink]="dispatchSettingsRoute"
-                [queryParams]="{ ajuste: 'tiquete-despacho' }"
-                class="font-medium underline"
-              >Cambiar en Industria → Despachos</a>
+              <app-dispatch-settings-link />
             </p>
             <div class="mt-3 space-y-1">
               <div class="flex items-start gap-2">
@@ -411,7 +437,6 @@ export class PrintPaperPanelComponent {
   );
 
   /** En envíos manda Industria → Despachos: aquí solo se muestra y se enlaza. */
-  readonly dispatchSettingsRoute = `${SETTINGS_CENTER_ROUTE}/industria/despachos`;
   private readonly ticketSettings = computed(() =>
     dispatchTicketSettings(this.storeSettings.settings()),
   );
