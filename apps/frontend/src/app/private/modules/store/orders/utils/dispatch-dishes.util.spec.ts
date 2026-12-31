@@ -82,6 +82,13 @@ describe('dispatch-dishes.util — platos al despachar', () => {
     });
   });
 
+  it('el mensaje sale de los platos, no del texto del servidor', () => {
+    const error = pending([{ order_item_id: 3, name: 'Postre', status: 'not_sent' }]);
+    expect(dispatchBlockFromError(error, null, 'ready')!.message).toBe(
+      'Falta enviar a cocina: Postre.',
+    );
+  });
+
   it('con el ajuste apagado, sin platos o con otro error se avisa como siempre', () => {
     const error = pending([{ order_item_id: 2, name: 'Sopa', status: 'pending' }]);
     expect(dispatchBlockFromError(error, null, 'off')).toBeNull();

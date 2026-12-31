@@ -17,6 +17,7 @@ import { InputComponent } from '../../../../../../../shared/components/input/inp
 import { ToggleComponent } from '../../../../../../../shared/components/toggle/toggle.component';
 import {
   DISPATCH_TICKET_PRINT_OPTIONS,
+  type DispatchTicketPrintChoice,
   dispatchTicketSettings,
   effectiveTicketPrint,
 } from '../../../../../../../shared/services/print/dispatch-ticket-autoprint';
@@ -113,7 +114,7 @@ const METHOD_LABELS: Record<DispatchMethod, string> = {
                 testId="tiquete-despacho"
                 [options]="ticketOptions"
                 [value]="ticketPrint()"
-                (changed)="draft.update('dispatch', { ticket_print: $event })"
+                (changed)="setTicketPrint($event)"
               />
             </app-setting-row>
             <app-setting-row
@@ -210,16 +211,25 @@ export class DispatchIndustryPage {
       .getFormatDetail('dispatch_ticket')
       .pipe(catchError(() => of(null))),
   );
-  protected readonly ticketPrint = computed(() => {
-    const settings = dispatchTicketSettings(this.effective());
+  /** Lo que rige sin elección. `null`: la venta sigue el formato y aún no se conoce. */
+  private readonly ticketDefault = computed(() => {
     const format = this.ticketFormat();
-    // Sin elección, la venta sigue el formato: sin él no se sabe qué mostrar.
-    if (settings.choice === null && !format) return null;
+    if (!format) return null;
     return effectiveTicketPrint(
-      settings,
-      isPaperAutoPrintOn('dispatch_ticket', format?.definition?.paper?.auto_print),
+      { ...dispatchTicketSettings(this.effective()), choice: null },
+      isPaperAutoPrintOn('dispatch_ticket', format.definition?.paper?.auto_print),
     );
   });
+  protected readonly ticketPrint = computed(
+    () => dispatchTicketSettings(this.effective()).choice ?? this.ticketDefault(),
+  );
+  /** Como los platos: volver al valor de entrada sin elección previa no elige. */
+  protected setTicketPrint(value: DispatchTicketPrintChoice): void {
+    const chosen = this.draft.openedValue('dispatch', 'ticket_print') != null;
+    this.draft.update('dispatch', {
+      ticket_print: !chosen && value === this.ticketDefault() ? null : value,
+    });
+  }
   protected readonly ticketWarning = computed(() =>
     this.ticketFormat()?.is_active === false
       ? 'El formato del tiquete está apagado en Formatos de impresión: no se imprimirá'

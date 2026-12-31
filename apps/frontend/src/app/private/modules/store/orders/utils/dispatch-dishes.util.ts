@@ -88,7 +88,23 @@ const DISH_STATUS: Record<string, string> = {
 
 const KITCHEN_BLOCK = 'ORDER_HAS_PENDING_KITCHEN_ITEMS';
 
-function buildBlock(blocking: BlockedDish[], order: Order | null | undefined, message: string): DispatchBlock {
+/** Qué falta, agrupado por lo que hay que hacer. */
+function blockMessage(blocking: BlockedDish[]): string {
+  const names = (match: (status: string) => boolean) =>
+    blocking.filter((dish) => match(dish.status)).map((dish) => dish.name).join(', ');
+  const cancelled = names((status) => status === 'cancelled');
+  const notReady = names((status) => status !== 'not_sent' && status !== 'cancelled');
+  const notSent = names((status) => status === 'not_sent');
+  return [
+    notReady && `Falta que la cocina marque listo: ${notReady}.`,
+    notSent && `Falta enviar a cocina: ${notSent}.`,
+    cancelled && `Comanda cancelada: ${cancelled}. Reenvía o cancela el plato.`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+function buildBlock(blocking: BlockedDish[], order: Order | null | undefined): DispatchBlock {
   const items = order?.order_items ?? [];
   const blockingIds = new Set(blocking.map((dish) => dish.order_item_id));
   const line = (name: string, status: string, item?: OrderItem) => ({
@@ -109,7 +125,7 @@ function buildBlock(blocking: BlockedDish[], order: Order | null | undefined, me
         line(dish.name, dish.status, items.find((item) => item.id === dish.order_item_id)),
       ),
     ],
-    message,
+    message: blockMessage(blocking),
   };
 }
 
@@ -126,7 +142,7 @@ export function dispatchBlockFromError(
   const parsed = parseApiError((error as { original?: unknown } | null)?.original ?? error);
   const dishes = (parsed.details as { dishes?: BlockedDish[] } | null)?.dishes;
   if (parsed.errorCode !== KITCHEN_BLOCK || !Array.isArray(dishes) || !dishes.length) return null;
-  return buildBlock(dishes, order, parsed.userMessage);
+  return buildBlock(dishes, order);
 }
 
 /** El mismo bloqueo, visto en la orden ya cargada. `null`: no se sabe qué plato falta. */
@@ -156,21 +172,5 @@ export function dispatchBlockFromOrder(
       });
     }
   }
-  if (!blocking.length) return null;
-  const names = (match: (status: string) => boolean) =>
-    blocking.filter((dish) => match(dish.status)).map((dish) => dish.name).join(', ');
-  const cancelled = names((status) => status === 'cancelled');
-  const notReady = names((status) => status !== 'not_sent' && status !== 'cancelled');
-  const notSent = names((status) => status === 'not_sent');
-  return buildBlock(
-    blocking,
-    order,
-    [
-      notReady && `Falta que la cocina marque listo: ${notReady}.`,
-      notSent && `Falta enviar a cocina: ${notSent}.`,
-      cancelled && `Comanda cancelada: ${cancelled}. Reenvía o cancela el plato.`,
-    ]
-      .filter(Boolean)
-      .join(' '),
-  );
+  return blocking.length ? buildBlock(blocking, order) : null;
 }

@@ -102,9 +102,9 @@ describe('order-dispatch.util (QUI-1460)', () => {
     expect(methods()).toEqual(['with-note', 'direct', 'to-dispatch']);
   });
 
-  it('con todo remitido y sin salir la ruta, no dice que falta despachar el resto', () => {
+  it('con todo remitido y sin salir todas las remisiones, no dice que falta despachar el resto', () => {
     expect(generatedNoteMessage(order({ dispatch_fulfillment: 'full' }))).toBe(
-      'Remisión generada. La orden queda enviada cuando salga la ruta.',
+      'Remisión generada. La orden queda enviada cuando salgan todas sus remisiones.',
     );
     expect(generatedNoteMessage(order({ dispatch_fulfillment: 'partial' }))).toBe(
       'Remisión generada. La orden sigue en preparación: falta despachar el resto.',

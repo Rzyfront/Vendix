@@ -178,6 +178,26 @@ describe('Industria › Despachos — despacho rápido', () => {
     expect((await savedDispatch())['deliver_dishes_on_dispatch']).toBeTrue();
   });
 
+  it('volver a la opción inicial del tiquete sin elección previa no guarda ninguna', async () => {
+    format = { is_active: true, definition: { paper: { auto_print: true } } };
+    await open({ restaurant: { kitchen_mode: 'physical' } });
+    expect(picked(TICKET)).toEqual(['Ambos']);
+    await choose(TICKET, 'Nunca');
+    await choose(TICKET, 'Ambos');
+    expect(picked(TICKET)).toEqual(['Ambos']);
+    expect(TestBed.inject(SettingsDraftService).dirty()).toBeFalse();
+  });
+
+  it('con elección de tiquete guardada, volver a ella la conserva', async () => {
+    format = { is_active: true, definition: { paper: { auto_print: true } } };
+    await open({ restaurant: { kitchen_mode: 'physical' }, dispatch: { ticket_print: 'both' } });
+    await choose(TICKET, 'Nunca');
+    await choose(TICKET, 'Ambos');
+    expect(TestBed.inject(SettingsDraftService).dirty()).toBeFalse();
+    await choose(TICKET, 'Nunca');
+    expect((await savedDispatch())['ticket_print']).toBe('never');
+  });
+
   it('los platos solo salen en restaurantes', async () => {
     await open({}, false);
     expect(root().textContent).not.toContain(DISHES);
