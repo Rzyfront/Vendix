@@ -19,6 +19,10 @@ import { QueryBoolean } from '@common/decorators/query-boolean.decorator';
 const trim = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
 
+/** Short code of the plant: upper case, `''` clears it (stored as NULL). */
+const plantCode = ({ value }: { value: unknown }) =>
+  typeof value === 'string' ? value.trim().toUpperCase() || null : value;
+
 /** QUI-1013 — a production plant: name, input/output locations, optional manager. */
 export class CreateManufacturingPlantDto {
   @Transform(trim)
@@ -26,6 +30,14 @@ export class CreateManufacturingPlantDto {
   @IsNotEmpty({ message: 'El nombre de la planta es obligatorio' })
   @MaxLength(100)
   name!: string;
+
+  /** QUI-1532 — short code, unique in the store (like a KDS station). `null`: none. */
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @Transform(plantCode)
+  @IsString()
+  @MaxLength(20)
+  code?: string | null;
 
   /** Location the plant consumes its inputs from. */
   @Type(() => Number)
@@ -59,6 +71,19 @@ export class CreateManufacturingPlantDto {
   @IsInt({ each: true })
   @IsPositive({ each: true })
   user_ids?: number[];
+
+  /**
+   * QUI-1532 — products (with their formula) this plant makes; the complete
+   * set. A product of another plant moves to this one. Omitted: not touched.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(2000)
+  @ArrayUnique()
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @IsPositive({ each: true })
+  product_ids?: number[];
 }
 
 export class UpdateManufacturingPlantDto {
@@ -68,6 +93,14 @@ export class UpdateManufacturingPlantDto {
   @IsNotEmpty({ message: 'El nombre de la planta es obligatorio' })
   @MaxLength(100)
   name?: string;
+
+  /** QUI-1532 — short code, unique in the store (like a KDS station). `null`: none. */
+  @IsOptional()
+  @ValidateIf((_, value) => value !== null)
+  @Transform(plantCode)
+  @IsString()
+  @MaxLength(20)
+  code?: string | null;
 
   @IsOptional()
   @Type(() => Number)
@@ -110,6 +143,19 @@ export class UpdateManufacturingPlantDto {
   @IsInt({ each: true })
   @IsPositive({ each: true })
   user_ids?: number[];
+
+  /**
+   * QUI-1532 — products (with their formula) this plant makes; the complete
+   * set. A product of another plant moves to this one. Omitted: not touched.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(2000)
+  @ArrayUnique()
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @IsPositive({ each: true })
+  product_ids?: number[];
 }
 
 export class ManufacturingPlantQueryDto {

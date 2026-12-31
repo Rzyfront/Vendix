@@ -91,6 +91,7 @@ describe('ProductionOrdersService — complete() (Fase C smoke)', () => {
   >;
   let eventEmitter: jest.Mocked<Pick<EventEmitter2, 'emit'>>;
   let prismaMock: {
+    manufacturing_plants: { findFirst: jest.Mock };
     production_orders: {
       findFirst: jest.Mock;
       count: jest.Mock;
@@ -131,6 +132,7 @@ describe('ProductionOrdersService — complete() (Fase C smoke)', () => {
     eventEmitter = { emit: jest.fn() } as any;
 
     prismaMock = {
+      manufacturing_plants: { findFirst: jest.fn().mockResolvedValue(null) },
       production_orders: {
         findFirst: jest.fn(),
         count: jest.fn().mockResolvedValue(0),
@@ -821,6 +823,12 @@ describe('ProductionOrdersService — complete() (Fase C smoke)', () => {
       (prismaMock.production_orders as any).create = jest
         .fn()
         .mockResolvedValue({ id: 1, status: 'draft' });
+      (prismaMock as any).manufacturing_plant_users = {
+        findMany: jest.fn().mockResolvedValue([]),
+      };
+      (prismaMock as any).manufacturing_plants = {
+        findMany: jest.fn().mockResolvedValue([]),
+      };
     };
 
     it('accepts 3 batches of a recipe that yields 10 (planned 30)', async () => {
@@ -831,6 +839,80 @@ describe('ProductionOrdersService — complete() (Fase C smoke)', () => {
           data: expect.objectContaining({ planned_qty: new Prisma.Decimal(30) }),
         }),
       );
+    });
+
+    describe('QUI-1532: consecutive and plant of a kitchen order', () => {
+      const withSequences = () => {
+        arrange(10);
+        (prismaMock as any).manufacturing_plants = {
+          findFirst: jest.fn().mockResolvedValue({ is_active: true }),
+          findMany: jest.fn().mockResolvedValue([]),
+        };
+        prismaMock.$transaction.mockImplementation(async (cb: any) => cb(prismaMock));
+        const args = new Array(9).fill(undefined);
+        args.splice(0, 4, prismaMock, stockLevelManager, stockValidatorService, eventEmitter);
+        service = new (ProductionOrdersService as any)(...args, {
+          next: jest.fn().mockResolvedValue('OP-000007'),
+        });
+      };
+      const dto = { product_id: 50, recipe_id: 7, planned_qty: 30 };
+      const created = () => (prismaMock.production_orders as any).create.mock.calls[0][0].data;
+
+      it('takes the store consecutive and the chosen plant, and stays a kitchen order', async () => {
+        withSequences();
+        await service.create({ ...dto, plant_id: 3 } as any);
+        expect(created()).toMatchObject({
+          order_number: 'OP-000007',
+          plant_id: 3,
+          production_site: 'kitchen',
+        });
+      });
+
+      it.each([
+        ['one active plant: the order is made there', [{ id: 4 }], 4],
+        ['several plants: none is chosen for them', [{ id: 4 }, { id: 5 }], undefined],
+        ['no active plant: none', [], undefined],
+      ])('the owner with %s', async (_case, plants, expected) => {
+        withSequences();
+        const findMany = jest.fn().mockResolvedValue(plants);
+        (prismaMock as any).manufacturing_plants.findMany = findMany;
+        await service.create(dto as any);
+        expect(findMany).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { store_id: 1, is_active: true } }),
+        );
+        expect(created().plant_id).toBe(expected);
+      });
+
+      it.each([
+        ['one active plant: the order is made there', [{ id: 4 }], 4],
+        ['several plants: none is chosen for them', [{ id: 4 }, { id: 5 }], undefined],
+        ['no active plant: none', [], undefined],
+      ])('a person assigned to %s', async (_case, plants, expected) => {
+        withSequences();
+        (prismaMock as any).manufacturing_plant_users.findMany.mockResolvedValue([
+          { plant_id: 4 },
+          { plant_id: 5 },
+        ]);
+        const findMany = jest.fn().mockResolvedValue(plants);
+        (prismaMock as any).manufacturing_plants.findMany = findMany;
+        await service.create(dto as any);
+        expect(findMany).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { store_id: 1, is_active: true, id: { in: [4, 5] } } }),
+        );
+        expect(created().plant_id).toBe(expected);
+      });
+
+      it.each([
+        [null, 'MFG_PLANT_NOT_FOUND'],
+        [{ is_active: false }, 'MFG_PLANT_INACTIVE'],
+      ])('plant %j is rejected with %s and nothing is created', async (row, errorCode) => {
+        withSequences();
+        (prismaMock as any).manufacturing_plants.findFirst.mockResolvedValue(row);
+        await expect(service.create({ ...dto, plant_id: 3 } as any)).rejects.toMatchObject({
+          errorCode,
+        });
+        expect((prismaMock.production_orders as any).create).not.toHaveBeenCalled();
+      });
     });
 
     it('rejects a planned quantity that is not a multiple of the recipe yield', async () => {
@@ -976,6 +1058,7 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     eventEmitter = { emit: jest.fn() };
     orderStockCommit = { commitOrderLines: jest.fn().mockResolvedValue({ totalCost: 0, committedItemCount: 1 }) };
     prismaMock = {
+      manufacturing_plants: { findFirst: jest.fn().mockResolvedValue(null) },
       // QUI-1013 fase 2: the user has no plant assigned → sees every plant.
       manufacturing_plant_users: { findMany: jest.fn().mockResolvedValue([]) },
       ...outputLogTx(),
@@ -1445,7 +1528,6 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
       undefined,
       sessions as any,
     );
-    prismaMock.manufacturing_plants ??= { findFirst: jest.fn().mockResolvedValue(null) };
     setup({ order: linkedOrder({ plant_id: 5 }) });
 
     await withSession.complete(100, { produced_qty: 3 });
@@ -1533,6 +1615,26 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     expect(prismaMock.production_orders.findMany.mock.calls[0][0].where.AND).toBeUndefined();
   });
 
+  it('QUI-1532: the kitchen list hides the orders of another plant from a person assigned to one', async () => {
+    prismaMock.production_orders.findMany.mockResolvedValue([]);
+    prismaMock.manufacturing_plant_users.findMany.mockResolvedValue([{ plant_id: 3 }]);
+    await service.findAll({} as any, 'kitchen');
+    expect(prismaMock.production_orders.findMany.mock.calls[0][0].where.AND).toContainEqual({
+      OR: [{ plant_id: { in: [3] } }, { plant_id: null }],
+    });
+  });
+
+  it('QUI-1532: the detail says the plant; an order without plant shows the default one', async () => {
+    prismaMock.manufacturing_plants.findFirst.mockResolvedValue({ id: 1, name: 'Principal' });
+    prismaMock.production_orders.findFirst.mockResolvedValue(
+      linkedOrder({ order_id: null, plant: { id: 4, name: 'Norte' } }),
+    );
+    expect(((await service.getDetail(100)) as any).plant).toEqual({ id: 4, name: 'Norte' });
+
+    prismaMock.production_orders.findFirst.mockResolvedValue(linkedOrder({ order_id: null, plant: null }));
+    expect(((await service.getDetail(100)) as any).plant).toEqual({ id: 1, name: 'Principal' });
+  });
+
   it('S19: findAll and findOne (hence getDetail) read the variant name of the order', async () => {
     prismaMock.production_orders.findMany.mockResolvedValue([]);
     prismaMock.production_orders.count.mockResolvedValue(0);
@@ -1610,7 +1712,7 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
       table_note: 'Cumpleaños: vela en el postre',
     });
     expect(prismaMock.orders.findFirst.mock.calls[0][0].select.table_sessions).toEqual({
-      select: { informal_notes: true },
+      select: { informal_notes: true, closed_at: true },
       orderBy: { opened_at: 'desc' },
       take: 1,
     });
@@ -1727,6 +1829,7 @@ describe('ProductionOrdersService.restart (S21)', () => {
 
   beforeEach(() => {
     prismaMock = {
+      manufacturing_plants: { findFirst: jest.fn().mockResolvedValue(null) },
       ...outputLogTx(),
       production_order_lines: { findMany: jest.fn().mockResolvedValue([]) },
       production_orders: {
@@ -1942,6 +2045,7 @@ describe('ProductionOrdersService.start / cancel (release #1134)', () => {
 
   beforeEach(() => {
     prismaMock = {
+      manufacturing_plants: { findFirst: jest.fn().mockResolvedValue(null) },
       ...outputLogTx(),
       production_order_lines: { findMany: jest.fn().mockResolvedValue([]) },
       production_orders: {
@@ -2127,6 +2231,7 @@ describe('ProductionOrdersService — recipe-less completion & production_recipe
       },
     };
     const prismaMock: any = {
+      manufacturing_plants: { findFirst: jest.fn().mockResolvedValue(null) },
       production_orders: { findFirst: jest.fn().mockResolvedValue(orderRow) },
       recipes: { findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn(async (cb: any) => cb(tx)),
@@ -2199,6 +2304,7 @@ describe('ProductionOrdersService — recipe-less completion & production_recipe
       },
     };
     const prismaMock: any = {
+      manufacturing_plants: { findFirst: jest.fn().mockResolvedValue(null) },
       production_orders: { findFirst: jest.fn().mockResolvedValue(orderRow) },
       recipes: {
         findMany: jest.fn().mockResolvedValue([

@@ -33,6 +33,9 @@ function parseId(raw: string | null | undefined): number | null {
   return Number.isInteger(id) && id > 0 ? id : null;
 }
 
+/** Plant id of a `?plant_id=`; anything else (`all`, text) is no plant. */
+export const plantIdFromQuery = (raw: string | null | undefined): number | null => parseId(raw);
+
 /** `?plant_id=` (and stored session) value of «Todas las plantas». */
 export const ALL_PLANTS = 'all';
 
@@ -114,4 +117,25 @@ export function orderPlantIdToSend(
   if (selected == null) return undefined;
   if (editing && selected === original) return undefined;
   return selected;
+}
+
+/** `choose` = ask for the plant first; otherwise what the list is filtered by. */
+export type OrdersEntry = 'choose' | { plant: SessionPlantSelection };
+
+/**
+ * QUI-1532 — entering «Órdenes de producción». With several active plants the
+ * plant is chosen first, like the KDS station: the one of the link (coming back
+ * from an order), else the one of today's open session. With one or none the
+ * list opens directly, unfiltered.
+ */
+export function resolveOrdersEntry(
+  plants: readonly { id: number }[],
+  fromQuery: string | null | undefined,
+  sessionPlantId: number | null,
+): OrdersEntry {
+  if (plants.length <= 1) return { plant: null };
+  if (fromQuery === ALL_PLANTS) return { plant: ALL_PLANTS };
+  const known = (id: number | null) => (id != null && plants.some((p) => p.id === id) ? id : null);
+  const plant = known(parseId(fromQuery)) ?? known(sessionPlantId);
+  return plant == null ? 'choose' : { plant };
 }

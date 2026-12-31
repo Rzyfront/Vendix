@@ -220,7 +220,7 @@ describe('T99 · el menú de todas las tiendas sigue el nuevo orden por defecto'
       const menu = await menuOf(PEOPLE.dueño, EVERY_INDUSTRY, undefined, apps);
       expect(menu.map((item) => item.label)).toEqual([
         'Panel Principal', 'Punto de Venta', 'Órdenes', 'Productos', 'Clientes', 'Inventario', 'Despacho', 'Finanzas',
-        name, 'Marketing', 'Zona Fit', 'Manufactura', 'Hotelería', 'Operaciones de Restaurante', 'Documentos',
+        name, 'Marketing', 'Zona Fit', 'Producción', 'Hotelería', 'Restaurante', 'Documentos',
         'Flujos', 'Reportes', 'Analíticas', 'Ayuda', 'Configuración',
       ]);
     }
@@ -244,6 +244,31 @@ describe('T99 · el menú de todas las tiendas sigue el nuevo orden por defecto'
   });
 });
 
+describe('QUI-1532 · «Producción» reúne Manufactura y la producción de Restaurante', () => {
+  const PRODUCTION = ['Órdenes de producción', 'Fórmulas', 'Plantas'];
+  const labels = (menu: MenuItem[], module: string) =>
+    menu.find((item) => item.label === module)?.children?.map((child) => child.label);
+
+  it('restaurante, manufactura o ambas ven el mismo módulo; las demás industrias, ninguno', async () => {
+    for (const industries of [['restaurant'], ['manufacturing'], ['restaurant', 'manufacturing']]) {
+      const menu = await menuOf(PEOPLE.dueño, industries);
+      expect(labels(menu, 'Producción')).withContext(industries.join()).toEqual(PRODUCTION);
+      expect(menu.some((item) => item.label === 'Manufactura')).toBeFalse();
+    }
+    expect(labels(await menuOf(PEOPLE.dueño, ['retail']), 'Producción')).toBeUndefined();
+  });
+
+  it('Restaurante conserva lo suyo, sin Producción', async () => {
+    const inside = labels(await menuOf(PEOPLE.dueño, ['restaurant']), 'Restaurante');
+    expect(inside).not.toContain('Producción');
+    expect(inside).toEqual(jasmine.arrayContaining(['Mesas', 'Recetas']));
+  });
+
+  it('el cocinero sigue viendo sus órdenes y no recibe pantallas que no tenía', async () => {
+    expect(labels(await menuOf(PEOPLE.cocinero, ['restaurant']), 'Producción')).toEqual(['Órdenes de producción']);
+  });
+});
+
 /**
  * Screen each person starts in, measured on develop before T99 (commit
  * 5d47bdc6d3): `usual`, and the industries where it is another one.
@@ -260,7 +285,8 @@ const TODAY: Record<keyof typeof PEOPLE, { usual: string; except: Record<string,
   'mesero sin caja': { usual: '/admin/products', except: { todas: '/admin/restaurant-ops/tables', restaurant: '/admin/restaurant-ops/tables' } },
   'recepción sin caja': { usual: '/admin/customers/all', except: { todas: '/admin/hospitality/front-desk', hospitality: '/admin/hospitality/front-desk' } },
   entrenador: { usual: '/admin/customers/all', except: { todas: '/admin/memberships/access', gym: '/admin/memberships/access' } },
-  'jefe de planta': { usual: '/admin/products', except: { todas: '/admin/manufacturing/formulas', manufacturing: '/admin/manufacturing/formulas' } },
+  // QUI-1532: «Órdenes de producción» is the first screen of «Producción».
+  'jefe de planta': { usual: '/admin/products', except: { todas: '/admin/manufacturing/orders', manufacturing: '/admin/manufacturing/orders' } },
   'mercadeo y contabilidad': { usual: '/admin/ecommerce', except: {} },
   archivo: { usual: '/admin/reports/overview', except: {} },
 };

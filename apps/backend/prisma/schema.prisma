@@ -16985,6 +16985,8 @@ model manufacturing_plants {
   id                 Int       @id @default(autoincrement())
   store_id           Int
   name               String    @db.VarChar(100)
+  /// QUI-1532: código corto de la planta (como el del KDS). NULL = sin código.
+  code               String?   @db.VarChar(20)
   input_location_id  Int?
   output_location_id Int?
   manager_user_id    Int?
@@ -17009,6 +17011,7 @@ model manufacturing_plants {
   production_outputs production_order_outputs[]
 
   @@unique([store_id, name])
+  @@unique([store_id, code])
   @@index([store_id, is_active])
 }
 

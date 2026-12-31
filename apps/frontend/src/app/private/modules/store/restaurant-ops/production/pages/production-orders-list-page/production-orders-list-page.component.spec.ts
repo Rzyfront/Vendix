@@ -69,7 +69,7 @@ describe('ProductionOrdersListPageComponent — «Producción activa» (QUI-1098
     selectPlant: jasmine.Spy;
   };
 
-  const board = ['/admin/restaurant-ops/production/active'];
+  const board = ['/admin/manufacturing/kitchen/active'];
 
   beforeEach(() => {
     navigate = jasmine.createSpy('navigate').and.resolveTo(true);

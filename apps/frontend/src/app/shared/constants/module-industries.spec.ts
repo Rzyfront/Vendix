@@ -23,6 +23,7 @@ import {
  * Literal copy of the hand-written exclusion lists as they were before
  * apps-f4 (commit a567abd9e). The derived `INDUSTRY_HIDDEN_MODULES` must hide
  * exactly the same keys per industry: in audit mode nothing new is hidden.
+ * `restaurant_ops_production` was hidden with its group until QUI-1532 moved it.
  */
 const PRE_F4_HIDDEN: Record<StoreIndustry, string[]> = {
   retail: [
@@ -35,6 +36,7 @@ const PRE_F4_HIDDEN: Record<StoreIndustry, string[]> = {
     'hospitality_reservations',
     'hospitality_rates',
     'restaurant_ops',
+    'restaurant_ops_production',
     'memberships',
     'orders_reservations',
     'orders_service_stations',
@@ -67,6 +69,7 @@ const PRE_F4_HIDDEN: Record<StoreIndustry, string[]> = {
     'hospitality_reservations',
     'hospitality_rates',
     'restaurant_ops',
+    'restaurant_ops_production',
     'memberships',
     'orders_reservations',
     'orders_service_stations',
@@ -89,6 +92,7 @@ const PRE_F4_HIDDEN: Record<StoreIndustry, string[]> = {
     'hospitality_reservations',
     'hospitality_rates',
     'restaurant_ops',
+    'restaurant_ops_production',
     'memberships',
     'orders_contracts',
     'dispatch',
@@ -109,6 +113,7 @@ const PRE_F4_HIDDEN: Record<StoreIndustry, string[]> = {
     'hospitality_reservations',
     'hospitality_rates',
     'restaurant_ops',
+    'restaurant_ops_production',
     'orders_reservations',
     'orders_service_stations',
     'orders_contracts',
@@ -126,6 +131,7 @@ const PRE_F4_HIDDEN: Record<StoreIndustry, string[]> = {
     'manufacturing_orders',
     'manufacturing_settings',
     'restaurant_ops',
+    'restaurant_ops_production',
     'memberships',
     'orders_reservations',
     'orders_service_stations',
@@ -147,6 +153,7 @@ const PRE_F4_HIDDEN: Record<StoreIndustry, string[]> = {
     'manufacturing_orders',
     'manufacturing_settings',
     'restaurant_ops',
+    'restaurant_ops_production',
     'memberships',
     'orders_reservations',
     'orders_contracts',
@@ -169,6 +176,7 @@ const PRE_F4_HIDDEN: Record<StoreIndustry, string[]> = {
     'hospitality_reservations',
     'hospitality_rates',
     'restaurant_ops',
+    'restaurant_ops_production',
     'memberships',
     'orders_reservations',
     'orders_service_stations',

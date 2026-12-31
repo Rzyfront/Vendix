@@ -143,6 +143,8 @@ export interface ProductionOrder {
   product?: ProductionOrderProduct;
   /** S19: sold variant this order makes (null for base products and manual orders). */
   product_variant?: { id: number; name: string } | null;
+  /** QUI-1532: detail only; plant that makes it (without one, the default plant). */
+  plant?: { id: number; name: string } | null;
   /** S21: detail only; true when "Volver a iniciar" applies (cancelled order, active sale, live line). */
   can_restart?: boolean;
   recipe?: ProductionOrderRecipe;
@@ -175,6 +177,8 @@ export interface CreateProductionOrderDto {
   recipe_id: number;
   planned_qty: number;
   notes?: string;
+  /** Plant that makes it (none: the default plant). */
+  plant_id?: number;
 }
 
 export interface UpdateProductionOrderDto {

@@ -154,10 +154,10 @@ export class ManufacturingOrdersService {
     return (payload) => payload.plant_id != null && canAccessPlant(access, payload.plant_id);
   }
 
-  /** Solo órdenes de manufactura (tienen consecutivo); las del restaurante no. */
+  /** Solo órdenes de planta: las de cocina también tienen consecutivo (QUI-1532). */
   private async loadOrder(id: number) {
     const order = await this.prisma.production_orders.findFirst({
-      where: { id, order_number: { not: null } },
+      where: { id, order_number: { not: null }, AND: [productionSiteWhere('plant')] },
       include: ORDER_INCLUDE,
     });
     if (!order) {

@@ -169,6 +169,21 @@ describe('ProductionSaleLinkService (QUI-995)', () => {
       expect(created().plant_id).toBe(8);
     });
 
+    it('QUI-1532: a kitchen product with its own active plant is made there; inactive → no plant', async () => {
+      const own = () =>
+        setup(sale([line({ production_site: 'kitchen', production_plant_id: 8 })], {
+          stores: { industries: ['restaurant'] },
+        }));
+      own();
+      tx.manufacturing_plants.findFirst.mockResolvedValue({ id: 8 });
+      await service.ensureForOrder(77);
+      expect(created()).toMatchObject({ production_site: 'kitchen', plant_id: 8 });
+      own();
+      tx.manufacturing_plants.findFirst.mockResolvedValue(null);
+      await service.ensureForOrder(77);
+      expect(created().plant_id).toBeNull();
+    });
+
     it('product plant no longer active: falls back to the main plant', async () => {
       setup(sale([line({ production_site: 'plant', production_plant_id: 8 })], {
         stores: { industries: ['manufacturing'] },

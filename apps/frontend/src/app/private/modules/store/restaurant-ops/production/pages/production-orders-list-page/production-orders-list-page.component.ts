@@ -442,7 +442,7 @@ export class ProductionOrdersListPageComponent implements OnInit {
         this.createOrder();
         break;
       case 'day':
-        this.router.navigate(['/admin/restaurant-ops/production/day']);
+        this.router.navigate(['/admin/manufacturing/kitchen/day']);
         break;
       case 'active':
         void this.openActiveProduction();
@@ -533,11 +533,11 @@ export class ProductionOrdersListPageComponent implements OnInit {
   }
 
   private goToActiveBoard(): void {
-    void this.router.navigate(['/admin/restaurant-ops/production/active']);
+    void this.router.navigate(['/admin/manufacturing/kitchen/active']);
   }
 
   onRowClick(order: ProductionOrder): void {
-    this.router.navigate(['/admin/restaurant-ops/production/orders', order.id]);
+    this.router.navigate(['/admin/manufacturing/kitchen/orders', order.id]);
   }
 
   /** "Venta #123" for orders born from a sale, "Manual" otherwise. */
@@ -547,7 +547,7 @@ export class ProductionOrdersListPageComponent implements OnInit {
   }
 
   createOrder(): void {
-    this.router.navigate(['/admin/restaurant-ops/production/new']);
+    this.router.navigate(['/admin/manufacturing/kitchen/new']);
   }
 
   private async startOrder(order: ProductionOrder): Promise<void> {

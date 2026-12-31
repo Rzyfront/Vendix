@@ -1,8 +1,8 @@
 <div class="w-full overflow-x-hidden">
   <app-sticky-header
-    title="Planta"
-    subtitle="Plantas, bodegas, método de costeo y manejo de lotes de la producción"
-    icon="settings"
+    title="Plantas"
+    subtitle="Dónde se produce"
+    icon="factory"
     variant="glass"
     [actions]="headerActions()"
     (actionClicked)="onHeaderAction($event)"
@@ -30,37 +30,46 @@
         </div>
       } @else if (plants().length === 0) {
         <p class="text-sm text-text-secondary">
-          Aún no hay plantas: las órdenes usan las bodegas por defecto.
+          {{
+            showOrderDefaults()
+              ? 'Aún no hay plantas: las órdenes usan las bodegas por defecto.'
+              : 'Aún no hay plantas: cada producto usa su propia bodega por defecto.'
+          }}
         </p>
       } @else {
-        <ul class="divide-y divide-border">
+        <ul class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           @for (plant of plants(); track plant.id) {
-            <li class="flex flex-col gap-2 py-3 md:flex-row md:items-center md:justify-between">
-              <div class="min-w-0">
-                <div class="flex flex-wrap items-center gap-2">
+            <li
+              class="flex min-w-0 flex-col gap-3 rounded-lg border border-border bg-surface p-4"
+              [attr.data-testid]="'plant-' + plant.id"
+            >
+              <div class="min-w-0 space-y-1">
+                <div class="flex flex-wrap items-baseline gap-x-2">
                   <span class="font-semibold text-text-primary">{{ plant.name }}</span>
-                  @if (plant.is_default) {
-                    <app-badge variant="primary" size="sm">Por defecto</app-badge>
-                  }
-                  @if (!plant.is_active) {
-                    <app-badge variant="neutral" size="sm">Inactiva</app-badge>
+                  @if (plant.code) {
+                    <span class="text-xs text-text-secondary">{{ plant.code }}</span>
                   }
                 </div>
+                <p class="text-xs text-text-secondary">
+                  {{ plantCountsLabel(plant.product_count ?? 0, plant.user_count ?? 0) }}
+                </p>
                 <p class="text-xs text-text-secondary">
                   Insumos: {{ plant.input_location?.name ?? 'Sin bodega' }} · Terminado:
                   {{ plant.output_location?.name ?? 'Sin bodega' }}
                 </p>
-                <p class="text-xs text-text-secondary">
-                  Responsable: {{ managerName(plant.manager) ?? 'Sin responsable' }}
-                </p>
-                <p class="text-xs text-text-secondary">
-                  {{ productCountLabel(plant.product_count ?? 0) }}
-                </p>
-                <p class="text-xs text-text-secondary">
-                  {{ userCountLabel(plant.user_count ?? 0) }}
-                </p>
+                @if (managerName(plant.manager); as manager) {
+                  <p class="text-xs text-text-secondary">Responsable: {{ manager }}</p>
+                }
               </div>
               <div class="flex flex-wrap gap-2">
+                <app-badge [variant]="plant.is_active ? 'success' : 'neutral'" size="sm">
+                  {{ plant.is_active ? 'Activa' : 'Inactiva' }}
+                </app-badge>
+                @if (plant.is_default) {
+                  <app-badge variant="primary" size="sm">Por defecto</app-badge>
+                }
+              </div>
+              <div class="mt-auto flex flex-wrap gap-2">
                 @if (plant.is_active && !plant.is_default) {
                   <app-button
                     variant="outline"
@@ -94,6 +103,7 @@
       </div>
     </app-settings-group>
 
+    @if (showOrderDefaults()) {
     <form [formGroup]="form" class="flex flex-col gap-4">
       <app-settings-group label="Bodegas por defecto">
         <app-setting-row
@@ -160,12 +170,14 @@
         </app-setting-row>
       </app-settings-group>
     </form>
+    }
   </div>
 
   <app-plant-form-modal
     [(isOpen)]="plantModalOpen"
     [plant]="editingPlant()"
     [locationOptions]="locationOptions()"
+    [plants]="plants()"
     (saved)="loadPlants()"
   />
 </div>

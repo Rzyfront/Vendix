@@ -126,8 +126,10 @@ describe('module-industries — parity and map invariants', () => {
       expect(industryAllowsKey(key, ['retail'])).toBe(false);
       expect(industryAllowsKey(key, ['manufacturing'])).toBe(false);
     }
-    // The sidebar group "Operaciones de Restaurante" hides in audit mode too.
+    // The sidebar group "Restaurante" hides in audit mode too.
     expect(MODULE_INDUSTRIES.restaurant_ops).toEqual(['restaurant']);
     expect(LEGACY_INDUSTRY_GATED_KEYS).toContain('restaurant_ops');
+    // QUI-1532: «Producción» of the kitchen no longer lives in that group.
+    expect(LEGACY_INDUSTRY_GATED_KEYS).toContain('restaurant_ops_production');
   });
 });

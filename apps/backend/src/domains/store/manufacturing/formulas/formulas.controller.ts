@@ -31,7 +31,7 @@ import { IndustryModule } from '../../../../common/decorators/industry-module.de
  */
 @Controller('store/manufacturing/formulas')
 @UseGuards(PermissionsGuard, IndustryModuleGuard)
-@IndustryModule('manufacturing_formulas')
+@IndustryModule('manufacturing_formulas', 'restaurant_ops_production')
 export class FormulasController {
   constructor(
     private readonly formulasService: FormulasService,

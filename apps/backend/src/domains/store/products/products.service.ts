@@ -1145,7 +1145,9 @@ export class ProductsService {
   /**
    * Dónde se produce (kitchen / plant). Solo trabaja si el payload toca
    * `production_site`, `production_plant_id` o `is_batch_produced`:
-   * - fuera de `plant` la planta concreta se limpia;
+   * - al cambiar a otro sitio que no es `plant` la planta concreta se limpia;
+   *   si el sitio no cambia y no se envía planta, se conserva la que le dio
+   *   Producción › Plantas (QUI-1532);
    * - una planta concreta debe ser de la tienda;
    * - en tienda restaurante + manufactura un producto por lote debe decirlo
    *   (`PRODUCTION_SITE_REQUIRED`). Una edición que no toca esos campos (precio,
@@ -1179,7 +1181,10 @@ export class ProductsService {
         ? dto.production_site
         : (existing?.production_site ?? null);
     if (site !== 'plant') {
-      if (dto.production_site !== undefined || dto.production_plant_id != null) {
+      const siteChanges =
+        dto.production_site !== undefined &&
+        (!existing || dto.production_site !== (existing.production_site ?? null));
+      if (siteChanges || dto.production_plant_id != null) {
         out.production_plant_id = null;
       }
     } else if (out.production_plant_id != null) {

@@ -1765,6 +1765,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   MFG_PLANT_ACCESS_DENIED: 'No tienes acceso a esta planta. Pide que te asignen a ella.',
   MFG_PLANT_USERS_FORBIDDEN:
     'Solo el dueño o un administrador pueden asignar personas a una planta.',
+  MFG_PLANT_CODE_DUPLICATE: 'Ya hay una planta con ese código. Escribe otro.',
+  MFG_PLANT_INVALID_PRODUCT:
+    'Una planta solo puede producir productos por lote o con fórmula activa. Revisa la lista de «Qué produce».',
   MFG_PLANT_INVALID_USER:
     'Solo puedes dar acceso a la planta a personas activas del equipo de la tienda.',
 

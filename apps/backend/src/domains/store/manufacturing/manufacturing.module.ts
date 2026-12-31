@@ -9,6 +9,7 @@ import { FormulasController } from './formulas/formulas.controller';
 import { FormulasService } from './formulas/formulas.service';
 import { ManufacturingOrdersController } from './orders/manufacturing-orders.controller';
 import { ManufacturingOrdersService } from './orders/manufacturing-orders.service';
+import { ProductionOrdersListService } from './orders/production-orders-list.service';
 import { OrderSequenceService } from './orders/order-sequence.service';
 import { ManufacturingBatchDocumentService } from './orders/batch-document/manufacturing-batch-document.service';
 import { ManufacturingPlantsController } from './plants/manufacturing-plants.controller';
@@ -47,6 +48,7 @@ import { StoreModuleGateService } from '../../../common/access/store-module-gate
   providers: [
     FormulasService,
     ManufacturingOrdersService,
+    ProductionOrdersListService,
     ManufacturingBatchDocumentService,
     ManufacturingSettingsService,
     OrderSequenceService,

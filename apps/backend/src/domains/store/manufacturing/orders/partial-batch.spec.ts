@@ -47,6 +47,7 @@ describe('ProductionOrdersService.complete — allowPartialBatch', () => {
       },
     };
     prisma = {
+      manufacturing_plants: { findFirst: jest.fn().mockResolvedValue(null) },
       production_orders: { findFirst: jest.fn().mockResolvedValue(order) },
       $transaction: jest.fn(async (cb: any) =>
         cb({
