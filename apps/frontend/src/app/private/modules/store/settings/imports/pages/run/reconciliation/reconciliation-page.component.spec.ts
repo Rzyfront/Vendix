@@ -250,11 +250,14 @@ describe('Cuadre contra el sistema anterior (u6-13, §18.2, S26b)', () => {
     await paint();
     http.expectOne(`${BASE}/imports`).flush({
       data: [
-        { public_id: 'imp_a', number: 120, file_names: ['clientes.xlsx'], date: '28/12/2026', included: true },
-        { public_id: 'imp_b', number: 119, file_names: ['productos.xlsx'], date: '27/12/2026', included: false },
+        { public_id: 'imp_a', number: 120, file_names: ['clientes.xlsx'], with: [121, 122], date: '28/12/2026', included: true },
+        { public_id: 'imp_b', number: 119, file_names: ['productos.xlsx'], with: [], date: '27/12/2026', included: false },
       ],
     });
     await paint();
+    // A family is one box: its retries come and go with it.
+    expect(text(dialog())).toContain('Incluye también #121, #122');
+    expect(text(dialog())).not.toContain('100 importaciones más recientes');
     dialog().querySelector<HTMLInputElement>('[data-import="imp_b"]')!.click();
     button('Guardar', dialog()).click();
     const request = http.expectOne(`${BASE}/imports`);
@@ -296,11 +299,23 @@ describe('Cuadre contra el sistema anterior (u6-13, §18.2, S26b)', () => {
     expect(byId('write-total')).toBeNull();
     expect(byId('group')).toBeNull();
     expect(byId('archive')).toBeNull();
-    button('Resolver la que falta').click();
+    button('Ver la que falta').click();
     await paint();
     http.expectOne((req) => req.url === `${BASE}/rows`).flush({ data: [missingRow()], meta: { total: 1 } });
     await paint();
     expect(dialog().querySelector('[data-testid="fix"]')).toBeNull();
+  });
+
+  it('no ofrece resolver lo que no se puede corregir, ni dice que el negocio ya está si no cargó nada', async () => {
+    const [only] = report().imports;
+    await open(
+      report({
+        lines: [receivables({ missing_rows: 2, reasons: [{ outcome: 'existing', code: null, rows: 2, amount_text: '$50.000', text: 'Ya existe en la tienda.' }] })],
+        imports: [{ ...only, outcomes: { excluded: 2, error: 1 } }],
+      }),
+    );
+    expect(text(byId('solve'))).toBe('Ver lo que falta');
+    expect(text(root().querySelector('h1'))).toBe('Compara con tu sistema anterior');
   });
 
   it('si no se puede leer lo dice y se intenta de nuevo; apagado, la dirección no existe', async () => {

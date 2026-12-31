@@ -6,6 +6,8 @@ const rows = (n: number): string => `${importThousands(n)} ${n === 1 ? 'fila' : 
 export const IMPORT_RECONCILIATION_COPY = {
   open: 'Comparar con mi sistema anterior',
   title: 'Tu negocio ya está en Vendix',
+  /** Nothing got to Vendix: the business is not there yet. */
+  titleEmpty: 'Compara con tu sistema anterior',
   loading: 'Comparando los totales',
   errorTitle: 'No pudimos abrir el informe',
   error: 'Revisa tu conexión e intenta de nuevo.',
@@ -43,6 +45,8 @@ export const IMPORT_RECONCILIATION_COPY = {
   seeRowsFor: (label: string): string => `Ver las filas que faltan en ${label}`,
   solveOne: 'Resolver la que falta',
   solveMany: 'Resolver lo que falta',
+  seeOne: 'Ver la que falta',
+  seeMany: 'Ver lo que falta',
   rowsTitle: 'Lo que no quedó en Vendix',
   rowsFilter: 'Total que quieres revisar',
   row: (number: number, file: string, locator: string, row: number): string =>
@@ -70,6 +74,10 @@ export const IMPORT_RECONCILIATION_COPY = {
   group: 'Sumar otras importaciones',
   groupTitle: 'Importaciones de esta migración',
   groupHint: 'Marca las que también vienen de tu sistema anterior: sus totales se suman en un solo informe.',
+  groupWith: (numbers: readonly number[]): string => `Incluye también ${numbers.map((n) => `#${n}`).join(', ')}`,
+  /** The list brings the last hundred. */
+  groupLimit: 100,
+  groupMore: 'Aquí salen las 100 importaciones más recientes.',
   groupEmpty: 'No hay otras importaciones para sumar.',
   groupError: 'No pudimos guardar los cambios; intenta de nuevo',
 } as const;

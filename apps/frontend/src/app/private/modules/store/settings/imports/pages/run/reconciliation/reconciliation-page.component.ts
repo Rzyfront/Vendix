@@ -48,6 +48,9 @@ const BADGES: Readonly<Record<ReconciliationStatus, { variant: BadgeVariant; ico
   no_data: { variant: 'neutral', icon: 'info' },
 };
 
+/** Results of a row that is in Vendix. */
+const IN_VENDIX: readonly ImportRowOutcome[] = ['created', 'updated', 'unchanged', 'existing'];
+
 /**
  * «Tu negocio ya está en Vendix» (ODD §18.2, S26b; u6-13): each total of the
  * previous system next to the one of Vendix, what is missing and why. Nothing
@@ -82,12 +85,12 @@ const BADGES: Readonly<Record<ReconciliationStatus, { variant: BadgeVariant; ico
         <div class="flex min-w-0 flex-col gap-3 md:gap-4 xl:col-span-3">
           <section class="overflow-hidden rounded-2xl border border-border bg-surface">
             <div class="flex flex-col gap-1 p-4 md:px-6 md:pb-4 md:pt-6">
-              <h1 tabindex="-1" class="text-xl font-bold tracking-tight text-text-primary focus:outline-none md:text-2xl">{{ copy.title }}</h1>
+              <h1 tabindex="-1" class="text-xl font-bold tracking-tight text-text-primary focus:outline-none md:text-2xl">{{ title() }}</h1>
               <p class="text-sm text-text-secondary" data-testid="subtitle">{{ shown.lines.length > 0 ? shown.subtitle : copy.empty }}</p>
             </div>
 
             @if (shown.lines.length > 0) {
-              <div role="table" [attr.aria-label]="copy.title">
+              <div role="table" [attr.aria-label]="title()">
                 <div
                   role="row"
                   class="hidden bg-text-secondary/5 px-6 py-2.5 text-xs font-semibold text-text-secondary md:grid md:grid-cols-12 md:gap-3"
@@ -316,8 +319,15 @@ export class ReconciliationPageComponent {
   readonly pending = computed(() => (this.report()?.lines ?? []).filter((line) => this.missing(line)));
   readonly solveText = computed(() => {
     const lines = this.pending();
-    return lines.length === 1 && lines[0].missing_rows === 1 ? this.copy.solveOne : this.copy.solveMany;
+    const one = lines.length === 1 && lines[0].missing_rows === 1;
+    // Only a row that failed can be corrected, and only by who made the import.
+    const solves = !!this.report()?.can_edit && lines.some((line) => line.reasons.some((reason) => reason.outcome === 'error'));
+    if (solves) return one ? this.copy.solveOne : this.copy.solveMany;
+    return one ? this.copy.seeOne : this.copy.seeMany;
   });
+  readonly title = computed(() =>
+    this.report()?.imports.some(({ outcomes }) => IN_VENDIX.some((outcome) => (outcomes[outcome] ?? 0) > 0)) ? this.copy.title : this.copy.titleEmpty,
+  );
   /** First total that only the person can say. */
   readonly unwritten = computed(() => {
     const report = this.report();

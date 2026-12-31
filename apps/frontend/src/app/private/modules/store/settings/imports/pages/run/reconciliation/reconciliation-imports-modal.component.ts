@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, effect, inject, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, output, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { ButtonComponent } from '../../../../../../../../shared/components/button/button.component';
@@ -36,11 +36,17 @@ import { IMPORT_RECONCILIATION_COPY } from './reconciliation.copy';
                   <span class="min-w-0">
                     <span class="block font-semibold text-text-primary">{{ copy.importName(candidate.number) }} · {{ candidate.date }}</span>
                     <span class="block break-words text-text-secondary">{{ candidate.file_names.join(', ') }}</span>
+                    @if (candidate.with.length > 0) {
+                      <span class="block break-words text-xs text-text-secondary">{{ copy.groupWith(candidate.with) }}</span>
+                    }
                   </span>
                 </label>
               </li>
             }
           </ul>
+          @if (cut()) {
+            <p class="text-xs text-text-secondary">{{ copy.groupMore }}</p>
+          }
         } @else if (!problem()) {
           <app-spinner [center]="true" />
         }
@@ -67,6 +73,8 @@ export class ReconciliationImportsModalComponent {
   readonly candidates = signal<readonly ReconciliationCandidate[] | null>(null);
   readonly chosen = signal<ReadonlySet<string>>(new Set());
   readonly problem = signal('');
+  /** There may be older ones that are not here. */
+  readonly cut = computed(() => (this.candidates() ?? []).reduce((n, { with: kin }) => n + 1 + kin.length, 0) >= this.copy.groupLimit);
   readonly busy = signal(false);
 
   constructor() {

@@ -75,6 +75,8 @@ export interface ReconciliationCandidate {
   public_id: string;
   number: number;
   file_names: string[];
+  /** Numbers of its retries and of the other parts of its file: they come and go with it. */
+  with: number[];
   /** Already in the format of the store. */
   date: string;
   included: boolean;
