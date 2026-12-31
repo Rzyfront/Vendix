@@ -65,6 +65,11 @@ Gate: toca inventario y cobro, así que la revisión debe dar ≥90 sin BLOCKER 
 - **D2 (11):** enlace «Gestionar» junto a los nombres en la ventana de despacho, visible solo con permiso de ajustes. Abre la misma lista de S8.
 - **D3 (11):** PR a develop y unión con revisión ≥90 sin BLOCKER ni MAJOR y CI verde. Nada a main.
 - **D4 (supuesto, avisado a Rafael):** en cocina física el tiquete al despachar queda encendido de entrada. El de la venta se conserva solo donde hoy está encendido, para no quitarle nada a nadie. Las demás tiendas conservan lo que tienen.
+- **D5 · Remisión en borrador (Rafael, 30-dic, 23:17, textual).** Los platos se entregan y el tiquete sale al CONFIRMAR la remisión, nunca al guardarla en borrador.
+  - Crear o guardar un borrador no entrega platos, no imprime y no cambia cocina. Anularlo no deja nada que devolver.
+  - Confirmar entrega los platos según el ajuste y el modo de cocina, con las mismas reglas (pantalla: solo listos, y si falta uno, bloquea y lo nombra; física: todos; ajuste apagado: como hoy), todo o nada. Cubre todas las formas de confirmar: el detalle de la remisión, el listado, en lote y la creación ya confirmada.
+  - El tiquete sale una vez, con el domiciliario o conductor y las cantidades de ESA remisión. Revisa que la orden no quede en un estado que diga enviada con platos aún en cocina; si el flujo actual marca la orden enviada al crear el borrador, traza la consecuencia y resuélvela de la forma menos invasiva, explicándola en el reporte.
+- **D6 · Unir domiciliarios (Rafael, 30-dic, 23:17, textual).** «Unir» pide confirmación antes de actuar, con el diálogo de confirmación que ya usa el repo y un texto corto que diga cuál nombre queda.
 
 ## Registro
 
@@ -74,5 +79,8 @@ Gate: toca inventario y cobro, así que la revisión debe dar ≥90 sin BLOCKER 
 - **T3 y T6, ajustes y gestión:** `a1d95dafa5`.
 - **Decisión de implementación:** en envíos manda `dispatch.ticket_print`. Formatos de impresión muestra lo que rige y enlaza al ajuste. Sin elección, la venta sigue como estaba.
 - **Decisión de implementación:** el POS reserva el tiquete y la confirmación lo libera al terminar el ticket o la factura. Si nadie lo libera, sale solo a los 60 s.
-- **Revisión 1, tiquete al despachar:** pide el documento `<orden>:note:<remisión>`, así dice el domiciliario y las cantidades de esa remisión, también en borrador. Con la orden sola sigue saliendo el último despacho confirmado.
+- **Revisión 1, tiquete al despachar:** pide el documento `<orden>:note:<remisión>`, así dice el domiciliario y las cantidades de esa remisión. Con la orden sola sigue saliendo el último despacho confirmado.
 - **Revisión 1, finalizar:** omite el tiquete solo si el de ese despacho ya salió en el equipo. «Enviar a despacho» no imprime, así que ahí sale al finalizar, como antes.
+- **D5, borrador:** guardar en borrador solo guarda. Al confirmar (detalle, listado, lote, planilla o creación ya confirmada) se entregan los platos y se confirma la remisión en una sola transacción; después sale el tiquete.
+- **D5, estado de la orden:** antes la pantalla marcaba la orden enviada aunque la remisión quedara en borrador. Ahora sigue como estaba y pasa a enviada al confirmar, si ya no queda nada por despachar.
+- **D6, unir:** pide confirmación: «Juan P» se une a «Juan». Queda «Juan».
