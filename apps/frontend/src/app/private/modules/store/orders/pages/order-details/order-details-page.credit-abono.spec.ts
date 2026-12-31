@@ -78,6 +78,10 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     approved.verifyOnlineAbono(8);
     expect(approved.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5');
 
+    const cancelled = page(of({ state: 'cancelled' }));
+    cancelled.verifyOnlineAbono(8);
+    expect(cancelled.saleTicket.afterCharge).not.toHaveBeenCalled();
+
     const discarded = page(of({ state: 'failed' }));
     await discarded.discardOnlineAbono({ id: 8, amount: 50000 });
     expect(discarded.saleTicket.afterCharge).not.toHaveBeenCalled();
@@ -111,6 +115,23 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     self.confirmPayment();
     await new Promise((resolve) => setTimeout(resolve));
     expect(self.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5', { dispatch: false });
+    expect(calls).toEqual(['ticket', 'despacho']);
+
+    // Otra caja ya lo había confirmado: sin ticket repetido, el despacho sigue igual.
+    calls.length = 0;
+    self.ordersService.flowConfirmPayment = () => of({ payment_confirmation_applied: false });
+    self.confirmPayment();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(calls).toEqual(['despacho']);
+
+    // Tras un error aquí, el pago pudo quedar registrado sin su ticket.
+    calls.length = 0;
+    self.ordersService.flowConfirmPayment = () => throwError(() => new Error('red'));
+    self.confirmPayment();
+    await new Promise((resolve) => setTimeout(resolve));
+    self.ordersService.flowConfirmPayment = () => of({ payment_confirmation_applied: false });
+    self.confirmPayment();
+    await new Promise((resolve) => setTimeout(resolve));
     expect(calls).toEqual(['ticket', 'despacho']);
   });
 

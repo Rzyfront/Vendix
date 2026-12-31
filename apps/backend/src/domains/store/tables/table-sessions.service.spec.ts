@@ -843,7 +843,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
         expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
 
         Object.assign(busy.orders, { updated_at: new Date(Date.now() - 61_000) });
-        expect(await confirm()).toEqual({ state: 'succeeded', payment_id: paymentId });
+        expect(await confirm()).toEqual({ state: 'succeeded', payment_id: paymentId, order_id: orderId });
       });
 
       it('bloquea la orden antes de leer el pago y guarda lo que ese pago reconoció', async () => {
@@ -889,7 +889,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       });
 
       await expect(service.confirmPayment(sessionId, paymentId)).resolves.toEqual({
-        state: 'succeeded', payment_id: paymentId,
+        state: 'succeeded', payment_id: paymentId, order_id: orderId,
       });
 
       // QUI-1284 — cobra quien confirma el pago del comensal.
@@ -936,8 +936,8 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       ]);
 
       expect(results).toEqual([
-        { state: 'succeeded', payment_id: paymentId },
-        { state: 'succeeded', payment_id: paymentId },
+        { state: 'succeeded', payment_id: paymentId, order_id: orderId },
+        { state: 'succeeded', payment_id: paymentId, order_id: orderId, payment_confirmation_applied: false },
       ]);
       expect(prismaMock.payments.updateMany).toHaveBeenCalledWith({
         where: { id: paymentId, state: 'pending' },
@@ -985,7 +985,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       });
 
       await expect(service.confirmPayment(sessionId, paymentId)).resolves.toEqual({
-        state: 'succeeded', payment_id: paymentId,
+        state: 'succeeded', payment_id: paymentId, order_id: orderId,
       });
 
       expect(orderFlowService.settlePaidTableOrder).toHaveBeenCalledWith(orderId, USER_ID);
@@ -1011,7 +1011,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       jest.spyOn((service as any).logger, 'error').mockImplementation(() => undefined);
 
       await expect(service.confirmPayment(sessionId, paymentId)).resolves.toEqual({
-        state: 'succeeded', payment_id: paymentId, effects_pending: true,
+        state: 'succeeded', payment_id: paymentId, order_id: orderId, effects_pending: true,
       });
       expect(prismaMock.payments.updateMany).toHaveBeenCalledTimes(1);
       // The sweep can settle it unattended (B07 marker, kind table_settlement).
@@ -1023,7 +1023,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       });
 
       await expect(service.confirmPayment(sessionId, paymentId)).resolves.toEqual({
-        state: 'succeeded', payment_id: paymentId,
+        state: 'succeeded', payment_id: paymentId, order_id: orderId, payment_confirmation_applied: false,
       });
       expect(orderFlowService.settlePaidTableOrder).toHaveBeenCalledTimes(2);
       // The retry never charges again: no second CAS, movement or balance bump.
@@ -1036,7 +1036,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       prismaMock.payments.updateMany.mockResolvedValueOnce({ count: 0 });
 
       await expect(service.confirmPayment(sessionId, paymentId)).resolves.toEqual({
-        state: 'succeeded', payment_id: paymentId,
+        state: 'succeeded', payment_id: paymentId, order_id: orderId, payment_confirmation_applied: false,
       });
 
       expect(orderFlowService.settlePaidTableOrder).not.toHaveBeenCalled();
@@ -1170,7 +1170,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect(first).toBeInstanceOf(VendixHttpException);
       expect(first.errorCode).toBe('POS_TABLE_SESSION_PROJECTION_FAILED_001');
       await expect(service.confirmPayment(sessionId, paymentId)).resolves.toEqual({
-        state: 'succeeded', payment_id: paymentId,
+        state: 'succeeded', payment_id: paymentId, order_id: orderId, payment_confirmation_applied: false,
       });
 
       expect(prismaMock.payments.updateMany).toHaveBeenCalledTimes(1);

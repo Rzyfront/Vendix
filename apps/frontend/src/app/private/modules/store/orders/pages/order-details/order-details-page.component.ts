@@ -4952,10 +4952,12 @@ export class OrderDetailsPageComponent {
       });
   }
 
+  /** Falló «Confirmar pago» en esta pantalla: el reintento sí pide el ticket. */
+  private confirmPaymentFailed = false;
+
   /** El abono en línea ya se resolvió: pide el ticket aunque se salga de la orden. */
   private printAbonoTicket(orderId: string | null, status: OnlineAbonoStatus): void {
-    // Un descarte devuelve `failed`; `afterCharge` solo imprime si quedó pagada.
-    if (['pending', 'authorized', 'failed'].includes(status.state)) return;
+    if (status.state !== 'succeeded' && status.state !== 'captured') return;
     void this.saleTicket.afterCharge(orderId);
   }
 
@@ -5970,7 +5972,7 @@ export class OrderDetailsPageComponent {
         this.ordersService
           .flowConfirmPayment(id)
           .pipe(
-            tap(() => {
+            tap((confirmed) => {
               const order = this.order();
               // QUI-731 (D.2): auto-imprimir tiquete de despacho tras confirmar
               // el pago. Se desacopla de `isProcessingAction` para no congelar
@@ -5978,7 +5980,15 @@ export class OrderDetailsPageComponent {
               // cola FIFO de `DispatchTicketPrintService` serializa y el toast
               // de éxito/error informa al operador del resultado de cada una.
               // El ticket de venta sale primero; el de despacho, detrás.
-              void this.saleTicket.afterCharge(id, { dispatch: false }).then(() => {
+              // Si otra caja ya lo había confirmado, ella imprimió el ticket; tras un
+              // error aquí, el pago pudo quedar registrado sin ticket.
+              const repeated =
+                confirmed?.payment_confirmation_applied === false && !this.confirmPaymentFailed;
+              this.confirmPaymentFailed = false;
+              const ticket = repeated
+                ? Promise.resolve()
+                : this.saleTicket.afterCharge(id, { dispatch: false });
+              void ticket.then(() => {
                 if (order) void this.autoPrintDispatchTicket(order);
               });
             }),
@@ -5992,6 +6002,7 @@ export class OrderDetailsPageComponent {
               this.loadData();
             },
             error: (err) => {
+              this.confirmPaymentFailed = true;
               this.isProcessingAction.set(false);
               this.toastService.error(
                 err.message || 'Error al confirmar el pago',
