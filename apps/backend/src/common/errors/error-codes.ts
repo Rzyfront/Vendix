@@ -8198,6 +8198,17 @@ export const ErrorCodes = {
     httpStatus: 500,
     devMessage: 'No hay procesador registrado para este tipo de carga.',
   },
+  // Papelera de reciclaje (QUI-1530).
+  TRASH_ITEM_NOT_FOUND: {
+    code: 'TRASH_ITEM_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Ese elemento ya no está en la papelera.',
+  },
+  TRASH_ITEM_IN_USE: {
+    code: 'TRASH_ITEM_IN_USE',
+    httpStatus: 409,
+    devMessage: 'No se puede eliminar porque otros registros lo están usando.',
+  },
   // Importador universal: run, análisis y cancelación (odd/tasks/importador-universal.md T0.5).
   IMPORT_RUN_NOT_FOUND: {
     code: 'IMPORT_RUN_NOT_FOUND',
