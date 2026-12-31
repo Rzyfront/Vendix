@@ -84,3 +84,4 @@ Gate: toca inventario y cobro, así que la revisión debe dar ≥90 sin BLOCKER 
 - **D5, borrador:** guardar en borrador solo guarda. Al confirmar (detalle, listado, lote, planilla o creación ya confirmada) se entregan los platos y se confirma la remisión en una sola transacción; después sale el tiquete.
 - **D5, estado de la orden:** antes la pantalla marcaba la orden enviada aunque la remisión quedara en borrador. Ahora sigue como estaba y pasa a enviada al confirmar, si ya no queda nada por despachar.
 - **D6, unir:** pide confirmación: «Juan P» se une a «Juan». Queda «Juan».
+- **Verificación de D5:** un revisor independiente encontró que la vista previa de «Asignar a ruta» en lote rechazaba platos que la remisión sí entrega. Corregido: ambas usan la misma regla. También se recalcula lo despachado antes de marcar la orden enviada, y la reposición anexa no imprime tiquete.
