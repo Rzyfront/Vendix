@@ -444,7 +444,7 @@ const asNumber = (value: Prisma.Decimal | null): number | null =>
 async function readSoldLines(
   tx: LoyaltyTx,
   order_id: number,
-): Promise<{ store_id: number; lines: Array<SoldLine & { cost_price: Prisma.Decimal | null }> }> {
+): Promise<{ store_id: number; lines: Array<SoldLine & { unit_cost: Prisma.Decimal | null }> }> {
   const order = await tx.orders.findUniqueOrThrow({
     where: { id: order_id },
     select: {
@@ -474,7 +474,11 @@ async function readSoldLines(
         // Se guarda sin impuesto; el premio se anota con él.
         discount: base > 0 ? (Number(line.discount_amount ?? 0) * line_total) / base : 0,
         catalog_price: asNumber(line.catalog_final_price),
-        cost_price: line.cost_price,
+        // `cost_price` es por unidad de inventario: una caja de 6 cuesta seis veces eso.
+        unit_cost:
+          line.cost_price && line.stock_units_consumed != null && line.quantity > 0
+            ? line.cost_price.mul(line.stock_units_consumed).div(line.quantity)
+            : line.cost_price,
         cancelled_at: line.cancelled_at,
         returned: line.refund_items.reduce((sum, row) => sum + row.quantity, 0),
       };
@@ -530,5 +534,5 @@ async function rewardCost(
   const product = await rewardedProduct(tx, reward, store_id, discount_gross);
   if (!product) return null;
   const { lines } = await readSoldLines(tx, order_id);
-  return rewardedLine(lines, product)?.cost_price ?? null;
+  return rewardedLine(lines, product)?.unit_cost ?? null;
 }
