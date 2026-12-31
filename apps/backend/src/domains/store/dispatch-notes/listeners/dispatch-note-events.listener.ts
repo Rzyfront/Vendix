@@ -47,7 +47,7 @@ import {
   type ReturnedLine,
   type ReturnedPart,
 } from '../../orders/shared/returned-parts.util';
-import { partiallyDispatchedLines } from '../../inventory/shared/helpers/partially-dispatched-lines.helper';
+import { linesFreedByVoid } from '../../inventory/shared/helpers/partially-dispatched-lines.helper';
 import { runStockBatch, stockBatchOf } from '../../inventory/shared/helpers/stock-batch.helper';
 import {
   LEFT_TO_DISPATCH_LINE_SELECT,
@@ -2110,12 +2110,11 @@ export class DispatchNoteEventsListener {
 
       // Línea partida: si otra remisión entregada ya sacó unidades, la marca se
       // queda y la próxima salida descuenta solo lo que falta.
-      const still_out = await partiallyDispatchedLines(this.prisma.withoutScope(), {
+      const released = await linesFreedByVoid(this.prisma.withoutScope(), {
         order_id: dispatch_note.order_id,
         line_ids: toRelease,
         voided_note_id: dispatch_note.id,
       });
-      const released = toRelease.filter((id) => !still_out.has(id));
       if (released.length === 0) return;
 
       await this.prisma.order_items.updateMany({

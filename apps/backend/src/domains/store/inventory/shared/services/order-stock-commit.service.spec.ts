@@ -1,4 +1,4 @@
-import { partiallyDispatchedLines } from '../helpers/partially-dispatched-lines.helper';
+import { linesFreedByVoid } from '../helpers/partially-dispatched-lines.helper';
 import { OrderStockCommitService } from './order-stock-commit.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { StockLevelManager } from './stock-level-manager.service';
@@ -1688,11 +1688,11 @@ describe('línea repartida en varias remisiones', () => {
     /** Anular, como `releaseCommittedOrderItems`: lo suyo vuelve y la marca se apaga si no queda nada afuera. */
     const voidNote = async (row: ReturnType<typeof note>) => {
       const line_id = row.dispatch_note_items[0].sales_order_item_id;
-      const still_out = await partiallyDispatchedLines(tx, {
+      const freed = await linesFreedByVoid(tx, {
         order_id: 1, line_ids: [line_id], voided_note_id: row.id,
       });
       row.status = 'voided';
-      if (!still_out.has(line_id)) {
+      if (freed.includes(line_id)) {
         order.order_items.find((item) => item.id === line_id)!.inventory_committed = false;
       }
     };
@@ -1848,6 +1848,52 @@ describe('línea repartida en varias remisiones', () => {
     expect(t.out(SODA)).toEqual([4, 6, 4]);
     await t.finish();
     expect(t.out(SODA)).toEqual([4, 6, 4]);
+  });
+
+  it('cerrar, anular la parcial y luego reembolsar 6: remitir las 4 que quedan las descuenta', async () => {
+    const t = setup();
+    const first = t.note(1, 10, 4);
+    await t.deliver(first);
+    await t.finish();
+    await t.voidNote(first);
+    expect(t.order.order_items[0].inventory_committed).toBe(true); // Por las 6 del cierre.
+    t.refund(6);
+    const second = t.note(2, 10, 4);
+    await t.deliver(second);
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+    await t.deliver(second);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+  });
+
+  it('lo mismo, pero se finaliza sin otra remisión: el cierre descuenta solo las 4', async () => {
+    const t = setup();
+    const first = t.note(1, 10, 4);
+    await t.deliver(first);
+    await t.finish();
+    await t.voidNote(first);
+    t.refund(6);
+    await t.finish();
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+  });
+
+  it('anular una remisión que no movió nada deja la marca de lo que salió al cobrar', async () => {
+    const t = setup({ inventory_committed: true });
+    t.exits.push(t.exitOf(10, 'POS Sale', SODA, -10));
+    const first = t.note(1, 10, 6);
+    await t.deliver(first);
+    await t.voidNote(first);
+    expect(t.order.order_items[0].inventory_committed).toBe(true);
+    await t.deliver(t.note(2, 10, 6));
+    expect(t.out(SODA)).toEqual([10]);
+  });
+
+  it('una salida de una remisión antigua sin vínculo cuenta como completa', async () => {
+    const t = setup({ inventory_committed: true });
+    t.exits.push(t.exitOf(10, 'Despacho remisión #90', SODA, -10));
+    await t.deliver(t.note(1, 10, 4));
+    expect(t.out(SODA)).toEqual([10]);
   });
 
   it('un reembolso anterior al cierre no se resta de lo que sacó el cierre', async () => {

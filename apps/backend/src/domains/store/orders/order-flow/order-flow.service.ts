@@ -767,7 +767,7 @@ const AWAITING_DISPATCH_STATES: order_state_enum[] = ['processing', 'pending_pay
  * Lo que ya salió de la tienda. Una remisión confirmada que espera repartidor, o
  * en una planilla sin despachar, sigue en la tienda: la pone al día su salida.
  */
-const SENT_NOTE_WHERE: Prisma.dispatch_notesWhereInput = {
+export const SENT_NOTE_WHERE: Prisma.dispatch_notesWhereInput = {
   OR: [
     { status: { in: ['delivered', 'invoiced'] } },
     {

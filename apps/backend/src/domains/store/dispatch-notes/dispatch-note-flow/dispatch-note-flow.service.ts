@@ -3,7 +3,6 @@ import {
   isAnnexedReplacementNote,
 } from '../utils/return-replacement.util';
 import {
-  deliverDraftNoteDishesInTx,
   deliverOrderNoteDishesInTx,
 } from '../utils/deliver-dishes.util';
 import { findMissingSerialLines } from '../../dispatch-routes/utils/route-missing-serials.util';
@@ -39,7 +38,7 @@ import { SerialNumberEnforcementService } from '../../inventory/serial-numbers/s
 import { InventorySerialNumbersService } from '../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { Turns } from 'src/common/utils/turns.util';
-import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
+import { OrderFlowService, SENT_NOTE_WHERE } from '../../orders/order-flow/order-flow.service';
 import { CreditNoteBalanceService } from '../../invoicing/credit-notes/credit-note-balance.service';
 import {
   OPEN_RETURN_NOTE_WHERE,
@@ -170,16 +169,23 @@ export class DispatchNoteFlowService {
 
   /**
    * Entrega los platos de un borrador dentro de la transacción que lo confirma,
-   * sea aquí o en una planilla. Devuelve los tickets para {@link announceKitchen}.
+   * sea aquí o en una planilla. `together` son los otros borradores de la orden que
+   * se confirman a la vez: un plato repartido entre ellos sale completo. Devuelve
+   * los tickets para {@link announceKitchen}.
    */
   async deliverDraftDishesInTx(
     tx: Prisma.TransactionClient,
-    note: { id: number; order_id: number | null; store_id: number },
+    note: { id: number; order_id: number | null; store_id: number; together?: number[] },
   ): Promise<number[]> {
     const context = RequestContextService.getContext();
-    return deliverDraftNoteDishesInTx(
+    if (note.order_id == null) return [];
+    return deliverOrderNoteDishesInTx(
       tx,
-      note,
+      {
+        order_id: note.order_id,
+        store_id: note.store_id,
+        note_ids: [note.id, ...(note.together ?? [])],
+      },
       {
         organization_id: context?.organization_id ?? null,
         user_id: context?.user_id ?? null,
@@ -278,8 +284,11 @@ export class DispatchNoteFlowService {
 
   /**
    * Guardar un borrador ya no marca la orden enviada: lo hace confirmarlo, si
-   * con él sale todo lo que faltaba. Con unidades por remitir u otro borrador
-   * la orden sigue en preparación y admite otra remisión.
+   * con él sale todo lo que faltaba. Con unidades por remitir, otro borrador o una
+   * remisión que sigue en la tienda (planilla sin despachar, esperando repartidor)
+   * la orden sigue en preparación. Lo que falta lo cuenta
+   * `reconcileOrderFromDispatch`: el resumen `dispatch_fulfillment` no llega a
+   * completo si la orden tiene un ítem libre, que no cabe en una remisión.
    */
   async shipOrderSentInFull(note: {
     order_id: number | null;
@@ -287,23 +296,27 @@ export class DispatchNoteFlowService {
   }): Promise<void> {
     if (note.order_id == null || !this.orderFlowService) return;
     try {
-      // El evento lo recalcula sin que nadie lo espere, y borrar o editar un
-      // borrador no lo recalcula: aquí se decide con el valor al día.
+      // El evento lo recalcula sin que nadie lo espere: la pantalla relee la orden
+      // al volver y debe verlo al día.
       await this.dispatchFulfillment?.recomputeOrderFulfillment(note.order_id, note.store_id);
       const order = await this.prisma.orders.findFirst({
         where: {
           id: note.order_id,
           store_id: note.store_id,
           state: { in: ['processing', 'pending_payment'] },
-          dispatch_fulfillment: 'full',
         },
         select: { id: true },
       });
       if (!order) return;
-      const drafts = await this.prisma.dispatch_notes.count({
-        where: { order_id: order.id, status: 'draft', ...NOT_ANNEXED_REPLACEMENT_WHERE },
+      const in_store = await this.prisma.dispatch_notes.count({
+        where: {
+          order_id: order.id,
+          status: { in: ['draft', 'confirmed'] },
+          ...NOT_ANNEXED_REPLACEMENT_WHERE,
+          NOT: SENT_NOTE_WHERE,
+        },
       });
-      if (drafts > 0) return;
+      if (in_store > 0) return;
       await this.orderFlowService.reconcileOrderFromDispatch(order.id, note.store_id);
     } catch (error) {
       // La remisión ya quedó confirmada: su entrega vuelve a poner la orden al día.

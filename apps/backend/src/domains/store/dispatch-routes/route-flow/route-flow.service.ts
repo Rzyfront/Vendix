@@ -775,13 +775,24 @@ export class RouteFlowService {
     store_id: number,
   ): Promise<ConfirmedNotePayload[]> {
     const payloads: ConfirmedNotePayload[] = [];
-    for (const note of notes) {
-      if (note.status !== 'draft') continue;
-      const kitchen_ticket_ids = await this.dispatchNoteFlow.deliverDraftDishesInTx(tx, {
-        id: note.id,
-        order_id: note.order_id,
-        store_id,
-      });
+    const drafts = notes.filter((note) => note.status === 'draft');
+    const served_orders = new Set<number>();
+    for (const note of drafts) {
+      // Los borradores de una orden entregan sus platos a la vez: uno repartido
+      // entre dos remisiones de esta planilla sale completo.
+      let kitchen_ticket_ids: number[] = [];
+      if (note.order_id == null || !served_orders.has(note.order_id)) {
+        const together = drafts
+          .filter((other) => note.order_id != null && other.order_id === note.order_id && other.id !== note.id)
+          .map((other) => other.id);
+        kitchen_ticket_ids = await this.dispatchNoteFlow.deliverDraftDishesInTx(tx, {
+          id: note.id,
+          order_id: note.order_id,
+          store_id,
+          ...(together.length > 0 && { together }),
+        });
+        if (note.order_id != null) served_orders.add(note.order_id);
+      }
       await tx.dispatch_notes.update({
         where: { id: note.id },
         data: {

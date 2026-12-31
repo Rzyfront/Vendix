@@ -22,7 +22,9 @@ export interface PartlyOut {
  * bodega y la línea queda otra vez a medias: fuera sigue solo lo de esa salida,
  * menos lo que se reembolsó después de ella.
  *
- * `out` es lo que ya se descontó. `sent` suma además las entregadas que aún no
+ * `out` es lo que ya se descontó. Vale 0 cuando la línea sí salió pero todo volvió
+ * a la bodega (remisión anulada, cierre reembolsado): la marca quedó encendida y
+ * nada sigue afuera, así que lo próximo se descuenta entero. `sent` suma además las entregadas que aún no
  * descuentan (su evento corre aparte). `voided_note_id` es la que se está anulando:
  * no cuenta, diga lo que diga su estado.
  *
@@ -78,6 +80,7 @@ export async function partiallyDispatchedLines(
       moved_by.has(note.id) &&
       (note.id === p.voided_note_id || (note.status === 'voided' && note.delivered_at != null)),
   );
+  const undone_ids = new Set(undone.map((note) => note.id));
   const refunded = await refundedAfterExit(db, sold);
   const partial = new Map<number, PartlyOut>();
   /** Con una salida que no es de remisión: solo está a medias si no suma la línea. */
@@ -98,7 +101,11 @@ export async function partiallyDispatchedLines(
       sent += other;
       with_other_exit.push(line_id);
     }
-    if (out > 0) partial.set(line_id, { out, sent });
+    // Una salida de otra remisión (antigua, sin vínculo) no dice cuánto llevó: se
+    // toma como completa.
+    const all_back =
+      own.length > 0 && sources.every((id) => id === null || undone_ids.has(id));
+    if (out > 0 || all_back) partial.set(line_id, { out, sent });
   }
 
   const suspects = with_other_exit.filter((id) => partial.has(id));
@@ -115,6 +122,30 @@ export async function partiallyDispatchedLines(
     }
   }
   return partial;
+}
+
+/**
+ * Líneas cuya marca `inventory_committed` se apaga al anular una remisión: las que
+ * quedan sin nada afuera. Si la remisión no movió nada, su anulación tampoco repuso
+ * nada: lo que ya había salido por otro camino sigue afuera y conserva su marca.
+ */
+export async function linesFreedByVoid(
+  db: any,
+  p: { order_id: number; line_ids: number[]; voided_note_id: number },
+): Promise<number[]> {
+  const partial = await partiallyDispatchedLines(db, p);
+  const candidates = p.line_ids.filter((id) => !((partial.get(id)?.out ?? 0) > 0));
+  if (candidates.length === 0) return [];
+  const exits: Array<Pick<LineExit, 'order_item_id' | 'notes'>> =
+    await db.inventory_transactions.findMany({
+      where: { order_items: { order_id: p.order_id }, quantity_change: { lt: 0 } },
+      select: { order_item_id: true, notes: true },
+    });
+  if (exits.some((exit) => dispatchOfNote(exit.notes ?? '') === p.voided_note_id)) {
+    return candidates;
+  }
+  const with_exit = new Set(exits.map((exit) => exit.order_item_id));
+  return candidates.filter((id) => !with_exit.has(id));
 }
 
 type NoteUnits = Parameters<typeof dispatchedUnitsByLine>[0][number] & {

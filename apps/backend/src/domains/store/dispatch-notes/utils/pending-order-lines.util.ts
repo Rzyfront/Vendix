@@ -10,9 +10,16 @@ import { looksLikeAnnexedReplacement } from './return-replacement.util';
 export interface DispatchableOrderLine {
   id: number;
   quantity: unknown;
+  /** Lo reembolsado ya no se le debe al cliente. Quien use la regla debe leerlo. */
+  refunded_qty: unknown;
   /** Una línea cancelada conserva su cantidad: lo cancelado no se entrega. */
   cancelled_at?: Date | string | null;
 }
+
+/** Unidades de la línea que el cliente conserva: sin lo reembolsado. */
+export const keptUnits = (
+  line: Pick<DispatchableOrderLine, 'quantity' | 'refunded_qty'>,
+): number => Number(line.quantity ?? 0) - Number(line.refunded_qty ?? 0);
 
 /** Unidades de cada línea de la orden que ya llevan sus remisiones vigentes. */
 export function dispatchedUnitsByLine(
@@ -45,7 +52,7 @@ export function pendingOrderLines<T extends DispatchableOrderLine>(
     .filter((line) => !line.cancelled_at)
     .map((line) => ({
       ...line,
-      pending: Number(line.quantity ?? 0) - (dispatched.get(line.id) ?? 0),
+      pending: keptUnits(line) - (dispatched.get(line.id) ?? 0),
     }))
     .filter((line) => line.pending > 0);
 }
@@ -103,7 +110,7 @@ interface LeftToDispatchLine {
   product_id: number | null;
   product_variant_id: number | null;
   quantity: unknown;
-  refunded_qty?: unknown;
+  refunded_qty: unknown;
   cancelled_at?: Date | string | null;
   delivered_at?: Date | string | null;
 }
@@ -146,7 +153,7 @@ export function unitsWithoutNote<T extends LeftToDispatchLine>(
   return (lines ?? []).flatMap((line) => {
     if (line.cancelled_at || line.product_id == null) return [];
     let sent = linked.get(line.id) ?? 0;
-    const need = Number(line.quantity ?? 0) - Number(line.refunded_qty ?? 0);
+    const need = keptUnits(line);
     const key = productKey(line);
     const taken = Math.min(
       Math.max(0, need - sent),

@@ -14,6 +14,7 @@ import {
   loadDeliverDishesPolicy,
 } from '../../settings/utils/dispatch-kitchen-policy.util';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
+import { keptUnits } from './pending-order-lines.util';
 
 export interface DeliverDishesInput {
   order_id: number;
@@ -66,6 +67,7 @@ export async function deliverDishesInTx(
       id: true,
       product_name: true,
       quantity: true,
+      refunded_qty: true,
       cancelled_at: true,
       skip_kds: true,
       products: { select: { product_type: true } },
@@ -92,10 +94,10 @@ export async function deliverDishesInTx(
   const dishes = lines.filter((line) => isDeliveredByDispatch(line, policy));
   if (dishes.length === 0) return [];
   // La entrega y la salida de inventario son por línea completa: entregar 1 de
-  // 3 dejaría las otras 2 sin descontar nunca.
+  // 3 dejaría las otras 2 sin descontar nunca. Lo reembolsado ya no sale.
   const sent = await unitsAlreadySent(tx, order_id, order_item_ids);
   const split = dishes.filter(
-    (dish) => (sent.get(dish.id) ?? 0) + (input.units.get(dish.id) ?? 0) < Number(dish.quantity),
+    (dish) => (sent.get(dish.id) ?? 0) + (input.units.get(dish.id) ?? 0) < keptUnits(dish),
   );
   if (split.length > 0) {
     const names = split.map((dish) => dish.product_name).join(', ');
@@ -195,30 +197,11 @@ function unitsByLine(
 }
 
 /**
- * Entrega los platos de una remisión en borrador al CONFIRMARLA, en la misma
- * transacción y antes de cambiar su estado. Sin platos no bloquea nada. Las
- * entradas y las reposiciones anexas no llevan líneas de la orden.
- */
-export async function deliverDraftNoteDishesInTx(
-  tx: Prisma.TransactionClient,
-  note: { id: number; order_id: number | null; store_id: number },
-  actor: { organization_id: number | null; user_id: number | null },
-  history?: Pick<OrderHistoryService, 'recordMany'>,
-): Promise<number[]> {
-  const { order_id, store_id } = note;
-  if (order_id == null) return [];
-  return deliverOrderNoteDishesInTx(
-    tx,
-    { order_id, store_id, note_ids: [note.id] },
-    actor,
-    history,
-  );
-}
-
-/**
- * Lo mismo para varios borradores que salen juntos, más `units`: lo que lleva la
- * remisión que nace con ellos. Se cuentan a la vez: un plato repartido entre
- * ellos sale completo.
+ * Entrega los platos de uno o varios borradores al CONFIRMARLOS, en la misma
+ * transacción y antes de cambiar su estado, más `units`: lo que lleva la remisión
+ * que nace con ellos. Se cuentan a la vez: un plato repartido entre ellos sale
+ * completo. Sin platos no bloquea nada. Las entradas y las reposiciones anexas no
+ * llevan líneas de la orden.
  */
 export async function deliverOrderNoteDishesInTx(
   tx: Prisma.TransactionClient,

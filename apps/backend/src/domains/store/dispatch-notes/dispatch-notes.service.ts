@@ -82,6 +82,7 @@ import {
   LEFT_TO_DISPATCH_LINE_SELECT,
   LEFT_TO_DISPATCH_NOTE_SELECT,
   dispatchedUnitsByLine,
+  keptUnits,
   isEveryLineCancelled,
   pendingOrderLines,
   unitsWithoutNote,
@@ -2480,7 +2481,7 @@ export class DispatchNotesService {
     //  - EXPLICIT: `dto.items` provided → dispatch exactly those lines (unchanged).
     //  - QUICK-ACCEPT: `dto.items` omitted/empty → dispatch ALL pending units
     //    of the lines that are not cancelled (`pendingOrderLines`).
-    //    Per order line the pending = order_item.quantity − Σ dispatched_quantity
+    //    Per order line the pending = units not refunded − Σ dispatched_quantity
     //    over the NON-VOIDED remisiones matched by `sales_order_item_id` (same
     //    accounting as getByOrder() and recomputeOrderFulfillment). Lines with
     //    pending ≤ 0 are skipped. If nothing is pending (order fully dispatched)
@@ -2906,25 +2907,49 @@ export class DispatchNotesService {
     }
   }
 
-  /** Última remisión entregada de una orden a la que ya no le falta nada. */
+  /**
+   * Última remisión entregada de una orden a la que ya no le falta nada. Con todo
+   * remitido pero alguna remisión sin entregar, la mercancía sigue en la tienda:
+   * se dice cuál en vez de dar la orden por entregada.
+   */
   private async findCompletedDelivery(order_id: number) {
     const order = await this.prisma.orders.findFirst({
       where: { id: order_id },
       select: {
         state: true,
-        order_items: { select: { id: true, quantity: true, cancelled_at: true } },
+        order_items: {
+          select: { id: true, quantity: true, refunded_qty: true, cancelled_at: true },
+        },
       },
     });
     if (!order || order.state === 'cancelled' || order.state === 'refunded') return null;
     const notes = await this.prisma.dispatch_notes.findMany({
-      where: { order_id, status: { not: 'voided' }, ...NOT_ANNEXED_REPLACEMENT_WHERE },
+      where: {
+        order_id,
+        status: { not: 'voided' },
+        direction: 'outbound',
+        ...NOT_ANNEXED_REPLACEMENT_WHERE,
+      },
       include: DISPATCH_NOTE_INCLUDE,
       orderBy: { id: 'desc' },
     });
     const [last] = notes;
-    if (!last || (last.status !== 'delivered' && last.status !== 'invoiced')) return null;
+    if (!last) return null;
     if (pendingOrderLines(order.order_items, dispatchedUnitsByLine(notes)).length > 0) {
       return null;
+    }
+    const waiting = notes.filter(
+      (note) => note.status !== 'delivered' && note.status !== 'invoiced',
+    );
+    if (waiting.length > 0) {
+      const numbers = waiting.map((note) => note.dispatch_number).join(', ');
+      throw new VendixHttpException(
+        ErrorCodes.DSP_ORDER_STATE_001,
+        waiting.length === 1
+          ? `Tiene una remisión sin entregar: ${numbers}. Entrégala o anúlala.`
+          : `Tiene remisiones sin entregar: ${numbers}. Entrégalas o anúlalas.`,
+        { order_id, dispatch_note_ids: waiting.map((note) => note.id) },
+      );
     }
     // La remisión se guardó pero sus efectos (inventario, costo, estado de la
     // orden) corren después, por evento. Si la orden no avanzó pasado un rato,
@@ -2993,7 +3018,12 @@ export class DispatchNotesService {
     tx: Prisma.TransactionClient,
     order: {
       id: number;
-      order_items: ReadonlyArray<{ id: number; quantity: unknown; product_name: string }>;
+      order_items: ReadonlyArray<{
+        id: number;
+        quantity: unknown;
+        refunded_qty: unknown;
+        product_name: string;
+      }>;
     },
     items: ReadonlyArray<CreateFromOrderItemDto>,
   ): Promise<void> {
@@ -3013,14 +3043,15 @@ export class DispatchNotesService {
     );
     for (const line of order.order_items) {
       const units = requested.get(line.id);
-      const ordered = Number(line.quantity);
-      if (units === undefined || !(ordered > 0)) continue;
-      const pending = Math.max(0, ordered - (sent.get(line.id)?.units ?? 0));
+      if (units === undefined || !(Number(line.quantity) > 0)) continue;
+      const pending = Math.max(0, keptUnits(line) - (sent.get(line.id)?.units ?? 0));
       if (units <= pending) continue;
       throw new VendixHttpException(
         ErrorCodes.DSP_VALIDATE_005,
         pending === 0
-          ? `«${line.product_name}» ya está completo en otra remisión de esta orden. Revísala antes de crear otra.`
+          ? keptUnits(line) <= 0
+            ? `«${line.product_name}» ya se reembolsó completo: no hay nada que despachar.`
+            : `«${line.product_name}» ya está completo en otra remisión de esta orden. Revísala antes de crear otra.`
           : `De «${line.product_name}» solo quedan ${pending} por despachar y se pidieron ${units}. Ajusta la cantidad.`,
         { order_item_id: line.id, pending_quantity: pending, requested_quantity: units },
       );
@@ -4153,6 +4184,7 @@ export class DispatchNotesService {
         order_id,
         pooled_at: order.dispatch_pool_at.toISOString(),
         already_pooled: true,
+        confirmed_dispatch_notes: await this.pooledNotes(order_id),
       };
     }
 
@@ -4331,6 +4363,25 @@ export class DispatchNotesService {
       already_pooled: false,
       confirmed_dispatch_notes,
     };
+  }
+
+  /**
+   * Remisiones confirmadas que siguen esperando repartidor. Si la respuesta de la
+   * publicación se perdió, el reintento las devuelve y su tiquete puede salir.
+   */
+  private async pooledNotes(order_id: number): Promise<Array<{ id: number; order_id: number }>> {
+    const notes = await this.prisma.dispatch_notes.findMany({
+      where: {
+        order_id,
+        status: 'confirmed',
+        direction: 'outbound',
+        dispatch_route_stops: { none: activeStopWhere() },
+        ...NOT_ANNEXED_REPLACEMENT_WHERE,
+      },
+      select: { id: true },
+      orderBy: { id: 'asc' },
+    });
+    return notes.map(({ id }) => ({ id, order_id }));
   }
 
   async getByOrder(order_id: number) {

@@ -1,6 +1,8 @@
 import { DispatchNotesService } from './dispatch-notes.service';
 import { DispatchNotesController } from './dispatch-notes.controller';
 import { DispatchNoteFlowService } from './dispatch-note-flow/dispatch-note-flow.service';
+import { SENT_NOTE_WHERE } from '../orders/order-flow/order-flow.service';
+import { linesLeftToDispatch } from './utils/pending-order-lines.util';
 import { RequestContextService } from '@common/context/request-context.service';
 
 /**
@@ -15,6 +17,7 @@ interface Line {
   product_id: number;
   product_name: string;
   quantity: number;
+  refunded_qty: number;
   unit_price: number;
   tax_amount_item: number;
   cancelled_at: Date | null;
@@ -44,6 +47,7 @@ const line = (id: number, product_name: string, product_type = 'prepared'): Line
   product_id: 300 + id,
   product_name,
   quantity: 1,
+  refunded_qty: 0,
   unit_price: 20000,
   tax_amount_item: 0,
   cancelled_at: null,
@@ -159,7 +163,14 @@ function setup(kitchen_mode: string, statuses: Array<string | null>, chosen?: bo
           .filter((n) => !where.status?.in || where.status.in.includes(n.status))
           .filter((n) => !where.id?.in || where.id.in.includes(n.id)),
       ),
-      count: jest.fn(async ({ where }: any) => db.notes.filter((n) => n.status === where.status).length),
+      // Las que siguen en la tienda: borradores, o confirmadas en una planilla sin despachar.
+      count: jest.fn(async ({ where }: any) =>
+        db.notes.filter(
+          (n) =>
+            where.status.in.includes(n.status) &&
+            (n.status === 'draft' || n.dispatch_route_stops.some((stop: any) => stop.route.status === 'draft')),
+        ).length,
+      ),
       updateMany: jest.fn(async ({ where, data }: any) => {
         const hit = db.notes.filter((n) => n.id === where.id && n.status === where.status);
         hit.forEach((n) => Object.assign(n, data));
@@ -216,8 +227,9 @@ function setup(kitchen_mode: string, statuses: Array<string | null>, chosen?: bo
   }, couriers);
   const service = new (DispatchNotesService as any)(...deps) as DispatchNotesService;
   const orderFlow = {
+    // Como el real: con unidades por remitir la orden sigue en preparación.
     reconcileOrderFromDispatch: jest.fn(async () => {
-      db.state = 'shipped';
+      if (linesLeftToDispatch(db.lines, db.notes, 'pickup').length === 0) db.state = 'shipped';
     }),
   };
   const fulfillment = { recomputeOrderFulfillment: jest.fn() };
@@ -363,6 +375,57 @@ describe('DispatchNotesService.deliverFromOrder — despacho rápido', () => {
     await t.service.deliverFromOrder(ORDER_ID, {});
     expect(t.db().notes).toHaveLength(1);
     expect(t.delivered()[1][1]).toMatchObject({ dispatch_note_id: 1, replayed: true });
+  });
+
+  it('con otra remisión en borrador no dice que se entregó: la nombra y no repite el aviso', async () => {
+    const t = setup('physical', ['in_preparation', 'in_preparation']);
+    await t.service.createFromOrder(ORDER_ID, {
+      target_status: 'draft',
+      items: [{ order_item_id: 1, dispatched_quantity: 1, location_id: 50 }],
+    } as any, { deliver_dishes: true });
+    await t.service.deliverFromOrder(ORDER_ID, {});
+    t.db().notes[1].delivered_at = new Date(Date.now() - 60_000);
+
+    for (const status of ['draft', 'confirmed']) {
+      t.db().notes[0].status = status;
+      await expect(t.service.deliverFromOrder(ORDER_ID, {})).rejects.toMatchObject({
+        errorCode: 'DSP_ORDER_STATE_001',
+        message: expect.stringContaining('sin entregar: REM-1'),
+      });
+    }
+    expect(t.delivered()).toHaveLength(1);
+  });
+
+  it('lo reembolsado no vuelve a salir: de 10 con 4 entregadas y 2 reembolsadas quedan 4', async () => {
+    const t = setup('physical', [null]);
+    Object.assign(t.db().lines[0], { quantity: 10, products: { product_type: 'physical' } });
+    const send = (dispatched_quantity: number) =>
+      t.service.createFromOrder(
+        ORDER_ID,
+        {
+          target_status: 'confirmed',
+          items: [{ order_item_id: 1, dispatched_quantity, location_id: 50 }],
+        } as any,
+        { deliver_dishes: true },
+      );
+    await send(4);
+    t.db().lines[0].refunded_qty = 2;
+
+    await expect(send(6)).rejects.toMatchObject({
+      errorCode: 'DSP_VALIDATE_005',
+      message: expect.stringContaining('solo quedan 4'),
+    });
+    t.db().notes[0].status = 'delivered';
+    await t.service.deliverFromOrder(ORDER_ID, {});
+    expect(t.db().notes.map((n) => n.dispatch_note_items[0].dispatched_quantity)).toEqual([4, 4]);
+  });
+
+  it('un plato con unidades reembolsadas sale con las que quedan', async () => {
+    const t = setup('physical', ['in_preparation']);
+    Object.assign(t.db().lines[0], { quantity: 3, refunded_qty: 1 });
+    await t.service.deliverFromOrder(ORDER_ID, {});
+    expect(t.db().rows[0].status).toBe('delivered');
+    expect(t.db().notes[0].dispatch_note_items[0].dispatched_quantity).toBe(2);
   });
 
   it('una orden cancelada no se da por despachada', async () => {
@@ -528,38 +591,54 @@ describe('Remisión en borrador (D5): la cocina cambia al confirmar', () => {
     expect(t.orderFlow.reconcileOrderFromDispatch).toHaveBeenCalledTimes(1);
   });
 
-  it('la orden queda enviada según lo despachado en ese momento, no lo que decía antes', async () => {
+  it('una línea sin producto no cabe en una remisión y no frena la orden', async () => {
     const t = setup('physical', ['in_preparation']);
     await draft(t);
-    // Se borró otro borrador: al recalcular, la orden ya no está completa.
-    let full = true;
-    t.fulfillment.recomputeOrderFulfillment.mockImplementation(async () => {
-      full = false;
-    });
-    const read = t.client.orders.findFirst.getMockImplementation();
-    t.client.orders.findFirst.mockImplementation(async (args: any) =>
-      args.where?.dispatch_fulfillment === 'full' && !full ? null : read(args),
-    );
+    // El resumen de la orden nunca llega a completo por el ítem libre.
+    t.db().lines.push({ ...line(2, 'Ítem libre', 'physical'), product_id: null as never });
     await t.flow.confirm(1);
     expect(t.fulfillment.recomputeOrderFulfillment).toHaveBeenCalledWith(ORDER_ID, STORE_ID);
-    expect(statuses(t)).toEqual(['delivered']);
+    expect(t.db().state).toBe('shipped');
+  });
+
+  it('confirmada en una planilla sin despachar: sigue en la tienda y la orden no pasa a enviada', async () => {
+    const t = setup('physical', ['in_preparation']);
+    await draft(t);
+    t.db().notes[0].dispatch_route_stops = [{ route: { status: 'draft' } }];
+    await t.flow.confirm(1);
+    expect(t.db().notes[0].status).toBe('confirmed');
     expect(t.orderFlow.reconcileOrderFromDispatch).not.toHaveBeenCalled();
+    expect(t.client.dispatch_notes.count.mock.calls[0][0].where).toMatchObject({
+      status: { in: ['draft', 'confirmed'] },
+      NOT: SENT_NOTE_WHERE,
+    });
+  });
+
+  it('dos borradores que se reparten un plato se confirman juntos', async () => {
+    const t = setup('physical', ['in_preparation']);
+    t.db().lines[0].quantity = 2;
+    const half = [{ order_item_id: 1, dispatched_quantity: 1, location_id: 50 }];
+    await draft(t, half);
+    await draft(t, half);
+    const note = { id: 1, order_id: ORDER_ID, store_id: STORE_ID };
+    await expect(t.flow.deliverDraftDishesInTx(t.client, note)).rejects.toMatchObject({
+      errorCode: 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
+    });
+    await t.flow.deliverDraftDishesInTx(t.client, { ...note, together: [2] });
+    expect(statuses(t)).toEqual(['delivered']);
   });
 
   it('creada ya confirmada: la orden queda enviada solo si no le falta nada', async () => {
-    const t = setup('physical', ['in_preparation']);
-    const whole = t.client.orders.findFirst.getMockImplementation();
-    // Remisión parcial: la base dice que la orden no está remitida completa.
-    t.client.orders.findFirst.mockImplementation(async (args: any) =>
-      args.where?.dispatch_fulfillment === 'full' ? null : whole(args),
-    );
+    const t = setup('physical', ['in_preparation', 'in_preparation']);
     await t.service.createFromOrder(
       ORDER_ID,
-      { target_status: 'confirmed', items: [] } as any,
+      {
+        target_status: 'confirmed',
+        items: [{ order_item_id: 1, dispatched_quantity: 1, location_id: 50 }],
+      } as any,
       { deliver_dishes: true },
     );
     expect(t.fulfillment.recomputeOrderFulfillment).toHaveBeenCalledWith(ORDER_ID, STORE_ID);
-    expect(t.orderFlow.reconcileOrderFromDispatch).not.toHaveBeenCalled();
     expect(t.db().state).toBe('processing');
 
     const full = setup('physical', ['in_preparation']);
@@ -696,6 +775,13 @@ describe('«Enviar a despacho»: todo o nada', () => {
     expect(t.db().notes).toHaveLength(1);
     expect(results.map((res) => res.already_pooled).sort()).toEqual([false, true]);
     expect(events(t, 'order.awaiting_carrier')).toHaveLength(1);
+
+    // Se perdió la respuesta: el reintento trae la remisión para su tiquete.
+    const again: any = await t.service.sendToDispatchPool(ORDER_ID);
+    expect(again).toMatchObject({
+      already_pooled: true,
+      confirmed_dispatch_notes: [{ id: 1, order_id: ORDER_ID }],
+    });
   });
 });
 

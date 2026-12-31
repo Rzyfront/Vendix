@@ -121,6 +121,7 @@ const carrierSelect = (store_id: number) =>
       select: {
         id: true,
         quantity: true,
+        refunded_qty: true,
         cancelled_at: true,
         product_id: true,
         product_variant_id: true,

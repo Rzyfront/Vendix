@@ -614,6 +614,13 @@ describe('OrdersBulkEditService', () => {
 });
 
 describe('compareNotesWithOrder: lo que falta y lo que sobra', () => {
+  it('lo reembolsado no queda pendiente', () => {
+    const line = {
+      id: 1, product_id: 5, product_variant_id: null, quantity: 10, refunded_qty: 2, cancelled_at: null,
+    };
+    expect(compareNotesWithOrder([line], []).pending).toMatchObject([{ id: 1, pending: 8 }]);
+  });
+
   const line = (id: number, quantity: number, extra: object = {}) => ({
     id,
     quantity,

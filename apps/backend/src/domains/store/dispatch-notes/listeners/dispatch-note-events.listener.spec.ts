@@ -1004,6 +1004,7 @@ describe('DispatchNoteEventsListener — handleDelivered → sello de order_item
         updateMany: jest.fn().mockResolvedValue({ count: pending.length }),
       },
       kitchen_ticket_items: { findMany: jest.fn().mockResolvedValue([]) },
+      inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
     };
     orderFlowMock = {
       reconcileKitchenAfterDispatch: jest.fn().mockResolvedValue(undefined),

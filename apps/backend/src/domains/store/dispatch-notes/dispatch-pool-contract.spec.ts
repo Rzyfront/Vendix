@@ -166,6 +166,7 @@ describe('DispatchNotesService.sendToDispatchPool — idempotencia', () => {
       order_id: ORDER_ID,
       pooled_at: POOLED_AT.toISOString(),
       already_pooled: true,
+      confirmed_dispatch_notes: [],
     });
     // No re-publica ni re-notifica: es un no-op puro.
     expect(prismaMock.orders.updateMany).not.toHaveBeenCalled();
