@@ -224,6 +224,15 @@ describe('PaymentValidationActionsService.validate', () => {
     });
   });
 
+  it('aplicado sin pantalla (WhatsApp), el aviso lleva la orden para que imprima el equipo que cobró', async () => {
+    const { service, events } = build();
+    await service.validate('order_payment:10', { notice_id: 1, unattended: true });
+    expect(events.emit).toHaveBeenCalledWith(
+      'payment_validation.confirmed',
+      expect.objectContaining({ source: 'manual', ticket: { order_id: 910, payment_id: 10 } }),
+    );
+  });
+
   it('QUI-1520: verificar una transferencia ya cobrada refresca su orden; un cobro nuevo no lo repite', async () => {
     const payment = { ...loaded(), collected: true, collected_state: 'pending' } as any;
     const collected = build({ payment });

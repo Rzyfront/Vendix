@@ -14,9 +14,9 @@ export interface PaymentAutoValidatedSignal {
 }
 
 /**
- * El asistente validó una transferencia sin nadie en pantalla: el equipo que la cobró
- * saca el ticket. Va aparte del aviso de la campana, que la tienda puede apagar o
- * dirigir a otras personas. Nunca lanza.
+ * El asistente, o una persona desde WhatsApp, validó una transferencia sin nadie en
+ * pantalla: el equipo que la cobró saca el ticket. Va aparte del aviso de la campana,
+ * que la tienda puede apagar o dirigir a otras personas. Nunca lanza.
  */
 @Injectable()
 export class AutoValidatedTicketListener {
@@ -25,8 +25,8 @@ export class AutoValidatedTicketListener {
   constructor(private readonly sse: NotificationsSseService) {}
 
   @OnEvent(PAYMENT_CONFIRMED_EVENT)
-  onConfirmed({ source, store_id, ticket }: PaymentConfirmedEvent): void {
-    if (source !== 'assistant' || !ticket) return;
+  onConfirmed({ store_id, ticket }: PaymentConfirmedEvent): void {
+    if (!ticket) return;
     try {
       const signal: PaymentAutoValidatedSignal = { type: PAYMENT_AUTO_VALIDATED_SIGNAL, ticket };
       this.sse.push(store_id, signal as unknown as SseNotificationPayload);

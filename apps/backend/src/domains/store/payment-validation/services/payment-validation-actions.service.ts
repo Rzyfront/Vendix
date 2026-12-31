@@ -45,6 +45,8 @@ export interface ValidatePaymentInput {
   acknowledge_warnings?: boolean;
   /** QUI-1462: consulta desde la que se aplica. Solo para el registro de intentos frenados. */
   check?: { channel: PaymentCheckChannel; check_id: number; receipt_sha256: string | null };
+  /** Se aplicó sin pantalla (WhatsApp): el ticket lo saca el equipo que cobró la transferencia. */
+  unattended?: boolean;
 }
 
 const REASON_MIN = 3;
@@ -216,7 +218,13 @@ export class PaymentValidationActionsService {
 
     const scored = await this.finishValidated(ctx, ref, parsed, payment, input, claim, suggested);
     if (claim) await this.blocked?.resolveMissingNotice({ payment_ref: ref });
-    await this.emitConfirmed(ctx.storeId, payment, claim ? (input.notice_id as number) : null, 'manual');
+    await this.emitConfirmed(
+      ctx.storeId,
+      payment,
+      claim ? (input.notice_id as number) : null,
+      'manual',
+      input.unattended ? charged : undefined,
+    );
 
     return {
       payment_ref: ref,

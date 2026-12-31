@@ -539,7 +539,7 @@ export class VendixWhatsappApprovalsService {
     if (!checked || !this.checks || toolPreviewHash(checked.preview) !== row.preview_hash) return CHANGED;
     progress.started = true;
     try {
-      const { applied_to, warning } = await this.checks.apply(check_id, payment_ref);
+      const { applied_to, warning } = await this.checks.apply(check_id, payment_ref, { unattended: true });
       const money = (await this.queries.exactMoney())(checked.amount);
       return { status: 'applied', text: `✅ Pago de ${money} aplicado ${toSale(applied_to?.order_label ?? 'la venta')}.${warning ? `\n⚠️ ${APPLIED_WARNING}` : ''}` };
     } catch (error) {

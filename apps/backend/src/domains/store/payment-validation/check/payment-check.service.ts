@@ -266,13 +266,20 @@ export class PaymentCheckService {
     return { settled: !waiting, waiting, answer: result, row };
   }
 
-  /** Lo aplica a la venta con la validación de siempre. Nunca se salta sus advertencias. */
-  async apply(id: number, paymentRef: string): Promise<PaymentCheckAnswer> {
+  /**
+   * Lo aplica a la venta con la validación de siempre. Nunca se salta sus advertencias.
+   * `unattended`: se aplicó sin pantalla (WhatsApp); avisa al equipo que cobró para que saque el ticket.
+   */
+  async apply(
+    id: number,
+    paymentRef: string,
+    { unattended = false }: { unattended?: boolean } = {},
+  ): Promise<PaymentCheckAnswer> {
     this.assertPermission(PAYMENT_CHECK_PERMISSION);
     if (!this.can(VALIDATE_PERMISSION)) throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_APPLY_FORBIDDEN);
     parseValidatableRef(paymentRef);
     const row = await this.ownRow(id);
-    return this.withReceiptLock(row, () => this.applyRow(row, paymentRef));
+    return this.withReceiptLock(row, () => this.applyRow(row, paymentRef, unattended));
   }
 
   /**
@@ -311,7 +318,7 @@ export class PaymentCheckService {
     return (done as unknown as { result: T }).result;
   }
 
-  private async applyRow(row: Row, paymentRef: string): Promise<PaymentCheckAnswer> {
+  private async applyRow(row: Row, paymentRef: string, unattended: boolean): Promise<PaymentCheckAnswer> {
     const ctx = this.context();
     const parsed = parseValidatableRef(paymentRef);
     if (row.applied_payment_ref === paymentRef && (await this.isCharged(paymentRef))) {
@@ -359,7 +366,7 @@ export class PaymentCheckService {
     let ticket: ChargeTicketRef | undefined;
     if (!(own && (await this.isCharged(paymentRef)))) {
       await this.assertReceiptUnused(row, paymentRef, notice, origin);
-      ({ warning, ticket } = await this.charge(paymentRef, notice.id, origin));
+      ({ warning, ticket } = await this.charge(paymentRef, notice.id, origin, unattended));
     }
 
     const label = (await this.saleLabels([payment])).get(paymentRef) ?? paymentRef;
@@ -374,8 +381,9 @@ export class PaymentCheckService {
     };
     // El cobro ya quedó: lo que sigue no puede deshacerlo ni esconderlo, y si un paso falla el otro se hace igual.
     await this.afterCharge(row.id, () =>
-      this.prisma.payment_checks.update({
-        where: { id: row.id },
+      this.prisma.payment_checks.updateMany({
+        // Si la cobró otra pestaña, no se borra el ticket que ella guardó.
+        where: { id: row.id, ...(ticket ? {} : { applied_payment_ref: null }) },
         data: { applied_payment_ref: paymentRef, applied_at: new Date(), answer: answer as unknown as Prisma.InputJsonValue },
       }),
     );
@@ -401,9 +409,10 @@ export class PaymentCheckService {
     paymentRef: string,
     noticeId: number,
     check: { channel: PaymentCheckChannel; check_id: number; receipt_sha256: string | null },
+    unattended: boolean,
   ): Promise<{ warning: boolean; ticket?: ChargeTicketRef }> {
     try {
-      const result = await this.actions.validate(paymentRef, { notice_id: noticeId, check });
+      const result = await this.actions.validate(paymentRef, { notice_id: noticeId, check, ...(unattended && { unattended }) });
       const { order_id, payment_id, await_payment, invoice } = result as Partial<ChargeTicketRef>;
       return {
         warning: !!result.warning,

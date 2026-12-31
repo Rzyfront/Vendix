@@ -8,7 +8,7 @@ export interface PaymentConfirmedEvent {
   store_id: number; payment_ref: string; amount: number; currency: string;
   source: 'manual' | 'assistant'; notice_id: number | null;
   occurred_at: string;  // ISO UTC
-  /** Solo si el asistente cobró una orden ahora: el equipo que la cobró saca su ticket. */
+  /** Solo si se cobró una orden sin nadie en pantalla (el asistente, WhatsApp): el equipo que la cobró saca su ticket. */
   ticket?: ChargeTicketRef;
 }
 

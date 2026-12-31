@@ -1,6 +1,7 @@
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
-import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
+import { AIToolRegistry, toolPreviewHash } from '../../../ai-engine/tools/ai-tool-registry';
 import { RequestContextService } from '../../../common/context/request-context.service';
+import { VendixWhatsappApprovalsService } from './approvals.service';
 import { APPROVABLE_CHANGES, APPROVAL_READ_TOOL_NAMES } from './approval-changes';
 import { CHOICE, readChoice, readCommand } from './assistant-commands';
 import { CHANNEL_RULES, CHANNEL_RULES_WITH_CHANGES, CONSULT_TOOL_NAMES, consultTools } from './consult-tools';
@@ -414,5 +415,22 @@ describe('aprobar cambios desde el chat', () => {
     expect((await t.say('pagos por confirmar')).interactive.rows[0]).toMatchObject({ id: CHOICE.transfer(3), title: '$45.000' });
     await t.tap(CHOICE.transfer(3));
     expect(t.approvals.proposeTransfer).toHaveBeenCalledWith(WHO, NORTE, 3);
+  });
+
+  it('aplicar un pago comprobado dice que no hay pantalla: el ticket lo saca el equipo que cobró', async () => {
+    const preview = { status: 'ok' as const, target: 'Aplicar el pago', changes: [] };
+    const apply = jest.fn().mockResolvedValue({ applied_to: { order_label: 'Orden 12' } });
+    const service = Object.assign(Object.create(VendixWhatsappApprovalsService.prototype), {
+      checks: { apply },
+      queries: { exactMoney: async () => String },
+      readCheckedPayment: async () => ({ amount: 5000, preview }),
+    });
+    const outcome = await service.applyCheckedPayment(
+      { arguments: { check_id: 9, payment_ref: 'order_payment:10' }, preview_hash: toolPreviewHash(preview) },
+      { permissions: ['store:payments:validate'] },
+      { started: false },
+    );
+    expect(outcome.status).toBe('applied');
+    expect(apply).toHaveBeenCalledWith(9, 'order_payment:10', { unattended: true });
   });
 });

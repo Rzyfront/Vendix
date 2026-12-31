@@ -18,10 +18,16 @@ describe('AutoValidatedTicketListener — ticket de la transferencia que validó
     expect(isStaffBellEvent(signal)).toBe(true);
   });
 
-  it('lo que verifica una persona, o lo que ya estaba cobrado, no avisa: su pantalla ya imprimió', () => {
+  it('lo que una persona aplicó por WhatsApp también avisa: allí no hay pantalla que imprima', () => {
+    const push = jest.fn();
+    new AutoValidatedTicketListener({ push } as any).onConfirmed(event({ source: 'manual' }));
+    expect(push).toHaveBeenCalledTimes(1);
+  });
+
+  it('lo que se verifica en pantalla, o lo que ya estaba cobrado, llega sin orden y no avisa', () => {
     const push = jest.fn();
     const listener = new AutoValidatedTicketListener({ push } as any);
-    listener.onConfirmed(event({ source: 'manual' }));
+    listener.onConfirmed(event({ source: 'manual', ticket: undefined }));
     listener.onConfirmed(event({ ticket: undefined }));
     expect(push).not.toHaveBeenCalled();
   });
