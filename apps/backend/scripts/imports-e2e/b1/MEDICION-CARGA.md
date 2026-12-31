@@ -367,7 +367,22 @@ Las medidas de archivos grandes corren el código real del importador sobre Post
 
 El mismo volumen llegó a tardar 126 s y a vencer el tope de 120 s antes de que otra unidad corrigiera `writeStates`; u6-12 no cambió esa consulta, solo la volvió a medir (`3f38641d30`). La línea `estadisticas-planes` de la evidencia trae un plan de cada consulta lenta. En los planes medidos, cada tramo de 5.000 filas tarda 0,15–0,22 s y cada nodo corre con `loops=1` (uniones por hash, sin bucle por fila). Los descartes por cambio de `xmin` en la fila de la importación fueron `0` en las tres corridas de 20.000, en la de 300.000, en la de 900.000 y en los dos topes de 1.000.000.
 
-**Lo que falta medir antes de encender `large_files`.** La memoria de dos archivos grandes a la vez: el turno de lectura se presta entre trozos, así que pueden convivir dos, y uno solo ya llega a 1.985 MiB de 2.253. Hay que medir dos juntos o dejar uno en vuelo. Además, estas medidas no corren en CI, por su tamaño: se repiten a mano con `IMPORTS_LARGE_MEASURE`.
+**Memoria del reparto por periodos con 1.000.000 de líneas.** Solo `PeriodPlanner` (`split/import-periods.rules.ts`), fuera de Postgres y del lector, en un proceso Node en la Mac con `--max-old-space-size=2253` y líneas sintéticas de tres años. Al final se volvió a preguntar la parte de cada línea y los conteos coincidieron con el plan:
+
+| Líneas por comprobante | Partes | Heap retenido | Pico de RSS del proceso | Tiempo |
+|---|---|---|---|---|
+| 10 | 108 | 68 MiB | 265 MiB | 1,1 s |
+| 2 | 108 | 331 MiB | 581 MiB | 2,0 s |
+| 1 (no cuadra; peor caso de la estructura) | 108 | 663 MiB | 1.025 MiB | 2,8 s |
+
+La memoria crece con el número de comprobantes, no con el de líneas. Falta sumarle el lector y la escritura de las porciones: la división completa solo se midió con 300.000 líneas.
+
+**Lo que falta medir antes de encender `large_files`.** Es condición para encenderlo, en staging y con la máquina de producción; está escrita también junto a la llave (`contracts/import-decisions.ts`):
+
+1. Dos archivos grandes a la vez, uno de ellos un Excel cercano al tope: memoria del worker y espera de otra tienda. El turno de lectura se presta entre trozos, así que pueden convivir dos, y uno solo ya llega a 1.985 MiB de 2.253. Si no cabe, hay que dejar uno en vuelo.
+2. Un Excel cercano a 200 MB: cuánto espera otra tienda (se midió con uno de 300.000 filas).
+3. Un libro de 1.000.000 de líneas de asientos repartido por periodos de punta a punta: memoria y tiempo.
+4. Los casos grandes de `archive/import-archive-large.postgres.spec.ts`. No corren en CI, por su tamaño: se repiten a mano con `IMPORTS_LARGE_MEASURE` (archivo de salida) e `IMPORTS_LARGE_CASES` (casos).
 
 **Turno de lectura compartido entre tiendas (u6-02).** Archivar un Excel de 300.000 filas tomó 64 s. Mientras tanto, otra tienda analizó 19 veces un Excel pequeño: **0,7 a 3,4 s** por análisis frente a 3,0 s sola (objetivo: < 60 s). No se midió con el Excel del tope (188,9 MB); la espera depende de un trozo, no del archivo entero. El lector suelta el turno entre trozos también durante la escritura a S3 e indexación.
 
