@@ -128,7 +128,9 @@ describe('SubscriptionBillingService', () => {
     describe('dueBefore: el cron cobra solo lo que todavía toca (QUI-1531)', () => {
       const cutoff = new Date('2026-05-02T02:00:00Z');
       const issue = async (next_billing_at: Date | null, opts = {}) => {
-        prismaMock.$queryRaw.mockResolvedValue([{ id: 1 }]);
+        prismaMock.$queryRaw
+          .mockResolvedValueOnce([{ id: 1 }]) // FOR UPDATE
+          .mockResolvedValueOnce([]); // last invoice number
         prismaMock.store_subscriptions.findUniqueOrThrow = jest
           .fn()
           .mockResolvedValue(subFixture({ next_billing_at }));
