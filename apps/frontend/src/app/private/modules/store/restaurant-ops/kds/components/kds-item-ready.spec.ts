@@ -176,6 +176,15 @@ describe('KDS — plato por plato', () => {
     expect(all(el, 'kds-item-no-recipe')[0].textContent).toContain('Sin receta');
   });
 
+  it('un solo plato vivo: la tarjeta no muestra marca por plato (Rafael 31-dic)', () => {
+    const count = (t: KitchenTicket) =>
+      all(render(KdsTicketCardComponent, t).fixture.nativeElement, 'kds-item-toggle').length;
+    expect(count(ticket([dish(1)], 'in_preparation'))).toBe(0);
+    expect(count(ticket([dish(1)], 'pending'))).toBe(0);
+    expect(count(ticket([dish(1), dish(2, { status: 'cancelled' })], 'in_preparation'))).toBe(0);
+    expect(count(ticket([dish(1), dish(2)], 'in_preparation'))).toBe(2);
+  });
+
   it('ticket listo: la tarjeta no desmarca, el detalle sí', () => {
     const ready = ticket([dish(1, { status: 'ready' }), dish(2, { status: 'ready' })], 'ready');
     const card = render(KdsTicketCardComponent, ready).fixture;
