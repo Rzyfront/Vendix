@@ -45,6 +45,7 @@ describe('ManufacturingPlantsService', () => {
         }),
         findFirst: jest.fn(async ({ where }: Row) => {
           if (where?.name) return null; // no name clash unless a test says so
+          if (where?.code) return plants.find((p) => p.code === where.code && p.id !== where.NOT?.id) ?? null;
           if (where?.id === undefined) {
             // findDefaultPlantId: active plant marked is_default, else lowest id.
             const active = plants
@@ -69,6 +70,11 @@ describe('ManufacturingPlantsService', () => {
       store_users: {
         findFirst: jest.fn().mockResolvedValue({ id: 1 }),
         findMany: jest.fn().mockResolvedValue([]),
+      },
+      products: {
+        findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn(async ({ where }: Row) => where.id.in.length),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       production_orders: { count: jest.fn().mockResolvedValue(0) },
       manufacturing_plant_users: {
@@ -183,6 +189,89 @@ describe('ManufacturingPlantsService', () => {
         errorCode: 'MFG_PLANT_NOT_FOUND',
       });
       expect(prisma.manufacturing_plants.updateMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('QUI-1532: código y productos de la planta', () => {
+    const dto = { name: 'Panadería', input_location_id: 11, output_location_id: 12 };
+    const repeated = (target: string) =>
+      new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+        code: 'P2002',
+        clientVersion: 'x',
+        meta: { target: [target] },
+      });
+
+    it('crea la planta con su código y le asigna los productos elegidos, sin repetir', async () => {
+      await service.create({ ...dto, code: 'PAN', product_ids: [5, 6, 5] });
+      expect(prisma.manufacturing_plants.create.mock.calls[0][0].data.code).toBe('PAN');
+      expect(prisma.products.updateMany).toHaveBeenLastCalledWith({
+        where: { store_id: 1, id: { in: [5, 6] } },
+        data: { production_plant_id: 99 },
+      });
+    });
+
+    it('un código que ya usa otra planta se rechaza al crear y al editar; el propio no choca', async () => {
+      plants = [plant({ code: 'PAN' }), plant({ id: 2, name: 'Otra' })];
+      const error = { errorCode: 'MFG_PLANT_CODE_DUPLICATE' };
+      await expect(service.create({ ...dto, code: 'PAN' })).rejects.toMatchObject(error);
+      await expect(service.update(2, { code: 'PAN' })).rejects.toMatchObject(error);
+      await service.update(1, { code: 'PAN' });
+      expect(prisma.manufacturing_plants.updateMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('la carrera contra el índice único dice cuál se repite: el código o el nombre', async () => {
+      prisma.manufacturing_plants.create.mockRejectedValueOnce(repeated('code'));
+      await expect(service.create({ ...dto, code: 'PAN' })).rejects.toMatchObject({
+        errorCode: 'MFG_PLANT_CODE_DUPLICATE',
+      });
+      prisma.manufacturing_plants.create.mockRejectedValueOnce(repeated('name'));
+      await expect(service.create(dto)).rejects.toMatchObject({
+        errorCode: 'MFG_PLANT_NAME_DUPLICATE',
+      });
+    });
+
+    it('un producto que la tienda no produce se rechaza y no se guarda nada', async () => {
+      prisma.products.count.mockResolvedValueOnce(1);
+      await expect(service.update(1, { product_ids: [5, 6] })).rejects.toMatchObject({
+        errorCode: 'MFG_PLANT_INVALID_PRODUCT',
+      });
+      expect(prisma.products.updateMany).not.toHaveBeenCalled();
+      expect(prisma.manufacturing_plants.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('al editar, los que se quitan vuelven a la planta por defecto; los archivados no se tocan', async () => {
+      await service.update(1, { product_ids: [] });
+      expect(prisma.products.updateMany.mock.calls).toEqual([
+        [
+          {
+            where: {
+              store_id: 1,
+              production_plant_id: 1,
+              id: { notIn: [] },
+              state: { not: 'archived' },
+            },
+            data: { production_plant_id: null },
+          },
+        ],
+      ]);
+    });
+
+    it('la lista de productos trae lo que se produce y lo ya asignado, nunca lo archivado', async () => {
+      await service.producibleProducts();
+      expect(prisma.products.findMany.mock.calls[0][0].where).toEqual({
+        OR: [
+          { is_batch_produced: true },
+          { recipes: { some: { is_active: true } } },
+          { production_plant_id: { not: null } },
+        ],
+        state: { not: 'archived' },
+      });
+    });
+
+    it('editar sin product_ids ni código no los toca', async () => {
+      await service.update(1, { name: 'Nueva' });
+      expect(prisma.products.updateMany).not.toHaveBeenCalled();
+      expect(prisma.manufacturing_plants.updateMany.mock.calls[0][0].data).not.toHaveProperty('code');
     });
   });
 

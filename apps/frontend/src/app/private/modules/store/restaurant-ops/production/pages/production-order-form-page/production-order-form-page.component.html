@@ -109,6 +109,18 @@
           [formControl]="plannedQtyControl"
         />
 
+        @if (showPlantSelector()) {
+          <app-selector
+            label="Planta"
+            placeholder="Elige la planta"
+            helpText="Donde se produce esta orden."
+            [options]="plantOptions()"
+            [required]="true"
+            [errorText]="plantError()"
+            [formControl]="plantIdControl"
+          />
+        }
+
         <app-textarea
           label="Notas (opcional)"
           placeholder="Notas internas de la producción (ej. turno, responsable)"
@@ -131,7 +143,7 @@
             variant="primary"
             type="submit"
             [loading]="isSubmitting()"
-            [disabled]="isSubmitting()"
+            [disabled]="isSubmitting() || !plantsReady()"
           >
             <app-icon name="check" [size]="16" slot="icon" />
             Crear producción

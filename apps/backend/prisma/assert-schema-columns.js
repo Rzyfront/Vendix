@@ -271,6 +271,7 @@ const REQUIRED_COLUMNS = [
   'production_sessions.business_date',
   'production_sessions.plant_id',
   'manufacturing_plants.is_default',
+  'manufacturing_plants.code',
   // --- QUI-1013 fase 2: personas con acceso a una planta (20270125090000) ---
   // Cada lectura de Planta (órdenes, día, sesión, reportes) consulta las
   // plantas del usuario: sin la tabla, toda la pantalla de Planta da 500.

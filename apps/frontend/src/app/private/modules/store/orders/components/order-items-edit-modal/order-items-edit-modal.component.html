@@ -330,12 +330,6 @@
         </p>
       }
 
-      @if (!searching() && searchResults().length > 0 && !searchTerm().trim()) {
-        <p class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-text-secondary">
-          <app-icon name="star" [size]="12" class="text-primary" />
-          Destacados y más vendidos
-        </p>
-      }
       @if (!searching() && searchResults().length === 0 && searchTerm().trim()) {
         <p class="text-sm text-text-secondary text-center py-4">
           Sin resultados para "{{ searchTerm().trim() }}"
@@ -386,6 +380,9 @@
                       class="text-text-secondary group-hover:text-primary transition-colors"
                     />
                   } @else {
+                    <span class="text-sm font-semibold text-text-primary tabular-nums">
+                      {{ product.variants_price?.from ? 'Desde ' : '' }}{{ priceOf(product) | currency }}
+                    </span>
                     <app-icon
                       [name]="expandedProductId() === product.id ? 'chevron-down' : 'chevron-right'"
                       [size]="16"
@@ -436,6 +433,18 @@
             </li>
           }
         </ul>
+        @if (hasMoreResults()) {
+          <app-button
+            variant="outline"
+            size="sm"
+            [fullWidth]="true"
+            [loading]="loadingMore()"
+            [disabled]="busy()"
+            (clicked)="loadMoreResults()"
+          >
+            Ver más
+          </app-button>
+        }
       }
     </section>
 

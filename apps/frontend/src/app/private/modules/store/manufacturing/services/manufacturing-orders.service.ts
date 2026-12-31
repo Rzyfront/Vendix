@@ -9,6 +9,8 @@ import {
   ManufacturingOrder,
   ManufacturingOrderQuery,
   ManufacturingShortage,
+  ProductionListOrder,
+  ProductionListQuery,
   UpdateManufacturingOrderDto,
 } from '../interfaces';
 import {
@@ -18,6 +20,24 @@ import {
 } from './manufacturing-api.util';
 import { ProductionSessionService } from '../../restaurant-ops/production/services/production-session.service';
 import type { ProductionOrder } from '../../restaurant-ops/production/interfaces/production-order.interface';
+
+function listParams(query: ProductionListQuery): HttpParams {
+  let params = new HttpParams();
+  if (query.page != null) params = params.set('page', String(query.page));
+  if (query.limit != null) params = params.set('limit', String(query.limit));
+  if (query.status) params = params.set('status', query.status);
+  if (query.product_id != null) {
+    params = params.set('product_id', String(query.product_id));
+  }
+  if (query.plant_id != null) {
+    params = params.set('plant_id', String(query.plant_id));
+  }
+  if (query.date_from) params = params.set('date_from', query.date_from);
+  if (query.date_to) params = params.set('date_to', query.date_to);
+  if (query.search) params = params.set('search', query.search);
+  if (query.origin) params = params.set('origin', query.origin);
+  return params;
+}
 
 /** Órdenes de producción de manufactura (`/store/manufacturing/orders`). */
 @Injectable({ providedIn: 'root' })
@@ -30,24 +50,20 @@ export class ManufacturingOrdersService {
   listPaginated(
     query: ManufacturingOrderQuery = {},
   ): Observable<PaginatedApiResponse<ManufacturingOrder>> {
-    let params = new HttpParams();
-    if (query.page != null) params = params.set('page', String(query.page));
-    if (query.limit != null) params = params.set('limit', String(query.limit));
-    if (query.status) params = params.set('status', query.status);
-    if (query.product_id != null) {
-      params = params.set('product_id', String(query.product_id));
-    }
-    if (query.plant_id != null) {
-      params = params.set('plant_id', String(query.plant_id));
-    }
-    if (query.date_from) params = params.set('date_from', query.date_from);
-    if (query.date_to) params = params.set('date_to', query.date_to);
-    if (query.search) params = params.set('search', query.search);
     return this.http
       .get<PaginatedApiResponse<ManufacturingOrder>>(
         `${this.apiUrl}${this.basePath}`,
-        { params },
+        { params: listParams(query) },
       )
+      .pipe(catchError((e) => handleManufacturingError(e)));
+  }
+
+  /** QUI-1532: kitchen and plant orders in one list, each row with its `site`. */
+  listAll(query: ProductionListQuery = {}): Observable<PaginatedApiResponse<ProductionListOrder>> {
+    return this.http
+      .get<PaginatedApiResponse<ProductionListOrder>>(`${this.apiUrl}${this.basePath}/all`, {
+        params: listParams(query),
+      })
       .pipe(catchError((e) => handleManufacturingError(e)));
   }
 

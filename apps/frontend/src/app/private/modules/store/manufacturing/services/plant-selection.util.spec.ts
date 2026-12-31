@@ -5,9 +5,11 @@ import {
   mainPlantId,
   orderPlantIdToSend,
   orderPlantOptions,
+  plantIdFromQuery,
   plantSessionStorageKey,
   PlantRef,
   ALL_PLANTS,
+  resolveOrdersEntry,
   resolveSessionPlantId,
   resolveSessionPlantSelection,
 } from './plant-selection.util';
@@ -56,6 +58,31 @@ describe('plant-selection.util (QUI-1013)', () => {
     it('remembers the plant per store', () => {
       expect(plantSessionStorageKey(7)).toBe('vendix_manufacturing_plant_session:7');
       expect(plantSessionStorageKey(null)).toBeNull();
+    });
+  });
+
+  describe('entry of «Órdenes de producción» (QUI-1532)', () => {
+    const two = [{ id: 1 }, { id: 2 }];
+
+    it('with one plant or none the list opens directly, unfiltered', () => {
+      expect(resolveOrdersEntry([], '2', 2)).toEqual({ plant: null });
+      expect(resolveOrdersEntry([{ id: 1 }], null, 1)).toEqual({ plant: null });
+    });
+
+    it('with several plants the plant is chosen first', () => {
+      expect(resolveOrdersEntry(two, null, null)).toBe('choose');
+      expect(resolveOrdersEntry(two, '99', 99)).toBe('choose');
+    });
+
+    it('the link wins over the open session; «todas» shows every plant', () => {
+      expect(resolveOrdersEntry(two, null, 2)).toEqual({ plant: 2 });
+      expect(resolveOrdersEntry(two, '1', 2)).toEqual({ plant: 1 });
+      expect(resolveOrdersEntry(two, ALL_PLANTS, 2)).toEqual({ plant: ALL_PLANTS });
+    });
+
+    it('only a valid id is a plant of the link', () => {
+      expect(plantIdFromQuery('2')).toBe(2);
+      for (const raw of [ALL_PLANTS, '', '0', 'x', null, undefined]) expect(plantIdFromQuery(raw)).toBeNull();
     });
   });
 

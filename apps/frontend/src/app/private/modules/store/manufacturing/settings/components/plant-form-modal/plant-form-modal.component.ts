@@ -12,6 +12,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormBuilder, ReactiveFormsModule } from '@angular/forms';
+import { Subscription } from 'rxjs';
 
 import {
   ButtonComponent,
@@ -26,7 +27,7 @@ import {
 } from '../../../../../../../shared/components/index';
 
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
-import { ManufacturingPlant, ManufacturingPlantManager } from '../../../interfaces';
+import { ManufacturingPlant, ManufacturingPlantManager, PlantProduct } from '../../../interfaces';
 import { ManufacturingPlantsService } from '../../../services';
 import {
   createPlantPayload,
@@ -35,12 +36,14 @@ import {
   plantFormError,
   plantFormValue,
   PlantFormValue,
+  plantProductIds,
+  plantProductOptions,
   updatePlantPayload,
 } from './plant-form.util';
 
 /**
- * QUI-1013 — create or edit a production plant: name, input location,
- * finished-goods location, an optional manager and (QUI-1013 fase 2) the
+ * QUI-1013 — create or edit a production plant: name, code, what it makes
+ * (QUI-1532), its two locations, an optional manager and (QUI-1013 fase 2) the
  * people with access to the plant.
  */
 @Component({
@@ -69,6 +72,21 @@ import {
           placeholder="Ej. Planta camisas"
           [required]="true"
         />
+        <app-input
+          formControlName="code"
+          label="Código (opcional)"
+          placeholder="Ej. PAN"
+        />
+        @if (products() !== null) {
+          <app-multi-selector
+            formControlName="product_ids"
+            label="Qué produce"
+            placeholder="Lo que no tenga otra planta"
+            searchPlaceholder="Buscar producto"
+            helpText="Lo que no asignes a ninguna planta lo produce la planta por defecto."
+            [options]="productOptions()"
+          />
+        }
         <app-selector
           formControlName="input_location_id"
           label="Bodega de insumos"
@@ -140,12 +158,21 @@ export class PlantFormModalComponent {
   /** Plant to edit; `null` creates a new one. */
   readonly plant = input<ManufacturingPlant | null>(null);
   readonly locationOptions = input<SelectorOption[]>([]);
+  /** Every plant, to say which one makes a product today. */
+  readonly plants = input<readonly ManufacturingPlant[]>([]);
 
   /** The plant as saved by the server. */
   readonly saved = output<ManufacturingPlant>();
 
   readonly isSubmitting = signal(false);
+  private productsRequest?: Subscription;
   private readonly managers = signal<ManufacturingPlantManager[] | null>(null);
+
+  /** What the store produces; `null` while it loads or if it failed. */
+  readonly products = signal<PlantProduct[] | null>(null);
+  readonly productOptions = computed<MultiSelectorOption[]>(() =>
+    plantProductOptions(this.plant()?.id ?? null, this.products() ?? [], this.plants()),
+  );
 
   /** "Sin responsable" first; the current manager stays listed even beyond the first 50. */
   readonly managerOptions = computed<SelectorOption[]>(() => {
@@ -174,10 +201,12 @@ export class PlantFormModalComponent {
 
   readonly form = this.fb.nonNullable.group({
     name: this.fb.nonNullable.control(''),
+    code: this.fb.nonNullable.control(''),
     input_location_id: this.fb.nonNullable.control<number | string | null>(null),
     output_location_id: this.fb.nonNullable.control<number | string | null>(null),
     manager_user_id: this.fb.nonNullable.control<number | string | null>(null),
     user_ids: this.fb.nonNullable.control<(number | string)[]>([]),
+    product_ids: this.fb.nonNullable.control<(number | string)[] | null>(null),
   });
 
   constructor() {
@@ -187,6 +216,7 @@ export class PlantFormModalComponent {
       untracked(() => {
         this.form.reset(plantFormValue(plant));
         if (this.managers() === null) this.loadManagers();
+        this.loadProducts(plant);
       });
     });
   }
@@ -200,6 +230,26 @@ export class PlantFormModalComponent {
         next: (rows) => this.managers.set(rows),
         // Without the list the plant is still saved without changing its manager.
         error: () => this.managers.set(null),
+      });
+  }
+
+  /** Read on every opening: another plant may have taken a product since. */
+  private loadProducts(plant: ManufacturingPlant | null): void {
+    this.productsRequest?.unsubscribe();
+    this.products.set(null);
+    this.productsRequest = this.plantsService
+      .producibleProducts()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (rows) => {
+          this.form.controls.product_ids.setValue(plantProductIds(plant, rows));
+          this.products.set(rows);
+        },
+        // The plant is still saved, without changing what it makes.
+        error: (error: unknown) =>
+          this.toastService.error(
+            typeof error === 'string' ? error : 'No se pudieron cargar los productos',
+          ),
       });
   }
 
@@ -218,7 +268,11 @@ export class PlantFormModalComponent {
     }
     const plant = this.plant();
     if (plant) {
-      const dto = updatePlantPayload(plant, value);
+      const dto = updatePlantPayload(
+        plant,
+        value,
+        plantProductIds(plant, this.products() ?? []),
+      );
       if (Object.keys(dto).length === 0) {
         this.close();
         return;

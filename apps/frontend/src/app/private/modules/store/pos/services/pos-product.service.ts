@@ -12,6 +12,7 @@ import {
   InventorySettings,
 } from '../../../../../core/models/store-settings.interface';
 import { PriceTier, ProductPriceTierOverride } from '../../price-tiers/interfaces';
+import type { VariantsPrice } from '../../products/interfaces/product.interface';
 import type { PosProductSort } from './pos-product-sort-preference.service';
 import { requiresRegisterScopedLookup } from '../utils/register-stock-gate.util';
 import {
@@ -52,6 +53,8 @@ export interface Product {
   is_on_sale?: boolean;
   sale_price?: number | null;
   active_promotion?: ActiveProductPromotion | null;
+  /** QUI-1535 — precio de la variante más barata; `from`: las hay más caras. */
+  variants_price?: VariantsPrice | null;
   allow_pos_price_override?: boolean;
   category: string;
   category_id?: number | null;
@@ -565,7 +568,7 @@ export class PosProductService {
       query.ids = filters.ids.join(',');
     }
 
-    // Orden por defecto de la grilla (destacados → más vendidos). Se serializa
+    // «Destacados y más vendidos» de la grilla (destacados → más vendidos). Se serializa
     // como string: el DTO del backend lo lee crudo con `@Transform`, así que
     // `'false'` se respeta como falso en vez de coaccionarse a `true`.
     if (filters.featured_first !== undefined) {
@@ -929,6 +932,7 @@ export class PosProductService {
         is_on_sale: product.is_on_sale ?? false,
         sale_price: product.sale_price != null ? Number(product.sale_price) : null,
         active_promotion: activePromotion,
+        variants_price: product.variants_price ?? null,
         allow_pos_price_override: product.allow_pos_price_override === true,
         cost: product.cost_price ? parseFloat(product.cost_price) : undefined,
         category:

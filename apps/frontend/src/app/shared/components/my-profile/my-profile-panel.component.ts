@@ -17,6 +17,7 @@ import {
   movePanelKey,
   orderMenuItems,
   panelEntryKey,
+  panelHiddenToSave,
   panelOfMenu,
   resolvePanelOrder,
   savedPanelHidden,
@@ -148,7 +149,9 @@ export class MyProfilePanelComponent {
 
   private readonly config = computed(() => this.auth.userSettings()?.config);
   private readonly savedOrder = computed(() => changePanelOrder(savedPanelOrder(this.config())));
-  private readonly savedHidden = computed(() => savedPanelHidden(this.config(), this.panel));
+  private readonly savedHidden = computed(() =>
+    savedPanelHidden(this.config(), this.panel, this.auth.storeIndustries?.()),
+  );
 
   /** `undefined` = nobody touched it; `null` = follow the business. */
   protected readonly nextOrder = signal<PanelOrder | null | undefined>(undefined);
@@ -296,12 +299,8 @@ export class MyProfilePanelComponent {
       }
       this.nextOrder.set(undefined);
       if (this.hiddenDirty()) {
-        const { modules, submodules } = this.hidden();
         await firstValueFrom(
-          this.panelOrder.saveOwnHidden(this.panel, {
-            modules,
-            submodules: Object.fromEntries(Object.entries(submodules).filter(([, keys]) => keys.length)),
-          }),
+          this.panelOrder.saveOwnHidden(this.panel, panelHiddenToSave(this.hidden())),
         );
       }
       this.nextHidden.set(undefined);

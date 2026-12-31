@@ -51,8 +51,8 @@ export const SCHEDULED_ORDERS_ROUTES: Routes = [
       ).then((c) => c.ProductionDayListComponent),
     data: {
       permission: 'store:production_orders:read',
-      detailBase: '/admin/restaurant-ops/production/orders',
-      activeBase: '/admin/restaurant-ops/production/active',
+      detailBase: '/admin/manufacturing/kitchen/orders',
+      activeBase: '/admin/manufacturing/kitchen/active',
       consolidatedPath: '/admin/scheduled-orders/production',
     },
   },

@@ -47,7 +47,7 @@ describe('PanelUiModulesEditorComponent (QUI-1392)', () => {
   it('las tarjetas y la vista previa siguen el orden recomendado cuando nadie guardó otro (T99)', async () => {
     const recommended = [
       'Panel Principal', 'Punto de Venta', 'Órdenes', 'Productos', 'Clientes', 'Inventario', 'Despacho', 'Finanzas',
-      'Apps', 'Marketing', 'Zona Fit', 'Manufactura', 'Hotelería', 'Operaciones de Restaurante', 'Documentos', 'Flujos',
+      'Apps', 'Marketing', 'Zona Fit', 'Producción', 'Hotelería', 'Restaurante', 'Documentos', 'Flujos',
       'Reportes', 'Analíticas', 'Ayuda', 'Configuración',
     ];
     await setup({ preview: true, order: resolvePanelOrder(null, null) });

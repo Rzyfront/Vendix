@@ -47,17 +47,11 @@ interface PaginatedApiResponse<T> {
 }
 
 /**
- * QUI-1013 — a Planta production session belongs to one plant: the day list and
- * its supplies are read for that plant only. The restaurant has no plants.
+ * QUI-1013 — a production session belongs to one plant: the day list and its
+ * supplies are read for that plant only (the kitchen too since QUI-1532).
  */
-function withPlantParam(
-  params: HttpParams,
-  scope: ProductionApiScope,
-  plantId?: number | null,
-): HttpParams {
-  return scope === 'manufacturing' && plantId != null
-    ? params.set('plant_id', String(plantId))
-    : params;
+function withPlantParam(params: HttpParams, plantId?: number | null): HttpParams {
+  return plantId != null ? params.set('plant_id', String(plantId)) : params;
 }
 
 /**
@@ -142,7 +136,7 @@ export class ProductionOrdersService {
     let params = new HttpParams().set('date', date);
     if (page?.limit != null) params = params.set('limit', String(page.limit));
     if (page?.cursor) params = params.set('cursor', page.cursor);
-    params = withPlantParam(params, scope, plantId);
+    params = withPlantParam(params, plantId);
     const base = scope === 'manufacturing' ? '/store/manufacturing/orders' : this.basePath;
     return this.http
       .get<ApiResponse<ProductionDayResponse>>(
@@ -168,7 +162,7 @@ export class ProductionOrdersService {
     const base = scope === 'manufacturing' ? '/store/manufacturing/orders' : this.basePath;
     return this.http
       .get<ApiResponse<ProductionDaySupplies>>(`${this.apiUrl}${base}/day/supplies`, {
-        params: withPlantParam(new HttpParams().set('date', date), scope, plantId),
+        params: withPlantParam(new HttpParams().set('date', date), plantId),
       })
       .pipe(
         map((res) => res.data),

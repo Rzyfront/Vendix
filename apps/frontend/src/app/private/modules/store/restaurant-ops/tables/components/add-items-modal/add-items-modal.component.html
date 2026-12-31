@@ -149,9 +149,9 @@
               @if (row.product_type) {
                 <span class="type">{{ productTypeLabel(row.product_type) }}</span>
               }
-              <!-- Con dos o más variantes distintas elegidas: «desde» la menor. -->
+              <!-- Con variantes de distinto precio, sin elegir o con dos o más elegidas: «desde» la menor. -->
               @let listPromo = rowListPromoPrice(row);
-              @let fromPrefix = rowHasMixedVariants(row) ? 'desde ' : '';
+              @let fromPrefix = rowPriceIsFrom(row) ? 'desde ' : '';
               @if (listPromo !== null) {
                 <span class="promo-tag" [attr.title]="promotionLabel(row)">
                   <app-icon name="tag" [size]="12"></app-icon>

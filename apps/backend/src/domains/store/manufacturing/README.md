@@ -1,4 +1,4 @@
-# Manufactura (MVP) — "un motor, dos pieles"
+# Producción (manufactura y restaurante) — "un motor, dos pieles"
 
 Módulo de manufactura de la tienda. **No duplica** el motor de inventario:
 reutiliza `RecipesService` (fórmulas/BOM, explosión) y
@@ -26,6 +26,8 @@ Industria: visible solo cuando la tienda incluye `manufacturing`
 | GET | `plants` (`?include_inactive=true`) · `plants/:id` | `settings:read` **o** `orders:read` |
 | POST / PATCH | `plants` · `plants/:id` (PATCH `is_active=false` = desactivar) | `settings:update` |
 | GET | `plants/managers?search=` (equipo activo para «Responsable») | `settings:update` |
+| GET | `orders/all` (QUI-1532: cocina y planta en un listado; `plant_id`, `origin`, `status`, fechas) | `orders:read` o `production_orders:read` |
+| GET | `plants/products` (lo que la tienda produce y su planta) | `settings:update` |
 | GET | `orders/day` · `orders/day/supplies` (`?plant_id=` = sesión de una planta) | `orders:read` |
 
 `POST/PATCH formulas` aceptan además `items?: RecipeItemInputDto[]`.
@@ -59,6 +61,10 @@ Industria: visible solo cuando la tienda incluye `manufacturing`
   (`INSERT … ON CONFLICT DO UPDATE … RETURNING`, dentro de la transacción de creación).
 
 ## Plantas (QUI-1013)
+
+- **Código y productos (QUI-1532)**: `code` opcional, único por tienda; `product_ids`
+  reemplaza lo que produce la planta (lo que se quita vuelve a la planta por defecto).
+  Las órdenes de cocina también llevan `plant_id`.
 
 - **Asignación** (`ManufacturingPlantsService.resolveForOrder`): `plant_id` explícito
   (activa y de la tienda) → esa; sin `plant_id` y una sola planta activa → esa;

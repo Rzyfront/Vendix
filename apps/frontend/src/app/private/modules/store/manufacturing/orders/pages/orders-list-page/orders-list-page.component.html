@@ -1,84 +1,110 @@
 <div class="w-full overflow-x-hidden">
   <app-sticky-header
     title="Órdenes de producción"
-    subtitle="Planea, lanza y completa la fabricación de tus productos"
+    [subtitle]="subtitle()"
     icon="factory"
     variant="glass"
-    [actions]="[
-      {
-        id: 'day',
-        label: 'Lista de producción',
-        icon: 'clipboard-list',
-        variant: 'outline',
-      },
-      { id: 'create', label: 'Nueva orden', icon: 'plus', variant: 'primary' },
-    ]"
+    [actions]="headerActions()"
     (actionClicked)="onActionClick($event)"
   />
 
-  <app-card [responsive]="true" [padding]="false" overflow="visible">
-    <app-list-search-bar
-      offset="header"
-      label="Órdenes de producción"
-      [total]="totalItems()"
-      itemsName="órdenes de producción"
-      placeholder="Buscar por número de orden o producto..."
-      [searchValue]="searchTerm()"
-      (termChange)="onSearch($event)"
-      [filters]="filterConfigs()"
-      [filterValues]="filterValues"
-      [actions]="dropdownActions"
-      [isLoading]="isLoading()"
-      (filterChange)="onFilterChange($event)"
-      (clearAllFilters)="clearFilters()"
-      (actionClick)="onActionClick($event)"
-    />
-
-    @if (isLoading()) {
-      <div class="p-4 md:p-6 text-center">
-        <div
-          class="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary"
-        ></div>
-        <p class="mt-2 text-text-secondary">Cargando órdenes...</p>
-      </div>
-    }
-
-    @if (!isLoading() && orders().length === 0) {
-      <app-empty-state
-        icon="factory"
-        [title]="emptyTitle()"
-        [description]="emptyDescription()"
-        actionButtonText="Nueva orden"
-        [showActionButton]="!hasFilters()"
-        [showRefreshButton]="true"
-        [showClearFilters]="hasFilters()"
-        (actionClick)="createOrder()"
-        (refreshClick)="loadOrders()"
-        (clearFiltersClick)="clearFilters()"
+  @if (view() === 'loading') {
+    <div class="p-6 text-center" role="status">
+      <div
+        class="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary"
+      ></div>
+      <p class="mt-2 text-text-secondary">Cargando órdenes...</p>
+    </div>
+  } @else if (view() === 'choose') {
+    <app-plant-picker [plants]="plants()" [busy]="switching()" (picked)="pickPlant($event)" />
+  } @else {
+    <app-card [responsive]="true" [padding]="false" overflow="visible">
+      <app-list-search-bar
+        offset="header"
+        label="Órdenes de producción"
+        [total]="totalItems()"
+        itemsName="órdenes de producción"
+        placeholder="Buscar por número de orden o producto..."
+        [searchValue]="searchTerm()"
+        (termChange)="onSearch($event)"
+        [filters]="filterConfigs()"
+        [filterValues]="filterValues"
+        [actions]="dropdownActions"
+        [isLoading]="isLoading()"
+        (filterChange)="onFilterChange($event)"
+        (clearAllFilters)="clearFilters()"
+        (actionClick)="onActionClick($event)"
       />
-    }
 
-    @if (!isLoading() && orders().length > 0) {
-      <div class="px-2 pb-2 pt-3 md:p-4">
-        <app-responsive-data-view
-          [data]="orders()"
-          [columns]="tableColumns"
-          [cardConfig]="cardConfig"
-          [loading]="isLoading()"
-          emptyMessage="No hay órdenes registradas"
-          emptyIcon="factory"
-          (rowClick)="onRowClick($event)"
-        />
-        <div class="mt-4 flex justify-center">
-          <app-pagination
-            [currentPage]="filters().page"
-            [totalPages]="totalPages()"
-            [total]="totalItems()"
-            [limit]="filters().limit"
-            (pageChange)="onPageChange($event)"
-          />
+      @if (isLoading()) {
+        <div class="p-4 md:p-6 text-center">
+          <div
+            class="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary"
+          ></div>
+          <p class="mt-2 text-text-secondary">Cargando órdenes...</p>
         </div>
-      </div>
-    }
-  </app-card>
+      }
+
+      @if (!isLoading() && orders().length === 0) {
+        <app-empty-state
+          icon="factory"
+          [title]="emptyTitle()"
+          [description]="emptyDescription()"
+          actionButtonText="Nueva orden"
+          [showActionButton]="!hasFilters()"
+          [showRefreshButton]="true"
+          [showClearFilters]="hasFilters()"
+          (actionClick)="createOrder()"
+          (refreshClick)="loadOrders()"
+          (clearFiltersClick)="clearFilters()"
+        />
+      }
+
+      @if (!isLoading() && orders().length > 0) {
+        <div class="px-2 pb-2 pt-3 md:p-4">
+          <app-responsive-data-view
+            [data]="orders()"
+            [columns]="tableColumns"
+            [cardConfig]="cardConfig"
+            [actions]="tableActions()"
+            [loading]="isLoading()"
+            emptyMessage="No hay órdenes registradas"
+            emptyIcon="factory"
+            (rowClick)="onRowClick($event)"
+          />
+          <div class="mt-4 flex justify-center">
+            <app-pagination
+              [currentPage]="filters().page"
+              [totalPages]="totalPages()"
+              [total]="totalItems()"
+              [limit]="filters().limit"
+              (pageChange)="onPageChange($event)"
+            />
+          </div>
+        </div>
+      }
+    </app-card>
+  }
+
+  <!-- Store with kitchen and plant: which one makes the new order. -->
+  <app-modal
+    [isOpen]="choosingSite()"
+    (isOpenChange)="choosingSite.set($event)"
+    title="Nueva orden"
+    subtitle="¿Con qué se produce?"
+    size="sm"
+  >
+    <div class="grid gap-2">
+      @for (option of siteOptions; track option.site) {
+        <button
+          type="button"
+          class="flex min-h-12 items-center gap-3 rounded-lg border border-border bg-surface px-3 py-2 text-left text-sm font-medium text-text-primary hover:border-primary"
+          (click)="createIn(option.site)"
+        >
+          <app-icon [name]="option.icon" [size]="18" />
+          {{ option.label }}
+        </button>
+      }
+    </div>
+  </app-modal>
 </div>

@@ -342,6 +342,8 @@ export const LEGACY_INDUSTRY_GATED_KEYS: readonly string[] = [
   'hospitality_reservations',
   'hospitality_rates',
   'restaurant_ops',
+  // QUI-1532: left the «Restaurante» group, whose rule used to hide it.
+  'restaurant_ops_production',
   'memberships',
   'orders_reservations',
   'orders_service_stations',

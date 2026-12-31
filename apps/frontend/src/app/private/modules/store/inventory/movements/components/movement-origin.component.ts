@@ -74,7 +74,7 @@ const DOCUMENTS: Record<
   },
   production_order: {
     label: 'Producción',
-    link: (id) => ({ path: ['/admin/restaurant-ops/production/orders', id] }),
+    link: (id) => ({ path: ['/admin/manufacturing/kitchen/orders', id] }),
   },
   plant_order: {
     label: 'Producción',
