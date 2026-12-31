@@ -680,6 +680,81 @@ describe('InboxComponent compact header (QUI-1338)', () => {
     expect(texts()).toEqual(['13 abiertas', '4 sin asignar', '1 mía', '6 sin leer']);
   });
 
+  describe('QUI-1545: live rows after the first 50', () => {
+    let ordered: Set<number>;
+    let down: boolean;
+    const limits = () => list.calls.allArgs().map(([q]) => [q.page, q.limit]);
+    const marked = () =>
+      fixture.componentInstance['conversations']()
+        .filter((c) => c.order_in_window)
+        .map((c) => c.id);
+    const event = (id: number) =>
+      signals.next({ kind: 'event', event: { conversation_id: id } } as unknown as CrmStreamSignal);
+
+    /** 70 chats on the server, 60 loaded with «Cargar más». */
+    beforeEach(async () => {
+      await setup();
+      ordered = new Set();
+      down = false;
+      list.and.callFake(({ page, limit }: { page: number; limit: number }) => {
+        if (down && page > 1) return throwError(() => new Error('down'));
+        const all = Array.from(
+          { length: 70 },
+          (_, i) => ({ id: i + 1, order_in_window: ordered.has(i + 1) }) as CrmConversation,
+        );
+        return of({
+          data: all.slice((page - 1) * limit, page * limit),
+          total: 70,
+          page,
+          totalPages: Math.ceil(70 / limit),
+        });
+      });
+      await fixture.componentInstance.reloadList();
+      await fixture.componentInstance['loadMore']();
+      await fixture.componentInstance['loadMore']();
+      list.calls.reset();
+    });
+
+    it('an order in chat 55 marks its row without reloading', async () => {
+      ordered.add(55);
+      event(55);
+      await settle(450);
+      expect(limits()).toEqual([[1, 50], [2, 50]]);
+      expect(marked()).toEqual([55]);
+      expect(fixture.componentInstance['conversations']().length).toBe(60);
+    });
+
+    it('an event of the first 50 reads one page only, also after a deep refresh', async () => {
+      event(55);
+      await settle(450);
+      list.calls.reset();
+      ordered.add(3);
+      event(3);
+      await settle(450);
+      expect(limits()).toEqual([[1, 50]]);
+      expect(marked()).toEqual([3]);
+    });
+
+    it('after a reconnection every loaded row is read again', async () => {
+      ordered.add(58);
+      signals.next({ kind: 'resync' });
+      await settle(450);
+      expect(marked()).toEqual([58]);
+    });
+
+    it('if the other pages fail, the next refresh tries again', async () => {
+      ordered.add(55);
+      down = true;
+      event(55);
+      await settle(450);
+      expect(marked()).toEqual([]);
+      down = false;
+      event(3);
+      await settle(450);
+      expect(marked()).toEqual([55]);
+    });
+  });
+
   it('figures that did not load read «—», never 0', async () => {
     await setup({ statsFail: true });
     expect(header().figures.map((figure) => figure.value)).toEqual(['—', '—', '—', '—']);

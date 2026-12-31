@@ -13,7 +13,7 @@ export interface AttendingPerson {
  * inbox. The author alone is not enough: campaigns and notices sent by hand
  * from other modules also carry `sent_by_user_id`, but they have a campaign or
  * an `origin`; an answer written in the inbox has neither. A message that
- * failed never reached the customer, so it is not an answer.
+ * failed or bounced never reached the customer, so it is not an answer.
  */
 export async function attendingPeople(
   prisma: StorePrismaService,
@@ -26,7 +26,7 @@ export async function attendingPeople(
       conversation_id: { in: conversationIds },
       direction: 'outbound',
       channel: { not: 'internal_note' },
-      status: { not: 'failed' },
+      status: { notIn: ['failed', 'bounced'] },
       sent_by_user_id: { not: null },
       is_automatic: false,
       campaign_id: null,

@@ -43,6 +43,7 @@ function matches(row: Row | null | undefined, where: Row | undefined): boolean {
       return (value ?? []).some((item: Row) => matches(item, condition.some));
     }
     if ('in' in condition) return condition.in.includes(value);
+    if ('notIn' in condition) return !condition.notIn.includes(value);
     if ('gte' in condition || 'lte' in condition) {
       return (
         (condition.gte === undefined || value >= condition.gte) &&
@@ -629,6 +630,7 @@ describe('CrmConversationsService', () => {
         ['una plantilla automática o un envío sin persona', { sent_by_user_id: null }],
         ['una nota interna', { sent_by_user_id: OWNER_A, channel: 'internal_note' }],
         ['un mensaje que no salió', { sent_by_user_id: OWNER_A, status: 'failed' }],
+        ['un correo que rebotó', { sent_by_user_id: OWNER_A, channel: 'email', status: 'bounced' }],
       ])('no cuenta %s', async (_name, data) => {
         const ctx = setup();
         add(ctx, data);
