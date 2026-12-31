@@ -77,7 +77,7 @@ describe('LoyaltyEvaluatorService', () => {
     const prisma = { $queryRaw: jest.fn(), withoutScope: jest.fn() };
     const queue = { add: jest.fn().mockResolvedValue(undefined) };
     const ledger = { expire: jest.fn(), evaluate: jest.fn() };
-    const alert = { report: jest.fn() };
+    const alert = { report: jest.fn(), late: jest.fn(), caughtUp: jest.fn() };
     const service = new LoyaltyEvaluatorService(
       prisma as never, settings as never, ledger as never, queue as never, alert as never,
     );
@@ -117,9 +117,10 @@ describe('LoyaltyEvaluatorService', () => {
   it('apagada en Vendix, las tareas de cada noche no miran ninguna tabla', async () => {
     const { service, prisma, queue, ledger, alert } = build({ ...OPEN, platform_enabled: false });
     expect(await service.sweep(SWEEP_WINDOWS.nightly)).toBe(0);
+    expect(await service.watchLate()).toBe(0);
     expect(await service.expireDue()).toBe(0);
     expect(await service.checkBalances()).toBe(0);
-    for (const mock of [prisma.$queryRaw, queue.add, ledger.expire, alert.report]) {
+    for (const mock of [prisma.$queryRaw, queue.add, ledger.expire, alert.report, alert.caughtUp]) {
       expect(mock).not.toHaveBeenCalled();
     }
   });
@@ -139,6 +140,20 @@ describe('LoyaltyEvaluatorService', () => {
     ledger.expire.mockRejectedValueOnce(new Error('ocupada'));
     await service.expireDue();
     expect(ledger.expire.mock.calls.map(([id]) => id)).toEqual([1, 2]);
+  });
+
+  it('avisa el atraso si sigue en la siguiente vuelta, y lo cierra cuando pasa', async () => {
+    const { service, prisma, settings, alert } = build();
+    settings.openStores.mockResolvedValue([3]);
+    const LATE = [{ source_type: 'order', source_id: 7 }];
+    prisma.$queryRaw.mockResolvedValueOnce(LATE).mockResolvedValueOnce(LATE).mockResolvedValue([]);
+    await service.watchLate();
+    expect(alert.late).not.toHaveBeenCalled();
+    await service.watchLate();
+    expect(alert.late.mock.calls).toEqual([[1]]);
+    await service.watchLate();
+    await service.watchLate();
+    expect(alert.caughtUp).toHaveBeenCalledTimes(1);
   });
 
   it('avisa los descuadres juntos por negocio', async () => {
@@ -193,8 +208,10 @@ describe('LoyaltyEvaluatorJob', () => {
   it('un barrido no empieza si el anterior sigue, y un fallo no deja trabado el siguiente', async () => {
     let finish!: (count: number) => void;
     const sweep = jest.fn(() => new Promise<number>((resolve) => (finish = resolve)));
-    const job = new LoyaltyEvaluatorJob({ sweep } as never);
+    const watchLate = jest.fn().mockRejectedValue(new Error('no se pudo mirar'));
+    const job = new LoyaltyEvaluatorJob({ sweep, watchLate } as never);
     const first = job.recent();
+    await new Promise(setImmediate);
     await job.recent();
     expect(sweep).toHaveBeenCalledTimes(1);
     finish(2);
@@ -218,8 +235,9 @@ describe('LoyaltyEvaluatorJob', () => {
 describe('LoyaltyBalanceAlert', () => {
   it('avisa a Vendix, con un solo aviso por negocio, y nunca lanza', async () => {
     const report = jest.fn().mockResolvedValue(undefined);
+    const recover = jest.fn().mockResolvedValue(undefined);
     const alert = new LoyaltyBalanceAlert(
-      { report } as never,
+      { report, recover } as never,
       { getPlatformOrganizationId: jest.fn().mockResolvedValue(1) } as never,
     );
     await alert.report(10, [4, 5]);
@@ -230,6 +248,11 @@ describe('LoyaltyBalanceAlert', () => {
     );
     report.mockRejectedValue(new Error('sin correo'));
     await expect(alert.report(10, [4])).resolves.toBeUndefined();
+    await expect(alert.late(2)).resolves.toBeUndefined();
+    // Se cierra con la misma llave con que se abrió.
+    const { source, dedupeKey } = report.mock.lastCall[0];
+    await alert.caughtUp();
+    expect(recover).toHaveBeenCalledWith({ source, dedupeKey });
   });
 });
 

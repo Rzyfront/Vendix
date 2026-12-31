@@ -4,8 +4,11 @@ import { PlatformOrgService } from '@common/services/platform-org.service';
 
 /** Cuántas tarjetas se nombran en el aviso. */
 const NAMED = 20;
+const SOURCE = 'loyalty_ledger';
 
-/** Avisa a Vendix cuando el avance guardado de una tarjeta no es la suma de su libro. */
+const LATE_KEY = 'loyalty-late-sales';
+
+/** Avisa a Vendix cuando una tarjeta no cuadra con su libro o las ventas se quedan sin medir. */
 @Injectable()
 export class LoyaltyBalanceAlert {
   private readonly logger = new Logger(LoyaltyBalanceAlert.name);
@@ -20,7 +23,7 @@ export class LoyaltyBalanceAlert {
     try {
       await this.incidents.report({
         dedupeKey: `loyalty-balance:${organization_id}`,
-        source: 'loyalty_ledger',
+        source: SOURCE,
         severity: 'warning',
         title: 'Tarjetas de fidelidad con un avance que no cuadra',
         summary:
@@ -39,5 +42,30 @@ export class LoyaltyBalanceAlert {
     } catch (error) {
       this.logger.error(`Descuadre sin avisar: ${(error as Error)?.message}`);
     }
+  }
+
+  /** Un solo aviso mientras dure el atraso. Nunca lanza. */
+  async late(sales: number): Promise<void> {
+    try {
+      await this.incidents.report({
+        dedupeKey: LATE_KEY,
+        source: SOURCE,
+        severity: 'warning',
+        title: 'Hay ventas sin sellos de fidelidad',
+        summary:
+          'Llevan más de 10 minutos pagadas y sin revisar. Las ventas y los pagos siguen igual. ' +
+          'Se sigue intentando cada 5 minutos: revisa que el worker y la cola loyalty-evaluate estén corriendo.',
+        details: { Ventas: sales },
+        tags: ['loyalty'],
+        organizationId: (await this.platform_org.getPlatformOrganizationId()) ?? 0,
+      });
+    } catch (error) {
+      this.logger.error(`Atraso sin avisar: ${(error as Error)?.message}`);
+    }
+  }
+
+  /** Ya no hay ventas atrasadas: se cierra el aviso, y si vuelve a pasar sale otro. */
+  caughtUp(): Promise<void> {
+    return this.incidents.recover({ source: SOURCE, dedupeKey: LATE_KEY });
   }
 }

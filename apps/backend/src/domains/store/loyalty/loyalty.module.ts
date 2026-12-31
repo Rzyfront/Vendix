@@ -57,6 +57,7 @@ import { LoyaltyRewardSweepJob } from './rewards/loyalty-reward-sweep.job';
 import { LoyaltyRewardsController } from './rewards/loyalty-rewards.controller';
 import { LoyaltyRewardsService } from './rewards/loyalty-rewards.service';
 import { LoyaltyAdminController } from './settings/loyalty-admin.controller';
+import { LoyaltyHealthService } from './settings/loyalty-health.service';
 import { isLoyaltyAvailable, LoyaltySettingsService } from './settings/loyalty-settings.service';
 import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.service';
 
@@ -101,6 +102,7 @@ import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.s
     LoyaltyEvaluateListener,
     LoyaltyEvaluatorService,
     LoyaltyEvaluatorJob,
+    LoyaltyHealthService,
     LoyaltySalesService,
     IssuerHealthService,
     IssuerResolver,

@@ -13,6 +13,9 @@ const HOUR = 3_600_000;
 /** Cuánto se recuerda el interruptor de Vendix entre avisos de venta. */
 const SWITCH_TTL = 60_000;
 
+/** Una venta pagada hace más de esto y sin medir va atrasada. */
+const LATE_MS = 10 * 60_000;
+
 /** Hasta dónde mira cada barrido. */
 export const SWEEP_WINDOWS = {
   /** Cada 5 minutos. */
@@ -31,6 +34,8 @@ type SourceRow = { source_type: LoyaltySourceType; source_id: number };
 @Injectable()
 export class LoyaltyEvaluatorService {
   private readonly logger = new Logger(LoyaltyEvaluatorService.name);
+  /** `null`: el servidor acaba de arrancar y no sabe si dejó un aviso abierto. */
+  private late_before: boolean | null = null;
   private platform_switch: { until: number; enabled: Promise<boolean> } | null = null;
 
   constructor(
@@ -77,6 +82,27 @@ export class LoyaltyEvaluatorService {
     return pending.size;
   }
 
+  /** Ventas que cambiaron hace más de 10 minutos y siguen sin medir. */
+  async lateSales(now = new Date()): Promise<number> {
+    const stores = await this.settings.openStores();
+    if (stores.length === 0) return 0;
+    const since = new Date(now.getTime() - SWEEP_WINDOWS.recent.hours * HOUR);
+    return (await this.changedAfterMeasured(stores, since, new Date(now.getTime() - LATE_MS))).length;
+  }
+
+  /**
+   * Avisa a Vendix si hay ventas atrasadas dos veces seguidas: al volver a encender la
+   * función, las de ese rato aparecen una vez y las recoge el barrido que sigue.
+   */
+  async watchLate(now = new Date()): Promise<number> {
+    if ((await this.settings.openStores()).length === 0) return 0;
+    const late = await this.lateSales(now);
+    if (late > 0 && this.late_before) await this.alert.late(late);
+    if (late === 0 && this.late_before !== false) await this.alert.caughtUp();
+    this.late_before = late > 0;
+    return late;
+  }
+
   /** Vence premios sin reclamar y tarjetas sin uso. Un premio apartado no vence. */
   async expireDue(now = new Date()): Promise<number> {
     if (!(await this.settings.platform()).enabled) return 0;
@@ -104,12 +130,7 @@ export class LoyaltyEvaluatorService {
   /** El avance guardado debe ser la suma del libro. Si no, se avisa; aquí no se corrige. */
   async checkBalances(): Promise<number> {
     if (!(await this.settings.platform()).enabled) return 0;
-    const rows = await this.prisma.$queryRaw<Array<{ id: number; organization_id: number }>>(Prisma.sql`
-      SELECT a.id, a.organization_id FROM loyalty_accounts a
-      LEFT JOIN loyalty_ledger l ON l.account_id = a.id
-      GROUP BY a.id
-      HAVING a.stamps_balance <> COALESCE(SUM(l.stamps), 0)
-      ORDER BY a.id`);
+    const rows = await this.unbalanced();
     const by_organization = new Map<number, number[]>();
     for (const { id, organization_id } of rows) {
       by_organization.set(organization_id, [...(by_organization.get(organization_id) ?? []), id]);
@@ -118,6 +139,16 @@ export class LoyaltyEvaluatorService {
       await this.alert.report(organization_id, accounts);
     }
     return rows.length;
+  }
+
+  /** Tarjetas cuyo avance guardado no es la suma de su libro. */
+  unbalanced(): Promise<Array<{ id: number; organization_id: number }>> {
+    return this.prisma.$queryRaw<Array<{ id: number; organization_id: number }>>(Prisma.sql`
+      SELECT a.id, a.organization_id FROM loyalty_accounts a
+      LEFT JOIN loyalty_ledger l ON l.account_id = a.id
+      GROUP BY a.id
+      HAVING a.stamps_balance <> COALESCE(SUM(l.stamps), 0)
+      ORDER BY a.id`);
   }
 
   private async isOpen(store_id: number | undefined): Promise<boolean> {
@@ -179,7 +210,7 @@ export class LoyaltyEvaluatorService {
    * minuto de más cubre el cambio que se guardó mientras la venta se medía. Lo anterior
    * a la entrada de la sede al programa no da sellos: no se mira.
    */
-  private changedAfterMeasured(stores: number[], since: Date): Promise<SourceRow[]> {
+  private changedAfterMeasured(stores: number[], since: Date, until?: Date): Promise<SourceRow[]> {
     const from = Prisma.sql`(${since}::timestamptz AT TIME ZONE 'UTC')`;
     const inStores = Prisma.sql`= ANY(${stores}::int[])`;
     return this.prisma.$queryRaw<SourceRow[]>(Prisma.sql`
@@ -222,6 +253,7 @@ export class LoyaltyEvaluatorService {
       FROM touched t
       LEFT JOIN loyalty_evaluations e ON e.source_type = t.source_type AND e.source_id = t.source_id
       WHERE t.source_id IS NOT NULL
+        ${until ? Prisma.sql`AND t.touched_at <= ${until}::timestamptz` : Prisma.empty}
         AND (e.id IS NULL OR e.evaluated_at < t.touched_at + interval '1 minute')
         AND EXISTS (
           SELECT 1 FROM loyalty_program_stores s
