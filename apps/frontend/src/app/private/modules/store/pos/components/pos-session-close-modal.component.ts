@@ -9,6 +9,7 @@ import {
   signal,
   computed,
   DestroyRef,
+  Injector,
 } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { EMPTY, finalize, forkJoin, fromEvent, interval, of } from 'rxjs';
@@ -36,6 +37,7 @@ import {
   CashSessionPendingOrders,
   CashSessionCloseDecision,
 } from '../services/pos-cash-register.service';
+import { SaleTicketAutoPrintService } from '../services/sale-ticket-auto-print.service';
 import {
   CashSessionReportComponent,
   CASH_METHOD_LABELS,
@@ -1148,6 +1150,7 @@ export class PosSessionCloseModalComponent {
 
   private fb = inject(FormBuilder);
   private cashRegisterService = inject(PosCashRegisterService);
+  private injector = inject(Injector);
   private toastService = inject(ToastService);
   private sessionReturn = inject(CashSessionReturn);
   private reportPrint = inject(CashSessionReportPrintService);
@@ -1525,6 +1528,10 @@ export class PosSessionCloseModalComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result: unknown) => {
+          // Con `payment` se cobró el saldo de una orden guardada.
+          if (submission.flow.payment) {
+            void this.injector.get(SaleTicketAutoPrintService).afterCharge(order.id);
+          }
           const finalState = (result as { state?: string } | null)?.state;
           if (finalState !== 'finished') {
             this.finishWorkflowBusy.set(false);

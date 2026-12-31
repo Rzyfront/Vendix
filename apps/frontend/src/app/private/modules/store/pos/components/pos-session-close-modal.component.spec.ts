@@ -7,6 +7,7 @@ import { Subject, of, throwError } from 'rxjs';
 import { PosSessionCloseModalComponent } from './pos-session-close-modal.component';
 import { CashSessionPendingOrder, PosCashRegisterService } from '../services/pos-cash-register.service';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
+import { SaleTicketAutoPrintService } from '../services/sale-ticket-auto-print.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { PaymentMethodsService } from '../../settings/payments/services/payment-methods.service';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
@@ -19,14 +20,17 @@ import { StoreSettingsService } from '../../settings/general/services/store-sett
  */
 describe('PosSessionCloseModalComponent — órdenes pendientes (QUI-920)', () => {
   let component: PosSessionCloseModalComponent;
+  let afterCharge: jasmine.Spy;
 
   beforeEach(async () => {
+    afterCharge = jasmine.createSpy('afterCharge').and.resolveTo();
     await TestBed.configureTestingModule({
       imports: [PosSessionCloseModalComponent],
       providers: [
         provideZonelessChangeDetection(),
         { provide: PosCashRegisterService, useValue: {} },
         { provide: CashSessionReportPrintService, useValue: {} },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge } },
         { provide: ToastService, useValue: { warning: () => undefined, error: () => undefined } },
         { provide: PaymentMethodsService, useValue: {} },
         { provide: StoreSettingsService, useValue: { getSettings: () => of({}) } },
@@ -82,6 +86,19 @@ describe('PosSessionCloseModalComponent — órdenes pendientes (QUI-920)', () =
     expect(component.pluralOrders(1, 'orden seleccionada', 'órdenes seleccionadas')).toBe('1 orden seleccionada');
     expect(component.pluralOrders(1, 'orden', 'órdenes')).toBe('1 orden');
     expect(component.pluralOrders(0, 'orden', 'órdenes')).toBe('0 órdenes');
+  });
+
+  it('al cobrar una orden pendiente pide su ticket; sin cobro no', () => {
+    const session = signal({ id: 7 });
+    Object.assign(component, { session });
+    (TestBed.inject(PosCashRegisterService) as unknown as Record<string, unknown>)['processCashSessionOrder'] = () =>
+      of({ state: 'delivered' });
+    component.finishWorkflowOrders.set([order('processing')]);
+    component.finishWorkflowIndex.set(0);
+    component.processCurrentFinishOrder({ flow: {} });
+    expect(afterCharge).not.toHaveBeenCalled();
+    component.processCurrentFinishOrder({ flow: { payment: {} as never } });
+    expect(afterCharge).toHaveBeenCalledOnceWith(order('processing').id);
   });
 });
 

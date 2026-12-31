@@ -1,4 +1,4 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, Injector, inject } from '@angular/core';
 import { EMPTY, expand, filter, firstValueFrom, map, race, switchMap, timer } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
@@ -13,6 +13,7 @@ import { dispatchTicketLineTexts } from '../../dispatch-ticket/utils/dispatch-ti
 import { LoyaltyCounterService } from '../../loyalty-counter/loyalty-counter.service';
 import type { Order } from '../../orders/interfaces/order.interface';
 import { StoreOrdersService } from '../../orders/services/store-orders.service';
+import { SplitAccountTicketService } from '../../restaurant-ops/tables/services/split-account-ticket.service';
 import { isOrderPaidInFull, settledPaymentsKey } from '../../orders/utils/order-settlement.util';
 import {
   FISCAL_POLL_DELAYS_MS,
@@ -27,6 +28,8 @@ import { PosFiscalService, type PosFiscalStatus } from './pos-fiscal.service';
 export interface AfterChargeOptions {
   /** `false`: la pantalla ya imprime su propio tiquete de despacho después. */
   dispatch?: boolean;
+  /** El pago cobrado: en una orden dividida, el ticket es el de su cuenta. */
+  paymentId?: number;
 }
 
 /** Una orden en estos estados ya salió (o se anuló): su tiquete de despacho no aplica. */
@@ -42,6 +45,7 @@ const NO_DISPATCH_STATES = new Set(['shipped', 'delivered', 'finished', 'cancell
  */
 @Injectable({ providedIn: 'root' })
 export class SaleTicketAutoPrintService {
+  private readonly injector = inject(Injector);
   private readonly orders = inject(StoreOrdersService);
   private readonly documentPrint = inject(DocumentPrintService);
   private readonly printGateway = inject(PrintGatewayClientService);
@@ -62,7 +66,7 @@ export class SaleTicketAutoPrintService {
    */
   async afterCharge(
     orderId: number | string | null | undefined,
-    { dispatch = true }: AfterChargeOptions = {},
+    { dispatch = true, paymentId }: AfterChargeOptions = {},
   ): Promise<void> {
     const id = Number(orderId);
     if (!Number.isInteger(id) || id <= 0) return;
@@ -77,7 +81,10 @@ export class SaleTicketAutoPrintService {
     }
 
     // Las cuentas divididas imprimen el ticket de cada cuenta, no el de la orden.
-    if (order.active_financial_split_id || !isOrderPaidInFull(order)) return;
+    if (order.active_financial_split_id) {
+      return this.injector.get(SplitAccountTicketService).afterPayment(id, paymentId);
+    }
+    if (!isOrderPaidInFull(order)) return;
     const payments = settledPaymentsKey(order);
     if (this.handled.get(id) === payments) return;
     this.handled.set(id, payments);

@@ -10,6 +10,7 @@ import { PrintGatewayClientService } from '../../../../../shared/services/print/
 import { DispatchTicketPrintService } from '../../dispatch-ticket/services/dispatch-ticket-print.service';
 import { LoyaltyCounterService } from '../../loyalty-counter/loyalty-counter.service';
 import { StoreOrdersService } from '../../orders/services/store-orders.service';
+import { SplitAccountTicketService } from '../../restaurant-ops/tables/services/split-account-ticket.service';
 import { FISCAL_PRINT_TIMEOUT_MESSAGE } from '../utils/fiscal-print.util';
 import { PosFiscalService } from './pos-fiscal.service';
 import { SaleTicketAutoPrintService } from './sale-ticket-auto-print.service';
@@ -37,6 +38,7 @@ describe('SaleTicketAutoPrintService', () => {
   let getFiscalStatus: jasmine.Spy;
   let printFromPos: jasmine.Spy;
   let saleReady: jasmine.Spy;
+  let afterPayment: jasmine.Spy;
   let toast: { show: jasmine.Spy; dismiss: jasmine.Spy; success: jasmine.Spy; warning: jasmine.Spy };
   const areas = signal<string[]>([]);
   const loyaltyOpen = signal(false);
@@ -59,6 +61,7 @@ describe('SaleTicketAutoPrintService', () => {
     getFiscalStatus = jasmine.createSpy('getFiscalStatus').and.returnValue(of({ state: 'pending' }));
     printFromPos = jasmine.createSpy('printFromPos').and.resolveTo(null);
     saleReady = jasmine.createSpy('saleReady').and.resolveTo();
+    afterPayment = jasmine.createSpy('afterPayment').and.resolveTo();
     toast = jasmine.createSpyObj('toast', ['show', 'dismiss', 'success', 'warning']);
     toast.show.and.returnValue('t1');
 
@@ -85,6 +88,7 @@ describe('SaleTicketAutoPrintService', () => {
           },
         },
         { provide: ToastService, useValue: toast },
+        { provide: SplitAccountTicketService, useValue: { afterPayment } },
       ],
     });
     service = TestBed.inject(SaleTicketAutoPrintService);
@@ -122,6 +126,13 @@ describe('SaleTicketAutoPrintService', () => {
       expect(resolveAndPrint).not.toHaveBeenCalled();
     }));
   }
+
+  it('en una orden dividida pide el ticket de la cuenta de ese pago', fakeAsync(() => {
+    load({ active_financial_split_id: 3 });
+    charge({ paymentId: 10 });
+    expect(afterPayment).toHaveBeenCalledOnceWith(7, 10);
+    expect(resolveAndPrint).not.toHaveBeenCalled();
+  }));
 
   it('un abono no imprime y el cobro que completa la orden sí', fakeAsync(() => {
     load({ payments: [{ id: 1, amount: '40', state: 'succeeded' }], remaining_balance: '60' });

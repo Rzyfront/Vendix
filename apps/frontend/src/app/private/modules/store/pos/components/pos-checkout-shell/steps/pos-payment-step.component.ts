@@ -85,6 +85,7 @@ import {
 import { PosSaleReplacementService } from '../../../services/pos-sale-replacement.service';
 import { PosSaleReplacementNoticeComponent } from '../../pos-sale-replacement-notice.component';
 import { PosSellerCodeService } from '../../../services/pos-seller-code.service';
+import { SaleTicketAutoPrintService } from '../../../services/sale-ticket-auto-print.service';
 import { PosSellerCodeFieldComponent } from '../../pos-seller-code-field/pos-seller-code-field.component';
 import { PosCashRegisterService } from '../../../services/pos-cash-register.service';
 import { CartItem } from '../../../models/cart.model';
@@ -735,6 +736,8 @@ export class PosPaymentStepComponent implements OnInit {
   private wompiPaymentDbId: number | null = null;
   /** Montos guardados de la venta que espera a Wompi, para la confirmación. */
   private wompiSaleTotals: SavedSaleTotals = {};
+  private wompiOrderId: number | null = null;
+  private readonly saleTicket = inject(SaleTicketAutoPrintService);
   readonly wompiPollingState = signal<{
     active: boolean;
     attempts: number;
@@ -1883,6 +1886,7 @@ export class PosPaymentStepComponent implements OnInit {
     if (!nextAction) return;
 
     this.wompiSaleTotals = savedSaleTotals(response?.order);
+    this.wompiOrderId = response?.order?.id ?? response?.data?.order?.id ?? null;
     this.wompiPaymentId =
       response?.payment?.transaction_id ||
       response?.transactionId ||
@@ -2050,6 +2054,8 @@ export class PosPaymentStepComponent implements OnInit {
     this.wompiAwaitingPayment.set(false);
     this.wompiAwaitingMessage.set('');
     this.processing.set(false);
+    // La confirmación que abre este evento no trae la orden: no imprime.
+    void this.saleTicket.afterCharge(this.wompiOrderId);
     this.paymentCompleted.emit({
       success: true,
       message: 'Pago con Wompi procesado correctamente',

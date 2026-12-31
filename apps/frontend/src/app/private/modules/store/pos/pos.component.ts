@@ -101,6 +101,7 @@ import {
   PosCustomer,
 } from './services/pos-customer.service';
 import { PosPaymentService } from './services/pos-payment.service';
+import { SaleTicketAutoPrintService } from './services/sale-ticket-auto-print.service';
 import { PosOrderService } from './services/pos-order.service';
 import { StoreOrdersService } from '../orders/services/store-orders.service';
 import { PosProductSelectionComponent } from './components/pos-product-selection.component';
@@ -1499,6 +1500,7 @@ export class PosComponent {
   private readonly paymentMethodsCatalogService = inject(
     PaymentMethodsCatalogService,
   );
+  private readonly saleTicket = inject(SaleTicketAutoPrintService);
   // CP-DTLP Phase E.2 — disparador POS del tiquete de despacho (cadena
   // explícita al cierre de venta, defense-in-depth del `maybeAutoPrint`).
   private readonly dispatchTicketPrint = inject(DispatchTicketPrintService);
@@ -3604,6 +3606,8 @@ export class PosComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response: any) => {
+          // Este cobro no abre la confirmación: el ticket sale desde aquí.
+          void this.saleTicket.afterCharge(order.id);
           this.isCharging.set(false);
           this.chargeModalOpen.set(false);
           this.focusSearchSoon();

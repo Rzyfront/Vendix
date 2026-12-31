@@ -688,3 +688,29 @@ describe('PosPaymentStepComponent — forma de pago del encabezado (QUI-1224)', 
     expect(pick('99')).toBeUndefined();
   });
 });
+
+describe('PosPaymentStepComponent — ticket al confirmar Wompi', () => {
+  it('pide el ticket una vez, con la orden, solo al confirmarse el pago', () => {
+    const afterCharge = jasmine.createSpy('afterCharge');
+    const emit = jasmine.createSpy('completed');
+    const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
+      saleTicket: { afterCharge },
+      paymentCompleted: { emit },
+      wompiAwaitingPayment: signal(false),
+      wompiAwaitingMessage: signal(''),
+      processing: signal(true),
+      submittedWompiSubMethod: signal(null),
+      isAnonymous: () => false,
+      fulfillment: () => null,
+      tableId: () => null,
+      startWompiPolling: () => undefined,
+    });
+
+    step.handleWompiNextAction({ order: { id: 55 }, payment: { id: 9 }, nextAction: { type: 'await' } });
+    expect(afterCharge).not.toHaveBeenCalled();
+
+    step.onWompiPaymentConfirmed({ transactionId: 'tx' });
+    expect(afterCharge).toHaveBeenCalledOnceWith(55);
+    expect(emit).toHaveBeenCalledTimes(1);
+  });
+});
