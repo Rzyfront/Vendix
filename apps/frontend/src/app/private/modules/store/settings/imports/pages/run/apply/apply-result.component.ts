@@ -43,6 +43,7 @@ import { ImportApplyApi } from '../../../services/apply.api';
 import type { ImportReviewTable } from '../../../services/review.api';
 import { isForeignImport } from '../../../state/import-run-screen';
 import { ImportRunStore } from '../../../state/import-run.store';
+import { IMPORT_RECONCILIATION_COPY } from '../reconciliation/reconciliation.copy';
 import { importTableStaysOut } from '../review/review-model';
 import { ApplyRevertComponent, type ImportRevertFigures } from './apply-revert.component';
 import { ApplyOutcomeRowsComponent } from './apply-outcome-rows.component';
@@ -245,6 +246,17 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
             </div>
 
             <app-import-result-links [run]="run" />
+
+            @if (canCompare()) {
+              <a
+                class="inline-flex min-h-11 w-fit items-center gap-1.5 text-sm font-medium text-text-primary underline md:min-h-8"
+                [routerLink]="[baseRoute, run.public_id, 'reconciliation']"
+                data-testid="compare"
+              >
+                <app-icon name="layers" [size]="14" aria-hidden="true" />
+                {{ compareText }}
+              </a>
+            }
 
             @if (canDownloadErrors() || canDownloadImported()) {
               <div class="flex flex-wrap gap-x-2 gap-y-1">
@@ -462,6 +474,7 @@ export class ApplyResultComponent {
   readonly reviewCopy = IMPORT_REVIEW_COPY;
   readonly originalTitle = IMPORT_ORIGINAL_COPY.title;
   readonly baseRoute = IMPORTS_BASE_ROUTE;
+  readonly compareText = IMPORT_RECONCILIATION_COPY.open;
   readonly view = this.store.view;
   readonly busy = signal<'errors' | 'imported' | 'retry' | 'continue' | null>(null);
 
@@ -472,6 +485,12 @@ export class ApplyResultComponent {
     return !!view && isForeignImport(view);
   });
   readonly notices = computed(() => importOriginalNotices(this.view()));
+
+  /** The report against the previous system (u6-13): undone whole, or counted before there was one, it has nothing to say. */
+  readonly canCompare = computed(() => {
+    const view = this.view();
+    return IMPORT_ENABLED_SCOPE.reconciliation && !!view?.tally && view.status !== 'reverted';
+  });
 
   // ─── Parts of «Dividir en 2» ──────────────────────────────────────────────
 

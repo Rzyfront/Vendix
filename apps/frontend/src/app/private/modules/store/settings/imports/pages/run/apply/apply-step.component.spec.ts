@@ -186,6 +186,23 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
     expect(links[0].getAttribute('href')).toBe('/admin/products?usage_nature=all&import_run=imp_test_1');
   });
 
+  it('«Comparar con mi sistema anterior» sale en Listo solo con el informe encendido y con algo cargado (u6-13)', async () => {
+    const link = () => el().querySelector('[data-testid="compare"]');
+    await open(done());
+    expect(link()).toBeNull();
+    fixture.destroy();
+    const scope = IMPORT_ENABLED_SCOPE as { reconciliation: boolean };
+    scope.reconciliation = true;
+    try {
+      fixture = TestBed.createComponent(ApplyStepComponent);
+      fixture.detectChanges();
+      await answerRows();
+      expect(link()?.getAttribute('href')).toBe('/admin/settings/imports/imp_test_1/reconciliation');
+    } finally {
+      scope.reconciliation = false;
+    }
+  });
+
   // Como dueño, quiero leer en el resultado que falta inventario en mi
   // contabilidad y qué hacer, para no enterarme al cerrar el mes.
   describe('Inventario que falta o que espera (u5-33)', () => {

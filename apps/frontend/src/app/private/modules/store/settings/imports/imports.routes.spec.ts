@@ -7,6 +7,7 @@ import { BULK_UPLOADS_LEGACY_REDIRECT } from './imports-legacy-redirect';
 import { ImportsShellComponent } from './pages/imports-shell/imports-shell.component';
 import { RunShellComponent } from './pages/run/run-shell/run-shell.component';
 import { ImportArchivePageComponent } from './pages/archive/archive-page.component';
+import { ReconciliationPageComponent } from './pages/run/reconciliation/reconciliation-page.component';
 import { ImportHistoryPageComponent } from './pages/history/history-page.component';
 
 @Component({ standalone: true, template: '' })
@@ -18,9 +19,9 @@ const load = (path: string) => (child(path).loadComponent as () => Promise<unkno
 describe('Importación inteligente — rutas (u5-01, §14.11)', () => {
   it('cuelga del shell propio con new, history, archive y :public_id perezosas', () => {
     expect(IMPORTS_ROUTES[0].component).toBe(ImportsShellComponent);
-    expect(IMPORTS_ROUTES[0].children!.map((route) => route.path)).toEqual(['', 'new', 'history', 'archive', ':public_id']);
+    expect(IMPORTS_ROUTES[0].children!.map((route) => route.path)).toEqual(['', 'new', 'history', 'archive', ':public_id/reconciliation', ':public_id']);
     expect(child('').redirectTo).toBe('new');
-    for (const path of ['new', 'history', 'archive', ':public_id']) {
+    for (const path of ['new', 'history', 'archive', ':public_id/reconciliation', ':public_id']) {
       expect(child(path).loadComponent).withContext(path).toEqual(jasmine.any(Function));
       expect(child(path).component).withContext(path).toBeUndefined();
     }
@@ -31,6 +32,7 @@ describe('Importación inteligente — rutas (u5-01, §14.11)', () => {
     expect(await load(':public_id')).toBe(RunShellComponent);
     expect(await load('history')).toBe(ImportHistoryPageComponent);
     expect(await load('archive')).toBe(ImportArchivePageComponent);
+    expect(await load(':public_id/reconciliation')).toBe(ReconciliationPageComponent);
   });
 
   it('pestañas «Nueva importación», «Historial» y «Datos del sistema anterior», en ese orden', () => {

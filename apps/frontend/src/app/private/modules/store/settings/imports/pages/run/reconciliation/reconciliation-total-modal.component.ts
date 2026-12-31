@@ -1,0 +1,105 @@
+import { ChangeDetectionStrategy, Component, DestroyRef, inject, input, linkedSignal, output, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { FormsModule } from '@angular/forms';
+
+import { ButtonComponent } from '../../../../../../../../shared/components/button/button.component';
+import { InputComponent } from '../../../../../../../../shared/components/input/input.component';
+import { ModalComponent } from '../../../../../../../../shared/components/modal/modal.component';
+import { ImportReconciliationApi, type ReconciliationLine, type ReconciliationReport } from '../../../services/reconciliation.api';
+import { archiveErrorText } from '../../archive/archive-error';
+import { IMPORT_RECONCILIATION_COPY } from './reconciliation.copy';
+
+/** What a number of the browser keeps exact, cents included. */
+const AMOUNT = /^-?\d{1,13}(\.\d{1,2})?$/;
+
+/** The total the person reads in the previous system: nobody else can say it. */
+@Component({
+  selector: 'app-import-reconciliation-total-modal',
+  standalone: true,
+  imports: [ButtonComponent, FormsModule, InputComponent, ModalComponent],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <app-modal [isOpen]="true" size="sm" [title]="copy.totalTitle(line().label)" (isOpenChange)="onOpenChange($event)">
+      <form id="reconciliation-total" class="flex flex-col gap-3" (ngSubmit)="save()">
+        <p class="text-sm text-text-secondary">{{ copy.totalHint }}</p>
+        @if (line().money) {
+          <app-input
+            name="amount"
+            [currency]="true"
+            [currencyDecimals]="2"
+            [allowNegative]="true"
+            [label]="copy.totalLabel"
+            [error]="problem() || undefined"
+            [ngModel]="amount()"
+            (ngModelChange)="write($event)"
+          />
+        } @else {
+          <app-input
+            name="amount"
+            type="number"
+            step="any"
+            [label]="copy.totalLabel"
+            [error]="problem() || undefined"
+            [ngModel]="amount()"
+            (ngModelChange)="write($event)"
+          />
+        }
+      </form>
+      <div slot="footer" class="flex flex-wrap justify-end gap-2">
+        @if (line().origin_from === 'person') {
+          <app-button variant="ghost" [disabled]="busy()" (clicked)="send(null)">{{ copy.remove }}</app-button>
+        }
+        <app-button variant="outline" (clicked)="closed.emit()">{{ copy.cancel }}</app-button>
+        <app-button type="submit" form="reconciliation-total" variant="primary" [loading]="busy()">{{ copy.save }}</app-button>
+      </div>
+    </app-modal>
+  `,
+})
+export class ReconciliationTotalModalComponent {
+  private readonly api = inject(ImportReconciliationApi);
+  private readonly destroyRef = inject(DestroyRef);
+
+  readonly publicId = input.required<string>();
+  readonly line = input.required<ReconciliationLine>();
+  readonly saved = output<ReconciliationReport>();
+  readonly closed = output<void>();
+
+  readonly copy = IMPORT_RECONCILIATION_COPY;
+  /** The sum of the rows is not what the other system said: only a total is offered to correct. */
+  readonly amount = linkedSignal<unknown>(() => {
+    const { origin, origin_from } = this.line();
+    return origin !== null && (origin_from === 'person' || origin_from === 'file_total') ? origin : null;
+  });
+  readonly problem = signal('');
+  readonly busy = signal(false);
+
+  write(value: unknown): void {
+    this.amount.set(value);
+    this.problem.set('');
+  }
+
+  save(): void {
+    const text = String(this.amount() ?? '').trim().replace(',', '.');
+    if (AMOUNT.test(text)) this.send(text);
+    else this.problem.set(this.copy.totalInvalid);
+  }
+
+  send(amount: string | null): void {
+    if (this.busy()) return;
+    this.busy.set(true);
+    this.api
+      .saveTotal(this.publicId(), this.line().key, amount)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (report) => this.saved.emit(report),
+        error: async (error: unknown) => {
+          this.problem.set(await archiveErrorText(error, this.copy.totalError));
+          this.busy.set(false);
+        },
+      });
+  }
+
+  onOpenChange(open: boolean): void {
+    if (!open) this.closed.emit();
+  }
+}
