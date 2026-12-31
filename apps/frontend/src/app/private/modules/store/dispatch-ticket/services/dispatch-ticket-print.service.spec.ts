@@ -600,6 +600,27 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
       expect(prints().map((p) => p.documentId)).toEqual(['41:note:9', '42:note:10']);
     });
 
+    it('repetir «Enviar a despacho» tras recargar no repite el que ya salió, y saca el que faltó', async () => {
+      choose('on_dispatch');
+      orders.getOrderById.and.returnValue(of(order()) as never);
+      await service.printConfirmed([{ id: 9, order_id: 41 }]);
+      const reloaded = TestBed.runInInjectionContext(() => new DispatchTicketPrintService());
+      await reloaded.printConfirmed([{ id: 9, order_id: 41 }, { id: 10, order_id: 41 }]);
+      expect(prints().map((p) => p.documentId)).toEqual(['41:note:9', '41:note:10']);
+    });
+
+    it('con el formato apagado no promete el tiquete; sin poder consultarlo, sí', async () => {
+      choose('on_dispatch');
+      await service.checkFormat();
+      expect(service.announcesOnDispatch(order())).toBeTrue();
+      detail = makeDetail({ is_active: false });
+      await service.checkFormat();
+      expect(service.announcesOnDispatch(order())).toBeFalse();
+      gateway.getFormatDetail.and.returnValue(throwError(() => ({ status: 0 })));
+      await service.checkFormat();
+      expect(service.announcesOnDispatch(order())).toBeTrue();
+    });
+
     it('recuerda el tiquete del despacho solo si salió, también al recargar', async () => {
       choose('on_dispatch');
       documentPrint.printViaGateway.and.rejectWith(new Error('Impresora desconectada'));

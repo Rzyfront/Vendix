@@ -420,7 +420,9 @@ export class GenerateDispatchWizardComponent {
         return {
           order_item_id: it.id,
           product_name: it.product_name,
-          pending_quantity: Number(it.quantity) - (sent.get(it.id) ?? 0),
+          // Lo reembolsado ya no se debe: la misma cuenta del servidor.
+          pending_quantity:
+            Number(it.quantity) - Number(it.refunded_qty ?? 0) - (sent.get(it.id) ?? 0),
           // Contexto de venta: el wizard muestra el valor de la mercancía al
           // precio del cliente (display-only; el DTO solo envía ids+cantidades).
           unit_price: Number(it.final_unit_price ?? it.unit_price) || 0,

@@ -159,6 +159,47 @@ describe('GeneralSettingsStore · slug (QUI-1003)', () => {
     });
   }
 
+  describe('lo que se elige en Industria → Despachos', () => {
+    const methods = {
+      order_state_update_mode: 'on_close' as const,
+      enable_dispatch_with_remision: true,
+      enable_dispatch_direct_delivery: true,
+      enable_dispatch_to_pool: true,
+    };
+    const sentDispatch = () => saveSettingsNow.calls.mostRecent().args[0].dispatch;
+    beforeEach(() =>
+      store.settings.update((s) => ({
+        ...s,
+        dispatch: {
+          ...methods,
+          deliver_dishes_on_dispatch: false,
+          ticket_print: 'never',
+          default_method: 'direct',
+        },
+      })),
+    );
+
+    it('guardar desde una pestaña vieja no lo pisa', async () => {
+      const changed = { ...store.settings().dispatch!, enable_dispatch_to_pool: false };
+      store.onDispatchChange(changed);
+      await store.saveAllSettings();
+      expect(sentDispatch()).toEqual({ ...methods, enable_dispatch_to_pool: false });
+    });
+
+    it('apagar el método predeterminado lo olvida, aunque se vuelva a encender', async () => {
+      store.onDispatchChange({
+        ...store.settings().dispatch!,
+        enable_dispatch_direct_delivery: false,
+      });
+      store.onDispatchChange({
+        ...store.settings().dispatch!,
+        enable_dispatch_direct_delivery: true,
+      });
+      await store.saveAllSettings();
+      expect(sentDispatch()).toEqual({ ...methods, default_method: 'ask' });
+    });
+  });
+
   // QUI-1441 — el RNT también se edita en Datos fiscales: el leído al abrir puede ser viejo.
   it('guardar no envía el RNT y sí el resto de Hotelería', async () => {
     store.settings.update((s) => ({

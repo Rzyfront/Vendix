@@ -1791,7 +1791,7 @@ private authFacade = inject(AuthFacade);
     // `Guardar`.
     // Borrador o transferencia por verificar: no hay ticket que esperar; ya impreso, tampoco.
     if (!this.derivedIsPaid() || this.autoPrintedOrderId === this.orderId) {
-      this.releaseDispatchTicket(this.orderId);
+      this.releaseWithoutReceipt(this.orderId);
       return;
     }
     const orderId = this.orderId;
@@ -1816,7 +1816,7 @@ private authFacade = inject(AuthFacade);
       const waitForFiscalEmission = this.shouldWaitForFiscalEmission();
 
       if (!waitForFiscalEmission && !(await this.ticketService.shouldAutoPrint(documentId))) {
-        this.releaseDispatchTicket(orderId);
+        this.releaseWithoutReceipt(orderId);
         return;
       }
 
@@ -1829,7 +1829,7 @@ private authFacade = inject(AuthFacade);
         !this.derivedIsPaid() ||
         this.autoPrintedOrderId === orderId
       ) {
-        this.releaseDispatchTicket(orderId);
+        this.releaseWithoutReceipt(orderId);
         return;
       }
 
@@ -1877,7 +1877,7 @@ private authFacade = inject(AuthFacade);
       // The gate is fail-closed. A permission/config lookup failure is not a
       // reason to fall back to legacy settings and print automatically.
       console.warn('[POS auto-print] No se pudo validar la impresión automática:', error);
-      this.releaseDispatchTicket(orderId);
+      this.releaseWithoutReceipt(orderId);
     } finally {
       if (this.autoPrintPreflightOrderId === orderId) {
         this.autoPrintPreflightOrderId = null;
@@ -2121,6 +2121,15 @@ private authFacade = inject(AuthFacade);
   private releaseDispatchTicket(orderId: string | null): void {
     if (this.printing() && this.printingOrderId === orderId) return;
     void this.dispatchTicketPrint.releaseSale(orderId);
+  }
+
+  /** No sale ticket solo, pero si el cajero ya pidió la factura el tiquete la espera. */
+  private releaseWithoutReceipt(orderId: string | null): void {
+    if (this.manualInvoicePending(orderId)) {
+      this.dispatchTicketPrint.deferUntilInvoice(orderId);
+      return;
+    }
+    this.releaseDispatchTicket(orderId);
   }
 
   startNewSale(): void {

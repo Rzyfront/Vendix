@@ -2486,7 +2486,7 @@ export class OrderDetailsPageComponent {
     return dispatchDishesNotice(
       order,
       this.dishesPolicy(),
-      this.dispatchTicketPrint.printsOnDispatch(order),
+      this.dispatchTicketPrint.announcesOnDispatch(order),
     );
   });
   /**
@@ -5655,6 +5655,7 @@ export class OrderDetailsPageComponent {
         // Rapid dispatch asks for the courier name FIRST; the modal's
         // confirm handler runs directFullDelivery(name). Cancel aborts
         // without creating anything.
+        void this.dispatchTicketPrint.checkFormat();
         this.showCourierNameModal.set(true);
         break;
       case 'to-dispatch':
@@ -7184,8 +7185,17 @@ export class OrderDetailsPageComponent {
     // siempre; despachar y finalizar no repiten el del despacho si ya salió.
     const onSale = this.dispatchTicketPrint.saleDecision(order);
     const onDispatch = this.dispatchTicketPrint.printsOnDispatch(order);
+    // La marca vive en cada equipo: si la remisión salió desde otro, su tiquete
+    // ya se imprimió allá.
+    const leftWithNote = ownDispatchNotes(this.dispatchNotes()).some(
+      (note) =>
+        note.direction !== 'inbound' &&
+        ['confirmed', 'delivered', 'invoiced'].includes(note.status),
+    );
     const alreadyDispatched =
-      moment !== 'sale' && this.dispatchTicketPrint.dispatchTicketPrinted(order.id);
+      moment !== 'sale' &&
+      (this.dispatchTicketPrint.dispatchTicketPrinted(order.id) ||
+        (moment === 'finish' && onDispatch && leftWithNote));
     const decided =
       moment === 'sale'
         ? onSale === true && !this.dispatchTicketPrint.saleTicketPrinted(order.id)

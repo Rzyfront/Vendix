@@ -1,5 +1,5 @@
 import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
-import { Injectable, Injector, inject } from '@angular/core';
+import { Injectable, Injector, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import Decimal from 'decimal.js';
 import {
@@ -239,6 +239,19 @@ export class DispatchTicketPrintService {
     return isShippingOrder(order) && printsTicketOnDispatch(this.policy());
   }
 
+  /** Apagado en Formatos de impresión, según la última consulta. */
+  private readonly formatOff = signal(false);
+
+  /** Al abrir una ventana que anuncia el tiquete: consulta si el formato está activo. */
+  async checkFormat(): Promise<void> {
+    this.formatOff.set((await this.formatIsActive()) === false);
+  }
+
+  /** Para avisarlo antes de despachar: con el formato apagado no saldrá. */
+  announcesOnDispatch(order: PosDispatchPrintContext['order'] | null | undefined): boolean {
+    return this.printsOnDispatch(order) && !this.formatOff();
+  }
+
   /** El tiquete de esta venta ya salió solo en este equipo. */
   saleTicketPrinted(orderId: number | string): boolean {
     return this.printedSales.has(String(orderId));
@@ -335,12 +348,17 @@ export class DispatchTicketPrintService {
     await this.printConfirmed([{ id: note.id, order_id: note.order_id }], note.courier_name);
   }
 
-  /** Varias confirmadas de una vez (planilla o lote): un tiquete por remisión, en orden. */
+  /**
+   * Varias confirmadas de una vez (planilla o lote): un tiquete por remisión, en
+   * orden. Repetir «Enviar a despacho» las devuelve otra vez: la que ya salió en
+   * este equipo no se repite.
+   */
   async printConfirmed(
     notes: ReadonlyArray<ConfirmedDispatchNote> | null | undefined,
     courierName?: string | null,
   ): Promise<void> {
     for (const { id, order_id } of notes ?? []) {
+      if (this.dispatchTicketPrinted(order_id, id)) continue;
       await this.printOnDispatch({
         orderId: order_id,
         noteId: id,

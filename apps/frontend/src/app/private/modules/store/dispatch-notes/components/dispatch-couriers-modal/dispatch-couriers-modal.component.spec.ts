@@ -158,6 +158,25 @@ describe('DispatchCouriersModalComponent — «Domiciliarios rápidos»', () => 
     expect(cmp.name.value).toBe('juan');
   });
 
+  it('si otra caja acaba de crear ese nombre, volver a guardar ofrece unir', async () => {
+    const ana = { ...juan, id: 3, name: 'Ana' };
+    service.rename.and.callFake(() => {
+      service.list.and.returnValue(of([juan, juanP, ana]));
+      return throwError(() => ({
+        error: { success: false, error_code: 'DSP_COURIER_DUP_001', message: 'x' },
+      }));
+    });
+    service.merge.and.returnValue(of(ana));
+    const { cmp, click } = await open();
+    await click('Editar', 1);
+    cmp.name.setValue('ana');
+    await click('Guardar');
+    expect(cmp.formOpen()).toBeTrue();
+    await click('Guardar');
+    expect(service.rename).toHaveBeenCalledTimes(1);
+    expect(service.merge).toHaveBeenCalledOnceWith(2, 3);
+  });
+
   it('compara nombres como el servidor', () => {
     expect(courierNameKey('  JUÁN ')).toBe(courierNameKey('Juan'));
     expect(courierNameKey('Juan   Pérez')).toBe('juan perez');

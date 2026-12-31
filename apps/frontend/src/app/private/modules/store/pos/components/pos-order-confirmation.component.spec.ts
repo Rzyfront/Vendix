@@ -224,7 +224,8 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       printAfterManualReceipt: jasmine.createSpy('printAfterManualReceipt').and.resolveTo(undefined),
       deferUntilInvoice: jasmine.createSpy('deferUntilInvoice'),
       awaitsInvoice: jasmine.createSpy('awaitsInvoice').and.returnValue(false),
-      printsOnDispatch: jasmine.createSpy('printsOnDispatch').and.returnValue(false),
+      announcesOnDispatch: jasmine.createSpy('announcesOnDispatch').and.returnValue(false),
+      checkFormat: jasmine.createSpy('checkFormat').and.resolveTo(undefined),
       printOnDispatch: jasmine.createSpy('printOnDispatch').and.resolveTo(undefined),
       printConfirmed: jasmine.createSpy('printConfirmed').and.resolveTo(undefined),
       dispatchTicketPrinted: jasmine.createSpy('dispatchTicketPrinted').and.returnValue(false),
@@ -1678,6 +1679,31 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       sell('on_sale');
       await settle();
       expect(sent).toEqual(['tiquete']);
+    });
+
+    it('«Factura» mientras se consulta si el ticket sale solo: el tiquete espera la factura', async () => {
+      // Sin emisión automática y con el ticket apagado: solo manda el clic.
+      let answer: (prints: boolean) => void = () => undefined;
+      mockTicketService.shouldAutoPrint.and.returnValue(
+        new Promise<boolean>((resolve) => (answer = resolve)),
+      );
+      spyOn(
+        component as unknown as { shouldWaitForFiscalEmission(): boolean },
+        'shouldWaitForFiscalEmission',
+      ).and.returnValue(false);
+      Object.assign(component, {
+        dianConfigsLoading: signal(false),
+        fiscalIndicator: () => ({ working: () => false, emitNow: () => true, refresh: () => true }),
+      });
+      sell('on_sale');
+      await settle();
+      component.createInvoice();
+      answer(false);
+      await settle();
+      expect(sent).toEqual([]);
+      component.onFiscalStatus(fiscal('issued'));
+      await settle();
+      expect(sent).toEqual(['ticket', 'tiquete']);
     });
 
     const unpaid = {

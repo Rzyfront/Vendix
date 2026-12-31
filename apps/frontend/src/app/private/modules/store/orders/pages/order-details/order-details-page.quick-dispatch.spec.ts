@@ -75,9 +75,11 @@ describe('OrderDetailsPageComponent — despacho rápido', () => {
     toast = jasmine.createSpyObj('ToastService', ['show', 'success', 'info', 'warning', 'error']);
     ticket = jasmine.createSpyObj('DispatchTicketPrintService', [
       'printsOnDispatch', 'printOnDispatch', 'printConfirmed', 'saleDecision', 'saleTicketPrinted',
-      'dispatchTicketPrinted', 'autoPrintDispatchTicket',
+      'dispatchTicketPrinted', 'autoPrintDispatchTicket', 'announcesOnDispatch', 'checkFormat',
     ]);
     ticket.printsOnDispatch.and.returnValue(true);
+    ticket.announcesOnDispatch.and.returnValue(true);
+    ticket.checkFormat.and.resolveTo(undefined);
     ticket.printOnDispatch.and.resolveTo(undefined);
     ticket.printConfirmed.and.resolveTo(undefined);
     TestBed.configureTestingModule({
@@ -169,6 +171,7 @@ describe('OrderDetailsPageComponent — despacho rápido', () => {
     page.openDispatchSelector();
     expect(page.showDispatchSelector()).toBeFalse();
     expect(page.showCourierNameModal()).toBeTrue();
+    expect(ticket.checkFormat).toHaveBeenCalledTimes(1);
   });
 
   it('entrega completa: una sola llamada aunque se toque dos veces, y un tiquete', async () => {
@@ -313,6 +316,31 @@ describe('OrderDetailsPageComponent — despacho rápido', () => {
     ticket.saleTicketPrinted.and.returnValue(false);
     await print('sale');
     expect(ticket.autoPrintDispatchTicket).toHaveBeenCalledTimes(1);
+  });
+
+  it('despachada en otro equipo: finalizar no repite el tiquete; con un borrador sí sale', async () => {
+    const { page } = open(order(true));
+    const finish = () =>
+      (page as unknown as {
+        autoPrintDispatchTicket(order: Order, moment: string): Promise<void>;
+      }).autoPrintDispatchTicket(order(true), 'finish');
+    const note = (status: string) => ({ id: 9, status, created_at: '2026-12-30T10:00:00Z' }) as never;
+    ticket.saleDecision.and.returnValue(null);
+    ticket.dispatchTicketPrinted.and.returnValue(false);
+
+    page.dispatchNotes.set([note('delivered')]);
+    await finish();
+    expect(ticket.autoPrintDispatchTicket).not.toHaveBeenCalled();
+
+    page.dispatchNotes.set([note('draft')]);
+    await finish();
+    expect(ticket.autoPrintDispatchTicket).toHaveBeenCalledTimes(1);
+
+    // Si no rige «al despachar», nadie lo imprimió allá.
+    ticket.printsOnDispatch.and.returnValue(false);
+    page.dispatchNotes.set([note('delivered')]);
+    await finish();
+    expect(ticket.autoPrintDispatchTicket).toHaveBeenCalledTimes(2);
   });
 
   it('cocina física sin elección: finalizar imprime si el despacho no lo hizo, y no lo repite', async () => {

@@ -104,7 +104,7 @@ export class OrderDispatchFlowService {
     return dispatchDishesNotice(
       order,
       this.dishesPolicy(),
-      this.dispatchTicketPrint.printsOnDispatch(order),
+      this.dispatchTicketPrint.announcesOnDispatch(order),
     );
   });
   private readonly dishesPolicy = computed(() =>
@@ -157,6 +157,7 @@ export class OrderDispatchFlowService {
         break;
       case 'direct':
         this.loadDeliveryOrder();
+        void this.dispatchTicketPrint.checkFormat();
         this.showCourierNameModal.set(true);
         break;
       case 'to-dispatch':

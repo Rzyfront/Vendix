@@ -126,11 +126,12 @@ describe('OrderDispatchFlowComponent (QUI-1460)', () => {
     toast = jasmine.createSpyObj('ToastService', ['show', 'success', 'info', 'warning', 'error']);
     finished = jasmine.createSpy('finished');
     print = jasmine.createSpyObj('DispatchTicketPrintService', [
-      'printsOnDispatch', 'printOnDispatch', 'printConfirmed', 'dispatchTicketPrinted',
+      'announcesOnDispatch', 'checkFormat', 'printOnDispatch', 'printConfirmed', 'dispatchTicketPrinted',
     ]);
     print.printConfirmed.and.resolveTo(undefined);
     print.dispatchTicketPrinted.and.returnValue(false);
-    print.printsOnDispatch.and.returnValue(true);
+    print.announcesOnDispatch.and.returnValue(true);
+    print.checkFormat.and.resolveTo(undefined);
     print.printOnDispatch.and.resolveTo(undefined);
     settings.set(null);
     TestBed.configureTestingModule({
@@ -189,6 +190,7 @@ describe('OrderDispatchFlowComponent (QUI-1460)', () => {
     const created = new Subject<{ id: number; already_dispatched: boolean }>();
     notes.deliverFromOrder.and.returnValue(created as never);
     await open(['direct']);
+    expect(print.checkFormat).toHaveBeenCalledTimes(1);
     const courier = child(CourierStub)!;
     expect(courier.isOpen()).toBeTrue();
     expect(courier.hint()).toContain('finalizada');
@@ -235,6 +237,15 @@ describe('OrderDispatchFlowComponent (QUI-1460)', () => {
     fixture.destroy();
     sent.next({ order_id: 12, confirmed_dispatch_notes: [{ id: 55, order_id: 12 }] });
     expect(print.printConfirmed).toHaveBeenCalledOnceWith([{ id: 55, order_id: 12 }]);
+  });
+
+  it('si se perdió la respuesta, repetir el envío pide el tiquete de las que quedaron confirmadas', async () => {
+    const confirmed_dispatch_notes = [{ id: 55, order_id: 12 }];
+    pool.publishToPool.and.returnValue(
+      of({ already_pooled: true, confirmed_dispatch_notes }) as never,
+    );
+    await open(['to-dispatch']);
+    expect(print.printConfirmed).toHaveBeenCalledOnceWith(confirmed_dispatch_notes);
   });
 
   it('si ya estaba en despacho no imprime de nuevo', async () => {

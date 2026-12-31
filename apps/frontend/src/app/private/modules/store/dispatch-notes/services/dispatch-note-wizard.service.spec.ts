@@ -25,6 +25,19 @@ describe('DispatchNoteWizardService — valor de lo que se despacha (I17)', () =
     expect(wizard.totals()).toEqual({ subtotal: 20000, discount: 0, tax: 3800, grandTotal: 23800 });
   });
 
+  it('lo reembolsado no queda pendiente: de 10, con 4 remitidas y 2 reembolsadas, faltan 4', () => {
+    const wizard = newWizard();
+    wizard.setSelectedOrder(
+      {
+        id: 1,
+        customer_id: 9,
+        order_items: [{ id: 22, quantity: 10, refunded_qty: 2, unit_price: 100, total_price: 1000 }],
+      } as unknown as Order,
+      new Map([[22, 4]]),
+    );
+    expect(wizard.items()[0].pending_quantity).toBe(4);
+  });
+
   it('compras y traslados siguen siendo precio por cantidad', () => {
     const wizard = newWizard();
     wizard.addItem({

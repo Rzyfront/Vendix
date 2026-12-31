@@ -255,6 +255,8 @@ export class DispatchCouriersModalComponent {
           this.formOpen.set(false);
           this.load();
         }
+        // Otra caja acaba de crear ese nombre: con la lista al día, guardar ofrece unir.
+        if (parsed.errorCode === 'DSP_COURIER_DUP_001') this.load();
       },
     });
   }

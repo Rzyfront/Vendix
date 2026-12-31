@@ -485,7 +485,8 @@ export class DispatchNoteWizardService {
     const newItems: WizardItem[] = (order.order_items ?? []).map((oi: OrderItem) => {
       const product: Product | undefined = oi.products;
       const already = existingDispatchedByItem.get(oi.id) ?? 0;
-      const pending = Math.max(0, oi.quantity - already);
+      // Lo reembolsado ya no se debe: la misma cuenta del servidor.
+      const pending = Math.max(0, oi.quantity - Number(oi.refunded_qty ?? 0) - already);
       // Plan Despacho Economía — FASE 7 paso 20. Quick-accept:
       // si el modo está activo, autocompletamos dispatched_quantity con
       // pending; el usuario puede editar después sin perder el modo.

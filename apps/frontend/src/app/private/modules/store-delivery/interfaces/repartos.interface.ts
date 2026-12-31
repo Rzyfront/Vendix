@@ -114,7 +114,7 @@ export interface PublishToPoolResult {
   already_pooled?: boolean;
   /**
    * Las remisiones que confirmó el envío (creadas o borradores): sale un tiquete
-   * por cada una. Ausente si ya estaba publicada.
+   * por cada una. Si ya estaba publicada, las que siguen confirmadas.
    */
   confirmed_dispatch_notes?: Array<{ id: number; order_id: number }>;
 }
