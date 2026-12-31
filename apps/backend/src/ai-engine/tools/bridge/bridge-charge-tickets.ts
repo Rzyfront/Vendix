@@ -40,8 +40,15 @@ const splitAccount: OrdersOf = ({ data }) => {
 /** La respuesta es la división del folio más el pago de la cuenta. */
 const folioAccount: OrdersOf = ({ data }) =>
   data.payment_id ? [{ order_id: data.source_order_id, payment_id: data.payment_id }] : [];
+/** Verificar un pago en línea: solo si esta consulta lo aplicó, no si ya lo estaba. */
+const verifiedOnline: OrdersOf = ({ data }) =>
+  received(data.state) && data.alreadyConfirmed !== true ? [{ order_id: data.order_id }] : [];
+/** «Addi me la pagó»: ni sobrante, ni devolución, ni respuesta repetida. */
+const lateAddi: OrdersOf = ({ data }) =>
+  data.payment_applied === true ? [{ order_id: data.order_id, payment_id: data.payment_id }] : [];
 /** Misma regla que la pantalla: cuenta saldada, sin crédito ni todo pagado en línea. */
 const checkOut: OrdersOf = ({ data }) => {
+  if (data.already_checked_out === true) return [];
   const folio = obj(data.folio);
   const payments = Array.isArray(folio.payments) ? folio.payments.map(obj) : [];
   const at_desk = payments.some((payment) => !payment.collected_online);
@@ -87,6 +94,9 @@ export const CHARGE_ROUTES: Record<string, OrdersOf> = {
   'POST store/orders/bulk/cash-session-process': cashSessionOrder,
   'POST store/payments': storePayment,
   'POST store/payments/pos': posPayment,
+  'POST store/payments/pos/confirm-wompi-payment/:paymentId': verifiedOnline,
+  'POST store/payments/credit/confirm-wompi-payment/:paymentId': verifiedOnline,
+  'POST store/payments/addi/late-payment/:paymentId': lateAddi,
   'POST store/table-sessions/:id/payments/:paymentId/confirm': tablePayment,
   'POST store/orders/:orderId/split/accounts/:accountId/pay': splitAccount,
   'POST store/orders/:orderId/split/accounts/:accountId/payments/:paymentId/confirm': splitAccount,

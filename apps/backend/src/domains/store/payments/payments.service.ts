@@ -1281,6 +1281,7 @@ export class PaymentsService {
     paymentId: number,
     user: any,
   ): Promise<{
+    order_id: number;
     state: string;
     transactionId: string | null;
     alreadyConfirmed: boolean;
@@ -1299,6 +1300,7 @@ export class PaymentsService {
     paymentId: number,
     user: any,
   ): Promise<{
+    order_id: number;
     state: string;
     transactionId: string | null;
     alreadyConfirmed: boolean;
@@ -1337,6 +1339,7 @@ export class PaymentsService {
     ];
     if (terminal.includes(payment.state)) {
       return {
+        order_id: payment.order_id,
         state: payment.state,
         transactionId: payment.transaction_id,
         alreadyConfirmed: true,
@@ -1396,6 +1399,7 @@ export class PaymentsService {
       const reference = payment.gateway_reference || payment.transaction_id;
       if (!reference) {
         return {
+          order_id: payment.order_id,
           state: payment.state,
           transactionId: payment.transaction_id,
           alreadyConfirmed: false,
@@ -1427,6 +1431,7 @@ export class PaymentsService {
         `confirmPosWompiPayment: no Wompi transaction found for paymentId=${paymentId} ref=${payment.gateway_reference}`,
       );
       return {
+        order_id: payment.order_id,
         state: payment.state,
         transactionId: payment.transaction_id,
         alreadyConfirmed: false,
@@ -1449,6 +1454,7 @@ export class PaymentsService {
     });
 
     return {
+      order_id: payment.order_id,
       state: updated?.state ?? mappedState ?? payment.state,
       transactionId: updated?.transaction_id ?? payment.transaction_id,
       alreadyConfirmed: false,

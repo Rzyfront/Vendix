@@ -59,11 +59,7 @@ const EXCLUDED: Record<string, string> = {
   'POST store/payment-checks/:id/apply': 'herramienta propia (ticket_cobro)',
   'POST store/carrier/route/stops/:stopId/settle': 'app del repartidor, no imprime',
   // Pago del cliente en línea que el personal verifica.
-  'POST store/payments/pos/confirm-wompi-payment/:paymentId': 'la respuesta no dice la orden',
   'POST store/payments/pos/process-reserved/:paymentId': 'pago en línea por confirmar',
-  'POST store/payments/credit/confirm-wompi-payment/:paymentId': 'la respuesta no dice la orden',
-  // Pendiente: la pantalla sí imprime, pero la respuesta no trae la orden.
-  'POST store/payments/addi/late-payment/:paymentId': 'pendiente: falta order_id',
 };
 
 /** `VERBO ruta` de cada escritura declarada en los controllers de la tienda. */
@@ -117,6 +113,9 @@ describe('cobros del puente: qué ticket sale de cada respuesta', () => {
   const SPLIT_CONFIRM = 'POST store/orders/:orderId/split/accounts/:accountId/payments/:paymentId/confirm';
   const FOLIO = 'POST store/hospitality/reservations/:id/folio/split/accounts/:accountId/pay';
   const CHECK_OUT = 'POST store/hospitality/reservations/:id/check-out';
+  const WOMPI = 'POST store/payments/pos/confirm-wompi-payment/:paymentId';
+  const WOMPI_CREDIT = 'POST store/payments/credit/confirm-wompi-payment/:paymentId';
+  const ADDI = 'POST store/payments/addi/late-payment/:paymentId';
   const NOTE = 'POST store/dispatch-notes/:id/invoice';
 
   const account = (state: string) => ({
@@ -154,6 +153,14 @@ describe('cobros del puente: qué ticket sale de cada respuesta', () => {
     ['salida a crédito', CHECK_OUT, folio(5000), {}, []],
     ['salida pagada en línea', CHECK_OUT, folio(0, true), {}, []],
     ['salida de folio dividido', CHECK_OUT, { ...folio(0), invoices: [] }, {}, []],
+    ['salida del hotel repetida', CHECK_OUT, { ...folio(0), already_checked_out: true }, {}, []],
+    ['pago en línea verificado', WOMPI, { order_id: 7, state: 'succeeded', alreadyConfirmed: false }, {}, [{ order_id: 7 }]],
+    ['pago en línea ya aplicado', WOMPI, { order_id: 7, state: 'succeeded', alreadyConfirmed: true }, {}, []],
+    ['pago en línea rechazado', WOMPI, { order_id: 7, state: 'failed', alreadyConfirmed: false }, {}, []],
+    ['abono en línea verificado', WOMPI_CREDIT, { order_id: 7, state: 'succeeded', alreadyConfirmed: false }, {}, [{ order_id: 7 }]],
+    ['abono en línea pendiente', WOMPI_CREDIT, { order_id: 7, state: 'pending', alreadyConfirmed: false }, {}, []],
+    ['Addi pagó la orden', ADDI, { status: 'kept', order_id: 7, payment_id: 90, payment_applied: true }, {}, [{ order_id: 7, payment_id: 90 }]],
+    ['Addi pagó y no se aplicó', ADDI, { status: 'kept', order_id: 7, payment_id: 90, payment_applied: false }, {}, []],
     ['contra entrega', NOTE, { id: 2, order_id: 7, sales_order_id: null }, {}, [{ order_id: 7, await_payment: true, dispatch: false }]],
     ['remisión de pedido de venta', NOTE, { id: 2, order_id: 7, sales_order_id: 5 }, {}, []],
     ['saldo a favor', 'POST store/accounts-receivable/surplus/:paymentId/apply', { payment_id: 90, resolution: { kind: 'applied', order_id: 7 }, pending_amount: 0 }, {}, [{ order_id: 7 }]],

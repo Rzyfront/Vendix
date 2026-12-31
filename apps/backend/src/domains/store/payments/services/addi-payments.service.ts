@@ -1392,13 +1392,20 @@ export class AddiPaymentsService {
   /**
    * The store says how a late purchase ended when Addi did not: it cancelled it, or paid
    * it. The same answer again changes nothing; the opposite one is refused.
+   * `payment_applied` says whether this answer paid the order.
    */
   async answerLatePayment(
     storeId: number,
     paymentId: number,
     answer: AddiLateAnswer,
     userId: number | null,
-  ): Promise<{ status: AddiLateReturn['status']; message: string }> {
+  ): Promise<{
+    status: AddiLateReturn['status'];
+    message: string;
+    order_id: number;
+    payment_id: number;
+    payment_applied: boolean;
+  }> {
     const db = this.prisma.withoutScope();
     const found = await db.payments.findFirst({
       where: { id: paymentId, orders: { store_id: storeId } },
@@ -1419,7 +1426,13 @@ export class AddiPaymentsService {
       return { ...row, kept, message: kept.message };
     });
     if (result.kept) await this.bookKept(result.order, result.payment, result.kept);
-    return { status: answer === 'paid' ? 'kept' : 'returned', message: result.message };
+    return {
+      status: answer === 'paid' ? 'kept' : 'returned',
+      message: result.message,
+      order_id: found.order_id,
+      payment_id: paymentId,
+      payment_applied: result.kept?.how === 'sale',
+    };
   }
 
   /** Same as `answerLatePayment` for a payment page. */
