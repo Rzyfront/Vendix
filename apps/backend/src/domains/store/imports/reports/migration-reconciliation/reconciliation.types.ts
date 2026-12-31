@@ -95,6 +95,8 @@ export interface StoredReconciliationTable {
 /** `import_runs.reconciliation`. */
 export interface StoredReconciliation {
   tables: StoredReconciliationTable[];
+  /** There was no secret to make fingerprints with: its records are not known in other files. */
+  unkeyed?: true;
 }
 
 /** A total the person wrote, and the imports it was written for: put with others, it is still only of those. */
@@ -166,6 +168,8 @@ export interface ReconciliationImport {
   file_names: string[];
   received: number;
   outcomes: Record<string, number>;
+  /** Its rows that failed can still be corrected: whoever asks made it and its preview is there. */
+  can_fix: boolean;
   tables: { label: string; file_name: string; locator: string; received: number | null; outcomes: Record<string, number> | null }[];
 }
 

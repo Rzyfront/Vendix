@@ -3433,7 +3433,8 @@ model import_row_outcomes {
   // Solo números (u6-13).
   figures         Json?
   // Qué registro es, para reconocerlo en otro archivo de la misma migración:
-  // huellas de sus llaves, cifras e ids; nunca un dato del archivo (u6-13).
+  // huellas de sus llaves (HMAC por tienda, con secreto del servidor), cifras e
+  // ids. Las huellas se vacían al borrar a una persona (u6-13, u6-14).
   record          Json?
   created_at      DateTime       @default(now()) @db.Timestamptz(6)
   updated_at      DateTime       @default(now()) @updatedAt @db.Timestamptz(6)

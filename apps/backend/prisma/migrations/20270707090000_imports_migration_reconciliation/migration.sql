@@ -8,7 +8,8 @@
 -- previa todavía existe.
 -- `import_row_outcomes.record`: huellas de las llaves de la fila (número, tercero,
 -- fecha), sus cifras y los ids que dejó, para reconocer el mismo registro en otro
--- archivo de la migración. Nunca un dato del archivo.
+-- archivo de la migración. Cada huella es un HMAC con el secreto del servidor y
+-- la tienda; se vacían al borrar los datos de una persona.
 -- `import_runs.reconciliation`: lo que traía el archivo y lo que quedó en
 -- Vendix por hoja y línea, en el momento de la carga. No se recalcula.
 -- `import_migrations`: las importaciones que forman una misma migración y los
@@ -47,15 +48,15 @@ CREATE INDEX IF NOT EXISTS "import_migrations_store_id_idx" ON "import_migration
 CREATE INDEX IF NOT EXISTS "import_runs_store_id_migration_id_idx" ON "import_runs" ("store_id", "migration_id");
 
 DO $$ BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'import_migrations_store_id_fkey') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'import_migrations_store_id_fkey' AND conrelid = '"import_migrations"'::regclass) THEN
     ALTER TABLE "import_migrations" ADD CONSTRAINT "import_migrations_store_id_fkey"
       FOREIGN KEY ("store_id") REFERENCES "stores" ("id") ON DELETE RESTRICT ON UPDATE NO ACTION;
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'import_migrations_organization_id_fkey') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'import_migrations_organization_id_fkey' AND conrelid = '"import_migrations"'::regclass) THEN
     ALTER TABLE "import_migrations" ADD CONSTRAINT "import_migrations_organization_id_fkey"
       FOREIGN KEY ("organization_id") REFERENCES "organizations" ("id") ON DELETE RESTRICT ON UPDATE NO ACTION;
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'import_runs_migration_id_store_id_fkey') THEN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'import_runs_migration_id_store_id_fkey' AND conrelid = '"import_runs"'::regclass) THEN
     ALTER TABLE "import_runs" ADD CONSTRAINT "import_runs_migration_id_store_id_fkey"
       FOREIGN KEY ("migration_id", "store_id") REFERENCES "import_migrations" ("id", "store_id") ON DELETE RESTRICT ON UPDATE NO ACTION;
   END IF;

@@ -113,6 +113,8 @@ describeTwoStores('Borrar del archivo histórico · Postgres (u6-14)', () => {
   it('borrar a una persona la quita de la búsqueda, de las descargas y de los trozos, sin tocar a las demás', async () => {
     await within(async (w, h) => {
       const { run, sources, sets } = await w.keep(h.a, [FOUR]);
+      // What the report of the migration keeps to know each record in another file (u6-13).
+      await h.tx.$executeRawUnsafe(`UPDATE import_row_outcomes SET record = '{"own":{"k":["k1"],"p":"p1"},"said":{"receivables":"10"}}'::jsonb WHERE run_id = $1`, run.id);
       const { sets: theirs } = await w.keep(h.b, [FOUR]);
       const { sets: sister } = await w.keep(h.c, [FOUR]);
       const asked = (await post(w, `/${sets[0]}/export`, {}).expect(202)).body.data;
@@ -154,6 +156,11 @@ describeTwoStores('Borrar del archivo histórico · Postgres (u6-14)', () => {
       const gone = await h.tx.import_archive_entries.findMany({ where: { archive_id: sets[0], state: 'erased' } });
       expect(gone).toHaveLength(2);
       for (const row of gone) expect(row).toMatchObject({ document_hmac: null, document_number: null, total: null, entry_date: null, reason: null, name_hmacs: [] });
+
+      // And its fingerprints: the figures stay, the other rows too.
+      const records = await h.tx.import_row_outcomes.findMany({ where: { run_id: run.id }, orderBy: { row_number: 'asc' }, select: { record: true } });
+      expect(records.map((row: any) => row.record.own.k)).toEqual([['k1'], [], ['k1'], []]);
+      expect(records.every((row: any) => row.record.said.receivables === '10' && (row.record.own.k.length > 0 || row.record.own.p === undefined))).toBe(true);
 
       // The trace says that it was done and not to whom.
       const logs = [...(await w.audits('import.archive_person_searched')), ...(await w.audits('import.archive_person_erased')), ...(await w.audits('import.original_deleted'))];

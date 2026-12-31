@@ -38,7 +38,7 @@ const lines = reconcile({
 
 const view: ReconciliationView = {
   public_id: 'x', number: 7, can_edit: true, status: 'review', subtitle: 'Comparé los totales con los de tu sistema anterior.', lines,
-  imports: [{ public_id: 'x', number: 7, file_names: ['cartera.xlsx'], received: 3, outcomes: { created: 2, error: 1 }, tables: [{ label: 'Cartera por cobrar', file_name: 'cartera.xlsx', locator: 'Hoja 1', received: 3, outcomes: { created: 2, error: 1 } }] }],
+  imports: [{ public_id: 'x', number: 7, file_names: ['cartera.xlsx'], received: 3, outcomes: { created: 2, error: 1 }, can_fix: true, tables: [{ label: 'Cartera por cobrar', file_name: 'cartera.xlsx', locator: 'Hoja 1', received: 3, outcomes: { created: 2, error: 1 } }] }],
   consult: [{ import_number: 7, label: 'Cotizaciones', file_name: 'cotizaciones.xlsx', rows: 12, reason: 'Solo queda para consultar.' }],
   notices: ['La importación #5 se deshizo: no cuenta en el informe.'],
 };

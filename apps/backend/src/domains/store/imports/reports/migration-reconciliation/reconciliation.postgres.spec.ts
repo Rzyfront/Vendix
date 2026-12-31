@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
@@ -45,6 +46,7 @@ import { settleRowOutcomes } from '../../outcomes/import-row-outcomes.store';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
 import { ReconciliationService } from './reconciliation.service';
+import { forgetDocument, forgetRows } from './reconciliation.fingerprints';
 import { saveReconciliation } from './reconciliation.store';
 import type { ReconciliationLineView, ReconciliationView } from './reconciliation.types';
 
@@ -387,9 +389,84 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     const kept = JSON.stringify((await db().import_row_outcomes.findMany({ where: { run_id: { in: [first.run_id, fixed.run_id] } }, select: { record: true } })));
     expect(kept).toContain('"own"');
     for (const value of ['FV-3', 'fv-3', store.customer, '2027-01-30']) expect(kept).not.toContain(value);
+    // Trying every document with what the table has (its store) does not find it.
+    for (const kind of ['', 'doc:']) {
+      for (const text of [`${store.store_id}|${kind}${store.customer}`, `${kind}${store.customer}`]) {
+        for (const hash of ['md5', 'sha256']) expect(kept).not.toContain(createHash(hash).update(text).digest('hex').slice(0, 8));
+      }
+    }
     // Purged, it says the same.
     for (const job of [first, fixed]) await purge(job);
     expect((await view(store, fixed)).lines).toEqual(total.lines);
+  });
+
+  it('las huellas son de cada tienda y de su secreto, y se borran con la persona', async () => {
+    const people = (document: string): Sheet => ({ target: 'customers', movement: 'create', rows: [{ full_name: 'Laura Gómez', email: 'laura@correo.co', document_number: document }, { full_name: 'Pedro Ruiz', document_number: '79555666' }, { full_name: 'Laura Gómez' }] });
+    const done = { 's1:1': 'applied', 's1:2': 'applied', 's1:3': 'applied' };
+    const own = async (job: { run_id: number }) => (await db().import_row_outcomes.findMany({ where: { run_id: job.run_id }, orderBy: { row_number: 'asc' } })).map((row: any) => row.record?.own);
+    const [mine, theirs] = [await createStore(), await createStore()];
+    const sha = 'b7'.padEnd(64, '0');
+    const written = await settle(mine, [people('NIT 52.123.456')], done, { sha });
+    const plain = await settle(mine, [people('52123456')], done);
+    const foreign = await settle(theirs, [people('52123456')], done);
+    const [laura, pedro, nameless] = await own(written);
+    expect(laura.k).toHaveLength(3);
+    // However it is written it is the same one, and another one in another store.
+    expect((await own(plain))[0]).toEqual(laura);
+    expect((await own(foreign))[0].p).not.toBe(laura.p);
+    const secret = process.env.IMPORT_ARCHIVE_SECRET;
+    try {
+      process.env.IMPORT_ARCHIVE_SECRET = 'another-secret-of-the-server';
+      expect((await own(await settle(mine, [people('52123456')], done)))[0].p).not.toBe(laura.p);
+    } finally {
+      if (secret === undefined) delete process.env.IMPORT_ARCHIVE_SECRET;
+      else process.env.IMPORT_ARCHIVE_SECRET = secret;
+    }
+
+    const empty = { k: [] };
+    await forgetDocument(db(), mine.store_id, ['52123456']);
+    for (const job of [written, plain]) expect(await own(job)).toEqual([empty, pedro, nameless]);
+    expect((await own(foreign))[0].k).toHaveLength(3);
+    // The rows that say no document go by their number, in every import that read the file.
+    const again = await settle(mine, [people('')], done, { sha });
+    const { source_id } = await db().import_tables.findFirstOrThrow({ where: { run_id: written.run_id } });
+    await forgetRows(db(), mine.store_id, { source_id, table_key: 's1' }, [1, 3]);
+    for (const job of [written, again]) expect(await own(job)).toEqual([empty, pedro, empty]);
+    expect(await own(plain)).toEqual([empty, pedro, nameless]);
+    // The totals stay.
+    expect(line(await view(mine, written), 'customers').vendix_text).toBe('3');
+  });
+
+  it('sin el secreto no guarda ninguna huella, conserva los totales y lo dice', async () => {
+    const store = await createStore();
+    const { IMPORT_ARCHIVE_SECRET: secret, NODE_ENV: env } = process.env;
+    let job: ImportApplyJobData;
+    try {
+      delete process.env.IMPORT_ARCHIVE_SECRET;
+      process.env.NODE_ENV = 'production';
+      job = await load(store, [portfolio(store)]);
+    } finally {
+      if (secret !== undefined) process.env.IMPORT_ARCHIVE_SECRET = secret;
+      process.env.NODE_ENV = env;
+    }
+    const rows = await db().import_row_outcomes.findMany({ where: { run_id: job.run_id } });
+    for (const { record } of rows) expect(record.own).toEqual({ k: [] });
+    const seen = await view(store, job);
+    expect(says(line(seen, 'receivables'))).toEqual(['$12.400.000', '$12.350.000', '−$50.000', 'Revisar']);
+    expect(seen.notices).toEqual([expect.stringContaining('no guardó con qué reconocer un registro repetido')]);
+  });
+
+  it('un cliente que falta sale con su nombre y nunca con su cédula; lo que falló se puede corregir mientras exista la vista previa', async () => {
+    const store = await createStore();
+    const rows = [{ full_name: 'Laura Gómez', document_number: '52123456' }, { first_name: 'Pedro', last_name: 'Ruiz', document_number: '79555666' }, { document_number: '10203040' }];
+    const job = await settle(store, [{ target: 'customers', movement: 'create', rows }], { 's1:1': 'error', 's1:2': 'error', 's1:3': 'error' });
+    const { data } = await as(store, () => report.rows(job.public_id, { line: 'customers' }));
+    expect(data.map((row) => row.document)).toEqual(['Laura Gómez', 'Pedro Ruiz', null]);
+    const other = await user(store.organization_id, 'otra');
+    expect((await view(store, job)).imports[0].can_fix).toBe(true);
+    expect((await view(store, job, { user_id: other.id, permissions: ['store:imports:read', ...READS] })).imports[0].can_fix).toBe(false);
+    await purge(job);
+    expect((await view(store, job)).imports[0].can_fix).toBe(false);
   });
 
   it('el archivo completo vuelto a subir con la factura corregida no se suma dos veces', async () => {
@@ -605,6 +682,8 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     const outcome = await db().$transaction(async (tx: any) => {
       await tx.$executeRawUnsafe(`UPDATE import_runs SET status = 'completed' WHERE id = $1`, job.run_id);
       await saveReconciliation(tx, { id: job.run_id, store_id: store.store_id });
+      // Its own limit of time is only for the report.
+      expect(await tx.$queryRawUnsafe(`SELECT current_setting('statement_timeout') AS t`)).toEqual([{ t: '0' }]);
       return 'closed';
     });
     expect(outcome).toBe('closed');

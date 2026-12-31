@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, importScopedTx, tenantSql, tenantWhere } from '../../common/import-tenant-sql';
 import { updateImportSourcesKeepingClock } from '../../cleanup/import-source-clock';
+import { forgetDocument, forgetRows } from '../../reports/migration-reconciliation/reconciliation.fingerprints';
 import type { StagingRunRecord } from '../../staging/staging.types';
 import { IMPORT_RUN_ACTIVE_STATUSES } from '../../contracts/imports-contract';
 import { attachmentNumberKey } from '../attachments/import-attachment-names';
@@ -232,6 +233,8 @@ export class ImportArchiveErasureRepository {
             "document_hmac" = NULL, "name_hmacs" = NULL, "total" = NULL, "updated_at" = now()
           WHERE e."archive_id" = ${set.id} AND ${tenantSql(store, 'e')} AND e."row_number" = ANY(${[...rows]}::int[])`,
       );
+      // What the report of the migration kept to know them in another file (u6-13).
+      await forgetRows(tx, store.store_id, set, rows);
       if (mentions.length > 0) {
         await importScopedExecuteRaw(
           tx,
@@ -249,6 +252,11 @@ export class ImportArchiveErasureRepository {
           WHERE a."id" = ${set.id} AND ${tenantSql(store, 'a')}`,
       );
     }, TX);
+  }
+
+  /** The report of the migration does not know them any more by their document, in any import of the store (u6-13). */
+  forgetDocument(storeId: number, documents: readonly string[]): Promise<void> {
+    return forgetDocument(this.db, storeId, documents);
   }
 
   /** Attachments nobody sees any more: S3 still has to let go of them. Each one with a name of its own: the same PDF may be there twice, with two names. */

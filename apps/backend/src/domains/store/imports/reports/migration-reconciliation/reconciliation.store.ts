@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { IMPORT_STOCK_NOT_LOADED } from '../../apply/import-apply.types';
+import { IMPORT_ARCHIVE_SECRET_ENV } from '../../archive/import-archive-index';
 import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, importScopedTx, tenantSql, tenantWhere } from '../../common/import-tenant-sql';
 import type { ImportTargetKey } from '../../contracts/imports-contract';
 import { IMPORT_EXISTING_CODES } from '../../match/import-existing.types';
@@ -9,6 +10,7 @@ import { STAGING_IGNORED_TABLE_STATUSES, STAGING_REPLACED_BY_KEY } from '../../s
 import { IMPORT_OUTCOME_CODES } from '../../outcomes/import-row-outcomes.types';
 import { periodOrigin } from '../../split/import-periods.rules';
 import { STOCK_TARGETS, hasBalances, printedLines, unitsTotalText } from './reconciliation-totals';
+import { KEY_CHARS, PART_CHARS, fingerprint, recordKey, taxIdOf, type RecordKey } from './reconciliation.fingerprints';
 import type { RepeatedRecords, StoredRecord } from './reconciliation.records';
 import type { MissingGroup, RetriedFigures, StoredLine, StoredReconciliation, StoredReconciliationTable } from './reconciliation.types';
 
@@ -88,15 +90,9 @@ const rowFigures = Prisma.sql`CASE
       ELSE jsonb_build_object('opening_debit', NULL, 'opening_credit', NULL) END
   END`;
 
-/** Fingerprint of a key of a record, of its store alone. */
-const print = (value: Prisma.Sql, length: number): Prisma.Sql => Prisma.sql`left(md5(s."store_id" || '|' || NULLIF(${value}, '')), ${length}::int)`;
 const plain = (field: string): Prisma.Sql => Prisma.sql`regexp_replace(lower(${text(field)}), '\\s+', ' ', 'g')`;
-/** «900.123.456-7» and «900123456» are the same party. */
-const taxId = (field: string): Prisma.Sql => Prisma.sql`regexp_replace(split_part(lower(${text(field)}), '-', 1), '[^[:alnum:]]', '', 'g')`;
+const taxId = (field: string): Prisma.Sql => taxIdOf(text(field));
 const isoDate = (value: Prisma.Sql): Prisma.Sql => Prisma.sql`COALESCE(substring(${value} FROM '^[0-9]{4}-[0-9]{2}-[0-9]{2}'), '')`;
-const key = (kind: string, value: Prisma.Sql): Prisma.Sql => print(Prisma.sql`${kind}::text || NULLIF(${value}, '')`, 16);
-const keysOf = (names: Prisma.Sql[], party: Prisma.Sql = Prisma.sql`''`, date: Prisma.Sql = Prisma.sql`''`): Prisma.Sql =>
-  Prisma.sql`jsonb_build_object('k', to_jsonb(array_remove(ARRAY[${Prisma.join(names)}]::text[], NULL)), 'p', ${print(party, 8)}, 'd', ${print(date, 8)})`;
 const size = Prisma.sql`concat_ws('|', ${plain('name')}, ${plain('variant_size')}, ${plain('variant_color')}, ${plain('variant_diameter')}, ${plain('variant_material')})`;
 const customerName = Prisma.sql`COALESCE(NULLIF(${plain('full_name')}, ''), NULLIF(${plain('legal_name')}, ''), btrim(${plain('first_name')} || ' ' || ${plain('last_name')}))`;
 
@@ -104,7 +100,11 @@ const customerName = Prisma.sql`COALESCE(NULLIF(${plain('full_name')}, ''), NULL
  * What tells that a row of another file is of the same record
  * ({@link StoredRecord}): the invoice by its number, its party and its date.
  */
-const rowKeys = Prisma.sql`CASE s."target_key"
+const rowKeys = (secret: RecordKey | null): Prisma.Sql => {
+  const key = (kind: string, value: Prisma.Sql): Prisma.Sql => fingerprint(secret, Prisma.sql`${kind}::text || NULLIF(${value}, '')`, KEY_CHARS);
+  const keysOf = (names: Prisma.Sql[], party: Prisma.Sql = Prisma.sql`''`, date: Prisma.Sql = Prisma.sql`''`): Prisma.Sql =>
+    Prisma.sql`jsonb_build_object('k', to_jsonb(array_remove(ARRAY[${Prisma.join(names)}]::text[], NULL)), 'p', ${fingerprint(secret, party, PART_CHARS)}, 'd', ${fingerprint(secret, date, PART_CHARS)})`;
+  return Prisma.sql`CASE s."target_key"
     WHEN 'customers' THEN jsonb_build_object('own', ${keysOf([key('doc:', taxId('document_number')), key('mail:', plain('email')), key('name:', customerName)], taxId('document_number'))})
     WHEN 'products' THEN jsonb_build_object('own', ${keysOf([key('sku:', plain('sku')), key('bar:', plain('barcode')), key('name:', plain('name'))], plain('sku'))},
       'stock', ${keysOf([key('sku:', plain('sku')), Prisma.sql`CASE WHEN ${text('sku')} = '' THEN ${key('name:', size)} END`])})
@@ -115,6 +115,7 @@ const rowKeys = Prisma.sql`CASE s."target_key"
     WHEN 'opening_balances' THEN jsonb_build_object('own', ${keysOf([key('', plain('account_code'))], taxId('third_party_tax_id'))})
     WHEN 'journal_entries' THEN jsonb_build_object('own', ${keysOf([key('', Prisma.sql`s.entry_voucher`)], undefined, isoDate(Prisma.sql`s.entry_on`))})
     ELSE jsonb_build_object('stock', ${keysOf([key('sku:', plain('sku'))], plain('location'), plain('batch'))}) END`;
+};
 
 const mapsField = (field: string): Prisma.Sql => Prisma.sql`t."column_map" @> ${JSON.stringify([{ field }])}::jsonb`;
 
@@ -218,7 +219,7 @@ function fileLines(tx: Db, run: Run): Promise<FileLineRow[]> {
           (array_agg(x.left_in) FILTER (WHERE x.left_in IS NOT NULL))[1] AS left_in, (array_agg(x.keys) FILTER (WHERE x.keys IS NOT NULL))[1] AS keys
         FROM (
           SELECT s."source_id", s."table_key", s."row_number", s.table_id, NULL::bigint AS id, NULL::text AS outcome, NULL::text AS code, s.product, s.rounded, s.moved, ${rowFigures} AS figures,
-            s."target_key" AS target, s.movement, s.repeated, s.place, NULL::text AS entity, s.left_in, ${rowKeys} AS keys
+            s."target_key" AS target, s.movement, s.repeated, s.place, NULL::text AS entity, s.left_in, ${rowKeys(recordKey(run.store_id))} AS keys
           FROM read s
           UNION ALL
           SELECT o."source_id", o."table_key", o."row_number", NULL::bigint, o."id", o."outcome", o."failure_code", NULL::text, NULL::numeric, NULL::boolean, NULL::jsonb,
@@ -334,6 +335,8 @@ const ALWAYS: Partial<Record<ImportTargetKey, readonly string[]>> = {
 };
 
 const logger = new Logger('ImportReconciliation');
+/** A slow base takes the totals of the report, never the end of the load (`LOAD_END_TX`, 100 s): 20.000 rows take 3 s. */
+const SAVE_STATEMENT_MS = 30_000;
 
 /**
  * Runs in the transaction that ends the load, after the results of its rows
@@ -343,7 +346,10 @@ const logger = new Logger('ImportReconciliation');
 export async function saveReconciliation(tx: Db, run: Run): Promise<void> {
   await tx.$executeRaw`SAVEPOINT import_reconciliation`;
   try {
+    const [{ before }] = await tx.$queryRaw<{ before: string }[]>`SELECT current_setting('statement_timeout') AS before`;
+    await tx.$executeRaw`SELECT set_config('statement_timeout', ${String(SAVE_STATEMENT_MS)}::text, true)`;
     await writeReconciliation(tx, run);
+    await tx.$executeRaw`SELECT set_config('statement_timeout', ${before}::text, true)`;
   } catch (error) {
     // The transaction itself gone (a lost connection): this fails too and the load is closed again.
     await tx.$executeRaw`ROLLBACK TO SAVEPOINT import_reconciliation`;
@@ -380,7 +386,10 @@ async function writeReconciliation(tx: Db, run: Run): Promise<void> {
     const written = staged && !retry ? unitsTotalText(target_key, column_map, source_totals, layout_ops) : null;
     if (written !== null) totals.set(table_id, await quantityTotal(tx, { id: BigInt(table_id), run_id: run.id, ...store, target_key, column_map, layout_ops, decided_by }, written));
   }
+  const keyed = recordKey(run.store_id) !== null;
+  if (!keyed) logger.error(`run=${run.id}: ${IMPORT_ARCHIVE_SECRET_ENV} is not set, its records keep no fingerprints`);
   const result: StoredReconciliation = {
+    ...(keyed ? {} : { unkeyed: true as const }),
     tables: tables.map(({ column_map, source_totals, layout_ops, decided_by: _decided, origin_ref, staged, plans_repeat, ...table }): StoredReconciliationTable => {
       const kept = earlier.get(table.table_id);
       // Closed again with the preview already purged: what it said then stays.
@@ -564,13 +573,14 @@ export interface MissingRow {
   outcome: string;
   failure_code: string | null;
   amount: string | null;
-  /** Number of the invoice, voucher or product, as the file calls it. */
+  /** Number of the invoice, voucher or product, as the file calls it; of a customer, the name. */
   document: string | null;
   total: number;
 }
 
-/** Field that names a row of each line; never the document of a person. */
+/** Fields that name a row of each line; never the document of a person: the one of a list of customers is a cédula. */
 const NAMED_BY = ['document_number', 'voucher', 'plan_number', 'sku', 'name', 'product_name', 'account_code'];
+const CUSTOMER_NAMED_BY = ['full_name', 'legal_name', 'name'];
 
 /**
  * The rows of a line that did not get to Vendix. Their number comes from the
@@ -584,8 +594,11 @@ export function missingRows(
   { offset, limit, archive, solved }: { offset: number; limit: number; archive: boolean; solved: RepeatedRecords['solved'] },
 ): Promise<MissingRow[]> {
   const store = { store_id };
-  const named = Prisma.join(NAMED_BY.map((field) => Prisma.sql`NULLIF(btrim(COALESCE(s."data" ->> ${field}::text, '')), '')`), ', ');
-  const kept = archive
+  const cell = (field: string): Prisma.Sql => Prisma.sql`NULLIF(btrim(COALESCE(s."data" ->> ${field}::text, '')), '')`;
+  const named = line === 'customers'
+    ? Prisma.sql`${Prisma.join(CUSTOMER_NAMED_BY.map(cell), ', ')}, NULLIF(concat_ws(' ', ${cell('first_name')}, ${cell('last_name')}), '')`
+    : Prisma.join(NAMED_BY.map(cell), ', ');
+  const kept = archive && line !== 'customers'
     ? Prisma.sql`(SELECT e."document_number" FROM "import_archive_entries" e WHERE e."row_number" = p."row_number" AND ${tenantSql(store, 'e')} AND e."archive_id" =
         (SELECT a."id" FROM "import_archives" a WHERE a."run_id" = p."run_id" AND ${tenantSql(store, 'a')} AND a."source_id" = p."source_id" AND a."table_key" = p."table_key" LIMIT 1) LIMIT 1)`
     : Prisma.sql`NULL`;
@@ -602,6 +615,16 @@ export function missingRows(
       FROM paged p
       ORDER BY abs(p.amount) DESC NULLS LAST, p."run_id", p."source_id", p."table_key", p."row_number"`,
   );
+}
+
+/** Of those imports, the ones whose rows that failed are still in the preview. */
+export async function fixableRuns(db: Reader, store_id: number, runIds: readonly number[]): Promise<number[]> {
+  const rows = await importScopedQueryRaw<{ id: number }[]>(
+    db,
+    importScopedSql`SELECT r."id" FROM "import_runs" r WHERE r."id" = ANY(${[...runIds]}::int[]) AND ${tenantSql({ store_id }, 'r')}
+      AND EXISTS (SELECT 1 FROM "import_staging_rows" s WHERE s."run_id" = r."id" AND ${tenantSql({ store_id }, 's')} AND s."status" = 'error' AND NOT s."excluded")`,
+  );
+  return rows.map(({ id }) => Number(id));
 }
 
 export interface ConsultGroup {

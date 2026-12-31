@@ -19,7 +19,7 @@ import { importCanReadTarget } from '../import-report-permissions';
 import { buildReconciliationPdf } from './reconciliation.pdf';
 import { NO_REPEATED, repeatedRecords, type RepeatedRecords } from './reconciliation.records';
 import { figureText, fileOf, lineLabel, missingReasonText, overallStatus, reconcile, type CountedRun } from './reconciliation.rules';
-import { consultGroups, keptRecords, lockMigrations, migrationRunIds, missingGroups, missingRows, readResults, retriedFigures, setMigration } from './reconciliation.store';
+import { consultGroups, fixableRuns, keptRecords, lockMigrations, migrationRunIds, missingGroups, missingRows, readResults, retriedFigures, setMigration } from './reconciliation.store';
 import {
   RECONCILIATION_TARGETS,
   baseOf,
@@ -313,6 +313,8 @@ export class ReconciliationService {
     say(rest.filter(active), 'todavía no termina: sus totales no están aquí.', 'todavía no terminan: sus totales no están aquí.');
     say(rest.filter((r) => !active(r)), 'no tiene guardados los totales de su carga y no se puede comparar.', 'no tienen guardados los totales de su carga y no se pueden comparar.');
 
+    say(counted.filter((r) => storedOf(r.reconciliation)?.unkeyed), 'no guardó con qué reconocer un registro repetido: si está en otro archivo o en otra hoja, cuenta cada vez.', 'no guardaron con qué reconocer un registro repetido: si está en otro archivo o en otra hoja, cuenta cada vez.');
+
     const run_ids = counted.map((r) => r.id);
     const migration_id = found.find((r) => r.migration_id !== null)?.migration_id ?? null;
     const stored = counted.map((r) => ({ run_id: r.id, split_group_id: r.split_group_id, tables: storedOf(r.reconciliation)!.tables }));
@@ -326,12 +328,15 @@ export class ReconciliationService {
         : ([[], [], NO_REPEATED] as const),
       run_ids.length ? consultGroups(this.prisma, store_id, run_ids) : [],
     ]);
-    const [tables, sources] = await Promise.all([
+    const mine = counted.filter((r) => this.access.isAuthor(r)).map((r) => r.id);
+    const [tables, sources, failed] = await Promise.all([
       this.prisma.import_tables.findMany({
         where: { run_id: { in: run_ids } },
         select: { id: true, run_id: true, source_id: true, table_key: true, locator: true, target_key: true, deferred_kind: true, unsupported_kind: true },
       }),
       this.prisma.import_sources.findMany({ where: { run_id: { in: run_ids } }, select: { id: true, run_id: true, file_name: true }, orderBy: { id: 'asc' } }),
+      // The rows «Corregir» would take (`retryErrors`): seven days later they are purged.
+      fixableRuns(this.prisma, store_id, mine),
     ]);
 
     const readable = await this.readableTargets();
@@ -360,6 +365,7 @@ export class ReconciliationService {
         file_names: sources.filter((source) => source.run_id === r.id).map((source) => source.file_name),
         received: tally?.total.received ?? 0,
         outcomes: { ...(tally?.total.outcomes ?? {}) },
+        can_fix: failed.includes(r.id),
         tables: (tally?.tables ?? []).map((table) => ({
           label: `${tableLabel(byId.get(table.table_id))}${table.retry ? ' (reintento)' : ''}`,
           file_name: files.get(table.source_id) ?? '',

@@ -145,21 +145,39 @@ function likeness(a: Occurrence, b: Occurrence): number {
   return [...a.said].some(([line, { amount }]) => amount && !amount.isZero() && b.said.get(line)?.amount?.equals(amount)) ? 1 : 0;
 }
 
+/** Groups by key and party: thousands of third parties of one account share its key, and only one of them is each row. */
+type Shelf = Map<string, Map<string, Set<Occurrence[]>>>;
+
+/** The groups that may be of the same record ({@link likeness}), the surest ones first. */
+function* candidates(by: Shelf, name: string, o: Occurrence): Generator<{ group: Occurrence[]; other: boolean }> {
+  const parties = by.get(name);
+  if (!parties) return;
+  const own = o.keys.p ?? '';
+  // Its row or its record of Vendix says who it is, whatever its party.
+  const sure = name.includes('|row:') || name.includes('|entity:');
+  for (const party of sure ? parties.keys() : new Set([own, ''])) for (const group of parties.get(party) ?? []) yield { group, other: false };
+  // Without a party it may be of any; with another one, only when the date says it.
+  if (sure || !(own === '' ? o.stock || !isLoaded(o) : !o.stock && o.keys.d)) return;
+  for (const [party, groups] of parties) if (party !== own && party !== '') for (const group of groups) yield { group, other: true };
+}
+
 /** Occurrences of the same record, each one with at most one row of each file. */
 function groupsOf(occurrences: readonly Occurrence[]): Occurrence[][] {
   const groups: Occurrence[][] = [];
-  const by = new Map<string, Set<Occurrence[]>>();
+  const by: Shelf = new Map();
   for (const o of occurrences) {
     const names = [`row:${o.row}`, ...(o.entity ? [`entity:${o.entity}`] : []), ...o.keys.k].map((name) => `${o.stock ? 'stock' : baseOf([...o.said.keys()][0]).split('_')[0]}|${name}`);
     let best: { group: Occurrence[]; how: number } | null = null;
     let doubt = false;
     const seen = new Set<Occurrence[]>();
     for (const name of names) {
-      for (const group of by.get(name) ?? []) {
+      for (const { group, other } of candidates(by, name, o)) {
+        // From here on none is surer: two already may be it.
+        if (other && doubt) break;
         if (seen.has(group)) continue;
         seen.add(group);
-        if (o.move !== 'delta' && group.some((other) => other.run === o.run && other.file === o.file)) continue;
-        const how = Math.max(...group.map((other) => likeness(other, o)));
+        if (o.move !== 'delta' && group.some((one) => one.run === o.run && one.file === o.file)) continue;
+        const how = Math.max(...group.map((one) => likeness(one, o)));
         if (how === 0) continue;
         if (!best || how > best.how) [best, doubt] = [{ group, how }, false];
         else if (how === best.how && how < 3) doubt = true;
@@ -170,7 +188,12 @@ function groupsOf(occurrences: readonly Occurrence[]): Occurrence[][] {
     const group = best && !doubt ? best.group : [];
     if (group.length === 0) groups.push(group);
     group.push(o);
-    for (const name of names) by.set(name, (by.get(name) ?? new Set<Occurrence[]>()).add(group));
+    for (const name of names) {
+      const parties = by.get(name) ?? new Map<string, Set<Occurrence[]>>();
+      by.set(name, parties);
+      const party = o.keys.p ?? '';
+      parties.set(party, (parties.get(party) ?? new Set<Occurrence[]>()).add(group));
+    }
   }
   return groups;
 }
