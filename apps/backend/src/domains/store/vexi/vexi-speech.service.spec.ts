@@ -193,6 +193,31 @@ describe('VexiSpeechSegmenter', () => {
     });
   });
 
+  it.each([
+    'dos millones quinientos mil pesos',
+    'ciento veinticinco mil pesos',
+    'cuarenta y cinco mil pesos',
+    '2 millones 500 mil pesos',
+    'dos millones y medio',
+    '15 de enero de 2027',
+    'Ferretería y Pinturas',
+    'Pérez y Asociados',
+  ])('never splits «%s», wherever the budget ends', (unit) => {
+    for (let pad = 0; pad < 60; pad++) {
+      const words = 'la nota dice eso mismo '.repeat(4).slice(0, pad).trim();
+      const text = `${words} ${unit} segun lo que quedó registrado en la tienda esta semana`.trim();
+      for (const chunks of [[text], text.match(/.{1,4}/gsu)!]) {
+        const segmenter = new VexiSpeechSegmenter();
+        const segments = [
+          ...chunks.flatMap((chunk) => segmenter.push(chunk)),
+          ...segmenter.flush(),
+        ];
+        expect(segments.join(' ')).toBe(text);
+        expect(segments.some((segment) => segment.includes(unit))).toBe(true);
+      }
+    }
+  });
+
   it('consumes punctuation-only text instead of speaking it', () => {
     const segmenter = new VexiSpeechSegmenter();
     segmenter.push('— — —');
@@ -1256,6 +1281,45 @@ describe('VexiSpeechService', () => {
       });
       expect(meter).toHaveBeenCalled();
       for (const [seconds] of meter.mock.calls) expect(seconds).toBeGreaterThan(0);
+    });
+
+    it('QUI-1541: what was silenced before it sounded is charged when «Escuchar» reads it', async () => {
+      prisma.ai_engine_applications.findUnique.mockResolvedValue(null);
+      // Same rule as the engine: with `heard`, charged only if it sounds.
+      const charged: string[] = [];
+      aiEngine.runSpeech.mockImplementation(
+        async (_key: string, vars: { text: string }, _o: unknown, execution: any) => {
+          const charge = () => charged.push(vars.text);
+          if (!execution?.heard) charge();
+          else void execution.heard.then((heard: boolean) => heard && charge());
+          return { success: true, audioBase64: 'QUJD'.repeat(4000), contentType: 'audio/mpeg' };
+        },
+      );
+      const text = 'Primera frase. Segunda frase. Tercera frase. Cuarta frase.';
+      const turn = await service.openTurn(Date.now(), { chargeWhenHeard: true });
+      turn.push(text);
+      turn.flush();
+      const live: VexiAudioFrame[] = [];
+      for await (const frame of turn.settleOrdered()) live.push(frame);
+      turn.abort();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(live).toHaveLength(4);
+      expect(charged).toEqual(['Primera frase.']);
+
+      const meter = jest.fn();
+      expect((await service.synthesizeText(text, { meter })).frames).toHaveLength(4);
+      expect(charged).toEqual([
+        'Primera frase.',
+        'Segunda frase.',
+        'Tercera frase.',
+        'Cuarta frase.',
+      ]);
+      expect(meter).toHaveBeenCalledTimes(3);
+
+      // Paid once: listening again is free.
+      await service.synthesizeText(text, { meter });
+      expect(charged).toHaveLength(4);
+      expect(meter).toHaveBeenCalledTimes(3);
     });
 
     it('strips markdown over the whole message before cutting it', async () => {

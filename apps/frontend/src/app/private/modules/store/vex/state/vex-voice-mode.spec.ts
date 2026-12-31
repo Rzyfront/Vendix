@@ -27,6 +27,7 @@ describe('VexChatStore voice mode, mic input and on-demand listen', () => {
     startTurn: jasmine.Spy;
     enqueue: jasmine.Spy;
     finishTurn: jasmine.Spy;
+    wasSilenced: jasmine.Spy;
     notice: jasmine.Spy;
     speakWithDevice: jasmine.Spy;
     startDeviceTurn: jasmine.Spy;
@@ -111,6 +112,7 @@ describe('VexChatStore voice mode, mic input and on-demand listen', () => {
         .and.callFake((id: string) => activeTurnId.set(id)),
       enqueue: jasmine.createSpy('enqueue'),
       finishTurn: jasmine.createSpy('finishTurn'),
+      wasSilenced: jasmine.createSpy('wasSilenced').and.returnValue(false),
       notice: jasmine.createSpy('notice'),
       speakWithDevice: jasmine
         .createSpy('speakWithDevice')
@@ -267,6 +269,31 @@ describe('VexChatStore voice mode, mic input and on-demand listen', () => {
     store.toggleListenMessage(reply);
     expect(api.synthesizeSpeech).not.toHaveBeenCalled();
     expect(voice.enqueue).toHaveBeenCalledTimes(2);
+  });
+
+  it('QUI-1541: una respuesta callada, aun después de terminar, no se repite desde el navegador', async () => {
+    store.toggleVoiceMode();
+    store.sendMessage('Resumen del día');
+    await settle();
+    stream$.next({ type: 'text', content: 'Primera parte. Segunda parte.' });
+    stream$.next({ type: 'audio', index: 1, audio_base64: 'SEG1', content_type: 'audio/mpeg' });
+    stream$.next({ type: 'audio', index: 2, audio_base64: 'SEG2', content_type: 'audio/mpeg' });
+    stream$.next({ type: 'voice_status', complete: true, lost_segments: 0 });
+    stream$.next({ type: 'done' });
+    stream$.complete();
+
+    voice.wasSilenced.and.callFake((id: string) => id === 'stream-1');
+    voice.activeTurnId.set(null);
+    const reply = store.active_conversation()!.messages.at(-1)!;
+    store.toggleListenMessage(reply);
+    await settle();
+    expect(api.synthesizeSpeech).toHaveBeenCalledTimes(1);
+
+    // Lo que devolvió el servidor ya quedó cobrado: repetirlo es gratis.
+    voice.activeTurnId.set(null);
+    store.toggleListenMessage(reply);
+    await settle();
+    expect(api.synthesizeSpeech).toHaveBeenCalledTimes(1);
   });
 
   it('«Escuchar» synthesizes ONLY on click, reuses cache on second click, and stops on click while playing', async () => {

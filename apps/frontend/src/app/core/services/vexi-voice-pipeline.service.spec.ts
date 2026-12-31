@@ -393,6 +393,21 @@ describe('VexiVoicePipelineService playback ordering and continuity', () => {
     expect(blobCounter).toBe(2);
   });
 
+  it('un pedazo perdido no deja segundos de silencio', () => {
+    jasmine.clock().install();
+    try {
+      service.primeAudio();
+      service.startTurn('turn-1');
+      service.enqueue('turn-1', frame(0, 'part-0')); // blob:seg-0
+      service.enqueue('turn-1', frame(2, 'part-2')); // blob:seg-1
+      player().emit('ended'); // el 1 se perdió y la respuesta sigue
+      jasmine.clock().tick(301);
+      expect(player().src).toBe('blob:seg-1');
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+
   it('mide el silencio entre pedazos, sin contar el relleno', () => {
     let now = 1000;
     spyOn(Date, 'now').and.callFake(() => now);

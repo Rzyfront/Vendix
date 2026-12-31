@@ -479,7 +479,14 @@ export class VexiSpeechService {
     });
     if (!result.ok) return { lost: true, reason: result.reason };
     const audio = result.audio;
-    this.cache.set(key, audio);
+    // What is cached is served for free, so it must be paid for: audio made
+    // ahead of the voice is only kept once it sounds. If it never does,
+    // «Escuchar» generates it again and charges it like any other audio.
+    if (!signals?.heard) this.cache.set(key, audio);
+    else
+      void signals.heard.then((heard) => {
+        if (heard) this.cache.set(key, audio);
+      });
     // Measured here, at synthesis (§3.7): the only place that knows a provider
     // call produced audio. Cache hits above are free and never counted.
     return {
@@ -501,7 +508,8 @@ export class VexiSpeechService {
    * Because `VexiSpeechCache` keys on `(spokenText, params)` — never on turn
    * index — clicking «Escuchar» on a message already spoken in voice mode (or
    * previously listened to) hits the cache for every segment with zero provider
-   * calls.
+   * calls. What was silenced before it sounded was never charged nor cached: it
+   * is generated and charged here.
    *
    * `options` carries the agent voice and the quota meter, exactly as a
    * streaming turn does; without them the turn uses the shared voice and is

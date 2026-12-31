@@ -99,11 +99,11 @@ const CHUNK_INTERVAL_MS = 1000;
  * How long playback waits for a missing index before skipping it.
  *
  * A gap is normal: one failed segment degrades to text-only and its index never
- * arrives. A 400-char synthesis call to MiniMax/OpenAI regularly takes 2-4 s, so
- * 1.5 s skipped segments that were still on their way. 8 s comfortably clears
- * normal provider latency while still recovering from a genuinely lost frame.
+ * arrives. The server hands the segments over in order and only moves past the
+ * ones it gave up on, so a later index already means the missing one is lost:
+ * waiting for it is only silence.
  */
-const HOLE_TOLERANCE_MS = 8000;
+const HOLE_TOLERANCE_MS = 300;
 
 /**
  * QUI-1540 · Longest wait for one piece of a live conversation. Without it a dead

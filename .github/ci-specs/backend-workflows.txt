@@ -221,6 +221,7 @@ src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
 src/domains/store/addresses/addresses.customer-locations.spec.ts
 src/domains/store/ai-chat/ai-chat.batch-continuation.spec.ts
 src/domains/store/ai-chat/ai-chat.conversation-title.spec.ts
+src/domains/store/ai-chat/ai-chat.silence-turn.spec.ts
 src/domains/store/ai-chat/ai-chat.voice-quota.spec.ts
 src/domains/store/ai-chat/chat-stream-replay.spec.ts
 src/domains/store/ai-chat/chat-turn-journal.spec.ts

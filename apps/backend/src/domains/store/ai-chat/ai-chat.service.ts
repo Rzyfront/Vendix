@@ -339,6 +339,8 @@ export interface ResolvedChatAgent {
 const VEX_AGENT_KEY = 'vex';
 /** «Detener» from any process reaches the running turn within this time. */
 const TURN_WATCH_MS = 1_000;
+/** Longest a spoken answer is watched for a «callar» from another process. */
+const VOICE_WATCH_MAX_MS = 30 * 60_000;
 /** Every N watch ticks the running turn re-reads the person's access. */
 const TURN_ACCESS_TICKS = 15;
 /** A turn whose browser never opened the stream starts on its own. */
@@ -1756,7 +1758,9 @@ export class AIChatService {
   /** QUI-1541 · Silences the voice of that turn; its text goes on. */
   async silenceTurn(id: number, streamId?: string): Promise<void> {
     await this.requireTurnOwner(id);
-    if (streamId) this.streamReplay.silence(streamId, id);
+    if (!streamId || this.streamReplay.silence(streamId, id)) return;
+    // Another process speaks (blue/green), or that turn is still starting.
+    await this.turnJournal?.markSilence(id, streamId);
   }
 
   /** The person saw how that turn ended: its notice goes away everywhere. */
@@ -2228,6 +2232,32 @@ export class AIChatService {
     };
   }
 
+  /**
+   * QUI-1541 · The voice silenced from another process. It goes on after the
+   * turn ends, because its last audio may still be playing and being charged.
+   */
+  private watchSilence(
+    conversationId: number,
+    streamId: string,
+    voice: VexiSpeechTurn,
+  ): void {
+    const journal = this.turnJournal;
+    if (!journal) return;
+    const until = Date.now() + VOICE_WATCH_MAX_MS;
+    let checking = false;
+    const check = async () => {
+      if (voice.isOver() || Date.now() > until) return clearInterval(timer);
+      if (checking) return;
+      checking = true;
+      if (await journal.silenceRequested(conversationId, streamId))
+        voice.abort();
+      checking = false;
+    };
+    const timer = setInterval(() => void check(), TURN_WATCH_MS);
+    timer.unref?.();
+    void check();
+  }
+
   /** What the person can do right now, read from the database. */
   private async currentAccess(): Promise<{
     active: boolean;
@@ -2365,6 +2395,7 @@ export class AIChatService {
         if (cut?.aborted) turn.abort();
         else cut?.addEventListener('abort', () => turn.abort(), { once: true });
       }
+      this.watchSilence(conversationId, streamId, turn);
 
       if (!plannedFirstTurnGreeting) {
         // `previous` es lo que hacía falta para que la rotación existiera de

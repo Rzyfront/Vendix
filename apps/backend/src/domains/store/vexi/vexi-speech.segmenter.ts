@@ -72,6 +72,27 @@ const FIGURE_BEFORE = /(?:\p{N}|[$€#+-]|\b(?:COP|USD|EUR|MXN|PEN))$/u;
 const TENS_BEFORE = /(?:treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa)$/iu;
 const FIGURE_AFTER = /^(?:mil|cien|ciento|mill[oó]n|millones)(?!\p{L})/iu;
 
+const NUMBER_WORD =
+  '(?:dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|dieci\\p{L}+|veinte|veinti\\p{L}+|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien|ciento|(?:dos|tres|cuatro|seis|sete|ocho|nove)cient[oa]s|quinient[oa]s|mil|mill[oó]n|millones)';
+/** "dos millones | quinientos mil | pesos": the figure, or what it counts. */
+const NUMBER_WORD_BEFORE = new RegExp(`(?<!\\p{L})${NUMBER_WORD}$`, 'iu');
+/** "dos millones | y medio", "ciento veinte | y dos". */
+const FIGURE_REST = `(?:medi[oa]|un[oa]?|${NUMBER_WORD})(?!\\p{L})`;
+const FIGURE_GOES_ON = new RegExp(`^y\\s+${FIGURE_REST}`, 'iu');
+const FIGURE_AND_BEFORE = new RegExp(`(?<!\\p{L})${NUMBER_WORD}\\s+y$`, 'iu');
+const FIGURE_REST_AFTER = new RegExp(`^${FIGURE_REST}`, 'iu');
+
+const MONTH =
+  '(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)';
+/** "15 de | enero", "enero | de 2027", "enero de | 2027". */
+const DAY_BEFORE = /\p{N}\s+de$/u;
+const MONTH_BEFORE = new RegExp(`(?<!\\p{L})${MONTH}(\\s+del?)?$`, 'iu');
+const MONTH_AFTER = new RegExp(`^${MONTH}(?!\\p{L})`, 'iu');
+
+/** "Ferretería | y Pinturas", "Pérez y | Asociados": one name with an «y». */
+const CAPITAL_BEFORE = /(?<![\p{L}\p{N}])\p{Lu}[\p{L}\p{N}'’&-]*$/u;
+const NAME_AND_BEFORE = /(?<![\p{L}\p{N}])\p{Lu}[\p{L}\p{N}'’&-]*\s+[ye&]$/u;
+
 /**
  * Would a pause at this space fall inside a figure ("$ 1.500", "2 millones"),
  * a name ("Ana María", "María de la Cruz") or an abbreviation ("Cra. 45")?
@@ -80,6 +101,15 @@ function splitsUnit(before: string, after: string): boolean {
   if (FIGURE_BEFORE.test(before) && !CONNECTOR.test(after)) return true;
   if (FIGURE_AFTER.test(after)) return true;
   if (TENS_BEFORE.test(before) && /^y\s/i.test(after)) return true;
+  if (FIGURE_AND_BEFORE.test(before) && FIGURE_REST_AFTER.test(after)) return true;
+  if (NUMBER_WORD_BEFORE.test(before))
+    return !CONNECTOR.test(after) || FIGURE_GOES_ON.test(after);
+  if (DAY_BEFORE.test(before) && MONTH_AFTER.test(after)) return true;
+  const month = MONTH_BEFORE.exec(before);
+  if (month && (month[1] ? /^\p{N}/u : /^del?\s+\p{N}/iu).test(after))
+    return true;
+  if (CAPITAL_BEFORE.test(before) && /^[ye&]\s+\p{Lu}/u.test(after)) return true;
+  if (NAME_AND_BEFORE.test(before) && /^\p{Lu}/u.test(after)) return true;
   if (before.endsWith('.')) {
     const word = TRAILING_WORD.exec(before.slice(0, -1))?.[1];
     if (word && isAbbreviation(word)) return true;

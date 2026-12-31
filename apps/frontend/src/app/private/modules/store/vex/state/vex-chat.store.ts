@@ -530,6 +530,8 @@ export class VexChatStore {
   private listen_request_id = 0;
   /** Session-scoped LRU cache of synthesized segments keyed by `${messageId}::${text}`. */
   private readonly audio_cache = new Map<string, VexSpeechSegment[]>();
+  /** Live answer each cached audio came from: silenced, it was not paid whole. */
+  private readonly audio_cache_stream = new Map<string, string>();
   private readonly _loading_more = signal(false);
   private readonly _has_more = signal(false);
   /** The last "next page" request failed: loading more waits for a manual retry. */
@@ -676,6 +678,7 @@ export class VexChatStore {
     this.stopAudio();
     const requestId = this.listen_request_id;
     const cacheKey = this.audioCacheKey(message.id, text);
+    this.dropSilencedAudio(cacheKey);
     const cached = this.audio_cache.get(cacheKey);
     if (cached?.length) {
       // Refresh LRU position.
@@ -3364,6 +3367,7 @@ export class VexChatStore {
               this.cacheMessageAudio(
                 this.audioCacheKey(target, finalText),
                 ordered,
+                stream_id,
               );
               this.panelVoice.resetActiveSource();
             } else if (deviceReading) {
@@ -3475,13 +3479,32 @@ export class VexChatStore {
     return `${messageId}::${text.trim()}`;
   }
 
-  private cacheMessageAudio(key: string, segments: VexSpeechSegment[]): void {
+  /**
+   * QUI-1541: what did not sound of a silenced answer was not charged, so its
+   * audio is not replayed from here: the server decides what is still free.
+   */
+  private dropSilencedAudio(key: string): void {
+    const stream_id = this.audio_cache_stream.get(key);
+    if (!stream_id || !this.voice.wasSilenced?.(stream_id)) return;
+    this.audio_cache.delete(key);
+    this.audio_cache_stream.delete(key);
+  }
+
+  /** `stream_id` only for a live answer, charged as it sounds. */
+  private cacheMessageAudio(
+    key: string,
+    segments: VexSpeechSegment[],
+    stream_id?: string,
+  ): void {
     if (this.audio_cache.has(key)) this.audio_cache.delete(key);
     this.audio_cache.set(key, segments);
+    if (stream_id) this.audio_cache_stream.set(key, stream_id);
+    else this.audio_cache_stream.delete(key);
     while (this.audio_cache.size > MESSAGE_AUDIO_CACHE_LIMIT) {
       const oldest = this.audio_cache.keys().next().value;
       if (oldest === undefined) break;
       this.audio_cache.delete(oldest);
+      this.audio_cache_stream.delete(oldest);
     }
   }
 

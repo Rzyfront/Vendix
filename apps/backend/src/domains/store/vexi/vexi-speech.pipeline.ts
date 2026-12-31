@@ -325,6 +325,11 @@ export class VexiSpeechTurn {
     return !this.aborted && this.lost.length === 0;
   }
 
+  /** Nothing left to generate, to hand over or to charge. */
+  isOver(): boolean {
+    return this.aborted || (this.reported && !this.unheard.size);
+  }
+
   /** Closing report for the client; emit after the last audio frame. */
   status(): VexiVoiceStatusFrame {
     return {
