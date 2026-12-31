@@ -47,6 +47,7 @@ import type { PaymentMethod } from '../../../../../../../shared/models/payment-m
 import { selectChargeableSplitMethods } from './split-payment-methods.util';
 import { extractApiErrorMessage } from '../../../../../../../core/utils/api-error-handler';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
+import { isUnknownOutcome } from '../../../../../../../core/utils/request-outcome.util';
 import { formatStockShortageSummary } from '../../../../../../../core/utils/stock-shortage.util';
 import { DianConfigApiService } from '../../../../../../../shared/services/dian';
 import { InvoicingService } from '../../../../invoicing/services/invoicing.service';
@@ -1210,6 +1211,9 @@ export class SplitAccountsPanelComponent {
       `${sent} Saldo por cobrar de la cuenta: ${this.currencyFormat.format(left)}.`,
     );
   }
+  /** Pagos cuya confirmación falló aquí sin saberse si entró: su reintento sí saca el ticket. */
+  private readonly confirmFailed = new Set<number>();
+
   async confirmPayment(
     account: SplitFinancialAccount,
     paymentId: number,
@@ -1224,12 +1228,17 @@ export class SplitAccountsPanelComponent {
           paymentId,
         ),
       );
-      void this.accountTicket.afterCharge(
-        result.split.source_order_id,
-        result.split.accounts.find((a) => a.id === account.id),
-      );
+      const retried = this.confirmFailed.delete(paymentId);
+      // Otro equipo ya confirmó este pago y sacó su ticket.
+      if (result.payment_confirmation_applied !== false || retried) {
+        void this.accountTicket.afterCharge(
+          result.split.source_order_id,
+          result.split.accounts.find((a) => a.id === account.id),
+        );
+      }
       this.applyResult(result.split);
     } catch (error) {
+      if (isUnknownOutcome(error)) this.confirmFailed.add(paymentId);
       this.showError(error);
     } finally {
       this.busy.set(false);

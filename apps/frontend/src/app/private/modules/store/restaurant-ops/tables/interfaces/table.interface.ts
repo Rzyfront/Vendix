@@ -673,6 +673,8 @@ export interface SplitAccountPaymentResult {
     nextAction?: SplitPaymentNextAction | null;
   };
   split: SplitResult;
+  /** `false`: el pago ya estaba confirmado (otro equipo). */
+  payment_confirmation_applied?: boolean;
 }
 
 /**
