@@ -61,11 +61,18 @@ describe('resolveVexPresence', () => {
   });
 
   it('every spoken moment has its own text and its own icon', () => {
-    const moments = ['preparing_mic', 'listening_voice', 'transcribing', 'received', 'thinking', 'speaking'] as const;
+    const moments = ['preparing_mic', 'listening_voice', 'transcribing', 'received', 'thinking', 'speaking', 'live_ready', 'live_muted'] as const;
     expect(new Set(moments.map((m) => vexPresenceLabel(m, true))).size).toBe(moments.length);
     expect(new Set(moments.map((m) => VEX_PRESENCE_ICONS[m])).size).toBe(moments.length);
     expect(toVexVoiceMoment('silent')).toBeNull();
     expect(toVexVoiceMoment('listening_text')).toBeNull();
+  });
+
+  it('a live conversation always says how the microphone is when nothing else happens', () => {
+    expect(state({ live: 'ready' })).toBe('live_ready');
+    expect(state({ live: 'muted', typing: true })).toBe('live_muted');
+    expect(state({ live: 'ready', agent_typing: true })).toBe('thinking');
+    expect(state({ live: 'ready', recording: true })).toBe('listening_voice');
   });
 
   it('keeps thinking while a tool runs even after text arrived', () => {

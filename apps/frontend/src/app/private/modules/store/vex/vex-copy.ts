@@ -15,6 +15,8 @@ export const VEX_COPY = {
     thinking: 'Pensando',
     speaking_writing: 'Respondiendo',
     speaking_voice: 'Hablando',
+    live_ready: 'Habla cuando quieras',
+    live_muted: 'Micrófono silenciado',
     silent: 'En silencio',
     stop_reading: 'Detener',
     stop_reading_aria: 'Detener la lectura en voz alta',
@@ -240,6 +242,8 @@ export const VEX_COPY = {
       thinking: 'Estoy preparando la respuesta',
       speaking_voice: 'Escucha la respuesta',
       speaking_writing: 'La respuesta va apareciendo en el chat',
+      live_ready: 'No tienes que presionar nada',
+      live_muted: 'No te oigo. Pulsa «Activar micrófono» para seguir',
     },
     voice_cancel: 'Cancelar',
     voice_cancel_aria: 'Cancelar el mensaje de voz sin enviarlo',
@@ -295,6 +299,49 @@ export const VEX_COPY = {
     too_big: (name: string) => `${name} supera los 10 MB.`,
     only_attached: (room: number) => `Solo se adjuntaron ${room} archivo(s).`,
     attach_failed: 'No se pudo adjuntar',
+  },
+  /** QUI-1540 · Conversar en vivo, sin presionar nada. */
+  live: {
+    start_aria: 'Conversar en vivo con Vex, sin mantener presionado',
+    start_title: 'Conversar en vivo: hablas y Vex te oye solo',
+    mic_open: 'Micrófono abierto',
+    mic_muted: 'Micrófono silenciado',
+    mic_paused: 'Micrófono en pausa',
+    mute: 'Silenciar',
+    unmute: 'Activar micrófono',
+    end: 'Terminar',
+    end_aria: 'Terminar la conversación en vivo',
+    /** What to do in each moment, when it differs from dictation. */
+    hint: {
+      preparing_mic:
+        'Espera un momento. Si el navegador pide permiso para el micrófono, acéptalo',
+      listening_voice: 'Cuando hagas una pausa, lo envío solo',
+      transcribing: 'Ya te oí',
+      speaking: 'Habla si quieres interrumpirme',
+      paused: 'Lo que digas ahora es solo para confirmar el cambio',
+    },
+    closed: 'Terminaste la conversación en vivo. El micrófono quedó cerrado.',
+    /** Se agrega al aviso de cierre o de fallo. */
+    unsent: 'Lo último que dijiste no se envió.',
+    unsent_written:
+      'Lo último que dijiste no se envió: te dejé escrito lo que alcancé a entender.',
+    muted_unsent: 'Silencié el micrófono. Lo que estabas diciendo no se envió.',
+    closed_idle:
+      'Cerré la conversación en vivo porque pasó un rato sin que hablaras. El micrófono quedó cerrado.',
+    closed_hidden:
+      'Cerré la conversación en vivo porque saliste de Vex o se bloqueó la pantalla. El micrófono quedó cerrado.',
+    closed_left:
+      'Cerré la conversación en vivo con Vex. El micrófono quedó cerrado.',
+    closed_mic_lost:
+      'Se desconectó el micrófono y cerré la conversación en vivo. Revísalo y vuelve a empezar.',
+    noisy:
+      'Hay mucho ruido y no logro entenderte. Acércate al micrófono o pon la sensibilidad en «Baja» desde el botón de voz, arriba.',
+    left_written:
+      'No envié lo que dijiste porque cambiaste de chat. Te lo dejé escrito para que lo envíes.',
+    sensitivity_label: 'Sensibilidad para conversar en vivo',
+    sensitivity_help:
+      'Usa «Baja» si hay música o mucha gente. Usa «Alta» si hablas bajito o lejos.',
+    sensitivity: { low: 'Baja', normal: 'Normal', high: 'Alta' },
   },
   /**
    * FV0 · TV0.2 (RV0.2, P3 = A): responsibility notice on every confirmation

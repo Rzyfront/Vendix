@@ -80,6 +80,7 @@
 **/core/services/vexi-ui-command.service.spec.ts
 **/core/services/vexi-voice-consent.service.spec.ts
 **/core/services/vexi-voice-pipeline.service.spec.ts
+**/core/services/voice-activity-detector.spec.ts
 **/core/services/voice-cue.service.spec.ts
 **/core/services/voice-move-notice.service.spec.ts
 **/core/services/voice-usage.service.spec.ts
@@ -993,6 +994,8 @@
 **/store/vex/state/vex-context-meter.util.spec.ts
 **/store/vex/state/vex-conversation-groups.util.spec.ts
 **/store/vex/state/vex-conversation-purge.util.spec.ts
+**/store/vex/state/vex-live.store.spec.ts
+**/store/vex/state/vex-live.util.spec.ts
 **/store/vex/state/vex-presence.state.spec.ts
 **/store/vex/state/vex-reminders.util.spec.ts
 **/store/vex/state/vex-suggestions.util.spec.ts

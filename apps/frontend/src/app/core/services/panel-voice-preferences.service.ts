@@ -1,6 +1,7 @@
 import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { AuthFacade } from '../store/auth/auth.facade';
 import { StoreVoiceModeService } from './store-voice-mode.service';
+import { isVoiceSensitivity, type VoiceSensitivity } from './voice-activity-detector';
 import {
   DEFAULT_DEVICE_VOICE_RATE,
   DEFAULT_VOICE_VOLUME,
@@ -19,7 +20,7 @@ import {
  */
 const DEVICE_VOICE_SINCE = Date.parse('2026-12-30T00:00:00-05:00');
 
-type SavedPrefs = Partial<Record<keyof VoiceReadoutPrefs | 'moved' | 'cues', unknown>>;
+type SavedPrefs = Partial<Record<keyof VoiceReadoutPrefs | 'moved' | 'cues' | 'sensitivity', unknown>>;
 
 /**
  * QUI-1298 / QUI-1466 — preferencia de voz de lectura para Vex, Vexi en el
@@ -49,6 +50,7 @@ export class PanelVoicePreferencesService {
   private readonly _rate = signal<number>(DEFAULT_DEVICE_VOICE_RATE);
   private readonly _volume = signal<number>(DEFAULT_VOICE_VOLUME);
   private readonly _cues = signal(true);
+  private readonly _sensitivity = signal<VoiceSensitivity>('normal');
   private readonly _fallbackNotice = signal<string | null>(null);
   private readonly _moved = signal(false);
 
@@ -61,6 +63,8 @@ export class PanelVoicePreferencesService {
   readonly volume = this._volume.asReadonly();
   /** Sonido y vibración al empezar y al terminar de hablarle a Vex (QUI-1539). */
   readonly cues = this._cues.asReadonly();
+  /** Qué tan fuerte hay que hablar en el modo en vivo de Vex (QUI-1540). */
+  readonly sensitivity = this._sensitivity.asReadonly();
   /** Voz que sonó o está sonando actualmente (útil en modo automático). */
   readonly activeSource = computed<ActiveVoiceSource>(() =>
     this.mode() === 'device' || this._fallbackNotice() !== null ? 'device' : 'vendix',
@@ -139,6 +143,11 @@ export class PanelVoicePreferencesService {
     this.persist();
   }
 
+  setSensitivity(sensitivity: VoiceSensitivity): void {
+    this._sensitivity.set(sensitivity);
+    this.persist();
+  }
+
   /**
    * Registra que en modo automático se pasó a la voz del dispositivo.
    * Devuelve `false` si ese mismo aviso ya se dio desde el último cambio de
@@ -171,6 +180,7 @@ export class PanelVoicePreferencesService {
     this._rate.set(DEFAULT_DEVICE_VOICE_RATE);
     this._volume.set(DEFAULT_VOICE_VOLUME);
     this._cues.set(true);
+    this._sensitivity.set('normal');
     this._fallbackNotice.set(null);
     this._moved.set(false);
 
@@ -187,6 +197,7 @@ export class PanelVoicePreferencesService {
     );
     if (!prefs) return;
     this._cues.set(prefs.cues !== false);
+    if (isVoiceSensitivity(prefs.sensitivity)) this._sensitivity.set(prefs.sensitivity);
     if (typeof prefs.voiceURI === 'string' && prefs.voiceURI.trim()) {
       this._voiceURI.set(prefs.voiceURI.trim());
     }
@@ -218,7 +229,13 @@ export class PanelVoicePreferencesService {
     try {
       localStorage.setItem(
         `${PanelVoicePreferencesService.STORAGE_PREFIX}:${key}`,
-        JSON.stringify({ ...this.snapshot(), mode: this._ownMode(), moved: this._moved(), cues: this._cues() }),
+        JSON.stringify({
+          ...this.snapshot(),
+          mode: this._ownMode(),
+          moved: this._moved(),
+          cues: this._cues(),
+          sensitivity: this._sensitivity(),
+        }),
       );
     } catch {
       // Storage lleno o bloqueado: la preferencia sigue vigente en esta sesión.

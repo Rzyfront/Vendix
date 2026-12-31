@@ -11,12 +11,37 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { VexConversation, VexMessage } from '../../models/vex.models';
 import { VexApiService } from '../../services/vex-api.service';
 import { VexChatStore } from '../../state/vex-chat.store';
+import { VexLivePhase, VexLiveStore } from '../../state/vex-live.store';
 import { VexPresenceStore } from '../../state/vex-presence.store';
 import { VexPresenceState } from '../../state/vex-presence.state';
 import { VexComposerComponent } from './vex-composer.component';
 
 function msg(partial: Partial<VexMessage> & Pick<VexMessage, 'id' | 'role'>): VexMessage {
   return { content: '', created_at: new Date('2026-12-01T12:00:00Z'), ...partial };
+}
+
+function liveStub() {
+  const phase = signal<VexLivePhase>('off');
+  return {
+    phase,
+    active: () => phase() !== 'off',
+    muted: signal(false),
+    paused: signal(false),
+    level: signal<number | null>(null),
+    transcribing: signal(false),
+    sent: signal(0),
+    notice: signal<{ text: string; sticky: boolean } | null>(null),
+    unsent: signal<string | null>(null),
+    clearNotice(): void {
+      this.notice.set(null);
+    },
+    clearUnsent(): void {
+      this.unsent.set(null);
+    },
+    start: jasmine.createSpy('start'),
+    stop: jasmine.createSpy('stop'),
+    toggleMute: jasmine.createSpy('toggleMute'),
+  };
 }
 
 describe('VexComposerComponent status line', () => {
@@ -84,6 +109,7 @@ describe('VexComposerComponent status line', () => {
         provideZonelessChangeDetection(),
         { provide: VexChatStore, useValue: store },
         { provide: VexPresenceStore, useValue: presence },
+        { provide: VexLiveStore, useValue: liveStub() },
         { provide: VexiVoicePipelineService, useValue: pipeline },
         { provide: VexiRealtimeService, useValue: { voiceConsentEnabled: () => Promise.resolve(false) } },
         { provide: VoiceCueService, useValue: { unlock: () => undefined, play: () => undefined } },
@@ -221,6 +247,7 @@ describe('VexComposerComponent · mensaje de voz', () => {
   let finish: (text: string | null) => void;
   let pipeline: Record<string, unknown> & { cancelTurn: jasmine.Spy };
   let cues: { unlock: jasmine.Spy; play: jasmine.Spy };
+  let live: ReturnType<typeof liveStub>;
   let fixture: ComponentFixture<VexComposerComponent>;
   let el: HTMLElement;
 
@@ -250,6 +277,7 @@ describe('VexComposerComponent · mensaje de voz', () => {
   };
 
   beforeEach(async () => {
+    live = liveStub();
     state = signal('idle');
     issue = signal<string | null>(null);
     error = signal<string | null>(null);
@@ -283,6 +311,7 @@ describe('VexComposerComponent · mensaje de voz', () => {
       providers: [
         provideZonelessChangeDetection(),
         VexPresenceStore,
+        { provide: VexLiveStore, useValue: live },
         { provide: VexChatStore, useValue: store },
         { provide: VexiVoicePipelineService, useValue: pipeline },
         { provide: VoiceCueService, useValue: cues },
@@ -421,5 +450,65 @@ describe('VexComposerComponent · mensaje de voz', () => {
     state.set('speaking');
     await settle();
     expect(label()).toBe('Hablando');
+  });
+
+  describe('conversación en vivo (QUI-1540)', () => {
+    const find = (id: string) => el.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    const hint = () => find('vex-voice-stage-hint')!.textContent;
+
+    it('un toque la empieza y otro la termina; al escribir, ese lugar es de «Enviar»', async () => {
+      find('vex-live-start')!.click();
+      expect(live.start).toHaveBeenCalledTimes(1);
+      live.phase.set('listening');
+      await settle();
+      expect(find('vex-live-start')).toBeNull();
+      find('vex-live-end')!.click();
+      expect(live.stop).toHaveBeenCalledTimes(1);
+      live.phase.set('off');
+      fixture.componentInstance.text.set('Hola');
+      await settle();
+      expect(find('vex-live-start')).toBeNull();
+    });
+
+    it('siempre dice que el micrófono está abierto, también cuando Vex piensa o habla', async () => {
+      live.phase.set('listening');
+      await settle();
+      expect(label()).toBe('Habla cuando quieras');
+      expect(find('vex-live-mic')!.textContent).toContain('Micrófono abierto');
+      live.phase.set('hearing');
+      await settle();
+      expect(label()).toBe('Te escucho, habla');
+      expect(hint()).toContain('lo envío solo');
+      // La caja no se mueve mientras se habla.
+      expect(el.querySelector('textarea')!.classList).not.toContain('hidden');
+      live.phase.set('listening');
+      state.set('speaking');
+      await settle();
+      expect(label()).toBe('Hablando');
+      expect(hint()).toContain('interrumpirme');
+      expect(find('vex-live-mic')!.textContent).toContain('Micrófono abierto');
+    });
+
+    it('silenciar se ve y se puede volver a activar', async () => {
+      live.phase.set('listening');
+      await settle();
+      find('vex-live-mute')!.click();
+      expect(live.toggleMute).toHaveBeenCalled();
+      live.muted.set(true);
+      await settle();
+      expect(label()).toBe('Micrófono silenciado');
+      expect(find('vex-live-mic')!.textContent).toContain('Micrófono silenciado');
+      expect(find('vex-live-mute')!.textContent).toContain('Activar micrófono');
+    });
+
+    it('muestra por qué se cerró y deja escrito lo que no se envió', async () => {
+      live.notice.set({ text: 'Cerré la conversación en vivo', sticky: true });
+      live.unsent.set('Crea el producto');
+      await settle();
+      await settle();
+      expect(notice()).toContain('Cerré la conversación en vivo');
+      expect(live.notice()).toBeNull();
+      expect(el.querySelector('textarea')!.value).toBe('Crea el producto');
+    });
   });
 });

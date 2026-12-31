@@ -1,6 +1,7 @@
-import { DestroyRef, Injectable, computed, effect, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voice-pipeline.service';
 import { VexChatStore } from './vex-chat.store';
+import { VexLiveStore } from './vex-live.store';
 import {
   VEX_RECEIVED_MS,
   VEX_TYPING_IDLE_MS,
@@ -22,6 +23,7 @@ export class VexPresenceStore {
   private readonly destroyRef = inject(DestroyRef);
   private readonly chat = inject(VexChatStore);
   private readonly pipeline = inject(VexiVoicePipelineService);
+  private readonly live = inject(VexLiveStore);
 
   private readonly _typing = signal(false);
   private readonly _recording_seconds = signal(0);
@@ -61,16 +63,23 @@ export class VexPresenceStore {
     resolveVexPresence({
       preparing:
         this._preparing() ||
+        this.live.phase() === 'opening' ||
         this.pipeline.state() === 'preparing' ||
         this.pipeline.state() === 'permission',
-      recording: this.pipeline.recording(),
-      transcribing: this.pipeline.state() === 'transcribing',
+      recording: this.pipeline.recording() || this.live.phase() === 'hearing',
+      transcribing:
+        this.pipeline.state() === 'transcribing' || this.live.transcribing(),
       received: this._received(),
       voice_speaking: this.pipeline.speaking(),
       agent_typing: this.chat.is_agent_typing(),
       streaming_text: this.streaming_text(),
       tool_running: this.tool_running(),
       typing: this._typing(),
+      live: !this.live.active()
+        ? null
+        : this.live.muted() || this.live.paused()
+          ? 'muted'
+          : 'ready',
     }),
   );
 
@@ -86,13 +95,18 @@ export class VexPresenceStore {
     ),
   );
 
-  /** Microphone loudness (0..1) while dictating; `null` when it cannot be measured. */
-  readonly mic_level = computed(() => this.pipeline.micLevel());
+  /** Microphone loudness (0..1) while dictating or in a live conversation; `null` when it cannot be measured. */
+  readonly mic_level = computed(() =>
+    this.live.active() ? this.live.level() : this.pipeline.micLevel(),
+  );
 
   constructor() {
     this.destroyRef.onDestroy(() => {
       this.clearTyping();
       this.clearReceived();
+    });
+    effect(() => {
+      if (this.live.sent() > 0) untracked(() => this.noteReceived());
     });
     // The dictation timer lives here so every badge shows the same mm:ss.
     effect((onCleanup) => {
