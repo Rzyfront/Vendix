@@ -295,6 +295,50 @@ describeDestructiveE2E('Resultados de la tarjeta contra Postgres real (QUI-1492)
     expect((await today()).summary).toMatchObject({ rewards: 3, rewards_cost: 11_000, rewards_discount: 9_000 });
   });
 
+  it('un abono de Cartera es de quien lo recibió; uno devuelto no cuenta', async () => {
+    const store_id = await shop();
+    const ana = await card(await program([store_id]), store_id, 'Ana');
+    const [marta, luis] = [await person('Marta'), await person('Luis')];
+    const abono = async (order_id: number) => {
+      const { id } = await prisma.accounts_receivable.create({
+        data: {
+          store_id, organization_id, customer_id: ana.customer_id, source_type: 'credit_sale', source_id: order_id,
+          original_amount: 32_400, balance: 0, issue_date: at(10, '10:00'), due_date: at(0, '10:00'),
+        },
+      });
+      return prisma.ar_payments.create({
+        data: { accounts_receivable_id: id, amount: 10_000, payment_date: at(5, '10:00'), created_by: luis },
+      });
+    };
+    await abono((await buy(store_id, ana.customer_id, at(10, '10:00'), marta)).id);
+    const second = await buy(store_id, ana.customer_id, at(10, '11:00'), marta);
+    const returned = await abono(second.id);
+    const cashiers = async () =>
+      Object.fromEntries((await read(store_id, 10, 10)).cashiers.map(({ name, sales }) => [name, sales]));
+    expect(await cashiers()).toEqual({ 'Luis Prueba': 2 });
+    await prisma.refunds.create({
+      data: { order_id: second.id, amount: 10_000, state: 'completed', ar_payment_id: returned.id },
+    });
+    expect(await cashiers()).toEqual({ 'Luis Prueba': 1, 'Marta Prueba': 1 });
+  });
+
+  it('un premio usado en la tienda en línea sale «En línea» aunque no diga quién lo usó', async () => {
+    const store_id = await shop();
+    const ana = await card(await program([store_id]), store_id, 'Ana');
+    const cashier = await person('Marta');
+    const used_at = at(1, '10:00');
+    for (const [channel, used_by] of [
+      ['ecommerce', null], ['ecommerce', ana.customer_id], ['ecommerce', cashier], ['pos', null],
+    ] as const) {
+      const order = await buy(store_id, ana.customer_id, used_at, cashier, { channel });
+      await reward(ana, store_id, { order_id: order.id, used_at, used_by, discount_gross: 1_000 });
+    }
+    const { rewards } = await read(store_id, 1, 1);
+    expect(rewards.map(({ cashier: name }) => name).sort()).toEqual(
+      ['En línea', 'En línea', 'Marta Prueba', 'Sin registro'],
+    );
+  });
+
   it('«volvió en 30 días» mira solo a quien ya tuvo los 30 días, y otro día', async () => {
     const store_id = await shop();
     const club = await program([store_id]);

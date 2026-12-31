@@ -7,6 +7,7 @@ import {
   REFUND_RECOGNIZED_STATES,
   sqlStateList,
 } from '../../analytics/analytics-metrics.contract';
+import { SALE_LANE_SQL } from '../../orders/shared/sale-lane.util';
 import { COLLECTOR_KIND_SQL, orderPeopleJoins } from '../../sellers/order-people.util';
 
 /** Los libros de la tarjeta guardan la hora con zona; el resto de Vendix, en UTC sin zona. */
@@ -27,14 +28,24 @@ export const VALID_PURCHASE_SQL = Prisma.sql`(
 
 /**
  * Quien recibió el último pago de la orden `o`, con el criterio único de «cobrador»:
- * expone `collector` y sirve con {@link COLLECTOR_KIND_SQL}.
+ * expone `collector` y sirve con {@link COLLECTOR_KIND_SQL}. Un abono de Cartera sin
+ * `payment_id` no está en `payments`: lo recibió quien lo registró.
  */
 const lastPaymentJoins = (store_id: number): Prisma.Sql => Prisma.sql`
   LEFT JOIN LATERAL (
-    SELECT pay.id, pay.order_id, pay.collected_by_user_id, pay.gateway_response, pay.store_payment_method_id
+    SELECT pay.id, pay.order_id, pay.collected_by_user_id, pay.gateway_response, pay.store_payment_method_id,
+           COALESCE(pay.paid_at, pay.created_at) AS received_at
       FROM payments pay
      WHERE pay.order_id = o.id AND pay.state IN (${sqlStateList(CASH_INCOME_PAYMENT_STATES)})
-     ORDER BY COALESCE(pay.paid_at, pay.created_at) DESC, pay.id DESC
+    UNION ALL
+    SELECT NULL, ar.source_id, ap.created_by, NULL, NULL, ap.payment_date
+      FROM accounts_receivable ar
+      JOIN ar_payments ap ON ap.accounts_receivable_id = ar.id AND ap.payment_id IS NULL
+     WHERE ar.store_id = ${store_id} AND ar.source_type IN ('credit_sale', 'order') AND ar.source_id = o.id
+       AND NOT EXISTS (
+         SELECT 1 FROM refunds back
+          WHERE back.ar_payment_id = ap.id AND back.state NOT IN ('failed', 'cancelled'))
+     ORDER BY received_at DESC, id DESC NULLS LAST
      LIMIT 1
   ) p ON TRUE
   LEFT JOIN store_payment_methods spm ON spm.id = p.store_payment_method_id
@@ -137,12 +148,20 @@ export interface RewardRow {
   given_as_value: boolean;
 }
 
+/**
+ * Lo usó el propio cliente en línea. Un pedido en $0 o cerrado por el barrido no dice
+ * quién fue: ahí manda el canal de la orden.
+ */
+const USED_ONLINE_SQL = Prisma.sql`COALESCE(
+  w.used_by = o.customer_id OR (w.used_by IS NULL AND ${SALE_LANE_SQL} IN ('ecommerce', 'whatsapp')), FALSE
+)`;
+
 /** Cada premio entregado aquí. Uno devuelto pierde `used_at`, así que ya no sale. */
 export function rewardsSql(store_id: number, tz: string, from: Date, to: Date): Prisma.Sql {
   return Prisma.sql`
     SELECT w.id, ${localPeriodSql(utc('w.used_at'), tz, 'day')} AS day, w.used_at,
       concat_ws(' ', u.first_name, u.last_name) AS customer_name, o.order_number, w.status,
-      w.used_by, (o.id IS NOT NULL AND w.used_by IS NOT DISTINCT FROM o.customer_id) AS online,
+      w.used_by, ${USED_ONLINE_SQL} AS online,
       w.earned_store_id, w.reward_type, w.product_name, w.reward_value, w.max_discount,
       w.discount_gross, w.cost_amount,
       EXISTS (
