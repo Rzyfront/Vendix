@@ -112,6 +112,15 @@ const cash = () =>
   );
 
 const stamps = (account: number) => one('select stamps_balance from loyalty_accounts where id=$1', [account]);
+/** Espera ese avance; si no llega, dice cómo quedó medida cada venta. */
+async function reaches(account: number, expected: number): Promise<void> {
+  try {
+    await expect.poll(() => stamps(account), { timeout: 60_000 }).toBe(expected);
+  } catch (error) {
+    console.log(JSON.stringify(await rows('select * from loyalty_evaluations order by 1')));
+    throw error;
+  }
+}
 const stock = async (sku: string) =>
   Number(await one('select sum(quantity_on_hand) from stock_levels where product_id=(select id from products where sku=$1)', [sku]));
 
@@ -178,6 +187,7 @@ test.describe.serial('Tarjeta de fidelidad', () => {
   let account = 0;
   let customer = 0;
   let prizeSale = 0;
+  let onSince = 0;
 
   test.beforeAll(async ({ browser }) => {
     test.setTimeout(420_000);
@@ -234,6 +244,7 @@ test.describe.serial('Tarjeta de fidelidad', () => {
     );
     await admin.getByRole('button', { name: 'Encender', exact: true }).click();
     expect((await saved).status()).toBe(200);
+    onSince = Date.now();
     await api('admin', 'PATCH', `superadmin/loyalty/stores/${STORE}`, { allowed: true });
     await admin.reload();
     await expect(admin.getByTestId('loyalty-health').locator('dd').first()).toBeVisible();
@@ -313,6 +324,8 @@ test.describe.serial('Tarjeta de fidelidad', () => {
     customer = await one('select customer_id from loyalty_accounts where id=$1', [account]);
     expect(await stamps(account)).toBe(0);
 
+    // La API recuerda un minuto que estaba apagada; lo vendido en ese rato lo suma el barrido.
+    await guest.waitForTimeout(Math.max(0, onSince + 65_000 - Date.now()));
     const order = await one('select order_id from table_sessions where id=$1', [session]);
     const total = Number(await one('select grand_total from orders where id=$1', [order]));
     await api('owner', 'POST', 'store/payments/pos', {
@@ -320,7 +333,7 @@ test.describe.serial('Tarjeta de fidelidad', () => {
       requires_payment: true, payment_form: '1', delivery_type: 'direct_delivery',
       store_payment_method_id: await cash(), amount_received: total,
     });
-    await expect.poll(() => stamps(account), { timeout: 60_000 }).toBe(1);
+    await reaches(account, 1);
     await guest.reload();
     await expect(guest.getByTestId('movements')).toBeVisible();
     await settle(guest);
@@ -331,7 +344,7 @@ test.describe.serial('Tarjeta de fidelidad', () => {
 
   test('2 · completa la tarjeta y usa el premio una sola vez', async () => {
     await sell('QB-4-2', customer);
-    await expect.poll(() => stamps(account), { timeout: 60_000 }).toBe(2);
+    await reaches(account, 2);
 
     await posWith(owner, ['Hamburguesa de prueba'], 'Ana');
     await expect(owner.getByTestId('loyalty-wins').filter({ visible: true }).first()).toBeVisible();
@@ -384,13 +397,13 @@ test.describe.serial('Tarjeta de fidelidad', () => {
   });
 
   test('3 · anular la venta quita el sello', async () => {
-    await expect.poll(() => stamps(account), { timeout: 60_000 }).toBe(1);
+    await reaches(account, 1);
     const items = await rows('select id, quantity::float quantity from order_items where order_id=$1', [prizeSale]);
     await api('owner', 'POST', `store/orders/${prizeSale}/flow/refund`, {
       items: items.map((i) => ({ order_item_id: i.id, quantity: i.quantity, inventory_action: 'restock' })),
       include_shipping: false, refund_method: 'cash', reason: 'Prueba de anulación',
     });
-    await expect.poll(() => stamps(account), { timeout: 60_000 }).toBe(0);
+    await reaches(account, 0);
     await guest.reload();
     await expect(guest.getByTestId('movements')).toBeVisible();
     await settle(guest);
