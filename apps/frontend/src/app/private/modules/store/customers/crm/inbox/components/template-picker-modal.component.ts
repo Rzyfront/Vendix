@@ -88,7 +88,7 @@ import { formatColombiaDateTime } from '../../shared/crm.utils';
           </div>
         } @else if (catalog(); as data) {
           @if (data.templates.length) {
-            <div class="grid grid-cols-1 gap-4 md:h-[60vh] md:grid-cols-2 md:gap-6">
+            <div class="grid grid-cols-1 gap-4 md:h-[60vh] md:min-h-96 md:grid-cols-2 md:gap-6">
               <section
                 class="min-h-0 min-w-0 flex-col gap-3 md:flex"
                 [class.flex]="listOnPhone()"
@@ -103,6 +103,12 @@ import { formatColombiaDateTime } from '../../shared/crm.utils';
                   [disabled]="sending()"
                   (searchChange)="query.set($event)"
                 ></app-inputsearch>
+                <!-- Always there: a live region born with its text is not announced. -->
+                <p
+                  [class]="cards().length ? 'sr-only' : 'py-6 text-center text-sm text-text-secondary'"
+                  role="status"
+                  data-testid="templates-no-match"
+                >{{ cards().length ? '' : 'Ninguna plantilla coincide con la búsqueda.' }}</p>
                 <ul class="flex min-h-0 flex-col gap-2 p-1 md:flex-1 md:overflow-y-auto">
                   @for (card of cards(); track card.id) {
                     <li>
@@ -117,7 +123,7 @@ import { formatColombiaDateTime } from '../../shared/crm.utils';
                         [attr.aria-pressed]="card.id === selectedId()"
                         [disabled]="sending()"
                         data-testid="template-option"
-                        (click)="choose(card.id)"
+                        (click)="choose(card.id, $event.detail === 0)"
                       >
                         <app-wa-template-preview
                           class="h-36 w-32 shrink-0 rounded-lg"
@@ -130,10 +136,6 @@ import { formatColombiaDateTime } from '../../shared/crm.utils';
                           <span class="line-clamp-4 text-sm text-text-primary [overflow-wrap:anywhere]">{{ card.excerpt }}</span>
                         </span>
                       </button>
-                    </li>
-                  } @empty {
-                    <li class="py-6 text-center text-sm text-text-secondary" role="status" data-testid="templates-no-match">
-                      Ninguna plantilla coincide con la búsqueda.
                     </li>
                   }
                 </ul>
@@ -252,16 +254,19 @@ import { formatColombiaDateTime } from '../../shared/crm.utils';
 
       <div slot="footer" class="flex justify-end gap-3">
         <app-button variant="outline" size="md" (clicked)="isOpen.set(false)">Cancelar</app-button>
-        <app-button
-          variant="primary"
-          size="md"
-          [disabled]="!complete()"
-          [loading]="sending()"
-          (clicked)="submit()"
-        >
-          <app-icon slot="icon" name="send" [size]="16"></app-icon>
-          Enviar plantilla
-        </app-button>
+        <!-- On a phone the list hides the chosen one: only what is in view can be sent. -->
+        <div class="md:block" [class.hidden]="listOnPhone()" data-testid="template-send">
+          <app-button
+            variant="primary"
+            size="md"
+            [disabled]="!complete()"
+            [loading]="sending()"
+            (clicked)="submit()"
+          >
+            <app-icon slot="icon" name="send" [size]="16"></app-icon>
+            Enviar plantilla
+          </app-button>
+        </div>
       </div>
     </app-modal>
   `,
@@ -365,8 +370,11 @@ export class TemplatePickerModalComponent {
     }
   }
 
-  /** Touching the chosen one again keeps what was typed. */
-  protected choose(id: number): void {
+  /**
+   * Touching the chosen one again keeps what was typed. With the keyboard the
+   * focus goes to its data, instead of through the rest of the list.
+   */
+  protected choose(id: number, withKeyboard: boolean): void {
     if (this.sending()) return;
     if (id !== this.selectedId()) this.select(id);
     this.listOnPhone.set(false);
@@ -376,9 +384,9 @@ export class TemplatePickerModalComponent {
         if (!details) return;
         details.scrollTop = 0;
         // On a phone the touched card is hidden now: the focus follows the content.
-        if (this.chosenCard()?.getClientRects().length) return;
-        details.focus({ preventScroll: true });
-        details.scrollIntoView({ block: 'start' });
+        const cardHidden = !this.chosenCard()?.getClientRects().length;
+        if (cardHidden || withKeyboard) details.focus({ preventScroll: true });
+        if (cardHidden) details.scrollIntoView({ block: 'start' });
       },
       { injector: this.injector },
     );

@@ -66,6 +66,18 @@ describe('TemplatePickerModalComponent (QUI-1337)', () => {
   /** The message in full size, not the miniatures of the list. */
   const message = () => find('[data-testid="template-details"] [data-testid="wa-preview-body"]');
 
+  /** The page of Karma lives in a frame: its width decides the breakpoints. */
+  const frame = window.frameElement as HTMLElement | null;
+  const frameStyle = frame?.getAttribute('style') ?? null;
+  function windowWidth(width: number) {
+    frame!.style.width = `${width}px`;
+    expect(window.innerWidth).toBe(width);
+  }
+  afterEach(() => {
+    if (frameStyle === null) frame?.removeAttribute('style');
+    else frame?.setAttribute('style', frameStyle);
+  });
+
   async function settle() {
     fixture.detectChanges();
     await fixture.whenStable();
@@ -124,6 +136,8 @@ describe('TemplatePickerModalComponent (QUI-1337)', () => {
     await open(of(CATALOG));
     expect(inbox.templates).toHaveBeenCalledOnceWith(5);
     expect((await search('')).length).toBe(2);
+    const noMatch = find('[data-testid="templates-no-match"][role="status"]')!;
+    expect(noMatch.textContent).toBe('');
 
     const [byText, ...rest] = await search('facturacion');
     expect(rest.length).toBe(0);
@@ -137,7 +151,9 @@ describe('TemplatePickerModalComponent (QUI-1337)', () => {
     expect(byName.textContent).toContain('Abrimos hasta las 8.');
     expect(byName.textContent).not.toContain('*');
     expect((await search('zzz')).length).toBe(0);
-    expect(find('[data-testid="templates-no-match"]')!.textContent).toContain('Ninguna plantilla coincide');
+    expect(noMatch.textContent).toContain('Ninguna plantilla coincide');
+    // The same live region of the start, so that a screen reader announces it.
+    expect(find('[data-testid="templates-no-match"]')).toBe(noMatch);
   });
 
   it('toma el idioma de la plantilla, no deja enviar incompleta y previsualiza lo escrito', async () => {
@@ -307,6 +323,44 @@ describe('TemplatePickerModalComponent (QUI-1337)', () => {
     await settle();
     expect((await phone([list, details])).clipped).toEqual([details]);
     expect(options()[0].getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('en un teléfono solo se puede enviar la plantilla que está a la vista', async () => {
+    windowWidth(390);
+    await open(of(CATALOG));
+    const canSend = () => button('Enviar plantilla').getClientRects().length > 0;
+    options()[1].click();
+    await settle();
+    expect(canSend()).toBeTrue();
+
+    // The chosen one stays chosen, but the search leaves only another in view.
+    button('Elegir otra').click();
+    await settle();
+    expect((await search('restaurantes')).length).toBe(1);
+    expect(canSend()).toBeFalse();
+    // On a desktop the chosen one is always beside the list.
+    windowWidth(1280);
+    expect(canSend()).toBeTrue();
+
+    windowWidth(390);
+    options()[0].click();
+    await settle();
+    expect(canSend()).toBeTrue();
+  });
+
+  it('al elegir con el teclado el foco pasa a los datos; con el ratón se queda en la lista', async () => {
+    windowWidth(1280);
+    await open(of(CATALOG));
+    options()[0].focus();
+    options()[0].dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    await settle();
+    expect(document.activeElement).toBe(options()[0]);
+
+    // Enter or Space on a button is a click without `detail`.
+    options()[1].focus();
+    options()[1].dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
+    await settle();
+    expect(document.activeElement).toBe(find('[data-testid="template-details"]'));
   });
 
   it('en 390 px ni la lista ni la plantilla elegida se salen de la ventana', async () => {
