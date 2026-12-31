@@ -12,6 +12,8 @@ import type { EmitReadinessFinding } from '../invoice-flow/emit-readiness.contra
 import { PosFiscalState, PosFiscalStatus } from './pos-fiscal-status.interface';
 import { INVOICE_AUTO_SEND_FAILED_ALERT, isPresentialPosSale } from './presential-pos-sale';
 // Plan order-truth-and-invoice-tz (Step 6) — writer único de order_events.
+import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
+import { isOrderFullyPaid } from '../../payments/services/payment-validator.service';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import { CreditNoteBalanceService } from '../credit-notes/credit-note-balance.service';
 
@@ -1015,7 +1017,8 @@ export class PosFiscalEmissionService {
   ): Promise<number | null> {
     try {
       const order = await this.findSaleLane(order_id);
-      if (!order) return null;
+      // Un abono no emite, y una orden dividida se factura por cuenta y a mano.
+      if (!order || order.active_financial_split_id || !isOrderFullyPaid(order)) return null;
       const charged_at = this.latestTime(
         ...(order.payments ?? []).map((payment: ReceivedPayment) => payment.paid_at ?? payment.created_at),
       );
@@ -1052,10 +1055,22 @@ export class PosFiscalEmissionService {
         channel: true,
         created_by_user_id: true,
         delivery_type: true,
+        grand_total: true,
+        tip_amount: true,
+        active_financial_split_id: true,
         payments: {
           where: { state: { in: ['succeeded', 'captured', 'partially_refunded'] } },
-          select: { gateway_response: true, paid_at: true, created_at: true },
+          select: {
+            id: true,
+            state: true,
+            amount: true,
+            withheld_amount: true,
+            gateway_response: true,
+            paid_at: true,
+            created_at: true,
+          },
         },
+        refunds: COMPLETED_REFUNDS_NET_SELECT,
       },
     });
   }

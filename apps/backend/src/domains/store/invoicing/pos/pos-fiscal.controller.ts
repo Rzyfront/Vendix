@@ -4,14 +4,28 @@ import {
   Param,
   ParseIntPipe,
   Post,
+  Req,
   HttpCode,
   HttpStatus,
   UseGuards,
 } from '@nestjs/common';
 import { ResponseService } from '../../../../common/responses/response.service';
+import { UserRole } from '../../../auth/enums/user-role.enum';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { PosFiscalEmissionService } from './pos-fiscal-emission.service';
+
+interface FiscalStatusReader {
+  roles?: string[];
+  permissions?: Array<{ name?: string; status?: string }>;
+}
+
+function canUsePos(user: FiscalStatusReader | undefined): boolean {
+  return Boolean(
+    user?.roles?.includes(UserRole.SUPER_ADMIN) ||
+      user?.permissions?.some((p) => p.name === 'store:pos:access' && p.status === 'active'),
+  );
+}
 
 /**
  * Superficie fiscal DEL POS. Dos rutas y ninguna más: mirar el estado y pedir
@@ -72,9 +86,15 @@ export class PosFiscalController {
    */
   @Get('orders/:orderId/fiscal-status')
   @Permissions('store:pos:access', 'store:orders:read')
-  async getFiscalStatus(@Param('orderId', ParseIntPipe) order_id: number) {
-    const result = await this.emission.getStatusForOrder(order_id);
-    return this.response_service.success(result);
+  async getFiscalStatus(
+    @Param('orderId', ParseIntPipe) order_id: number,
+    @Req() request: { user?: FiscalStatusReader },
+  ) {
+    const status = await this.emission.getStatusForOrder(order_id);
+    // El enlace de datos de factura es de la caja: quien solo lee órdenes no lo recibe.
+    return this.response_service.success(
+      canUsePos(request.user) ? status : { ...status, invoice_data_token: null },
+    );
   }
 
   /**

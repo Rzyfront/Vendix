@@ -1172,7 +1172,8 @@ describe('PosFiscalEmissionService', () => {
         prisma.orders.findFirst.mockResolvedValue({
           id: 1, channel: 'pos', delivery_type: 'home_delivery', state: 'delivered', payment_form: '1',
           created_at: minutesAgo(60), updated_at: new Date(),
-          payments: [{ gateway_response: {}, created_at: minutesAgo(60), paid_at: minutesAgo(1), ...opts.payment }],
+          grand_total: 100, tip_amount: 0, active_financial_split_id: null, refunds: [],
+          payments: [{ id: 1, state: 'succeeded', amount: 100, withheld_amount: 0, gateway_response: {}, created_at: minutesAgo(60), paid_at: minutesAgo(1), ...opts.payment }],
           ...opts.order,
         });
         if (opts.blocked_at) {
@@ -1191,6 +1192,8 @@ describe('PosFiscalEmissionService', () => {
         ['sin emisión automática', { auto_emit: false }, 'failed'],
         ['aún sin entregar', { order: { state: 'processing' } }, 'failed'],
         ['a crédito', { order: { payment_form: '2' } }, 'failed'],
+        ['un abono que no completa la venta', { order: { delivery_type: 'direct_delivery', state: 'finished' }, payment: { amount: 40 } }, 'failed'],
+        ['orden dividida en cuentas', { order: { delivery_type: 'direct_delivery', state: 'finished', active_financial_split_id: 3 } }, 'failed'],
         ['rechazada antes del cobro', { invoice: { status: 'rejected' } }, 'pending'],
         ['rechazada después del cobro', { invoice: { status: 'rejected', updated_at: new Date() } }, 'failed'],
         ['bloqueada antes del cobro', { blocked_at: minutesAgo(30) }, 'pending'],
@@ -1219,6 +1222,21 @@ describe('PosFiscalEmissionService', () => {
         Reflect.getMetadata(PERMISSIONS_KEY, PosFiscalController.prototype[method]);
       expect(permissions('getFiscalStatus')).toEqual(['store:pos:access', 'store:orders:read']);
       expect(permissions('emit')).toEqual(['store:pos:access']);
+    });
+
+    it('el enlace de datos de factura solo lo recibe quien usa la caja', async () => {
+      const controller = new PosFiscalController(
+        { getStatusForOrder: async () => ({ state: 'issued', invoice_data_token: 'secreto' }) } as any,
+        { success: (data: unknown) => data } as any,
+      );
+      const tokenFor = async (user: object) =>
+        ((await controller.getFiscalStatus(1, { user })) as any).invoice_data_token;
+      const can = (name: string, status = 'active') => ({ roles: [], permissions: [{ name, status }] });
+
+      expect(await tokenFor(can('store:pos:access'))).toBe('secreto');
+      expect(await tokenFor({ roles: ['super_admin'], permissions: [] })).toBe('secreto');
+      expect(await tokenFor(can('store:orders:read'))).toBeNull();
+      expect(await tokenFor(can('store:pos:access', 'inactive'))).toBeNull();
     });
 
     it('validada con la transmisión en error hace 5 min y sin reintento vivo ⇒ failed reintentable', async () => {
