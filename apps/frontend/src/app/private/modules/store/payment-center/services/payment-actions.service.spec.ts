@@ -95,7 +95,7 @@ describe('PaymentActionsService (QUI-1197)', () => {
     ]);
 
     await service.validate({ ...item, ref: 'payment_request:3' });
-    expect(recoverTicket).toHaveBeenCalledOnceWith(3, lost);
+    expect(recoverTicket).toHaveBeenCalledOnceWith(3, lost, jasmine.any(Number));
 
     // Lo ya cobrado sacó su ticket al venderse.
     recoverCharge.calls.reset();

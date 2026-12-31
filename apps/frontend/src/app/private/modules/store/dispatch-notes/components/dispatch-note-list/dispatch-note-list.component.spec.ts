@@ -307,7 +307,11 @@ describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
     const cmp = list();
     await cmp.invoiceDispatchNote(withBalance);
     cmp.onCollectConfirmed();
-    expect(tickets.recoverCharge).toHaveBeenCalledOnceWith(lost, 5, { dispatch: false, awaitPayment: true });
+    expect(tickets.recoverCharge).toHaveBeenCalledOnceWith(lost, 5, {
+      dispatch: false,
+      awaitPayment: true,
+      since: jasmine.any(Number),
+    });
   });
 
   it('si el cobro falla, muestra el error del servidor en español y no avisa éxito', async () => {

@@ -66,14 +66,16 @@ describe('Ticket cuando se pierde la respuesta del cobro', () => {
 
   it('abono en la cartera: la venta de esa cuenta; una que no es de venta, no', async () => {
     lose(CarteraService, (s) => s.registerArPayment(4, {} as never), '/4/payment');
-    expect(options()).toEqual({ invoice: false });
-    expect(await find(['/4', { source_type: 'credit_sale', source_id: 42 }])).toEqual({ orderIds: [42] });
-    expect(await find(['/4', { source_type: 'manual', source_id: 42 }])).toEqual({ orderIds: [null] });
+    expect(options()).toEqual({ invoice: false, since: jasmine.any(Number) });
+    // La orden no guarda el abono entre sus pagos: la cuenta dice cuándo entró el último.
+    const account = { source_id: 42, last_payment_date: before };
+    expect(await find(['/4', { ...account, source_type: 'credit_sale' }])).toEqual({ orderIds: [42], doneAt: before });
+    expect(await find(['/4', { ...account, source_type: 'manual' }])).toEqual({ orderIds: [null], doneAt: before });
   });
 
   it('cobro para reservar: la orden de la reserva, solo si la solicitud quedó pagada', async () => {
-    TestBed.inject(PaymentRequestsService).recoverTicket(3, { status: 504 });
-    expect(options()).toEqual({ awaitPayment: true });
+    TestBed.inject(PaymentRequestsService).recoverTicket(3, { status: 504 }, 123);
+    expect(options()).toEqual({ awaitPayment: true, since: 123 });
     expect(
       await find(['/3', { status: 'paid', purpose: 'service_rental:77' }], ['/77', { order_id: 61, status: 'confirmed' }]),
     ).toEqual({ orderIds: [61], invoice: false });

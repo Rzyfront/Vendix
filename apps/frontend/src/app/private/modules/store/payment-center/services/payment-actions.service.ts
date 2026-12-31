@@ -151,7 +151,7 @@ export class PaymentActionsService {
         ...(since !== undefined && { since }),
       });
     } else if (source) {
-      this.injector.get(PaymentRequestsService).recoverTicket(Number(id), error);
+      this.injector.get(PaymentRequestsService).recoverTicket(Number(id), error, since);
     }
   }
 

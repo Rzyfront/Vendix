@@ -131,6 +131,7 @@ export class PaymentRequestDetailModalComponent {
   confirmPayment(): void {
     const row = this.view();
     if (!row || !this.canConfirm()) return;
+    const since = Date.now();
     const confirm$ = this.api.confirm(row.id).pipe(
       tap({
         next: (res) => {
@@ -140,7 +141,7 @@ export class PaymentRequestDetailModalComponent {
             ...(res?.data?.invoice === false && { invoice: false }),
           });
         },
-        error: (error: unknown) => this.api.recoverTicket(row.id, error),
+        error: (error: unknown) => this.api.recoverTicket(row.id, error, since),
       }),
       finishInBackground(),
     );

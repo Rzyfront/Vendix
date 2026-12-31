@@ -52,7 +52,7 @@ describe('PaymentRequestDetailModalComponent: ticket al confirmar', () => {
     const lost = { status: 0 };
     api.confirm.and.returnValue(throwError(() => lost));
     create().confirmPayment();
-    expect(api.recoverTicket).toHaveBeenCalledOnceWith(3, lost);
+    expect(api.recoverTicket).toHaveBeenCalledOnceWith(3, lost, jasmine.any(Number));
   });
 
   it('un confirmar fallido o un rechazo no piden ticket', () => {

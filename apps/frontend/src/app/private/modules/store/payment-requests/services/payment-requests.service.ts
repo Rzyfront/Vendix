@@ -46,8 +46,11 @@ export class PaymentRequestsService {
     return this.http.post<PaymentRequestConfirmation>(`${this.base}/${id}/confirm`, {});
   }
 
-  /** Falló la confirmación, pero pudo quedar hecha: saca el ticket de la orden de esa reserva. */
-  recoverTicket(id: number, error: unknown): void {
+  /**
+   * Falló la confirmación, pero pudo quedar hecha: saca el ticket de la orden de esa reserva.
+   * `since`: cuándo se pidió; si otro equipo la confirmó antes, no se repite su ticket.
+   */
+  recoverTicket(id: number, error: unknown, since?: number): void {
     void this.injector.get(SaleTicketAutoPrintService).recoverCharge(
       error,
       () =>
@@ -59,7 +62,7 @@ export class PaymentRequestsService {
               : of(null);
           }),
         ),
-      { awaitPayment: true },
+      { awaitPayment: true, ...(since !== undefined && { since }) },
     );
   }
 

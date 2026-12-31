@@ -152,7 +152,11 @@ describe('DispatchNoteDetailPageComponent ticket al cobrar y cerrar', () => {
     const lost = { status: 504 };
     service.invoice.and.returnValue(throwError(() => lost));
     invoice({});
-    expect(tickets.recoverCharge).toHaveBeenCalledOnceWith(lost, 5, { dispatch: false, awaitPayment: true });
+    expect(tickets.recoverCharge).toHaveBeenCalledOnceWith(lost, 5, {
+      dispatch: false,
+      awaitPayment: true,
+      since: jasmine.any(Number),
+    });
   });
 
   it('«Cerrar» (sin cobro) no pide ticket', () => {

@@ -74,6 +74,7 @@ export class CarteraService {
   }
 
   registerArPayment(id: number, dto: RegisterArPaymentDto): Observable<{ data: any }> {
+    const since = Date.now();
     return this.http.post<{ data: any }>(`${this.ar_url}/${id}/payment`, dto).pipe(
       tap({
         next: (res) => {
@@ -86,8 +87,12 @@ export class CarteraService {
             .get(SaleTicketAutoPrintService)
             .recoverCharge(
               error,
-              () => this.getReceivable(id).pipe(map(({ data }) => ({ orderIds: [saleOrderOf(data)] }))),
-              { invoice: false },
+              // El abono no queda entre los pagos de la orden: su fecha la dice la cuenta.
+              () =>
+                this.getReceivable(id).pipe(
+                  map(({ data }) => ({ orderIds: [saleOrderOf(data)], doneAt: data.last_payment_date })),
+                ),
+              { invoice: false, since },
             ),
       }),
       finishInBackground(),
