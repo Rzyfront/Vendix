@@ -260,6 +260,7 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
           ],
         }]),
       },
+      refund_items: { findMany: jest.fn().mockResolvedValue([]) },
       dispatch_route_stops: { findFirst: jest.fn().mockResolvedValue(null) },
     });
     const move = jest.spyOn(ctx.service as any, 'updateOrderState').mockResolvedValue(undefined);
