@@ -215,6 +215,18 @@ describe('VexiSpeechSegmenter', () => {
     'Of. 301',
     'Pérez y Cía. Ltda.',
     'EE. UU.',
+    'factura Nro. 4589',
+    'Dg. 22 # 8-15',
+    'Pérez S.A.S.',
+    'tres y media',
+    '3.5',
+    '1.500',
+    'mitienda.vendix.com',
+    'ferreteria.com',
+    'ventas-diciembre.xlsx',
+    'Node.js',
+    'ventas@mitienda.com',
+    'mitienda.com/pedidos?estado=1',
   ])('never splits «%s», wherever the budget ends', (unit) => {
     for (let pad = 0; pad < 60; pad++) {
       const words = 'la nota dice eso mismo '.repeat(4).slice(0, pad).trim();
@@ -231,6 +243,41 @@ describe('VexiSpeechSegmenter', () => {
     }
   });
 
+  it.each(['mitienda.vendix.com', 'ventas-diciembre.xlsx', 'Node.js', '3.5'])(
+    'still closes the sentence that ends in «%s»',
+    (unit) => {
+      const segmenter = new VexiSpeechSegmenter();
+      // «3.5.» ends in a lone digit, which is read like a list number.
+      const text = unit === '3.5' ? 'Subió a 3.5 hoy.' : `Mira ${unit}.`;
+      expect(segmenter.push(text)).toEqual([]);
+      expect(segmenter.push(' ')).toEqual([text]);
+    },
+  );
+
+  it.each(['.', '?', '!', '...', '…', '?!'])(
+    'waits for the character after «%s», or for the end of the answer',
+    (end) => {
+      const live = new VexiSpeechSegmenter();
+      expect(live.push(`Bueno${end}`)).toEqual([]);
+      expect(live.push(' Ya')).toEqual([`Bueno${end}`]);
+
+      const last = new VexiSpeechSegmenter();
+      expect(last.push(`Bueno${end}`)).toEqual([]);
+      expect(last.flush()).toEqual([`Bueno${end}`]);
+    },
+  );
+
+  it('reads «Bueno...» whole, wherever it falls', () => {
+    for (let pad = 0; pad < 60; pad++) {
+      const words = 'la nota dice eso mismo '.repeat(4).slice(0, pad).trim();
+      const text = `${words} Bueno... sigamos con las ventas de hoy`.trim();
+      const segmenter = new VexiSpeechSegmenter();
+      const segments = [...segmenter.push(text), ...segmenter.flush()];
+      expect(segments.join(' ')).toBe(text);
+      expect(segments.some((s) => s.includes('Bueno...'))).toBe(true);
+    }
+  });
+
   it('a long text without a single pause is cut in linear time, at its spaces', () => {
     const text = 'CAMISETA POLO NEGRA TALLA M '.repeat(430).slice(0, 12_000).trim();
     const segmenter = new VexiSpeechSegmenter();
@@ -239,7 +286,7 @@ describe('VexiSpeechSegmenter', () => {
     const looks = jest.spyOn(segmenter as never, 'canPauseAt');
     const segments = [...segmenter.push(text), ...segmenter.flush()];
 
-    expect(looks.mock.calls.length).toBeLessThan(text.length * 60);
+    expect(looks.mock.calls.length).toBeLessThan(text.length * 45);
     expect(segments.join(' ')).toBe(text);
     for (const segment of segments)
       expect(segment.length).toBeLessThanOrEqual(MAX_SEGMENT_LENGTH);

@@ -62,6 +62,7 @@ const ABBREVIATIONS = new Set([
   'cia',
   'ltda',
   'ee',
+  'uu',
 ]);
 
 /** Words a speaker pauses before: the best place for a cut without a comma. */
@@ -110,6 +111,9 @@ const MONTH_AFTER = new RegExp(`^${MONTH}(?!\\p{L})`, 'iu');
 const CAPITAL_BEFORE = /(?<![\p{L}\p{N}])\p{Lu}[\p{L}\p{N}'’&-]*$/u;
 const NAME_AND_BEFORE = /(?<![\p{L}\p{N}])\p{Lu}[\p{L}\p{N}'’&-]*\s+[ye&]$/u;
 
+/** "factura | Nro. 4589": the number belongs to the word before it. */
+const NUMBER_LABEL_AFTER = /^(?:nro|n[uú]m|no)\.\s+\p{N}/iu;
+
 /** How far past a space the words that follow it are looked at. */
 const NEXT_WORDS = 40;
 
@@ -120,6 +124,7 @@ const NEXT_WORDS = 40;
 function splitsUnit(before: string, after: string): boolean {
   if (FIGURE_BEFORE.test(before) && !CONNECTOR.test(after)) return true;
   if (FIGURE_AFTER.test(after)) return true;
+  if (NUMBER_LABEL_AFTER.test(after)) return true;
   if (/\p{N}$/u.test(before) && HALF_AFTER.test(after)) return true;
   if (DIGIT_AND_BEFORE.test(before) && HALF_REST_AFTER.test(after)) return true;
   if (MILLIONS_OF_BEFORE.test(before)) return true;
@@ -141,17 +146,13 @@ function splitsUnit(before: string, after: string): boolean {
 }
 
 /**
- * The text ends in a period the stream may still turn into "1.500" or
- * "vendix.com": what comes next decides, so the cut waits for it.
+ * Index just past the first real sentence terminator from `from` on, or null if
+ * none closed. An index equal to `text.length` is only a candidate while the
+ * text is still arriving: the next character may turn "mitienda." into
+ * "mitienda.vendix.com", "3." into "3.5" or "Bueno." into "Bueno...".
  */
-function mayContinue(text: string): boolean {
-  const token = /\S+$/.exec(text)?.[0] ?? '';
-  return /\d\.$/.test(token) || /^(?:www|vendix)\./i.test(token) || /[@/.].*\.$/.test(token.replace(/\.+$/, '.'));
-}
-
-/** Index just past the first real sentence terminator, or null if none closed. */
-export function firstSentenceEnd(text: string): number | null {
-  SENTENCE_END.lastIndex = 0;
+export function firstSentenceEnd(text: string, from = 0): number | null {
+  SENTENCE_END.lastIndex = from;
 
   let match: RegExpExecArray | null;
   while ((match = SENTENCE_END.exec(text)) !== null) {
@@ -228,6 +229,8 @@ export class VexiSpeechSegmenter {
    */
   private windowSpent = false;
   private searchedTo = 0;
+  /** Where the search for a sentence end goes on; null once none can be used. */
+  private sentenceFrom: number | null = 0;
 
   /**
    * Feeds newly streamed text and returns whatever became speakable.
@@ -276,6 +279,7 @@ export class VexiSpeechSegmenter {
       this.buffer = this.buffer.slice(cut);
       this.windowSpent = false;
       this.searchedTo = 0;
+      this.sentenceFrom = 0;
 
       // Punctuation or stray glyphs on their own are consumed, never spoken:
       // a synthesizer handed "—" either errors or emits a noise.
@@ -296,19 +300,18 @@ export class VexiSpeechSegmenter {
   private findCut(force: boolean): number | null {
     const target = this.currentTarget();
     const buffer = this.buffer;
-    if (this.windowSpent) return this.cutPastWindow(target, force);
 
     // Best case: a sentence closed and it is not absurdly long. Taking it whole
     // beats honouring the budget — the budget exists to bound latency, and a
     // complete sentence already bounds it.
-    const sentence = firstSentenceEnd(buffer);
-    if (
-      sentence !== null &&
-      sentence <= target * SENTENCE_TOLERANCE &&
-      (force || sentence < buffer.length || !mayContinue(buffer))
-    ) {
-      return sentence;
+    const sentence = this.usableSentenceEnd(target);
+    if (sentence !== null) {
+      // Only the next character tells a full stop from "ferreteria.com", "3.5"
+      // or "Bueno...": the cut waits for it, or for the end of the answer.
+      return force || sentence < buffer.length ? sentence : null;
     }
+
+    if (this.windowSpent) return this.cutPastWindow(target, force);
 
     if (buffer.length < target) {
       // Nothing closed and not enough text to spend the budget on. Waiting is
@@ -328,11 +331,28 @@ export class VexiSpeechSegmenter {
     if (!force && this.awaitsWords(floor, target)) return null;
     const space = this.pauseWithin(floor, target, force);
     if (space !== null) return space;
-    this.windowSpent =
-      buffer.length >
-      Math.max(target * SENTENCE_TOLERANCE, target + NEXT_WORDS);
+    this.windowSpent = true;
 
     return this.cutPastWindow(target, force);
+  }
+
+  /** First sentence end short enough to be taken whole, searching only what is new. */
+  private usableSentenceEnd(target: number): number | null {
+    if (this.sentenceFrom === null) return null;
+    const buffer = this.buffer;
+    const longest = target * SENTENCE_TOLERANCE;
+    const sentence = firstSentenceEnd(buffer, this.sentenceFrom);
+    if (sentence !== null && sentence <= longest) return sentence;
+
+    if (sentence !== null || buffer.length > longest) {
+      this.sentenceFrom = null;
+      return null;
+    }
+    // A run of dots still being written ("etc." → "etc...") is read again whole.
+    let next = buffer.length;
+    while (next > this.sentenceFrom && /[.!?…]/.test(buffer[next - 1])) next--;
+    this.sentenceFrom = next;
+    return null;
   }
 
   private cutPastWindow(target: number, force: boolean): number | null {
