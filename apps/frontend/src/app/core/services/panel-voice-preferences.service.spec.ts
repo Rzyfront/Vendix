@@ -134,6 +134,14 @@ describe('PanelVoicePreferencesService (QUI-1298)', () => {
       expect(TestBed.inject(PanelVoicePreferencesService).moved()).toBeFalse();
     });
 
+    it('la sensibilidad del modo en vivo empieza en normal y se conserva (QUI-1540)', () => {
+      const prefs = TestBed.inject(PanelVoicePreferencesService);
+      expect(prefs.sensitivity()).toBe('normal');
+      prefs.setSensitivity('low');
+      const reloaded = TestBed.runInInjectionContext(() => new PanelVoicePreferencesService());
+      expect(reloaded.sensitivity()).toBe('low');
+    });
+
     it('quien vuelve a la de Vendix la conserva', () => {
       before({ mode: 'vendix' }).setMode('vendix');
       const reloaded = TestBed.runInInjectionContext(() => new PanelVoicePreferencesService());

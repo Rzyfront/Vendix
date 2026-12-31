@@ -13,8 +13,8 @@ import {
  * icon and color, so nobody has to read small print to know whether they can
  * talk, whether the message arrived or whether Vex is answering.
  *
- * It only draws what it is given: dictation and voice mode share it, and any
- * future live conversation can feed it the same moments.
+ * It only draws what it is given: dictation, voice mode and the live
+ * conversation (QUI-1540) share it.
  *
  * The label is `aria-hidden`: the status line (`vendix-vex-presence`, always on
  * the page) is the one that announces it. With «reducir movimiento» the waves
@@ -54,7 +54,7 @@ import {
             >
           }
         </div>
-        @if (moment() === 'listening_voice') {
+        @if (moment() === 'listening_voice' || moment() === 'live_ready') {
           <span class="stage-wave" aria-hidden="true" data-testid="vex-voice-stage-wave">
             @for (scale of bars(); track $index) {
               <i
@@ -80,6 +80,8 @@ import {
         background: rgba(var(--tone), 0.12);
         border: 1px solid rgba(var(--tone), 0.45);
       }
+      /* Both are an open microphone; icon, text and time tell them apart. */
+      .stage[data-moment='live_ready'],
       .stage[data-moment='listening_voice'] {
         --tone: var(--color-error-rgb);
       }

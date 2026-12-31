@@ -19,8 +19,13 @@ import { ButtonComponent } from '../../../../shared/components/button/button.com
 import { IconComponent } from '../../../../shared/components/icon/icon.component';
 import { ModalComponent } from '../../../../shared/components/modal/modal.component';
 import { PanelVoiceSelectorComponent } from '../../../../shared/components/panel-voice-selector/panel-voice-selector.component';
+import { SelectorComponent } from '../../../../shared/components/selector/selector.component';
 import { SettingToggleComponent } from '../../../../shared/components/setting-toggle/setting-toggle.component';
 import { PanelVoicePreferencesService } from '../../../../core/services/panel-voice-preferences.service';
+import {
+  VOICE_SENSITIVITIES,
+  isVoiceSensitivity,
+} from '../../../../core/services/voice-activity-detector';
 import { VexChatsSidebarComponent } from './components/vex-chats-sidebar/vex-chats-sidebar.component';
 import { VexLogSidebarComponent } from './components/vex-log-sidebar/vex-log-sidebar.component';
 import { VexComposerComponent } from './components/vex-composer/vex-composer.component';
@@ -29,6 +34,7 @@ import { VexThreadComponent } from './components/vex-thread/vex-thread.component
 import { VexWelcomeComponent } from './components/vex-welcome/vex-welcome.component';
 import { VexChatStore } from './state/vex-chat.store';
 import { VexLogStore } from './state/vex-log.store';
+import { VexLiveStore } from './state/vex-live.store';
 import { VexPresenceStore } from './state/vex-presence.store';
 import { VexMediaDockComponent } from './components/vex-media-dock/vex-media-dock.component';
 import { VexMediaDockService } from './services/vex-media-dock.service';
@@ -60,6 +66,7 @@ function isDesktop(): boolean {
     IconComponent,
     ModalComponent,
     PanelVoiceSelectorComponent,
+    SelectorComponent,
     SettingToggleComponent,
     FormsModule,
     VexChatsSidebarComponent,
@@ -72,7 +79,7 @@ function isDesktop(): boolean {
     VexMediaDockComponent,
     TourModalComponent,
   ],
-  providers: [VexChatStore, VexLogStore, VexPresenceStore, VexMediaDockService],
+  providers: [VexChatStore, VexLogStore, VexLiveStore, VexPresenceStore, VexMediaDockService],
   template: `
     <div
       class="h-dvh w-full flex overflow-hidden bg-background text-text-primary"
@@ -284,6 +291,15 @@ function isDesktop(): boolean {
         [ngModel]="voicePrefs.cues()"
         (ngModelChange)="voicePrefs.setCues($event)"
       />
+      <app-selector
+        class="block mt-3"
+        size="sm"
+        [label]="liveCopy.sensitivity_label"
+        [helpText]="liveCopy.sensitivity_help"
+        [options]="sensitivityOptions"
+        [value]="voicePrefs.sensitivity()"
+        (valueChange)="onSensitivity($event)"
+      />
       <app-button slot="footer" variant="primary" (clicked)="voice_settings_open.set(false)">
         Listo
       </app-button>
@@ -298,6 +314,11 @@ export class VexPageComponent {
   private readonly tours = inject(TourService);
   protected readonly copy = VEX_COPY.page;
   protected readonly helpCopy = VEX_COPY.help;
+  protected readonly liveCopy = VEX_COPY.live;
+  protected readonly sensitivityOptions = VOICE_SENSITIVITIES.map((value) => ({
+    value,
+    label: VEX_COPY.live.sensitivity[value],
+  }));
   protected readonly tourConfig = VEX_TOUR_CONFIG;
   /** Selector de voz de lectura de Vex/Vexi en este equipo (QUI-1298). */
   readonly voice_settings_open = signal(false);
@@ -380,6 +401,10 @@ export class VexPageComponent {
         this.navigateTo(active, this.store.takeReplaceNavigation());
       });
     });
+  }
+
+  onSensitivity(value: string | number | null): void {
+    if (isVoiceSensitivity(value)) this.voicePrefs.setSensitivity(value);
   }
 
   async onTitleSaved(id: string, title: string): Promise<void> {

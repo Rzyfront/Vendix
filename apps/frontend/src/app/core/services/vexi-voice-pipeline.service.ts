@@ -148,6 +148,14 @@ export function micLevelFromSamples(samples: ArrayLike<number>): number {
   return Math.min(1, Math.max(0, rms * 4));
 }
 
+/** The same loudness for samples that already come between -1 and 1. */
+export function micLevelFromFloat(samples: Float32Array): number {
+  if (samples.length === 0) return 0;
+  let sum = 0;
+  for (const sample of samples) sum += sample * sample;
+  return Math.min(1, Math.sqrt(sum / samples.length) * 4);
+}
+
 /** What `getUserMedia` / `MediaRecorder` failed on. */
 export function micIssueFrom(error: unknown): VexiVoiceIssue {
   switch ((error as { name?: string } | null)?.name) {
@@ -163,7 +171,7 @@ export function micIssueFrom(error: unknown): VexiVoiceIssue {
   }
 }
 
-function transcriptionIssueFrom(error: unknown): VexiVoiceIssue {
+export function transcriptionIssueFrom(error: unknown): VexiVoiceIssue {
   const status = (error as { status?: number } | null)?.status;
   if (status === 0) return 'offline';
   if (status === 413) return 'too_long';
@@ -518,6 +526,25 @@ export class VexiVoicePipelineService {
       );
       return null;
     }
+  }
+
+  /**
+   * QUI-1540 · Text of one piece of a live conversation, already recorded. Same
+   * endpoint and limits as dictation: it never approves a change.
+   */
+  transcribeClip(
+    clip: Blob,
+    context: { conversation_id: number; agent_key: 'vex' },
+  ): Promise<string> {
+    const form = new FormData();
+    form.append('conversation_id', String(context.conversation_id));
+    form.append('agent_key', context.agent_key);
+    form.append('file', clip, 'live.wav');
+    return firstValueFrom(
+      this.http
+        .post<{ data: { text: string } }>(`${this.baseUrl}/confirmations/transcribe`, form)
+        .pipe(map((res) => (res.data?.text ?? '').trim())),
+    );
   }
 
   /** Drops the recording without transcribing it. */

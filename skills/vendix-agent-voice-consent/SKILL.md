@@ -89,6 +89,14 @@ immutable token <=60s and revalidates the full authority/diff. A new dedicated
 voice capture rebinds the handle to a fresh session/nonce without extending the
 original proposal expiry. Never automatically fall back to click after failure. Frontend availability is not authorization.
 
+## Live conversation (QUI-1540)
+
+`VexLiveStore` (page-provided, `store/vex/state/vex-live.store.ts`) keeps the mic open and uses the normal path: `LiveMicrophoneService` (PCM worklet) → `VoiceActivityDetector` (volume over the ambient noise + pitch; pure, no Angular) → `VexiVoicePipelineService.transcribeClip` (`voice/confirmations/transcribe`, WAV ≤ 1 MB) → `VexChatStore.sendMessage`. It is NOT the retired realtime voice and never approves anything.
+
+- While a dedicated consent is in course (`VexiVoiceSafetyService.consentInCourse`) the live mic drops the audio: the approval phrase must never become a chat message.
+- Each piece of audio is transcribed once; silence and rejected noise never reach the server. Do not send overlapping or speculative audio: it would be charged twice.
+- Only a real transcript stops the answer in course; a noise just silences the reading.
+
 ## Verification and rollout
 
 Exact specs one at a time with `test/agentic/jest.d1.config.json`; synthetic Redis/SQL models do not certify real Lua, locks, providers or audio. Negative echo/noise/negation/replay/cross-scope must yield zero writes. Never replay a write because audio or transport was lost. Gates and limits: `references/verification-rollout.md` (leer bajo demanda).

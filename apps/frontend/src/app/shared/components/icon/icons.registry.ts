@@ -366,6 +366,7 @@ import {
   // Un nombre no registrado no rompe el build ni la consola — degrada en
   // silencio a un icono equivocado, que es por qué sobrevivió al deploy.
   Mic,
+  MicOff,
   AudioLines,
   Captions,
   CaptionsOff,
@@ -478,6 +479,7 @@ export const ICON_REGISTRY: Record<string, LucideIconData> = {
 
   // Modo voz de Vexi / Vex
   mic: Mic,
+  'mic-off': MicOff,
   'audio-lines': AudioLines,
   captions: Captions,
   'captions-off': CaptionsOff,

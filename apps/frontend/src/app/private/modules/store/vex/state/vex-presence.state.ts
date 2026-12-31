@@ -14,6 +14,9 @@ export type VexPresenceState =
   | 'received'
   | 'thinking'
   | 'speaking'
+  /** Live conversation: the microphone is open and nobody is talking. */
+  | 'live_ready'
+  | 'live_muted'
   | 'silent';
 
 export interface VexPresenceInputs {
@@ -35,6 +38,8 @@ export interface VexPresenceInputs {
   tool_running: boolean;
   /** The person pressed a key in the composer less than `VEX_TYPING_IDLE_MS` ago. */
   typing: boolean;
+  /** Live conversation with nothing else going on (QUI-1540). */
+  live?: 'ready' | 'muted' | null;
 }
 
 /** Silence after the last keystroke before "listening" goes back to "silent". */
@@ -45,7 +50,7 @@ export const VEX_RECEIVED_MS = 1200;
 
 /**
  * Priority: listening_voice > preparing_mic > transcribing > speaking (voice)
- * > received > thinking > speaking (writing) > listening_text > silent.
+ * > received > thinking > speaking (writing) > live > listening_text > silent.
  */
 export function resolveVexPresence(input: VexPresenceInputs): VexPresenceState {
   if (input.recording) return 'listening_voice';
@@ -56,6 +61,8 @@ export function resolveVexPresence(input: VexPresenceInputs): VexPresenceState {
   if (input.agent_typing && (!input.streaming_text || input.tool_running))
     return 'thinking';
   if (input.agent_typing) return 'speaking';
+  // Before the keyboard: an open microphone is always said.
+  if (input.live) return input.live === 'muted' ? 'live_muted' : 'live_ready';
   if (input.typing) return 'listening_text';
   return 'silent';
 }
@@ -87,6 +94,8 @@ export const VEX_PRESENCE_ICONS: Record<VexPresenceState, string> = {
   received: 'check',
   thinking: 'brain',
   speaking: 'volume-2',
+  live_ready: 'headphones',
+  live_muted: 'mic-off',
   silent: 'moon',
 };
 
