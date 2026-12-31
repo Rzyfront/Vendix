@@ -403,7 +403,17 @@ export class PaymentCheckService {
       const { order_id, payment_id, await_payment, invoice } = result as Partial<ChargeTicketRef>;
       return {
         warning: !!result.warning,
-        ...(order_id ? { ticket: { order_id, payment_id, await_payment, ...(invoice === false && { invoice }) } } : {}),
+        // Sin campos vacíos: lo guardado al releer debe ser igual a esta respuesta.
+        ...(order_id
+          ? {
+              ticket: {
+                order_id,
+                payment_id,
+                ...(await_payment !== undefined && { await_payment }),
+                ...(invoice === false && { invoice }),
+              },
+            }
+          : {}),
       };
     } catch (error) {
       if (!(error instanceof VendixHttpException)) throw error;
