@@ -862,15 +862,22 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
       });
     });
 
-    it('en una tienda de 3.000 productos sin estadísticas, mirar uno no recorre los demás (u6-12)', async () => {
+    it('en una tienda de 3.000 productos sin estadísticas, mirar dos no recorre los demás (u6-12)', async () => {
       await withTwoStores(async (h) => {
         const ctx = await context(h);
-        const item = await ctx.item({ entity: 'products', entity_id: await ctx.product(), after_hash: 'x' });
+        const items = [
+          await ctx.item({ entity: 'products', entity_id: await ctx.product(), after_hash: 'x' }),
+          await ctx.item({ entity: 'products', entity_id: await ctx.product(), after_hash: 'x' }),
+        ];
+        const ids = items.map((item) => item.entity_id as number);
         await h.tx.$executeRaw(Prisma.sql`
           INSERT INTO products (store_id, name, slug, base_price, updated_at)
           SELECT ${h.a.store_id}, 'P' || n, ${uid()} || n, 10, now() FROM generate_series(1, 3000) n`);
-        // As in production: autoanalyze never ends with this table. It goes back with the transaction.
+        // As in production: autoanalyze never ends with this table, and autovacuum does. It all goes back with the transaction.
         await h.tx.$executeRaw(Prisma.sql`DELETE FROM pg_statistic WHERE starelid = 'products'::regclass`);
+        await h.tx.$executeRaw(Prisma.sql`
+          UPDATE pg_class SET reltuples = 3000, relpages = pg_relation_size(oid) / 8192, relallvisible = pg_relation_size(oid) / 8192
+          WHERE oid = 'products'::regclass`);
         const asked: Prisma.Sql[] = [];
         const tx = new Proxy(h.tx, {
           get: (target, key) => {
@@ -883,8 +890,8 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
           },
         });
         const probe = new PosteriorActivityProbe(tx, (await ctx.probe()).run, NOW);
-        expect([...(await probe.ownedIds(PRODUCTS, [item.entity_id as number]))]).toEqual([item.entity_id]);
-        await probe.createdDependents([item], PRODUCT_DEPENDENTS);
+        expect([...(await probe.ownedIds(PRODUCTS, ids))].sort((a, b) => a - b)).toEqual(ids);
+        await probe.createdDependents(items, PRODUCT_DEPENDENTS);
         expect(asked).toHaveLength(2);
         const rowsRead = (node: any): number =>
           (node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0) + (node['Rows Removed by Join Filter'] ?? 0)) * node['Actual Loops'] +
