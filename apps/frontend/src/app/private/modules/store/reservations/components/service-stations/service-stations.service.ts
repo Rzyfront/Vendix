@@ -830,8 +830,12 @@ export class ServiceStationsService {
       .post<{ data?: SettleSessionResult } | SettleSessionResult>(`${environment.apiUrl}/store/service-sessions/${sessionId}/settle`, body)
       .pipe(
         map((r) => this.unwrap(r)),
-        // El anticipo puede dejar pagada la cuenta.
-        tap((result) => void this.injector.get(SaleTicketAutoPrintService).afterCharge(result.order_id)),
+        // Solo si el anticipo aplicó dinero: devolver el sobrante no es un cobro.
+        tap((result) => {
+          if ('applied' in result && Number(result.applied) > 0) {
+            void this.injector.get(SaleTicketAutoPrintService).afterCharge(result.order_id);
+          }
+        }),
       );
   }
 

@@ -844,8 +844,9 @@ describe('LodgingFolioService (H3.4)', () => {
         deposits.push(link(status));
         await service.postNights(1);
 
-        await service.applyDeposit(1);
+        const folio = await service.applyDeposit(1);
 
+        expect(folio.payments[0].collected_online).toBe(false);
         expect(payments[0]).toMatchObject({ amount: 200000, collected_by_user_id: JUAN });
         expect(JSON.stringify(payments[0])).not.toContain('collected_online');
       },
@@ -856,8 +857,9 @@ describe('LodgingFolioService (H3.4)', () => {
       Object.assign(deposits[0], link('completed'), { amount: 200000 });
       await service.postNights(1);
 
-      await service.applyDeposit(1);
+      const folio = await service.applyDeposit(1);
 
+      expect(folio.payments[0].collected_online).toBe(true);
       expect(payments[0]).toMatchObject({ amount: 200000, collected_by_user_id: null });
       expect(paymentCollector(payments[0], 'pos')).toEqual({
         kind: 'online',
@@ -896,8 +898,9 @@ describe('LodgingFolioService (H3.4)', () => {
       });
       await service.postNights(1); // $250.000 + IVA = $297.500
 
-      await service.applyOnlinePayments(1);
+      const folio = await service.applyOnlinePayments(1);
 
+      expect(folio.payments[0].collected_online).toBe(true);
       expect(payments).toHaveLength(1);
       expect(payments[0]).toMatchObject({
         order_id: 500,

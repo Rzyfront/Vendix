@@ -61,6 +61,8 @@ export interface FolioPayment {
   paid_at: string | null;
   /** H3.5 — 'deposit' = advance applied from the reservation deposit (D3). */
   kind?: 'payment' | 'deposit';
+  /** Lo pagó el huésped en línea: nadie del personal recibió ese dinero. */
+  collected_online?: boolean;
 }
 
 /** H3.4 — guest folio during the stay: charges, payments and balance. */

@@ -552,3 +552,29 @@ describe('ServiceStationsService — ticket al liquidar el anticipo', () => {
     expect(ticket).toHaveBeenCalledOnceWith(9);
   });
 });
+
+describe('ServiceStationsService — ticket al liquidar', () => {
+  it('pide el ticket solo si la liquidación aplicó dinero', () => {
+    let data: unknown;
+    afterCharge.calls.reset();
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: HttpClient, useValue: { post: () => of({ data }) } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: (id: number) => afterCharge(id) } },
+        { provide: CurrencyFormatService, useValue: {} },
+      ],
+    });
+    const service = TestBed.inject(ServiceStationsService);
+    const settle = (result: object) => {
+      data = result;
+      service.settleDeposit(30, { request_id: 'r' }).subscribe();
+    };
+
+    settle({ order_id: 200, applied: '0.00' });
+    settle({ order_id: 200, already_settled: true });
+    expect(afterCharge).not.toHaveBeenCalled();
+    settle({ order_id: 200, applied: '5000.00' });
+    expect(afterCharge).toHaveBeenCalledOnceWith(200);
+  });
+});

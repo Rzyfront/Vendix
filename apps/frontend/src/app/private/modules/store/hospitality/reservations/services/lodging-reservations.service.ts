@@ -6,6 +6,8 @@ import { environment } from '../../../../../../../environments/environment';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { hospitalityErrorMessage } from '../../shared/hospitality-errors';
 import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
+import type { SplitFinancialAccount } from '../../../restaurant-ops/tables/interfaces';
+import { SplitAccountTicketService } from '../../../restaurant-ops/tables/services/split-account-ticket.service';
 import {
   CancellationQuote,
   CheckInRequest,
@@ -549,12 +551,7 @@ export class LodgingReservationsService {
       .post<ApiResponse<CheckOutResult>>(`${this.baseUrl}/${reservationId}/check-out`, body)
       .pipe(
         map((res) => res.data),
-        // Sin medio de pago no se cobró nada al salir.
-        tap((result) => {
-          if (body.store_payment_method_id) {
-            void this.injector.get(SaleTicketAutoPrintService).afterCharge(result.folio.order_id);
-          }
-        }),
+        tap((result) => this.printCheckOutTicket(result)),
         catchError(this.handleError),
       );
   }
@@ -608,7 +605,27 @@ export class LodgingReservationsService {
         `${this.baseUrl}/${reservationId}/folio/split/accounts/${accountId}/pay`,
         body,
       )
-      .pipe(map((res) => res.data), catchError(this.handleError));
+      .pipe(
+        map((res) => res.data),
+        tap((split) => this.printSplitTicket(split, accountId)),
+        catchError(this.handleError),
+      );
+  }
+
+  /**
+   * La salida deja la cuenta pagada: sale el ticket si el personal recibió dinero
+   * (al salir o antes). No si quedó a crédito ni si todo lo pagó el huésped en
+   * línea. Dividida: cada cuenta ya sacó el suyo al cobrarse.
+   */
+  private printCheckOutTicket({ folio, invoices }: CheckOutResult): void {
+    if (invoices || folio.balance > 0 || !folio.payments.some((p) => !p.collected_online)) return;
+    void this.injector.get(SaleTicketAutoPrintService).afterCharge(folio.order_id);
+  }
+
+  /** La cuenta llega con la misma forma que la división de una mesa (mismo servicio del backend). */
+  private printSplitTicket(split: SplitResult, accountId: number): void {
+    const account = split.accounts.find((a) => a.id === accountId) as unknown as SplitFinancialAccount | undefined;
+    void this.injector.get(SplitAccountTicketService).afterCharge(split.source_order_id, account);
   }
 
   /**

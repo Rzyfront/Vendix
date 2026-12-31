@@ -63,6 +63,8 @@ export interface LocalPrintRequest {
   widthMm: number;
   printableWidthMm: number;
   contentWidthMm: number;
+  /** Sale solo: no pregunta dónde imprimir. */
+  automatic?: boolean;
 }
 
 export interface DirectPrintResult {
@@ -198,7 +200,7 @@ export class DirectPrintService {
   async sendLocal(request: LocalPrintRequest): Promise<DirectPrintResult | null> {
     const certificate = isCertificate(request.document) ? request.document : null;
     if (!(await this.live.printsDirect(localRouteFormat(request.document)))) return null;
-    const where = await this.whereToPrint({ automatic: false });
+    const where = await this.whereToPrint({ automatic: request.automatic === true });
     if (where !== 'point') return this.notSent(where);
     // La hora impresa cambia entre dos toques; lo demás del papel, no.
     const paper = request.html.replace(/\d{1,2}:\d{2}(:\d{2})?/g, '');

@@ -675,6 +675,7 @@ export class SplitAccountsPanelComponent {
       if (sequence !== this.loadSequence || sourceId !== this.sourceOrderId())
         return;
       this.group.set(group);
+      if (group) this.accountTicket.settlePending(sourceId, group.accounts);
       this.loaded.emit(group);
       if (!group && this.allowCreate() && !silent) await this.probeBaseline();
     } catch (error) {
@@ -1127,6 +1128,9 @@ export class SplitAccountsPanelComponent {
           );
           lastSplit = result.split;
           lastPayment = result.payment;
+          if (['pending', 'authorized'].includes(result.payment.state)) {
+            this.accountTicket.trackPending(orderId, result.payment.id);
+          }
           registered.push(money(request.amount));
           this.paymentKeys.delete(fingerprint);
         } catch (error) {

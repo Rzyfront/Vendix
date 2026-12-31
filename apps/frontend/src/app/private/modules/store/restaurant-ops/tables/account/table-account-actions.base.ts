@@ -1504,6 +1504,10 @@ export abstract class TableAccountActions {
     }
     this.isPaying.set(true);
     const orderId = this.session()?.order_id;
+    // Sin `takeUntilDestroyed`: salir de la pantalla no corta el cobro ni su
+    // ticket, solo lo que tocaría la pantalla.
+    let destroyed = false;
+    const unregister = this.destroyRef.onDestroy(() => (destroyed = true));
     this.tablesService
       .payTableSession({
         table_session_id: sessionId,
@@ -1530,10 +1534,11 @@ export abstract class TableAccountActions {
         // `payTableSession` lo prefiere sobre el contrato escalar.
         payments: payload.payments,
       })
-      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
           void this.saleTicket.afterCharge(orderId);
+          if (destroyed) return;
+          unregister();
           this.isPaying.set(false);
           this.isPayOpen.set(false);
           // QUI-1488: la plata aún no llega. No se ofrece cerrar ni cobrar otra vez.
@@ -1554,6 +1559,8 @@ export abstract class TableAccountActions {
           this.toastService.error(
             this.describeAddOrPayError(err, 'Error al procesar el cobro'),
           );
+          if (destroyed) return;
+          unregister();
           // Otro equipo pudo cobrar primero: se trae el saldo real.
           this.loadSession(sessionId, { silent: true });
         },

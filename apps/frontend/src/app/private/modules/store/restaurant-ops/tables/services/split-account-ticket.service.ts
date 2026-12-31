@@ -1,8 +1,9 @@
-import { inject, Injectable, Injector } from '@angular/core';
-import { firstValueFrom, timeout } from 'rxjs';
+import { DestroyRef, inject, Injectable, Injector } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { catchError, concatMap, EMPTY, firstValueFrom, take, takeWhile, timeout, timer } from 'rxjs';
 
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
-import { DocumentPrintService } from '../../../../../../shared/services/print';
+import { DocumentPrintService, type PrintTrigger } from '../../../../../../shared/services/print';
 import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
 import { printFailureMessage } from '../../../../../../shared/services/vendix-print/direct-print.service';
 import type { TicketData } from '../../../pos/models/ticket.model';
@@ -15,6 +16,10 @@ import { TablesService } from './tables.service';
 const collectedPayments = (account: SplitFinancialAccount): SplitAccountPayment[] =>
   account.payments.filter((p) => ['succeeded', 'captured'].includes(p.state));
 
+/** Sondeo de un pago en línea si el panel que lo inició se cierra: cada 10 s, 5 minutos. */
+const PENDING_POLL_MS = 10_000;
+const PENDING_POLL_TRIES = 30;
+
 /**
  * El ticket de UNA cuenta de una división. Vive en la raíz para imprimir aunque
  * el panel que cobró ya se haya cerrado. Las dependencias se resuelven al usar
@@ -23,9 +28,13 @@ const collectedPayments = (account: SplitFinancialAccount): SplitAccountPayment[
 @Injectable({ providedIn: 'root' })
 export class SplitAccountTicketService {
   private readonly injector = inject(Injector);
+  private readonly destroyRef = inject(DestroyRef);
 
   /** Cuenta → pagos con los que ya se atendió. */
   private readonly handled = new Map<number, string>();
+
+  /** Pago por confirmar iniciado por el personal en este equipo → su orden. */
+  private readonly pending = new Map<number, number>();
 
   /**
    * «Imprimir ticket». El Print Gateway del backend sólo renderiza por id de
@@ -33,7 +42,11 @@ export class SplitAccountTicketService {
    * con las líneas, totales y pagos de ESTA cuenta y se imprime por el render
    * local + `DocumentPrintService`.
    */
-  async print(orderId: number, account: SplitFinancialAccount): Promise<void> {
+  async print(
+    orderId: number,
+    account: SplitFinancialAccount,
+    trigger: PrintTrigger = 'explicit',
+  ): Promise<void> {
     const ticketService = this.injector.get(PosTicketService);
     const documentPrint = this.injector.get(DocumentPrintService);
     const rnt = await this.readTicketRnt();
@@ -45,6 +58,7 @@ export class SplitAccountTicketService {
       document: 'pos_ticket',
       body,
       title: `Ticket ${account.label}`,
+      trigger,
       // Aplana la tarjeta del ticket para papel (mismo criterio que PosTicketService).
       styles: `body { margin: 0; padding: 0; background: white; }
         .ticket { border: none; border-radius: 0; box-shadow: none; }`,
@@ -76,7 +90,7 @@ export class SplitAccountTicketService {
       if (!(await this.injector.get(DocumentPrintService).canAutoPrint('pos_sale_ticket'))) return;
 
       try {
-        await this.print(orderId, account);
+        await this.print(orderId, account, 'automatic');
       } catch (error) {
         console.error('[Ticket al cobrar] No se pudo imprimir la cuenta:', error);
         this.injector
@@ -89,6 +103,39 @@ export class SplitAccountTicketService {
       }
     } catch (error) {
       console.error('[Ticket al cobrar] Falló el ticket de la cuenta:', error);
+    }
+  }
+
+  /**
+   * Un cobro de este equipo quedó por confirmar (Wompi): cuando pase a recibido
+   * sale el ticket de su cuenta, aunque el panel ya no esté.
+   */
+  trackPending(orderId: number, paymentId: number): void {
+    this.pending.set(paymentId, orderId);
+    timer(PENDING_POLL_MS, PENDING_POLL_MS)
+      .pipe(
+        take(PENDING_POLL_TRIES),
+        takeWhile(() => this.pending.has(paymentId)),
+        concatMap(() =>
+          this.injector
+            .get(TablesService)
+            .getFinancialSplit(orderId)
+            .pipe(catchError(() => EMPTY)),
+        ),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((split) => this.settlePending(orderId, split?.accounts ?? []));
+  }
+
+  /** Cuentas recién leídas: imprime las de pagos propios ya recibidos y olvida los rechazados. */
+  settlePending(orderId: number, accounts: SplitFinancialAccount[]): void {
+    for (const [paymentId, pendingOrderId] of this.pending) {
+      if (pendingOrderId !== orderId) continue;
+      const account = accounts.find((a) => a.payments.some((p) => p.id === paymentId));
+      const state = account?.payments.find((p) => p.id === paymentId)?.state;
+      if (!state || state === 'pending' || state === 'authorized') continue;
+      this.pending.delete(paymentId);
+      if (['succeeded', 'captured'].includes(state)) void this.afterCharge(orderId, account);
     }
   }
 

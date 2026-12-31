@@ -843,6 +843,33 @@ describe('SplitAccountsPanelComponent', () => {
       });
     });
 
+    it('un pago por confirmar iniciado aquí imprime cuando la recarga lo trae recibido', async () => {
+      await create({ allowCreate: false });
+      const payment = (state: string) => ({
+        id: 55,
+        amount: '4000.00',
+        state,
+        payment_method_name: 'Wompi',
+        created_at: null,
+        can_confirm: false,
+        next_action: null,
+      });
+      api.payFinancialAccount.and.returnValue(
+        of({
+          payment: { id: 55, amount: '4000.00', state: 'pending' },
+          split: groupOf(account({ payment_state: 'pending', payments: [payment('pending')] })),
+        }),
+      );
+      component.openPayment(account());
+      await component.pay({ ...cash, amount: 4000 });
+      autoTicket.calls.reset();
+      const approved = paid({ payments: [payment('succeeded')] });
+      api.getFinancialSplit.and.returnValue(of(groupOf(approved)));
+      await component.reload(true);
+      await component.reload(true);
+      expect(autoTicket).toHaveBeenCalledOnceWith(41, approved);
+    });
+
     it('dos tramos iguales del mismo cobro llevan claves distintas', async () => {
       await create({ allowCreate: false });
       api.payFinancialAccount.and.returnValue(of(okResult()));

@@ -1842,6 +1842,19 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(saleTicket.afterCharge).toHaveBeenCalledBefore(api.getSession);
     });
 
+    it('salir con el cobro en vuelo no lo corta: el ticket se pide y la pantalla no se toca', () => {
+      component.session.set(account(false, 20000));
+      const charge$ = new Subject<any>();
+      api.payTableSession.and.returnValue(charge$);
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      api.getSession.calls.reset();
+      TestBed.resetTestingModule();
+      expect(charge$.observed).toBeTrue();
+      charge$.next({});
+      expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(30);
+      expect(api.getSession).not.toHaveBeenCalled();
+    });
+
     it('al confirmar un pago pide el ticket; un cobro rechazado no', () => {
       component.session.set(account(false, 20000));
       api.getSession.and.returnValue(new Subject<TableSession>());

@@ -7,6 +7,7 @@ import { of } from 'rxjs';
 import { CheckOutModalComponent } from './check-out-modal.component';
 import { LodgingReservationsService } from '../../services/lodging-reservations.service';
 import { SaleTicketAutoPrintService } from '../../../../pos/services/sale-ticket-auto-print.service';
+import { SplitAccountTicketService } from '../../../../restaurant-ops/tables/services/split-account-ticket.service';
 import { PaymentMethodsCatalogService } from '../../../../../../../shared/services/payment-methods-catalog.service';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
@@ -139,22 +140,64 @@ describe('CheckOutModalComponent — limpieza sugerida al cerrar', () => {
   });
 });
 
-describe('LodgingReservationsService — ticket al cobrar en el check-out', () => {
-  it('el check-out que cobra pide el ticket; leer el folio o salir sin cobrar no', () => {
-    const ticket = jasmine.createSpy('afterCharge');
-    const result = of({ data: { folio: { order_id: 61 } } });
+describe('LodgingReservationsService — ticket al cobrar en el hotel', () => {
+  let ticket: jasmine.Spy;
+  let splitTicket: jasmine.Spy;
+  let response: unknown;
+  let service: LodgingReservationsService;
+
+  const desk = { collected_online: false };
+  const online = { collected_online: true };
+  const out = (payments: object[], extra: object = {}, balance = 0) => {
+    response = { data: { folio: { order_id: 61, balance, payments }, ...extra } };
+    service.checkOut(9, { request_id: 'r' }).subscribe();
+  };
+
+  beforeEach(() => {
+    ticket = jasmine.createSpy('afterCharge');
+    splitTicket = jasmine.createSpy('splitAfterCharge');
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
-        { provide: HttpClient, useValue: { get: () => result, post: () => result } },
+        { provide: HttpClient, useValue: { get: () => of(response), post: () => of(response) } },
         { provide: SaleTicketAutoPrintService, useValue: { afterCharge: ticket } },
+        { provide: SplitAccountTicketService, useValue: { afterCharge: splitTicket } },
       ],
     });
-    const service = TestBed.inject(LodgingReservationsService);
-    service.getFolio(9).subscribe();
-    service.checkOut(9, { request_id: 'r-1' }).subscribe();
-    expect(ticket).not.toHaveBeenCalled();
-    service.checkOut(9, { request_id: 'r-2', store_payment_method_id: 4 }).subscribe();
+    service = TestBed.inject(LodgingReservationsService);
+  });
+
+  it('pagado antes en recepción: la salida sin medio de pago pide el ticket', () => {
+    out([desk]);
     expect(ticket).toHaveBeenCalledOnceWith(61);
+  });
+
+  it('pago en línea más saldo cobrado por el personal: pide el ticket', () => {
+    out([online, desk]);
+    expect(ticket).toHaveBeenCalledOnceWith(61);
+  });
+
+  it('todo en línea, a crédito, sin pagos o leyendo el folio: no lo pide', () => {
+    out([online]);
+    out([], {}, 100);
+    out([desk], {}, 100);
+    out([]);
+    service.getFolio(9).subscribe();
+    expect(ticket).not.toHaveBeenCalled();
+  });
+
+  it('folio dividido: la salida no saca otro ticket', () => {
+    out([desk], { invoices: [] });
+    expect(ticket).not.toHaveBeenCalled();
+    expect(splitTicket).not.toHaveBeenCalled();
+  });
+
+  it('cobrar una cuenta del folio dividido pide el ticket de esa cuenta', () => {
+    response = { data: { source_order_id: 61, accounts: [{ id: 1 }, { id: 2 }] } };
+    service
+      .payFolioSplitAccount(9, 2, { store_payment_method_id: 4, amount: 10, request_id: 'r' })
+      .subscribe();
+    expect(splitTicket).toHaveBeenCalledOnceWith(61, { id: 2 } as never);
+    expect(ticket).not.toHaveBeenCalled();
   });
 });

@@ -112,4 +112,55 @@ describe('SplitAccountTicketService', () => {
     await service.afterPayment(41, 11);
     expect(printer.print).toHaveBeenCalledTimes(1);
   });
+
+  it('el ticket automático viaja como automático; el del botón no', async () => {
+    await service.afterCharge(41, account());
+    expect(printer.print.calls.mostRecent().args[0].trigger).toBe('automatic');
+    await service.print(41, account());
+    expect(printer.print.calls.mostRecent().args[0].trigger).toBe('explicit');
+  });
+
+  const wompi = (state: string): SplitFinancialAccount => {
+    const base = account();
+    return state === 'succeeded'
+      ? base
+      : account({ payment_state: 'pending', payments: [{ ...base.payments[0], state }] });
+  };
+  const settled = () => new Promise((resolve) => setTimeout(resolve));
+
+  it('un pago propio por confirmar imprime al quedar recibido, una vez', async () => {
+    service.trackPending(41, 11);
+    service.settlePending(41, [wompi('pending')]);
+    service.settlePending(99, [wompi('succeeded')]);
+    await settled();
+    expect(printer.print).not.toHaveBeenCalled();
+    service.settlePending(41, [wompi('succeeded')]);
+    service.settlePending(41, [wompi('succeeded')]);
+    await settled();
+    expect(printer.print).toHaveBeenCalledTimes(1);
+  });
+
+  it('no imprime pagos ajenos o ya pagados, y olvida el rechazado', async () => {
+    service.settlePending(41, [account()]);
+    service.trackPending(41, 11);
+    service.settlePending(41, [wompi('failed')]);
+    service.settlePending(41, [wompi('succeeded')]);
+    await settled();
+    expect(printer.print).not.toHaveBeenCalled();
+  });
+
+  it('con el panel cerrado, el sondeo imprime al aprobarse y se detiene', async () => {
+    tables.getFinancialSplit.and.returnValue(of({ accounts: [account()] } as never));
+    jasmine.clock().install();
+    try {
+      service.trackPending(41, 11);
+      jasmine.clock().tick(10_000);
+      jasmine.clock().tick(10_000);
+    } finally {
+      jasmine.clock().uninstall();
+    }
+    await settled();
+    expect(tables.getFinancialSplit).toHaveBeenCalledTimes(1);
+    expect(printer.print).toHaveBeenCalledTimes(1);
+  });
 });
