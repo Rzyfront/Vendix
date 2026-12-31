@@ -294,7 +294,8 @@ async function rawStockGaps(db: Db, run: { id: number; organization_id: number }
     const last = own[own.length - 1];
     if (out.length === 0 || last.expected === null) continue;
     const undone = out.filter((l) => l.stock_undone);
-    const chain = chainOf(last);
+    // Brought back by hand, its last entry took nothing out: the last load still out says since when.
+    const chain = chainOf([...own].reverse().find((l) => chainOf(l)?.kind === 'reverted')!);
     debts.push({
       prefix,
       expected: new Prisma.Decimal(last.expected),
@@ -407,8 +408,8 @@ async function olderImports(db: Db, run: { id: number; organization_id: number }
 
 /** Why a period cannot close because of an import (§6.5.1 point 1.3). */
 export type InitialStockWait =
-  /** It took initial loads out and nothing counts instead: not published yet, or undone and not back. The stock may still be there. */
-  | { kind: 'unpublished' }
+  /** It took initial loads out and nothing counts instead: not published yet, or undone and not back. The stock may still be there. `way_out`: when bringing it all back is no way out. */
+  | { kind: 'unpublished'; way_out?: string }
   /** Part of what replaced them never loaded (PERLA-U311 Q2). */
   | { kind: 'incomplete'; run_number: number; missing: Prisma.Decimal; way_out: string };
 
@@ -441,6 +442,20 @@ export async function initialStockWayOutText(db: Db, run: { id: number; organiza
     `Ya pasaron los 7 días para reintentar o deshacer: pide a tu contador un ajuste por ${what}${amount} en la cuenta de inventario (${gap.prefix}), en un solo asiento con fecha de ${gap.month}; con eso podrás cerrar el mes. ` +
     `No anules la reversión de la carga inicial: ese inventario${undone} ya lo deshiciste en bodega y volvería a tus libros sin que lo tengas`;
   return { message: text(` ($${formatAmount(gap.missing.abs())})`, ` ($${formatAmount(gap.undone)})`), general: text('', '') };
+}
+
+/**
+ * Nothing of the import counts any more, its 7 days are over and only part of
+ * the stock was undone: that part must not come back to the books, and the one
+ * still in the warehouse must. `null` = it is not that.
+ */
+async function partlyUndoneText(db: Db, run: { id: number; organization_id: number }, prefix: string): Promise<string | null> {
+  const gap = (await initialStockGaps(db, run)).gaps.get(prefix);
+  if (!gap?.undone || gap.all_undone || (await initialStockWayOut(db, run)) !== 'none') return null;
+  return (
+    'Ya pasaron los 7 días para reintentar o deshacer: pide a tu contador que en Contabilidad anule solo la reversión de la carga inicial que sigue en bodega; con eso podrás cerrar el mes. ' +
+    `No anules la de lo que ya deshiciste en bodega ($${formatAmount(gap.undone)}): volvería a tus libros sin que lo tengas`
+  );
 }
 
 async function initialStockWayOut(db: Db, run: { id: number; organization_id: number }, now = new Date()): Promise<InitialStockWayOut> {
@@ -502,6 +517,10 @@ export async function periodWaitsForInitialStock(db: Db, organization_id: number
       const gap = live.length > 0 ? (await initialStockGaps(db, run)).gaps.get(prefix) : await undoneForGood(db, run, prefix);
       if ((live.length > 0 || gap) && !gap?.open) continue;
       if (gap) wait = { kind: 'incomplete', run_number: Number(number), missing: gap.missing, way_out: (await initialStockWayOutText(db, run, gap)).message };
+      else {
+        const way_out = await partlyUndoneText(db, run, prefix);
+        if (way_out) wait = { kind: 'unpublished', way_out };
+      }
     }
     // Somebody may have put them back by hand.
     const chains = await readEntryChains(db, { organization_id, accounting_entity_id: Number(entity_id) }, loads.map((l) => Number(l.entry_id)));

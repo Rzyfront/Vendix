@@ -1871,6 +1871,30 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       expect(await isClosed(store)).toBe(true);
     });
 
+    it('u5-61 · a los 7 días, con una parte deshecha, otra en bodega y los asientos anulados a mano: manda a traer solo la que sigue en bodega, y eso libera el mes', async () => {
+      const store = await readyStore();
+      const [gone, kept] = [await stock(store, [600]), await stock(store, [400])];
+      const job = await createRun(store, [sheet(purchase('FC-1', 1_000))]);
+      expect(await respond(store, job, REVERT)).toEqual([]);
+      await execute(store, job);
+      for (const { id } of await historical(store)) await inStore(store, () => module.get(JournalEntryFlowService).void(id));
+      await undoStock(store, gone);
+      await expect(closeMonth(store)).rejects.toMatchObject({ message: expect.stringContaining('deshaz la importación en el Importador') });
+      await overdue(job);
+      const refused: any = await closeMonth(store).catch((e) => e);
+      expect(refused.message).toMatch(/anule solo la reversión de la carga inicial que sigue en bodega.*No anules la de lo que ya deshiciste en bodega \(\$600\)/);
+      expect(refused.message).not.toMatch(/deshaz la importación|Corregir ahora/);
+
+      const back = await db().accounting_entries.findFirstOrThrow({ where: { reversal_of_entry_id: kept.entries[0] } });
+      await inStore(store, () => module.get(JournalEntryFlowService).void(back.id));
+      await closeMonth(store);
+      // «Anular» in Contabilidad keeps the month and takes the date of today: the reconciliation, by date, sees it later.
+      const { id: fiscal_period_id } = await db().fiscal_periods.findFirstOrThrow({ where: { accounting_entity_id: store.entity, name: 'Octubre 2026' } });
+      const { accounts } = await inStore(store, () => module.get(AccountingReportsService).getTrialBalance({ fiscal_period_id } as any));
+      const left = accounts.filter((a: any) => a.account_code.startsWith('1435')).reduce((sum: number, a: any) => sum + a.total_debit - a.total_credit, 0);
+      expect([await isClosed(store), left]).toEqual([true, 400]);
+    });
+
     it('u5-61 · dos importaciones con el mismo faltante en el mismo mes: un ajuste libera una sola', async () => {
       const { store, loads, job } = await halfLoaded();
       const second = await halfLoaded(store, ['FC-3', 'FC-4']);
