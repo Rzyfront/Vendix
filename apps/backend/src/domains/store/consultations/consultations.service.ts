@@ -237,6 +237,8 @@ export class ConsultationsService {
     return {
       booking: {
         id: booking.id,
+        // Con la respuesta de «completar» perdida, el panel busca aquí la orden de su ticket.
+        order_id: booking.order_id,
         booking_number: booking.booking_number,
         date: booking.date,
         start_time: booking.start_time,
