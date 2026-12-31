@@ -102,7 +102,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U vendix"
+          --health-cmd "pg_isready -U vendix -d vendix_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
@@ -153,10 +153,10 @@ jobs:
           path: apps/frontend/dist
           key: ${{ needs.compilar-web.outputs.key }}
           fail-on-cache-miss: true
-      - name: Instalar el navegador
+      - name: Instalar Playwright (usa el Chrome del equipo)
         run: |
+          google-chrome --version
           npm install --no-save --no-package-lock @playwright/test@1.56.1
-          npx playwright install --with-deps chromium
       - name: Encender el sistema
         run: |
           set -euo pipefail

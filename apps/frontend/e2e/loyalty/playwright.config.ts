@@ -16,6 +16,7 @@ export default defineConfig({
   reporter: [['list']],
   outputDir: `${process.env.E2E_OUT ?? '/tmp/loyalty-e2e'}/fallos`,
   use: {
+    channel: 'chrome',
     baseURL: 'https://vendix.com',
     ignoreHTTPSErrors: true,
     locale: 'es-CO',
