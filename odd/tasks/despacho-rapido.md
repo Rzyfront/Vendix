@@ -121,3 +121,7 @@ Gate: toca inventario y cobro, así que la revisión debe dar ≥90 sin BLOCKER 
 - **Revisión 8, asistente de IA:** crear una remisión confirmada sigue la misma regla de platos que «Despachar» y el lote. Eliminar un borrador desde ahí también pone la orden al día.
 - **Revisión 8, tiquete:** el automático de una remisión entra una sola vez en la cola, aunque lo pidan dos equipos. Si en Repartos falla antes de la cola, se avisa.
 - **Revisión 8, ajustes:** Industria guarda de Despachos solo lo que cambió.
+- **Revisión 9, inventario:** lo que lleva otra remisión pendiente no cuenta como «nunca salió»: devolver algo ya entregado lo reingresa. Lo que volvió se resta de lo que sigue afuera, así que anular después la remisión pendiente no reingresa de más y el cierre descuenta lo que falta.
+- **Revisión 9, tiquete:** con «Al vender», un envío guardado en el POS saca su tiquete al cobrarlo desde el detalle. El de cada venta sale una vez, también si se reimprimió tras un fallo. Sin Vendix Print, otro equipo no puede saber si ya salió.
+- **Revisión 9, asistente de IA:** al confirmar remisiones manda el tiquete a la impresora de la tienda. Si no puede, dice de qué órdenes falta.
+- **Revisión 9, ajustes y avisos:** volver a la opción inicial del tiquete quita la elección. El bloqueo por cocina nombra el plato. Una planilla no confirma las paradas liberadas.
