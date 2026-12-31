@@ -1048,7 +1048,7 @@ export function createLoyaltyTools(deps: LoyaltyToolDeps): RegisteredTool[] {
         reason,
         idempotency_key: approved?.idempotency_key ?? randomUUID(),
         // Se vuelve a comparar con la tarjeta bloqueada: pudo sumar una venta en este instante.
-        expected: approved && { cycle_no: card.cycle_no, stamps: card.stamps },
+        expected: approved ? { cycle_no: card.cycle_no, stamps: card.stamps } : undefined,
       });
       return loyaltyAnswer({
         summary: `${stamps > 0 ? 'Se sumaron' : 'Se quitaron'} ${plural(Math.abs(stamps), 'sello', 'sellos')} a ${card.customer_name || 'la tarjeta'}.`,
