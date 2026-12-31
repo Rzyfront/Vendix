@@ -43,6 +43,7 @@ import {
   returnedRefunds,
 } from '../shared/emptied-order.util';
 import { lockOrderLifecycle } from './order-lifecycle-lock.util';
+import { unitsNeverOut } from '../../inventory/shared/helpers/partially-dispatched-lines.helper';
 import { restockAtSoldCost, restockLeafAtCost } from '../../inventory/shared/helpers/restock-at-sold-cost.helper';
 import {
   ORDER_ITEM_RESTOCK_COST_EVENT,
@@ -761,8 +762,8 @@ export interface KitchenBridgeResult {
   previousState: order_state_enum | null;
 }
 
-/** Una orden con algo despachado que todavía puede ponerse al día. */
-const AWAITING_DISPATCH_STATES: order_state_enum[] = ['processing', 'pending_payment'];
+/** Una orden con algo despachado que todavía puede ponerse al día. La enviada con algo por salir tampoco se cierra sola. */
+const AWAITING_DISPATCH_STATES: order_state_enum[] = ['processing', 'pending_payment', 'shipped'];
 /**
  * Lo que ya salió de la tienda. Una remisión confirmada que espera repartidor, o
  * en una planilla sin despachar, sigue en la tienda: la pone al día su salida.
@@ -776,6 +777,8 @@ export const SENT_NOTE_WHERE: Prisma.dispatch_notesWhereInput = {
         OR: [
           { order: { dispatch_pool_at: { not: null }, claimed_by_carrier_user_id: null } },
           { dispatch_route_stops: { some: { ...activeStopWhere(), route: { status: 'draft' } } } },
+          // Su última parada se liberó o la rechazaron: volvió a la tienda.
+          { dispatch_route_stops: { some: {}, none: activeStopWhere() } },
         ],
       },
     },
@@ -11190,10 +11193,22 @@ export class OrderFlowService {
           );
         }
       }
+      // Remitida en parte: lo que nunca salió de la tienda no vuelve, solo suelta su
+      // apartado, también con «waste»: sigue en existencias.
+      const cancelledUnits = partialUnits ?? Number(line.quantity);
+      const inStoreUnits =
+        !preparedDish && line.inventory_committed
+          ? ((
+              await unitsNeverOut(tx, {
+                order_id: orderId,
+                lines: [{ id: orderItemId, quantity: line.quantity, returning: cancelledUnits }],
+              })
+            ).get(orderItemId) ?? 0)
+          : 0;
       // QUI-1419 — cada unidad vuelve al costo de la salida que la sacó.
       const parts =
         destination === 'restock'
-          ? await returnedParts(tx, line, partialUnits ?? Number(line.quantity))
+          ? await returnedParts(tx, line, cancelledUnits - inStoreUnits || cancelledUnits)
           : [];
       /** Costo de lo que volvió, sin los platos: esos dejan su propia auditoría. */
       let returnedCost = 0;
@@ -11235,7 +11250,11 @@ export class OrderFlowService {
         // shipped commit-on-delivery) never removed anything from on_hand —
         // adding stock back would fabricate units that were never taken.
         const unitsBefore = line.stock_units_consumed ?? line.quantity;
-        const restockQty = partial ? partial.split.releaseStockUnits : unitsBefore;
+        const cancelledStock = partial ? partial.split.releaseStockUnits : unitsBefore;
+        const inStoreStock =
+          inStoreUnits > 0 ? Math.round((cancelledStock * inStoreUnits) / cancelledUnits) : 0;
+        const releaseQty = line.inventory_committed ? inStoreStock : cancelledStock;
+        const restockQty = cancelledStock - inStoreStock;
         if (line.inventory_committed) {
           if (destination === 'restock' && restockQty > 0) {
             const locationId =
@@ -11268,7 +11287,8 @@ export class OrderFlowService {
           }
           // destination === 'waste': stock was already deducted at commit
           // and stays consumed (merma) — nothing to undo here.
-        } else if (restockQty > 0) {
+        }
+        if (releaseQty > 0) {
           // Never committed — nothing was deducted, only (maybe) reserved.
           // Release that reservation (regardless of destination) instead of
           // either inventing stock or leaving it held forever.
@@ -11277,7 +11297,7 @@ export class OrderFlowService {
             orderId,
             orderItem.product_id,
             orderItem.product_variant_id ?? undefined,
-            restockQty,
+            releaseQty,
             'cancelled',
             tx,
           );
@@ -11288,7 +11308,7 @@ export class OrderFlowService {
               orderItemId,
               comboProductId: orderItem.product_id,
               unitsBefore,
-              unitsAfter: unitsBefore - restockQty,
+              unitsAfter: unitsBefore - releaseQty,
             });
           }
         }
@@ -12175,7 +12195,11 @@ export class OrderFlowService {
    *   - Cap at `processing` while units are left to dispatch and the order is
    *     not `shipped` yet ({@link linesLeftToDispatch}), or while another
    *     remisión is still in the store ({@link IN_STORE_NOTE_WHERE}): a partial
-   *     dispatch never ships or closes the order.
+   *     dispatch never ships or closes the order. One already `shipped` stays
+   *     there: a person delivers or finishes it.
+   *   - `note_voided`: a remisión was just voided. If a `shipped` order has units
+   *     left to dispatch again, it goes back to the pre-dispatch floor, where it
+   *     admits another remisión.
    *
    * Best-effort: any failure is logged and swallowed (never rethrown), mirroring
    * the dispatch-route COD listener — a reconciliation glitch must not break the
@@ -12184,6 +12208,7 @@ export class OrderFlowService {
   async reconcileOrderFromDispatch(
     order_id: number,
     store_id: number,
+    options: { note_voided?: boolean } = {},
   ): Promise<void> {
     try {
       const order = await this.prisma.orders.findFirst({
@@ -12238,13 +12263,21 @@ export class OrderFlowService {
         },
         select: LEFT_TO_DISPATCH_NOTE_SELECT,
       });
-      if (notes.length === 0) {
+      const shippedRank = RECONCILE_LADDER.indexOf('shipped');
+      const hasUnitsLeft =
+        currentRank <= shippedRank &&
+        linesLeftToDispatch(order.order_items, notes, order.delivery_type).length > 0;
+      if (
+        notes.length === 0 ||
+        (options.note_voided && currentState === 'shipped' && hasUnitsLeft)
+      ) {
         // Cero remisiones activas que respalden la orden. Si está en un peldaño
         // derivado-de-despacho (shipped/delivered/finished), la fuente-de-verdad
         // de despacho dice "no hay despacho" → revertir al piso pre-despacho.
-        // Este es el ÚNICO caso donde el reconciliador retrocede, y sólo puede
-        // dispararse al anular la última remisión (las demás rutas siempre
-        // entran con notes>0), por lo que no introduce downgrades espurios. Va
+        // Igual si se anula una de varias y lo suyo vuelve a quedar por remitir:
+        // `createFromOrder` no admite una orden enviada, así que ahí se trababa.
+        // Son los ÚNICOS casos donde el reconciliador retrocede, y sólo al anular
+        // (las demás rutas entran con notes>0 y sin `note_voided`). Va
         // por updateOrderState directo (sin validateTransition) para no tener que
         // abrir 'shipped'→'processing' en VALID_TRANSITIONS. Idempotente: una
         // segunda corrida ve la orden ya en el piso (currentRank == floorRank) →
@@ -12254,7 +12287,6 @@ export class OrderFlowService {
           ? 'processing'
           : 'pending_payment';
         const floorRank = RECONCILE_LADDER.indexOf(floorState);
-        const shippedRank = RECONCILE_LADDER.indexOf('shipped');
         if (currentRank >= shippedRank && currentRank > floorRank) {
           await this.updateOrderState(
             order_id,
@@ -12266,7 +12298,7 @@ export class OrderFlowService {
             { source: 'listener' },
           );
           this.logger.log(
-            `[reconcileOrderFromDispatch] order #${order_id} reverted '${currentState}' → '${floorState}' (no active remisión) (store #${store_id})`,
+            `[reconcileOrderFromDispatch] order #${order_id} reverted '${currentState}' → '${floorState}' (${notes.length === 0 ? 'no active remisión' : 'units left to dispatch'}) (store #${store_id})`,
           );
         }
         return;
@@ -12321,11 +12353,14 @@ export class OrderFlowService {
 
       // Un despacho parcial no envía la orden: con unidades por remitir, o con una
       // remisión que sigue en la tienda, sigue en preparación y admite otra. La que
-      // ya se marcó enviada no se frena, porque desde ahí ya no se le puede crear una.
+      // ya se marcó enviada tampoco se cierra sola con algo por salir: el cierre
+      // descontaría mercancía que sigue en la tienda.
+      if (currentState === 'shipped' && hasUnitsLeft) {
+        cappedRank = currentRank;
+      }
       if (
-        currentRank < RECONCILE_LADDER.indexOf('shipped') &&
-        (linesLeftToDispatch(order.order_items, notes, order.delivery_type)
-          .length > 0 ||
+        currentRank < shippedRank &&
+        (hasUnitsLeft ||
           (!allFulfilled &&
             (await this.prisma.dispatch_notes.count({
               where: { order_id, store_id, ...IN_STORE_NOTE_WHERE },

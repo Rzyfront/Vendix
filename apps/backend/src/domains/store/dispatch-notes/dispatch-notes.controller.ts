@@ -471,7 +471,9 @@ export class DispatchNotesController {
   @Delete(':id')
   @Permissions('store:dispatch_notes:delete')
   async remove(@Param('id', ParseIntPipe) id: number) {
-    await this.dispatchNotesService.remove(id);
+    const removed = await this.dispatchNotesService.remove(id);
+    // Sin ese borrador puede que ya no falte nada por salir: la orden se pone al día.
+    await this.dispatchNoteFlowService.shipOrderSentInFull(removed);
     return this.responseService.deleted('Remisión eliminada exitosamente');
   }
 

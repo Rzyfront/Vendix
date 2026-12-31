@@ -3,12 +3,14 @@ import { activeStopWhere } from '../../dispatch-routes/utils/active-stop';
 import { looksLikeAnnexedReplacement } from './return-replacement.util';
 
 /**
- * Regla única de «línea despachable pendiente»: no cancelada y con unidades sin
- * remisión. La usan la creación (`createFromOrder` sin líneas explícitas) y las
+ * Regla única de «línea despachable pendiente»: con producto, no cancelada y con
+ * unidades sin remisión. La usan la creación (`createFromOrder` sin líneas explícitas) y las
  * vistas previas que la anticipan, así que lo previsto es lo que se crea.
  */
 export interface DispatchableOrderLine {
   id: number;
+  /** `null` = ítem libre: no cabe en una remisión. Quien use la regla debe leerlo. */
+  product_id: number | null;
   quantity: unknown;
   /** Lo reembolsado ya no se le debe al cliente. Quien use la regla debe leerlo. */
   refunded_qty: unknown;
@@ -49,7 +51,7 @@ export function pendingOrderLines<T extends DispatchableOrderLine>(
   dispatched: ReadonlyMap<number, number>,
 ): Array<T & { pending: number }> {
   return lines
-    .filter((line) => !line.cancelled_at)
+    .filter((line) => !line.cancelled_at && line.product_id !== null)
     .map((line) => ({
       ...line,
       pending: keptUnits(line) - (dispatched.get(line.id) ?? 0),

@@ -1265,6 +1265,7 @@ export class DispatchNoteEventsListener {
           await this.orderFlowService.reconcileOrderFromDispatch(
             dispatch_note.order_id,
             dispatch_note.store_id,
+            { note_voided: true },
           );
         } catch (err) {
           this.logger.error(

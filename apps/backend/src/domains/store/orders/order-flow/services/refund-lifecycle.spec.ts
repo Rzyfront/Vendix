@@ -94,6 +94,8 @@ describe('RefundFlowService — gate de ciclo de vida (pasos 1+2, CP-REFUND-FLOW
       accounting_entry_failures: { create: jest.fn().mockResolvedValue({ id: 77 }) },
       $queryRaw: jest.fn().mockResolvedValue([]),
       refund_items: { create: jest.fn().mockResolvedValue({ id: 1 }), findMany: jest.fn().mockResolvedValue([]) },
+      dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
+      inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
       order_items: { findMany: jest.fn().mockResolvedValue([]) },
       payments: { update: jest.fn().mockResolvedValue({}) },
       ar_payments: { findFirst: jest.fn().mockResolvedValue(null) },

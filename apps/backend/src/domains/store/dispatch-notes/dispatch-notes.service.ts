@@ -2271,6 +2271,7 @@ export class DispatchNotesService {
         order_items: {
           select: {
             id: true,
+            product_id: true,
             product_name: true,
             quantity: true,
             cancelled_at: true,
@@ -2564,6 +2565,12 @@ export class DispatchNotesService {
 
       if (!order_item) {
         throw new VendixHttpException(ErrorCodes.DSP_ORDER_ITEM_001);
+      }
+      if (order_item.product_id === null) {
+        throw new VendixHttpException(
+          ErrorCodes.DSP_ORDER_ITEM_001,
+          `«${order_item.product_name}» es un ítem libre y no va en una remisión. Quítalo y vuelve a despachar.`,
+        );
       }
 
       // Bodega POR LÍNEA (QUI-557): la reserva de ESTE producto manda sobre la
@@ -2918,7 +2925,13 @@ export class DispatchNotesService {
       select: {
         state: true,
         order_items: {
-          select: { id: true, quantity: true, refunded_qty: true, cancelled_at: true },
+          select: {
+            id: true,
+            product_id: true,
+            quantity: true,
+            refunded_qty: true,
+            cancelled_at: true,
+          },
         },
       },
     });

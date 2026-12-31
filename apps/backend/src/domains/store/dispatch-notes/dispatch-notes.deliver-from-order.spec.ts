@@ -422,6 +422,15 @@ describe('DispatchNotesService.deliverFromOrder — despacho rápido', () => {
     expect(t.db().notes.map((n) => n.dispatch_note_items[0].dispatched_quantity)).toEqual([4, 4]);
   });
 
+  it('con un ítem libre desde la venta: sale lo demás y el reintento reconoce el despacho', async () => {
+    const t = setup('physical', ['in_preparation']);
+    t.db().lines.push({ ...line(2, 'Ítem libre', 'physical'), product_id: null as never });
+    const first: any = await t.service.deliverFromOrder(ORDER_ID, {});
+    expect(t.db().notes[0].dispatch_note_items.map((item: any) => item.sales_order_item_id)).toEqual([1]);
+    expect(await t.service.deliverFromOrder(ORDER_ID, {})).toMatchObject({ id: first.id, already_dispatched: true });
+    expect(t.db().notes).toHaveLength(1);
+  });
+
   it('un plato con unidades reembolsadas sale con las que quedan', async () => {
     const t = setup('physical', ['in_preparation']);
     Object.assign(t.db().lines[0], { quantity: 3, refunded_qty: 1 });
@@ -520,6 +529,20 @@ describe('Remisión en borrador (D5): la cocina cambia al confirmar', () => {
     expect(t.db().history).toEqual([]);
     expect(t.kitchenFire.emitTicketUpdatedEvent).not.toHaveBeenCalled();
     expect(t.db().state).toBe('processing');
+  });
+
+  it('eliminar el borrador pone la orden al día: puede que ya no falte nada', async () => {
+    const removed = { id: 3, order_id: ORDER_ID, store_id: STORE_ID };
+    const flow = { shipOrderSentInFull: jest.fn() };
+    const controller = new DispatchNotesController(
+      { remove: jest.fn(async () => removed) } as never,
+      flow as never,
+      {} as never,
+      {} as never,
+      { deleted: jest.fn() } as never,
+    );
+    await controller.remove(3);
+    expect(flow.shipOrderSentInFull).toHaveBeenCalledWith(removed);
   });
 
   it('anular el borrador no deja nada que devolver', async () => {

@@ -1,4 +1,4 @@
-import { linesFreedByVoid } from '../helpers/partially-dispatched-lines.helper';
+import { linesFreedByVoid, unitsNeverOut } from '../helpers/partially-dispatched-lines.helper';
 import { OrderStockCommitService } from './order-stock-commit.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { StockLevelManager } from './stock-level-manager.service';
@@ -1702,7 +1702,7 @@ describe('línea repartida en varias remisiones', () => {
       const item = order.order_items[0];
       item.refunded_qty = Number(item.refunded_qty ?? 0) + units;
     };
-    return { deliver, finish, voidNote, refund, note, notes, out, stock, exits, exitOf, order };
+    return { tx, deliver, finish, voidNote, refund, note, notes, out, stock, exits, exitOf, order };
   };
 
   it('6 y luego 4: salen 10 con su costo, y repetir la entrega no descuenta más', async () => {
@@ -1917,6 +1917,50 @@ describe('línea repartida en varias remisiones', () => {
     await t.voidNote(first);
     await t.finish();
     expect(t.out(SODA)).toEqual([4, 6, 4]);
+  });
+
+  describe('unidades que nunca salieron, al reembolsar o cancelar', () => {
+    const neverOut = async (t: ReturnType<typeof setup>, returning: number) =>
+      (
+        await unitsNeverOut(t.tx, {
+          order_id: 1,
+          lines: [{ id: 10, quantity: t.order.order_items[0].quantity, returning }],
+        })
+      ).get(10) ?? 0;
+
+    it('de 10 salieron 6: primero se toman las 4 que siguen en la tienda', async () => {
+      const t = setup();
+      await t.deliver(t.note(1, 10, 6));
+      expect(await neverOut(t, 3)).toBe(3);
+      expect(await neverOut(t, 7)).toBe(4);
+      t.refund(3);
+      expect(await neverOut(t, 3)).toBe(1);
+    });
+
+    it('salió todo, con remisiones o al cerrar la orden: todo vuelve', async () => {
+      const t = setup();
+      await t.deliver(t.note(1, 10, 6));
+      await t.finish();
+      expect(await neverOut(t, 10)).toBe(0);
+    });
+
+    it('cerrada y con la remisión de 4 anulada: vuelven las 6 del cierre y las 4 no', async () => {
+      const t = setup();
+      const first = t.note(1, 10, 4);
+      await t.deliver(first);
+      await t.finish();
+      await t.voidNote(first);
+      expect(await neverOut(t, 6)).toBe(0);
+      expect(await neverOut(t, 10)).toBe(4);
+      t.refund(6);
+      expect(await neverOut(t, 4)).toBe(4);
+    });
+
+    it('una línea sin remisiones no se toca', async () => {
+      const t = setup();
+      await t.finish();
+      expect(await neverOut(t, 10)).toBe(0);
+    });
   });
 
   it('anular dos veces tras cerrar: la siguiente entrega descuenta la línea completa', async () => {

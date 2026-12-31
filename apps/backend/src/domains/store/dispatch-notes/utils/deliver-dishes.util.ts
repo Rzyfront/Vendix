@@ -25,6 +25,8 @@ export interface DeliverDishesInput {
   units: ReadonlyMap<number, number>;
   isRestaurant: boolean;
   policy: DeliverDishesPolicy;
+  /** Confirma un borrador: sus líneas ya están escritas y no cambian con la orden. */
+  from_draft?: boolean;
 }
 
 /**
@@ -82,7 +84,9 @@ export async function deliverDishesInTx(
   if (cancelled) {
     throw new VendixHttpException(
       ErrorCodes.DSP_ORDER_CONCURRENT_001,
-      `Acaban de cancelar «${cancelled.product_name}». Actualiza la orden y vuelve a despachar.`,
+      input.from_draft
+        ? `«${cancelled.product_name}» se canceló en la orden. Edita el borrador o anúlalo.`
+        : `Acaban de cancelar «${cancelled.product_name}». Actualiza la orden y vuelve a despachar.`,
     );
   }
   const blocker = kitchenDispatchBlocker(lines, {
@@ -251,6 +255,7 @@ export async function deliverOrderNoteDishesInTx(
       units,
       isRestaurant: storeIsRestaurant(store?.industries),
       policy: await loadDeliverDishesPolicy(tx, store_id),
+      from_draft: scope.note_ids.length > 0,
     },
     history,
   );

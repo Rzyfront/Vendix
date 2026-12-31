@@ -1632,6 +1632,8 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
         { id: 1, product_id: 72, product_variant_id: null, quantity: 2, stock_units_consumed: 100 },
       ]),
     };
+    const reconcileOrderFromDispatch = jest.fn();
+    Object.assign(listener, { orderFlowService: { reconcileOrderFromDispatch } });
 
     await listener.handleVoided({
       dispatch_note_id: note.id,
@@ -1646,6 +1648,8 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
       (c: any[]) => [c[0].product_id, c[0].quantity_change, c[0].movement_type],
     );
     expect(reversed).toEqual([[72, -2, 'stock_out']]);
+    // Solo al anular puede volver la orden a preparación.
+    expect(reconcileOrderFromDispatch).toHaveBeenCalledWith(7777, note.store_id, { note_voided: true });
   });
 
   /** QUI-1419 — el asiento lleva el día del hecho aunque se contabilice después. */

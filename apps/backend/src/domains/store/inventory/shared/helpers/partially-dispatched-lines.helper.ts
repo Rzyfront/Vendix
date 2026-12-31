@@ -32,7 +32,16 @@ export interface PartlyOut {
  */
 export async function partiallyDispatchedLines(
   db: any,
-  p: { order_id: number; line_ids: number[]; note_id?: number; voided_note_id?: number },
+  p: {
+    order_id: number;
+    line_ids: number[];
+    note_id?: number;
+    voided_note_id?: number;
+    /** El reembolso en curso, ya guardado: sus unidades todavía cuentan como de la línea. */
+    refund?: { id: number; units: ReadonlyMap<number, number> };
+    /** Se llena con lo que sigue afuera por una salida que no es de remisión. */
+    other_out?: Map<number, number>;
+  },
 ): Promise<Map<number, PartlyOut>> {
   if (p.line_ids.length === 0) return new Map();
   const notes: NoteUnits[] = await db.dispatch_notes.findMany({
@@ -81,7 +90,7 @@ export async function partiallyDispatchedLines(
       (note.id === p.voided_note_id || (note.status === 'voided' && note.delivered_at != null)),
   );
   const undone_ids = new Set(undone.map((note) => note.id));
-  const refunded = await refundedAfterExit(db, sold);
+  const refunded = await refundedAfterExit(db, sold, p.refund?.id);
   const partial = new Map<number, PartlyOut>();
   /** Con una salida que no es de remisión: solo está a medias si no suma la línea. */
   const with_other_exit: number[] = [];
@@ -99,6 +108,7 @@ export async function partiallyDispatchedLines(
       const other = Math.max(0, left - (refunded.get(line_id) ?? 0));
       out += other;
       sent += other;
+      p.other_out?.set(line_id, other);
       with_other_exit.push(line_id);
     }
     // Una salida de otra remisión (antigua, sin vínculo) no dice cuánto llevó: se
@@ -117,11 +127,75 @@ export async function partiallyDispatchedLines(
         select: { id: true, quantity: true, refunded_qty: true },
       });
     for (const line of lines) {
-      const kept = Number(line.quantity) - Number(line.refunded_qty ?? 0);
+      const kept =
+        Number(line.quantity) -
+        Number(line.refunded_qty ?? 0) +
+        (p.refund?.units.get(line.id) ?? 0);
       if (partial.get(line.id)!.out >= kept) partial.delete(line.id);
     }
   }
   return partial;
+}
+
+/**
+ * De las unidades que se reembolsan o cancelan ahora (`returning`), cuántas nunca
+ * salieron de la tienda: no se reingresan, solo se suelta su apartado. Solo trae las
+ * líneas que las tienen. La orden ya viene bloqueada.
+ *
+ * Primero vuelve lo que salió por fuera de una remisión, la misma cuenta de
+ * `partiallyDispatchedLines`; luego lo que falta por remitir, que es lo que un
+ * reembolso le quita a lo pendiente; y al final lo que llevó una remisión.
+ */
+export async function unitsNeverOut(
+  db: any,
+  p: {
+    order_id: number;
+    lines: ReadonlyArray<{ id: number; quantity: unknown; returning: number }>;
+    /** Reembolso en curso, con lo que pide de cada línea. */
+    refund?: { id: number; units: ReadonlyMap<number, number> };
+  },
+): Promise<Map<number, number>> {
+  const result = new Map<number, number>();
+  const lines = p.lines.filter((line) => line.returning > 0);
+  if (lines.length === 0) return result;
+  const other_out = new Map<number, number>();
+  const partial = await partiallyDispatchedLines(db, {
+    order_id: p.order_id,
+    line_ids: lines.map((line) => line.id),
+    refund: p.refund,
+    other_out,
+  });
+  if (partial.size === 0) return result;
+  const rows: Array<{
+    order_item_id: number;
+    quantity: number;
+    route_returned_quantity: number | null;
+  }> = await db.refund_items.findMany({
+    where: {
+      order_item_id: { in: [...partial.keys()] },
+      refunds: { state: { in: [...REFUND_LEDGER_STATES] } },
+      ...(p.refund ? { refund_id: { not: p.refund.id } } : {}),
+    },
+    select: { order_item_id: true, quantity: true, route_returned_quantity: true },
+  });
+  for (const line of lines) {
+    const out = partial.get(line.id)?.out;
+    if (out === undefined) continue;
+    // Lo que volvió con la ruta salió con su remisión: ya está en `out`.
+    const refunded = rows
+      .filter((row) => row.order_item_id === line.id)
+      .reduce(
+        (sum, row) => sum + Number(row.quantity) - Number(row.route_returned_quantity ?? 0),
+        0,
+      );
+    const waiting = Math.max(0, Number(line.quantity) - out - refunded);
+    const units = Math.min(
+      waiting,
+      Math.max(0, line.returning - (other_out.get(line.id) ?? 0)),
+    );
+    if (units > 0) result.set(line.id, units);
+  }
+  return result;
 }
 
 /**
@@ -169,6 +243,7 @@ const noteOf = (exit: LineExit) => dispatchOfNote(exit.notes ?? '');
 async function refundedAfterExit(
   db: any,
   exits: ReadonlyArray<LineExit>,
+  current_refund_id?: number,
 ): Promise<Map<number, number>> {
   const since = new Map<number, number>();
   for (const exit of exits) {
@@ -183,6 +258,7 @@ async function refundedAfterExit(
       where: {
         order_item_id: { in: [...since.keys()] },
         refunds: { state: { in: [...REFUND_LEDGER_STATES] } },
+        ...(current_refund_id != null ? { refund_id: { not: current_refund_id } } : {}),
       },
       select: { order_item_id: true, quantity: true, created_at: true },
     });

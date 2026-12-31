@@ -120,6 +120,7 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
         }),
       },
       // Con qué costo salió la línea.
+      dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
       inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
       inventory_cost_layers: { create: jest.fn().mockResolvedValue({}) },
       $executeRaw: jest.fn().mockResolvedValue(1),
@@ -502,6 +503,25 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
             quantity_cancelled: 1, quantity_after: 2, total_price_cancelled: 10000,
           }),
         }),
+      );
+    });
+
+    it('de 3 salió 1 en una remisión: cancelar 2 suelta su apartado y no suma existencias', async () => {
+      const ctx = build({ line: 30000, quantity: 3 });
+      ctx.tx.dispatch_notes.findMany.mockResolvedValue([
+        {
+          id: 31, status: 'delivered', delivered_at: new Date(),
+          dispatch_note_items: [{ sales_order_item_id: ITEM, dispatched_quantity: 1 }],
+        },
+      ]);
+      ctx.tx.inventory_transactions.findMany.mockResolvedValue([
+        { id: 1, order_item_id: ITEM, product_id: 11, quantity_change: -1, notes: 'Despacho remisión #31', transaction_date: new Date() },
+      ]);
+      ctx.tx.refund_items = { findMany: jest.fn().mockResolvedValue([]) };
+      await ctx.cancel({ quantity: 2, expectedQuantity: 3 });
+      expect(ctx.stock.updateStock).not.toHaveBeenCalled();
+      expect(ctx.stock.releaseReservationQuantity).toHaveBeenCalledWith(
+        'order', ORDER, 11, undefined, 2, 'cancelled', expect.anything(),
       );
     });
 

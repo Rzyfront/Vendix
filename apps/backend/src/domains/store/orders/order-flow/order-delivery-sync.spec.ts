@@ -314,7 +314,7 @@ describe('OrderFlowService.syncOrderDeliveryAfterItemChange — escritura + SSE'
         id: ORDER_ID, store_id: STORE_ID, state, delivery_type: 'home_delivery',
         _count: { dispatch_notes },
       });
-    // Sin remisiones vigentes (o ya enviada) no se toca, ni cuesta otra consulta.
+    // Sin remisiones vigentes (o ya entregada) no se toca, ni cuesta otra consulta.
     prismaMock.orders.findFirst.mockClear();
     withNotes(0);
     await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'advance');
@@ -333,14 +333,21 @@ describe('OrderFlowService.syncOrderDeliveryAfterItemChange — escritura + SSE'
                   some: { status: { notIn: ['released', 'rejected'] }, route: { status: 'draft' } },
                 },
               },
+              // Rechazada o liberada de su planilla: volvió a la tienda.
+              { dispatch_route_stops: { some: {}, none: { status: { notIn: ['released', 'rejected'] } } } },
             ],
           },
         },
       ],
     });
-    withNotes(1, 'shipped');
+    withNotes(1, 'delivered');
     await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'advance');
     expect(reconcile).not.toHaveBeenCalled();
+    // Enviada con unidades por remitir que ahora se cancelaron: ya puede avanzar.
+    withNotes(1, 'shipped');
+    await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'advance');
+    expect(reconcile).toHaveBeenCalledWith(ORDER_ID, STORE_ID);
+    reconcile.mockClear();
 
     withNotes(1);
     await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'advance');
