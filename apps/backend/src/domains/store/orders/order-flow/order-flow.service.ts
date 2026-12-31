@@ -761,6 +761,12 @@ export interface KitchenBridgeResult {
   previousState: order_state_enum | null;
 }
 
+/** Una orden con algo despachado que todavía puede ponerse al día. */
+const AWAITING_DISPATCH_STATES: order_state_enum[] = ['processing', 'pending_payment'];
+const SENT_NOTE_WHERE: Prisma.dispatch_notesWhereInput = {
+  status: { in: ['confirmed', 'delivered', 'invoiced'] },
+};
+
 /**
  * Monotonic reconciliation ladder for `reconcileOrderFromDispatch`.
  *
@@ -7700,6 +7706,9 @@ export class OrderFlowService {
         state: true,
         delivery_type: true,
         order_number: true,
+        store_id: true,
+        // En la misma consulta: dice si hay despachos con los que ponerse al día.
+        _count: { select: { dispatch_notes: { where: SENT_NOTE_WHERE } } },
       },
     });
     if (!order) {
@@ -7790,10 +7799,19 @@ export class OrderFlowService {
     autoDelivery?: AutoDeliveryTrigger,
   ): Promise<void> {
     try {
-      await (autoDelivery
+      const { order, transitioned } = await (autoDelivery
         ? this.syncOrderDeliveryFromItems(orderId, direction, {}, autoDelivery)
         : this.syncOrderDeliveryFromItems(orderId, direction));
-      if (direction === 'advance') await this.reconcileIfNothingLeftToDispatch(orderId);
+      // Misma regla que `reconcileIfNothingLeftToDispatch`, con lo ya leído: la
+      // mayoría de las ventas no lleva remisión y no paga otra consulta.
+      if (
+        direction === 'advance' &&
+        !transitioned &&
+        AWAITING_DISPATCH_STATES.includes(order?.state) &&
+        order._count?.dispatch_notes > 0
+      ) {
+        await this.reconcileOrderFromDispatch(orderId, order.store_id);
+      }
     } catch (error) {
       this.logger.warn(
         `Delivery sync (${direction}) failed for order #${orderId}: ${(error as Error).message}`,
@@ -7811,8 +7829,8 @@ export class OrderFlowService {
       const order = await this.prisma.orders.findFirst({
         where: {
           id: orderId,
-          state: { in: ['processing', 'pending_payment'] },
-          dispatch_notes: { some: { status: { in: ['confirmed', 'delivered', 'invoiced'] } } },
+          state: { in: AWAITING_DISPATCH_STATES },
+          dispatch_notes: { some: SENT_NOTE_WHERE },
         },
         select: { store_id: true },
       });

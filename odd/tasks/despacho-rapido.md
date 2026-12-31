@@ -89,3 +89,4 @@ Gate: toca inventario y cobro, así que la revisión debe dar ≥90 sin BLOCKER 
 - **Revisión 2, tiquete:** «Enviar a despacho» y «Enviar» sin remisión imprimen con «Al despachar» y «Ambos». Salir de la pantalla no corta la impresión. Una remisión no usa el respaldo local, porque diría las cantidades de toda la orden: si falla, se ofrece «Reimprimir».
 - **Revisión 2, permisos:** el detalle y el POS solo ofrecen los métodos que la persona puede usar, también el predeterminado.
 - **Revisión 2, lote de mensajero:** una orden frenada por la cocina se aparta con su motivo y las demás salen en la ruta.
+- **Revisión 2, consultas:** poner la orden al día no añade consultas al cancelar o entregar un producto: las remisiones se cuentan en la lectura de la orden que ya se hacía. El tope de QUI-1396 no cambia.

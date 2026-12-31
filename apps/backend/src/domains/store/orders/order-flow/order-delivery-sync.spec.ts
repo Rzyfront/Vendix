@@ -309,18 +309,24 @@ describe('OrderFlowService.syncOrderDeliveryAfterItemChange — escritura + SSE'
     const reconcile = jest
       .spyOn(service, 'reconcileOrderFromDispatch')
       .mockResolvedValue(undefined);
+    const withNotes = (dispatch_notes: number, state = 'processing') =>
+      prismaMock.orders.findFirst.mockResolvedValue({
+        id: ORDER_ID, store_id: STORE_ID, state, delivery_type: 'home_delivery',
+        _count: { dispatch_notes },
+      });
+    // Sin remisiones vigentes (o ya enviada) no se toca, ni cuesta otra consulta.
+    prismaMock.orders.findFirst.mockClear();
+    withNotes(0);
     await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'advance');
-    // Sin remisiones vigentes (o ya enviada) no se toca.
+    expect(prismaMock.orders.findFirst).toHaveBeenCalledTimes(1);
+    expect(prismaMock.orders.findFirst.mock.calls[0][0].select._count).toEqual({
+      select: { dispatch_notes: { where: { status: { in: ['confirmed', 'delivered', 'invoiced'] } } } },
+    });
+    withNotes(1, 'shipped');
+    await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'advance');
     expect(reconcile).not.toHaveBeenCalled();
-    expect(prismaMock.orders.findFirst.mock.calls.at(-1)[0].where).toEqual({
-      id: ORDER_ID,
-      state: { in: ['processing', 'pending_payment'] },
-      dispatch_notes: { some: { status: { in: ['confirmed', 'delivered', 'invoiced'] } } },
-    });
 
-    prismaMock.orders.findFirst.mockResolvedValue({
-      id: ORDER_ID, store_id: STORE_ID, state: 'processing', delivery_type: 'home_delivery',
-    });
+    withNotes(1);
     await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'advance');
     expect(reconcile).toHaveBeenCalledWith(ORDER_ID, STORE_ID);
     reconcile.mockClear();
