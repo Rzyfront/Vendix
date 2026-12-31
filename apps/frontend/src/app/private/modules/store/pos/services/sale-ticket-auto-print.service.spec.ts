@@ -142,6 +142,16 @@ describe('SaleTicketAutoPrintService', () => {
       expect(resolveAndPrint).toHaveBeenCalledTimes(1);
     });
 
+    it('una aprobación pasados 5 minutos también imprime', async () => {
+      online('pending');
+      service.trackPending(7, 8);
+      for (let i = 0; i < 36; i++) await tick(10_000);
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+      online('succeeded', '0');
+      await tick(10_000);
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+    });
+
     it('un aviso en vivo lo adelanta; rechazado no imprime y deja de mirar', async () => {
       online('succeeded', '0');
       await service.checkPending(7);
@@ -219,8 +229,8 @@ describe('SaleTicketAutoPrintService', () => {
     it('si nunca queda pagada deja de leer y no imprime', async () => {
       load(unpaid);
       await charge({ awaitPayment: true });
-      for (const ms of [1000, 2000, 4000, 60_000]) await tick(ms);
-      expect(getOrderById).toHaveBeenCalledTimes(4);
+      for (const ms of [1000, 2000, 4000, 8000, 15_000, 30_000, 60_000]) await tick(ms);
+      expect(getOrderById).toHaveBeenCalledTimes(7);
       expect(resolveAndPrint).not.toHaveBeenCalled();
     });
   });

@@ -16,9 +16,9 @@ import { TablesService } from './tables.service';
 const collectedPayments = (account: SplitFinancialAccount): SplitAccountPayment[] =>
   account.payments.filter((p) => ['succeeded', 'captured'].includes(p.state));
 
-/** Sondeo de un pago en línea si el panel que lo inició se cierra: cada 10 s, 5 minutos. */
+/** Sondeo de un pago en línea si el panel que lo inició se cierra: cada 10 s, 15 minutos. */
 const PENDING_POLL_MS = 10_000;
-const PENDING_POLL_TRIES = 30;
+const PENDING_POLL_TRIES = 90;
 
 /**
  * El ticket de UNA cuenta de una división. Vive en la raíz para imprimir aunque

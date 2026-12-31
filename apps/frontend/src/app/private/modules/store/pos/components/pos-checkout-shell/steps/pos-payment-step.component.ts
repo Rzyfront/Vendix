@@ -1896,6 +1896,11 @@ export class PosPaymentStepComponent implements OnInit {
     const dbId = response?.payment?.id ?? response?.data?.payment?.id ?? null;
     this.wompiPaymentDbId = typeof dbId === 'number' ? dbId : null;
 
+    // Si se cierra la ventana o se agota la espera, el ticket sale al aprobarse.
+    if (this.wompiOrderId && this.wompiPaymentDbId && nextAction.type !== 'none') {
+      this.saleTicket.trackPending(this.wompiOrderId, this.wompiPaymentDbId);
+    }
+
     switch (nextAction.type) {
       case 'redirect':
         if (nextAction.url) {

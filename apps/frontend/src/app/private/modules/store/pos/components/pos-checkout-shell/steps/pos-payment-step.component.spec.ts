@@ -692,9 +692,10 @@ describe('PosPaymentStepComponent — forma de pago del encabezado (QUI-1224)', 
 describe('PosPaymentStepComponent — ticket al confirmar Wompi', () => {
   it('pide el ticket una vez, con la orden, solo al confirmarse el pago', () => {
     const afterCharge = jasmine.createSpy('afterCharge');
+    const trackPending = jasmine.createSpy('trackPending');
     const emit = jasmine.createSpy('completed');
     const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
-      saleTicket: { afterCharge },
+      saleTicket: { afterCharge, trackPending },
       paymentCompleted: { emit },
       wompiAwaitingPayment: signal(false),
       wompiAwaitingMessage: signal(''),
@@ -708,6 +709,8 @@ describe('PosPaymentStepComponent — ticket al confirmar Wompi', () => {
 
     step.handleWompiNextAction({ order: { id: 55 }, payment: { id: 9 }, nextAction: { type: 'await' } });
     expect(afterCharge).not.toHaveBeenCalled();
+    // Aunque se cierre la ventana, el pago queda en seguimiento.
+    expect(trackPending).toHaveBeenCalledOnceWith(55, 9);
 
     step.onWompiPaymentConfirmed({ transactionId: 'tx' });
     expect(afterCharge).toHaveBeenCalledOnceWith(55);

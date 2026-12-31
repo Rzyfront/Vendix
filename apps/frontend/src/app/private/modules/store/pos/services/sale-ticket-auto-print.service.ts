@@ -37,11 +37,11 @@ export interface AfterChargeOptions {
 }
 
 /** Pausas entre lecturas mientras el servidor termina de registrar el pago. */
-const AWAIT_PAYMENT_DELAYS_MS: readonly number[] = [1000, 2000, 4000];
+const AWAIT_PAYMENT_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 8000, 15000, 30000];
 
-/** Pago en línea por confirmar: se relee la orden cada 10 s durante 5 minutos. */
+/** Pago en línea por confirmar: se relee la orden cada 10 s durante 15 minutos. */
 const PENDING_POLL_MS = 10_000;
-const PENDING_POLL_TRIES = 30;
+const PENDING_POLL_TRIES = 90;
 
 /** Una impresión que no termina no detiene a las siguientes más de esto. */
 const PRINT_QUEUE_TIMEOUT_MS = 30_000;
