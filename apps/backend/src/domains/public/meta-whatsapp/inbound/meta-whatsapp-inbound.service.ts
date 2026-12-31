@@ -826,7 +826,9 @@ export class MetaWhatsappInboundService {
 
     // Before the message, like the rest: a retry starts over.
     if (!inbound) {
-      await this.markReadUntil(this.prisma, stored.conversation_id, sentAt);
+      await this.prisma.$transaction((tx: Prisma.TransactionClient) =>
+        this.markReadUntil(tx, stored.conversation_id, sentAt),
+      );
     }
 
     const original = this.extractBody(message);
