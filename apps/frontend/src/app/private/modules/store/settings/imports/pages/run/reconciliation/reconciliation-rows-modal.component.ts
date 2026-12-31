@@ -76,6 +76,9 @@ const PAGE_LIMIT = 20;
         } @else if (rows().length === 0) {
           <p class="text-sm text-text-secondary">{{ copy.rowsEmpty }}</p>
         }
+        @if (isLate()) {
+          <p class="text-sm text-text-secondary" data-testid="late">{{ copy.fixLate }}</p>
+        }
         @if (problem()) {
           <p class="text-sm text-error" role="alert">{{ problem() }}</p>
         }
@@ -101,7 +104,9 @@ export class ReconciliationRowsModalComponent {
   /** The totals with rows left out. */
   readonly lines = input.required<readonly ReconciliationLine[]>();
   readonly selected = input.required<string>();
-  readonly canFix = input(false);
+  readonly canEdit = input(false);
+  /** Imports whose rows can still be corrected. */
+  readonly canFix = input<readonly string[]>([]);
   readonly closed = output<void>();
 
   readonly copy = IMPORT_RECONCILIATION_COPY;
@@ -118,12 +123,14 @@ export class ReconciliationRowsModalComponent {
 
   /** Imports with a row that failed: the only ones that can be corrected and loaded again. */
   readonly fixable = computed(() => {
-    if (!this.canFix()) return [];
     const found = new Map(
-      this.rows().filter((row) => row.outcome === 'error').map((row) => [row.import_public_id, row.import_number]),
+      this.rows().filter((row) => row.outcome === 'error' && this.canFix().includes(row.import_public_id)).map((row) => [row.import_public_id, row.import_number]),
     );
     return [...found].map(([public_id, number]) => ({ public_id, number }));
   });
+
+  /** A row that failed in an import that nobody can correct any more. */
+  readonly isLate = computed(() => this.canEdit() && this.rows().some((row) => row.outcome === 'error' && !this.canFix().includes(row.import_public_id)));
 
   constructor() {
     effect((onCleanup) => {

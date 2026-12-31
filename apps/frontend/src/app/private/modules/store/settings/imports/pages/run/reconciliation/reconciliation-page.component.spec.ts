@@ -86,6 +86,7 @@ const report = (over: Partial<ReconciliationReport> = {}): ReconciliationReport 
       file_names: ['cartera.xlsx'],
       received: 3,
       outcomes: { created: 2, error: 1 },
+      can_fix: true,
       tables: [{ label: 'Cartera por cobrar', file_name: 'cartera.xlsx', locator: 'Hoja 1', received: 3, outcomes: { created: 2, error: 1 } }],
     },
   ],
@@ -235,7 +236,7 @@ describe('Cuadre contra el sistema anterior (u6-13, §18.2, S26b)', () => {
     modal.write('1,1234567');
     modal.save();
     await paint();
-    expect(text(dialog())).toContain('máximo seis decimales');
+    expect(text(dialog())).toContain('máximo 9 cifras enteras y seis decimales');
     modal.write('12,375');
     modal.save();
     const request = http.expectOne(`${BASE}/source-totals`);
@@ -304,6 +305,17 @@ describe('Cuadre contra el sistema anterior (u6-13, §18.2, S26b)', () => {
     http.expectOne((req) => req.url === `${BASE}/rows`).flush({ data: [missingRow()], meta: { total: 1 } });
     await paint();
     expect(dialog().querySelector('[data-testid="fix"]')).toBeNull();
+  });
+
+  it('pasados los siete días no ofrece corregir en la importación y dice cómo hacerlo', async () => {
+    const [only] = report().imports;
+    await open(report({ imports: [{ ...only, can_fix: false }] }));
+    button('Ver la que falta').click();
+    await paint();
+    http.expectOne((req) => req.url === `${BASE}/rows`).flush({ data: [missingRow()], meta: { total: 1 } });
+    await paint();
+    expect(dialog().querySelector('[data-testid="fix"]')).toBeNull();
+    expect(text(byId('late'))).toContain('Corrígelas en tu archivo, súbelo de nuevo');
   });
 
   it('no ofrece resolver lo que no se puede corregir, ni dice que el negocio ya está si no cargó nada', async () => {

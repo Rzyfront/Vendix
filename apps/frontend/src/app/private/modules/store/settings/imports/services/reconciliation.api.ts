@@ -34,6 +34,8 @@ export interface ReconciliationImport {
   number: number;
   file_names: string[];
   received: number;
+  /** Its rows that failed can still be corrected: the preview is purged seven days later. */
+  can_fix: boolean;
   outcomes: Partial<Record<ImportRowOutcome, number>>;
   tables: {
     label: string;

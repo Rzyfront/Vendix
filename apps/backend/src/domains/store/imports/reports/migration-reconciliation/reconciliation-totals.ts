@@ -30,6 +30,8 @@ const TOTAL_OF: Partial<Record<ImportTargetKey, Readonly<Record<string, string>>
 
 /** Vendix loads no column with the value of the stock: its header says it. */
 const STOCK_VALUE_HEADERS = ['valor total', 'valor inventario', 'valor del inventario', 'costo total', 'total costo'];
+/** These say cost: the other ones give way to them. */
+const COST_HEADERS = ['costo total', 'total costo'];
 /** In a list with sale prices it may be what the stock sells for, not what it cost. */
 const AMBIGUOUS_VALUE = 'valor total';
 export const STOCK_TARGETS: readonly ImportTargetKey[] = ['products', 'inventory_adjustments', 'org_inventory_adjustments', 'inventory_batches'];
@@ -60,6 +62,7 @@ export function printedLines(
   // A plan that takes several rows repeats its figures: their total counts them more than once.
   if (!values || !fields || (target === 'layaway_opening' && plans_repeat) || (target === 'opening_balances' && hasBalances(column_map))) return {};
   const printed: Record<string, string> = {};
+  const stockValues: { amount: string; cost: boolean }[] = [];
   const priced = columnsOf(column_map).some(({ field }) => field === 'base_price');
   for (const { column_index, header, field } of columnsOf(column_map)) {
     // Read as its rows: with the decimals the person said after the analysis.
@@ -72,6 +75,10 @@ export function printedLines(
     const line = typeof field === 'string' ? fields[field] : STOCK_TARGETS.includes(target) && STOCK_VALUE_HEADERS.includes(plain(header)) && !(priced && plain(header) === AMBIGUOUS_VALUE) ? 'inventory_value' : undefined;
     if (!line) continue;
     const amount = line === 'inventory_units' ? new Prisma.Decimal(value).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP).toFixed() : new Prisma.Decimal(value).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toFixed();
+    if (line === 'inventory_value') {
+      stockValues.push({ amount, cost: COST_HEADERS.includes(plain(header)) });
+      continue;
+    }
     if (target !== 'journal_entries') {
       printed[line] = amount;
       continue;
@@ -81,6 +88,9 @@ export function printedLines(
     printed[`${line}:all`] = amount;
     if (years.length === 1) printed[years[0]] = amount;
   }
+  // Two columns that say it with different figures: nobody can tell which one is the cost.
+  const costs = stockValues.some(({ cost }) => cost) ? stockValues.filter(({ cost }) => cost) : stockValues;
+  if (new Set(costs.map(({ amount }) => amount)).size === 1) printed.inventory_value = costs[0].amount;
   return printed;
 }
 

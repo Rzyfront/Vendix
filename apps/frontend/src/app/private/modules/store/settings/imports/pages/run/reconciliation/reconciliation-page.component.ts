@@ -261,7 +261,8 @@ const IN_VENDIX: readonly ImportRowOutcome[] = ['created', 'updated', 'unchanged
           [publicId]="shown.public_id"
           [lines]="pending()"
           [selected]="key"
-          [canFix]="shown.can_edit"
+          [canEdit]="shown.can_edit"
+          [canFix]="fixable()"
           (closed)="rowsOf.set(null)"
         />
       }
@@ -316,12 +317,14 @@ export class ReconciliationPageComponent {
     return view?.public_id === this.publicId() ? view : null;
   });
   readonly readsArchive = computed(() => this.auth.isOwner() || this.auth.hasPermission(IMPORT_PERMISSIONS.archive_read));
+  /** Imports whose rows can be corrected. */
+  readonly fixable = computed(() => (this.report()?.can_edit ? this.report()!.imports.filter((run) => run.can_fix).map((run) => run.public_id) : []));
   readonly pending = computed(() => (this.report()?.lines ?? []).filter((line) => this.missing(line)));
   readonly solveText = computed(() => {
     const lines = this.pending();
     const one = lines.length === 1 && lines[0].missing_rows === 1;
-    // Only a row that failed can be corrected, and only by who made the import.
-    const solves = !!this.report()?.can_edit && lines.some((line) => line.reasons.some((reason) => reason.outcome === 'error'));
+    // Only a row that failed can be corrected, by who made the import and while its preview is there.
+    const solves = this.fixable().length > 0 && lines.some((line) => line.reasons.some((reason) => reason.outcome === 'error'));
     if (solves) return one ? this.copy.solveOne : this.copy.solveMany;
     return one ? this.copy.seeOne : this.copy.seeMany;
   });

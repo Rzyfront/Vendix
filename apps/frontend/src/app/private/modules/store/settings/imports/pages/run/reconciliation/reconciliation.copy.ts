@@ -35,7 +35,7 @@ export const IMPORT_RECONCILIATION_COPY = {
   totalHint: 'Escribe el total tal como sale en el reporte de tu sistema anterior, a la fecha en que sacaste el archivo.',
   totalLabel: 'Total del sistema anterior',
   totalInvalid: 'Escribe solo el número, con máximo dos decimales.',
-  unitsInvalid: 'Escribe solo el número, con máximo seis decimales.',
+  unitsInvalid: 'Escribe solo el número, con máximo 9 cifras enteras y seis decimales.',
   totalError: 'No pudimos guardar el total; intenta de nuevo',
   remove: 'Quitar',
   save: 'Guardar',
@@ -57,6 +57,8 @@ export const IMPORT_RECONCILIATION_COPY = {
   rowsMore: 'Ver más',
   fix: (number: number): string => `Corregir en la importación #${number}`,
   fixError: 'No pudimos abrir las filas para corregirlas; intenta de nuevo',
+  /** The preview is purged seven days after the load. */
+  fixLate: 'Algunas filas ya no se pueden corregir desde aquí. Corrígelas en tu archivo, súbelo de nuevo y agrega esa importación con «Sumar otras importaciones».',
   openImport: 'Abrir importación',
   close: 'Cerrar',
 

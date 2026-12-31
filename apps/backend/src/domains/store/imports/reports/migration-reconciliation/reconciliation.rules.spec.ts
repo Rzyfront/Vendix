@@ -253,6 +253,19 @@ describe('Informe de cuadre · reglas (u6-13)', () => {
       expect(together([file(counted('A', '5')), file(counted('A', '3', 'delta')), file(counted('A', '10', 'count'))], { inventory_units: written('10', [1, 2, 3]) })).toMatchObject({ status: 'match', vendix_text: '10' });
     });
 
+    it('una cuenta abierta por miles de terceros no compara cada fila con todas las demás', () => {
+      const n = 8_000;
+      const file = (run_id: number, more: Partial<RecordRow> = {}): RecordRow[] =>
+        Array.from({ length: n }, (_, i) => ({ id: `${run_id}-${i}`, run_id, file: `f${run_id}`, row_number: i + 1, record: { own: { k: ['130505'], p: `t${i}` }, said: { opening_debit: '10' } }, out: [], ...more }));
+      const from = Date.now();
+      const { chains, solved } = repeatedRecords([...file(1, { out: ['opening_debit'] }), ...file(2)], [1, 2]);
+      const ms = Date.now() - from;
+      expect(solved).toHaveLength(n);
+      expect(chains.filter((chain) => chain.said.length === 2)).toHaveLength(n);
+      // Compared one by one it took 14 s.
+      expect(ms).toBeLessThan(3_000);
+    });
+
     it('los mismos 3.420 clientes en dos archivos son 3.420, con uno o con dos totales escritos', () => {
       const all = (outcome?: string) => ({ target: 'customers' as const, vendix: '3420', rows: Array.from({ length: 3420 }, (_, n) => customer(n, outcome ? { out: outcome } : {})) });
       for (const declared of [written('3420', [1, 2]), [...written('3420', [1], '2026-12-30T00:00:00.000Z'), ...written('3420', [2])]]) {
@@ -351,7 +364,8 @@ describe('Informe de cuadre · reglas (u6-13)', () => {
       runs: [run(1, [table('receivables_opening', { receivables: { file: '100', unread: 0, vendix: '80' } }, { printed: { receivables: '130' } })])],
       missing: [{ line: 'receivables', outcome: 'existing', code: null, rows: 1, amount: '20' }],
     });
-    expect(line).toMatchObject({ difference_text: '−$50', headline: 'Falta 1 factura de $20: ya existe en la tienda' });
+    expect(line).toMatchObject({ difference_text: '−$50', headline: 'Ya estaba en la tienda 1 factura de $20 que esta carga no sumó' });
+    expect(line.notes).toContain('Si lo que ya estaba lo cargaste en otra importación, agrégala con «Sumar otras importaciones».');
     expect(line.notes.join(' ')).toContain('$30 de la diferencia');
   });
 
@@ -386,6 +400,14 @@ describe('Total que trae el archivo (u6-13)', () => {
     const columns = [{ column_index: 0, field: 'base_price' }, { column_index: 1, header: 'Valor total', field: null }, { column_index: 2, header: 'Costo total', field: null }];
     expect(of('products', columns, { 1: '900' })).toEqual({});
     expect(of('products', columns, { 1: '900', 2: '600' })).toEqual({ inventory_value: '600' });
+  });
+
+  it('con «Valor total» y «Costo total» vale el costo, en cualquier orden; si dos dicen cifras distintas, ninguna', () => {
+    const columns = (...headers: string[]) => headers.map((header, column_index) => ({ column_index, header, field: null }));
+    expect(of('products', columns('Costo total', 'Valor total'), { 0: '100', 1: '200' })).toEqual({ inventory_value: '100' });
+    expect(of('products', columns('Valor total', 'Costo total'), { 0: '200', 1: '100' })).toEqual({ inventory_value: '100' });
+    expect(of('products', columns('Valor total', 'Valor inventario'), { 0: '200', 1: '100' })).toEqual({});
+    expect(of('products', columns('Valor total', 'Valor inventario'), { 0: '200', 1: '200' })).toEqual({ inventory_value: '200' });
   });
 
   it('el total de unidades: sin decimales de más de Excel, y leído como su columna cuando «38,125» puede ser dos cosas', () => {

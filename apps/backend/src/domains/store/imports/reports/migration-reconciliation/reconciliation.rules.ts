@@ -83,10 +83,12 @@ const ROW_NAMES: Readonly<Record<ReconciliationBase, readonly [string, string]>>
 
 const count = (n: number): string => String(n).replace(/\B(?=(\d{3})+$)/g, '.');
 
+const ALREADY_THERE = 'Ya existe en la tienda.';
+
 export function missingReasonText(outcome: string, code: string | null): string {
   const text = importOutcomeReasonText(outcome as ImportRowOutcome, code);
   if (text) return text;
-  if (outcome === 'existing') return 'Ya existe en la tienda.';
+  if (outcome === 'existing') return ALREADY_THERE;
   return outcome === 'pending' ? 'La carga terminó antes de llegar a la fila.' : 'La fila no se cargó.';
 }
 
@@ -285,6 +287,7 @@ export function reconcile({ runs, missing, retried, declared, repeated = NO_REPE
       } else if (status === 'no_data') notes.push('El archivo no trae el total de tu sistema anterior. Escríbelo para compararlo.');
       if (written > 1 && !partial) notes.push('El total del sistema anterior es la suma de los que escribiste en cada importación.');
       if (status === 'review' && total === null && origin) notes.push('El archivo no trae un total: se compara con la suma de sus filas.');
+      if (!counts && reasons.some((reason) => reason.text === ALREADY_THERE)) notes.push('Si lo que ya estaba lo cargaste en otra importación, agrégala con «Sumar otras importaciones».');
       if (unread > 0) notes.push(unread === 1 ? '1 fila trae una cifra que no se pudo leer.' : `${count(unread)} filas traen una cifra que no se pudo leer.`);
       if (silent > 0) notes.push(`El archivo no trae el costo de ${count(silent)} ${silent === 1 ? 'fila' : 'filas'}.`);
       const unvalued = adds(linesOf(all), 'unvalued');
@@ -334,11 +337,15 @@ function surplusOf(base: ReconciliationBase, { unread, silent, several }: { unre
   return causes.length === 1 ? causes[0] : `${causes.slice(0, -1).join(', ')} o ${causes.at(-1)}`;
 }
 
+const areThere = (reasons: readonly ReconciliationReason[]): boolean => reasons.length > 0 && reasons.every(({ text }) => text === ALREADY_THERE);
+
 /** «Falta 1 factura de $50.000: el saldo no es válido». */
 function headlineOf(base: ReconciliationBase, reasons: readonly ReconciliationReason[], rows: number, amount: Decimal, text: (value: Decimal) => string, counts: boolean): string | null {
   if (rows === 0) return null;
   const [one, many] = ROW_NAMES[base];
   const worth = counts || amount.isZero() ? '' : base === 'inventory_units' ? ` (${text(amount)} unidades)` : rows === 1 ? ` de ${text(amount)}` : ` por ${text(amount)}`;
+  // In Vendix from before: it is this load that did not bring it.
+  if (areThere(reasons)) return `${rows === 1 ? `Ya estaba en la tienda 1 ${one}` : `Ya estaban en la tienda ${count(rows)} ${many}`}${worth} que esta carga no sumó`;
   const why = reasons.length === 1 ? `: ${reasons[0].text.charAt(0).toLowerCase()}${reasons[0].text.slice(1).replace(/\.$/, '')}` : '';
   return `${rows === 1 ? `Falta 1 ${one}` : `Faltan ${count(rows)} ${many}`}${worth}${why}`;
 }
