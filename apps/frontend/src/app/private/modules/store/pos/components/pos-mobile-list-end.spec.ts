@@ -9,7 +9,10 @@ import { Store } from '@ngrx/store';
 import { of, throwError } from 'rxjs';
 import { MenuFilterService } from '../../../../../core/services/menu-filter.service';
 import { DialogService, ToastService } from '../../../../../shared/components';
-import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
+import {
+  CurrencyFormatService,
+  CurrencyPipe,
+} from '../../../../../shared/pipes/currency';
 import { CategoriesService } from '../../products/services/categories.service';
 import { SerialNumbersService } from '../../serial-numbers/services/serial-numbers.service';
 import { PosApiService } from '../services/pos-api.service';
@@ -169,12 +172,17 @@ describe('POS en celular — final de la lista de productos (QUI-1534)', () => {
           stub(MenuFilterService, { industryAllowsModule: () => false }),
           stub(CurrencyFormatService, {
             format: (value: number) => `$${value}`,
+            loadCurrency: () => Promise.resolve(),
           }),
           stub(PosScaleService, { setReadingUnit: () => undefined }),
           stub(PosSaleUnitService, { configFor: () => PIECE_SALE_UNIT }),
           stub(SerialNumbersService),
           stub(PosProductOptionsService),
         ],
+      });
+      // Solo la lista y su botón: buscador, filtros y ventanas quedan inertes.
+      TestBed.overrideComponent(PosProductSelectionComponent, {
+        set: { imports: [CurrencyPipe] },
       });
       const fixture = TestBed.createComponent(PosProductSelectionComponent);
       await fixture.whenStable();
