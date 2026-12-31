@@ -42,9 +42,20 @@ export class ConsultationsService {
   complete(bookingId: number): Observable<any> {
     return this.http.patch<any>(`${this.apiUrl}/${bookingId}/complete`, {}).pipe(
       // Solo viene si el anticipo recibido en caja pagó la orden.
-      tap((response) => {
-        const orderId = response?.data?.deposit_order_id;
-        if (orderId) void this.injector.get(SaleTicketAutoPrintService).afterCharge(orderId);
+      tap({
+        next: (response) => {
+          const orderId = response?.data?.deposit_order_id;
+          if (orderId) void this.injector.get(SaleTicketAutoPrintService).afterCharge(orderId);
+        },
+        error: (error: unknown) =>
+          void this.injector.get(SaleTicketAutoPrintService).recoverCharge(
+            error,
+            () =>
+              this.http
+                .get<{ data?: { status?: string; order_id?: number | null } }>(`${this.apiUrl}/${bookingId}`)
+                .pipe(map(({ data }) => (data?.status === 'completed' ? { orderIds: [data.order_id] } : null))),
+            { deskDeposit: true },
+          ),
       }),
       finishInBackground(),
     );

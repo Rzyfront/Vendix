@@ -6,6 +6,7 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
 import { acknowledgementPrompt, PaymentActionsService } from './payment-actions.service';
 import { PaymentCenterService } from './payment-center.service';
+import { PaymentRequestsService } from '../../payment-requests/services/payment-requests.service';
 import { SaleTicketAutoPrintService } from '../../pos/services/sale-ticket-auto-print.service';
 
 describe('PaymentActionsService (QUI-1197)', () => {
@@ -16,6 +17,8 @@ describe('PaymentActionsService (QUI-1197)', () => {
   const item = { ref: 'order_payment:10', amount: 50000, source_type: 'order_payment' as const };
   const origin = { type: 'order', id: 7, number: 'ORD-7', order_id: 7, payment_request_id: null, layaway_plan_id: null, reservation_id: null };
   let afterCharge: jasmine.Spy;
+  let recoverCharge: jasmine.Spy;
+  let recoverTicket: jasmine.Spy;
 
   const untrusted = () =>
     throwError(
@@ -31,10 +34,13 @@ describe('PaymentActionsService (QUI-1197)', () => {
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm', 'prompt']);
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning', 'info']);
     afterCharge = jasmine.createSpy('afterCharge').and.resolveTo();
+    recoverCharge = jasmine.createSpy('recoverCharge').and.resolveTo();
+    recoverTicket = jasmine.createSpy('recoverTicket');
     TestBed.configureTestingModule({
       providers: [
         PaymentActionsService,
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge, recoverCharge } },
+        { provide: PaymentRequestsService, useValue: { recoverTicket } },
         { provide: PaymentCenterService, useValue: api },
         { provide: DialogService, useValue: dialog },
         { provide: ToastService, useValue: toast },
@@ -74,6 +80,27 @@ describe('PaymentActionsService (QUI-1197)', () => {
     // Otro equipo la cobró después de cargar la lista: el servidor responde sin orden.
     await service.validate({ ...item, origin, collected: false });
     expect(afterCharge).not.toHaveBeenCalled();
+  });
+
+  it('si se pierde la respuesta al verificar o enlazar, revisa la orden o la reserva cobrada', async () => {
+    const lost = new HttpErrorResponse({ status: 504 });
+    dialog.confirm.and.resolveTo(true);
+    api.validate.and.returnValue(throwError(() => lost));
+    api.linkNotice.and.returnValue(throwError(() => lost));
+    await service.validate({ ...item, origin });
+    await service.linkNotice({ id: 4, amount: 50000 } as never, { ...item, origin });
+    expect(recoverCharge.calls.allArgs()).toEqual([
+      [lost, 7, { paymentId: 10 }],
+      [lost, 7, { paymentId: 10 }],
+    ]);
+
+    await service.validate({ ...item, ref: 'payment_request:3' });
+    expect(recoverTicket).toHaveBeenCalledOnceWith(3, lost);
+
+    // Lo ya cobrado sacó su ticket al venderse.
+    recoverCharge.calls.reset();
+    await service.validate({ ...item, origin, collected: true });
+    expect(recoverCharge).not.toHaveBeenCalled();
   });
 
   it('un «cobro para reservar» pide el ticket de la orden que devuelve el servidor', async () => {

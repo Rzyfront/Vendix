@@ -28,7 +28,7 @@ import {
   CreateRescheduleRequestDto,
   DecideRescheduleRequestDto,
 } from '../interfaces/reservation.interface';
-import { SaleTicketAutoPrintService } from '../../pos/services/sale-ticket-auto-print.service';
+import { type LostCharge, SaleTicketAutoPrintService } from '../../pos/services/sale-ticket-auto-print.service';
 import { AvailableProviderUser, BulkProviderServicesResult, FreeProvidersAtTime, ProviderConflictsAtTime, RescheduleRequest } from '../interfaces/reservation.interface';
 
 // Re-export so consumers (reschedule-requests-page, reschedule-requests-panel)
@@ -345,9 +345,27 @@ export class ReservationsService {
       .post<any>(`${this.apiUrl}/${id}/prepay-payment`, body)
       .pipe(
         map((response) => response.data || response),
-        tap((result) => this.printPrepaidOrderTicket(id, result?.order_id, result?.invoice)),
+        tap({
+          next: (result) => this.printPrepaidOrderTicket(id, result?.order_id, result?.invoice),
+          error: (error: unknown) =>
+            void this.injector.get(SaleTicketAutoPrintService).recoverCharge(error, () => this.prepaidOrder(id)),
+        }),
         finishInBackground(),
       );
+  }
+
+  /** La orden que paga el cobro de una reserva. Antes de la visita, ese cobro no factura. */
+  prepaidOrder(bookingId: number): Observable<LostCharge | null> {
+    return this.getReservation(bookingId).pipe(
+      map(({ order_id, status }) =>
+        order_id
+          ? {
+              orderIds: [order_id],
+              ...(['pending', 'confirmed', 'arriving'].includes(status) && { invoice: false }),
+            }
+          : null,
+      ),
+    );
   }
 
   /** Un cobro repetido responde sin la orden: se relee la reserva y, si falla, se avisa. */
@@ -379,10 +397,21 @@ export class ReservationsService {
     return this.http.patch<any>(`${this.apiUrl}/${id}/complete`, {}).pipe(
       map((response) => response.data || response),
       // Solo viene si el anticipo recibido en caja pagó la orden.
-      tap((booking) => {
-        if (booking?.deposit_order_id) {
-          void this.injector.get(SaleTicketAutoPrintService).afterCharge(booking.deposit_order_id);
-        }
+      tap({
+        next: (booking) => {
+          if (booking?.deposit_order_id) {
+            void this.injector.get(SaleTicketAutoPrintService).afterCharge(booking.deposit_order_id);
+          }
+        },
+        error: (error: unknown) =>
+          void this.injector.get(SaleTicketAutoPrintService).recoverCharge(
+            error,
+            () =>
+              this.getReservation(id).pipe(
+                map(({ status, order_id }) => (status === 'completed' ? { orderIds: [order_id] } : null)),
+              ),
+            { deskDeposit: true },
+          ),
       }),
       finishInBackground(),
     );

@@ -803,8 +803,12 @@ export class DispatchNoteListComponent {
       .pipe(
         // El pago se registra en un evento posterior a la respuesta.
         // Sin `collects_balance`, otro equipo ya la había cobrado y sacó su ticket.
-        tap((note) => {
-          if (note?.collects_balance) void ticket?.afterCharge(collectOrderId, { dispatch: false, awaitPayment: true });
+        tap({
+          next: (note) => {
+            if (note?.collects_balance) void ticket?.afterCharge(collectOrderId, { dispatch: false, awaitPayment: true });
+          },
+          error: (error: unknown) =>
+            void ticket?.recoverCharge(error, collectOrderId, { dispatch: false, awaitPayment: true }),
         }),
         finishInBackground(),
         takeUntilDestroyed(this.destroyRef),

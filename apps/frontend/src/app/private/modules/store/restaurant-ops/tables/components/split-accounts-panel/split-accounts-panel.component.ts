@@ -1139,6 +1139,7 @@ export class SplitAccountsPanelComponent {
             await this.showAlreadySent(account.id, money(request.amount), fingerprint);
             return;
           }
+          void this.accountTicket.recoverCharge(error, account.id, () => this.api.getFinancialSplit(orderId));
           if (lastSplit) {
             this.applyResult(lastSplit);
             const fresh = lastSplit.accounts.find((a) => a.id === account.id);
@@ -1239,6 +1240,8 @@ export class SplitAccountsPanelComponent {
       this.applyResult(result.split);
     } catch (error) {
       if (isUnknownOutcome(error)) this.confirmFailed.add(paymentId);
+      const orderId = this.sourceOrderId();
+      void this.accountTicket.recoverCharge(error, account.id, () => this.api.getFinancialSplit(orderId));
       this.showError(error);
     } finally {
       this.busy.set(false);

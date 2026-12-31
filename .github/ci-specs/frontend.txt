@@ -470,8 +470,8 @@
 **/planillas-rutas/components/stop-release-modal/stop-release-modal.component.spec.ts
 **/planillas-rutas/components/stop-settle-modal/stop-settle-modal.component.spec.ts
 **/planillas-rutas/pages/planilla-detail-page/planilla-detail-page.not-found.spec.ts
-**/planillas-rutas/services/planillas-rutas.ticket.spec.ts
 **/planillas-rutas/services/planillas-rutas.service.spec.ts
+**/planillas-rutas/services/planillas-rutas.ticket.spec.ts
 **/planillas-rutas/utils/dispatchable-orders-picker.spec.ts
 **/pop-checkout-shell/steps/pop-confirm-step.component.spec.ts
 **/pop/components/pop-product-selection.import.spec.ts
@@ -522,6 +522,7 @@
 **/pos/pos.component.order-edit-end.spec.ts
 **/pos/pos.component.settings-read.spec.ts
 **/pos/pos.component.spec.ts
+**/pos/services/lost-charge-ticket.spec.ts
 **/pos/services/pos-api.service.spec.ts
 **/pos/services/pos-cart.service.spec.ts
 **/pos/services/pos-cash-register.service.spec.ts

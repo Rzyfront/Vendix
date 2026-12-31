@@ -565,6 +565,11 @@ export class LodgingReservationsService {
           // Un rechazo (caja cerrada, saldo) no cobró nada.
           error: (error: unknown) => {
             if (isUnknownOutcome(error)) this.checkOutFailed.add(reservationId);
+            void this.injector.get(SaleTicketAutoPrintService).recoverCharge(error, () =>
+              this.getFolio(reservationId).pipe(
+                map((folio) => (folio.status === 'closed' ? { orderIds: [checkOutOrder(folio)] } : null)),
+              ),
+            );
           },
         }),
         finishInBackground(),
@@ -623,7 +628,20 @@ export class LodgingReservationsService {
       )
       .pipe(
         map((res) => res.data),
-        tap((split) => this.printSplitTicket(split, accountId)),
+        tap({
+          next: (split) => this.printSplitTicket(split, accountId),
+          error: (error: unknown) =>
+            void this.injector.get(SplitAccountTicketService).recoverCharge(
+              error,
+              accountId,
+              // Misma forma que la división de una mesa (ver `printSplitTicket`).
+              () =>
+                this.getFolioSplit(reservationId) as unknown as Observable<{
+                  source_order_id: number;
+                  accounts: SplitFinancialAccount[];
+                } | null>,
+            ),
+        }),
         finishInBackground(),
         catchError(this.handleError),
       );
@@ -635,8 +653,8 @@ export class LodgingReservationsService {
    * línea. Dividida: cada cuenta ya sacó el suyo al cobrarse.
    */
   private printCheckOutTicket({ folio, invoices }: CheckOutResult): void {
-    if (invoices || folio.balance > 0 || !folio.payments.some((p) => !p.collected_online)) return;
-    void this.injector.get(SaleTicketAutoPrintService).afterCharge(folio.order_id);
+    const orderId = invoices ? null : checkOutOrder(folio);
+    if (orderId) void this.injector.get(SaleTicketAutoPrintService).afterCharge(orderId);
   }
 
   /** La cuenta llega con la misma forma que la división de una mesa (mismo servicio del backend). */
@@ -652,6 +670,11 @@ export class LodgingReservationsService {
   private handleError(error: unknown): Observable<never> {
     return throwError((): string => hospitalityErrorMessage(error));
   }
+}
+
+/** La orden del folio, si quedó pagada y el personal recibió dinero. */
+function checkOutOrder(folio: FolioDetail): number | null {
+  return folio.balance <= 0 && folio.payments.some((p) => !p.collected_online) ? folio.order_id : null;
 }
 
 /** Query object → HttpParams, skipping empty values. */

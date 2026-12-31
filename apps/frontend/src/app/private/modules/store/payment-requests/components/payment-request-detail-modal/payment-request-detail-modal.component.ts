@@ -132,12 +132,15 @@ export class PaymentRequestDetailModalComponent {
     const row = this.view();
     if (!row || !this.canConfirm()) return;
     const confirm$ = this.api.confirm(row.id).pipe(
-      tap((res) => {
-        // Sin orden (anticipo, hotel en línea) no hace nada.
-        void this.saleTicket.afterCharge(res?.data?.order_id, {
-          ...(res?.data?.await_payment && { awaitPayment: true }),
-          ...(res?.data?.invoice === false && { invoice: false }),
-        });
+      tap({
+        next: (res) => {
+          // Sin orden (anticipo, hotel en línea) no hace nada.
+          void this.saleTicket.afterCharge(res?.data?.order_id, {
+            ...(res?.data?.await_payment && { awaitPayment: true }),
+            ...(res?.data?.invoice === false && { invoice: false }),
+          });
+        },
+        error: (error: unknown) => this.api.recoverTicket(row.id, error),
       }),
       finishInBackground(),
     );

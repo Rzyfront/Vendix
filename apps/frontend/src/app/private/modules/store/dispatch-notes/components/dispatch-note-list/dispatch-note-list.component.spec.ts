@@ -224,7 +224,7 @@ describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
     dialog.confirm.and.resolveTo(true);
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning']);
 
-    tickets = jasmine.createSpyObj<SaleTicketAutoPrintService>('SaleTicketAutoPrintService', ['afterCharge']);
+    tickets = jasmine.createSpyObj<SaleTicketAutoPrintService>('SaleTicketAutoPrintService', ['afterCharge', 'recoverCharge']);
 
     TestBed.configureTestingModule({
       imports: [DispatchNoteListComponent],
@@ -299,6 +299,15 @@ describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
     expect(cmp.showCollectModal()).toBeFalse();
     expect(service.invoice).not.toHaveBeenCalled();
     expect(toast.warning).toHaveBeenCalledWith('La remisión ya no tiene saldo por cobrar.');
+  });
+
+  it('si se pierde la respuesta del cobro, revisa si la orden quedó pagada', async () => {
+    const lost = { status: 504 };
+    service.invoice.and.returnValue(throwError(() => lost));
+    const cmp = list();
+    await cmp.invoiceDispatchNote(withBalance);
+    cmp.onCollectConfirmed();
+    expect(tickets.recoverCharge).toHaveBeenCalledOnceWith(lost, 5, { dispatch: false, awaitPayment: true });
   });
 
   it('si el cobro falla, muestra el error del servidor en español y no avisa éxito', async () => {

@@ -1,4 +1,4 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, Injector, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
@@ -7,6 +7,7 @@ import { extractApiErrorMessage } from '../../../../../core/utils/api-error-hand
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { Acknowledgements, BankNotice, PaymentCenterDetail, PaymentCenterItem, ValidateResult } from '../interfaces/payment-center.interface';
 import { PaymentCenterService } from './payment-center.service';
+import { PaymentRequestsService } from '../../payment-requests/services/payment-requests.service';
 import { SaleTicketAutoPrintService } from '../../pos/services/sale-ticket-auto-print.service';
 
 const REASON_MIN = 3;
@@ -55,6 +56,9 @@ export function acknowledgementPrompt(code: string | null | undefined, details: 
   };
 }
 
+/** El pago que se intentó verificar. */
+type LostValidation = Pick<PaymentCenterItem, 'ref'> & Partial<Pick<PaymentCenterItem, 'collected' | 'origin'>>;
+
 /** Lo cobrado ya está en la caja, la factura y la contabilidad. */
 const COLLECTED_TEXT = 'La venta, la caja y la factura no cambian.';
 
@@ -73,6 +77,7 @@ export class PaymentActionsService {
   private readonly toast = inject(ToastService);
   private readonly currency = inject(CurrencyFormatService);
   private readonly saleTicket = inject(SaleTicketAutoPrintService);
+  private readonly injector = inject(Injector);
 
   /**
    * @param noticeLabel band and score of the suggested notice (e.g. «Verificado · 85»),
@@ -92,7 +97,7 @@ export class PaymentActionsService {
       confirmText: 'Verificar pago',
     });
     if (!ok) return false;
-    const done = await this.runValidate(() => this.api.validate(item.ref, noticeId ? { notice_id: noticeId } : {}),
+    const done = await this.runValidate(item, () => this.api.validate(item.ref, noticeId ? { notice_id: noticeId } : {}),
       (acks) => this.api.validate(item.ref, { notice_id: noticeId, ...acks }));
     if (done) this.ticketAfterValidate(item, done.result);
     return !!done;
@@ -108,7 +113,7 @@ export class PaymentActionsService {
       confirmText: 'Enlazar y verificar',
     });
     if (!ok) return false;
-    const done = await this.runValidate(() => this.api.linkNotice(notice.id, payment.ref),
+    const done = await this.runValidate(payment, () => this.api.linkNotice(notice.id, payment.ref),
       (acks) => this.api.linkNotice(notice.id, payment.ref, acks));
     if (done) this.ticketAfterValidate(payment, done.result);
     return !!done;
@@ -131,6 +136,20 @@ export class PaymentActionsService {
       ...(result.await_payment && { awaitPayment: true }),
       ...(result.invoice === false && { invoice: false }),
     });
+  }
+
+  /**
+   * Falló la verificación, pero el pago pudo quedar cobrado: si la orden quedó pagada
+   * sale su ticket. Lo que ya estaba cobrado sacó el suyo al venderse.
+   */
+  recoverLostValidation(item: LostValidation, error: unknown): void {
+    if (item.collected) return;
+    const [, source, id] = /^(order_payment|payment_request):(\d+)$/.exec(item.ref) ?? [];
+    if (source === 'order_payment') {
+      void this.saleTicket.recoverCharge(error, item.origin?.order_id, { paymentId: Number(id) });
+    } else if (source) {
+      this.injector.get(PaymentRequestsService).recoverTicket(Number(id), error);
+    }
   }
 
   async reject(item: Pick<PaymentCenterItem, 'ref' | 'amount' | 'source_type' | 'collected'>): Promise<boolean> {
@@ -226,6 +245,7 @@ export class PaymentActionsService {
   // ---------------------------------------------------------------- helpers
 
   private async runValidate(
+    item: LostValidation,
     first: () => ReturnType<PaymentCenterService['validate']>,
     acknowledged: (acks: Acknowledgements) => ReturnType<PaymentCenterService['validate']>,
   ): Promise<false | { result: ValidateResult | null }> {
@@ -241,6 +261,7 @@ export class PaymentActionsService {
         const parsed = parseApiError(error);
         const prompt = round < 2 ? acknowledgementPrompt(parsed.errorCode, parsed.details) : null;
         if (!prompt) {
+          this.recoverLostValidation(item, error);
           this.toast.error(extractApiErrorMessage(error) || 'No fue posible verificar el pago.');
           return false;
         }

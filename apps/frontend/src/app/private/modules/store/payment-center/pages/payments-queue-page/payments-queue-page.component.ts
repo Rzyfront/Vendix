@@ -261,6 +261,7 @@ export class PaymentsQueuePageComponent implements OnInit {
         validated += 1;
         if (result?.warning) withWarning += 1;
       } catch (error) {
+        this.paymentActions.recoverLostValidation(item, error);
         failures.push(`${originLabel(item)}: ${extractApiErrorMessage(error) || 'no se pudo verificar'}`);
       }
     }

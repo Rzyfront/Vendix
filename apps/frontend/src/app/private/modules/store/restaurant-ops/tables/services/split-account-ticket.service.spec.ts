@@ -58,7 +58,7 @@ describe('SplitAccountTicketService', () => {
     printer = jasmine.createSpyObj('DocumentPrintService', ['print', 'readAutoPrint']);
     printer.readAutoPrint.and.resolveTo(true);
     printer.print.and.resolveTo(undefined as never);
-    saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['offer', 'enqueue']);
+    saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['offer', 'enqueue', 'offerUncertain']);
     saleTicket.enqueue.and.callFake((job) => job());
     tables = jasmine.createSpyObj('TablesService', ['getFinancialSplit']);
     const tickets = jasmine.createSpyObj('PosTicketService', ['generateTicketHTML']);
@@ -184,5 +184,33 @@ describe('SplitAccountTicketService', () => {
     await settled();
     expect(tables.getFinancialSplit).toHaveBeenCalledTimes(1);
     expect(printer.print).toHaveBeenCalledTimes(1);
+  });
+
+  it('si se pierde la respuesta del cobro, relee la cuenta y saca su ticket una vez', async () => {
+    const read = jasmine.createSpy('read').and.returnValue(of({ source_order_id: 41, accounts: [account()] }));
+    const id = Number(account().id);
+    await service.recoverCharge({ status: 409 }, id, read);
+    expect(read).not.toHaveBeenCalled();
+    await service.recoverCharge({ status: 504 }, id, read);
+    await service.recoverCharge({ status: 504 }, id, read);
+    expect(printer.print).toHaveBeenCalledTimes(1);
+  });
+
+  it('si no se puede releer la cuenta, avisa', async () => {
+    const drain = async () => {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    };
+    jasmine.clock().install();
+    try {
+      void service.recoverCharge({ status: 0 }, 1, () => throwError(() => new Error('sin red')));
+      for (const pause of [0, 2000, 4000, 8000]) {
+        jasmine.clock().tick(pause);
+        await drain();
+      }
+    } finally {
+      jasmine.clock().uninstall();
+    }
+    expect(saleTicket.offerUncertain).toHaveBeenCalledTimes(1);
+    expect(printer.print).not.toHaveBeenCalled();
   });
 });

@@ -1,10 +1,11 @@
 import { Injectable, Injector, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { map, Observable, tap } from 'rxjs';
+import { defer, map, type MonoTypeOperatorFunction, Observable, tap } from 'rxjs';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { environment } from '../../../../../../../environments/environment';
 import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
+import { happenedSince } from '../../../../../../core/utils/request-outcome.util';
 
 export interface PaginatedApiResponse<T> {
   success: boolean;
@@ -792,7 +793,7 @@ export class ServiceStationsService {
       .patch<unknown>(`${environment.apiUrl}/store/service-sessions/${sessionId}`, { action: 'close' })
       .pipe(
         map((r) => this.unwrap(r)),
-        tap((closed) => this.printDepositTicket(closed)),
+        this.depositTicket(sessionId),
         finishInBackground(),
       );
   }
@@ -806,9 +807,36 @@ export class ServiceStationsService {
       )
       .pipe(
         map((r) => this.unwrap(r)),
-        tap((closed) => this.printDepositTicket(closed)),
+        this.depositTicket(sessionId),
         finishInBackground(),
       );
+  }
+
+  /**
+   * Al cerrar o liquidar sale el ticket de la cuenta que pagó el anticipo. Si se pierde
+   * la respuesta, se relee la atención: solo cuenta si se liquidó en este intento.
+   */
+  private depositTicket<T>(sessionId: number): MonoTypeOperatorFunction<T> {
+    return (request$) =>
+      defer(() => {
+        const since = Date.now();
+        return request$.pipe(
+          tap({
+            next: (result) => this.printDepositTicket(result),
+            error: (error: unknown) =>
+              void this.injector.get(SaleTicketAutoPrintService).recoverCharge(
+                error,
+                () =>
+                  this.getSession(sessionId).pipe(
+                    map((session) =>
+                      happenedSince(session?.deposit?.settled_at, since) ? { orderIds: [session.order_id] } : null,
+                    ),
+                  ),
+                { deskDeposit: true },
+              ),
+          }),
+        );
+      });
   }
 
   /** Solo si aplicó un anticipo; `no_ticket`: se pagó en línea o su ticket ya salió al cobrar. */
@@ -851,7 +879,7 @@ export class ServiceStationsService {
       .post<{ data?: SettleSessionResult } | SettleSessionResult>(`${environment.apiUrl}/store/service-sessions/${sessionId}/settle`, body)
       .pipe(
         map((r) => this.unwrap(r)),
-        tap((result) => this.printDepositTicket(result)),
+        this.depositTicket(sessionId),
         finishInBackground(),
       );
   }

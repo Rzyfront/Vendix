@@ -34,7 +34,7 @@ function providers(api: jasmine.SpyObj<PaymentCenterService>, router: jasmine.Sp
     { provide: PaymentAssistantService, useValue: { heldNotices: () => of(held) } },
     { provide: PaymentCenterService, useValue: api },
     { provide: Router, useValue: router },
-    { provide: PaymentActionsService, useValue: jasmine.createSpyObj('PaymentActionsService', ['validate', 'reject', 'ticketAfterValidate']) },
+    { provide: PaymentActionsService, useValue: jasmine.createSpyObj('PaymentActionsService', ['validate', 'reject', 'ticketAfterValidate', 'recoverLostValidation']) },
     { provide: PaymentExportService, useValue: jasmine.createSpyObj('PaymentExportService', ['export']) },
     { provide: DialogService, useValue: jasmine.createSpyObj('DialogService', ['confirm']) },
     { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'info', 'warning']) },

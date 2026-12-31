@@ -104,7 +104,7 @@ describe('CarteraService — ticket al cobrar una venta desde Cartera', () => {
   };
 
   it('el cobro de una venta pide el ticket una vez, con la orden', () => {
-    expect(charge('credit_sale')).toHaveBeenCalledOnceWith(42);
+    expect(charge('credit_sale')).toHaveBeenCalledOnceWith(42, { invoice: false });
   });
 
   it('una cuenta que no es de una orden no lo pide', () => {

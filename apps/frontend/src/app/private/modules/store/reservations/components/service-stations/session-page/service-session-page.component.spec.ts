@@ -44,7 +44,7 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
         { provide: ServiceStationsService, useValue: api },
         { provide: StoreOrdersService, useValue: {} },
         { provide: PaymentMethodsService, useValue: {} },
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: (id: number) => afterCharge(id) } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: (id: number) => afterCharge(id), recoverCharge: () => Promise.resolve() } },
         { provide: ServiceRegistryService, useValue: {} },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: {} },
@@ -350,7 +350,7 @@ describe('ServiceSessionPageComponent — QUI-1170 layout (real template)', () =
         { provide: ServiceStationsService, useValue: {} },
         { provide: StoreOrdersService, useValue: {} },
         { provide: PaymentMethodsService, useValue: {} },
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: (id: number) => afterCharge(id) } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: (id: number) => afterCharge(id), recoverCharge: () => Promise.resolve() } },
         { provide: ServiceRegistryService, useValue: {} },
         { provide: ToastService, useValue: {} },
         { provide: DialogService, useValue: {} },
@@ -422,7 +422,7 @@ describe('ServiceSessionPageComponent — QUI-1169 r2 charge with a held anticip
         { provide: ServiceStationsService, useValue: jasmine.createSpyObj('ServiceStationsService', ['getSession']) },
         { provide: StoreOrdersService, useValue: ordersApi },
         { provide: PaymentMethodsService, useValue: {} },
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: (id: number) => afterCharge(id) } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: (id: number) => afterCharge(id), recoverCharge: () => Promise.resolve() } },
         { provide: ServiceRegistryService, useValue: {} },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: {} },
@@ -550,7 +550,7 @@ describe('ServiceStationsService — ticket al liquidar el anticipo', () => {
           useValue: { get: () => of({ data: { order_id: 9 } }), post: () => of({ data: { order_id: 9, applied: '50000.00' } }) },
         },
         { provide: CurrencyFormatService, useValue: {} },
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: ticket } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: ticket, recoverCharge: () => Promise.resolve() } },
       ],
     });
     const service = TestBed.inject(ServiceStationsService);
@@ -569,7 +569,7 @@ describe('ServiceStationsService — ticket al liquidar', () => {
       providers: [
         provideZonelessChangeDetection(),
         { provide: HttpClient, useValue: { post: () => of({ data }) } },
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: (id: number) => afterCharge(id) } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: (id: number) => afterCharge(id), recoverCharge: () => Promise.resolve() } },
         { provide: CurrencyFormatService, useValue: {} },
       ],
     });
@@ -594,7 +594,7 @@ describe('ServiceStationsService — ticket al liquidar', () => {
       providers: [
         provideZonelessChangeDetection(),
         { provide: HttpClient, useValue: { post: () => of({ data }), patch: () => of({ data }) } },
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: (id: number) => afterCharge(id) } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: (id: number) => afterCharge(id), recoverCharge: () => Promise.resolve() } },
         { provide: CurrencyFormatService, useValue: {} },
       ],
     });

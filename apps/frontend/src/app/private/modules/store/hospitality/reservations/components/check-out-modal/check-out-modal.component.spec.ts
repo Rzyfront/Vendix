@@ -164,8 +164,8 @@ describe('LodgingReservationsService — ticket al cobrar en el hotel', () => {
       providers: [
         provideZonelessChangeDetection(),
         { provide: HttpClient, useValue: { get: () => of(response), post: () => (offline ? throwError(() => failure) : of(response)) } },
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: ticket } },
-        { provide: SplitAccountTicketService, useValue: { afterCharge: splitTicket } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: ticket, recoverCharge: () => Promise.resolve() } },
+        { provide: SplitAccountTicketService, useValue: { afterCharge: splitTicket, recoverCharge: () => Promise.resolve() } },
       ],
     });
     service = TestBed.inject(LodgingReservationsService);

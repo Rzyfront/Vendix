@@ -1,11 +1,12 @@
 import { DestroyRef, inject, Injectable, Injector } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { catchError, concatMap, EMPTY, firstValueFrom, take, takeWhile, timeout, timer } from 'rxjs';
+import { catchError, concatMap, EMPTY, firstValueFrom, type Observable, take, takeWhile, timeout, timer } from 'rxjs';
 
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DocumentPrintService, type PrintTrigger } from '../../../../../../shared/services/print';
 import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
 import { printFailureMessage } from '../../../../../../shared/services/vendix-print/direct-print.service';
+import { chargeMayBeLost } from '../../../../../../core/utils/request-outcome.util';
 import type { TicketData } from '../../../pos/models/ticket.model';
 import { PosTicketService } from '../../../pos/services/pos-ticket.service';
 import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
@@ -19,6 +20,9 @@ const collectedPayments = (account: SplitFinancialAccount): SplitAccountPayment[
 /** Sondeo de un pago en línea si el panel que lo inició se cierra: cada 10 s, 15 minutos. */
 const PENDING_POLL_MS = 10_000;
 const PENDING_POLL_TRIES = 90;
+
+/** Se perdió la respuesta de un cobro: la cuenta se lee enseguida y tras cada pausa. */
+const LOST_CHARGE_DELAYS_MS: readonly number[] = [0, 2000, 4000, 8000];
 
 /**
  * El ticket de UNA cuenta de una división. Vive en la raíz para imprimir aunque
@@ -105,6 +109,38 @@ export class SplitAccountTicketService {
       }
     } catch (error) {
       console.error('[Ticket al cobrar] Falló el ticket de la cuenta:', error);
+    }
+  }
+
+  /**
+   * Falló el cobro de esta cuenta, pero pudo quedar hecho: la relee y, si quedó al
+   * día, saca su ticket. Nunca lanza.
+   */
+  async recoverCharge(
+    error: unknown,
+    accountId: number,
+    read: () => Observable<{ source_order_id: number; accounts: SplitFinancialAccount[] } | null>,
+  ): Promise<void> {
+    if (!chargeMayBeLost(error)) return;
+    let failed = false;
+    for (const delay of LOST_CHARGE_DELAYS_MS) {
+      if (delay) await firstValueFrom(timer(delay));
+      try {
+        const split = await firstValueFrom(read());
+        failed = false;
+        const account = split?.accounts.find((a) => a.id === accountId);
+        if (split && account && accountStatus(account) === 'paid') {
+          return await this.afterCharge(split.source_order_id, account);
+        }
+      } catch (reason) {
+        console.warn('[Ticket al cobrar] No se pudo leer la división:', reason);
+        failed = true;
+      }
+    }
+    if (failed) {
+      await this.injector
+        .get(SaleTicketAutoPrintService)
+        .offerUncertain('Ticket de la cuenta', () => this.recoverCharge(error, accountId, read));
     }
   }
 
