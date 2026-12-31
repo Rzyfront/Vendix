@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { environment } from '../../../../../../../environments/environment';
+import type { PayTableSessionDto } from '../interfaces/table.interface';
 import { TablesService } from './tables.service';
 
 /** El ticket sale una vez: de quien confirmó el pago, también si se perdió la respuesta. */
@@ -35,4 +36,24 @@ describe('TablesService.confirmPayment — reintento', () => {
   it('tras un rechazo, el pago lo confirmó otro equipo', () => {
     expect(retryAfter(409)).toBeFalse();
   });
+
+  const applied = { message: 'Error', details: { payment_applied: true } };
+  for (const [name, status, body, told] of [
+    ['un error del servidor', 502, { message: 'Error' }, 1],
+    ['un rechazo que alcanzó a cobrar', 409, applied, 1],
+    ['un rechazo', 409, { message: 'Error' }, 0],
+  ] as const) {
+    it(`${name} ${told ? 'avisa' : 'no avisa'} que el cobro pudo quedar hecho, aunque la pantalla reciba un texto`, () => {
+      const lost = jasmine.createSpy('onMayHaveCharged');
+      const failed = jasmine.createSpy('error');
+      service.confirmPayment(7, 55, {}, lost).subscribe({ error: failed });
+      http.expectOne(url).flush(body, { status, statusText: 'Error' });
+      expect(lost).toHaveBeenCalledTimes(told);
+
+      service.payTableSession({ table_session_id: 7 } as PayTableSessionDto, lost).subscribe({ error: failed });
+      http.expectOne(`${environment.apiUrl}/store/payments/pos`).flush(body, { status, statusText: 'Error' });
+      expect(lost).toHaveBeenCalledTimes(told * 2);
+      expect(failed.calls.allArgs().every(([error]) => typeof error === 'string')).toBeTrue();
+    });
+  }
 });

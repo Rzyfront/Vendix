@@ -1675,7 +1675,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 import { panelHour, prefersReducedMotion } from '../../../../../../shared/utils/panel-reading.util';
 import { PanelClockPipe } from '../../../../../../shared/pipes/panel-clock.pipe';
 import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
-import { isUnknownOutcome, mayHaveCharged } from '../../../../../../core/utils/request-outcome.util';
+import { mayHaveCharged } from '../../../../../../core/utils/request-outcome.util';
 
 /** QUI-1288 — `return_to` aceptado: ruta interna de la app, nunca otro host. */
 export function isInternalReturnUrl(url: string | null | undefined): url is string {
@@ -5316,7 +5316,7 @@ export class OrderDetailsPageComponent {
         },
         // Se perdió la respuesta: el cobro pudo quedar registrado.
         error: (error: unknown) => {
-          if (isUnknownOutcome(error)) {
+          if (mayHaveCharged(error)) {
             void this.saleTicket.afterCharge(orderId, { uncertain: true, ...(isCredit && { invoice: false }) });
           }
         },
@@ -6084,7 +6084,7 @@ export class OrderDetailsPageComponent {
             },
             error: (err) => {
               // Un rechazo no confirmó nada: si luego lo confirma otra caja, ella imprime.
-              this.confirmPaymentFailed ||= isUnknownOutcome(err);
+              this.confirmPaymentFailed ||= mayHaveCharged(err);
               this.isProcessingAction.set(false);
               this.toastService.error(
                 err.message || 'Error al confirmar el pago',
@@ -7114,7 +7114,8 @@ export class OrderDetailsPageComponent {
     this.isConfirmingTablePayment.set(true);
     const orderId = this.orderId;
     this.tablesService
-      .confirmPayment(session.id, paymentId)
+      .confirmPayment(session.id, paymentId, {}, () =>
+        void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true }))
       .pipe(
         tap((result) => {
           // Otro equipo ya confirmó este pago y sacó su ticket.

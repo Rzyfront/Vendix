@@ -11,7 +11,7 @@ import {
   DEFAULT_ERROR_MESSAGE,
   ERROR_MESSAGES,
 } from '../../../../../../../app/core/utils/error-messages';
-import { isUnknownOutcome } from '../../../../../../core/utils/request-outcome.util';
+import { mayHaveCharged } from '../../../../../../core/utils/request-outcome.util';
 import {
   Table,
   BulkCreateTablesDto,
@@ -896,11 +896,15 @@ export class TablesService {
    *
    * The session REMAINS OPEN — staff can confirm multiple payments in
    * sequence until the order's grand_total is fully covered.
+   *
+   * `onMayHaveCharged`: falló, pero el pago pudo quedar confirmado. El error que
+   * recibe la pantalla es solo un texto y no lo dice.
    */
   confirmPayment(
     sessionId: number,
     paymentId: number,
     payload: { tip_amount?: number } = {},
+    onMayHaveCharged?: () => void,
   ): Observable<ConfirmTablePaymentResult> {
     const body: { tip_amount?: number } = {};
     if (payload.tip_amount != null && payload.tip_amount > 0) {
@@ -916,7 +920,9 @@ export class TablesService {
         // aquí: nadie más sacó su ticket. Un rechazo no confirmó nada.
         tap({
           error: (error: unknown) => {
-            if (isUnknownOutcome(error)) this.unknownConfirmations.add(paymentId);
+            if (!mayHaveCharged(error)) return;
+            this.unknownConfirmations.add(paymentId);
+            onMayHaveCharged?.();
           },
         }),
         map((res) =>
@@ -944,8 +950,13 @@ export class TablesService {
    * table-close path (the backend re-derives the authoritative totals, but
    * the validator demands the two numbers), so we forward the order's
    * current `subtotal_amount` / `grand_total`.
+   *
+   * `onMayHaveCharged`: ver `confirmPayment`.
    */
-  payTableSession(payload: PayTableSessionDto): Observable<PayTableSessionResult> {
+  payTableSession(
+    payload: PayTableSessionDto,
+    onMayHaveCharged?: () => void,
+  ): Observable<PayTableSessionResult> {
     // Cobro multimétodo: con 2+ tramos se envía `payments[]` tal cual y se
     // OMITEN las claves escalares de método (el backend prefiere
     // `payments[]`). Con uno, el body escalar es idéntico al actual.
@@ -996,6 +1007,11 @@ export class TablesService {
         body,
       )
       .pipe(
+        tap({
+          error: (error: unknown) => {
+            if (mayHaveCharged(error)) onMayHaveCharged?.();
+          },
+        }),
         map((res) => res.data),
         catchError(this.handleError),
       );

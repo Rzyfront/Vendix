@@ -92,7 +92,7 @@ describe('OrderDetailsPageComponent — comprobante de pago (QUI-1197)', () => {
     it('confirma por el mismo camino de la mesa, una sola vez, y recarga la orden', () => {
       const self = table();
       self.confirmTablePayment(55);
-      expect(self.tablesService.confirmPayment).toHaveBeenCalledOnceWith(77, 55);
+      expect(self.tablesService.confirmPayment).toHaveBeenCalledOnceWith(77, 55, {}, jasmine.any(Function));
       expect(self.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5', { invoice: false });
       expect(self.refreshOrder).toHaveBeenCalled();
       expect(self.confirmingPaymentId()).toBeNull();

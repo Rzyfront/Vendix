@@ -1628,7 +1628,8 @@ export class TableSessionPageComponent extends TableAccountActions implements On
         ...(payload.tip_amount != null && payload.tip_amount > 0
           ? { tip_amount: payload.tip_amount }
           : {}),
-      })
+        // Se perdió la respuesta: si quedó confirmado, aquí no se puede reintentar.
+      }, () => void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true }))
       .pipe(
         tap((result) => {
           // Si otro equipo ya lo había confirmado, él imprimió el ticket.

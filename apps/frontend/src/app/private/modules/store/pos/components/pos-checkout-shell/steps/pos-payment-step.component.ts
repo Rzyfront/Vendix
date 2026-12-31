@@ -1645,6 +1645,7 @@ export class PosPaymentStepComponent implements OnInit {
     const charge$ = savedOrderId == null
       ? obs
       : obs.pipe(
+          this.saleTicket.recoverLostCharge(savedOrderId, { invoicesNow: sendsTable }),
           tap((response) => this.printAfterLeaving(savedOrderId, response, sendsTable)),
           finishInBackground(),
         );

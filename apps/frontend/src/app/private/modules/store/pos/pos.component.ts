@@ -216,7 +216,7 @@ import { LoyaltyCounterService } from '../loyalty-counter/loyalty-counter.servic
 import { isLoyaltyCardCode } from '../loyalty-counter/loyalty-counter.util';
 import { PosLoyaltyService } from './services/pos-loyalty.service';
 import { finishInBackground } from '../../../../core/utils/finish-in-background.util';
-import { isUnknownOutcome } from '../../../../core/utils/request-outcome.util';
+import { mayHaveCharged } from '../../../../core/utils/request-outcome.util';
 
 /**
  * Espera antes de enfocar el buscador al entrar al POS: deja que la vista
@@ -3616,7 +3616,7 @@ export class PosComponent {
           next: () => void this.saleTicket.afterCharge(order.id),
           // Se perdió la respuesta: el cobro pudo quedar registrado.
           error: (error: unknown) => {
-            if (isUnknownOutcome(error)) void this.saleTicket.afterCharge(order.id, { uncertain: true });
+            if (mayHaveCharged(error)) void this.saleTicket.afterCharge(order.id, { uncertain: true });
           },
         }),
         finishInBackground(),

@@ -175,7 +175,10 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
       providers: [
         { provide: Router, useValue: { navigate: () => {} } },
         { provide: PosPaymentService, useValue: {} },
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: jasmine.createSpy('afterCharge') } },
+        { provide: SaleTicketAutoPrintService, useValue: {
+          afterCharge: jasmine.createSpy('afterCharge'),
+          recoverLostCharge: jasmine.createSpy('recoverLostCharge').and.returnValue(<T>(charge$: T) => charge$),
+        } },
         { provide: PosShippingService, useValue: { getShippingMethods: () => methods, calculateShipping: calculate, quotePickupShipping: quotePickup, quoteManualShipping: manualQuote, getAddressScope: () => of(null) } },
         { provide: CustomersService, useValue: customers },
         { provide: ToastService, useValue: { show: () => {} } },
@@ -1388,7 +1391,10 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
       if (leaves) fixture.destroy();
       response$.next({ success: true, order: { id: 700 } });
 
-      const { afterCharge } = TestBed.inject(SaleTicketAutoPrintService) as unknown as { afterCharge: jasmine.Spy };
+      const { afterCharge, recoverLostCharge } = TestBed.inject(SaleTicketAutoPrintService) as unknown as
+        Record<'afterCharge' | 'recoverLostCharge', jasmine.Spy>;
+      // Si se pierde la respuesta de una orden guardada, su ticket también sale.
+      expect(recoverLostCharge.calls.allArgs()).toEqual(linkedOrderId ? [[700, { invoicesNow: true }]] : []);
       expect(afterCharge.calls.allArgs()).toEqual(prints ? [[700, { invoicesNow: true }]] : []);
       expect(completed).toHaveBeenCalledTimes(leaves ? 0 : 1);
     });

@@ -1870,6 +1870,23 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(30, { invoice: false });
     });
 
+    it('si se pierde la respuesta al cobrar o al confirmar, el ticket se pide igual', () => {
+      component.session.set(account(false, 20000));
+      api.getSession.and.returnValue(new Subject<TableSession>());
+      const lost = (...args: unknown[]) => {
+        (args.at(-1) as () => void)();
+        return throwError(() => 'Error del servidor');
+      };
+      api.payTableSession.and.callFake(lost);
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(30, { uncertain: true });
+
+      saleTicket.afterCharge.calls.reset();
+      Object.assign(api, { confirmPayment: lost, listPayments: () => of([]) });
+      component.onConfirmPayment({ payment_id: 9 } as any);
+      expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(30, { invoice: false, uncertain: true });
+    });
+
     it('un pago que otro equipo ya confirmó no repite el ticket', () => {
       component.session.set(account(false, 20000));
       api.getSession.and.returnValue(new Subject<TableSession>());
@@ -1886,6 +1903,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
       component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
       expect(api.payTableSession).toHaveBeenCalledOnceWith(
         jasmine.objectContaining({ total_amount: 20000, expected_amount_due: 8000 }),
+        jasmine.any(Function),
       );
     });
 
@@ -1893,7 +1911,9 @@ describe('TableSessionPageComponent waiter delivery', () => {
       component.session.set(account(false, 20000));
       api.payTableSession.and.returnValue(new Subject<any>());
       component.onPay({ store_payment_method_id: 3, tip_amount: 0 } as TablePaymentSubmit);
-      expect(api.payTableSession).toHaveBeenCalledOnceWith(jasmine.objectContaining({ tip_amount: 0 }));
+      expect(api.payTableSession).toHaveBeenCalledOnceWith(
+        jasmine.objectContaining({ tip_amount: 0 }), jasmine.any(Function),
+      );
     });
 
     it('si el aviso llega con un cobro en curso, la ventana se cierra al terminar rechazado', () => {

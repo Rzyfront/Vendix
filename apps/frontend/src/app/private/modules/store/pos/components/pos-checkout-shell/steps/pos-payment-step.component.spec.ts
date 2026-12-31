@@ -124,6 +124,7 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
       cashRegisterEnabled: () => false,
       autoCreateDefaultRegister: () => true,
       printAfterLeaving: (PosPaymentStepComponent.prototype as any).printAfterLeaving,
+      saleTicket: { recoverLostCharge: () => <T>(charge$: T) => charge$ },
       ...overrides,
     };
     return { step, charge, completed };
@@ -242,7 +243,8 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
           return () => undefined;
         },
       };
-      const saleTicket = jasmine.createSpyObj('saleTicket', ['afterCharge', 'trackPending']);
+      const saleTicket = jasmine.createSpyObj('saleTicket', ['afterCharge', 'trackPending', 'recoverLostCharge']);
+      saleTicket.recoverLostCharge.and.returnValue(<T>(charge$: T) => charge$);
       const { step, completed } = makeStep({
         destroyRef, saleTicket, editingOrderId: () => editingId,
         ordersService: { flowPayOrder: () => response$ },
@@ -271,7 +273,10 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
     expect(online.afterCharge).not.toHaveBeenCalled();
     expect(leave(5, { success: false }).afterCharge).not.toHaveBeenCalled();
     // Orden adoptada: el carrito solo conserva `linkedOrderId`.
-    expect(leave(null, { success: true }, 6).afterCharge).toHaveBeenCalledOnceWith(6, { invoicesNow: true });
+    const adopted = leave(null, { success: true }, 6);
+    expect(adopted.afterCharge).toHaveBeenCalledOnceWith(6, { invoicesNow: true });
+    // Si se pierde la respuesta, su ticket también sale.
+    expect(adopted.recoverLostCharge).toHaveBeenCalledOnceWith(6, { invoicesNow: true });
   });
 
   it('V12: con el cupón recalculándose no cobra; con el descuento al día sí', () => {
@@ -519,6 +524,7 @@ describe('PosPaymentStepComponent — tip contract', () => {
       isWithinBusinessHours: () => true,
       cashRegisterEnabled: () => false, autoCreateDefaultRegister: () => true,
       editingOrderId: () => editingOrderId,
+      saleTicket: { recoverLostCharge: () => <T>(charge$: T) => charge$ },
       paymentService: Object.assign(Object.create(PosPaymentService.prototype), {
         processSaleWithPayment: charge, processExistingDigitalTip: digital,
         ordersService: { getOrderById: () => of(savedOrder) }, _savedTotalDiffers: new Subject(),

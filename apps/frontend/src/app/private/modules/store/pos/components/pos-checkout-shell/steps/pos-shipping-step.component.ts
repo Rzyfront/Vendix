@@ -2432,6 +2432,7 @@ export class PosShippingStepComponent {
     const charge$ = savedOrderId == null
       ? sale$
       : sale$.pipe(
+          this.injector.get(SaleTicketAutoPrintService).recoverLostCharge(savedOrderId, { invoicesNow: true }),
           tap((response) => {
             if (!this.destroyRef.destroyed || !response.success) return;
             // Nadie abre la confirmación, que es la que imprime: el ticket sale desde aquí.

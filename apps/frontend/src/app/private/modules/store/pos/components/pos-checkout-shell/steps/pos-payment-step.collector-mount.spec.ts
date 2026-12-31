@@ -73,7 +73,7 @@ describe('PosPaymentStepComponent — montaje con el collector real (hotfix NG09
     await TestBed.configureTestingModule({
       imports: [PosPaymentStepComponent],
       providers: [
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: () => Promise.resolve() } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: () => Promise.resolve(), recoverLostCharge: () => <T>(charge$: T) => charge$ } },
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: CurrencyFormatService, useValue: currencyMock },

@@ -1533,7 +1533,8 @@ export abstract class TableAccountActions {
         // Multimétodo: `TablePaymentSubmit.payments?` (solo 2+ tramos);
         // `payTableSession` lo prefiere sobre el contrato escalar.
         payments: payload.payments,
-      })
+        // Se perdió la respuesta: la mesa puede quedar pagada y no se cobra otra vez.
+      }, () => void this.saleTicket.afterCharge(orderId, { uncertain: true }))
       .subscribe({
         next: (result) => {
           void this.saleTicket.afterCharge(orderId);
