@@ -1329,8 +1329,8 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
       };
     };
     const clean = await run(true, false, false);
-    // Five products (ten records) at most in each one (u6-12).
-    expect(clean.calls).toBe(3);
+    // Five records at most in each one: two products with their stock (u6-12).
+    expect(clean.calls).toBe(6);
     expect(clean.left.status).toBe('reverted');
     expect(clean.left.adjustments).toHaveLength(12);
     expect(clean.left).toEqual((await run(false, false, false)).left);
