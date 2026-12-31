@@ -80,6 +80,20 @@ describe('resolvePanelOrder (QUI-1392)', () => {
     expect(modules.length).toBe(RECOMMENDED.length);
   });
 
+  it('Rutas de aprendizaje va de primera en Ayuda; quien ya ordenó conserva lo suyo (QUI-1542)', () => {
+    expect(resolvePanelOrder(null, null).submodules['help']).toEqual([
+      'help_learning_routes',
+      'help_support',
+      'help_pqrs',
+      'help_center',
+      'help_videos',
+    ]);
+    const mine = ['help_videos', 'help_support', 'help_pqrs', 'help_center', 'help_learning_routes'];
+    const saved = { modules: [], submodules: { help: mine } };
+    expect(resolvePanelOrder(saved, null).submodules['help']).toEqual(mine);
+    expect(resolvePanelOrder(null, saved).submodules['help']).toEqual(mine);
+  });
+
   it('ignora lo que ya no existe, lo repetido y lo dañado', () => {
     const { modules } = resolvePanelOrder('x', { modules: ['viejo', 'pos', 'pos', 3], submodules: 'x' });
     expect([...modules].sort()).toEqual([...RECOMMENDED].sort());
