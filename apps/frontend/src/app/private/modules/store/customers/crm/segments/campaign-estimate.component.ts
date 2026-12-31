@@ -63,7 +63,7 @@ import { CAMPAIGN_CHANNEL_COPY, estimateBlocker, formatUsd, prizeCostText, SCHED
           <p class="text-xs text-[var(--color-text-secondary)]">{{ prizeNote() }}</p>
         </div>
       }
-      @if (est.prize_cost?.uses_left !== undefined) {
+      @if (est.prize_cost?.uses_left != null) {
         <p class="rounded-xl bg-[var(--color-warning)]/10 p-3 text-sm text-[var(--color-text-primary)]" data-testid="campaign-coupon-short">
           Al cupón {{ est.prize_cost!.uses_left === 1 ? 'le queda 1 uso' : 'le quedan ' + est.prize_cost!.uses_left + ' usos' }}
           y lo {{ est.recipients === 1 ? 'recibe 1 persona' : 'reciben ' + est.recipients + ' personas' }}: no alcanza para
