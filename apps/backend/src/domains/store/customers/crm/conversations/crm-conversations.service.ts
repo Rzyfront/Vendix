@@ -669,6 +669,38 @@ export class CrmConversationsService {
     return { id, unread_count: 0 };
   }
 
+  /**
+   * QUI-1537 · «Marcar todo como leído»: every unread WhatsApp chat the list
+   * shows with these filters, also the pages not loaded yet. Email and SMS
+   * chats stay as they are. Only the count of Vendix changes: the customer
+   * gets no read receipt.
+   */
+  async markAllRead(query: CrmConversationsQueryDto): Promise<{ updated: number }> {
+    const viewer = this.viewer();
+    const where: Prisma.crm_conversationsWhereInput = {
+      AND: [
+        await this.listWhere(viewer, query),
+        { channel: 'whatsapp', unread_count: { gt: 0 } },
+      ],
+    };
+    // The live event makes each inbox re-read its list, and who receives it
+    // depends on the assignee: one per assignee is enough.
+    const toNotify = await this.prisma.crm_conversations.findMany({
+      where,
+      select: { id: true, store_id: true, assigned_user_id: true, status: true },
+      distinct: ['assigned_user_id'],
+    });
+    if (toNotify.length === 0) return { updated: 0 };
+    const { count } = await this.prisma.crm_conversations.updateMany({
+      where,
+      data: { unread_count: 0 },
+    });
+    await Promise.all(
+      toNotify.map((row) => this.publishConversation(row, row.status)),
+    );
+    return { updated: count };
+  }
+
   async close(id: number) {
     const conversation = await this.findVisible(this.viewer(), id);
     if (conversation.status === 'closed') return this.toConversation(conversation);
@@ -811,10 +843,11 @@ export class CrmConversationsService {
     return this.agentState.pendingActionsCount(storeId, ids);
   }
 
+  /** A loyalty card is not a chat: nobody answers it (QUI-1492). */
   private visibility(
     viewer: InboxViewer,
   ): Prisma.crm_conversationsWhereInput {
-    return inboxVisibility(viewer);
+    return { ...inboxVisibility(viewer), channel: { not: 'loyalty_card' } };
   }
 
   private async listWhere(
@@ -823,6 +856,11 @@ export class CrmConversationsService {
   ): Promise<Prisma.crm_conversationsWhereInput> {
     const and: Prisma.crm_conversationsWhereInput[] = [this.visibility(viewer)];
     if (query.status) and.push({ status: query.status });
+    // QUI-1537 · «No leídas» lists exactly what its counter in `stats()` counts.
+    if (query.unread) {
+      and.push({ unread_count: { gt: 0 } });
+      if (!query.status) and.push({ status: { not: 'closed' } });
+    }
     // QUI-1215 · «Atendidos por IA»: chats a flow attended, or in one AI state.
     if (query.ai === 'attended') {
       and.push({ agent_state: { is: { definition_id: { not: null } } } });
@@ -1196,7 +1234,7 @@ export class CrmConversationsService {
   }
 
   private publishConversation(
-    conversation: ConversationRow,
+    conversation: Pick<ConversationRow, 'id' | 'store_id' | 'assigned_user_id'>,
     status: string,
   ): Promise<void> {
     return this.events.publish({

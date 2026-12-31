@@ -17,6 +17,7 @@ import {
   CampaignRecipientsPage,
   CampaignRecipient,
   CampaignsPage,
+  ConfirmedPrizes,
   CreateCrmCampaign,
   CrmCampaign,
   CrmCampaignDetail,
@@ -181,7 +182,8 @@ export class CrmSegmentsService {
   }
 
   // ── Campaigns ─────────────────────────────────────────────
-  estimateCampaign(body: CampaignContentInput): Observable<CampaignEstimate> {
+  /** `scheduled_at`: the benefit of the loyalty card is checked against its date. */
+  estimateCampaign(body: CampaignContentInput & { scheduled_at?: string }): Observable<CampaignEstimate> {
     return this.http
       .post<ApiResponse<CampaignEstimate>>(`${this.campaignsUrl}/estimate`, body)
       .pipe(map((r) => r.data));
@@ -265,39 +267,56 @@ export class CrmSegmentsService {
   /** Moves a scheduled send that has not started. */
   rescheduleCampaign(
     id: number,
-    body: { scheduled_at: string; confirm_estimated_cost: number },
+    body: { scheduled_at: string; confirm_estimated_cost: number; confirm_prizes?: ConfirmedPrizes },
   ): Observable<CrmCampaignDetail> {
     return this.http
       .post<ApiResponse<CrmCampaignDetail>>(`${this.campaignsUrl}/${id}/reschedule`, body)
       .pipe(map((r) => r.data));
   }
 
-  /** When a send confirmed now, or for `at`, goes out (QUI-1495). */
-  campaignSendWindow(at: string | null): Observable<CampaignSendWindow> {
+  /**
+   * When a send confirmed now, or for `at`, goes out (QUI-1495). For the
+   * loyalty card, when its notice sounds: the benefit is there before.
+   */
+  campaignSendWindow(at: string | null, channel?: 'loyalty_card'): Observable<CampaignSendWindow> {
     return this.http
-      .get<ApiResponse<CampaignSendWindow>>(`${this.campaignsUrl}/send-window`, { params: toParams({ at }) })
+      .get<ApiResponse<CampaignSendWindow>>(`${this.campaignsUrl}/send-window`, { params: toParams({ at, channel }) })
       .pipe(map((r) => r.data));
   }
 
-  estimateSavedCampaign(id: number): Observable<CampaignEstimate> {
+  /** `scheduledAt`: the new date being chosen, when it changes the summary. */
+  estimateSavedCampaign(id: number, scheduledAt?: string | null): Observable<CampaignEstimate> {
     return this.http
-      .post<ApiResponse<CampaignEstimate>>(`${this.campaignsUrl}/${id}/estimate`, {})
+      .post<ApiResponse<CampaignEstimate>>(
+        `${this.campaignsUrl}/${id}/estimate`,
+        scheduledAt ? { scheduled_at: scheduledAt } : {},
+      )
       .pipe(map((r) => r.data));
   }
 
-  sendCampaign(id: number, confirmEstimatedCost: number): Observable<CrmCampaignDetail> {
+  sendCampaign(
+    id: number,
+    confirmEstimatedCost: number,
+    confirmPrizes?: ConfirmedPrizes,
+  ): Observable<CrmCampaignDetail> {
     return this.http
       .post<ApiResponse<CrmCampaignDetail>>(`${this.campaignsUrl}/${id}/send`, {
         confirm_estimated_cost: confirmEstimatedCost,
+        ...(confirmPrizes && { confirm_prizes: confirmPrizes }),
       })
       .pipe(map((r) => r.data));
   }
 
   /** Summary of launching a prepared campaign to these segments. */
-  estimateLaunch(id: number, segmentIds: number[]): Observable<CampaignEstimate> {
+  estimateLaunch(
+    id: number,
+    segmentIds: number[],
+    scheduledAt?: string | null,
+  ): Observable<CampaignEstimate> {
     return this.http
       .post<ApiResponse<CampaignEstimate>>(`${this.campaignsUrl}/${id}/launch/estimate`, {
         segment_ids: segmentIds,
+        ...(scheduledAt && { scheduled_at: scheduledAt }),
       })
       .pipe(map((r) => r.data));
   }

@@ -33,6 +33,14 @@ describe('CrmInboxService · nota interna (QUI-1254 r1 H2)', () => {
     expect(await saved).toEqual(jasmine.objectContaining({ id: 801 }));
   });
 
+  it('QUI-1537 · marks all as read with the filters of the list', async () => {
+    const done = firstValueFrom(service.markAllRead({ assigned: 'me', unread: true, q: undefined }));
+    const request = http.expectOne(`${service.baseUrl}/read-all?assigned=me&unread=true`);
+    expect(request.request.method).toBe('POST');
+    request.flush({ success: true, data: { updated: 2 } });
+    expect(await done).toEqual({ updated: 2 });
+  });
+
   it('QUI-1524 · uploads the file of a message as a form', async () => {
     const file = new File(['%PDF-1.7'], 'a.pdf', { type: 'application/pdf' });
     const saved = firstValueFrom(service.uploadAttachment(5, 'document', file));
@@ -98,6 +106,13 @@ describe('CrmInboxService · orden desde el chat (QUI-1312)', () => {
     expect(draft.request.body).toEqual({ message_ids: [10, 11] });
     draft.flush({ success: true, data: { ai_status: 'ok', lines: [] } });
     expect((await read).ai_status).toBe('ok');
+
+    // QUI-1529: the notes travel apart, and only when there are some.
+    const withNotes = firstValueFrom(service.orderDraft(2, [10], [12]));
+    const noted = http.expectOne(`${service.baseUrl}/2/order-draft`);
+    expect(noted.request.body).toEqual({ message_ids: [10], note_ids: [12] });
+    noted.flush({ success: true, data: { ai_status: 'ok', lines: [] } });
+    await withNotes;
 
     const body = { message_ids: [10], client_request_id: 'req-0001', sale: { items: [] } };
     const made = firstValueFrom(service.createOrder(2, body as never));

@@ -25,7 +25,7 @@ describe('IndustryModuleGuard', () => {
   let reflector: Reflector;
   let guard: IndustryModuleGuard;
 
-  const build = (key: string | null = 'restaurant_ops_recipes') => {
+  const build = (key: string | string[] | null = 'restaurant_ops_recipes') => {
     reflector = { getAllAndOverride: jest.fn().mockReturnValue(key) } as any;
     guard = new IndustryModuleGuard(reflector, prisma, mode, audit);
   };
@@ -171,6 +171,23 @@ describe('IndustryModuleGuard', () => {
       ['restaurant_ops_production', ['restaurant', 'manufacturing'], 'pass'],
     ])('%s for %j → %s', async (key, industries, expected) => {
       await expect(verdict(key, industries as string[])).resolves.toBe(expected);
+    });
+
+    // QUI-1532: «Producción» serves restaurants and manufacturing.
+    it.each([
+      [['restaurant'], 'pass'],
+      [['manufacturing'], 'pass'],
+      [['restaurant', 'manufacturing'], 'pass'],
+      [['retail'], '403'],
+    ])('either key of a shared surface opens it: %j → %s', async (industries, expected) => {
+      build(['manufacturing_orders', 'restaurant_ops_production']);
+      mode.modeForStore.mockResolvedValue('audit');
+      prisma.stores.findUnique.mockResolvedValue({ industries });
+      const result = await guard.canActivate(makeCtx(user)).then(
+        () => 'pass',
+        (err) => (err?.errorCode === 'MODULE_INDUSTRY_001' ? '403' : 'other'),
+      );
+      expect(result).toBe(expected);
     });
   });
 

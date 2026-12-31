@@ -1341,7 +1341,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       },
       {
         id: 'manufactura',
-        label: 'Manufactura',
+        label: 'Producción',
         hosted: true,
         namesSection: true,
         menu: '/admin/manufacturing/settings',
@@ -1349,7 +1349,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         former: ['Manufactura › Planta'],
         settings: [
           {
-            id: 'planta', name: 'Plantas y producción', hint: 'Bodegas, lote y costeo', keywords: 'fábrica',
+            id: 'planta', name: 'Plantas y producción', hint: 'Bodegas, lote y costeo', keywords: 'fábrica manufactura',
             labels: [
               'Plantas de producción', 'Bodegas por defecto', 'Bodega de insumos', 'Bodega de producto terminado',
               'Costeo y lotes', 'Método de costeo', 'Exigir lote en el producto terminado',
@@ -1616,7 +1616,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
   {
     id: 'datos',
     label: 'Datos',
-    hint: 'Historial de cargas',
+    hint: 'Cargas y papelera',
     icon: 'database',
     groups: [
       {
@@ -1642,6 +1642,23 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             name: 'Importación inteligente',
             hint: 'Trae tus datos de un archivo',
             keywords: 'importar excel csv productos clientes proveedores existencias',
+          },
+        ],
+      },
+      {
+        // QUI-1530: owner and admin only; it deletes for good.
+        id: 'papelera',
+        label: 'Papelera de reciclaje',
+        hosted: true,
+        menu: GENERAL,
+        route: `${SETTINGS_CENTER_ROUTE}/datos/papelera`,
+        permissionAnyOf: ['store:trash:read'],
+        settings: [
+          {
+            id: 'papelera-reciclaje',
+            name: 'Papelera de reciclaje',
+            hint: 'Lo eliminado: verlo y borrarlo para siempre',
+            keywords: 'basura borrados archivados eliminar definitivamente vaciar productos clientes',
           },
         ],
       },

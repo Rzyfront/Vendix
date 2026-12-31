@@ -1,3 +1,4 @@
+import { ORDER_REFERENCE_SELECT } from '../print-formats/lib/order-reference';
 import { describeInvalidLineInput } from './utils/dian-money.util';
 import { projectFinancialAccountInvoice } from './utils/split-invoice-projection.util';
 import {
@@ -249,6 +250,8 @@ const RETRY_ELIGIBLE_TRANSMISSION_STATUSES = [
 // sitio, un solo criterio.
 
 const INVOICE_INCLUDE = {
+  // QUI-1536 — código de la orden de origen que muestra el detalle.
+  order: { select: ORDER_REFERENCE_SELECT },
   invoice_items: true,
   invoice_taxes: true,
   // QUI-684 — OC de origen del documento soporte (null en el resto).

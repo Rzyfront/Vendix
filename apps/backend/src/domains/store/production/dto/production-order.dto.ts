@@ -42,6 +42,12 @@ export class CreateProductionOrderDto {
   @IsString()
   @MaxLength(500)
   notes?: string;
+
+  /** QUI-1532 — active plant that makes the order (the one chosen to work in). */
+  @IsOptional()
+  @IsInt()
+  @IsPositive()
+  plant_id?: number;
 }
 
 /**

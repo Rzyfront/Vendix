@@ -371,6 +371,9 @@ export class PoTimelineComponent {
       bank_transfer: 'Transferencia bancaria',
       check: 'Cheque',
       credit_card: 'Tarjeta de crédito',
+      // Descuentos del documento soporte: no sale dinero.
+      withholding: 'Retención (sin salida de dinero)',
+      adjustment_note: 'Nota de ajuste (sin salida de dinero)',
     };
     return labels[method] || method || 'Sin método';
   }

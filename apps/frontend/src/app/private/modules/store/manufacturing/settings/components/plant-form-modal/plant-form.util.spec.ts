@@ -4,10 +4,11 @@ import {
   managerName,
   plantFormError,
   plantFormValue,
-  productCountLabel,
+  plantCountsLabel,
+  plantProductIds,
+  plantProductOptions,
   toId,
-  toUserIds,
-  userCountLabel,
+  toIds,
   updatePlantPayload,
 } from './plant-form.util';
 
@@ -26,17 +27,21 @@ describe('plant-form.util (QUI-1013)', () => {
   it('starts empty for a new plant and with the saved values when editing', () => {
     expect(plantFormValue(null)).toEqual({
       name: '',
+      code: '',
       input_location_id: null,
       output_location_id: null,
       manager_user_id: null,
       user_ids: [],
+      product_ids: null,
     });
     expect(plantFormValue(saved)).toEqual({
       name: 'Camisas',
+      code: '',
       input_location_id: 11,
       output_location_id: 12,
       manager_user_id: 7,
       user_ids: [],
+      product_ids: null,
     });
   });
 
@@ -87,10 +92,48 @@ describe('plant-form.util (QUI-1013)', () => {
     expect(managerName({ first_name: null, last_name: null })).toBeNull();
   });
 
-  it('shows how many products each plant makes', () => {
-    expect(productCountLabel(0)).toBe('Sin productos asignados');
-    expect(productCountLabel(1)).toBe('1 producto asignado');
-    expect(productCountLabel(12)).toBe('12 productos asignados');
+  it('the card says what the plant makes and who works in it', () => {
+    expect(plantCountsLabel(8, 3)).toBe('8 productos · 3 personas');
+    expect(plantCountsLabel(1, 1)).toBe('1 producto · 1 persona');
+    expect(plantCountsLabel(0, 0)).toBe('0 productos · todo el equipo');
+  });
+
+  describe('QUI-1532 — código y qué produce', () => {
+    const products = [
+      { id: 5, name: 'Pan', production_plant_id: 4 },
+      { id: 6, name: 'Salsa', production_plant_id: 9 },
+      { id: 7, name: 'Masa', production_plant_id: null },
+    ];
+    const base = { name: 'Zapatos', input_location_id: 11, output_location_id: 12, manager_user_id: '' };
+
+    it('the code is optional, in upper case, and clearing it sends null', () => {
+      expect(createPlantPayload({ ...base, code: ' pan ' }).code).toBe('PAN');
+      expect('code' in createPlantPayload({ ...base, code: ' ' })).toBe(false);
+      expect(plantFormError({ ...base, code: 'x'.repeat(21) })).toBe('El código admite hasta 20 caracteres');
+      const coded = { ...saved, code: 'CAM' };
+      expect(updatePlantPayload(coded, { ...plantFormValue(coded), code: 'cam' })).toEqual({});
+      expect(updatePlantPayload(coded, { ...plantFormValue(coded), code: '' })).toEqual({ code: null });
+    });
+
+    it('starts with what the plant makes and says which plant makes the rest', () => {
+      expect(plantProductIds(saved, products)).toEqual([5]);
+      expect(plantProductIds(null, products)).toEqual([]);
+      expect(plantProductOptions(4, products, [{ id: 4, name: 'Camisas' }, { id: 9, name: 'Cocina' }])).toEqual([
+        { value: 5, label: 'Pan' },
+        { value: 6, label: 'Salsa', description: 'Cocina' },
+        { value: 7, label: 'Masa' },
+      ]);
+    });
+
+    it('sends the products only when they changed; a list that did not load never empties the plant', () => {
+      expect(createPlantPayload({ ...base, product_ids: ['7', 5] }).product_ids).toEqual([5, 7]);
+      expect('product_ids' in createPlantPayload({ ...base, product_ids: [] })).toBe(false);
+      const value = plantFormValue(saved);
+      expect(updatePlantPayload(saved, value, [5])).toEqual({});
+      expect(updatePlantPayload(saved, { ...value, product_ids: ['5'] }, [5])).toEqual({});
+      expect(updatePlantPayload(saved, { ...value, product_ids: [5, 6] }, [5])).toEqual({ product_ids: [5, 6] });
+      expect(updatePlantPayload(saved, { ...value, product_ids: [] }, [5])).toEqual({ product_ids: [] });
+    });
   });
 
   describe('QUI-1013 fase 2 — personas con acceso', () => {
@@ -124,13 +167,7 @@ describe('plant-form.util (QUI-1013)', () => {
         user_ids: [2, 5],
       });
       expect('user_ids' in createPlantPayload({ ...base, user_ids: [] })).toBe(false);
-      expect(toUserIds(['x', 0, '4'])).toEqual([4]);
-    });
-
-    it('shows how many people have access', () => {
-      expect(userCountLabel(0)).toBe('Todo el equipo tiene acceso');
-      expect(userCountLabel(1)).toBe('1 persona con acceso');
-      expect(userCountLabel(3)).toBe('3 personas con acceso');
+      expect(toIds(['x', 0, '4'])).toEqual([4]);
     });
   });
 });

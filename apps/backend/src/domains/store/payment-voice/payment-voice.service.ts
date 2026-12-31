@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type Redis from 'ioredis';
+import { isCounterSale } from '../orders/shared/sale-lane.util';
 import { COLOMBIAN_BANKS } from '../../../common/banks/colombian-banks';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
@@ -411,7 +412,7 @@ export class PaymentVoiceService {
       ),
       created_by_user_id: order.created_by_user_id,
       // La mesa que abre el comensal con el QR nace como orden en línea, pero está en el local.
-      in_store: order.channel === 'pos' || atTable,
+      in_store: isCounterSale(order) || atTable,
       bank:
         GATEWAY_NAMES[type] ??
         noticeBank ??

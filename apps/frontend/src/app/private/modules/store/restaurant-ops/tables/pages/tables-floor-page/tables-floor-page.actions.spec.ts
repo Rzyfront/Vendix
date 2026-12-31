@@ -24,6 +24,7 @@ import { TableFloorMapComponent } from '../../components/table-floor-map/table-f
 import { TableQuickActionsComponent } from '../../components/table-quick-actions/table-quick-actions.component';
 import { Table } from '../../interfaces';
 import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
+import { LoyaltyCounterService } from '../../../../loyalty-counter/loyalty-counter.service';
 import { TablesService } from '../../services/tables.service';
 import { TablesFloorPageComponent } from './tables-floor-page.component';
 
@@ -66,6 +67,7 @@ describe('TablesFloorPageComponent · «⋯» en el plano', () => {
       deferBlockBehavior: DeferBlockBehavior.Playthrough,
       providers: [
         provideZonelessChangeDetection(),
+        { provide: LoyaltyCounterService, useValue: { open: () => false } },
         provideRouter([]),
         {
           provide: AuthFacade,

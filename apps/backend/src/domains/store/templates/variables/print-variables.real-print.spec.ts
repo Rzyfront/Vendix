@@ -712,6 +712,8 @@ const fiscalInvoiceRow = (over: object = {}) => ({
   order_id: 19078,
   // Solo las facturas de venta la leen: una nota crédito no publica el envío.
   order: {
+    order_number: 'ORD2612080001',
+    channel: 'pos',
     delivery_type: 'home_delivery',
     customer_alias: 'Carlos',
     addresses_orders_shipping_address_idToaddresses: SHIPPING_ADDRESS,

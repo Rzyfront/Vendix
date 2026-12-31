@@ -25,6 +25,7 @@ import {
   ORDER_SHIPPING_SELECT,
   invoiceShippingFields,
 } from '../lib/order-shipping-address';
+import { ORDER_REFERENCE_SELECT, invoiceOrderReferenceText } from '../lib/order-reference';
 import {
   DEFAULT_STORE_TIMEZONE,
   formatStoreDate,
@@ -95,8 +96,8 @@ const FISCAL_INVOICE_PDF_RENDER_INCLUDE = {
       verification_digit: true,
     },
   },
-  // QUI-1526 — datos de envío del pedido (informativos).
-  order: { select: ORDER_SHIPPING_SELECT },
+  // Envío (QUI-1526) y código (QUI-1536) del pedido, informativos.
+  order: { select: { ...ORDER_SHIPPING_SELECT, ...ORDER_REFERENCE_SELECT } },
 };
 
 /**
@@ -229,6 +230,7 @@ export function buildFiscalInvoicePdfData(
     // Factura
     invoice_number: invoice.invoice_number,
     invoice_type: invoice.invoice_type,
+    order_reference: invoiceOrderReferenceText(invoice),
     issue_date: formatDate(invoice.issue_date, tz),
     due_date: invoice.due_date ? formatDate(invoice.due_date, tz) : undefined,
     payment_date: invoice.payment_date

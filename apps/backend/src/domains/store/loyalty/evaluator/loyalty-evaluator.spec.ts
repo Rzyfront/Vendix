@@ -175,8 +175,15 @@ describe('Cola loyalty-evaluate', () => {
       data: { source_type: 'layaway', source_id: 4 },
       removeDeduplicationKey: jest.fn(async () => steps.push('suelta')),
     };
-    const result = await new LoyaltyEvaluateProcessor(ledger as never).process(job as never);
+    const notices = { prompt: jest.fn(async () => undefined) };
+    const processor = new LoyaltyEvaluateProcessor(ledger as never, notices as never);
+    const result = await processor.process(job as never);
     expect(result).toEqual({ stamps: 1, reason: null });
+    // «Premio listo» sale al momento; una venta sin sello no despierta nada.
+    expect(notices.prompt).toHaveBeenCalledTimes(1);
+    ledger.evaluate.mockResolvedValueOnce({ stamps: 0, reason: null });
+    await processor.process({ ...job, removeDeduplicationKey: async () => undefined } as never);
+    expect(notices.prompt).toHaveBeenCalledTimes(1);
     expect(steps).toEqual(['suelta', 'mide']);
     expect(ledger.evaluate).toHaveBeenCalledWith({ type: 'layaway', id: 4 });
   });
@@ -233,7 +240,8 @@ describe('LoyaltyPreviewDto', () => {
 
   it('acepta una venta normal y rechaza montos imposibles', () => {
     expect(errors({ discounts: 1_000.5, order_id: 9 })).toEqual([]);
-    expect(errors({ items: [] })).toEqual(['items']);
+    // Sin productos todavía: la caja muestra el avance apenas se elige al cliente.
+    expect(errors({ items: [] })).toEqual([]);
     expect(errors({ items: [{ quantity: 1, total: -1 }] })).toEqual(['items']);
     expect(errors({ items: [{ quantity: 0, total: 1 }] })).toEqual(['items']);
     expect(errors({ discounts: 0.001 })).toEqual(['discounts']);

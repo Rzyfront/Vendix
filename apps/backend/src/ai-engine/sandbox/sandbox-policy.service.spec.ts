@@ -154,6 +154,21 @@ describe('SandboxPolicyService: release audit and fresh tenant authority', () =>
     expect(callback).not.toHaveBeenCalled();
     expect(products.findAll).not.toHaveBeenCalled();
   };
+  it('asks again which domains the store has, also inside its own context', async () => {
+    let offered = true;
+    registry.registerAvailability('products', async (id) => id === 5 && offered);
+    // Same path as a script: the read runs inside, and is authorized again after it.
+    await expect(
+      authorize(() => authorize(async (_context, names) => names)),
+    ).resolves.toEqual(['list_products']);
+    await expect(
+      authorize(() => {
+        offered = false;
+        return authorize(async (_context, names) => names);
+      }),
+    ).rejects.toThrow('SANDBOX_DENIED');
+  });
+
   const filter = (data: unknown) =>
     service.filterResult('list_products', normalizeToolResult(data));
 

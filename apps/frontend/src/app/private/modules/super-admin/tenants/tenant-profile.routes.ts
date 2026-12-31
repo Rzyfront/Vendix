@@ -1,12 +1,5 @@
-import { Component, computed, inject } from '@angular/core';
 import type { Routes } from '@angular/router';
 
-import {
-  BadgeComponent,
-  CardComponent,
-  IconComponent,
-} from '../../../../shared/components';
-import { TenantAiAgentsCardComponent } from './pages/agents/tenant-ai-agents-card.component';
 import { seedTenantContextGuard } from './guards/seed-tenant-context.guard';
 import { provideSuperadminDianApi } from './services/superadmin-dian-context.factory';
 import type { TenantScopeSegment } from './interfaces/tenant-profile.interface';
@@ -16,144 +9,6 @@ import {
   TenantContextStore,
   createTenantProfileScopeConfig,
 } from './state/tenant-context.store';
-
-// ---------------------------------------------------------------------------
-// Páginas ligeras de este árbol
-//
-// Viven aquí, y no en `pages/`, porque son costuras de ruta: se pintan con
-// datos que el perfil ya trae y no justifican un archivo propio. General,
-// Actividad y Configuración sí lo tienen — en cuanto una de estas crezca, se
-// muda a `pages/` sin tocar el árbol de rutas.
-// ---------------------------------------------------------------------------
-
-/**
- * Pestaña Suscripción — estado de la suscripción SaaS del tenant.
- *
- * Se pinta con `profile.subscription`, que ya viaja en el perfil, así que no
- * hay razón para dejarla vacía. Sólo existe para tiendas: la suscripción se
- * factura por tienda, no por organización.
- */
-@Component({
-  selector: 'app-tenant-subscription',
-  standalone: true,
-  imports: [
-    CardComponent,
-    IconComponent,
-    BadgeComponent,
-    TenantAiAgentsCardComponent,
-  ],
-  template: `
-    <app-card [responsive]="true">
-      @if (subscription(); as sub) {
-        <div class="space-y-4">
-          <header class="flex flex-wrap items-center justify-between gap-2">
-            <div class="min-w-0">
-              <h2 class="text-base font-semibold text-text-primary">
-                {{ sub.plan?.name ?? 'Sin plan asignado' }}
-              </h2>
-              @if (sub.plan?.code) {
-                <p class="mt-0.5 text-xs text-text-secondary">
-                  {{ sub.plan?.code }}
-                </p>
-              }
-            </div>
-            <app-badge variant="primary" size="sm">{{ sub.state }}</app-badge>
-          </header>
-
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            @for (row of facts(); track row.label) {
-              <div class="rounded-lg border border-border bg-background p-3">
-                <p class="text-xs font-medium text-text-secondary">
-                  {{ row.label }}
-                </p>
-                <p class="mt-1 text-sm font-semibold text-text-primary">
-                  {{ row.value }}
-                </p>
-              </div>
-            }
-          </div>
-
-          @if (sub.lock_reason) {
-            <div
-              class="flex items-start gap-2 rounded-lg border border-red-300 bg-red-50 p-3"
-            >
-              <app-icon
-                name="alert-triangle"
-                [size]="16"
-                class="mt-0.5 flex-shrink-0 text-red-600"
-              ></app-icon>
-              <p class="text-xs text-red-900">
-                Bloqueo activo: {{ sub.lock_reason }}
-              </p>
-            </div>
-          }
-        </div>
-      } @else {
-        <div class="flex flex-col items-center gap-3 py-10 text-center">
-          <div
-            class="flex h-12 w-12 items-center justify-center rounded-full bg-gray-100"
-          >
-            <app-icon
-              name="credit-card"
-              [size]="22"
-              class="text-gray-500"
-            ></app-icon>
-          </div>
-          <h2 class="text-base font-semibold text-text-primary">
-            Sin suscripción
-          </h2>
-          <p class="max-w-md text-sm text-text-secondary">
-            {{ emptyReason() }}
-          </p>
-        </div>
-      }
-    </app-card>
-    @if (!isOrganization()) {
-      <app-tenant-ai-agents-card class="mt-3 block md:mt-4" />
-    }
-  `,
-})
-export class TenantSubscriptionComponent {
-  private readonly store = inject(TenantContextStore);
-  protected readonly isOrganization = this.store.isOrganization;
-  protected readonly subscription = this.store.subscription;
-
-  protected readonly emptyReason = computed(() =>
-    this.store.isOrganization()
-      ? 'La suscripción se factura por tienda: abre la ficha de una de sus tiendas para verla.'
-      : 'Esta tienda no tiene una suscripción registrada.',
-  );
-
-  protected readonly facts = computed(() => {
-    const sub = this.subscription();
-    if (!sub) return [];
-
-    return [
-      { label: 'Inicio', value: this.date(sub.started_at) },
-      { label: 'Fin de prueba', value: this.date(sub.trial_ends_at) },
-      { label: 'Fin del periodo', value: this.date(sub.current_period_end) },
-      { label: 'Próximo cobro', value: this.date(sub.next_billing_at) },
-      { label: 'Gracia blanda', value: this.date(sub.grace_soft_until) },
-      { label: 'Gracia dura', value: this.date(sub.grace_hard_until) },
-      {
-        label: 'Precio efectivo',
-        value:
-          sub.effective_price === null || sub.effective_price === undefined
-            ? '—'
-            : `${sub.effective_price} ${sub.currency ?? ''}`.trim(),
-      },
-      {
-        label: 'Renovación automática',
-        value: sub.auto_renew === null ? '—' : sub.auto_renew ? 'Sí' : 'No',
-      },
-    ];
-  });
-
-  private date(value: string | null): string {
-    if (!value) return '—';
-    return new Date(value).toLocaleDateString('es-CO');
-  }
-}
 
 // ---------------------------------------------------------------------------
 // Árbol de rutas
@@ -261,7 +116,10 @@ export function tenantProfileRoutes(
         },
         {
           path: 'subscription',
-          loadComponent: () => Promise.resolve(TenantSubscriptionComponent),
+          loadComponent: () =>
+            import('./pages/subscription/tenant-subscription.component').then(
+              (c) => c.TenantSubscriptionComponent,
+            ),
         },
         // Sólo las organizaciones agrupan tiendas. En una ficha de tienda la
         // ruta ni se registra: mejor un 404 honesto que una pestaña vacía a la

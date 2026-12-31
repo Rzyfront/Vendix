@@ -252,6 +252,10 @@ export const SETTINGS_HOSTED_ROUTES: Routes = [
       import('../imports/pages/history/history-page.component').then((c) => c.ImportHistoryPageComponent),
   }),
   page({
+    path: 'papelera',
+    loadComponent: () => import('../trash/trash-page.component').then((c) => c.TrashPageComponent),
+  }),
+  page({
     path: 'documentos-legales',
     loadComponent: () =>
       import('../legal-documents/legal-documents.component').then((c) => c.LegalDocumentsComponent),

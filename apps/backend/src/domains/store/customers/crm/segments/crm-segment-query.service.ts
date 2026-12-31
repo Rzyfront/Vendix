@@ -5,6 +5,7 @@ import { StorePrismaService } from '../../../../../prisma/services/store-prisma.
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { resolveStoreTimezone } from '../../../../../common/utils/store-timezone.util';
 import { maskAddress } from '../../../../../messaging/utils/mask-address.util';
+import { isLoyaltyAvailable, readLoyaltySwitches } from '../../../loyalty/settings/loyalty-settings.service';
 import { CustomersService } from '../../customers.service';
 import { RfmGroupRow, rfmPeriodStart, scoreRfmPopulation } from '../shared/crm-rfm';
 import {
@@ -49,6 +50,8 @@ interface LoadedCompileContext {
   metaFields: Map<string, MetaFieldRef>;
   rfmMembers: Map<string, number[]>;
   timezone: string;
+  /** `false`: the store does not have the loyalty card. */
+  loyalty: boolean;
 }
 
 /** Union of what several filters need, without repeats. */
@@ -63,6 +66,7 @@ function mergeRequirements(all: SegmentRequirements[]): SegmentRequirements {
     owner_ids: union((req) => req.owner_ids),
     meta_keys: union((req) => req.meta_keys),
     rfm_segments: union((req) => req.rfm_segments),
+    ...(all.some((req) => req.loyalty) && { loyalty: true as const }),
   };
 }
 
@@ -94,6 +98,8 @@ export interface SegmentRecipientRow {
   whatsapp_consent: string;
   sms_consent: string;
   email_consent: string;
+  /** Its card, only when a campaign goes by it (QUI-1492). */
+  loyalty_account_id?: number;
 }
 
 /**
@@ -242,15 +248,18 @@ export class CrmSegmentQueryService {
     req: SegmentRequirements,
     now: Date,
   ): Promise<LoadedCompileContext> {
-    const [tagIds, stageIds, pipelineIds, metaFields, rfmMembers, timezone] = await Promise.all([
+    const [tagIds, stageIds, pipelineIds, metaFields, rfmMembers, timezone, loyalty] = await Promise.all([
       this.existingTags(req.tag_ids),
       this.existingStages(req.stage_ids),
       this.existingPipelines(req.pipeline_ids),
       this.metaFields(req.meta_keys),
       this.rfmMembers(req.rfm_segments, now),
       resolveStoreTimezone(this.prisma, storeId),
+      req.loyalty
+        ? readLoyaltySwitches(this.prisma.withoutScope(), storeId).then(isLoyaltyAvailable)
+        : false,
     ]);
-    return { tagIds, stageIds, pipelineIds, metaFields, rfmMembers, timezone };
+    return { tagIds, stageIds, pipelineIds, metaFields, rfmMembers, timezone, loyalty };
   }
 
   private compileWith(
@@ -282,6 +291,14 @@ export class CrmSegmentQueryService {
         ErrorCodes.CRM_SEGMENT_001,
         `El pipeline ${missingPipelines.join(', ')} no existe en esta tienda`,
         { path: 'filter', field: 'pipeline' },
+      );
+    }
+    // With the function off these fields do not exist, as for any unknown one.
+    if (req.loyalty && !context.loyalty) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_SEGMENT_001,
+        'La tarjeta de fidelidad no está disponible en esta tienda',
+        { path: 'filter', field: 'loyalty' },
       );
     }
     try {

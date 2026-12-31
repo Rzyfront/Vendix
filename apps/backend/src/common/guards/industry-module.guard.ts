@@ -35,11 +35,13 @@ export class IndustryModuleGuard implements CanActivate {
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const key = this.reflector.getAllAndOverride<string | undefined>(
+    const declared = this.reflector.getAllAndOverride<string | string[] | undefined>(
       INDUSTRY_MODULE_KEY,
       [context.getHandler(), context.getClass()],
     );
-    if (!key) return true;
+    const keys = declared ? [declared].flat() : [];
+    if (keys.length === 0) return true;
+    const key = keys[0];
 
     const req = context.switchToHttp().getRequest();
     const user = req?.user;
@@ -47,10 +49,10 @@ export class IndustryModuleGuard implements CanActivate {
     if (!storeId) return true;
 
     const store = await loadStoreIndustries(this.globalPrisma, req.user, storeId);
-    if (!store || industryAllowsKey(key, store.industries)) return true;
+    if (!store || keys.some((k) => industryAllowsKey(k, store.industries))) return true;
 
     const mode = await this.modeService.modeForStore(storeId);
-    const enforce = mode === 'enforce' || isIndustryAlwaysEnforced(key);
+    const enforce = mode === 'enforce' || keys.some(isIndustryAlwaysEnforced);
     this.auditLogger.record({
       source: 'backend',
       surface: 'api',

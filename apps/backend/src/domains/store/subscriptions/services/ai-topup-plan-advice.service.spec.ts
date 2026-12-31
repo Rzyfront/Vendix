@@ -67,6 +67,8 @@ describe('AiTopupPlanAdviceService', () => {
     const known = [row.plan, row.paid_plan, CURRENT, ...plans].filter(Boolean);
     const prisma: any = {
       store_subscriptions: { findUnique: jest.fn(async () => row) },
+      store_subscription_rewards: { findMany: jest.fn(async () => []) },
+      subscription_events: { findMany: async () => [] },
       partner_plan_overrides: { findMany: jest.fn(async () => opts.overrides ?? []) },
       subscription_plans: {
         findMany: jest.fn(async () => plans),

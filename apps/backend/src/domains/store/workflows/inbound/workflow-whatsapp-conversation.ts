@@ -14,6 +14,12 @@ interface StartedEventsClient {
   };
 }
 
+interface ParentsClient {
+  workflow_instances: {
+    findFirst(args: unknown): Promise<{ parent_instance_id: number | null } | null>;
+  };
+}
+
 interface PendingCallsClient {
   $queryRaw<T>(query: Prisma.Sql): Promise<T>;
 }
@@ -36,6 +42,35 @@ export async function conversationOfInstance(
   const payload = started?.payload;
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
   return positive((payload as Record<string, unknown>).conversation_id);
+}
+
+/**
+ * QUI-1533: whether the request serves a WhatsApp chat. A subflow has no chat of
+ * its own (its `started` event says `subflow`), so it asks the request that
+ * started it, up to the first one.
+ */
+export async function startedFromWhatsappChat(
+  db: StartedEventsClient & ParentsClient,
+  storeId: number,
+  instance: { id: number; parent_instance_id?: number | null },
+): Promise<boolean> {
+  const seen = new Set<number>();
+  let id: number | null = instance.id;
+  let parentId = instance.parent_instance_id;
+  while (id != null && !seen.has(id)) {
+    seen.add(id);
+    if ((await conversationOfInstance(db, storeId, id)) !== null) return true;
+    if (parentId === undefined) {
+      const row = await db.workflow_instances.findFirst({
+        where: { id, store_id: storeId },
+        select: { parent_instance_id: true },
+      });
+      parentId = row?.parent_instance_id ?? null;
+    }
+    id = parentId;
+    parentId = undefined;
+  }
+  return false;
 }
 
 /**

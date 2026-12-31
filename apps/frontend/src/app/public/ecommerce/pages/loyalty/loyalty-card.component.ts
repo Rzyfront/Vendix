@@ -3,14 +3,16 @@ import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signa
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { fromEvent } from 'rxjs';
+import { AuthFacade } from '../../../../core/store';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
 import { ButtonComponent } from '../../../../shared/components/button/button.component';
 import { ConfirmationModalComponent } from '../../../../shared/components/confirmation-modal/confirmation-modal.component';
 import { NotFoundRedirectComponent } from '../../../../shared/components/not-found-redirect/not-found-redirect.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
-import { formatStoreDate } from '../../../../shared/utils/date.util';
+import { formatStoreDate, formatStoreDateTime } from '../../../../shared/utils/date.util';
 import { LoyaltyCardFaceComponent } from './loyalty-card-face.component';
-import { LoyaltyCardView, LoyaltyPublicService, LoyaltyReward } from './loyalty-public.service';
+import { forgetCard, rememberCard, rememberedCard } from './loyalty-phone.util';
+import { LoyaltyCardView, LoyaltyPublicService, LoyaltyReward, worthKeeping } from './loyalty-public.service';
 import { endText, movementText, programRules, rewardText } from './loyalty-text.util';
 import { isAppleMobile, keepLinkPrivate } from './private-page.util';
 
@@ -106,6 +108,20 @@ type Preference = keyof LoyaltyCardView['preferences'];
               </p>
             }
 
+            @for (benefit of c.benefits; track $index) {
+              <section class="rounded-2xl border border-primary/25 bg-primary/10 p-4" data-testid="benefit">
+                <h2 class="text-base font-bold">{{ benefit.kind === 'coupon' ? 'Tienes un cupón' : 'Doble sello' }}</h2>
+                @if (benefit.message) {
+                  <p class="mt-1 whitespace-pre-line break-words text-sm">{{ benefit.message }}</p>
+                }
+                @if (benefit.coupon_code) {
+                  <p class="mt-1 text-sm">Código: <strong class="select-all">{{ benefit.coupon_code }}</strong></p>
+                }
+                <p class="mt-1 text-sm text-text-secondary">
+                  Vale en {{ benefit.store_name }}@if (benefit.ends_at) {<span> hasta el {{ moment(benefit.ends_at, benefit.timezone) }}</span>}.
+                </p>
+              </section>
+            }
             @for (prize of c.rewards; track prize.id) {
               <section class="rounded-2xl border border-success/25 bg-success/10 p-4" data-testid="reward">
                 <h2 class="text-base font-bold">¡Premio listo! {{ reward(prize) }}</h2>
@@ -234,6 +250,7 @@ type Preference = keyof LoyaltyCardView['preferences'];
 })
 export class LoyaltyCardComponent {
   private readonly api = inject(LoyaltyPublicService);
+  private readonly auth = inject(AuthFacade);
   private readonly money = inject(CurrencyFormatService);
   private readonly document = inject(DOCUMENT);
   private readonly destroyRef = inject(DestroyRef);
@@ -291,6 +308,7 @@ export class LoyaltyCardComponent {
         next: (card) => {
           if (this.state() === 'deleted') return;
           if (card.card_token) this.useLink(card.card_token);
+          else if (!this.auth.isAuthenticated()) this.remember();
           if (this.saving()) return;
           this.show(card);
           this.state.set('ready');
@@ -301,6 +319,10 @@ export class LoyaltyCardComponent {
 
   date(value: string, timezone?: string | null): string {
     return formatStoreDate(value, timezone || 'America/Bogota');
+  }
+
+  moment(value: string, timezone: string | null): string {
+    return formatStoreDateTime(value, timezone || 'America/Bogota');
   }
 
   prefer(key: Preference, event: Event): void {
@@ -355,6 +377,7 @@ export class LoyaltyCardComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
+          forgetCard(this.token);
           this.card.set(null);
           this.state.set('deleted');
         },
@@ -376,10 +399,27 @@ export class LoyaltyCardComponent {
 
   /** Con su cuenta recibió un enlace propio: queda en la dirección y es el que se copia. */
   private useLink(token: string): void {
+    forgetCard(this.token);
     this.token = token;
     this.copied.set(false);
     this.replaced.set(true);
     void this.router.navigate(['/fidelidad', token], { replaceUrl: true });
+  }
+
+  /**
+   * El enlace de otra persona no reemplaza al que ya se activó aquí, salvo que ese ya no
+   * abra: al confirmar una tarjeta en la caja, las otras de la misma persona se anulan.
+   */
+  private remember(): void {
+    const old = rememberedCard();
+    const { token } = this;
+    if (!old) rememberCard(token);
+    if (!old || old === token) return;
+    worthKeeping(this.api, old)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((keeps) => {
+        if (!keeps && rememberedCard() === old) rememberCard(token);
+      });
   }
 
   private show(card: LoyaltyCardView): void {
@@ -400,8 +440,10 @@ export class LoyaltyCardComponent {
 
   private fail(error: unknown): void {
     const { errorCode, details } = parseApiError(error);
-    if (errorCode === 'LOYALTY_CARD_NOT_FOUND') this.state.set('missing');
-    else if (errorCode === 'LOYALTY_CARD_STORE_LEFT') {
+    if (errorCode === 'LOYALTY_CARD_NOT_FOUND') {
+      forgetCard(this.token);
+      this.state.set('missing');
+    } else if (errorCode === 'LOYALTY_CARD_STORE_LEFT') {
       const stores: unknown = details?.stores;
       this.claimStores.set(Array.isArray(stores) ? stores.filter((name) => typeof name === 'string') : []);
       this.state.set('left');

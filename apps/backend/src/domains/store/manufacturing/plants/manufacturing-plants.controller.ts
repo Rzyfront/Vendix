@@ -31,7 +31,7 @@ import {
  */
 @Controller('store/manufacturing/plants')
 @UseGuards(PermissionsGuard, IndustryModuleGuard)
-@IndustryModule('manufacturing_settings')
+@IndustryModule('manufacturing_settings', 'restaurant_ops_production')
 export class ManufacturingPlantsController {
   constructor(
     private readonly plantsService: ManufacturingPlantsService,
@@ -51,6 +51,14 @@ export class ManufacturingPlantsController {
   async managers(@Query() query: ManufacturingPlantManagersQueryDto) {
     const result = await this.plantsService.managers(query);
     return this.responseService.success(result, 'Responsables disponibles obtenidos');
+  }
+
+  /** QUI-1532 — what each plant can make. Static path, declared before `:id`. */
+  @Get('products')
+  @Permissions('store:manufacturing:settings:update')
+  async producibleProducts() {
+    const result = await this.plantsService.producibleProducts();
+    return this.responseService.success(result, 'Productos que se producen obtenidos');
   }
 
   @Get(':id')

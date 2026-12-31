@@ -212,6 +212,12 @@ export interface EnsureOperationalContext {
    * that stays owned by the payment-confirmation path (ADR-7).
    */
   planId?: number;
+  /**
+   * QUI-1531 — nobody paid nor asked to come back: a store that was already
+   * operational keeps its `auto_renew`, and a scheduled cancellation moves to
+   * the new end of the period instead of being voided.
+   */
+  keepRenewalChoice?: boolean;
   payload?: Record<string, unknown>;
   triggeredByUserId?: number;
   triggeredByJob?: string;
@@ -529,10 +535,22 @@ export class SubscriptionStateService {
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
 
+    await this.announceOperational(storeId, ctx, result);
+
+    return { finalState: result.finalState, path: result.path };
+  }
+
+  /**
+   * Post-commit half of `ensureOperational`. A caller of
+   * `ensureOperationalInTx` runs it AFTER its own transaction commits.
+   */
+  async announceOperational(
+    storeId: number,
+    ctx: EnsureOperationalContext,
+    result: EnsureOperationalResult & { fromState: State },
+  ): Promise<void> {
     // Idempotent no-op: nothing changed, so nothing to invalidate or emit.
-    if (!result.path.length) {
-      return { finalState: result.finalState, path: [] };
-    }
+    if (!result.path.length) return;
 
     // Post-commit side effects. Failures must NOT roll back the reactivation
     // (it already committed). Log + best-effort only.
@@ -556,8 +574,6 @@ export class SubscriptionStateService {
       triggeredByJob: ctx.triggeredByJob,
       path: result.path,
     });
-
-    return { finalState: result.finalState, path: result.path };
   }
 
   /**
@@ -982,6 +998,7 @@ export class SubscriptionStateService {
           planId: ctx.planId ?? current.plan_id,
           ctx,
           missingWindowCountsAsSpent: false,
+          keepRenewalChoice: ctx.keepRenewalChoice,
         });
       }
 
@@ -1136,6 +1153,8 @@ export class SubscriptionStateService {
       ctx: EnsureOperationalContext;
       /** See `isWindowSpent`. */
       missingWindowCountsAsSpent: boolean;
+      /** See `EnsureOperationalContext`; only the already-operational route. */
+      keepRenewalChoice?: boolean;
     },
     // Returns whether the paid window was actually rebuilt, so the callers can
     // log which of the two outcomes they got.
@@ -1148,17 +1167,24 @@ export class SubscriptionStateService {
       select: { auto_renew: true, metadata: true },
     })) as { auto_renew: boolean | null; metadata: unknown } | null;
 
-    const autoRenew = await this.resolveAutoRenewForReactivation(tx, {
-      subscriptionId,
-      storeId,
-      currentAutoRenew: existing?.auto_renew ?? null,
-      metadata: existing?.metadata ?? null,
-      source: 'reactivation_window',
-      now,
-    });
+    const autoRenew: {
+      auto_renew?: boolean;
+      metadata?: Prisma.InputJsonValue;
+    } = args.keepRenewalChoice
+      ? {}
+      : await this.resolveAutoRenewForReactivation(tx, {
+          subscriptionId,
+          storeId,
+          currentAutoRenew: existing?.auto_renew ?? null,
+          metadata: existing?.metadata ?? null,
+          source: 'reactivation_window',
+          now,
+        });
 
     const data: Prisma.store_subscriptionsUncheckedUpdateInput = {
-      scheduled_cancel_at: null,
+      scheduled_cancel_at: args.keepRenewalChoice
+        ? args.scheduledCancelAt
+        : null,
       auto_renew: autoRenew.auto_renew,
       suspend_at: null,
       cancel_at: null,
@@ -1195,6 +1221,9 @@ export class SubscriptionStateService {
         ctx.periodEnd && ctx.periodStart ? ctx.periodStart : now;
       data.current_period_end = window.periodEnd;
       data.next_billing_at = window.periodEnd;
+      if (args.keepRenewalChoice && args.scheduledCancelAt) {
+        data.scheduled_cancel_at = window.periodEnd;
+      }
 
       // A rebuilt window voids the dunning clocks: `grace_soft_until`,
       // `grace_hard_until` and `lock_reason` were all derived from the period
@@ -1247,7 +1276,7 @@ export class SubscriptionStateService {
    * date-only business fields, so the store-timezone bucketing rules from
    * `vendix-date-timezone` do not apply here.
    */
-  private computeReactivationWindow(params: {
+  computeReactivationWindow(params: {
     now: Date;
     originalPeriodEnd: Date | null;
     cycleDays: number;

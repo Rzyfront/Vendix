@@ -15,6 +15,7 @@ import {
   invalidRule,
   type LoyaltyDesign,
   type LoyaltyProgramRules,
+  loyaltyProgramState,
   type LoyaltyRewardType,
   missingRule,
   programConditions,
@@ -67,7 +68,7 @@ export const hasEnded = (program: { status: string; ends_at: Date | null }, now:
 const failure = (code: 'LOYALTY_PROGRAM_STATE' | 'LOYALTY_RULES_INVALID' | 'LOYALTY_STORE_HAS_PROGRAM', message: string) =>
   new VendixHttpException(ErrorCodes[code], message);
 
-function rulesOf(version: Version): LoyaltyProgramRules {
+export function rulesOf(version: Version): LoyaltyProgramRules {
   const number = (value: Prisma.Decimal | null) => (value == null ? null : Number(value));
   return cleanRules({
     earn_mode: version.earn_mode as LoyaltyEarnMode,
@@ -90,6 +91,15 @@ function rulesOf(version: Version): LoyaltyProgramRules {
     earn_category_ids: version.items.flatMap((item) => item.category_id ?? []),
   });
 }
+
+const designOf = (program: Program) => ({
+  name: program.name,
+  card_title: program.card_title,
+  bg_color: program.bg_color!,
+  fg_color: program.fg_color!,
+  accent_color: program.accent_color!,
+  icon: program.icon ?? 'star',
+});
 
 /**
  * QUI-1492 — el programa de la tienda. Es de la sede que lo creó; las demás solo lo
@@ -203,6 +213,47 @@ export class LoyaltyProgramsService {
     });
   }
 
+  /**
+   * Lo que gana una tarjeta empezada y cuánto cuesta: vale lo que se le prometió, con el
+   * producto que entrega esta sede.
+   */
+  async rewardOfCard(store_id: number, card_id: number, now = new Date()) {
+    const card = await this.db.loyalty_accounts.findFirst({
+      where: { id: card_id, program: { stores: { some: { store_id } } } },
+      select: {
+        program: { select: { status: true, ends_at: true, owner_store_id: true } },
+        cycle_version: { include: VERSION },
+      },
+    });
+    if (!card) throw new VendixHttpException(ErrorCodes.LOYALTY_CARD_NOT_FOUND);
+    const { program, cycle_version: version } = card;
+    const own = version.store_items.find((item) => item.store_id === store_id && item.role === 'reward');
+    const rules = rulesOf(version);
+    const given =
+      own && rules.reward_type === 'product'
+        ? { ...rules, reward_product_id: own.product_id, reward_variant_id: own.variant_id }
+        : rules;
+    const [currency, product, variant, estimate] = await Promise.all([
+      storeCurrency(this.db, store_id),
+      given.reward_product_id
+        ? this.db.products.findUnique({ where: { id: given.reward_product_id }, select: { name: true } })
+        : null,
+      given.reward_variant_id
+        ? this.db.product_variants.findUnique({
+            where: { id: given.reward_variant_id },
+            select: { name: true, sku: true },
+          })
+        : null,
+      this.catalog.estimate(own ? store_id : program.owner_store_id, given, now),
+    ]);
+    return {
+      label: rewardLabel(given, rewardProductName(product, variant), currency),
+      estimate,
+      currency,
+      ended: hasEnded(program, now),
+    };
+  }
+
   private async view(program: Program, actor: LoyaltyActor, now: Date) {
     const version = program.current_version!;
     const rules = rulesOf(version);
@@ -261,14 +312,7 @@ export class LoyaltyProgramsService {
       ends_at: program.ends_at,
       /** Último día en la hora de la tienda dueña, listo para mostrar. */
       ends_on: program.ends_at && localDateString(program.ends_at, owner.timezone),
-      design: {
-        name: program.name,
-        card_title: program.card_title,
-        bg_color: program.bg_color!,
-        fg_color: program.fg_color!,
-        accent_color: program.accent_color!,
-        icon: program.icon ?? 'star',
-      },
+      design: designOf(program),
       rules,
       reward_label: rewardLabel(rules, reward_name, currency),
       reward_product: reward && { ...reward, variant_name: variant && (variant.name || variant.sku) },
@@ -350,6 +394,7 @@ export class LoyaltyProgramsService {
       equivalents?: LoyaltyEquivalents[];
     },
     now = new Date(),
+    approved?: string,
   ) {
     await this.assertAvailable(actor.store_id);
     const rules = input.rules && this.checked(input.rules);
@@ -395,7 +440,7 @@ export class LoyaltyProgramsService {
       // Un enlace sin confirmar muestra las reglas de hoy, no las de la tarjeta empezada.
       await this.touchCards(tx, program.id, { link_status: 'unconfirmed' });
       return true;
-    });
+    }, approved);
     await this.log(actor, 'LOYALTY_PROGRAM_UPDATED', program_id, { ...input.design, rules, new_version: versioned });
     return this.read(actor, program_id, now);
   }
@@ -406,7 +451,7 @@ export class LoyaltyProgramsService {
    * Activa el borrador o reanuda la pausa. La fecha de fin anunciada no se toca.
    * La primera vez también enciende la fidelidad de la tienda.
    */
-  async activate(actor: LoyaltyActor, program_id: number, accept_brand: boolean, now = new Date()) {
+  async activate(actor: LoyaltyActor, program_id: number, accept_brand: boolean, now = new Date(), approved?: string) {
     await this.assertAvailable(actor.store_id);
     const from = await this.change(actor, program_id, now, async (tx, program) => {
       if (program.status === 'draft') {
@@ -433,13 +478,13 @@ export class LoyaltyProgramsService {
       });
       await this.touchCards(tx, program_id);
       return program.status;
-    });
+    }, approved);
     if (from === 'draft') await this.settings.setEnabled(actor, true);
     await this.log(actor, 'LOYALTY_PROGRAM_ACTIVATED', program_id, { from, accept_brand });
     return this.read(actor, program_id, now);
   }
 
-  async pause(actor: LoyaltyActor, program_id: number, now = new Date()) {
+  async pause(actor: LoyaltyActor, program_id: number, now = new Date(), approved?: string) {
     await this.assertAvailable(actor.store_id);
     await this.change(actor, program_id, now, async (tx, program) => {
       if (program.status !== 'active') throw failure('LOYALTY_PROGRAM_STATE', 'Solo se puede pausar una tarjeta activa.');
@@ -448,7 +493,7 @@ export class LoyaltyProgramsService {
         data: { status: 'paused', paused_at: now, resumed_at: null, updated_by: actor.user_id },
       });
       await this.touchCards(tx, program_id);
-    });
+    }, approved);
     await this.log(actor, 'LOYALTY_PROGRAM_PAUSED', program_id, { paused_at: now });
     return this.read(actor, program_id, now);
   }
@@ -653,18 +698,25 @@ export class LoyaltyProgramsService {
     return program;
   }
 
-  /** Un cambio a la vez por programa, y nunca sobre uno que ya terminó. */
+  /**
+   * Un cambio a la vez por programa, y nunca sobre uno que ya terminó. Con `approved`
+   * (`loyaltyProgramState`), tampoco si ya no es el que la persona vio al aprobarlo.
+   */
   private change<T>(
     actor: LoyaltyActor,
     program_id: number,
     now: Date,
     work: (tx: Tx, program: Program) => Promise<T>,
+    approved?: string,
   ): Promise<T> {
     return this.prisma
       .$transaction(async (tx: Tx) => {
         await tx.$queryRaw`SELECT id FROM loyalty_programs WHERE id = ${program_id} FOR NO KEY UPDATE`;
         const program = await this.owned(tx, actor, program_id);
         if (hasEnded(program, now)) throw failure('LOYALTY_PROGRAM_STATE', 'Este programa ya terminó. Crea uno nuevo.');
+        if (approved != null && approved !== this.stateOf(program)) {
+          throw failure('LOYALTY_PROGRAM_STATE', 'La tarjeta cambió después de la vista previa, así que no se aplicó nada.');
+        }
         return work(tx, program);
       }, TRANSACTION)
       .catch((error: unknown) => {
@@ -674,6 +726,18 @@ export class LoyaltyProgramsService {
         }
         throw error;
       });
+  }
+
+  private stateOf(program: Program): string {
+    const version = program.current_version!;
+    return loyaltyProgramState({
+      id: program.id,
+      status: program.status,
+      version: version.version,
+      ends_at: program.ends_at,
+      design: designOf(program),
+      rules: rulesOf(version),
+    });
   }
 
   /** El que ya terminó suelta la sede para el nuevo. Sus premios siguen vigentes. */

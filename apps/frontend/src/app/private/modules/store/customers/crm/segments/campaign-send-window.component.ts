@@ -4,7 +4,7 @@ import { catchError, map, of, startWith, switchMap, tap, timer } from 'rxjs';
 import { IconComponent } from '../../../../../../shared/components';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CampaignSendWindow } from '../shared/crm-segments.interface';
-import { formatColombiaDateTime } from '../shared/crm.utils';
+import { formatColombiaDateTime, formatDateTime } from '../shared/crm.utils';
 
 /** The hours open or close while the person reads: asked again this often. */
 const REFRESH_MS = 60_000;
@@ -25,6 +25,31 @@ const REASONS: Record<NonNullable<CampaignSendWindow['reason']>, string> = {
   standalone: true,
   imports: [IconComponent],
   template: `
+    @if (card()) {
+      <p class="flex items-start gap-2 text-sm text-[var(--color-text-secondary)]" data-testid="campaign-send-window">
+        <app-icon name="clock" [size]="16" class="mt-0.5 shrink-0"></app-icon>
+        <span>
+          {{ at() ? 'El beneficio queda en la tarjeta el ' + asked() + '.' : 'El beneficio queda en la tarjeta apenas confirmes.' }}
+          @switch (state()) {
+            @case ('moved') {
+              @if (tooLate()) {
+                El aviso <strong>no alcanza a sonar</strong>: el siguiente horario de avisos es el {{ when() }}, cuando el
+                doble sello ya terminó.
+              } @else {
+                Es fuera del horario de avisos de la sede: el aviso saldrá el <strong>{{ when() }}</strong>.
+              }
+            }
+            @case ('allowed') {
+              El aviso sale enseguida.
+            }
+            @case ('unknown') {
+              El aviso sale en el horario de avisos de la sede.
+            }
+          }
+          En iPhone no suena: lo ven al abrir su tarjeta.
+        </span>
+      </p>
+    } @else {
     @switch (state()) {
       @case ('moved') {
         <div
@@ -57,6 +82,7 @@ const REASONS: Record<NonNullable<CampaignSendWindow['reason']>, string> = {
         </p>
       }
     }
+    }
   `,
 })
 export class CampaignSendWindowComponent {
@@ -64,6 +90,10 @@ export class CampaignSendWindowComponent {
 
   /** Date chosen (ISO); `null` = when confirmed. */
   readonly at = input<string | null>(null);
+  /** The loyalty card has the benefit at once; only its notice waits (QUI-1492). */
+  readonly card = input(false);
+  /** When the benefit ends (ISO): a notice after that says nothing. */
+  readonly endsAt = input<string | null>(null);
   /** It will not go out when asked, but at the next allowed time. */
   readonly movedChange = output<boolean>();
 
@@ -72,15 +102,15 @@ export class CampaignSendWindowComponent {
 
   /** `undefined` while it is read; `null` when it could not be read. */
   private readonly window = toSignal(
-    toObservable(this.at).pipe(
-      switchMap((at) =>
+    toObservable(computed(() => ({ at: this.at(), card: this.card() }), { equal: (a, b) => a.at === b.at && a.card === b.card })).pipe(
+      switchMap(({ at, card }) =>
         (at ? of(0) : timer(0, REFRESH_MS)).pipe(
-          switchMap(() => this.api.campaignSendWindow(at).pipe(catchError(() => of(null)))),
+          switchMap(() => (card ? this.api.campaignSendWindow(at, 'loyalty_card') : this.api.campaignSendWindow(at)).pipe(catchError(() => of(null)))),
           map((value): CampaignSendWindow | null | undefined => value),
           startWith(undefined),
         ),
       ),
-      tap((window) => this.movedChange.emit(!!window && !window.allowed)),
+      tap((window) => this.movedChange.emit(!this.card() && !!window && !window.allowed)),
       takeUntilDestroyed(),
     ),
     { initialValue: undefined },
@@ -96,5 +126,13 @@ export class CampaignSendWindowComponent {
     const reason = this.window()?.reason;
     return reason ? REASONS[reason] : '';
   });
-  protected readonly when = computed(() => formatColombiaDateTime(this.window()?.send_at));
+  protected readonly asked = computed(() => formatDateTime(this.at()));
+  protected readonly tooLate = computed(() => {
+    const ends = this.endsAt();
+    const sounds = this.window()?.send_at;
+    return !!ends && !!sounds && new Date(sounds) >= new Date(ends);
+  });
+  protected readonly when = computed(() =>
+    this.card() ? formatDateTime(this.window()?.send_at) : formatColombiaDateTime(this.window()?.send_at),
+  );
 }

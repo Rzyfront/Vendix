@@ -196,6 +196,8 @@ export interface TableSessionOrder {
   has_reported_payments?: boolean;
   /** QUI-1440: lo entregado se cancela, se reembolsa o no admite cambios. Ausente para cocina. */
   delivered_cancel?: 'available' | 'charged' | 'invoiced' | 'locked';
+  /** QUI-1492: el código puesto en la cuenta. Ausente sin código y para el rol cocina. */
+  coupon?: { code: string; is_reward: boolean } | null;
   /** QUI-1343: lo que falta por cobrar. Ausente para el rol cocina. */
   balance_due?: number;
   /** Propina ya incluida en `grand_total`. Ausente para el rol cocina. */
@@ -228,6 +230,8 @@ export interface TableSessionCustomerRef {
   id: number;
   first_name: string;
   last_name: string;
+  /** QUI-1492: es la ficha compartida «Consumidor final». Ausente si no lo es. */
+  is_final_consumer?: boolean;
 }
 
 export interface TableSessionOrderItem {

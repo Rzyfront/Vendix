@@ -65,6 +65,10 @@ describe('ProductionOrdersService — planned lines at creation (S1)', () => {
   beforeEach(() => {
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue(ctx as any);
     prisma = {
+      manufacturing_plants: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       products: {
         findFirst: jest.fn().mockResolvedValue({
           id: 50,
@@ -103,6 +107,7 @@ describe('ProductionOrdersService — planned lines at creation (S1)', () => {
       production_orders: {
         create: jest.fn().mockResolvedValue({ id: 100, store_id: 1 }),
       },
+      manufacturing_plant_users: { findMany: jest.fn().mockResolvedValue([]) },
     };
     service = new ProductionOrdersService(prisma, {} as any, {} as any, { emit: jest.fn() } as any);
   });
@@ -145,6 +150,7 @@ describe('ProductionOrdersService.getDetail — lines (S3 backend)', () => {
   beforeEach(() => {
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue(ctx as any);
     prisma = {
+      manufacturing_plants: { findFirst: jest.fn().mockResolvedValue(null) },
       production_orders: { findFirst: jest.fn().mockResolvedValue(order) },
       ...outputLogTx(),
       production_order_lines: { findMany: jest.fn().mockResolvedValue([]) },
@@ -244,6 +250,7 @@ describe('ProductionOrdersService.complete — generic consumption lines (S2)', 
       production_order_lines: lines,
     };
     prisma = {
+      manufacturing_plants: { findFirst: jest.fn().mockResolvedValue(null) },
       production_orders: { findFirst: jest.fn() },
       $transaction: jest.fn(async (cb: any) => cb(tx)),
     };
@@ -392,6 +399,7 @@ describe('ProductionOrdersService.findDaySupplies (S4)', () => {
   beforeEach(() => {
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue(ctx as any);
     prisma = {
+      manufacturing_plants: { findFirst: jest.fn().mockResolvedValue(null) },
       // QUI-1013 fase 2: the user has no plant assigned → sees every plant.
       manufacturing_plant_users: { findMany: jest.fn().mockResolvedValue([]) },
       production_orders: {

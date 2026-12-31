@@ -453,6 +453,32 @@ describe('crm-tasks-campaigns.tools', () => {
     expect(deps.auditService.log).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    'QUI-1492 · la de la tarjeta de fidelidad no se aprueba ni se envía por aquí: manda a la pantalla (prediseñada: %s)',
+    async (is_prepared) => {
+      const campaign = { ...DRAFT, channel: 'loyalty_card', is_prepared, segments: [{ id: 3, name: 'VIP' }] };
+      const { deps, byName } = buildTools({
+        crmCampaignsService: {
+          get: jest.fn().mockResolvedValue(campaign),
+          estimateSaved: jest.fn(),
+          estimateLaunch: jest.fn(),
+          send: jest.fn(),
+          launch: jest.fn(),
+        },
+      });
+      const args = { campaign_id: 9, confirm_estimated_cost: 0 };
+      const prev = await preview(byName.send_crm_campaign, args);
+      expect(prev.status).toBe('error');
+      expect(prev.message).toContain('se envían desde Clientes → Campañas');
+      const out = await run(byName.send_crm_campaign, args);
+      expect(out.error).toContain('costo de los premios');
+      const read = await run(byName.list_crm_campaigns, { campaign_id: 9 });
+      expect(read.data.current_estimate).toEqual({ cannot_send: expect.stringContaining('Clientes → Campañas') });
+      expect(deps.crmCampaignsService.send).not.toHaveBeenCalled();
+      expect(deps.crmCampaignsService.launch).not.toHaveBeenCalled();
+    },
+  );
+
   it('send_crm_campaign exige confirm_estimated_cost sin tocar el servicio', async () => {
     const { deps, byName } = buildTools();
     const out = await run(byName.send_crm_campaign, { campaign_id: 9 });

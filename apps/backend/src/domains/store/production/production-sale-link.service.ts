@@ -18,7 +18,7 @@ import { emitProductionOrderUpdated } from './production-order-events';
 import type { ProductionDisposition } from './production-disposition.util';
 import { findProductionOrderForLine } from './production-order-pairing.util';
 import { isRecipeLive } from './production-recipe-state.util';
-import { resolveProductionSite } from './production-site.util';
+import { type ProductionSite, resolveProductionSite } from './production-site.util';
 import {
   ADDON_OPTIONS_SELECT,
   RECIPE_REQUIREMENT_SELECT,
@@ -576,15 +576,18 @@ export class ProductionSaleLinkService {
           existing.map((o) => [keyOf(o.product_id, o.product_variant_id ?? null), o]),
         );
         const result: { id: number }[] = [];
-        // Destination of the order: kitchen (Producción, plant_id NULL) or plant
-        // (Planta). A plant order goes to the product's plant while it is
-        // active, else to the store's main plant (QUI-1013: the only one, or the
-        // first active one); NULL when the store has no plant.
+        // Destination of the order: the product's own plant while it is active.
+        // Without one, a plant order goes to the store's main plant (QUI-1013:
+        // the only one, or the first active one; NULL when there is none) and a
+        // kitchen order keeps plant_id NULL.
         const industries = (sale as { stores?: { industries?: string[] | null } | null }).stores
           ?.industries;
         let mainPlantId: number | null | undefined;
         const activePlant = new Map<number, number | null>();
-        const plantFor = async (product_id: number): Promise<number | null> => {
+        const plantFor = async (
+          product_id: number,
+          site: ProductionSite,
+        ): Promise<number | null> => {
           const own = siteByProduct.get(product_id)?.production_plant_id ?? null;
           if (own != null) {
             if (!activePlant.has(own)) {
@@ -597,6 +600,7 @@ export class ProductionSaleLinkService {
             const active = activePlant.get(own);
             if (active != null) return active;
           }
+          if (site !== 'plant') return null;
           if (mainPlantId === undefined) {
             mainPlantId = await findMainPlantId(tx, sale.store_id);
           }
@@ -622,7 +626,7 @@ export class ProductionSaleLinkService {
               industries,
               productSite: siteByProduct.get(product_id)?.production_site,
             });
-            const plant_id = site === 'plant' ? await plantFor(product_id) : null;
+            const plant_id = await plantFor(product_id, site);
             const requirements = await this.plannedRequirements(tx, { recipe, qty, items });
             const created = await tx.production_orders.create({
               data: {

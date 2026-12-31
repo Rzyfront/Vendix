@@ -2,6 +2,10 @@ import {
   ORDER_SHIPPING_SELECT,
   invoiceShippingFields,
 } from '../../print-formats/lib/order-shipping-address';
+import {
+  ORDER_REFERENCE_SELECT,
+  invoiceOrderReferenceText,
+} from '../../print-formats/lib/order-reference';
 import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import type { print_format_type_enum } from '@prisma/client';
@@ -88,8 +92,10 @@ const INVOICE_PDF_INCLUDE = {
       store_settings: { select: { settings: true } },
     },
   },
-  // Propina y datos de envío (informativos en el PDF).
-  order: { select: { tip_amount: true, ...ORDER_SHIPPING_SELECT } },
+  // Propina, envío y código de la orden (informativos en el PDF).
+  order: {
+    select: { tip_amount: true, ...ORDER_SHIPPING_SELECT, ...ORDER_REFERENCE_SELECT },
+  },
   // Factura de cuenta dividida: la propina es la de ESA cuenta, no la de la orden origen.
   financial_account: { select: { tip_amount: true } },
   customer: {
@@ -324,6 +330,7 @@ export class InvoicePdfService {
       // Factura
       invoice_number: invoice.invoice_number,
       invoice_type: invoice.invoice_type,
+      order_reference: invoiceOrderReferenceText(invoice),
       ...supportDocumentLabels(invoice.invoice_type),
       issue_date: this.formatDate(invoice.issue_date, tz),
       due_date: invoice.due_date

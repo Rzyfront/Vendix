@@ -1,10 +1,10 @@
-import { provideHttpClient } from '@angular/common/http';
+import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { FormBuilder } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
-import { NEVER, of } from 'rxjs';
+import { NEVER, of, Subject } from 'rxjs';
 import { AuthFacade } from '../../../../../core/store';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
@@ -31,7 +31,7 @@ describe('CheckoutComponent — premio que deja el pedido en $0', () => {
 
   beforeEach(() => {
     checkout = jasmine.createSpyObj('CheckoutService', [
-      'checkout', 'prepareWompiPayment', 'startAddi', 'requiresPaymentReceiptFor',
+      'checkout', 'prepareWompiPayment', 'startAddi', 'requiresPaymentReceiptFor', 'previewCouponDiscount',
     ]);
     checkout.requiresPaymentReceiptFor.and.returnValue(false);
     checkout.prepareWompiPayment.and.returnValue(NEVER);
@@ -67,6 +67,8 @@ describe('CheckoutComponent — premio que deja el pedido en $0', () => {
     TestBed.overrideComponent(CheckoutComponent, {
       set: { template: '', imports: [], styles: [], styleUrls: [] },
     });
+    // La carga inicial no hace falta aquí y pide servicios que no están.
+    spyOn(CheckoutComponent.prototype, 'ngOnInit');
     component = TestBed.createComponent(CheckoutComponent).componentInstance;
     spyOn(component, 'collectGuestData').and.returnValue(true);
     spyOn(component, 'toGuestCustomer').and.returnValue(undefined);
@@ -98,6 +100,48 @@ describe('CheckoutComponent — premio que deja el pedido en $0', () => {
       expect(checkout.prepareWompiPayment).toHaveBeenCalledTimes(1);
     }
     expect(component.completePlacedOrder).not.toHaveBeenCalled();
+  });
+
+  it('el premio viaja como cupón, con el enlace de la tarjeta; al quitarlo no queda nada', async () => {
+    answer({ total: 8000 });
+    component.useLoyaltyReward({ id: 'p1', label: 'Café gratis', coupon_code: 'PREMIO1', card_token: 'enlace-1' });
+    placeWithWompi();
+    expect(checkout.checkout.calls.mostRecent().args[0].coupon_code).toBe('PREMIO1');
+    expect(checkout.checkout.calls.mostRecent().args[3]).toBe('enlace-1');
+    answer({ total: 0, nothing_to_pay: true });
+    await placeWithAddi();
+    expect(checkout.checkout.calls.mostRecent().args[3]).toBe('enlace-1');
+    component.useLoyaltyReward(null);
+    placeWithWompi();
+    expect(checkout.checkout.calls.mostRecent().args[0].coupon_code).toBeUndefined();
+    expect(checkout.checkout.calls.mostRecent().args[3]).toBeUndefined();
+  });
+
+  it('al quitar el premio, una respuesta tardía no deja el total rebajado', () => {
+    const preview = new Subject<any>();
+    checkout.previewCouponDiscount.and.returnValue(preview);
+    component.cart.set({ items: [{ product_id: 1, quantity: 1 }] });
+    jasmine.clock().install();
+    try {
+      component.useLoyaltyReward({ id: 'p1', label: 'Café gratis', coupon_code: 'PREMIO1', card_token: null });
+      TestBed.tick();
+      jasmine.clock().tick(600);
+      expect(checkout.previewCouponDiscount).toHaveBeenCalledTimes(1);
+      component.useLoyaltyReward(null);
+      TestBed.tick();
+      preview.next({ data: { valid: true, discount_amount: 8000 } });
+      expect(component.couponDiscount()).toBe(0);
+      expect(component.couponPreviewLoading()).toBeFalse();
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+
+  it('un premio rechazado al confirmar se explica a quien compra', () => {
+    const taken = new HttpErrorResponse({ status: 409, error: { error_code: 'LOYALTY_REWARD_TAKEN', message: '' } });
+    expect(component.orderErrorText(taken)).toBe(
+      'Este premio ya se usó o está apartado en otro pedido. Si no terminaste de pagarlo, se libera cuando ese pedido se cancele.',
+    );
   });
 
   const placeWithAddi = async () => {

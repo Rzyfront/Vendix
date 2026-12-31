@@ -1488,6 +1488,7 @@ model stores {
   subscription_payment_methods  subscription_payment_methods[]
   // Cuotas de IA T7 — recargas pagas de tokens (R10, R18, R23, R28).
   ai_topups                     store_ai_topups[]
+  subscription_rewards          store_subscription_rewards[]
   inventory_valuation_snapshots inventory_valuation_snapshots[]
   fiscal_status_audit_log       fiscal_status_audit_log[]
   fiscal_scope_scheduled_principal fiscal_scope_scheduled_changes[]
@@ -16019,6 +16020,8 @@ model subscription_plans {
   scheduled_store_subs    store_subscriptions[]           @relation("store_sub_scheduled_plan")
   paid_plan_subs          store_subscriptions[]           @relation("sub_paid_plan")
   pending_plan_subs       store_subscriptions[]           @relation("sub_pending_plan")
+  reward_plan_subs        store_subscriptions[]           @relation("sub_reward_plan")
+  rewards                 store_subscription_rewards[]
   invoice_from_subs       subscription_invoices[]         @relation("invoice_from_plan")
   invoice_to_subs         subscription_invoices[]         @relation("invoice_to_plan")
   redemption_consumptions redemption_consumptions[]
@@ -16161,6 +16164,10 @@ model store_subscriptions {
   resolved_at               DateTime                       @default(now()) @db.Timestamp(6)
   lock_reason               String?                        @db.VarChar(64)
   replaced_by_id            Int?
+  /// QUI-1531: better plan given as a reward, until `reward_plan_until`. Only
+  /// decides what the store can use; plan_id / paid_plan_id keep billing.
+  reward_plan_id            Int?
+  reward_plan_until         DateTime?                      @db.Timestamp(6)
   metadata                  Json?
   created_at                DateTime                       @default(now()) @db.Timestamp(6)
   updated_at                DateTime                       @default(now()) @db.Timestamp(6)
@@ -16171,6 +16178,8 @@ model store_subscriptions {
   scheduled_plan         subscription_plans?            @relation("store_sub_scheduled_plan", fields: [scheduled_plan_id], references: [id], onDelete: SetNull)
   paid_plan              subscription_plans?            @relation("sub_paid_plan", fields: [paid_plan_id], references: [id], onDelete: SetNull)
   pending_plan           subscription_plans?            @relation("sub_pending_plan", fields: [pending_plan_id], references: [id], onDelete: SetNull)
+  reward_plan            subscription_plans?            @relation("sub_reward_plan", fields: [reward_plan_id], references: [id], onDelete: SetNull)
+  rewards                store_subscription_rewards[]
   pending_change_invoice subscription_invoices?         @relation("sub_pending_invoice", fields: [pending_change_invoice_id], references: [id], onDelete: SetNull)
   partner_override       partner_plan_overrides?        @relation(fields: [partner_override_id], references: [id])
   replaced_by            store_subscriptions?           @relation("store_sub_lineage", fields: [replaced_by_id], references: [id])
@@ -16190,6 +16199,39 @@ model store_subscriptions {
   @@index([scheduled_plan_change_at])
   @@index([paid_plan_id])
   @@index([pending_plan_id])
+  @@index([reward_plan_id])
+}
+
+/// QUI-1531 — what Vendix gave a store with an active subscription, why, who
+/// and when. Never charges nor invoices. The three statuses say how each
+/// notice went (`REWARD_NOTICE_STATUS`).
+model store_subscription_rewards {
+  id                    Int       @id @default(autoincrement())
+  store_id              Int
+  store_subscription_id Int
+  /// ai_topup | plan_days | plan_upgrade
+  kind                  String    @db.VarChar(16)
+  /// What the store reads: "30 días más de tu plan Pro".
+  summary               String    @db.VarChar(255)
+  reason                String    @db.VarChar(500)
+  days                  Int?
+  plan_id               Int?
+  topup_id              Int?      @unique
+  valid_until           DateTime? @db.Timestamp(6)
+  granted_by_user_id    Int?
+  idempotency_key       String    @unique @db.VarChar(64)
+  admin_email_status    String    @default("pending") @db.VarChar(20)
+  store_email_status    String    @default("pending") @db.VarChar(20)
+  whatsapp_status       String    @default("pending") @db.VarChar(20)
+  created_at            DateTime  @default(now()) @db.Timestamp(6)
+
+  store              stores              @relation(fields: [store_id], references: [id], onDelete: Restrict)
+  store_subscription store_subscriptions @relation(fields: [store_subscription_id], references: [id], onDelete: Restrict)
+  plan               subscription_plans? @relation(fields: [plan_id], references: [id], onDelete: SetNull)
+  topup              store_ai_topups?    @relation(fields: [topup_id], references: [id], onDelete: SetNull)
+
+  @@index([store_id, created_at])
+  @@index([created_at])
 }
 
 model subscription_invoices {
@@ -16349,7 +16391,7 @@ model store_ai_topups {
   offer_code             String?   @db.VarChar(32)
   /// Validity sold with this purchase; later offer changes never touch it.
   validity_days          Int       @default(30)
-  /// card (saved card) | checkout (Wompi window: PSE, Nequi...)
+  /// card (saved card) | checkout (Wompi window: PSE, Nequi...) | reward (given, QUI-1531)
   payment_method         String    @default("card") @db.VarChar(16)
   /// What Wompi says was used: CARD, PSE, NEQUI...
   gateway_payment_method String?   @db.VarChar(32)
@@ -16362,6 +16404,7 @@ model store_ai_topups {
 
   store stores @relation(fields: [store_id], references: [id], onDelete: Restrict)
   invoice ai_topup_invoices?
+  reward  store_subscription_rewards?
 
   @@unique([store_id, idempotency_key])
   @@index([store_id, state, expires_at])
@@ -16985,6 +17028,8 @@ model manufacturing_plants {
   id                 Int       @id @default(autoincrement())
   store_id           Int
   name               String    @db.VarChar(100)
+  /// QUI-1532: código corto de la planta (como el del KDS). NULL = sin código.
+  code               String?   @db.VarChar(20)
   input_location_id  Int?
   output_location_id Int?
   manager_user_id    Int?
@@ -17009,6 +17054,7 @@ model manufacturing_plants {
   production_outputs production_order_outputs[]
 
   @@unique([store_id, name])
+  @@unique([store_id, code])
   @@index([store_id, is_active])
 }
 
@@ -19366,6 +19412,7 @@ enum crm_message_channel_enum {
   sms
   email
   internal_note
+  loyalty_card
 }
 
 /// QUI-580 — personal reminders log (bitácora). Each row belongs to ONE user
@@ -20073,6 +20120,10 @@ model crm_campaigns {
   recipients_sent    Int                      @default(0)
   recipients_failed  Int                      @default(0)
   estimated_cost     Decimal?                 @db.Decimal(12, 4)
+  /// Tarjeta de fidelidad (QUI-1492): personas y costo de los premios que se
+  /// confirmaron. El costo queda vacío si no había datos para calcularlo.
+  confirmed_recipients Int?
+  confirmed_prize_cost Decimal?               @db.Decimal(14, 2)
   /// Prepared campaign (QUI-1133): content only, no recipients. It is never
   /// sent itself; each launch copies it into a new campaign row.
   is_prepared        Boolean                  @default(false)
@@ -20142,6 +20193,7 @@ model crm_message_templates {
 
   store          stores          @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   social_channel social_channels @relation(fields: [social_channel_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  loyalty_settings store_loyalty_settings[]
 
   @@unique([social_channel_id, name, language])
   @@index([store_id, status])
@@ -23178,11 +23230,22 @@ model store_loyalty_settings {
   redeem_requires_card Boolean   @default(false)
   qr_url               String?   @db.VarChar(500)
   qr_generated_at      DateTime? @db.Timestamptz(6)
+  /// Avisos de la tarjeta cuando no está en una billetera: whatsapp | email. Vacío: ninguno.
+  notice_channel       String?   @db.VarChar(20)
+  /// Plantilla de WhatsApp: {{1}} el nombre, {{2}} el aviso.
+  notice_template_id   Int?
+  /// 0 a 2, el tope de ley por cliente.
+  notices_per_week     Int       @default(2)
+  /// Días sin comprar para recordarle la tarjeta. Vacío: nunca.
+  away_days            Int?      @default(30)
   updated_by           Int?
   created_at           DateTime  @default(now()) @db.Timestamptz(6)
   updated_at           DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
 
   store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  notice_template crm_message_templates? @relation(fields: [notice_template_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([notice_template_id])
 }
 
 /// Es de la organización: varias sedes pueden compartirlo.
@@ -23539,6 +23602,7 @@ model loyalty_rewards {
   wallet_transaction wallet_transactions?     @relation(fields: [wallet_transaction_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   ledger             loyalty_ledger[]
   coupons            coupons[]
+  notices            loyalty_notices[]
 
   @@index([account_id, status])
   @@index([status, expires_at])
@@ -23647,6 +23711,7 @@ model loyalty_benefits {
   accounts loyalty_benefit_accounts[]
   ledger   loyalty_ledger[]
   rewards  loyalty_rewards[]
+  notices  loyalty_notices[]
 
   @@index([program_id])
   @@index([store_id])
@@ -23688,6 +23753,11 @@ model loyalty_notices {
   not_before      DateTime? @db.Timestamptz(6)
   sent_at         DateTime? @db.Timestamptz(6)
   crm_message_id  Int?
+  /// De qué premio o beneficio habla.
+  reward_id       Int?
+  benefit_id      Int?
+  attempts        Int       @default(0)
+  last_error      String?   @db.VarChar(500)
   created_at      DateTime  @default(now()) @db.Timestamptz(6)
   updated_at      DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
 
@@ -23696,6 +23766,8 @@ model loyalty_notices {
   account      loyalty_accounts @relation(fields: [account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   campaign     crm_campaigns?   @relation(fields: [campaign_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   crm_message  crm_messages?    @relation(fields: [crm_message_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  reward       loyalty_rewards?  @relation(fields: [reward_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  benefit      loyalty_benefits? @relation(fields: [benefit_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@index([account_id, sent_at])
   @@index([status, not_before])
@@ -23703,4 +23775,6 @@ model loyalty_notices {
   @@index([store_id])
   @@index([campaign_id])
   @@index([crm_message_id])
+  @@index([reward_id])
+  @@index([benefit_id])
 }

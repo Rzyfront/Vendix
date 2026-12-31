@@ -18,7 +18,7 @@ import { ProductionOrderDetailComponent } from '../../components/production-orde
         icon="flame"
         variant="glass"
         [showBackButton]="true"
-        backRoute="/admin/restaurant-ops/production"
+        backRoute="/admin/manufacturing/orders"
       />
       <div class="px-2 py-3 md:p-4">
         <app-card [responsive]="true">

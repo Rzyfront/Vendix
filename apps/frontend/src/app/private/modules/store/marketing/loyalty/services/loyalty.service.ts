@@ -191,6 +191,82 @@ export interface LoyaltyAdjustment {
   idempotency_key: string;
 }
 
+export interface LoyaltyRange {
+  /** Store days, `YYYY-MM-DD`, both included. */
+  date_from: string;
+  date_to: string;
+}
+
+export interface LoyaltyResults {
+  /** `false`: the store never had a card, so a 0 would say nothing. */
+  has_data: boolean;
+  summary: {
+    active_cards: number;
+    rewards: number;
+    /** `null`: there are rewards and the cost of none is known. */
+    rewards_cost: number | null;
+    rewards_without_cost: number;
+    rewards_discount: number;
+    /** Who bought between `from` and `to`; everyone had their 30 days. */
+    came_back: { cards: number; returned: number; percent: number | null; from: string; to: string };
+    sales: number;
+    sales_amount: number;
+    stamps: {
+      purchase: number;
+      welcome: number;
+      returned: number;
+      total: number;
+      manual_added: number;
+      manual_removed: number;
+    };
+    from_other_stores: { rewards: number; cost: number | null };
+    given_elsewhere: number;
+    /** Percentages; `null` without a base to compare with. */
+    growth: { rewards: number | null; sales_amount: number | null };
+  };
+  series: {
+    granularity: 'day' | 'month';
+    points: Array<{
+      period: string;
+      sales: number;
+      sales_amount: number;
+      stamps: number;
+      rewards: number;
+    }>;
+  };
+  cashiers: Array<{
+    key: string;
+    name: string;
+    sales: number;
+    sales_amount: number;
+    rewards: number;
+    rewards_cost: number | null;
+    discount: number;
+    manual_stamps: number;
+  }>;
+  /** The first ones; the file has them all. */
+  unusual: {
+    total: number;
+    rows: Array<{
+      card_id: number;
+      day: string;
+      customer_name: string;
+      phone: string | null;
+      purchases: number;
+      stamps: number;
+      amount: number;
+      collectors: string;
+    }>;
+  };
+  campaigns: Array<{
+    id: number;
+    name: string;
+    sent_at: string;
+    sent: number;
+    came_back: number;
+  }>;
+}
+
 interface Envelope<T> {
   data: T;
 }
@@ -301,6 +377,17 @@ export class LoyaltyService {
 
   adjust(id: number, adjustment: LoyaltyAdjustment): Observable<LoyaltyCardDetail> {
     return this.post(`cards/${id}/adjust`, adjustment);
+  }
+
+  results({ date_from, date_to }: LoyaltyRange): Observable<LoyaltyResults> {
+    return this.get('analytics/summary', { date_from, date_to });
+  }
+
+  exportResults({ date_from, date_to }: LoyaltyRange): Observable<Blob> {
+    return this.http.get(`${this.url}/analytics/export`, {
+      params: { date_from, date_to },
+      responseType: 'blob',
+    });
   }
 
   private get<T>(path: string, params: Record<string, string | number> = {}): Observable<T> {

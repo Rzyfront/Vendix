@@ -20,6 +20,7 @@ import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
 import { CheckoutService } from '../../services/checkout.service';
+import { LoyaltyOrderInviteComponent } from '../../../../../public/ecommerce/pages/loyalty/loyalty-order-invite.component';
 import { AccountService } from '../../services/account.service';
 import { GuestOrderSseService } from '../../services/guest-order-sse.service';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
@@ -245,6 +246,7 @@ export interface GuestOrderSummary {
     ModalComponent,
     FileUploadDropzoneComponent,
     OrderTrackingProgressComponent,
+    LoyaltyOrderInviteComponent,
     ItemListComponent,
     OrderExperienceReviewModalComponent,
     OrderProductReviewModalComponent,
@@ -421,6 +423,9 @@ export interface GuestOrderSummary {
               [reducedMotion]="sse.prefersReducedMotion()"
             />
           }
+
+          <!-- QUI-1492: también al volver de la pasarela de pago -->
+          <app-loyalty-order-invite class="no-print" [token]="reviewToken() || null" [orderId]="orderId()" />
 
           <!-- ENTREGA -->
           @if (data.order.shipping_address; as addr) {

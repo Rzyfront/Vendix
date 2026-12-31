@@ -79,10 +79,16 @@ export class FakeGoogleWallet {
     const forced = this.onRequest(request);
     if (forced) return forced;
     if (path.includes('?')) return { status: 200, body: { resources: [] } };
-    const [kind, id] = path.split('/');
+    const [kind, id, action] = path.split('/');
     const shelf = kind === 'loyaltyClass' ? this.classes : this.objects;
     const key = id ?? request.body.id;
     const saved = shelf.get(key);
+    if (action === 'addMessage') {
+      if (!saved) return { status: 404 };
+      // Como Google: no descarta uno repetido.
+      saved.messages = [...(saved.messages ?? []), request.body.message];
+      return { status: 200, body: { resource: saved } };
+    }
     if (method === 'POST') {
       if (saved) return { status: 409 };
       if (kind === 'loyaltyObject' && !this.classes.has(request.body.classId)) return { status: 404 };

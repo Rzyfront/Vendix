@@ -145,17 +145,13 @@ describe('RefundFlowService — gate de platos (paso 6, CP-REFUND-FLOW-REDESIGN)
           quantity_change: 200,
           movement_type: 'return',
           movement_unit_cost: 50,
+          // QUI-1419: la capa y el costo promedio los repone `updateStock`, una sola vez.
+          restores_cost: true,
           source_module: 'dish_refund',
         }),
         t,
       );
-      expect(t.inventory_cost_layers.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          product_id: 7,
-          quantity_remaining: 200,
-          unit_cost: new Prisma.Decimal(50),
-        }),
-      });
+      expect(t.inventory_cost_layers.create).not.toHaveBeenCalled();
       expect(t.audit_logs.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
           metadata: expect.objectContaining({ destination: 'reuse', fired: true }),
@@ -505,17 +501,13 @@ describe('RefundFlowService — gate de platos (paso 6, CP-REFUND-FLOW-REDESIGN)
           quantity_change: 200,
           movement_type: 'return',
           movement_unit_cost: 50,
+          // QUI-1419: la capa y el costo promedio los repone `updateStock`, una sola vez.
+          restores_cost: true,
           source_module: 'dish_refund',
         }),
         t,
       );
-      expect(t.inventory_cost_layers.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          product_id: 7,
-          quantity_remaining: 200,
-          unit_cost: new Prisma.Decimal(50),
-        }),
-      });
+      expect(t.inventory_cost_layers.create).not.toHaveBeenCalled();
     });
 
     it('parciales acumulados convergen exacto (prorrateo por ledger, no por request)', async () => {

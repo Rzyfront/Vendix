@@ -126,16 +126,16 @@ export const MODULE_ROUTES: Record<string, string> = {
 
   expenses: '/admin/expenses',
 
-  // Operaciones de restaurante
+  // Restaurante
   restaurant_ops: '/admin/restaurant-ops/tables',
   restaurant_ops_recipes: '/admin/restaurant-ops/recipes',
-  restaurant_ops_production: '/admin/restaurant-ops/production',
   restaurant_ops_kds: '/admin/restaurant-ops/kds',
   restaurant_ops_tables: '/admin/restaurant-ops/tables',
   restaurant_ops_menus: '/admin/restaurant-ops/menus',
 
-  // Manufactura
-  manufacturing: '/admin/manufacturing/formulas',
+  // Producción (QUI-1532): manufacturing and restaurants share the orders.
+  manufacturing: '/admin/manufacturing/orders',
+  restaurant_ops_production: '/admin/manufacturing/orders',
   manufacturing_formulas: '/admin/manufacturing/formulas',
   manufacturing_orders: '/admin/manufacturing/orders',
   manufacturing_settings: '/admin/manufacturing/settings',
@@ -253,6 +253,10 @@ export const MODULE_ROUTES: Record<string, string> = {
  */
 export const MODULE_ROUTE_ALIASES: Record<string, string[]> = {
   ecommerce: ['/admin/apps/ecommerce'],
+  // QUI-1532: the group also governs its screens, and the kitchen orders keep
+  // the key they had under `/admin/restaurant-ops/production`.
+  manufacturing: ['/admin/manufacturing/formulas', '/admin/manufacturing/settings'],
+  restaurant_ops_production: ['/admin/manufacturing/kitchen'],
   // F3-R3: `/admin/invoicing/activation` answers to `invoicing` (the prefix
   // `/admin/invoicing`), the same key as the Facturación entry, so whoever sees
   // Facturación opens it. The access gate keeps its own plan-exempt index
@@ -309,6 +313,8 @@ export const MODULE_ROUTE_ANY_OF: Record<string, string[]> = {
     'orders_reservations',
     'hospitality_reservations',
   ],
+  // QUI-1532: one list for the plant and the kitchen orders.
+  '/admin/manufacturing/orders': ['manufacturing_orders', 'restaurant_ops_production'],
   // u5-05: one history for the importer and the template loads. Whoever turned
   // the importer off still opens it from «Historial de cargas».
   '/admin/settings/imports/history': ['settings_imports', 'settings_general'],
@@ -366,6 +372,11 @@ export const MODULE_GATE_ROUTES: Record<string, string[]> = {
   help: ['/admin/help'],
   restaurant_ops: ['/admin/restaurant-ops'],
   manufacturing: ['/admin/manufacturing'],
+  restaurant_ops_production: [
+    '/admin/manufacturing',
+    '/admin/manufacturing/formulas',
+    '/admin/manufacturing/settings',
+  ],
   memberships: ['/admin/memberships'],
   hospitality: ['/admin/hospitality'],
   hospitality_reservations: [
@@ -520,6 +531,9 @@ export const STORE_MODULE_BY_KEY: Record<string, StoreModuleCatalogEntry> =
 const FORMER_MODULE_LABELS: Record<string, string> = {
   canales: 'marketing_social_sales',
   'caja registradora': 'settings_cash_registers',
+  manufactura: 'manufacturing',
+  planta: 'manufacturing_settings',
+  'operaciones de restaurante': 'restaurant_ops',
   'vendix print': 'settings_printers',
 };
 

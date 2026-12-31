@@ -20,6 +20,8 @@ import { CostingService } from '../../inventory/shared/services/costing.service'
 import { SuppliersService } from '../../inventory/suppliers/suppliers.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { InventoryTransactionsService } from '../../inventory/transactions/inventory-transactions.service';
+import { InvoiceFlowService } from '../../invoicing/invoice-flow/invoice-flow.service';
+import { SUPPORT_SETTLEMENT_KEY } from '../../invoicing/support-documents/support-document-settlement.constants';
 import { PurchaseOrdersService } from './purchase-orders.service';
 
 const migrationSql = (name: string) =>
@@ -1512,6 +1514,233 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
         });
         expect(castigos()).toEqual([60_000 - paid]);
       });
+    });
+  });
+
+  describe('documento soporte de la compra: una sola deuda (QUI-1421)', () => {
+    const SILLAS: Line[] = [{ qty: 2, price: 60_000 }];
+    const ABONO = { payment_plan: 'partial' as const, down_payment_amount: 50_000 };
+    const none = {} as never;
+    const flow = new InvoiceFlowService(
+      prisma, none, emitter, none, none, none, none, none, none, none, none, none,
+    );
+
+    async function document(data: Record<string, unknown>) {
+      sequence += 1;
+      const row = await db.invoices.create({
+        data: {
+          organization_id: organizationId,
+          store_id: storeId,
+          accounting_entity_id: entityId,
+          supplier_id: supplierId,
+          invoice_number: `DS-${run}-${sequence}`,
+          invoice_type: 'support_document',
+          status: 'accepted',
+          issue_date: new Date('2026-12-30'),
+          ...data,
+        } as any,
+      });
+      await db.accounting_entry_failures.create({
+        data: {
+          organization_id: organizationId,
+          store_id: storeId,
+          handler_key: SUPPORT_SETTLEMENT_KEY,
+          source_type: SUPPORT_SETTLEMENT_KEY,
+          source_id: row.id,
+          event_payload: { batches: [] },
+          error_message: 'pendiente',
+        },
+      });
+      return row.id;
+    }
+    /** La DIAN aceptó el documento: aplica sus efectos. */
+    const settle = (id: number) => asStaff(() => flow.completeSupportSettlement(id));
+    const support = async (po: Order, withheld = 0) => {
+      const id = await document({
+        purchase_order_id: po.id,
+        subtotal_amount: 120_000,
+        total_amount: 120_000,
+        withholding_amount: withheld,
+      });
+      await settle(id);
+      return id;
+    };
+    const note = async (related_invoice_id: number, total: number, withheld = 0) => {
+      const id = await document({
+        invoice_type: 'support_adjustment_note',
+        related_invoice_id,
+        subtotal_amount: total,
+        total_amount: total,
+        withholding_amount: withheld,
+      });
+      await settle(id);
+      return id;
+    };
+    const receiveNow = async (po: Order, units: number) => {
+      await receive(po, [units]);
+      await deliver(received().pop());
+    };
+    /** Lo que muestra Cuentas por Pagar: toda la deuda con este documento y compra. */
+    async function debts(po: Order, ...documents: number[]) {
+      const rows = await db.accounts_payable.findMany({
+        where: {
+          OR: [
+            { source_type: 'purchase_order', source_id: po.id },
+            { source_type: 'support_document', source_id: { in: documents } },
+          ],
+        },
+        orderBy: { id: 'asc' },
+      });
+      return rows.map((ap) => [ap.source_type, Number(ap.balance), ap.status]);
+    }
+    const one = (balance: number, status = 'partial') => [
+      ['purchase_order', balance, status],
+    ];
+
+    it.each([
+      ['con abono', ABONO, 70_000, 'partial'],
+      ['sin abono', undefined, 120_000, 'open'],
+    ])('%s: antes o después de recibir, de una vez o por partes', async (_n, plan, owed, status) => {
+      for (const parts of [[2], [1, 1]]) {
+        for (let at = 0; at <= parts.length; at += 1) {
+          const po = await order({ lines: SILLAS, plan });
+          let id = 0;
+          for (let i = 0; i <= parts.length; i += 1) {
+            if (i === at) id = await support(po);
+            if (i < parts.length) await receiveNow(po, parts[i]);
+          }
+          expect(await debts(po, id)).toEqual(one(owed, status));
+        }
+      }
+    });
+
+    it('la retención baja la deuda una sola vez, sin mover caja, en cualquier orden', async () => {
+      for (const at of [0, 1, 2]) {
+        const po = await order({ lines: SILLAS, plan: ABONO });
+        let id = 0;
+        for (let i = 0; i <= 2; i += 1) {
+          if (i === at) id = await support(po, 3_000);
+          if (i < 2) await receiveNow(po, 1);
+        }
+        await settle(id);
+        expect(await debts(po, id)).toEqual(one(67_000));
+        // Solo el abono salió de caja.
+        const cash = events.filter(([name]) => name === 'purchase_order.payment');
+        expect(cash.map(([, e]) => Number(e.amount))).toEqual([50_000]);
+        const accepted = events.filter(([name]) => name === 'support_document.accepted');
+        expect(accepted).toHaveLength(1);
+        expect(accepted[0][1]).toMatchObject({
+          purchase_order_id: po.id,
+          withholding_amount: 3_000,
+        });
+        await pay(po, 67_000);
+        expect(await snapshot(po)).toMatchObject({
+          balance: 0,
+          status: 'paid',
+          order: 'received/paid',
+        });
+      }
+    });
+
+    it('dos aceptaciones y un pago a la vez: ni se pierde ni se repite nada', async () => {
+      const po = await order({ lines: SILLAS, plan: ABONO });
+      await receiveNow(po, 2);
+      const id = await document({
+        purchase_order_id: po.id,
+        subtotal_amount: 120_000,
+        total_amount: 120_000,
+        withholding_amount: 3_000,
+      });
+      await Promise.all([settle(id), settle(id), pay(po, 10_000)]);
+      expect(await debts(po, id)).toEqual(one(57_000));
+    });
+
+    it('la nota de ajuste baja la cuenta de la compra, antes o después de recibir', async () => {
+      for (const before of [true, false]) {
+        const po = await order({ lines: SILLAS, plan: ABONO });
+        if (!before) await receiveNow(po, 2);
+        const id = await support(po, 3_000);
+        // Devuelve $20.000 y deja sin efecto $500 de retención.
+        await note(id, 20_000, 500);
+        if (before) await receiveNow(po, 2);
+        expect(await debts(po, id)).toEqual(one(47_500));
+        // La nota conserva su asiento: su aviso no lleva la compra; el del documento, sí.
+        const notified = events.filter(([name]) => name === 'support_document.accepted');
+        expect(notified.map(([, e]) => e.purchase_order_id)).toEqual([po.id, undefined]);
+      }
+    });
+
+    it('la nota de una compra ya pagada no deja saldo negativo: queda a favor', async () => {
+      const po = await order({ lines: SILLAS });
+      await receiveNow(po, 2);
+      await pay(po, 120_000);
+      const id = await support(po);
+      await note(id, 20_000);
+      expect(await debts(po, id)).toEqual(one(0, 'paid'));
+      const [ap] = await db.accounts_payable.findMany({
+        where: { source_type: 'purchase_order', source_id: po.id },
+      });
+      expect(Number(ap.paid_amount)).toBe(120_000);
+      expect(ap.notes).toContain('saldo a favor 20000.00');
+    });
+
+    it('cuenta castigada: la retención baja lo castigado y no crea otra', async () => {
+      const po = await order({ lines: SILLAS });
+      await receiveNow(po, 2);
+      const [ap] = await db.accounts_payable.findMany({
+        where: { source_type: 'purchase_order', source_id: po.id },
+      });
+      await asStaff(() => payables.writeOff(ap.id, userId));
+      const id = await support(po, 3_000);
+      expect(await debts(po, id)).toEqual(one(117_000, 'written_off'));
+      expect(events.pop()![1]).toMatchObject({ written_off_amount: 3_000 });
+    });
+
+    it('la retención paga primero la cuota más antigua', async () => {
+      const po = await order({
+        lines: SILLAS,
+        plan: {
+          payment_plan: 'installments',
+          payment_installments: [
+            { scheduled_date: '2099-02-01', amount: 60_000 },
+            { scheduled_date: '2099-03-01', amount: 60_000 },
+          ],
+        },
+      });
+      await receiveNow(po, 2);
+      await support(po, 3_000);
+      const schedules = await db.ap_payment_schedules.findMany({
+        where: { purchase_order_schedule: { purchase_order_id: po.id } },
+        orderBy: { scheduled_date: 'asc' },
+      });
+      expect(schedules.map((s) => Number(s.paid_amount))).toEqual([3_000, 0]);
+    });
+
+    it('documento sin compra, o anterior con su propia cuenta: igual que antes', async () => {
+      const alone = await document({
+        subtotal_amount: 120_000,
+        total_amount: 120_000,
+        withholding_amount: 3_000,
+      });
+      await settle(alone);
+      const own = () =>
+        db.accounts_payable.findFirstOrThrow({
+          where: { source_type: 'support_document', source_id: alone },
+        });
+      expect(Number((await own()).balance)).toBe(117_000);
+
+      // Así quedaron guardados los de antes: ligados a su compra y con cuenta propia.
+      const po = await order({ lines: SILLAS });
+      await receiveNow(po, 2);
+      await db.invoices.update({
+        where: { id: alone },
+        data: { purchase_order_id: po.id },
+      });
+      await note(alone, 20_000);
+      expect(await debts(po, alone)).toEqual([
+        ['support_document', 97_000, 'open'],
+        ['purchase_order', 120_000, 'open'],
+      ]);
     });
   });
 

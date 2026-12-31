@@ -160,6 +160,8 @@ const REGISTERED_SEND_SITES: RegisteredSite[] = [
 ];
 
 const EXCLUDED_SEND_SITES: ExcludedSite[] = [
+  { file: 'domains/superadmin/subscriptions/rewards/reward-notices.service.ts', member: 'emailAdmin', calls: 1, reason: 'Aviso interno a Vendix de una recompensa (QUI-1531)' },
+  { file: 'domains/superadmin/subscriptions/rewards/reward-notices.service.ts', member: 'emailStore', calls: 1, reason: 'Recompensa de suscripción: Vendix a la tienda (QUI-1531)' },
   { file: 'domains/auth/auth.service.ts', member: 'registerOwner', calls: 1, reason: 'Verificación del dueño: Vendix a la tienda' },
   { file: 'domains/auth/auth.service.ts', member: 'registerStaff', calls: 1, reason: 'Bienvenida de personal (interno)' },
   // r2 H9: also reached from the public `resendEmailVerification`, which
@@ -210,7 +212,7 @@ const WRAPPERS: Array<Site & { calls: number; target: string }> = [
   { file: 'domains/store/workflows/engine/actions/connectors.actions.ts', member: 'handlers', calls: 1, target: 'own sendEmail (registered)' },
   { file: 'domains/store/workflows/tracking/workflow-tracking-links.service.ts', member: 'createForSubmit', calls: 1, target: 'own sendEmail (registered)' },
   { file: 'domains/store/workflows/tracking/workflow-tracking-links.service.ts', member: 'reissue', calls: 1, target: 'own sendEmail (registered)' },
-  { file: 'messaging/messaging.service.ts', member: 'send', calls: 1, target: 'own sendEmail → SesEmailMessagingProvider (registered)' },
+  { file: 'messaging/messaging.service.ts', member: 'senders', calls: 1, target: 'own sendEmail → SesEmailMessagingProvider (registered)' },
 ];
 
 /**
@@ -719,6 +721,8 @@ describe('Email send sites audit (QUI-1198)', () => {
       { file: 'domains/store/documents/signatures/signature-delivery.service.ts', member: '*', calls: 1, method: 'sendTemplate' },
       // QUI-1379: internal notice of the store with its figures, kept out of the customer inbox on purpose.
       { file: 'domains/store/notifications/external/store-whatsapp-notice.channel.ts', member: 'send', calls: 1, method: 'send' },
+      // QUI-1492: loyalty card notices; the inbox row is created before sending.
+      { file: 'domains/store/loyalty/notices/loyalty-notice-messages.service.ts', member: 'send', calls: 1, method: 'send' },
     ];
     const found = findFieldCalls('MessagingService', 'send|sendTemplate', ['messaging/messaging.service.ts']);
 

@@ -58,6 +58,7 @@ import {
   isPosProductsLoadError,
 } from '../services/pos-product.service';
 import {
+  DEFAULT_POS_PRODUCT_SORT,
   POS_PRODUCT_SORT_OPTIONS,
   PosProductSortPreferenceService,
   toPosProductSort,
@@ -78,7 +79,7 @@ import {
   weighMaxFor,
 } from '../utils/manual-weigh.util';
 import { availableStockLabel } from '../utils/product-card-stock.util';
-import { findByExactCode } from '../utils/product-code-match.util';
+import { findExactMatch } from '../utils/product-code-match.util';
 import { PRESENTATION_ON_TABLE_MESSAGE } from '../utils/line-units.util';
 import {
   REGISTER_REQUIRED_MESSAGE,
@@ -585,10 +586,13 @@ export function scannedPriceTierIdOf(product: {
                   </p>
 
                   <div class="text-xs font-black text-slate-900 mt-1 flex items-baseline gap-1.5">
+                    @if (product.variants_price?.from) {
+                      <span class="text-[10px] font-normal text-slate-500">Desde</span>
+                    }
                     @if (hasGenuinePromotion(product)) {
                       <span>{{ promotionalPrice(product) | currency }}</span>
                       <span class="text-[10px] text-slate-400 line-through font-normal">
-                        {{ product.final_price | currency }}
+                        {{ regularPrice(product) | currency }}
                       </span>
                     } @else if (showsFreeServiceLabel(product)) {
                       <span>{{ freeServiceLabel }}</span>
@@ -854,6 +858,9 @@ export function scannedPriceTierIdOf(product: {
                   >
                     <!-- Price -->
                     <div class="flex flex-col min-w-0">
+                      @if (product.variants_price?.from) {
+                        <span class="text-[10px] text-slate-500 leading-tight">Desde</span>
+                      }
                       @if (hasGenuinePromotion(product)) {
                         <div class="flex items-baseline gap-1 flex-wrap">
                           <span
@@ -871,7 +878,7 @@ export function scannedPriceTierIdOf(product: {
                           <span
                             class="text-[10px] sm:text-xs text-slate-400 line-through"
                           >
-                            {{ product.final_price | currency }}
+                            {{ regularPrice(product) | currency }}
                           </span>
                         </div>
                       } @else if (showsFreeServiceLabel(product)) {
@@ -958,6 +965,19 @@ export function scannedPriceTierIdOf(product: {
             </div>
           }
 
+          <!-- QUI-1534 — en celular y tableta, el resto de la lista. -->
+          @if (hasMoreResults() || loadingMore()) {
+            <button
+              #loadMoreButton
+              type="button"
+              class="lg:hidden mt-3 min-h-11 w-full rounded-xl border border-primary/30 bg-white px-4 py-2.5 text-sm font-bold text-primary shadow-2xs disabled:cursor-wait disabled:opacity-70"
+              [disabled]="loadingMore()"
+              [attr.aria-busy]="loadingMore()"
+              (click)="loadMore()"
+            >
+              {{ loadMoreText() }}
+            </button>
+          }
         }
       </div>
 
@@ -1196,7 +1216,7 @@ export class PosProductSelectionComponent implements OnInit {
     if (total === 0 || this.loadError() != null) return '';
     const shown = this.filteredProducts().length;
     const base = `Mostrando ${shown} de ${total}`;
-    return this.isSearchActive() && !this.sortBy()
+    return this.isSearchActive() && this.sortBy() === 'featured'
       ? `${base} · mejores coincidencias primero`
       : base;
   });
@@ -1318,14 +1338,14 @@ export class PosProductSelectionComponent implements OnInit {
       label: 'Ordenar por',
       type: 'select',
       options: [...POS_PRODUCT_SORT_OPTIONS],
-      placeholder: 'Por defecto',
+      defaultValue: DEFAULT_POS_PRODUCT_SORT,
       // Cambia el orden, no lo que se ve: no cuenta como filtro activo.
       countsAsActive: false,
     },
   ];
 
   private readonly sortPreference = inject(PosProductSortPreferenceService);
-  /** QUI-1527 — orden elegido por el usuario; `''` es «Por defecto». */
+  /** QUI-1527 — orden elegido por el usuario; sin elegir, menor precio. */
   readonly sortBy = signal<PosProductSortChoice>(this.sortPreference.read());
 
   // Current filter values
@@ -1720,15 +1740,14 @@ export class PosProductSelectionComponent implements OnInit {
 
   /** Limpiar filtros no toca el orden: es una preferencia del usuario. */
   private sortFilterValues(): FilterValues {
-    const sort = this.sortBy();
-    return sort ? { sort_by: sort } : {};
+    return { sort_by: this.sortBy() };
   }
 
   /**
    * E.1 — construye los filtros del request. El orden es 100% backend: manda
-   * el elegido en «Ordenar por» (QUI-1527); sin elegir, con search manda el
-   * rank y sin search/filtros manda destacados→más vendidos→menor precio;
-   * el cliente jamás re-ordena (cero `.sort()` sobre resultados).
+   * el de «Ordenar por» (QUI-1527), que sin elegir es menor precio primero,
+   * también con búsqueda, categoría o marca (QUI-1535). El
+   * cliente jamás re-ordena (cero `.sort()` sobre resultados).
    */
   private buildProductFilters(): SearchFilters {
     const filters: SearchFilters = {
@@ -1762,17 +1781,11 @@ export class PosProductSelectionComponent implements OnInit {
       filters.brand = selectedBr!.id.toString();
     }
 
-    // Primera pantalla del POS (sin búsqueda ni filtros): el cajero debe ver
-    // primero lo que la tienda quiere empujar y lo que más se vende, no lo más
-    // recién creado. Orden pedido: destacados (`is_featured`) → más vendidos
-    // (30 días, órdenes completadas) → resto de menor a mayor precio.
-    //
-    // Con búsqueda, categoría o marca activos NO se envía: ahí manda el
-    // filtro, y anteponer destacados escondería el resultado buscado.
-    // El backend degrada solo al orden anterior si la tienda no tiene ventas
-    // ni destacados, así que la grilla nunca queda vacía por este flag.
+    // «Destacados y más vendidos»: destacados → más vendidos (30 días) → resto
+    // de menor a mayor precio. Con búsqueda, categoría o marca no se antepone
+    // nada: escondería el resultado buscado (con texto manda el parecido).
     const sort = this.sortBy();
-    if (sort) {
+    if (sort !== 'featured') {
       filters.sort_by = sort;
     } else if (!searchTerm && !hasCategoryFilter && !hasBrandFilter) {
       filters.featured_first = true;
@@ -2024,16 +2037,13 @@ export class PosProductSelectionComponent implements OnInit {
       return;
     }
     if (this.loading() || this.searching()) return;
-    const products = this.filteredProducts();
-    if (!products.length) return;
-    // QUI-1527 — con un orden elegido la grilla ya no empieza por lo más
-    // parecido: si el texto es un código exacto, Enter agrega ese producto.
-    const exact = this.sortBy() ? findByExactCode(products, current) : undefined;
-    if (this.sortBy() && !exact && this.hasMoreResults()) {
+    if (!this.filteredProducts().length) return;
+    const match = this.loadedMatch(current);
+    if (match === null) {
       void this.addBestMatchFromServer(current);
       return;
     }
-    void this.addFromSearch(exact ?? products[0], current);
+    void this.addFromSearch(match, current);
   }
 
   private async addFromSearch(product: any, query: string): Promise<void> {
@@ -2041,7 +2051,7 @@ export class PosProductSelectionComponent implements OnInit {
       this.toastService.info(
         product === this.filteredProducts()[0]
           ? 'El primer resultado está agotado'
-          : 'El producto con ese código está agotado',
+          : 'El producto que escribiste está agotado',
       );
       return;
     }
@@ -2062,6 +2072,13 @@ export class PosProductSelectionComponent implements OnInit {
    */
   private async addBestMatchFromServer(query: string): Promise<void> {
     this.consumedQuery.beginAdd(query);
+    const target = await this.confirmMatch(query);
+    this.consumedQuery.endAdd();
+    if (target) await this.addFromSearch(target, query);
+  }
+
+  /** El del código o nombre exacto o, si no lo hay, el primero que se ve. */
+  protected async confirmMatch(query: string): Promise<any> {
     let result: SearchResult | null;
     try {
       result = await firstValueFrom(
@@ -2075,18 +2092,27 @@ export class PosProductSelectionComponent implements OnInit {
         { defaultValue: null },
       );
     } catch {
-      this.consumedQuery.endAdd();
       this.toastService.error(
         'No se pudo confirmar el producto. Intenta de nuevo.',
       );
-      return;
+      return undefined;
     }
-    this.consumedQuery.endAdd();
     // El cajero ya escribió otra cosa (o salió): ese Enter no agrega nada.
-    if (!result || this.searchQuery().trim() !== query) return;
-    const target =
-      findByExactCode(result.products, query) ?? this.filteredProducts()[0];
-    if (target) await this.addFromSearch(target, query);
+    if (!result || this.searchQuery().trim() !== query) return undefined;
+    return findExactMatch(result.products, query) ?? this.filteredProducts()[0];
+  }
+
+  /**
+   * Lo que elige Enter entre lo ya cargado; `null` si hay que confirmarlo con
+   * `confirmMatch`: la grilla no empieza por lo más parecido (salvo con
+   * «Destacados y más vendidos»), así que el código o nombre exacto puede estar más abajo.
+   */
+  protected loadedMatch(query: string): any {
+    const products = this.filteredProducts();
+    if (this.sortBy() === 'featured') return products[0];
+    const exact = findExactMatch(products, query);
+    if (!exact && this.hasMoreResults()) return null;
+    return exact ?? products[0];
   }
 
   /**
@@ -2154,9 +2180,11 @@ export class PosProductSelectionComponent implements OnInit {
    */
   productCardLabel(product: any): string {
     const name = String(product?.name ?? 'Producto');
-    const price = this.formatPrice(
-      Number(product?.final_price ?? product?.price ?? 0),
+    const variants = product?.variants_price;
+    const amount = this.formatPrice(
+      Number(variants?.price ?? product?.final_price ?? product?.price ?? 0),
     );
+    const price = variants?.from ? `Desde ${amount}` : amount;
     if (this.isProductCardUnavailable(product)) {
       return `${name}, ${price}, Agotado`;
     }
@@ -2279,9 +2307,8 @@ export class PosProductSelectionComponent implements OnInit {
   }
 
   onOptionsFilterChange(values: FilterValues): void {
-    this.filterValues.set(values);
-
     const sort = toPosProductSort(values['sort_by']);
+    this.filterValues.set({ ...values, sort_by: sort });
     if (sort !== this.sortBy()) {
       this.sortBy.set(sort);
       this.sortPreference.save(sort);
@@ -3615,8 +3642,15 @@ export class PosProductSelectionComponent implements OnInit {
    * precio REGULAR (sin promo) y es seguro tacharlo como "antes".
    */
   hasGenuinePromotion(product: any): boolean {
+    const variants = product?.variants_price;
+    if (variants) return variants.price < variants.regular_price;
     const promo = product?.active_promotion;
     return !!promo && Number(promo.promotional_price) < Number(product.final_price);
+  }
+
+  /** Precio sin promoción; con variantes, el de la más barata (QUI-1535). */
+  regularPrice(product: any): number {
+    return Number(product?.variants_price?.regular_price ?? product?.final_price ?? 0);
   }
 
   /**
@@ -3650,6 +3684,7 @@ export class PosProductSelectionComponent implements OnInit {
    * `sale_price` crudo, neto y sin impuesto, subestimando el precio grande).
    */
   promotionalPrice(product: any): number {
+    if (product?.variants_price) return Number(product.variants_price.price);
     const promo = product?.active_promotion;
     if (promo && Number.isFinite(Number(promo.promotional_price))) {
       return Number(promo.promotional_price);

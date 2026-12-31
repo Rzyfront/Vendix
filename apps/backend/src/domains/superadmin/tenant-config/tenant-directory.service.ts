@@ -12,6 +12,10 @@ import {
   resolveIdentityNit,
 } from '@common/helpers/fiscal-identity.helper';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
+import {
+  PLAN_RANK_SELECT,
+  rewardPlanInForce,
+} from '../../store/subscriptions/types/reward-plan';
 
 import type { TenantDirectoryQueryDto } from './dto/tenant-directory-query.dto';
 
@@ -440,10 +444,23 @@ export class TenantDirectoryService {
         auto_renew: true,
         lock_reason: true,
         plan: { select: { id: true, name: true, code: true } },
+        paid_plan_id: true,
+        reward_plan_until: true,
+        reward_plan: { select: { id: true, name: true, ...PLAN_RANK_SELECT } },
+        paid_plan: { select: PLAN_RANK_SELECT },
       },
     });
+    if (!row) return null;
 
-    return row ?? null;
+    // QUI-1531: only the gift the store is really using, by the same rule that
+    // gives it its features.
+    const gift = rewardPlanInForce(row);
+    const { paid_plan: _paid, ...subscription } = row;
+    return {
+      ...subscription,
+      reward_plan: gift ? { id: gift.id, name: gift.name } : null,
+      reward_plan_until: gift ? row.reward_plan_until : null,
+    };
   }
 
   private async summarizeEnablement(

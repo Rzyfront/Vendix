@@ -39,6 +39,10 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- QUI-1531 plan superior de regalo (20270706130000) ---
+  // Prisma las nombra en cada lectura de la suscripción: sin ellas no abre ninguna tienda.
+  'store_subscriptions.reward_plan_id',
+  'store_subscriptions.reward_plan_until',
   // --- QUI-1517 mensajes de WhatsApp editados (20270629110000) ---
   // Prisma las nombra en cada lectura de mensajes: sin la migración, la Bandeja da 500.
   'crm_messages.edited_at',
@@ -47,6 +51,13 @@ const REQUIRED_COLUMNS = [
   'coupons.loyalty_reward_id',
   'coupons.max_units',
   'crm_campaigns.loyalty_program_id',
+  'crm_campaigns.confirmed_recipients',
+  'crm_campaigns.confirmed_prize_cost',
+  // Avisos de la tarjeta (20270705090000): Prisma las nombra al encender una tienda.
+  'store_loyalty_settings.notice_channel',
+  'store_loyalty_settings.notice_template_id',
+  'store_loyalty_settings.notices_per_week',
+  'store_loyalty_settings.away_days',
   'loyalty_programs.paused_at',
   'loyalty_programs.resumed_at',
   // --- QUI-1474 proveedor que atendió cada llamada de IA (20270622090500) ---
@@ -260,6 +271,7 @@ const REQUIRED_COLUMNS = [
   'production_sessions.business_date',
   'production_sessions.plant_id',
   'manufacturing_plants.is_default',
+  'manufacturing_plants.code',
   // --- QUI-1013 fase 2: personas con acceso a una planta (20270125090000) ---
   // Cada lectura de Planta (órdenes, día, sesión, reportes) consulta las
   // plantas del usuario: sin la tabla, toda la pantalla de Planta da 500.
@@ -716,6 +728,8 @@ const REQUIRED_TABLES = [
   'ai_topup_offers',
   // QUI-1502 — factura de cada recarga (20270629090000): el historial y el cobro la leen.
   'ai_topup_invoices',
+  // QUI-1531 — recompensas a tiendas (20270706130000).
+  'store_subscription_rewards',
   // PR A planes — aceptación de términos en el checkout (20270121100000).
   'subscription_terms_acceptances',
   // Centros de costo por tienda (20270210090000).

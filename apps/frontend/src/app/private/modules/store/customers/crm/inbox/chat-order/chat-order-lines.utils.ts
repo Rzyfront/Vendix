@@ -23,6 +23,8 @@ export interface ChatOrderLine {
   /** Added by hand: a new reading never touches it. */
   manual: boolean;
   phrase: string | null;
+  /** Internal note that explained the product: only to show where it comes from. */
+  internal_note: string | null;
   message_id: number | null;
   product_text: string;
   variant_text: string | null;
@@ -82,6 +84,7 @@ export function lineFromDraft(draft: ChatOrderDraftLine): ChatOrderLine {
     key: draft.key,
     manual: false,
     phrase: draft.phrase,
+    internal_note: draft.internal_note ?? null,
     message_id: draft.message_id,
     product_text: draft.product_text,
     variant_text: draft.variant_text,
@@ -110,6 +113,7 @@ export function manualLine(key: string): ChatOrderLine {
     key,
     manual: true,
     phrase: null,
+    internal_note: null,
     message_id: null,
     product_text: '',
     variant_text: null,

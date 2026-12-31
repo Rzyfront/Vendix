@@ -35,3 +35,17 @@ export function findByExactCode<
   }
   return undefined;
 }
+
+/**
+ * QUI-1535 — el del código escrito o, si no es un código, el que se llama
+ * exactamente así: «Coca Cola» no es «Coca Cola 250 ml», aunque cueste menos.
+ */
+export function findExactMatch<
+  T extends CodedItem & { name?: string | null; product_variants?: CodedItem[] | null },
+>(products: readonly T[], query: string): T | undefined {
+  const name = foldCode(query);
+  return (
+    findByExactCode(products, query) ??
+    (name ? products.find((product) => foldCode(product.name) === name) : undefined)
+  );
+}

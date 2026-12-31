@@ -176,12 +176,41 @@ export const panelEntryKey = (item: MenuItem): string | undefined => item.orderK
 export const panelOfMenu = (items: readonly MenuItem[]): HideablePanel =>
   items.some((item) => item.hideKey) ? 'ORG_ADMIN' : 'STORE_ADMIN';
 
+/**
+ * QUI-1532: whoever had hidden the «Producción» of Restaurante, or that whole
+ * group, keeps its orders hidden where they live now. A store of manufactura
+ * already had them there, so nothing changes. What is saved since then says it
+ * itself (`panelHiddenToSave`): with a `manufacturing` list the group rule is over.
+ */
+function withProductionInItsModule(
+  modules: unknown,
+  children: Record<string, unknown>,
+  industries: readonly string[],
+): Record<string, unknown> {
+  if (industries.includes('manufacturing')) return children;
+  const restaurant = children['restaurant_ops'];
+  const own = children['manufacturing'];
+  const hidProduction = Array.isArray(restaurant) && restaurant.includes('restaurant_ops_production');
+  const hidGroup = Array.isArray(modules) && modules.includes('restaurant_ops') && !Array.isArray(own);
+  if (!hidProduction && !hidGroup) return children;
+  return { ...children, manufacturing: [...(Array.isArray(own) ? own : []), 'manufacturing_orders'] };
+}
+
+/** What «Mi panel» sends: no empty lists, except the one that keeps «Producción» in sight with Restaurante hidden. */
+export function panelHiddenToSave({ modules, submodules }: PanelOrder): PanelOrder {
+  const lists = Object.fromEntries(Object.entries(submodules).filter(([, keys]) => keys.length));
+  return {
+    modules,
+    submodules: modules.includes('restaurant_ops') ? { manufacturing: [], ...lists } : lists,
+  };
+}
+
 /** What the person hid from their own menu (`user_settings.config`), always complete and without keys that no longer exist. */
-export function savedPanelHidden(config: unknown, panel: HideablePanel): PanelOrder {
+export function savedPanelHidden(config: unknown, panel: HideablePanel, industries: readonly string[] = []): PanelOrder {
   const saved = asRecord(asRecord(asRecord(config)?.[PANEL_HIDDEN_KEY])?.[panel]);
   const nodes = HIDEABLE_PANEL_NODES[panel];
   const known = (value: unknown, keys: readonly string[]) => (Array.isArray(value) ? keys.filter((key) => value.includes(key)) : []);
-  const children = asRecord(saved?.['submodules']) ?? {};
+  const children = withProductionInItsModule(saved?.['modules'], asRecord(saved?.['submodules']) ?? {}, industries);
   return {
     modules: known(saved?.['modules'], nodes.map((node) => node.key)),
     submodules: Object.fromEntries(

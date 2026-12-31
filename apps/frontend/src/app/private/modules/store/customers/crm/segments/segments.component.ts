@@ -376,6 +376,7 @@ const PAGE_SIZE = 25;
         [campaign]="editingCampaign()"
         [segments]="segments()"
         (created)="onCampaignCreated($event)"
+        (segmentCreated)="loadSegments()"
         (sendRequested)="openSend($event.campaign, $event.schedule)"
       ></app-crm-campaign-wizard-modal>
 

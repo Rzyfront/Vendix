@@ -1,3 +1,4 @@
+import { isCounterSale } from '../shared/sale-lane.util';
 import { RETURNED_DISCOUNT_EDIT_MESSAGE } from '../shared/refund-cancelled-lines.util';
 import { assertSaleNatureProducts } from '../../products/services/product-usage-nature.util';
 import { Injectable, Logger, Optional } from '@nestjs/common';
@@ -2131,7 +2132,7 @@ export class OrderItemChangesService {
     const lineDriven =
       headerDiscount > 0
         ? Math.abs(currentLineDiscounts - headerDiscount) <= 0.01
-        : order.channel === 'pos';
+        : isCounterSale(order);
     // mixed: descuentos de línea + un descuento manual de cabecera encima.
     const mixed =
       headerDiscount > 0 &&

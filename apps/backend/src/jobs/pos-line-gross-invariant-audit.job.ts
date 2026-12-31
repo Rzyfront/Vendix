@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
+import { isCounterSale } from '../domains/store/orders/shared/sale-lane.util';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 
 /**
@@ -30,7 +31,7 @@ import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
  * las señales que YA existen y son de sólo lectura:
  *   - `inventory_consumed_at_fire = true`  → 'kitchen-fire'
  *   - la orden tiene `table_sessions`      → 'mesa'
- *   - `orders.channel = 'pos'`             → 'pos'
+ *   - venta de caja (`isCounterSale`)      → 'pos'
  *   - cualquier otro caso                  → 'ordenes'
  * Es una inferencia, no una verdad de schema — el propio nombre del evento
  * lo dice (`*_by_lane`) para que quien lo lea sepa que es una clasificación
@@ -69,6 +70,7 @@ type AuditedOrderItem = {
   orders: {
     store_id: number;
     channel: string;
+    created_by_user_id: number | null;
     table_sessions: { id: number }[];
   } | null;
 };
@@ -112,6 +114,7 @@ export class PosLineGrossInvariantAuditJob {
               select: {
                 store_id: true,
                 channel: true,
+                created_by_user_id: true,
                 table_sessions: { select: { id: true } },
               },
             },
@@ -174,7 +177,7 @@ export class PosLineGrossInvariantAuditJob {
   private resolveLane(item: AuditedOrderItem): string {
     if (item.inventory_consumed_at_fire) return 'kitchen-fire';
     if ((item.orders?.table_sessions?.length ?? 0) > 0) return 'mesa';
-    if (item.orders?.channel === 'pos') return 'pos';
+    if (item.orders && isCounterSale(item.orders)) return 'pos';
     return 'ordenes';
   }
 }

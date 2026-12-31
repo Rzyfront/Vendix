@@ -8002,6 +8002,11 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'La tarjeta de fidelidad de este cliente está bloqueada.',
   },
+  LOYALTY_REWARD_CARD_REQUIRED: {
+    code: 'LOYALTY_REWARD_CARD_REQUIRED',
+    httpStatus: 422,
+    devMessage: 'Esta tienda pide escanear la tarjeta del cliente para usar el premio.',
+  },
   LOYALTY_REWARD_STORE_CREDIT: {
     code: 'LOYALTY_REWARD_STORE_CREDIT',
     httpStatus: 422,
@@ -8011,6 +8016,11 @@ export const ErrorCodes = {
     code: 'LOYALTY_REWARD_PRODUCT_MISSING',
     httpStatus: 422,
     devMessage: 'Agrega a la venta el producto del premio.',
+  },
+  LOYALTY_NOTICE_TEMPLATE_INVALID: {
+    code: 'LOYALTY_NOTICE_TEMPLATE_INVALID',
+    httpStatus: 422,
+    devMessage: 'Esa plantilla de WhatsApp no sirve para los avisos de la tarjeta.',
   },
 
   // MCP (Model Context Protocol)
@@ -8187,6 +8197,17 @@ export const ErrorCodes = {
     code: 'BULK_JOB_NO_HANDLER',
     httpStatus: 500,
     devMessage: 'No hay procesador registrado para este tipo de carga.',
+  },
+  // Papelera de reciclaje (QUI-1530).
+  TRASH_ITEM_NOT_FOUND: {
+    code: 'TRASH_ITEM_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Ese elemento ya no está en la papelera.',
+  },
+  TRASH_ITEM_IN_USE: {
+    code: 'TRASH_ITEM_IN_USE',
+    httpStatus: 409,
+    devMessage: 'No se puede eliminar porque otros registros lo están usando.',
   },
   // Importador universal: run, análisis y cancelación (odd/tasks/importador-universal.md T0.5).
   IMPORT_RUN_NOT_FOUND: {
@@ -9177,6 +9198,18 @@ export const ErrorCodes = {
     code: 'AI_TOPUP_012',
     httpStatus: 409,
     devMessage: 'The invoice of the AI top-up is no longer waiting for that decision',
+  },
+
+  // Rewards given by Vendix (QUI-1531)
+  REWARD_001: {
+    code: 'REWARD_001',
+    httpStatus: 409,
+    devMessage: 'La tienda no tiene una suscripción activa',
+  },
+  REWARD_002: {
+    code: 'REWARD_002',
+    httpStatus: 409,
+    devMessage: 'No se puede dar esa recompensa a esta tienda',
   },
 
   // Partner / reseller
@@ -10861,7 +10894,7 @@ export const ErrorCodes = {
     code: 'PRODUCTION_SITE_REQUIRED',
     httpStatus: 422,
     devMessage:
-      'Elige dónde se produce: la tienda es restaurante y manufactura, y un producto producido por lote debe decir si va a Cocina (Producción) o a Planta.',
+      'Elige dónde se produce: la tienda es restaurante y manufactura, y un producto producido por lote debe decir si va a Cocina o a Planta.',
   },
   PRODUCTION_SITE_PLANT_INVALID: {
     code: 'PRODUCTION_SITE_PLANT_INVALID',
@@ -10967,6 +11000,16 @@ export const ErrorCodes = {
     code: 'MFG_PLANT_NAME_DUPLICATE',
     httpStatus: 409,
     devMessage: 'Ya existe una planta con ese nombre',
+  },
+  MFG_PLANT_CODE_DUPLICATE: {
+    code: 'MFG_PLANT_CODE_DUPLICATE',
+    httpStatus: 409,
+    devMessage: 'Ya existe una planta con ese código',
+  },
+  MFG_PLANT_INVALID_PRODUCT: {
+    code: 'MFG_PLANT_INVALID_PRODUCT',
+    httpStatus: 422,
+    devMessage: 'Uno de los productos elegidos no se produce en esta tienda',
   },
   MFG_PLANT_INVALID_MANAGER: {
     code: 'MFG_PLANT_INVALID_MANAGER',

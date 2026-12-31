@@ -1182,7 +1182,7 @@
               </app-setting-toggle>
 
               <!-- CTA Producción: el stock de un insumo en lote se produce,
-                   no se compra. Guía al módulo Operaciones › Producción. -->
+                   no se compra. Guía a Producción › Órdenes de producción. -->
               @if (productForm.get("is_batch_produced")?.value) {
                 <div
                   class="md:col-span-2 w-full rounded-xl border border-border bg-bg p-4 flex flex-col sm:flex-row sm:items-center gap-3 mt-1"
@@ -1196,7 +1196,7 @@
                     <p class="text-sm text-text-secondary">
                       Este insumo se produce por lote en
                       <span class="font-semibold text-text-primary"
-                        >Operaciones › Producción</span
+                        >Producción › Órdenes de producción</span
                       >.
                     </p>
                   </div>
@@ -1212,7 +1212,7 @@
               }
             }
 
-            <!-- Dónde se produce: Cocina (Producción) o Planta. Solo con
+            <!-- Dónde se produce: Cocina o Planta. Solo con
                  manufactura; obligatorio si la tienda también es restaurante. -->
             @if (showProductionSite()) {
               <div

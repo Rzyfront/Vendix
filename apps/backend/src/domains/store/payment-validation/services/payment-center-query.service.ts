@@ -21,7 +21,7 @@ import {
 } from '../payment-validation.types';
 import { lastDigits, PaymentMatchingService } from './payment-matching.service';
 import { bankNoticesSince } from './bank-connection.util';
-import { LISTED_BEFORE_VERIFICATION, paymentSourceSql } from './payment-source.sql';
+import { LISTED_BEFORE_VERIFICATION, paymentLaneSql, paymentSourceSql } from './payment-source.sql';
 import { noticeBankAgrees } from './payment-scoring';
 import { PaymentAutoValidationService } from '../auto/payment-auto-validation.service';
 import { DISCLAIMER_PENDING, PLAN_NOT_INCLUDED } from '../auto/payment-auto-rules';
@@ -275,7 +275,7 @@ export class PaymentCenterQueryService {
       this.bankConnected(storeId),
       this.db.$queryRaw(Prisma.sql`${union} SELECT COUNT(*) AS total FROM u WHERE ${where}`),
       this.db.$queryRaw(
-        Prisma.sql`${union} SELECT u.* FROM u WHERE ${where} ORDER BY ${orderBy} LIMIT ${limit} OFFSET ${offset}`,
+        Prisma.sql`${union} SELECT u.*, ${paymentLaneSql} AS lane FROM u WHERE ${where} ORDER BY ${orderBy} LIMIT ${limit} OFFSET ${offset}`,
       ),
     ]);
     const items = (rows as any[]).map((r) => ({ ...this.mapRow(r, bankConnected), match: null as NoticeCandidate | null }));
@@ -310,7 +310,7 @@ export class PaymentCenterQueryService {
       source_id: Number(r.source_id),
       amount: toNum(r.amount),
       registered_at: r.registered_at instanceof Date ? r.registered_at : new Date(r.registered_at),
-      channel: r.channel ?? null,
+      channel: r.lane ?? null,
       customer_name: r.customer_name ?? null,
       bank_account_id: r.bank_account_id != null ? Number(r.bank_account_id) : null,
       resubmitted_at: r.receipt_uploaded_at ?? null,
@@ -388,7 +388,7 @@ export class PaymentCenterQueryService {
       this.bankConnected(storeId),
       this.db.$queryRaw(Prisma.sql`${union} SELECT COUNT(*) AS total FROM u WHERE ${where}`),
       this.db.$queryRaw(
-        Prisma.sql`${union} SELECT u.* FROM u WHERE ${where}
+        Prisma.sql`${union} SELECT u.*, ${paymentLaneSql} AS lane FROM u WHERE ${where}
           ORDER BY u.collected ASC, u.registered_at ASC, u.source_type ASC, u.source_id ASC LIMIT ${limit} OFFSET ${offset}`,
       ),
     ]);
@@ -435,7 +435,7 @@ export class PaymentCenterQueryService {
     const ref = parsePaymentRef(refValue);
     const rows: any[] = await this.db.$queryRaw(
       Prisma.sql`${PaymentCenterQueryService.unionSql(storeId)}
-        SELECT u.* FROM u WHERE u.source_type = ${ref.source_type} AND u.source_id = ${ref.source_id} LIMIT 1`,
+        SELECT u.*, ${paymentLaneSql} AS lane FROM u WHERE u.source_type = ${ref.source_type} AND u.source_id = ${ref.source_id} LIMIT 1`,
     );
     const row = rows?.[0];
     if (!row) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_FOUND);

@@ -12,6 +12,9 @@ const RETRYABLE_CODES = new Set([
   'ENQUEUE_FAILED',
   // Dropped from the queue when a retry was cancelled: it never left.
   'CAMPAIGN_CANCELLED',
+  // The card gives its benefit once, however many times it is asked (QUI-1492).
+  'NOTICE_FAILED',
+  'LOYALTY_OFF',
 ]);
 /** Email reasons that would fail again, or that never confirmed the send. */
 const FINAL_REASONS = new Set([

@@ -1,4 +1,4 @@
-import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection } from '@angular/core';
+import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
@@ -7,6 +7,7 @@ import { BehaviorSubject, of } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DEFAULT_READING_PREFERENCES, panelReading } from '../../../../../../shared/utils/panel-reading.util';
+import { AccessGateService } from '../../../../../../core/services/access-gate.service';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CrmSegment } from '../shared/crm-segments.interface';
 import { CampaignDetailModalComponent } from './campaign-detail-modal.component';
@@ -33,6 +34,7 @@ describe('SegmentsComponent — row «⋯» menu (QUI-1289)', () => {
     await TestBed.configureTestingModule({
       imports: [SegmentsComponent],
       providers: [
+        { provide: AccessGateService, useValue: { loyaltyAvailable: signal(false) } },
         provideZonelessChangeDetection(),
         provideRouter([]),
         { provide: ActivatedRoute, useValue: { queryParamMap: params, snapshot: { queryParamMap: params.value } } },

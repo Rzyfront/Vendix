@@ -102,6 +102,18 @@ export const TOOL_ERROR_NEXT_STEPS: Readonly<Record<string, string>> = {
   ROLE_SCOPE_001:
     'Los roles de sistema o de la organización no se editan desde la tienda. Crea uno propio con create_store_role y dale ahí los permisos.',
 
+  LOYALTY_NOT_AVAILABLE:
+    'Dile a la persona que Vendix todavía no ofrece la tarjeta de fidelidad en esta tienda. No lo intentes por otro camino.',
+  LOYALTY_PROGRAM_NOT_OWNER:
+    'Dile a la persona que ese cambio se hace desde la tienda que creó la tarjeta; get_loyalty_program dice cuál es.',
+  LOYALTY_PROGRAM_STATE:
+    'Mira en qué estado quedó con get_loyalty_program antes de proponer otra cosa.',
+  LOYALTY_STORE_ITEMS_MISSING:
+    'Dile a la persona que escoja los productos de cada sede en Marketing › Fidelidad.',
+  LOYALTY_CARD_NOT_FOUND: 'Busca la tarjeta del cliente con find_loyalty_card.',
+  LOYALTY_ADJUST_NOT_ALLOWED:
+    'Mira los sellos y los últimos movimientos con find_loyalty_card y dile a la persona por qué no se pudo.',
+
   AI_AGENT_004:
     'Dile a la persona que su usuario no tiene ese permiso; un administrador lo asigna en Configuración › Usuarios y roles. No lo intentes por otro camino.',
 };
@@ -141,6 +153,8 @@ export const DOMAIN_NEXT_STEPS: Readonly<Record<string, string>> = {
     'Mira las comandas con list_kitchen_tickets o la orden con get_order.',
   lodging:
     'Consulta los alojamientos libres con quote_lodging_availability, la reserva con list_bookings y las habitaciones y tarifas con list_rooms, list_room_types y list_lodging_rate_plans.',
+  loyalty:
+    'Mira cómo está la tarjeta de fidelidad con get_loyalty_program o la de un cliente con find_loyalty_card, y corrige ese dato.',
   marketing:
     'Mira las promociones con list_promotions o los cupones con list_coupons.',
   memberships:

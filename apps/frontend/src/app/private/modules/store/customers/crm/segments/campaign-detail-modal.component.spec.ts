@@ -8,9 +8,11 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
 import { ToastService } from '../../../../../../shared/components';
 import { DEFAULT_READING_PREFERENCES, panelReading } from '../../../../../../shared/utils/panel-reading.util';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { CrmEmailsService } from '../inbox/crm-emails.service';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CampaignEstimate, CampaignRecipient, CrmCampaignDetail } from '../shared/crm-segments.interface';
+import { fromLocalInput, toLocalInput } from '../shared/crm.utils';
 import { CampaignDetailModalComponent } from './campaign-detail-modal.component';
 
 const campaign = (overrides: Partial<CrmCampaignDetail> = {}): CrmCampaignDetail => ({
@@ -87,6 +89,8 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
       'retryCampaign',
       'followUpCampaign',
       'campaignSendWindow',
+      'estimateSavedCampaign',
+      'rescheduleCampaign',
     ]);
     api.campaignSendWindow.and.returnValue(of({ allowed: true, reason: null, send_at: '2026-10-27T15:00:00Z' }));
     api.campaign.and.returnValue(of(detail));
@@ -100,6 +104,7 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
         provideHttpClientTesting(),
         { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => null, getCurrentStoreId: () => null } },
         { provide: CrmSegmentsService, useValue: api },
+        { provide: CurrencyFormatService, useValue: { format: (amount: number) => `$${amount}` } },
         {
           provide: CrmEmailsService,
           useValue: { preview: () => of({ html: '<p>Hola Ana</p>', inline_image_origins: [], remote_images: false }) },
@@ -144,6 +149,13 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
     button!.click();
     await settle();
   };
+
+  it('tarjeta de fidelidad: el costo estimado de los premios sigue en los resultados (QUI-1492)', async () => {
+    const card = { channel: 'loyalty_card' as const, email_template_id: null, email_template_name: null };
+    await open(campaign({ ...card, prize_cost: { amount: 14000, currency: 'COP', basis: 'value' } }));
+    expect(text()).toContain('Costo estimado de los premios');
+    expect(text()).toContain('$14000');
+  });
 
   it('shows the template, sent, failed, opens with their rate and unsubscribes of an email campaign', async () => {
     await open(campaign());
@@ -360,6 +372,58 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
       const option = Array.from(host().querySelectorAll('label')).find((l) => l.textContent?.includes('Lo abrieron y no contestaron'))!;
       expect(option.querySelector('span')?.textContent?.trim()).toBe('1');
       expect(text()).toContain('Quienes se dieron de baja no se incluyen');
+    });
+  });
+
+  it('QUI-1492: en la tarjeta, la nueva fecha se estima otra vez y se confirma con sus premios', async () => {
+    const card = campaign({
+      channel: 'loyalty_card',
+      status: 'scheduled',
+      started_at: null,
+      finished_at: null,
+      recipients_sent: 0,
+      scheduled_at: '2099-01-02T15:00:00Z',
+      loyalty_benefit: { kind: 'double_stamp', ends_at: '2099-01-03T15:00:00Z' },
+    });
+    await open(card);
+    api.estimateSavedCampaign.and.returnValue(
+      of({
+        segment_id: 4, segment_ids: [4], channel: 'loyalty_card', segment_total: 2, segments_overlap: 0, recipients: 2,
+        excluded_no_consent: 0, excluded_no_address: 0, excluded_duplicate: 0, estimated_cost: 0, currency: 'USD',
+        prize_cost: { amount: 1250, currency: 'COP', basis: 'value' }, benefit_ends_at: '2099-01-06T15:00:00Z',
+        spend_remaining: null, exceeds_spend_limit: false, max_recipients: 5000, exceeds_max_recipients: false,
+        template_verified: null, sample: null,
+      } as CampaignEstimate),
+    );
+    api.rescheduleCampaign.and.returnValue(of(card));
+    const modal = fixture.componentInstance as unknown as {
+      startMoving(): void;
+      setNewDate(value: string): void;
+      loadEstimate(): Promise<void>;
+      confirmed: { set(value: boolean): void };
+      reschedule(): Promise<void>;
+    };
+    const summary = () => host().querySelector('[data-testid="campaign-benefit-ends"]');
+    const first = toLocalInput('2099-01-05T15:00:00Z');
+    const second = toLocalInput('2099-01-05T18:00:00Z');
+    modal.startMoving();
+    modal.setNewDate(first);
+    await modal.loadEstimate();
+    await settle();
+    expect(api.estimateSavedCampaign).toHaveBeenCalledWith(30, fromLocalInput(first));
+    expect(summary()).not.toBeNull();
+
+    // Otra fecha: el resumen anterior ya no vale.
+    modal.setNewDate(second);
+    await settle();
+    expect(summary()).toBeNull();
+    await modal.loadEstimate();
+    modal.confirmed.set(true);
+    await modal.reschedule();
+    expect(api.rescheduleCampaign).toHaveBeenCalledOnceWith(30, {
+      scheduled_at: fromLocalInput(second)!,
+      confirm_estimated_cost: 0,
+      confirm_prizes: { recipients: 2, prize_cost: 1250 },
     });
   });
 });

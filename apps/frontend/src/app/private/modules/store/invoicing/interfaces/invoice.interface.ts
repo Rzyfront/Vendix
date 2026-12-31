@@ -88,6 +88,8 @@ export interface Invoice {
   due_date?: string;
   notes?: string;
   order_id?: number;
+  /** Orden de venta de la que nace la factura; `null` en la facturación directa. */
+  order?: { order_number: string; channel: string } | null;
   /** Orden de compra de origen (documentos soporte generados desde una OC); `null` si no aplica. */
   purchase_order?: { id: number; order_number: string } | null;
   sales_order_id?: number;

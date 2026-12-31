@@ -942,10 +942,14 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Este premio no se puede usar en esta sede.',
   LOYALTY_REWARD_CARD_BLOCKED:
     'La tarjeta de fidelidad de este cliente está bloqueada.',
+  LOYALTY_REWARD_CARD_REQUIRED:
+    'Escanea la tarjeta del cliente para usar el premio.',
   LOYALTY_REWARD_STORE_CREDIT:
     'Este premio es saldo a favor: se usa como medio de pago.',
   LOYALTY_REWARD_PRODUCT_MISSING:
     'Agrega a la venta el producto del premio.',
+  LOYALTY_NOTICE_TEMPLATE_INVALID:
+    'Esa plantilla de WhatsApp no sirve para los avisos de la tarjeta.',
   MCP_UNAUTHORIZED: 'La llave de la conexión no es válida.',
   MCP_DISABLED:
     'La conexión con inteligencias artificiales está apagada en esta tienda.',
@@ -1120,6 +1124,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Otra persona cambió esta recarga. Revisa los valores actuales y vuelve a guardar.',
   AI_TOPUP_011: 'La facturación de las recargas de IA está apagada.',
   AI_TOPUP_012: 'La factura de esa recarga ya no espera esa decisión.',
+  REWARD_001: 'La tienda no tiene una suscripción activa.',
+  REWARD_002: 'No se puede dar esa recompensa a esta tienda.',
   SUBSCRIPTION_007:
     'Tu suscripción está vencida; algunas funciones de IA están limitadas.',
   SUBSCRIPTION_008: 'Suscripción suspendida por falta de pago.',
@@ -1761,6 +1767,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   MFG_PLANT_ACCESS_DENIED: 'No tienes acceso a esta planta. Pide que te asignen a ella.',
   MFG_PLANT_USERS_FORBIDDEN:
     'Solo el dueño o un administrador pueden asignar personas a una planta.',
+  MFG_PLANT_CODE_DUPLICATE: 'Ya hay una planta con ese código. Escribe otro.',
+  MFG_PLANT_INVALID_PRODUCT:
+    'Una planta solo puede producir productos por lote o con fórmula activa. Revisa la lista de «Qué produce».',
   MFG_PLANT_INVALID_USER:
     'Solo puedes dar acceso a la planta a personas activas del equipo de la tienda.',
 
@@ -2384,6 +2393,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   BUDGET_CANNOT_CLOSE: 'Solo se pueden cerrar presupuestos activos.',
   INTERCOMPANY_TRANSACTION_NOT_FOUND:
     'No encontramos la transacción entre empresas. Puede que se haya eliminado.',
+
+  // Papelera de reciclaje (QUI-1530)
+  TRASH_ITEM_NOT_FOUND: 'Ese elemento ya no está en la papelera.',
+  TRASH_ITEM_IN_USE:
+    'No se puede eliminar porque otros registros lo están usando.',
 };
 
 export const EMPTY_CART_MESSAGE = 'El carrito está vacío.';

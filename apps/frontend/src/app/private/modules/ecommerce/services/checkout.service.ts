@@ -389,6 +389,12 @@ export class CheckoutService {
     private domain_service: TenantFacade,
   ) {}
 
+  /** `loyaltyCard`: el enlace que prueba de quién es el premio que se usa, sin entrar con la cuenta. */
+  private rewardHeaders(loyaltyCard?: string | null): HttpHeaders {
+    const headers = this.getHeaders();
+    return loyaltyCard ? headers.set('X-Loyalty-Card', loyaltyCard) : headers;
+  }
+
   private getHeaders(): HttpHeaders {
     const domainConfig = this.domain_service.getCurrentDomainConfig();
     const storeId = domainConfig?.store_id;
@@ -521,7 +527,7 @@ export class CheckoutService {
   previewCouponDiscount(body: {
     coupon_code: string;
     items: Array<{ product_id: number; product_variant_id?: number; quantity: number }>;
-  }): Observable<{
+  }, loyaltyCard?: string | null): Observable<{
     success: boolean;
     data: {
       valid: boolean;
@@ -542,7 +548,7 @@ export class CheckoutService {
         subtotal: number;
         reason?: string;
       };
-    }>(`${this.api_url}/coupon-preview`, body, { headers: this.getHeaders() });
+    }>(`${this.api_url}/coupon-preview`, body, { headers: this.rewardHeaders(loyaltyCard) });
   }
 
   checkout(
@@ -551,6 +557,7 @@ export class CheckoutService {
     // A.4 CP-facturacion-fixes: per-attempt key; the backend replays the first
     // response on retry instead of creating a second order.
     idempotencyKey?: string | null,
+    loyaltyCard?: string | null,
   ): Observable<{ success: boolean; data: CheckoutResponse }> {
     const formData = new FormData();
     formData.append('data', JSON.stringify(request));
@@ -559,7 +566,7 @@ export class CheckoutService {
     }
     // NOTE: do not set Content-Type manually — the browser sets the
     // multipart boundary automatically.
-    let headers = this.getHeaders();
+    let headers = this.rewardHeaders(loyaltyCard);
     if (idempotencyKey) {
       headers = headers.set('Idempotency-Key', idempotencyKey);
     }
@@ -671,11 +678,12 @@ export class CheckoutService {
    */
   whatsappCheckout(
     request: WhatsappCheckoutRequest,
+    loyaltyCard?: string | null,
   ): Observable<{ success: boolean; data: WhatsappCheckoutResponse }> {
     return this.http.post<{ success: boolean; data: WhatsappCheckoutResponse }>(
       `${this.api_url}/whatsapp`,
       request,
-      { headers: this.getHeaders() },
+      { headers: this.rewardHeaders(loyaltyCard) },
     );
   }
 

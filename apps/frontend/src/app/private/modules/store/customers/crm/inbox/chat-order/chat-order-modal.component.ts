@@ -115,7 +115,8 @@ import type {
 import {
   MAX_ORDER_MESSAGES,
   type OrderSources,
-  isOrderSource,
+  canChooseForOrder,
+  isInternalNote,
   mediaLabel,
   mediaOf,
   sameSources,
@@ -207,6 +208,18 @@ export class ChatOrderModalComponent implements OnInit {
   /** Kept apart: a refresh of the chat never drops a chosen message. */
   private readonly known = signal<ReadonlyMap<number, CrmMessage>>(new Map());
   protected readonly selectedIds = signal<number[]>([]);
+  /** QUI-1529 · Of the chosen ones, the internal notes: context for the AI. */
+  private readonly noteIds = computed(() =>
+    this.selectedIds().filter((id) => {
+      const message = this.known().get(id);
+      return !!message && isInternalNote(message);
+    }),
+  );
+  /** What the customer wrote: the order comes only from these. */
+  protected readonly messageIds = computed(() => {
+    const notes = this.noteIds();
+    return this.selectedIds().filter((id) => !notes.includes(id));
+  });
   /** Chosen messages with the text they have now. */
   private readonly selectedSources = computed<OrderSources>(
     () => new Map(this.selectedIds().map((id) => [id, this.known().get(id)?.body ?? ''])),
@@ -229,7 +242,7 @@ export class ChatOrderModalComponent implements OnInit {
   );
   protected readonly otherMessages = computed(() =>
     this.messages().filter(
-      (message) => isOrderSource(message) && !this.selectedIds().includes(message.id),
+      (message) => canChooseForOrder(message) && !this.selectedIds().includes(message.id),
     ),
   );
   protected readonly selectionChanged = computed(
@@ -587,7 +600,7 @@ export class ChatOrderModalComponent implements OnInit {
   // ── What is missing ───────────────────────────────────────────────────────
   private readonly messagesIssue = computed(() => {
     if (!this.unreadChange()) return null;
-    if (!this.selectedIds().length) return 'Elige al menos un mensaje del cliente.';
+    if (!this.messageIds().length) return 'Elige al menos un mensaje del cliente.';
     const reason = this.editedSinceRead() ? 'El cliente editó un mensaje' : 'Cambiaste los mensajes';
     return `${reason}: toca «Volver a armar» antes de crear la ${this.wantsOrder() ? 'orden' : 'reserva'}.`;
   });
@@ -744,8 +757,9 @@ export class ChatOrderModalComponent implements OnInit {
 
   /** Reads the selected messages again keeping what the person changed. */
   protected async read(): Promise<void> {
-    const ids = this.selectedIds();
+    const ids = this.messageIds();
     if (!ids.length) return;
+    const notes = this.noteIds();
     // Taken before asking: an edit that arrives meanwhile may not be read.
     const sources = this.selectedSources();
     const seq = ++this.seq;
@@ -753,7 +767,7 @@ export class ChatOrderModalComponent implements OnInit {
     this.addingMessages.set(false);
     let draft: ChatOrderDraft | null = null;
     try {
-      draft = await firstValueFrom(this.inbox.orderDraft(this.conversation().id, ids));
+      draft = await firstValueFrom(this.inbox.orderDraft(this.conversation().id, ids, notes));
     } catch (error) {
       if (seq !== this.seq) return;
       this.toast.error(parseApiError(error).userMessage);
@@ -870,6 +884,8 @@ export class ChatOrderModalComponent implements OnInit {
           : ids,
     );
   }
+
+  protected readonly isNote = isInternalNote;
 
   protected messageText(message: CrmMessage): string {
     const text = message.body?.trim();
@@ -1438,7 +1454,7 @@ export class ChatOrderModalComponent implements OnInit {
       const booking = await firstValueFrom(
         this.inbox.createBooking(this.conversation().id, {
           ...request,
-          message_ids: this.usedIds().length ? this.usedIds() : this.selectedIds(),
+          message_ids: this.usedIds().length ? this.usedIds() : this.messageIds(),
           client_request_id: this.requestId,
           ...(confirmDuplicate ? { confirm_duplicate: true } : {}),
         }),
@@ -1519,7 +1535,7 @@ export class ChatOrderModalComponent implements OnInit {
     try {
       const order = await firstValueFrom(
         this.inbox.createOrder(this.conversation().id, {
-          message_ids: this.usedIds().length ? this.usedIds() : this.selectedIds(),
+          message_ids: this.usedIds().length ? this.usedIds() : this.messageIds(),
           client_request_id: this.requestId,
           ...(confirmDuplicate ? { confirm_duplicate: true } : {}),
           agreed_payments: agreed,

@@ -42,7 +42,11 @@ import { AgentStatusChipComponent } from './agent-status-chip.component';
 import { AgentPendingActionsComponent } from './agent-pending-actions.component';
 import { ConversationCustomerComponent } from './conversation-customer.component';
 import { ChatOrderModalComponent } from '../chat-order/chat-order-modal.component';
-import { MAX_ORDER_MESSAGES, isOrderSource } from '../chat-order/chat-order-messages.utils';
+import {
+  MAX_ORDER_MESSAGES,
+  canChooseForOrder,
+  isInternalNote,
+} from '../chat-order/chat-order-messages.utils';
 
 /** How long a finger rests on a message to start selecting. */
 const LONG_PRESS_MS = 450;
@@ -208,7 +212,7 @@ export type ThreadAction =
                   (click)="runFromMenu('read', menu)"
                 >
                   <app-icon name="check-check" [size]="16"></app-icon>
-                  Marcar leído
+                  Marcar como leído
                 </button>
               }
               @if (canPauseAgent()) {
@@ -291,7 +295,7 @@ export type ThreadAction =
                   (click)="action.emit('read')"
                 >
                   <app-icon name="check-check" [size]="12"></app-icon>
-                  <span>Marcar leído</span>
+                  <span>Marcar como leído</span>
                 </button>
               }
               @if (canPauseAgent()) {
@@ -469,9 +473,33 @@ export type ThreadAction =
                   </div>
                 </div>
               } @else if (message.channel === 'internal_note') {
-                <div class="my-2 flex justify-center">
+                <div
+                  class="my-2 flex justify-center"
+                  [class.crm-selectable]="canSelect(message)"
+                  [class.crm-selected]="isSelected(message.id)"
+                  [attr.data-message-id]="message.id"
+                  (pointerdown)="onPress($event, message)"
+                  (pointermove)="onPressMove($event)"
+                  (pointerup)="cancelPress()"
+                  (pointercancel)="cancelPress()"
+                  (contextmenu)="onContextMenu($event, message)"
+                  (click)="onMessageClick($event, message)"
+                >
+                  @if (canSelect(message)) {
+                    <!-- QUI-1529: context for the AI, never part of the order. -->
+                    <input
+                      type="checkbox"
+                      class="crm-select-box mr-2 mt-3 h-4 w-4 shrink-0 accent-[var(--color-primary)]"
+                      [class.crm-select-box--on]="selecting()"
+                      data-testid="select-note"
+                      aria-label="Usar esta nota interna para entender los mensajes de la orden"
+                      [checked]="isSelected(message.id)"
+                      (click)="$event.stopPropagation()"
+                      (change)="toggleSelected(message.id)"
+                    />
+                  }
                   <div
-                    class="w-full max-w-xl rounded-2xl border border-dashed border-warning/25 bg-warning/10 px-4 py-3"
+                    class="w-full min-w-0 max-w-xl rounded-2xl border border-dashed border-warning/25 bg-warning/10 px-4 py-3"
                   >
                     <div
                       class="mb-1 flex items-center gap-1 text-xs font-semibold text-warning"
@@ -645,7 +673,12 @@ export type ThreadAction =
             <app-icon name="x" [size]="16"></app-icon>
           </button>
           <span class="min-w-0 flex-1 text-sm text-[var(--color-text-primary)]" aria-live="polite" data-testid="selection-count">
-            {{ selectedIds().length === 1 ? '1 mensaje' : selectedIds().length + ' mensajes' }}
+            {{ selectionLabel() }}
+            @if (onlyNotes()) {
+              <span class="block text-xs text-[var(--color-text-secondary)]" data-testid="only-notes">
+                Elige también un mensaje del cliente.
+              </span>
+            }
           </span>
           <button
             type="button"
@@ -657,8 +690,9 @@ export type ThreadAction =
           </button>
           <button
             type="button"
-            class="inline-flex h-10 shrink-0 items-center gap-1 rounded-full bg-primary px-4 text-sm font-semibold text-[var(--color-text-on-primary)] hover:opacity-90"
+            class="inline-flex h-10 shrink-0 items-center gap-1 rounded-full bg-primary px-4 text-sm font-semibold text-[var(--color-text-on-primary)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             data-testid="create-order-from-chat"
+            [disabled]="onlyNotes()"
             (click)="orderOpen.set(true)"
           >
             <app-icon name="shopping-bag" [size]="14"></app-icon>
@@ -833,6 +867,26 @@ export class ConversationThreadComponent {
   private readonly toast = inject(ToastService);
   protected readonly selectedIds = signal<number[]>([]);
   protected readonly selecting = computed(() => this.selectedIds().length > 0);
+  /** QUI-1529 · Internal notes chosen as context. */
+  private readonly selectedNotes = computed(() => {
+    const ids = this.selectedIds();
+    return this.messages().filter((message) => isInternalNote(message) && ids.includes(message.id))
+      .length;
+  });
+  /** A note explains a message: alone it is not an order. */
+  protected readonly onlyNotes = computed(
+    () => this.selecting() && this.selectedNotes() === this.selectedIds().length,
+  );
+  protected readonly selectionLabel = computed(() => {
+    const notes = this.selectedNotes();
+    const messages = this.selectedIds().length - notes;
+    return [
+      messages || !notes ? (messages === 1 ? '1 mensaje' : `${messages} mensajes`) : '',
+      notes ? (notes === 1 ? '1 nota interna' : `${notes} notas internas`) : '',
+    ]
+      .filter(Boolean)
+      .join(' y ');
+  });
   protected readonly orderOpen = signal(false);
   /** QUI-1517 · Edited messages showing what they said before. */
   private readonly openEdits = signal<number[]>([]);
@@ -953,7 +1007,7 @@ export class ConversationThreadComponent {
   }
 
   protected canSelect(message: CrmMessage): boolean {
-    return this.canCreateOrder() && isOrderSource(message);
+    return this.canCreateOrder() && canChooseForOrder(message);
   }
 
   protected isSelected(id: number): boolean {
@@ -965,7 +1019,7 @@ export class ConversationThreadComponent {
     if (ids.includes(id)) {
       this.selectedIds.set(ids.filter((value) => value !== id));
     } else if (ids.length >= MAX_ORDER_MESSAGES) {
-      this.toast.info(`Puedes elegir hasta ${MAX_ORDER_MESSAGES} mensajes.`);
+      this.toast.info(`Puedes elegir hasta ${MAX_ORDER_MESSAGES} entre mensajes y notas.`);
     } else {
       this.selectedIds.set([...ids, id]);
     }

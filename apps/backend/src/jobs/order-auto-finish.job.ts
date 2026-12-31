@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { COUNTER_SALE_WHERE } from '../domains/store/orders/shared/sale-lane.util';
 import { OrderFlowService } from '../domains/store/orders/order-flow/order-flow.service';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { StoreContextRunner } from '@common/context/store-context-runner.service';
@@ -35,7 +36,7 @@ export class OrderAutoFinishJob {
       // gets the tenant context and runs pass 2 inside
       // `autoFinishDeliveredOrders`:
       //   - Ecommerce/retail (24h): 'delivered' for >24h.
-      //   - Restaurant-POS (4h): channel='pos' + kitchen tickets, in
+      //   - Restaurant-POS (4h): counter sale + kitchen tickets, in
       //     'processing'/'delivered' for >4h.
       const storesWithOrders = await this.globalPrisma.orders.findMany({
         where: {
@@ -45,7 +46,7 @@ export class OrderAutoFinishJob {
               updated_at: { lte: cutoff24h },
             },
             {
-              channel: 'pos',
+              ...COUNTER_SALE_WHERE,
               kitchen_tickets: { some: {} },
               state: { in: ['processing', 'delivered'] },
               updated_at: { lte: cutoff4h },

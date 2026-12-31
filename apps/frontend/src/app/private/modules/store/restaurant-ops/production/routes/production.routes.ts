@@ -1,29 +1,17 @@
 import { Routes } from '@angular/router';
 
 /**
- * Store-admin Production Orders (Restaurant Suite — Fase C) routes.
- *
- * Mounted under `/admin/restaurant-ops/production` from
- * `routes/private/store_admin.routes.ts` (wire-up deferred to Fase I).
+ * Kitchen screens of «Producción» (QUI-1532), mounted under
+ * `/admin/manufacturing/kitchen` from `routes/private/store_admin.routes.ts`.
+ * The list is the one of the module: `/admin/manufacturing/orders`.
  *
  * Backend permission enforcement:
  *   - GET list/detail  → store:production_orders:read
  *   - POST create      → store:production_orders:create
  *   - POST start/complete/cancel → store:production_orders:update
- *
- * Sidebar visibility is wired in Fase I (panel_ui); for now the routes
- * exist and the component code is in place.
  */
 export const productionOrdersRoutes: Routes = [
-  {
-    path: '',
-    pathMatch: 'full',
-    loadComponent: () =>
-      import(
-        '../pages/production-orders-list-page/production-orders-list-page.component'
-      ).then((c) => c.ProductionOrdersListPageComponent),
-    data: { permission: 'store:production_orders:read' },
-  },
+  { path: '', pathMatch: 'full', redirectTo: '/admin/manufacturing/orders' },
   {
     // T14 (QUI-996): shared "Lista de producción" of one day. Static path,
     // declared before any `:id` route.
@@ -34,8 +22,8 @@ export const productionOrdersRoutes: Routes = [
       ).then((c) => c.ProductionDayListComponent),
     data: {
       permission: 'store:production_orders:read',
-      detailBase: '/admin/restaurant-ops/production/orders',
-      activeBase: '/admin/restaurant-ops/production/active',
+      detailBase: '/admin/manufacturing/kitchen/orders',
+      activeBase: '/admin/manufacturing/kitchen/active',
     },
   },
   {
@@ -47,8 +35,8 @@ export const productionOrdersRoutes: Routes = [
       ).then((c) => c.ProductionActiveComponent),
     data: {
       permission: 'store:production_orders:read',
-      detailBase: '/admin/restaurant-ops/production/orders',
-      listBase: '/admin/restaurant-ops/production/day',
+      detailBase: '/admin/manufacturing/kitchen/orders',
+      listBase: '/admin/manufacturing/kitchen/day',
     },
   },
   {

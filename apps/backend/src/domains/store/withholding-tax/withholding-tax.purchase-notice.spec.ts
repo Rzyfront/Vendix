@@ -14,6 +14,7 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
   const lateList = jest.fn();
   const paymentDeductions = jest.fn();
   const writtenOff = jest.fn();
+  const pendingSettlement = jest.fn();
   let documents: object[];
   let notes: object[];
 
@@ -23,6 +24,7 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
       withoutScope: () => ({
         purchase_orders: { findFirst: orderFind },
         accounts_payable: { aggregate: writtenOff },
+        accounting_entry_failures: { findFirst: pendingSettlement },
       }),
       late_withholdings: { findFirst: lateFind },
       invoices: { findMany: invoicesFind, findFirst: documentFind },
@@ -45,6 +47,7 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
     documents = [];
     notes = [];
     paymentDeductions.mockReset().mockResolvedValue([]);
+    pendingSettlement.mockReset().mockResolvedValue(null);
     writtenOff.mockReset().mockResolvedValue({ _sum: { balance: null } });
     orderFind.mockReset().mockResolvedValue({
       supplier_id: 5,
@@ -129,7 +132,27 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
   it('aceptado con sus efectos pendientes: no afirma ningún valor', async () => {
     documents = [{ id: 9, withholding_amount: dec(0) }];
     payablesFind.mockResolvedValue([]);
+    pendingSettlement.mockResolvedValue({ id: 31 });
     await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({ status: 'unknown' });
+    expect(pendingSettlement.mock.calls[0][0].where).toEqual({
+      organization_id: 1,
+      source_type: 'support_document_settlement',
+      source_id: { in: [9] },
+      resolved_at: null,
+    });
+  });
+
+  it('QUI-1421: ya descontada del saldo de la compra, no la avisa otra vez', async () => {
+    documents = [{ id: 9, withholding_amount: dec(107_000) }];
+    payablesFind.mockResolvedValue([]);
+    const order = await orderFind();
+    orderFind.mockResolvedValue({ ...order, payments: [{ amount: dec(107_000) }] });
+    await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({
+      status: 'none',
+      amount: 0,
+      purchase_balance: 2_273_000,
+    });
+    expect(resolvePracticed).not.toHaveBeenCalled();
   });
 
   it('con dos documentos soporte suma lo guardado y lo pagado en cada uno', async () => {
@@ -146,8 +169,14 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
       amount: 107_000,
       paid_on_document: 300_000,
     });
-    // Falta la cuenta de uno: el total todavía no es definitivo.
+    // Uno anterior con su cuenta y otro ya descontado de la compra: avisa solo el primero.
     payablesFind.mockResolvedValue([{ source_id: 9, paid_amount: dec(0) }]);
+    await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({
+      status: 'practiced',
+      amount: 57_000,
+    });
+    // Falta aplicar los efectos de uno: el total todavía no es definitivo.
+    pendingSettlement.mockResolvedValue({ id: 31 });
     await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({ status: 'unknown' });
   });
 

@@ -77,6 +77,14 @@ describe('InvoicePdfBuilder: datos de envío', () => {
   });
 });
 
+describe('InvoicePdfBuilder: código de la orden (QUI-1536)', () => {
+  it.each(['letter', 'thermal_58'] as const)('%s lo pinta solo si viene', async (format) => {
+    const reference = 'Orden POS: #ORD2612300001';
+    expect(await texts(data({ format, order_reference: reference }))).toContain(reference);
+    expect((await texts(data({ format }))).join('\n')).not.toContain('Orden');
+  });
+});
+
 describe('buildFiscalInvoicePdfData: datos de envío', () => {
   const invoice = (over: object) => ({
     invoice_type: 'sales_invoice',

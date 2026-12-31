@@ -31,8 +31,8 @@ describe('PosProductSortPreferenceService', () => {
   });
   afterAll(() => keys.forEach((key) => localStorage.removeItem(key)));
 
-  it('sin nada elegido vale «Por defecto»', () => {
-    expect(service.read()).toBe('');
+  it('QUI-1535: sin nada elegido vale menor precio primero', () => {
+    expect(service.read()).toBe('price_asc');
   });
 
   it('guarda en la cuenta sin borrar las demás preferencias', () => {
@@ -52,19 +52,24 @@ describe('PosProductSortPreferenceService', () => {
   it('en una caja compartida, cada cajero conserva su orden', () => {
     service.save('name_asc');
     userId.set(902);
-    expect(service.read()).toBe('');
+    expect(service.read()).toBe('price_asc');
     userId.set(901);
     expect(service.read()).toBe('name_asc');
   });
 
-  it('manda lo guardado en la cuenta, también al volver a «Por defecto»', () => {
+  it('manda lo guardado en la cuenta sobre la copia local', () => {
     service.save('name_asc');
-    userSettings.set({ config: { preferences: { pos_product_sort: '' } } });
-    expect(service.read()).toBe('');
+    userSettings.set({ config: { preferences: { pos_product_sort: 'featured' } } });
+    expect(service.read()).toBe('featured');
   });
 
-  it('un valor que ya no existe vale «Por defecto»', () => {
+  it('QUI-1535: quien tenía guardado el antiguo «Por defecto» pasa a menor precio', () => {
+    userSettings.set({ config: { preferences: { pos_product_sort: '' } } });
+    expect(service.read()).toBe('price_asc');
+  });
+
+  it('un valor que ya no existe vale menor precio primero', () => {
     userSettings.set({ config: { preferences: { pos_product_sort: 'raro' } } });
-    expect(service.read()).toBe('');
+    expect(service.read()).toBe('price_asc');
   });
 });

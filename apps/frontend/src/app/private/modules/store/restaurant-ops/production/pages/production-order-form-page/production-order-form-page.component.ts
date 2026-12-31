@@ -14,7 +14,7 @@ import {
   ReactiveFormsModule,
   Validators,
 } from '@angular/forms';
-import { Router } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { merge } from 'rxjs';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 
@@ -36,6 +36,7 @@ import {
 } from '../../../../../../../shared/components/product-profile/index';
 
 import { ProductionOrdersService } from '../../services';
+import { ProductionSessionService } from '../../services/production-session.service';
 import { formatYieldQuantity } from '../../services/yield-unit.util';
 import { CreateProductionOrderDto } from '../../interfaces';
 import { ProductsService } from '../../../../products/services/products.service';
@@ -45,12 +46,14 @@ import {
 } from '../../../../products/interfaces/product.interface';
 import { RecipesService } from '../../../recipes/services';
 import { Recipe } from '../../../recipes/interfaces';
+import { plantIdFromQuery } from '../../../../manufacturing/services/plant-selection.util';
 import { ListUrlStateService } from '../../../../../../../shared/services/list-url-state.service';
 
 interface ProductionFormControls {
   product_id: FormControl<number | null>;
   recipe_id: FormControl<number | null>;
   planned_qty: FormControl<number | null>;
+  plant_id: FormControl<number | null>;
   notes: FormControl<string>;
 }
 
@@ -82,7 +85,23 @@ export class ProductionOrderFormPageComponent implements OnInit {
   private readonly listUrl = inject(ListUrlStateService);
   private readonly destroyRef = inject(DestroyRef);
 
+  private readonly session = inject(ProductionSessionService);
+
+  /** QUI-1532: plant chosen in «Órdenes de producción». */
+  private readonly linkPlantId = plantIdFromQuery(
+    inject(ActivatedRoute).snapshot.queryParamMap.get('plant_id'),
+  );
+
   readonly isSubmitting = signal(false);
+
+  /** `true` once the plants answered (or failed): an order never goes to the default plant unseen. */
+  readonly plantsReady = signal(false);
+  private readonly plantsFailed = signal(false);
+  readonly plantOptions = computed<SelectorOption[]>(() =>
+    this.session.plants().map((p) => ({ value: p.id, label: p.name })),
+  );
+  /** With one plant, or none, there is nothing to choose. */
+  readonly showPlantSelector = computed(() => this.plantsReady() && this.plantOptions().length > 1);
 
   /** Productos producibles por lote como opciones del selector (todas habilitadas). */
   readonly productOptions = signal<SelectorOption[]>([]);
@@ -191,6 +210,8 @@ export class ProductionOrderFormPageComponent implements OnInit {
       Validators.min(1),
       Validators.pattern(/^\d+$/),
     ]),
+    // Required only with several plants: see loadPlants.
+    plant_id: this.fb.nonNullable.control<number | null>(null),
     notes: this.fb.nonNullable.control(''),
   });
 
@@ -206,6 +227,10 @@ export class ProductionOrderFormPageComponent implements OnInit {
     return this.form.controls.planned_qty;
   }
 
+  get plantIdControl(): FormControl<number | null> {
+    return this.form.controls.plant_id;
+  }
+
   /**
    * Bridges each field's touched/value/validity events into a signal
    * (zoneless): the per-field messages show once a field is touched or after
@@ -217,6 +242,7 @@ export class ProductionOrderFormPageComponent implements OnInit {
       this.form.controls.product_id.events,
       this.form.controls.recipe_id.events,
       this.form.controls.planned_qty.events,
+      this.form.controls.plant_id.events,
     ),
     { initialValue: null },
   );
@@ -234,6 +260,10 @@ export class ProductionOrderFormPageComponent implements OnInit {
       this.plannedQtyControl,
       'Las tandas deben ser un número entero mayor o igual a 1',
     ),
+  );
+
+  readonly plantError = computed(() =>
+    this.fieldError(this.plantIdControl, 'Elige la planta donde se produce la orden'),
   );
 
   private fieldError(control: FormControl<number | null>, message: string): string {
@@ -261,6 +291,7 @@ export class ProductionOrderFormPageComponent implements OnInit {
 
   ngOnInit(): void {
     this.loadPreparedProducts();
+    this.loadPlants();
 
     // Chained picker: when the product changes, reset + reload its recipes.
     this.form.controls.product_id.valueChanges
@@ -281,6 +312,33 @@ export class ProductionOrderFormPageComponent implements OnInit {
       .subscribe((value) => {
         const n = value != null ? Number(value) : NaN;
         this.batches.set(Number.isInteger(n) && n >= 1 ? n : null);
+      });
+  }
+
+  /**
+   * QUI-1532: with several plants the order says where it is made: the plant of
+   * the link, else the one of today's session, else the person chooses it.
+   */
+  private loadPlants(): void {
+    this.session
+      .refresh()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (session) => {
+          const plants = this.session.plants();
+          if (plants.length > 1) {
+            const candidates = [this.linkPlantId, session?.state === 'active' ? session.plant_id : null];
+            const chosen = candidates.find((id) => id != null && plants.some((p) => p.id === id));
+            this.plantIdControl.addValidators(Validators.required);
+            this.plantIdControl.setValue(chosen ?? null);
+          }
+          this.plantsReady.set(true);
+        },
+        // Without the plants the form works as before, with the plant of the link.
+        error: () => {
+          this.plantsFailed.set(true);
+          this.plantsReady.set(true);
+        },
       });
   }
 
@@ -384,6 +442,7 @@ export class ProductionOrderFormPageComponent implements OnInit {
   }
 
   onSubmit(): void {
+    if (!this.plantsReady()) return;
     if (this.form.invalid) {
       this.form.markAllAsTouched();
       this.toastService.error('Completa los campos requeridos');
@@ -398,12 +457,17 @@ export class ProductionOrderFormPageComponent implements OnInit {
       return;
     }
 
+    // The selector may hand back the id as a string. The plant of the link only
+    // counts unseen when the plants could not be read: it may be inactive.
+    const linkPlantId = this.plantsFailed() ? this.linkPlantId : null;
+    const plantId = raw.plant_id != null ? Number(raw.plant_id) : linkPlantId;
     const dto: CreateProductionOrderDto = {
       product_id: Number(raw.product_id),
       recipe_id: Number(raw.recipe_id),
       // The API stores units; the form captures whole batches.
       planned_qty: this.plannedUnits() ?? Number(raw.planned_qty),
       notes: raw.notes?.trim() || undefined,
+      ...(plantId != null ? { plant_id: plantId } : {}),
     };
 
     this.isSubmitting.set(true);
@@ -412,9 +476,9 @@ export class ProductionOrderFormPageComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (created) => {
-          this.toastService.success('Orden de producción creada en estado draft');
+          this.toastService.success('Orden de producción creada');
           this.isSubmitting.set(false);
-          this.router.navigate(['/admin/restaurant-ops/production'], { queryParams: this.listUrl.returnParams('/admin/restaurant-ops/production') });
+          this.router.navigate(['/admin/manufacturing/orders'], { queryParams: this.listUrl.returnParams('/admin/manufacturing/orders') });
         },
         error: (error) => {
           this.toastService.error(
@@ -428,6 +492,6 @@ export class ProductionOrderFormPageComponent implements OnInit {
   }
 
   onCancel(): void {
-    this.router.navigate(['/admin/restaurant-ops/production'], { queryParams: this.listUrl.returnParams('/admin/restaurant-ops/production') });
+    this.router.navigate(['/admin/manufacturing/orders'], { queryParams: this.listUrl.returnParams('/admin/manufacturing/orders') });
   }
 }

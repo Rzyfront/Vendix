@@ -493,7 +493,9 @@ export class CustomerHistoryService {
                 title:
                   row.channel === 'internal_note'
                     ? 'Nota interna en la bandeja'
-                    : `${row.direction === 'inbound' ? 'Mensaje recibido' : 'Mensaje enviado'} por ${row.channel}`,
+                    : row.channel === 'loyalty_card'
+                      ? 'Aviso en la tarjeta de fidelidad'
+                      : `${row.direction === 'inbound' ? 'Mensaje recibido' : 'Mensaje enviado'} por ${row.channel}`,
                 // An email reads by its subject; its body is only a text summary.
                 summary: row.subject
                   ? row.subject.slice(0, TIMELINE_SUMMARY_LENGTH)

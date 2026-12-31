@@ -10,7 +10,7 @@ import { COMPLETED_SALE_STATES } from '../../analytics/analytics-metrics.contrac
 import { calculateVariantFinalPrice } from '../../taxes/utils/final-price.util';
 import { LOYALTY_MANAGE_PERMISSION } from '../loyalty.constants';
 import type { LoyaltyActor } from '../settings/loyalty-actor';
-import { estimateReward, type LoyaltyProgramRules, type RewardEstimate } from './program-rules';
+import { estimateReward, type LoyaltyProgramRules, type RewardEstimate, rewardProductName } from './program-rules';
 
 type Tx = Prisma.TransactionClient;
 
@@ -192,6 +192,34 @@ export class LoyaltyCatalogService {
        ORDER BY name, id LIMIT ${OPTIONS_SHOWN}`);
   }
 
+  currency(store_id: number): Promise<string> {
+    return storeCurrency(this.db, store_id);
+  }
+
+  /** Los nombres de lo escogido en unas reglas, después de comprobar que sirve. */
+  async itemNames(store_id: number, rules: LoyaltyProgramRules) {
+    await this.assertItems(this.db, store_id, rules);
+    const named = { select: { id: true, name: true }, orderBy: { id: 'asc' } } as const;
+    const [reward, variant, products, categories] = await Promise.all([
+      rules.reward_product_id
+        ? this.db.products.findUnique({ where: { id: rules.reward_product_id }, select: { name: true } })
+        : null,
+      rules.reward_variant_id
+        ? this.db.product_variants.findUnique({
+            where: { id: rules.reward_variant_id },
+            select: { name: true, sku: true },
+          })
+        : null,
+      this.db.products.findMany({ where: { id: { in: rules.earn_product_ids } }, ...named }),
+      this.db.categories.findMany({ where: { id: { in: rules.earn_category_ids } }, ...named }),
+    ]);
+    return {
+      reward: rewardProductName(reward, variant),
+      earn_products: products.map(({ name }) => name),
+      earn_categories: categories.map(({ name }) => name),
+    };
+  }
+
   /** Los productos y categorías son de la sede y se pueden vender. */
   async assertItems(
     tx: Tx,
@@ -237,7 +265,7 @@ export class LoyaltyCatalogService {
   }
 
   /** Productos con impuestos, sin envío ni propina: lo mismo que cuenta para el sello. */
-  private async averageSale(store_id: number, min_purchase: number, now: Date): Promise<number | null> {
+  async averageSale(store_id: number, min_purchase: number, now: Date): Promise<number | null> {
     const [row] = await this.db.$queryRaw<Array<{ average: number | null }>>(Prisma.sql`
       SELECT AVG(base)::float8 AS average
         FROM (SELECT grand_total - COALESCE(shipping_cost, 0) - COALESCE(tip_amount, 0) AS base

@@ -442,7 +442,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
 
   it('three messages open the whole order and one click creates it', async () => {
     await open();
-    expect(inbox.orderDraft).toHaveBeenCalledOnceWith(3, [1, 2, 3]);
+    expect(inbox.orderDraft).toHaveBeenCalledOnceWith(3, [1, 2, 3], []);
     expect(all('chat-order-line').length).toBe(2);
     expect(text('line-phrase')).toBe('«Dos hamburguesas sin cebolla»');
     expect(text('delivery-phrase')).toContain('calle 10 #5-20');
@@ -499,6 +499,30 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     expect(text('order-total')).toContain('55000');
   });
 
+  it('an internal note chosen helps the reading and never goes in the order (QUI-1529)', async () => {
+    const note = { ...message(5, 'es una Coca-Cola'), direction: 'outbound', channel: 'internal_note' } as CrmMessage;
+    const automatic = { ...note, id: 6, is_automatic: true, body: 'Pago recibido' } as CrmMessage;
+    const [burger, coke] = draftOf().lines;
+    await open();
+    fixture.componentRef.setInput('messages', [...messages.slice(0, 3), note, automatic]);
+    await settle();
+    await press('edit-messages');
+    const boxes = document.querySelectorAll<HTMLInputElement>('#chat-order-messages input[type="checkbox"]');
+    expect(boxes.length).toBe(1);
+    expect(text('note-mark')).toBe('Nota interna');
+    boxes[0].click();
+    await settle();
+    inbox.orderDraft.and.returnValue(of(draftOf({ lines: [burger, { ...coke, internal_note: 'es una Coca-Cola' }] })));
+    await press('read-again');
+    expect(inbox.orderDraft.calls.mostRecent().args).toEqual([3, [1, 2, 3], [5]]);
+    expect(all('line-internal-note').length).toBe(1);
+    expect(text('line-internal-note')).toBe('Nota interna: «es una Coca-Cola»');
+
+    await press('create-order');
+    expect(sent().message_ids).toEqual([1, 2, 3]);
+    expect(JSON.stringify(sent())).not.toContain('es una Coca-Cola');
+  });
+
   it('reading again with one more message keeps what was changed by hand', async () => {
     await open();
     await press('line-candidate', 1);
@@ -509,7 +533,7 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
     document.querySelector<HTMLInputElement>('[data-testid="chat-order-modal"] input[type="checkbox"]')!.click();
     await settle();
     await press('read-again');
-    expect(inbox.orderDraft.calls.mostRecent().args).toEqual([3, [1, 2, 3, 4]]);
+    expect(inbox.orderDraft.calls.mostRecent().args).toEqual([3, [1, 2, 3, 4], []]);
     // 3 × 20000 + 9000 (chosen by hand) + 6000.
     expect(text('order-total')).toContain('75000');
   });
@@ -1537,15 +1561,35 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       expect(register.fetchActiveSession).not.toHaveBeenCalled();
     });
 
-    describe('store that sells from the warehouse of the register', () => {
-      const type = async (value: string) => {
-        const input = document.querySelector<HTMLInputElement>('app-inputsearch input')!;
-        input.value = value;
-        input.dispatchEvent(new Event('input'));
-        await new Promise((resolve) => setTimeout(resolve, 400));
-        await settle();
-      };
+    const type = async (value: string) => {
+      const input = document.querySelector<HTMLInputElement>('app-inputsearch input')!;
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await settle();
+    };
 
+    it('QUI-1535: the search lists from the cheapest, and «Ver más» brings the next page', async () => {
+      searchProducts.and.returnValue(of({ products: [] }));
+      await open();
+      const found = (id: number) => ({ ...catalog[0], id: String(id), name: `Encontrado ${id}` });
+      searchProducts.and.returnValue(of({ products: [found(901), found(902)], totalPages: 2 }));
+      await type('coca');
+      expect(searchProducts.calls.mostRecent().args.slice(0, 2)).toEqual([
+        jasmine.objectContaining({ query: 'coca', sort_by: 'price_asc' }),
+        1,
+      ]);
+      expect(all('line-found').length).toBe(2);
+
+      searchProducts.and.returnValue(of({ products: [found(902), found(903)], totalPages: 2 }));
+      document.querySelector<HTMLButtonElement>('[data-testid="line-more"] button')!.click();
+      await settle();
+      expect(searchProducts.calls.mostRecent().args[1]).toBe(2);
+      expect(all('line-found').length).toBe(3);
+      expect(all('line-more').length).toBe(0);
+    });
+
+    describe('store that sells from the warehouse of the register', () => {
       beforeEach(() => {
         stockScope = 'register_location';
         searchProducts.and.returnValue(of({ products: [] }));

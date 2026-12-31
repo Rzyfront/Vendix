@@ -484,6 +484,9 @@
   }
   }
 
+  <!-- QUI-1492: oferta de la tarjeta de fidelidad, en el flujo de la página -->
+  <app-loyalty-offer-banner [path]="current_path()" [atTable]="table_context.isActive()" />
+
   <!-- Main Content -->
   <main class="ecommerce-main">
     <router-outlet></router-outlet>

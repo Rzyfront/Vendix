@@ -75,6 +75,11 @@ export class CrmConversationsQueryDto {
   @IsIn(CRM_CONVERSATION_AI_FILTERS)
   ai?: (typeof CRM_CONVERSATION_AI_FILTERS)[number];
 
+  /** QUI-1537 · «No leídas»: only the chats with unread messages. */
+  @IsOptional()
+  @IsIn(['true'])
+  unread?: 'true';
+
   /*
    * QUI-1198 · Email filters (plan S1.6). Each one keeps the conversations
    * with at least one outbound email that matches all of them together.
