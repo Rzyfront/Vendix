@@ -256,11 +256,13 @@ src/domains/store/customers/customers.service.open-balance.spec.ts
 src/domains/store/customers/dto/bulk-edit-customers.coverage.spec.ts
 src/domains/store/data-collection/ai-draft/template-ai-draft.builder.spec.ts
 src/domains/store/data-collection/ai-draft/template-ai-draft.service.spec.ts
+src/domains/store/dispatch-couriers/dispatch-couriers.service.spec.ts
 src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.deliver.spec.ts
 src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.receive.spec.ts
 src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.void.spec.ts
 src/domains/store/dispatch-notes/dispatch-notes-create-from-order.spec.ts
 src/domains/store/dispatch-notes/dispatch-notes-stock-gate.spec.ts
+src/domains/store/dispatch-notes/dispatch-notes.deliver-from-order.spec.ts
 src/domains/store/dispatch-notes/dispatch-notes.receipt-scan.ingest.spec.ts
 src/domains/store/dispatch-notes/dispatch-notes.service.spec.ts
 src/domains/store/dispatch-notes/dispatch-notes.stock-preview.spec.ts
@@ -636,6 +638,7 @@ src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts
 src/domains/store/service-stations/booking-offer/booking-offer.spec.ts
 src/domains/store/settings/rut-scanner.service.spec.ts
 src/domains/store/settings/settings.service.rnt.spec.ts
+src/domains/store/settings/utils/dispatch-kitchen-policy.util.spec.ts
 src/domains/store/stores/stores.dashboard-stats.spec.ts
 src/domains/store/subscriptions/contracts/ai-usage-groups.contract.spec.ts
 src/domains/store/subscriptions/controllers/subscription-access.controller.agent-usage.spec.ts
