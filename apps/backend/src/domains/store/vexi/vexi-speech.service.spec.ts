@@ -13,7 +13,7 @@ import {
   VexiSpeechService,
 } from './vexi-speech.service';
 import { VexiSpeechCache } from './vexi-speech.cache';
-import { isSynthesisLoss } from './vexi-speech.pipeline';
+import { isSynthesisLoss, type VexiAudioFrame } from './vexi-speech.pipeline';
 import { SEGMENT_TARGETS, VOICE_FILLERS } from './vexi-speech.constants';
 
 describe('firstSentenceEnd', () => {
@@ -986,7 +986,7 @@ describe('VexiSpeechService', () => {
       const turn = await service.openTurn(Date.now());
       turn.push(FOUR.repeat(3));
       turn.flush();
-      const frames = [];
+      const frames: VexiAudioFrame[] = [];
       for await (const frame of turn.settleOrdered()) frames.push(frame);
 
       expect(turn.isComplete()).toBe(true);

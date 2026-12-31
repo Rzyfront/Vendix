@@ -2602,6 +2602,7 @@ export class AIEngineService
           (await execution?.deliver?.(response)) !== false &&
           !execution?.platformAudio
         ) {
+          const audio = response.audioBase64;
           const charge = () =>
             this.consumeSubscriptionQuota(app.ai_feature_category, 1, {
               appKey: app.key ?? appKey,
@@ -2609,7 +2610,7 @@ export class AIEngineService
               poolUse: {
                 use: 'voice',
                 amount: estimateSpeechSeconds(
-                  response.audioBase64,
+                  audio,
                   response.contentType ?? '',
                   spokenText,
                   speech.speed,
