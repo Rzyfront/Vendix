@@ -1,7 +1,8 @@
 import { Routes } from '@angular/router';
 
 /**
- * Store-admin Manufactura (MVP) routes.
+ * Store-admin «Producción» routes (QUI-1532). The kitchen screens are the
+ * sibling `manufacturing/kitchen`.
  *
  * Mounted under `/admin/manufacturing` from
  * `routes/private/store_admin.routes.ts`.
@@ -11,12 +12,11 @@ import { Routes } from '@angular/router';
  *   - orders    → store:manufacturing:orders:read|create|update
  *   - settings  → store:manufacturing:settings:read|update
  *
- * Sidebar visibility: panel_ui keys `manufacturing`, `manufacturing_formulas`,
- * `manufacturing_orders`, `manufacturing_settings` (hidden for every industry
- * except `manufacturing` via INDUSTRY_HIDDEN_MODULES).
+ * Sidebar visibility: panel_ui keys `manufacturing*` and, for restaurants,
+ * `restaurant_ops_production`.
  */
 export const manufacturingRoutes: Routes = [
-  { path: '', pathMatch: 'full', redirectTo: 'formulas' },
+  { path: '', pathMatch: 'full', redirectTo: 'orders' },
 
   // Fórmulas
   {
@@ -53,7 +53,7 @@ export const manufacturingRoutes: Routes = [
       import('../orders/pages/orders-list-page/orders-list-page.component').then(
         (c) => c.OrdersListPageComponent,
       ),
-    data: { permission: 'store:manufacturing:orders:read' },
+    data: { permission: ['store:manufacturing:orders:read', 'store:production_orders:read'] },
   },
   {
     // T14 (QUI-996): shared "Lista de producción" of one day. Static path,
@@ -111,7 +111,7 @@ export const manufacturingRoutes: Routes = [
     data: { permission: 'store:manufacturing:orders:read' },
   },
 
-  // Planta
+  // Plantas
   {
     path: 'settings',
     loadComponent: () =>

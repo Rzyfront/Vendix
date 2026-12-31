@@ -19,6 +19,10 @@ export interface PanelCatalogEntry {
   panelKeys: readonly string[];
   /** Another `panel_ui` key that also has to be on (`panelUiSectionKey`): «Cajas» needs `settings`. */
   sectionKey?: string;
+  /** One switch for all its `panelKeys` (`panelUiOneSwitch`). */
+  oneSwitch?: boolean;
+  /** Key that shows it in a store whose industries lack its own (`panelUiIndustryFallback`). */
+  industryFallback?: string;
   children: readonly PanelCatalogEntry[];
 }
 
@@ -28,7 +32,7 @@ export const PANEL_MODULE_DESCRIPTIONS: Readonly<Record<string, string>> = {
   pos: 'Vende y cobra en caja',
   orders: 'Ventas, pagos, compras y cotizaciones',
   restaurant_ops: 'Mesas, comandas, recetas y cartas',
-  manufacturing: 'Fórmulas, producción y planta',
+  manufacturing: 'Órdenes, fórmulas y plantas',
   memberships: 'Accesos, miembros y planes',
   hospitality: 'Recepción, habitaciones y tarifas',
   products: 'Lista, categorías, marcas y precios',
@@ -95,6 +99,8 @@ function toEntry(item: MenuItem, description: string): PanelCatalogEntry {
     description,
     panelKeys: item.panelUiAnyOf ?? (item.panelUiKey ? [item.panelUiKey] : ownKeys),
     sectionKey: item.panelUiSectionKey,
+    oneSwitch: item.panelUiOneSwitch,
+    industryFallback: item.panelUiIndustryFallback,
     children: (item.children ?? []).map((child) =>
       toEntry(
         child,

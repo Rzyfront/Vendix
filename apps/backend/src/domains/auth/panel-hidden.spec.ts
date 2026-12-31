@@ -98,6 +98,15 @@ describe('AuthService · lo que oculto de mi panel', () => {
     });
   });
 
+  it('QUI-1532: con Restaurante oculto recuerda que «Producción» se queda a la vista; otra lista vacía no se guarda', async () => {
+    await expect(hide(['restaurant_ops'], { manufacturing: [], orders: [] })).resolves.toEqual({
+      STORE_ADMIN: { modules: ['restaurant_ops'], submodules: { manufacturing: [] } },
+    });
+    await expect(hide(['pos'], { manufacturing: [] })).resolves.toEqual({
+      STORE_ADMIN: { modules: ['pos'], submodules: {} },
+    });
+  });
+
   it('«Mostrar todo» quita la llave', async () => {
     config.panel_hidden = { STORE_ADMIN: { modules: ['pos'], submodules: {} } };
     await expect(hide([])).resolves.toBeNull();

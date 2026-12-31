@@ -138,6 +138,10 @@ export class CompleteManufacturingOrderDto {
   batch?: CompleteBatchDto;
 }
 
+/** Where an order comes from: a sale (`order`) or a manual / stock one (`stock`). */
+export const PRODUCTION_ORDER_ORIGINS = ['order', 'stock'] as const;
+export type ProductionOrderOrigin = (typeof PRODUCTION_ORDER_ORIGINS)[number];
+
 export class ManufacturingOrderQueryDto {
   @IsOptional()
   @Type(() => Number)
@@ -184,4 +188,11 @@ export class ManufacturingOrderQueryDto {
   @IsString()
   @MaxLength(255)
   search?: string;
+}
+
+/** QUI-1532 — filters of the single production list (kitchen + plant orders). */
+export class ProductionOrdersListQueryDto extends ManufacturingOrderQueryDto {
+  @IsOptional()
+  @IsIn(PRODUCTION_ORDER_ORIGINS as unknown as string[])
+  origin?: ProductionOrderOrigin;
 }

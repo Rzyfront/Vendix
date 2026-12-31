@@ -14,6 +14,7 @@ import {
   hideMenuItems,
   movePanelKey,
   orderMenuItems,
+  panelHiddenToSave,
   resolvePanelOrder,
   savedPanelHidden,
   savedPanelOrder,
@@ -189,6 +190,32 @@ describe('lo que cada persona oculta de su menú (QUI-1392)', () => {
         'STORE_ADMIN',
       ),
     ).toEqual({ modules: ['pos'], submodules: { orders: ['payments'] } });
+  });
+
+  describe('QUI-1532: «Producción» salió de Restaurante', () => {
+    const read = (hidden: unknown, industries?: string[]) =>
+      savedPanelHidden({ panel_hidden: { STORE_ADMIN: hidden } }, 'STORE_ADMIN', industries);
+    const orders = { manufacturing: ['manufacturing_orders'] };
+
+    it('quien ocultó esa opción o todo el grupo no la ve reaparecer', () => {
+      expect(read({ modules: [], submodules: { restaurant_ops: ['restaurant_ops_production'] } }).submodules).toEqual({
+        ...orders,
+        restaurant_ops: [],
+      });
+      expect(read({ modules: ['restaurant_ops'] }, ['restaurant'])).toEqual({ modules: ['restaurant_ops'], submodules: orders });
+    });
+
+    it('una tienda de manufactura conserva las órdenes que ya tenía a la vista', () => {
+      expect(read({ modules: ['restaurant_ops'] }, ['restaurant', 'manufacturing']).submodules).toEqual({});
+    });
+
+    it('lo que se guarda desde ahora manda: Restaurante oculto con «Producción» a la vista', () => {
+      const saved = panelHiddenToSave({ modules: ['restaurant_ops'], submodules: { orders: [] } });
+      expect(saved).toEqual({ modules: ['restaurant_ops'], submodules: { manufacturing: [] } });
+      expect(read(saved, ['restaurant']).submodules).toEqual({ manufacturing: [] });
+      expect(panelHiddenToSave({ modules: ['restaurant_ops'], submodules: orders }).submodules).toEqual(orders);
+      expect(panelHiddenToSave({ modules: ['pos'], submodules: { orders: [] } })).toEqual({ modules: ['pos'], submodules: {} });
+    });
   });
 
   it('las claves que comparte el servidor son las del menú real', () => {

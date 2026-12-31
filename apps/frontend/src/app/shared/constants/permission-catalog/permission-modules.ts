@@ -20,7 +20,7 @@ export const PERMISSION_MODULES: readonly PermissionModule[] = [
   { key: 'ecommerce', label: 'Tienda en línea', icon: 'globe', description: 'Páginas, apps y dominios' },
   { key: 'marketing', label: 'Marketing', icon: 'megaphone', description: 'Promociones, cupones y anuncios' },
   { key: 'memberships', label: 'Zona Fit', icon: 'dumbbell', description: 'Accesos, miembros y planes' },
-  { key: 'manufacturing', label: 'Manufactura', icon: 'factory', description: 'Fórmulas, producción y planta' },
+  { key: 'manufacturing', label: 'Producción', icon: 'factory', description: 'Órdenes de producción, fórmulas y plantas' },
   { key: 'hospitality', label: 'Hotelería', icon: 'bed-double', description: 'Recepción, habitaciones y tarifas' },
   { key: 'restaurant_ops', label: 'Restaurante', icon: 'utensils', description: 'Mesas, comandas, recetas y cartas' },
   { key: 'documents', label: 'Documentos', icon: 'folder', description: 'Expedientes y archivos' },

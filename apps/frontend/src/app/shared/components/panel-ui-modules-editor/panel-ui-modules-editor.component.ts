@@ -24,6 +24,7 @@ import {
   keysInside,
   panelModulesTree,
   switchPanelNode,
+  withIndustryFallback,
 } from './panel-modules-tree';
 
 const RECOMMENDED = resolvePanelOrder(null, null);
@@ -94,7 +95,11 @@ export class PanelUiModulesEditorComponent {
 
   /** Tree of the panel, in the order it shows. The organization has no order. */
   private readonly tree = computed<readonly PanelModuleNode[]>(() => {
-    const tree = panelModulesTree(this.appType(), this.appsEnabled(), this.loyaltyAvailable());
+    const closed = this.hiddenByIndustry();
+    const tree = withIndustryFallback(
+      panelModulesTree(this.appType(), this.appsEnabled(), this.loyaltyAvailable()),
+      (key) => closed.includes(key),
+    );
     if (this.appType() !== 'STORE_ADMIN') return tree;
     const { modules, submodules } = this.order() ?? RECOMMENDED;
     const keyOf = (node: PanelModuleNode) => node.key;

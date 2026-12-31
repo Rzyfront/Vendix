@@ -76,10 +76,10 @@ describe('ProductionOrdersService.getDaySupplies — S5', () => {
       req.flush({ success: true, data: day });
     });
 
-    it('never sends plant_id to the restaurant endpoints', () => {
+    it('QUI-1532: the kitchen day also follows the chosen plant', () => {
       service.getDaySupplies('2026-11-11', 'restaurant', 3).subscribe();
       const req = http.expectOne((r) => r.url.endsWith('/store/production-orders/day/supplies'));
-      expect(req.request.params.has('plant_id')).toBeFalse();
+      expect(req.request.params.get('plant_id')).toBe('3');
       req.flush({ success: true, data: payload });
     });
 

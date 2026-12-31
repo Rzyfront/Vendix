@@ -47,6 +47,14 @@ function withPlantUsers<T extends { assigned_users?: Array<{ user: PlantUser }> 
   return { ...rest, users, user_count: users.length };
 }
 
+/** Products a plant can make: produced in batches, or with a live formula. */
+const PRODUCIBLE_PRODUCT_WHERE = {
+  OR: [
+    { is_batch_produced: true },
+    { recipes: { some: { is_active: true } } },
+  ],
+} satisfies Prisma.productsWhereInput;
+
 /** Staff only: a user whose only role is `customer` is never a plant manager. */
 const STAFF_USER_WHERE = {
   state: 'active',
@@ -146,6 +154,23 @@ export class ManufacturingPlantsService {
     return rows.map((r) => r.user);
   }
 
+  /**
+   * QUI-1532 — everything the store produces (batch products, products with a
+   * live formula and whatever a plant already has), with the plant that makes
+   * each one, for the plant screen.
+   */
+  async producibleProducts() {
+    this.requireStoreId();
+    return this.prisma.products.findMany({
+      where: {
+        OR: [...PRODUCIBLE_PRODUCT_WHERE.OR, { production_plant_id: { not: null } }],
+        state: { not: 'archived' },
+      },
+      select: { id: true, name: true, production_plant_id: true },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    });
+  }
+
   // ------------------------------------------------------------- validation
   private async assertLocation(location_id: number | null | undefined): Promise<void> {
     if (location_id == null) return;
@@ -241,11 +266,81 @@ export class ManufacturingPlantsService {
     if (clash) throw new VendixHttpException(ErrorCodes.MFG_PLANT_NAME_DUPLICATE);
   }
 
+  /** Codes are stored in upper case, so an exact match is enough. */
+  private async assertUniqueCode(
+    code: string | null | undefined,
+    exceptId?: number,
+  ): Promise<void> {
+    if (!code) return;
+    const clash = await this.prisma.manufacturing_plants.findFirst({
+      where: { code, ...(exceptId != null && { NOT: { id: exceptId } }) },
+      select: { id: true },
+    });
+    if (clash) throw new VendixHttpException(ErrorCodes.MFG_PLANT_CODE_DUPLICATE);
+  }
+
+  /**
+   * Every id must be a product the store makes. The ones the plant already has
+   * always pass: a formula switched off later never blocks saving the plant.
+   */
+  private async assertPlantProducts(
+    plant_id: number | null,
+    product_ids: number[] | undefined,
+  ): Promise<void> {
+    if (!product_ids?.length) return;
+    const ids = [...new Set(product_ids)];
+    const found = await this.prisma.products.count({
+      where: {
+        id: { in: ids },
+        OR: [
+          ...PRODUCIBLE_PRODUCT_WHERE.OR,
+          ...(plant_id != null ? [{ production_plant_id: plant_id }] : []),
+        ],
+      },
+    });
+    if (found !== ids.length) {
+      throw new VendixHttpException(ErrorCodes.MFG_PLANT_INVALID_PRODUCT);
+    }
+  }
+
+  /**
+   * Leaves exactly `product_ids` assigned to the plant. The ones taken out go
+   * back to the default plant (`production_plant_id` NULL). Archived products
+   * are not shown on the screen, so they keep their plant.
+   */
+  private async replacePlantProducts(
+    tx: Prisma.TransactionClient,
+    store_id: number,
+    plant_id: number,
+    product_ids: number[],
+  ): Promise<void> {
+    const ids = [...new Set(product_ids)];
+    await tx.products.updateMany({
+      where: {
+        store_id,
+        production_plant_id: plant_id,
+        id: { notIn: ids },
+        state: { not: 'archived' },
+      },
+      data: { production_plant_id: null },
+    });
+    if (ids.length > 0) {
+      await tx.products.updateMany({
+        where: { store_id, id: { in: ids } },
+        data: { production_plant_id: plant_id },
+      });
+    }
+  }
+
   private rethrowDuplicate(error: unknown): never {
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
       error.code === 'P2002'
     ) {
+      // Which unique index: (store_id, code) or (store_id, name).
+      if (/_code_key|code\\?"\]/.test(JSON.stringify(error.meta ?? {}))) {
+        throw new VendixHttpException(ErrorCodes.MFG_PLANT_CODE_DUPLICATE);
+      }
       throw new VendixHttpException(ErrorCodes.MFG_PLANT_NAME_DUPLICATE);
     }
     throw error;
@@ -255,11 +350,13 @@ export class ManufacturingPlantsService {
   async create(dto: CreateManufacturingPlantDto) {
     const store_id = this.requireStoreId();
     await this.assertUniqueName(dto.name);
+    await this.assertUniqueCode(dto.code);
     await this.assertLocation(dto.input_location_id);
     await this.assertLocation(dto.output_location_id);
     await this.assertManager(dto.manager_user_id);
     await this.assertCanAssignUsers(null, dto.user_ids);
     await this.assertPlantUsers(dto.user_ids);
+    await this.assertPlantProducts(null, dto.product_ids);
 
     let createdId: number;
     try {
@@ -270,6 +367,7 @@ export class ManufacturingPlantsService {
           data: {
             store_id,
             name: dto.name,
+            ...(dto.code && { code: dto.code }),
             input_location_id: dto.input_location_id,
             output_location_id: dto.output_location_id,
             manager_user_id: dto.manager_user_id ?? null,
@@ -279,6 +377,9 @@ export class ManufacturingPlantsService {
         });
         if (dto.user_ids?.length) {
           await this.replacePlantUsers(tx, store_id, created.id, dto.user_ids);
+        }
+        if (dto.product_ids?.length) {
+          await this.replacePlantProducts(tx, store_id, created.id, dto.product_ids);
         }
         return created.id;
       });
@@ -293,11 +394,13 @@ export class ManufacturingPlantsService {
     const store_id = this.requireStoreId();
     const plant = await this.findOne(id);
     if (dto.name !== undefined) await this.assertUniqueName(dto.name, id);
+    await this.assertUniqueCode(dto.code, id);
     await this.assertLocation(dto.input_location_id);
     await this.assertLocation(dto.output_location_id);
     await this.assertManager(dto.manager_user_id);
     await this.assertCanAssignUsers(id, dto.user_ids);
     await this.assertPlantUsers(dto.user_ids);
+    await this.assertPlantProducts(id, dto.product_ids);
 
     const deactivating = dto.is_active === false && plant.is_active;
     if (deactivating) {
@@ -327,6 +430,7 @@ export class ManufacturingPlantsService {
           where: { id, store_id },
           data: {
             ...(dto.name !== undefined && { name: dto.name }),
+            ...(dto.code !== undefined && { code: dto.code || null }),
             ...(dto.input_location_id !== undefined && {
               input_location_id: dto.input_location_id,
             }),
@@ -344,6 +448,9 @@ export class ManufacturingPlantsService {
         });
         if (dto.user_ids !== undefined) {
           await this.replacePlantUsers(tx, store_id, id, dto.user_ids);
+        }
+        if (dto.product_ids !== undefined) {
+          await this.replacePlantProducts(tx, store_id, id, dto.product_ids);
         }
       });
     } catch (error) {

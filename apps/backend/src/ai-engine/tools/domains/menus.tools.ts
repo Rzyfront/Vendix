@@ -1574,7 +1574,7 @@ export function createProductionTools(
       version: '1',
       domain: 'menus',
       description:
-        'Maneja órdenes de producción en lote de sub-recetas: crear, anotar, iniciar, completar o cancelar. Úsala para «vamos a hacer 10 litros de salsa» o «ya salió la salsa, fueron 9». No la uses para definir la receta (manage_recipe) ni para corregir existencias (adjust_stock). Requiere para crear un producto de producción por lotes, ubicado con get_product, con su receta activa y una cantidad que sea múltiplo de su rendimiento; para iniciar o completar, una sesión de producción abierta hoy. create deja la orden en borrador; start la pone en proceso; complete exige produced_qty, consume los insumos y da de alta el producto terminado, y es irreversible; una completada ya no se cancela. Una orden de planta parcialmente finalizada se termina en Manufactura › Órdenes. Devuelve un resumen y el número de la orden.',
+        'Maneja órdenes de producción en lote de sub-recetas: crear, anotar, iniciar, completar o cancelar. Úsala para «vamos a hacer 10 litros de salsa» o «ya salió la salsa, fueron 9». No la uses para definir la receta (manage_recipe) ni para corregir existencias (adjust_stock). Requiere para crear un producto de producción por lotes, ubicado con get_product, con su receta activa y una cantidad que sea múltiplo de su rendimiento; para iniciar o completar, una sesión de producción abierta hoy. create deja la orden en borrador; start la pone en proceso; complete exige produced_qty, consume los insumos y da de alta el producto terminado, y es irreversible; una completada ya no se cancela. Una orden de planta parcialmente finalizada se termina en Producción › Órdenes de producción. Devuelve un resumen y el número de la orden.',
       parameters: {
         type: 'object',
         properties: {
@@ -1879,7 +1879,7 @@ export function createProductionTools(
               // Only Planta knows what is left to produce of a partial order.
               return guidedError(
                 'Es una orden de Planta parcialmente finalizada: no hice nada.',
-                'Finalízala en Manufactura › Órdenes, que registra solo lo que falta.',
+                'Finalízala en Producción › Órdenes de producción, que registra solo lo que falta.',
               );
             }
             const checked = toValidatedDto(CompleteProductionOrderDto, {

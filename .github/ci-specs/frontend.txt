@@ -555,6 +555,9 @@
 **/private/layouts/store-admin/store-admin-tools-menu.spec.ts
 **/private/modules/organization/dashboard/dashboard.component.spec.ts
 **/production-day-list/production-day-list.component.spec.ts
+**/production-day-list/production-day-list.notes.spec.ts
+**/production-day-list/production-day-list.table-note.spec.ts
+**/production-order-form-page/production-order-form-page.component.spec.ts
 **/products/bulk-edit/bulk-catalog-options.spec.ts
 **/products/bulk-edit/bulk-editable-fields.constant.spec.ts
 **/products/bulk-edit/bulk-selection-panel.categories.spec.ts

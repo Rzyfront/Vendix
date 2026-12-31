@@ -188,15 +188,12 @@ export const STORE_PERMISSION_THEMES: readonly PermissionTheme[] = [
   },
   {
     module: 'restaurant_ops',
-    theme: 'Recetas y producción',
+    theme: 'Recetas',
     permissions: [
       view('store:recipes:read', 'Ver recetas', 'ingredientes insumos costo'),
       act('store:recipes:create', 'Crear recetas', 'ingredientes insumos importar'),
       actSensitive('store:recipes:update', 'Modificar recetas y quitar ingredientes', 'editar insumos borrar'),
       actSensitive('store:recipes:delete', 'Desactivar recetas', 'borrar eliminar ingredientes'),
-      view('store:production_orders:read', 'Ver la producción de cocina', 'preparaciones lotes'),
-      act('store:production_orders:create', 'Crear órdenes de producción de cocina', 'preparaciones lotes'),
-      act('store:production_orders:update', 'Iniciar, completar o cancelar la producción', 'preparaciones lotes modificar inventario'),
     ],
   },
   {
@@ -227,14 +224,17 @@ export const STORE_PERMISSION_THEMES: readonly PermissionTheme[] = [
       view('store:manufacturing:orders:read', 'Ver órdenes de producción', 'fabricar faltantes manufactura'),
       act('store:manufacturing:orders:create', 'Crear órdenes de producción', 'fabricar manufactura'),
       act('store:manufacturing:orders:update', 'Iniciar, completar o cancelar órdenes de producción', 'fabricar modificar manufactura'),
+      view('store:production_orders:read', 'Ver la producción de cocina', 'preparaciones lotes'),
+      act('store:production_orders:create', 'Crear órdenes de producción de cocina', 'preparaciones lotes'),
+      act('store:production_orders:update', 'Iniciar, completar o cancelar la producción', 'preparaciones lotes modificar inventario'),
     ],
   },
   {
     module: 'manufacturing',
-    theme: 'Planta',
+    theme: 'Plantas',
     permissions: [
-      view('store:manufacturing:settings:read', 'Ver la configuración de la planta', 'fábrica manufactura'),
-      actSensitive('store:manufacturing:settings:update', 'Cambiar la configuración de la planta', 'fábrica editar manufactura'),
+      view('store:manufacturing:settings:read', 'Ver plantas y su configuración', 'fábrica manufactura'),
+      actSensitive('store:manufacturing:settings:update', 'Crear y configurar plantas', 'fábrica editar manufactura'),
     ],
   },
   {

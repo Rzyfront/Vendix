@@ -68,5 +68,6 @@ export interface ProductionSessionCurrent {
 export interface ProductionSessionPlant {
   id: number;
   name: string;
+  code?: string | null;
   is_default: boolean;
 }

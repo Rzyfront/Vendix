@@ -10902,7 +10902,7 @@ export const ErrorCodes = {
     code: 'PRODUCTION_SITE_REQUIRED',
     httpStatus: 422,
     devMessage:
-      'Elige dónde se produce: la tienda es restaurante y manufactura, y un producto producido por lote debe decir si va a Cocina (Producción) o a Planta.',
+      'Elige dónde se produce: la tienda es restaurante y manufactura, y un producto producido por lote debe decir si va a Cocina o a Planta.',
   },
   PRODUCTION_SITE_PLANT_INVALID: {
     code: 'PRODUCTION_SITE_PLANT_INVALID',
@@ -11008,6 +11008,16 @@ export const ErrorCodes = {
     code: 'MFG_PLANT_NAME_DUPLICATE',
     httpStatus: 409,
     devMessage: 'Ya existe una planta con ese nombre',
+  },
+  MFG_PLANT_CODE_DUPLICATE: {
+    code: 'MFG_PLANT_CODE_DUPLICATE',
+    httpStatus: 409,
+    devMessage: 'Ya existe una planta con ese código',
+  },
+  MFG_PLANT_INVALID_PRODUCT: {
+    code: 'MFG_PLANT_INVALID_PRODUCT',
+    httpStatus: 422,
+    devMessage: 'Uno de los productos elegidos no se produce en esta tienda',
   },
   MFG_PLANT_INVALID_MANAGER: {
     code: 'MFG_PLANT_INVALID_MANAGER',

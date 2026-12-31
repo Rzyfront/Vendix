@@ -56,7 +56,12 @@ describe('ProductionDayListComponent — notas siempre visibles', () => {
         { provide: ProductionOrdersService, useValue: { getDay: () => of(day) } },
         {
           provide: ProductionSessionService,
-          useValue: { useSite: () => undefined, canProduce: () => true },
+          useValue: {
+            useSite: () => undefined,
+            canProduce: () => true,
+            loaded: () => true,
+            plants: () => [],
+          },
         },
         {
           provide: ProductionSseService,

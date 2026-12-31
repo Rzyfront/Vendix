@@ -121,8 +121,8 @@ export const RECOMMENDED_PANEL_ORDER: readonly PanelOrderNode[] = [
   {
     key: 'manufacturing',
     children: [
-      'manufacturing_formulas',
       'manufacturing_orders',
+      'manufacturing_formulas',
       'manufacturing_settings',
     ],
   },
@@ -144,7 +144,6 @@ export const RECOMMENDED_PANEL_ORDER: readonly PanelOrderNode[] = [
     children: [
       'restaurant_ops_tables',
       'restaurant_ops_kds',
-      'restaurant_ops_production',
       'restaurant_ops_recipes',
       'restaurant_ops_menus',
     ],
@@ -329,6 +328,8 @@ export const PANEL_ENTRY_SWITCHES: Readonly<
     hospitality_compliance: ['hospitality_reservations'],
     customers_ads: ['customers_segments'],
     finance: [],
+    manufacturing: ['manufacturing', 'restaurant_ops_production'],
+    manufacturing_orders: ['manufacturing_orders', 'restaurant_ops_production'],
     fiscal_wizard: ['settings'],
     reports_hospitality: ['hospitality_reservations'],
     help_learning_routes: ['help_center'],

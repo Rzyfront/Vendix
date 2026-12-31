@@ -17,6 +17,9 @@ describe('ManufacturingOrdersController — shared production day and stream', (
   let sse: ProductionSseService;
   let controller: ManufacturingOrdersController;
   let orders: { streamFilter: jest.Mock; findOne: jest.Mock };
+  const ordersList = {
+    findAll: jest.fn(async () => ({ data: [{ id: 1, site: 'kitchen' }], total: 1, page: 1, limit: 25 })),
+  };
   let batchDocument: { generate: jest.Mock };
 
   const req = () => {
@@ -53,11 +56,31 @@ describe('ManufacturingOrdersController — shared production day and stream', (
       production as any,
       sse,
       batchDocument as any,
+      ordersList as any,
     );
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 3 } as any);
   });
 
   afterEach(() => jest.restoreAllMocks());
+
+  it('QUI-1532: GET all returns the one list with the reader, for either production permission', async () => {
+    responses = { ...responses, paginated: jest.fn((data, total) => ({ data, total })) } as any;
+    controller = new ManufacturingOrdersController(
+      orders as any,
+      responses as any,
+      production as any,
+      sse,
+      batchDocument as any,
+      ordersList as any,
+    );
+    const user = { permissions: [{ name: 'store:production_orders:read' }] };
+    const res: any = await controller.findAllSites({ plant_id: 2 } as any, { user } as any);
+    expect(ordersList.findAll).toHaveBeenCalledWith({ plant_id: 2 }, user);
+    expect(res).toMatchObject({ data: [{ id: 1, site: 'kitchen' }], total: 1 });
+    expect(
+      Reflect.getMetadata(PERMISSIONS_KEY, ManufacturingOrdersController.prototype.findAllSites),
+    ).toEqual(['store:manufacturing:orders:read', 'store:production_orders:read']);
+  });
 
   it('GET day delegates to the shared production day with the query', async () => {
     const result = await controller.findDay({ date: '2026-11-10' });
@@ -103,6 +126,7 @@ describe('ManufacturingOrdersController — shared production day and stream', (
       production as any,
       sse,
       batchDocument as any,
+      ordersList as any,
     );
     const res: any = await controller.restart(9);
     expect(orders.restart).toHaveBeenCalledWith(9);
