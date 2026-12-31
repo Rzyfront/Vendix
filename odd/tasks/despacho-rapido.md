@@ -125,3 +125,8 @@ Gate: toca inventario y cobro, así que la revisión debe dar ≥90 sin BLOCKER 
 - **Revisión 9, tiquete:** con «Al vender», un envío guardado en el POS saca su tiquete al cobrarlo desde el detalle. El de cada venta sale una vez, también si se reimprimió tras un fallo. Sin Vendix Print, otro equipo no puede saber si ya salió.
 - **Revisión 9, asistente de IA:** al confirmar remisiones manda el tiquete a la impresora de la tienda. Si no puede, dice de qué órdenes falta.
 - **Revisión 9, ajustes y avisos:** volver a la opción inicial del tiquete quita la elección. El bloqueo por cocina nombra el plato. Una planilla no confirma las paradas liberadas.
+- **Revisión 10, inventario:** lo entregado que el cliente devolvió ya no cuenta como remitido. Si se anula la otra remisión, lo suyo se puede volver a remitir completo y la orden no se cierra antes. Aplica a pendientes, validación, estado, lotes y asistentes.
+- **Revisión 10, combos:** al reembolsar completa una orden con combos y sin remisiones por entregar, se suelta lo apartado de lo que nunca salió.
+- **Revisión 10, tiquete:** «Procesar orden completa» imprime según el ajuste. Con «Al vender», confirmar contra entrega un envío guardado saca su tiquete; una transferencia por verificar, no. La propina no genera un segundo tiquete.
+- **Revisión 10, Repartos y asistente de IA:** «Enviar orden» desde la IA manda el tiquete a la impresora de la tienda o dice que falta. Un borrador que no se pudo confirmar al tomarlo en ruta también se avisa. Tomar un pedido con la remisión anulada entrega los platos según el ajuste.
+- **Revisión 10, unir:** si el domiciliario escrito se renombra o se une desde «Gestionar», el campo se actualiza o se vacía.
