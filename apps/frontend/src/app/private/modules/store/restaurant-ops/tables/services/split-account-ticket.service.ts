@@ -1,0 +1,163 @@
+import { inject, Injectable, Injector } from '@angular/core';
+import { firstValueFrom, timeout } from 'rxjs';
+
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { DocumentPrintService } from '../../../../../../shared/services/print';
+import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
+import { printFailureMessage } from '../../../../../../shared/services/vendix-print/direct-print.service';
+import type { TicketData } from '../../../pos/models/ticket.model';
+import { PosTicketService } from '../../../pos/services/pos-ticket.service';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
+import { accountStatus, money } from '../components/split-account-detail/split-account-view.util';
+import type { SplitAccountPayment, SplitFinancialAccount } from '../interfaces';
+import { TablesService } from './tables.service';
+
+const collectedPayments = (account: SplitFinancialAccount): SplitAccountPayment[] =>
+  account.payments.filter((p) => ['succeeded', 'captured'].includes(p.state));
+
+/**
+ * El ticket de UNA cuenta de una división. Vive en la raíz para imprimir aunque
+ * el panel que cobró ya se haya cerrado. Las dependencias se resuelven al usar
+ * para no cargar el motor de impresión con el panel.
+ */
+@Injectable({ providedIn: 'root' })
+export class SplitAccountTicketService {
+  private readonly injector = inject(Injector);
+
+  /** Cuenta → pagos con los que ya se atendió. */
+  private readonly handled = new Map<number, string>();
+
+  /**
+   * «Imprimir ticket». El Print Gateway del backend sólo renderiza por id de
+   * orden (imprimiría la orden completa), así que el ticket se arma en cliente
+   * con las líneas, totales y pagos de ESTA cuenta y se imprime por el render
+   * local + `DocumentPrintService`.
+   */
+  async print(orderId: number, account: SplitFinancialAccount): Promise<void> {
+    const ticketService = this.injector.get(PosTicketService);
+    const documentPrint = this.injector.get(DocumentPrintService);
+    const rnt = await this.readTicketRnt();
+    const body = await ticketService.generateTicketHTML({
+      ...this.buildAccountTicketData(account),
+      rnt,
+    });
+    await documentPrint.print({
+      document: 'pos_ticket',
+      body,
+      title: `Ticket ${account.label}`,
+      // Aplana la tarjeta del ticket para papel (mismo criterio que PosTicketService).
+      styles: `body { margin: 0; padding: 0; background: white; }
+        .ticket { border: none; border-radius: 0; box-shadow: none; }`,
+      direct: {
+        document: 'split_ticket',
+        documentId: account.id ?? 'cuenta',
+        orderId,
+      },
+    });
+  }
+
+  /**
+   * Un cobro dejó esta cuenta al día: su ticket sale solo, una vez. Las facturas
+   * por cuenta son manuales, así que no se espera a la DIAN. Nunca lanza.
+   */
+  async afterCharge(
+    orderId: number,
+    account: SplitFinancialAccount | null | undefined,
+  ): Promise<void> {
+    try {
+      // Los pagos previos a la división (`paid_original`) no son un cobro de ahora.
+      if (!account?.id || account.role !== 'payable' || accountStatus(account) !== 'paid') return;
+      const payments = collectedPayments(account)
+        .map((p) => p.id)
+        .sort((a, b) => a - b)
+        .join(',');
+      if (this.handled.get(account.id) === payments) return;
+      this.handled.set(account.id, payments);
+      if (!(await this.injector.get(DocumentPrintService).canAutoPrint('pos_sale_ticket'))) return;
+
+      try {
+        await this.print(orderId, account);
+      } catch (error) {
+        console.error('[Ticket al cobrar] No se pudo imprimir la cuenta:', error);
+        this.injector
+          .get(SaleTicketAutoPrintService)
+          .offer(
+            `Ticket ${account.label}`,
+            printFailureMessage(error, 'El cobro quedó registrado, pero el ticket no se imprimió.'),
+            () => this.print(orderId, account),
+          );
+      }
+    } catch (error) {
+      console.error('[Ticket al cobrar] Falló el ticket de la cuenta:', error);
+    }
+  }
+
+  /** Un pago confirmado fuera del panel (Centro de pagos). Nunca lanza. */
+  async afterPayment(orderId: number, paymentId?: number): Promise<void> {
+    if (!paymentId) return;
+    try {
+      const split = await firstValueFrom(this.injector.get(TablesService).getFinancialSplit(orderId));
+      const account = split?.accounts.find((a) => a.payments.some((p) => p.id === paymentId));
+      await this.afterCharge(orderId, account);
+    } catch (error) {
+      console.warn('[Ticket al cobrar] No se pudo leer la división:', error);
+    }
+  }
+
+  /** QUI-1441 — RNT según la plantilla del ticket. Si no se puede leer, el ticket sale igual, sin él. */
+  private async readTicketRnt(): Promise<string | null> {
+    try {
+      const format = await firstValueFrom(
+        this.injector
+          .get(PrintGatewayClientService)
+          .getFormatDetail('pos_sale_ticket')
+          .pipe(timeout(4000)),
+      );
+      return format.printed_rnt ?? null;
+    } catch (error) {
+      console.warn('No se pudo leer el RNT del ticket:', error);
+      return null;
+    }
+  }
+
+  private buildAccountTicketData(account: SplitFinancialAccount): TicketData {
+    const user = this.injector.get(AuthFacade).getCurrentUser();
+    const breakdown = collectedPayments(account).map((p) => ({
+      label: p.payment_method_name || 'N/A',
+      amount: money(p.amount),
+    }));
+    return {
+      id: `${account.id ?? 'cuenta'}`,
+      date: new Date(),
+      items: account.lines.map((line) => {
+        const whole =
+          Number(line.share_ratio) === 1 && (line.original_quantity ?? 0) > 0;
+        const quantity = whole ? Number(line.original_quantity) : 1;
+        const name = [line.product_name, line.variant_name]
+          .filter(Boolean)
+          .join(' - ');
+        return {
+          id: String(line.id),
+          name: whole ? name : `${name} (parte)`,
+          sku: 'N/A',
+          quantity,
+          unitPrice: money(line.subtotal) / quantity,
+          totalPrice: money(line.subtotal),
+          discount: money(line.discount),
+          tax: money(line.tax),
+        };
+      }),
+      subtotal: money(account.subtotal_amount),
+      tax: money(account.tax_amount),
+      discount: money(account.discount_amount),
+      total: money(account.grand_total),
+      paymentMethod: breakdown.map((b) => b.label).join(' / ') || 'N/A',
+      paymentBreakdown: breakdown.length > 1 ? breakdown : undefined,
+      customer: {
+        name: account.customer_name || account.customer_alias || 'Consumidor final',
+        customerAlias: account.customer_alias,
+      },
+      cashier: user ? `${user.first_name} ${user.last_name}` : undefined,
+    };
+  }
+}

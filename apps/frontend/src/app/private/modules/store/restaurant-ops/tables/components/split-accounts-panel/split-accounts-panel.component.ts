@@ -5,7 +5,6 @@ import {
   DestroyRef,
   effect,
   inject,
-  Injector,
   input,
   output,
   signal,
@@ -21,7 +20,7 @@ import {
 } from '@angular/forms';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
-import { interval, firstValueFrom, map, of, switchMap, timeout } from 'rxjs';
+import { interval, firstValueFrom, map, of, switchMap } from 'rxjs';
 import {
   AlertBannerComponent,
   BadgeComponent,
@@ -50,10 +49,6 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils/api-erro
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { formatStockShortageSummary } from '../../../../../../../core/utils/stock-shortage.util';
 import { DianConfigApiService } from '../../../../../../../shared/services/dian';
-import { DocumentPrintService } from '../../../../../../../shared/services/print';
-import { PrintGatewayClientService } from '../../../../../../../shared/services/print/print-gateway-client.service';
-import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
-import type { TicketData } from '../../../../pos/models/ticket.model';
 import { InvoicingService } from '../../../../invoicing/services/invoicing.service';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { isOnscreenKeypadEnabled } from '../../../../../../../core/utils/onscreen-keypad.util';
@@ -70,6 +65,7 @@ import type {
   Customer,
 } from '../../../../customers/models/customer.model';
 import { TablesService } from '../../services/tables.service';
+import { SplitAccountTicketService } from '../../services/split-account-ticket.service';
 import { canConfirmTablePayments } from '../../../../../../../core/utils/payment-confirm-permission.util';
 import { SplitAccountDetailComponent } from '../split-account-detail/split-account-detail.component';
 import {
@@ -147,6 +143,7 @@ export function accountTone(n: number): AccountTone {
 })
 export class SplitAccountsPanelComponent {
   private readonly api = inject(TablesService);
+  private readonly accountTicket = inject(SplitAccountTicketService);
   private readonly invoicing = inject(InvoicingService);
   private readonly catalog = inject(PaymentMethodsCatalogService);
   private readonly toast = inject(ToastService);
@@ -156,7 +153,6 @@ export class SplitAccountsPanelComponent {
   private readonly storeSettings = inject(StoreSettingsFacade);
   private readonly customersService = inject(CustomersService);
   private readonly destroyRef = inject(DestroyRef);
-  private readonly injector = inject(Injector);
   private readonly dianConfigApi = inject(DianConfigApiService);
   private readonly currencyFormat = inject(CurrencyFormatService);
   private destroyed = false;
@@ -953,104 +949,19 @@ export class SplitAccountsPanelComponent {
         return;
     }
   }
-  /**
-   * «Imprimir ticket» de UNA cuenta. El Print Gateway del backend sólo renderiza
-   * por id de orden (imprimiría la orden completa), así que el ticket se arma en
-   * cliente con las líneas, totales y pagos de ESTA cuenta y se imprime por el
-   * render local + `DocumentPrintService`. Los servicios se resuelven al usar
-   * para no cargar el motor de impresión con el panel.
-   */
+  /** «Imprimir ticket» de UNA cuenta. */
   async printAccountTicket(account: SplitFinancialAccount): Promise<void> {
     if (accountStatus(account) !== 'paid' || this.busy()) return;
+    // Ocupado mientras imprime: un segundo toque no saca dos tickets.
+    this.busy.set(true);
     try {
-      const ticketService = this.injector.get(PosTicketService);
-      const documentPrint = this.injector.get(DocumentPrintService);
-      const rnt = await this.readTicketRnt();
-      const body = await ticketService.generateTicketHTML({
-        ...this.buildAccountTicketData(account),
-        rnt,
-      });
-      await documentPrint.print({
-        document: 'pos_ticket',
-        body,
-        title: `Ticket ${account.label}`,
-        // Aplana la tarjeta del ticket para papel (mismo criterio que PosTicketService).
-        styles: `body { margin: 0; padding: 0; background: white; }
-          .ticket { border: none; border-radius: 0; box-shadow: none; }`,
-        direct: {
-          document: 'split_ticket',
-          documentId: account.id ?? 'cuenta',
-          orderId: this.sourceOrderId(),
-        },
-      });
+      await this.accountTicket.print(this.sourceOrderId(), account);
     } catch (error) {
       console.error('Error generating split account ticket:', error);
       this.toast.error(printFailureMessage(error, 'Error al generar el ticket'));
-    }
-  }
-
-  /** QUI-1441 — RNT según la plantilla del ticket. Si no se puede leer, el ticket sale igual, sin él. */
-  private async readTicketRnt(): Promise<string | null> {
-    // Ocupado mientras lee: un segundo toque no imprime dos tickets.
-    this.busy.set(true);
-    try {
-      const format = await firstValueFrom(
-        this.injector
-          .get(PrintGatewayClientService)
-          .getFormatDetail('pos_sale_ticket')
-          .pipe(timeout(4000)),
-      );
-      return format.printed_rnt ?? null;
-    } catch (error) {
-      console.warn('No se pudo leer el RNT del ticket:', error);
-      return null;
     } finally {
       this.busy.set(false);
     }
-  }
-
-  private buildAccountTicketData(account: SplitFinancialAccount): TicketData {
-    const user = this.auth.getCurrentUser();
-    const received = account.payments.filter((p) =>
-      ['succeeded', 'captured'].includes(p.state),
-    );
-    const breakdown = received.map((p) => ({
-      label: p.payment_method_name || 'N/A',
-      amount: money(p.amount),
-    }));
-    return {
-      id: `${account.id ?? 'cuenta'}`,
-      date: new Date(),
-      items: account.lines.map((line) => {
-        const whole =
-          Number(line.share_ratio) === 1 && (line.original_quantity ?? 0) > 0;
-        const quantity = whole ? Number(line.original_quantity) : 1;
-        const name = [line.product_name, line.variant_name]
-          .filter(Boolean)
-          .join(' - ');
-        return {
-          id: String(line.id),
-          name: whole ? name : `${name} (parte)`,
-          sku: 'N/A',
-          quantity,
-          unitPrice: money(line.subtotal) / quantity,
-          totalPrice: money(line.subtotal),
-          discount: money(line.discount),
-          tax: money(line.tax),
-        };
-      }),
-      subtotal: money(account.subtotal_amount),
-      tax: money(account.tax_amount),
-      discount: money(account.discount_amount),
-      total: money(account.grand_total),
-      paymentMethod: breakdown.map((b) => b.label).join(' / ') || 'N/A',
-      paymentBreakdown: breakdown.length > 1 ? breakdown : undefined,
-      customer: {
-        name: account.customer_name || account.customer_alias || 'Consumidor final',
-        customerAlias: account.customer_alias,
-      },
-      cashier: user ? `${user.first_name} ${user.last_name}` : undefined,
-    };
   }
 
   /** «Facturar»: cuenta cobrada; sin cliente se factura a consumidor final. */
@@ -1189,6 +1100,7 @@ export class SplitAccountsPanelComponent {
         ];
     this.busy.set(true);
     this.error.set('');
+    const orderId = this.sourceOrderId();
     const registered: number[] = [];
     let lastSplit: SplitResult | null = null;
     let lastPayment: { state: string; nextAction?: { url?: string } | null } | null =
@@ -1225,6 +1137,7 @@ export class SplitAccountsPanelComponent {
           if (lastSplit) {
             this.applyResult(lastSplit);
             const fresh = lastSplit.accounts.find((a) => a.id === account.id);
+            void this.accountTicket.afterCharge(orderId, fresh);
             if (fresh) this.payingAccount.set(fresh);
             // Lo ya registrado sale del reparto: queda por cobrar solo el resto.
             this.paymentReset.update((n) => n + 1);
@@ -1246,7 +1159,10 @@ export class SplitAccountsPanelComponent {
           return;
         }
       }
-      if (lastSplit) this.applyResult(lastSplit);
+      if (lastSplit) {
+        void this.accountTicket.afterCharge(orderId, lastSplit.accounts.find((a) => a.id === account.id));
+        this.applyResult(lastSplit);
+      }
       this.paymentOpen.set(false);
       const url = lastPayment?.nextAction?.url;
       if (url && this.safeGatewayUrl(url)) this.gatewayUrl.set(url);
@@ -1280,6 +1196,7 @@ export class SplitAccountsPanelComponent {
       return;
     }
     this.paymentKeys.delete(fingerprint);
+    void this.accountTicket.afterCharge(group.source_order_id, fresh);
     this.changed.emit(group);
     this.payingAccount.set(fresh);
     this.paymentReset.update((n) => n + 1);
@@ -1302,6 +1219,10 @@ export class SplitAccountsPanelComponent {
           account.id,
           paymentId,
         ),
+      );
+      void this.accountTicket.afterCharge(
+        result.split.source_order_id,
+        result.split.accounts.find((a) => a.id === account.id),
       );
       this.applyResult(result.split);
     } catch (error) {

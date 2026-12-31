@@ -8,6 +8,7 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { Observable, of, throwError } from 'rxjs';
 import { SplitAccountsPanelComponent } from './split-accounts-panel.component';
 import { TablesService } from '../../services/tables.service';
+import { SplitAccountTicketService } from '../../services/split-account-ticket.service';
 import { PaymentMethodsCatalogService } from '../../../../../../../shared/services/payment-methods-catalog.service';
 import { DialogService, PaymentCollectorComponent, ToastService } from '../../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
@@ -96,6 +97,7 @@ describe('SplitAccountsPanelComponent', () => {
   let router: jasmine.SpyObj<Router>;
   let dialog: jasmine.SpyObj<DialogService>;
   let toast: jasmine.SpyObj<ToastService>;
+  let autoTicket: jasmine.Spy;
 
   const text = (): string =>
     (fixture.nativeElement as HTMLElement).textContent!.replace(/\s+/g, ' ');
@@ -106,6 +108,7 @@ describe('SplitAccountsPanelComponent', () => {
   ) => {
     api.getFinancialSplit.and.returnValue(of(opts.group ?? null));
     api.reconcileFinancialSplit.and.returnValue(of(opts.group ?? split()));
+    autoTicket = spyOn(TestBed.inject(SplitAccountTicketService), 'afterCharge').and.resolveTo();
     fixture = TestBed.createComponent(SplitAccountsPanelComponent);
     fixture.componentRef.setInput('sourceOrderId', 41);
     fixture.componentRef.setInput('allowCreate', opts.allowCreate ?? true);
@@ -672,6 +675,29 @@ describe('SplitAccountsPanelComponent', () => {
     const okResult = (state = 'succeeded') => ({
       payment: { id: 90, amount: '1.00', state },
       split: groupOf(account({ available_to_pay: '5000.00' })),
+    });
+
+    it('tras cobrar pide una vez el ticket de la cuenta fresca, aunque el panel ya no viva', async () => {
+      await create({ allowCreate: false });
+      const fresh = paid();
+      api.payFinancialAccount.and.returnValue(of({ ...okResult(), split: groupOf(fresh) }));
+      component.openPayment(account({ available_to_pay: '15000.00', remaining_balance: '15000.00' }));
+      const charging = component.pay(cash);
+      fixture.destroy();
+      await charging;
+      expect(autoTicket).toHaveBeenCalledOnceWith(41, fresh);
+    });
+
+    it('tras confirmar un pago pide el ticket de esa cuenta; un fallo no', async () => {
+      await create({ allowCreate: false });
+      api.confirmFinancialAccountPayment.and.returnValue(throwError(() => new Error('boom')));
+      await component.confirmPayment(account(), 81);
+      expect(autoTicket).not.toHaveBeenCalled();
+
+      const fresh = paid();
+      api.confirmFinancialAccountPayment.and.returnValue(of({ ...okResult(), split: groupOf(fresh) }));
+      await component.confirmPayment(account(), 81);
+      expect(autoTicket).toHaveBeenCalledOnceWith(41, fresh);
     });
 
     it('charges a partial scalar amount with one POST', async () => {

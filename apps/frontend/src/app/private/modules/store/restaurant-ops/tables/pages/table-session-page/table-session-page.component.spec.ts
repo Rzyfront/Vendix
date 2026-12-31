@@ -1,3 +1,4 @@
+import { SaleTicketAutoPrintService } from '../../../../pos/services/sale-ticket-auto-print.service';
 import type { LoyaltyReward, LoyaltySaleResult } from '../../../../loyalty-counter/loyalty-counter.model';
 import { LoyaltyCounterService } from '../../../../loyalty-counter/loyalty-counter.service';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
@@ -36,6 +37,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
   let settings: ReturnType<typeof signal<unknown>>;
   let sseEvent: ReturnType<typeof signal<unknown>>;
   let orders: jasmine.SpyObj<StoreOrdersService>;
+  let saleTicket: jasmine.SpyObj<SaleTicketAutoPrintService>;
   /** Avisos recibidos y el último que cambió los productos de la orden 30. */
   let received: number;
   let itemsSeq: ReturnType<typeof signal<number>>;
@@ -99,6 +101,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
     kdsSse = { tickets: signal([]), refreshSnapshot: jasmine.createSpy().and.resolveTo([]) };
     router = jasmine.createSpyObj('Router', ['navigate']);
     orders = jasmine.createSpyObj('StoreOrdersService', ['flowConfirmDelivery']);
+    saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['afterCharge']);
     await TestBed.configureTestingModule({
       imports: [TableSessionPageComponent],
       providers: [
@@ -121,6 +124,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
         { provide: ActivatedRoute, useValue: { snapshot: { paramMap: { get: () => '7' } } } },
         { provide: Router, useValue: router },
         { provide: StoreOrdersService, useValue: orders },
+        { provide: SaleTicketAutoPrintService, useValue: saleTicket },
       ],
     })
       .overrideComponent(TableSessionPageComponent, {
@@ -1827,6 +1831,30 @@ describe('TableSessionPageComponent waiter delivery', () => {
       (component as unknown as { registerReports(): void }).registerReports();
       expect(component.isPayOpen()).toBeFalse();
       expect(router.navigate).toHaveBeenCalledOnceWith(['/admin/orders', 30], { queryParams: { pagar: 1 } });
+    });
+
+    it('al cobrar pide el ticket de la orden una vez, antes de releer la mesa', () => {
+      component.session.set(account(false, 20000));
+      api.payTableSession.and.returnValue(of({} as never));
+      api.getSession.and.returnValue(new Subject<TableSession>());
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(30);
+      expect(saleTicket.afterCharge).toHaveBeenCalledBefore(api.getSession);
+    });
+
+    it('al confirmar un pago pide el ticket; un cobro rechazado no', () => {
+      component.session.set(account(false, 20000));
+      api.getSession.and.returnValue(new Subject<TableSession>());
+      api.payTableSession.and.returnValue(throwError(() => 'La cuenta cambió'));
+      component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
+      expect(saleTicket.afterCharge).not.toHaveBeenCalled();
+
+      Object.assign(api, {
+        confirmPayment: () => of({ state: 'succeeded', payment_id: 9 }),
+        listPayments: () => of([]),
+      });
+      component.onConfirmPayment({ payment_id: 9 } as any);
+      expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(30);
     });
 
     it('envía el monto que vio el cajero', () => {

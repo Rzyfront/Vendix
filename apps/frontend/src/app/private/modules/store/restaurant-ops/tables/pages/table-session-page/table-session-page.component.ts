@@ -1621,6 +1621,7 @@ export class TableSessionPageComponent extends TableAccountActions implements On
     const sessionId = this.session()?.id;
     if (!sessionId || this.isConfirmingPayment()) return;
     this.isConfirmingPayment.set(true);
+    const orderId = this.session()?.order_id;
     this.tablesService
       .confirmPayment(sessionId, payload.payment_id, {
         ...(payload.tip_amount != null && payload.tip_amount > 0
@@ -1630,6 +1631,7 @@ export class TableSessionPageComponent extends TableAccountActions implements On
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
+          void this.saleTicket.afterCharge(orderId);
           this.isConfirmingPayment.set(false);
           this.isConfirmOpen.set(false);
           this.pendingConfirmPayment.set(null);

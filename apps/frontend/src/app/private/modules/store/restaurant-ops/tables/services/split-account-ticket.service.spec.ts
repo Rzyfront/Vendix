@@ -1,0 +1,115 @@
+import { provideZonelessChangeDetection } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { of } from 'rxjs';
+
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { DocumentPrintService } from '../../../../../../shared/services/print';
+import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
+import { PosTicketService } from '../../../pos/services/pos-ticket.service';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
+import type { SplitFinancialAccount } from '../interfaces';
+import { SplitAccountTicketService } from './split-account-ticket.service';
+import { TablesService } from './tables.service';
+
+const account = (patch: Partial<SplitFinancialAccount> = {}): SplitFinancialAccount => ({
+  id: 902,
+  ordinal: 1,
+  role: 'payable',
+  label: 'Cuenta 1',
+  customer_id: null,
+  customer_alias: null,
+  payer: { customer_id: null, customer_alias: null },
+  subtotal_amount: '4000.00',
+  discount_amount: '0.00',
+  tax_amount: '0.00',
+  shipping_cost: '0.00',
+  tip_amount: '0.00',
+  grand_total: '4000.00',
+  paid_snapshot: '0.00',
+  total_paid: '4000.00',
+  reserved_amount: '0.00',
+  remaining_balance: '0.00',
+  available_to_pay: '0.00',
+  payment_state: 'paid',
+  invoice_id: null,
+  invoice: null,
+  lines: [],
+  payments: [
+    {
+      id: 11,
+      amount: '4000.00',
+      state: 'succeeded',
+      payment_method_name: 'Efectivo',
+      created_at: null,
+      can_confirm: false,
+      next_action: null,
+    },
+  ],
+  ...patch,
+});
+
+describe('SplitAccountTicketService', () => {
+  let service: SplitAccountTicketService;
+  let printer: jasmine.SpyObj<DocumentPrintService>;
+  let saleTicket: jasmine.SpyObj<SaleTicketAutoPrintService>;
+  let tables: jasmine.SpyObj<TablesService>;
+
+  beforeEach(() => {
+    printer = jasmine.createSpyObj('DocumentPrintService', ['print', 'canAutoPrint']);
+    printer.canAutoPrint.and.resolveTo(true);
+    printer.print.and.resolveTo(undefined as never);
+    saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['offer']);
+    tables = jasmine.createSpyObj('TablesService', ['getFinancialSplit']);
+    const tickets = jasmine.createSpyObj('PosTicketService', ['generateTicketHTML']);
+    tickets.generateTicketHTML.and.resolveTo('<p>ticket</p>');
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: DocumentPrintService, useValue: printer },
+        { provide: SaleTicketAutoPrintService, useValue: saleTicket },
+        { provide: TablesService, useValue: tables },
+        { provide: PosTicketService, useValue: tickets },
+        { provide: PrintGatewayClientService, useValue: { getFormatDetail: () => of({ printed_rnt: null }) } },
+        { provide: AuthFacade, useValue: { getCurrentUser: () => null } },
+      ],
+    });
+    service = TestBed.inject(SplitAccountTicketService);
+  });
+
+  it('cuenta pagada imprime una vez; repetida no imprime de nuevo', async () => {
+    await service.afterCharge(41, account());
+    await service.afterCharge(41, account());
+    expect(printer.canAutoPrint).toHaveBeenCalledWith('pos_sale_ticket');
+    expect(printer.print).toHaveBeenCalledTimes(1);
+  });
+
+  it('con saldo pendiente, o con los pagos previos a la división, no imprime', async () => {
+    await service.afterCharge(41, account({ payment_state: 'partial', remaining_balance: '1000.00' }));
+    await service.afterCharge(41, account({ role: 'paid_original' }));
+    expect(printer.print).not.toHaveBeenCalled();
+  });
+
+  it('con la impresión automática apagada no imprime', async () => {
+    printer.canAutoPrint.and.resolveTo(false);
+    await service.afterCharge(41, account());
+    expect(printer.print).not.toHaveBeenCalled();
+  });
+
+  it('si la impresión falla no lanza y ofrece reimprimir', async () => {
+    printer.print.and.rejectWith(new Error('sin impresora'));
+    await expectAsync(service.afterCharge(41, account())).toBeResolved();
+    expect(saleTicket.offer).toHaveBeenCalledTimes(1);
+
+    printer.print.and.resolveTo(undefined as never);
+    await saleTicket.offer.calls.mostRecent().args[2]();
+    expect(printer.print).toHaveBeenCalledTimes(2);
+  });
+
+  it('un pago confirmado fuera del panel imprime la cuenta que lo contiene', async () => {
+    tables.getFinancialSplit.and.returnValue(of({ accounts: [account()] } as never));
+    await service.afterPayment(41);
+    expect(tables.getFinancialSplit).not.toHaveBeenCalled();
+    await service.afterPayment(41, 11);
+    expect(printer.print).toHaveBeenCalledTimes(1);
+  });
+});
