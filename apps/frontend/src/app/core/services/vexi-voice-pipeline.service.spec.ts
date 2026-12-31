@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { HttpClientTestingModule } from '@angular/common/http/testing';
+import { HttpClientTestingModule, HttpTestingController } from '@angular/common/http/testing';
 import { BrowserSpeechService } from './browser-speech.service';
 import { SpokenQueueService } from './spoken-queue.service';
 import { VexiVoicePipelineService, speakableEnd } from './vexi-voice-pipeline.service';
@@ -275,5 +275,158 @@ describe('VexiVoicePipelineService playback ordering and continuity', () => {
     service.finishTurn('turn-3');
     expect(service.state()).toBe('idle');
     expect(service.activeTurnId()).toBeNull();
+  });
+});
+
+/** QUI-1539 · Cuándo graba de verdad y por qué no salió un mensaje. */
+describe('VexiVoicePipelineService · grabar un mensaje', () => {
+  class FakeRecorder extends EventTarget {
+    static last: FakeRecorder;
+    static isTypeSupported = () => true;
+    state = 'inactive';
+    ondataavailable: ((event: { data: Blob }) => void) | null = null;
+    constructor() {
+      super();
+      FakeRecorder.last = this;
+    }
+    start(): void {
+      this.state = 'recording';
+    }
+    stop(): void {
+      this.state = 'inactive';
+      this.ondataavailable?.({ data: new Blob([new Uint8Array(4000)]) });
+      this.dispatchEvent(new Event('stop'));
+    }
+  }
+  const context = { conversation_id: 7, agent_key: 'vex' as const };
+  const original = globalThis.MediaRecorder;
+  let service: VexiVoicePipelineService;
+  let http: HttpTestingController;
+  let track: EventTarget & { stop: jasmine.Spy };
+  let getUserMedia: jasmine.Spy;
+  let now: number;
+
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  };
+  const begin = async () => {
+    const started = service.startRecording(context);
+    await settle();
+    FakeRecorder.last.dispatchEvent(new Event('start'));
+    return started;
+  };
+  const release = async () => {
+    now += 2000;
+    const text = service.stopRecording();
+    await settle();
+    return { text };
+  };
+  const transcription = () =>
+    http.expectOne((req) => req.url.endsWith('/confirmations/transcribe'));
+
+  beforeEach(() => {
+    (globalThis as any).MediaRecorder = FakeRecorder;
+    now = 1_000_000;
+    spyOn(Date, 'now').and.callFake(() => now);
+    track = Object.assign(new EventTarget(), { stop: jasmine.createSpy('stop') });
+    getUserMedia = spyOn(navigator.mediaDevices, 'getUserMedia').and.callFake(() =>
+      Promise.resolve({ getTracks: () => [track], getAudioTracks: () => [track] } as unknown as MediaStream),
+    );
+    spyOn(navigator.permissions, 'query').and.resolveTo({ state: 'granted' } as PermissionStatus);
+    TestBed.configureTestingModule({
+      imports: [HttpClientTestingModule],
+      providers: [
+        VexiVoicePipelineService,
+        { provide: VexiVoiceSafetyService, useValue: { invalidate: () => undefined } },
+      ],
+    });
+    service = TestBed.inject(VexiVoicePipelineService);
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => {
+    service.cancelTurn();
+    (globalThis as any).MediaRecorder = original;
+  });
+
+  it('dice que graba solo cuando la grabadora empezó; con el permiso ya dado sirve el primer toque', async () => {
+    const started = service.startRecording(context);
+    expect(service.state()).toBe('preparing');
+    await settle();
+    expect(service.state()).toBe('preparing');
+    FakeRecorder.last.dispatchEvent(new Event('start'));
+    expect(await started).toBeTrue();
+    expect(service.state()).toBe('recording');
+  });
+
+  it('sin permiso previo gasta el toque en la pregunta y lo dice', async () => {
+    (navigator.permissions.query as jasmine.Spy).and.resolveTo({ state: 'prompt' });
+    expect(await service.startRecording(context)).toBeFalse();
+    expect(service.issue()).toBe('permission_ready');
+    expect(track.stop).toHaveBeenCalled();
+  });
+
+  it('permiso negado y sin micrófono son motivos distintos', async () => {
+    getUserMedia.and.rejectWith(new DOMException('', 'NotAllowedError'));
+    expect(await service.startRecording(context)).toBeFalse();
+    expect(service.issue()).toBe('permission_denied');
+    getUserMedia.and.rejectWith(new DOMException('', 'NotFoundError'));
+    await service.startRecording(context);
+    expect(service.issue()).toBe('no_microphone');
+  });
+
+  it('entrega el texto y deja el micrófono libre aunque nadie lea la respuesta', async () => {
+    await begin();
+    const { text } = await release();
+    expect(service.state()).toBe('transcribing');
+    transcription().flush({ data: { text: ' Hola ' } });
+    expect(await text).toBe('Hola');
+    expect(service.state()).toBe('idle');
+  });
+
+  it('distingue muy corto, sin voz, sin conexión y muy largo', async () => {
+    await begin();
+    expect(await service.stopRecording()).toBeNull();
+    expect(service.issue()).toBe('too_short');
+
+    await begin();
+    let turn = await release();
+    transcription().flush({ data: { text: '' } });
+    expect(await turn.text).toBeNull();
+    expect(service.issue()).toBe('no_speech');
+
+    await begin();
+    turn = await release();
+    transcription().error(new ProgressEvent('error'));
+    await turn.text;
+    expect(service.issue()).toBe('offline');
+
+    await begin();
+    turn = await release();
+    transcription().flush({ message: 'File too large' }, { status: 413, statusText: 'x' });
+    await turn.text;
+    expect(service.issue()).toBe('too_long');
+  });
+
+  it('cancelar mientras abre apaga el micrófono; mientras pasa a texto, descarta el texto', async () => {
+    const started = service.startRecording(context);
+    service.cancelTurn();
+    expect(await started).toBeFalse();
+    expect(service.state()).toBe('idle');
+    expect(service.recording()).toBeFalse();
+
+    await begin();
+    const { text } = await release();
+    service.cancelTurn();
+    expect(service.state()).toBe('idle');
+    transcription().flush({ data: { text: 'Tarde' } });
+    expect(await text).toBeNull();
+  });
+
+  it('avisa si el micrófono se desconecta mientras graba', async () => {
+    await begin();
+    track.dispatchEvent(new Event('ended'));
+    expect(service.state()).toBe('idle');
+    expect(service.issue()).toBe('mic_lost');
   });
 });

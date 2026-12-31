@@ -6,6 +6,7 @@ import { AiUsageStatusService } from '../../../../../../core/services/ai-usage-s
 import type { AiPoolStatusView } from '../../../../../../core/services/subscription-access.service';
 import { aiPool, aiWindow } from '../../../../../../shared/components/ai-usage/ai-usage.fixtures';
 import { VexiVoicePipelineService } from '../../../../../../core/services/vexi-voice-pipeline.service';
+import { VoiceCueService } from '../../../../../../core/services/voice-cue.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { VexConversation, VexMessage } from '../../models/vex.models';
 import { VexApiService } from '../../services/vex-api.service';
@@ -48,7 +49,8 @@ describe('VexComposerComponent status line', () => {
     recording: signal(false),
     state: signal('idle'),
     errorMessage: signal<string | null>(null),
-    cancelRecording: () => undefined,
+    issue: signal<string | null>(null),
+    cancelTurn: () => undefined,
   };
   let fixture: ComponentFixture<VexComposerComponent>;
 
@@ -84,6 +86,7 @@ describe('VexComposerComponent status line', () => {
         { provide: VexPresenceStore, useValue: presence },
         { provide: VexiVoicePipelineService, useValue: pipeline },
         { provide: VexiRealtimeService, useValue: { voiceConsentEnabled: () => Promise.resolve(false) } },
+        { provide: VoiceCueService, useValue: { unlock: () => undefined, play: () => undefined } },
         { provide: VexApiService, useValue: {} },
         { provide: ToastService, useValue: {} },
         {
@@ -187,5 +190,236 @@ describe('VexComposerComponent status line', () => {
     expect(sendBtn).not.toBeNull();
     sendBtn!.click();
     expect(store.sendMessage).toHaveBeenCalledWith('Agrégale doble queso', []);
+  });
+});
+
+/** QUI-1539 · Hablarle a Vex: cada momento se ve y ningún intento queda en silencio. */
+describe('VexComposerComponent · mensaje de voz', () => {
+  const conversation = signal<VexConversation | null>(null);
+  const active_id = signal<string | null>('7');
+  const store = {
+    active_conversation: conversation,
+    active_id,
+    activeNumericId: () => Number(active_id()),
+    context_percent: signal<number | null>(null),
+    context_warning: signal(false),
+    active_context_budget: signal(null),
+    voice_mode: signal(false),
+    voice_in_use: signal(''),
+    is_agent_typing: signal(false),
+    is_resuming: signal(false),
+    stream_progress: signal(''),
+    spoken_message_id: signal<string | null>(null),
+    ensureVoiceConversation: () => Promise.resolve(7 as number | null),
+    sendMessage: jasmine.createSpy('sendMessage'),
+    stopStream: () => undefined,
+  };
+  let state: ReturnType<typeof signal<string>>;
+  let issue: ReturnType<typeof signal<string | null>>;
+  let error: ReturnType<typeof signal<string | null>>;
+  let start: (ok: boolean) => void;
+  let finish: (text: string | null) => void;
+  let pipeline: Record<string, unknown> & { cancelTurn: jasmine.Spy };
+  let cues: { unlock: jasmine.Spy; play: jasmine.Spy };
+  let fixture: ComponentFixture<VexComposerComponent>;
+  let el: HTMLElement;
+
+  const settle = async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    fixture.detectChanges();
+    await fixture.whenStable();
+  };
+  const stage = () => el.querySelector('[data-testid="vex-voice-stage"]');
+  const label = () => el.querySelector('[data-testid="vex-voice-stage-label"]')?.textContent?.trim();
+  const notice = () => el.querySelector('[data-testid="vex-composer-notice"]')?.textContent?.trim() ?? '';
+  const point = (x = 0): PointerEvent =>
+    ({ preventDefault: () => undefined, clientX: x, clientY: 0, pointerId: 1, currentTarget: {} }) as unknown as PointerEvent;
+  const press = async () => {
+    fixture.componentInstance.voiceDown(point());
+    await settle();
+  };
+  const record = async () => {
+    await press();
+    state.set('recording');
+    start(true);
+    await settle();
+  };
+  const release = async () => {
+    fixture.componentInstance.voiceUp(point());
+    await settle();
+  };
+
+  beforeEach(async () => {
+    state = signal('idle');
+    issue = signal<string | null>(null);
+    error = signal<string | null>(null);
+    active_id.set('7');
+    store.is_agent_typing.set(false);
+    store.voice_mode.set(false);
+    store.sendMessage.calls.reset();
+    store.sendMessage.and.callFake(() => store.is_agent_typing.set(true));
+    cues = { unlock: jasmine.createSpy('unlock'), play: jasmine.createSpy('play') };
+    pipeline = {
+      state,
+      issue,
+      errorMessage: error,
+      micLevel: signal<number | null>(0.5),
+      recording: () => state() === 'recording',
+      speaking: () => state() === 'speaking',
+      primeAudio: () => undefined,
+      interrupt: () => undefined,
+      startRecording: () => {
+        state.set('preparing');
+        return new Promise<boolean>((resolve) => (start = resolve));
+      },
+      stopRecording: () => {
+        state.set('transcribing');
+        return new Promise<string | null>((resolve) => (finish = resolve));
+      },
+      cancelTurn: jasmine.createSpy('cancelTurn').and.callFake(() => state.set('idle')),
+    };
+    TestBed.configureTestingModule({
+      imports: [VexComposerComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        VexPresenceStore,
+        { provide: VexChatStore, useValue: store },
+        { provide: VexiVoicePipelineService, useValue: pipeline },
+        { provide: VoiceCueService, useValue: cues },
+        { provide: VexiRealtimeService, useValue: { voiceConsentEnabled: () => Promise.resolve(true) } },
+        { provide: VexApiService, useValue: {} },
+        { provide: ToastService, useValue: {} },
+        {
+          provide: AiUsageStatusService,
+          useValue: { pool: signal(null), ensure: () => Promise.resolve(), refresh: () => Promise.resolve() },
+        },
+      ],
+    });
+    fixture = TestBed.createComponent(VexComposerComponent);
+    el = fixture.nativeElement as HTMLElement;
+    await settle();
+  });
+
+  it('va de preparar a escuchar, pasar a texto, recibido y pensando, cada uno distinto', async () => {
+    expect(stage()).toBeNull();
+    await press();
+    expect(label()).toBe('Preparando micrófono');
+    expect(cues.play).not.toHaveBeenCalled();
+    expect(el.querySelector('textarea')!.classList).toContain('hidden');
+
+    state.set('recording');
+    start(true);
+    await settle();
+    expect(label()).toBe('Te escucho, habla');
+    expect(cues.play.calls.allArgs()).toEqual([['start']]);
+    expect(el.querySelectorAll('[data-testid="vex-voice-stage-wave"] i').length).toBeGreaterThan(7);
+    // El lector de pantalla lo oye en la línea de estado, que nunca se quita.
+    expect(el.querySelector('vendix-vex-presence [role="status"]')!.textContent).toContain('Te escucho, habla');
+
+    await release();
+    expect(label()).toBe('Pasando a texto');
+    expect(cues.play.calls.mostRecent().args).toEqual(['end']);
+
+    finish('¿Cuánto vendí hoy?');
+    await settle();
+    expect(store.sendMessage).toHaveBeenCalledOnceWith('¿Cuánto vendí hoy?');
+    state.set('idle');
+    await settle();
+    expect(label()).toBe('Mensaje recibido');
+    expect(el.querySelector('textarea')!.classList).not.toContain('hidden');
+
+    await new Promise((resolve) => setTimeout(resolve, 1300));
+    await settle();
+    expect(label()).toBe('Pensando');
+    expect(notice()).toBe('');
+  });
+
+  it('al soltar antes de que grabe lo dice y no envía nada', async () => {
+    await press();
+    (fixture.componentInstance as unknown as { voiceDownAt: number }).voiceDownAt = 0;
+    await release();
+    expect(notice()).toContain('antes de que el micrófono estuviera listo');
+    expect(stage()).toBeNull();
+    // El micrófono que abre tarde ya no cuenta.
+    start(true);
+    await settle();
+    expect(cues.play).not.toHaveBeenCalled();
+  });
+
+  for (const [kind, text] of [
+    ['permission_ready', 'Mantenlo presionado otra vez'],
+    ['permission_denied', 'Actívalo en los permisos'],
+    ['no_microphone', 'No encontré un micrófono'],
+  ]) {
+    it(`si no puede grabar (${kind}) explica qué hacer`, async () => {
+      await press();
+      issue.set(kind);
+      start(false);
+      await settle();
+      expect(notice()).toContain(text);
+      expect(stage()).toBeNull();
+    });
+  }
+
+  for (const [kind, text] of [
+    ['too_short', 'muy corto'],
+    ['no_speech', 'No oí nada'],
+    ['transcription', 'Se acabó la IA de este plan'],
+  ]) {
+    it(`si no queda texto (${kind}) lo dice`, async () => {
+      await record();
+      await release();
+      issue.set(kind);
+      if (kind === 'transcription') error.set('Se acabó la IA de este plan');
+      finish(null);
+      await settle();
+      expect(notice()).toContain(text);
+      expect(store.sendMessage).not.toHaveBeenCalled();
+    });
+  }
+
+  it('deslizar y soltar cancela sin enviar', async () => {
+    await record();
+    fixture.componentInstance.voiceMove(point(200));
+    await settle();
+    expect(el.querySelector('[data-testid="vex-voice-stage-hint"]')!.textContent).toContain('Suelta para cancelar');
+    await release();
+    expect(pipeline.cancelTurn).toHaveBeenCalled();
+    expect(notice()).toContain('No se envió nada');
+  });
+
+  it('«Cancelar» y Esc sirven mientras pasa a texto: el texto que llega tarde no se envía', async () => {
+    await record();
+    await release();
+    expect(el.querySelector('[data-testid="vex-composer-voice-cancel"]')).not.toBeNull();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    finish('Bórralo todo');
+    await settle();
+    expect(store.sendMessage).not.toHaveBeenCalled();
+    expect(notice()).toContain('No se envió nada');
+  });
+
+  it('si cambió de chat, lo que dijo queda escrito y no se pierde', async () => {
+    await record();
+    await release();
+    active_id.set('8');
+    finish('Crea el producto');
+    await settle();
+    await settle();
+    expect(store.sendMessage).not.toHaveBeenCalled();
+    expect(el.querySelector('textarea')!.value).toBe('Crea el producto');
+    expect(notice()).toContain('Te lo dejé escrito');
+  });
+
+  it('en modo voz se ve igual cuando Vex responde a un mensaje escrito', async () => {
+    store.is_agent_typing.set(true);
+    await settle();
+    expect(stage()).toBeNull();
+    store.voice_mode.set(true);
+    await settle();
+    expect(label()).toBe('Pensando');
+    state.set('speaking');
+    await settle();
+    expect(label()).toBe('Hablando');
   });
 });

@@ -80,6 +80,7 @@
 **/core/services/vexi-ui-command.service.spec.ts
 **/core/services/vexi-voice-consent.service.spec.ts
 **/core/services/vexi-voice-pipeline.service.spec.ts
+**/core/services/voice-cue.service.spec.ts
 **/core/services/voice-move-notice.service.spec.ts
 **/core/services/voice-usage.service.spec.ts
 **/core/store/auth/auth.effects.ai-connect.spec.ts
@@ -982,6 +983,7 @@
 **/store/vex/components/vex-log-sidebar/vex-log-sidebar.component.spec.ts
 **/store/vex/components/vex-markdown/vex-code-highlight.util.spec.ts
 **/store/vex/components/vex-payment-check-card/vex-payment-check-card.component.spec.ts
+**/store/vex/components/vex-presence/vex-presence.component.spec.ts
 **/store/vex/components/vex-usage-bar/vex-usage-bar.component.spec.ts
 **/store/vex/components/vex-user-menu/vex-user-menu.component.spec.ts
 **/store/vex/state/vex-chat.store.spec.ts

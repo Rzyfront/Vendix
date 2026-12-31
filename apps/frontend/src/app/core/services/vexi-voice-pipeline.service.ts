@@ -19,15 +19,37 @@ import { environment } from '../../../environments/environment';
  *
  * `permission` exists because the browser's mic dialog eats the gesture that
  * opened it: the first hold can never be a real recording, and the UI has to say
- * so instead of appearing broken.
+ * so instead of appearing broken. `preparing`: the microphone is opening and
+ * nothing said now is recorded yet.
  */
 export type VexiPipelineState =
   | 'idle'
+  | 'preparing'
   | 'permission'
   | 'recording'
   | 'transcribing'
   | 'speaking'
   | 'error';
+
+/**
+ * Why the last attempt to speak did not become a message. Each surface says it
+ * in its own words; `errorMessage` keeps the short text for the others.
+ */
+export type VexiVoiceIssue =
+  /** The browser just granted the microphone; the hold was spent on its dialog. */
+  | 'permission_ready'
+  | 'permission_denied'
+  | 'no_microphone'
+  | 'mic_busy'
+  | 'unsupported'
+  | 'mic_failed'
+  /** Unplugged, or taken by a call, while recording. */
+  | 'mic_lost'
+  | 'too_short'
+  | 'no_speech'
+  | 'too_long'
+  | 'offline'
+  | 'transcription';
 
 /** A synthesized piece of the answer, as the stream delivers it. */
 export interface VexiAudioFrame {
@@ -54,6 +76,9 @@ export interface VexiVoiceMarks {
  * without a round trip — a mis-tap must not cost an STT call.
  */
 const MIN_TALK_MS = 350;
+
+/** A browser that never announces the start of the recording must not block it. */
+const RECORDER_START_TIMEOUT_MS = 1500;
 
 /** Smallest recording worth transcribing. A container header alone exceeds none. */
 const MIN_BLOB_BYTES = 1500;
@@ -123,6 +148,28 @@ export function micLevelFromSamples(samples: ArrayLike<number>): number {
   return Math.min(1, Math.max(0, rms * 4));
 }
 
+/** What `getUserMedia` / `MediaRecorder` failed on. */
+export function micIssueFrom(error: unknown): VexiVoiceIssue {
+  switch ((error as { name?: string } | null)?.name) {
+    case 'NotAllowedError':
+    case 'SecurityError':
+      return 'permission_denied';
+    case 'NotFoundError':
+      return 'no_microphone';
+    case 'NotReadableError':
+      return 'mic_busy';
+    default:
+      return 'mic_failed';
+  }
+}
+
+function transcriptionIssueFrom(error: unknown): VexiVoiceIssue {
+  const status = (error as { status?: number } | null)?.status;
+  if (status === 0) return 'offline';
+  if (status === 413) return 'too_long';
+  return 'transcription';
+}
+
 interface DeviceTurn {
   id: string;
   prefs: Pick<VoiceReadoutPrefs, 'voiceURI' | 'rate' | 'volume'>;
@@ -164,6 +211,8 @@ export class VexiVoicePipelineService {
 
   readonly state = signal<VexiPipelineState>('idle');
   readonly errorMessage = signal<string | null>(null);
+  /** Why the last attempt did not become a message; `null` once a new one starts. */
+  readonly issue = signal<VexiVoiceIssue | null>(null);
 
   /**
    * True once the mic prompt has been answered. The first hold is spent on the
@@ -199,6 +248,10 @@ export class VexiVoicePipelineService {
   // --- capture -------------------------------------------------------------
 
   private recorder: MediaRecorder | null = null;
+  /** Changes with every attempt and with `cancelTurn`: a late microphone is closed. */
+  private attempt = 0;
+  /** Changes only with `cancelTurn`: a late text is dropped. */
+  private cancels = 0;
   private captureContext: { conversation_id: number; agent_key: 'vex' } | null =
     null;
   private micStream: MediaStream | null = null;
@@ -307,18 +360,33 @@ export class VexiVoicePipelineService {
   }): Promise<boolean> {
     this.safety.invalidate();
     if (this.recorder) return true;
+    const attempt = ++this.attempt;
     this.captureContext = context ?? null;
 
     this.errorMessage.set(null);
+    this.issue.set(null);
     // Barge-in: whatever Vexi was saying stops the moment the person starts
     // talking, and the audio still arriving for that turn is dropped.
     this.interrupt();
 
+    this.state.set('preparing');
+    if (
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      this.failStart('unsupported');
+      return false;
+    }
+
     try {
+      // Granted on an earlier visit: there is no dialog, so this hold records.
+      if (!this.permissionResolved() && (await this.permissionGranted()))
+        this.permissionResolved.set(true);
+      if (attempt !== this.attempt) return false;
       const needsPrompt = !this.permissionResolved();
       if (needsPrompt) this.state.set('permission');
 
-      this.micStream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           // Mono and processed: the transcriber wants intelligible speech, not
           // fidelity, and every byte saved is upload time on the critical path.
@@ -329,25 +397,50 @@ export class VexiVoicePipelineService {
         },
       });
       this.permissionResolved.set(true);
+      // Cancelled, or another attempt began, while the microphone was opening.
+      if (attempt !== this.attempt) {
+        stream.getTracks().forEach((track) => track.stop());
+        return false;
+      }
+      this.micStream = stream;
 
       if (needsPrompt) {
         // The dialog tore the hold apart — the pointer is long gone. Release the
         // mic and let the person start a real turn.
         this.releaseMic();
         this.state.set('idle');
+        this.issue.set('permission_ready');
         return false;
       }
 
-      this.beginCapture();
-      return true;
+      await this.beginCapture();
+      return attempt === this.attempt;
     } catch (error) {
-      this.releaseMic();
-      this.state.set('error');
-      this.errorMessage.set(
-        (error as Error)?.name === 'NotAllowedError'
-          ? 'No tengo permiso para usar el micrófono.'
-          : 'No pude abrir el micrófono.',
-      );
+      if (attempt === this.attempt) this.failStart(micIssueFrom(error));
+      return false;
+    }
+  }
+
+  private failStart(issue: VexiVoiceIssue): void {
+    this.releaseMic();
+    this.recorder = null;
+    this.state.set('error');
+    this.issue.set(issue);
+    this.errorMessage.set(
+      issue === 'permission_denied'
+        ? 'No tengo permiso para usar el micrófono.'
+        : 'No pude abrir el micrófono.',
+    );
+  }
+
+  /** False also where the browser cannot tell: then the first hold asks. */
+  private async permissionGranted(): Promise<boolean> {
+    try {
+      const status = await navigator.permissions.query({
+        name: 'microphone' as PermissionName,
+      });
+      return status.state === 'granted';
+    } catch {
       return false;
     }
   }
@@ -363,6 +456,7 @@ export class VexiVoicePipelineService {
   async stopRecording(): Promise<string | null> {
     if (!this.recorder) return null;
 
+    const cancels = this.cancels;
     this.releasedAt = Date.now();
     const heldMs = this.releasedAt - this.recordingStartedAt;
     const turnId = this.turnId!;
@@ -371,6 +465,7 @@ export class VexiVoicePipelineService {
     this.closing = true;
     if (this.recorder.state !== 'inactive') this.recorder.stop();
     await this.stopped;
+    if (cancels !== this.cancels) return null;
     this.releaseMic();
 
     const tail = this.tailParts.length
@@ -383,6 +478,7 @@ export class VexiVoicePipelineService {
 
     if (heldMs < MIN_TALK_MS || totalBytes < MIN_BLOB_BYTES) {
       this.state.set('idle');
+      this.issue.set('too_short');
       return null;
     }
 
@@ -396,6 +492,7 @@ export class VexiVoicePipelineService {
       this.uploads = [];
 
       const text = await this.transcribe(turnId, tail, format);
+      if (cancels !== this.cancels) return null;
       this.mark({ releaseToTextMs: Date.now() - this.releasedAt });
       this.transcript.set(text || null);
 
@@ -403,12 +500,18 @@ export class VexiVoicePipelineService {
         // A hold that caught no speech. Not an error — the person changed their
         // mind, and a failure toast for that is noise.
         this.state.set('idle');
+        this.issue.set('no_speech');
         return null;
       }
 
+      // Without this the microphone stayed blocked after dictating whenever the
+      // answer was not read aloud: nothing else leaves `transcribing`.
+      if (this.state() === 'transcribing') this.state.set('idle');
       return text;
     } catch (error) {
+      if (cancels !== this.cancels) return null;
       this.state.set('error');
+      this.issue.set(transcriptionIssueFrom(error));
       this.errorMessage.set(
         (error as any)?.error?.message ||
           'No pude entender el audio. Prueba de nuevo.',
@@ -428,6 +531,18 @@ export class VexiVoicePipelineService {
     this.tailParts = [];
     this.uploads = [];
     this.state.set('idle');
+  }
+
+  /**
+   * The person gave up before the message was sent: drops the microphone that
+   * is still opening, the recording, or the text on its way.
+   */
+  cancelTurn(): void {
+    this.attempt++;
+    this.cancels++;
+    this.cancelRecording();
+    if (['preparing', 'permission', 'transcribing'].includes(this.state()))
+      this.state.set('idle');
   }
 
   // --- playback ------------------------------------------------------------
@@ -645,12 +760,15 @@ export class VexiVoicePipelineService {
       const samples = new Uint8Array(analyser.fftSize);
       this.levelContext = context;
       let last = 0;
+      void context.resume().catch(() => undefined);
       const tick = (now: number): void => {
         if (this.levelContext !== context) return;
         this.levelFrame = requestAnimationFrame(tick);
         // ~15 readings per second are enough for a wave and cheap to render.
         if (now - last < 66) return;
         last = now;
+        // Suspended, it reads pure silence: say «unknown», not «quiet».
+        if (context.state !== 'running') return;
         analyser.getByteTimeDomainData(samples);
         this.micLevel.set(micLevelFromSamples(samples));
       };
@@ -669,7 +787,8 @@ export class VexiVoicePipelineService {
     this.micLevel.set(null);
   }
 
-  private beginCapture(): void {
+  /** Resolves when the recorder is really capturing, never before. */
+  private async beginCapture(): Promise<void> {
     this.startLevelMeter();
     this.turnId = this.newTurnId();
     this.mimeType = this.pickMimeType();
@@ -708,8 +827,28 @@ export class VexiVoicePipelineService {
       this.uploads.push(this.uploadChunk(this.turnId!, event.data));
     };
 
+    const started = new Promise<void>((resolve) => {
+      const timeout = setTimeout(resolve, RECORDER_START_TIMEOUT_MS);
+      recorder.addEventListener(
+        'start',
+        () => {
+          clearTimeout(timeout);
+          resolve();
+        },
+        { once: true },
+      );
+    });
     recorder.start(CHUNK_INTERVAL_MS);
     this.recorder = recorder;
+    this.micStream!.getAudioTracks()[0]?.addEventListener('ended', () => {
+      if (this.recorder !== recorder || this.closing || !this.captureContext) return;
+      this.cancelRecording();
+      this.issue.set('mic_lost');
+    });
+    await started;
+    // Released or cancelled before it got to record.
+    if (this.recorder !== recorder || this.closing) return;
+    this.recordingStartedAt = Date.now();
     this.state.set('recording');
   }
 
