@@ -19,7 +19,7 @@ import {
  */
 const DEVICE_VOICE_SINCE = Date.parse('2026-12-30T00:00:00-05:00');
 
-type SavedPrefs = Partial<Record<keyof VoiceReadoutPrefs | 'moved', unknown>>;
+type SavedPrefs = Partial<Record<keyof VoiceReadoutPrefs | 'moved' | 'cues', unknown>>;
 
 /**
  * QUI-1298 / QUI-1466 — preferencia de voz de lectura para Vex, Vexi en el
@@ -48,6 +48,7 @@ export class PanelVoicePreferencesService {
   private readonly _voiceURI = signal<string | null>(null);
   private readonly _rate = signal<number>(DEFAULT_DEVICE_VOICE_RATE);
   private readonly _volume = signal<number>(DEFAULT_VOICE_VOLUME);
+  private readonly _cues = signal(true);
   private readonly _fallbackNotice = signal<string | null>(null);
   private readonly _moved = signal(false);
 
@@ -58,6 +59,8 @@ export class PanelVoicePreferencesService {
   readonly rate = this._rate.asReadonly();
   /** 0-100. */
   readonly volume = this._volume.asReadonly();
+  /** Sonido y vibración al empezar y al terminar de hablarle a Vex (QUI-1539). */
+  readonly cues = this._cues.asReadonly();
   /** Voz que sonó o está sonando actualmente (útil en modo automático). */
   readonly activeSource = computed<ActiveVoiceSource>(() =>
     this.mode() === 'device' || this._fallbackNotice() !== null ? 'device' : 'vendix',
@@ -131,6 +134,11 @@ export class PanelVoicePreferencesService {
     this.persist();
   }
 
+  setCues(enabled: boolean): void {
+    this._cues.set(enabled);
+    this.persist();
+  }
+
   /**
    * Registra que en modo automático se pasó a la voz del dispositivo.
    * Devuelve `false` si ese mismo aviso ya se dio desde el último cambio de
@@ -162,6 +170,7 @@ export class PanelVoicePreferencesService {
     this._voiceURI.set(null);
     this._rate.set(DEFAULT_DEVICE_VOICE_RATE);
     this._volume.set(DEFAULT_VOICE_VOLUME);
+    this._cues.set(true);
     this._fallbackNotice.set(null);
     this._moved.set(false);
 
@@ -177,6 +186,7 @@ export class PanelVoicePreferencesService {
       saved ? saved.moved === true : this._ownMode() === null && (legacy !== null || this.isEarlierUser()),
     );
     if (!prefs) return;
+    this._cues.set(prefs.cues !== false);
     if (typeof prefs.voiceURI === 'string' && prefs.voiceURI.trim()) {
       this._voiceURI.set(prefs.voiceURI.trim());
     }
@@ -208,7 +218,7 @@ export class PanelVoicePreferencesService {
     try {
       localStorage.setItem(
         `${PanelVoicePreferencesService.STORAGE_PREFIX}:${key}`,
-        JSON.stringify({ ...this.snapshot(), mode: this._ownMode(), moved: this._moved() }),
+        JSON.stringify({ ...this.snapshot(), mode: this._ownMode(), moved: this._moved(), cues: this._cues() }),
       );
     } catch {
       // Storage lleno o bloqueado: la preferencia sigue vigente en esta sesión.

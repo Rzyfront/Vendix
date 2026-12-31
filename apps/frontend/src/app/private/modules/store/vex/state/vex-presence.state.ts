@@ -1,4 +1,5 @@
 import type { VexMessage } from '../models/vex.models';
+import { VEX_COPY } from '../vex-copy';
 
 /**
  * Presence of Vex: what it is doing right now, from the person's point of
@@ -7,16 +8,23 @@ import type { VexMessage } from '../models/vex.models';
  */
 export type VexPresenceState =
   | 'listening_text'
+  | 'preparing_mic'
   | 'listening_voice'
+  | 'transcribing'
+  | 'received'
   | 'thinking'
   | 'speaking'
   | 'silent';
 
 export interface VexPresenceInputs {
+  /** The microphone is opening: what is said now is NOT recorded yet. */
+  preparing: boolean;
   /** Dictation is capturing the microphone (`pipeline.recording()`). */
   recording: boolean;
   /** The dictated audio is being turned into text (`pipeline.state() === 'transcribing'`). */
   transcribing: boolean;
+  /** What was said is already text and was just sent (`VEX_RECEIVED_MS`). */
+  received: boolean;
   /** Vex is reading an answer aloud (`pipeline.speaking()`). */
   voice_speaking: boolean;
   /** A turn is in flight (`store.is_agent_typing()`). */
@@ -32,21 +40,55 @@ export interface VexPresenceInputs {
 /** Silence after the last keystroke before "listening" goes back to "silent". */
 export const VEX_TYPING_IDLE_MS = 1200;
 
+/** How long «Mensaje recibido» stays before «Pensando». */
+export const VEX_RECEIVED_MS = 1200;
+
 /**
- * Priority: listening_voice > speaking (voice) > thinking > speaking (writing)
- * > listening_text > silent.
+ * Priority: listening_voice > preparing_mic > transcribing > speaking (voice)
+ * > received > thinking > speaking (writing) > listening_text > silent.
  */
 export function resolveVexPresence(input: VexPresenceInputs): VexPresenceState {
   if (input.recording) return 'listening_voice';
+  if (input.preparing) return 'preparing_mic';
+  if (input.transcribing) return 'transcribing';
   if (input.voice_speaking) return 'speaking';
-  const thinking =
-    input.transcribing ||
-    (input.agent_typing && (!input.streaming_text || input.tool_running));
-  if (thinking) return 'thinking';
+  if (input.received) return 'received';
+  if (input.agent_typing && (!input.streaming_text || input.tool_running))
+    return 'thinking';
   if (input.agent_typing) return 'speaking';
   if (input.typing) return 'listening_text';
   return 'silent';
 }
+
+/** Name of each state, the same in the status line and in the voice indicator. */
+export function vexPresenceLabel(
+  state: VexPresenceState,
+  reading_aloud: boolean,
+): string {
+  const copy = VEX_COPY.presence;
+  if (state === 'speaking')
+    return reading_aloud ? copy.speaking_voice : copy.speaking_writing;
+  return copy[state];
+}
+
+/** The moments of a spoken turn: the only states the voice indicator draws. */
+export type VexVoiceMoment = Exclude<VexPresenceState, 'listening_text' | 'silent'>;
+
+export function toVexVoiceMoment(state: VexPresenceState): VexVoiceMoment | null {
+  return state === 'listening_text' || state === 'silent' ? null : state;
+}
+
+/** Icon per state: with the text and the color, three ways to tell them apart. */
+export const VEX_PRESENCE_ICONS: Record<VexPresenceState, string> = {
+  listening_text: 'message-square',
+  preparing_mic: 'loader-2',
+  listening_voice: 'mic',
+  transcribing: 'file-text',
+  received: 'check',
+  thinking: 'brain',
+  speaking: 'volume-2',
+  silent: 'moon',
+};
 
 /** `mm:ss` of an elapsed number of seconds (never negative). */
 export function formatVexElapsed(total_seconds: number): string {
@@ -74,6 +116,12 @@ export function resolveSpokenMessageId(
 
 /** Relative height of each of the seven bars of the listening wave (center tallest). */
 export const VEX_WAVE_SHAPE = [0.45, 0.7, 0.9, 1, 0.9, 0.7, 0.45] as const;
+
+/** Same wave, wide enough to fill the voice indicator. */
+export const VEX_STAGE_WAVE_SHAPE = [
+  0.3, 0.5, 0.4, 0.7, 0.55, 0.85, 0.65, 1, 0.75, 0.9, 1, 0.9, 0.75, 1, 0.65,
+  0.85, 0.55, 0.7, 0.4, 0.5, 0.3,
+] as const;
 
 /**
  * `scaleY` of one wave bar for a microphone level (0..1): a quiet room leaves

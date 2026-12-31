@@ -8,7 +8,10 @@ export const VEX_COPY = {
   presence: {
     group_label: 'Estado de Vex',
     listening_text: 'Escuchando',
-    listening_voice: 'Escuchando tu voz',
+    preparing_mic: 'Preparando micrófono',
+    listening_voice: 'Te escucho, habla',
+    transcribing: 'Pasando a texto',
+    received: 'Mensaje recibido',
     thinking: 'Pensando',
     speaking_writing: 'Respondiendo',
     speaking_voice: 'Hablando',
@@ -226,6 +229,52 @@ export const VEX_COPY = {
     attach_title: 'Adjuntar (máx. 5 archivos de 10 MB)',
     placeholder: 'Pregúntale a Vex',
     message_label: 'Mensaje para Vex',
+    /** What to do in each moment of a spoken turn. */
+    voice_moment_hint: {
+      preparing_mic: 'Espera un momento, todavía no hables',
+      permission: 'Acepta el permiso del micrófono que pide el navegador',
+      listening_voice: 'Suelta para enviar. Desliza o pulsa Esc para cancelar',
+      cancel_armed: 'Suelta para cancelar, no se enviará nada',
+      transcribing: 'Ya terminé de grabar. Todavía puedes cancelar',
+      received: 'Ya está en el chat',
+      thinking: 'Estoy preparando la respuesta',
+      speaking_voice: 'Escucha la respuesta',
+      speaking_writing: 'La respuesta va apareciendo en el chat',
+    },
+    voice_cancel: 'Cancelar',
+    voice_cancel_aria: 'Cancelar el mensaje de voz sin enviarlo',
+    voice_cancelled: 'Cancelado. No se envió nada.',
+    voice_not_ready:
+      'Soltaste antes de que el micrófono estuviera listo. Mantenlo presionado y habla cuando diga «Te escucho, habla».',
+    voice_interrupted:
+      'El equipo interrumpió la grabación y no se envió nada. Mantén el micrófono y vuelve a intentarlo.',
+    voice_no_chat:
+      'No pude abrir el chat para tu mensaje. Revisa tu conexión y vuelve a intentarlo.',
+    voice_left_written:
+      'No envié lo que dijiste porque cambiaste de chat o Vex está ocupado. Te lo dejé escrito para que lo envíes.',
+    voice_issue: {
+      permission_ready:
+        'Listo, ya puedo usar el micrófono. Mantenlo presionado otra vez y habla.',
+      permission_denied:
+        'No tengo permiso para usar el micrófono. Actívalo en los permisos del navegador para esta página y vuelve a intentarlo.',
+      no_microphone: 'No encontré un micrófono. Conecta uno y vuelve a intentarlo.',
+      mic_busy:
+        'Otra aplicación está usando el micrófono. Ciérrala y vuelve a intentarlo.',
+      unsupported:
+        'Este navegador no permite grabar audio. Actualízalo o usa otro; también puedes escribir.',
+      mic_failed: 'No pude abrir el micrófono. Vuelve a intentarlo.',
+      mic_lost:
+        'Se desconectó el micrófono y no se envió nada. Revísalo y vuelve a intentarlo.',
+      too_short:
+        'El mensaje fue muy corto. Mantén el micrófono mientras hablas y suéltalo al terminar.',
+      no_speech:
+        'No oí nada. Acércate al micrófono, revisa que no esté silenciado y vuelve a intentarlo.',
+      too_long:
+        'El mensaje fue muy largo y no lo pude pasar a texto. Dilo en partes más cortas.',
+      offline:
+        'Sin conexión no pude pasar tu voz a texto. Revisa internet y vuelve a decirlo.',
+      transcription: 'No pude entender el audio. Vuelve a decirlo.',
+    },
     hold_to_dictate: 'Mantén para dictar un mensaje a Vex; no confirma cambios',
     realtime_aria:
       'Iniciar o detener conversación de voz en tiempo real con Vex',
@@ -237,7 +286,6 @@ export const VEX_COPY = {
     disclaimer: 'Vex puede cometer errores. Verifica la información importante.',
     voice_hint:
       'Mantén el micrófono para enviar un mensaje. El dictado no aprueba cambios.',
-    mic_denied: 'Autoriza el micrófono y mantén otra vez para dictar.',
     realtime_denied: 'Autoriza el micrófono y abre de nuevo Voz en vivo.',
     approve_error_title: 'Consulta el estado antes de volver a proponer',
     attached_default: 'Te adjunté archivo(s). Revísalos.',

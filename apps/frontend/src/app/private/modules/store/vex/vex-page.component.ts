@@ -13,11 +13,14 @@ import {
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
+import { FormsModule } from '@angular/forms';
 import { map } from 'rxjs';
 import { ButtonComponent } from '../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../shared/components/icon/icon.component';
 import { ModalComponent } from '../../../../shared/components/modal/modal.component';
 import { PanelVoiceSelectorComponent } from '../../../../shared/components/panel-voice-selector/panel-voice-selector.component';
+import { SettingToggleComponent } from '../../../../shared/components/setting-toggle/setting-toggle.component';
+import { PanelVoicePreferencesService } from '../../../../core/services/panel-voice-preferences.service';
 import { VexChatsSidebarComponent } from './components/vex-chats-sidebar/vex-chats-sidebar.component';
 import { VexLogSidebarComponent } from './components/vex-log-sidebar/vex-log-sidebar.component';
 import { VexComposerComponent } from './components/vex-composer/vex-composer.component';
@@ -57,6 +60,8 @@ function isDesktop(): boolean {
     IconComponent,
     ModalComponent,
     PanelVoiceSelectorComponent,
+    SettingToggleComponent,
+    FormsModule,
     VexChatsSidebarComponent,
     VexLogSidebarComponent,
     VexComposerComponent,
@@ -273,6 +278,12 @@ function isDesktop(): boolean {
         Esta preferencia es tuya y se guarda solo en este equipo.
       </p>
       <app-panel-voice-selector ariaLabel="Modo de voz de lectura en Vex" />
+      <app-setting-toggle
+        label="Sonido y vibración al hablarle a Vex"
+        description="Un aviso corto cuando ya puedes hablar y otro cuando termina de grabar."
+        [ngModel]="voicePrefs.cues()"
+        (ngModelChange)="voicePrefs.setCues($event)"
+      />
       <app-button slot="footer" variant="primary" (clicked)="voice_settings_open.set(false)">
         Listo
       </app-button>
@@ -290,6 +301,7 @@ export class VexPageComponent {
   protected readonly tourConfig = VEX_TOUR_CONFIG;
   /** Selector de voz de lectura de Vex/Vexi en este equipo (QUI-1298). */
   readonly voice_settings_open = signal(false);
+  protected readonly voicePrefs = inject(PanelVoicePreferencesService);
   /** «¿Cómo funciona Vex?» */
   readonly help_open = signal(false);
   /** Guided tour: opens by itself only on the first visit. */
