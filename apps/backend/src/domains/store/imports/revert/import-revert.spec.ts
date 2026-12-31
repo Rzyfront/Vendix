@@ -1421,7 +1421,7 @@ describe('what stays, and who said no (u5-22)', () => {
     expect(importRevertMessageText('imports.revert.stock.entry_without_entity', null)).toContain('Contabilidad');
   });
 
-  it('a preview of a large load is read in pages of 500; the undo keeps its own of 100 (u5-22)', async () => {
+  it('a preview of a large load is read in pages of 500, and so is what the undo asks before it starts (u5-22, u6-12)', async () => {
     const h = loaded(1_200, 2);
     const read = jest.spyOn(h.handler('products'), 'laterActivity');
     const sizes = () => read.mock.calls.map(([items]) => items.length);
@@ -1429,7 +1429,9 @@ describe('what stays, and who said no (u5-22)', () => {
     expect(sizes()).toEqual([500, 500, 200]);
     read.mockClear();
     await h.undo({ scope: 'all' });
-    expect(Math.max(...sizes())).toBe(100);
+    // First the read of everything; what it undoes goes in transactions of a few.
+    expect(sizes().slice(0, 3)).toEqual([500, 500, 200]);
+    expect(Math.max(...sizes().slice(3))).toBeLessThanOrEqual(100);
   });
 
   it('the pages of one preview share what is the same for all of them; another preview and each transaction of the undo read it again (u5-22)', async () => {
