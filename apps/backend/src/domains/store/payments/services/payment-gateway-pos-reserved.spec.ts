@@ -190,6 +190,16 @@ describe('PaymentGatewayService.processReservedPosPayment', () => {
     expect(processor.processPayment).not.toHaveBeenCalled();
   });
 
+  // QUI-1533: the store registered this order from the chat and charges it like a counter sale.
+  it.each([[5, true], [null, false]])('WhatsApp order with author %s: charged at the counter = %s', async (created_by_user_id, charged) => {
+    const { gateway, processor } = make({ orders: { id: 12, store_id: 3,
+      customer_id: 5, currency: 'COP', grand_total: 11900, state: 'pending_payment',
+      payments: [{ id: 77, state: 'pending', amount: 11900 }],
+      channel: 'whatsapp', created_by_user_id, active_financial_split_id: null } });
+    await gateway.processReservedPosPayment(77, 3, { wompi_payment_method: { type: 'NEQUI' } }).catch(() => undefined);
+    expect(processor.processPayment).toHaveBeenCalledTimes(charged ? 1 : 0);
+  });
+
   it('rejects wallet substitution on a resumed reservation', async () => {
     const { gateway } = make({ store_payment_method: { id: 4, state: 'enabled',
       system_payment_method: { type: 'wallet', is_active: true } },

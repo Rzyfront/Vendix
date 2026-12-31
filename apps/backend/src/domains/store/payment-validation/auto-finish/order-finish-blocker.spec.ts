@@ -7,7 +7,7 @@ const line = (over: Record<string, unknown> = {}) => ({
 });
 const facts = (over: Record<string, unknown> = {}): FinishFacts =>
   ({
-    state: 'processing', channel: 'pos', delivery_type: 'direct_delivery', industries: ['retail'], on_credit: false, closing_pending: false,
+    state: 'processing', lane: 'pos', delivery_type: 'direct_delivery', industries: ['retail'], on_credit: false, closing_pending: false,
     settled: true, transfers: [], scheduled: false, on_open_route: false, lines: [line()], ...over,
   }) as unknown as FinishFacts;
 const delivered = line({ delivered_at: new Date() });
@@ -15,8 +15,8 @@ const delivered = line({ delivered_at: new Date() });
 describe('finishBlocker (QUI-1489)', () => {
   it.each([
     ['venta de mostrador pagada', {}, null],
-    ['entregada', { state: 'delivered', channel: 'ecommerce', delivery_type: 'home_delivery' }, null],
-    ['todas las líneas entregadas', { channel: 'ecommerce', delivery_type: 'pickup', lines: [delivered] }, null],
+    ['entregada', { state: 'delivered', lane: 'ecommerce', delivery_type: 'home_delivery' }, null],
+    ['todas las líneas entregadas', { lane: 'ecommerce', delivery_type: 'pickup', lines: [delivered] }, null],
     ['ya finalizada', { state: 'finished' }, 'closed'],
     ['cancelada', { state: 'cancelled' }, 'closed'],
     ['con saldo', { state: 'delivered', settled: false }, 'payment'],
@@ -33,8 +33,8 @@ describe('finishBlocker (QUI-1489)', () => {
     ['crédito saldado a domicilio', { state: 'pending_payment', on_credit: true, delivery_type: 'home_delivery' }, 'dispatch'],
     ['crédito con saldo', { state: 'created', on_credit: true, settled: false }, 'payment'],
     ['ruta abierta', { state: 'delivered', on_open_route: true }, 'dispatch'],
-    ['domicilio sin despachar', { channel: 'ecommerce', delivery_type: 'home_delivery' }, 'dispatch'],
-    ['por recoger', { channel: 'ecommerce', delivery_type: 'pickup' }, 'delivery'],
+    ['domicilio sin despachar', { lane: 'ecommerce', delivery_type: 'home_delivery' }, 'dispatch'],
+    ['por recoger', { lane: 'ecommerce', delivery_type: 'pickup' }, 'delivery'],
     ['una línea sin entregar', { delivery_type: 'pickup', lines: [delivered, line()] }, 'delivery'],
     ['pedido programado', { scheduled: true }, 'delivery'],
     ['producto por producir', { lines: [line({ fulfillment_destination: 'production' })] }, 'delivery'],

@@ -262,6 +262,48 @@ describe('PaymentsService — promoción sobre el precio con IVA (QUI-1404)', ()
     expect(serialized).toHaveBeenCalledWith(tx, [{ product_id: 1 }]);
   });
 
+  /** QUI-1533 — como dueño, quiero que la orden diga por qué canal entró. */
+  it.each([
+    ['en la caja', {}, 'pos'],
+    ['desde un chat de la Bandeja', { chat_origin: { conversation_id: 31 } }, 'whatsapp'],
+  ])('orden nueva %s: queda con su canal', async (_name, origin, channel) => {
+    const svc = service([]);
+    svc.promotionEngine.resolveDiscountCode = jest.fn().mockResolvedValue({ kind: 'none' });
+    jest.spyOn(svc, 'orderHasSerializedItems').mockResolvedValue(false);
+    jest.spyOn(svc, 'generateOrderNumber').mockResolvedValue('ORD-1');
+    jest.spyOn(svc, 'buildPosOrderItem').mockResolvedValue({
+      quantity: 1, final_unit_price: 5000, total_price: 5000, tax_amount_item: 0, order_item_taxes: { create: [] },
+    });
+    jest.spyOn(svc, 'calculatePosCouponDiscount').mockResolvedValue({
+      coupon_id: null, coupon_code: null, discount_amount: 0,
+    });
+    const created: any[] = [];
+    const tx: any = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      orders: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockImplementation(({ data }: any) => {
+          created.push(data);
+          return Promise.reject(new Error('basta con ver lo que se guarda'));
+        }),
+      },
+      stores: { findUnique: jest.fn().mockResolvedValue({ industries: ['retail'] }) },
+      products: { findMany: jest.fn().mockResolvedValue([]) },
+      product_variants: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    await expect(
+      svc.createOrUpdateOrderFromPos(
+        tx,
+        {
+          store_id: 1, currency: 'COP', requires_payment: false, delivery_type: 'direct_delivery', ...origin,
+          items: [{ product_id: 2, product_name: 'Galleta', quantity: 1, unit_price: 5000 }],
+        },
+        { id: 1, roles: ['super_admin'] },
+      ),
+    ).rejects.toThrow('basta con ver lo que se guarda');
+    expect(created[0]).toMatchObject({ channel, created_by_user_id: 1 });
+  });
+
   it('tienda que acumula, dos automáticas: $36.130', async () => {
     const cookiePromo = promotion({
       id: 2,

@@ -25,7 +25,10 @@ describe('WorkflowPeopleActions', () => {
       return { id };
     });
 
-  const prisma = {
+  const prisma: Record<string, any> = {
+    withoutScope: () => prisma,
+    workflow_instance_events: { findFirst: jest.fn().mockResolvedValue(null) },
+    workflow_instances: { findFirst: jest.fn().mockResolvedValue(null) },
     crm_customer_tags: { findMany: jest.fn() },
     // No reschedule request awaiting approval unless a test files one.
     booking_reschedule_requests: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -312,6 +315,12 @@ describe('WorkflowPeopleActions', () => {
         notes: expect.stringContaining('Agendada por el flujo'),
       });
       expect(seen[0]).toMatchObject({ user_id: 9, store_id: 1 });
+    });
+
+    it('QUI-1533: agendada dentro de un chat, la reserva y su orden vienen de WhatsApp', async () => {
+      prisma.workflow_instance_events.findFirst.mockResolvedValueOnce({ payload: { conversation_id: 31 } });
+      await run('vendix.booking.create', { product_id: '8', date: '2026-12-20', start_time: '09:30', end_time: '10:30' });
+      expect(reservations.create.mock.calls[0][0]).toMatchObject({ channel: 'whatsapp' });
     });
 
     it('QUI-1225: una hora mal escrita o una fecha vacía fallan sin llamar al servicio', async () => {
