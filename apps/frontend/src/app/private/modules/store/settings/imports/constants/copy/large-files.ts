@@ -24,6 +24,13 @@ export const IMPORT_LARGE_COPY = {
   done: 'Todos los periodos se cargaron',
   doneWithout: (parts: number): string =>
     parts === 1 ? 'Terminamos. Una parte quedó sin cargar completa.' : `Terminamos. ${parts} partes quedaron sin cargar completas.`,
+  /** Lines that did not load of parts that did. */
+  leftOut: (lines: string, one: boolean): string =>
+    one ? 'Una línea quedó por fuera: abre su parte para ver por qué.' : `${lines} líneas quedaron por fuera: abre su parte para ver por qué.`,
+  /** While it waits: the files of the parts left are not kept for ever. */
+  filesUntil: (when: string): string =>
+    `Los archivos de las partes que faltan se borran ${when}. Si no continúas antes, tendrás que volver a subirlos.`,
+  filesGone: 'Ya venció el plazo de los archivos de las partes que faltan. Si no puedes continuar, vuelve a subirlos: lo ya cargado no se repite.',
   stopped: (part: number, total: number): string => `Nos detuvimos en la parte ${part} de ${total}. Lo ya cargado no se repite.`,
   rows: (done: string, total: string): string => `${done} de ${total} líneas`,
   resume: 'Continuar',
@@ -42,5 +49,6 @@ export const IMPORT_LARGE_COPY = {
     if (from === to) return `${month(from)} ${from.slice(0, 4)}`;
     return `${month(from)} a ${month(to)} ${to.slice(0, 4)}`;
   },
-  status: { done: 'Cargada', running: 'En curso', waiting: 'En espera', stopped: 'Te espera', out: 'No se carga', half: 'Cargada a medias' },
+  status: { done: 'Cargada', running: 'En curso', waiting: 'En espera', stopped: 'Te espera', out: 'No se carga', half: 'Cargada a medias', undone: 'Deshecha', undoneHalf: 'Deshecha en parte' },
+  doneState: (leftOut: string): string => `Cargada, ${leftOut} por fuera`,
 } as const;

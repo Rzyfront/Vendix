@@ -141,6 +141,38 @@ describe('Archivos grandes (u6-12, §18.2)', () => {
     expect(cells(panel().querySelectorAll('[data-part]')[1])).toBe('2. ene. 2024 Te espera');
   });
 
+  it('una parte deshecha que se dejó atrás no suma ni figura como cargada', async () => {
+    const view = split(1, ['completed', 'reverted', 'completed']);
+    await open(importRunViewFixture({ public_id: 'imp_1', status: 'completed', split: { ...view, siblings: view.siblings.map((s) => (s.part === 2 ? { ...s, left_out: true as const } : s)) } }));
+    expect(flat(panel())).toContain('75.000 de 100.000 líneas');
+    expect(flat(panel().querySelector('[data-testid="periods-state"]'))).toBe('Terminamos. Una parte quedó sin cargar completa.');
+    button('Ver los periodos', panel()).click();
+    await render();
+    expect(cells(panel().querySelectorAll('[data-part]')[1])).toBe('2. ene. 2024 Deshecha');
+  });
+
+  it('las líneas que quedaron por fuera no cuentan como cargadas, y dice en qué parte están', async () => {
+    const view = split(1, ['completed', 'completed', 'completed']);
+    view.periods!.parts[1].left_out_rows = 1_500;
+    await open(importRunViewFixture({ public_id: 'imp_1', status: 'completed', split: view }));
+    expect(flat(panel())).toContain('98.500 de 100.000 líneas');
+    expect(flat(panel().querySelector('[data-testid="periods-left-out"]'))).toContain('1.500 líneas quedaron por fuera');
+    expect(panel().querySelector('[role="progressbar"]')!.getAttribute('aria-valuenow')).toBe('100');
+    button('Ver los periodos', panel()).click();
+    await render();
+    expect(cells(panel().querySelectorAll('[data-part]')[1])).toBe('2. ene. 2024 Cargada, 1.500 por fuera');
+  });
+
+  it('detenida, dice hasta cuándo están los archivos de las partes que faltan', async () => {
+    const files = async (hours: number): Promise<string> => {
+      const files_until = new Date(Date.now() + hours * 3_600_000).toISOString();
+      await open(importRunViewFixture({ public_id: `imp_${hours}`, status: 'completed', split: split(1, ['completed', 'failed', 'uploaded'], { stopped_at: 2, files_until }) }));
+      return flat(panel().querySelector('[data-testid="periods-files"]'));
+    };
+    expect(await files(48)).toMatch(/^Los archivos de las partes que faltan se borran el .+ a las? \d\d:\d\d\. Si no continúas antes/);
+    expect(await files(-1)).toContain('Ya venció el plazo');
+  });
+
   it('la parte 1 que falló se vuelve a abrir para revisarla y confirmarla', async () => {
     const view = importRunViewFixture({ public_id: 'imp_1', status: 'failed', split: split(1, ['failed', 'uploaded', 'uploaded'], { stopped_at: 1 }) });
     await open(view);

@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
+import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { ExpandableCardComponent } from '../../../../../../../shared/components/expandable-card/expandable-card.component';
 import type { ImportRunStatus } from '../../../../../../../shared/constants/imports-contract';
@@ -11,10 +12,11 @@ import { IMPORT_LARGE_COPY } from '../../constants/copy/large-files';
 import { IMPORTS_BASE_ROUTE } from '../../constants/import-return';
 import { ImportRunStore } from '../../state/import-run.store';
 import { isForeignImport } from '../../state/import-run-screen';
+import { importWhen } from '../run/analyze/analyze-ai-model';
 
 /** The other parts have no events of their own on this screen. */
 export const IMPORT_PERIODS_REFRESH_MS = 10_000;
-const LOADED: readonly ImportRunStatus[] = ['completed', 'reverted', 'partially_reverted'];
+const UNDONE: readonly ImportRunStatus[] = ['reverted', 'partially_reverted'];
 /** Nothing to open in them: «Continuar» makes them again or goes past them. */
 const RESUMED: readonly ImportRunStatus[] = ['uploaded', 'failed', 'expired', 'cancelled', 'reverted', 'partially_reverted'];
 
@@ -57,9 +59,15 @@ const RESUMED: readonly ImportRunStatus[] = ['uploaded', 'failed', 'expired', 'c
             }
           }
         </div>
+        @if (all.files; as files) {
+          <p class="text-xs text-text-secondary" data-testid="periods-files">{{ files }}</p>
+        }
         @if (all.started) {
           <app-import-progress-bar [percent]="all.percent" [valueText]="all.rows" [label]="copy.title" />
           <p class="text-xs text-text-secondary">{{ all.rows }}</p>
+          @if (all.leftOut) {
+            <p class="text-xs font-semibold text-text-primary" data-testid="periods-left-out">{{ all.leftOut }}</p>
+          }
         }
         <app-expandable-card>
           <span slot="header" class="text-sm font-semibold text-text-primary">{{ copy.detail }}</span>
@@ -104,6 +112,7 @@ const RESUMED: readonly ImportRunStatus[] = ['uploaded', 'failed', 'expired', 'c
 export class ImportPeriodsProgressComponent {
   readonly store = inject(ImportRunStore);
   private readonly currency = inject(CurrencyFormatService);
+  private readonly settings = inject(StoreSettingsFacade);
   readonly copy = IMPORT_LARGE_COPY;
   readonly baseRoute = IMPORTS_BASE_ROUTE;
 
@@ -118,27 +127,37 @@ export class ImportPeriodsProgressComponent {
     const periods = split?.periods;
     if (!view || !split || !periods) return null;
     const byPart = new Map([...split.siblings, { public_id: view.public_id, part: split.part, status: view.status, left_out: split.left_out }].map((run) => [run.part, run]));
-    const loaded = (part: number): boolean => LOADED.includes(byPart.get(part)?.status ?? 'uploaded');
+    const loaded = (part: number): boolean => byPart.get(part)?.status === 'completed';
+    const undone = (part: number): boolean => UNDONE.includes(byPart.get(part)?.status ?? 'uploaded');
     // Past a part the person left out, the ones after it say that it goes on.
-    const out = (part: number): boolean => !loaded(part) && (byPart.get(part)?.status === 'cancelled' || !!byPart.get(part)?.left_out);
+    const out = (part: number): boolean => !loaded(part) && (undone(part) || byPart.get(part)?.status === 'cancelled' || !!byPart.get(part)?.left_out);
     const missing = periods.parts.filter(({ part }) => out(part)).length;
     const next = periods.parts.find(({ part }) => !loaded(part) && !out(part)) ?? null;
     const stopped = periods.stopped_at ?? null;
     const total = periods.total.rows;
-    const rows = periods.parts.reduce((sum, part) => sum + (loaded(part.part) ? part.rows : 0), 0);
+    const read = periods.parts.reduce((sum, part) => sum + (loaded(part.part) ? part.rows : 0), 0);
+    const left = periods.parts.reduce((sum, part) => sum + (loaded(part.part) ? (part.left_out_rows ?? 0) : 0), 0);
+    const rows = read - left;
+    const until = stopped === null ? null : (periods.files_until ?? null);
+    const when = importWhen(until, this.settings.timezone());
     const waiting = stopped === null ? undefined : byPart.get(stopped);
     // Loaded by half and past its time: on its own page nothing else is left to do with it.
     const past = view.status === 'partial' && !(view.can_continue_until && Date.parse(view.can_continue_until) > Date.now());
+    const outState = (status?: ImportRunStatus): string => {
+      if (status === 'partial') return this.copy.status.half;
+      if (status === 'reverted') return this.copy.status.undone;
+      return status === 'partially_reverted' ? this.copy.status.undoneHalf : this.copy.status.out;
+    };
     const parts = periods.parts.map((part) => {
       const status = this.copy.status;
       const state = part.part === stopped
         ? status.stopped
         : loaded(part.part)
-          ? status.done
+          ? part.left_out_rows ? this.copy.doneState(importThousands(part.left_out_rows)) : status.done
           : !periods.started
             ? status.waiting
             : out(part.part)
-              ? byPart.get(part.part)?.status === 'partial' ? status.half : status.out
+              ? outState(byPart.get(part.part)?.status)
               : part.part === next?.part && stopped === null
                 ? status.running
                 : status.waiting;
@@ -151,7 +170,9 @@ export class ImportPeriodsProgressComponent {
       started: periods.started,
       running: periods.started && stopped === null && !!next,
       text,
-      percent: total ? (rows / total) * 100 : 0,
+      percent: total ? (read / total) * 100 : 0,
+      leftOut: left ? this.copy.leftOut(importThousands(left), left === 1) : null,
+      files: when && until ? (Date.parse(until) > Date.now() ? this.copy.filesUntil(when) : this.copy.filesGone) : null,
       rows: this.copy.rows(importThousands(rows), importThousands(total)),
       waits: waiting ? { ...waiting, resumes: RESUMED.includes(waiting.status) || (past && waiting.public_id === view.public_id) } : null,
       parts,
