@@ -45,7 +45,7 @@ Reglas que no se pueden romper al tocar la tarjeta. El detalle de negocio está 
 6. **IVA e INC del premio = la regla de cupones** (`coupon-line-discount.util`, `order-discount-tax.util`). No escribas otra.
 7. **Un premio que ya es de una orden abierta se cobra aunque la función esté apagada o venza.**
 8. **Un enlace no prueba quién es.** `new`, `unconfirmed` y `confirmed` muestran cosas distintas; la respuesta nunca dice si el celular ya era cliente ni trae el nombre guardado.
-9. **Los avisos comerciales y las campañas exigen `opted_in` en esa tienda** y pasan por el horario y los topes. «Premio listo» es de servicio.
+9. **Los avisos comerciales por WhatsApp o correo exigen `opted_in` en esa tienda**; las campañas respetan `opted_out` (`unknown` sí recibe). Todos pasan por el horario y los topes. «Premio listo» es de servicio.
 10. **Apagada no existe:** ni menú, ni textos, ni herramientas de Vex, ni rutas del puente genérico, ni línea en el tiquete. Toda superficie nueva pregunta primero si está ofrecida.
 11. **Nada en el panel principal.** El módulo vive en Marketing › Fidelidad.
 12. **Sin `LOYALTY_ENCRYPTION_KEY` no se guarda ni se lee nada protegido.** Nunca uses una clave de respaldo ni escribas el dato en claro.

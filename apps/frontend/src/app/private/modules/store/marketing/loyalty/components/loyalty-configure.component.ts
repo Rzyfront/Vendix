@@ -18,6 +18,7 @@ import { LoyaltyEditorStore } from '../services/loyalty-editor.store';
 import { rewardsLeft } from '../utils/loyalty-card.util';
 import { LoyaltyCardPreviewComponent } from './loyalty-card-preview.component';
 import { LoyaltyDesignComponent } from './loyalty-design.component';
+import { LoyaltyNoticesComponent } from './loyalty-notices.component';
 import { LoyaltyOfferComponent } from './loyalty-offer.component';
 import { LoyaltyRulesComponent } from './loyalty-rules.component';
 import { LoyaltyStoresComponent } from './loyalty-stores.component';
@@ -34,6 +35,7 @@ import { LoyaltyStoresComponent } from './loyalty-stores.component';
     InputComponent,
     LoyaltyCardPreviewComponent,
     LoyaltyDesignComponent,
+    LoyaltyNoticesComponent,
     LoyaltyOfferComponent,
     LoyaltyRulesComponent,
     LoyaltyStoresComponent,
@@ -149,6 +151,7 @@ import { LoyaltyStoresComponent } from './loyalty-stores.component';
         }
 
         <app-loyalty-offer />
+        <app-loyalty-notices />
         <app-loyalty-stores />
 
         @if (program && program.status !== 'draft') {

@@ -226,7 +226,6 @@ Publicada, sigue apagada. Orden: tienda de prueba de Vendix → una tienda volun
 - Teléfono sin datos, quitar el pase y falla de Google con cuenta real: se prueban con equipo real.
 
 **Pendientes conocidos**
-- Falta la pantalla de avisos de la tienda (medio, plantilla, tope y días). Existe `GET/PATCH store/loyalty/notice-settings`; mientras tanto los avisos salen solo por Google.
 - Dos editores de módulos no muestran Fidelidad: usuarios de la organización (`user-config-modal.component.ts`) y tiendas en superadmin (`tenant-modules.component.ts`). El de la tienda ya la muestra.
 - Si una tienda cambia de emisor, la copia guardada en Google con el anterior deja de actualizarse.
 
@@ -331,3 +330,4 @@ Publicada, sigue apagada. Orden: tienda de prueba de Vendix → una tienda volun
 - 2026-12-31 · T8. Migración `20270706150000_help_article_loyalty_card` (solo inserta): la ayuda nace en borrador, porque el centro de ayuda y Vexi leen todo lo publicado aunque la función esté apagada.
 - 2026-12-31 · T8. Corregido: Vex nombraba herramientas ocultas y podía aplicar un ajuste sobre una tarjeta que ya había cambiado; el editor de módulos de la tienda no mostraba Fidelidad. Súper administrador muestra el estado de la función y avisa si las ventas llevan dos vueltas del barrido sin sellos.
 - 2026-12-31 · T8. El recorrido en pantalla corre en GitHub («Fidelidad en pantalla») con datos inventados y una base que se borra al terminar.
+- 2026-12-31 · T8, corrección 1. La tienda ya escoge en Configurar el medio, la plantilla, el máximo por semana y los días sin volver. La ayuda en borrador no se puede leer desde la API del centro de ayuda. El recorrido confirma «Encender», pasa la bienvenida de la mesa y prueba también que sí llega publicidad a quien la aceptó; corre cuando cambia cualquier parte de la tarjeta.
