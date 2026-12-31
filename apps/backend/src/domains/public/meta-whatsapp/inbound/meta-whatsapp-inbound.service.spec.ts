@@ -80,6 +80,7 @@ function setup(payloadName: string, overrides: { eventStatus?: string } = {}) {
       findMany: jest.fn().mockResolvedValue([]),
       findFirst: jest.fn().mockResolvedValue(null),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      count: jest.fn().mockResolvedValue(0),
     },
     // QUI-1379: avisos a destinatarios externos (ninguno, salvo que el test lo diga).
     notice_recipient_deliveries: {
@@ -848,6 +849,33 @@ describe('MetaWhatsappInboundService', () => {
       expect(prisma.crm_messages.updateMany.mock.calls[0][0].data).toMatchObject({
         body: 'Son $12.000',
         body_before_edit: 'Son $10.000',
+      });
+      // QUI-1537: fixing an old text is not an answer.
+      expect(prisma.crm_conversations.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1537: an edit that arrives before its message clears nothing; the message does', async () => {
+      const early = setup('smb-message-echo-text');
+      editEvent(early.prisma, textEdit('Son $12.000'), { echo: true });
+      await early.service.processEvent(99, defaults);
+      expect(early.prisma.crm_messages.create).toHaveBeenCalled();
+      expect(early.prisma.crm_conversations.updateMany).not.toHaveBeenCalled();
+
+      const { service, prisma } = setup('smb-message-echo-text');
+      prisma.crm_messages.findUnique.mockResolvedValue(
+        stored({
+          direction: 'outbound',
+          created_at: new Date(1761900160 * 1000),
+          edited_at: new Date(1761900160 * 1000),
+        }),
+      );
+      await service.processEvent(99, defaults);
+      expect(prisma.crm_messages.count.mock.calls[0][0].where.created_at).toEqual({
+        gte: new Date(1761900100 * 1000),
+      });
+      expect(prisma.crm_conversations.updateMany).toHaveBeenCalledWith({
+        where: { id: 3, unread_count: { gt: 0 } },
+        data: { unread_count: 0 },
       });
     });
   });
@@ -1647,7 +1675,7 @@ describe('MetaWhatsappInboundService', () => {
     }
 
     describe('smb_message_echoes', () => {
-      it('stores the echo as an outbound sent message without touching unread or the 24h window', async () => {
+      it('stores the echo as an outbound sent message without touching the 24h window', async () => {
         const { service, prisma, events } = setupWith(
           fixture('smb-message-echo-text'),
         );
@@ -1745,6 +1773,70 @@ describe('MetaWhatsappInboundService', () => {
         expect(silenceReason({}, chat(5))).toBe('human_replied');
         expect(silenceReason({}, chat(121))).toBeNull();
         expect(silenceReason({ silence: { after_human_reply: 'until_resumed' } }, chat(600))).toBe('human_replied');
+      });
+
+      describe('QUI-1537 · unread badge', () => {
+        const echoAt = new Date(1761900100 * 1000);
+
+        it('the echo leaves the chat read and sends nothing to Meta', async () => {
+          const { service, prisma, messaging } = setupWith(fixture('smb-message-echo-text'));
+
+          await service.processEvent(99, defaults);
+
+          expect(prisma.crm_conversations.updateMany).toHaveBeenCalledWith({
+            where: { id: 3, unread_count: { gt: 0 } },
+            data: { unread_count: 0 },
+          });
+          expect(fetchSpy).not.toHaveBeenCalled();
+          expect(messaging.toResolvedChannel).not.toHaveBeenCalled();
+        });
+
+        it('what the customer wrote after the echo stays unread', async () => {
+          const { service, prisma } = setupWith(fixture('smb-message-echo-text'));
+          prisma.crm_messages.count.mockResolvedValue(1);
+
+          await service.processEvent(99, defaults);
+
+          expect(prisma.crm_messages.count).toHaveBeenCalledWith({
+            where: { conversation_id: 3, direction: 'inbound', created_at: { gte: echoAt } },
+          });
+          // Only lowers: with 0 or 1 unread the row does not match.
+          expect(prisma.crm_conversations.updateMany).toHaveBeenCalledWith({
+            where: { id: 3, unread_count: { gt: 1 } },
+            data: { unread_count: 1 },
+          });
+        });
+
+        it('the message and the badge are saved together, so a retry does both', async () => {
+          const { service, prisma, events } = setupWith(fixture('smb-message-echo-text'));
+          prisma.crm_conversations.updateMany.mockRejectedValue(new Error('db down'));
+
+          await expect(service.processEvent(99, defaults)).rejects.toThrow('db down');
+
+          expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+          expect(events.publish).not.toHaveBeenCalled();
+        });
+
+        it('a customer message that arrives late, older than the echo, does not count', async () => {
+          const { service, prisma } = setup('message-text');
+          prisma.crm_messages.findFirst.mockResolvedValue({ id: 700 });
+
+          await service.processEvent(99, defaults);
+
+          expect(prisma.crm_messages.findFirst).toHaveBeenCalledWith({
+            where: {
+              conversation_id: 3,
+              direction: 'outbound',
+              webhook_event_id: { not: null },
+              created_at: { gt: new Date(1761900000 * 1000) },
+            },
+            select: { id: true },
+          });
+          expect(prisma.crm_messages.create).toHaveBeenCalled();
+          expect(prisma.crm_conversations.update.mock.calls[0][0].data).not.toHaveProperty(
+            'unread_count',
+          );
+        });
       });
 
       it('keeps the newest last_message_at when the echo is older', async () => {
