@@ -121,6 +121,9 @@ describe('CheckoutComponent — precio del plan en el resumen', () => {
     expect(view.priceNoteTone).toBe('error');
 
     const placeHost: any = {
+      is_submitting: signal(false),
+      wompiWidgetLoading: signal(false),
+      showOrderSuccessOverlay: signal(false),
       plan_quote_errors: host.plan_quote_errors,
       plan_quote_loading: host.plan_quote_loading,
       plan_items_needing_booking: () => [],
@@ -169,6 +172,9 @@ describe('CheckoutComponent — precio del plan en el resumen', () => {
     expect(view.priceNote).toBe('Calculando precio…');
 
     const placeHost: any = {
+      is_submitting: signal(false),
+      wompiWidgetLoading: signal(false),
+      showOrderSuccessOverlay: signal(false),
       plan_quote_errors: host.plan_quote_errors,
       plan_quote_loading: host.plan_quote_loading,
       plan_items_needing_booking: () => [],
@@ -206,6 +212,9 @@ describe('CheckoutComponent — precio del plan en el resumen', () => {
     expect(view.priceNote).toBe('Elige personas y fecha para ver el precio');
 
     const placeHost: any = {
+      is_submitting: signal(false),
+      wompiWidgetLoading: signal(false),
+      showOrderSuccessOverlay: signal(false),
       plan_quote_errors: host.plan_quote_errors,
       plan_quote_loading: host.plan_quote_loading,
       plan_items_needing_booking: () => [planItem()],

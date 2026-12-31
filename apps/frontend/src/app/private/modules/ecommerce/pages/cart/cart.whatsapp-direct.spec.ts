@@ -16,12 +16,10 @@ import { StoreUiService } from '../../services/store-ui.service';
 import { CartComponent } from './cart.component';
 
 /**
- * Como comprador con sesión en la página del carrito, al tocar «Finalizar por
- * WhatsApp» quiero que el pedido se cree y se abra el chat de la tienda con
- * el pedido escrito, sin pasar por el checkout; si la tienda exige cuenta y
- * no la tengo, quiero que me pida iniciar sesión.
+ * QUI-1543 · Como comprador en el carrito, quiero un solo camino para pedir,
+ * para no elegir entre dos botones que hacen lo mismo de forma distinta.
  */
-describe('CartComponent — «Finalizar por WhatsApp» directo', () => {
+describe('CartComponent — un solo camino para pedir', () => {
   let fixture: ComponentFixture<CartComponent>;
   let el: HTMLElement;
   let whatsappCheckout: jasmine.Spy;
@@ -119,10 +117,6 @@ describe('CartComponent — «Finalizar por WhatsApp» directo', () => {
           provide: StoreUiService,
           useValue: {
             openLoginModal,
-            registerWhatsappDirect: () => () => undefined,
-            // PR #2011 r6 m2: el «en curso» de la orden vive en el servicio.
-            whatsappOrderInFlight: inFlight,
-            setWhatsappOrderInFlight: () => undefined,
           },
         },
         {
@@ -144,64 +138,18 @@ describe('CartComponent — «Finalizar por WhatsApp» directo', () => {
     await fixture.whenStable();
   };
 
-  const inFlight = signal(false);
-  beforeEach(() => inFlight.set(false));
-
-  const waButton = () =>
-    el.querySelector<HTMLButtonElement>('[data-testid="cart-whatsapp"] button');
-
-  it('con sesión: crea la orden, copia el pedido y abre wa.me de la tienda', async () => {
+  it('con WhatsApp activo no ofrece pedir por WhatsApp y el botón principal lleva a la compra', async () => {
     await render({ authenticated: true });
-    const writeText = jasmine.createSpy('writeText').and.resolveTo();
-    spyOnProperty(navigator, 'clipboard', 'get').and.returnValue({ writeText } as unknown as Clipboard);
-    const openSpy = spyOn(window, 'open').and.returnValue({} as Window);
-
-    waButton()!.click();
-    await fixture.whenStable();
-
-    expect(whatsappCheckout).toHaveBeenCalledTimes(1);
-    expect(whatsappCheckout.calls.mostRecent().args[0].items).toEqual([
-      jasmine.objectContaining({ product_id: 10, quantity: 1 }),
-    ]);
-    const url = String(openSpy.calls.mostRecent().args[0]);
-    expect(url.startsWith('https://wa.me/3001234567?text=')).toBeTrue();
-    const message = decodeURIComponent(url.split('?text=')[1]);
-    expect(writeText).toHaveBeenCalledOnceWith(message);
-    expect(message.startsWith('Hola, soy *Ana*!')).toBeTrue();
-    expect(message).toContain('*Pedido:* ORD-8');
-    // r3 M2: sin dirección ni tarifa el total no se presenta como final.
-    expect(message).toContain('*Envío:* por definir con la tienda');
-    expect(message).toContain('*Total (sin envío):*');
-    expect(message).not.toContain('*Total:*');
-    expect(message).not.toContain('*Motivo:*');
-    expect(TestBed.inject(Router).navigate).not.toHaveBeenCalledWith(['/checkout'], jasmine.anything());
-  });
-
-  it('el logo de WhatsApp va en el slot de ícono del botón, no dentro del texto', async () => {
-    await render({ authenticated: true });
-    const host = el.querySelector('[data-testid="cart-whatsapp"]')!;
-    expect(host.querySelector('.btn-icon app-whatsapp-logo')).not.toBeNull();
-    expect(host.querySelector('.btn-text app-whatsapp-logo')).toBeNull();
-    expect(host.querySelector('.btn-text')!.textContent!.trim()).toBe('Finalizar por WhatsApp');
-  });
-
-  it('r8 n2 · con una orden por WhatsApp en vuelo (de otra instancia), el botón se ve ocupado y no crea otra', async () => {
-    await render({ authenticated: true });
-    inFlight.set(true);
-    fixture.detectChanges();
-    await fixture.whenStable();
-
-    expect(waButton()!.disabled).toBeTrue();
-    waButton()!.click();
-    await fixture.whenStable();
+    expect(el.querySelector('[data-testid="cart-whatsapp"]')).toBeNull();
+    expect(el.textContent).not.toContain('WhatsApp');
+    fixture.componentInstance.proceedToCheckout();
+    expect(TestBed.inject(Router).navigate).toHaveBeenCalledWith(['/checkout']);
     expect(whatsappCheckout).not.toHaveBeenCalled();
   });
 
-  it('registro obligatorio sin sesión: abre el login y no crea la orden', async () => {
+  it('registro obligatorio sin sesión: abre el login', async () => {
     await render({ authenticated: false, requireRegistration: true });
-    waButton()!.click();
-    await fixture.whenStable();
+    fixture.componentInstance.proceedToCheckout();
     expect(openLoginModal).toHaveBeenCalled();
-    expect(whatsappCheckout).not.toHaveBeenCalled();
   });
 });

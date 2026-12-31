@@ -7,6 +7,7 @@ import { AccountService, OrderDetail } from '../../../services/account.service';
 import { GuestOrderSseService } from '../../../services/guest-order-sse.service';
 import { OrderProgress } from '../../../../../../shared/utils/order-progress.util';
 import { EcommerceBookingService } from '../../../services/ecommerce-booking.service';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 
 const orderFixture = (types: ('physical' | 'service' | 'prepared' | null)[] = ['physical'], state = 'pending'): OrderDetail => ({
@@ -33,7 +34,7 @@ describe('OrderDetailComponent account mapper and Wompi confirmation', () => {
     queryParams = new BehaviorSubject<Params>({}); snapshot = { params: { id: '95' }, queryParams: {} };
     toast = jasmine.createSpyObj('ToastService', ['warning', 'error', 'success']);
     sse = { connectAccount: jasmine.createSpy('connectAccount'), disconnect: jasmine.createSpy('disconnect'), lastEventAt: signal(0), orderState: signal<string | null>(null), progress: signal<OrderProgress | null>(null) };
-    TestBed.configureTestingModule({ providers: [provideZonelessChangeDetection(), { provide: GuestOrderSseService, useValue: sse }, { provide: ToastService, useValue: toast }] });
+    TestBed.configureTestingModule({ providers: [provideZonelessChangeDetection(), { provide: GuestOrderSseService, useValue: sse }, { provide: ToastService, useValue: toast }, { provide: AuthFacade, useValue: { userName: signal('Ana Ruiz') } }] });
     component = TestBed.runInInjectionContext(() => new OrderDetailComponent(
       account as unknown as AccountService, {} as EcommerceBookingService,
       { snapshot, queryParams } as unknown as ActivatedRoute, {} as Router,

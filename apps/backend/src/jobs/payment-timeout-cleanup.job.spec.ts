@@ -97,6 +97,8 @@ describe('PaymentTimeoutCleanupJob', () => {
       );
       // QUI-1533: el pedido de WhatsApp que registró la tienda no vence, como el de caja.
       expect(where.AND).toContainEqual({ NOT: { channel: 'whatsapp', created_by_user_id: { not: null } } });
+      // QUI-1543: pago por acordar por WhatsApp (sin fila de pago) tampoco vence.
+      expect(where.AND).toContainEqual({ NOT: { channel: 'whatsapp', payments: { none: {} } } });
       // Lo que ya filtraba sigue igual.
       expect(where.state).toBe('pending_payment');
       expect(where.channel).toEqual({ not: 'pos' });

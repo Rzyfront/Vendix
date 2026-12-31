@@ -20,6 +20,23 @@ describe('GuestCheckoutCustomerDto.person_type', () => {
   });
 });
 
+/** QUI-1543 — sin forma de pago solo si el pago (o el envío) queda por acordar. */
+describe('CheckoutDto.payment_method_id', () => {
+  const errors = (dto: Record<string, unknown>) =>
+    validateSync(plainToInstance(CheckoutDto, dto), {
+      whitelist: true,
+      forbidNonWhitelisted: true,
+    }).map((e) => e.property);
+
+  it('es obligatorio en la compra normal', () => {
+    expect(errors({})).toEqual(['payment_method_id']);
+  });
+
+  it.each(['pending_payment_agreement', 'pending_shipping_assignment'])('no se pide con %s', (flag) => {
+    expect(errors({ channel: 'whatsapp', [flag]: true })).toEqual([]);
+  });
+});
+
 /** QUI-1373 — el envío que vio el comprador llega al servidor en web y WhatsApp. */
 describe.each([
   ['CheckoutDto', CheckoutDto, { payment_method_id: 1 }],

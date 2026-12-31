@@ -67,6 +67,7 @@ describe('CheckoutComponent — pago con datáfono', () => {
           useValue: {
             cart: signal(null),
             cart$: of(null),
+            guestOrderAtAddi: () => null,
             hasOnlyServices: () => onlyServices,
             hasBookableServices: () => false,
             hasPhysicalItems: () => !onlyServices,

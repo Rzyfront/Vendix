@@ -215,6 +215,7 @@
 **/ecommerce/components/see-all-buttons.solid.spec.ts
 **/ecommerce/components/table-receipt-upload/table-receipt-upload.component.spec.ts
 **/ecommerce/components/whatsapp-direct-checkout/whatsapp-direct-checkout.component.spec.ts
+**/ecommerce/directives/keyboard-dismiss.directive.spec.ts
 **/ecommerce/pages/account/order-detail/order-detail.component.spec.ts
 **/ecommerce/pages/booking/booking.component.spec.ts
 **/ecommerce/pages/cart/cart.whatsapp-direct.spec.ts
@@ -228,6 +229,7 @@
 **/ecommerce/pages/checkout/checkout.guest-inline.spec.ts
 **/ecommerce/pages/checkout/checkout.loyalty-reward.spec.ts
 **/ecommerce/pages/guest-order-summary/guest-order-summary.component.spec.ts
+**/ecommerce/pages/guest-order-summary/guest-order-summary.finish.spec.ts
 **/ecommerce/pages/home/home.component.spec.ts
 **/ecommerce/pages/hotel-booking/hotel-reservation-status.component.spec.ts
 **/ecommerce/pages/menus/menus-page.component.spec.ts
