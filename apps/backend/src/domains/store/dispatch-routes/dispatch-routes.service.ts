@@ -1141,6 +1141,20 @@ export class DispatchRoutesService {
     this.routeFlow.emitConfirmedNotes(confirmedPayloads);
     emitCarrierRouteUpdated(this.eventEmitter, store_id, updated, 'stops_added');
     this.announceRouteAssigned(store_id, new_notes);
+    // La salida de esta ruta ya pasó: nadie más pondría al día estas órdenes. Las
+    // paradas ya quedaron: si falla, las pone al día su entrega.
+    if (route.status !== 'draft') {
+      try {
+        await this.routeFlow.reconcileOrdersOnRoad(
+          new_notes.map((note) => ({ dispatch_note_id: note.id, dispatch_note: note })),
+          store_id,
+        );
+      } catch (error) {
+        this.logger.error(
+          `[addStops] No se pudieron poner al día las órdenes de la ruta #${id}: ${(error as Error).message}`,
+        );
+      }
+    }
     return {
       ...withoutRoutePaymentResponses(updated),
       confirmed_dispatch_notes: confirmedOrderNotes(confirmedPayloads),

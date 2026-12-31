@@ -541,24 +541,45 @@ export interface ConfirmableNote {
   related_dispatch_id?: number | null;
 }
 
+/** Lo que hay que saber de una parada para poner al día su orden. */
+interface ReconcilableStop {
+  dispatch_note_id: number;
+  dispatch_note?: {
+    order_id?: number | null;
+    reason?: string | null;
+    related_dispatch_id?: number | null;
+  } | null;
+}
+
 @Injectable()
 export class RouteFlowService {
   /**
    * Order the route must reconcile for this stop, or null. A $0 replacement
    * annexed to the original order (QUI-1127 fase 2) never moves that order.
    */
-  private async reconcilableOrderId(stop: {
-    dispatch_note_id: number;
-    dispatch_note?: {
-      order_id?: number | null;
-      reason?: string | null;
-      related_dispatch_id?: number | null;
-    } | null;
-  }): Promise<number | null> {
+  private async reconcilableOrderId(stop: ReconcilableStop): Promise<number | null> {
     const oid = stop.dispatch_note?.order_id;
     if (typeof oid !== 'number') return null;
     if (await this.isAnnexedReplacementStop(stop)) return null;
     return oid;
+  }
+
+  /**
+   * Las órdenes de estas paradas van en una ruta que ya salió: cada una se pone
+   * al día una vez, después del commit. Las reposiciones anexas no mueven la orden.
+   */
+  async reconcileOrdersOnRoad(
+    stops: ReadonlyArray<ReconcilableStop>,
+    store_id: number,
+  ): Promise<void> {
+    const order_ids = new Set<number>();
+    for (const stop of stops) {
+      const order_id = await this.reconcilableOrderId(stop);
+      if (typeof order_id === 'number') order_ids.add(order_id);
+    }
+    for (const order_id of order_ids) {
+      await this.orderFlowService.reconcileOrderFromDispatch(order_id, store_id);
+    }
   }
 
   /** Cheap prefilter on the loaded note, then the exact query. */
@@ -976,16 +997,7 @@ export class RouteFlowService {
     // state). The route is now `dispatched` (OPEN) holding confirmed notes, so
     // the reconciler derives `processing → shipped` and caps there. Single
     // source of truth: no direct `orders.state` write from the route.
-    const dispatchedOrderIds: number[] = [];
-    for (const stop of updated.stops) {
-      const oid = await this.reconcilableOrderId(stop);
-      if (typeof oid === 'number' && !dispatchedOrderIds.includes(oid)) {
-        dispatchedOrderIds.push(oid);
-      }
-    }
-    for (const order_id of dispatchedOrderIds) {
-      await this.orderFlowService.reconcileOrderFromDispatch(order_id, store_id);
-    }
+    await this.reconcileOrdersOnRoad(updated.stops, store_id);
 
     this.logger.log(`Planilla #${id} despachada con ${updated.stops.length} paradas`);
     return {

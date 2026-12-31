@@ -418,7 +418,7 @@ describe('DispatchRoutesService — addStops (eligibility + auto-confirm)', () =
     prismaMock.$transaction = jest.fn((cb: any) => cb(prismaMock));
 
     eventEmitterMock = { emit: jest.fn() };
-    orderFlowServiceMock = {};
+    orderFlowServiceMock = { reconcileOrderFromDispatch: jest.fn().mockResolvedValue(undefined) };
     routeFlow = new RouteFlowService(
       prismaMock as any,
       eventEmitterMock as any,
@@ -525,6 +525,43 @@ describe('DispatchRoutesService — addStops (eligibility + auto-confirm)', () =
         order_id: 8000,
       }),
     );
+  });
+
+  describe('la orden de lo agregado', () => {
+    const add = async (status: string) => {
+      prismaMock.dispatch_routes.findFirst.mockResolvedValue({ id: 1, status, stops: [] });
+      const note = (id: number, order_id: number) => ({
+        id, store_id: STORE_ID, dispatch_number: `REM-${id}`, status: 'draft',
+        sales_order_id: null, order_id, grand_total: 300, invoice: null,
+      });
+      prismaMock.dispatch_notes.findMany
+        .mockResolvedValueOnce([note(903, 8000), note(904, 8000), note(905, 8001)])
+        .mockResolvedValueOnce([]);
+      prismaMock.dispatch_route_stops.findMany.mockResolvedValue([]);
+      prismaMock.dispatch_route_stops.createMany.mockResolvedValue({ count: 3 });
+      prismaMock.dispatch_routes.update.mockImplementation((args: any) => ({ id: 1, ...args.data }));
+      return service.addStops(1, {
+        stops: [903, 904, 905].map((dispatch_note_id) => ({ dispatch_note_id })),
+      } as any);
+    };
+
+    it('en una ruta que ya salió se pone al día, una vez por orden', async () => {
+      await add('dispatched');
+      expect(orderFlowServiceMock.reconcileOrderFromDispatch.mock.calls).toEqual([
+        [8000, STORE_ID],
+        [8001, STORE_ID],
+      ]);
+    });
+
+    it('en una ruta en borrador espera a que salga', async () => {
+      await add('draft');
+      expect(orderFlowServiceMock.reconcileOrderFromDispatch).not.toHaveBeenCalled();
+    });
+
+    it('si ponerla al día falla, las paradas quedan agregadas y no se pide repetir', async () => {
+      orderFlowServiceMock.reconcileOrderFromDispatch.mockRejectedValue(new Error('base ocupada'));
+      await expect(add('dispatched')).resolves.toMatchObject({ id: 1 });
+    });
   });
 
   // QUI-660 r3 (P2-2): la tienda agrega paradas a una planilla asignada.
