@@ -132,6 +132,20 @@ describe('OrderFlowService.confirmPayment — manualValidation (QUI-1197)', () =
     expect(error.getResponse().details).toMatchObject({ payment_applied: true });
   });
 
+  it('pago reportado en la mesa: dice si esta validación lo cobró o el mesero ya lo había confirmado', async () => {
+    const { service } = buildHarness();
+    const gateway_response = { table_session_id: 4, reported_payment: { source: 'staff', by_user_id: 9, by_name: 'M', at: 'x' } };
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue(pendingOrder([manualPayment({ gateway_response })]));
+    const confirmBankVerifiedPayment = jest.fn();
+    jest.spyOn(service as any, 'resolveTableSessions').mockReturnValue({ confirmBankVerifiedPayment });
+    const run = (extra: object) => {
+      confirmBankVerifiedPayment.mockResolvedValue({ state: 'succeeded', payment_id: 5001, order_id: ORDER_ID, ...extra });
+      return service.confirmPayment(ORDER_ID, { source: 'http', paymentId: 5001, manualValidation: true });
+    };
+    expect(await run({})).toMatchObject({ payment_confirmation_applied: true, invoice: false });
+    expect(await run({ payment_confirmation_applied: false })).toMatchObject({ payment_confirmation_applied: false });
+  });
+
   it('QUI-1519: valida el aviso de una orden guardada sin mesa', async () => {
     const { service } = buildHarness();
     const gateway_response = { reported_payment: { source: 'staff', by_user_id: 9, by_name: 'M', at: 'x' } };

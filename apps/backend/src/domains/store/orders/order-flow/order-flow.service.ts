@@ -5703,12 +5703,19 @@ export class OrderFlowService {
     if (atTable) {
       const tableSessions = this.resolveTableSessions();
       if (!tableSessions) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
-      await tableSessions.confirmBankVerifiedPayment(orderId, atTable.id, {
+      const confirmed = await tableSessions.confirmBankVerifiedPayment(orderId, atTable.id, {
         automatic: opts?.automatic,
         onConfirmed: opts?.onConfirmed,
       });
       // La cuenta de la mesa sigue abierta: confirmar este pago no factura.
-      return { ...(await this.getOrder(orderId)), payment_confirmation_applied: true, invoice: false as const };
+      return {
+        ...(await this.getOrder(orderId)),
+        // `false`: el mesero lo confirmó a la vez, y su equipo ya sacó el ticket.
+        payment_confirmation_applied: !(
+          'payment_confirmation_applied' in confirmed && confirmed.payment_confirmation_applied === false
+        ),
+        invoice: false as const,
+      };
     }
     // QUI-1197: validar una transferencia desde Pagos es cobrar como en
     // «Registrar pago»: mismo gate único de caja (con el switch activo, quien
