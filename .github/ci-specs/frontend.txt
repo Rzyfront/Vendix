@@ -323,6 +323,7 @@
 **/manufacturing/settings/components/plant-form-modal/plant-form.util.spec.ts
 **/marketing/anuncios/services/ad-reference-images.spec.ts
 **/marketing/loyalty/components/loyalty-cards.component.spec.ts
+**/marketing/loyalty/components/loyalty-results.component.spec.ts
 **/marketing/loyalty/loyalty.component.spec.ts
 **/marketing/loyalty/services/loyalty-poster.service.spec.ts
 **/marketing/loyalty/utils/loyalty-card.util.spec.ts
