@@ -88,15 +88,16 @@ describe('Ticket cuando se pierde la respuesta del cobro', () => {
   });
 
   it('completar una reserva o una consulta: solo si quedó completada, y por el anticipo de caja', async () => {
-    const finish: Array<() => void> = [
-      () => lose(ReservationsService, (s) => s.completeReservation(77), '/77/complete'),
-      () => lose(ConsultationsService, (s) => s.complete(77), '/77/complete'),
+    // `GET store/consultations/:id` trae la reserva dentro de `booking`.
+    const finish: Array<[() => void, (booking: object) => object]> = [
+      [() => lose(ReservationsService, (s) => s.completeReservation(77), '/77/complete'), (booking) => booking],
+      [() => lose(ConsultationsService, (s) => s.complete(77), '/77/complete'), (booking) => ({ booking, submission: null })],
     ];
-    for (const run of finish) {
+    for (const [run, answer] of finish) {
       run();
       expect(options()).toEqual({ deskDeposit: true });
-      expect(await find(['/77', { order_id: 61, status: 'completed' }])).toEqual({ orderIds: [61] });
-      expect(await find(['/77', { order_id: 61, status: 'confirmed' }])).toBeNull();
+      expect(await find(['/77', answer({ order_id: 61, status: 'completed' })])).toEqual({ orderIds: [61] });
+      expect(await find(['/77', answer({ order_id: 61, status: 'confirmed' })])).toBeNull();
     }
   });
 
