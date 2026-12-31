@@ -7178,14 +7178,16 @@ export class OrderDetailsPageComponent {
     moment: 'sale' | 'dispatch' | 'finish',
   ): Promise<void> {
     // En envíos manda «Imprimir tiquete de despacho». Sin elección sigue como
-    // siempre, salvo que ya salga al despachar: ahí finalizar no lo repite.
+    // siempre; finalizar solo se omite si el del despacho de esta orden ya salió.
     const onSale = this.dispatchTicketPrint.saleDecision(order);
     const onDispatch = this.dispatchTicketPrint.printsOnDispatch(order);
     const decided =
       moment === 'sale'
         ? onSale === true && !this.dispatchTicketPrint.saleTicketPrinted(order.id)
         : moment === 'dispatch' && onDispatch;
-    if (!decided && (onSale !== null || (moment === 'finish' && onDispatch))) return;
+    const alreadyDispatched =
+      moment === 'finish' && this.dispatchTicketPrint.dispatchTicketPrinted(order.id);
+    if (!decided && (onSale !== null || alreadyDispatched)) return;
 
     const context: ShouldAutoPrintDispatchTicketContext = {
       // The central document-print service owns activation and auto-print
@@ -7207,7 +7209,7 @@ export class OrderDetailsPageComponent {
     try {
       await this.dispatchTicketPrint.autoPrintDispatchTicket(
         this.buildDispatchTicketData(order),
-        { decided },
+        { decided, onDispatch: moment === 'dispatch' },
       );
     } catch (err) {
       // El servicio ya mostró el toast persistente; aquí sólo dejamos rastro.

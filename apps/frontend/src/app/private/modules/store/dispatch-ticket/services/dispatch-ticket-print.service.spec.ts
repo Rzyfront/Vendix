@@ -89,6 +89,7 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
     );
     gateway.getFormatDetail.and.callFake(() => of(detail));
 
+    localStorage.removeItem('vendix_dispatch_ticket_printed');
     settings.set(null);
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'show', 'dismiss']);
     toast.show.and.returnValue('toast-1');
@@ -554,6 +555,35 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
       expect(prints().length).toBe(1);
       expect(prints()[0].fallbackRequest!.body).toContain('Juan');
       expect(toast.success).toHaveBeenCalledOnceWith('Tiquete de despacho enviado a imprimir');
+    });
+
+    it('al despachar pide el tiquete de esa remisión; a mano, el de la orden', async () => {
+      choose('on_dispatch');
+      await service.printOnDispatch({ orderId: 41, noteId: 9, order: order() });
+      await service.printDispatchTicket(data, 'explicit');
+      expect(prints().map((p) => p.documentId)).toEqual(['41:note:9', 41]);
+    });
+
+    it('recuerda el tiquete del despacho solo si salió, también al recargar', async () => {
+      choose('on_dispatch');
+      documentPrint.printViaGateway.and.rejectWith(new Error('Impresora desconectada'));
+      await service.printOnDispatch({ orderId: 41, noteId: 9, order: order() });
+      expect(service.dispatchTicketPrinted(41)).toBeFalse();
+
+      documentPrint.printViaGateway.and.resolveTo(printResult);
+      await service.printOnDispatch({ orderId: '41', noteId: 10, order: order() });
+      await service.autoPrintDispatchTicket({ ...data, orderId: 42 }, { onDispatch: true });
+      await service.autoPrintDispatchTicket({ ...data, orderId: 43 });
+      const reloaded = TestBed.runInInjectionContext(() => new DispatchTicketPrintService());
+      expect([41, 42, 43].map((id) => reloaded.dispatchTicketPrinted(id))).toEqual([true, true, false]);
+    });
+
+    it('el respaldo escapa el nombre del domiciliario', async () => {
+      choose('on_dispatch');
+      await service.printOnDispatch({
+        orderId: 41, noteId: 9, courierName: 'Juan <b>& Cía', order: order(),
+      });
+      expect(prints()[0].fallbackRequest!.body).toContain('Domiciliario: Juan &lt;b&gt;&amp; Cía</p>');
     });
 
     it('sin elección, al despachar imprime solo en cocina física', async () => {

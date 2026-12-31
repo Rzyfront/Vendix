@@ -59,6 +59,10 @@ interface HeldSaleTicket {
 /** Más que la espera de la DIAN (10 s) y la de la impresora (30 s) juntas. */
 const HOLD_LIMIT_MS = 60_000;
 
+/** Órdenes cuyo tiquete de despacho ya salió en este equipo; sobrevive a recargar. */
+const DISPATCH_PRINTED_KEY = 'vendix_dispatch_ticket_printed';
+const DISPATCH_PRINTED_LIMIT = 200;
+
 /**
  * Servicio canónico para imprimir el tiquete de despacho (dispatch_ticket).
  *
@@ -218,6 +222,34 @@ export class DispatchTicketPrintService {
     return this.printedSales.has(String(orderId));
   }
 
+  /** El tiquete del despacho de esta orden ya salió en este equipo: finalizar no lo repite. */
+  dispatchTicketPrinted(orderId: number | string): boolean {
+    return this.ordersPrintedOnDispatch().includes(String(orderId));
+  }
+
+  private ordersPrintedOnDispatch(): string[] {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(DISPATCH_PRINTED_KEY) ?? '[]');
+      return Array.isArray(saved) ? saved.map(String) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private rememberDispatchPrint(orderId: number | string, result: PrintResult | null): void {
+    if ((result?.copies ?? 0) === 0) return;
+    const key = String(orderId);
+    const orders = [...this.ordersPrintedOnDispatch().filter((id) => id !== key), key];
+    try {
+      localStorage.setItem(
+        DISPATCH_PRINTED_KEY,
+        JSON.stringify(orders.slice(-DISPATCH_PRINTED_LIMIT)),
+      );
+    } catch {
+      // Sin almacenamiento, finalizar puede repetir el tiquete: mejor que perderlo.
+    }
+  }
+
   /** Lo que la tienda decidió para la venta de esta orden; `null` = como siempre. */
   saleDecision(order: PosDispatchPrintContext['order']): boolean | null {
     return isShippingOrder(order) ? printsTicketOnSale(this.policy()) : null;
@@ -242,9 +274,10 @@ export class DispatchTicketPrintService {
         const result = await this.printDispatchTicket(
           orderDispatchTicketData(loaded, { courierName: courierName?.trim() || undefined }),
           trigger,
-          { decided: true, occasion: `dispatch:${noteId}` },
+          { decided: true, occasion: `dispatch:${noteId}`, noteId },
         );
         if (!result && active) throw new Error('El tiquete no salió');
+        this.rememberDispatchPrint(orderId, result);
         this.announcePrinted(result);
       } catch (err) {
         this.offerReprint(err, () => print('explicit'));
@@ -443,7 +476,16 @@ export class DispatchTicketPrintService {
   async printDispatchTicket(
     data: DispatchTicketData,
     trigger: PrintTrigger = 'explicit',
-    { decided = false, occasion }: { decided?: boolean; occasion?: string } = {},
+    {
+      decided = false,
+      occasion,
+      noteId,
+    }: {
+      decided?: boolean;
+      occasion?: string;
+      /** La remisión que se acaba de despachar: su domiciliario y sus cantidades, aun en borrador. */
+      noteId?: number;
+    } = {},
   ): Promise<PrintResult | null> {
     // QUI-764 — deduplicación automática. Solo aplica al trigger automático;
     // un reprint manual del cajero siempre debe poder ejecutarse.
@@ -465,7 +507,7 @@ export class DispatchTicketPrintService {
       try {
         const result = await this.documentPrint.printViaGateway({
           formatType: 'dispatch_ticket',
-          documentId: data.orderId,
+          documentId: noteId ? `${data.orderId}:note:${noteId}` : data.orderId,
           title: `Despacho #${data.orderNumber}`,
           trigger,
           fallbackRequest,
@@ -520,12 +562,14 @@ export class DispatchTicketPrintService {
    */
   async autoPrintDispatchTicket(
     data: DispatchTicketData,
-    options: { decided?: boolean } = {},
+    { decided, onDispatch }: { decided?: boolean; onDispatch?: boolean } = {},
   ): Promise<void> {
     try {
       // `copies === 0` con trigger 'automatic' significa que el comercio pidió no
       // imprimir este documento: no es un fallo y no se avisa.
-      this.announcePrinted(await this.printDispatchTicket(data, 'automatic', options));
+      const result = await this.printDispatchTicket(data, 'automatic', { decided });
+      if (onDispatch) this.rememberDispatchPrint(data.orderId, result);
+      this.announcePrinted(result);
     } catch (err) {
       this.offerReprint(err, data);
       throw err;
@@ -605,7 +649,7 @@ export class DispatchTicketPrintService {
         <p>${data.customer.addressLine1}</p>
         <p>${data.customer.addressLine2 || ''}</p>
         <p>${data.customer.city || ''}</p>
-        ${data.courierName ? `<p>Domiciliario: ${data.courierName}</p>` : ''}
+        ${data.courierName ? `<p>Domiciliario: ${this.escapeHtml(data.courierName)}</p>` : ''}
       </section>
       <table class="dt-items">
         <thead><tr><th style="width: 6%;">#</th><th style="width: 20%;">SKU</th><th style="width: 38%;">Producto</th><th style="width: 18%;">Pedida</th><th style="width: 18%;">Desp.</th></tr></thead>
