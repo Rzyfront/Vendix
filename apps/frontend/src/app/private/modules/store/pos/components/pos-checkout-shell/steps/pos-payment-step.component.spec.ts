@@ -265,13 +265,13 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
       return saleTicket;
     };
 
-    expect(leave(5, { success: true, payment: { id: 8 } }).afterCharge).toHaveBeenCalledOnceWith(5);
+    expect(leave(5, { success: true, payment: { id: 8 } }).afterCharge).toHaveBeenCalledOnceWith(5, { invoicesNow: false });
     const online = leave(5, { success: true, payment: { id: 8 }, nextAction: { type: 'await' } });
     expect(online.trackPending).toHaveBeenCalledOnceWith(5, 8);
     expect(online.afterCharge).not.toHaveBeenCalled();
     expect(leave(5, { success: false }).afterCharge).not.toHaveBeenCalled();
     // Orden adoptada: el carrito solo conserva `linkedOrderId`.
-    expect(leave(null, { success: true }, 6).afterCharge).toHaveBeenCalledOnceWith(6);
+    expect(leave(null, { success: true }, 6).afterCharge).toHaveBeenCalledOnceWith(6, { invoicesNow: true });
   });
 
   it('V12: con el cupón recalculándose no cobra; con el descuento al día sí', () => {

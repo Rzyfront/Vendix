@@ -1645,7 +1645,7 @@ export class PosPaymentStepComponent implements OnInit {
     const charge$ = savedOrderId == null
       ? obs
       : obs.pipe(
-          tap((response) => this.printAfterLeaving(savedOrderId, response)),
+          tap((response) => this.printAfterLeaving(savedOrderId, response, sendsTable)),
           finishInBackground(),
         );
 
@@ -1741,16 +1741,17 @@ export class PosPaymentStepComponent implements OnInit {
 
   /**
    * La respuesta llegó con la pantalla ya cerrada: nadie abre la confirmación,
-   * que es la que imprime, y el ticket sale desde aquí.
+   * que es la que imprime, y el ticket sale desde aquí. `posSale`: se cobró como venta
+   * del POS, que factura al cobrar aunque lleve domicilio.
    */
-  private printAfterLeaving(orderId: number, response: PosSalePaymentResponse): void {
+  private printAfterLeaving(orderId: number, response: PosSalePaymentResponse, posSale: boolean): void {
     if (!this.destroyRef.destroyed || response.success === false) return;
     const paymentId = response.payment?.id;
     if (response.nextAction && response.nextAction.type !== 'none') {
       if (typeof paymentId === 'number') this.saleTicket.trackPending(orderId, paymentId);
       return;
     }
-    void this.saleTicket.afterCharge(orderId);
+    void this.saleTicket.afterCharge(orderId, { invoicesNow: posSale });
   }
 
   /**

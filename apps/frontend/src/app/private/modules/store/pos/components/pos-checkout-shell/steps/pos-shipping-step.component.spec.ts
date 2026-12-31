@@ -1389,7 +1389,7 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
       response$.next({ success: true, order: { id: 700 } });
 
       const { afterCharge } = TestBed.inject(SaleTicketAutoPrintService) as unknown as { afterCharge: jasmine.Spy };
-      expect(afterCharge.calls.allArgs()).toEqual(prints ? [[700]] : []);
+      expect(afterCharge.calls.allArgs()).toEqual(prints ? [[700, { invoicesNow: true }]] : []);
       expect(completed).toHaveBeenCalledTimes(leaves ? 0 : 1);
     });
   }

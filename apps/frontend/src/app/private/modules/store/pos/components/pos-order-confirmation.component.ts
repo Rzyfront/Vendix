@@ -1946,7 +1946,8 @@ private authFacade = inject(AuthFacade);
     if (!this.awaitingFiscalPrint() && this.autoPrintPreflightOrderId !== orderId) return;
     this.autoPrintedOrderId = orderId;
     this.handedOverOrderId = orderId;
-    void this.saleTicket.afterCharge(orderId, { dispatch: false }).finally(() => {
+    // Esta venta factura al cobrarse, también con domicilio: el ticket espera igual que aquí.
+    void this.saleTicket.afterCharge(orderId, { dispatch: false, invoicesNow: true }).finally(() => {
       if (this.handedOverOrderId === orderId) this.handedOverOrderId = null;
       void this.dispatchTicketPrint.releaseSale(orderId, { afterReceipt: true });
     });
@@ -2192,6 +2193,9 @@ private authFacade = inject(AuthFacade);
       this.toastService.warning('Esta venta todavía no tiene detalle disponible.');
       return;
     }
+    this.handOverPendingPrint();
+    this.cleanupFiscalPrintTimeout();
+    this.awaitingFiscalPrint.set(false);
     this.releaseDispatchTicket(this.orderId);
     this.viewDetail.emit(this.orderId);
   }

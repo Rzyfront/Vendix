@@ -39,6 +39,7 @@ describe('SaleTicketAutoPrintService', () => {
   let getFiscalStatus: jasmine.Spy;
   let printFromPos: jasmine.Spy;
   let saleTicketPrinted: jasmine.Spy;
+  let saleDecision: jasmine.Spy;
   let saleReady: jasmine.Spy;
   let afterPayment: jasmine.Spy;
   let toast: { show: jasmine.Spy; dismiss: jasmine.Spy; success: jasmine.Spy; warning: jasmine.Spy };
@@ -76,6 +77,7 @@ describe('SaleTicketAutoPrintService', () => {
     getFiscalStatus = jasmine.createSpy('getFiscalStatus').and.returnValue(of({ state: 'pending' }));
     printFromPos = jasmine.createSpy('printFromPos').and.resolveTo(null);
     saleTicketPrinted = jasmine.createSpy('saleTicketPrinted').and.returnValue(false);
+    saleDecision = jasmine.createSpy('saleDecision').and.returnValue(null);
     saleReady = jasmine.createSpy('saleReady').and.resolveTo();
     afterPayment = jasmine.createSpy('afterPayment').and.resolveTo();
     toast = jasmine.createSpyObj('toast', ['show', 'dismiss', 'success', 'warning']);
@@ -92,7 +94,7 @@ describe('SaleTicketAutoPrintService', () => {
               of({ is_active: true, definition: { paper: { auto_print_after_pos_sale: afterPosSale() } } }),
           },
         },
-        { provide: DispatchTicketPrintService, useValue: { printFromPos, saleTicketPrinted } },
+        { provide: DispatchTicketPrintService, useValue: { printFromPos, saleTicketPrinted, saleDecision } },
         { provide: PosFiscalService, useValue: { getFiscalStatus } },
         { provide: LoyaltyCounterService, useValue: { open: loyaltyOpen, saleReady } },
         { provide: AuthFacade, useValue: { activeFiscalAreas: areas } },
@@ -442,6 +444,35 @@ describe('SaleTicketAutoPrintService', () => {
     expect(resolveAndPrint).toHaveBeenCalledTimes(1);
   });
 
+  it('un domicilio cobrado como venta del POS espera la factura; al cobrarlo después no', async () => {
+    areas.set(['invoicing']);
+    load({ delivery_type: 'home_delivery', state: 'processing' });
+    await charge({ invoicesNow: true });
+    expect(resolveAndPrint).not.toHaveBeenCalled();
+    getFiscalStatus.and.returnValue(of({ state: 'issued', invoice_number: 'FE-1' }));
+    await tick(1500);
+    expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+
+    getFiscalStatus.calls.reset();
+    load({ delivery_type: 'home_delivery', state: 'processing', payments: [{ id: 9, amount: '100', state: 'succeeded' }] });
+    await charge();
+    expect(getFiscalStatus).not.toHaveBeenCalled();
+    expect(resolveAndPrint).toHaveBeenCalledTimes(2);
+  });
+
+  it('en un lote, el tope de cada impresión cuenta desde su turno', async () => {
+    const never = () => new Promise<void>(() => undefined);
+    const third = jasmine.createSpy('tercera').and.resolveTo();
+    void service.enqueue(never);
+    void service.enqueue(never);
+    void service.enqueue(third);
+    await settle();
+    await tick(30_000);
+    expect(third).not.toHaveBeenCalled();
+    await tick(30_000);
+    expect(third).toHaveBeenCalledTimes(1);
+  });
+
   describe('tiquete de despacho', () => {
     beforeEach(() => load({ delivery_type: 'home_delivery', state: 'processing' }));
 
@@ -459,6 +490,23 @@ describe('SaleTicketAutoPrintService', () => {
       await charge();
       expect(resolveAndPrint).toHaveBeenCalledTimes(1);
       expect(printFromPos).not.toHaveBeenCalled();
+    });
+
+    it('con «Al vender» no repite el que otro equipo sacó al guardar en el POS; un pedido web sí lo saca', async () => {
+      afterPosSale.set(true);
+      saleDecision.and.returnValue(true);
+      await charge();
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+      expect(printFromPos).not.toHaveBeenCalled();
+
+      load({
+        channel: 'ecommerce',
+        delivery_type: 'home_delivery',
+        state: 'processing',
+        payments: [{ id: 9, amount: '100', state: 'succeeded' }],
+      });
+      await charge();
+      expect(printFromPos).toHaveBeenCalledTimes(1);
     });
 
     it('no sale si la tienda no lo imprime al vender o si la pantalla ya lo hace', async () => {

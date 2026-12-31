@@ -1184,7 +1184,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       expect(mockTicketService.printTicket).not.toHaveBeenCalled();
       // El ticket no se pierde: lo saca el servicio que sigue vivo, una sola vez.
       component.onModalClosed();
-      expect(mockSaleTicket.afterCharge).toHaveBeenCalledOnceWith('1001', { dispatch: false });
+      expect(mockSaleTicket.afterCharge).toHaveBeenCalledOnceWith('1001', { dispatch: false, invoicesNow: true });
     } finally {
       jasmine.clock().uninstall();
     }
@@ -1202,12 +1202,17 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     await open(1001);
     expect(component.awaitingFiscalPrint()).toBe(true);
     component.onModalClosed();
-    expect(mockSaleTicket.afterCharge).toHaveBeenCalledOnceWith('1001', { dispatch: false });
+    expect(mockSaleTicket.afterCharge).toHaveBeenCalledOnceWith('1001', { dispatch: false, invoicesNow: true });
+
+    await open(1003);
+    expect(component.awaitingFiscalPrint()).toBe(true);
+    component.goToOrderDetail();
+    expect(component.awaitingFiscalPrint()).toBe(false);
 
     await open(1002);
     expect(component.awaitingFiscalPrint()).toBe(true);
     fixture.destroy();
-    expect(mockSaleTicket.afterCharge.calls.allArgs().map((args) => args[0])).toEqual(['1001', '1002']);
+    expect(mockSaleTicket.afterCharge.calls.allArgs().map((args) => args[0])).toEqual(['1001', '1003', '1002']);
   });
 
   it('cerrar con el ticket ya impreso no lo pide otra vez', async () => {

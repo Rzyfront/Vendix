@@ -41,6 +41,11 @@ export interface AfterChargeOptions {
   route?: RouteCharge;
   /** `false`: este cobro no emite la factura; el ticket no la espera. */
   invoice?: boolean;
+  /**
+   * El cobro entró como venta del POS (`/payments/pos`), que factura al cobrar aunque
+   * la orden lleve domicilio: el ticket espera la factura.
+   */
+  invoicesNow?: boolean;
   /** La petición falló y no se sabe si alcanzó a cobrar: se imprime solo si la orden quedó pagada. */
   uncertain?: boolean;
 }
@@ -107,7 +112,7 @@ export class SaleTicketAutoPrintService {
     orderId: number | string | null | undefined,
     options: AfterChargeOptions = {},
   ): Promise<void> {
-    const { dispatch = true, paymentId, route, awaitPayment = !!route, invoice = true } = options;
+    const { dispatch = true, paymentId, route, awaitPayment = !!route, invoice = true, invoicesNow } = options;
     const id = Number(orderId);
     if (!Number.isInteger(id) || id <= 0) return;
 
@@ -148,7 +153,7 @@ export class SaleTicketAutoPrintService {
       // Sin ningún formato que salga solo, no se espera, no se consulta ni se avisa nada.
       if (enabled) {
         if (route && invoice) order = await this.awaitDelivery(id, order, route);
-        await this.printTicket(id, order, invoice);
+        await this.printTicket(id, order, invoice, invoicesNow);
       }
     } catch (error) {
       console.error('[Ticket al cobrar] No se pudo imprimir:', error);
@@ -228,12 +233,15 @@ export class SaleTicketAutoPrintService {
     return order;
   }
 
-  private async printTicket(id: number, order: Order, invoice: boolean): Promise<void> {
+  private async printTicket(id: number, order: Order, invoice: boolean, invoicesNow = false): Promise<void> {
     if (this.loyalty.open() && order.customer_id) await this.loyalty.saleReady(id);
 
     const areas = this.auth.activeFiscalAreas();
     const settings = this.settings.settings();
-    if (invoice && chargeEmitsInvoice(order, areas, settings)) this.announce(await this.fiscalOutcome(id));
+    const waits = invoicesNow
+      ? emitsInvoiceAutomatically(areas, settings)
+      : invoice && chargeEmitsInvoice(order, areas, settings);
+    if (waits) this.announce(await this.fiscalOutcome(id));
 
     // El servicio de impresión comprueba el ajuste de la tienda para el formato final.
     // Sin emisión en el mostrador, la factura no tiene ajuste propio: manda el del ticket.
@@ -242,6 +250,7 @@ export class SaleTicketAutoPrintService {
         documentType: 'pos_order',
         documentId: id,
         trigger: 'automatic',
+        failOnUnknownAutoPrint: true,
         autoPrintFormat: emitsInvoiceAutomatically(areas, settings) ? undefined : 'pos_sale_ticket',
       }),
     );
@@ -256,11 +265,15 @@ export class SaleTicketAutoPrintService {
 
   /** Pone una impresión automática en la fila: salen de a una. */
   enqueue<T>(job: () => Promise<T>): Promise<T> {
-    const run = this.printing.then(job);
-    this.printing = Promise.race([
-      run.catch(() => undefined),
-      new Promise((resolve) => setTimeout(resolve, PRINT_QUEUE_TIMEOUT_MS)),
-    ]);
+    const previous = this.printing;
+    const run = previous.then(job);
+    // El tope cuenta desde que le toca el turno, no desde que entra a la fila.
+    this.printing = previous.then(() =>
+      Promise.race([
+        run.catch(() => undefined),
+        new Promise((resolve) => setTimeout(resolve, PRINT_QUEUE_TIMEOUT_MS)),
+      ]),
+    );
     return run;
   }
 
@@ -296,6 +309,10 @@ export class SaleTicketAutoPrintService {
     if (order.delivery_type !== 'home_delivery' || NO_DISPATCH_STATES.has(order.state)) return;
     // Con «Al vender», el envío guardado con saldo ya sacó su tiquete en el POS.
     if (this.dispatchTicketPrint.saleTicketPrinted(id)) return;
+    // Si la tienda eligió cuándo sale en los envíos, el del POS ya salió al guardar o
+    // saldrá al despachar, quizás en otro equipo. Un pedido que no se guardó en el POS
+    // (web, WhatsApp) no lo ha sacado: con «Al vender» sale aquí.
+    if (order.channel === 'pos' && this.dispatchTicketPrint.saleDecision(order) !== null) return;
     const data = dispatchData(order);
     try {
       const format = await firstValueFrom(this.printGateway.getFormatDetail('dispatch_ticket'));

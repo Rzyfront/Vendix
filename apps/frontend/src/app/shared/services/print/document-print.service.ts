@@ -928,6 +928,8 @@ export class DocumentPrintService {
     markPreBill?: boolean;
     /** Automatic only: the format whose store setting decides, instead of the resolved one. */
     autoPrintFormat?: PrintFormatType;
+    /** Automatic only: reject when the store setting cannot be read, instead of printing nothing silently. */
+    failOnUnknownAutoPrint?: boolean;
     /** The caller reports the result: Vendix Print only warns about an offline computer. */
     quiet?: boolean;
   }): Promise<PrintResult> {
@@ -937,9 +939,12 @@ export class DocumentPrintService {
       params.markPreBill === true,
     );
 
+    const autoPrintFormat = params.autoPrintFormat ?? resolved.format_type;
     if (
       params.trigger === 'automatic' &&
-      !(await this.canAutoPrint(params.autoPrintFormat ?? resolved.format_type))
+      !(await (params.failOnUnknownAutoPrint
+        ? this.readAutoPrint(autoPrintFormat)
+        : this.canAutoPrint(autoPrintFormat)))
     ) {
       return {
         documents: 0,
