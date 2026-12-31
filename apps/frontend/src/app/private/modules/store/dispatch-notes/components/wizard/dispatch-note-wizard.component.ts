@@ -217,6 +217,12 @@ import {
 })
 export class DispatchNoteWizardComponent {
   private destroyRef = inject(DestroyRef);
+  private destroyed = false;
+
+  constructor() {
+    this.destroyRef.onDestroy(() => (this.destroyed = true));
+  }
+
   readonly wizardService = inject(DispatchNoteWizardService);
   private readonly dispatchNotesService = inject(DispatchNotesService);
   private readonly toast = inject(ToastService);
@@ -398,13 +404,13 @@ export class DispatchNoteWizardComponent {
   }
 
   private _confirmNote(note: DispatchNote, body: ConfirmDispatchNoteDto): void {
+    // Sin `takeUntilDestroyed`: salir de la pantalla no debe dejarla sin tiquete.
     this.dispatchNotesService
       .confirm(note.id, body)
-      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (confirmed) => {
           void this.ticketPrint.printOnConfirm(confirmed);
-          this._finishCreated(confirmed);
+          if (!this.destroyed) this._finishCreated(confirmed);
           this.toast.success('Remisión confirmada y asignada a la ruta');
         },
         error: (err) => this._onConfirmError(err),

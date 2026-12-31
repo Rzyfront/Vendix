@@ -12,6 +12,7 @@ import type { Order } from '../../orders/interfaces/order.interface';
 import { DispatchTicketData } from '../models/dispatch-ticket-data.model';
 import type { CartItem } from '../../pos/models/cart.model';
 import { cartDispatchLineTexts, dispatchTicketLineTexts } from '../utils/dispatch-ticket-line.util';
+import { orderDispatchTicketData } from '../utils/dispatch-ticket-data.util';
 import {
   DispatchTicketPrintService,
   PosDispatchPrintContext,
@@ -559,7 +560,6 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
       const dispatched = { orderId: 41, noteId: 9, courierName: ' Juan ', order: order() };
       await Promise.all([service.printOnDispatch(dispatched), service.printOnDispatch(dispatched)]);
       expect(prints().length).toBe(1);
-      expect(prints()[0].fallbackRequest!.body).toContain('Juan');
       expect(toast.success).toHaveBeenCalledOnceWith('Tiquete de despacho enviado a imprimir');
     });
 
@@ -576,7 +576,6 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
       const note = { id: 9, order_id: 41, status: 'confirmed', courier_name: 'Juan' } as DispatchNote;
       await Promise.all([service.printOnConfirm(note), service.printOnConfirm(note)]);
       expect(prints().map((p) => p.documentId)).toEqual(['41:note:9']);
-      expect(prints()[0].fallbackRequest!.body).toContain('Juan');
     });
 
     it('un borrador, una entrada, una reposición anexa o una remisión sin orden no imprimen', async () => {
@@ -615,11 +614,26 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
       expect([41, 42, 43].map((id) => reloaded.dispatchTicketPrinted(id))).toEqual([true, true, false]);
     });
 
-    it('el respaldo escapa el nombre del domiciliario', async () => {
+    it('una remisión no lleva respaldo local: diría las cantidades de toda la orden', async () => {
       choose('on_dispatch');
-      await service.printOnDispatch({
-        orderId: 41, noteId: 9, courierName: 'Juan <b>& Cía', order: order(),
-      });
+      await service.printOnDispatch({ orderId: 41, noteId: 9, order: order() });
+      await service.printDispatchTicket(data);
+      expect(prints()[0].fallbackRequest).toBeUndefined();
+      expect(prints()[1].fallbackRequest).toBeDefined();
+    });
+
+    it('«Ambos» desde el detalle: el del despacho sale aunque el de la venta acabe de salir', async () => {
+      choose('both');
+      await service.autoPrintDispatchTicket(data, { decided: true });
+      await service.autoPrintDispatchTicket(data, { decided: true, onDispatch: true });
+      await service.autoPrintDispatchTicket(data, { decided: true, onDispatch: true });
+      expect(prints().length).toBe(2);
+    });
+
+    it('el respaldo escapa el nombre del domiciliario', async () => {
+      await service.printDispatchTicket(
+        orderDispatchTicketData(order(), { courierName: 'Juan <b>& Cía' }),
+      );
       expect(prints()[0].fallbackRequest!.body).toContain('Domiciliario: Juan &lt;b&gt;&amp; Cía</p>');
     });
 
@@ -658,8 +672,7 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
       await service.releaseSale(41, { afterReceipt: true });
       await dispatched;
       expect(prints().length).toBe(2);
-      expect(prints()[0].fallbackRequest!.body).not.toContain('Juan');
-      expect(prints()[1].fallbackRequest!.body).toContain('Juan');
+      expect(prints().map((p) => p.documentId)).toEqual([41, '41:note:9']);
       expect(new Set(prints().map((p) => p.occasion)).size).toBe(2);
     });
 

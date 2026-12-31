@@ -13,6 +13,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../../../../../../shared/components/index';
 import type { DispatchNote } from '../../../dispatch-notes/interfaces/dispatch-note.interface';
@@ -104,6 +105,7 @@ export class OrderDispatchFlowComponent implements OnInit {
   private readonly toast = inject(ToastService);
   private readonly orders = inject(StoreOrdersService);
   private readonly settings = inject(StoreSettingsFacade);
+  private readonly auth = inject(AuthFacade);
 
   /** Fila que se tocó en el listado. */
   readonly order = input.required<Order>();
@@ -175,6 +177,17 @@ export class OrderDispatchFlowComponent implements OnInit {
   }
 
   private start(order: Order): void {
+    const blockedByKitchen = order.available_actions?.some(
+      ({ code, enabled, reason }) =>
+        code === 'dispatch_order' && !enabled && reason === 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
+    );
+    if (blockedByKitchen) {
+      if (this.flow.showOrderKitchenBlock(order, this.auth.isRestaurant())) return;
+      this.toast.warning(
+        'Entrega o cancela los platos pendientes de cocina antes de despachar toda la orden.',
+      );
+      return;
+    }
     if (!canSendOrder(order)) {
       this.toast.warning(
         `La orden ${order.order_number} ya no se puede enviar. Actualizamos el listado.`,

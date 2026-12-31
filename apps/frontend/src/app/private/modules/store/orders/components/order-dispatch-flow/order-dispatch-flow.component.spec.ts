@@ -4,6 +4,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { Router } from '@angular/router';
 import { Subject, of, throwError } from 'rxjs';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../../../../../../shared/components/index';
 import { DispatchNotesService } from '../../../dispatch-notes/services/dispatch-notes.service';
@@ -110,7 +111,10 @@ describe('OrderDispatchFlowComponent (QUI-1460)', () => {
     pool = jasmine.createSpyObj('RepartosService', ['publishToPool']);
     toast = jasmine.createSpyObj('ToastService', ['show', 'success', 'info', 'warning', 'error']);
     finished = jasmine.createSpy('finished');
-    print = jasmine.createSpyObj('DispatchTicketPrintService', ['printsOnDispatch', 'printOnDispatch']);
+    print = jasmine.createSpyObj('DispatchTicketPrintService', [
+      'printsOnDispatch', 'printOnDispatch', 'dispatchTicketPrinted',
+    ]);
+    print.dispatchTicketPrinted.and.returnValue(false);
     print.printsOnDispatch.and.returnValue(true);
     print.printOnDispatch.and.resolveTo(undefined);
     settings.set(null);
@@ -123,6 +127,7 @@ describe('OrderDispatchFlowComponent (QUI-1460)', () => {
         { provide: RepartosService, useValue: pool },
         { provide: ToastService, useValue: toast },
         { provide: DispatchTicketPrintService, useValue: print },
+        { provide: AuthFacade, useValue: { hasPermission: () => true, isRestaurant: () => true } },
         {
           provide: StoreSettingsFacade,
           useValue: { settings, dispatch: () => settings()?.dispatch ?? null },
@@ -193,7 +198,61 @@ describe('OrderDispatchFlowComponent (QUI-1460)', () => {
     expect(finished).toHaveBeenCalledTimes(1);
   });
 
-  it('si ya estaba despachada (reintento) no imprime otra vez', async () => {
+  it('«Enviar a despacho» imprime el tiquete de la remisión que creó', async () => {
+    pool.publishToPool.and.returnValue(of({ already_pooled: false, dispatch_note_id: 55 }) as never);
+    await open(['to-dispatch']);
+    expect(print.printOnDispatch).toHaveBeenCalledOnceWith(
+      jasmine.objectContaining({ orderId: '12', noteId: 55 }),
+    );
+  });
+
+  it('salir del listado mientras se envía no la deja sin tiquete', async () => {
+    const sent = new Subject<{ order_id: number; dispatch_note_id: number }>();
+    pool.publishToPool.and.returnValue(sent as never);
+    await open(['to-dispatch']);
+    fixture.destroy();
+    sent.next({ order_id: 12, dispatch_note_id: 55 });
+    expect(print.printOnDispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('si ya estaba en despacho no imprime de nuevo', async () => {
+    pool.publishToPool.and.returnValue(of({ already_pooled: true }) as never);
+    await open(['to-dispatch']);
+    expect(print.printOnDispatch).not.toHaveBeenCalled();
+  });
+
+  it('con un plato sin terminar dice cuál falta en vez de «ya no se puede enviar»', async () => {
+    settings.set({
+      dispatch: { deliver_dishes_on_dispatch: true },
+      restaurant: { kitchen_mode: 'virtual' },
+    });
+    await open(['direct'], order({
+      available_actions: [{
+        code: 'dispatch_order', label_key: 'x', enabled: false, reason: 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
+      }],
+      order_items: [
+        { id: 2, product_name: 'Sopa', quantity: 1, kitchen_ticket_items: [{ status: 'in_preparation' }] },
+      ] as never,
+    }));
+    expect(child(BlockedStub)!.block()!.message).toBe('Falta que la cocina marque listo: Sopa.');
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(finished).not.toHaveBeenCalled();
+    child(BlockedStub)!.closed.emit();
+    await settle();
+    expect(finished).toHaveBeenCalledTimes(1);
+  });
+
+  it('reintento de una entrega cuya respuesta se perdió: imprime si no había salido', async () => {
+    notes.deliverFromOrder.and.returnValue(of({ id: 55, already_dispatched: true }) as never);
+    await open(['direct']);
+    child(CourierStub)!.confirmed.emit('Ana');
+    await settle();
+    await settle();
+    expect(print.printOnDispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('si ya estaba despachada y con tiquete no imprime otra vez', async () => {
+    print.dispatchTicketPrinted.and.returnValue(true);
     notes.deliverFromOrder.and.returnValue(of({ id: 55, already_dispatched: true }) as never);
     await open(['direct']);
     child(CourierStub)!.confirmed.emit('Ana');

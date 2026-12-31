@@ -540,12 +540,16 @@ export class DispatchTicketPrintService {
       return null;
     }
     return this.enqueuePrint(async () => {
-      const fallbackRequest = {
-        document: 'dispatch_ticket' as const,
-        body: this.buildLegacyBody(data),
-        title: `Despacho #${data.orderNumber}`,
-        trigger,
-      };
+      // El respaldo local solo conoce la orden completa: para una remisión parcial
+      // mentiría en las cantidades. Ahí se avisa y se ofrece «Reimprimir».
+      const fallbackRequest = noteId
+        ? undefined
+        : {
+            document: 'dispatch_ticket' as const,
+            body: this.buildLegacyBody(data),
+            title: `Despacho #${data.orderNumber}`,
+            trigger,
+          };
 
       try {
         const result = await this.documentPrint.printViaGateway({
@@ -553,7 +557,7 @@ export class DispatchTicketPrintService {
           documentId: noteId ? `${data.orderId}:note:${noteId}` : data.orderId,
           title: `Despacho #${data.orderNumber}`,
           trigger,
-          fallbackRequest,
+          ...(fallbackRequest && { fallbackRequest }),
           throwIfUnanswered: true,
           ...(decided && { autoPrintDecided: true }),
           ...(occasion && { occasion }),
@@ -610,7 +614,11 @@ export class DispatchTicketPrintService {
     try {
       // `copies === 0` con trigger 'automatic' significa que el comercio pidió no
       // imprimir este documento: no es un fallo y no se avisa.
-      const result = await this.printDispatchTicket(data, 'automatic', { decided });
+      const result = await this.printDispatchTicket(data, 'automatic', {
+        decided,
+        // Con su propia clave, «Ambos» saca los dos aunque se despache enseguida.
+        ...(onDispatch && { occasion: `dispatch-order:${data.orderId}` }),
+      });
       if (onDispatch) this.rememberDispatchPrint(data.orderId, result);
       this.announcePrinted(result);
     } catch (err) {

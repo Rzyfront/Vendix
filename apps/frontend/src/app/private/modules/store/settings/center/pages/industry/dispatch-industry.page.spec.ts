@@ -1,5 +1,6 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 
@@ -11,6 +12,7 @@ import { CurrencyFormatService } from '../../../../../../../shared/pipes/currenc
 import { PrintGatewayClientService } from '../../../../../../../shared/services/print/print-gateway-client.service';
 import { DispatchCouriersService } from '../../../../dispatch-notes/services/dispatch-couriers.service';
 import { StoreSettingsService } from '../../../general/services/store-settings.service';
+import { DispatchSettingsForm } from '../../../general/components/dispatch-settings-form/dispatch-settings-form.component';
 import { SETTINGS_SECTIONS } from '../../settings-catalog';
 import { SettingsCenterService } from '../../settings-center.service';
 import { SettingsDraftService } from '../../settings-draft.service';
@@ -106,6 +108,25 @@ describe('Industria › Despachos — despacho rápido', () => {
     await open({ dispatch: { default_method: 'direct', enable_dispatch_direct_delivery: false } });
     expect(labels(METHOD)).not.toContain('Entrega completa');
     expect(picked(METHOD)).toEqual(['Preguntar siempre']);
+  });
+
+  it('apagar el método predeterminado lo olvida: encenderlo después no lo revive', async () => {
+    await open({ dispatch: { default_method: 'direct' } });
+    const form = fixture.debugElement.query(By.directive(DispatchSettingsForm))
+      .componentInstance as DispatchSettingsForm;
+    form.settingsChange.emit({ ...form.settings(), enable_dispatch_to_pool: false });
+    await fixture.whenStable();
+    expect(picked(METHOD)).toEqual(['Entrega completa']);
+    form.settingsChange.emit({ ...form.settings(), enable_dispatch_direct_delivery: false });
+    await fixture.whenStable();
+    form.settingsChange.emit({ ...form.settings(), enable_dispatch_direct_delivery: true });
+    await fixture.whenStable();
+    expect(picked(METHOD)).toEqual(['Preguntar siempre']);
+    expect(await TestBed.inject(SettingsDraftService).save()).toBeTrue();
+    const saved = api.saveSettingsNow.calls.mostRecent().args[0] as unknown as {
+      dispatch: Record<string, unknown>;
+    };
+    expect(saved.dispatch['default_method']).toBe('ask');
   });
 
   it('los platos solo salen en restaurantes', async () => {

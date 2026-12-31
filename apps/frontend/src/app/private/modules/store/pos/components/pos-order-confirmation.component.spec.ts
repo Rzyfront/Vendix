@@ -224,6 +224,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       printAfterManualReceipt: jasmine.createSpy('printAfterManualReceipt').and.resolveTo(undefined),
       printsOnDispatch: jasmine.createSpy('printsOnDispatch').and.returnValue(false),
       printOnDispatch: jasmine.createSpy('printOnDispatch').and.resolveTo(undefined),
+      dispatchTicketPrinted: jasmine.createSpy('dispatchTicketPrinted').and.returnValue(false),
     };
 
     await TestBed.configureTestingModule({
@@ -1409,6 +1410,19 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     expect(component.showDispatchModal()).toBeTrue();
     component.onDispatchMethodSelected('direct');
     expect(component.showCourierNameModal()).toBeTrue();
+  });
+
+  it('sin permiso de entregar, «Entrega completa» predeterminada no se ejecuta: pregunta entre las demás', () => {
+    mockAuthFacade.hasPermission.and.callFake(
+      (permission: string) => permission !== 'store:dispatch_notes:deliver',
+    );
+    mockStoreSettingsFacade.dispatch = signal({ default_method: 'direct' });
+    component.orderId = '1001';
+    fixture.detectChanges();
+    component.dispatchOrder();
+    expect(component.showCourierNameModal()).toBeFalse();
+    expect(component.showDispatchSelector()).toBeTrue();
+    expect(component.enabledDispatchMethods()).toEqual(['with-note', 'to-dispatch']);
   });
 
   it('QUI-844 — al despachar se oculta el ticket y al cancelar vuelve', () => {

@@ -171,6 +171,7 @@ export class DispatchNoteDetailPageComponent {
   private notePrint = inject(DispatchNotePrintService);
   private readonly ticketPrint = inject(DispatchTicketPrintService);
   private destroyRef = inject(DestroyRef);
+  private destroyed = false;
 
   dispatch_note = signal<DispatchNote | null>(null);
   is_loading = signal(false);
@@ -205,6 +206,7 @@ export class DispatchNoteDetailPageComponent {
   creatingReplacement = signal(false);
 
   constructor() {
+    this.destroyRef.onDestroy(() => (this.destroyed = true));
     // Follow the route param, not just the snapshot: opening another remisión
     // of the chain (or «Atrás» in the browser) reuses this component.
     this.route.paramMap
@@ -316,13 +318,13 @@ export class DispatchNoteDetailPageComponent {
     id: number,
     body?: { item_serials: ConfirmDispatchNoteItemSerialsDto[] },
   ): void {
+    // Sin `takeUntilDestroyed`: salir de la pantalla no debe dejarla sin tiquete.
     this.dispatchNotesService.confirm(id, body)
-      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (confirmed) => {
           this.toastService.success('Remisión confirmada');
           void this.ticketPrint.printOnConfirm(confirmed);
-          this.loadDispatchNote(id);
+          if (!this.destroyed) this.loadDispatchNote(id);
         },
         error: (err: Error) =>
           this.toastService.error(extractApiError(err).message || 'Error al confirmar la remisión'),

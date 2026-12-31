@@ -27,7 +27,7 @@ import { DispatchCouriersService } from '../../../../dispatch-notes/services/dis
 import type { DispatchMethod } from '../../../../orders/components/dispatch-method-selector-modal/dispatch-method-selector-modal.component';
 import { deliversDishesOnDispatch } from '../../../../orders/utils/dispatch-dishes.util';
 import { enabledDispatchMethods } from '../../../../orders/utils/order-dispatch.util';
-import { DispatchSettingsForm } from '../../../general/components/dispatch-settings-form/dispatch-settings-form.component';
+import { DispatchSettingsForm, type DispatchSettings } from '../../../general/components/dispatch-settings-form/dispatch-settings-form.component';
 import { SettingChoiceComponent, type SettingChoiceOption } from '../../components/setting-choice.component';
 import { SettingRowComponent } from '../../components/setting-row.component';
 import { SettingsGroupComponent } from '../../components/settings-group.component';
@@ -72,7 +72,7 @@ const METHOD_LABELS: Record<DispatchMethod, string> = {
           <app-settings-group label="Entrega de pedidos">
             <app-dispatch-settings-form
               [settings]="draft.dispatch()"
-              (settingsChange)="draft.update('dispatch', $event)"
+              (settingsChange)="setMethods($event)"
             />
             <app-setting-row
               settingId="metodo-despacho"
@@ -176,6 +176,12 @@ export class DispatchIndustryPage {
         .map((method) => ({ value: method, label: METHOD_LABELS[method] })),
     ];
   });
+  /** Apagar el método predeterminado también lo olvida: encenderlo después no lo revive. */
+  protected setMethods(dispatch: DispatchSettings): void {
+    const chosen = this.draft.dispatch().default_method ?? 'ask';
+    const forgotten = chosen !== 'ask' && !enabledDispatchMethods(dispatch).includes(chosen);
+    this.draft.update('dispatch', { ...dispatch, ...(forgotten && { default_method: 'ask' as const }) });
+  }
   protected readonly defaultMethod = computed(() => {
     const chosen = this.draft.dispatch().default_method ?? 'ask';
     return this.methodOptions().some(({ value }) => value === chosen) ? chosen : 'ask';

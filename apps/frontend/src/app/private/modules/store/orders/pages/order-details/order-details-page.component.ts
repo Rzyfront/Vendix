@@ -191,7 +191,8 @@ import { orderGuestContact } from '../../utils/order-guest-contact.util';
 import {
   DRAFT_NOTE_SAVED,
   deliverWholeOrder,
-  enabledDispatchMethods,
+  injectOrderDispatchMethods,
+  noDispatchMethodMessage,
   presetDispatchMethod,
   shipAfterDispatchNote,
   showDispatchError,
@@ -1757,6 +1758,8 @@ export class OrderDetailsPageComponent {
     return `Datos escritos al comprar sin sesión. La ficha del cliente no se cambió. Difiere en: ${differences.join(', ')}.`;
   });
   private destroyRef = inject(DestroyRef);
+  /** Se salió de la orden: lo que ya se despachó termina, sin recargarla. */
+  private destroyed = false;
   private injector = inject(Injector);
   private vexiHosts = inject(VexiUiHostRegistry);
   orderId: string | null = null;
@@ -2467,13 +2470,8 @@ export class OrderDetailsPageComponent {
   showDispatchModal = signal(false);
   /** Chooser modal: "con remisión" vs "sin remisión" (single dispatch entry). */
   showDispatchSelector = signal(false);
-  /**
-   * QUI-844 — dispatch methods the store offers, read with `?? true` so
-   * stores persisted before these flags behave as before (all enabled).
-   */
-  readonly enabledDispatchMethods = computed<DispatchMethod[]>(() =>
-    enabledDispatchMethods(this.settingsFacade.dispatch()),
-  );
+  /** Formas de despacho activas en la tienda que además puede usar esta persona. */
+  readonly enabledDispatchMethods = injectOrderDispatchMethods();
   /** Courier-name modal: asked on "Entrega completa" before directFullDelivery. */
   showCourierNameModal = signal(false);
   /** «Aún no se puede despachar»: qué platos faltan en cocina. */
@@ -2501,10 +2499,14 @@ export class OrderDetailsPageComponent {
   dispatchGeneratedContext = signal<{
     dispatchNoteId: number;
     routeId: number | null;
+    /** En borrador todavía no se ha despachado nada. */
+    draft: boolean;
   }>({
     dispatchNoteId: 0,
     routeId: null,
+    draft: false,
   });
+  readonly draftNoteSaved = DRAFT_NOTE_SAVED;
   /** A3-edit: modal de captura de dirección de envío en página. */
   showShippingAddressModal = signal(false);
   /** True mientras se persiste la dirección (POST address + PATCH order). */
@@ -4233,9 +4235,10 @@ export class OrderDetailsPageComponent {
 
   constructor() {
     this.vexiHosts.register(this.vexiHostAdapter);
-    this.destroyRef.onDestroy(() =>
-      this.vexiHosts.unregister(this.vexiHostAdapter),
-    );
+    this.destroyRef.onDestroy(() => {
+      this.destroyed = true;
+      this.vexiHosts.unregister(this.vexiHostAdapter);
+    });
 
     this.currencySymbol = this.currencyService.currencySymbol;
     this.isPrivilegedUser.set(
@@ -4548,7 +4551,7 @@ export class OrderDetailsPageComponent {
   }
 
   loadData(): void {
-    if (!this.orderId) return;
+    if (!this.orderId || this.destroyed) return;
 
     this.isLoading.set(true);
     this.error.set(null);
@@ -5380,11 +5383,13 @@ export class OrderDetailsPageComponent {
     });
 
     const isManual = this.isManualShipMode();
+    const order = this.order();
     const request$ = isManual
       ? this.ordersService.updateOrderStatus(this.orderId, 'shipped')
       : this.ordersService.flowShipOrder(this.orderId, dto);
 
-    request$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    // Sin `takeUntilDestroyed`: salir de la orden no debe dejarla sin tiquete.
+    request$.subscribe({
       next: () => {
         this.showShipModal.set(false);
         this.isProcessingAction.set(false);
@@ -5394,6 +5399,9 @@ export class OrderDetailsPageComponent {
             ? 'Orden despachada sin confirmar pago'
             : 'Orden marcada como enviada',
         );
+        if (order && this.dispatchTicketPrint.printsOnDispatch(order)) {
+          void this.autoPrintDispatchTicket(order, 'dispatch');
+        }
         this.loadData();
       },
       error: (err) => {
@@ -5451,9 +5459,7 @@ export class OrderDetailsPageComponent {
       return;
     }
     if (enabled.length === 0) {
-      this.toastService.warning(
-        'Esta tienda no tiene ningún método de despacho habilitado. Actívalo en Configuración → Industria → Despachos.',
-      );
+      this.toastService.warning(noDispatchMethodMessage(this.settingsFacade.dispatch()));
       return;
     }
     this.showDispatchSelector.set(true);
@@ -5668,11 +5674,13 @@ export class OrderDetailsPageComponent {
    * reflejar el nuevo estado.
    */
   private publishOrderToPool(): void {
-    if (!this.orderId) return;
+    const orderId = this.orderId;
+    const order = this.order();
+    if (!orderId) return;
     this.isProcessingAction.set(true);
+    // Sin `takeUntilDestroyed`: salir de la orden no debe dejarla sin tiquete.
     this.repartosService
-      .publishToPool(Number(this.orderId))
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .publishToPool(Number(orderId))
       .subscribe({
         next: (res) => {
           this.isProcessingAction.set(false);
@@ -5685,12 +5693,19 @@ export class OrderDetailsPageComponent {
           } else {
             this.toastService.success('Orden enviada a despacho');
           }
+          if (res?.dispatch_note_id && order) {
+            void this.dispatchTicketPrint.printOnDispatch({
+              orderId,
+              noteId: res.dispatch_note_id,
+              order,
+            });
+          }
           this.loadData();
         },
         error: (err: RepartosApiError) => {
           this.isProcessingAction.set(false);
           const block = dispatchBlockFromError(err, this.order(), this.dishesPolicy());
-          if (block) {
+          if (block && !this.destroyed) {
             this.dispatchBlock.set(block);
             return;
           }
@@ -5733,7 +5748,10 @@ export class OrderDetailsPageComponent {
       this.toastService.success(
         order?.order_number ? `Orden #${order.order_number} entregada` : 'Orden entregada',
       );
-      if (order && !note.already_dispatched) {
+      // Reintento de una entrega cuya respuesta se perdió: su tiquete aún no salió.
+      const printed =
+        note.already_dispatched && this.dispatchTicketPrint.dispatchTicketPrinted(orderId);
+      if (order && !printed) {
         void this.dispatchTicketPrint.printOnDispatch({
           orderId,
           noteId: note.id,
@@ -5783,7 +5801,7 @@ export class OrderDetailsPageComponent {
   onDispatchGenerated({ id: dispatchNoteId, status }: Pick<DispatchNote, 'id' | 'status'>): void {
     this.showDispatchModal.set(false);
     if (status === 'draft') {
-      void this.promptViewDispatchNote(dispatchNoteId, DRAFT_NOTE_SAVED);
+      void this.promptViewDispatchNote(dispatchNoteId, true);
       return;
     }
     const order = this.order();
@@ -5844,7 +5862,7 @@ export class OrderDetailsPageComponent {
 
   private async promptViewDispatchNote(
     dispatchNoteId: number,
-    message = 'La remisión se creó correctamente. Deseas verla ahora?',
+    draft = false,
   ): Promise<void> {
     // La remisión recién creada puede haber quedado asignada a una ruta
     // (planilla) en la misma transacción. Para ofrecer "Ver ruta" necesitamos
@@ -5864,15 +5882,17 @@ export class OrderDetailsPageComponent {
     if (routeId != null) {
       // Hay ruta activa: el dialog de 2 botones no alcanza para 3 acciones, así
       // que usamos un app-modal pequeño con dos navegaciones + cerrar.
-      this.dispatchGeneratedContext.set({ dispatchNoteId, routeId });
+      this.dispatchGeneratedContext.set({ dispatchNoteId, routeId, draft });
       this.showDispatchGeneratedModal.set(true);
       return;
     }
 
     // Sin ruta: comportamiento clásico (solo "Ver remisión").
     const confirmed = await this.dialogService.confirm({
-      title: 'Remisión generada',
-      message,
+      title: draft ? 'Remisión en borrador' : 'Remisión generada',
+      message: draft
+        ? DRAFT_NOTE_SAVED
+        : 'La remisión se creó correctamente. ¿Deseas verla ahora?',
       confirmText: 'Ver remisión',
       cancelText: 'Seguir aquí',
       confirmVariant: 'primary',
@@ -7187,15 +7207,15 @@ export class OrderDetailsPageComponent {
     moment: 'sale' | 'dispatch' | 'finish',
   ): Promise<void> {
     // En envíos manda «Imprimir tiquete de despacho». Sin elección sigue como
-    // siempre; finalizar solo se omite si el del despacho de esta orden ya salió.
+    // siempre; despachar y finalizar no repiten el del despacho si ya salió.
     const onSale = this.dispatchTicketPrint.saleDecision(order);
     const onDispatch = this.dispatchTicketPrint.printsOnDispatch(order);
+    const alreadyDispatched =
+      moment !== 'sale' && this.dispatchTicketPrint.dispatchTicketPrinted(order.id);
     const decided =
       moment === 'sale'
         ? onSale === true && !this.dispatchTicketPrint.saleTicketPrinted(order.id)
-        : moment === 'dispatch' && onDispatch;
-    const alreadyDispatched =
-      moment === 'finish' && this.dispatchTicketPrint.dispatchTicketPrinted(order.id);
+        : moment === 'dispatch' && onDispatch && !alreadyDispatched;
     if (!decided && (onSale !== null || alreadyDispatched)) return;
 
     const context: ShouldAutoPrintDispatchTicketContext = {

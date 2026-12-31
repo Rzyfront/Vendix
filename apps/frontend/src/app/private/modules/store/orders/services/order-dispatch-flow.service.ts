@@ -12,13 +12,15 @@ import { DispatchTicketPrintService } from '../../dispatch-ticket/services/dispa
 import {
   deliverDishesPolicy,
   dispatchBlockFromError,
+  dispatchBlockFromOrder,
   dispatchDishesNotice,
   type DispatchBlock,
 } from '../utils/dispatch-dishes.util';
 import {
   deliverWholeOrder,
   DRAFT_NOTE_SAVED,
-  enabledDispatchMethods,
+  injectOrderDispatchMethods,
+  noDispatchMethodMessage,
   presetDispatchMethod,
 } from '../utils/order-dispatch.util';
 import type { DispatchNote } from '../../dispatch-notes/interfaces/dispatch-note.interface';
@@ -55,6 +57,13 @@ export class OrderDispatchFlowService {
   private readonly storeOrdersService = inject(StoreOrdersService);
   private readonly settingsFacade = inject(StoreSettingsFacade);
   private readonly dispatchTicketPrint = inject(DispatchTicketPrintService);
+
+  /** La pantalla ya se cerró: el despacho y su tiquete terminan igual, sin avisarle a ella. */
+  private destroyed = false;
+
+  constructor() {
+    this.destroyRef.onDestroy(() => (this.destroyed = true));
+  }
 
   private host: OrderDispatchFlowHost = { orderId: () => null, completed: () => undefined };
 
@@ -105,13 +114,8 @@ export class OrderDispatchFlowService {
   readonly showCourierNameModal = signal(false);
   /** Wizard de remisión con ruta ("Crear remisión con ruta de despacho"). */
   readonly showDispatchModal = signal(false);
-  /**
-   * QUI-844 — métodos que la tienda ofrece, con `?? true` para tiendas
-   * persistidas antes de estos flags (todo habilitado, como antes).
-   */
-  readonly enabledDispatchMethods = computed<DispatchMethod[]>(() =>
-    enabledDispatchMethods(this.settingsFacade.dispatch()),
-  );
+  /** Formas de despacho activas en la tienda que además puede usar esta persona. */
+  readonly enabledDispatchMethods = injectOrderDispatchMethods();
 
   /**
    * "Despachar" (solo ventas con envío): abre el selector con los métodos
@@ -126,9 +130,7 @@ export class OrderDispatchFlowService {
       return;
     }
     if (enabled.length === 0) {
-      this.toastService.warning(
-        'Esta tienda no tiene ningún método de despacho habilitado. Actívalo en Configuración → Industria → Despachos.',
-      );
+      this.toastService.warning(noDispatchMethodMessage(this.settingsFacade.dispatch()));
       return;
     }
     this.showDispatchSelector.set(true);
@@ -169,11 +171,13 @@ export class OrderDispatchFlowService {
 
   /** "Enviar a despacho": publica al pool (idempotente). */
   private publishOrderToPool(): void {
-    if (!this.orderId || this.dispatching()) return;
+    const orderId = this.orderId;
+    if (!orderId || this.dispatching()) return;
+    const known = this.fullDispatchOrder() as Order | null;
     this.dispatching.set(true);
+    // Sin `takeUntilDestroyed`: salir de la pantalla no debe dejarla sin tiquete.
     this.repartosService
-      .publishToPool(Number(this.orderId))
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .publishToPool(Number(orderId))
       .subscribe({
         next: (res) => {
           this.dispatching.set(false);
@@ -185,11 +189,19 @@ export class OrderDispatchFlowService {
           } else {
             this.toastService.success('Orden enviada a despacho');
           }
-          this.host.completed();
+          if (res?.dispatch_note_id) {
+            void this.dispatchTicketPrint.printOnDispatch({
+              orderId,
+              noteId: res.dispatch_note_id,
+              order:
+                known && String(known.id) === orderId ? known : () => this.fetchOrder(orderId),
+            });
+          }
+          if (!this.destroyed) this.host.completed();
         },
         error: (err: any) => {
           this.dispatching.set(false);
-          if (this.showKitchenBlock(err)) return;
+          if (!this.destroyed && this.showKitchenBlock(err)) return;
           this.toastService.error(
             err?.message || 'No se pudo enviar la orden a despacho',
           );
@@ -227,6 +239,13 @@ export class OrderDispatchFlowService {
     );
   }
 
+  /** La orden ya cargada dice que la cocina no deja: muestra qué plato falta. */
+  showOrderKitchenBlock(order: Order, isRestaurant: boolean): boolean {
+    const block = dispatchBlockFromOrder(order, this.dishesPolicy(), isRestaurant);
+    if (block) this.dispatchBlock.set(block);
+    return block !== null;
+  }
+
   /** `true`: la cocina no deja despachar y ya se está mostrando qué falta. */
   private showKitchenBlock(error: unknown): boolean {
     const order = this.deliveryOrder() ?? (this.fullDispatchOrder() as Order | null);
@@ -255,7 +274,8 @@ export class OrderDispatchFlowService {
       this.toastService.success(
         order?.order_number ? `Orden #${order.order_number} entregada` : 'Orden entregada',
       );
-      if (!note.already_dispatched) {
+      // Reintento de una entrega cuya respuesta se perdió: su tiquete aún no salió.
+      if (!note.already_dispatched || !this.dispatchTicketPrint.dispatchTicketPrinted(orderId)) {
         // Sin esperar: la impresora no detiene ni deshace el despacho.
         void this.dispatchTicketPrint.printOnDispatch({
           orderId,
@@ -264,9 +284,9 @@ export class OrderDispatchFlowService {
           order: order ?? (() => this.fetchOrder(orderId)),
         });
       }
-      this.host.completed();
+      if (!this.destroyed) this.host.completed();
     } catch (err: any) {
-      if (this.showKitchenBlock(err)) return;
+      if (!this.destroyed && this.showKitchenBlock(err)) return;
       if (this.host.deliveryFailed) {
         this.host.deliveryFailed(err);
         return;

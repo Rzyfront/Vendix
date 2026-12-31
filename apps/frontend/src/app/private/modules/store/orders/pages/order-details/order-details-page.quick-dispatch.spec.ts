@@ -20,6 +20,8 @@ import { OrderDetailsPageComponent } from './order-details-page.component';
 /** Despacho rápido en el detalle: bloqueo de cocina, entrega en una operación y tiquete. */
 describe('OrderDetailsPageComponent — despacho rápido', () => {
   const settings = signal<object | null>(null);
+  let denied: string[];
+  let confirm: jasmine.Spy;
   let ticket: jasmine.SpyObj<DispatchTicketPrintService>;
   let toast: jasmine.SpyObj<ToastService>;
 
@@ -58,7 +60,7 @@ describe('OrderDetailsPageComponent — despacho rápido', () => {
     const page = fixture.componentInstance;
     page.order.set(current);
     page.orderId = String(current.id);
-    return { page, http: TestBed.inject(HttpTestingController) };
+    return { page, fixture, http: TestBed.inject(HttpTestingController) };
   }
   const configure = (deliver_dishes_on_dispatch: boolean, kitchen_mode: string, dispatch = {}) =>
     settings.set({
@@ -68,6 +70,8 @@ describe('OrderDetailsPageComponent — despacho rápido', () => {
 
   beforeEach(() => {
     settings.set(null);
+    denied = [];
+    confirm = jasmine.createSpy('confirm').and.resolveTo(false);
     toast = jasmine.createSpyObj('ToastService', ['show', 'success', 'info', 'warning', 'error']);
     ticket = jasmine.createSpyObj('DispatchTicketPrintService', [
       'printsOnDispatch', 'printOnDispatch', 'saleDecision', 'saleTicketPrinted',
@@ -86,7 +90,7 @@ describe('OrderDetailsPageComponent — despacho rápido', () => {
           provide: Store,
           useValue: { dispatch: () => undefined, select: () => NEVER, pipe: () => NEVER, selectSignal: () => signal(null) },
         },
-        { provide: DialogService, useValue: {} },
+        { provide: DialogService, useValue: { confirm } },
         { provide: ToastService, useValue: toast },
         { provide: DispatchTicketPrintService, useValue: ticket },
         { provide: MenuFilterService, useValue: { industryAllowsModule: () => false } },
@@ -94,7 +98,7 @@ describe('OrderDetailsPageComponent — despacho rápido', () => {
           provide: AuthFacade,
           useValue: {
             getCurrentUser: () => null,
-            hasPermission: () => true,
+            hasPermission: (permission: string) => !denied.includes(permission),
             isAdmin: () => true,
             isOwner: () => true,
             isRestaurant: () => true,
@@ -191,8 +195,78 @@ describe('OrderDetailsPageComponent — despacho rápido', () => {
     page.onDispatchGenerated({ id: 55, status: 'draft' });
     expect(ticket.printOnDispatch).not.toHaveBeenCalled();
     http.expectNone((r) => r.method !== 'GET');
-    expect(prompt).toHaveBeenCalledOnceWith(55, jasmine.stringContaining('guardada en borrador'));
+    expect(prompt).toHaveBeenCalledOnceWith(55, true);
   });
+
+  for (const route of [null, { id: 3 }]) {
+    it(`un borrador ${route ? 'con' : 'sin'} ruta no se anuncia como remisión generada`, async () => {
+      const { page, http } = open(order(true));
+      spyOn(page as unknown as { activeRoute(note: unknown): object | null }, 'activeRoute')
+        .and.returnValue(route);
+      page.onDispatchGenerated({ id: 55, status: 'draft' });
+      http.expectOne((r) => r.url.endsWith('/store/dispatch-notes/55')).flush({
+        success: true, data: { id: 55, status: 'draft' },
+      });
+      await new Promise((resolve) => setTimeout(resolve));
+      if (route) {
+        expect(page.showDispatchGeneratedModal()).toBeTrue();
+        expect(page.dispatchGeneratedContext().draft).toBeTrue();
+      } else {
+        expect(confirm).toHaveBeenCalledOnceWith(
+          jasmine.objectContaining({
+            title: 'Remisión en borrador',
+            message: jasmine.stringContaining('guardada en borrador'),
+          }),
+        );
+      }
+    });
+  }
+
+  it('sin permiso de entregar no abre la entrega completa predeterminada: ofrece las demás', () => {
+    configure(true, 'physical', { default_method: 'direct' });
+    denied = ['store:dispatch_notes:deliver'];
+    const { page } = open(order(true));
+    page.openDispatchSelector();
+    expect(page.showCourierNameModal()).toBeFalse();
+    expect(page.showDispatchSelector()).toBeTrue();
+    expect(page.enabledDispatchMethods()).toEqual(['with-note', 'to-dispatch']);
+  });
+
+  it('sin permiso de despachar lo dice, sin culpar a los ajustes de la tienda', () => {
+    configure(true, 'physical');
+    denied = ['store:dispatch_notes:create'];
+    const { page } = open(order(true));
+    page.openDispatchSelector();
+    expect(toast.warning).toHaveBeenCalledOnceWith('No tienes permiso para despachar órdenes.');
+  });
+
+  it('«Enviar a despacho» imprime el tiquete de la remisión que creó, aunque se salga de la orden', () => {
+    configure(true, 'physical', { default_method: 'to-dispatch' });
+    const { page, http, fixture } = open(order(true));
+    page.openDispatchSelector();
+    const request = http.expectOne((r) => r.url.endsWith('/orders/7/send-to-dispatch'));
+    fixture.destroy();
+    request.flush({ success: true, data: { order_id: 7, already_pooled: false, dispatch_note_id: 55 } });
+    expect(ticket.printOnDispatch).toHaveBeenCalledOnceWith(
+      jasmine.objectContaining({ orderId: '7', noteId: 55 }),
+    );
+  });
+
+  for (const prints of [true, false]) {
+    it(`«Enviar» sin remisión ${prints ? 'imprime' : 'no imprime'} según el ajuste`, () => {
+      const { page, http } = open(order(true));
+      const print = spyOn(
+        page as unknown as { autoPrintDispatchTicket(order: Order, moment: string): Promise<void> },
+        'autoPrintDispatchTicket',
+      ).and.resolveTo();
+      ticket.printsOnDispatch.and.returnValue(prints);
+      page.submitShipment();
+      http
+        .expectOne((r) => r.method !== 'GET' && r.url.includes('/7/'))
+        .flush({ success: true, data: { id: 7 } });
+      expect(print).toHaveBeenCalledTimes(prints ? 1 : 0);
+    });
+  }
 
   it('confirmar el pago no repite el tiquete de la venta ni contradice la elección', async () => {
     const { page } = open(order(true));

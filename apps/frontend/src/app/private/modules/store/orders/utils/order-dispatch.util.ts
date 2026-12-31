@@ -64,6 +64,15 @@ export function injectOrderDispatchMethods(): Signal<DispatchMethod[]> {
   });
 }
 
+/** Por qué no hay ninguna forma de despachar: la tienda las apagó o falta el permiso. */
+export function noDispatchMethodMessage(
+  dispatch: DispatchMethodFlags | null | undefined,
+): string {
+  return enabledDispatchMethods(dispatch).length > 0
+    ? 'No tienes permiso para despachar órdenes.'
+    : 'Esta tienda no tiene ningún método de despacho habilitado. Actívalo en Configuración → Industria → Despachos.';
+}
+
 /**
  * La orden admite «Enviar». La regla la decide el servidor: `can_send` en las
  * filas del listado y `available_actions` en la orden completa. El estado se

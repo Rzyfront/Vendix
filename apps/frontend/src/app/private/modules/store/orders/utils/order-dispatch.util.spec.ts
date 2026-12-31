@@ -8,6 +8,7 @@ import {
   enabledDispatchMethods,
   injectOrderDispatchMethods,
   isMissingShippingAddress,
+  noDispatchMethodMessage,
   presetDispatchMethod,
 } from './order-dispatch.util';
 
@@ -20,6 +21,17 @@ describe('order-dispatch.util (QUI-1460)', () => {
     expect(
       enabledDispatchMethods({ enable_dispatch_direct_delivery: false, enable_dispatch_to_pool: false }),
     ).toEqual(['with-note']);
+  });
+
+  it('sin formas de despacho dice si faltan en la tienda o es el permiso', () => {
+    expect(noDispatchMethodMessage(null)).toContain('No tienes permiso');
+    expect(
+      noDispatchMethodMessage({
+        enable_dispatch_with_remision: false,
+        enable_dispatch_direct_delivery: false,
+        enable_dispatch_to_pool: false,
+      }),
+    ).toContain('Configuración → Industria → Despachos');
   });
 
   it('el método predeterminado se salta la pregunta solo si sigue activo', () => {
