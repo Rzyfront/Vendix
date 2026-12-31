@@ -472,7 +472,10 @@ export class VexApiService {
         `${this.vexBase}/batches/${encodeURIComponent(batchId)}/approve`,
         { step_ids: stepIds },
       )
-      .pipe(map((res) => res.data));
+      .pipe(
+        map((res) => res.data),
+        tap((data) => void printChargeTicket(this.injector, data)),
+      );
   }
 
   rejectBatch(batchId: string): Observable<VexWriteBatchResult> {

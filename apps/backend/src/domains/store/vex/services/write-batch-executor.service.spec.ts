@@ -211,6 +211,19 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
   const approve = (h: ReturnType<typeof build>, stepIds = ['s1', 's2', 's3']) =>
     run(() => h.service.approve({ batchId: 'b1', userId: USER, stepIds }));
 
+  it('devuelve los cobros de los pasos aplicados para sacar sus tickets, y solo a quien aprobó', async () => {
+    const toolOutputs = {
+      tool1: { summary: 'Listo', ticket_cobro: { order_id: 41, await_payment: true } },
+      tool2: { data: { ticket_cobro: { order_id: 42 } } },
+      tool3: { ticket_cobro: { order_id: 43 } },
+    };
+    const result = await approve(build({ toolOutputs, behaviors: { tool3: 'fail' } }));
+    expect(result.tickets_cobro).toEqual([{ order_id: 41, await_payment: true }, { order_id: 42 }]);
+
+    expect(await approve(build())).not.toHaveProperty('tickets_cobro');
+    expect(await approve(build({ toolOutputs, claimCount: 0 }))).not.toHaveProperty('tickets_cobro');
+  });
+
   /** The finalize write: the only update that carries a summary. */
   const finalWrite = (h: ReturnType<typeof build>) => {
     const calls = h.updateMany.mock.calls.filter((c: any[]) => c[0].data?.summary);

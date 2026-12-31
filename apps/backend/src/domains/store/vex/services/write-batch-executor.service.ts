@@ -42,6 +42,8 @@ export interface WriteBatchApprovalResult {
   batch: WriteBatchView;
   /** True when this call lost the atomic claim (double click / second tab). */
   replayed: boolean;
+  /** Cobros que hizo ESTA aprobación: el panel saca sus tickets. No se guardan. */
+  tickets_cobro?: unknown[];
 }
 
 /** Audit action of a finished batch (`audit_logs.action` is a free string). */
@@ -79,6 +81,24 @@ export function writeBatchTerminalStatus(
     return applied > 0 ? 'partially_applied' : 'failed';
   }
   return applied > 0 ? 'applied' : 'failed';
+}
+
+/** `ticket_cobro` de cada paso aplicado (en la raíz o dentro de `data`). */
+function chargeTickets(outputs: Iterable<string>): unknown[] {
+  const tickets: unknown[] = [];
+  for (const output of outputs) {
+    try {
+      const body = JSON.parse(output) as {
+        ticket_cobro?: unknown;
+        data?: { ticket_cobro?: unknown };
+      } | null;
+      const ticket = body?.ticket_cobro ?? body?.data?.ticket_cobro;
+      if (ticket) tickets.push(ticket);
+    } catch {
+      /* La herramienta no respondió JSON: no trae cobro. */
+    }
+  }
+  return tickets;
 }
 
 type StepOutcome =
@@ -290,9 +310,11 @@ export class WriteBatchExecutorService {
       ownershipLost: !owned,
     });
 
+    const tickets_cobro = chargeTickets(outputs.values());
     return {
       batch: await this.batches.getView(input.batchId, input.userId),
       replayed: false,
+      ...(tickets_cobro.length > 0 && { tickets_cobro }),
     };
   }
 

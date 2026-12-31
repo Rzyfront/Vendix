@@ -32,16 +32,25 @@ export function chargeTicketOf(output: unknown): ChargeTicketRef | null {
  * se carga al usarlo, para no entrar en el paquete inicial.
  */
 export async function printChargeTicket(injector: Injector, output: unknown): Promise<void> {
-  const ticket = chargeTicketOf(output);
-  if (!ticket) return;
+  // Un lote aprobado trae un ticket por cobro; una acción suelta, uno solo.
+  const batch = (output as { tickets_cobro?: ChargeTicketRef[] } | null)?.tickets_cobro;
+  const tickets = (batch?.map((ticket_cobro) => ({ ticket_cobro })) ?? [output])
+    .map(chargeTicketOf)
+    .filter((ticket) => ticket !== null);
+  if (!tickets.length) return;
   try {
     const { SaleTicketAutoPrintService } = await import(
       '../../private/modules/store/pos/services/sale-ticket-auto-print.service'
     );
-    await injector.get(SaleTicketAutoPrintService).afterCharge(ticket.order_id, {
-      paymentId: ticket.payment_id,
-      ...(ticket.await_payment && { awaitPayment: true }),
-    });
+    const printer = injector.get(SaleTicketAutoPrintService);
+    await Promise.all(
+      tickets.map((ticket) =>
+        printer.afterCharge(ticket.order_id, {
+          paymentId: ticket.payment_id,
+          ...(ticket.await_payment && { awaitPayment: true }),
+        }),
+      ),
+    );
   } catch (error) {
     console.warn('[Ticket al cobrar] No se pudo cargar la impresión:', error);
   }

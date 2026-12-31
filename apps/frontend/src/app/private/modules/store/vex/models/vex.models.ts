@@ -1,3 +1,5 @@
+import type { ChargeTicketRef } from '../../../../../core/utils/charge-ticket.util';
+
 export type VexMessageRole = 'user' | 'agent';
 
 export type VexUiBlockKind =
@@ -532,6 +534,8 @@ export interface VexWriteBatch {
 export interface VexWriteBatchResult {
   batch: VexWriteBatch;
   replayed: boolean;
+  /** Cobros hechos por esta aprobación: el panel saca sus tickets. */
+  tickets_cobro?: ChargeTicketRef[];
 }
 
 /** T39: a prebuilt task offered in the welcome gallery «Tareas». */

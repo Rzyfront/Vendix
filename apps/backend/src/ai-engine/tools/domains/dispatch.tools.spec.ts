@@ -798,9 +798,9 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
     });
 
     it.each([
-      ['250000', { order_id: 412, await_payment: true }],
-      ['0', undefined],
-    ])('settle con recaudo %s: ticket de la orden solo si entró dinero', async (collected, ticket) => {
+      ['250000', { collected_order_id: 412 }, { order_id: 412, await_payment: true }],
+      ['0', {}, undefined],
+    ])('settle con recaudo %s: ticket de la orden solo si la ruta dice que la cobró', async (collected, stop, ticket) => {
       const { tools } = buildTools({
         dispatchRoutesService: {
           findOne: jest.fn().mockResolvedValue({
@@ -815,6 +815,7 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
             collected_amount: collected,
             change_amount: '0',
             withholding_amount: '0',
+            ...stop,
           }),
         },
       });

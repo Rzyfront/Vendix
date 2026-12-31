@@ -1556,11 +1556,10 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 retencion: Number(updated.withholding_amount ?? 0),
                 // Con dinero recibido, el panel saca el ticket si la orden quedó pagada.
                 // El pago de la orden lo registra un evento, después de responder.
-                ...(stop.dispatch_note?.order_id &&
-                  (Number(updated.collected_amount ?? 0) > 0 ||
-                    Number(updated.withholding_amount ?? 0) > 0) && {
+                ...('collected_order_id' in updated &&
+                  updated.collected_order_id != null && {
                     ticket_cobro: {
-                      order_id: Number(stop.dispatch_note.order_id),
+                      order_id: Number(updated.collected_order_id),
                       await_payment: true,
                     },
                   }),

@@ -92,6 +92,26 @@ describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
     expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: 10 });
   });
 
+  it('aprobar un lote de Vex saca un ticket por cobro; sin cobros, ninguno', async () => {
+    const api = TestBed.inject(VexApiService);
+    api.approveBatch('b1', ['s1']).subscribe();
+    flush('/batches/b1/approve', { batch: {}, replayed: false });
+    const done = new Promise<void>((resolve) =>
+      afterCharge.and.callFake(async () => {
+        if (afterCharge.calls.count() === 2) resolve();
+      }),
+    );
+    api.approveBatch('b2', ['s1', 's2']).subscribe();
+    flush('/batches/b2/approve', {
+      batch: {},
+      replayed: false,
+      tickets_cobro: [{ order_id: 7, await_payment: true }, { order_id: 8, await_payment: true }],
+    });
+    await done;
+    expect(afterCharge.calls.allArgs().map(([id]) => id)).toEqual([7, 8]);
+    expect(afterCharge.calls.mostRecent().args[1].awaitPayment).toBeTrue();
+  });
+
   it('validar la transferencia en la tarjeta de Vex saca el ticket', async () => {
     const done = printed();
     TestBed.inject(VexApiService).applyPaymentCheck(3, 'order_payment:10').subscribe();
