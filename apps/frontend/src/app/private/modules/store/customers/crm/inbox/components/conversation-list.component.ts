@@ -488,7 +488,7 @@ export class ConversationListComponent {
           : 'Aquí verás las conversaciones que te asignen.',
   );
 
-  /** QUI-1545 · Clock of «Orden creada»: re-read with the list and when a window closes. */
+  /** QUI-1545 · Clock of «Orden creada»: re-read with the list and when a mark ends. */
   private readonly now = linkedSignal({
     source: this.conversations,
     computation: () => Date.now(),
@@ -497,22 +497,21 @@ export class ConversationListComponent {
   constructor() {
     effect((onCleanup) => {
       const now = this.now();
-      const closings = this.conversations()
+      const endings = this.conversations()
         .filter((c) => this.hasOrder(c))
-        .map((c) => Date.parse(c.window_expires_at!));
-      if (closings.length === 0) return;
-      const wait = Math.min(Math.min(...closings) - now, MAX_TIMER_MS);
+        .map((c) => Date.parse(c.order_mark_expires_at!));
+      if (endings.length === 0) return;
+      const wait = Math.min(Math.min(...endings) - now, MAX_TIMER_MS);
       const timer = setTimeout(() => this.now.set(Date.now()), wait);
       onCleanup(() => clearTimeout(timer));
     });
   }
 
-  /** The order mark lasts what the 24 h window lasts, also without news from the server. */
+  /** The order mark ends on its own, also without news from the server. */
   protected hasOrder(conversation: CrmConversation): boolean {
     return (
-      !!conversation.order_in_window &&
-      !!conversation.window_expires_at &&
-      Date.parse(conversation.window_expires_at) > this.now()
+      !!conversation.order_mark_expires_at &&
+      Date.parse(conversation.order_mark_expires_at) > this.now()
     );
   }
 

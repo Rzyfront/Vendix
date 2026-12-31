@@ -106,8 +106,11 @@ export interface CrmConversation {
   last_message_preview?: CrmLastMessagePreview | null;
   /** QUI-1545 · Last person who answered from the inbox. Only on list rows. */
   attending_user?: CrmPerson | null;
-  /** QUI-1545 · An order was created in the open 24 h window. Only on list rows. */
-  order_in_window?: boolean;
+  /**
+   * QUI-1545 · Until when «Orden creada» shows: 8 h after the newest order of the
+   * open 24 h window, or when that window closes. Only on list rows.
+   */
+  order_mark_expires_at?: string | null;
   /** QUI-1215 · State of the AI agent of a flow on this chat; null when none attends it. */
   agent_state?: CrmAgentStateView | null;
   /** QUI-1215 · Actions the AI asked permission for and nobody decided yet. */

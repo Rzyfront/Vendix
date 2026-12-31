@@ -428,14 +428,14 @@ describe('InboxComponent customer of the conversation', () => {
     window_expires_at: null,
     last_message_preview: { text: 'Hola', direction: 'inbound' } as CrmConversation['last_message_preview'],
     attending_user: { id: 5, first_name: 'Rafael', last_name: 'Martínez' },
-    order_in_window: true,
+    order_mark_expires_at: '2099-01-01T00:00:00.000Z',
   };
   const other: CrmConversation = { ...unknown, id: 9, contact_address: '+573009998877' };
   const linked: CrmConversation = {
     ...unknown,
     last_message_preview: undefined,
     attending_user: undefined,
-    order_in_window: undefined,
+    order_mark_expires_at: undefined,
     customer: { id: 90, first_name: 'Laura', last_name: 'Gómez' },
   };
 
@@ -546,7 +546,7 @@ describe('InboxComponent customer of the conversation', () => {
     expect(rows.find((row) => row.id === 2)?.last_message_preview?.text).toBe('Hola');
     // QUI-1545: the detail does not bring them; the row keeps its own.
     expect(rows.find((row) => row.id === 2)?.attending_user?.id).toBe(5);
-    expect(rows.find((row) => row.id === 2)?.order_in_window).toBeTrue();
+    expect(rows.find((row) => row.id === 2)?.order_mark_expires_at).toBe('2099-01-01T00:00:00.000Z');
     expect(rows.find((row) => row.id === 9)?.customer).toBeNull();
   });
 
@@ -686,7 +686,7 @@ describe('InboxComponent compact header (QUI-1338)', () => {
     const limits = () => list.calls.allArgs().map(([q]) => [q.page, q.limit]);
     const marked = () =>
       fixture.componentInstance['conversations']()
-        .filter((c) => c.order_in_window)
+        .filter((c) => c.order_mark_expires_at)
         .map((c) => c.id);
     const event = (id: number) =>
       signals.next({ kind: 'event', event: { conversation_id: id } } as unknown as CrmStreamSignal);
@@ -700,7 +700,10 @@ describe('InboxComponent compact header (QUI-1338)', () => {
         if (down && page > 1) return throwError(() => new Error('down'));
         const all = Array.from(
           { length: 70 },
-          (_, i) => ({ id: i + 1, order_in_window: ordered.has(i + 1) }) as CrmConversation,
+          (_, i) => ({
+            id: i + 1,
+            order_mark_expires_at: ordered.has(i + 1) ? '2099-01-01T00:00:00.000Z' : null,
+          }) as CrmConversation,
         );
         return of({
           data: all.slice((page - 1) * limit, page * limit),

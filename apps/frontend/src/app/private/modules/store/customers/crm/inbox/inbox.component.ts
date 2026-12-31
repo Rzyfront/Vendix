@@ -876,7 +876,7 @@ export class InboxComponent {
               ...conversation,
               last_message_preview: c.last_message_preview,
               attending_user: c.attending_user,
-              order_in_window: c.order_in_window,
+              order_mark_expires_at: c.order_mark_expires_at,
             }
           : c,
       ),
