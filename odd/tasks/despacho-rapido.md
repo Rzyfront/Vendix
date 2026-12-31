@@ -65,3 +65,12 @@ Gate: toca inventario y cobro, así que la revisión debe dar ≥90 sin BLOCKER 
 - **D2 (11):** enlace «Gestionar» junto a los nombres en la ventana de despacho, visible solo con permiso de ajustes. Abre la misma lista de S8.
 - **D3 (11):** PR a develop y unión con revisión ≥90 sin BLOCKER ni MAJOR y CI verde. Nada a main.
 - **D4 (supuesto, avisado a Rafael):** en cocina física el tiquete al despachar queda encendido de entrada. El de la venta se conserva solo donde hoy está encendido, para no quitarle nada a nadie. Las demás tiendas conservan lo que tienen.
+
+## Registro
+
+- **Backend (T1, T2, servidor de T3):** `bd7cc059ee`, `5994a02f78`, `f288b2e263`, `83dd051274`.
+- **T4, tiquete:** `0f7abfc880` (servicio), `c1fe00feff` (POS), `318f3f3148` (detalle de la orden).
+- **T5, ventana y entrega única:** `0b33d28686`, `8be20ef18e`.
+- **T3 y T6, ajustes y gestión:** `a1d95dafa5`.
+- **Decisión de implementación:** en envíos manda `dispatch.ticket_print`. Formatos de impresión muestra lo que rige y enlaza al ajuste. Sin elección, la venta sigue como estaba.
+- **Decisión de implementación:** el POS reserva el tiquete y la confirmación lo libera al terminar el ticket o la factura. Si nadie lo libera, sale solo a los 60 s.
