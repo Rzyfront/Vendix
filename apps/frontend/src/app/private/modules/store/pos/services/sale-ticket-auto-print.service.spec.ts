@@ -242,6 +242,71 @@ describe('SaleTicketAutoPrintService', () => {
     });
   });
 
+  describe('mesa pagada cuyo cierre falló: la orden sigue en borrador', () => {
+    const pauses = [1000, 2000, 4000, 8000, 15_000, 30_000];
+
+    it('espera a que se cierre y saca el ticket', async () => {
+      load({ state: 'draft' });
+      await charge({ invoice: false });
+      await tick(1000);
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+      load();
+      await tick(2000);
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+      expect(toast.show).not.toHaveBeenCalled();
+    });
+
+    it('si no se cierra a tiempo, avisa y deja imprimirlo', async () => {
+      load({ state: 'draft' });
+      await charge({ invoice: false });
+      for (const ms of pauses) await tick(ms);
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+      const { description, action } = toast.show.calls.mostRecent().args[0];
+      expect(description).toContain('la orden aún no se cierra');
+      action.onClick();
+      expect(resolveAndPrint).toHaveBeenCalledOnceWith(jasmine.objectContaining({ trigger: 'explicit' }));
+    });
+
+    it('un abono en una mesa abierta no espera ni avisa', async () => {
+      load({ state: 'draft', payments: [{ id: 1, amount: '40', state: 'succeeded' }], remaining_balance: '60' });
+      await charge({ invoice: false });
+      expect(getOrderById).toHaveBeenCalledTimes(1);
+      expect(toast.show).not.toHaveBeenCalled();
+    });
+  });
+
+  it('Wompi con la respuesta perdida: si el cliente aprueba después, sale el ticket', async () => {
+    const online = (state: string, type = 'wompi') => ({
+      id: 8,
+      amount: '100',
+      state,
+      created_at: new Date().toISOString(),
+      store_payment_method: { id: 1, system_payment_method: { type, display_name: type } },
+    });
+    const waiting = { total_paid: '0', remaining_balance: '100' };
+    load({ ...waiting, payments: [online('pending')] });
+    await charge({ uncertain: true, since: Date.now() });
+    for (const ms of [2000, 4000, 8000]) await tick(ms);
+    expect(resolveAndPrint).not.toHaveBeenCalled();
+    load({ payments: [online('succeeded')] });
+    await tick(10_000);
+    expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+  });
+
+  it('pedir otra vez el ticket de un cobro ya atendido espera a que termine de salir', async () => {
+    let finish!: () => void;
+    resolveAndPrint.and.returnValue(new Promise<void>((resolve) => (finish = resolve)));
+    await charge();
+    let released = false;
+    void service.afterCharge(7).then(() => (released = true));
+    await settle();
+    expect(released).toBeFalse();
+    finish();
+    await settle();
+    expect(released).toBeTrue();
+    expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+  });
+
   it('varios cobros seguidos imprimen de a uno', async () => {
     let finishFirst!: () => void;
     getOrderById.and.callFake((id: string) => of(paidOrder({ id: Number(id) })));

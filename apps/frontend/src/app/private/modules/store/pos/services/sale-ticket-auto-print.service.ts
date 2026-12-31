@@ -115,6 +115,10 @@ const UNCERTAIN_MESSAGE =
   'No se pudo revisar si la orden quedó cobrada. Revísala antes de cobrar otra vez.';
 const PAID_BEFORE_MESSAGE =
   'La orden ya estaba pagada antes de este cobro. Si falta su ticket, reimprímelo.';
+const STILL_OPEN_MESSAGE =
+  'El pago quedó recibido, pero la orden aún no se cierra y su ticket no salió solo.';
+const LOST_APPROVAL_MESSAGE =
+  'No llegó la respuesta. Si aprobaste un cobro, revisa la orden y, si quedó pagada, imprime su ticket.';
 const NOT_PRINTED_MESSAGE = 'El cobro quedó registrado, pero el ticket no se imprimió.';
 
 /** Una orden en estos estados ya salió (o se anuló): su tiquete de despacho no aplica. */
@@ -198,9 +202,22 @@ export class SaleTicketAutoPrintService {
     if (order.active_financial_split_id) {
       return this.injector.get(SplitAccountTicketService).afterPayment(id, paymentId);
     }
-    if (!isOrderPaidInFull(order) || (options.deskDeposit && !paidByDeskDeposit(order))) return;
+    if (options.deskDeposit && !paidByDeskDeposit(order)) return;
+    if (!isOrderPaidInFull(order)) {
+      if (paidButOpen(order) && (await this.documentPrint.readAutoPrint('pos_sale_ticket').catch(() => true))) {
+        this.offerExplicit(id, STILL_OPEN_MESSAGE);
+      }
+      // El cobro sin respuesta dejó un pago en línea por aprobar: su ticket sale al aprobarse.
+      if (watch?.since !== undefined) this.trackLostOnline(id, order, watch.since);
+      return;
+    }
     const payments = settledPaymentsKey(order);
-    if (this.handled.get(id)?.payments === payments) return;
+    const attended = this.handled.get(id);
+    if (attended?.payments === payments) {
+      // Quien espera para sacar lo que sigue (el despacho) no se adelanta al ticket.
+      await attended.dispatched;
+      return;
+    }
     if (watch?.since !== undefined && paidBefore(order, watch.since)) {
       if (await this.documentPrint.readAutoPrint('pos_sale_ticket').catch(() => true)) {
         this.offerExplicit(id, PAID_BEFORE_MESSAGE);
@@ -303,6 +320,13 @@ export class SaleTicketAutoPrintService {
     }
   }
 
+  /** Se perdió la respuesta de una acción aprobada a la IA y no se sabe si era un cobro. */
+  async warnLostApproval(): Promise<void> {
+    if (await this.documentPrint.readAutoPrint('pos_sale_ticket').catch(() => true)) {
+      this.toast.warning(LOST_APPROVAL_MESSAGE);
+    }
+  }
+
   /**
    * Para los cobros cuyo ticket imprime la confirmación del POS. Si se pierde la
    * respuesta, la confirmación no abre: el ticket sale desde aquí cuando la orden
@@ -344,6 +368,19 @@ export class SaleTicketAutoPrintService {
       .subscribe(() => void this.checkPending(id));
   }
 
+  private trackLostOnline(id: number, order: Order, since: number): void {
+    for (const payment of order.payments ?? []) {
+      if (
+        payment.state === 'pending' &&
+        payment.store_payment_method?.system_payment_method?.type === 'wompi' &&
+        happenedSince(payment.created_at, since) &&
+        !this.pending.has(Number(payment.id))
+      ) {
+        this.trackPending(id, Number(payment.id));
+      }
+    }
+  }
+
   /** La orden cambió: si un pago propio ya se aprobó, sale su ticket. Nunca lanza. */
   async checkPending(orderId: number | string): Promise<void> {
     const id = Number(orderId);
@@ -369,7 +406,8 @@ export class SaleTicketAutoPrintService {
   /**
    * Lee la orden y la relee tras cada pausa hasta verla pagada o dejar de hacer falta.
    * `patient`: la red que cortó el cobro puede seguir caída; una lectura fallida gasta
-   * su pausa y solo la última lanza.
+   * su pausa y solo la última lanza. Si ya está pagada pero el servidor aún no la cierra
+   * (una mesa cuyo cierre falló y se reintenta), se espera más.
    */
   private async readOrder(
     id: number,
@@ -378,13 +416,19 @@ export class SaleTicketAutoPrintService {
     patient: boolean,
   ): Promise<Order> {
     const read = () => firstValueFrom(this.orders.getOrderById(String(id)));
-    const left = [...delays];
+    let left = [...delays];
+    let closing = false;
     for (;;) {
       try {
         const order = await read();
-        if (!left.length || order.active_financial_split_id || isOrderPaidInFull(order)) return order;
+        if (order.active_financial_split_id || isOrderPaidInFull(order)) return order;
+        if (!closing && paidButOpen(order)) {
+          closing = true;
+          left = [...AWAIT_PAYMENT_DELAYS_MS];
+        }
+        if (!left.length) return order;
       } catch (error) {
-        if (!patient || !left.length) throw error;
+        if (!(patient || closing) || !left.length) throw error;
       }
       await firstValueFrom(timer(left.shift() as number));
       if (!needed()) throw new Error('Otro intento de cobro reemplazó esta espera');
@@ -570,6 +614,11 @@ export class SaleTicketAutoPrintService {
     });
     return toastId;
   }
+}
+
+/** Pagada por completo, pero el servidor todavía la tiene en borrador. */
+function paidButOpen(order: Order): boolean {
+  return order.state === 'draft' && isOrderPaidInFull({ ...order, state: 'processing' });
 }
 
 /** El último pago recibido es de antes de `since`. Sin fecha no se sabe: `false`. */
