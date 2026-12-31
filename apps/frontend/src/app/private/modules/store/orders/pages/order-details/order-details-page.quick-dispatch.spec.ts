@@ -74,11 +74,12 @@ describe('OrderDetailsPageComponent — despacho rápido', () => {
     confirm = jasmine.createSpy('confirm').and.resolveTo(false);
     toast = jasmine.createSpyObj('ToastService', ['show', 'success', 'info', 'warning', 'error']);
     ticket = jasmine.createSpyObj('DispatchTicketPrintService', [
-      'printsOnDispatch', 'printOnDispatch', 'saleDecision', 'saleTicketPrinted',
+      'printsOnDispatch', 'printOnDispatch', 'printConfirmed', 'saleDecision', 'saleTicketPrinted',
       'dispatchTicketPrinted', 'autoPrintDispatchTicket',
     ]);
     ticket.printsOnDispatch.and.returnValue(true);
     ticket.printOnDispatch.and.resolveTo(undefined);
+    ticket.printConfirmed.and.resolveTo(undefined);
     TestBed.configureTestingModule({
       imports: [OrderDetailsPageComponent],
       providers: [
@@ -240,17 +241,42 @@ describe('OrderDetailsPageComponent — despacho rápido', () => {
     expect(toast.warning).toHaveBeenCalledOnceWith('No tienes permiso para despachar órdenes.');
   });
 
-  it('«Enviar a despacho» imprime el tiquete de la remisión que creó, aunque se salga de la orden', () => {
+  it('«Enviar a despacho» imprime el tiquete de cada remisión confirmada, aunque se salga', () => {
     configure(true, 'physical', { default_method: 'to-dispatch' });
     const { page, http, fixture } = open(order(true));
     page.openDispatchSelector();
     const request = http.expectOne((r) => r.url.endsWith('/orders/7/send-to-dispatch'));
     fixture.destroy();
-    request.flush({ success: true, data: { order_id: 7, already_pooled: false, dispatch_note_id: 55 } });
-    expect(ticket.printOnDispatch).toHaveBeenCalledOnceWith(
-      jasmine.objectContaining({ orderId: '7', noteId: 55 }),
-    );
+    const confirmed_dispatch_notes = [{ id: 55, order_id: 7 }, { id: 56, order_id: 7 }];
+    request.flush({
+      success: true,
+      data: { order_id: 7, already_pooled: false, confirmed_dispatch_notes },
+    });
+    expect(ticket.printConfirmed).toHaveBeenCalledOnceWith(confirmed_dispatch_notes);
   });
+
+  for (const [state, message] of [
+    ['shipped', 'Orden despachada y marcada como enviada'],
+    ['processing', 'Remisión generada. La orden sigue en preparación: falta despachar el resto.'],
+    [null, 'Remisión generada'],
+  ] as const) {
+    it(`remisión confirmada y orden releída ${state ?? 'sin respuesta'}: lo dice y refresca`, () => {
+      const { page, http } = open(order(true));
+      const reload = spyOn(page, 'loadData');
+      const prompt = spyOn(
+        page as unknown as { promptViewDispatchNote(id: number): Promise<void> },
+        'promptViewDispatchNote',
+      ).and.resolveTo();
+      page.onDispatchGenerated({ id: 55, status: 'confirmed' });
+      const read = http.expectOne((r) => r.method === 'GET' && r.url.endsWith('/orders/7'));
+      if (state) read.flush({ success: true, data: { ...order(true), state } });
+      else read.flush('sin red', { status: 500, statusText: 'Error' });
+      http.expectNone((r) => r.method !== 'GET');
+      expect(toast.success).toHaveBeenCalledOnceWith(message);
+      expect(reload).toHaveBeenCalledTimes(1);
+      expect(prompt).toHaveBeenCalledOnceWith(55);
+    });
+  }
 
   for (const prints of [true, false]) {
     it(`«Enviar» sin remisión ${prints ? 'imprime' : 'no imprime'} según el ajuste`, () => {

@@ -1,6 +1,6 @@
 import { computed, inject, type Signal } from '@angular/core';
 import type { Router } from '@angular/router';
-import { firstValueFrom, type Observable } from 'rxjs';
+import { firstValueFrom } from 'rxjs';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
@@ -11,7 +11,6 @@ import type {
 } from '../../dispatch-notes/services/dispatch-notes.service';
 import type { DispatchMethod } from '../components/dispatch-method-selector-modal/dispatch-method-selector-modal.component';
 import type { Order } from '../interfaces/order.interface';
-import type { StoreOrdersService } from '../services/store-orders.service';
 
 /** Lo que comparten el POS, el detalle y el listado para despachar una orden. */
 
@@ -119,19 +118,18 @@ export function deliverWholeOrder(
 export const DRAFT_NOTE_SAVED =
   'Remisión guardada en borrador. Confírmala para despachar la orden.';
 
+export const NOTE_GENERATED = 'Remisión generada';
+
 /**
- * Marca la orden como enviada después de generar su remisión: `processing` por
- * el flujo de envío; contra entrega (`pending_payment`) por cambio manual, sin
- * confirmar el pago. `null` = la orden ya pasó de ese punto.
+ * Qué decir tras generar una remisión confirmada, con la orden ya releída: el
+ * servidor la marca enviada solo si con ella salió todo lo que faltaba.
  */
-export function shipAfterDispatchNote(
-  orders: StoreOrdersService,
-  orderId: string,
-  state: Order['state'],
-): Observable<Order> | null {
-  if (state === 'processing') return orders.flowShipOrder(orderId, {});
-  if (state === 'pending_payment') return orders.updateOrderStatus(orderId, 'shipped');
-  return null;
+export function generatedNoteMessage(order: Pick<Order, 'state'>): string {
+  if (order.state === 'shipped') return 'Orden despachada y marcada como enviada';
+  if (order.state === 'processing' || order.state === 'pending_payment') {
+    return 'Remisión generada. La orden sigue en preparación: falta despachar el resto.';
+  }
+  return NOTE_GENERATED;
 }
 
 /** Aviso de un despacho fallido: qué producto falta, qué dato falta o por qué. */

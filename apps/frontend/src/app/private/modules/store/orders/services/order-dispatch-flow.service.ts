@@ -173,7 +173,6 @@ export class OrderDispatchFlowService {
   private publishOrderToPool(): void {
     const orderId = this.orderId;
     if (!orderId || this.dispatching()) return;
-    const known = this.fullDispatchOrder() as Order | null;
     this.dispatching.set(true);
     // Sin `takeUntilDestroyed`: salir de la pantalla no debe dejarla sin tiquete.
     this.repartosService
@@ -189,14 +188,8 @@ export class OrderDispatchFlowService {
           } else {
             this.toastService.success('Orden enviada a despacho');
           }
-          if (res?.dispatch_note_id) {
-            void this.dispatchTicketPrint.printOnDispatch({
-              orderId,
-              noteId: res.dispatch_note_id,
-              order:
-                known && String(known.id) === orderId ? known : () => this.fetchOrder(orderId),
-            });
-          }
+          // Un tiquete por cada remisión que confirmó el envío, una tras otra.
+          void this.dispatchTicketPrint.printConfirmed(res?.confirmed_dispatch_notes);
           if (!this.destroyed) this.host.completed();
         },
         error: (err: any) => {
@@ -275,7 +268,10 @@ export class OrderDispatchFlowService {
         order?.order_number ? `Orden #${order.order_number} entregada` : 'Orden entregada',
       );
       // Reintento de una entrega cuya respuesta se perdió: su tiquete aún no salió.
-      if (!note.already_dispatched || !this.dispatchTicketPrint.dispatchTicketPrinted(orderId)) {
+      if (
+        !note.already_dispatched ||
+        !this.dispatchTicketPrint.dispatchTicketPrinted(orderId, note.id)
+      ) {
         // Sin esperar: la impresora no detiene ni deshace el despacho.
         void this.dispatchTicketPrint.printOnDispatch({
           orderId,

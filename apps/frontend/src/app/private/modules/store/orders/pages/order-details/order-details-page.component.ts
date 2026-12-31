@@ -194,7 +194,8 @@ import {
   injectOrderDispatchMethods,
   noDispatchMethodMessage,
   presetDispatchMethod,
-  shipAfterDispatchNote,
+  NOTE_GENERATED,
+  generatedNoteMessage,
   showDispatchError,
 } from '../../utils/order-dispatch.util';
 import {
@@ -5675,7 +5676,6 @@ export class OrderDetailsPageComponent {
    */
   private publishOrderToPool(): void {
     const orderId = this.orderId;
-    const order = this.order();
     if (!orderId) return;
     this.isProcessingAction.set(true);
     // Sin `takeUntilDestroyed`: salir de la orden no debe dejarla sin tiquete.
@@ -5693,13 +5693,8 @@ export class OrderDetailsPageComponent {
           } else {
             this.toastService.success('Orden enviada a despacho');
           }
-          if (res?.dispatch_note_id && order) {
-            void this.dispatchTicketPrint.printOnDispatch({
-              orderId,
-              noteId: res.dispatch_note_id,
-              order,
-            });
-          }
+          // Un tiquete por cada remisión que confirmó el envío, una tras otra.
+          void this.dispatchTicketPrint.printConfirmed(res?.confirmed_dispatch_notes);
           this.loadData();
         },
         error: (err: RepartosApiError) => {
@@ -5750,7 +5745,8 @@ export class OrderDetailsPageComponent {
       );
       // Reintento de una entrega cuya respuesta se perdió: su tiquete aún no salió.
       const printed =
-        note.already_dispatched && this.dispatchTicketPrint.dispatchTicketPrinted(orderId);
+        note.already_dispatched &&
+        this.dispatchTicketPrint.dispatchTicketPrinted(orderId, note.id);
       if (order && !printed) {
         void this.dispatchTicketPrint.printOnDispatch({
           orderId,
@@ -5794,9 +5790,9 @@ export class OrderDetailsPageComponent {
   /**
    * Called by the generate-dispatch wizard once the dispatch note (and, if
    * requested, its route) is created in a single backend transaction. The
-   * remisión is the document; here we make the flow converge by advancing the
-   * order to `shipped`, then offer navigation to the new remisión. A draft
-   * dispatches nothing yet: confirming it does (dishes, ticket, order state).
+   * server already brought the order up to date; here we show how it ended up
+   * and offer navigation to the new remisión. A draft dispatches nothing yet:
+   * confirming it does (dishes, ticket, order state).
    */
   onDispatchGenerated({ id: dispatchNoteId, status }: Pick<DispatchNote, 'id' | 'status'>): void {
     this.showDispatchModal.set(false);
@@ -5812,52 +5808,29 @@ export class OrderDetailsPageComponent {
         order,
       });
     }
-    this.shipAfterDispatch(dispatchNoteId);
+    this.announceGeneratedNote(dispatchNoteId);
   }
 
-  /**
-   * Advance the order to `shipped` after a remisión was generated, so the
-   * "con remisión" path converges with "sin remisión". Picks the right
-   * transition: `processing` → flow ship; COD `pending_payment` → manual
-   * state change (no payment confirmation). If the order is already past
-   * shipment we skip straight to the navigation prompt. A failed ship is
-   * non-fatal: the remisión already exists, so we surface a warning and still
-   * offer to view it.
-   */
-  private shipAfterDispatch(dispatchNoteId: number): void {
-    const order = this.order();
-    if (!order || !this.orderId) {
-      this.promptViewDispatchNote(dispatchNoteId);
+  /** Relee la orden para decir si quedó enviada o falta despachar el resto. */
+  private announceGeneratedNote(dispatchNoteId: number): void {
+    if (!this.orderId) {
+      void this.promptViewDispatchNote(dispatchNoteId);
       return;
     }
-
-    const ship$ = shipAfterDispatchNote(
-      this.ordersService,
-      this.orderId,
-      order.state,
-    );
-    if (!ship$) {
-      this.promptViewDispatchNote(dispatchNoteId);
-      return;
-    }
-
+    const finish = (message: string) => {
+      this.isProcessingAction.set(false);
+      this.toastService.success(message);
+      this.loadData();
+      void this.promptViewDispatchNote(dispatchNoteId);
+    };
     this.isProcessingAction.set(true);
-    ship$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: () => {
-        this.isProcessingAction.set(false);
-        this.toastService.success('Orden despachada y marcada como enviada');
-        this.promptViewDispatchNote(dispatchNoteId);
-      },
-      error: (err) => {
-        this.isProcessingAction.set(false);
-        // The remisión was created; only the state advance failed.
-        this.toastService.warning(
-          err?.message ||
-            'Remisión creada. No se pudo marcar la orden como enviada automáticamente.',
-        );
-        this.promptViewDispatchNote(dispatchNoteId);
-      },
-    });
+    this.ordersService
+      .getOrderById(this.orderId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (order) => finish(generatedNoteMessage(order)),
+        error: () => finish(NOTE_GENERATED),
+      });
   }
 
   private async promptViewDispatchNote(
@@ -5899,7 +5872,8 @@ export class OrderDetailsPageComponent {
     });
     if (confirmed) {
       this.router.navigate(['/admin/orders/dispatch-notes', dispatchNoteId]);
-    } else {
+    } else if (draft) {
+      // La confirmada ya se recargó al generarla.
       this.loadData();
     }
   }

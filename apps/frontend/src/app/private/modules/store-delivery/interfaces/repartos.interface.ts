@@ -112,8 +112,11 @@ export interface PublishToPoolResult {
    * para no mentirle al operador con "orden enviada" en un segundo click.
    */
   already_pooled?: boolean;
-  /** La remisión que se creó al enviarla: con ella sale el tiquete de despacho. */
-  dispatch_note_id?: number;
+  /**
+   * Las remisiones que confirmó el envío (creadas o borradores): sale un tiquete
+   * por cada una. Ausente si ya estaba publicada.
+   */
+  confirmed_dispatch_notes?: Array<{ id: number; order_id: number }>;
 }
 
 /** Query del historial de rutas (`GET /store/carrier/routes`). */

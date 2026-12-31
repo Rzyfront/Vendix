@@ -2080,7 +2080,8 @@ private authFacade = inject(AuthFacade);
       return;
     }
     void this.dispatchTicketPrint.printAfterManualReceipt(this.buildDispatchTicketData(order), {
-      order,
+      // Recogida: va con `isShippingSale`, pero no es un envío.
+      order: this.isPickupSale() ? { ...order, delivery_type: 'pickup' } : order,
       counterEnabled: this.printDispatchTicketOnCounter(),
     });
   }

@@ -32,6 +32,7 @@ import { Address, Order, OrderItem } from '../../interfaces/order.interface';
 import { dispatchLineValue, dispatchPriceRatio } from '../../utils/dispatch-line-value.util';
 import { toLocalDateString } from '../../../../../../shared/utils/date.util';
 import { DispatchNotesService } from '../../../dispatch-notes/services/dispatch-notes.service';
+import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
 import {
   CreateDispatchFromOrderDto,
   CreateDispatchFromOrderItemDto,
@@ -127,6 +128,8 @@ export class GenerateDispatchWizardComponent {
   private readonly fleetService = inject(FleetService);
   private readonly locationsService = inject(LocationsService);
   private readonly toast = inject(ToastService);
+  private readonly dispatchTicketPrint = inject(DispatchTicketPrintService);
+  private destroyed = false;
 
   // ── Inputs / Outputs ──────────────────────────────────────────────────
   readonly isOpen = input<boolean>(false);
@@ -283,7 +286,7 @@ export class GenerateDispatchWizardComponent {
       case 'new':
         return 'Crea una nueva ruta (conductor, vehículo y fecha) y asígnale esta remisión.';
       default:
-        return 'La remisión se genera y la orden se marca como enviada, sin asignarla a ninguna ruta de despacho. Podrás asignarla a una ruta más adelante.';
+        return 'La remisión se genera sin asignarla a ninguna ruta de despacho. Al confirmarla, la orden queda enviada. Podrás asignarla a una ruta más adelante.';
     }
   });
 
@@ -322,6 +325,7 @@ export class GenerateDispatchWizardComponent {
   private pendingRead?: Subscription;
 
   constructor() {
+    this.destroyRef.onDestroy(() => (this.destroyed = true));
     // Reset + hydrate when the wizard opens or the order changes. A live re-read
     // of the same order keeps the step and form, but its lines and quantities
     // follow the order so nothing extra is dispatched (QUI-1368).
@@ -663,7 +667,7 @@ export class GenerateDispatchWizardComponent {
     this.submitting.set(true);
     this.dispatchNotesService
       .createFromOrder(order.id, dto)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      // Sin `takeUntilDestroyed`: salir no debe dejar la confirmada sin tiquete.
       .subscribe({
         next: (dispatchNote) => {
           this.submitting.set(false);
@@ -672,7 +676,16 @@ export class GenerateDispatchWizardComponent {
               ? `Remisión ${dispatchNote.dispatch_number || ''} guardada en borrador`
               : `Remisión ${dispatchNote.dispatch_number || ''} generada exitosamente`,
           );
-          this.generated.emit({ id: dispatchNote.id, status: dispatchNote.status });
+          if (!this.destroyed) {
+            this.generated.emit({ id: dispatchNote.id, status: dispatchNote.status });
+          } else if (dispatchNote.status !== 'draft') {
+            // La pantalla ya no recibe el evento: el tiquete sale desde aquí.
+            void this.dispatchTicketPrint.printOnDispatch({
+              orderId: order.id,
+              noteId: dispatchNote.id,
+              order,
+            });
+          }
         },
         error: (err) => {
           this.submitting.set(false);
@@ -680,7 +693,10 @@ export class GenerateDispatchWizardComponent {
           this.toast.error(this.mapError(err));
           // Otra persona despachó con esta ventana abierta: muestra lo que queda.
           const code = extractApiError(err).code;
-          if (code === 'DSP_VALIDATE_005' || code === 'DSP_ORDER_CONCURRENT_001') {
+          if (
+            !this.destroyed &&
+            (code === 'DSP_VALIDATE_005' || code === 'DSP_ORDER_CONCURRENT_001')
+          ) {
             this.readPendingItems(order.id);
           }
         },

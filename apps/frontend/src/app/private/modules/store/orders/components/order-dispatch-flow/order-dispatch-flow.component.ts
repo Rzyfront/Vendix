@@ -22,10 +22,11 @@ import { OrderDispatchFlowService } from '../../services/order-dispatch-flow.ser
 import { StoreOrdersService } from '../../services/store-orders.service';
 import {
   DRAFT_NOTE_SAVED,
+  NOTE_GENERATED,
   canSendOrder,
+  generatedNoteMessage,
   isMissingShippingAddress,
   presetDispatchMethod,
-  shipAfterDispatchNote,
   showDispatchError,
 } from '../../utils/order-dispatch.util';
 import { CourierNameModalComponent } from '../courier-name-modal/courier-name-modal.component';
@@ -127,7 +128,7 @@ export class OrderDispatchFlowComponent implements OnInit {
     addressAssigned: () => this.continueWithAddress(),
   });
 
-  /** Leyendo la orden o marcándola enviada: aún no hay que cerrar. */
+  /** Leyendo o releyendo la orden: aún no hay que cerrar. */
   private readonly working = signal(true);
   private readonly busy = computed(() => this.working() || this.flow.isDispatchFlowOpen());
   private chosenMethod: DispatchMethod | null = null;
@@ -216,45 +217,28 @@ export class OrderDispatchFlowComponent implements OnInit {
     else this.dispatch();
   }
 
-  /** Igual que el detalle: con la remisión confirmada, la orden queda enviada. */
+  /** Igual que el detalle: el servidor pone la orden al día; aquí se relee y se dice. */
   private shipWithNote({ id: noteId, status }: Pick<DispatchNote, 'id' | 'status'>): void {
     if (status === 'draft') {
       this.announceNote(DRAFT_NOTE_SAVED, noteId);
       return;
     }
-    const order = this.flow.fullDispatchOrder() as Order;
-    const ship$ = shipAfterDispatchNote(this.orders, String(order.id), order.state);
-    if (!ship$) {
-      this.announceNote('Remisión generada', noteId);
-      return;
-    }
+    const finish = (message: string) => {
+      this.announceNote(message, noteId);
+      this.working.set(false);
+    };
     this.working.set(true);
-    // Sin `takeUntilDestroyed`: salir del listado no debe cortar el cambio de estado.
-    ship$.subscribe({
-      next: () => {
-        this.announceNote('Orden despachada y marcada como enviada', noteId);
-        this.working.set(false);
-      },
-      error: (error: Error) => {
-        this.announceNote(
-          error?.message ||
-            'Remisión creada. No se pudo marcar la orden como enviada automáticamente.',
-          noteId,
-          'warning',
-        );
-        this.working.set(false);
-      },
+    // Sin `takeUntilDestroyed`: salir del listado no debe callar cómo quedó.
+    this.orders.getOrderById(String(this.order().id)).subscribe({
+      next: (order) => finish(generatedNoteMessage(order)),
+      error: () => finish(NOTE_GENERATED),
     });
   }
 
-  private announceNote(
-    description: string,
-    noteId: number,
-    variant: 'success' | 'warning' = 'success',
-  ): void {
+  private announceNote(description: string, noteId: number): void {
     this.toast.show({
       description,
-      variant,
+      variant: 'success',
       duration: 8000,
       action: {
         label: 'Ver remisión',

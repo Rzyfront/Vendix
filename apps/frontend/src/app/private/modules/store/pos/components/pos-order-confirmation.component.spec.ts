@@ -1723,6 +1723,25 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       expect(sent).toEqual(['ticket', 'tiquete']);
     });
 
+    it('recogida sin reserva: «Imprimir» lleva su tiquete aunque venga como venta con envío', async () => {
+      activeFiscalAreasSignal.set([]);
+      mockTicketService.shouldAutoPrint.and.resolveTo(false);
+      storeSettingsSignal.update((settings) => ({ ...settings, dispatch: { ticket_print: 'on_sale' } }));
+      fixture.componentRef.setInput('isOpen', true);
+      // Como la arma el POS: con `isShippingSale` y sin `delivery_type`.
+      fixture.componentRef.setInput('orderData', {
+        ...homeOrder,
+        delivery_type: undefined,
+        isShippingSale: true,
+        isPickupSale: true,
+      });
+      fixture.detectChanges();
+      await settle();
+      component.printReceipt();
+      await settle();
+      expect(sent).toEqual(['ticket', 'tiquete']);
+    });
+
     it('`auto_print_after_pos_sale` sigue imprimiendo la mesa pagada, después del ticket', async () => {
       activeFiscalAreasSignal.set([]);
       paper = { auto_print: true, auto_print_after_pos_sale: true };

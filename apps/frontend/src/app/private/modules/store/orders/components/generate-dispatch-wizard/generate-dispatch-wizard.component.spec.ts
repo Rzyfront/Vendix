@@ -7,6 +7,7 @@ import { DispatchNotesService } from '../../../dispatch-notes/services/dispatch-
 import { FleetService } from '../../../fleet/services/fleet.service';
 import { LocationsService } from '../../../inventory/services/locations.service';
 import { PlanillasRutasService } from '../../../planillas-rutas/services/planillas-rutas.service';
+import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
 import type { Order } from '../../interfaces/order.interface';
 import { GenerateDispatchWizardComponent } from './generate-dispatch-wizard.component';
 
@@ -25,9 +26,11 @@ describe('GenerateDispatchWizardComponent — la orden se relee con la ventana a
     const getByOrder = jasmine.createSpy('getByOrder').and.returnValue(sent);
     const createFromOrder = jasmine.createSpy().and.returnValue(of({ id: 1, dispatch_number: 'R-1' }));
     const toast = jasmine.createSpyObj('ToastService', ['warning', 'success', 'error']);
+    const printOnDispatch = jasmine.createSpy('printOnDispatch').and.resolveTo(undefined);
     TestBed.configureTestingModule({
       imports: [GenerateDispatchWizardComponent],
       providers: [
+        { provide: DispatchTicketPrintService, useValue: { printOnDispatch } },
         provideZonelessChangeDetection(),
         { provide: DispatchNotesService, useValue: { createFromOrder, getByOrder } },
         { provide: PlanillasRutasService, useValue: {} },
@@ -46,7 +49,15 @@ describe('GenerateDispatchWizardComponent — la orden se relee con la ventana a
       fixture.detectChanges();
     };
     fixture.componentRef.setInput('isOpen', true);
-    return { wizard: fixture.componentInstance, show, toast, createFromOrder, getByOrder };
+    return {
+      wizard: fixture.componentInstance,
+      fixture,
+      show,
+      toast,
+      createFromOrder,
+      getByOrder,
+      printOnDispatch,
+    };
   }
 
   it('conserva paso, cantidades y notas; otra orden empieza de nuevo', () => {
@@ -124,6 +135,23 @@ describe('GenerateDispatchWizardComponent — la orden se relee con la ventana a
     wizard.submit();
     expect(createFromOrder.calls.mostRecent().args[1].items)
       .toEqual([{ order_item_id: 7, dispatched_quantity: 1 }]);
+  });
+
+  it('salir mientras genera no deja la confirmada sin tiquete, y lo pide una sola vez', () => {
+    for (const status of ['confirmed', 'draft']) {
+      TestBed.resetTestingModule();
+      const { wizard, fixture, show, createFromOrder, printOnDispatch } = open();
+      const answer = new Subject<object>();
+      createFromOrder.and.returnValue(answer);
+      const generated = jasmine.createSpy('generated');
+      wizard.generated.subscribe(generated);
+      show(1);
+      wizard.submit();
+      fixture.destroy();
+      answer.next({ id: 9, dispatch_number: 'R-9', status });
+      expect(generated).not.toHaveBeenCalled();
+      expect(printOnDispatch.calls.count()).toBe(status === 'confirmed' ? 1 : 0);
+    }
   });
 
   it('avisa si la remisión quedó en borrador o confirmada, para que solo la confirmada despache', () => {

@@ -67,9 +67,10 @@ interface HeldSaleTicket {
 /** Más que la espera de la DIAN (10 s) y la de la impresora (30 s) juntas. */
 const HOLD_LIMIT_MS = 60_000;
 
-/** Órdenes cuyo tiquete de despacho ya salió en este equipo; sobrevive a recargar. */
+/** Órdenes y remisiones cuyo tiquete de despacho ya salió en este equipo; sobrevive a recargar. */
 const DISPATCH_PRINTED_KEY = 'vendix_dispatch_ticket_printed';
-const DISPATCH_PRINTED_LIMIT = 200;
+const DISPATCH_PRINTED_LIMIT = 400;
+const printedNoteKey = (noteId: number): string => `note:${noteId}`;
 
 /**
  * Servicio canónico para imprimir el tiquete de despacho (dispatch_ticket).
@@ -231,12 +232,17 @@ export class DispatchTicketPrintService {
     return this.printedSales.has(String(orderId));
   }
 
-  /** El tiquete del despacho de esta orden ya salió en este equipo: finalizar no lo repite. */
-  dispatchTicketPrinted(orderId: number | string): boolean {
-    return this.ordersPrintedOnDispatch().includes(String(orderId));
+  /**
+   * El tiquete del despacho ya salió en este equipo. Con `noteId`, el de esa
+   * remisión (reintento); sin él, alguno de la orden: finalizar no lo repite.
+   */
+  dispatchTicketPrinted(orderId: number | string, noteId?: number): boolean {
+    return this.printedOnDispatch().includes(
+      noteId == null ? String(orderId) : printedNoteKey(noteId),
+    );
   }
 
-  private ordersPrintedOnDispatch(): string[] {
+  private printedOnDispatch(): string[] {
     try {
       const saved: unknown = JSON.parse(localStorage.getItem(DISPATCH_PRINTED_KEY) ?? '[]');
       return Array.isArray(saved) ? saved.map(String) : [];
@@ -245,14 +251,18 @@ export class DispatchTicketPrintService {
     }
   }
 
-  private rememberDispatchPrint(orderId: number | string, result: PrintResult | null): void {
+  private rememberDispatchPrint(
+    orderId: number | string,
+    result: PrintResult | null,
+    noteId?: number,
+  ): void {
     if ((result?.copies ?? 0) === 0) return;
-    const key = String(orderId);
-    const orders = [...this.ordersPrintedOnDispatch().filter((id) => id !== key), key];
+    const keys = [String(orderId), ...(noteId == null ? [] : [printedNoteKey(noteId)])];
+    const printed = [...this.printedOnDispatch().filter((id) => !keys.includes(id)), ...keys];
     try {
       localStorage.setItem(
         DISPATCH_PRINTED_KEY,
-        JSON.stringify(orders.slice(-DISPATCH_PRINTED_LIMIT)),
+        JSON.stringify(printed.slice(-DISPATCH_PRINTED_LIMIT)),
       );
     } catch {
       // Sin almacenamiento, finalizar puede repetir el tiquete: mejor que perderlo.
@@ -278,15 +288,15 @@ export class DispatchTicketPrintService {
       try {
         const loaded = typeof order === 'function' ? await order() : order;
         if (!isShippingOrder(loaded)) return;
-        const active = trigger === 'explicit' ? null : await this.formatIsActive();
-        if (active === false) return;
+        // También al «Reimprimir»: el formato apagado es el único caso sin aviso.
+        if ((await this.formatIsActive()) === false) return;
         const result = await this.printDispatchTicket(
           orderDispatchTicketData(loaded, { courierName: courierName?.trim() || undefined }),
           trigger,
           { decided: true, occasion: `dispatch:${noteId}`, noteId },
         );
-        if (!result && active) throw new Error('El tiquete no salió');
-        this.rememberDispatchPrint(orderId, result);
+        if (!result) throw new Error('El tiquete no salió');
+        this.rememberDispatchPrint(orderId, result, noteId);
         this.announcePrinted(result);
       } catch (err) {
         this.offerReprint(err, () => print('explicit'));
@@ -329,12 +339,12 @@ export class DispatchTicketPrintService {
     }
   }
 
-  /** `null`: no se pudo consultar; no es razón para dejar de imprimir. */
+  /** `false`: apagado (o 403). `null`: no se pudo consultar; no es razón para dejar de imprimir. */
   private async formatIsActive(): Promise<boolean | null> {
     try {
       return !!(await firstValueFrom(this.printGateway.getFormatDetail('dispatch_ticket')))?.is_active;
-    } catch {
-      return null;
+    } catch (err) {
+      return (err as { status?: unknown } | null)?.status === 403 ? false : null;
     }
   }
 
@@ -352,7 +362,11 @@ export class DispatchTicketPrintService {
         ? reprint
         : async () => {
             try {
-              this.announcePrinted(await this.printDispatchTicket(reprint, 'explicit'));
+              const result = await this.printDispatchTicket(reprint, 'explicit');
+              if (!result && (await this.formatIsActive()) !== false) {
+                throw new Error('El tiquete no salió');
+              }
+              this.announcePrinted(result);
             } catch (error) {
               this.offerReprint(error, reprint);
             }

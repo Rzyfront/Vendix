@@ -112,8 +112,9 @@ describe('OrderDispatchFlowComponent (QUI-1460)', () => {
     toast = jasmine.createSpyObj('ToastService', ['show', 'success', 'info', 'warning', 'error']);
     finished = jasmine.createSpy('finished');
     print = jasmine.createSpyObj('DispatchTicketPrintService', [
-      'printsOnDispatch', 'printOnDispatch', 'dispatchTicketPrinted',
+      'printsOnDispatch', 'printOnDispatch', 'printConfirmed', 'dispatchTicketPrinted',
     ]);
+    print.printConfirmed.and.resolveTo(undefined);
     print.dispatchTicketPrinted.and.returnValue(false);
     print.printsOnDispatch.and.returnValue(true);
     print.printOnDispatch.and.resolveTo(undefined);
@@ -198,27 +199,29 @@ describe('OrderDispatchFlowComponent (QUI-1460)', () => {
     expect(finished).toHaveBeenCalledTimes(1);
   });
 
-  it('«Enviar a despacho» imprime el tiquete de la remisión que creó', async () => {
-    pool.publishToPool.and.returnValue(of({ already_pooled: false, dispatch_note_id: 55 }) as never);
-    await open(['to-dispatch']);
-    expect(print.printOnDispatch).toHaveBeenCalledOnceWith(
-      jasmine.objectContaining({ orderId: '12', noteId: 55 }),
+  it('«Enviar a despacho» imprime el tiquete de cada remisión que confirmó', async () => {
+    const confirmed_dispatch_notes = [{ id: 55, order_id: 12 }, { id: 56, order_id: 12 }];
+    pool.publishToPool.and.returnValue(
+      of({ already_pooled: false, confirmed_dispatch_notes }) as never,
     );
+    await open(['to-dispatch']);
+    expect(print.printConfirmed).toHaveBeenCalledOnceWith(confirmed_dispatch_notes);
   });
 
   it('salir del listado mientras se envía no la deja sin tiquete', async () => {
-    const sent = new Subject<{ order_id: number; dispatch_note_id: number }>();
+    const sent = new Subject<object>();
     pool.publishToPool.and.returnValue(sent as never);
     await open(['to-dispatch']);
     fixture.destroy();
-    sent.next({ order_id: 12, dispatch_note_id: 55 });
-    expect(print.printOnDispatch).toHaveBeenCalledTimes(1);
+    sent.next({ order_id: 12, confirmed_dispatch_notes: [{ id: 55, order_id: 12 }] });
+    expect(print.printConfirmed).toHaveBeenCalledOnceWith([{ id: 55, order_id: 12 }]);
   });
 
   it('si ya estaba en despacho no imprime de nuevo', async () => {
     pool.publishToPool.and.returnValue(of({ already_pooled: true }) as never);
     await open(['to-dispatch']);
     expect(print.printOnDispatch).not.toHaveBeenCalled();
+    expect(print.printConfirmed).toHaveBeenCalledOnceWith(undefined);
   });
 
   it('con un plato sin terminar dice cuál falta en vez de «ya no se puede enviar»', async () => {
@@ -249,6 +252,8 @@ describe('OrderDispatchFlowComponent (QUI-1460)', () => {
     await settle();
     await settle();
     expect(print.printOnDispatch).toHaveBeenCalledTimes(1);
+    // Pregunta por ESA remisión: la parcial anterior no cuenta.
+    expect(print.dispatchTicketPrinted).toHaveBeenCalledOnceWith('12', 55);
   });
 
   it('si ya estaba despachada y con tiquete no imprime otra vez', async () => {
@@ -307,19 +312,31 @@ describe('OrderDispatchFlowComponent (QUI-1460)', () => {
     expect(finished).toHaveBeenCalledTimes(1);
   });
 
-  it('con remisión: la orden queda enviada, como en el detalle, y ofrece ver la remisión', async () => {
-    orders.flowShipOrder.and.returnValue(of(order({ state: 'shipped' })));
-    await open(['with-note']);
-    expect(child(WizardStub)!.isOpen()).toBeTrue();
-    child(WizardStub)!.generated.emit({ id: 55, status: 'confirmed' });
-    await settle();
-    expect(print.printOnDispatch).toHaveBeenCalledOnceWith(jasmine.objectContaining({ noteId: 55 }));
-    expect(orders.flowShipOrder).toHaveBeenCalledOnceWith('12', {});
-    expect(toast.show.calls.mostRecent().args[0]).toEqual(
-      jasmine.objectContaining({ action: jasmine.objectContaining({ label: 'Ver remisión' }) }),
-    );
-    expect(finished).toHaveBeenCalledTimes(1);
-  });
+  for (const [state, message] of [
+    ['shipped', 'Orden despachada y marcada como enviada'],
+    ['processing', 'Remisión generada. La orden sigue en preparación: falta despachar el resto.'],
+    [null, 'Remisión generada'],
+  ] as const) {
+    it(`con remisión y orden releída ${state ?? 'sin respuesta'}: lo dice sin cambiar su estado`, async () => {
+      await open(['with-note']);
+      expect(child(WizardStub)!.isOpen()).toBeTrue();
+      orders.getOrderById.and.returnValue(
+        state ? of(order({ state })) : throwError(() => new Error('sin red')),
+      );
+      child(WizardStub)!.generated.emit({ id: 55, status: 'confirmed' });
+      await settle();
+      expect(print.printOnDispatch).toHaveBeenCalledOnceWith(jasmine.objectContaining({ noteId: 55 }));
+      expect(orders.flowShipOrder).not.toHaveBeenCalled();
+      expect(orders.updateOrderStatus).not.toHaveBeenCalled();
+      expect(toast.show.calls.mostRecent().args[0]).toEqual(
+        jasmine.objectContaining({
+          description: message,
+          action: jasmine.objectContaining({ label: 'Ver remisión' }),
+        }),
+      );
+      expect(finished).toHaveBeenCalledTimes(1);
+    });
+  }
 
   it('remisión en borrador: ni imprime ni marca la orden enviada; dice que falta confirmarla', async () => {
     await open(['with-note']);

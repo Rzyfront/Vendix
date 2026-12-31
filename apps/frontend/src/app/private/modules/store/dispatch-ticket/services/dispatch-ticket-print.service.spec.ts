@@ -693,6 +693,43 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
       expect(toast.success).toHaveBeenCalledTimes(1);
     });
 
+    const reprintAction = () =>
+      (toast.show.calls.mostRecent().args[0] as { action: { label: string; onClick: () => void } })
+        .action;
+    const tick = () => new Promise((resolve) => setTimeout(resolve));
+
+    it('si la impresión no devuelve nada ofrece «Reimprimir», también al reimprimir', async () => {
+      choose('on_dispatch');
+      documentPrint.printViaGateway.and.resolveTo(null);
+      await service.printOnDispatch({ orderId: 41, noteId: 9, order: order() });
+      expect(reprintAction().label).toBe('Reimprimir');
+      reprintAction().onClick();
+      await tick();
+      expect(toast.show).toHaveBeenCalledTimes(2);
+      expect(prints().length).toBe(2);
+    });
+
+    it('sin red para consultar el formato también avisa; con 403 calla', async () => {
+      choose('on_dispatch');
+      documentPrint.printViaGateway.and.resolveTo(null);
+      gateway.getFormatDetail.and.returnValue(throwError(() => ({ status: 0 })));
+      await service.printOnDispatch({ orderId: 41, noteId: 9, order: order() });
+      expect(toast.show).toHaveBeenCalledTimes(1);
+
+      gateway.getFormatDetail.and.returnValue(throwError(() => ({ status: 403 })));
+      await service.printOnDispatch({ orderId: 41, noteId: 10, order: order() });
+      expect(toast.show).toHaveBeenCalledTimes(1);
+      expect(prints().length).toBe(1);
+    });
+
+    it('la memoria del despacho va por remisión; finalizar sigue mirando la orden', async () => {
+      choose('on_dispatch');
+      await service.printOnDispatch({ orderId: 41, noteId: 9, order: order() });
+      expect(service.dispatchTicketPrinted(41, 9)).toBeTrue();
+      expect(service.dispatchTicketPrinted(41, 10)).toBeFalse();
+      expect(service.dispatchTicketPrinted(41)).toBeTrue();
+    });
+
     it('si nadie suelta la venta, su tiquete sale solo', async () => {
       choose('on_sale');
       jasmine.clock().install();
