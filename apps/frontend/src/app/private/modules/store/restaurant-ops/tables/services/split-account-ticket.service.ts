@@ -9,13 +9,19 @@ import { printFailureMessage } from '../../../../../../shared/services/vendix-pr
 import { chargeMayBeLost, happenedSince } from '../../../../../../core/utils/request-outcome.util';
 import type { TicketData } from '../../../pos/models/ticket.model';
 import { PosTicketService } from '../../../pos/services/pos-ticket.service';
-import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
+import { PAID_BEFORE_MESSAGE, SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { accountStatus, money } from '../components/split-account-detail/split-account-view.util';
 import type { SplitAccountPayment, SplitFinancialAccount } from '../interfaces';
 import { TablesService } from './tables.service';
 
 const collectedPayments = (account: SplitFinancialAccount): SplitAccountPayment[] =>
   account.payments.filter((p) => ['succeeded', 'captured'].includes(p.state));
+
+/** El último pago recibido de la cuenta es de antes de `since`. Sin fecha no se sabe: `false`. */
+function paidBefore(account: SplitFinancialAccount, since: number): boolean {
+  const dates = collectedPayments(account).flatMap(({ paid_at }) => (paid_at ? [paid_at] : []));
+  return dates.length > 0 && !dates.some((at) => happenedSince(at, since));
+}
 
 /** Sondeo de un pago en línea si el panel que lo inició se cierra: cada 10 s, 15 minutos. */
 const PENDING_POLL_MS = 10_000;
@@ -76,11 +82,14 @@ export class SplitAccountTicketService {
 
   /**
    * Un cobro dejó esta cuenta al día: su ticket sale solo, una vez. Las facturas
-   * por cuenta son manuales, así que no se espera a la DIAN. Nunca lanza.
+   * por cuenta son manuales, así que no se espera a la DIAN. `since`: cuándo se pidió un
+   * cobro cuya respuesta se perdió; si ya estaba pagada antes, otro equipo sacó su ticket
+   * y se avisa en vez de repetirlo. Nunca lanza.
    */
   async afterCharge(
     orderId: number,
     account: SplitFinancialAccount | null | undefined,
+    since?: number,
   ): Promise<void> {
     try {
       // Los pagos previos a la división (`paid_original`) no son un cobro de ahora.
@@ -95,7 +104,13 @@ export class SplitAccountTicketService {
         if (!(await this.injector.get(DocumentPrintService).readAutoPrint('pos_sale_ticket'))) return;
       } catch (error) {
         this.handled.delete(account.id);
-        this.offerRetry(`Ticket ${account.label}`, error, () => this.afterCharge(orderId, account));
+        this.offerRetry(`Ticket ${account.label}`, error, () => this.afterCharge(orderId, account, since));
+        return;
+      }
+      if (since !== undefined && paidBefore(account, since)) {
+        this.injector
+          .get(SaleTicketAutoPrintService)
+          .offer(`Ticket ${account.label}`, PAID_BEFORE_MESSAGE, () => this.print(orderId, account));
         return;
       }
 
@@ -114,15 +129,15 @@ export class SplitAccountTicketService {
 
   /**
    * Falló el cobro de esta cuenta, pero pudo quedar hecho: la relee y, si quedó al
-   * día, saca su ticket. Nunca lanza.
+   * día, saca su ticket. `since`: cuándo se pidió. Nunca lanza.
    */
   async recoverCharge(
     error: unknown,
     accountId: number,
     read: () => Observable<{ source_order_id: number; accounts: SplitFinancialAccount[] } | null>,
+    since = Date.now(),
   ): Promise<void> {
     if (!chargeMayBeLost(error)) return;
-    const since = Date.now();
     let failed = false;
     let online: { orderId: number; paymentId: number } | null = null;
     for (const delay of LOST_CHARGE_DELAYS_MS) {
@@ -132,7 +147,7 @@ export class SplitAccountTicketService {
         failed = false;
         const account = split?.accounts.find((a) => a.id === accountId);
         if (split && account && accountStatus(account) === 'paid') {
-          return await this.afterCharge(split.source_order_id, account);
+          return await this.afterCharge(split.source_order_id, account, since);
         }
         // Quedó un pago en línea por aprobar (el manual lo confirma una persona).
         const waiting = account?.payments.find(
@@ -148,7 +163,7 @@ export class SplitAccountTicketService {
     else if (failed) {
       await this.injector
         .get(SaleTicketAutoPrintService)
-        .offerUncertain('Ticket de la cuenta', () => this.recoverCharge(error, accountId, read));
+        .offerUncertain('Ticket de la cuenta', () => this.recoverCharge(error, accountId, read, since));
     }
   }
 

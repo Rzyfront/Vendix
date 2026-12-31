@@ -910,32 +910,35 @@ export class TablesService {
     if (payload.tip_amount != null && payload.tip_amount > 0) {
       body.tip_amount = payload.tip_amount;
     }
+    const since = Date.now();
     return this.http
       .post<ApiResponse<ConfirmTablePaymentResult>>(
         `${this.apiUrl}/store/table-sessions/${sessionId}/payments/${paymentId}/confirm`,
         body,
       )
       .pipe(
-        // El reintento de una confirmación propia cuya respuesta se perdió cuenta como hecha
-        // aquí: nadie más sacó su ticket. Un rechazo no confirmó nada.
+        // El reintento de una confirmación propia cuya respuesta se perdió pudo ser la que
+        // entró: `lost_since` deja saberlo por la fecha del pago. Un rechazo no confirmó nada.
         tap({
           error: (error: unknown) => {
             if (!mayHaveCharged(error)) return;
-            this.unknownConfirmations.add(paymentId);
+            if (!this.unknownConfirmations.has(paymentId)) this.unknownConfirmations.set(paymentId, since);
             onMayHaveCharged?.();
           },
         }),
-        map((res) =>
-          this.unknownConfirmations.delete(paymentId)
-            ? { ...res.data, payment_confirmation_applied: true }
-            : res.data,
-        ),
+        map((res) => {
+          const lost_since = this.unknownConfirmations.get(paymentId);
+          this.unknownConfirmations.delete(paymentId);
+          return lost_since !== undefined && res.data?.payment_confirmation_applied === false
+            ? { ...res.data, lost_since }
+            : res.data;
+        }),
         catchError(this.handleError),
       );
   }
 
-  /** Pagos cuya confirmación falló en este equipo sin saberse si entró. */
-  private readonly unknownConfirmations = new Set<number>();
+  /** Pagos cuya confirmación falló en este equipo sin saberse si entró → cuándo se pidió. */
+  private readonly unknownConfirmations = new Map<number, number>();
 
   // ─── Table checkout (POS payment against an open table) ──────────────
 

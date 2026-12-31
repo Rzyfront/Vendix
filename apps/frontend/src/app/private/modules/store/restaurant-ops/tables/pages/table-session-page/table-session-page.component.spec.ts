@@ -1895,6 +1895,13 @@ describe('TableSessionPageComponent waiter delivery', () => {
       Object.assign(api, { confirmPayment, listPayments: () => of([]) });
       component.onConfirmPayment({ payment_id: 9 } as any);
       expect(saleTicket.afterCharge).not.toHaveBeenCalled();
+
+      // Tras un intento sin respuesta decide la fecha del pago.
+      confirmPayment.and.returnValue(
+        of({ state: 'succeeded', payment_id: 9, payment_confirmation_applied: false, lost_since: 123 }),
+      );
+      component.onConfirmPayment({ payment_id: 9 } as any);
+      expect(saleTicket.afterCharge.calls.mostRecent().args[1]).toEqual({ invoice: false, uncertain: true, since: 123 });
     });
 
     it('envía el monto que vio el cajero', () => {

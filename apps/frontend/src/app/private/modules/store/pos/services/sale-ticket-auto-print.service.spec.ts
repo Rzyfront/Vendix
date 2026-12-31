@@ -761,6 +761,17 @@ describe('SaleTicketAutoPrintService', () => {
       expect(resolveAndPrint).toHaveBeenCalledTimes(1);
     });
 
+    it('manda cuándo se cerró la cuenta, no cuándo se recibió el pago', async () => {
+      const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
+      load({ payments: [{ id: 1, amount: '100', state: 'succeeded', paid_at: minutesAgo(600) }] });
+      // Otro equipo la cerró antes, o el reloj de este está adelantado: se ofrece, no se calla.
+      await recover(lost, () => of({ orderIds: [7], doneAt: minutesAgo(10) }), { since: Date.now() });
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+      expect(toast.show).toHaveBeenCalledTimes(1);
+      await recover(lost, () => of({ orderIds: [7], doneAt: minutesAgo(0) }), { since: Date.now() });
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+    });
+
     it('si nunca se cobró, no imprime ni avisa', async () => {
       await recover(lost, () => of(null));
       for (const pause of [2000, 4000, 8000]) await tick(pause);

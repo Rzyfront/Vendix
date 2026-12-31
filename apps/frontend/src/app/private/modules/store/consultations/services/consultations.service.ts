@@ -40,6 +40,7 @@ export class ConsultationsService {
   }
 
   complete(bookingId: number): Observable<any> {
+    const since = Date.now();
     return this.http.patch<any>(`${this.apiUrl}/${bookingId}/complete`, {}).pipe(
       // Solo viene si el anticipo recibido en caja pagó la orden.
       tap({
@@ -58,7 +59,7 @@ export class ConsultationsService {
                     data?.booking?.status === 'completed' ? { orderIds: [data.booking.order_id] } : null,
                   ),
                 ),
-            { deskDeposit: true },
+            { deskDeposit: true, since },
           ),
       }),
       finishInBackground(),

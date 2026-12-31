@@ -172,7 +172,19 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     };
     // Un rechazo no confirmó nada: lo confirmó otra caja.
     expect(await retryAfter(409)).toEqual([]);
-    // Sin respuesta, el pago pudo quedar registrado aquí sin su ticket.
+    // Sin respuesta, y lo había cobrado otra caja: el ticket decide por la fecha y el despacho no sale.
+    expect(await retryAfter(0)).toEqual(['ticket']);
+    expect(self.saleTicket.afterCharge.calls.mostRecent().args[1]).toEqual({
+      dispatch: false,
+      uncertain: true,
+      since: jasmine.any(Number),
+    });
+    // Sin respuesta, y era de este equipo: salen los dos.
+    self.saleTicket.afterCharge.and.callFake(async () => {
+      calls.push('ticket');
+      self.saleTicket.attended.and.returnValue(true);
+    });
+    self.saleTicket.attended.and.returnValue(false);
     expect(await retryAfter(0)).toEqual(['ticket', 'despacho']);
     // Los dos ya salieron al aparecer pagada la orden: el reintento no los repite.
     self.saleTicket.attended.and.returnValue(true);

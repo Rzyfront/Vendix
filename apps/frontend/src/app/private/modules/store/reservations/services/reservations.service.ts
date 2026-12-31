@@ -341,6 +341,7 @@ export class ReservationsService {
 
   /** "Registrar pago": the prepay collected in person (cash, card, transfer); errors are STATION_BOOKING_015/016 and the cash gate. */
   registerPrepayPayment(id: number, body: RegisterPrepayPaymentInput): Observable<{ paid_amount: number; fully_paid: boolean; order_id?: number; invoice?: boolean }> {
+    const since = Date.now();
     return this.http
       .post<any>(`${this.apiUrl}/${id}/prepay-payment`, body)
       .pipe(
@@ -348,7 +349,7 @@ export class ReservationsService {
         tap({
           next: (result) => this.printPrepaidOrderTicket(id, result?.order_id, result?.invoice),
           error: (error: unknown) =>
-            void this.injector.get(SaleTicketAutoPrintService).recoverCharge(error, () => this.prepaidOrder(id)),
+            void this.injector.get(SaleTicketAutoPrintService).recoverCharge(error, () => this.prepaidOrder(id), { since }),
         }),
         finishInBackground(),
       );
@@ -394,6 +395,7 @@ export class ReservationsService {
   }
 
   completeReservation(id: number): Observable<Booking> {
+    const since = Date.now();
     return this.http.patch<any>(`${this.apiUrl}/${id}/complete`, {}).pipe(
       map((response) => response.data || response),
       // Solo viene si el anticipo recibido en caja pagó la orden.
@@ -410,7 +412,7 @@ export class ReservationsService {
               this.getReservation(id).pipe(
                 map(({ status, order_id }) => (status === 'completed' ? { orderIds: [order_id] } : null)),
               ),
-            { deskDeposit: true },
+            { deskDeposit: true, since },
           ),
       }),
       finishInBackground(),

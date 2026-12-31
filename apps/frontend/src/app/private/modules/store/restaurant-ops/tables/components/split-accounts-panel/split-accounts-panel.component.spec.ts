@@ -711,7 +711,9 @@ describe('SplitAccountsPanelComponent', () => {
       await component.confirmPayment(account(), 81);
       api.confirmFinancialAccountPayment.and.returnValue(repeated);
       await component.confirmPayment(account(), 81);
+      // Con la hora del intento perdido: si se pagó antes, fue otro equipo.
       expect(autoTicket).toHaveBeenCalledTimes(1);
+      expect(autoTicket.calls.mostRecent().args[2]).toEqual(jasmine.any(Number));
     });
 
     it('charges a partial scalar amount with one POST', async () => {

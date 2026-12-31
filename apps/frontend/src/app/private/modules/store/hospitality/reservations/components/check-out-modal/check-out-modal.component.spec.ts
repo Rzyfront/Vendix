@@ -199,7 +199,11 @@ describe('LodgingReservationsService — ticket al cobrar en el hotel', () => {
     offline = false;
     out([desk], { already_checked_out: true });
     out([desk], { already_checked_out: true });
-    expect(ticket).toHaveBeenCalledOnceWith(61);
+    // La hora del cierre dice si la hizo este equipo.
+    expect(ticket).toHaveBeenCalledTimes(1);
+    expect(ticket.calls.mostRecent().args[1]).toEqual(
+      jasmine.objectContaining({ uncertain: true, since: jasmine.any(Number) }),
+    );
   });
 
   it('un rechazo no cobró nada: si otro equipo hace la salida, el reintento no repite el ticket', () => {

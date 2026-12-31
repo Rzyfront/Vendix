@@ -196,6 +196,26 @@ describe('SplitAccountTicketService', () => {
     expect(printer.print).toHaveBeenCalledTimes(1);
   });
 
+  it('respuesta perdida de una cuenta que otro equipo ya cobró: ofrece reimprimir, no repite', async () => {
+    const paidAt = (paid_at: string) => account({ payments: [{ ...account().payments[0], paid_at }] });
+    const recover = (fresh: SplitFinancialAccount, since: number) =>
+      service.recoverCharge({ status: 504 }, 902, () => of({ source_order_id: 41, accounts: [fresh] }), since);
+    const old = paidAt('2020-01-01T00:00:00Z');
+
+    printer.readAutoPrint.and.resolveTo(false);
+    await recover(old, Date.now());
+    expect(saleTicket.offer).not.toHaveBeenCalled();
+    service['handled'].clear();
+    printer.readAutoPrint.and.resolveTo(true);
+    await recover(old, Date.now());
+    expect(printer.print).not.toHaveBeenCalled();
+    expect(saleTicket.offer).toHaveBeenCalledTimes(1);
+
+    service['handled'].clear();
+    await recover(paidAt(new Date().toISOString()), Date.now());
+    expect(printer.print).toHaveBeenCalledTimes(1);
+  });
+
   it('respuesta perdida con un pago en línea por aprobar: lo sigue; uno manual o viejo, no', async () => {
     const tracked = spyOn(service, 'trackPending');
     const follow = async (payment: object) => {

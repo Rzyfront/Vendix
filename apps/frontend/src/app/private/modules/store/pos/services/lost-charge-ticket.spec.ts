@@ -82,6 +82,7 @@ describe('Ticket cuando se pierde la respuesta del cobro', () => {
 
   it('cobrar una reserva: su orden; antes de la visita no espera factura', async () => {
     lose(ReservationsService, (s) => s.registerPrepayPayment(77, {} as never), '/77/prepay-payment');
+    expect(options()).toEqual({ since: jasmine.any(Number) });
     expect(await find(['/77', { order_id: 61, status: 'pending' }])).toEqual({ orderIds: [61], invoice: false });
     expect(await find(['/77', { order_id: 61, status: 'completed' }])).toEqual({ orderIds: [61] });
     expect(await find(['/77', { order_id: null, status: 'pending' }])).toBeNull();
@@ -95,17 +96,17 @@ describe('Ticket cuando se pierde la respuesta del cobro', () => {
     ];
     for (const [run, answer] of finish) {
       run();
-      expect(options()).toEqual({ deskDeposit: true });
+      expect(options()).toEqual({ deskDeposit: true, since: jasmine.any(Number) });
       expect(await find(['/77', answer({ order_id: 61, status: 'completed' })])).toEqual({ orderIds: [61] });
       expect(await find(['/77', answer({ order_id: 61, status: 'confirmed' })])).toBeNull();
     }
   });
 
-  it('liquidar una atención con anticipo: solo si se liquidó en este intento', async () => {
+  it('liquidar una atención con anticipo: dice cuándo se liquidó, para no repetir ni callar', async () => {
     lose(ServiceStationsService, (s) => s.settleDeposit(9, {} as never), '/9/settle');
-    expect(options()).toEqual({ deskDeposit: true });
-    expect(await find(['/9', { order_id: 61, deposit: { settled_at: now() } }])).toEqual({ orderIds: [61] });
-    expect(await find(['/9', { order_id: 61, deposit: { settled_at: before } }])).toBeNull();
+    expect(options()).toEqual({ deskDeposit: true, since: jasmine.any(Number) });
+    expect(await find(['/9', { order_id: 61, deposit: { settled_at: before } }])).toEqual({ orderIds: [61], doneAt: before });
+    expect(await find(['/9', { order_id: 61, deposit: { settled_at: null } }])).toBeNull();
     expect(await find(['/9', { order_id: 61, deposit: null }])).toBeNull();
   });
 
@@ -137,10 +138,11 @@ describe('Ticket cuando se pierde la respuesta del cobro', () => {
   });
 
   it('salida del hotel: el folio cerrado que cobró el personal', async () => {
-    const folio = (extra: object) => ({ status: 'closed', order_id: 61, balance: 0, payments: [{ collected_online: false }], ...extra });
+    const folio = (extra: object) => ({ status: 'closed', closed_at: before, order_id: 61, balance: 0, payments: [{ collected_online: false }], ...extra });
     lose(LodgingReservationsService, (s) => s.checkOut(9, { request_id: 'r' }), '/9/check-out');
-    expect(await find(['/9/folio', folio({})])).toEqual({ orderIds: [61] });
-    expect(await find(['/9/folio', folio({ payments: [{ collected_online: true }] })])).toEqual({ orderIds: [null] });
+    expect(await find(['/9/folio', folio({})])).toEqual({ orderIds: [61], doneAt: before });
+    expect(options()).toEqual({ since: jasmine.any(Number) });
+    expect(await find(['/9/folio', folio({ payments: [{ collected_online: true }] })])).toEqual({ orderIds: [null], doneAt: before });
     expect(await find(['/9/folio', folio({ status: 'open' })])).toBeNull();
   });
 

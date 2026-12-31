@@ -108,6 +108,13 @@ describe('OrderDetailsPageComponent — comprobante de pago (QUI-1197)', () => {
       self.tablesService.confirmPayment.and.returnValue(repeated);
       self.confirmTablePayment(55);
       expect(self.saleTicket.afterCharge).not.toHaveBeenCalled();
+
+      // Tras un intento sin respuesta decide la fecha del pago.
+      self.tablesService.confirmPayment.and.returnValue(
+        of({ state: 'succeeded', payment_confirmation_applied: false, lost_since: 123 }),
+      );
+      self.confirmTablePayment(55);
+      expect(self.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5', { invoice: false, uncertain: true, since: 123 });
     });
 
     it('QUI-1488: si la transferencia queda esperando al banco no dice «Pago confirmado» ni se ofrece otra vez', () => {

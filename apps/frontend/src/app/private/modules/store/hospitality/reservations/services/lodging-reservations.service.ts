@@ -547,28 +547,38 @@ export class LodgingReservationsService {
       .pipe(map((res) => res.data), catchError(this.handleError));
   }
 
-  /** Reservas cuya salida falló aquí sin saberse si se cobró: su reintento sí saca el ticket. */
-  private readonly checkOutFailed = new Set<number>();
+  /** Reservas cuya salida falló aquí sin saberse si se cobró → cuándo se pidió: su reintento sí saca el ticket. */
+  private readonly checkOutFailed = new Map<number, number>();
 
   /** H3.7 — check-out: pays the balance, closes the folio and emits the invoice. */
   checkOut(reservationId: number, body: CheckOutRequest): Observable<CheckOutResult> {
+    const since = Date.now();
     return this.http
       .post<ApiResponse<CheckOutResult>>(`${this.baseUrl}/${reservationId}/check-out`, body)
       .pipe(
         map((res) => res.data),
         tap({
           next: (result) => {
-            const retried = this.checkOutFailed.delete(reservationId);
-            // Otro equipo ya hizo esta salida y sacó su ticket.
-            if (!result.already_checked_out || retried) this.printCheckOutTicket(result);
+            const lostSince = this.checkOutFailed.get(reservationId);
+            this.checkOutFailed.delete(reservationId);
+            if (!result.already_checked_out) this.printCheckOutTicket(result);
+            // Ya estaba hecha: la hora del cierre dice si fue el intento perdido u otro equipo.
+            else if (lostSince !== undefined) this.printCheckOutTicket(result, lostSince);
           },
           // Un rechazo (caja cerrada, saldo) no cobró nada.
           error: (error: unknown) => {
-            if (isUnknownOutcome(error)) this.checkOutFailed.add(reservationId);
-            void this.injector.get(SaleTicketAutoPrintService).recoverCharge(error, () =>
-              this.getFolio(reservationId).pipe(
-                map((folio) => (folio.status === 'closed' ? { orderIds: [checkOutOrder(folio)] } : null)),
-              ),
+            if (isUnknownOutcome(error) && !this.checkOutFailed.has(reservationId)) {
+              this.checkOutFailed.set(reservationId, since);
+            }
+            void this.injector.get(SaleTicketAutoPrintService).recoverCharge(
+              error,
+              () =>
+                this.getFolio(reservationId).pipe(
+                  map((folio) =>
+                    folio.status === 'closed' ? { orderIds: [checkOutOrder(folio)], doneAt: folio.closed_at } : null,
+                  ),
+                ),
+              { since },
             );
           },
         }),
@@ -621,6 +631,7 @@ export class LodgingReservationsService {
     accountId: number,
     body: SplitPaymentRequest,
   ): Observable<SplitResult> {
+    const since = Date.now();
     return this.http
       .post<ApiResponse<SplitResult>>(
         `${this.baseUrl}/${reservationId}/folio/split/accounts/${accountId}/pay`,
@@ -640,6 +651,7 @@ export class LodgingReservationsService {
                   source_order_id: number;
                   accounts: SplitFinancialAccount[];
                 } | null>,
+              since,
             ),
         }),
         finishInBackground(),
@@ -652,9 +664,12 @@ export class LodgingReservationsService {
    * (al salir o antes). No si quedó a crédito ni si todo lo pagó el huésped en
    * línea. Dividida: cada cuenta ya sacó el suyo al cobrarse.
    */
-  private printCheckOutTicket({ folio, invoices }: CheckOutResult): void {
+  private printCheckOutTicket({ folio, invoices }: CheckOutResult, since?: number): void {
     const orderId = invoices ? null : checkOutOrder(folio);
-    if (orderId) void this.injector.get(SaleTicketAutoPrintService).afterCharge(orderId);
+    if (!orderId) return;
+    const ticket = this.injector.get(SaleTicketAutoPrintService);
+    if (since === undefined) void ticket.afterCharge(orderId);
+    else void ticket.afterCharge(orderId, { uncertain: true, since, doneAt: folio.closed_at });
   }
 
   /** La cuenta llega con la misma forma que la división de una mesa (mismo servicio del backend). */

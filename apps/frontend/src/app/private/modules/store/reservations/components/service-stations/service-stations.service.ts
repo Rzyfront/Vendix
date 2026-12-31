@@ -5,7 +5,6 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
 import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { environment } from '../../../../../../../environments/environment';
 import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
-import { happenedSince } from '../../../../../../core/utils/request-outcome.util';
 
 export interface PaginatedApiResponse<T> {
   success: boolean;
@@ -814,7 +813,8 @@ export class ServiceStationsService {
 
   /**
    * Al cerrar o liquidar sale el ticket de la cuenta que pagó el anticipo. Si se pierde
-   * la respuesta, se relee la atención: solo cuenta si se liquidó en este intento.
+   * la respuesta, se relee la atención: si se liquidó antes de este intento (o el reloj del
+   * equipo está corrido), se ofrece reimprimir en vez de repetirlo.
    */
   private depositTicket<T>(sessionId: number): MonoTypeOperatorFunction<T> {
     return (request$) =>
@@ -829,10 +829,12 @@ export class ServiceStationsService {
                 () =>
                   this.getSession(sessionId).pipe(
                     map((session) =>
-                      happenedSince(session?.deposit?.settled_at, since) ? { orderIds: [session.order_id] } : null,
+                      session?.deposit?.settled_at
+                        ? { orderIds: [session.order_id], doneAt: session.deposit.settled_at }
+                        : null,
                     ),
                   ),
-                { deskDeposit: true },
+                { deskDeposit: true, since },
               ),
           }),
         );

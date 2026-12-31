@@ -5014,7 +5014,7 @@ export class OrderDetailsPageComponent {
   }
 
   /** Falló «Confirmar pago» en esta pantalla: el reintento sí pide el ticket. */
-  private confirmPaymentFailed = false;
+  private confirmFailedSince: number | null = null;
 
   /** El abono en línea ya se resolvió: pide el ticket aunque se salga de la orden. */
   private abonoTicket(orderId: string | null) {
@@ -6071,6 +6071,7 @@ export class OrderDetailsPageComponent {
         if (!confirmed || !this.orderId) return;
 
         const id = this.orderId;
+        const since = Date.now();
         this.isProcessingAction.set(true);
         this.ordersService
           .flowConfirmPayment(id)
@@ -6086,13 +6087,19 @@ export class OrderDetailsPageComponent {
               // de éxito/error informa al operador del resultado de cada una.
               // El ticket de venta sale primero; el de despacho, detrás.
               // Si otra caja ya lo había confirmado, ella imprimió los dos; tras un
-              // error aquí, el pago pudo quedar registrado sin ticket.
-              const repeated =
-                confirmed?.payment_confirmation_applied === false &&
-                (!this.confirmPaymentFailed || this.saleTicket.attended(id));
-              this.confirmPaymentFailed = false;
-              if (repeated) return;
-              if (confirmed?.payment_confirmation_applied !== false && confirmed?.payment_collected === false) {
+              // error aquí, la fecha del pago dice si fue el intento perdido.
+              const lostSince = this.confirmFailedSince;
+              this.confirmFailedSince = null;
+              if (confirmed?.payment_confirmation_applied === false) {
+                if (lostSince === null || this.saleTicket.attended(id)) return;
+                void this.saleTicket
+                  .afterCharge(id, { dispatch: false, uncertain: true, since: lostSince })
+                  .then(() => {
+                    if (order && this.saleTicket.attended(id)) void this.autoPrintDispatchTicket(order, 'sale');
+                  });
+                return;
+              }
+              if (confirmed?.payment_collected === false) {
                 // El dinero ya estaba, y su ticket salió al cobrarlo. Con «Addi me la pagó»
                 // también salió el tiquete de despacho «Al vender», quizás en otro equipo.
                 const answered = (confirmed.payments ?? order?.payments ?? []).some(
@@ -6120,7 +6127,7 @@ export class OrderDetailsPageComponent {
             },
             error: (err) => {
               // Un rechazo no confirmó nada: si luego lo confirma otra caja, ella imprime.
-              this.confirmPaymentFailed ||= mayHaveCharged(err);
+              if (mayHaveCharged(err)) this.confirmFailedSince ??= since;
               this.isProcessingAction.set(false);
               this.toastService.error(
                 err.message || 'Error al confirmar el pago',
@@ -7158,7 +7165,11 @@ export class OrderDetailsPageComponent {
       .pipe(
         tap((result) => {
           // Otro equipo ya confirmó este pago y sacó su ticket.
-          if (result?.payment_confirmation_applied !== false) void this.saleTicket.afterCharge(orderId, { invoice: false });
+          if (result?.payment_confirmation_applied !== false) {
+            void this.saleTicket.afterCharge(orderId, { invoice: false });
+          } else if (result.lost_since !== undefined) {
+            void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true, since: result.lost_since });
+          }
         }),
         finishInBackground(),
         takeUntilDestroyed(this.destroyRef),

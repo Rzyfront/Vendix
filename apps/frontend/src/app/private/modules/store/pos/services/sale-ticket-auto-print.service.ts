@@ -71,6 +71,11 @@ export interface AfterChargeOptions {
    * antes, otro equipo la cobró con su ticket: se avisa en vez de repetirlo.
    */
   since?: number;
+  /**
+   * Con `since`: cuándo terminó el servidor lo que se pidió (cerrar la cuenta, liquidar).
+   * Decide en lugar de la fecha del pago, que pudo recibirse antes.
+   */
+  doneAt?: string | null;
   /** Solo si el último pago es un anticipo que recibió el personal: uno en línea no imprime. */
   deskDeposit?: boolean;
   /**
@@ -85,6 +90,8 @@ export interface LostCharge {
   orderIds: ReadonlyArray<number | null | undefined>;
   /** `false`: ese cobro no emite la factura. */
   invoice?: boolean;
+  /** Cuándo se hizo, si la fecha del pago no lo dice. */
+  doneAt?: string | null;
 }
 
 /** Cobro sin respuesta; `since`: cuándo se pidió el primer intento. */
@@ -119,7 +126,7 @@ const PRINT_QUEUE_TIMEOUT_MS = 30_000;
 
 const UNCERTAIN_MESSAGE =
   'No se pudo revisar si la orden quedó cobrada. Revísala antes de cobrar otra vez.';
-const PAID_BEFORE_MESSAGE =
+export const PAID_BEFORE_MESSAGE =
   'La orden ya estaba pagada antes de este cobro. Si falta su ticket, reimprímelo.';
 const STILL_OPEN_MESSAGE =
   'El pago quedó recibido, pero la orden aún no se cierra y su ticket no salió solo.';
@@ -256,7 +263,7 @@ export class SaleTicketAutoPrintService {
       await attended.dispatched;
       return;
     }
-    if (watch?.since !== undefined && paidBefore(order, watch.since)) {
+    if (watch?.since !== undefined && doneBefore(order, watch.since, options.doneAt)) {
       if (await this.documentPrint.readAutoPrint('pos_sale_ticket').catch(() => true)) {
         this.offerExplicit(id, PAID_BEFORE_MESSAGE);
       }
@@ -336,9 +343,12 @@ export class SaleTicketAutoPrintService {
         failure = null;
         const orderIds = (found?.orderIds ?? []).filter((id) => !!id);
         if (!orderIds.length) continue;
-        const invoice = found?.invoice === false ? { invoice: false } : {};
+        const known = {
+          ...(found?.invoice === false && { invoice: false }),
+          ...(found?.doneAt && { doneAt: found.doneAt }),
+        };
         await Promise.all(
-          orderIds.map((id) => this.afterCharge(id, { ...options, ...invoice, uncertain: true })),
+          orderIds.map((id) => this.afterCharge(id, { ...options, ...known, uncertain: true })),
         );
         return;
       } catch (reason) {
@@ -697,6 +707,11 @@ function paidBefore(order: Order, since: number): boolean {
     .map(countedAt)
     .filter((at) => !!at);
   return dates.length > 0 && !dates.some((at) => happenedSince(at, since));
+}
+
+/** Lo cobró o cerró otro equipo antes de pedirlo aquí. */
+function doneBefore(order: Order, since: number, doneAt?: string | null): boolean {
+  return doneAt ? !happenedSince(doneAt, since) : paidBefore(order, since);
 }
 
 /** Espejo de `lastPaidByDeskDeposit` del servidor. */

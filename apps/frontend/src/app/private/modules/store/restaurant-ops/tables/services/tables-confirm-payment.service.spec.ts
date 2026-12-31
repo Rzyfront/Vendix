@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { environment } from '../../../../../../../environments/environment';
-import type { PayTableSessionDto } from '../interfaces/table.interface';
+import type { ConfirmTablePaymentResult, PayTableSessionDto } from '../interfaces/table.interface';
 import { TablesService } from './tables.service';
 
 /** El ticket sale una vez: de quien confirmó el pago, también si se perdió la respuesta. */
@@ -21,20 +21,23 @@ describe('TablesService.confirmPayment — reintento', () => {
 
   /** Falla con ese estado, reintenta y otro ya figura como confirmado. */
   const retryAfter = (status: number) => {
-    let applied: boolean | undefined;
+    let retried: ConfirmTablePaymentResult | undefined;
     service.confirmPayment(7, 55).subscribe({ error: () => undefined });
     http.expectOne(url).flush({ message: 'Error' }, { status, statusText: 'Error' });
-    service.confirmPayment(7, 55).subscribe((result) => (applied = result.payment_confirmation_applied));
+    service.confirmPayment(7, 55).subscribe((result) => (retried = result));
     http.expectOne(url).flush(repeated);
-    return applied;
+    return retried;
   };
 
-  it('tras un error del servidor, el reintento cuenta como confirmado aquí', () => {
-    expect(retryAfter(500)).toBeTrue();
+  it('tras un error del servidor, el reintento dice cuándo se pidió la primera vez', () => {
+    const before = Date.now();
+    const result = retryAfter(500);
+    expect(result?.payment_confirmation_applied).toBeFalse();
+    expect(result?.lost_since).toBeGreaterThanOrEqual(before);
   });
 
   it('tras un rechazo, el pago lo confirmó otro equipo', () => {
-    expect(retryAfter(409)).toBeFalse();
+    expect(retryAfter(409)?.lost_since).toBeUndefined();
   });
 
   const applied = { message: 'Error', details: { payment_applied: true } };
