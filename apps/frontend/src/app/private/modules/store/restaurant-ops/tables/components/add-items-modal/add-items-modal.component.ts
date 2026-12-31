@@ -1959,10 +1959,9 @@ export class AddItemsModalComponent {
         ...(this.categorySearchActive() && this.selectedCategory()
           ? { category_id: this.selectedCategory()!.id }
           : {}),
-        // Dueño: mostrar primero los destacados. El backend desempata por
-        // `created_at desc` (agente hermano, en paralelo sobre el mismo
-        // endpoint).
-        featured_first: true,
+        // QUI-1535 — de menor a mayor precio, también al buscar o dentro de
+        // una categoría.
+        sort_by: 'price_asc',
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({

@@ -40,20 +40,28 @@ const NAME_COLLATOR = new Intl.Collator('es', {
 const timeOf = (row: ProductSortRow): number =>
   row.created_at ? new Date(row.created_at).getTime() : 0;
 
+/** QUI-1535 — sin precio va al final: un 0 no es «lo más barato». */
+const withoutPrice = (row: ProductSortRow): number =>
+  (row.price ?? 0) > 0 ? 0 : 1;
+
 /** Ids en el orden pedido; a igual precio o nombre, el más reciente primero. */
 export function sortProductIds(
   rows: readonly ProductSortRow[],
   sort: ComputedProductSort,
 ): number[] {
   const direction = sort.endsWith('_desc') ? -1 : 1;
-  const compare = sort.startsWith('price')
+  const byPrice = sort.startsWith('price');
+  const compare = byPrice
     ? (a: ProductSortRow, b: ProductSortRow) => (a.price ?? 0) - (b.price ?? 0)
     : (a: ProductSortRow, b: ProductSortRow) =>
         NAME_COLLATOR.compare((a.name ?? '').trim(), (b.name ?? '').trim());
   return [...rows]
     .sort(
       (a, b) =>
-        direction * compare(a, b) || timeOf(b) - timeOf(a) || b.id - a.id,
+        (byPrice ? withoutPrice(a) - withoutPrice(b) : 0) ||
+        direction * compare(a, b) ||
+        timeOf(b) - timeOf(a) ||
+        b.id - a.id,
     )
     .map((row) => row.id);
 }
@@ -84,7 +92,7 @@ export function productSortOrderBy(
   }
 }
 
-/** Lo mínimo para calcular el precio que muestra la tarjeta del POS. */
+/** Lo mínimo para calcular el precio que muestra la fila del producto. */
 export const PRODUCT_PRICE_SORT_SELECT = {
   id: true,
   created_at: true,
@@ -104,15 +112,6 @@ export const PRODUCT_PRICE_SORT_SELECT = {
           tax_rates: { select: { rate: true, is_inclusive: true } },
         },
       },
-    },
-  },
-  product_variants: {
-    select: {
-      is_on_sale: true,
-      sale_price: true,
-      price_override: true,
-      service_pricing_type: true,
-      service_duration_minutes: true,
     },
   },
 } satisfies Prisma.productsSelect;

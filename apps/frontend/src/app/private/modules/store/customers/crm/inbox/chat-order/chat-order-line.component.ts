@@ -1,6 +1,7 @@
 import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
+  ButtonComponent,
   IconComponent,
   InputComponent,
   InputsearchComponent,
@@ -25,6 +26,7 @@ import {
   selector: 'app-crm-chat-order-line',
   standalone: true,
   imports: [
+    ButtonComponent,
     FormsModule,
     IconComponent,
     InputComponent,
@@ -246,9 +248,21 @@ import {
             >
               <span class="min-w-0 flex-1 break-words">{{ found.name }}</span>
               <span class="shrink-0 text-xs text-[var(--color-text-secondary)]">{{
-                found.final_price ?? found.price | currency
+                found.active_promotion?.promotional_price ?? found.final_price ?? found.price | currency
               }}</span>
             </button>
+          }
+          @if (hasMore()) {
+            <app-button
+              variant="outline"
+              size="sm"
+              [fullWidth]="true"
+              [loading]="searching()"
+              data-testid="line-more"
+              (clicked)="searchMore()"
+            >
+              Ver más
+            </app-button>
           }
         </div>
       } @else {
@@ -296,6 +310,8 @@ export class ChatOrderLineComponent {
   protected readonly open = signal(false);
   protected readonly query = signal('');
   protected readonly results = signal<Product[]>([]);
+  protected readonly hasMore = signal(false);
+  private page = 1;
   protected readonly searching = signal(false);
   protected readonly searchError = signal(false);
   protected readonly searchEmptyText = computed(() =>
@@ -400,6 +416,7 @@ export class ChatOrderLineComponent {
     this.open.set(false);
     this.query.set('');
     this.results.set([]);
+    this.hasMore.set(false);
     this.productChosen.emit(productId);
   }
 
@@ -411,16 +428,33 @@ export class ChatOrderLineComponent {
     if (query.length < 2) {
       this.query.set('');
       this.results.set([]);
+      this.hasMore.set(false);
       this.searching.set(false);
       return;
     }
+    this.hasMore.set(false);
+    await this.read(query, 1, seq);
+  }
+
+  protected async searchMore(): Promise<void> {
+    if (this.searching()) return;
+    this.searchError.set(false);
+    await this.read(this.query(), this.page + 1, ++this.seq);
+  }
+
+  private async read(query: string, page: number, seq: number): Promise<void> {
     this.searching.set(true);
     try {
-      const results = await this.cart.search(query);
-      if (seq === this.seq) this.results.set(results);
+      const { products, hasMore } = await this.cart.search(query, page);
+      if (seq !== this.seq) return;
+      const shown = page === 1 ? [] : this.results();
+      const ids = new Set(shown.map((product) => product.id));
+      this.results.set([...shown, ...products.filter((product) => !ids.has(product.id))]);
+      this.page = page;
+      this.hasMore.set(hasMore);
     } catch {
       if (seq !== this.seq) return;
-      this.results.set([]);
+      if (page === 1) this.results.set([]);
       this.searchError.set(true);
     } finally {
       if (seq === this.seq) this.searching.set(false);

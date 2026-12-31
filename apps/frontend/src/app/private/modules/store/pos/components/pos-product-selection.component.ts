@@ -58,6 +58,7 @@ import {
   isPosProductsLoadError,
 } from '../services/pos-product.service';
 import {
+  DEFAULT_POS_PRODUCT_SORT,
   POS_PRODUCT_SORT_OPTIONS,
   PosProductSortPreferenceService,
   toPosProductSort,
@@ -1196,7 +1197,7 @@ export class PosProductSelectionComponent implements OnInit {
     if (total === 0 || this.loadError() != null) return '';
     const shown = this.filteredProducts().length;
     const base = `Mostrando ${shown} de ${total}`;
-    return this.isSearchActive() && !this.sortBy()
+    return this.isSearchActive() && this.sortBy() === 'featured'
       ? `${base} · mejores coincidencias primero`
       : base;
   });
@@ -1318,14 +1319,14 @@ export class PosProductSelectionComponent implements OnInit {
       label: 'Ordenar por',
       type: 'select',
       options: [...POS_PRODUCT_SORT_OPTIONS],
-      placeholder: 'Por defecto',
+      defaultValue: DEFAULT_POS_PRODUCT_SORT,
       // Cambia el orden, no lo que se ve: no cuenta como filtro activo.
       countsAsActive: false,
     },
   ];
 
   private readonly sortPreference = inject(PosProductSortPreferenceService);
-  /** QUI-1527 — orden elegido por el usuario; `''` es «Por defecto». */
+  /** QUI-1527 — orden elegido por el usuario; sin elegir, menor precio. */
   readonly sortBy = signal<PosProductSortChoice>(this.sortPreference.read());
 
   // Current filter values
@@ -1720,15 +1721,14 @@ export class PosProductSelectionComponent implements OnInit {
 
   /** Limpiar filtros no toca el orden: es una preferencia del usuario. */
   private sortFilterValues(): FilterValues {
-    const sort = this.sortBy();
-    return sort ? { sort_by: sort } : {};
+    return { sort_by: this.sortBy() };
   }
 
   /**
    * E.1 — construye los filtros del request. El orden es 100% backend: manda
-   * el elegido en «Ordenar por» (QUI-1527); sin elegir, con search manda el
-   * rank y sin search/filtros manda destacados→más vendidos→menor precio;
-   * el cliente jamás re-ordena (cero `.sort()` sobre resultados).
+   * el de «Ordenar por» (QUI-1527), que sin elegir es menor precio primero,
+   * también con búsqueda, categoría o marca (QUI-1535). El
+   * cliente jamás re-ordena (cero `.sort()` sobre resultados).
    */
   private buildProductFilters(): SearchFilters {
     const filters: SearchFilters = {
@@ -1762,17 +1762,11 @@ export class PosProductSelectionComponent implements OnInit {
       filters.brand = selectedBr!.id.toString();
     }
 
-    // Primera pantalla del POS (sin búsqueda ni filtros): el cajero debe ver
-    // primero lo que la tienda quiere empujar y lo que más se vende, no lo más
-    // recién creado. Orden pedido: destacados (`is_featured`) → más vendidos
-    // (30 días, órdenes completadas) → resto de menor a mayor precio.
-    //
-    // Con búsqueda, categoría o marca activos NO se envía: ahí manda el
-    // filtro, y anteponer destacados escondería el resultado buscado.
-    // El backend degrada solo al orden anterior si la tienda no tiene ventas
-    // ni destacados, así que la grilla nunca queda vacía por este flag.
+    // «Destacados y más vendidos»: destacados → más vendidos (30 días) → resto
+    // de menor a mayor precio. Con búsqueda, categoría o marca no se antepone
+    // nada: escondería el resultado buscado (con texto manda el parecido).
     const sort = this.sortBy();
-    if (sort) {
+    if (sort !== 'featured') {
       filters.sort_by = sort;
     } else if (!searchTerm && !hasCategoryFilter && !hasBrandFilter) {
       filters.featured_first = true;
@@ -2024,16 +2018,13 @@ export class PosProductSelectionComponent implements OnInit {
       return;
     }
     if (this.loading() || this.searching()) return;
-    const products = this.filteredProducts();
-    if (!products.length) return;
-    // QUI-1527 — con un orden elegido la grilla ya no empieza por lo más
-    // parecido: si el texto es un código exacto, Enter agrega ese producto.
-    const exact = this.sortBy() ? findByExactCode(products, current) : undefined;
-    if (this.sortBy() && !exact && this.hasMoreResults()) {
+    if (!this.filteredProducts().length) return;
+    const match = this.loadedMatch(current);
+    if (match === null) {
       void this.addBestMatchFromServer(current);
       return;
     }
-    void this.addFromSearch(exact ?? products[0], current);
+    void this.addFromSearch(match, current);
   }
 
   private async addFromSearch(product: any, query: string): Promise<void> {
@@ -2062,6 +2053,13 @@ export class PosProductSelectionComponent implements OnInit {
    */
   private async addBestMatchFromServer(query: string): Promise<void> {
     this.consumedQuery.beginAdd(query);
+    const target = await this.confirmMatch(query);
+    this.consumedQuery.endAdd();
+    if (target) await this.addFromSearch(target, query);
+  }
+
+  /** El del código exacto o, si no es un código, el primero que se ve. */
+  protected async confirmMatch(query: string): Promise<any> {
     let result: SearchResult | null;
     try {
       result = await firstValueFrom(
@@ -2075,18 +2073,27 @@ export class PosProductSelectionComponent implements OnInit {
         { defaultValue: null },
       );
     } catch {
-      this.consumedQuery.endAdd();
       this.toastService.error(
         'No se pudo confirmar el producto. Intenta de nuevo.',
       );
-      return;
+      return undefined;
     }
-    this.consumedQuery.endAdd();
     // El cajero ya escribió otra cosa (o salió): ese Enter no agrega nada.
-    if (!result || this.searchQuery().trim() !== query) return;
-    const target =
-      findByExactCode(result.products, query) ?? this.filteredProducts()[0];
-    if (target) await this.addFromSearch(target, query);
+    if (!result || this.searchQuery().trim() !== query) return undefined;
+    return findByExactCode(result.products, query) ?? this.filteredProducts()[0];
+  }
+
+  /**
+   * Lo que elige Enter entre lo ya cargado; `null` si hay que confirmarlo con
+   * `confirmMatch`: la grilla no empieza por lo más parecido (salvo con
+   * «Destacados y más vendidos»), así que un código exacto puede estar más abajo.
+   */
+  protected loadedMatch(query: string): any {
+    const products = this.filteredProducts();
+    if (this.sortBy() === 'featured') return products[0];
+    const exact = findByExactCode(products, query);
+    if (!exact && this.hasMoreResults()) return null;
+    return exact ?? products[0];
   }
 
   /**
@@ -2279,9 +2286,8 @@ export class PosProductSelectionComponent implements OnInit {
   }
 
   onOptionsFilterChange(values: FilterValues): void {
-    this.filterValues.set(values);
-
     const sort = toPosProductSort(values['sort_by']);
+    this.filterValues.set({ ...values, sort_by: sort });
     if (sort !== this.sortBy()) {
       this.sortBy.set(sort);
       this.sortPreference.save(sort);

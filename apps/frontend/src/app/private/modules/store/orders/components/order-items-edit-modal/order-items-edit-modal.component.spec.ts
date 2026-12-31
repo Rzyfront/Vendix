@@ -22,6 +22,7 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
   let ordersService: jasmine.SpyObj<StoreOrdersService>;
   let toast: jasmine.SpyObj<ToastService>;
   let ticketPrint: jasmine.SpyObj<KitchenTicketPrintService>;
+  let getProducts: jasmine.Spy;
 
   const totals = (grand: number) => ({
     subtotal: grand,
@@ -105,6 +106,7 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
     ]);
     ordersService.previewItemChanges.and.returnValue(of(previewOf()));
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']);
+    getProducts = jasmine.createSpy('getProducts').and.returnValue(of({ data: [] }));
     ticketPrint = jasmine.createSpyObj('KitchenTicketPrintService', ['printAfterFire', 'printCorrection']);
     await TestBed.configureTestingModule({
       imports: [OrderItemsEditModalComponent],
@@ -113,7 +115,7 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
         { provide: StoreOrdersService, useValue: ordersService },
         { provide: ToastService, useValue: toast },
         { provide: KitchenTicketPrintService, useValue: ticketPrint },
-        { provide: ProductsService, useValue: { getProducts: () => of({ data: [] }) } },
+        { provide: ProductsService, useValue: { getProducts } },
       ],
     })
       .overrideComponent(OrderItemsEditModalComponent, {
@@ -147,6 +149,63 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
     component.increment(component.draft()[0]);
     await settle(fixture);
     expect(component.canSave()).toBeTrue();
+  });
+
+  /**
+   * QUI-1535 · Como cajero, al agregar productos a una orden quiero ver primero
+   * los de menor precio, porque es lo que la gente más busca.
+   */
+  describe('QUI-1535 — productos de menor a mayor precio', () => {
+    const lastQuery = () => getProducts.calls.mostRecent().args[0];
+    const pageOf = (ids: number[], totalPages: number) =>
+      of({ data: ids.map((id) => ({ id })), pagination: { totalPages } });
+
+    it('la lista general y la búsqueda se piden por menor precio', async () => {
+      const { fixture, component } = create();
+      await settle(fixture);
+      expect(lastQuery()).toEqual(jasmine.objectContaining({ sort_by: 'price_asc', page: 1 }));
+      expect(lastQuery().search).toBeUndefined();
+      expect(lastQuery().featured_first).toBeUndefined();
+
+      component.onSearchInput('cafe');
+      await settle(fixture);
+      expect(lastQuery()).toEqual(
+        jasmine.objectContaining({ search: 'cafe', sort_by: 'price_asc', page: 1 }),
+      );
+    });
+
+    it('«Ver más» suma el siguiente lote sin repetir y desaparece al terminar', async () => {
+      const { fixture, component } = create();
+      getProducts.and.returnValue(pageOf([1, 2], 2));
+      component.onSearchInput('cafe');
+      await settle(fixture);
+      expect(component.hasMoreResults()).toBeTrue();
+
+      getProducts.and.returnValue(pageOf([2, 3], 2));
+      component.loadMoreResults();
+      await settle(fixture);
+      expect(lastQuery()).toEqual(jasmine.objectContaining({ search: 'cafe', page: 2 }));
+      expect(component.searchResults().map((product) => product.id)).toEqual([1, 2, 3]);
+      expect(component.hasMoreResults()).toBeFalse();
+    });
+
+    it('con otro texto escrito, «Ver más» no mezcla resultados del anterior', async () => {
+      const { fixture, component } = create();
+      getProducts.and.returnValue(pageOf([1], 2));
+      component.onSearchInput('cafe');
+      await settle(fixture);
+      component.searchTerm.set('cafe con leche');
+      expect(component.hasMoreResults()).toBeFalse();
+    });
+
+    it('muestra el precio de venta: con impuesto y con la promoción vigente', () => {
+      const { component } = create();
+      const product = { id: 1, base_price: 1000, final_price: 1190 } as unknown as Product;
+      expect(component.priceOf(product)).toBe(1190);
+      expect(
+        component.priceOf({ ...product, active_promotion: { promotional_price: 595 } }),
+      ).toBe(595);
+    });
   });
 
   describe('QUI-1512 — nota y «Para llevar»', () => {

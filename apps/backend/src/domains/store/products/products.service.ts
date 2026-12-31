@@ -2814,8 +2814,46 @@ export class ProductsService {
   }
 
   /**
-   * Precio que muestra la tarjeta del POS: con impuestos, oferta y promoción
-   * vigente. Con variantes, el de la más barata.
+   * Una página de menor a mayor precio base, con los productos sin precio al
+   * final, para catálogos por encima de `SORT_SCAN_CAP`: ordena la base.
+   */
+  private async resolveCheapestPageIds(
+    where: Prisma.productsWhereInput,
+    skip: number,
+    limit: number,
+  ): Promise<number[]> {
+    const pricedWhere = { AND: [where, { base_price: { gt: 0 } }] };
+    const priced = await this.prisma.products.count({ where: pricedWhere });
+    const select = { id: true };
+    const rows: Array<{ id: number }> =
+      skip < priced
+        ? await this.prisma.products.findMany({
+            where: pricedWhere,
+            select,
+            orderBy: productSortOrderBy('price_asc'),
+            skip,
+            take: limit,
+          })
+        : [];
+    const missing = Math.min(limit, skip + limit - priced);
+    if (missing > 0) {
+      rows.push(
+        ...(await this.prisma.products.findMany({
+          where: { AND: [where, { base_price: { lte: 0 } }] },
+          select,
+          orderBy: productSortOrderBy('newest'),
+          skip: Math.max(0, skip - priced),
+          take: missing,
+        })),
+      );
+    }
+    return rows.map((row) => row.id);
+  }
+
+  /**
+   * Precio que muestra la fila del producto: con impuestos, oferta y promoción
+   * vigente. Con variantes también manda el que se ve (QUI-1535): ordenar por
+   * la variante más barata dejaba tarjetas caras entre las baratas.
    */
   private async resolveCardPrices(
     products: any[],
@@ -2824,13 +2862,7 @@ export class ProductsService {
     const prices = new Map<number, number>(
       products.map((product) => [
         product.id,
-        product.product_variants?.length
-          ? Math.min(
-              ...product.product_variants.map((variant: any) =>
-                calculateVariantFinalPrice(variant, product),
-              ),
-            )
-          : this.calculateFinalPrice(product),
+        this.calculateFinalPrice(product),
       ]),
     );
     if (!promotions?.length) return prices;
@@ -3683,6 +3715,12 @@ export class ProductsService {
         sortedPageIds = (await loadSortedIds(chosenSort, listWhere)).slice(
           skip,
           skip + limit,
+        );
+      } else if (chosenSort === 'price_asc') {
+        sortedPageIds = await this.resolveCheapestPageIds(
+          listWhere,
+          skip,
+          limit,
         );
       }
     }

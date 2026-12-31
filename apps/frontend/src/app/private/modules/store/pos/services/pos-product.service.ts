@@ -565,7 +565,7 @@ export class PosProductService {
       query.ids = filters.ids.join(',');
     }
 
-    // Orden por defecto de la grilla (destacados → más vendidos). Se serializa
+    // «Destacados y más vendidos» de la grilla (destacados → más vendidos). Se serializa
     // como string: el DTO del backend lo lee crudo con `@Transform`, así que
     // `'false'` se respeta como falso en vez de coaccionarse a `true`.
     if (filters.featured_first !== undefined) {

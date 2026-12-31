@@ -1798,6 +1798,16 @@ describe('AddItemsModalComponent — búsqueda por categorías (QUI-1321)', () =
     expect(productRows(host).length).toBe(2);
   });
 
+  it('QUI-1535: la lista general y la búsqueda se piden de menor a mayor precio', async () => {
+    await open(false);
+    expect(getProducts.calls.mostRecent().args[0].sort_by).toBe('price_asc');
+    expect(getProducts.calls.mostRecent().args[0].featured_first).toBeUndefined();
+    fixture.componentInstance.onSearchChange('pizza');
+    expect(getProducts.calls.mostRecent().args[0]).toEqual(
+      jasmine.objectContaining({ search: 'pizza', sort_by: 'price_asc' }),
+    );
+  });
+
   it('con el flag encendido abre en la lista de categorías (solo las que tienen productos)', async () => {
     const host = await open(true);
     expect(getAllCategories).toHaveBeenCalledTimes(1);
@@ -1818,6 +1828,7 @@ describe('AddItemsModalComponent — búsqueda por categorías (QUI-1321)', () =
 
     expect(getProducts).toHaveBeenCalled();
     expect(getProducts.calls.mostRecent().args[0].category_id).toBe(1);
+    expect(getProducts.calls.mostRecent().args[0].sort_by).toBe('price_asc');
     expect(categoriesList(host)).toBeNull();
     expect(productRows(host).length).toBe(2);
     expect(backButton(host)).not.toBeNull();

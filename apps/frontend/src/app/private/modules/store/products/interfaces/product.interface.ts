@@ -126,6 +126,8 @@ export interface Product {
     | 'ecommerce_domain_not_active';
   online_purchase_status_message?: string;
   final_price: number;
+  /** Promoción automática vigente (`GET /store/products`), con impuesto. */
+  active_promotion?: { promotional_price: number } | null;
   // Multi-tarifa (Phase 4): per-product tier overrides.
   // Packaging (units-per-package) now lives on the price tier / override,
   // not on the product.
@@ -775,6 +777,11 @@ export interface ProductQueryDto {
    * directamente por ventas.
    */
   best_selling_first?: boolean;
+  /**
+   * QUI-1535 — de menor a mayor precio de venta (el que muestra la fila), sobre
+   * todo el conjunto filtrado y también con búsqueda. Sin precio, al final.
+   */
+  sort_by?: 'price_asc';
 }
 
 // Respuestas paginadas

@@ -17,6 +17,8 @@ import { PosProductService } from '../services/pos-product.service';
 import { PosRestaurantIntegrationService } from '../services/pos-restaurant-integration.service';
 import { PosSaleUnitService } from '../services/pos-sale-unit.service';
 import { PosScaleService } from '../services/pos-scale.service';
+import { PosBarcodeService } from '../services/pos-barcode.service';
+import { PosDocumentSearchComponent } from './pos-document-search/pos-document-search.component';
 import { PosProductSelectionComponent } from './pos-product-selection.component';
 
 /**
@@ -42,7 +44,7 @@ describe('PosProductSelectionComponent — carga inicial (QUI-1396)', () => {
 
   beforeEach(() => {
     searchProducts.calls.reset();
-    sortPreference.read.and.returnValue('');
+    sortPreference.read.and.returnValue('price_asc');
     sortPreference.save.calls.reset();
     searchProducts.and.returnValue(of({ products: [], total: 0, page: 1 }));
     const stub = (token: unknown, useValue: object = {}) => ({
@@ -78,9 +80,13 @@ describe('PosProductSelectionComponent — carga inicial (QUI-1396)', () => {
         stub(PosSaleUnitService),
         stub(SerialNumbersService),
         stub(PosProductOptionsService),
+        stub(PosBarcodeService, { enabled: () => true }),
       ],
     });
     TestBed.overrideComponent(PosProductSelectionComponent, {
+      set: { template: '', imports: [] },
+    });
+    TestBed.overrideComponent(PosDocumentSearchComponent, {
       set: { template: '', imports: [] },
     });
   });
@@ -115,7 +121,34 @@ describe('PosProductSelectionComponent — carga inicial (QUI-1396)', () => {
   describe('Ordenar por (QUI-1527)', () => {
     const lastFilters = () => searchProducts.calls.mostRecent().args[0];
 
-    it('de fábrica pide destacados, más vendidos y el resto por menor precio', async () => {
+    it('QUI-1535: de fábrica pide menor precio primero, sin anteponer nada', async () => {
+      const { componentInstance: pos } = await mount();
+      expect(pos.filterValues()).toEqual({ sort_by: 'price_asc' });
+      expect(lastFilters().sort_by).toBe('price_asc');
+      expect(lastFilters().featured_first).toBeUndefined();
+      expect(lastFilters().best_selling_first).toBeUndefined();
+    });
+
+    it('QUI-1535: de fábrica, la búsqueda y la categoría también van por menor precio', async () => {
+      const { componentInstance: pos } = await mount();
+      pos.searchQuery.set('cafe');
+      pos.loadProducts();
+      expect(lastFilters()).toEqual(
+        jasmine.objectContaining({ query: 'cafe', sort_by: 'price_asc' }),
+      );
+      pos.searchQuery.set('');
+      pos.categories.set([
+        { id: '', name: 'Todos', icon: 'grid' },
+        { id: '7', name: 'Bebidas', icon: 'tag' },
+      ]);
+      pos.onCategoryPillSelected('7');
+      expect(lastFilters()).toEqual(
+        jasmine.objectContaining({ category: '7', sort_by: 'price_asc' }),
+      );
+    });
+
+    it('«Destacados y más vendidos» conserva el orden que tenía el POS', async () => {
+      sortPreference.read.and.returnValue('featured');
       await mount();
       expect(lastFilters()).toEqual(
         jasmine.objectContaining({
@@ -126,7 +159,8 @@ describe('PosProductSelectionComponent — carga inicial (QUI-1396)', () => {
       );
     });
 
-    it('de fábrica, una búsqueda sigue yendo por relevancia', async () => {
+    it('con «Destacados y más vendidos», una búsqueda va por relevancia', async () => {
+      sortPreference.read.and.returnValue('featured');
       const { componentInstance: pos } = await mount();
       pos.searchQuery.set('cafe');
       pos.loadProducts();
@@ -156,12 +190,13 @@ describe('PosProductSelectionComponent — carga inicial (QUI-1396)', () => {
       expect(sortPreference.save).not.toHaveBeenCalled();
     });
 
-    it('volver a «Por defecto» también se recuerda', async () => {
+    it('quitar el orden elegido vuelve a menor precio y se recuerda', async () => {
       sortPreference.read.and.returnValue('newest');
       const { componentInstance: pos } = await mount();
       pos.onOptionsFilterChange({ sort_by: null });
-      expect(sortPreference.save).toHaveBeenCalledOnceWith('');
-      expect(lastFilters().best_selling_first).toBeTrue();
+      expect(sortPreference.save).toHaveBeenCalledOnceWith('price_asc');
+      expect(pos.filterValues()).toEqual({ sort_by: 'price_asc' });
+      expect(lastFilters().sort_by).toBe('price_asc');
     });
 
     describe('Enter con un orden elegido', () => {
@@ -237,7 +272,43 @@ describe('PosProductSelectionComponent — carga inicial (QUI-1396)', () => {
       });
     });
 
-    it('con un orden elegido, el contador de búsqueda no dice «mejores coincidencias primero»', async () => {
+    /** QUI-1535 — ventana «Buscar productos» de la caja en tabla. */
+    describe('Enter en la ventana de la caja en tabla', () => {
+      const cheap = { id: '1', sku: 'A-120' };
+      const exact = { id: '2', sku: 'A-12' };
+      const openPicker = async (products: object[], total = products.length) => {
+        searchProducts.and.returnValue(of({ products, total, page: 1 }));
+        const fixture = TestBed.createComponent(PosDocumentSearchComponent);
+        await fixture.whenStable();
+        const picker = fixture.componentInstance;
+        spyOn(picker, 'isProductCardUnavailable').and.returnValue(false);
+        spyOn(picker, 'isSingleUnitPick').and.returnValue(false);
+        spyOn(picker, 'maxPickQuantity').and.returnValue(null);
+        picker.pickerOpen.set(true);
+        picker.searchQuery.set('A-12');
+        picker.loadProducts();
+        return picker;
+      };
+
+      it('marca el del código escrito y no el más barato de la lista', async () => {
+        const picker = await openPicker([cheap, exact]);
+        expect(lastFilters().sort_by).toBe('price_asc');
+        await picker.onPickerEnter();
+        expect(picker.pickedQuantity(exact as never)).toBe(1);
+        expect(picker.pickedQuantity(cheap as never)).toBe(0);
+      });
+
+      it('si ese código no está cargado, lo consulta antes de marcar', async () => {
+        const picker = await openPicker([cheap], 25);
+        searchProducts.and.returnValue(of({ products: [exact], total: 25, page: 1 }));
+        await picker.onPickerEnter();
+        expect(picker.pickedQuantity(exact as never)).toBe(1);
+        expect(picker.pickedQuantity(cheap as never)).toBe(0);
+      });
+    });
+
+    it('el contador solo dice «mejores coincidencias primero» cuando la búsqueda va por relevancia', async () => {
+      sortPreference.read.and.returnValue('featured');
       searchProducts.and.returnValue(of({ products: [{ id: '1' }], total: 3, page: 1 }));
       const { componentInstance: pos } = await mount();
       pos.searchQuery.set('cafe');

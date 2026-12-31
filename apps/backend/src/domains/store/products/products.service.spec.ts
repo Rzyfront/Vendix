@@ -2177,7 +2177,8 @@ describe('ProductsService', () => {
         },
       ];
       // Precio de tarjeta: 1=3000 · 2=1190 (IVA encima) · 3=1000 (IVA incluido)
-      // · 4=500 (su variante más barata) · 5=800 (oferta) · 6=3000 (más nuevo).
+      // · 4=9000 (el de su fila, aunque tenga variantes más baratas) · 5=800
+      // (oferta) · 6=3000 (más nuevo).
       const catalog: any[] = [
         { id: 1, name: 'Ñame', base_price: 3000, created_at: day(1) },
         { id: 2, name: 'arroz', base_price: 1000, created_at: day(2), product_tax_assignments: iva19(false) },
@@ -2242,11 +2243,11 @@ describe('ProductsService', () => {
         }
         return ids;
       };
-      const byDefault = { featured_first: true, best_selling_first: true, sort_by: 'price_asc' };
+      const featuredOrder = { featured_first: true, best_selling_first: true, sort_by: 'price_asc' };
 
       it.each([
-        ['price_asc', [4, 5, 3, 2, 6, 1]],
-        ['price_desc', [6, 1, 2, 3, 5, 4]],
+        ['price_asc', [5, 3, 2, 6, 1, 4]],
+        ['price_desc', [4, 6, 1, 2, 3, 5]],
         ['name_asc', [3, 2, 1, 6, 5, 4]],
         ['name_desc', [4, 5, 6, 1, 2, 3]],
         ['newest', [6, 5, 4, 3, 2, 1]],
@@ -2265,13 +2266,13 @@ describe('ProductsService', () => {
         expect(await list({ sort_by: 'best_selling' })).toEqual([2, 5, 6, 4, 3, 1]);
       });
 
-      it('por defecto: destacados → más vendidos → resto de menor a mayor precio', async () => {
+      it('destacados y más vendidos: el resto va de menor a mayor precio', async () => {
         rank = new Map([[1, 0]]);
-        expect(await list(byDefault)).toEqual([6, 1, 4, 5, 3, 2]);
+        expect(await list(featuredOrder)).toEqual([6, 1, 5, 3, 2, 4]);
       });
 
-      it('por defecto en una tienda sin ventas: destacados → menor precio', async () => {
-        expect(await list(byDefault)).toEqual([6, 4, 5, 3, 2, 1]);
+      it('destacados y más vendidos en una tienda sin ventas: destacados → menor precio', async () => {
+        expect(await list(featuredOrder)).toEqual([6, 5, 3, 2, 1, 4]);
       });
 
       it('sin sort_by el resto sigue por los más recientes (otras pantallas no cambian)', async () => {
@@ -2291,7 +2292,7 @@ describe('ProductsService', () => {
           ),
         );
         try {
-          expect(await list({ sort_by: 'price_asc' })).toEqual([1, 4, 5, 3, 2, 6]);
+          expect(await list({ sort_by: 'price_asc' })).toEqual([1, 5, 3, 2, 6, 4]);
         } finally {
           engine.findActiveAutoPromotionsForProducts = original;
         }
@@ -2305,7 +2306,7 @@ describe('ProductsService', () => {
         const res = await service.findAll({
           page: 1, limit: 2, pos_optimized: true, search: 'zapato', sort_by: 'price_asc',
         } as any);
-        expect(res.data.map((row: any) => row.id)).toEqual([4, 2]);
+        expect(res.data.map((row: any) => row.id)).toEqual([2, 1]);
         expect(res.meta.total).toBe(3);
         expect(ranked).toHaveBeenCalledWith(expect.objectContaining({ skip: 0 }));
       });
@@ -2315,15 +2316,50 @@ describe('ProductsService', () => {
         const page = async (n: number) =>
           (await service.findAll({ page: n, limit: 2, pos_optimized: true, sort_by: 'price_asc' } as any))
             .data.map((row: any) => row.id);
-        expect(await page(1)).toEqual([4, 5]);
+        expect(await page(1)).toEqual([5, 3]);
         expect(await page(2)).toEqual([3, 4]);
+      });
+
+      it('QUI-1535: los productos sin precio van al final, también al ordenar de mayor a menor', async () => {
+        const free = { id: 7, name: 'Sin precio', base_price: 0, created_at: day(7), is_featured: false, stock_levels: [] };
+        catalog.push(free);
+        try {
+          expect(await list({ sort_by: 'price_asc' })).toEqual([5, 3, 2, 6, 1, 4, 7]);
+          expect(await list({ sort_by: 'price_desc' })).toEqual([4, 6, 1, 2, 3, 5, 7]);
+        } finally {
+          catalog.pop();
+        }
+      });
+
+      it('QUI-1535: por encima del tope, los sin precio también van al final y no se repite ni falta ninguno', async () => {
+        const rows = [
+          ...[10, 20, 30].map((base_price, i) => ({ id: i + 1, base_price })),
+          { id: 8, base_price: 0 },
+          { id: 9, base_price: 0 },
+        ];
+        const inSegment = (where: any) =>
+          rows.filter((row) =>
+            where.AND[1].base_price.gt === 0 ? row.base_price > 0 : row.base_price <= 0,
+          );
+        mockPrismaService.products.count.mockImplementation(async ({ where }: any) => inSegment(where).length);
+        mockPrismaService.products.findMany.mockImplementation(async ({ where, skip, take }: any) =>
+          inSegment(where).slice(skip, skip + take),
+        );
+        const seen: number[] = [];
+        for (const skip of [0, 2, 4]) {
+          seen.push(...(await (service as any).resolveCheapestPageIds({}, skip, 2)));
+        }
+        expect(seen).toEqual([1, 2, 3, 8, 9]);
       });
 
       it('un catálogo por encima del tope se ordena en la base, sin leerlo entero', async () => {
         mockPrismaService.products.count.mockResolvedValue(10_001);
         await service.findAll({ page: 1, limit: 2, pos_optimized: true, sort_by: 'price_asc' } as any);
-        expect(mockPrismaService.products.findMany).toHaveBeenCalledTimes(1);
-        expect(mockPrismaService.products.findMany.mock.calls[0][0]).toMatchObject({
+        const [ids, page] = mockPrismaService.products.findMany.mock.calls.map(([args]: any) => args);
+        expect(mockPrismaService.products.findMany).toHaveBeenCalledTimes(2);
+        expect(page.where.id.in).toHaveLength(2);
+        expect(ids).toMatchObject({
+          select: { id: true },
           take: 2,
           orderBy: [{ base_price: 'asc' }, { created_at: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],
         });

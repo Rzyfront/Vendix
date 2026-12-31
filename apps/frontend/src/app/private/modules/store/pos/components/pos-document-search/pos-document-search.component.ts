@@ -406,6 +406,8 @@ export class PosDocumentSearchComponent extends PosProductSelectionComponent {
   private readonly barcodeService = inject(PosBarcodeService);
   /** Altas con variante que siguen en curso (consultan adiciones o balanza). */
   private pendingVariantAdds = 0;
+  /** Un Enter de la ventana sigue confirmando el producto: otro no suma dos. */
+  private confirmingPick = false;
   private destroyed = false;
 
   readonly suggestions = computed<Product[]>(() =>
@@ -606,8 +608,8 @@ export class PosDocumentSearchComponent extends PosProductSelectionComponent {
     this.picked.set(next);
   }
 
-  /** Enter en la ventana: elige el primer resultado; si ya está, suma uno. */
-  onPickerEnter(): void {
+  /** Enter en la ventana: elige el del código escrito o el primero; si ya está, suma uno. */
+  async onPickerEnter(): Promise<void> {
     const query = this.searchQuery().trim();
     if (!query) {
       if (this.pickedCount() > 0) this.confirmPicked();
@@ -617,8 +619,14 @@ export class PosDocumentSearchComponent extends PosProductSelectionComponent {
       this.onSearch(query);
       return;
     }
-    if (this.loading() || this.searching()) return;
-    const first = this.filteredProducts()[0] as Product | undefined;
+    if (this.loading() || this.searching() || this.confirmingPick) return;
+    let first: Product | undefined | null = this.loadedMatch(query);
+    if (first === null) {
+      this.confirmingPick = true;
+      first = (await this.confirmMatch(query)) as Product | undefined;
+      this.confirmingPick = false;
+      if (!this.pickerOpen()) return;
+    }
     if (!first || this.isProductCardUnavailable(first)) return;
     const max = this.maxPickQuantity(first);
     const wanted = this.pickedQuantity(first) + 1;
