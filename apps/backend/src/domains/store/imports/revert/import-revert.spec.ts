@@ -1432,7 +1432,7 @@ describe('what stays, and who said no (u5-22)', () => {
     expect(Math.max(...sizes())).toBe(100);
   });
 
-  it('the pages of one preview share what is the same for all of them; another preview and the undo read it again (u5-22)', async () => {
+  it('the pages of one preview share what is the same for all of them; another preview and each transaction of the undo read it again (u5-22)', async () => {
     const h = loaded(1_200, 2);
     const read = jest.spyOn(h.handler('products'), 'laterActivity');
     const shared = () => read.mock.calls.map(([, ctx]) => (ctx as ImportRevertProbeCtx).shared);
@@ -1443,9 +1443,16 @@ describe('what stays, and who said no (u5-22)', () => {
     read.mockClear();
     await see(h);
     expect(shared().every((s) => s !== undefined && s !== first)).toBe(true);
+    const previews = new Set([first, ...shared()]);
     read.mockClear();
     await h.undo({ scope: 'all' });
-    expect(new Set(shared())).toEqual(new Set([undefined]));
+    // Each transaction has its own, never the one of a preview nor of another transaction, and no effect is taken for known (u6-12).
+    const own = shared().filter((s) => s !== undefined);
+    expect(own.length).toBeGreaterThan(1);
+    expect(new Set(own).size).toBe(own.length);
+    expect(own.some((s) => previews.has(s))).toBe(false);
+    const undone = read.mock.calls.flatMap(([items]) => items.map((i) => i.id));
+    expect(own.every((s) => s.effectsOf(undone.slice(0, 1)) === null)).toBe(true);
   });
 
   it('a preview after an undo reads the records of the import once, not once more to tell how it was left (u5-22)', async () => {

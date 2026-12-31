@@ -415,7 +415,7 @@ export function isRevertCapableHandler(handler: unknown): handler is ImportRever
 }
 
 /** Context of an item's transaction: the frozen `RevertCtx` plus the retry proof of u3-02. */
-export type ImportRevertTxCtx = RevertCtx & { attempt?: EntryReversalAttempt };
+export type ImportRevertTxCtx = RevertCtx & { attempt?: EntryReversalAttempt } & Pick<PosteriorProbeCtx, 'shared'>;
 
 /** Context of the probes in read mode: a preview says which blocked records are NOT tried again. */
 export type ImportRevertProbeCtx = RevertCtx & Pick<PosteriorProbeCtx, 'kept_item_ids' | 'shared' | 'going_item_ids'>;
@@ -2187,6 +2187,8 @@ export class ImportRevertEngine {
       ...(c.store_ids ? { store_ids: c.store_ids } : {}),
       ...(c.central_location_ids ? { central_location_ids: c.central_location_ids } : {}),
       ...(c.attempt ? { attempt: c.attempt } : {}),
+      // Of this transaction only: each handler, and each item of stock, asks again for the same run (u6-12).
+      shared: new PosteriorProbeShared(),
     };
     const effects = await this.store.effects(tx, c.run, described.map((i) => i.id));
     const references = await this.references(tx, c.run, described);

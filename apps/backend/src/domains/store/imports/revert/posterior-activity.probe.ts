@@ -769,9 +769,10 @@ export type PosteriorProbeCtx = Pick<RevertCtx, 'tx' | 'now'> & {
    */
   kept_item_ids?: readonly number[];
   /**
-   * Only a preview, which reads the same run page after page: what is equal
-   * for all of them is read once. An undo never passes it: each of its
-   * transactions reads everything again.
+   * A preview reads the same run page after page: what is equal for all of
+   * them is read once. An undo has a new one per transaction and never calls
+   * `know`: it only keeps the run and the columns of the tables, and what the
+   * items themselves change (effects, costs, stock) is read every time.
    */
   shared?: PosteriorProbeShared;
   /**
