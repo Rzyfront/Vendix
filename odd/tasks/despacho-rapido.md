@@ -74,3 +74,5 @@ Gate: toca inventario y cobro, así que la revisión debe dar ≥90 sin BLOCKER 
 - **T3 y T6, ajustes y gestión:** `a1d95dafa5`.
 - **Decisión de implementación:** en envíos manda `dispatch.ticket_print`. Formatos de impresión muestra lo que rige y enlaza al ajuste. Sin elección, la venta sigue como estaba.
 - **Decisión de implementación:** el POS reserva el tiquete y la confirmación lo libera al terminar el ticket o la factura. Si nadie lo libera, sale solo a los 60 s.
+- **Revisión 1, tiquete al despachar:** pide el documento `<orden>:note:<remisión>`, así dice el domiciliario y las cantidades de esa remisión, también en borrador. Con la orden sola sigue saliendo el último despacho confirmado.
+- **Revisión 1, finalizar:** omite el tiquete solo si el de ese despacho ya salió en el equipo. «Enviar a despacho» no imprime, así que ahí sale al finalizar, como antes.
