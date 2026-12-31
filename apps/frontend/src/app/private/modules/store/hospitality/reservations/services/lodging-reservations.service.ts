@@ -5,6 +5,7 @@ import { catchError, map, tap } from 'rxjs/operators';
 import { environment } from '../../../../../../../environments/environment';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
+import { isUnknownOutcome } from '../../../../../../core/utils/request-outcome.util';
 import { hospitalityErrorMessage } from '../../shared/hospitality-errors';
 import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import type { SplitFinancialAccount } from '../../../restaurant-ops/tables/interfaces';
@@ -561,7 +562,10 @@ export class LodgingReservationsService {
             // Otro equipo ya hizo esta salida y sacó su ticket.
             if (!result.already_checked_out || retried) this.printCheckOutTicket(result);
           },
-          error: () => this.checkOutFailed.add(reservationId),
+          // Un rechazo (caja cerrada, saldo) no cobró nada.
+          error: (error: unknown) => {
+            if (isUnknownOutcome(error)) this.checkOutFailed.add(reservationId);
+          },
         }),
         finishInBackground(),
         catchError(this.handleError),
