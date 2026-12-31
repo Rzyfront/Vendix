@@ -365,6 +365,8 @@ export class PaymentCheckService {
       can_apply: false,
       applied_to: { payment_ref: paymentRef, order_label: label },
       ...(warning ? { warning } : {}),
+      // Se guarda: si se pierde esta respuesta, reintentar todavía saca el ticket.
+      ...(ticket ? { ticket_cobro: ticket } : {}),
     };
     // El cobro ya quedó: lo que sigue no puede deshacerlo ni esconderlo, y si un paso falla el otro se hace igual.
     await this.afterCharge(row.id, () =>
@@ -376,7 +378,7 @@ export class PaymentCheckService {
     if (row.attachment_id && row.receipt_sha256) {
       await this.afterCharge(row.id, () => this.keepReceipt(row, parsed, paymentRef, ctx.storeId));
     }
-    return ticket ? { ...answer, ticket_cobro: ticket } : answer;
+    return answer;
   }
 
   private async afterCharge(checkId: number, step: () => Promise<unknown>): Promise<void> {

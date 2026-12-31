@@ -40,7 +40,8 @@ export interface PaymentCheckSaleOption {
 
 /**
  * Cobro de una orden hecho ahora mismo: con esto el panel saca su ticket.
- * Solo viaja en la respuesta de la acción; nunca se guarda.
+ * El panel imprime con la respuesta de la acción, no al releerla: solo se guarda para
+ * recuperar el ticket de quien perdió esa respuesta.
  */
 export interface ChargeTicketRef {
   order_id: number;
@@ -58,7 +59,7 @@ export interface ChargeTicketRef {
 }
 
 export interface PaymentCheckAnswer {
-  /** Solo en la respuesta de «Aplicar»: la venta que se acaba de cobrar. */
+  /** Solo después de «Aplicar»: la venta que cobró esta consulta. */
   ticket_cobro?: ChargeTicketRef;
   outcome: 'answered';
   check_id: number;

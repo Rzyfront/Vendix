@@ -287,7 +287,11 @@ describeDestructiveE2E('Consultar y aplicar un pago contra Postgres real (QUI-14
     expect(answered(await as(ana, () => server().pick(id, deAna.id)))).toMatchObject({
       check_id: id, status: 'confirmed', bank_notice: { payer_name: 'Ana Cliente' },
     });
-    expect(await as(ana, () => server().apply(id, first.ref))).toMatchObject({ applied_to: { payment_ref: first.ref } });
+    const applied = await as(ana, () => server().apply(id, first.ref));
+    expect(applied).toMatchObject({ applied_to: { payment_ref: first.ref }, ticket_cobro: { payment_id: first.paymentId } });
+    // Se perdió la respuesta: releer la consulta o reintentar todavía dicen qué ticket sacar.
+    expect(await as(ana, () => server().get(id))).toMatchObject({ ticket_cobro: applied.ticket_cobro });
+    expect((await as(ana, () => server().apply(id, first.ref))).ticket_cobro).toEqual(applied.ticket_cobro);
 
     // La misma foto otra vez, de otra persona: ya se usó, aunque el pago de Beto siga libre.
     const again = answered(await as(beto, async () => server().check({ channel: 'vex', attachment_id: await photo(beto, content) })));

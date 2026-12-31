@@ -42,7 +42,7 @@ export interface WriteBatchApprovalResult {
   batch: WriteBatchView;
   /** True when this call lost the atomic claim (double click / second tab). */
   replayed: boolean;
-  /** Cobros que hizo ESTA aprobación: el panel saca sus tickets. No se guardan. */
+  /** Cobros que hizo ESTA aprobación: el panel saca sus tickets. Quedan también en cada paso. */
   tickets_cobro?: unknown[];
 }
 
@@ -263,6 +263,8 @@ export class WriteBatchExecutorService {
           step.result_summary = outcome.summary;
           step.result_readback = readBackLine(outcome.output);
           outputs.set(step.step_id, outcome.output);
+          const charged = chargeTickets([outcome.output]);
+          if (charged.length > 0) step.tickets_cobro = charged;
         } else {
           step.status = outcome.outcome;
           step.error = outcome.error;
