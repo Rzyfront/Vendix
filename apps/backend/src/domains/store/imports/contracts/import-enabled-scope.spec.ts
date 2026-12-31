@@ -33,6 +33,7 @@ describe('IMPORT_ENABLED_SCOPE (O2)', () => {
       free_text: false,
       undo: true,
       large_files: false,
+      reconciliation: false,
     });
   });
 

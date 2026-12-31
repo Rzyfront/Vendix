@@ -83,6 +83,7 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
     'import_tables',
     'import_sources',
     'import_runs',
+    'import_migrations',
     'import_mapping_cache',
   ] as const;
 
@@ -132,9 +133,12 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
   /** A finished run with one row in every table of a run, and its files in S3. */
   async function newRun(s: TestStore, bucket: any, parent?: { id: number; archive_key: string }) {
     const own = { store_id: s.store_id, organization_id: s.organization_id };
+    // The migration it belongs to, with a total written by hand (u6-13).
+    const migration = await db.import_migrations.create({ data: { ...own, source_totals: { receivables: { amount: '1' } } } });
     const run = await db.import_runs.create({
       data: {
         ...own,
+        migration_id: migration.id,
         public_id: uuid(),
         user_id: s.user_id,
         number: ++seq,

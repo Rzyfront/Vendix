@@ -23,6 +23,7 @@ type ImportTablesClient = Pick<
   | 'import_tables'
   | 'import_sources'
   | 'import_runs'
+  | 'import_migrations'
   | 'import_mapping_cache'
 >;
 
@@ -56,6 +57,7 @@ export function storeImportsCleanup(client: ImportTablesClient, store_id: number
     // delete cannot take a chain, so the links go first.
     client.import_runs.updateMany({ where: { store_id, parent_run_id: { not: null } }, data: { parent_run_id: null } }),
     client.import_runs.deleteMany({ where }),
+    client.import_migrations.deleteMany({ where }),
     client.import_mapping_cache.deleteMany({ where }),
   ] as const;
 }

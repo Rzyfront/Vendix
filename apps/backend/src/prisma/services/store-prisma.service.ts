@@ -89,6 +89,8 @@ export class StorePrismaService extends BasePrismaService {
     'import_archives',
     'import_archive_entries',
     'import_archive_attachments',
+    // Migración que agrupa importaciones y sus totales de origen (u6-13).
+    'import_migrations',
     // B.1 — perfiles de cotización. `store_id` propio y NO nullable: el
     // invariante «un solo predeterminado por store» se apoya en el índice
     // único PARCIAL `quotation_profiles_store_default_uq`. Su tabla de
@@ -1491,6 +1493,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get import_archive_entries() {
     return this.scoped_client.import_archive_entries;
+  }
+
+  get import_migrations() {
+    return this.scoped_client.import_migrations;
   }
 
   get import_archive_attachments() {
