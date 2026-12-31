@@ -426,6 +426,7 @@ src/domains/store/notifications/operational-notices.listener.spec.ts
 src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
 src/domains/store/orders/order-flow/jobs/finish-pending-sweep.job.spec.ts
 src/domains/store/orders/order-flow/listeners/auto-delivery.listener.spec.ts
+src/domains/store/orders/order-flow/listeners/return-credit-note-accepted.listener.spec.ts
 src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
 src/domains/store/orders/order-flow/order-delivery-sync.spec.ts
 src/domains/store/orders/order-flow/order-flow-forced-state.spec.ts

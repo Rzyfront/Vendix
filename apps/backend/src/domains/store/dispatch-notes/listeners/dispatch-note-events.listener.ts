@@ -22,7 +22,10 @@ import {
   PURCHASE_ORDER_RECEIVE_BATCH_SIZE,
 } from '../../orders/purchase-orders/purchase-order-receive-queue.service';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
-import { isAnnexedReplacementNote } from '../utils/return-replacement.util';
+import {
+  isAnnexedReplacementNote,
+  NOT_ANNEXED_REPLACEMENT_WHERE,
+} from '../utils/return-replacement.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { resolveLineStockUnits } from '../../products/services/packaging.util';
 import { loadComboLeaves } from '../../inventory/shared/helpers/combo-availability.helper';
@@ -631,7 +634,12 @@ export class DispatchNoteEventsListener {
     if (pending.length === 0) return;
 
     const notes = await db.dispatch_notes.findMany({
-      where: { order_id, store_id, status: { not: 'voided' } },
+      where: {
+        order_id,
+        store_id,
+        status: { not: 'voided' },
+        ...NOT_ANNEXED_REPLACEMENT_WHERE,
+      },
       select: LEFT_TO_DISPATCH_NOTE_SELECT,
     });
     let allFulfilled =

@@ -7802,19 +7802,26 @@ export class OrderFlowService {
   }
 
   /**
-   * La orden espera a que salga todo lo suyo. Si lo que faltaba se canceló o se
-   * entregó a mano, ninguna otra remisión la moverá: se pone al día aquí.
+   * La orden espera a que salga todo lo suyo. Si lo que faltaba se canceló, se
+   * reembolsó o se entregó a mano, ninguna otra remisión la moverá: se pone al
+   * día aquí. Va después de guardar y nunca falla la acción que la llama.
    */
-  private async reconcileIfNothingLeftToDispatch(orderId: number): Promise<void> {
-    const order = await this.prisma.orders.findFirst({
-      where: {
-        id: orderId,
-        state: { in: ['processing', 'pending_payment'] },
-        dispatch_notes: { some: { status: { in: ['confirmed', 'delivered', 'invoiced'] } } },
-      },
-      select: { store_id: true },
-    });
-    if (order?.store_id) await this.reconcileOrderFromDispatch(orderId, order.store_id);
+  async reconcileIfNothingLeftToDispatch(orderId: number): Promise<void> {
+    try {
+      const order = await this.prisma.orders.findFirst({
+        where: {
+          id: orderId,
+          state: { in: ['processing', 'pending_payment'] },
+          dispatch_notes: { some: { status: { in: ['confirmed', 'delivered', 'invoiced'] } } },
+        },
+        select: { store_id: true },
+      });
+      if (order?.store_id) await this.reconcileOrderFromDispatch(orderId, order.store_id);
+    } catch (error) {
+      this.logger.warn(
+        `Dispatch reconcile failed for order #${orderId}: ${(error as Error).message}`,
+      );
+    }
   }
 
   /**
@@ -11512,6 +11519,8 @@ export class OrderFlowService {
       requestKitchenPrint(this.eventEmitter, { store_id: order.store_id, order_id: orderId });
     }
     if (closesSale) await this.closeMarkedSale(orderId);
+    // A domicilio, lo «entregado» en cocina podía ser lo único que faltaba por salir.
+    await this.reconcileIfNothingLeftToDispatch(orderId);
 
     return {
       ...(await this.getOrder(orderId)),
