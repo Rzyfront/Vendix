@@ -67,7 +67,6 @@ describe('RefundFlowService — refund overhaul invariants', () => {
     service_deposits: { findMany: jest.fn() },
     ar_payments: { findFirst: jest.fn().mockResolvedValue(null) },
     inventory_transactions: { count: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
-    dispatch_notes: { count: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     $transaction: jest.fn(),
   };
   const manualRefundDelivery = { deliver: jest.fn(), enqueue: jest.fn() };
@@ -1291,7 +1290,10 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         is_full_refund,
       });
       mockPrisma.stores.findUnique.mockResolvedValue({ default_location_id: 7, organization_id: 1 });
-      mockPrisma.dispatch_notes.count.mockResolvedValue(open_notes);
+      (mockPrisma as any).dispatch_notes = {
+        count: jest.fn().mockResolvedValue(open_notes),
+        findMany: jest.fn().mockResolvedValue([]),
+      };
       mockPrisma.refunds.create.mockResolvedValue({ id: 90, state: 'completed' });
       mockPrisma.refund_items.create.mockResolvedValue({ id: 91 });
       mockPrisma.refund_items.findMany.mockResolvedValue([]);
