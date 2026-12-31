@@ -232,7 +232,7 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
   });
 
   it('salir con el cobro de una orden guardada en curso no pierde el ticket', () => {
-    const leave = (editingId: number, response: object) => {
+    const leave = (editingId: number | null, response: object, linkedOrderId?: number) => {
       const response$ = new Subject<object>();
       const onDestroy: Array<() => void> = [];
       const destroyRef = {
@@ -246,9 +246,13 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
       const { step, completed } = makeStep({
         destroyRef, saleTicket, editingOrderId: () => editingId,
         ordersService: { flowPayOrder: () => response$ },
-        paymentService: { whenOrderSaved: (_cart: unknown, _id: unknown, run: () => unknown) => run() },
+        paymentService: {
+          whenOrderSaved: (_cart: unknown, _id: unknown, run: () => unknown) => run(),
+          processSaleWithPayment: () => response$,
+        },
+        cartWithConfirmedSerials: () => ({ summary: { total: 1000 }, customer: null, items: [], linkedOrderId }),
         resolveChargeRoute: () => ({
-          route: 'flow_pay', immediateSerials: false, walletMultiInExistingOrder: false,
+          route: editingId == null ? 'pos_payments' : 'flow_pay', immediateSerials: false, walletMultiInExistingOrder: false,
         }),
       });
       PosPaymentStepComponent.prototype.onCollectorSubmit.call(step, {
@@ -266,6 +270,8 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
     expect(online.trackPending).toHaveBeenCalledOnceWith(5, 8);
     expect(online.afterCharge).not.toHaveBeenCalled();
     expect(leave(5, { success: false }).afterCharge).not.toHaveBeenCalled();
+    // Orden adoptada: el carrito solo conserva `linkedOrderId`.
+    expect(leave(null, { success: true }, 6).afterCharge).toHaveBeenCalledOnceWith(6);
   });
 
   it('V12: con el cupón recalculándose no cobra; con el descuento al día sí', () => {

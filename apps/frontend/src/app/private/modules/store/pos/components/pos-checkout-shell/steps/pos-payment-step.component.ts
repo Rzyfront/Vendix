@@ -1641,10 +1641,11 @@ export class PosPaymentStepComponent implements OnInit {
       : charge();
 
     // Una orden guardada queda cobrada aunque se salga antes de la respuesta.
-    const charge$ = editingId == null
+    const savedOrderId = editingId ?? selectedCart.linkedOrderId ?? null;
+    const charge$ = savedOrderId == null
       ? obs
       : obs.pipe(
-          tap((response) => this.printAfterLeaving(editingId, response)),
+          tap((response) => this.printAfterLeaving(savedOrderId, response)),
           finishInBackground(),
         );
 

@@ -136,15 +136,20 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
   });
 
   it('procesar la orden pide el ticket solo si llevaba cobro', () => {
-    const run = (flow: object) => {
+    const run = (flow: object, response$: any = of({ state: 'finished' })) => {
       const self = page(of({}));
       Object.assign(self, { showFastTrackModal: signal(true), fastTrackEnabled: signal(true) });
-      self.ordersService.flowFastTrack = () => of({ state: 'finished' });
+      self.ordersService.flowFastTrack = () => response$;
       self.submitFastTrack({ flow });
       return self.saleTicket.afterCharge;
     };
     expect(run({ payment: {} })).toHaveBeenCalledOnceWith('5');
     expect(run({})).not.toHaveBeenCalled();
+
+    // Cobró y falló el envío: el ticket se pide igual y sale si la orden quedó pagada.
+    const failed$ = throwError(() => new Error('Sin existencias'));
+    expect(run({ payment: {} }, failed$)).toHaveBeenCalledOnceWith('5', { uncertain: true });
+    expect(run({}, failed$)).not.toHaveBeenCalled();
   });
 
   it('envía cada método con su monto, la cuota, el medio en línea y una clave de intento', () => {

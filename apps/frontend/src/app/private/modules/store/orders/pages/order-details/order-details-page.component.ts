@@ -6807,9 +6807,15 @@ export class OrderDetailsPageComponent {
       : this.ordersService.flowFastTrack(this.orderId, submission.flow);
     const orderId = this.orderId;
     process$.pipe(
-      tap(() => {
-        // Sin `payment` no se cobró nada: la orden ya venía pagada.
-        if (submission.flow.payment) void this.saleTicket.afterCharge(orderId);
+      tap({
+        next: () => {
+          // Sin `payment` no se cobró nada: la orden ya venía pagada.
+          if (submission.flow.payment) void this.saleTicket.afterCharge(orderId);
+        },
+        // El cobro pudo quedar hecho aunque fallara el envío o la entrega.
+        error: () => {
+          if (submission.flow.payment) void this.saleTicket.afterCharge(orderId, { uncertain: true });
+        },
       }),
       finishInBackground(),
       takeUntilDestroyed(this.destroyRef),

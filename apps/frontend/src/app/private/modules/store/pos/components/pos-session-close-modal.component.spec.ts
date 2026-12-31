@@ -100,6 +100,24 @@ describe('PosSessionCloseModalComponent — órdenes pendientes (QUI-920)', () =
     component.processCurrentFinishOrder({ flow: { payment: {} as never } });
     expect(afterCharge).toHaveBeenCalledOnceWith(order('processing').id);
   });
+
+  it('cobró y falló el envío: pide el ticket; si la orden había cambiado, no cobró nada', () => {
+    const process = (error: unknown) => {
+      afterCharge.calls.reset();
+      Object.assign(component, { session: signal({ id: 7 }) });
+      Object.assign(TestBed.inject(PosCashRegisterService), {
+        processCashSessionOrder: () => throwError(() => error),
+        getPendingOrders: () => new Subject(),
+      });
+      component.finishWorkflowBusy.set(false);
+      component.finishWorkflowOrders.set([order('processing')]);
+      component.finishWorkflowIndex.set(0);
+      component.processCurrentFinishOrder({ flow: { payment: {} as never } });
+      return afterCharge;
+    };
+    expect(process(new Error('Sin existencias'))).toHaveBeenCalledOnceWith(1, { uncertain: true });
+    expect(process({ status: 409, error: { error_code: 'ORD_CASH_SESSION_ORDER_STALE_001' } })).not.toHaveBeenCalled();
+  });
 });
 
 /**

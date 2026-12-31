@@ -1529,7 +1529,16 @@ export class PosSessionCloseModalComponent {
     const ticket = submission.flow.payment ? this.injector.get(SaleTicketAutoPrintService) : null;
     this.cashRegisterService.processCashSessionOrder(session.id, order.id, order.version, submission.flow, submission.shipping)
       .pipe(
-        tap(() => void ticket?.afterCharge(order.id)),
+        tap({
+          next: () => void ticket?.afterCharge(order.id),
+          // El cobro pudo quedar hecho aunque fallara el envío o la entrega. Si la
+          // orden cambió antes, el servidor la rechazó sin cobrar.
+          error: (err) => {
+            const { code } = extractApiError(err);
+            if (code === STALE_ORDER_CODE || code === EXPECTED_STALE_CODE) return;
+            void ticket?.afterCharge(order.id, { uncertain: true });
+          },
+        }),
         finishInBackground(),
         takeUntilDestroyed(this.destroyRef),
       )

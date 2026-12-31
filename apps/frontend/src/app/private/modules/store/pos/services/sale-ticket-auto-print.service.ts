@@ -41,6 +41,8 @@ export interface AfterChargeOptions {
   route?: RouteCharge;
   /** `false`: este cobro no emite la factura; el ticket no la espera. */
   invoice?: boolean;
+  /** La petición falló y no se sabe si alcanzó a cobrar: se imprime solo si la orden quedó pagada. */
+  uncertain?: boolean;
 }
 
 export type RouteCharge = 'settle' | 'close';
@@ -58,6 +60,8 @@ const PENDING_POLL_TRIES = 90;
 /** Una impresión que no termina no detiene a las siguientes más de esto. */
 const PRINT_QUEUE_TIMEOUT_MS = 30_000;
 
+const UNCERTAIN_MESSAGE =
+  'No se pudo revisar si la orden quedó cobrada. Revísala antes de cobrar otra vez.';
 const NOT_PRINTED_MESSAGE = 'El cobro quedó registrado, pero el ticket no se imprimió.';
 
 /** Una orden en estos estados ya salió (o se anuló): su tiquete de despacho no aplica. */
@@ -315,9 +319,8 @@ export class SaleTicketAutoPrintService {
 
   /** No se supo si el ticket debía salir: reintentar vuelve a aplicar toda la regla. */
   private offerRetry(id: number, options: AfterChargeOptions, error: unknown): void {
-    this.offer('Ticket de venta', printFailureMessage(error, NOT_PRINTED_MESSAGE), () =>
-      this.afterCharge(id, options),
-    );
+    const message = options.uncertain ? UNCERTAIN_MESSAGE : printFailureMessage(error, NOT_PRINTED_MESSAGE);
+    this.offer('Ticket de venta', message, () => this.afterCharge(id, options));
   }
 
   private offerReprint(id: number, error: unknown): void {

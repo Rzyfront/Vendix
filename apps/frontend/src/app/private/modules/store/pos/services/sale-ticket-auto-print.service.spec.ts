@@ -427,6 +427,21 @@ describe('SaleTicketAutoPrintService', () => {
     expect(resolveAndPrint).not.toHaveBeenCalled();
   });
 
+  it('un cobro que falló: imprime si la orden quedó pagada y no dice que se cobró si no se sabe', async () => {
+    load({ total_paid: '0', remaining_balance: '100', payments: [] });
+    await charge({ uncertain: true });
+    expect(resolveAndPrint).not.toHaveBeenCalled();
+    expect(toast.show).not.toHaveBeenCalled();
+
+    getOrderById.and.returnValue(throwError(() => new Error('sin red')));
+    await charge({ uncertain: true });
+    expect(toast.show.calls.mostRecent().args[0].description).toContain('No se pudo revisar');
+
+    load();
+    await charge({ uncertain: true });
+    expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+  });
+
   describe('tiquete de despacho', () => {
     beforeEach(() => load({ delivery_type: 'home_delivery', state: 'processing' }));
 
