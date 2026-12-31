@@ -51,6 +51,7 @@ function ctx(
 ): ShouldAutoPrintDispatchTicketContext {
   return {
     printDispatchTicketEnabled: true,
+    printDispatchTicketAuto: true,
     deliveryType: partial.deliveryType,
     isShippingSale: partial.isShippingSale,
     counterEnabled: partial.counterEnabled,
@@ -152,6 +153,7 @@ describe('shouldAutoPrintDispatchTicket (predicado del tiquete de despacho)', ()
     it('undefined cae al default true (compatibilidad con llamadas existentes)', () => {
       const context: ShouldAutoPrintDispatchTicketContext = {
         printDispatchTicketEnabled: undefined as unknown as boolean,
+        printDispatchTicketAuto: true,
         deliveryType: 'home_delivery',
       };
       expect(shouldAutoPrintDispatchTicket('automatic', context)).toBe(true);
@@ -197,6 +199,7 @@ describe('shouldAutoPrintDispatchTicket (predicado del tiquete de despacho)', ()
   it('CANARIO: counterEnabled true + dine_in → false', () => {
     const context: ShouldAutoPrintDispatchTicketContext = {
       printDispatchTicketEnabled: true,
+      printDispatchTicketAuto: true,
       deliveryType: 'dine_in',
       counterEnabled: true,
     };

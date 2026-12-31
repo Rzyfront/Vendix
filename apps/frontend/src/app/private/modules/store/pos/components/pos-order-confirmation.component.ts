@@ -1777,7 +1777,7 @@ private authFacade = inject(AuthFacade);
     // opened in the confirmation modal, including fresh drafts, which
     // produced an unwanted receipt every time the cashier clicked
     // `Guardar`.
-    // Sin pagar (contra entrega) no hay ticket que esperar; ya impreso, tampoco.
+    // Borrador o transferencia por verificar: no hay ticket que esperar; ya impreso, tampoco.
     if (!this.derivedIsPaid() || this.autoPrintedOrderId === this.orderId) {
       this.releaseDispatchTicket(this.orderId);
       return;

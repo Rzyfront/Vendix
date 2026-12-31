@@ -1587,15 +1587,23 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       expect(sent).toEqual(['tiquete']);
     });
 
-    it('contra entrega sin pagar: no hay ticket que esperar y sale el tiquete', async () => {
-      sell('on_sale', {
-        ...homeOrder,
-        state: 'pending_payment',
-        payment_status: 'pending',
-        payment: null,
-        total_paid: 0,
-        remaining_balance: 50000,
-      });
+    const unpaid = {
+      ...homeOrder,
+      state: 'pending_payment',
+      payment_status: 'pending',
+      payment: null,
+      total_paid: 0,
+      remaining_balance: 50000,
+    };
+    it('contra entrega sin pagar: el tiquete sale detrás del ticket', async () => {
+      activeFiscalAreasSignal.set([]);
+      sell('on_sale', unpaid);
+      await settle();
+      expect(sent).toEqual(['ticket', 'tiquete']);
+    });
+
+    it('transferencia por verificar: no hay ticket que esperar y sale el tiquete', async () => {
+      sell('on_sale', { ...unpaid, awaiting_transfer: true });
       await settle();
       expect(sent).toEqual(['tiquete']);
     });

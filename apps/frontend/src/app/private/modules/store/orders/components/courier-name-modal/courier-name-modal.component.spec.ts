@@ -5,6 +5,7 @@ import { of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { DispatchCouriersModalComponent } from '../../../dispatch-notes/components/dispatch-couriers-modal/dispatch-couriers-modal.component';
 import {
   DispatchCouriersService,
@@ -69,6 +70,10 @@ describe('CourierNameModalComponent — nombres rápidos', () => {
       imports: [CourierNameModalComponent],
       providers: [
         provideZonelessChangeDetection(),
+        {
+          provide: CurrencyFormatService,
+          useValue: { currencyDecimals: () => 2, currencyFormatStyle: () => 'comma_dot', currencySymbol: () => '$', format: String },
+        },
         { provide: AuthFacade, useValue: { hasPermission: () => permission() } },
         { provide: DispatchCouriersService, useValue: service },
         { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },

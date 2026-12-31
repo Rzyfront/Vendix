@@ -3,6 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import {
   DispatchCouriersService,
   courierNameKey,
@@ -26,6 +27,7 @@ describe('DispatchCouriersModalComponent — «Domiciliarios rápidos»', () => 
     await fixture.whenStable();
     const root = fixture.nativeElement as HTMLElement;
     const click = async (label: string, index = 0) => {
+      await fixture.whenStable();
       [...root.querySelectorAll('button')]
         .filter((b) => b.textContent?.trim() === label)
         [index].click();
@@ -44,6 +46,10 @@ describe('DispatchCouriersModalComponent — «Domiciliarios rápidos»', () => 
       imports: [DispatchCouriersModalComponent],
       providers: [
         provideZonelessChangeDetection(),
+        {
+          provide: CurrencyFormatService,
+          useValue: { currencyDecimals: () => 2, currencyFormatStyle: () => 'comma_dot', currencySymbol: () => '$', format: String },
+        },
         { provide: DispatchCouriersService, useValue: service },
         { provide: ToastService, useValue: toast },
         { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },

@@ -7,6 +7,7 @@ import type { ApiResponse, StoreSettings } from '../../../../../../../core/model
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { PrintGatewayClientService } from '../../../../../../../shared/services/print/print-gateway-client.service';
 import { DispatchCouriersService } from '../../../../dispatch-notes/services/dispatch-couriers.service';
 import { StoreSettingsService } from '../../../general/services/store-settings.service';
@@ -32,6 +33,10 @@ describe('Industria › Despachos — despacho rápido', () => {
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
+        {
+          provide: CurrencyFormatService,
+          useValue: { currencyDecimals: () => 2, currencyFormatStyle: () => 'comma_dot', currencySymbol: () => '$', format: String },
+        },
         provideRouter([]),
         { provide: StoreSettingsService, useValue: api },
         { provide: SettingsCenterService, useValue: { sections: signal(sections) } },
@@ -89,7 +94,7 @@ describe('Industria › Despachos — despacho rápido', () => {
     await choose(TICKET, 'Ambos');
     expect(picked(TICKET)).toEqual(['Ambos']);
     expect(await TestBed.inject(SettingsDraftService).save()).toBeTrue();
-    const saved = api.saveSettingsNow.calls.mostRecent().args[0] as {
+    const saved = api.saveSettingsNow.calls.mostRecent().args[0] as unknown as {
       dispatch: Record<string, unknown>;
     };
     expect(saved.dispatch['ticket_print']).toBe('both');

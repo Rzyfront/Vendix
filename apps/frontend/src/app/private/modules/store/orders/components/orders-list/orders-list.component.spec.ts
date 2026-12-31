@@ -52,7 +52,7 @@ describe('OrdersListComponent semantic mobile actions', () => {
         { provide: StoreOrdersService, useValue: service },
         // Los inyecta el flujo de «Enviar» al abrirse.
         { provide: RepartosService, useValue: {} }, { provide: DispatchNotesService, useValue: {} },
-        { provide: StoreSettingsFacade, useValue: { dispatch: signal(null) } },
+        { provide: StoreSettingsFacade, useValue: { dispatch: signal(null), settings: signal(null) } },
         { provide: OrderPrintService, useValue: print },
         { provide: KitchenTicketsService, useValue: { fireOrderItems: jasmine.createSpy('fireOrderItems').and.returnValue(NEVER) } },
         { provide: KitchenTicketPrintService, useValue: { printAfterFire: jasmine.createSpy('printAfterFire') } },

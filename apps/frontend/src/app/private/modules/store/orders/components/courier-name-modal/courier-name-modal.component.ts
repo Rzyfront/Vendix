@@ -87,7 +87,7 @@ import {
               }
             </div>
             @if (couriers().length > 0) {
-              <div class="flex max-h-40 flex-wrap gap-2 overflow-y-auto">
+              <div class="flex max-h-40 flex-wrap gap-2 overflow-y-auto pb-1">
                 @for (courier of couriers(); track courier.id) {
                   <button
                     type="button"

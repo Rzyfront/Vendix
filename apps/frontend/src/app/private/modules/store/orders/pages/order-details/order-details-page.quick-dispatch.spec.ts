@@ -41,6 +41,7 @@ describe('OrderDetailsPageComponent — despacho rápido', () => {
       delivery_type: 'home_delivery',
       grand_total: '1000',
       payments: [],
+      addresses_orders_shipping_address_idToaddresses: { address_line1: 'Calle 1' },
       order_items,
       available_actions: [
         {
