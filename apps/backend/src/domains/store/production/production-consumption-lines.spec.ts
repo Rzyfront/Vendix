@@ -104,6 +104,7 @@ describe('ProductionOrdersService — planned lines at creation (S1)', () => {
       production_orders: {
         create: jest.fn().mockResolvedValue({ id: 100, store_id: 1 }),
       },
+      manufacturing_plant_users: { findMany: jest.fn().mockResolvedValue([]) },
     };
     service = new ProductionOrdersService(prisma, {} as any, {} as any, { emit: jest.fn() } as any);
   });
