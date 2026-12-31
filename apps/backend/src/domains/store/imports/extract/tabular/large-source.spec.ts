@@ -1,7 +1,7 @@
 import { Readable } from 'node:stream';
 import * as XLSX from 'xlsx';
 import { IMPORT_ARCHIVE_MAX_BYTES, IMPORT_ARCHIVE_MAX_WORKBOOK_BYTES, IMPORT_LIMITS } from '../../contracts/import-decisions';
-import { assertWholeRows, isLargeImportFile, openLargeSource, type LargeSourceStorage } from './large-source';
+import { assertWholeRows, isLargeImportFile, isReadByParts, openLargeSource, type LargeSourceStorage } from './large-source';
 import { ImportParseSemaphore } from './parse-semaphore';
 import { importWholeMaxBytes } from './tabular-limits';
 import { runTabularWorker, runTabularWorkerToEnd, wholeFileOptions, wholeFileTimeoutMs, type TabularWorkerJob } from './tabular-worker';
@@ -80,6 +80,9 @@ describe('archivos grandes (u6-12, §18.2)', () => {
     expect(() => assertWholeRows(1_000_001, 1_000_000)).toThrow('más de 1.000.000 filas');
     expect(isLargeImportFile(IMPORT_LIMITS.maxBytesByFormat.sheet)).toBe(false);
     expect(isLargeImportFile(IMPORT_LIMITS.maxBytesByFormat.sheet + 1)).toBe(true);
+    const large = IMPORT_LIMITS.maxBytesByFormat.sheet + 1;
+    expect(['a.csv', 'a.TXT', 'a.xlsx', 'a.xlsm', 'a.zip', 'a.pdf', 'a.docx'].filter((name) => isReadByParts(name, large))).toEqual(['a.csv', 'a.TXT', 'a.xlsx', 'a.xlsm']);
+    expect(isReadByParts('a.csv', large - 1)).toBe(false);
     expect(wholeFileTimeoutMs(1)).toBe(IMPORT_LIMITS.xlsxParseTimeoutMs);
     expect(wholeFileTimeoutMs(80 * MIB)).toBe(10 * IMPORT_LIMITS.xlsxParseTimeoutMs);
   });

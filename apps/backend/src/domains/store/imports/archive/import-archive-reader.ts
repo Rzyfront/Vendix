@@ -2,7 +2,7 @@ import { gunzipSync } from 'node:zlib';
 import { detectImportFile, type DetectedImportFile } from '@common/ai-ingest/ingest-file.detector';
 import type { S3Service } from '@common/services/s3.service';
 import type { ExtractorInput } from '../contracts/import-target-handler.types';
-import { isLargeImportFile, openLargeSource } from '../extract/tabular/large-source';
+import { isReadByParts, openLargeSource } from '../extract/tabular/large-source';
 import { TabularExtractorRegistry } from '../extract/tabular/tabular-extractors';
 import { IMPORT_FREE_TEXT_HEADER, ImportExtractError } from '../extract/tabular/tabular-limits';
 import { NORMALIZER_DEFAULT_LOCALE } from '../normalize';
@@ -110,11 +110,11 @@ export class ImportArchiveReader {
 
   /**
    * The original, chunk by chunk; `null` when it has no columns of its own (PDF,
-   * photo). One over the cap of the analysis never comes whole to the memory
+   * photo). A text or a workbook over the cap of the analysis never comes whole to the memory
    * of the process (u6-12).
    */
   async original(key: string, file: ArchiveFile, storeId: number, signal?: AbortSignal, runId?: number): Promise<ArchiveFileParts | null> {
-    if (isLargeImportFile(Number(file.size_bytes ?? 0))) {
+    if (isReadByParts(file.file_name, Number(file.size_bytes ?? 0))) {
       const large = await openLargeSource(this.s3, key, file, signal);
       return large && this.read(large.input, large.size_bytes, large.detected, file, storeId, signal, runId);
     }

@@ -10,7 +10,7 @@ import type { ImportLargeMode, StageProgress } from '../contracts/imports-contra
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { writeNativePageTexts } from '../extract/document/page-range.preparer';
 import { pdfTextLaneOutcome } from '../extract/document/pdf-text-table.extractor';
-import { isLargeImportFile, openLargeSource, type LargeSource } from '../extract/tabular/large-source';
+import { isReadByParts, openLargeSource, type LargeSource } from '../extract/tabular/large-source';
 import {
   IMPORT_LARGE_MODE_KEY,
   importLargeModeOf,
@@ -696,7 +696,7 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       const refusal = await this.confirmUpload(run, source, source.s3_key);
       if (refusal) return this.unreadable(source, 'file_unreadable', refusal);
     }
-    if (large && isLargeImportFile(Number(source.size_bytes))) return this.readWholeSource(run, source, signal);
+    if (large && isReadByParts(source.file_name, Number(source.size_bytes))) return this.readWholeSource(run, source, signal);
     let buffer: Buffer;
     try {
       buffer = await downloadSource(this.s3, source);

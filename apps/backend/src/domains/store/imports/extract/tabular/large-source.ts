@@ -8,7 +8,7 @@ import {
 import type { ExtractorInput } from '../../contracts/import-target-handler.types';
 import { IMPORT_LIMITS } from '../../contracts/import-decisions';
 import { throwIfAborted } from './byte-source';
-import { ImportExtractError, assertImportWholeSize } from './tabular-limits';
+import { ImportExtractError, assertImportSourceSize, assertImportWholeSize, importWholeMaxBytes } from './tabular-limits';
 
 /** What a big file is read with: never `downloadFile`, which brings it whole. */
 export interface LargeSourceStorage {
@@ -28,6 +28,13 @@ const CUT_MESSAGE = 'El archivo guardado llegó incompleto. Intenta de nuevo.';
 
 /** Files the analysis cannot hold in memory: they are only read by parts. */
 export const isLargeImportFile = (sizeBytes: number): boolean => sizeBytes > IMPORT_LIMITS.maxBytesByFormat.sheet;
+
+/**
+ * Of those, the ones {@link openLargeSource} opens: texts and workbooks. A ZIP
+ * or a PDF has its own cap, over that one, and is read as always.
+ */
+export const isReadByParts = (fileName: string, sizeBytes: number): boolean =>
+  isLargeImportFile(sizeBytes) && importWholeMaxBytes(fileName) > IMPORT_LIMITS.maxBytesByFormat.sheet;
 
 /**
  * Opens a stored file to read it whole, without the staging and without the
@@ -56,7 +63,8 @@ export async function openLargeSource(
   const detected = detect(buffer);
   if (!detected) return null;
   // A text renamed as a workbook, or the other way round: each class keeps its own cap.
-  assertImportWholeSize(detected.sheetFormat === 'xlsx' ? '.xlsx' : '', buffer.length);
+  if (detected.sheetFormat === 'xlsx') assertImportWholeSize('.xlsx', buffer.length);
+  else assertImportSourceSize(detected.detected_class, buffer.length);
   return { detected, size_bytes: buffer.length, input: { buffer } };
 }
 
