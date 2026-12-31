@@ -150,7 +150,7 @@ async function posPhoneShots(page: Page, name: string): Promise<void> {
   await expect(page.locator('app-pos-cart-modal').getByTestId('loyalty-progress')).toBeVisible();
   await page.locator('app-pos-cart-modal').getByTestId('loyalty-progress').scrollIntoViewIfNeeded();
   await shots(page, name, { sizes: ['celular'] });
-  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Cerrar carrito' }).click();
   await page.setViewportSize(DESKTOP);
 }
 
