@@ -67,6 +67,7 @@ import {
   AccountMappingService,
   type ConfiguredMapping,
 } from '../accounting/account-mappings/account-mapping.service';
+import { SUPPORT_SETTLEMENT_KEY } from '../invoicing/support-documents/support-document-settlement.constants';
 
 /**
  * r6 H2 — what happens to a retefuente concept left without an account of its
@@ -946,21 +947,33 @@ export class WithholdingTaxService {
     }
 
     if (ids.length > 0) {
-      // La cuenta nace en la misma transacción que guarda la retención: sin
-      // ella, el valor del documento todavía no es el definitivo.
-      if (ids.some((id) => !payables.some((row) => row.source_id === id))) {
-        return buildNotice({ status: 'unknown', ...payment });
-      }
+      // Un documento con sus efectos sin aplicar no tiene un valor definitivo.
+      const pending = await unscoped.accounting_entry_failures.findFirst({
+        where: {
+          organization_id: context.organization_id!,
+          source_type: SUPPORT_SETTLEMENT_KEY,
+          source_id: { in: ids },
+          resolved_at: null,
+        },
+        select: { id: true },
+      });
+      if (pending) return buildNotice({ status: 'unknown', ...payment });
+      // QUI-1421 — la retención de estos documentos ya bajó el saldo de la
+      // compra. Solo falta avisar la de los anteriores, con su propia cuenta.
+      const separate = documents.filter((document) =>
+        payables.some((row) => row.source_id === document.id),
+      );
+      if (separate.length === 0) return without_withholding;
       const notes = await this.prisma.invoices.findMany({
         where: {
-          related_invoice_id: { in: ids },
+          related_invoice_id: { in: separate.map((document) => document.id) },
           invoice_type: 'support_adjustment_note',
           status: 'accepted',
         },
         select: { withholding_amount: true },
       });
       const practiced = sumAmounts(
-        documents.map((row) => row.withholding_amount),
+        separate.map((row) => row.withholding_amount),
       ).minus(sumAmounts(notes.map((row) => row.withholding_amount)));
       if (practiced.lessThanOrEqualTo(0)) return without_withholding;
       return buildNotice({

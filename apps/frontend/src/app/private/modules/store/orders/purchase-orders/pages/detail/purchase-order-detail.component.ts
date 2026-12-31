@@ -1931,7 +1931,7 @@ export class StorePurchaseOrderDetailComponent {
     return 'paperclip';
   }
   paymentMethodLabel(method: string): string {
-    const labels: Record<string, string> = { cash: 'Efectivo', bank_transfer: 'Transferencia bancaria', check: 'Cheque', credit_card: 'Tarjeta de crédito' };
+    const labels: Record<string, string> = { cash: 'Efectivo', bank_transfer: 'Transferencia bancaria', check: 'Cheque', credit_card: 'Tarjeta de crédito', withholding: 'Retención (sin salida de dinero)', adjustment_note: 'Nota de ajuste (sin salida de dinero)' };
     return labels[method] || method || 'Sin método';
   }
 

@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Prisma, user_state_enum } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { localDateString, resolveTimezoneCascade } from '@common/utils/store-timezone.util';
+import { STAFF_WHATSAPP_WHERE } from '../../orders/shared/sale-lane.util';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import {
   findStoreCustomersByContact,
@@ -637,6 +638,8 @@ export class LoyaltyCardsService {
         store_id,
         ...(customer_id !== null && { OR: [{ customer_id }, { customer_id: null }] }),
         channel: { in: ['ecommerce', 'whatsapp'] },
+        // QUI-1533: el pedido de WhatsApp que registró la tienda no es una compra en línea.
+        NOT: STAFF_WHATSAPP_WHERE,
         state: { notIn: ['draft', 'cancelled', 'refunded'] },
         loyalty_card_orders: { none: {} },
       },
