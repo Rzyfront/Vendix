@@ -36,6 +36,7 @@ import {
   isFooterLine,
   isHeaderBand,
   isTotalLine,
+  wholeTotalRank,
   lineKey,
   newTableStartIndex,
   nonEmptyCount,
@@ -69,6 +70,10 @@ export const NORMALIZER_SAMPLE_ROWS = 200;
 const MAX_BUFFERED_LINES = 1_000;
 /** A one-cell row of a narrower table is data, not a footer. */
 const FOOTER_MIN_COLUMNS = 3;
+/** «Total» rows kept per table: a report has one or two. */
+const MAX_KEPT_TOTALS = 20;
+/** Columns whose total is a figure: a document or a phone never is. */
+const FIGURE_TYPES = new Set<NormalizedColumn['semantic']>(['money', 'number', 'integer', 'quantity']);
 
 interface Segment {
   table_key: string;
@@ -96,6 +101,8 @@ interface Segment {
    * ends there, records when more rows follow. `null` before a total.
    */
   after_total: SourceLine[] | null;
+  /** Rows that may be the total of the whole table (`source_totals`). */
+  totals: SourceLine[];
 }
 
 interface MergeState extends NormalizeMergedRange {
@@ -209,7 +216,33 @@ export class TableNormalizerSession {
       columns: s.columns ? s.columns.map((c) => ({ ...c })) : [],
       rows: [],
       skipped: [...s.skipped].sort((a, b) => a.row_number - b.row_number),
+      ...this.sourceTotals(s),
     }));
+  }
+
+  /**
+   * What the file says the whole table adds up to (S26b). «Gran total» wins
+   * over «Total»; two that say different things are the totals of parts, and
+   * nobody guesses which one is the whole.
+   */
+  private sourceTotals(segment: Segment): Pick<NormalizedTable, 'source_totals'> {
+    const rank = Math.max(0, ...segment.totals.map((line) => wholeTotalRank(line.cells)));
+    const read = segment.totals
+      .filter((line) => wholeTotalRank(line.cells) === rank)
+      .map((line) => ({ row_number: line.row_number, values: this.figuresOf(segment, line) }));
+    const [first] = read;
+    if (!first || Object.keys(first.values).length === 0) return {};
+    return read.every((other) => JSON.stringify(other.values) === JSON.stringify(first.values)) ? { source_totals: first } : {};
+  }
+
+  private figuresOf(segment: Segment, line: SourceLine): Record<string, string> {
+    const values: Record<string, string> = {};
+    for (const column of segment.columns ?? []) {
+      if (!FIGURE_TYPES.has(column.semantic)) continue;
+      const { value, issue } = readCell(line.cells[column.source_index] ?? '', column, line.values?.[column.source_index], this.today);
+      if (typeof value === 'number' && Number.isFinite(value) && !issue) values[column.index] = String(value);
+    }
+    return values;
   }
 
   // ─── Lines ────────────────────────────────────────────────────────────────
@@ -360,6 +393,7 @@ export class TableNormalizerSession {
       skipped: [],
       pending_blanks: [],
       after_total: null,
+      totals: [],
     };
   }
 
@@ -504,6 +538,7 @@ export class TableNormalizerSession {
     }
     if (isTotalLine(line.cells)) {
       this.skip(segment, line, 'total');
+      if (wholeTotalRank(line.cells) > 0 && segment.totals.length < MAX_KEPT_TOTALS) segment.totals.push(line);
       segment.after_total ??= [];
       return;
     }
@@ -520,6 +555,8 @@ export class TableNormalizerSession {
       }
       // The table goes on: they were rows of it.
       segment.after_total = null;
+      // So was not of the whole table what that «Total» added up.
+      segment.totals = [];
       for (const row of held) this.record(segment, row);
     }
     this.record(segment, line);

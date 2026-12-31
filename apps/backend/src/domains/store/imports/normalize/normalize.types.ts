@@ -205,6 +205,15 @@ export interface NormalizedRow {
   cells: NormalizedCell[];
 }
 
+/**
+ * Figures of the «Total» row of a table, by `NormalizedColumn.index`: numbers
+ * only, never a document nor a name (u6-13, S26b).
+ */
+export interface NormalizedSourceTotals {
+  row_number: number;
+  values: Record<string, string>;
+}
+
 export interface NormalizedTable {
   /** `<source table_key>` or `<source table_key>.t<n>` for the n-th table of a sheet. */
   table_key: string;
@@ -231,6 +240,8 @@ export interface NormalizedTable {
   columns: NormalizedColumn[];
   rows: NormalizedRow[];
   skipped: NormalizeSkippedRow[];
+  /** The total the file itself says of the whole table; absent without one, or with several that differ. */
+  source_totals?: NormalizedSourceTotals;
 }
 
 /** A merged range of the source (1-based rows, 0-based columns, inclusive). */

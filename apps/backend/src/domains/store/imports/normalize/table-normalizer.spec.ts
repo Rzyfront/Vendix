@@ -1470,3 +1470,31 @@ describe('TableNormalizer · row ledger (u6-21a)', () => {
     ).toBe(false);
   });
 });
+
+describe('TableNormalizer · el total que trae el archivo (u6-13, S26b)', () => {
+  const read = (rows: string[][]): NormalizedTable => normalizer.normalize({ table_key: 's1', locator: 'Cartera', rows })[0];
+  const HEADER = ['Factura', 'Documento', 'Cliente', 'Saldo'];
+  const ROWS = [
+    ['FV-1', '900123456', 'Andina', '12.000.000'],
+    ['FV-2', '900123457', 'Norte', '400.000,50'],
+  ];
+  const balance = (table: NormalizedTable) => table.source_totals?.values[String(column(table, 'Saldo').index)];
+
+  it('guarda la cifra de la fila «Total» con su número de fila, y solo cifras', () => {
+    const table = read([HEADER, ...ROWS, ['Total', '900123456', '', '12.400.000,50']]);
+    expect(balance(table)).toBe('12400000.5');
+    expect(table.source_totals?.row_number).toBe(4);
+    expect(Object.keys(table.source_totals?.values ?? {})).toEqual([String(column(table, 'Saldo').index)]);
+    expect(table.rows).toHaveLength(2);
+  });
+
+  it('sin fila «Total», o con un subtotal, no trae total', () => {
+    expect(read([HEADER, ...ROWS])).not.toHaveProperty('source_totals');
+    expect(read([HEADER, ...ROWS, ['Subtotal', '', '', '12.400.000,50']])).not.toHaveProperty('source_totals');
+  });
+
+  it('«Gran total» manda sobre «Total», y dos totales distintos no son el de toda la tabla', () => {
+    expect(balance(read([HEADER, ...ROWS, ['Total', '', '', '400.000'], ['Gran total', '', '', '12.400.000,50']]))).toBe('12400000.5');
+    expect(read([HEADER, ...ROWS, ['Total', '', '', '400.000'], ['Total', '', '', '12.000.000']])).not.toHaveProperty('source_totals');
+  });
+});

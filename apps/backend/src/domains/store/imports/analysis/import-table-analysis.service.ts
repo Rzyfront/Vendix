@@ -135,6 +135,8 @@ interface TableLayout {
   rows: number;
   last_row_number: number;
   row_ledger: ImportRowLedger;
+  /** Figures of its «Total» row (u6-13). */
+  source_totals?: NormalizedTable['source_totals'];
   /** It has more columns than the ones read (`IMPORT_LIMITS.maxColumnsPerTable`). */
   columns_truncated?: true;
   /** Only registered: a hidden sheet, or one whose every row was discarded. */
@@ -483,6 +485,7 @@ export class ImportTableAnalysisService {
           rows: entry.count,
           last_row_number: entry.last,
           row_ledger,
+          ...(table.source_totals ? { source_totals: table.source_totals } : {}),
           ...(part.columns_truncated ? { columns_truncated: true as const } : {}),
           ...(set_aside ? { set_aside } : {}),
         });
@@ -657,6 +660,7 @@ export class ImportTableAnalysisService {
       ...(t.beyond_sample ? { beyond_sample: t.beyond_sample } : {}),
       ...(t.others_beyond_sample ? { others_beyond_sample: t.others_beyond_sample } : {}),
       row_ledger: t.row_ledger,
+      ...(t.source_totals ? { source_totals: t.source_totals } : {}),
       ...(t.set_aside ? { set_aside: t.set_aside } : {}),
       ...(t.sheet_name ? { sheet_name: t.sheet_name } : {}),
       ...(t.titles ? { titles: t.titles } : {}),

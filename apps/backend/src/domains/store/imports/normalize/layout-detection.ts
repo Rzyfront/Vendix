@@ -293,6 +293,18 @@ export function isTotalLine(cells: readonly string[]): boolean {
   return figures >= 2 && QUALIFIED_TOTAL_LABEL.test(key);
 }
 
+/**
+ * How much a totals row says of the whole table (u6-13): 2 «Gran total»,
+ * «Total general»; 1 «Total», «Sumas iguales»; 0 a subtotal or a total of
+ * something («Total de la bodega»), which is only a part of it.
+ */
+export function wholeTotalRank(cells: readonly string[]): 0 | 1 | 2 {
+  const label = cells.find((cell) => cell !== '' && !isNumericText(cell) && !COUNT_TEXT.test(cell) && !CURRENCY_CODE_TEXT.test(cell));
+  const key = normalizeLabel(label ?? '');
+  if (!TOTAL_LABEL.test(key) || /^sub/.test(key)) return 0;
+  return /^gran|generale?s?$/.test(key) ? 2 : 1;
+}
+
 /** «Generado por…», «Página 1 de 3»: a one-cell row that closes a report. */
 export function isFooterLine(cells: readonly string[]): boolean {
   return (

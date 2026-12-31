@@ -742,7 +742,10 @@ export class ImportCascadePersistenceService {
       deferred_kind: table.deferred_kind ?? null,
       unsupported_kind: table.unsupported_kind ?? null,
       is_payroll: table.is_payroll ?? false,
-      ...(table.row_ledger ? { row_ledger: json(table.row_ledger) } : {}),
+      // Together: a file read again without its total no longer has it.
+      ...(table.row_ledger
+        ? { row_ledger: json(table.row_ledger), source_totals: table.source_totals ? json(table.source_totals) : Prisma.DbNull }
+        : {}),
       layout: 'grid',
       layout_ops: layout.length ? json(layout) : Prisma.DbNull,
       classifier_payload: table.classifier_payload ? json(table.classifier_payload) : Prisma.DbNull,
