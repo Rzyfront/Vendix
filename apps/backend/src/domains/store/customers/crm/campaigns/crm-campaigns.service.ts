@@ -53,6 +53,7 @@ import {
   CrmCampaignLaunchAudienceDto,
   CrmCampaignRecipientsQueryDto,
   CrmCampaignsQueryDto,
+  EstimateCrmCampaignDto,
   LaunchCrmCampaignDto,
   RescheduleCrmCampaignDto,
   UpdateCrmCampaignDto,
@@ -60,7 +61,13 @@ import {
 import type { ResolvedSegment } from '../segments/crm-segment-query.service';
 import { pickCampaignTemplate, type CampaignTemplateCandidate } from './campaign-template-pick';
 import { campaignRecipientTokens } from './campaign-recipient-tokens';
-import { dispatchedCosts, sendCost, type DispatchedCost } from './campaign-cost';
+import {
+  dispatchedCosts,
+  prizesGrew,
+  sendCost,
+  type ConfirmedPrizes,
+  type DispatchedCost,
+} from './campaign-cost';
 import { NO_RECIPIENTS_LEFT, campaignFailureText, cardNoticeNote, campaignMessageFailureText, isUnconfirmedFailure } from './campaign-failure-text';
 import {
   campaignAnswersSql,
@@ -122,6 +129,8 @@ export interface ScheduledSendEstimate {
   estimated_cost: number;
   /** Cost confirmed when it was scheduled. */
   confirmed_cost: number;
+  /** «Tarjeta de fidelidad» only. */
+  prize_cost?: LoyaltyPrizeCost;
 }
 
 /** What a campaign sends; read from the DTO or from a saved campaign. */
@@ -407,6 +416,43 @@ function contentAt(content: CampaignContent, at: Date): CampaignContent {
   return { ...content, loyalty_benefit: movedTo(content.loyalty_benefit, at), send_at: at };
 }
 
+/** A draft without a date: its benefit starts when it goes out, not when it was saved. */
+function startingAt(content: CampaignContent, now: Date): CampaignContent {
+  const benefit = content.loyalty_benefit;
+  // One already over is not moved: it is refused, and the draft can be edited.
+  if (!benefit || content.send_at || benefit.starts_at >= now) return content;
+  return benefit.ends_at && benefit.ends_at <= now ? content : contentAt(content, now);
+}
+
+/** The people and the rewards of an estimate; `null` when it gives none. */
+function prizesOf(
+  estimate: Pick<CampaignEstimate, 'recipients' | 'prize_cost'>,
+): ConfirmedPrizes | null {
+  return estimate.prize_cost
+    ? { recipients: estimate.recipients, prize_cost: estimate.prize_cost.amount }
+    : null;
+}
+
+/** Columns that keep what was confirmed; empty for a send without rewards. */
+function confirmedColumns(prizes: ConfirmedPrizes | null) {
+  return {
+    confirmed_recipients: prizes?.recipients ?? null,
+    confirmed_prize_cost: prizes?.prize_cost ?? null,
+  };
+}
+
+/** Rewards of several sends together; unknown as soon as one is. */
+function totalPrizeCost(sends: ScheduledSendEstimate[]): LoyaltyPrizeCost | undefined {
+  const costs = sends.flatMap((send) => send.prize_cost ?? []);
+  if (!costs.length) return undefined;
+  const { currency, basis } = costs[0];
+  const amount = costs.reduce<number | null>(
+    (sum, cost) => (sum === null || cost.amount === null ? null : sum + cost.amount),
+    0,
+  );
+  return { amount, currency, basis };
+}
+
 function totalCost(sends: Array<{ estimated_cost: number }>): number {
   return Number(sends.reduce((sum, send) => sum + send.estimated_cost, 0).toFixed(4));
 }
@@ -528,14 +574,21 @@ export class CrmCampaignsService {
     @Optional() private readonly loyaltyCards?: LoyaltyCardChannelRegistry,
   ) {}
 
-  async estimate(dto: CrmCampaignContentDto): Promise<CampaignEstimate> {
-    const content = this.contentFromDto(dto, this.activeTemplate(dto, await this.resolveEmailTemplate(dto)));
+  async estimate(dto: EstimateCrmCampaignDto): Promise<CampaignEstimate> {
+    const content = this.contentFromDto(
+      dto,
+      this.activeTemplate(dto, await this.resolveEmailTemplate(dto)),
+      this.parseSchedule(dto.scheduled_at, dto.channel),
+    );
     return (await this.evaluate(content)).estimate;
   }
 
-  async estimateSaved(id: number): Promise<CampaignEstimate> {
+  /** Estimate of a saved campaign; `at` is the new date the person is choosing. */
+  async estimateSaved(id: number, at?: string): Promise<CampaignEstimate> {
     const campaign = await this.findOrFail(id);
-    const content = this.contentFromCampaign(campaign);
+    const saved = this.contentFromCampaign(campaign);
+    const date = this.parseSchedule(at, campaign.channel);
+    const content = date ? contentAt(saved, date) : startingAt(saved, new Date());
     await this.assertTemplateSendable(campaign.id, content.channel);
     return (await this.evaluate(content)).estimate;
   }
@@ -555,7 +608,10 @@ export class CrmCampaignsService {
   /** Estimate of launching a prepared campaign to `segment_ids` (QUI-1133). */
   async estimateLaunch(id: number, dto: CrmCampaignLaunchAudienceDto): Promise<CampaignEstimate> {
     const source = await this.launchableOrFail(id);
-    const content = contentAt(this.contentFromCampaign(source, dto.segment_ids), new Date());
+    const content = contentAt(
+      this.contentFromCampaign(source, dto.segment_ids),
+      this.parseSchedule(dto.scheduled_at, source.channel) ?? new Date(),
+    );
     // QUI-1482: a template that can no longer be sent is told here, with its reason.
     await this.assertTemplateSendable(source.id, content.channel);
     return (await this.evaluate(content)).estimate;
@@ -614,7 +670,7 @@ export class CrmCampaignsService {
         where: { id: source.id, status: source.status, ...unchangedSince(source.updated_at) },
       });
       if (!unchanged) throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_011);
-      return await this.send(created.id, dto.confirm_estimated_cost, via);
+      return await this.send(created.id, dto.confirm_estimated_cost, via, dto.confirm_prizes);
     } catch (error) {
       // Refused: still a draft without messages, so it is not history and the
       // person may confirm again at once. If it was already taken to send, the
@@ -717,6 +773,13 @@ export class CrmCampaignsService {
           confirmed_cost: confirmed ?? null,
         });
       }
+      this.assertPrizes(
+        {
+          recipients: sends.reduce((sum, send) => sum + send.recipients, 0),
+          prize_cost: totalPrizeCost(sends),
+        },
+        dto.confirm_scheduled_prizes,
+      );
       await this.assertChannelConnected(viewer.store_id, save.content.channel);
     }
 
@@ -755,6 +818,7 @@ export class CrmCampaignsService {
             ...columns,
             coupon_id: save.coupon_id,
             estimated_cost: send.estimated_cost,
+            ...confirmedColumns(prizesOf(send)),
           },
         });
         if (moved.count === 0) throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_011);
@@ -785,11 +849,13 @@ export class CrmCampaignsService {
     await this.preparedOrFail(id);
     const { content } = await this.checkContent(dto);
     const sends = await this.evaluateScheduled(id, content);
+    const prize_cost = totalPrizeCost(sends);
     return {
       sends,
       recipients: sends.reduce((sum, send) => sum + send.recipients, 0),
       recipients_unknown_consent: sends.reduce((sum, send) => sum + send.recipients_unknown_consent, 0),
       estimated_cost: totalCost(sends),
+      ...(prize_cost && { prize_cost }),
       currency: 'USD' as const,
     };
   }
@@ -820,6 +886,7 @@ export class CrmCampaignsService {
         recipients_unknown_consent: estimate.recipients_unknown_consent,
         estimated_cost: estimate.estimated_cost,
         confirmed_cost: row.estimated_cost ?? 0,
+        ...(estimate.prize_cost && { prize_cost: estimate.prize_cost }),
       });
     }
     return sends;
@@ -878,6 +945,7 @@ export class CrmCampaignsService {
     await this.assertTemplateSendable(campaign.id, content.channel);
     const { estimate } = await this.evaluate(content);
     this.assertConfirmed(estimate, dto.confirm_estimated_cost);
+    const prizes = this.assertPrizes(estimate, dto.confirm_prizes);
     await this.assertChannelConnected(viewer.store_id, content.channel);
     // The date and the benefit move together, or neither does.
     await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
@@ -889,7 +957,11 @@ export class CrmCampaignsService {
           scheduled_at: { gt: new Date() },
           ...unchangedSince(campaign.updated_at),
         },
-        data: { scheduled_at: scheduledAt, estimated_cost: estimate.estimated_cost },
+        data: {
+          scheduled_at: scheduledAt,
+          estimated_cost: estimate.estimated_cost,
+          ...confirmedColumns(prizes),
+        },
       });
       if (moved.count === 0) throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_011);
       await this.saveBenefit(id, content, tx);
@@ -915,8 +987,15 @@ export class CrmCampaignsService {
    * Confirms the estimate and starts (or schedules) the campaign. The
    * confirmed cost must equal the estimate recomputed now: if the segment,
    * consents or content changed since the owner looked, the send is refused.
+   * A loyalty card costs nothing to send: there `confirmedPrizes` is what is
+   * compared, the people and what their rewards may cost (QUI-1492).
    */
-  async send(id: number, confirmedCost: number, via: CampaignSendVia = null) {
+  async send(
+    id: number,
+    confirmedCost: number,
+    via: CampaignSendVia = null,
+    confirmedPrizes?: ConfirmedPrizes | null,
+  ) {
     const viewer = resolveCrmViewer(ErrorCodes.CRM_CAMPAIGN_001);
     const campaign = await this.findOrFail(id);
     if (campaign.is_prepared) {
@@ -929,13 +1008,14 @@ export class CrmCampaignsService {
       throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_007);
     }
 
-    const content = this.contentFromCampaign(campaign);
+    const now = new Date();
+    const content = startingAt(this.contentFromCampaign(campaign), now);
     await this.assertTemplateSendable(campaign.id, content.channel);
     const { estimate } = await this.evaluate(content);
     this.assertConfirmed(estimate, confirmedCost);
+    const prizes = this.assertPrizes(estimate, confirmedPrizes);
     await this.assertChannelConnected(viewer.store_id, content.channel);
 
-    const now = new Date();
     // QUI-1495: outside the legal hours it is scheduled for the next opening,
     // as the screen (or Vex) told before confirming.
     const wanted = campaign.scheduled_at ?? now;
@@ -944,16 +1024,26 @@ export class CrmCampaignsService {
       : wanted;
     const movedToLegalHours = sendAt.getTime() !== wanted.getTime();
     const scheduled = !!campaign.scheduled_at || movedToLegalHours;
-    const claimed = await this.prisma.crm_campaigns.updateMany({
-      // Edited since it was read: the person confirmed other content (QUI-1482).
-      where: { id, status: 'draft', ...unchangedSince(campaign.updated_at) },
-      data: scheduled
-        ? { status: 'scheduled', scheduled_at: sendAt, estimated_cost: estimate.estimated_cost }
-        : { status: 'sending', started_at: now, estimated_cost: estimate.estimated_cost },
+    const confirmed = { estimated_cost: estimate.estimated_cost, ...confirmedColumns(prizes) };
+    // The start of the benefit is kept with the send, or neither is.
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const claimed = await tx.crm_campaigns.updateMany({
+        // Edited since it was read: the person confirmed other content (QUI-1482).
+        where: {
+          id,
+          store_id: viewer.store_id,
+          status: 'draft',
+          ...unchangedSince(campaign.updated_at),
+        },
+        data: scheduled
+          ? { status: 'scheduled', scheduled_at: sendAt, ...confirmed }
+          : { status: 'sending', started_at: now, ...confirmed },
+      });
+      if (claimed.count === 0) {
+        throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_002);
+      }
+      await this.saveBenefit(id, content, tx);
     });
-    if (claimed.count === 0) {
-      throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_002);
-    }
 
     await this.audit.log({
       userId: viewer.user_id,
@@ -970,6 +1060,7 @@ export class CrmCampaignsService {
         recipients: estimate.recipients,
         excluded_no_consent: estimate.excluded_no_consent,
         estimated_cost: estimate.estimated_cost,
+        ...(estimate.prize_cost && { prize_cost: estimate.prize_cost.amount }),
         scheduled_at: scheduled ? sendAt.toISOString() : null,
         ...(movedToLegalHours ? { moved_to_legal_hours: true } : {}),
         ...(via ? { via } : {}),
@@ -989,6 +1080,26 @@ export class CrmCampaignsService {
       });
     }
     this.assertWithinLimits(estimate);
+  }
+
+  /**
+   * The rewards of a loyalty card are still the ones confirmed, with the same
+   * margin of the dispatch. Returns what to keep: what the person saw, so the
+   * margin is never counted twice.
+   */
+  private assertPrizes(
+    estimate: Pick<CampaignEstimate, 'recipients' | 'prize_cost'>,
+    confirmed?: ConfirmedPrizes | null,
+  ): ConfirmedPrizes | null {
+    const current = prizesOf(estimate);
+    if (!current) return null;
+    if (!confirmed || prizesGrew(confirmed, current)) {
+      throw new VendixHttpException(ErrorCodes.CRM_CAMPAIGN_003, undefined, {
+        ...current,
+        confirmed: confirmed ?? null,
+      });
+    }
+    return { recipients: confirmed.recipients, prize_cost: confirmed.prize_cost };
   }
 
   private assertWithinLimits(estimate: CampaignEstimate): void {

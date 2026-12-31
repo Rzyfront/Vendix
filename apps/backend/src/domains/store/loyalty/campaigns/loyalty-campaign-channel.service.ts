@@ -21,6 +21,7 @@ import { frequencyTurn } from '../notices/notice-rules';
 import { priorContacts } from '../notices/prior-contacts';
 import { LoyaltyCatalogService, storeCurrency } from '../programs/loyalty-catalog.service';
 import { rulesOf } from '../programs/loyalty-programs.service';
+import { FINISHED_CARD_REWARD } from '../programs/reward-variant.guard';
 import { isLoyaltyAvailable, isLoyaltyOpen, LoyaltySettingsService } from '../settings/loyalty-settings.service';
 import { DOUBLE_STAMP_MULTIPLIER, prizeTotal, windowProblem } from './campaign-benefit.rules';
 
@@ -107,9 +108,7 @@ export class LoyaltyCampaignChannel implements LoyaltyCardChannel, OnModuleInit 
         // Adelantar exige no deber sellos ni haber recibido ya el único premio del programa.
         ...(kind === 'early_reward' && {
           stamps_balance: { gte: 0 },
-          rewards: {
-            none: { source: 'cycle', status: { not: 'voided' }, program_version: { on_complete: 'stop' } },
-          },
+          rewards: { none: FINISHED_CARD_REWARD },
         }),
       },
       select: { id: true, customer_id: true },

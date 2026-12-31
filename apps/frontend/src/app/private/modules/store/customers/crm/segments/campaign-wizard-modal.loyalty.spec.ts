@@ -11,8 +11,16 @@ import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade'
 import { ToastService } from '../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { WhatsappTemplatesService } from '../../../settings/templates/whatsapp/lib/whatsapp-templates.service';
-import { CampaignChannel, CampaignEstimate, CrmSegment, SegmentPreview } from '../shared/crm-segments.interface';
+import {
+  CampaignChannel,
+  CampaignEstimate,
+  CrmCampaignDetail,
+  CrmCampaignWithEstimate,
+  CrmSegment,
+  SegmentPreview,
+} from '../shared/crm-segments.interface';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
+import { fromLocalInput, toLocalInput } from '../shared/crm.utils';
 import { CampaignWizardModalComponent } from './campaign-wizard-modal.component';
 
 const ESTIMATE: CampaignEstimate = {
@@ -25,7 +33,10 @@ const ESTIMATE: CampaignEstimate = {
 interface WizardInternals {
   channel: WritableSignal<CampaignChannel>;
   name: WritableSignal<string>;
+  scheduledAt: WritableSignal<string>;
+  confirmed: WritableSignal<boolean>;
   goToReview(): Promise<void>;
+  confirmAndSend(): Promise<void>;
 }
 
 describe('CampaignWizardModalComponent — tarjeta de fidelidad (QUI-1492)', () => {
@@ -47,7 +58,7 @@ describe('CampaignWizardModalComponent — tarjeta de fidelidad (QUI-1492)', () 
 
   const open = async (loyalty: boolean) => {
     api = jasmine.createSpyObj<CrmSegmentsService>('CrmSegmentsService', [
-      'activeCoupons', 'campaignSendWindow', 'createSegment', 'emailTemplates', 'estimateCampaign', 'previewSegment',
+      'activeCoupons', 'campaignSendWindow', 'createCampaign', 'createSegment', 'sendCampaign', 'emailTemplates', 'estimateCampaign', 'previewSegment',
     ]);
     api.activeCoupons.and.returnValue(of([]));
     api.emailTemplates.and.returnValue(of([]));
@@ -117,6 +128,24 @@ describe('CampaignWizardModalComponent — tarjeta de fidelidad (QUI-1492)', () 
     expect(text()).toContain('El beneficio queda en la tarjeta apenas confirmes');
     expect(text()).not.toContain('Se dieron de baja');
     expect(element().querySelector('[data-testid="campaign-coupon-short"]')).toBeNull();
+  });
+
+  it('estima para la fecha escogida y envía lo que se confirmó: personas y costo de los premios', async () => {
+    await open(true);
+    api.createCampaign.and.returnValue(of({ id: 30, estimate: ESTIMATE } as CrmCampaignWithEstimate));
+    api.sendCampaign.and.returnValue(of({ id: 30, status: 'scheduled', scheduled_at: null } as CrmCampaignDetail));
+    wizard().channel.set('loyalty_card');
+    wizard().name.set('Vuelve');
+    const date = toLocalInput(new Date(Date.now() + 8 * 86_400_000).toISOString());
+    wizard().scheduledAt.set(date);
+    await settle();
+    element().querySelector<HTMLButtonElement>('[data-testid="campaign-loyalty-audience"]')!.click();
+    await settle();
+    await wizard().goToReview();
+    expect(api.estimateCampaign).toHaveBeenCalledWith(jasmine.objectContaining({ scheduled_at: fromLocalInput(date) }));
+    wizard().confirmed.set(true);
+    await wizard().confirmAndSend();
+    expect(api.sendCampaign).toHaveBeenCalledOnceWith(30, 0, { recipients: 2, prize_cost: 10000 });
   });
 
   it('dice cuándo el cupón no alcanza para todos', async () => {

@@ -47,14 +47,10 @@ import {
   CRM_CAMPAIGN_RETRY_EVENT,
   type CampaignRetryEvent,
 } from './crm-campaign-history.service';
+import { CAMPAIGN_COST_DRIFT, prizesGrew } from './campaign-cost';
 import { campaignSenders } from './campaign-senders';
 import { campaignFailureText, RETRY_FAILURES } from './campaign-failure-text';
 
-/**
- * A scheduled campaign is re-estimated when it starts; it only goes out if
- * the new cost stays within this margin of the cost the owner confirmed.
- */
-export const CAMPAIGN_COST_DRIFT = 0.1;
 const LOCK_TTL_SECONDS = 15 * 60;
 /**
  * QUI-1482: the queue finishes a campaign (pacing and retries included) long
@@ -520,6 +516,19 @@ export class CrmCampaignDispatcher {
         estimated_cost: estimate.estimated_cost,
       });
       return 0;
+    }
+    if (estimate.prize_cost) {
+      // Sending costs nothing: what must not grow by itself are the rewards (QUI-1492).
+      const { confirmed_recipients, confirmed_prize_cost } = campaign;
+      const promised = {
+        recipients: confirmed_recipients ?? 0,
+        prize_cost: confirmed_prize_cost === null ? null : Number(confirmed_prize_cost),
+      };
+      const current = { recipients: estimate.recipients, prize_cost: estimate.prize_cost.amount };
+      if (prizesGrew(promised, current)) {
+        await this.fail(campaign, 'crm_campaign_prize_drift', undefined, { confirmed: promised, ...current });
+        return 0;
+      }
     }
     if (CAMPAIGN_CHANNEL_TRAITS[content.channel].keyword_opt_out) {
       // A «BAJA» that only lives in the messages of an already linked chat:

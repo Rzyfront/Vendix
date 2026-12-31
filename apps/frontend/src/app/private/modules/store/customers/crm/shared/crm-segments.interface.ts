@@ -203,6 +203,13 @@ export interface LaunchCrmCampaign {
   segment_ids: number[];
   scheduled_at?: string;
   confirm_estimated_cost: number;
+  confirm_prizes?: ConfirmedPrizes;
+}
+
+/** Loyalty card: the people and the cost of the rewards the person confirmed (QUI-1492). */
+export interface ConfirmedPrizes {
+  recipients: number;
+  prize_cost: number | null;
 }
 
 /** New content of a draft or a prepared campaign (QUI-1482). */
@@ -210,6 +217,7 @@ export interface UpdateCrmCampaign extends CreateCrmCampaign {
   /** Prepared: also apply it to its scheduled sends, confirming their cost. */
   update_scheduled?: boolean;
   confirm_scheduled_cost?: number;
+  confirm_scheduled_prizes?: ConfirmedPrizes;
 }
 
 /** Scheduled sends of a prepared campaign with new content (QUI-1482). */
@@ -222,8 +230,11 @@ export interface ScheduledSendsEstimate {
     recipients_unknown_consent?: number;
     estimated_cost: number;
     confirmed_cost: number;
+    prize_cost?: CampaignPrizeCost;
   }>;
   recipients: number;
+  /** Loyalty card: rewards of all of them. */
+  prize_cost?: CampaignPrizeCost;
   recipients_unknown_consent?: number;
   estimated_cost: number;
   currency: 'USD';

@@ -235,7 +235,8 @@ export class CrmOutboundProcessor extends WorkerHost {
           error_code: null,
           error_message: null,
           // r7 H3: the reason of a failed attempt (QUI-1198 recorder) goes too.
-          status_reason_code: null,
+          // On the card it tells why its notice did not sound: it may be there already.
+          ...(onCard ? {} : { status_reason_code: null }),
         },
       });
       if (sent.count > 0) {

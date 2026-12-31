@@ -21,6 +21,7 @@ import type {
   LoyaltySourceType,
 } from '../rules/loyalty-rules.types';
 import { rewardProductName } from '../programs/program-rules';
+import { FINISHED_CARD_REWARD } from '../programs/reward-variant.guard';
 import { compareSales, type LoyaltyOwedStamps, owedStamps } from '../rules/sale-stamps';
 import {
   isLoyaltyOpen,
@@ -951,12 +952,7 @@ export class LoyaltyLedgerService {
   private async isFull({ tx, card }: LockedCard): Promise<boolean> {
     return (
       (await tx.loyalty_rewards.count({
-        where: {
-          account_id: card.id,
-          source: 'cycle',
-          status: { not: 'voided' },
-          program_version: { on_complete: 'stop' },
-        },
+        where: { account_id: card.id, ...FINISHED_CARD_REWARD },
       })) > 0
     );
   }

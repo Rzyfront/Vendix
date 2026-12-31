@@ -14,6 +14,7 @@ import {
 import { AccessGateService } from '../../../../../../core/services/access-gate.service';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import {
   WA_TEMPLATE_SCOPE_GROUPS,
   WA_TEMPLATE_TOKENS,
@@ -30,6 +31,7 @@ import {
   CampaignCoupon,
   CampaignEmailTemplate,
   CampaignEstimate,
+  CampaignPrizeCost,
   CrmCampaign,
   CrmCampaignDetail,
   CrmSegment,
@@ -58,8 +60,10 @@ import {
   CAMPAIGN_CHANNEL_LABELS,
   CAMPAIGN_PLACEHOLDERS,
   campaignChannels,
+  confirmedPrizes,
   estimateBlocker,
   formatUsd,
+  prizeCostText,
   scheduleProblem,
   sentText,
   SCHEDULED_TEMPLATE_NOTE,
@@ -470,7 +474,12 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
                       {{ dateTime(send.scheduled_at) }} · {{ segmentNames(send.segments) }}
                     </span>
                     <span class="text-xs text-[var(--color-text-secondary)]">
-                      {{ send.recipients }} destinatarios · {{ usd(send.estimated_cost) }} (antes {{ usd(send.confirmed_cost) }})
+                      {{ send.recipients }} destinatarios ·
+                      @if (send.prize_cost) {
+                        premios: {{ prizeText(send.prize_cost) }}
+                      } @else {
+                        {{ usd(send.estimated_cost) }} (antes {{ usd(send.confirmed_cost) }})
+                      }
                     </span>
                   </li>
                 }
@@ -488,8 +497,15 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
                   (ngModelChange)="confirmed.set($event)"
                 />
                 <span>
-                  Confirmo <strong>{{ sends.recipients }}</strong> destinatarios y un costo estimado de
-                  <strong>{{ usd(sends.estimated_cost) }}</strong> en total.
+                  Confirmo <strong>{{ sends.recipients }}</strong> destinatarios y un costo estimado
+                  @if (sends.prize_cost) {
+                    de los premios, en total: <strong>{{ prizeText(sends.prize_cost) }}</strong>.
+                    @if (loyalty().kind === 'early_reward') {
+                      La tarjeta de cada persona vuelve a 0 sellos; no se puede deshacer.
+                    }
+                  } @else {
+                    de <strong>{{ usd(sends.estimated_cost) }}</strong> en total.
+                  }
                   @if (sends.recipients_unknown_consent) {
                     Sin permiso registrado: <strong>{{ sends.recipients_unknown_consent }}</strong>, también la reciben.
                   }
@@ -603,6 +619,7 @@ export class CampaignWizardModalComponent {
   );
   private readonly toast = inject(ToastService);
   private readonly gate = inject(AccessGateService);
+  private readonly money = inject(CurrencyFormatService);
 
   readonly isOpen = model(false);
   /** Without a segment the wizard creates a prepared campaign (QUI-1133). */
@@ -646,6 +663,8 @@ export class CampaignWizardModalComponent {
   protected readonly campaignTokens = CAMPAIGN_TOKENS;
   protected readonly smsMax = SMS_MAX;
   protected readonly usd = formatUsd;
+  protected readonly prizeText = (prize: CampaignPrizeCost) =>
+    prizeCostText(prize, (amount) => this.money.format(amount));
 
   protected readonly dateTime = formatDateTime;
   protected readonly prepared = computed(() => {
@@ -1019,7 +1038,10 @@ export class CampaignWizardModalComponent {
     this.busy.set(true);
     this.error.set(null);
     try {
-      const estimate = await firstValueFrom(this.api.estimateCampaign(this.content()));
+      const date = this.channel() === 'loyalty_card' ? this.sendAt() : null;
+      const estimate = await firstValueFrom(
+        this.api.estimateCampaign({ ...this.content(), ...(date && { scheduled_at: date }) }),
+      );
       this.estimate.set(estimate);
       // Reviewed again: the draft is saved with what is on screen now.
       this.lastCreated = null;
@@ -1076,12 +1098,13 @@ export class CampaignWizardModalComponent {
     const sends = this.scheduledEstimate();
     if (!this.updateScheduled()) return this.persistPrepared();
     if (!sends || !this.confirmed()) return;
-    await this.persistPrepared(sends.estimated_cost);
+    await this.persistPrepared(sends);
   }
 
-  /** `scheduledCost`: also updates the scheduled sends, at that confirmed cost. */
-  private async persistPrepared(scheduledCost?: number): Promise<void> {
+  /** `sends`: also updates the scheduled sends, at that confirmed cost. */
+  private async persistPrepared(sends?: ScheduledSendsEstimate): Promise<void> {
     if (this.busy()) return;
+    const prizes = sends && confirmedPrizes(sends);
     this.busy.set(true);
     this.error.set(null);
     let costMoved = false;
@@ -1092,9 +1115,11 @@ export class CampaignWizardModalComponent {
         id
           ? this.api.updateCampaign(id, {
               ...body,
-              ...(scheduledCost === undefined
-                ? {}
-                : { update_scheduled: true, confirm_scheduled_cost: scheduledCost }),
+              ...(sends && {
+                update_scheduled: true,
+                confirm_scheduled_cost: sends.estimated_cost,
+                ...(prizes && { confirm_scheduled_prizes: prizes }),
+              }),
             })
           : this.api.createCampaign(body),
       );
@@ -1150,8 +1175,10 @@ export class CampaignWizardModalComponent {
   }
 
   async confirmAndSend(): Promise<void> {
-    const confirmedCost = this.estimate()?.estimated_cost;
-    if (!this.confirmed() || confirmedCost === undefined || this.busy()) return;
+    const est = this.estimate();
+    if (!this.confirmed() || !est || this.busy()) return;
+    const confirmedCost = est.estimated_cost;
+    const prizes = confirmedPrizes(est);
     this.busy.set(true);
     this.error.set(null);
     try {
@@ -1159,7 +1186,11 @@ export class CampaignWizardModalComponent {
       if (!campaign) return;
       // Creating re-estimated: if the cost moved, ask again before sending.
       if (this.draftCostChanged(confirmedCost)) return;
-      const sent = await firstValueFrom(this.api.sendCampaign(campaign.id, confirmedCost));
+      const sent = await firstValueFrom(
+        prizes
+          ? this.api.sendCampaign(campaign.id, confirmedCost, prizes)
+          : this.api.sendCampaign(campaign.id, confirmedCost),
+      );
       this.toast.success(sentText(sent, 'Campaña programada'));
       this.created.emit(sent);
       this.isOpen.set(false);

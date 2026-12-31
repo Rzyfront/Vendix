@@ -1,4 +1,5 @@
-import { campaignMessageFailureText, cardNoticeNote, isUnconfirmedFailure } from './campaign-failure-text';
+import { prizesGrew } from './campaign-cost';
+import { campaignFailureText, campaignMessageFailureText, cardNoticeNote, isUnconfirmedFailure } from './campaign-failure-text';
 import { isRetryableFailure } from './campaign-retry';
 import { campaignRecipientsSql } from './campaign-recipients.sql';
 import {
@@ -135,5 +136,19 @@ describe('canales de campaña · regresión de WhatsApp, SMS y correo', () => {
     expect(note('sent', 'notice_algo_nuevo')).toContain('No había cómo avisarle.');
     expect(note('sent', null)).toBeNull();
     expect(note('delivered', 'notice_muted')).toBeNull();
+  });
+
+  it('los premios confirmados admiten hasta 10 % más; sin costo se comparan las personas', () => {
+    const grew = (was: [number, number | null], now: [number, number | null]) =>
+      prizesGrew({ recipients: was[0], prize_cost: was[1] }, { recipients: now[0], prize_cost: now[1] });
+    expect(grew([50, 250_000], [55, 275_000])).toBe(false);
+    expect(grew([50, 250_000], [40, 200_000])).toBe(false);
+    expect(grew([50, 250_000], [400, 2_000_000])).toBe(true);
+    expect(grew([50, 250_000], [50, 300_000])).toBe(true);
+    expect(grew([50, 250_000], [56, 250_000])).toBe(true);
+    expect(grew([50, null], [50, 250_000])).toBe(false);
+    expect(grew([50, null], [400, null])).toBe(true);
+    expect(grew([50, 250_000], [400, null])).toBe(true);
+    expect(campaignFailureText({ reason: 'crm_campaign_prize_drift' })).toContain('No se entregó nada');
   });
 });

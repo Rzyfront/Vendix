@@ -44,7 +44,8 @@ describeDestructiveE2E('Campañas por la tarjeta contra Postgres real (QUI-1492)
   const prisma = new GlobalPrismaService();
   const store_prisma = new StorePrismaService();
   const raw = prisma.withoutScope();
-  const audit = { log: jest.fn().mockResolvedValue(undefined) } as never;
+  const audit_log = jest.fn().mockResolvedValue(undefined);
+  const audit = { log: audit_log } as never;
   const config = { get: (key: string) => (key === 'SNS_SMS_PRICE_TABLE' ? '{"57":0.0075}' : undefined) } as never;
   const settings = new LoyaltySettingsService(prisma, audit);
   const ledger = new LoyaltyLedgerService(prisma, settings, { report: jest.fn() } as never, { announce: jest.fn() } as never);
@@ -66,7 +67,7 @@ describeDestructiveE2E('Campañas por la tarjeta contra Postgres real (QUI-1492)
   const campaigns = new CrmCampaignsService(
     store_prisma, new CrmSegmentQueryService(store_prisma, none), messaging,
     { snapshot: () => ({ remaining: null }) } as never, config, audit, events as never,
-    new MessagingPricesService(prisma, config), none, none, redis, registry,
+    new MessagingPricesService(prisma, config), { upsert: async () => ({}) } as never, none, redis, registry,
   );
   const history = new CrmCampaignHistoryService(store_prisma, campaigns, config, audit, events as never);
   let queue: number[] = [];
@@ -89,8 +90,10 @@ describeDestructiveE2E('Campañas por la tarjeta contra Postgres real (QUI-1492)
     await db.connect();
     await db.query(migration('20270626090000_loyalty_core'));
     // Dos veces: se puede repetir.
-    await db.query(migration('20270706100000_crm_channel_loyalty_card'));
-    await db.query(migration('20270706100000_crm_channel_loyalty_card'));
+    for (const name of ['20270706100000_crm_channel_loyalty_card', '20270706120000_crm_campaign_confirmed_prizes']) {
+      await db.query(migration(name));
+      await db.query(migration(name));
+    }
     await db.end();
     const tag = `campanas-${run}`;
     organization_id = (
@@ -199,10 +202,14 @@ describeDestructiveE2E('Campañas por la tarjeta contra Postgres real (QUI-1492)
   const content = (segment_id: number, loyalty_benefit: object, body = 'Te regalamos algo') => ({
     segment_ids: [segment_id], channel: 'loyalty_card' as const, body, loyalty_benefit: loyalty_benefit as never,
   });
+  /** Lo que la persona confirma: a cuántos y cuánto cuestan los premios. */
+  const prizes = (recipients: number, prize_cost: number | null) => ({ recipients, prize_cost });
   /** Los pasos del asistente: guarda, confirma el costo y la fila crea los mensajes. */
   const launch = async (w: World, segment_id: number, benefit: object) => {
     const { id, estimate } = await inStore(w, () => campaigns.create({ name: `C${++next}`, ...content(segment_id, benefit) }));
-    await inStore(w, () => campaigns.send(id, estimate!.estimated_cost));
+    await inStore(w, () =>
+      campaigns.send(id, estimate!.estimated_cost, null, prizes(estimate!.recipients, estimate!.prize_cost!.amount)),
+    );
     await dispatcher.dispatch(id, new Date());
     return { id, estimate: estimate! };
   };
@@ -330,6 +337,167 @@ describeDestructiveE2E('Campañas por la tarjeta contra Postgres real (QUI-1492)
     await expect(launch(w, everyone, { kind: 'early_reward' })).rejects.toMatchObject({ errorCode: 'CRM_CAMPAIGN_005' });
   });
 
+  it('en un programa que termina al completar, el premio adelantado es el único: ni otra campaña ni llenar la tarjeta dan más', async () => {
+    const w = await world({ on_complete: 'stop', stamps_required: 2 });
+    const ana = await holder(w, 'Ana', 1);
+    const everyone = await segment(w);
+    await launch(w, everyone, { kind: 'early_reward' });
+    await deliverQueue();
+    const once = { stamps: 0, cycle_no: 2, rewards: [['campaign', 'available']] };
+    expect(await cardOf(ana)).toEqual(once);
+
+    expect(await inStore(w, () => campaigns.estimate(content(everyone, { kind: 'early_reward' })))).toMatchObject({
+      segment_total: 1, recipients: 0,
+    });
+    for (let i = 0; i < 3; i += 1) expect(await buy(w, ana)).toBe(0);
+    expect(await cardOf(ana)).toEqual(once);
+  });
+
+  it('si desde que se confirmó crecen las personas o el costo de los premios, no sale y dice por qué', async () => {
+    const w = await world();
+    const ana = await holder(w, 'Ana', 1);
+    const everyone = await segment(w);
+    const scheduled = async () => {
+      const { id } = await inStore(w, () =>
+        campaigns.create({
+          name: `C${++next}`, ...content(everyone, { kind: 'early_reward' }), scheduled_at: from(DAY).toISOString(),
+        }),
+      );
+      return id;
+    };
+    /** Llega su hora: la fila la toma como cualquier programada. */
+    const due = async (id: number) => {
+      await raw.crm_campaigns.update({ where: { id }, data: { status: 'sending', started_at: new Date() } });
+      await dispatcher.dispatch(id, new Date());
+    };
+    const changed = { errorCode: 'CRM_CAMPAIGN_003' };
+
+    const id = await scheduled();
+    // Sin decir qué premios se confirman, o con menos de los que son, no se programa.
+    await expect(inStore(w, () => campaigns.send(id, 0))).rejects.toMatchObject(changed);
+    await expect(inStore(w, () => campaigns.send(id, 0, null, prizes(1, 4_000)))).rejects.toMatchObject(changed);
+    await inStore(w, () => campaigns.send(id, 0, null, prizes(1, 5_000)));
+    const saved = await raw.crm_campaigns.findUniqueOrThrow({ where: { id } });
+    expect([saved.status, saved.confirmed_recipients, Number(saved.confirmed_prize_cost)]).toEqual(['scheduled', 1, 5_000]);
+
+    const beto = await holder(w, 'Beto', 1);
+    await expect(
+      inStore(w, () =>
+        campaigns.reschedule(id, {
+          scheduled_at: from(2 * DAY).toISOString(), confirm_estimated_cost: 0, confirm_prizes: prizes(1, 5_000),
+        }),
+      ),
+    ).rejects.toMatchObject(changed);
+    await due(id);
+    expect(queue).toEqual([]);
+    expect(await messagesOf(id)).toEqual([]);
+    expect(await raw.crm_campaigns.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: 'failed' });
+    expect(audit_log).toHaveBeenCalledWith(
+      expect.objectContaining({ resourceId: id, metadata: expect.objectContaining({ reason: 'crm_campaign_prize_drift' }) }),
+    );
+    for (const card of [ana, beto]) expect((await cardOf(card)).rewards).toEqual([]);
+
+    // Enviar otra vez el mismo mensaje también pide confirmar a las dos personas.
+    const again = { segment_ids: [everyone], confirm_estimated_cost: 0 };
+    await expect(
+      inStore(w, () => campaigns.launch(id, { ...again, confirm_prizes: prizes(1, 5_000) })),
+    ).rejects.toMatchObject(changed);
+
+    // Las mismas personas, pero el premio cuesta el doble.
+    const dearer = await scheduled();
+    await inStore(w, () => campaigns.send(dearer, 0, null, prizes(2, 10_000)));
+    await prisma.loyalty_program_versions.update({ where: { id: w.version_id }, data: { reward_value: 10_000 } });
+    await due(dearer);
+    expect(queue).toEqual([]);
+
+    // Confirmado lo de ahora, sale.
+    const sent = await inStore(w, () => campaigns.launch(id, { ...again, confirm_prizes: prizes(2, 20_000) }));
+    await dispatcher.dispatch(sent.id, new Date());
+    await deliverQueue();
+    expect(await received(sent.id)).toBe(2);
+  });
+
+  it('cambiar los envíos programados a premio adelantado pide confirmar sus premios', async () => {
+    const w = await world();
+    await holder(w, 'Ana', 1);
+    const everyone = await segment(w);
+    const base = await inStore(w, () => campaigns.createPrepared({ name: 'Base', prepared: true, ...content(everyone, DOUBLE()) }));
+    const { id } = await inStore(w, () =>
+      campaigns.launch(base.id, {
+        segment_ids: [everyone], scheduled_at: from(DAY).toISOString(), confirm_estimated_cost: 0,
+        confirm_prizes: prizes(1, 625),
+      }),
+    );
+    const early = content(everyone, { kind: 'early_reward' });
+    expect(await inStore(w, () => campaigns.estimateScheduled(base.id, early))).toMatchObject({
+      recipients: 1, prize_cost: { amount: 5_000 }, sends: [{ id, prize_cost: { amount: 5_000 } }],
+    });
+    const change = (confirm_scheduled_prizes?: object) =>
+      inStore(w, () =>
+        campaigns.update(base.id, {
+          name: 'Base', ...early, update_scheduled: true, confirm_scheduled_cost: 0,
+          confirm_scheduled_prizes: confirm_scheduled_prizes as never,
+        }),
+      );
+    await expect(change()).rejects.toMatchObject({ errorCode: 'CRM_CAMPAIGN_003' });
+    await change(prizes(1, 5_000));
+    const saved = await raw.crm_campaigns.findUniqueOrThrow({ where: { id } });
+    expect([saved.confirmed_recipients, Number(saved.confirmed_prize_cost)]).toEqual([1, 5_000]);
+  });
+
+  it('un borrador enviado más tarde empieza el doble sello al salir, no cuando se guardó', async () => {
+    const w = await world();
+    const ana = await holder(w, 'Ana', 1);
+    const everyone = await segment(w);
+    const { id } = await inStore(w, () => campaigns.create({ name: 'Borrador', ...content(everyone, DOUBLE()) }));
+    const saved_at = from(-3 * HOUR);
+    await prisma.loyalty_benefits.update({ where: { campaign_id: id }, data: { starts_at: saved_at } });
+    const before = from(-HOUR);
+    expect(await buy(w, ana, before)).toBe(1);
+
+    const asked = Date.now();
+    await inStore(w, () => campaigns.send(id, 0, null, prizes(1, 625)));
+    await dispatcher.dispatch(id, new Date());
+    await deliverQueue();
+    const { starts_at } = await prisma.loyalty_benefits.findUniqueOrThrow({ where: { campaign_id: id } });
+    expect(starts_at.getTime()).toBeGreaterThanOrEqual(asked);
+
+    // Volver a medir la compra de antes no la convierte en doble.
+    const order = await prisma.orders.findFirstOrThrow({ where: { customer_id: ana.customer_id } });
+    await ledger.evaluate({ type: 'order', id: order.id });
+    expect((await cardOf(ana)).stamps).toBe(2);
+    expect(await buy(w, ana)).toBe(2);
+    expect((await cardOf(ana)).stamps).toBe(4);
+  });
+
+  it('el resumen usa la fecha que se está escogiendo', async () => {
+    const w = await world();
+    await holder(w, 'Ana', 1);
+    const everyone = await segment(w);
+    const ends_at = from(2 * DAY);
+    const benefit = { kind: 'double_stamp' as const, ends_at: ends_at.toISOString() };
+    const after = { scheduled_at: from(4.5 * DAY).toISOString() };
+    const moved = new Date(ends_at.getTime() + 3 * DAY);
+
+    const base = await inStore(w, () => campaigns.createPrepared({ name: 'Base', prepared: true, ...content(everyone, benefit) }));
+    const audience = { segment_ids: [everyone] };
+    expect((await inStore(w, () => campaigns.estimateLaunch(base.id, audience))).benefit_ends_at).toEqual(ends_at);
+    expect((await inStore(w, () => campaigns.estimateLaunch(base.id, { ...audience, ...after }))).benefit_ends_at).toEqual(moved);
+
+    const { id } = await inStore(w, () =>
+      campaigns.create({ name: 'Programada', ...content(everyone, benefit), scheduled_at: from(DAY).toISOString() }),
+    );
+    expect((await inStore(w, () => campaigns.estimateSaved(id))).benefit_ends_at).toEqual(ends_at);
+    expect((await inStore(w, () => campaigns.estimateSaved(id, after.scheduled_at))).benefit_ends_at).toEqual(moved);
+
+    // Programada para dentro de 8 días y por 1 día: dura 1 día, no 9.
+    const far = content(everyone, { kind: 'double_stamp', ends_at: from(9 * DAY).toISOString() });
+    await expect(inStore(w, () => campaigns.estimate(far))).rejects.toMatchObject({ errorCode: 'CRM_CAMPAIGN_004' });
+    expect(
+      await inStore(w, () => campaigns.estimate({ ...far, scheduled_at: from(8 * DAY).toISOString() })),
+    ).toMatchObject({ recipients: 1 });
+  });
+
   it('cambiar la fecha o duplicar: el doble sello empieza cuando sale, y conserva su fin mientras no haya pasado', async () => {
     const w = await world();
     const ana = await holder(w, 'Ana', 1);
@@ -339,11 +507,11 @@ describeDestructiveE2E('Campañas por la tarjeta contra Postgres real (QUI-1492)
     const { id } = await inStore(w, () =>
       campaigns.create({ name: 'Viernes', ...content(everyone, benefit), scheduled_at: from(3 * DAY).toISOString() }),
     );
-    await inStore(w, () => campaigns.send(id, 0));
+    await inStore(w, () => campaigns.send(id, 0, null, prizes(1, 625)));
     const windowOf = (campaign_id: number) =>
       prisma.loyalty_benefits.findUniqueOrThrow({ where: { campaign_id }, select: { starts_at: true, ends_at: true } });
     const move = async (to: Date) => {
-      await inStore(w, () => campaigns.reschedule(id, { scheduled_at: to.toISOString(), confirm_estimated_cost: 0 }));
+      await inStore(w, () => campaigns.reschedule(id, { scheduled_at: to.toISOString(), confirm_estimated_cost: 0, confirm_prizes: prizes(1, 625) }));
       return windowOf(id);
     };
 
@@ -367,7 +535,7 @@ describeDestructiveE2E('Campañas por la tarjeta contra Postgres real (QUI-1492)
     expect(await buy(w, ana, new Date(sooner.getTime() + HOUR))).toBe(2);
 
     const copy = await inStore(w, () => campaigns.duplicate(id));
-    const sent = await inStore(w, () => campaigns.launch(copy.id, { segment_ids: [everyone], confirm_estimated_cost: 0 }));
+    const sent = await inStore(w, () => campaigns.launch(copy.id, { segment_ids: [everyone], confirm_estimated_cost: 0, confirm_prizes: prizes(1, 625) }));
     const { starts_at, ends_at: copy_end } = await windowOf(sent.id);
     expect(starts_at.getTime()).toBeLessThanOrEqual(Date.now());
     expect(copy_end).toEqual(next_end);

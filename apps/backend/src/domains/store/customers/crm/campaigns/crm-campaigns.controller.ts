@@ -31,6 +31,8 @@ import {
   CrmCampaignSendWindowQueryDto,
   CrmCampaignTestEmailDto,
   CrmCampaignsQueryDto,
+  EstimateCrmCampaignDto,
+  EstimateSavedCrmCampaignDto,
   LaunchCrmCampaignDto,
   RescheduleCrmCampaignDto,
   SendCrmCampaignDto,
@@ -54,7 +56,7 @@ export class CrmCampaignsController {
   ) {}
 
   @Post('estimate')
-  async estimate(@Body() dto: CrmCampaignContentDto) {
+  async estimate(@Body() dto: EstimateCrmCampaignDto) {
     return this.response.success(await this.service.estimate(dto));
   }
 
@@ -190,8 +192,11 @@ export class CrmCampaignsController {
   }
 
   @Post(':id/estimate')
-  async estimateSaved(@Param('id', ParseIntPipe) id: number) {
-    return this.response.success(await this.service.estimateSaved(id));
+  async estimateSaved(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto?: EstimateSavedCrmCampaignDto,
+  ) {
+    return this.response.success(await this.service.estimateSaved(id, dto?.scheduled_at));
   }
 
   @Post(':id/send')
@@ -199,7 +204,7 @@ export class CrmCampaignsController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: SendCrmCampaignDto,
   ) {
-    await this.service.send(id, dto.confirm_estimated_cost);
+    await this.service.send(id, dto.confirm_estimated_cost, null, dto.confirm_prizes);
     return this.response.success(
       // As the detail reads it: with who sent it and its cost.
       await this.history.get(id),

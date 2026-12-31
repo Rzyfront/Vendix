@@ -11,6 +11,7 @@ import {
   CampaignRecipientStatus,
   CampaignSender,
   CampaignStatus,
+  ConfirmedPrizes,
   CrmCampaign,
   OpportunityStatus,
   SegmentGroup,
@@ -516,6 +517,15 @@ export const CAMPAIGN_PLACEHOLDERS = ['{first_name}', '{last_name}', '{store_nam
 
 export function customerName(c: { first_name: string | null; last_name: string | null }): string {
   return `${c.first_name ?? ''} ${c.last_name ?? ''}`.trim() || 'Sin nombre';
+}
+
+/** What the person confirms of the rewards of a loyalty card campaign; nothing in the other channels. */
+export function confirmedPrizes(
+  est: Pick<CampaignEstimate, 'recipients' | 'prize_cost'>,
+): ConfirmedPrizes | undefined {
+  return est.prize_cost
+    ? { recipients: est.recipients, prize_cost: est.prize_cost.amount }
+    : undefined;
 }
 
 /** Why a campaign with this estimate cannot go out, or null. */

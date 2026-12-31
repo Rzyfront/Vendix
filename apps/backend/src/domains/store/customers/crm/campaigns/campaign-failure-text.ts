@@ -15,6 +15,8 @@ const CAMPAIGN_FAILURES: Record<string, string> = {
     'Cuando iba a salir, los segmentos superaban el máximo de destinatarios por envío.',
   crm_campaign_cost_drift:
     'Cuando iba a salir costaba bastante más de lo que confirmaste, porque los segmentos crecieron. No se envió nada.',
+  crm_campaign_prize_drift:
+    'Cuando iba a salir, los premios les llegaban a más personas o costaban más de lo que confirmaste. No se entregó nada: revisa los clientes y el costo, y envíala de nuevo.',
   crm_campaign_unsubscribe_unavailable:
     'No se pudo crear el enlace para darse de baja. No se envió nada; avisa a soporte.',
   crm_campaign_template_unavailable:
