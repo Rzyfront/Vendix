@@ -85,3 +85,7 @@ Gate: toca inventario y cobro, así que la revisión debe dar ≥90 sin BLOCKER 
 - **D5, estado de la orden:** antes la pantalla marcaba la orden enviada aunque la remisión quedara en borrador. Ahora sigue como estaba y pasa a enviada al confirmar, si ya no queda nada por despachar.
 - **D6, unir:** pide confirmación: «Juan P» se une a «Juan». Queda «Juan».
 - **Verificación de D5:** un revisor independiente encontró que la vista previa de «Asignar a ruta» en lote rechazaba platos que la remisión sí entrega. Corregido: ambas usan la misma regla. También se recalcula lo despachado antes de marcar la orden enviada, y la reposición anexa no imprime tiquete.
+- **Revisión 2, despacho parcial:** mientras queden unidades por remitir, la orden sigue en preparación y admite otra remisión. Un borrador no cuenta como salida. Si lo que faltaba se cancela o se entrega a mano, la orden se pone al día. La que ya estaba enviada sigue su curso.
+- **Revisión 2, tiquete:** «Enviar a despacho» y «Enviar» sin remisión imprimen con «Al despachar» y «Ambos». Salir de la pantalla no corta la impresión. Una remisión no usa el respaldo local, porque diría las cantidades de toda la orden: si falla, se ofrece «Reimprimir».
+- **Revisión 2, permisos:** el detalle y el POS solo ofrecen los métodos que la persona puede usar, también el predeterminado.
+- **Revisión 2, lote de mensajero:** una orden frenada por la cocina se aparta con su motivo y las demás salen en la ruta.
