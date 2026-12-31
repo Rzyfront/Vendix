@@ -164,6 +164,20 @@ export class ChatStreamReplay<T extends Frame> {
     if (scope.conversation_id === conversationId) session.abort.abort();
   }
 
+  /**
+   * QUI-1541 · The listener interrupted the voice: nothing else is generated
+   * nor charged. The turn itself goes on. Also valid once the turn ended,
+   * because its last audio may still be playing.
+   */
+  silence(streamId: string, conversationId: number): boolean {
+    const session = this.sessions.get(streamId);
+    if (!session) return false;
+    const scope = JSON.parse(session.scope) as ChatReplayScope;
+    if (scope.conversation_id !== conversationId) return false;
+    session.speech.abort();
+    return true;
+  }
+
   async *open(
     streamId: string,
     scope: ChatReplayScope,
@@ -302,10 +316,10 @@ export class ChatStreamReplay<T extends Frame> {
       this.trim(active);
       disconnected?.removeEventListener('abort', leave);
       if (active.readers.size === 0 && !active.finished) {
-        active.speechTimer = setTimeout(
-          () => active.speech.abort(),
-          SPEECH_GRACE_MS,
-        );
+        active.speechTimer = setTimeout(() => {
+          // The browser closes on `done` and keeps playing what it received.
+          if (!active.finished) active.speech.abort();
+        }, SPEECH_GRACE_MS);
         active.speechTimer.unref?.();
       }
     }

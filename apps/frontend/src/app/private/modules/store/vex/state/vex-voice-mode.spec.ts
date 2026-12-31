@@ -220,7 +220,7 @@ describe('VexChatStore voice mode, mic input and on-demand listen', () => {
       'Dame el detalle de hoy',
       { attachmentIds: undefined, speak: true },
     );
-    expect(voice.startTurn).toHaveBeenCalledWith('stream-1');
+    expect(voice.startTurn).toHaveBeenCalledWith('stream-1', 10);
   });
 
   it('delivers all streamed audio segments before finishing the turn and caches them for «Escuchar»', async () => {

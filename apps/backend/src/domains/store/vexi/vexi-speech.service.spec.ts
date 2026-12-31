@@ -154,6 +154,45 @@ describe('VexiSpeechSegmenter', () => {
     expect(segments.some((s) => /^\d{3}\b/.test(s))).toBe(false);
   });
 
+  describe('QUI-1541 · never cuts inside a word, a figure or a name', () => {
+    /** Every way the stream may deliver the text: whole, and in pieces. */
+    const cuts = (text: string): string[][] =>
+      [text.length, 1, 2, 3, 5, 7].map((size) => {
+        const segmenter = new VexiSpeechSegmenter();
+        const out: string[] = [];
+        for (let i = 0; i < text.length; i += size)
+          out.push(...segmenter.push(text.slice(i, i + size)));
+        return [...out, ...segmenter.flush()];
+      });
+
+    it.each([
+      ['1.500.000', 'Hoy vendiste en total $ 1.500.000 en la tienda principal'],
+      ['$ 1.500.000', 'Llevas ventas del día por casi $ 1.500.000 en caja'],
+      ['1,5 millones', 'Las ventas de este mes llegaron a 1,5 millones de pesos'],
+      ['treinta y cinco', 'En la bodega principal quedan treinta y cinco cajas'],
+      ['10 por ciento', 'El descuento que aplicaste fue de 10 por ciento sobre todo'],
+      ['Ana María Restrepo', 'La clienta que más compró es Ana María Restrepo este mes'],
+      ['María de la Cruz', 'La factura pendiente quedó para María de la Cruz hoy'],
+      ['Cra. 45', 'El pedido se entrega mañana en la Cra. 45 con la calle diez'],
+      [
+        'www.vendix.online/pedidos/seguimiento/1234567890',
+        'Mira www.vendix.online/pedidos/seguimiento/1234567890 ahora',
+      ],
+    ])('keeps «%s» together', (unit, text) => {
+      for (const segments of cuts(text)) {
+        expect(segments.filter((segment) => segment.includes(unit))).toHaveLength(1);
+        expect(segments.join(' ')).toBe(text);
+      }
+    });
+
+    it('prefers the pause before a connector', () => {
+      const [first] = new VexiSpeechSegmenter().push(
+        'Vendiste mucho café esta semana porque hubo feria en el centro',
+      );
+      expect(first).toBe('Vendiste mucho café esta semana');
+    });
+  });
+
   it('consumes punctuation-only text instead of speaking it', () => {
     const segmenter = new VexiSpeechSegmenter();
     segmenter.push('— — —');
@@ -869,19 +908,19 @@ describe('VexiSpeechService', () => {
 
     const FOUR = 'Uno, primera. Dos, segunda. Tres, tercera. Cuatro, cuarta. ';
 
-    it('reads the concurrency from configuration and defaults to 1', async () => {
+    it('reads the concurrency from configuration and defaults to 3', async () => {
       prisma.ai_engine_applications.findUnique.mockResolvedValueOnce(null);
-      await expect(service.resolveSynthesisConcurrency()).resolves.toBe(1);
+      await expect(service.resolveSynthesisConcurrency()).resolves.toBe(3);
 
       prisma.ai_engine_applications.findUnique.mockResolvedValueOnce({
-        metadata: { speech: { max_concurrency: 3 } },
+        metadata: { speech: { max_concurrency: 1 } },
       });
-      await expect(service.resolveSynthesisConcurrency()).resolves.toBe(3);
+      await expect(service.resolveSynthesisConcurrency()).resolves.toBe(1);
 
       prisma.ai_engine_applications.findUnique.mockResolvedValueOnce({
         metadata: { speech: { max_concurrency: 'muchas' } },
       });
-      await expect(service.resolveSynthesisConcurrency()).resolves.toBe(1);
+      await expect(service.resolveSynthesisConcurrency()).resolves.toBe(3);
 
       prisma.ai_engine_applications.findUnique.mockResolvedValueOnce({
         metadata: { speech: { max_concurrency: 50 } },
@@ -891,10 +930,10 @@ describe('VexiSpeechService', () => {
       prisma.ai_engine_applications.findUnique.mockRejectedValueOnce(
         new Error('db down'),
       );
-      await expect(service.resolveSynthesisConcurrency()).resolves.toBe(1);
+      await expect(service.resolveSynthesisConcurrency()).resolves.toBe(3);
     });
 
-    it('a whole turn synthesizes one segment at a time with the default', async () => {
+    it('a whole turn synthesizes three segments at a time with the default', async () => {
       prisma.ai_engine_applications.findUnique.mockResolvedValue(null);
       const provider = holdProvider();
 
@@ -904,7 +943,7 @@ describe('VexiSpeechService', () => {
       await settleWhileReleasing(turn, provider);
 
       expect(aiEngine.runSpeech.mock.calls.length).toBeGreaterThanOrEqual(4);
-      expect(provider.maxInFlight).toBe(1);
+      expect(provider.maxInFlight).toBe(3);
       expect(turn.isComplete()).toBe(true);
     });
 
@@ -920,6 +959,50 @@ describe('VexiSpeechService', () => {
       await settleWhileReleasing(turn, provider);
 
       expect(provider.maxInFlight).toBe(2);
+    });
+
+    it('a provider that limits requests gets fewer at once, and the answer is whole', async () => {
+      prisma.ai_engine_applications.findUnique.mockResolvedValue(null);
+      let inFlight = 0;
+      const refusedAt: number[] = [];
+      aiEngine.runSpeech.mockImplementation(
+        async (_key: string, vars: { text: string }) => {
+          inFlight++;
+          const crowd = inFlight;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          inFlight--;
+          if (crowd > 1) {
+            refusedAt.push(crowd);
+            return { success: false, error: 'busy', statusCode: 429 };
+          }
+          return {
+            success: true,
+            audioBase64: Buffer.from(vars.text).toString('base64'),
+            contentType: 'audio/wav',
+          };
+        },
+      );
+
+      const turn = await service.openTurn(Date.now());
+      turn.push(FOUR.repeat(3));
+      turn.flush();
+      const frames = [];
+      for await (const frame of turn.settleOrdered()) frames.push(frame);
+
+      expect(turn.isComplete()).toBe(true);
+      expect(frames.map((f) => f.index)).toEqual(frames.map((_, i) => i));
+      // Only the opening burst was refused: afterwards it went one by one.
+      expect(refusedAt.length).toBeLessThanOrEqual(4);
+    });
+
+    it('stops retrying once nobody is listening', async () => {
+      aiEngine.runSpeech.mockResolvedValue({
+        success: false,
+        error: 'busy',
+        statusCode: 429,
+      });
+      await service.synthesize('Hola', params, 'COP', () => false);
+      expect(aiEngine.runSpeech).toHaveBeenCalledTimes(1);
     });
 
     it('two stores speaking at once are not serialized behind each other', async () => {
@@ -1022,11 +1105,11 @@ describe('VexiSpeechService', () => {
     });
 
     it('still reads every segment when the provider rate-limits some calls (429)', async () => {
-      let call = 0;
+      const seen = new Set<string>();
       aiEngine.runSpeech.mockImplementation(
         async (_key: string, vars: { text: string }) =>
-          // Every second call is refused once, as OpenRouter does under load.
-          ++call % 2 === 0
+          // Every second segment is refused once, as OpenRouter does under load.
+          !seen.has(vars.text) && seen.add(vars.text).size % 2 === 0
             ? { success: false, error: 'Provider returned error', statusCode: 429 }
             : {
                 success: true,

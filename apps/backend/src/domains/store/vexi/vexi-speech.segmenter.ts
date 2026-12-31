@@ -48,7 +48,53 @@ const ABBREVIATIONS = new Set([
   'aprox',
   'ref',
   'cta',
+  'cra',
+  'tel',
+  'apto',
+  'art',
 ]);
+
+/** Words a speaker pauses before: the best place for a cut without a comma. */
+const CONNECTOR =
+  /^(?:y|e|o|u|pero|que|porque|aunque|si|para|por(?!\s+ciento)|con|sin|como|cuando|donde|mientras|además|también|entonces|así|desde|hasta)\s/iu;
+
+const PARTICLES = '(?:(?:de|del|la|las|los|san)\\s+)';
+/** "María", "María de la": a name that may still go on. */
+const NAME_BEFORE = new RegExp(
+  `\\p{Lu}[\\p{L}\\p{N}'’&-]*(?:\\s+(?:de|del|la|las|los|san)){0,2}$`,
+  'u',
+);
+const NAME_AFTER = new RegExp(`^${PARTICLES}{0,2}\\p{Lu}`, 'u');
+/** A figure, or the symbol or code written before it. */
+const FIGURE_BEFORE = /(?:\p{N}|[$€#+-]|\b(?:COP|USD|EUR|MXN|PEN))$/u;
+
+/** Figures written in words: "treinta | y cinco", "dos | millones". */
+const TENS_BEFORE = /(?:treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa)$/iu;
+const FIGURE_AFTER = /^(?:mil|cien|ciento|mill[oó]n|millones)(?!\p{L})/iu;
+
+/**
+ * Would a pause at this space fall inside a figure ("$ 1.500", "2 millones"),
+ * a name ("Ana María", "María de la Cruz") or an abbreviation ("Cra. 45")?
+ */
+function splitsUnit(before: string, after: string): boolean {
+  if (FIGURE_BEFORE.test(before) && !CONNECTOR.test(after)) return true;
+  if (FIGURE_AFTER.test(after)) return true;
+  if (TENS_BEFORE.test(before) && /^y\s/i.test(after)) return true;
+  if (before.endsWith('.')) {
+    const word = TRAILING_WORD.exec(before.slice(0, -1))?.[1];
+    if (word && isAbbreviation(word)) return true;
+  }
+  return NAME_BEFORE.test(before) && NAME_AFTER.test(after);
+}
+
+/**
+ * The text ends in a period the stream may still turn into "1.500" or
+ * "vendix.com": what comes next decides, so the cut waits for it.
+ */
+function mayContinue(text: string): boolean {
+  const token = /\S+$/.exec(text)?.[0] ?? '';
+  return /\d\.$/.test(token) || /^www\./i.test(token) || /[@/.].*\.$/.test(token.replace(/\.+$/, '.'));
+}
 
 /** Index just past the first real sentence terminator, or null if none closed. */
 export function firstSentenceEnd(text: string): number | null {
@@ -78,14 +124,25 @@ function isAbbreviation(word: string): boolean {
   return ABBREVIATIONS.has(word.toLowerCase());
 }
 
-/** Index just past the last clause boundary within `text`, or null. */
-export function lastClauseEnd(text: string): number | null {
+/**
+ * Index just past the last clause boundary within the first `limit` characters
+ * of `text`, or null. The whole text is looked at, so a comma that ends the
+ * window but not the figure ("1,|5") is never a boundary; with `open`, neither
+ * is one that ends a text still being written.
+ */
+export function lastClauseEnd(
+  text: string,
+  limit = text.length,
+  open = false,
+): number | null {
   CLAUSE_END.lastIndex = 0;
 
   let last: number | null = null;
   let match: RegExpExecArray | null;
   while ((match = CLAUSE_END.exec(text)) !== null) {
-    last = match.index + match[0].length;
+    const end = match.index + match[0].length;
+    if (end > limit || (open && end === text.length)) break;
+    last = end;
   }
 
   return last;
@@ -171,7 +228,11 @@ export class VexiSpeechSegmenter {
     // beats honouring the budget — the budget exists to bound latency, and a
     // complete sentence already bounds it.
     const sentence = firstSentenceEnd(buffer);
-    if (sentence !== null && sentence <= target * SENTENCE_TOLERANCE) {
+    if (
+      sentence !== null &&
+      sentence <= target * SENTENCE_TOLERANCE &&
+      (force || sentence < buffer.length || !mayContinue(buffer))
+    ) {
       return sentence;
     }
 
@@ -184,17 +245,49 @@ export class VexiSpeechSegmenter {
     // Over budget with no usable sentence: cut at the best boundary inside the
     // window. A runaway sentence lands here, which is the point — it must not
     // hold the audio hostage until it finally closes.
-    const window = buffer.slice(0, target);
     const floor = Math.floor(target * MIN_CUT_FRACTION);
 
-    const clause = lastClauseEnd(window);
+    const clause = lastClauseEnd(buffer, target, !force);
     if (clause !== null && clause > floor) return clause;
 
-    const space = window.lastIndexOf(' ');
-    if (space > floor) return space;
+    const space = this.pauseWithin(floor, target, force);
+    if (space !== null) return space;
 
-    // No boundary worth taking. A hard cut mid-word is the last resort and
-    // still better than silence.
-    return target;
+    // Nothing to cut on yet. A longer segment is better than a word, a figure
+    // or a name in two halves: take the first pause past the budget, or wait.
+    for (let at = target; at < buffer.length; at++) {
+      if (/[,;:]/.test(buffer[at - 1]) && /\s/.test(buffer[at])) return at;
+      if (this.canPauseAt(at, force)) return at;
+    }
+    return force ? buffer.length : null;
+  }
+
+  /** Last space of the window worth pausing at: a line end or a connector first. */
+  private pauseWithin(
+    floor: number,
+    target: number,
+    force: boolean,
+  ): number | null {
+    let last: number | null = null;
+    for (let at = target; at > floor; at--) {
+      if (!this.canPauseAt(at, force)) continue;
+      if (
+        this.buffer[at] === '\n' ||
+        CONNECTOR.test(this.buffer.slice(at + 1, at + 40))
+      )
+        return at;
+      last ??= at;
+    }
+    return last;
+  }
+
+  private canPauseAt(at: number, force: boolean): boolean {
+    if (this.buffer[at] === '\n') return true;
+    if (!/\s/.test(this.buffer[at] ?? '')) return false;
+    const after = this.buffer.slice(at + 1, at + 40);
+    // The next two words decide whether the figure or the name goes on ("10 |
+    // por ciento", "Ana | de la Cruz"): while they arrive, no cut here.
+    if (!force && !/^\S+\s+\S+\s/.test(after) && after.length < 39) return false;
+    return !splitsUnit(this.buffer.slice(Math.max(0, at - 60), at), after);
   }
 }

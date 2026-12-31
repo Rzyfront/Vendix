@@ -2535,6 +2535,11 @@ export class AIEngineService
        * more, nothing is charged.
        */
       deliver?: (response: AISpeechResponse) => Promise<void> | boolean;
+      /**
+       * QUI-1541 — audio generated ahead of the voice: charged when it starts
+       * to sound, never when it resolves to `false`. The caller does not wait.
+       */
+      heard?: Promise<boolean>;
       /** Server-made id: the retries of one job charge a single audio. */
       chargeId?: string;
     },
@@ -2597,20 +2602,30 @@ export class AIEngineService
           (await execution?.deliver?.(response)) !== false &&
           !execution?.platformAudio
         ) {
-          await this.consumeSubscriptionQuota(app.ai_feature_category, 1, {
-            appKey: app.key ?? appKey,
-            callId,
-            poolUse: {
-              use: 'voice',
-              amount: estimateSpeechSeconds(
-                response.audioBase64,
-                response.contentType ?? '',
-                spokenText,
-                speech.speed,
-              ),
-            },
-            poolDedupId: execution?.chargeId,
-          });
+          const charge = () =>
+            this.consumeSubscriptionQuota(app.ai_feature_category, 1, {
+              appKey: app.key ?? appKey,
+              callId,
+              poolUse: {
+                use: 'voice',
+                amount: estimateSpeechSeconds(
+                  response.audioBase64,
+                  response.contentType ?? '',
+                  spokenText,
+                  speech.speed,
+                ),
+              },
+              poolDedupId: execution?.chargeId,
+            });
+          if (!execution?.heard) await charge();
+          else
+            void execution.heard
+              .then((heard) => (heard ? charge() : undefined))
+              .catch((error: unknown) =>
+                this.logger.error(
+                  `Heard audio could not be charged (${appKey}): ${(error as Error)?.message}`,
+                ),
+              );
         }
       }
 

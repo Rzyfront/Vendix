@@ -41,14 +41,13 @@ export const MIN_CUT_FRACTION = 0.5;
 /**
  * Default number of segments of one turn synthesizing at the same time.
  *
- * One: segments are read in order anyway, so a second call in flight only
- * buys a head start while the first plays — and costs a burst of parallel
- * requests that rate-limited providers (OpenRouter returns 429) reject, plus
- * calls a barge-in throws away. The live value is read from
- * `vexi_voice_tts.metadata.speech.max_concurrency` (see
- * `resolveSynthesisConcurrency`), so raising it is a row edit, not a deploy.
+ * Three (QUI-1541): while one plays the next ones are already on their way, so
+ * a slow one does not leave a silence. A provider that limits requests lowers
+ * it for the rest of that answer (`VexiSpeechTurn.slowDown`). An operator still
+ * decides with `vexi_voice_tts.metadata.speech.max_concurrency` (see
+ * `resolveSynthesisConcurrency`): a row edit, not a deploy.
  */
-export const DEFAULT_SYNTHESIS_CONCURRENCY = 1;
+export const DEFAULT_SYNTHESIS_CONCURRENCY = 3;
 
 /** Upper bound an operator can set in `metadata.speech.max_concurrency`. */
 export const MAX_SYNTHESIS_CONCURRENCY = 8;

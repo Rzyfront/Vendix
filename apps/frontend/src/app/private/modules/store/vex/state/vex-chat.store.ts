@@ -2834,7 +2834,7 @@ export class VexChatStore {
                 turnId: stream_id,
                 messageId: full.id,
               });
-              this.voice.startTurn?.(stream_id);
+              this.voice.startTurn?.(stream_id, numeric);
               this._spoken_message_id.set(full.id);
             }
             this.subscribeStream(
@@ -3142,7 +3142,7 @@ export class VexChatStore {
             turnId: stream_id,
             messageId: message_id,
           });
-          this.voice.startTurn?.(stream_id);
+          this.voice.startTurn?.(stream_id, numeric);
           this._spoken_message_id.set(message_id);
         }
         this.subscribeStream(
@@ -3371,6 +3371,7 @@ export class VexChatStore {
             } else if (
               speakMode === 'auto' &&
               liveAudioSegments.length === 0 &&
+              !this.voice.wasSilenced?.(stream_id) &&
               finalText
             ) {
               const notice = autoFallbackNotice(voiceNoticeMessage);
