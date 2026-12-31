@@ -10,6 +10,7 @@ import { ORG_ADMIN_MENU_ITEMS } from '../../private/layouts/organization-admin/o
 import { STORE_ADMIN_MENU_ITEMS } from '../../private/layouts/store-admin/store-admin-menu-items';
 import {
   LANDING_MODULES,
+  LANDING_SUBMODULES,
   changePanelOrder,
   hideMenuItems,
   movePanelKey,
@@ -92,6 +93,13 @@ describe('resolvePanelOrder (QUI-1392)', () => {
     const saved = { modules: [], submodules: { help: mine } };
     expect(resolvePanelOrder(saved, null).submodules['help']).toEqual(mine);
     expect(resolvePanelOrder(null, saved).submodules['help']).toEqual(mine);
+
+    // La primera pantalla no cambia: quien solo tiene Ayuda sigue entrando a Soporte.
+    const landing = (user: unknown) =>
+      resolvePanelOrder(user, null, LANDING_MODULES, LANDING_SUBMODULES).submodules['help'];
+    expect(landing(null)[0]).toBe('help_support');
+    expect(landing(saved)).toEqual(mine);
+    expect([...landing(null)].sort()).toEqual([...mine].sort());
   });
 
   it('ignora lo que ya no existe, lo repetido y lo dañado', () => {
