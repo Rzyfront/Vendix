@@ -32,6 +32,19 @@ describe('permisos de Vendix Print', () => {
   it.each(PRINTS)('%s solo imprime', (role) => expect(granted(role)).toEqual([P.PRINT]));
   it.each(NEVER)('%s no recibe ninguno', (role) => expect(granted(role)).toEqual([]));
 
+  it('el detalle del formato deja leer la política a quien imprime (cocina, sin permisos de ajustes)', () => {
+    const detail = Reflect.getMetadata(
+      PERMISSIONS_KEY,
+      PrintFormatsController.prototype.getFormatDetail,
+    ) as string[];
+    expect(detail).toEqual(expect.arrayContaining([P.PRINT, P.READ]));
+    // El rol de cocina solo tiene permisos de cocina: su única llave al detalle es imprimir.
+    expect(fake.permissionNamesOf('kitchen')).toContain(P.PRINT);
+    expect(detail.filter((name) => fake.permissionNamesOf('kitchen').includes(name))).toEqual([
+      P.PRINT,
+    ]);
+  });
+
   it('ticket y factura piden lo mismo que abrirlos hoy, y cocina no lo tiene', () => {
     const render = Reflect.getMetadata(PERMISSIONS_KEY, PrintFormatsController.prototype.renderDocument);
     expect([...POS_DOCUMENT_PERMISSIONS]).toEqual(render);
