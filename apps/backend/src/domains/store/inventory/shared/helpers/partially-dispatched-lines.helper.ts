@@ -25,6 +25,8 @@ export interface PartlyOut {
  * `out` es lo que ya se descontó. `sent` suma además las entregadas que aún no
  * descuentan (su evento corre aparte). `voided_note_id` es la que se está anulando:
  * no cuenta, diga lo que diga su estado.
+ *
+ * `db`: transacción o cliente sin alcance; `refund_items` no está en el de tienda.
  */
 export async function partiallyDispatchedLines(
   db: any,
@@ -53,7 +55,8 @@ export async function partiallyDispatchedLines(
   if (notes.length === 0) return new Map();
 
   const exits: LineExit[] = await db.inventory_transactions.findMany({
-    where: { order_item_id: { in: p.line_ids }, quantity_change: { lt: 0 } },
+    // De toda la orden: una remisión que movió otra línea también repone esta.
+    where: { order_items: { order_id: p.order_id }, quantity_change: { lt: 0 } },
     select: {
       order_item_id: true,
       product_id: true,
@@ -68,10 +71,12 @@ export async function partiallyDispatchedLines(
     (note) =>
       note.status !== 'voided' && note.id !== p.note_id && note.id !== p.voided_note_id,
   );
-  // Solo repone al anularse la que se había entregado.
+  // Solo repone al anularse la que se entregó y movió algo (`reverseStockOnVoid`).
+  const moved_by = new Set(exits.map(noteOf));
   const undone = notes.filter(
     (note) =>
-      note.id === p.voided_note_id || (note.status === 'voided' && note.delivered_at != null),
+      moved_by.has(note.id) &&
+      (note.id === p.voided_note_id || (note.status === 'voided' && note.delivered_at != null)),
   );
   const refunded = await refundedAfterExit(db, sold);
   const partial = new Map<number, PartlyOut>();
@@ -162,8 +167,8 @@ async function refundedAfterExit(
  * remisión. La equivalencia sale de lo que movieron las remisiones de la misma
  * línea, así vale igual para empaques y combos. `null` si ninguna movió la línea.
  *
- * Anular una remisión repone todo lo que ella llevaba, aunque haya descontado
- * menos porque el resto ya había salido por aquí: esa diferencia se resta.
+ * Anular una remisión que movió algo repone todo lo que llevaba, aunque haya
+ * descontado menos porque el resto ya había salido por aquí: esa diferencia se resta.
  */
 function unitsOutWithoutNote(
   line_id: number,

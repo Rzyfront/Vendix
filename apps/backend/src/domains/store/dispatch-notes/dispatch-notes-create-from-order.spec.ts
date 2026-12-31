@@ -385,6 +385,7 @@ describe('DispatchNotesService — createFromOrder prorratea el impuesto de lín
       findFirst: jest.fn().mockResolvedValue(null),
       findMany: jest.fn().mockResolvedValue([]),
     };
+    prismaMock.withoutScope = () => prismaMock;
 
     await service.createFromOrder(ORDER_ID, { items: [] } as any);
 
@@ -393,6 +394,39 @@ describe('DispatchNotesService — createFromOrder prorratea el impuesto de lín
     );
     expect(txCreate).toHaveBeenCalledTimes(1);
     expect(txCreate.mock.calls[0][0].data.dispatch_note_items.create).toHaveLength(2);
+  });
+
+  it('remite otra vez la línea que salió en parte al cerrar la orden, y revisa su inventario', async () => {
+    prismaMock.orders.findFirst.mockResolvedValue(orderWith([
+      orderItem({ inventory_committed: true, products: { product_type: 'physical' } }),
+    ]));
+    const line_id = orderItem().id;
+    const exit = (notes: string, units: number) => ({
+      order_item_id: line_id, product_id: 1, quantity_change: -units, notes, transaction_date: new Date(1),
+    });
+    // Como el servicio real: `refund_items` solo existe sin alcance de tienda.
+    prismaMock.withoutScope = () => ({
+      dispatch_notes: {
+        findMany: jest.fn().mockResolvedValue([{
+          id: 1, status: 'voided', delivered_at: new Date(0),
+          dispatch_note_items: [{ sales_order_item_id: line_id, dispatched_quantity: 2 }],
+        }]),
+      },
+      inventory_transactions: {
+        findMany: jest.fn().mockResolvedValue([exit('Despacho remisión #1', 2), exit('Order completed', 3)]),
+      },
+      refund_items: { findMany: jest.fn().mockResolvedValue([]) },
+      order_items: {
+        findMany: jest.fn().mockResolvedValue([{ id: line_id, quantity: 5, refunded_qty: 0 }]),
+      },
+    });
+
+    await service.createFromOrder(ORDER_ID, { items: [] } as any);
+
+    expect((service as any).validateDispatchItemsStock).toHaveBeenCalledWith(
+      STORE_ID, ORDER_ID, [expect.objectContaining({ sales_order_item_id: line_id })],
+    );
+    expect(txCreate).toHaveBeenCalledTimes(1);
   });
 
   it('despacho completo qty 5 base 50.000 IVA 19 % persiste tax 47.500 y total 297.500', async () => {

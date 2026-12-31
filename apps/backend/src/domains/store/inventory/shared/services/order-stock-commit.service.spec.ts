@@ -1821,16 +1821,20 @@ describe('línea repartida en varias remisiones', () => {
     expect(t.out(SODA)).toEqual([10, 20, 10]);
   });
 
-  it('anular una remisión que no movió nada repone lo suyo: vuelve a salir solo eso', async () => {
+  it('anular una remisión que no movió nada no repone: la línea sigue afuera completa', async () => {
     const t = setup();
-    await t.deliver(t.note(1, 10, 4));
+    const first = t.note(1, 10, 4);
+    await t.deliver(first);
     await t.finish();
     const extra = t.note(2, 10, 6);
     await t.deliver(extra);
-    expect(t.out(SODA)).toEqual([4, 6]);
-    await t.voidNote(extra); // Anular repone 6 aunque ella no descontó.
+    await t.voidNote(extra);
     await t.finish();
-    expect(t.out(SODA)).toEqual([4, 6, 6]); // Neto: 10.
+    expect(t.out(SODA)).toEqual([4, 6]);
+
+    await t.voidNote(first); // Vuelven 4: las 6 del cierre siguen afuera.
+    await t.deliver(t.note(3, 10, 10));
+    expect(t.out(SODA)).toEqual([4, 6, 4]); // Neto: 10.
   });
 
   it('cerrar, reembolsar 6 y anular la parcial: remitir las 4 que quedan las descuenta', async () => {

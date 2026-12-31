@@ -86,7 +86,7 @@ import {
   pendingOrderLines,
   unitsWithoutNote,
 } from './utils/pending-order-lines.util';
-import { partiallyDispatchedLines } from '../inventory/shared/helpers/partially-dispatched-lines.helper';
+import { partiallyDispatchedLines, type PartlyOut } from '../inventory/shared/helpers/partially-dispatched-lines.helper';
 import { DispatchNoteFlowService } from './dispatch-note-flow/dispatch-note-flow.service';
 import { RouteNumberGenerator } from '../dispatch-routes/utils/route-number-generator';
 import { activeStopWhere } from '../dispatch-routes/utils/active-stop';
@@ -2645,17 +2645,21 @@ export class DispatchNotesService {
     // store explicitly allowed overselling), even though the delivery commit
     // below is claim-once and will not consume those lines again.
     // Una línea que otra remisión sacó solo en parte sí descuenta lo que falta.
-    const partly_out = await partiallyDispatchedLines(this.prisma, {
-      order_id,
-      line_ids: order.order_items
-        .filter(
-          (line) =>
-            line.inventory_committed &&
-            !line.inventory_consumed_at_fire &&
-            dispatch_items.some((item) => item.sales_order_item_id === line.id),
-        )
-        .map((line) => line.id),
-    });
+    const committed_lines = order.order_items
+      .filter(
+        (line) =>
+          line.inventory_committed &&
+          !line.inventory_consumed_at_fire &&
+          dispatch_items.some((item) => item.sales_order_item_id === line.id),
+      )
+      .map((line) => line.id);
+    const partly_out =
+      committed_lines.length > 0
+        ? await partiallyDispatchedLines(this.prisma.withoutScope(), {
+            order_id,
+            line_ids: committed_lines,
+          })
+        : new Map<number, PartlyOut>();
     const stockPendingItems = dispatch_items.filter((item) => {
       const source = order.order_items.find(
         (line) => line.id === item.sales_order_item_id,
