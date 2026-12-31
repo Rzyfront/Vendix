@@ -506,6 +506,65 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
       expect(open).not.toHaveBeenCalled();
     });
 
+    it('un toque tardío, con la página del pedido aún cargando o si no abrió, no crea otro pedido', async () => {
+      await render([line()], { authenticated: true });
+      let opened!: (ok: boolean) => void;
+      let failed!: (err: Error) => void;
+      const navigate = spyOn(TestBed.inject(Router), 'navigate').and.returnValue(
+        new Promise<boolean>((_, reject) => (failed = reject)),
+      );
+      checkoutSpy.and.returnValue(of({ success: true, data: { order_id: 99 } }));
+      withShipping(0);
+      methods(CASH);
+      cmp.selected_payment_method_id.set(CASH.id);
+      cmp.step.set(cmp.confirmStep);
+
+      cmp.placeOrder();
+      await wait(1050);
+      expect(navigate).toHaveBeenCalledTimes(1);
+      expect(cmp.showOrderSuccessOverlay()).toBeTrue();
+      cmp.placeOrder();
+      expect(checkoutSpy).toHaveBeenCalledTimes(1);
+
+      // Sin internet: la página no cargó. Otro toque vuelve a abrirla.
+      failed(new Error('chunk'));
+      await wait(0);
+      expect(cmp.showOrderSuccessOverlay()).toBeFalse();
+      navigate.and.returnValue(new Promise<boolean>((resolve) => (opened = resolve)));
+      cmp.placeOrder();
+      await wait(1050);
+      expect(navigate).toHaveBeenCalledTimes(2);
+      expect(navigate.calls.mostRecent().args[0]).toEqual(['/account/orders', 99]);
+      expect(checkoutSpy).toHaveBeenCalledTimes(1);
+      opened(true);
+    });
+
+    it('con Wompi, cerrar la ventana y volver a pagar usa el mismo pedido; si cambió la compra, no', async () => {
+      await render([line()], { authenticated: true });
+      const prepare = jasmine.createSpy('prepareWompiPayment').and.returnValue(of({ data: {} }));
+      (TestBed.inject(CheckoutService) as unknown as Record<string, unknown>)['prepareWompiPayment'] = prepare;
+      const widget = spyOn(cmp, 'openWompiWidget').and.callFake(async () => {
+        cmp.wompiWidgetLoading.set(false);
+      });
+      checkoutSpy.and.returnValue(of({ success: true, data: { order_id: 99, total: 5000 } }));
+      withShipping(0);
+      methods({ id: 5, type: 'wompi', name: 'Wompi', provider: 'wompi' });
+      cmp.selected_payment_method_id.set(5);
+      cmp.isWompiPayment.set(true);
+      cmp.step.set(cmp.confirmStep);
+
+      cmp.placeOrder();
+      cmp.placeOrder();
+      expect(checkoutSpy).toHaveBeenCalledTimes(1);
+      expect(prepare.calls.allArgs().map((args) => args[0])).toEqual([99, 99]);
+      expect(widget).toHaveBeenCalledTimes(2);
+
+      // Cambió la compra: es otro pedido.
+      cmp.notes.set('Sin cebolla');
+      cmp.placeOrder();
+      expect(checkoutSpy).toHaveBeenCalledTimes(2);
+    });
+
     it('la forma de pago se elige con el teclado y la lee un lector de pantalla', async () => {
       await render([line()], { authenticated: true });
       withShipping(0);
@@ -543,6 +602,32 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
       cmp.step.set(cmp.paymentStep);
       await settle();
       expect(query('[data-testid="checkout-no-payment-methods"]')).not.toBeNull();
+      expect(query('[data-testid="checkout-agree-payment"]')).toBeNull();
+    });
+
+    it('sin formas de pago pero con WhatsApp: deja pedir, acordar el pago y conserva el envío', async () => {
+      await render([line()], { whatsapp: waOn, authenticated: true });
+      spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+      checkoutSpy.and.returnValue(of({ success: true, data: { order_id: 99 } }));
+      cmp.loadPaymentMethods('delivery');
+      withShipping(5000);
+      cmp.selected_shipping_method_id = 2;
+      cmp.selected_shipping_option_id = 21;
+      cmp.step.set(cmp.paymentStep);
+      await settle();
+      expect(query('[data-testid="checkout-agree-payment"]')).not.toBeNull();
+      await cmp.nextStep();
+      await settle();
+      expect(cmp.step()).toBe(cmp.confirmStep);
+      expect(query('[data-testid="confirm-agree-payment"]')).not.toBeNull();
+      expect(checkoutSpy).not.toHaveBeenCalled();
+
+      cmp.placeOrder();
+      const request = checkoutSpy.calls.mostRecent().args[0];
+      expect(request).toEqual(
+        jasmine.objectContaining({ channel: 'whatsapp', pending_payment_agreement: true, shipping_rate_id: 21 }),
+      );
+      expect(request.payment_method_id).toBeUndefined();
     });
 
     describe('la tienda no llega a la dirección', () => {
@@ -573,6 +658,25 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
         );
         expect(cmp.showOrderSuccessOverlay()).toBeTrue();
         expect(open).not.toHaveBeenCalled();
+      });
+
+      it('con un servicio con cita: sin horario no lo ofrece; con horario, la cita viaja en el pedido', async () => {
+        await render([line(), service(true)], { whatsapp: waOn, authenticated: true });
+        cmp.selected_delivery.set('home');
+        cmp.shipping_coverage.set('none');
+        await settle();
+        expect(offer()).toBeNull();
+
+        const booking = { product_id: 10, date: '2027-01-10', start_time: '10:00', end_time: '10:30' };
+        cmp.bookingSelections.set(new Map([['10:base', booking]]));
+        await settle();
+        expect(offer()).not.toBeNull();
+
+        spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+        spyOn(cmp, 'hasDeliveryAddress' as never).and.returnValue(true as never);
+        spyOn(cmp, 'resolveShippingAddressForRequest' as never).and.returnValue({ shipping_address_id: 8 } as never);
+        cmp.onWhatsappFallbackConfirm();
+        expect(checkoutSpy.calls.mostRecent().args[0].bookings).toEqual([booking]);
       });
 
       it('sin WhatsApp activo no lo ofrece', async () => {

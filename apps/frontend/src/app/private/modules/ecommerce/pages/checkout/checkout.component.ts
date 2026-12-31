@@ -160,6 +160,12 @@ import {
 
 import { homeDeliveryRequiresLocation } from '../../../../../shared/utils/home-delivery-location.util';
 
+/**
+ * Cuánto se reutiliza un pedido con Wompi sin pagar. Menos de las 2 horas en
+ * que el servidor lo cancela, para no cobrar un pedido ya cancelado.
+ */
+const WOMPI_RETRY_MS = 90 * 60 * 1000;
+
 /** r5 P1-2: a plan in the cart without the people (or event) chosen in /book. */
 const PLAN_NEEDS_BOOKING_MESSAGE =
   'Elige personas y fecha del plan antes de pagar.';
@@ -611,6 +617,16 @@ export class CheckoutComponent implements OnInit {
     return !!checkout?.whatsapp_checkout && !!checkout?.whatsapp_number?.trim();
   });
 
+  /** La tienda ya respondió qué formas de pago tiene para esta entrega. */
+  private readonly payment_methods_loaded = signal(false);
+  /** Sin forma de pago para esta entrega: se pide igual y el pago se acuerda. */
+  readonly canAgreePayment = computed(
+    () =>
+      this.payment_methods_loaded() &&
+      this.payment_methods().length === 0 &&
+      this.canUseWhatsappFallback(),
+  );
+
   // Wompi Widget
   readonly isWompiPayment = signal(false);
   readonly wompiWidgetLoading = signal(false);
@@ -631,6 +647,8 @@ export class CheckoutComponent implements OnInit {
     /** Of another purchase: it never stops this one. */
     earlier?: boolean;
   } | null = null;
+  /** Pedido con Wompi cuya ventana se cerró sin pagar: reintentar no crea otro. */
+  private wompiOrder: { request: string; data: CheckoutResponse; at: number } | null = null;
 
   /** Why Addi cannot be chosen now, to say it in its card. */
   addiNotice(): string | null {
@@ -744,6 +762,11 @@ export class CheckoutComponent implements OnInit {
 
   // Flag to prevent cart-empty redirect after successful checkout
   private orderPlaced = false;
+  /** Página del pedido ya hecho: con ella, confirmar otra vez solo lleva allá. */
+  private placedOrderPage: {
+    commands: (string | number)[];
+    queryParams: Record<string, string | number | boolean>;
+  } | null = null;
 
   readonly step = signal(1);
 
@@ -1765,7 +1788,7 @@ export class CheckoutComponent implements OnInit {
    * unsupported / insecure-context paths. Returns true when the modal opened.
    */
   private openWhatsappFallbackIfNeeded(): boolean {
-    if (!this.canUseWhatsappFallback() || this.hasQuotableLocation()) {
+    if (!this.rescueAvailable() || this.hasQuotableLocation()) {
       return false;
     }
     this.whatsapp_fallback_reason.set('location');
@@ -3718,6 +3741,7 @@ export class CheckoutComponent implements OnInit {
       this.selected_shipping_method_type === 'pickup';
 
     this.loading_payment_methods = true;
+    this.payment_methods_loaded.set(false);
     this.checkout_service
       .getPaymentMethods(effectiveShippingType)
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -3727,6 +3751,7 @@ export class CheckoutComponent implements OnInit {
             this.payment_methods.set(
               this.filterPaymentMethods(response.data, isPickup),
             );
+            this.payment_methods_loaded.set(true);
 
             // Reset selection if current method is no longer available
             if (this.selected_payment_method_id()) {
@@ -3939,7 +3964,9 @@ export class CheckoutComponent implements OnInit {
       if (!this.cartHasOnlyServices && this.missingShippingChoice()) {
         return find('[data-guide="shipping"]');
       }
-      if (!this.selected_payment_method_id()) return find('[data-guide="payment"]');
+      if (!this.selected_payment_method_id() && !this.canAgreePayment()) {
+        return find('[data-guide="payment"]');
+      }
       if (this.isAddiPayment() && !readyAddiCustomer(this.addiCustomer())) {
         return find('[data-guide="addi"]');
       }
@@ -4166,7 +4193,7 @@ export class CheckoutComponent implements OnInit {
         return;
       }
 
-      if (!this.selected_payment_method_id()) {
+      if (!this.selected_payment_method_id() && !this.canAgreePayment()) {
         this.guideTo(
           this.payment_methods().length > 0
             ? 'Elige el método de pago para continuar.'
@@ -4788,12 +4815,23 @@ export class CheckoutComponent implements OnInit {
     commands: (string | number)[],
     queryParams: Record<string, string | number | boolean>,
   ): void {
+    this.placedOrderPage = { commands, queryParams };
     this.showOrderSuccessOverlay.set(true);
     if (this.order_success_timer) clearTimeout(this.order_success_timer);
-    this.order_success_timer = setTimeout(() => {
+    this.order_success_timer = setTimeout(async () => {
       this.order_success_timer = null;
-      this.showOrderSuccessOverlay.set(false);
-      void this.router.navigate(commands, { queryParams });
+      // El aviso sigue hasta que la página del pedido carga: mientras tanto
+      // «Confirmar» no queda a la mano.
+      try {
+        await this.router.navigate(commands, { queryParams });
+      } catch {
+        this.toast.warning(
+          'Tu pedido ya está hecho, pero no pudimos abrirlo. Toca el botón otra vez para verlo.',
+          'Revisa tu conexión',
+        );
+      } finally {
+        this.showOrderSuccessOverlay.set(false);
+      }
     }, 1000);
   }
 
@@ -4843,6 +4881,12 @@ export class CheckoutComponent implements OnInit {
       : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   }
 
+  /** El pedido ya se hizo: vuelve a llevar a su página en vez de crear otro. */
+  private reopenPlacedOrder(): void {
+    const page = this.placedOrderPage;
+    if (page) this.navigateAfterSuccessOverlay(page.commands, page.queryParams);
+  }
+
   placeOrder(): void {
     // Un toque de más mientras se crea (o ya creado) no hace otro pedido.
     if (
@@ -4850,6 +4894,10 @@ export class CheckoutComponent implements OnInit {
       this.wompiWidgetLoading() ||
       this.showOrderSuccessOverlay()
     ) {
+      return;
+    }
+    if (this.placedOrderPage) {
+      this.reopenPlacedOrder();
       return;
     }
     // r5 P1-2: a plan is paid only with the people (and event) chosen in /book.
@@ -4869,7 +4917,9 @@ export class CheckoutComponent implements OnInit {
       this.error_message.set(planQuoteError);
       return;
     }
-    if (!this.selected_payment_method_id()) {
+    const agreePayment =
+      !this.selected_payment_method_id() && this.canAgreePayment();
+    if (!this.selected_payment_method_id() && !agreePayment) {
       this.error_message.set('Por favor selecciona un método de pago');
       return;
     }
@@ -4914,7 +4964,9 @@ export class CheckoutComponent implements OnInit {
     this.error_message.set('');
 
     const request: CheckoutRequest = {
-      payment_method_id: this.selected_payment_method_id()!,
+      ...(agreePayment
+        ? { channel: 'whatsapp' as const, pending_payment_agreement: true }
+        : { payment_method_id: this.selected_payment_method_id()! }),
       notes: this.notes() || undefined,
       // Only include shipping fields when cart has physical items
       ...(!this.cartHasOnlyServices
@@ -5018,9 +5070,15 @@ export class CheckoutComponent implements OnInit {
       // QUI-1160 (PR #1683 P2-4): lines read before the request, while the
       // cart is still loaded; only an all-services $0 order skips Wompi.
       const cartLines = this.cart()?.items ?? [];
+      const waiting = this.wompiOrder;
+      const created$ =
+        waiting?.request === requestKey && Date.now() - waiting.at < WOMPI_RETRY_MS
+          ? of({ success: true, data: waiting.data })
+          : this.checkout_service.checkout(
+              request, receiptFile, idempotencyKey, this.loyalty_reward()?.card_token,
+            );
 
-      this.checkout_service
-        .checkout(request, receiptFile, idempotencyKey, this.loyalty_reward()?.card_token)
+      created$
         .subscribe({
           next: (response) => {
             if (response.success) {
@@ -5046,6 +5104,9 @@ export class CheckoutComponent implements OnInit {
                 return;
               }
 
+              if (this.wompiOrder?.data !== response.data) {
+                this.wompiOrder = { request: requestKey, data: response.data, at: Date.now() };
+              }
               this.checkout_service
                 .prepareWompiPayment(
                   orderId,
@@ -5058,8 +5119,8 @@ export class CheckoutComponent implements OnInit {
                 )
                 .subscribe({
                   next: (res) => {
-                    this.wompiWidgetLoading.set(false);
-                    this.openWompiWidget(res.data, orderId, publicOrderToken);
+                    // `openWompiWidget` suelta el botón cuando la ventana ya abrió.
+                    void this.openWompiWidget(res.data, orderId, publicOrderToken);
                   },
                   error: (err) => {
                     this.wompiWidgetLoading.set(false);
@@ -5099,6 +5160,11 @@ export class CheckoutComponent implements OnInit {
           if (changed) await this.requoteChangedShipping(err);
           this.is_submitting.set(false);
           if (changed) return;
+          // La tienda activó una forma de pago mientras tanto: que la elija.
+          if (agreePayment && parseApiError(err).errorCode === 'ECOM_CHECKOUT_002') {
+            this.loadPaymentMethods();
+            this.step.set(this.paymentStep);
+          }
           const msg = this.orderErrorText(err);
           this.error_message.set(msg);
           this.toast.error(msg, 'Error al procesar el pedido');
@@ -5207,6 +5273,12 @@ export class CheckoutComponent implements OnInit {
    * entire point of the fallback.
    */
   onWhatsappFallbackConfirm(): void {
+    if (this.plan_quote_loading()) {
+      this.toast.warning(
+        'Espera un momento: estamos calculando el precio del plan.',
+      );
+      return;
+    }
     if (!this.hasDeliveryAddress()) {
       this.show_whatsapp_fallback_modal.set(false);
       this.guideToMissingAddress();
@@ -5228,6 +5300,19 @@ export class CheckoutComponent implements OnInit {
     else this.scrollToDeliveryAddress();
   }
 
+  /**
+   * El rescate crea el pedido desde la dirección, sin pasar por las citas: solo
+   * se ofrece si ya están todas elegidas (y los planes, con su precio).
+   */
+  rescueAvailable(): boolean {
+    return (
+      this.canUseWhatsappFallback() &&
+      this.allBookingSlotsSelected &&
+      this.plan_items_needing_booking().length === 0 &&
+      Object.keys(this.plan_quote_errors()).length === 0
+    );
+  }
+
   /** La tienda no llega a la dirección: el comprador puede pedir y acordar el envío. */
   offerCoverageFallback(): void {
     this.whatsapp_fallback_reason.set('coverage');
@@ -5245,6 +5330,10 @@ export class CheckoutComponent implements OnInit {
    */
   private submitWhatsappFallbackOrder(): void {
     if (this.whatsapp_fallback_submitting() || this.showOrderSuccessOverlay()) return;
+    if (this.placedOrderPage) {
+      this.reopenPlacedOrder();
+      return;
+    }
     const shippingAddress = this.resolveShippingAddressForRequest();
     if (shippingAddress.unresolvedCityError) {
       this.toast.error(ERROR_MESSAGES['ORD_SHIP_CITY_UNRESOLVED_001']);
@@ -5257,6 +5346,9 @@ export class CheckoutComponent implements OnInit {
       channel: 'whatsapp',
       pending_shipping_assignment: true,
       notes: this.notes() || undefined,
+      ...(this.cartHasBookableServices && this.bookingSelections().size > 0
+        ? { bookings: Array.from(this.bookingSelections().values()) }
+        : {}),
       items: this.cart()?.items?.map((item: CartItem) => ({
         product_id: item.product_id,
         product_variant_id: item.product_variant_id || undefined,
@@ -5536,8 +5628,9 @@ export class CheckoutComponent implements OnInit {
             return;
           }
           // Addi approved it meanwhile: there is nothing else to pay.
-          void this.router.navigate(
-            order.token ? ['/pedido', order.token] : ['/account/orders', order.orderId],
+          this.navigateAfterSuccessOverlay(
+            order.token ? ['/pedido', order.token] : ['/account/orders', order.orderId!],
+            {},
           );
         },
         error: (err) => {
@@ -5599,6 +5692,10 @@ export class CheckoutComponent implements OnInit {
       checkout.open(async (result: any) => {
         const transaction = result?.transaction;
         if (transaction) {
+          // Hubo un intento de pago: ese pedido ya no se reutiliza.
+          this.wompiOrder = null;
+          // Mientras se confirma, el botón sigue ocupado.
+          this.wompiWidgetLoading.set(true);
           // Force-confirm against Wompi via backend so the order/payment
           // state is correct on return — the webhook is still the canonical
           // path; this is a UX fallback. NEVER block the redirect on failure.
@@ -5618,6 +5715,7 @@ export class CheckoutComponent implements OnInit {
               console.warn('confirm-wompi-payment failed', err);
             }
           }
+          this.wompiWidgetLoading.set(false);
 
           if (transaction.status === 'APPROVED') {
             this.orderPlaced = true;
@@ -5640,14 +5738,15 @@ export class CheckoutComponent implements OnInit {
             );
           } else {
             // PENDING — redirect to order detail for status check
-            this.router.navigate(
-              publicOrderToken
+            this.placedOrderPage = {
+              commands: publicOrderToken
                 ? ['/pedido', publicOrderToken]
                 : ['/account/orders', orderId],
-              {
-                queryParams: { wompi_callback: true },
-              },
-            );
+              queryParams: { wompi_callback: true },
+            };
+            void this.router.navigate(this.placedOrderPage.commands, {
+              queryParams: this.placedOrderPage.queryParams,
+            });
           }
         } else {
           // User closed widget without paying
@@ -5657,6 +5756,7 @@ export class CheckoutComponent implements OnInit {
           );
         }
       });
+      this.wompiWidgetLoading.set(false);
     } catch (error) {
       this.wompiWidgetLoading.set(false);
       this.is_submitting.set(false);

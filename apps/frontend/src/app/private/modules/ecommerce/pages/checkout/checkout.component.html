@@ -580,7 +580,7 @@
                     La tienda todavía no despacha a la ciudad que elegiste.
                     Prueba con otra dirección o elige "Recoger en tienda".
                   </p>
-                  @if (canUseWhatsappFallback()) {
+                  @if (rescueAvailable()) {
                     <app-button
                       variant="outline"
                       size="sm"
@@ -1142,7 +1142,12 @@
 
             <h2 id="checkout-payment-title">Método de Pago</h2>
 
-            @if (!loading_payment_methods && payment_methods().length === 0) {
+            @if (canAgreePayment()) {
+              <p class="shipping-coverage-empty" role="status" data-testid="checkout-agree-payment">
+                La tienda no tiene formas de pago disponibles para esta entrega.
+                Haz tu pedido y acuerda el pago con la tienda por WhatsApp.
+              </p>
+            } @else if (!loading_payment_methods && payment_methods().length === 0) {
               <p class="shipping-coverage-empty" role="status" data-testid="checkout-no-payment-methods">
                 La tienda no tiene formas de pago disponibles para esta entrega.
                 Comunícate con la tienda para completar tu pedido.
@@ -1332,6 +1337,9 @@
 
               <div class="confirm-block">
                 <h3>Método de Pago</h3>
+                @if (canAgreePayment()) {
+                  <p data-testid="confirm-agree-payment">Por acordar con la tienda por WhatsApp</p>
+                }
                 @for (method of payment_methods(); track method.id) {
                   @if (method.id === selected_payment_method_id()) {
                     <p>{{ method.name }}</p>

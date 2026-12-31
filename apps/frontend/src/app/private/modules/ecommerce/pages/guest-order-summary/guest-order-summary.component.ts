@@ -2531,7 +2531,7 @@ export class GuestOrderSummaryComponent implements OnInit {
           ),
         ],
         payment: this.paymentText(order),
-        // El rescate sin tarifa es el único pedido que nace por este canal.
+        // Rescate sin tarifa; con el pago por acordar el envío sí tiene valor.
         pendingShipping: order.channel === 'whatsapp' && order.delivery_type === 'other',
       },
     );
