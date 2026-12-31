@@ -245,7 +245,7 @@ test.describe.serial('Tarjeta de fidelidad', () => {
     const prize = await product('QB-4-1');
     const made = await api('owner', 'POST', 'store/loyalty/programs', {
       design: {
-        name: 'Limonada gratis', card_title: 'Amigos del café', bg_color: '#2F6F4E', fg_color: '#FFFFFF',
+        name: 'Limonada gratis', card_title: 'Amigos del café', bg_color: '#1F4D36', fg_color: '#FFFFFF',
         accent_color: '#F2C14E', icon: 'coffee',
       },
       rules: {
