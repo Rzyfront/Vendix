@@ -39,9 +39,18 @@ export const fingerprint = (key: RecordKey | null, value: Prisma.Sql, length: nu
     ? Prisma.sql`NULL::text`
     : Prisma.sql`left(encode(sha256(${key.outer}::bytea || sha256(${key.inner}::bytea || convert_to(NULLIF(${value}, ''), 'UTF8'))), 'hex'), ${length}::int)`;
 
-/** «900.123.456-7», «NIT 900123456» and «900123456» are the same party. */
-export const taxIdOf = (text: Prisma.Sql): Prisma.Sql =>
-  Prisma.sql`regexp_replace(split_part(regexp_replace(lower(${text}), '^\\s*(n\\.?i\\.?t\\.?|c\\.?c\\.?|c\\.?e\\.?|t\\.?i\\.?|rut)[\\s.:#-]*(?=[0-9])', ''), '-', 1), '[^[:alnum:]]', '', 'g')`;
+/**
+ * «900.123.456-7», «NIT 900123456» and «0900123456» are the same party. Only
+ * a check digit goes with its hyphen: «V-12345678» and «V-87654321» are two
+ * people, and so are «52-123-456» and «52-999-111».
+ */
+export const taxIdOf = (text: Prisma.Sql): Prisma.Sql => {
+  const bare = Prisma.sql`btrim(regexp_replace(lower(${text}), '^\\s*(n\\.?i\\.?t\\.?|c\\.?c\\.?|c\\.?e\\.?|t\\.?i\\.?|rut)[\\s.:#-]*(?=[0-9])', ''))`;
+  const unchecked = Prisma.sql`regexp_replace(${bare}, '^([0-9][0-9.,[:space:]]{4,})-[[:space:]]*[0-9]$', '\\1')`;
+  // A numeric cell may come as «900123456.0».
+  const whole = Prisma.sql`regexp_replace(${unchecked}, '^([0-9]{5,})[.,]0+$', '\\1')`;
+  return Prisma.sql`regexp_replace(regexp_replace(${whole}, '[^[:alnum:]]', '', 'g'), '^0+(?=[0-9]+$)', '')`;
+};
 
 /** Without its fingerprints: the figures and the ids of a row are of nobody. */
 const forgotten = Prisma.sql`jsonb_set(o."record", '{own}', '{"k": []}'::jsonb)`;
