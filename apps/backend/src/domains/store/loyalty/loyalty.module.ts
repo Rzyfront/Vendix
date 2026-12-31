@@ -9,6 +9,7 @@ import { CrmUnsubscribeService } from '../customers/crm/campaigns/crm-unsubscrib
 import { CustomersModule } from '../customers/customers.module';
 import { OrderHistoryModule } from '../orders/order-history/order-history.module';
 import { WalletModule } from '../wallet/wallet.module';
+import { LoyaltyCampaignChannel } from './campaigns/loyalty-campaign-channel.service';
 import { LoyaltyCardsController } from './cards/loyalty-cards.controller';
 import { LoyaltyCardsService } from './cards/loyalty-cards.service';
 import { LoyaltyCustomersService } from './cards/loyalty-customers.service';
@@ -121,6 +122,7 @@ import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.s
     LoyaltyCatalogService,
     LoyaltyProgramsService,
     LoyaltyCustomersService,
+    LoyaltyCampaignChannel,
   ],
   exports: [
     LoyaltySettingsService,

@@ -210,7 +210,7 @@ const WRAPPERS: Array<Site & { calls: number; target: string }> = [
   { file: 'domains/store/workflows/engine/actions/connectors.actions.ts', member: 'handlers', calls: 1, target: 'own sendEmail (registered)' },
   { file: 'domains/store/workflows/tracking/workflow-tracking-links.service.ts', member: 'createForSubmit', calls: 1, target: 'own sendEmail (registered)' },
   { file: 'domains/store/workflows/tracking/workflow-tracking-links.service.ts', member: 'reissue', calls: 1, target: 'own sendEmail (registered)' },
-  { file: 'messaging/messaging.service.ts', member: 'send', calls: 1, target: 'own sendEmail → SesEmailMessagingProvider (registered)' },
+  { file: 'messaging/messaging.service.ts', member: 'senders', calls: 1, target: 'own sendEmail → SesEmailMessagingProvider (registered)' },
 ];
 
 /**

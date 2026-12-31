@@ -12,6 +12,7 @@ import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { chatAccess } from '../conversations/crm-inbox-viewer';
 import { resolveCrmViewer } from '../shared/crm-access';
 import {
+  CAMPAIGN_CHANNEL_TRAITS,
   buildAudience,
   type CampaignAudience,
   type CampaignChannel,
@@ -43,7 +44,19 @@ export interface CampaignRetryEvent {
 }
 
 const EXPORT_BATCH = 2000;
-const CHANNEL_LABELS: Record<string, string> = { whatsapp: 'WhatsApp', sms: 'SMS', email: 'Correo' };
+const CHANNEL_LABELS: Record<CampaignChannel, string> = {
+  whatsapp: 'WhatsApp',
+  sms: 'SMS',
+  email: 'Correo',
+  loyalty_card: 'Tarjeta de fidelidad',
+};
+/** What the report says where Vendix cannot count answers. */
+const NO_REPLIES: Record<CampaignChannel, string | null> = {
+  whatsapp: null,
+  sms: 'Vendix no recibe respuestas por SMS',
+  email: null,
+  loyalty_card: null,
+};
 const STATUS_LABELS: Record<string, string> = {
   scheduled: 'Programada',
   sending: 'Enviando',
@@ -161,7 +174,11 @@ export class CrmCampaignHistoryService {
       detail.status === 'sent' || detail.status === 'failed'
         ? (await this.failedMessages(id)).filter(isRetryableFailure).length
         : 0;
-    return { ...extra, retryable };
+    const prize_cost =
+      detail.channel === 'loyalty_card' && detail.status !== 'scheduled' && detail.status !== 'sending'
+        ? await this.campaigns.givenPrizeCost(id)
+        : null;
+    return { ...extra, retryable, ...(prize_cost && { prize_cost }) };
   }
 
   /** Campaign messages one customer received, newest first. */
@@ -200,7 +217,10 @@ export class CrmCampaignHistoryService {
     const canOpen = chatAccess();
     const data = rows.map(({ error_code, error_message, status_reason_code, conversation, ...row }) => ({
       ...row,
-      conversation_id: canOpen(conversation) ? conversation.id : null,
+      conversation_id:
+        CAMPAIGN_CHANNEL_TRAITS[row.channel as CampaignChannel]?.inbox !== false && canOpen(conversation)
+          ? conversation.id
+          : null,
       failure_reason:
         row.status === 'failed' || row.status === 'bounced'
           ? campaignMessageFailureText(row.channel, { error_code, error_message, status_reason_code })
@@ -228,6 +248,8 @@ export class CrmCampaignHistoryService {
       ? `Plantilla «${send.email_template_name ?? send.body}»`
       : (send.body ?? send.template_name);
     const message = [send.subject, body].filter(Boolean).join(' · ');
+    // On the card nobody answers: they come back to buy (QUI-1492).
+    const onCard = send.channel === 'loyalty_card';
     const buffer = await buildReportBuffer({
       sheets: [
         {
@@ -240,8 +262,10 @@ export class CrmCampaignHistoryService {
             { key: 'sent_at', header: 'Enviado', type: 'datetime', width: 18 },
             { key: 'delivered_at', header: 'Entregado', type: 'datetime', width: 18 },
             { key: 'read_at', header: 'Leído', type: 'datetime', width: 18 },
-            { key: 'replied_at', header: 'Contestó', type: 'datetime', width: 18 },
-            { key: 'reply', header: 'Primera respuesta', type: 'text', width: 50 },
+            { key: 'replied_at', header: onCard ? 'Volvió' : 'Contestó', type: 'datetime', width: 18 },
+            ...(onCard
+              ? []
+              : [{ key: 'reply', header: 'Primera respuesta', type: 'text' as const, width: 50 }]),
             { key: 'opted_out_at', header: 'Se dio de baja', type: 'datetime', width: 18 },
             { key: 'failed_at', header: 'Falló', type: 'datetime', width: 18 },
             { key: 'reason', header: 'Motivo', type: 'text', width: 60 },
@@ -249,7 +273,7 @@ export class CrmCampaignHistoryService {
           rows: rows.map((row) => ({
             customer: personName(row.customer) || 'Sin nombre',
             address: row.address,
-            status: RECIPIENT_LABELS[row.status] ?? row.status,
+            status: onCard && row.status === 'sent' ? 'En la tarjeta' : (RECIPIENT_LABELS[row.status] ?? row.status),
             sent_at: row.sent_at,
             delivered_at: row.delivered_at,
             read_at: row.read_at,
@@ -257,7 +281,7 @@ export class CrmCampaignHistoryService {
             reply: row.reply_text ?? '',
             opted_out_at: row.opted_out_at,
             failed_at: row.failed_at,
-            reason: row.failure_reason ?? '',
+            reason: row.failure_reason ?? row.notice_note ?? '',
           })),
         },
         {
@@ -270,7 +294,7 @@ export class CrmCampaignHistoryService {
           ],
           rows: [
             ['Campaña', send.name],
-            ['Canal', CHANNEL_LABELS[send.channel] ?? send.channel],
+            ['Canal', CHANNEL_LABELS[send.channel as CampaignChannel] ?? send.channel],
             ['Segmentos', send.segments.map((segment) => segment.name).join(', ')],
             ['Estado', STATUS_LABELS[send.status] ?? send.status],
             ['Fecha del envío', sendDate(send).toLocaleString('es-CO', { timeZone: tz })],
@@ -280,13 +304,16 @@ export class CrmCampaignHistoryService {
             ['Enviados', send.recipients_sent],
             ['Entregados', send.recipients_delivered],
             ['Leídos', send.recipients_read],
-            ['Contestaron', send.channel === 'sms' ? 'Vendix no recibe respuestas por SMS' : send.metrics.replied],
+            [onCard ? 'Volvieron' : 'Contestaron', NO_REPLIES[send.channel as CampaignChannel] ?? send.metrics.replied],
             ['Fallidos', send.recipients_failed],
             ['Se dieron de baja', send.metrics.opted_out],
             ['En proceso', send.recipients_pending],
             ['Costo estimado al confirmar (USD)', send.estimated_cost ?? ''],
             ['Costo estimado de lo enviado (USD)', send.cost ?? ''],
             ['Costo real (USD)', 'El proveedor no lo informa'],
+            ...('prize_cost' in send && send.prize_cost
+              ? [[`Costo estimado de los premios (${send.prize_cost.currency})`, send.prize_cost.amount ?? 'Sin datos para calcularlo']]
+              : []),
             ['No salió', send.failure_reason ?? ''],
           ].map(([item, value]) => ({ item, value: String(value) })),
         },
@@ -393,6 +420,7 @@ export class CrmCampaignHistoryService {
           },
         })
       : [];
+    const cards = channel === 'loyalty_card' ? await this.cardsToRetry(storeId, campaign, customerIds) : null;
     const audience: CampaignAudience = buildAudience(
       people.map((row) => ({
         id: row.user_id,
@@ -403,6 +431,7 @@ export class CrmCampaignHistoryService {
         whatsapp_consent: row.whatsapp_consent,
         sms_consent: row.sms_consent,
         email_consent: row.email_consent,
+        ...(cards && { loyalty_account_id: cards.get(row.user_id) }),
       })),
       channel,
       this.config.get<string>('SNS_SMS_DEFAULT_COUNTRY_CODE') || '57',
@@ -459,10 +488,27 @@ export class CrmCampaignHistoryService {
         ...cost,
         max_recipients: this.campaigns.maxRecipients(),
         exceeds_max_recipients: reachable.length > this.campaigns.maxRecipients(),
-        template_verified: channel === 'whatsapp' ? true : null,
+        template_verified: CAMPAIGN_CHANNEL_TRAITS[channel].meta_template ? true : null,
         sample: null,
       },
     };
+  }
+
+  /**
+   * Who still has the card. Who already got the benefit keeps it, so it is not
+   * asked again whether it may be given: only its notice sounds again.
+   */
+  private async cardsToRetry(storeId: number, campaign: CampaignRow, customerIds: number[]) {
+    const channel = await this.campaigns.loyaltyCard(storeId);
+    const ends_at = campaign.loyalty_benefit?.ends_at;
+    if (!campaign.loyalty_benefit || (ends_at && ends_at <= new Date())) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_CAMPAIGN_004,
+        'El beneficio de esta campaña ya terminó: no se puede reintentar.',
+      );
+    }
+    const program = await channel.program(storeId, new Date());
+    return program ? channel.accounts(program, customerIds, 'coupon') : new Map<number, number>();
   }
 
   private failedMessages(campaignId: number) {

@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
+import { loyaltyCardAddress } from '../../../../messaging/queue/loyalty-card-channel.registry';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { type PriorContact, startOfLocalWeek } from '../../accounts-receivable/utils/ley-2300-contact-policy.util';
 import { SubscriptionGateConfig } from '../../subscriptions/config/subscription-gate.config';
@@ -16,6 +17,7 @@ import type { LoyaltyPlatform } from '../settings/loyalty-platform';
 import { LoyaltySettingsService } from '../settings/loyalty-settings.service';
 import { LoyaltyNoticeMessages, type MessageTarget } from './loyalty-notice-messages.service';
 import { isStoreRunning, lastPurchaseAt, LoyaltyNoticePlanner, noticeStore, type NoticeStore, rewardStore } from './loyalty-notice-planner.service';
+import { priorContacts } from './prior-contacts';
 import {
   frequencyTurn,
   googleTurn,
@@ -231,6 +233,7 @@ export class LoyaltyNoticesJob {
                 ? { status: 'skipped', skip_reason: decided.skip }
                 : { not_before: decided.wait_until },
           });
+          if ('skip' in decided) await reflect(tx, notice, { status: 'skipped', skip_reason: decided.skip });
         }
         return null;
       }
@@ -312,7 +315,16 @@ export class LoyaltyNoticesJob {
       ? undefined
       : await this.walletPass(tx, kind, vendix, cards.flatMap((card) => card.passes) as Pass[]);
     const commercial = noticeClass(kind) === 'commercial';
-    const prior = commercial ? await this.priorContacts(tx, notice, now) : [];
+    const prior = commercial
+      ? ((
+          await priorContacts(tx, {
+            organization_id: notice.organization_id,
+            customer_ids: [account.customer_id],
+            now,
+            except_notice_id: notice.id,
+          })
+        ).get(account.customer_id) ?? [])
+      : [];
     let way: Claimed['way'] | null = pass ? { pass } : null;
     // Tocó «Guardar en Google» y nadie ha visto que terminara: si esta semana ya se le
     // escribió por el medio de la tienda, sigue por ahí.
@@ -345,21 +357,6 @@ export class LoyaltyNoticesJob {
       if (!turn.go) return turn;
     }
     return { way };
-  }
-
-  /** Los comerciales que ya le sonaron a la persona, en cualquier sede. */
-  private async priorContacts(tx: Tx, notice: Notice, now: Date): Promise<PriorContact[]> {
-    const rows = await tx.loyalty_notices.findMany({
-      where: {
-        id: { not: notice.id },
-        organization_id: notice.organization_id,
-        account: { customer_id: notice.account.customer_id },
-        class: 'commercial',
-        sent_at: { gt: new Date(now.getTime() - 8 * DAY) },
-      },
-      select: { sent_at: true, channel: true },
-    });
-    return rows.map((row) => ({ contacted_at: row.sent_at!, channel: row.channel }));
   }
 
   /** Un solo pase, aunque la persona tenga varios enlaces: el que guardó de último. */
@@ -472,15 +469,26 @@ export class LoyaltyNoticesJob {
       // Si pudo sonar, sigue contando para los límites de la persona.
       ...(!how.maybe_sent && { sent_at: notice.sent_at }),
       ...(again && { not_before: this.minutesAhead(RETRY_MINUTES[notice.attempts - 1]) }),
-    });
+    }, how.maybe_sent);
   }
 
   /** Solo quien lo apartó lo cierra. */
-  private async settle(notice: Notice, data: Prisma.loyalty_noticesUpdateManyMutationInput): Promise<void> {
-    await this.prisma.loyalty_notices.updateMany({
+  private async settle(
+    notice: Notice,
+    data: Prisma.loyalty_noticesUpdateManyMutationInput,
+    maybe_sent = false,
+  ): Promise<void> {
+    const { count } = await this.prisma.loyalty_notices.updateMany({
       where: { id: notice.id, status: 'sending', attempts: notice.attempts },
       data,
     });
+    if (count) {
+      await reflect(this.prisma, notice, {
+        status: String(data.status),
+        skip_reason: typeof data.skip_reason === 'string' ? data.skip_reason : null,
+        maybe_sent,
+      });
+    }
   }
 
   /**
@@ -494,13 +502,17 @@ export class LoyaltyNoticesJob {
       where: { ...stuck, channel: wallets, attempts: { lt: MAX_ATTEMPTS } },
       data: { status: 'scheduled', last_error: 'El envío se cortó' },
     });
-    const lost = await this.prisma.loyalty_notices.findMany({ where: stuck, select: { id: true } });
+    const lost = await this.prisma.loyalty_notices.findMany({
+      where: stuck,
+      select: { id: true, kind: true, campaign_id: true, account_id: true },
+    });
     if (!lost.length) return;
     await this.messages.close(lost.map((row) => row.id));
     await this.prisma.loyalty_notices.updateMany({
       where: { ...stuck, id: { in: lost.map((row) => row.id) } },
       data: { status: 'failed', last_error: 'El envío se cortó' },
     });
+    for (const notice of lost) await reflect(this.prisma, notice, { status: 'failed', maybe_sent: true });
   }
 
   /** §12 — con la suscripción suspendida no hay avisos. */
@@ -563,4 +575,38 @@ function isOver(
     default:
       return 'unknown';
   }
+}
+
+/**
+ * Lo que pasó con el aviso de un beneficio, en los resultados de su campaña. Un aviso que
+ * no sonó no quita el beneficio: por eso el omitido sigue «En la tarjeta», con su motivo.
+ */
+async function reflect(
+  db: Pick<Tx, 'crm_messages'>,
+  notice: { kind: string; campaign_id: number | null; account_id: number },
+  outcome: { status: string; skip_reason?: string | null; maybe_sent?: boolean },
+): Promise<void> {
+  if (notice.kind !== 'benefit' || !notice.campaign_id) return;
+  const now = new Date();
+  const data: Record<string, Prisma.crm_messagesUpdateManyMutationInput> = {
+    sent: { status: 'delivered', delivered_at: now, status_reason_code: null },
+    skipped: { status_reason_code: `notice_${outcome.skip_reason ?? 'skipped'}`.slice(0, 60) },
+    failed: {
+      status: 'failed',
+      failed_at: now,
+      error_code: outcome.maybe_sent ? 'UNKNOWN' : 'NOTICE_FAILED',
+      error_message: 'El beneficio quedó en la tarjeta, pero el aviso no sonó',
+    },
+  };
+  if (!data[outcome.status]) return;
+  await db.crm_messages.updateMany({
+    where: {
+      campaign_id: notice.campaign_id,
+      channel: 'loyalty_card',
+      direction: 'outbound',
+      status: { in: ['sending', 'sent'] },
+      conversation: { contact_address: loyaltyCardAddress(notice.account_id) },
+    },
+    data: data[outcome.status],
+  });
 }

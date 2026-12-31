@@ -9,7 +9,7 @@ import { ButtonComponent } from '../../../../shared/components/button/button.com
 import { ConfirmationModalComponent } from '../../../../shared/components/confirmation-modal/confirmation-modal.component';
 import { NotFoundRedirectComponent } from '../../../../shared/components/not-found-redirect/not-found-redirect.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
-import { formatStoreDate } from '../../../../shared/utils/date.util';
+import { formatStoreDate, formatStoreDateTime } from '../../../../shared/utils/date.util';
 import { LoyaltyCardFaceComponent } from './loyalty-card-face.component';
 import { forgetCard, rememberCard, rememberedCard } from './loyalty-phone.util';
 import { LoyaltyCardView, LoyaltyPublicService, LoyaltyReward, worthKeeping } from './loyalty-public.service';
@@ -108,6 +108,20 @@ type Preference = keyof LoyaltyCardView['preferences'];
               </p>
             }
 
+            @for (benefit of c.benefits; track $index) {
+              <section class="rounded-2xl border border-primary/25 bg-primary/10 p-4" data-testid="benefit">
+                <h2 class="text-base font-bold">{{ benefit.kind === 'coupon' ? 'Tienes un cupón' : 'Doble sello' }}</h2>
+                @if (benefit.message) {
+                  <p class="mt-1 whitespace-pre-line break-words text-sm">{{ benefit.message }}</p>
+                }
+                @if (benefit.coupon_code) {
+                  <p class="mt-1 text-sm">Código: <strong class="select-all">{{ benefit.coupon_code }}</strong></p>
+                }
+                <p class="mt-1 text-sm text-text-secondary">
+                  Vale en {{ benefit.store_name }}@if (benefit.ends_at) {<span> hasta el {{ moment(benefit.ends_at, benefit.timezone) }}</span>}.
+                </p>
+              </section>
+            }
             @for (prize of c.rewards; track prize.id) {
               <section class="rounded-2xl border border-success/25 bg-success/10 p-4" data-testid="reward">
                 <h2 class="text-base font-bold">¡Premio listo! {{ reward(prize) }}</h2>
@@ -305,6 +319,10 @@ export class LoyaltyCardComponent {
 
   date(value: string, timezone?: string | null): string {
     return formatStoreDate(value, timezone || 'America/Bogota');
+  }
+
+  moment(value: string, timezone: string | null): string {
+    return formatStoreDateTime(value, timezone || 'America/Bogota');
   }
 
   prefer(key: Preference, event: Event): void {

@@ -1,4 +1,4 @@
-import { Component, computed, input, model } from '@angular/core';
+import { Component, computed, inject, input, model } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   ButtonComponent,
@@ -7,6 +7,7 @@ import {
   MultiSelectorComponent,
   SelectorComponent,
 } from '../../../../../../shared/components';
+import { AccessGateService } from '../../../../../../core/services/access-gate.service';
 import { OpportunityStatus } from '../shared/crm-segments.interface';
 import {
   BIRTHDAY_OPTIONS,
@@ -107,7 +108,7 @@ const LISTS: Partial<Record<ConditionInput, { name: string; placeholder: string;
                   step="1"
                   inputmode="numeric"
                   [class]="control + ' w-24'"
-                  aria-label="Número de compras"
+                  [attr.aria-label]="def.counts ?? 'Número de compras'"
                   [ngModel]="condition.value"
                   (ngModelChange)="setValue(condition.uid, $event)"
                 />
@@ -200,6 +201,7 @@ export class SegmentConditionsComponent {
   protected readonly control = CONTROL;
   protected readonly maxValues = MAX_LIST_VALUES;
 
+  private readonly gate = inject(AccessGateService);
   protected readonly available = computed<ConditionDef[]>(() => {
     const used = new Set(this.draft().conditions.map((condition) => condition.kind));
     return CONDITIONS.filter((def) => used.has(def.kind) || this.hasOptions(def));
@@ -301,6 +303,7 @@ export class SegmentConditionsComponent {
   }
 
   private hasOptions(def: ConditionDef): boolean {
+    if (def.loyalty) return this.gate.loyaltyAvailable();
     if (def.input === 'tag') return this.tags().length > 0;
     if (def.input === 'pipeline') return this.pipelines().length > 0;
     if (def.input === 'stage') return this.stages().length > 0;

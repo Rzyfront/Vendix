@@ -137,6 +137,18 @@ export interface CardProgress {
     expires_at: Date | null;
     reserved: boolean;
   }>;
+  /** Lo que una campaña dejó en la tarjeta y sigue vigente; el premio adelantado ya es un premio. */
+  benefits: CardBenefit[];
+}
+
+export interface CardBenefit {
+  kind: 'double_stamp' | 'coupon';
+  message: string | null;
+  ends_at: Date | null;
+  coupon_code: string | null;
+  /** La sede de la campaña: solo allí cuenta. */
+  store_name: string;
+  timezone: string | null;
 }
 
 interface Holder {
@@ -845,9 +857,10 @@ export class LoyaltyCardsService {
     const version = whole
       ? account.cycle_version
       : (program.current_version ?? account.cycle_version);
-    const [stamps, rewards] = await Promise.all([
+    const [stamps, rewards, benefits] = await Promise.all([
       whole ? account.stamps_balance : this.stampsOfThisPhone(id, account.id, version),
       whole ? this.rewards(account.id) : [],
+      whole && account.status === 'active' && !hasEnded(program, new Date()) ? this.benefits(account.id) : [],
     ]);
     return {
       version,
@@ -857,7 +870,46 @@ export class LoyaltyCardsService {
         (whole && account.status === 'blocked') ||
         (program.status === 'paused' && !hasEnded(program, new Date())),
       rewards,
+      benefits,
     };
+  }
+
+  private async benefits(account_id: number): Promise<CardBenefit[]> {
+    const now = new Date();
+    const rows = await this.prisma.loyalty_benefit_accounts.findMany({
+      where: {
+        account_id,
+        status: 'active',
+        benefit: {
+          kind: { in: ['double_stamp', 'coupon'] },
+          starts_at: { lte: now },
+          OR: [{ ends_at: null }, { ends_at: { gt: now } }],
+        },
+      },
+      orderBy: { benefit_id: 'desc' },
+      select: {
+        benefit: {
+          select: {
+            kind: true,
+            message: true,
+            ends_at: true,
+            coupon: { select: { code: true, is_active: true } },
+            store: { select: { name: true, timezone: true } },
+          },
+        },
+      },
+    });
+    return rows
+      .map(({ benefit }) => benefit)
+      .filter(({ kind, coupon }) => kind !== 'coupon' || coupon?.is_active)
+      .map(({ kind, message, ends_at, coupon, store }) => ({
+        kind: kind as CardBenefit['kind'],
+        message,
+        ends_at,
+        coupon_code: coupon?.code ?? null,
+        store_name: store.name,
+        timezone: store.timezone,
+      }));
   }
 
   /** El regalo y las compras hechas desde ese teléfono; nada anterior. */

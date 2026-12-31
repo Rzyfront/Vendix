@@ -67,7 +67,7 @@ export const hasEnded = (program: { status: string; ends_at: Date | null }, now:
 const failure = (code: 'LOYALTY_PROGRAM_STATE' | 'LOYALTY_RULES_INVALID' | 'LOYALTY_STORE_HAS_PROGRAM', message: string) =>
   new VendixHttpException(ErrorCodes[code], message);
 
-function rulesOf(version: Version): LoyaltyProgramRules {
+export function rulesOf(version: Version): LoyaltyProgramRules {
   const number = (value: Prisma.Decimal | null) => (value == null ? null : Number(value));
   return cleanRules({
     earn_mode: version.earn_mode as LoyaltyEarnMode,

@@ -811,10 +811,11 @@ export class CrmConversationsService {
     return this.agentState.pendingActionsCount(storeId, ids);
   }
 
+  /** A loyalty card is not a chat: nobody answers it (QUI-1492). */
   private visibility(
     viewer: InboxViewer,
   ): Prisma.crm_conversationsWhereInput {
-    return inboxVisibility(viewer);
+    return { ...inboxVisibility(viewer), channel: { not: 'loyalty_card' } };
   }
 
   private async listWhere(

@@ -605,6 +605,16 @@ export function createCrmTaskCampaignTools(
     };
   }
 
+  /**
+   * QUI-1492: this approval does not show what the rewards cost, that the card
+   * goes back to 0 or when the benefit is given. The screen does.
+   */
+  function channelProblem(campaign: CampaignView): string | null {
+    return campaign.channel === 'loyalty_card'
+      ? 'Las campañas de la tarjeta de fidelidad se envían desde Clientes → Campañas, donde se confirma el costo de los premios. Dile a la persona que la envíe allí; no la envíes tú.'
+      : null;
+  }
+
   /** Estimate of sending `campaign` now: a prepared one needs its segments. */
   function estimateToSend(campaign: CampaignView, segmentIds?: number[]) {
     if (!campaign.is_prepared) return crmCampaignsService.estimateSaved(campaign.id);
@@ -614,6 +624,8 @@ export function createCrmTaskCampaignTools(
 
   /** What it costs today, or why it cannot be sent: reading never fails for it. */
   async function currentCost(campaign: CampaignView, segmentIds?: number[]) {
+    const onlyOnScreen = channelProblem(campaign);
+    if (onlyOnScreen) return { cannot_send: onlyOnScreen };
     if (campaign.is_prepared && !segmentIds?.length && !segmentsOf(campaign).length) {
       return {
         cannot_send:
@@ -1045,6 +1057,8 @@ export function createCrmTaskCampaignTools(
     campaign: CampaignView,
     parsed: SendArgs,
   ): string | null {
+    const onlyOnScreen = channelProblem(campaign);
+    if (onlyOnScreen) return onlyOnScreen;
     if (campaign.is_prepared) {
       return parsed.segmentIds?.length || segmentsOf(campaign).length
         ? null

@@ -365,7 +365,7 @@ export class EcommerceLoyaltyService {
   private async cardView(card: LoyaltyCard, store_id: number) {
     const { account, link_status } = card;
     const whole = seesWholeCard(link_status);
-    const { version, stamps, rewards, paused } = await this.cards.progress(card);
+    const { version, stamps, rewards, benefits, paused } = await this.cards.progress(card);
     const [program, movements, promotions, google] = await Promise.all([
       this.programView(account.program, version, store_id),
       seesMovements(link_status) ? this.movements(account.id) : [],
@@ -384,6 +384,7 @@ export class EcommerceLoyaltyService {
       stamps,
       can_redeem: canRedeemOnline(link_status) && account.status === 'active',
       rewards,
+      benefits,
       movements,
       /** Billeteras en las que hoy se puede guardar. */
       wallets: { google },

@@ -862,4 +862,38 @@ describe('CrmOutboundProcessor', () => {
       expect(s3.getPresignedUrl).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('QUI-1492 · tarjeta de fidelidad', () => {
+    const card = (overrides: Record<string, unknown> = {}) =>
+      row({
+        channel: 'loyalty_card',
+        provider: 'loyalty_card',
+        campaign_id: 30,
+        campaign: { name: 'Doble sello', status: 'sending' },
+        conversation: { id: 3, contact_address: 'loyalty:7', last_inbound_at: null, assigned_user_id: null },
+        ...overrides,
+      });
+
+    it('un domingo se entrega sin esperar el horario legal, y la Bandeja no se entera', async () => {
+      freezeDate('2026-11-01T15:00:00Z');
+      const { processor, messaging, events } = setup(card());
+      const task = job();
+      await processor.process(task, 'tok');
+      expect(task.moveToDelayed).not.toHaveBeenCalled();
+      expect((messaging.send as jest.Mock).mock.calls[0][0]).toMatchObject({
+        channel: 'loyalty_card', to: 'loyalty:7', campaign_id: 30,
+      });
+      expect(events.publish).not.toHaveBeenCalled();
+    });
+
+    it('un intento que se cortó se termina; en los demás canales sigue sin repetirse', async () => {
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const onCard = setup(card({ status: 'sending' }));
+      await onCard.processor.process(job());
+      expect(onCard.messaging.send).toHaveBeenCalledTimes(1);
+      const chat = setup(row({ status: 'sending' }));
+      await chat.processor.process(job());
+      expect(chat.messaging.send).not.toHaveBeenCalled();
+    });
+  });
 });

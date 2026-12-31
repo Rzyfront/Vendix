@@ -1,3 +1,30 @@
+/**
+ * A scheduled campaign is re-estimated when it starts; it only goes out if
+ * the new cost stays within this margin of the cost the owner confirmed.
+ */
+export const CAMPAIGN_COST_DRIFT = 0.1;
+
+/** Who gets a loyalty card campaign and what its rewards may cost, as the person confirmed it (QUI-1492). */
+export interface ConfirmedPrizes {
+  recipients: number;
+  /** In the currency of the store; `null` without enough data to tell. */
+  prize_cost: number | null;
+}
+
+/**
+ * The rewards go to more people, or cost more, than what was confirmed. The
+ * cost is only compared when both are known; the people, always.
+ */
+export function prizesGrew(confirmed: ConfirmedPrizes, current: ConfirmedPrizes): boolean {
+  const over = (now: number, was: number) => now > was * (1 + CAMPAIGN_COST_DRIFT) + 0.0001;
+  return (
+    over(current.recipients, confirmed.recipients) ||
+    (confirmed.prize_cost !== null &&
+      current.prize_cost !== null &&
+      over(current.prize_cost, confirmed.prize_cost))
+  );
+}
+
 /** What the cost of a send is read from. */
 export interface SendCostRow {
   status: string;

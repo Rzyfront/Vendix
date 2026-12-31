@@ -8,7 +8,7 @@ import { CampaignEstimate, CrmCampaign, CrmCampaignDetail, CrmSegment } from '..
 import { fromLocalInput } from '../shared/crm.utils';
 import { CampaignEstimateComponent } from './campaign-estimate.component';
 import { CampaignSegmentsFieldComponent } from './campaign-segments-field.component';
-import { estimateBlocker, scheduleProblem, sentText } from './segments.utils';
+import { confirmedPrizes, estimateBlocker, scheduleProblem, sentText } from './segments.utils';
 
 /**
  * Sends a prepared campaign to the chosen segments, now or on a date
@@ -76,6 +76,7 @@ import { estimateBlocker, scheduleProblem, sentText } from './segments.utils';
       @if (estimate(); as est) {
         <app-crm-campaign-estimate
           [estimate]="est"
+          [benefitKind]="campaign().loyalty_benefit?.kind ?? null"
           [templateName]="campaign().template_name"
           [emailTemplateName]="campaign().email_template_enabled ? (campaign().email_template_name ?? null) : null"
           [scheduled]="later() || moved()"
@@ -178,12 +179,18 @@ export class CampaignLaunchComponent {
 
   protected setLater(later: boolean): void {
     this.later.set(later);
-    this.confirmed.set(false);
+    this.dateChanged();
   }
 
   protected setDate(value: string): void {
     this.date.set(value ?? '');
-    this.confirmed.set(false);
+    this.dateChanged();
+  }
+
+  /** On the loyalty card the date moves the benefit: its summary is asked again. */
+  private dateChanged(): void {
+    if (this.campaign().channel === 'loyalty_card') this.reset();
+    else this.confirmed.set(false);
   }
 
   private reset(): void {
@@ -213,12 +220,14 @@ export class CampaignLaunchComponent {
     if (!est || !this.canLaunch() || this.busy()) return;
     this.busy.set(true);
     this.error.set(null);
-    const scheduled = this.later() ? fromLocalInput(this.date()) : null;
+    const scheduled = this.sendAt();
+    const prizes = confirmedPrizes(est);
     try {
       const sent = await firstValueFrom(
         this.api.launchCampaign(this.campaign().id, {
           segment_ids: this.selected(),
           confirm_estimated_cost: est.estimated_cost,
+          ...(prizes && { confirm_prizes: prizes }),
           ...(scheduled ? { scheduled_at: scheduled } : {}),
         }),
       );
@@ -251,9 +260,13 @@ export class CampaignLaunchComponent {
 
   private async loadEstimate(): Promise<void> {
     const ids = this.selected();
-    const estimate = await firstValueFrom(this.api.estimateLaunch(this.campaign().id, ids));
-    // The person changed the segments while it was being calculated.
-    if (ids !== this.selected()) return;
+    const { id, channel } = this.campaign();
+    const date = channel === 'loyalty_card' ? this.sendAt() : null;
+    const estimate = await firstValueFrom(
+      date ? this.api.estimateLaunch(id, ids, date) : this.api.estimateLaunch(id, ids),
+    );
+    // The person changed the segments, or the date, while it was being calculated.
+    if (ids !== this.selected() || (channel === 'loyalty_card' && date !== this.sendAt())) return;
     this.estimate.set(estimate);
     this.confirmed.set(false);
   }

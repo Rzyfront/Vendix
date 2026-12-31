@@ -10,7 +10,7 @@ describe('CampaignSendWindowComponent (QUI-1495)', () => {
   let api: jasmine.SpyObj<CrmSegmentsService>;
   let moved: boolean[];
 
-  const open = async (answer: CampaignSendWindow | 'error', at: string | null = null) => {
+  const open = async (answer: CampaignSendWindow | 'error', at: string | null = null, inputs: Record<string, unknown> = {}) => {
     api = jasmine.createSpyObj<CrmSegmentsService>('CrmSegmentsService', ['campaignSendWindow']);
     api.campaignSendWindow.and.returnValue(answer === 'error' ? throwError(() => new Error('x')) : of(answer));
     await TestBed.configureTestingModule({
@@ -21,6 +21,7 @@ describe('CampaignSendWindowComponent (QUI-1495)', () => {
     moved = [];
     fixture.componentInstance.movedChange.subscribe((value) => moved.push(value));
     fixture.componentRef.setInput('at', at);
+    for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
     for (let i = 0; i < 2; i += 1) {
       fixture.detectChanges();
       await fixture.whenStable();
@@ -48,5 +49,23 @@ describe('CampaignSendWindowComponent (QUI-1495)', () => {
     await open('error');
     expect(text()).toContain('lunes a viernes de 7 a. m. a 7 p. m.');
     expect(moved.at(-1)).toBeFalse();
+  });
+
+  it('QUI-1492: en la tarjeta el beneficio queda ya; dice cuándo saldrá el aviso y que en iPhone no suena', async () => {
+    await open({ allowed: false, reason: 'after_hours', send_at: '2026-10-28T13:00:00Z' }, null, { card: true });
+    expect(api.campaignSendWindow).toHaveBeenCalledWith(null, 'loyalty_card');
+    expect(text()).toContain('El beneficio queda en la tarjeta apenas confirmes');
+    expect(text()).toContain('fuera del horario de avisos de la sede: el aviso saldrá el');
+    expect(text()).toContain('En iPhone no suena');
+    // El envío no se corre: el botón sigue enviando ahora.
+    expect(moved.at(-1)).toBeFalse();
+  });
+
+  it('QUI-1492: avisa si el doble sello termina antes de que pueda sonar', async () => {
+    await open({ allowed: false, reason: 'after_hours', send_at: '2026-10-28T13:00:00Z' }, null, {
+      card: true,
+      endsAt: '2026-10-28T02:00:00Z',
+    });
+    expect(text()).toContain('no alcanza a sonar');
   });
 });
