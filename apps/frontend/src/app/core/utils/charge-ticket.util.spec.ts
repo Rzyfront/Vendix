@@ -58,6 +58,24 @@ describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
     expect(afterCharge).not.toHaveBeenCalled();
   });
 
+  it('lee tickets_cobro en la raíz, en data o como texto, uno por orden', async () => {
+    const injector = TestBed.inject(Injector);
+    const batch = [{ order_id: 7, await_payment: true }, { order_id: 8 }, { order_id: 7 }];
+    for (const value of [
+      { tickets_cobro: batch },
+      { data: { tickets_cobro: batch } },
+      JSON.stringify({ tickets_cobro: batch }),
+      JSON.stringify({ data: { tickets_cobro: batch } }),
+    ]) {
+      afterCharge.calls.reset();
+      await printChargeTicket(injector, value);
+      expect(afterCharge.calls.allArgs()).toEqual([
+        [7, { paymentId: undefined, awaitPayment: true }],
+        [8, { paymentId: undefined }],
+      ]);
+    }
+  });
+
   it('aprobar en Vexi saca el ticket', async () => {
     const done = printed();
     TestBed.inject(VexiApiService).applyConfirmation('pay_order', {}, 't').subscribe();

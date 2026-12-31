@@ -25,6 +25,7 @@ import { AR_PAYMENT_METHOD_LABELS } from '../../../domains/store/accounts-receiv
 import type { QuickCloseRow } from '../../../domains/store/dispatch-routes/utils/quick-close.util';
 import { VexiAttachmentsService } from '../../../domains/store/vexi/vexi-attachments.service';
 import { isAgentAbort } from '../../tasks/agent-deadline';
+import { bridgeChargeTickets } from './bridge-charge-tickets';
 import {
   buildMultipartBody,
   callerDomainScope,
@@ -1281,8 +1282,15 @@ export function createApiBridgeTools({
                 ? 'eliminé'
                 : 'actualicé';
 
+          const tickets_cobro = bridgeChargeTickets(
+            `${method} ${entry.path}`,
+            requestPath(args.path),
+            responseBody,
+          );
+
           return JSON.stringify({
             applied: true,
+            ...(tickets_cobro.length > 0 && { tickets_cobro }),
             summary: appliedName
               ? `Listo, ${appliedVerb} «${appliedName}».`
               : `Listo, lo ${appliedVerb}.`,

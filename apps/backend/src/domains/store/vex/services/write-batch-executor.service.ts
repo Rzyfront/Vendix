@@ -83,17 +83,20 @@ export function writeBatchTerminalStatus(
   return applied > 0 ? 'applied' : 'failed';
 }
 
-/** `ticket_cobro` de cada paso aplicado (en la raíz o dentro de `data`). */
+/** `ticket_cobro` o `tickets_cobro` de cada paso aplicado (en la raíz o dentro de `data`). */
 function chargeTickets(outputs: Iterable<string>): unknown[] {
   const tickets: unknown[] = [];
   for (const output of outputs) {
     try {
       const body = JSON.parse(output) as {
         ticket_cobro?: unknown;
-        data?: { ticket_cobro?: unknown };
+        tickets_cobro?: unknown;
+        data?: { ticket_cobro?: unknown; tickets_cobro?: unknown };
       } | null;
       const ticket = body?.ticket_cobro ?? body?.data?.ticket_cobro;
       if (ticket) tickets.push(ticket);
+      const several = body?.tickets_cobro ?? body?.data?.tickets_cobro;
+      if (Array.isArray(several)) tickets.push(...several);
     } catch {
       /* La herramienta no respondió JSON: no trae cobro. */
     }

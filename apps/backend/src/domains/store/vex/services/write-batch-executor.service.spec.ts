@@ -220,6 +220,10 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
     const result = await approve(build({ toolOutputs, behaviors: { tool3: 'fail' } }));
     expect(result.tickets_cobro).toEqual([{ order_id: 41, await_payment: true }, { order_id: 42 }]);
 
+    // Cerrar una planilla por la API cobra varias órdenes en un solo paso.
+    const route = { tool1: { applied: true, tickets_cobro: [{ order_id: 51 }, { order_id: 52 }], data: '{}' } };
+    expect((await approve(build({ toolOutputs: route }))).tickets_cobro).toEqual([{ order_id: 51 }, { order_id: 52 }]);
+
     expect(await approve(build())).not.toHaveProperty('tickets_cobro');
     expect(await approve(build({ toolOutputs, claimCount: 0 }))).not.toHaveProperty('tickets_cobro');
   });

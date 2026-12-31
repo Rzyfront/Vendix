@@ -8,22 +8,28 @@ export interface ChargeTicketRef {
   await_payment?: boolean;
 }
 
-/** `ticket_cobro` de una respuesta, o del JSON que devolvió una herramienta. */
-export function chargeTicketOf(output: unknown): ChargeTicketRef | null {
+/**
+ * Cobros de una respuesta, o del JSON que devolvió una herramienta:
+ * `ticket_cobro` o `tickets_cobro`, en la raíz o dentro de `data`. Uno por orden.
+ */
+export function chargeTicketsOf(output: unknown): ChargeTicketRef[] {
   let value = output;
   if (typeof value === 'string') {
     try {
       value = JSON.parse(value);
     } catch {
-      return null;
+      return [];
     }
   }
-  const body = value as {
-    ticket_cobro?: ChargeTicketRef;
-    data?: { ticket_cobro?: ChargeTicketRef };
-  } | null;
-  const ticket = body?.ticket_cobro ?? body?.data?.ticket_cobro;
-  return ticket?.order_id ? ticket : null;
+  type Charges = { ticket_cobro?: ChargeTicketRef; tickets_cobro?: ChargeTicketRef[] };
+  const body = value as (Charges & { data?: Charges }) | null | undefined;
+  const byOrder = new Map<number, ChargeTicketRef>();
+  for (const source of [body, body?.data]) {
+    for (const ticket of [...(source?.tickets_cobro ?? []), source?.ticket_cobro]) {
+      if (ticket?.order_id && !byOrder.has(ticket.order_id)) byOrder.set(ticket.order_id, ticket);
+    }
+  }
+  return [...byOrder.values()];
 }
 
 /**
@@ -32,11 +38,7 @@ export function chargeTicketOf(output: unknown): ChargeTicketRef | null {
  * se carga al usarlo, para no entrar en el paquete inicial.
  */
 export async function printChargeTicket(injector: Injector, output: unknown): Promise<void> {
-  // Un lote aprobado trae un ticket por cobro; una acción suelta, uno solo.
-  const batch = (output as { tickets_cobro?: ChargeTicketRef[] } | null)?.tickets_cobro;
-  const tickets = (batch?.map((ticket_cobro) => ({ ticket_cobro })) ?? [output])
-    .map(chargeTicketOf)
-    .filter((ticket) => ticket !== null);
+  const tickets = chargeTicketsOf(output);
   if (!tickets.length) return;
   try {
     const { SaleTicketAutoPrintService } = await import(
