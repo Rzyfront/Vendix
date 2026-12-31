@@ -590,6 +590,7 @@ src/domains/store/print-formats/lib/__tests__/order-reference.spec.ts
 src/domains/store/print-formats/lib/__tests__/roll-table-columns.spec.ts
 src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
 src/domains/store/print-formats/providers/__tests__/cash-session-close.provider.spec.ts
+src/domains/store/print-formats/providers/__tests__/dispatch-ticket.provider.spec.ts
 src/domains/store/print-formats/providers/__tests__/kitchen-ticket.provider.spec.ts
 src/domains/store/print-formats/providers/dispatch-ticket-line-details.spec.ts
 src/domains/store/print-formats/providers/pos-sale-ticket-loyalty.spec.ts
