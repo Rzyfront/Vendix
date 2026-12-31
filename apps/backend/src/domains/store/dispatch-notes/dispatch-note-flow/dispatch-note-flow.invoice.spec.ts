@@ -23,7 +23,7 @@ describe('DispatchNoteFlowService.invoice — cash gate of an off-route contra e
     const prisma = {
       dispatch_notes: {
         findFirst: jest.fn().mockResolvedValue(current),
-        update: jest.fn().mockResolvedValue({ ...current, status: 'invoiced' }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       orders: { findFirst: jest.fn().mockResolvedValue({ remaining_balance: 50000 }) },
     };
@@ -58,7 +58,7 @@ describe('DispatchNoteFlowService.invoice — cash gate of an off-route contra e
       dispatchNoteId: 900,
       userId: 9,
     });
-    expect(prisma.dispatch_notes.update).not.toHaveBeenCalled();
+    expect(prisma.dispatch_notes.updateMany).not.toHaveBeenCalled();
     expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
 
@@ -73,7 +73,7 @@ describe('DispatchNoteFlowService.invoice — cash gate of an off-route contra e
     await expect(service.invoice(900)).rejects.toMatchObject({
       errorCode: 'SPLIT_ACCOUNT_LOCKED',
     });
-    expect(prisma.dispatch_notes.update).not.toHaveBeenCalled();
+    expect(prisma.dispatch_notes.updateMany).not.toHaveBeenCalled();
     expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
 
@@ -105,6 +105,16 @@ describe('DispatchNoteFlowService.invoice — cash gate of an off-route contra e
 
     const sales_order = build({ sales_order_id: 55 });
     expect(await sales_order.service.invoice(900)).toMatchObject({ collects_balance: false });
+  });
+
+  it('dos equipos a la vez: el que llega segundo no la cierra, no cobra ni pide ticket', async () => {
+    const { service, prisma, eventEmitter } = build();
+    prisma.dispatch_notes.updateMany.mockResolvedValue({ count: 0 });
+    await expect(service.invoice(900)).rejects.toMatchObject({ errorCode: 'DSP_VALIDATE_001' });
+    expect(prisma.dispatch_notes.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 900, status: 'delivered' } }),
+    );
+    expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
 
   it('route or non-collectable remisión: invoiced as before, flag false', async () => {

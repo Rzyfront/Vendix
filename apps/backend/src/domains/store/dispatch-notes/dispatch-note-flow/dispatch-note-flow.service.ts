@@ -983,14 +983,13 @@ export class DispatchNoteFlowService {
       Number(order.remaining_balance) > 0 &&
       ((await this.orderFlowService?.isStandaloneCodCollectable(order)) ?? false);
 
-    const updated = await this.prisma.dispatch_notes.update({
-      where: { id },
-      data: {
-        status: 'invoiced',
-        updated_at: new Date(),
-      },
-      include: DISPATCH_NOTE_INCLUDE,
+    // Dos equipos a la vez: solo uno la cierra, cobra y saca el ticket.
+    const claimed = await this.prisma.dispatch_notes.updateMany({
+      where: { id, status: dispatch_note.status },
+      data: { status: 'invoiced', updated_at: new Date() },
     });
+    if (claimed.count !== 1) throw new VendixHttpException(ErrorCodes.DSP_VALIDATE_001);
+    const updated = await this.getDispatchNote(id);
 
     this.eventEmitter.emit('dispatch_note.invoiced', {
       dispatch_note_id: id,
