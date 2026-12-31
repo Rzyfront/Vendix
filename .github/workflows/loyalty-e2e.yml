@@ -75,25 +75,42 @@ jobs:
       - name: Datos inventados
         working-directory: apps/backend
         run: npx ts-node -T -P tsconfig.json -r tsconfig-paths/register ../frontend/e2e/loyalty/seed.ts
-      - uses: actions/cache@v4
+      # La caché se guarda al compilar, no al final: un recorrido que falla no obliga a repetirlo todo.
+      - uses: actions/cache/restore@v4
         id: api
         with:
           path: apps/backend/dist
           key: loyalty-e2e-api-${{ hashFiles('apps/backend/src/**', 'apps/backend/prisma/schema.prisma', 'apps/backend/*.json', 'package-lock.json') }}
-      - name: Compilar la API
-        if: steps.api.outputs.cache-hit != 'true'
-        run: npm run build -w apps/backend
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: web
         with:
           path: apps/frontend/dist
           key: loyalty-e2e-web-${{ hashFiles('apps/frontend/src/**', 'apps/frontend/public/**', 'apps/frontend/*.json', 'libs/**', 'apps/backend/src/common/money-kernel/**', 'package-lock.json') }}
-      - name: Compilar la aplicación
-        if: steps.web.outputs.cache-hit != 'true'
-        working-directory: apps/frontend
+      - name: Compilar la API y la aplicación
         env:
-          NODE_OPTIONS: --max-old-space-size=6144
-        run: npx ng build --configuration development
+          API_LISTA: ${{ steps.api.outputs.cache-hit }}
+          WEB_LISTA: ${{ steps.web.outputs.cache-hit }}
+        run: |
+          api=0; web=0
+          if [ "$API_LISTA" != true ]; then npm run build -w apps/backend > "$RUNNER_TEMP/build-api.log" 2>&1 & api=$!; fi
+          if [ "$WEB_LISTA" != true ]; then
+            (cd apps/frontend && NODE_OPTIONS=--max-old-space-size=6144 npx ng build --configuration development) \
+              > "$RUNNER_TEMP/build-web.log" 2>&1 & web=$!
+          fi
+          failed=0
+          if [ "$api" != 0 ]; then wait "$api" || { failed=1; tail -60 "$RUNNER_TEMP/build-api.log"; }; fi
+          if [ "$web" != 0 ]; then wait "$web" || { failed=1; tail -60 "$RUNNER_TEMP/build-web.log"; }; fi
+          exit "$failed"
+      - uses: actions/cache/save@v4
+        if: steps.api.outputs.cache-hit != 'true'
+        with:
+          path: apps/backend/dist
+          key: loyalty-e2e-api-${{ hashFiles('apps/backend/src/**', 'apps/backend/prisma/schema.prisma', 'apps/backend/*.json', 'package-lock.json') }}
+      - uses: actions/cache/save@v4
+        if: steps.web.outputs.cache-hit != 'true'
+        with:
+          path: apps/frontend/dist
+          key: loyalty-e2e-web-${{ hashFiles('apps/frontend/src/**', 'apps/frontend/public/**', 'apps/frontend/*.json', 'libs/**', 'apps/backend/src/common/money-kernel/**', 'package-lock.json') }}
       - name: Instalar el navegador
         run: |
           npm install --no-save --no-package-lock @playwright/test@1.56.1
