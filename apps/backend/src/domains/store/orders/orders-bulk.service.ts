@@ -1115,7 +1115,10 @@ export class OrdersBulkService {
         const batch = await this.dispatchNotesService.createFromOrdersBatch({
           orders: group,
           target_status: 'confirmed',
-        } as any);
+        } as any, {
+          // Van a una planilla: la orden pasa a enviada cuando la ruta salga.
+          awaiting_carrier: true,
+        });
         rows.push(...(batch.results ?? []));
       } catch (error: any) {
         failed += group.length;

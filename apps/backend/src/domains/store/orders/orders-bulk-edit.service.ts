@@ -943,7 +943,10 @@ export class OrdersBulkEditService {
           const batch = await this.dispatchNotesService.createFromOrdersBatch({
             orders: group,
             target_status: 'confirmed',
-          } as Parameters<DispatchNotesService['createFromOrdersBatch']>[0]);
+          } as Parameters<DispatchNotesService['createFromOrdersBatch']>[0], {
+            // Van a una planilla: la orden pasa a enviada cuando la ruta salga.
+            awaiting_carrier: true,
+          });
           for (const row of batch.results) {
             if (row.status === 'created') {
               notes.push({

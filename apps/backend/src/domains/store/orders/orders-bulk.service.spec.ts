@@ -600,6 +600,8 @@ describe('OrdersBulkService', () => {
 
       expect(dispatchNotesService.createFromOrdersBatch).toHaveBeenCalledWith(
         expect.objectContaining({ orders: [2] }),
+        // Va a una planilla: la orden no queda enviada hasta que salga.
+        { awaiting_carrier: true },
       );
       expect(result).toMatchObject({ total: 2, successful: 1, failed: 1 });
       expect(result.results.find((r) => r.id === 1)).toMatchObject({
@@ -822,6 +824,7 @@ describe('OrdersBulkService', () => {
 
       expect(dispatchNotesService.createFromOrdersBatch).toHaveBeenCalledWith(
         expect.objectContaining({ orders: [1, 2], target_status: 'confirmed' }),
+        { awaiting_carrier: true },
       );
       expect(dispatchRoutesService.addStops).toHaveBeenCalledTimes(1);
       expect(dispatchRoutesService.addStops).toHaveBeenCalledWith(

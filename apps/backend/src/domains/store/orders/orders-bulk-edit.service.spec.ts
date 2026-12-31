@@ -211,6 +211,7 @@ describe('OrdersBulkEditService', () => {
 
       expect(t.notes.createFromOrdersBatch).toHaveBeenCalledTimes(1);
       expect(t.notes.createFromOrdersBatch.mock.calls[0][0].orders).toEqual([1]);
+      expect((t.notes.createFromOrdersBatch.mock.calls[0] as unknown[])[1]).toEqual({ awaiting_carrier: true });
       expect(t.routes.create).toHaveBeenCalledTimes(1);
       const [route] = t.routes.create.mock.calls[0];
       expect(route.driver_user_id).toBe(9);
