@@ -65,7 +65,10 @@ describe('ProductionOrdersService — planned lines at creation (S1)', () => {
   beforeEach(() => {
     jest.spyOn(RequestContextService, 'getContext').mockReturnValue(ctx as any);
     prisma = {
-      manufacturing_plants: { findFirst: jest.fn().mockResolvedValue(null) },
+      manufacturing_plants: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       products: {
         findFirst: jest.fn().mockResolvedValue({
           id: 50,
@@ -104,7 +107,6 @@ describe('ProductionOrdersService — planned lines at creation (S1)', () => {
       production_orders: {
         create: jest.fn().mockResolvedValue({ id: 100, store_id: 1 }),
       },
-      manufacturing_plants: { findMany: jest.fn().mockResolvedValue([]) },
       manufacturing_plant_users: { findMany: jest.fn().mockResolvedValue([]) },
     };
     service = new ProductionOrdersService(prisma, {} as any, {} as any, { emit: jest.fn() } as any);

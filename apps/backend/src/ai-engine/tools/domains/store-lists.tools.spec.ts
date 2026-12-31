@@ -1120,7 +1120,7 @@ describe('plantas de producción (QUI-1532)', () => {
       } as never),
       'list_production_plants',
     );
-    await tool.handler({}, CONTEXT);
+    await tool.handler!({}, CONTEXT);
     return findAll;
   };
 
