@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, Injector, computed, inject, signal } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
@@ -6,6 +6,7 @@ import { DialogService } from '../../../../../../shared/components/dialog/dialog
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
 import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { ROUTE_DRIVER_PREVAILS_HINT } from '../../utils/dispatch-shipping.util';
 import {
   canCloseWithoutCollection,
@@ -168,6 +169,7 @@ export class DispatchNoteDetailPageComponent {
   private dialogService = inject(DialogService);
   private notePrint = inject(DispatchNotePrintService);
   private destroyRef = inject(DestroyRef);
+  private injector = inject(Injector);
 
   dispatch_note = signal<DispatchNote | null>(null);
   is_loading = signal(false);
@@ -449,6 +451,12 @@ export class DispatchNoteDetailPageComponent {
       .subscribe({
         next: () => {
           this.toastService.success(closeOnly ? CLOSE_SUCCESS : COLLECT_AND_CLOSE_SUCCESS);
+          // El pago se registra en un evento posterior a la respuesta.
+          if (!closeOnly && dn.order_id) {
+            void this.injector
+              .get(SaleTicketAutoPrintService)
+              .afterCharge(dn.order_id, { dispatch: false, awaitPayment: true });
+          }
           this.loadDispatchNote(dn.id);
         },
         // QUI-893 B3: shows "Abre tu caja para registrar pagos." when blocked.

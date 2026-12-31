@@ -2,6 +2,7 @@ import {
   Component,
   DestroyRef,
   inject,
+  Injector,
   output,
   signal,
   computed,
@@ -45,6 +46,7 @@ import {
   REASON_LABELS,
 } from '../../constants/dispatch-note.constants';
 import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { ImportButtonComponent } from '../../../settings/imports/components/import-button/import-button.component';
 import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 import { AssignRouteModalComponent } from '../assign-route-modal/assign-route-modal.component';
@@ -120,6 +122,7 @@ export class DispatchNoteListComponent {
   private toastService = inject(ToastService);
   private destroyRef = inject(DestroyRef);
   private router = inject(Router);
+  private injector = inject(Injector);
   private authFacade = inject(AuthFacade);
   /** «Importar»: las líneas de un archivo para una remisión nueva (importador). */
   protected readonly importEntry = injectImportEntry('document_lines', 'store:dispatch_notes:create');
@@ -782,16 +785,22 @@ export class DispatchNoteListComponent {
   onCollectConfirmed(): void {
     const dn = this.collectTargetNote();
     this.onCollectModalOpenChange(false);
-    if (dn) this.runInvoice(dn.id, false);
+    if (dn) this.runInvoice(dn.id, false, dn.order_id);
   }
 
-  private runInvoice(id: number, closeOnly: boolean): void {
+  private runInvoice(id: number, closeOnly: boolean, collectOrderId?: number | null): void {
     this.dispatchNotesService
       .invoice(id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
           this.toastService.success(closeOnly ? CLOSE_SUCCESS : COLLECT_AND_CLOSE_SUCCESS);
+          // El pago se registra en un evento posterior a la respuesta.
+          if (!closeOnly && collectOrderId) {
+            void this.injector
+              .get(SaleTicketAutoPrintService)
+              .afterCharge(collectOrderId, { dispatch: false, awaitPayment: true });
+          }
           this.loadDispatchNotes();
         },
         // QUI-893 B3: "Abre tu caja para registrar pagos." / cuentas divididas.

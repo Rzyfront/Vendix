@@ -703,6 +703,8 @@ export interface ConfirmRouteSheetResult {
   route_id: number;
   planilla_pdf_key: string;
   settled: Array<{ stop_id: number; result: string }>;
+  /** Órdenes en las que la hoja registró dinero recibido. */
+  collected_order_ids?: number[];
   skipped: Array<{
     stop_id: number;
     /**

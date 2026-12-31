@@ -1,7 +1,7 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, Injector, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable, throwError } from 'rxjs';
-import { catchError, map } from 'rxjs/operators';
+import { catchError, map, tap } from 'rxjs/operators';
 import { environment } from '../../../../../environments/environment';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
 import type {
@@ -20,6 +20,7 @@ import type {
   RouteHistoryResponse,
   SettleStopDto,
 } from '../interfaces/repartos.interface';
+import { SaleTicketAutoPrintService } from '../../store/pos/services/sale-ticket-auto-print.service';
 import type { PublishPositionPoint } from '../../store/planillas-rutas/interfaces/route-tracking.interface';
 import type {
   ConfirmDispatchNoteItemSerialsDto,
@@ -54,6 +55,7 @@ export interface RepartosApiError extends Error {
 export class RepartosService {
   private readonly apiUrl = environment.apiUrl;
   private readonly http = inject(HttpClient);
+  private readonly injector = inject(Injector);
 
   // ── Pool ────────────────────────────────────────────────────────────────
 
@@ -168,7 +170,15 @@ export class RepartosService {
         dto,
       )
       .pipe(
-        map((r) => r.data as DispatchRouteStop),
+        map((r) => r.data as DispatchRouteStop & { collected_order_id?: number }),
+        // Ticket de la orden cobrada en la parada; el despacho ya salió.
+        tap((stop) => {
+          if (stop?.collected_order_id) {
+            void this.injector
+              .get(SaleTicketAutoPrintService)
+              .afterCharge(stop.collected_order_id, { dispatch: false });
+          }
+        }),
         catchError((e) => this.handleError(e)),
       );
   }
