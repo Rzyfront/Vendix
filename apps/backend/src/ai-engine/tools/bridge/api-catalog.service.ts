@@ -51,7 +51,7 @@ const SWAGGER_API_MODEL_PROPERTIES = 'swagger/apiModelProperties';
  * códigos y emisores: Vex la usa solo con sus herramientas (`loyalty.tools.ts`).
  */
 const NOT_FOR_AGENTS =
-  /^(?:store\/integrations\/mcp\/changes|(?:store|superadmin|ecommerce)\/loyalty)(?:\/|$)/;
+  /^(?:store\/integrations\/mcp\/changes|(?:store|superadmin|ecommerce|public)\/loyalty)(?:\/|$)/;
 
 /** Verbs the bridge can execute. Anything else is not catalogued. */
 export type CatalogMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';

@@ -102,6 +102,18 @@ describe('la fidelidad se ofrece tienda por tienda', () => {
   });
 });
 
+it('una herramienta inventada no recibe como sugerencia una que la tienda no tiene', async () => {
+  const registry = registryWith(available);
+  const suggestion = (store_id: number) =>
+    RequestContextService.runIsolated(contextOf(store_id) as never, async () => {
+      await registry.loadHiddenDomains();
+      return registry.executeTool('read_loyalty_program', {}).catch((error: Error) => error.message);
+    });
+  expect(await suggestion(OFFERED_STORE)).toContain('get_loyalty_program');
+  expect(await suggestion(8)).not.toContain('loyalty_program,');
+  expect(await suggestion(8)).not.toContain('get_loyalty_program');
+});
+
 describe('una IA externa', () => {
   /** El resultado que queda en la actividad de la conexión. */
   const ask = async (store_id: number, accion: string) => {
@@ -181,6 +193,11 @@ class IssuerRoutes {
   @Get()
   read() {}
 }
+@Controller('public/loyalty/logos')
+class LogoRoutes {
+  @Get()
+  read() {}
+}
 @Controller('store/loyalty-other')
 class OtherRoutes {
   @Get()
@@ -188,7 +205,7 @@ class OtherRoutes {
 }
 
 it('el puente genérico no llega a las rutas de fidelidad: ni emisores ni cambios sin vista previa', () => {
-  const controllers = [LoyaltyRoutes, IssuerRoutes, OtherRoutes].map((metatype) => ({
+  const controllers = [LoyaltyRoutes, IssuerRoutes, LogoRoutes, OtherRoutes].map((metatype) => ({
     metatype,
     instance: new metatype(),
   }));
