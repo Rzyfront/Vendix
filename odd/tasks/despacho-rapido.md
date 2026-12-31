@@ -96,7 +96,7 @@ Gate: toca inventario y cobro, así que la revisión debe dar ≥90 sin BLOCKER 
 - **Revisión 3, ajustes:** una tienda solo restaurante abre Despachos y los platos, sin el resto del módulo. Apagar y encender «Entregar los platos» no deja una elección.
 - **Revisión 3, tiquete:** si no sale, siempre se ofrece «Reimprimir», salvo con el formato apagado. Lo ya impreso se recuerda por remisión.
 - **Revisión 3, unir:** renombrar un domiciliario al nombre de otro ofrece unirlos.
-- **Revisión 4, inventario:** lo que ya salió por el cierre de la orden cuenta como salido. Anular una remisión, después de cerrar, solo libera lo que ella llevaba, y volver a remitir no descuenta dos veces.
+- **Revisión 4, inventario:** lo que ya salió por el cierre de la orden cuenta como salido. Anular una remisión, después de cerrar, solo libera lo que ella llevaba, y volver a remitir no descuenta dos veces. Lo reembolsado después del cierre ya no cuenta como salido.
 - **Revisión 4, «Enviar a despacho»:** es todo o nada. Publicar, confirmar los borradores y remitir lo que falta van en una sola transacción: si algo falla, no queda nada guardado y se puede reintentar. Un borrador al que le faltan seriales sigue en borrador.
 - **Revisión 4, planilla en ruta:** agregar una parada a una planilla ya despachada pone la orden al día y avisa, igual que al despacharla. También cuando el repartidor toma el pedido.
 - **Revisión 4, lote:** publicar o asignar en lote no marca enviada una orden que todavía espera repartidor.
