@@ -3,6 +3,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
   EMPTY,
   type MonoTypeOperatorFunction,
+  type Observable,
   defer,
   expand,
   filter,
@@ -18,7 +19,7 @@ import {
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
-import { mayHaveCharged, neverSent } from '../../../../../core/utils/request-outcome.util';
+import { chargeMayBeLost } from '../../../../../core/utils/request-outcome.util';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { DocumentPrintService } from '../../../../../shared/services/print/document-print.service';
 import { PrintGatewayClientService } from '../../../../../shared/services/print/print-gateway-client.service';
@@ -27,7 +28,7 @@ import type { DispatchTicketData } from '../../dispatch-ticket/models/dispatch-t
 import { DispatchTicketPrintService } from '../../dispatch-ticket/services/dispatch-ticket-print.service';
 import { dispatchTicketLineTexts } from '../../dispatch-ticket/utils/dispatch-ticket-line.util';
 import { LoyaltyCounterService } from '../../loyalty-counter/loyalty-counter.service';
-import type { Order } from '../../orders/interfaces/order.interface';
+import type { Order, Payment } from '../../orders/interfaces/order.interface';
 import { StoreOrdersService } from '../../orders/services/store-orders.service';
 import { SplitAccountTicketService } from '../../restaurant-ops/tables/services/split-account-ticket.service';
 import { isOrderPaidInFull, settledPaymentsKey } from '../../orders/utils/order-settlement.util';
@@ -64,6 +65,22 @@ export interface AfterChargeOptions {
   invoicesNow?: boolean;
   /** La petición falló y no se sabe si alcanzó a cobrar: se imprime solo si la orden quedó pagada. */
   uncertain?: boolean;
+  /** Solo si el último pago es un anticipo que recibió el personal: uno en línea no imprime. */
+  deskDeposit?: boolean;
+}
+
+/** Lo que cobró un intento cuya respuesta se perdió. Sin órdenes, se vuelve a buscar. */
+export interface LostCharge {
+  orderIds: ReadonlyArray<number | null | undefined>;
+  /** `false`: ese cobro no emite la factura. */
+  invoice?: boolean;
+}
+
+/** Orden ya atendida en este equipo. */
+interface HandledCharge {
+  payments: string;
+  /** Termina con la impresión; `true` si le tocaba su tiquete de despacho. */
+  dispatched: Promise<boolean>;
 }
 
 export type RouteCharge = 'settle' | 'close';
@@ -114,7 +131,7 @@ export class SaleTicketAutoPrintService {
   private readonly destroyRef = inject(DestroyRef);
 
   /** Orden → pagos con los que ya se atendió. Un cobro nuevo tras anular vuelve a imprimir. */
-  private readonly handled = new Map<number, string>();
+  private readonly handled = new Map<number, HandledCharge>();
 
   /** Pago en línea por confirmar iniciado por el personal en este equipo → su orden. */
   private readonly pending = new Map<number, number>();
@@ -134,7 +151,7 @@ export class SaleTicketAutoPrintService {
     orderId: number | string | null | undefined,
     options: AfterChargeOptions = {},
   ): Promise<void> {
-    const { dispatch = true, paymentId, route, awaitPayment = !!route, invoice = true, invoicesNow } = options;
+    const { paymentId, route, awaitPayment = !!route } = options;
     const id = Number(orderId);
     if (!Number.isInteger(id) || id <= 0) return;
 
@@ -163,11 +180,18 @@ export class SaleTicketAutoPrintService {
     if (order.active_financial_split_id) {
       return this.injector.get(SplitAccountTicketService).afterPayment(id, paymentId);
     }
-    if (!isOrderPaidInFull(order)) return;
+    if (!isOrderPaidInFull(order) || (options.deskDeposit && !paidByDeskDeposit(order))) return;
     const payments = settledPaymentsKey(order);
-    if (this.handled.get(id) === payments) return;
-    this.handled.set(id, payments);
+    if (this.handled.get(id)?.payments === payments) return;
+    const charge: HandledCharge = { payments, dispatched: Promise.resolve(false) };
+    this.handled.set(id, charge);
+    charge.dispatched = this.printCharge(id, order, options);
+    await charge.dispatched;
+  }
 
+  /** El ticket y, detrás, el tiquete de despacho. Responde si a este le tocaba salir. Nunca lanza. */
+  private async printCharge(id: number, order: Order, options: AfterChargeOptions): Promise<boolean> {
+    const { dispatch = true, route, invoice = true, invoicesNow } = options;
     let enabled: boolean;
     try {
       enabled =
@@ -177,7 +201,7 @@ export class SaleTicketAutoPrintService {
       console.warn('[Ticket al cobrar] No se pudo leer el ajuste de impresión:', error);
       this.handled.delete(id);
       this.offerRetry(id, options, error);
-      return;
+      return false;
     }
 
     try {
@@ -190,7 +214,69 @@ export class SaleTicketAutoPrintService {
       console.error('[Ticket al cobrar] No se pudo imprimir:', error);
       this.offerReprint(id, error);
     }
-    if (dispatch) await this.printDispatchTicket(id, order, invoicesNow);
+    return dispatch && (await this.printDispatchTicket(id, order, invoicesNow));
+  }
+
+  /** Este equipo ya atendió un cobro de la orden. */
+  attended(orderId: number | string): boolean {
+    return this.handled.has(Number(orderId));
+  }
+
+  /**
+   * El ticket de estos mismos pagos ya salió de aquí: la confirmación del POS no lo
+   * repite al reintentar. Espera a que termine y dice si salió el tiquete de despacho.
+   * `null`: hay un pago nuevo, o no se supo si debía salir; le toca a la confirmación.
+   */
+  async alreadyPrinted(orderId: number | string): Promise<{ dispatched: boolean } | null> {
+    const id = Number(orderId);
+    const charge = this.handled.get(id);
+    if (!charge) return null;
+    const order = await firstValueFrom(this.orders.getOrderById(String(id))).catch(() => null);
+    if (order && settledPaymentsKey(order) !== charge.payments) return null;
+    const dispatched = await charge.dispatched;
+    return this.handled.get(id) === charge ? { dispatched } : null;
+  }
+
+  /**
+   * Falló un cobro que pudo quedar hecho: busca la orden y, si quedó pagada, saca su
+   * ticket. `source` es la orden, o cómo encontrarla cuando la pantalla no la conoce.
+   * Con un rechazo, o si la petición no salió del equipo, no hace nada. Nunca lanza.
+   */
+  async recoverCharge(
+    error: unknown,
+    source: number | null | undefined | (() => Observable<LostCharge | null>),
+    options: AfterChargeOptions = {},
+  ): Promise<void> {
+    if (!chargeMayBeLost(error)) return;
+    if (typeof source !== 'function') return this.afterCharge(source, { ...options, uncertain: true });
+    let failure: unknown = null;
+    for (const delay of [0, ...UNCERTAIN_DELAYS_MS]) {
+      if (delay) await firstValueFrom(timer(delay));
+      try {
+        const found = await firstValueFrom(source());
+        failure = null;
+        const orderIds = (found?.orderIds ?? []).filter((id) => !!id);
+        if (!orderIds.length) continue;
+        const invoice = found?.invoice === false ? { invoice: false } : {};
+        await Promise.all(
+          orderIds.map((id) => this.afterCharge(id, { ...options, ...invoice, uncertain: true })),
+        );
+        return;
+      } catch (reason) {
+        failure = reason;
+      }
+    }
+    if (failure) {
+      console.warn('[Ticket al cobrar] No se pudo buscar la orden cobrada:', failure);
+      await this.offerUncertain('Ticket de venta', () => this.recoverCharge(error, source, options));
+    }
+  }
+
+  /** No se pudo revisar si se cobró: se avisa solo si la tienda imprime el ticket al cobrar. */
+  async offerUncertain(title: string, retry: () => Promise<unknown>): Promise<void> {
+    if (await this.documentPrint.readAutoPrint('pos_sale_ticket').catch(() => true)) {
+      this.offer(title, UNCERTAIN_MESSAGE, retry);
+    }
   }
 
   /**
@@ -205,7 +291,7 @@ export class SaleTicketAutoPrintService {
         return charge$.pipe(
           tap({
             error: (error: unknown) => {
-              if (pending || (mayHaveCharged(error) && !neverSent(error))) {
+              if (pending || chargeMayBeLost(error)) {
                 void this.afterCharge(orderId, { ...options, uncertain: true });
               }
             },
@@ -357,22 +443,23 @@ export class SaleTicketAutoPrintService {
   /**
    * El tiquete de despacho de un envío, siempre detrás del ticket, solo si la tienda
    * lo imprime al quedar pagada la venta. En las demás tiendas ya salió al guardar.
+   * Responde si le tocaba salir desde aquí.
    */
-  private async printDispatchTicket(id: number, order: Order, leftPos = false): Promise<void> {
-    if (order.delivery_type !== 'home_delivery' || NO_DISPATCH_STATES.has(order.state)) return;
+  private async printDispatchTicket(id: number, order: Order, leftPos = false): Promise<boolean> {
+    if (order.delivery_type !== 'home_delivery' || NO_DISPATCH_STATES.has(order.state)) return false;
     // Con «Al vender», el envío guardado con saldo ya sacó su tiquete en el POS.
-    if (this.dispatchTicketPrint.saleTicketPrinted(id)) return;
+    if (this.dispatchTicketPrint.saleTicketPrinted(id)) return false;
     // Si la tienda eligió cuándo sale en los envíos, manda esa elección y no el formato.
     const decision = this.dispatchTicketPrint.saleDecision(order);
-    if (decision === false) return;
+    if (decision === false) return false;
     // Con «Al vender», la venta del POS ya lo sacó, quizás en otro equipo. No lo han
     // sacado un pedido web o de WhatsApp, un borrador ni una venta que nadie confirmó.
-    if (decision && order.channel === 'pos' && !order.charged_from_draft && !leftPos) return;
+    if (decision && order.channel === 'pos' && !order.charged_from_draft && !leftPos) return false;
     const data = dispatchData(order);
     try {
       if (decision === null) {
         const format = await firstValueFrom(this.printGateway.getFormatDetail('dispatch_ticket'));
-        if (format?.definition?.paper?.auto_print_after_pos_sale !== true) return;
+        if (format?.definition?.paper?.auto_print_after_pos_sale !== true) return false;
       }
       await this.enqueue(() =>
         this.dispatchTicketPrint.printFromPos(data, {
@@ -389,6 +476,7 @@ export class SaleTicketAutoPrintService {
         () => this.dispatchTicketPrint.printDispatchTicket(data, 'explicit'),
       );
     }
+    return true;
   }
 
   /** No se supo si el ticket debía salir: reintentar vuelve a aplicar toda la regla. */
@@ -429,6 +517,16 @@ export class SaleTicketAutoPrintService {
       },
     });
   }
+}
+
+/** Espejo de `lastPaidByDeskDeposit` del servidor. */
+function paidByDeskDeposit(order: Order): boolean {
+  const last = (order.payments ?? [])
+    .filter((payment) => payment.state === 'succeeded' || payment.state === 'captured')
+    .reduce<Payment | null>((top, payment) => (top && Number(top.id) > Number(payment.id) ? top : payment), null);
+  const deposit = (last?.gateway_response as { service_deposit?: { collected_online?: boolean } } | null | undefined)
+    ?.service_deposit;
+  return !!deposit && deposit.collected_online !== true;
 }
 
 /** Respaldo local del tiquete de despacho, por si la plantilla de la tienda no responde. */

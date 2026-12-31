@@ -5011,7 +5011,7 @@ export class OrderDetailsPageComponent {
   /** El abono en línea ya se resolvió: pide el ticket aunque se salga de la orden. */
   private printAbonoTicket(orderId: string | null, status: OnlineAbonoStatus): void {
     if (status.state !== 'succeeded' && status.state !== 'captured') return;
-    void this.saleTicket.afterCharge(orderId);
+    void this.saleTicket.afterCharge(orderId, { invoice: false });
   }
 
   /** Muestra lo que de verdad pasó con el pago y refresca la orden si cambió. */
@@ -6055,6 +6055,8 @@ export class OrderDetailsPageComponent {
         this.ordersService
           .flowConfirmPayment(id)
           .pipe(
+            // Si se pierde la respuesta, el ticket y su tiquete salen cuando la orden aparece pagada.
+            this.saleTicket.recoverLostCharge(Number(id)),
             tap((confirmed) => {
               const order = this.order();
               // QUI-731 (D.2): auto-imprimir tiquete de despacho tras confirmar
@@ -6066,7 +6068,8 @@ export class OrderDetailsPageComponent {
               // Si otra caja ya lo había confirmado, ella imprimió los dos; tras un
               // error aquí, el pago pudo quedar registrado sin ticket.
               const repeated =
-                confirmed?.payment_confirmation_applied === false && !this.confirmPaymentFailed;
+                confirmed?.payment_confirmation_applied === false &&
+                (!this.confirmPaymentFailed || this.saleTicket.attended(id));
               this.confirmPaymentFailed = false;
               if (repeated) return;
               void this.saleTicket.afterCharge(id, { dispatch: false }).then(() => {

@@ -159,6 +159,17 @@ export class DispatchTicketPrintService {
     });
   }
 
+  /** El tiquete de esta venta ya salió por otro lado: la reserva se suelta sin imprimir. */
+  discardSale(orderId: number | string | null | undefined): void {
+    const key = String(orderId);
+    const held = this.heldSales.get(key);
+    if (!held) return;
+    this.heldSales.delete(key);
+    clearTimeout(held.timer);
+    this.pendingSales.delete(key);
+    held.resolve();
+  }
+
   hasHeldSale(orderId: number | string | null | undefined): boolean {
     return orderId != null && this.heldSales.has(String(orderId));
   }

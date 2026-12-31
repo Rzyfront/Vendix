@@ -13,6 +13,7 @@ describe('CreditSurplusModalComponent', () => {
   let toast: jasmine.SpyObj<ToastService>;
   let events: string[];
   let afterCharge: jasmine.Spy;
+  let recoverCharge: jasmine.Spy;
 
   const open = (balance = 8000, can = { canReturn: true, canApply: true }) => {
     Object.entries(can).forEach(([name, value]) => fixture.componentRef.setInput(name, value));
@@ -34,11 +35,12 @@ describe('CreditSurplusModalComponent', () => {
     orders = jasmine.createSpyObj('orders', ['getCreditSurplus', 'returnCreditSurplus', 'applyCreditSurplus']);
     toast = jasmine.createSpyObj('toast', ['success', 'error']);
     afterCharge = jasmine.createSpy('afterCharge').and.resolveTo();
+    recoverCharge = jasmine.createSpy('recoverCharge').and.resolveTo();
     TestBed.configureTestingModule({
       imports: [CreditSurplusModalComponent],
       providers: [
         { provide: StoreOrdersService, useValue: orders },
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge, recoverCharge } },
         { provide: ToastService, useValue: toast },
         { provide: CurrencyFormatService, useValue: { format: (n: number) => `$${n}`, loadCurrency: () => undefined } },
       ],
@@ -81,7 +83,17 @@ describe('CreditSurplusModalComponent', () => {
     );
     modal.submit();
     expect(orders.applyCreditSurplus).toHaveBeenCalledOnceWith(77, { amount: 8000, accounts_receivable_id: 92 });
-    expect(afterCharge).toHaveBeenCalledOnceWith(2);
+    expect(afterCharge).toHaveBeenCalledOnceWith(2, { invoice: false });
+  });
+
+  it('si se pierde la respuesta del abono, revisa si la venta quedó pagada', () => {
+    const lost = { status: 504 };
+    orders.applyCreditSurplus.and.returnValue(throwError(() => lost));
+    open();
+    fixture.componentInstance.choice.set('ar:92');
+    fixture.componentInstance.submit();
+    expect(recoverCharge).toHaveBeenCalledOnceWith(lost, 2, { invoice: false });
+    expect(afterCharge).not.toHaveBeenCalled();
   });
 
   it('cerrar antes de la respuesta no pierde el ticket', () => {
@@ -92,7 +104,7 @@ describe('CreditSurplusModalComponent', () => {
     fixture.componentInstance.submit();
     fixture.destroy();
     answer.next({ resolution: { amount: 8000 } });
-    expect(afterCharge).toHaveBeenCalledOnceWith(2);
+    expect(afterCharge).toHaveBeenCalledOnceWith(2, { invoice: false });
     expect(toast.success).not.toHaveBeenCalled();
   });
 

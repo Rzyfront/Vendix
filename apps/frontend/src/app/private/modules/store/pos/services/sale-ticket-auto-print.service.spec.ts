@@ -501,6 +501,88 @@ describe('SaleTicketAutoPrintService', () => {
     });
   });
 
+  it('respuesta perdida, ticket impreso y reintento con éxito: la confirmación sabe que ya salió', async () => {
+    const lost$ = new Subject<object>();
+    lost$.pipe(service.recoverLostCharge(7)).subscribe({ error: () => undefined });
+    expect(service.attended(7)).toBeFalse();
+    expect(await service.alreadyPrinted(7)).toBeNull();
+    lost$.error({ status: 504 });
+    await settle();
+    expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+
+    const retry$ = new Subject<object>();
+    retry$.pipe(service.recoverLostCharge(7)).subscribe();
+    retry$.next({ success: true });
+    expect(service.attended('7')).toBeTrue();
+    expect(await service.alreadyPrinted('7')).toEqual({ dispatched: false });
+    expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+
+    // Anulado y cobrado otra vez: ese pago nuevo sí lleva ticket.
+    load({ payments: [{ id: 2, amount: '100', state: 'succeeded' }] });
+    expect(await service.alreadyPrinted(7)).toBeNull();
+  });
+
+  describe('recoverCharge — cobro que falló y pudo quedar hecho', () => {
+    const lost = { status: 504 };
+    const recover = async (error: unknown, source: any, options = {}) => {
+      void service.recoverCharge(error, source, options);
+      await settle();
+    };
+
+    it('saca el ticket si la orden quedó pagada, también si el servidor avisa que cobró', async () => {
+      await recover(lost, 7);
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+      load({ payments: [{ id: 2, amount: '100', state: 'succeeded' }] });
+      await recover({ status: 409, error: { details: { payment_applied: true } } }, 7);
+      expect(resolveAndPrint).toHaveBeenCalledTimes(2);
+    });
+
+    it('un rechazo o una petición que no salió no revisan nada', async () => {
+      const source = jasmine.createSpy('source').and.returnValue(of({ orderIds: [7] }));
+      await recover({ status: 422 }, source);
+      await recover(new Error('Elige un medio de pago'), source);
+      expect(source).not.toHaveBeenCalled();
+      expect(getOrderById).not.toHaveBeenCalled();
+    });
+
+    it('busca la orden hasta que aparece', async () => {
+      const source = jasmine.createSpy('source').and.returnValues(of(null), of({ orderIds: [null] }), of({ orderIds: [7] }));
+      await recover(lost, source);
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+      await tick(2000);
+      await tick(4000);
+      expect(source).toHaveBeenCalledTimes(3);
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+    });
+
+    it('si nunca se cobró, no imprime ni avisa', async () => {
+      await recover(lost, () => of(null));
+      for (const pause of [2000, 4000, 8000]) await tick(pause);
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+      expect(toast.show).not.toHaveBeenCalled();
+    });
+
+    it('si no se puede leer, ofrece reintentar', async () => {
+      await recover(lost, () => throwError(() => new Error('sin red')));
+      for (const pause of [2000, 4000, 8000]) await tick(pause);
+      expect(toast.show).toHaveBeenCalledTimes(1);
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+    });
+
+    it('al completar o cerrar, solo imprime el anticipo que recibió el personal', async () => {
+      const deposit = (service_deposit?: object) =>
+        load({ payments: [{ id: 1, amount: '100', state: 'succeeded', gateway_response: service_deposit && { service_deposit } }] });
+      deposit();
+      await recover(lost, 7, { deskDeposit: true });
+      deposit({ collected_online: true });
+      await recover(lost, 7, { deskDeposit: true });
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+      deposit({ collected_online: false });
+      await recover(lost, 7, { deskDeposit: true });
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('un domicilio cobrado como venta del POS espera la factura; al cobrarlo después no', async () => {
     areas.set(['invoicing']);
     load({ delivery_type: 'home_delivery', state: 'processing' });

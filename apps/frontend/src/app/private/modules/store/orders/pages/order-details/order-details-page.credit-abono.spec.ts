@@ -36,7 +36,7 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
       answeringAddi: signal<unknown>(null),
       dialogService: { confirm: jasmine.createSpy('confirm').and.resolveTo(true) },
       abonoAttempt: null,
-      saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo(), trackPending: jasmine.createSpy('trackPending') },
+      saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo(), trackPending: jasmine.createSpy('trackPending'), recoverLostCharge: jasmine.createSpy('recoverLostCharge').and.returnValue((charge$: unknown) => charge$), attended: jasmine.createSpy('attended').and.returnValue(false) },
       settingsFacade: { tipPolicy: signal({ manualEnabled: false }) },
       currencyService: { format: (n: number) => `$${n}` },
       toastService: jasmine.createSpyObj('toast', ['success', 'error', 'info', 'warning']),
@@ -85,7 +85,7 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
   it('«Verificar pago» pide el ticket; descartar un pago no', async () => {
     const approved = page(of({ state: 'succeeded' }));
     approved.verifyOnlineAbono(8);
-    expect(approved.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5');
+    expect(approved.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5', { invoice: false });
 
     const cancelled = page(of({ state: 'cancelled' }));
     cancelled.verifyOnlineAbono(8);
@@ -123,6 +123,7 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     });
     self.confirmPayment();
     await new Promise((resolve) => setTimeout(resolve));
+    expect(self.saleTicket.recoverLostCharge).toHaveBeenCalledOnceWith(5);
     expect(self.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5', { dispatch: false });
     expect(calls).toEqual(['ticket', 'despacho']);
 
@@ -147,6 +148,9 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     expect(await retryAfter(409)).toEqual([]);
     // Sin respuesta, el pago pudo quedar registrado aquí sin su ticket.
     expect(await retryAfter(0)).toEqual(['ticket', 'despacho']);
+    // Los dos ya salieron al aparecer pagada la orden: el reintento no los repite.
+    self.saleTicket.attended.and.returnValue(true);
+    expect(await retryAfter(0)).toEqual([]);
   });
 
   it('procesar la orden pide el ticket solo si llevaba cobro', () => {
@@ -398,7 +402,7 @@ describe('OrderDetailsPageComponent — «Registrar Pago» con un solo método',
       toastService: jasmine.createSpyObj('toast', ['success', 'error']),
       loadData: jasmine.createSpy('loadData'),
       maybeOfferCloseTableAfterPayment: jasmine.createSpy('cerrarMesa'),
-      saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo(), trackPending: jasmine.createSpy('trackPending') },
+      saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo(), trackPending: jasmine.createSpy('trackPending'), recoverLostCharge: jasmine.createSpy('recoverLostCharge').and.returnValue((charge$: unknown) => charge$), attended: jasmine.createSpy('attended').and.returnValue(false) },
       ordersService: { flowPayOrder: jasmine.createSpy('flowPayOrder').and.returnValue(response$) },
     });
     self.onPaymentSubmitted({

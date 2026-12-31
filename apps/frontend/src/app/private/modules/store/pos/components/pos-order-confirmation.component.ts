@@ -1829,6 +1829,17 @@ private authFacade = inject(AuthFacade);
 
     this.autoPrintPreflightOrderId = orderId;
     try {
+      // Se perdió la respuesta del primer intento y su ticket ya salió: no se repite.
+      const printed = this.saleTicket.attended(documentId)
+        ? await this.saleTicket.alreadyPrinted(documentId)
+        : null;
+      if (printed) {
+        if (this.orderId === orderId) this.autoPrintedOrderId = orderId;
+        if (printed.dispatched) this.dispatchTicketPrint.discardSale(orderId);
+        this.afterReceipt(orderId, 'automatic');
+        return;
+      }
+
       // QUI-1492 — solo con la tarjeta de fidelidad encendida y un cliente en la venta.
       if (this.loyalty.open() && this.orderData()?.customer?.id) await this.loyalty.saleReady(documentId);
 

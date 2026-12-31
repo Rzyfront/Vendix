@@ -35,3 +35,17 @@ export function neverSent(error: unknown): boolean {
 export function mayHaveCharged(error: unknown): boolean {
   return httpErrorOf(error)?.error?.details?.payment_applied === true || isUnknownOutcome(error);
 }
+
+/** Salió del equipo, falló, y el cobro pudo quedar hecho: hay que revisar la orden. */
+export function chargeMayBeLost(error: unknown): boolean {
+  return mayHaveCharged(error) && !neverSent(error);
+}
+
+/** Diferencia que se tolera entre el reloj del equipo y el del servidor. */
+const CLOCK_TOLERANCE_MS = 2 * 60_000;
+
+/** `at` (fecha del servidor) no es de antes de `since` (hora del equipo al pedirlo). */
+export function happenedSince(at: string | null | undefined, since: number): boolean {
+  const time = at ? new Date(at).getTime() : NaN;
+  return time >= since - CLOCK_TOLERANCE_MS;
+}

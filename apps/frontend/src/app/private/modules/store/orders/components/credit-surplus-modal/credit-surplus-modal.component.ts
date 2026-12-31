@@ -202,8 +202,14 @@ export class CreditSurplusModalComponent {
             : {}),
         });
     request$.pipe(
-      tap(() => {
-        if (target) void this.saleTicket.afterCharge(target.order_id);
+      // Un abono no factura: el ticket no espera la factura.
+      tap({
+        next: () => {
+          if (target) void this.saleTicket.afterCharge(target.order_id, { invoice: false });
+        },
+        error: (error: unknown) => {
+          if (target) void this.saleTicket.recoverCharge(error, target.order_id, { invoice: false });
+        },
       }),
       finishInBackground(),
       takeUntilDestroyed(this.destroyRef),
