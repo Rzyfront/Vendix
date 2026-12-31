@@ -117,3 +117,7 @@ Gate: toca inventario y cobro, así que la revisión debe dar ≥90 sin BLOCKER 
 - **Revisión 7, estado:** si se anula una de varias remisiones y queda algo por remitir, la orden enviada vuelve a preparación. Con unidades en la tienda no se cierra sola. Esto cambia lo dicho en la revisión 2 sobre la que ya estaba enviada. Eliminar un borrador también la pone al día.
 - **Revisión 7, ítem libre:** no va en la remisión ni frena el despacho.
 - **Revisión 7, tiquete:** «Ver detalle» en el POS imprime primero el ticket. Un pedido web cobrado desde el detalle saca el tiquete con «Al vender».
+- **Revisión 8, inventario:** con una remisión anulada, el cierre descuenta solo lo que conserva el cliente. Lo reembolsado que nunca salió no se descuenta; lo que volvió dos veces (por el reembolso y por la anulación), sí. Cancelar unidades después del cierre también resta de lo que sigue afuera.
+- **Revisión 8, asistente de IA:** crear una remisión confirmada sigue la misma regla de platos que «Despachar» y el lote. Eliminar un borrador desde ahí también pone la orden al día.
+- **Revisión 8, tiquete:** el automático de una remisión entra una sola vez en la cola, aunque lo pidan dos equipos. Si en Repartos falla antes de la cola, se avisa.
+- **Revisión 8, ajustes:** Industria guarda de Despachos solo lo que cambió.
