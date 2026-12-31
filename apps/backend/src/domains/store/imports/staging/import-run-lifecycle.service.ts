@@ -17,6 +17,7 @@ import { ImportSourceArchiveService, type ImportArchiveNotice } from '../archive
 import { maskClassifierText } from '../classify/masker';
 import { assertDeclaredFormat, assertImportTablesInScope, declaredFormatRefusal } from '../common/import-scope';
 import {
+  IMPORT_ARCHIVE_MAX_BYTES,
   IMPORT_LIMITS,
   importCanContinueUntil,
   importManualExtension,
@@ -39,6 +40,8 @@ import {
   type ImportIngestTarget,
   type ImportStoredObject,
 } from '../ingest/import-ingest.service';
+import { IMPORT_LARGE_MODE_KEY, importLargeOn } from '../extract/tabular/tabular-limits';
+import { importFilesRowLimit } from '../split/import-split.rules';
 import { AgentImportCounterService } from '../vex/agent-import-counter.service';
 import { parseImportVexRowReservation, type ImportVexRowReservation } from '../runs/import-run-events';
 import { ImportApplyLauncher } from './import-apply-launcher';
@@ -54,6 +57,12 @@ import {
 
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+/** The context without what was chosen for a file over the cap (u6-12). */
+const withoutLargeMode = (value: unknown): Record<string, unknown> => {
+  const { [IMPORT_LARGE_MODE_KEY]: _mode, ...context } = record(value);
+  return context;
+};
 
 const STOCK_WITHOUT_LOCATION = 'Hay inventario sin bodega. Elige en Revisar a cuál entra antes de cargar.';
 
@@ -337,11 +346,13 @@ export class ImportRunLifecycleService {
       assertDeclaredFormat(sources[0].file_name, sources[0].mime ?? '');
     }
     const revision = run.revision + 1;
-    const context = record(run.context);
+    const pending = importPendingAnalysis(run);
+    // What to do with a big file was said of that file: with others in its place it is asked again.
+    const { live_ids } = importFilesRowLimit(run, sources);
+    const context = pending.length > 0 && live_ids.every((id) => pending.includes(id)) ? withoutLargeMode(run.context) : record(run.context);
     const recounted = (await this.decisions.list(run.id)).filter(
       (d) => d.table_id === null && (d.kind === 'staging_capacity' || d.kind === 'row_limit') && d.status !== 'obsolete',
     );
-    const pending = importPendingAnalysis(run);
     const didNotFit = recounted.some((d) => d.kind === 'staging_capacity');
     const moved = await this.prisma.import_runs.updateMany({
       where: { id: run.id, revision: run.revision, status: run.status },
@@ -547,9 +558,15 @@ export class ImportRunLifecycleService {
         const db = tx as unknown as StorePrismaService;
         const held = await db.import_runs.updateMany({
           where: { id: current.id, store_id: current.store_id, revision: current.revision, status: current.status },
-          data: preview ? { revision: current.revision + 1 } : { updated_at: new Date() },
+          data: preview
+            ? { revision: current.revision + 1 }
+            : {
+                updated_at: new Date(),
+                ...(input.replaces_source_id !== undefined ? { context: withoutLargeMode(current.context) as Prisma.InputJsonValue } : {}),
+              },
         });
         if ((held?.count ?? 0) === 0) return null;
+        await this.assertRunBytes(db, current, input);
         const id = await this.createSource(db, current, input);
         if (preview) {
           const pending = [...new Set([...importPendingAnalysis(current), id])];
@@ -563,6 +580,29 @@ export class ImportRunLifecycleService {
       if (source !== null) return source;
     }
     throw await this.conflict(loaded);
+  }
+
+  /** What the files of an import weigh together, as the screen already says (§12.1). One corrected does not count. */
+  private async assertRunBytes(
+    db: Pick<StorePrismaService, 'import_sources'>,
+    run: StagingRunRecord,
+    input: { size_bytes: number; replaces_source_id?: number },
+  ): Promise<void> {
+    const max = importLargeOn() ? IMPORT_ARCHIVE_MAX_BYTES : IMPORT_LIMITS.maxBytesPerRun;
+    const sources = (await db.import_sources.findMany({
+      where: { run_id: run.id, store_id: run.store_id, storage_status: { in: ['pending_upload', 'stored'] } },
+      select: { id: true, size_bytes: true, origin_ref: true },
+    })) as { id: number; size_bytes: bigint; origin_ref: string | null }[];
+    const replaced = new Set([
+      ...(input.replaces_source_id !== undefined ? [input.replaces_source_id] : []),
+      ...sources.flatMap((s) => (s.origin_ref?.startsWith('replaces_source:') ? [Number(s.origin_ref.slice('replaces_source:'.length))] : [])),
+    ]);
+    const bytes = sources.reduce((sum, s) => sum + (replaced.has(s.id) ? 0 : Number(s.size_bytes)), input.size_bytes);
+    if (bytes <= max) return;
+    throw new VendixHttpException(
+      ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
+      `Entre todos tus archivos pasarías de ${max / (1024 * 1024)} MB por importación. Sube este en otra importación.`,
+    );
   }
 
   private storedFields(stored: ImportStoredObject) {

@@ -12,6 +12,7 @@ import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.servi
 import { ImportStagingService } from '../staging/import-staging.service';
 import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
 import { ImportSplitService } from '../split/import-split.service';
+import { ImportsController } from '../imports.controller';
 import { ImportRunTransitionHooks } from './import-run-hooks';
 import { LEDGER_HEADERS, lineCells, LargeFilesWorld, ledger, ledgerCsv, sumsByYear, type LargeRun, type LargeStore, type Line } from './import-large-files.pg-fixtures-spec';
 
@@ -198,6 +199,55 @@ describeDestructiveE2E('u6-12 · asientos de varios años por periodos (Postgres
     // The progress says it is all loaded: nothing waits any more.
     expect(await stoppedAt(store, run)).toBeUndefined();
     expect((await world.parts(run)).filter((p) => importPeriodsOf(p.context)?.stopped)).toEqual([]);
+  });
+
+  it('«cargar sin las filas con error» en la parte 1 no vale para las que nadie ha visto: la siguiente con algo raro se detiene', async () => {
+    const store = await world.store();
+    const lines = book();
+    (lines.find((l) => l.date.startsWith('2023-06')) as Line).account = '999999';
+    const run = await divided(store, lines);
+    const { revision } = await world.row(run);
+    await world.as(store, () => world.get(ImportsController).confirm(run.public_id, { revision, skip_invalid: true } as any));
+    await world.pump();
+    const parts = await world.parts(run);
+    const at = parts.findIndex((p) => p.status !== 'completed');
+    expect(at).toBeGreaterThan(0);
+    expect([parts[at].status, await stoppedAt(store, run)]).toEqual(['ready', parts[at].split_part]);
+  });
+
+  it('el avance dice cuántas líneas quedaron por fuera, sin contar totales ni líneas en cero, y hasta cuándo están los archivos', async () => {
+    const store = await world.store();
+    const lines = book();
+    const odd = lines.find((l) => l.date.startsWith('2023-06')) as Line;
+    odd.account = '999999';
+    const zero = { ...lines[lines.length - 1], debit: 0, credit: 0 };
+    const run = await divided(store, [...lines, zero]);
+    await world.confirm(store, run);
+    const waiting = ((await world.view(store, run)) as any).split.periods;
+    const [oldest] = await world.db().import_sources.findMany({ where: { split_group_id: (await world.row(run)).split_group_id, deleted_at: null }, orderBy: { created_at: 'asc' }, take: 1 });
+    expect(waiting.files_until).toBe(new Date(oldest.created_at.getTime() + 72 * 3_600_000).toISOString());
+
+    const at = waiting.stopped_at;
+    await world.confirm(store, (await world.parts(run)).find((p) => p.split_part === at));
+    const { periods } = ((await world.view(store, run)) as any).split;
+    expect(periods.files_until).toBeUndefined();
+    const out = lines.filter((l) => l.voucher === odd.voucher).length;
+    expect(periods.parts.filter((p: any) => p.left_out_rows).map((p: any) => [p.part, p.left_out_rows])).toEqual([[at, out]]);
+  });
+
+  it('un archivo guardado para consulta que se corrige con uno pequeño vuelve a cargarse', async () => {
+    const store = await world.store();
+    const run = await world.upload(store, 'libro diario.csv', ledgerCsv(book()));
+    await world.choose(store, run, 'archive');
+    expect(((await world.view(store, run)) as any).confirm_mode).toBe('save_only');
+    const [source] = await world.db().import_sources.findMany({ where: { run_id: run.id } });
+    const lifecycle = world.get(ImportRunLifecycleService);
+    await world.as(store, () => lifecycle.uploadSmall(run.public_id, { buffer: ledgerCsv(book(20)), mimetype: 'text/csv', originalname: 'corregido.csv' }, { replaces_source_id: source.id }));
+    await world.as(store, async () => lifecycle.analyze(run.public_id, { revision: (await world.row(run)).revision }));
+    await world.pump();
+    await world.answer(store, run, YES);
+    expect((await world.row(run)).context.large_mode).toBeUndefined();
+    expect(((await world.view(store, run)) as any).confirm_mode).toBe('load');
   });
 
   it('mientras carga la parte que la persona confirmó, el avance no dice que está detenido', async () => {

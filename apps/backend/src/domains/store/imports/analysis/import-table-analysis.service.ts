@@ -725,7 +725,7 @@ export class ImportTableAnalysisService {
         where: { id, run_id: run.id },
         data: {
           status: 'skipped',
-          decided_by: { ...((table?.decided_by ?? {}) as object), target: { key: null, decided_by: 'user' } } as Prisma.InputJsonValue,
+          decided_by: { ...((table?.decided_by ?? {}) as object), target: { key: null, decided_by: 'user', kept_whole: true } } as Prisma.InputJsonValue,
         },
       });
       await this.cards.obsoleteTable(run.id, id);

@@ -333,12 +333,16 @@ export class ImportCascadePersistenceService {
         return next ? [next] : [];
       });
       await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        // Left out with all of a big file (u6-12), not by itself: the corrected one is decided anew.
+        const { target, ...others } = isRecord(old.decided_by) ? old.decided_by : ({} as Record<string, unknown>);
+        const keptWhole = isRecord(target) && target.kept_whole === true;
+        const decided = keptWhole ? others : old.decided_by;
         const inherited = {
-          status: table.corrects_period ? 'pending' : old.status,
+          status: table.corrects_period || keptWhole ? 'pending' : old.status,
           target_key: old.target_key,
           movement: old.movement,
           column_map: json(columns),
-          decided_by: old.decided_by === null ? Prisma.DbNull : json(withoutDelivery(table.corrects_period ? withoutReplaced(old.decided_by) : old.decided_by)),
+          decided_by: decided === null ? Prisma.DbNull : json(withoutDelivery(table.corrects_period ? withoutReplaced(decided) : decided)),
           layout_ops: layout.length ? json(layout) : Prisma.DbNull,
         };
         if (mine) {
