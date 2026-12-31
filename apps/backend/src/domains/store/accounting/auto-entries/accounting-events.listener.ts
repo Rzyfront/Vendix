@@ -241,6 +241,7 @@ export class AccountingEventsListener {
     expense_account_code?: string;
     tax_breakdown?: TaxBreakdownItem[];
     written_off_amount?: number;
+    purchase_order_id?: number;
     user_id?: number;
   }) {
     try {
@@ -275,6 +276,7 @@ export class AccountingEventsListener {
         expense_account_code: event.expense_account_code,
         tax_breakdown: event.tax_breakdown,
         written_off_amount,
+        purchase_order_id: event.purchase_order_id,
       });
       this.logger.log(
         `Auto-entry created for support_document.accepted #${event.invoice_id}`,

@@ -130,6 +130,7 @@ src/domains/store/invoicing/invoicing.shipping-tax.e2e-chain.spec.ts
 src/domains/store/invoicing/providers/dian-direct/xml/dian-totals.validator.spec.ts
 src/domains/store/invoicing/providers/dian-direct/xml/ubl-support-document.builder.spec.ts
 src/domains/store/invoicing/providers/issuer-address-owner.spec.ts
+src/domains/store/invoicing/purchase-order-support/purchase-order-support.spec.ts
 src/domains/store/invoicing/services/invoice-calculator-aiu-contrato-pinning.spec.ts
 src/domains/store/invoicing/services/invoice-calculator.service.spec.ts
 src/domains/store/invoicing/services/invoice-retry.listener.spec.ts
