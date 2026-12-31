@@ -263,6 +263,18 @@ test.describe.serial('Tarjeta de fidelidad', () => {
     await settle(owner);
     await closeExtras(owner);
     await shots(owner, '02-configurar');
+
+    // Los avisos se guardan al escogerlos y siguen así al volver a entrar.
+    const notices = owner.getByTestId('loyalty-notices');
+    await notices.getByLabel('Máximo por cliente').selectOption({ label: '1 por semana' });
+    const perWeek = () => one('select max(notices_per_week) from store_loyalty_settings').then(Number);
+    await expect.poll(perWeek).toBe(1);
+    await notices.getByLabel('Enviar también por').selectOption({ label: 'WhatsApp' });
+    await notices.scrollIntoViewIfNeeded();
+    await shots(owner, '02-avisos');
+    await notices.getByLabel('Enviar también por').selectOption({ label: 'Ninguno' });
+    await notices.getByLabel('Máximo por cliente').selectOption({ label: '2 por semana' });
+    await expect.poll(perWeek).toBe(2);
   });
 
   test('1 · QR de la mesa, tarjeta guardada y la compra pagada suma sola', async () => {
