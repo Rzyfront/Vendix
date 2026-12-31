@@ -48,6 +48,8 @@ export interface VendixWhatsappNoticeMessage {
   path: string;
   /** PDF que viaja en el mismo mensaje. */
   document?: { filename: string; content: Buffer; mimetype: string };
+  /** Mensaje propio de Vendix: se mide, pero no gasta ni espera el tope de la tienda. */
+  outside_store_limit?: boolean;
 }
 
 export interface VendixWhatsappReply {
@@ -82,7 +84,7 @@ export class VendixWhatsappSenderService {
     this.provider = new MetaCloudMessagingProvider(env);
   }
 
-  /** Aviso con plantilla: cuenta para el tope mensual de la tienda. */
+  /** Aviso con plantilla: cuenta para el tope mensual de la tienda, salvo `outside_store_limit`. */
   async sendNotice(message: VendixWhatsappNoticeMessage): Promise<VendixWhatsappSendOutcome> {
     const runtime = await this.config.runtime();
     if (!runtime.enabled || !runtime.configured) return { status: 'off' };
@@ -104,9 +106,9 @@ export class VendixWhatsappSenderService {
     if ('outcome' in claimed) return claimed.outcome;
     const { id } = claimed;
 
-    let reserved = false;
+    let reserved = message.outside_store_limit === true;
     try {
-      reserved = await this.usage.reserve(message.store_id, period, cost);
+      reserved ||= await this.usage.reserve(message.store_id, period, cost);
     } catch (error) {
       await this.markFailed(id, (error as Error).message);
       throw error;
@@ -116,7 +118,9 @@ export class VendixWhatsappSenderService {
       return { status: 'limit' };
     }
 
-    const charge = { store_id: message.store_id, period, cost };
+    const charge = message.outside_store_limit
+      ? { cost }
+      : { store_id: message.store_id, period, cost };
     let media_id: string | undefined;
     if (message.document) {
       try {

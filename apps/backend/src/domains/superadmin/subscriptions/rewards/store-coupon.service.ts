@@ -46,6 +46,7 @@ export class StoreCouponService {
       description: result.plan!.description ?? null,
       duration_days: result.duration_days ?? null,
       expires_at: result.expires_at ?? null,
+      ...(await this.promotional.datesWithCoupon(storeId, result.plan!.id)),
     };
   }
 
@@ -53,6 +54,7 @@ export class StoreCouponService {
     const coupon = await this.check(storeId, code);
     await this.promotional.applyCoupon(storeId, code, userId, {
       keepPaidPeriod: true,
+      keepRenewalChoice: true,
     });
     return coupon;
   }

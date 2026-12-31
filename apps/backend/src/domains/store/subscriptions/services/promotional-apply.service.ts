@@ -71,8 +71,19 @@ export interface CouponValidationResult {
 export interface CouponApplyOptions {
   /** Never shorten the period of an active store that already paid past the coupon. */
   keepPaidPeriod?: boolean;
+  /** Someone else adds it: the store keeps its auto-renewal and its scheduled cancellation. */
+  keepRenewalChoice?: boolean;
   /** Saved together with the coupon and its period, or not at all. */
   record?: (tx: Prisma.TransactionClient) => Promise<void>;
+}
+
+/** Dates of a store once a coupon is added. */
+export interface CouponDates {
+  period_end: Date;
+  /** `null` when nothing will be charged. */
+  next_billing_at: Date | null;
+  /** End of the subscription, if the store asked to cancel. */
+  cancels_at: Date | null;
 }
 
 @Injectable()
@@ -276,6 +287,72 @@ export class PromotionalApplyService {
     };
   }
 
+  /**
+   * QUI-1531 — the dates a store would have with this coupon, under the rules
+   * of `apply()` with `keepPaidPeriod` and `keepRenewalChoice`. Read-only.
+   */
+  async datesWithCoupon(
+    storeId: number,
+    promoPlanId: number,
+  ): Promise<CouponDates> {
+    const [promoPlan, sub] = await Promise.all([
+      this.prisma.subscription_plans.findUnique({ where: { id: promoPlanId } }),
+      this.prisma.store_subscriptions.findUnique({
+        where: { store_id: storeId },
+        include: { plan: { select: { is_free: true } } },
+      }),
+    ]);
+    if (!promoPlan) throw new VendixHttpException(ErrorCodes.PROMO_001);
+    if (!sub) throw new VendixHttpException(ErrorCodes.SUBSCRIPTION_001);
+
+    const now = new Date();
+    const couponEnd = new Date(
+      now.getTime() + this.resolvePromoDurationDays(promoPlan) * DAY_MS,
+    );
+    const keepsDates = this.paidPast(sub, couponEnd);
+    const period_end = keepsDates
+      ? sub.current_period_end!
+      : this.stateService.computeReactivationWindow({
+          now,
+          originalPeriodEnd: sub.current_period_end,
+          cycleDays: 0,
+          requestedPeriodEnd: couponEnd,
+        }).periodEnd;
+    const staysCancelled =
+      (sub.state === 'active' || sub.state === 'trial') &&
+      sub.scheduled_cancel_at;
+    const cancels_at = !staysCancelled
+      ? null
+      : keepsDates
+        ? sub.scheduled_cancel_at
+        : period_end;
+    return {
+      period_end,
+      cancels_at,
+      next_billing_at:
+        cancels_at || !sub.plan || sub.plan.is_free
+          ? null
+          : keepsDates
+            ? sub.next_billing_at
+            : period_end,
+    };
+  }
+
+  /** An active store that already paid past the end of the coupon. */
+  private paidPast(
+    sub: {
+      state: store_subscription_state_enum;
+      current_period_end: Date | null;
+    },
+    couponEnd: Date,
+  ): boolean {
+    return (
+      sub.state === 'active' &&
+      !!sub.current_period_end &&
+      sub.current_period_end.getTime() > couponEnd.getTime()
+    );
+  }
+
   /** The coupon of the store, unless its days are over. */
   private promoInForce<T extends { promo_rules: Prisma.JsonValue }>(sub: {
     promotional_plan: T | null;
@@ -429,10 +506,7 @@ export class PromotionalApplyService {
     // QUI-1531: with `keepPaidPeriod`, a store that already paid past the
     // coupon keeps its dates; the coupon only adds its features.
     const paidPastCoupon =
-      options.keepPaidPeriod === true &&
-      currentState === 'active' &&
-      !!sub.current_period_end &&
-      sub.current_period_end.getTime() > periodEnd.getTime();
+      options.keepPaidPeriod === true && this.paidPast(sub, periodEnd);
     const write = async (tx: Prisma.TransactionClient) => {
       await tx.store_subscriptions.update({
         where: { id: sub.id },
@@ -455,6 +529,7 @@ export class PromotionalApplyService {
         {
           reason: 'promotional_coupon_reactivation',
           periodEnd,
+          keepRenewalChoice: options.keepRenewalChoice,
           payload: {
             promo_plan_id: effectivePromoPlan.id,
             previous_state: currentState,

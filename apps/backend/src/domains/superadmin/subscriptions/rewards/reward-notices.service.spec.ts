@@ -70,6 +70,7 @@ describe('RewardNoticesService (QUI-1531)', () => {
       user_id: 2,
       link_id: 20,
       template: 'reward',
+      outside_store_limit: true,
       variables: ['Tienda <Centro>', '15 días más del plan Pro', 'Recomendó Vendix'],
     });
   });

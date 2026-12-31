@@ -1407,6 +1407,28 @@ describeDestructiveE2E('WhatsApp propio de Vendix contra Postgres real', () => {
       expect(admins.createForStoreAdmins.mock.calls[0][3]).toContain('cierres de caja');
     });
 
+    it('la recompensa de Vendix sale con el tope lleno y no lo gasta (QUI-1531)', async () => {
+      await stores.updateByVendix(store, { monthly_limit: 0 }, null);
+      await connect(laura, newPhone());
+      const link = await links.receivingLink(laura);
+      meta.send.mockClear();
+      const outcome = await sender.sendNotice({
+        reference: `reward:${run}`,
+        kind: 'reward',
+        store_id: store,
+        user_id: laura,
+        link_id: link!.id,
+        to: link!.phone,
+        template: 'reward',
+        variables: ['Centro', '15 días más del plan Pro', 'Recomendó Vendix'],
+        path: '/admin/subscription',
+        outside_store_limit: true,
+      });
+      expect(outcome.status).toBe('sent');
+      expect(notices()).toHaveLength(1);
+      expect((await usage.view(store)).messages).toBe(0);
+    });
+
     it('lo que Meta no entregó se devuelve una vez; un estado viejo no retrocede', async () => {
       await connect(laura, newPhone());
       await wants(laura);

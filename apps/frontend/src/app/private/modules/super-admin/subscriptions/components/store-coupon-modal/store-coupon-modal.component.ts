@@ -49,6 +49,19 @@ import { RewardsAdminService, StoreCoupon } from '../../services/rewards-admin.s
             <p class="mt-1 text-xs text-text-secondary">
               {{ found.duration_days ? 'Dura ' + found.duration_days + ' días.' : 'Cupón válido.' }}
             </p>
+            <p class="mt-1 text-xs text-text-secondary">
+              Su periodo irá hasta el {{ date(found.period_end) }}.
+            </p>
+            @if (found.cancels_at) {
+              <p class="mt-1 text-xs text-text-secondary">
+                La tienda pidió cancelar: su suscripción termina el
+                {{ date(found.cancels_at) }} y no se le vuelve a cobrar.
+              </p>
+            } @else if (found.next_billing_at) {
+              <p class="mt-1 text-xs text-text-secondary">
+                Próximo cobro: {{ date(found.next_billing_at) }}.
+              </p>
+            }
           </div>
         }
         @if (error(); as message) {
@@ -85,6 +98,13 @@ export class StoreCouponModalComponent {
   protected readonly busy = signal(false);
   protected readonly error = signal<string | null>(null);
   protected readonly canClose = () => !this.busy();
+
+  protected date(value: string): string {
+    return new Date(value).toLocaleDateString('es-CO', {
+      dateStyle: 'long',
+      timeZone: 'America/Bogota',
+    });
+  }
 
   protected next(): void {
     const code = this.text();

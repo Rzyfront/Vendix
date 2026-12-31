@@ -129,6 +129,7 @@ export class RewardNoticesService {
         template: 'reward',
         variables: [reward.store_name, reward.summary, reward.reason],
         path: '/admin/subscription',
+        outside_store_limit: true,
       });
       return outcome.status === 'duplicate'
         ? 'sent'

@@ -65,6 +65,12 @@ export interface StoreCoupon {
   description: string | null;
   duration_days: number | null;
   expires_at: string | null;
+  /** Dates of the store with the coupon. */
+  period_end: string;
+  /** `null` when nothing will be charged. */
+  next_billing_at: string | null;
+  /** End of the subscription, if the store asked to cancel. */
+  cancels_at: string | null;
 }
 
 export interface RewardsPage {

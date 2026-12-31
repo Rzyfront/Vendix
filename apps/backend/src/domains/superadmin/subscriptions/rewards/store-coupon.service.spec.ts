@@ -1,28 +1,37 @@
 import { StoreCouponService } from './store-coupon.service';
 
 describe('StoreCouponService (QUI-1531)', () => {
+  const dates = {
+    period_end: new Date('2027-01-29T15:00:00Z'),
+    next_billing_at: null,
+    cancels_at: new Date('2027-01-29T15:00:00Z'),
+  };
   const setup = (result: object, current: object | null = null) => {
     const promotional = {
       validateCoupon: jest.fn(async () => result),
       couponInTheWay: jest.fn(async (..._args: unknown[]) => current),
+      datesWithCoupon: jest.fn(async (..._args: unknown[]) => dates),
       applyCoupon: jest.fn(async () => undefined),
     };
     return { promotional, service: new StoreCouponService(promotional as any) };
   };
 
-  it('agrega el cupón sin acortar lo ya pagado', async () => {
+  it('agrega el cupón sin acortar lo ya pagado ni tocar la renovación o la cancelación', async () => {
     const t = setup({
       valid: true,
-      plan: { name: 'Bienvenida', description: null, promo_priority: 0 },
+      plan: { id: 99, name: 'Bienvenida', description: null, promo_priority: 0 },
       duration_days: 30,
       expires_at: null,
     });
     expect(await t.service.apply(5, 'HOLA', 3)).toMatchObject({
       name: 'Bienvenida',
       duration_days: 30,
+      ...dates,
     });
+    expect(t.promotional.datesWithCoupon).toHaveBeenCalledWith(5, 99);
     expect(t.promotional.applyCoupon).toHaveBeenCalledWith(5, 'HOLA', 3, {
       keepPaidPeriod: true,
+      keepRenewalChoice: true,
     });
   });
 

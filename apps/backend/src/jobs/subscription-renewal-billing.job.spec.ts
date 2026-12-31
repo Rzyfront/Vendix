@@ -19,7 +19,11 @@ import { SubscriptionGateConfig } from '../domains/store/subscriptions/config/su
 describe('SubscriptionRenewalBillingJob', () => {
   let job: SubscriptionRenewalBillingJob;
   let prisma: {
-    store_subscriptions: { findMany: jest.Mock; update: jest.Mock };
+    store_subscriptions: {
+      findMany: jest.Mock;
+      update: jest.Mock;
+      updateMany: jest.Mock;
+    };
     subscription_payments?: { findFirst: jest.Mock };
   };
   let billing: { issueInvoice: jest.Mock };
@@ -66,6 +70,7 @@ describe('SubscriptionRenewalBillingJob', () => {
       store_subscriptions: {
         findMany: jest.fn().mockResolvedValue([subRow]),
         update: jest.fn().mockResolvedValue(undefined),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       subscription_payments: {
         findFirst: jest.fn().mockResolvedValue({ id: 999 }),
@@ -319,7 +324,6 @@ describe('SubscriptionRenewalBillingJob', () => {
     prisma.store_subscriptions.findMany.mockResolvedValue([
       { ...subRow, scheduled_cancel_at: pastDate },
     ]);
-    prisma.store_subscriptions.update = jest.fn().mockResolvedValue(undefined);
     const subscriptionEventsCreate = jest.fn().mockResolvedValue(undefined);
     (prisma as any).subscription_events = { create: subscriptionEventsCreate };
 
@@ -328,8 +332,8 @@ describe('SubscriptionRenewalBillingJob', () => {
     expect(billing.issueInvoice).not.toHaveBeenCalled();
     expect(payment.chargeInvoice).not.toHaveBeenCalled();
     expect(retryQueue.add).not.toHaveBeenCalled();
-    expect(prisma.store_subscriptions.update).toHaveBeenCalledWith({
-      where: { id: subRow.id },
+    expect(prisma.store_subscriptions.updateMany).toHaveBeenCalledWith({
+      where: { id: subRow.id, scheduled_cancel_at: { lte: expect.any(Date) } },
       data: {
         state: 'cancelled',
         cancelled_at: expect.any(Date),
@@ -356,6 +360,22 @@ describe('SubscriptionRenewalBillingJob', () => {
         reason: 'scheduled_cancel_executed',
       }),
     );
+  });
+
+  it('scheduled cancellation moved by given days after the list was made: neither cancelled nor billed (QUI-1531)', async () => {
+    prisma.store_subscriptions.findMany.mockResolvedValue([
+      { ...subRow, scheduled_cancel_at: new Date(Date.now() - 60_000) },
+    ]);
+    prisma.store_subscriptions.updateMany.mockResolvedValue({ count: 0 });
+    const create = jest.fn();
+    (prisma as any).subscription_events = { create };
+
+    await job.handleRenewalBilling();
+
+    expect(create).not.toHaveBeenCalled();
+    expect(emitter.emit).not.toHaveBeenCalled();
+    expect(billing.issueInvoice).not.toHaveBeenCalled();
+    expect(payment.chargeInvoice).not.toHaveBeenCalled();
   });
 
   it('archived plan and ended period: moves active subscription to grace_soft without billing', async () => {

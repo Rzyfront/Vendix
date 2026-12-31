@@ -9,7 +9,15 @@ import { RewardsAdminService } from '../../services/rewards-admin.service';
 import { StoreCouponModalComponent } from './store-coupon-modal.component';
 
 describe('StoreCouponModalComponent (QUI-1531)', () => {
-  const coupon = { name: 'Mes gratis', description: null, duration_days: 30, expires_at: null };
+  const coupon = {
+    name: 'Mes gratis',
+    description: null,
+    duration_days: 30,
+    expires_at: null,
+    period_end: '2027-01-29T15:00:00Z',
+    next_billing_at: '2027-01-29T15:00:00Z' as string | null,
+    cancels_at: null as string | null,
+  };
   let api: jasmine.SpyObj<RewardsAdminService>;
   let fixture: ComponentFixture<StoreCouponModalComponent>;
   const modal = () =>
@@ -62,6 +70,28 @@ describe('StoreCouponModalComponent (QUI-1531)', () => {
     modal().next();
     expect(api.applyCoupon).toHaveBeenCalledOnceWith(5, 'MES');
     expect(applied).toHaveBeenCalledTimes(1);
+  });
+
+  it('says until when the period goes and when the next charge is', () => {
+    modal().code.setValue('MES');
+    modal().next();
+    fixture.detectChanges();
+    expect(text()).toContain('Su periodo irá hasta el 29 de enero de 2027.');
+    expect(text()).toContain('Próximo cobro: 29 de enero de 2027.');
+    expect(text()).not.toContain('pidió cancelar');
+  });
+
+  it('says the store asked to cancel, and no next charge', () => {
+    api.checkCoupon.and.returnValue(
+      of({ ...coupon, next_billing_at: null, cancels_at: coupon.period_end }),
+    );
+    modal().code.setValue('MES');
+    modal().next();
+    fixture.detectChanges();
+    expect(text().replace(/\s+/g, ' ')).toContain(
+      'La tienda pidió cancelar: su suscripción termina el 29 de enero de 2027 y no se le vuelve a cobrar.',
+    );
+    expect(text()).not.toContain('Próximo cobro');
   });
 
   it('checks again when the code changes', () => {

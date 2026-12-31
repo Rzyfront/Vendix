@@ -476,6 +476,87 @@ describe('PromotionalApplyService', () => {
     });
   });
 
+  describe('keepRenewalChoice (QUI-1531)', () => {
+    const DAY = 86_400_000;
+    const bySuperAdmin = { keepPaidPeriod: true, keepRenewalChoice: true };
+    const inDays = (days: number) => new Date(Date.now() + days * DAY);
+    // 5 days left, a coupon of 30 and a card that can renew.
+    const store = (over: object = {}, state = 'active') => {
+      const h = withStoreInState(state);
+      const before = {
+        current_period_end: inDays(5),
+        next_billing_at: inDays(5),
+        scheduled_cancel_at: null,
+        auto_renew: true,
+        metadata: { note: 'x' },
+        ...over,
+      };
+      Object.assign(h.row, before);
+      prismaMock.store_subscriptions.findUnique.mockResolvedValue(
+        subFixture({ state, ...before }),
+      );
+      return h;
+    };
+    const daysLeft = (date: Date) => Math.round((date.getTime() - Date.now()) / DAY);
+
+    it.each(['active', 'trial'])(
+      'a scheduled cancellation moves to the new end and nothing turns the renewal on (%s)',
+      async (state) => {
+        const h = store({ scheduled_cancel_at: inDays(5), auto_renew: false }, state);
+        const dates = await service.datesWithCoupon(10, 99);
+        await service.apply(10, 99, bySuperAdmin);
+
+        expect(h.row.promotional_plan_id).toBe(99);
+        expect(daysLeft(h.row.current_period_end)).toBe(30);
+        expect(h.row.scheduled_cancel_at).toEqual(h.row.current_period_end);
+        expect(h.row.auto_renew).toBe(false);
+        expect(h.row.metadata).toEqual({ note: 'x' });
+        // What the window said before adding it.
+        expect(daysLeft(dates.period_end)).toBe(30);
+        expect(dates.cancels_at).toEqual(dates.period_end);
+        expect(dates.next_billing_at).toBeNull();
+      },
+    );
+
+    it.each([true, false])('auto_renew stays %s without a cancellation', async (auto_renew) => {
+      const h = store({ auto_renew });
+      const dates = await service.datesWithCoupon(10, 99);
+      await service.apply(10, 99, bySuperAdmin);
+      expect(h.row.auto_renew).toBe(auto_renew);
+      expect(h.row.scheduled_cancel_at).toBeNull();
+      expect(daysLeft(h.row.next_billing_at)).toBe(30);
+      expect(daysLeft(dates.next_billing_at!)).toBe(30);
+    });
+
+    it('a store that was not operational is reactivated as always', async () => {
+      const h = store(
+        { scheduled_cancel_at: inDays(5), auto_renew: false },
+        'suspended',
+      );
+      expect((await service.datesWithCoupon(10, 99)).cancels_at).toBeNull();
+      await service.apply(10, 99, bySuperAdmin);
+      expect(h.row.scheduled_cancel_at).toBeNull();
+      expect(h.row.auto_renew).toBe(true);
+    });
+
+    it('the coupon the store redeems itself keeps voiding the cancellation', async () => {
+      const h = store({ scheduled_cancel_at: inDays(5), auto_renew: false });
+      await service.apply(10, 99);
+      expect(h.row.scheduled_cancel_at).toBeNull();
+      expect(h.row.auto_renew).toBe(true);
+    });
+
+    it('announces the dates it keeps when the store paid past the coupon', async () => {
+      const [end, charge] = [inDays(300), inDays(301)];
+      store({ current_period_end: end, next_billing_at: charge });
+      expect(await service.datesWithCoupon(10, 99)).toEqual({
+        period_end: end,
+        next_billing_at: charge,
+        cancels_at: null,
+      });
+    });
+  });
+
   describe('a store that already has a coupon (QUI-1531)', () => {
     const DAY = 86_400_000;
     const ago = (days: number) => new Date(Date.now() - days * DAY);
