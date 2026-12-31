@@ -55,7 +55,7 @@ const DEFAULTS: { readonly [S in DraftSection]: Partial<NonNullable<StoreSetting
 };
 
 /** Blocks the server merges key by key; the others are replaced whole. */
-const MERGED_BY_SERVER: ReadonlySet<DraftSection> = new Set(['restaurant']);
+const MERGED_BY_SERVER: ReadonlySet<DraftSection> = new Set(['restaurant', 'dispatch']);
 
 /**
  * QUI-1228 (P8) · Unsaved changes of a page of Industria over the same store
