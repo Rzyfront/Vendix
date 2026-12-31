@@ -154,6 +154,17 @@ export class AIChatController {
     return this.responseService.success(result, 'Turn voice');
   }
 
+  /** QUI-1541 · La persona calló la voz: la respuesta sigue, solo en texto. */
+  @Post('conversations/:id/turn/voice/stop')
+  @SkipSubscriptionGate()
+  async silenceTurn(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: TurnRefDto,
+  ) {
+    await this.chatService.silenceTurn(id, dto.stream_id);
+    return this.responseService.success(null, 'Turn voice stopped');
+  }
+
   @Get('conversations/:id')
   async getConversation(@Param('id', ParseIntPipe) id: number) {
     const conversation = await this.chatService.getConversationWithTurn(id);

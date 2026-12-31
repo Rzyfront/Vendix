@@ -3,6 +3,7 @@ import { DEFAULT_SYNTHESIS_CONCURRENCY } from './vexi-speech.constants';
 import { SpeechMarkdownFilter } from './vexi-speech.markdown';
 import { VexiSpeechSegmenter } from './vexi-speech.segmenter';
 import type { CachedAudio, SpeechCacheParams } from './vexi-speech.cache';
+import { estimateSpeechSeconds } from './vexi-speech.duration';
 
 /**
  * One synthesized piece of the answer.
@@ -116,6 +117,20 @@ export type MeteredAudio = CachedAudio & {
   seconds?: number;
 };
 
+/** What a turn tells, and hears from, the synthesis of one segment. */
+export interface SynthesisSignals {
+  /**
+   * The provider refused for too many requests at once. Resolves when this
+   * segment may try again: the earliest ones go first.
+   */
+  onRateLimited?: () => Promise<void>;
+  /**
+   * Resolves when the segment starts to sound (`true`) or never will
+   * (`false`): the audio is charged then. Absent = charged when it arrives.
+   */
+  heard?: Promise<boolean>;
+}
+
 /**
  * The subset of `VexiSpeechService` a turn needs.
  *
@@ -130,6 +145,7 @@ export interface SpeechSource {
     currency?: string,
     /** Asked when the audio arrives: `false` = nobody hears it, not charged. */
     wanted?: () => boolean,
+    signals?: SynthesisSignals,
   ): Promise<MeteredAudio | SynthesisLoss | null>;
   pickFiller(previous?: string | null): string;
   fillerAudio(
@@ -141,6 +157,14 @@ export interface SpeechSource {
 interface QueuedSegment {
   index: number;
   text: string;
+}
+
+/** A segment already generated that nobody has heard yet. */
+interface UnheardSegment {
+  /** How long it sounds; known once its audio arrives. */
+  seconds: number;
+  timer?: ReturnType<typeof setTimeout>;
+  settle: (heard: boolean) => void;
 }
 
 /**
@@ -182,7 +206,19 @@ export class VexiSpeechTurn {
   private nextIndex = 0;
   private nextOrderedIndex = 0;
   private aborted = false;
+  /** Nothing else is generated or handed over; what was sent still sounds. */
+  private closed = false;
+  /** Closed before its last segment: what sounded is a fragment. */
+  private unfinished = false;
   private fillerPhrase: string | null = null;
+  /** Jobs allowed at once now; a provider that limits requests lowers it. */
+  private limit: number;
+  /** Segments whose charge waits until they sound (`chargeWhenHeard`). */
+  private readonly unheard = new Map<number, UnheardSegment>();
+  /** When the listener finishes hearing what was already sent (epoch ms). */
+  private playsUntil = 0;
+  private notifyArrival: () => void = () => undefined;
+  private arrival: Promise<void> = Promise.resolve();
   private readonly marks = new Map<TimingMark, number>();
 
   constructor(
@@ -199,10 +235,19 @@ export class VexiSpeechTurn {
     private readonly meter?: VoiceMeter,
     /**
      * Synthesis jobs this turn may have in flight. Comes from configuration
-     * (`metadata.speech.max_concurrency`); one by default.
+     * (`metadata.speech.max_concurrency`).
      */
-    private readonly concurrency: number = DEFAULT_SYNTHESIS_CONCURRENCY,
-  ) {}
+    concurrency: number = DEFAULT_SYNTHESIS_CONCURRENCY,
+    /**
+     * QUI-1541 — a live answer is generated ahead of the voice: each segment is
+     * metered and charged when it starts to sound, so an interruption never
+     * costs what was not heard.
+     */
+    private readonly chargeWhenHeard = false,
+  ) {
+    this.limit = Math.max(1, Math.floor(concurrency) || 1);
+    this.armArrival();
+  }
 
   /**
    * The filler that covers the thinking window.
@@ -235,6 +280,7 @@ export class VexiSpeechTurn {
     this.fillerPhrase = phrase;
     const index = this.nextIndex++;
     this.nextOrderedIndex = this.nextIndex;
+    this.playsUntil = Date.now() + this.secondsOf(audio, phrase) * 1000;
     return this.frame(index, audio, true);
   }
 
@@ -249,10 +295,13 @@ export class VexiSpeechTurn {
     // Marked even when aborted: the token did arrive, and the measurement is
     // about the model's latency, not about whether anyone was still listening.
     this.mark('first_token');
-    if (this.aborted) return;
+    if (this.closed) return;
 
-    const clean = this.markdown.push(text);
-    if (clean) {
+    // Letter by letter, like the segmenter: a live answer and «Escuchar» must
+    // clean and cut the same text the same way.
+    for (const letter of text) {
+      const clean = this.markdown.push(letter);
+      if (!clean) continue;
       for (const segment of this.segmenter.push(clean)) this.enqueue(segment);
     }
     this.pump();
@@ -260,7 +309,7 @@ export class VexiSpeechTurn {
 
   /** End of turn: the remainder is spoken even if it never closed a sentence. */
   flush(): void {
-    if (this.aborted) return;
+    if (this.closed) return;
 
     const clean = this.markdown.flush();
     if (clean) {
@@ -280,7 +329,12 @@ export class VexiSpeechTurn {
    * complete turn may be offered as the message's reusable audio.
    */
   isComplete(): boolean {
-    return !this.aborted && this.lost.length === 0;
+    return !this.aborted && !this.unfinished && this.lost.length === 0;
+  }
+
+  /** Nothing left to generate, to hand over or to charge. */
+  isOver(): boolean {
+    return this.aborted || (this.reported && !this.unheard.size);
   }
 
   /** Closing report for the client; emit after the last audio frame. */
@@ -319,14 +373,34 @@ export class VexiSpeechTurn {
       if (!frame) break;
       this.orderedReady.delete(this.nextOrderedIndex);
       this.nextOrderedIndex++;
+      this.scheduleHeard(frame.index);
       out.push(frame);
     }
     return out;
   }
 
+  /**
+   * Hands over the audio that gets ready while the text loop waits for `next`
+   * (a slow token, a whole tool call), and then answers what `next` did. The
+   * first words are heard as soon as they exist, not with the next token.
+   */
+  async *during<T>(next: Promise<T>): AsyncGenerator<VexiAudioFrame, T> {
+    let settled = false;
+    const done = next.then(
+      () => void (settled = true),
+      () => void (settled = true),
+    );
+    for (;;) {
+      const arrival = this.arrival;
+      for (const frame of this.drainOrdered()) yield frame;
+      if (settled) return await next;
+      await Promise.race([done, arrival]);
+    }
+  }
+
   /** Waits for the queue and everything in flight, so `drain()` returns it all. */
   async settle(): Promise<void> {
-    while (this.active.size || (!this.aborted && this.queue.length)) {
+    while (this.active.size || (!this.closed && this.queue.length)) {
       this.pump();
       // Aborted with a queue that will never start: nothing left to await.
       if (!this.active.size) break;
@@ -343,17 +417,15 @@ export class VexiSpeechTurn {
   async *settleOrdered(): AsyncGenerator<VexiAudioFrame> {
     for (const frame of this.drainOrdered()) yield frame;
 
-    while (this.active.size || (!this.aborted && this.queue.length)) {
+    while (!this.closed && (this.active.size || this.queue.length)) {
       this.pump();
       if (!this.active.size) break;
-      await Promise.race(this.active.values());
+      // Also wakes up on an interruption: what is in flight is not awaited.
+      await Promise.race([this.arrival, ...this.active.values()]);
       for (const frame of this.drainOrdered()) yield frame;
     }
 
-    if (this.aborted) {
-      this.report();
-      return;
-    }
+    if (this.closed) return;
 
     // Defensive tail flush: if anything remains in orderedReady after all jobs
     // finished, emit in ascending index order so no segment is ever stranded.
@@ -362,6 +434,7 @@ export class VexiSpeechTurn {
       for (const index of remaining) {
         const frame = this.orderedReady.get(index);
         this.orderedReady.delete(index);
+        this.scheduleHeard(index);
         if (frame) yield frame;
       }
       this.nextOrderedIndex = this.nextIndex;
@@ -374,11 +447,27 @@ export class VexiSpeechTurn {
    *
    * Drops the queue and refuses new work. Calls already in flight are **not**
    * interrupted — `AIEngineService.runSpeech()` takes no `AbortSignal`, so there
-   * is nothing to signal. The saving is still most of the cost: a six-segment
-   * answer cut after the first stops five provider calls.
+   * is nothing to signal. The saving is still most of the cost, and what was
+   * generated ahead but never sounded is not charged (`chargeWhenHeard`).
    */
   abort(): void {
     this.aborted = true;
+    for (const index of [...this.unheard.keys()]) this.settleHeard(index, false);
+    this.close();
+  }
+
+  /**
+   * The turn is over, also when it failed halfway: what was not handed over
+   * never will be, so it is neither generated nor charged. What was already
+   * sent keeps sounding and is charged as it does. Harmless after a full turn.
+   */
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.unfinished = !this.reported;
+    for (const [index, segment] of [...this.unheard])
+      if (!segment.timer) this.settleHeard(index, false);
+    this.signalArrival();
     this.queue.length = 0;
     this.orderedReady.clear();
     this.skipped.clear();
@@ -427,17 +516,15 @@ export class VexiSpeechTurn {
   }
 
   /**
-   * Starts jobs up to the configured concurrency (one by default).
+   * Starts jobs up to the current limit, always the earliest segments first.
    *
    * Bounded so a long answer does not fire twenty calls that a barge-in then
-   * throws away, and so a rate-limited provider never sees a burst of
-   * parallel requests from one answer (see `DEFAULT_SYNTHESIS_CONCURRENCY`).
+   * throws away (see `DEFAULT_SYNTHESIS_CONCURRENCY`).
    */
   private pump(): void {
-    const limit = Math.max(1, Math.floor(this.concurrency) || 1);
     while (
-      !this.aborted &&
-      this.active.size < limit &&
+      !this.closed &&
+      this.active.size < this.limit &&
       this.queue.length
     ) {
       const job = this.queue.shift()!;
@@ -445,18 +532,48 @@ export class VexiSpeechTurn {
         this.active.delete(job.index);
         // Refill the slot this job just freed.
         this.pump();
+        this.signalArrival();
       });
       this.active.set(job.index, promise);
     }
   }
 
+  /**
+   * The provider refused a call for too many at once: ask for fewer. The calls
+   * already open wait for their place too, or they would all retry together.
+   */
+  private async slowDown(index: number): Promise<void> {
+    this.limit = Math.max(1, this.limit - 1);
+    const ahead = () => [...this.active.keys()].filter((i) => i < index).length;
+    while (!this.closed && ahead() >= this.limit) await this.arrival;
+  }
+
+  /** Wakes whoever waits for audio; the next wait needs a new arrival. */
+  private signalArrival(): void {
+    this.notifyArrival();
+    this.armArrival();
+  }
+
+  private armArrival(): void {
+    this.arrival = new Promise((resolve) => (this.notifyArrival = resolve));
+  }
+
   private async run(job: QueuedSegment): Promise<void> {
+    const heard = this.chargeWhenHeard
+      ? new Promise<boolean>((settle) =>
+          this.unheard.set(job.index, { seconds: 0, settle }),
+        )
+      : undefined;
     try {
       const audio = await this.source.synthesize(
         job.text,
         this.params,
         this.currency,
-        () => !this.aborted,
+        () => !this.closed,
+        {
+          onRateLimited: () => this.slowDown(job.index),
+          ...(heard ? { heard } : {}),
+        },
       );
       // Nothing speakable after cleaning: not a loss, just nothing to say.
       if (!audio) {
@@ -471,19 +588,21 @@ export class VexiSpeechTurn {
       }
 
       // Audio nobody hears is neither metered nor charged (QUI-1477).
-      if (this.aborted) {
+      if (this.closed) {
         this.skipped.add(job.index);
         return;
       }
-      if (audio.generated && audio.seconds && audio.seconds > 0) {
-        try {
-          this.meter?.(audio.seconds, job.index);
-        } catch (error) {
-          this.logger.warn(
-            `Voice meter threw for segment ${job.index}: ${(error as Error).message}`,
-          );
-        }
+      const seconds = audio.generated ? (audio.seconds ?? 0) : 0;
+      if (seconds > 0) {
+        if (!heard) this.measure(seconds, job.index);
+        else
+          void heard.then((sounded) => {
+            if (sounded) this.measure(seconds, job.index);
+          });
       }
+      const unheard = this.unheard.get(job.index);
+      if (unheard)
+        unheard.seconds = seconds || this.secondsOf(audio, job.text);
 
       this.synthesized++;
       this.mark('first_audio');
@@ -496,7 +615,58 @@ export class VexiSpeechTurn {
       // `settle()` as an unhandled rejection and take the whole SSE turn down
       // over a piece of audio.
       this.loseSegment(job.index, `threw: ${(error as Error).message}`);
+    } finally {
+      // Lost or empty: it will never sound.
+      if (!this.orderedReady.has(job.index)) this.settleHeard(job.index, false);
     }
+  }
+
+  private measure(seconds: number, index: number): void {
+    try {
+      this.meter?.(seconds, index);
+    } catch (error) {
+      this.logger.warn(
+        `Voice meter threw for segment ${index}: ${(error as Error).message}`,
+      );
+    }
+  }
+
+  /**
+   * The segment leaves for the listener, who plays them one after another: it
+   * starts to sound when the ones sent before it end.
+   */
+  private scheduleHeard(index: number): void {
+    const segment = this.unheard.get(index);
+    if (!segment) return;
+    const now = Date.now();
+    const startsAt = Math.max(now, this.playsUntil);
+    this.playsUntil = startsAt + segment.seconds * 1000;
+    if (startsAt === now) {
+      this.settleHeard(index, true);
+      return;
+    }
+    segment.timer = setTimeout(
+      () => this.settleHeard(index, true),
+      startsAt - now,
+    );
+    segment.timer.unref?.();
+  }
+
+  private settleHeard(index: number, heard: boolean): void {
+    const segment = this.unheard.get(index);
+    if (!segment) return;
+    this.unheard.delete(index);
+    clearTimeout(segment.timer);
+    segment.settle(heard);
+  }
+
+  private secondsOf(audio: CachedAudio, text: string): number {
+    return estimateSpeechSeconds(
+      audio.audioBase64,
+      audio.contentType,
+      text,
+      this.params.speed,
+    );
   }
 
   private loseSegment(index: number, reason: string): void {

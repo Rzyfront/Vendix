@@ -807,7 +807,7 @@ export class VexiEffects {
     // Claims playback for this stream. Frames from a turn the person interrupted
     // are dropped by id — the old EventSource is still open and still emitting
     // audio that was already paid for, and it must not talk over the new question.
-    if (serverSpeak) this.voice.startTurn(streamId);
+    if (serverSpeak) this.voice.startTurn(streamId, conversationId);
 
     return new Observable<Action>((subscriber) => {
       const executedUiIds = new Set<string>();
@@ -1043,6 +1043,7 @@ export class VexiEffects {
                 } else if (
                   voiceMode === 'auto' &&
                   !receivedAudio &&
+                  !this.voice.wasSilenced?.(streamId) &&
                   emittedBuffer.trim()
                 ) {
                   const notice = autoFallbackNotice(voiceNoticeMessage);

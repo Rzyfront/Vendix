@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom, throwError, type MonoTypeOperatorFunction } from 'rxjs';
 import { map, timeout } from 'rxjs/operators';
@@ -67,6 +67,8 @@ export interface VexiVoiceMarks {
   perceivedMs?: number;
   /** Mic up → first sample of *content* audible, fillers excluded. */
   contentMs?: number;
+  /** Silence between one piece of the answer and the next, in ms (QUI-1541). */
+  gapsMs?: number[];
   /** The server's marks, relative to the moment the stream opened. */
   server: Record<string, number>;
 }
@@ -97,11 +99,11 @@ const CHUNK_INTERVAL_MS = 1000;
  * How long playback waits for a missing index before skipping it.
  *
  * A gap is normal: one failed segment degrades to text-only and its index never
- * arrives. A 400-char synthesis call to MiniMax/OpenAI regularly takes 2-4 s, so
- * 1.5 s skipped segments that were still on their way. 8 s comfortably clears
- * normal provider latency while still recovering from a genuinely lost frame.
+ * arrives. The server hands the segments over in order and only moves past the
+ * ones it gave up on, so a later index already means the missing one is lost:
+ * waiting for it is only silence.
  */
-const HOLE_TOLERANCE_MS = 8000;
+const HOLE_TOLERANCE_MS = 300;
 
 /**
  * QUI-1540 · Longest wait for one piece of a live conversation. Without it a dead
@@ -113,6 +115,9 @@ export const CLIP_TIMEOUT_MS = 45_000;
 export function withClipTimeout<T>(): MonoTypeOperatorFunction<T> {
   return timeout({ first: CLIP_TIMEOUT_MS, with: () => throwError(() => ({ status: 0 })) });
 }
+
+/** QUI-1541 · A first sentence longer than this starts at its first pause. */
+const FIRST_PIECE_CHARS = 40;
 
 /** Minimal valid silent WAV used to unlock HTMLAudioElement inside a user gesture. */
 const SILENT_WAV_DATA_URI =
@@ -223,6 +228,19 @@ export function speakableEnd(text: string, from: number): number {
   return end;
 }
 
+/**
+ * QUI-1541 · Mientras nada ha sonado, una primera frase larga empieza por su
+ * primera pausa (coma, dos puntos). Nunca dentro de una cifra ni de un formato.
+ */
+export function firstPauseEnd(text: string): number {
+  for (const match of text.matchAll(/[^\s\d][,;:](?=\s)/g)) {
+    const end = match.index + match[0].length;
+    if (end < FIRST_PIECE_CHARS) continue;
+    return /[`[\]|]/.test(text.slice(0, end)) ? 0 : end;
+  }
+  return 0;
+}
+
 @Injectable({ providedIn: 'root' })
 export class VexiVoicePipelineService {
   private readonly http = inject(HttpClient);
@@ -314,17 +332,27 @@ export class VexiVoicePipelineService {
   private nextIndex = 0;
   private playing = false;
   /**
-   * Single persistent audio element reused across every segment of a turn.
+   * Two persistent audio elements that take turns: while one plays, the other
+   * already holds the next segment, so the change is not heard (QUI-1541).
    *
    * Constructing `new Audio(url)` per segment breaks after ~1 second on Safari,
    * iOS and strict-autoplay Chrome: the initial filler plays while transient
    * user activation is still open, then the LLM runs for several seconds,
    * activation expires, and every subsequent `new Audio().play()` rejects with
-   * `NotAllowedError` — silently dropping the entire answer. Unlocking ONE
-   * element inside the user's click/pointer gesture via `primeAudio()` keeps
+   * `NotAllowedError` — silently dropping the entire answer. Unlocking BOTH
+   * elements inside the user's click/pointer gesture via `primeAudio()` keeps
    * playback authorised for every segment that follows.
    */
   private player: HTMLAudioElement | null = null;
+  private standby: HTMLAudioElement | null = null;
+  /** Segment already loaded in `standby`. */
+  private standbyUrl: string | null = null;
+  /** When the last segment ended, to measure the silence until the next one. */
+  private endedAt: number | null = null;
+  /** Live answer whose audio the server is still generating or charging. */
+  private serverTurn: { stream_id: string; conversation_id: number } | null = null;
+  /** Live answers the person silenced: nothing reads them again by itself. */
+  private readonly silenced = new Set<string>();
   private currentUrl: string | null = null;
   private cleanupListeners: (() => void) | null = null;
   private holeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -337,6 +365,19 @@ export class VexiVoicePipelineService {
   private heardMs = 0;
   private playingFiller = false;
 
+  constructor() {
+    if (typeof window === 'undefined') return;
+    // Closing or reloading the page also silences the answer: what never
+    // sounded is not charged (QUI-1541).
+    const leave = () => {
+      if (this.serverTurn) this.interrupt();
+    };
+    window.addEventListener('pagehide', leave);
+    inject(DestroyRef).onDestroy(() =>
+      window.removeEventListener('pagehide', leave),
+    );
+  }
+
   /**
    * Unlocks the reusable `HTMLAudioElement` synchronously inside a user
    * gesture (click / pointerup / keydown) so delayed multi-segment TTS frames
@@ -345,26 +386,25 @@ export class VexiVoicePipelineService {
   primeAudio(): void {
     this.browserSpeech.unlock();
     if (this.playing || typeof Audio === 'undefined') return;
-    const player = this.ensurePlayer();
-    if (!player) return;
+    this.ensurePlayers();
+    for (const player of [this.player, this.standby]) {
+      if (player) this.unlockPlayer(player);
+    }
+  }
 
+  private unlockPlayer(player: HTMLAudioElement): void {
     player.muted = true;
     player.src = SILENT_WAV_DATA_URI;
-    const attempt = player.play();
-    if (attempt && typeof attempt.then === 'function') {
-      void attempt
-        .then(() => {
-          if (!this.playing) {
-            player.pause();
-            player.muted = false;
-          }
-        })
-        .catch(() => {
-          if (!this.playing) player.muted = false;
-        });
-    } else if (!this.playing) {
+    // Meanwhile it may have become the one that plays, or hold a segment.
+    const rest = () => {
+      if (this.playing && player === this.player) return;
+      player.pause();
       player.muted = false;
-    }
+    };
+    const attempt = player.play();
+    if (attempt && typeof attempt.then === 'function')
+      void attempt.then(rest, rest);
+    else rest();
   }
 
   /**
@@ -608,8 +648,13 @@ export class VexiVoicePipelineService {
    * Declares which stream may speak. Everything queued for a previous one is
    * discarded here rather than left to arrive late over the old connection.
    */
-  startTurn(streamId: string): void {
+  startTurn(streamId: string, conversationId?: number): void {
+    // The same answer again (reconnected, or read by the device): not a cut.
+    if (this.serverTurn?.stream_id === streamId) this.serverTurn = null;
     this.resetPlayback();
+    // Only a live answer keeps generating audio: that is what can be stopped.
+    if (conversationId !== undefined)
+      this.serverTurn = { stream_id: streamId, conversation_id: conversationId };
     this.acceptingStreamId = streamId;
     this.activeTurnId.set(streamId);
     this.turnFinished = false;
@@ -619,12 +664,15 @@ export class VexiVoicePipelineService {
   /** Accepts a synthesized segment. Ignores anything from another turn. */
   enqueue(streamId: string, frame: VexiAudioFrame): void {
     if (streamId !== this.acceptingStreamId) return;
+    // Already played, skipped or waiting: never twice, never out of order.
+    if (frame.index < this.nextIndex || this.pending.has(frame.index)) return;
 
     const url = URL.createObjectURL(
       this.toBlob(frame.audio_base64, frame.content_type),
     );
     this.pending.set(frame.index, { url, filler: frame.filler === true });
     this.pump();
+    this.preloadNext();
   }
 
   /** Records a server-side latency mark. */
@@ -646,6 +694,7 @@ export class VexiVoicePipelineService {
     this.turnFinished = true;
     this.clearHoleTimer();
     if (!this.playing && !this.pending.size) {
+      this.serverTurn = null;
       this.acceptingStreamId = null;
       this.activeTurnId.set(null);
       if (this.state() === 'speaking') this.state.set('idle');
@@ -715,7 +764,9 @@ export class VexiVoicePipelineService {
   pushDeviceText(turnId: string, text: string): void {
     const turn = this.deviceTurn;
     if (turn?.id !== turnId || turn.finished || !text.startsWith(turn.taken)) return;
-    const end = speakableEnd(text, turn.taken.length);
+    const end =
+      speakableEnd(text, turn.taken.length) ||
+      (turn.taken ? 0 : firstPauseEnd(text));
     if (end <= turn.taken.length) return;
     turn.queue.push(text.slice(turn.taken.length, end));
     turn.taken = text.slice(0, end);
@@ -814,7 +865,12 @@ export class VexiVoicePipelineService {
     return { text: null, before: '', rate: 1, heard_ms: this.heardMs + this.segmentMs() };
   }
 
-  /** Stops playback and drops everything queued. */
+  /** Did the person silence this answer? Then no other voice reads it. */
+  wasSilenced(streamId: string): boolean {
+    return this.silenced.has(streamId);
+  }
+
+  /** Stops playback, drops everything queued and tells the server to stop. */
   interrupt(): void {
     this.acceptingStreamId = null;
     this.activeTurnId.set(null);
@@ -1003,9 +1059,24 @@ export class VexiVoicePipelineService {
     this.play(next);
   }
 
-  private play(item: QueuedAudio): void {
+  /** Leaves the next segment loaded in the element that is not playing. */
+  private preloadNext(): void {
+    const next = this.playing ? this.pending.get(this.nextIndex) : undefined;
+    if (!next || !this.standby || this.standbyUrl === next.url) return;
+    this.standbyUrl = next.url;
+    this.standby.muted = false;
+    this.standby.preload = 'auto';
+    this.standby.src = next.url;
+    this.standby.load();
+  }
+
+  private play(item: QueuedAudio, usePreloaded = true): void {
     const generation = this.generation;
-    const audio = this.ensurePlayer();
+    this.ensurePlayers();
+    const preloaded = usePreloaded && this.standbyUrl === item.url;
+    if (preloaded) [this.player, this.standby] = [this.standby, this.player];
+    this.standbyUrl = null;
+    const audio = this.player;
     if (!audio) {
       URL.revokeObjectURL(item.url);
       return;
@@ -1020,7 +1091,7 @@ export class VexiVoicePipelineService {
     this.playingFiller = item.filler;
     this.currentUrl = item.url;
     audio.muted = false;
-    audio.src = item.url;
+    if (!preloaded) audio.src = item.url;
     this.state.set('speaking');
 
     if (this.marks().perceivedMs === undefined && this.releasedAt) {
@@ -1034,6 +1105,12 @@ export class VexiVoicePipelineService {
       this.mark({ contentMs: Date.now() - this.releasedAt });
     }
 
+    const started = () => {
+      if (this.endedAt === null) return;
+      const gap = Date.now() - this.endedAt;
+      this.endedAt = null;
+      this.mark({ gapsMs: [...(this.marks().gapsMs ?? []), gap] });
+    };
     let settled = false;
     const finish = () => {
       if (settled) return;
@@ -1048,20 +1125,25 @@ export class VexiVoicePipelineService {
       if (generation !== this.generation) return;
 
       this.heardMs += this.segmentMs();
+      // The filler covers a wait: what follows it is not a cut of the answer.
+      this.endedAt = item.filler ? null : Date.now();
       this.playing = false;
 
       if (this.pending.size) {
         this.pump();
       } else if (this.turnFinished) {
+        this.serverTurn = null;
         this.acceptingStreamId = null;
         this.activeTurnId.set(null);
         this.state.set('idle');
       }
     };
 
+    audio.addEventListener('playing', started);
     audio.addEventListener('ended', finish);
     audio.addEventListener('error', finish);
     this.cleanupListeners = () => {
+      audio.removeEventListener('playing', started);
       audio.removeEventListener('ended', finish);
       audio.removeEventListener('error', finish);
     };
@@ -1071,14 +1153,26 @@ export class VexiVoicePipelineService {
       void playResult.catch((error: unknown) => {
         if (
           generation === this.generation &&
+          !settled &&
           (error as DOMException | null)?.name === 'NotAllowedError'
-        )
+        ) {
+          // Safari authorises each element on its own: the one that was
+          // already playing may still be allowed to go on.
+          if (preloaded) {
+            settled = true;
+            this.currentUrl = null;
+            [this.player, this.standby] = [this.standby, this.player];
+            this.play(item, false);
+            return;
+          }
           this.blockedTurnId.set(this.activeTurnId());
+        }
         // Autoplay refused, or the format is not decodable here. Skipping keeps
         // the rest of the answer audible instead of stalling the queue on it.
         finish();
       });
     }
+    this.preloadNext();
   }
 
   /** Lo que ha sonado del pedazo actual, si es parte de la respuesta. */
@@ -1087,11 +1181,10 @@ export class VexiVoicePipelineService {
     return (this.player?.currentTime || 0) * 1000;
   }
 
-  private ensurePlayer(): HTMLAudioElement | null {
-    if (this.player) return this.player;
-    if (typeof Audio === 'undefined') return null;
-    this.player = new Audio();
-    return this.player;
+  private ensurePlayers(): void {
+    if (typeof Audio === 'undefined') return;
+    this.player ??= new Audio();
+    this.standby ??= new Audio();
   }
 
   private detachListeners(): void {
@@ -1119,6 +1212,7 @@ export class VexiVoicePipelineService {
 
   private resetPlayback(): void {
     this.generation++;
+    this.stopServerVoice();
     this.deviceTurn = null;
     this.utterance = null;
     this.heardMs = 0;
@@ -1128,11 +1222,14 @@ export class VexiVoicePipelineService {
     const speaker = this.spoken.owner();
     if (!speaker || speaker === 'vex') this.browserSpeech.stop();
 
-    if (this.player) {
-      this.player.pause();
-      this.player.removeAttribute('src');
-      this.player.load();
+    for (const player of [this.player, this.standby]) {
+      if (!player) continue;
+      player.pause();
+      player.removeAttribute('src');
+      player.load();
     }
+    this.standbyUrl = null;
+    this.endedAt = null;
     if (this.currentUrl) {
       URL.revokeObjectURL(this.currentUrl);
       this.currentUrl = null;
@@ -1142,6 +1239,25 @@ export class VexiVoicePipelineService {
     this.nextIndex = 0;
     this.playing = false;
     this.marks.set({ server: {} });
+  }
+
+  /**
+   * The answer was cut while the server was still ahead of the voice: it stops
+   * generating, and what never sounded is not charged. Best effort.
+   */
+  private stopServerVoice(): void {
+    const turn = this.serverTurn;
+    if (!turn) return;
+    this.serverTurn = null;
+    this.silenced.add(turn.stream_id);
+    void firstValueFrom(
+      this.http.post(
+        `${environment.apiUrl}/store/ai-chat/conversations/${turn.conversation_id}/turn/voice/stop`,
+        { stream_id: turn.stream_id },
+        // It must also go out when the page is closing.
+        { keepalive: true },
+      ),
+    ).catch(() => undefined);
   }
 
   private releaseMic(): void {
