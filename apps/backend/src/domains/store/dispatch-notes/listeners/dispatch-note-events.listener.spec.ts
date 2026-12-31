@@ -1095,8 +1095,30 @@ describe('DispatchNoteEventsListener — handleDelivered → sello de order_item
       dispatch_note_items: [{ ...note.dispatch_note_items[0], sales_order_item_id: 12 }],
     });
     expect(prismaMock.order_items.updateMany).toHaveBeenCalledTimes(2);
+
     // La que se anula no cuenta como salida, aunque aún figure entregada.
-    expect(prismaMock.dispatch_notes.findMany.mock.lastCall[0].where.id).toEqual({ not: note.id });
+    const own = (notes: string, quantity_change: number) => ({
+      order_item_id: 12, product_id: 1, notes, quantity_change,
+    });
+    prismaMock.dispatch_notes.findMany.mockResolvedValue([
+      { id: note.id, status: 'delivered', dispatch_note_items: [{ sales_order_item_id: 12, dispatched_quantity: 4 }] },
+    ]);
+    const voidLine = () =>
+      (listener as any).releaseCommittedOrderItems({
+        ...note,
+        dispatch_note_items: [{ ...note.dispatch_note_items[0], sales_order_item_id: 12 }],
+      });
+    prismaMock.inventory_transactions.findMany.mockResolvedValue([own(`Despacho remisión #${note.id}`, -4)]);
+    await voidLine();
+    expect(prismaMock.order_items.updateMany).toHaveBeenCalledTimes(3);
+
+    // El cierre sacó las otras 6: la línea conserva su marca.
+    prismaMock.inventory_transactions.findMany.mockResolvedValue([
+      own(`Despacho remisión #${note.id}`, -4),
+      own('Order completed', -6),
+    ]);
+    await voidLine();
+    expect(prismaMock.order_items.updateMany).toHaveBeenCalledTimes(3);
   });
 
   it('(q) orden sin nada por remitir: sella TODA línea sin entregar, incluida la que nunca viajó en la remisión', async () => {

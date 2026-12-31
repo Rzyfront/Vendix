@@ -1,3 +1,4 @@
+import { partiallyDispatchedLines } from '../helpers/partially-dispatched-lines.helper';
 import { OrderStockCommitService } from './order-stock-commit.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { StockLevelManager } from './stock-level-manager.service';
@@ -1599,6 +1600,9 @@ describe('línea repartida en varias remisiones', () => {
     };
     const notes: any[] = [];
     const exits: any[] = [];
+    const exitOf = (order_item_id: number, reason: string, product: number, units: number) => ({
+      order_item_id, notes: reason, product, units, product_id: product, quantity_change: units,
+    });
     const tx: any = {
       orders: { findUnique: jest.fn(async () => order), findFirst: jest.fn(async () => order) },
       $queryRaw: jest.fn().mockResolvedValue([{ id: 1, state: 'processing' }]),
@@ -1609,6 +1613,9 @@ describe('línea repartida en varias remisiones', () => {
       order_events: { findMany: jest.fn().mockResolvedValue([]) },
       stock_reservations: { findMany: jest.fn().mockResolvedValue([]) },
       order_items: {
+        findMany: jest.fn(async ({ where }: any) =>
+          order.order_items.filter((row) => where.id.in.includes(row.id)),
+        ),
         updateMany: jest.fn(async ({ where, data }: any) => {
           const item = order.order_items.find((row) => row.id === where.id);
           if (!item || item.inventory_committed !== where.inventory_committed) return { count: 0 };
@@ -1617,7 +1624,9 @@ describe('línea repartida en varias remisiones', () => {
         }),
       },
       dispatch_notes: {
-        findMany: jest.fn(async ({ where }: any) => notes.filter((note) => note.id !== where.id?.not)),
+        findMany: jest.fn(async ({ where }: any) =>
+          notes.filter((note) => !where.status?.in || where.status.in.includes(note.status)),
+        ),
       },
       inventory_transactions: { findMany: jest.fn(async () => exits) },
     };
@@ -1626,7 +1635,7 @@ describe('línea repartida en varias remisiones', () => {
       releaseReservationsByReference: jest.fn().mockResolvedValue(undefined),
       releaseReservationQuantity: jest.fn().mockResolvedValue(0),
       updateStock: jest.fn(async (p: any) => {
-        exits.push({ order_item_id: p.order_item_id, notes: p.reason, product: p.product_id, units: p.quantity_change });
+        exits.push(exitOf(p.order_item_id, p.reason, p.product_id, p.quantity_change));
         return { cost_snapshot: { total_cost: -p.quantity_change * 100 } };
       }),
     };
@@ -1671,7 +1680,18 @@ describe('línea repartida en varias remisiones', () => {
       );
     const out = (product: number) =>
       exits.filter((exit) => exit.product === product).map((exit) => -exit.units);
-    return { deliver, finish, note, notes, out, stock, exits, order };
+    /** Anular, como `releaseCommittedOrderItems`: lo suyo vuelve y la marca se apaga si no queda nada afuera. */
+    const voidNote = async (row: ReturnType<typeof note>) => {
+      const line_id = row.dispatch_note_items[0].sales_order_item_id;
+      const still_out = await partiallyDispatchedLines(tx, {
+        order_id: 1, line_ids: [line_id], voided_note_id: row.id,
+      });
+      row.status = 'voided';
+      if (!still_out.has(line_id)) {
+        order.order_items.find((item) => item.id === line_id)!.inventory_committed = false;
+      }
+    };
+    return { deliver, finish, voidNote, note, notes, out, stock, exits, exitOf, order };
   };
 
   it('6 y luego 4: salen 10 con su costo, y repetir la entrega no descuenta más', async () => {
@@ -1748,9 +1768,56 @@ describe('línea repartida en varias remisiones', () => {
 
   it('una línea que ya salió completa al cobrar no se descuenta con sus remisiones', async () => {
     const t = setup({ inventory_committed: true });
-    t.exits.push({ order_item_id: 10, notes: 'POS Sale', product: SODA, units: -10 });
+    t.exits.push(t.exitOf(10, 'POS Sale', SODA, -10));
     await t.deliver(t.note(1, 10, 6));
     await t.deliver(t.note(2, 10, 4));
     expect(t.out(SODA)).toEqual([10]);
+  });
+
+  it('anular la parcial tras cerrar la orden: el siguiente cierre saca solo lo que volvió', async () => {
+    const t = setup();
+    const first = t.note(1, 10, 4);
+    await t.deliver(first);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 6]);
+
+    await t.voidNote(first); // Vuelven 4: siguen afuera las 6 del cierre.
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 6, 4]); // Neto: 10.
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+  });
+
+  it('anular la parcial tras cerrar y remitir otra vez: sale solo lo que volvió', async () => {
+    const t = setup();
+    const first = t.note(1, 10, 4);
+    await t.deliver(first);
+    await t.finish();
+    await t.voidNote(first);
+    await t.deliver(t.note(2, 10, 4));
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+  });
+
+  it('lo mismo con una línea vendida por empaque', async () => {
+    const t = setup({ quantity: 3, stock_units_consumed: 30 });
+    const first = t.note(1, 10, 1);
+    await t.deliver(first);
+    await t.finish();
+    await t.voidNote(first);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([10, 20, 10]);
+  });
+
+  it('anular una remisión que no movió nada no libera la línea que ya salió completa', async () => {
+    const t = setup();
+    await t.deliver(t.note(1, 10, 4));
+    await t.finish();
+    const extra = t.note(2, 10, 6);
+    await t.deliver(extra);
+    await t.voidNote(extra);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 6]);
   });
 });
