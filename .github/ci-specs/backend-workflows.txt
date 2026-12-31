@@ -151,6 +151,7 @@ src/domains/ecommerce/workflows-public/workflow-tracking.spec.ts
 src/domains/fiscal-operations/services/declared-entities.util.spec.ts
 src/domains/fiscal-operations/services/fiscal-config-checklist.service.spec.ts
 src/domains/fiscal-operations/services/tax-declaration-excluded.spec.ts
+src/domains/help-center/articles/articles.service.spec.ts
 src/domains/organization/accounts-payable/org-accounts-payable.purchase-notice.spec.ts
 src/domains/organization/api-partner/documents/documents.service.spec.ts
 src/domains/organization/api-partner/documents/dto/documents.dto.spec.ts
