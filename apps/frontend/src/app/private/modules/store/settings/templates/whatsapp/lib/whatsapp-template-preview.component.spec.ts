@@ -109,4 +109,20 @@ describe('WhatsappTemplatePreviewComponent (QUI-1199 P16)', () => {
     expect(host.textContent).not.toContain('Responde STOP');
     expect(buttons(host).map((button) => button.label)).toEqual(['Copiar código']);
   });
+
+  it('en miniatura pinta el mismo mensaje a la mitad, recortado y fuera del teclado', () => {
+    const host = render(STANDARD);
+    expect(host.hasAttribute('inert')).toBeFalse();
+
+    fixture.componentRef.setInput('thumbnail', true);
+    fixture.detectChanges();
+    host.style.width = '128px';
+    host.style.height = '144px';
+    expect(host.hasAttribute('inert')).toBeTrue();
+    expect(lines(host)).toContain('Tu pedido #1024 de Mi Tienda está listo.');
+    expect(getComputedStyle(host).overflow).toBe('hidden');
+    const chat = host.querySelector<HTMLElement>('[data-testid="wa-preview"]')!;
+    expect(chat.offsetWidth).toBe(256);
+    expect(Math.round(chat.getBoundingClientRect().width)).toBe(128);
+  });
 });
