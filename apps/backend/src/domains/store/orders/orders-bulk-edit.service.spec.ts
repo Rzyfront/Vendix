@@ -437,6 +437,66 @@ describe('OrdersBulkEditService', () => {
       expect(result.successful).toBe(250);
     });
 
+    it('un borrador con un plato sin terminar no frena la ruta de las demás', async () => {
+      const t = build([
+        order(1),
+        order(2, { dispatch_notes: [looseNote(20)] }),
+        order(3),
+      ]);
+      t.routes.create.mockRejectedValueOnce(
+        new VendixHttpException(
+          ErrorCodes.ORDER_HAS_PENDING_KITCHEN_ITEMS,
+          'Falta que la cocina marque listo: Sopa.',
+          { dishes: [{ order_item_id: 77, name: 'Sopa', status: 'pending' }] },
+        ),
+      );
+      t.prisma.order_items = {
+        findMany: jest.fn().mockResolvedValue([{ order_id: 2 }]),
+      };
+      const result = await t.service.apply(dto([1, 2, 3]));
+
+      expect(t.routes.create).toHaveBeenCalledTimes(2);
+      expect(
+        t.routes.create.mock.calls[1][0].stops.map((stop: any) => [
+          stop.dispatch_note_id,
+          stop.stop_sequence,
+        ]),
+      ).toEqual([
+        [1001, 1],
+        [1003, 2],
+      ]);
+      expect(result).toMatchObject({ successful: 2, failed: 1 });
+      expect(result.results.find((row) => row.id === 2)).toMatchObject({
+        status: 'error',
+        code: 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
+        message: 'Falta que la cocina marque listo: Sopa.',
+      });
+      expect(t.prisma.orders.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ id: { in: [1, 3] } }),
+        }),
+      );
+    });
+
+    it('si la cocina frena todas, cada una lo dice y no hay ruta', async () => {
+      const t = build([order(1)]);
+      t.routes.create.mockRejectedValue(
+        new VendixHttpException(
+          ErrorCodes.ORDER_HAS_PENDING_KITCHEN_ITEMS,
+          'Falta que la cocina marque listo: Sopa.',
+          { dishes: [{ order_item_id: 77, name: 'Sopa', status: 'pending' }] },
+        ),
+      );
+      t.prisma.order_items = {
+        findMany: jest.fn().mockResolvedValue([{ order_id: 1 }]),
+      };
+      const result = await t.service.apply(dto([1]));
+      expect(t.routes.create).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ successful: 0, failed: 1 });
+      expect(result.results).toHaveLength(1);
+      expect(t.prisma.orders.updateMany).not.toHaveBeenCalled();
+    });
+
     it('si la ruta falla lo dice por orden, sin darlas por hechas', async () => {
       const t = build([order(1)]);
       t.routes.create.mockRejectedValue(new Error('sin número'));
