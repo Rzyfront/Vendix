@@ -301,6 +301,33 @@ describe('OrderFlowService.syncOrderDeliveryAfterItemChange — escritura + SSE'
     );
   });
 
+  it('domicilio: si lo que faltaba se canceló, la orden se pone al día con sus remisiones', async () => {
+    const { service, prismaMock } = buildService(
+      { state: 'processing', delivery_type: 'home_delivery' },
+      [delivered(), cancelled()],
+    );
+    const reconcile = jest
+      .spyOn(service, 'reconcileOrderFromDispatch')
+      .mockResolvedValue(undefined);
+    await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'advance');
+    // Sin remisiones vigentes (o ya enviada) no se toca.
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(prismaMock.orders.findFirst.mock.calls.at(-1)[0].where).toEqual({
+      id: ORDER_ID,
+      state: { in: ['processing', 'pending_payment'] },
+      dispatch_notes: { some: { status: { in: ['confirmed', 'delivered', 'invoiced'] } } },
+    });
+
+    prismaMock.orders.findFirst.mockResolvedValue({
+      id: ORDER_ID, store_id: STORE_ID, state: 'processing', delivery_type: 'home_delivery',
+    });
+    await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'advance');
+    expect(reconcile).toHaveBeenCalledWith(ORDER_ID, STORE_ID);
+    reconcile.mockClear();
+    await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'reopen');
+    expect(reconcile).not.toHaveBeenCalled();
+  });
+
   it('best-effort: si la transición falla no lanza (el ítem ya quedó entregado)', async () => {
     const { service, orderSse, updateSpy } = buildService({ state: 'processing' }, [delivered()]);
     updateSpy.mockRejectedValueOnce(new Error('INV_STOCK_002'));

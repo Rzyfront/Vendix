@@ -4164,12 +4164,13 @@ export class DispatchNotesService {
         ...NOT_ANNEXED_REPLACEMENT_WHERE,
       },
     });
+    let dispatch_note_id: number | undefined;
     if (activeNotes === 0) {
       try {
         // `items: []` → quick-accept de TODAS las unidades pendientes.
         // `route_assignment.mode: 'none'` → sin parada de ruta.
         // Es uno de los métodos de «Despachar»: entrega los platos igual.
-        await this.createFromOrder(
+        const note = await this.createFromOrder(
           order_id,
           {
             target_status: 'confirmed',
@@ -4178,6 +4179,7 @@ export class DispatchNotesService {
           },
           { deliver_dishes: true },
         );
+        dispatch_note_id = note?.id;
       } catch (err) {
         // QUI-557: un fallo tipado de `createFromOrder` (p.ej.
         // DISPATCH_NOTE_INSUFFICIENT_STOCK o DISPATCH_NOTE_NO_SHIPPING_ADDRESS)
@@ -4232,7 +4234,13 @@ export class DispatchNotesService {
       });
     }
 
-    return { order_id, pooled_at: pooled_at.toISOString(), already_pooled };
+    // La remisión que creó esta llamada: la pantalla imprime su tiquete.
+    return {
+      order_id,
+      pooled_at: pooled_at.toISOString(),
+      already_pooled,
+      ...(dispatch_note_id != null && { dispatch_note_id }),
+    };
   }
 
   async getByOrder(order_id: number) {

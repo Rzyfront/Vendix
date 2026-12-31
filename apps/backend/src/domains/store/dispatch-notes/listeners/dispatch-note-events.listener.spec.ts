@@ -1042,12 +1042,52 @@ describe('DispatchNoteEventsListener — handleDelivered → sello de order_item
       order_id: 7777,
     } as any);
 
-  it('(q) orden completa: sella TODA línea sin entregar, incluida la que nunca viajó en la remisión', async () => {
+  it('(despacho rápido) la remisión parcial entregada no marca el plato que sigue en cocina', async () => {
+    const line = (id: number, product_id: number) => ({
+      id, product_id, product_variant_id: null, quantity: 1,
+      refunded_qty: null, cancelled_at: null, delivered_at: null,
+    });
+    const soda = {
+      status: 'delivered',
+      dispatch_note_items: [
+        { sales_order_item_id: 11, product_id: 1, product_variant_id: null, dispatched_quantity: 1 },
+      ],
+    };
+    const order = { delivery_type: 'home_delivery', order_items: [line(11, 1), line(12, 99)] };
+    arrange(order.order_items, [soda]);
+    prismaMock.orders.findFirst.mockImplementation(async ({ where }: any) =>
+      where.state ? order : null,
+    );
+
+    await fire();
+
+    expect(prismaMock.order_items.updateMany.mock.calls[0][0].where.id.in).toEqual([11]);
+  });
+
+  it('(despacho rápido) al anular libera la línea que llevaba la remisión, no la del mismo producto', async () => {
+    arrange([], []);
+    const line = (id: number) => ({
+      id, product_id: 1, product_variant_id: null, inventory_committed: true,
+    });
+    prismaMock.orders.findFirst.mockResolvedValue({ order_items: [line(11), line(12), line(13)] });
+
+    await (listener as any).releaseCommittedOrderItems({
+      ...note,
+      dispatch_note_items: [{ ...note.dispatch_note_items[0], sales_order_item_id: 12 }],
+    });
+    expect(prismaMock.order_items.updateMany.mock.calls[0][0].where.id.in).toEqual([12]);
+
+    // Remisión antigua sin vínculo: por producto, como antes.
+    await (listener as any).releaseCommittedOrderItems(note);
+    expect(prismaMock.order_items.updateMany.mock.calls[1][0].where.id.in).toEqual([11]);
+  });
+
+  it('(q) orden sin nada por remitir: sella TODA línea sin entregar, incluida la que nunca viajó en la remisión', async () => {
     arrange(
       [
         { id: 11, product_id: 1, product_variant_id: null },
-        // Plato preparado que no va en la remisión: si la orden salió completa,
-        // el cliente lo recibió igual.
+        // No va en la remisión, pero la orden ya estaba enviada (el doble no la
+        // devuelve en preparación): el cliente lo recibió igual.
         { id: 12, product_id: 99, product_variant_id: null },
       ],
       [{ status: 'delivered' }],

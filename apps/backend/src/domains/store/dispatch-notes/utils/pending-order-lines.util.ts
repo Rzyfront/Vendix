@@ -50,6 +50,108 @@ export function pendingOrderLines<T extends DispatchableOrderLine>(
     .filter((line) => line.pending > 0);
 }
 
+/** Lo que `linesLeftToDispatch` lee de cada línea de la orden. */
+export const LEFT_TO_DISPATCH_LINE_SELECT = {
+  id: true,
+  product_id: true,
+  product_variant_id: true,
+  quantity: true,
+  refunded_qty: true,
+  cancelled_at: true,
+  delivered_at: true,
+} satisfies Prisma.order_itemsSelect;
+
+/** Lo que `linesLeftToDispatch` lee de cada remisión vigente. */
+export const LEFT_TO_DISPATCH_NOTE_SELECT = {
+  id: true,
+  status: true,
+  direction: true,
+  dispatch_note_items: {
+    select: {
+      sales_order_item_id: true,
+      product_id: true,
+      product_variant_id: true,
+      dispatched_quantity: true,
+    },
+  },
+} satisfies Prisma.dispatch_notesSelect;
+
+/**
+ * Líneas de la orden que todavía no salen: con unidades vigentes que ninguna
+ * remisión confirmada lleva (un borrador no ha sacado nada). Mientras quede
+ * alguna, la orden no está enviada ni entregada y admite otra remisión.
+ *
+ * Una unidad remitida sin vínculo se atribuye por producto y variante. No
+ * cuentan las líneas sin producto, que no caben en una remisión, ni lo que se
+ * entregó a mano fuera de un domicilio: a domicilio, «entregado» en cocina es
+ * al mensajero, no al cliente.
+ */
+export function linesLeftToDispatch<
+  T extends {
+    id: number;
+    product_id: number | null;
+    product_variant_id: number | null;
+    quantity: unknown;
+    refunded_qty?: unknown;
+    cancelled_at?: Date | string | null;
+    delivered_at?: Date | string | null;
+  },
+>(
+  lines: ReadonlyArray<T> | null | undefined,
+  notes: ReadonlyArray<{
+    status: string;
+    direction?: string | null;
+    dispatch_note_items?: ReadonlyArray<{
+      sales_order_item_id: number | null;
+      product_id: number;
+      product_variant_id: number | null;
+      dispatched_quantity: unknown;
+    }> | null;
+  }>,
+  delivery_type: string | null | undefined,
+): T[] {
+  const sentNotes = notes.filter(
+    (note) =>
+      note.status !== 'draft' &&
+      note.status !== 'voided' &&
+      note.direction !== 'inbound',
+  );
+  const linked = dispatchedUnitsByLine(sentNotes);
+  const productKey = (row: {
+    product_id: number | null;
+    product_variant_id: number | null;
+  }) => `${row.product_id}:${row.product_variant_id ?? ''}`;
+  const unlinked = new Map<string, number>();
+  for (const item of sentNotes.flatMap((n) => n.dispatch_note_items ?? [])) {
+    if (item.sales_order_item_id != null) continue;
+    const key = productKey(item);
+    unlinked.set(
+      key,
+      (unlinked.get(key) ?? 0) + Number(item.dispatched_quantity ?? 0),
+    );
+  }
+
+  return (lines ?? []).filter((line) => {
+    if (line.cancelled_at || line.product_id == null) return false;
+    let sent = linked.get(line.id) ?? 0;
+    const need = Number(line.quantity ?? 0) - Number(line.refunded_qty ?? 0);
+    const key = productKey(line);
+    const taken = Math.min(
+      Math.max(0, need - sent),
+      unlinked.get(key) ?? 0,
+    );
+    if (taken > 0) {
+      sent += taken;
+      unlinked.set(key, unlinked.get(key)! - taken);
+    }
+    if (sent === 0 && line.delivered_at && delivery_type !== 'home_delivery') {
+      return false;
+    }
+    // Sumar decimales deja residuos (0,3 − 0,1 − 0,2): eso no es una unidad pendiente.
+    return need - sent > 1e-6;
+  });
+}
+
 export function pendingUnits(
   lines: ReadonlyArray<{ pending: number }>,
 ): number {

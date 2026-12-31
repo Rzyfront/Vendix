@@ -174,6 +174,32 @@ describe('DispatchNotesService.sendToDispatchPool — idempotencia', () => {
     });
   });
 
+  it('devuelve la remisión que creó, para imprimir su tiquete; si ya había una, no', async () => {
+    prismaMock.orders.findFirst.mockResolvedValue({
+      id: ORDER_ID,
+      state: 'processing',
+      delivery_type: 'home_delivery',
+      dispatch_fulfillment: 'none',
+      dispatch_pool_at: null,
+    });
+    prismaMock.orders.updateMany.mockResolvedValue({ count: 1 });
+    const create = jest
+      .spyOn(service, 'createFromOrder')
+      .mockResolvedValue({ id: 77 } as any);
+
+    prismaMock.dispatch_notes.count.mockResolvedValue(0);
+    await expect(service.sendToDispatchPool(ORDER_ID)).resolves.toMatchObject({
+      dispatch_note_id: 77,
+      already_pooled: false,
+    });
+
+    prismaMock.dispatch_notes.count.mockResolvedValue(1);
+    await expect(service.sendToDispatchPool(ORDER_ID)).resolves.not.toHaveProperty(
+      'dispatch_note_id',
+    );
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
   it('una orden NO pooleada y 100% remitida SIN nada tomable sigue rechazada', async () => {
     prismaMock.orders.findFirst.mockResolvedValue({
       id: ORDER_ID,

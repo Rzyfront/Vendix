@@ -2,6 +2,11 @@ import { COUNTER_SALE_WHERE, isCounterSale, type SaleLaneOrder } from '../shared
 import { currentCollectorUserId } from '../../sellers/payment-collector.util';
 import { chargeSavedOrderWithSeller, readSellerCodePolicy } from '../../sellers/pos-seller.util';
 import { NOT_ANNEXED_REPLACEMENT_WHERE } from '../../dispatch-notes/utils/return-replacement.util';
+import {
+  LEFT_TO_DISPATCH_LINE_SELECT,
+  LEFT_TO_DISPATCH_NOTE_SELECT,
+  linesLeftToDispatch,
+} from '../../dispatch-notes/utils/pending-order-lines.util';
 import { assertNoLiveDepositAdvance as assertNoLiveDepositAdvanceOf, hasLiveDepositAdvance, liveDepositAdvanceIds } from './utils/deposit-advance-guard.util';
 import { ORDER_ITEM_CANCELLED_EVENT, OrderItemCancelledEvent } from './order-item-cancelled.event';
 import { isDepositAdvancePayment } from '../../service-deposits/deposit-advance-payment.util';
@@ -7788,11 +7793,28 @@ export class OrderFlowService {
       await (autoDelivery
         ? this.syncOrderDeliveryFromItems(orderId, direction, {}, autoDelivery)
         : this.syncOrderDeliveryFromItems(orderId, direction));
+      if (direction === 'advance') await this.reconcileIfNothingLeftToDispatch(orderId);
     } catch (error) {
       this.logger.warn(
         `Delivery sync (${direction}) failed for order #${orderId}: ${(error as Error).message}`,
       );
     }
+  }
+
+  /**
+   * La orden espera a que salga todo lo suyo. Si lo que faltaba se canceló o se
+   * entregó a mano, ninguna otra remisión la moverá: se pone al día aquí.
+   */
+  private async reconcileIfNothingLeftToDispatch(orderId: number): Promise<void> {
+    const order = await this.prisma.orders.findFirst({
+      where: {
+        id: orderId,
+        state: { in: ['processing', 'pending_payment'] },
+        dispatch_notes: { some: { status: { in: ['confirmed', 'delivered', 'invoiced'] } } },
+      },
+      select: { store_id: true },
+    });
+    if (order?.store_id) await this.reconcileOrderFromDispatch(orderId, order.store_id);
   }
 
   /**
@@ -12102,6 +12124,9 @@ export class OrderFlowService {
    *   - Cap when an OPEN route (draft/dispatched/in_transit) still holds any of
    *     the notes: `on_close` → cap at `shipped`; `live` → cap at `delivered`.
    *     No open route → no cap.
+   *   - Cap at `processing` while units are left to dispatch and the order is
+   *     not `shipped` yet ({@link linesLeftToDispatch}): a partial remisión
+   *     never ships or closes the order.
    *
    * Best-effort: any failure is logged and swallowed (never rethrown), mirroring
    * the dispatch-route COD listener — a reconciliation glitch must not break the
@@ -12120,7 +12145,8 @@ export class OrderFlowService {
           delivery_type: true,
           remaining_balance: true,
           order_items: {
-            select: { cancelled_at: true, quantity: true, refunded_qty: true },
+            select: LEFT_TO_DISPATCH_LINE_SELECT,
+            orderBy: { id: 'asc' },
           },
         },
       });
@@ -12161,7 +12187,7 @@ export class OrderFlowService {
           status: { not: 'voided' },
           ...NOT_ANNEXED_REPLACEMENT_WHERE,
         },
-        select: { id: true, status: true },
+        select: LEFT_TO_DISPATCH_NOTE_SELECT,
       });
       if (notes.length === 0) {
         // Cero remisiones activas que respalden la orden. Si está en un peldaño
@@ -12242,6 +12268,19 @@ export class OrderFlowService {
             ? RECONCILE_LADDER.indexOf('delivered')
             : RECONCILE_LADDER.indexOf('shipped');
         cappedRank = Math.min(cappedRank, capRank);
+      }
+
+      // Un despacho parcial no envía la orden: con unidades por remitir sigue en
+      // preparación y admite otra remisión. La que ya se marcó enviada no se
+      // frena, porque desde ahí ya no se le puede crear una.
+      if (
+        currentRank < RECONCILE_LADDER.indexOf('shipped') &&
+        linesLeftToDispatch(order.order_items, notes, order.delivery_type)
+          .length > 0
+      ) {
+        cappedRank = balanceZero
+          ? RECONCILE_LADDER.indexOf('processing')
+          : currentRank;
       }
 
       const finalRank = Math.max(currentRank, cappedRank);
