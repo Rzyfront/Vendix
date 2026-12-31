@@ -4,6 +4,7 @@ import { IMPORT_ROW_OUTCOMES } from '../contracts/imports-contract';
 import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSql, tenantWhere } from '../common/import-tenant-sql';
 import { IMPORT_CHOICE_CODES } from '../match/import-existing-choice';
 import { IMPORT_EXISTING_CODES } from '../match/import-existing.types';
+import { saveReconciliation } from '../reports/migration-reconciliation/reconciliation.store';
 import { STAGING_IGNORED_TABLE_STATUSES, STAGING_REPLACED_BY_KEY } from '../staging/staging.types';
 import { LOADED_NOTICES, NOTICED_CHOICES, NOTICED_OUTCOMES, REFERENCE_ENTITIES, TAX_NOTICE } from './import-loaded-notices';
 import {
@@ -343,6 +344,8 @@ export async function settleRowOutcomes(tx: Db, run: Run): Promise<ImportRunTall
     where: tenantWhere(store, { id: run.id }),
     data: { tally: tally as unknown as Prisma.InputJsonValue },
   });
+  // Now or never: the staging is purged and what Vendix has changes with the first sale (u6-13).
+  await saveReconciliation(tx, run);
   return tally;
 }
 

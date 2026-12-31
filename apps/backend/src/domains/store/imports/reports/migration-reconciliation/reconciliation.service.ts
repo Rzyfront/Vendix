@@ -1,0 +1,389 @@
+import { Injectable, Optional } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { buildReportFilename } from '@common/reports/report-response.util';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { formatStoreDate, resolveStoreTimezone } from '@common/utils/store-timezone.util';
+import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import { mergeStoreSettingsWithDefaults } from '../../../settings/defaults/default-store-settings';
+import { booksReader } from '../../accounting/shared-books';
+import { IMPORT_TARGET_LABELS } from '../../classify/cascade/target-labels';
+import { importScopedTx, tenantWhere } from '../../common/import-tenant-sql';
+import { IMPORT_ENABLED_SCOPE } from '../../contracts/import-decisions';
+import { IMPORT_PERMISSIONS, IMPORT_RUN_ACTIVE_STATUSES, type ImportRunStatus, type ImportTargetKey } from '../../contracts/imports-contract';
+import { tableLabel } from '../../outcomes/import-row-outcomes.service';
+import type { ImportRunTally } from '../../outcomes/import-row-outcomes.types';
+import { ImportRunAccessService } from '../../staging/import-run-access.service';
+import type { StagingRunRecord } from '../../staging/staging.types';
+import { importCanReadTarget } from '../import-report-permissions';
+import { buildReconciliationPdf } from './reconciliation.pdf';
+import { figureText, lineLabel, missingReasonText, overallStatus, reconcile } from './reconciliation.rules';
+import { consultGroups, lockMigrations, migrationRunIds, missingGroups, missingRows, readResults, retriedFigures, setMigration } from './reconciliation.store';
+import {
+  RECONCILIATION_TARGETS,
+  baseOf,
+  isCountLine,
+  isMoneyLine,
+  type DeclaredTotals,
+  type ReconciliationCandidate,
+  type ReconciliationFile,
+  type ReconciliationImport,
+  type ReconciliationMissingRow,
+  type ReconciliationView,
+  type StoredReconciliation,
+} from './reconciliation.types';
+import { buildReconciliationWorkbook } from './reconciliation.xlsx';
+
+/** Rows of the workbook: all of them unless a whole file was left out. */
+const MAX_FILE_ROWS = 10_000;
+const MAX_CANDIDATES = 100;
+const SHARED_BOOKS: readonly ImportTargetKey[] = ['journal_entries', 'opening_balances'];
+/** Nothing of these stayed in the store. */
+const LEFT_NOTHING = ['cancelled', 'expired', 'failed'];
+
+const RUN = {
+  id: true, public_id: true, number: true, user_id: true, status: true, split_group_id: true, parent_run_id: true,
+  completed_at: true, created_at: true, tally: true, reconciliation: true, migration_id: true,
+} as const;
+
+type RunOfReport = Prisma.import_runsGetPayload<{ select: typeof RUN }>;
+
+/** Everything the report is made of, read once. */
+interface Migration {
+  run: StagingRunRecord;
+  view: ReconciliationView;
+  /** Imports that count, and the lines whoever asks may see. */
+  run_ids: number[];
+  visible: (line: string) => boolean;
+  currency: string;
+}
+
+const storedOf = (value: unknown): StoredReconciliation | null =>
+  value && typeof value === 'object' && Array.isArray((value as StoredReconciliation).tables) ? (value as StoredReconciliation) : null;
+
+const listed = (names: readonly string[]): string => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} y ${names.at(-1)}`);
+
+/**
+ * Informe de cuadre (§18.2, S26b; u6-13). It adds up what each import kept when
+ * it ended: nothing is worked out again from the store.
+ */
+@Injectable()
+export class ReconciliationService {
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly access: ImportRunAccessService,
+    @Optional() private readonly fiscalScope?: FiscalScopeService,
+  ) {}
+
+  async view(publicId: string): Promise<ReconciliationView> {
+    return (await this.migration(publicId)).view;
+  }
+
+  async rows(publicId: string, query: { line: string; page?: number; limit?: number }) {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 50;
+    const migration = await this.migration(publicId);
+    if (!migration.visible(query.line)) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
+    const { data, total } = await this.missing(migration, query.line, (page - 1) * limit, limit);
+    return { data, total, page, limit };
+  }
+
+  async pdf(publicId: string): Promise<ReconciliationFile> {
+    const migration = await this.migration(publicId);
+    const [issued, rows] = await Promise.all([this.issued(migration.run.store_id), this.allMissing(migration)]);
+    return {
+      buffer: await buildReconciliationPdf(migration.view, rows, issued),
+      filename: buildReportFilename(`cuadre-importacion-${migration.run.number}`, { tz: issued.tz, date: issued.at, extension: 'pdf' }),
+    };
+  }
+
+  async xlsx(publicId: string): Promise<ReconciliationFile> {
+    const migration = await this.migration(publicId);
+    const [issued, rows] = await Promise.all([this.issued(migration.run.store_id), this.allMissing(migration)]);
+    return {
+      buffer: await buildReconciliationWorkbook(migration.view, rows, issued),
+      filename: buildReportFilename(`cuadre-importacion-${migration.run.number}`, { tz: issued.tz, date: issued.at }),
+    };
+  }
+
+  /** Imports of the store that may be of this migration, the ones that already are first. */
+  async imports(publicId: string): Promise<ReconciliationCandidate[]> {
+    this.assertOn();
+    const run = await this.access.visible(publicId);
+    const [own, grouped] = await Promise.all([
+      migrationRunIds(this.prisma, run.store_id, run.id, false),
+      migrationRunIds(this.prisma, run.store_id, run.id),
+    ]);
+    const others = grouped.filter((id) => !own.includes(id));
+    const select = { id: true, public_id: true, number: true, user_id: true, completed_at: true, created_at: true, status: true, sources: { select: { file_name: true }, orderBy: { id: 'asc' } } } as const;
+    const where = { reconciliation: { not: Prisma.DbNull }, status: { notIn: [...LEFT_NOTHING, 'reverted'] } };
+    const [inside, outside, tz] = await Promise.all([
+      this.prisma.import_runs.findMany({ where: { ...where, id: { in: others } }, select, orderBy: { id: 'desc' } }),
+      this.prisma.import_runs.findMany({ where: { ...where, id: { notIn: grouped } }, select, orderBy: { id: 'desc' }, take: MAX_CANDIDATES }),
+      resolveStoreTimezone(this.prisma, run.store_id),
+    ]);
+    return [...inside, ...outside]
+      .filter((other) => this.access.canOpen(other))
+      .map((other) => ({
+        public_id: other.public_id,
+        number: other.number,
+        file_names: other.sources.map((source) => source.file_name),
+        date: formatStoreDate(other.completed_at ?? other.created_at, tz),
+        included: others.includes(other.id),
+      }));
+  }
+
+  /** The imports the person says are of the same migration: the ones not named stop being. */
+  async group(publicId: string, publicIds: readonly string[]): Promise<ReconciliationView> {
+    this.assertOn();
+    const run = await this.access.authored(publicId);
+    const chosen = await this.prisma.import_runs.findMany({
+      where: { public_id: { in: publicIds.map((id) => id.toLowerCase()) } },
+      select: { id: true, user_id: true },
+    });
+    if (chosen.length !== publicIds.length || !chosen.every((other) => this.access.canOpen(other))) {
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
+    }
+    const store = { store_id: run.store_id };
+    await importScopedTx(this.prisma, store, async (tx) => {
+      await lockMigrations(tx, run.store_id);
+      const own = await migrationRunIds(tx, run.store_id, run.id, false);
+      const before = await migrationRunIds(tx, run.store_id, run.id);
+      const together = new Set(own);
+      for (const other of chosen) for (const id of await migrationRunIds(tx, run.store_id, other.id, false)) together.add(id);
+      const removed = before.filter((id) => !together.has(id));
+      // Whoever may not open one of them does not take it out without knowing.
+      const kept = (await tx.import_runs.findMany({ where: tenantWhere(store, { id: { in: removed } }), select: { id: true, user_id: true } }))
+        .filter((other) => !this.access.canOpen(other)).map((other) => other.id);
+      for (const id of kept) together.add(id);
+      await setMigration(tx, run.store_id, removed.filter((id) => !together.has(id)), null);
+      if (together.size === own.length && before.length === own.length) return;
+      const ids = [...together];
+      const mine = await this.ensureMigration(tx, run, own);
+      const joined = await tx.import_migrations.findMany({
+        where: tenantWhere(store, { id: { not: mine.id }, runs: { some: { id: { in: ids } } } }),
+        orderBy: { id: 'asc' },
+      });
+      // What was written for one of them is not lost; what this migration already says stays.
+      const totals = joined.reduce<DeclaredTotals>((all, other) => ({ ...(other.source_totals as unknown as DeclaredTotals), ...all }), mine.totals);
+      await setMigration(tx, run.store_id, ids, mine.id);
+      await this.saveTotals(tx, run.store_id, mine.id, totals);
+    });
+    return this.view(publicId);
+  }
+
+  /** The total of the previous system, as the person reads it there. */
+  async saveTotal(publicId: string, line: string, amount: string | null): Promise<ReconciliationView> {
+    this.assertOn();
+    const run = await this.access.authored(publicId);
+    const { visible } = await this.migration(publicId);
+    if (!visible(line)) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
+    const by = this.access.context().user_id;
+    await importScopedTx(this.prisma, { store_id: run.store_id }, async (tx) => {
+      await lockMigrations(tx, run.store_id);
+      const own = await migrationRunIds(tx, run.store_id, run.id);
+      const { id, totals } = await this.ensureMigration(tx, run, own);
+      const { [line]: _before, ...rest } = totals;
+      await this.saveTotals(tx, run.store_id, id, amount === null ? rest : { ...rest, [line]: { amount, by, at: new Date().toISOString() } });
+    });
+    return this.view(publicId);
+  }
+
+  /** The migration of these imports; the first change creates it. */
+  private async ensureMigration(tx: Prisma.TransactionClient, run: StagingRunRecord, ids: readonly number[]): Promise<{ id: number; totals: DeclaredTotals }> {
+    const store = { store_id: run.store_id };
+    const found = await tx.import_migrations.findFirst({ where: tenantWhere(store, { runs: { some: { id: { in: [...ids] } } } }), orderBy: { id: 'asc' } });
+    const migration = found ?? (await tx.import_migrations.create({
+      data: { store_id: run.store_id, organization_id: run.organization_id, created_by: this.access.context().user_id },
+    }));
+    // A retry made afterwards comes in without being asked for.
+    await setMigration(tx, run.store_id, ids, migration.id);
+    return { id: migration.id, totals: (migration.source_totals ?? {}) as unknown as DeclaredTotals };
+  }
+
+  private async saveTotals(tx: Prisma.TransactionClient, store_id: number, id: number, totals: DeclaredTotals): Promise<void> {
+    await tx.import_migrations.updateMany({ where: tenantWhere({ store_id }, { id }), data: { source_totals: totals as unknown as Prisma.InputJsonValue } });
+  }
+
+  private assertOn(): void {
+    if (!IMPORT_ENABLED_SCOPE.reconciliation) {
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'El informe de cuadre todavía no está disponible.', { reason: 'reconciliation_off' });
+    }
+  }
+
+  private async migration(publicId: string): Promise<Migration> {
+    this.assertOn();
+    const run = await this.access.visible(publicId);
+    const { store_id } = run;
+    const ids = await migrationRunIds(this.prisma, store_id, run.id);
+    const [found, settings] = await Promise.all([
+      this.prisma.import_runs.findMany({ where: { id: { in: ids } }, select: RUN, orderBy: { id: 'asc' } }),
+      this.prisma.store_settings.findFirst({ where: { store_id }, select: { settings: true } }),
+    ]);
+    const currency = mergeStoreSettingsWithDefaults(settings?.settings)?.general?.currency || 'COP';
+    const notices: string[] = [];
+    const numbers = (runs: readonly RunOfReport[]) => `${runs.length === 1 ? 'La importación' : 'Las importaciones'} ${listed(runs.map((r) => `#${r.number}`))}`;
+    const say = (runs: readonly RunOfReport[], one: string, many: string) => {
+      if (runs.length > 0) notices.push(`${numbers(runs)} ${runs.length === 1 ? one : many}`);
+    };
+
+    const open = found.filter((r) => this.access.canOpen(r));
+    say(found.filter((r) => !open.includes(r)), 'es de otra persona y no puedes verla: sus totales no están aquí.', 'son de otra persona y no puedes verlas: sus totales no están aquí.');
+    const undone = open.filter((r) => r.status === 'reverted');
+    say(undone, 'se deshizo: no cuenta en el informe.', 'se deshicieron: no cuentan en el informe.');
+    const counted = open.filter((r) => r.status !== 'reverted' && !LEFT_NOTHING.includes(r.status) && storedOf(r.reconciliation));
+    say(counted.filter((r) => r.status === 'partially_reverted'), 'se deshizo en parte después: aquí están los totales del momento de la carga.', 'se deshicieron en parte después: aquí están los totales del momento de la carga.');
+    const rest = open.filter((r) => r.status !== 'reverted' && !LEFT_NOTHING.includes(r.status) && !storedOf(r.reconciliation));
+    const active = (r: RunOfReport) => IMPORT_RUN_ACTIVE_STATUSES.includes(r.status as ImportRunStatus);
+    say(rest.filter(active), 'todavía no termina: sus totales no están aquí.', 'todavía no terminan: sus totales no están aquí.');
+    say(rest.filter((r) => !active(r)), 'se cargó antes de que Vendix guardara estos totales y no se puede comparar.', 'se cargaron antes de que Vendix guardara estos totales y no se pueden comparar.');
+
+    const run_ids = counted.map((r) => r.id);
+    const migration_id = found.find((r) => r.migration_id !== null)?.migration_id ?? null;
+    const [saved, [missing, retried], consult] = await Promise.all([
+      migration_id === null ? null : this.prisma.import_migrations.findFirst({ where: { id: migration_id }, select: { source_totals: true } }),
+      run_ids.length
+        ? readResults(this.prisma, store_id, async (tx) => [await missingGroups(tx, store_id, run_ids), await retriedFigures(tx, store_id, run_ids)] as const)
+        : ([[], []] as const),
+      run_ids.length ? consultGroups(this.prisma, store_id, run_ids) : [],
+    ]);
+    const [tables, sources] = await Promise.all([
+      this.prisma.import_tables.findMany({
+        where: { run_id: { in: run_ids } },
+        select: { id: true, run_id: true, source_id: true, table_key: true, locator: true, target_key: true, deferred_kind: true, unsupported_kind: true },
+      }),
+      this.prisma.import_sources.findMany({ where: { run_id: { in: run_ids } }, select: { id: true, run_id: true, file_name: true }, orderBy: { id: 'asc' } }),
+    ]);
+
+    const stored = counted.map((r) => ({ run_id: r.id, split_group_id: r.split_group_id, tables: storedOf(r.reconciliation)!.tables }));
+    const readable = await this.readableTargets();
+    const every = stored.flatMap((r) => r.tables);
+    const visible = (line: string): boolean => {
+      const base = baseOf(line);
+      const own = every.filter((table) => Object.keys(table.lines).some((key) => baseOf(key) === base)).map((table) => table.target_key);
+      return own.length > 0 ? own.every((target) => readable.has(target)) : RECONCILIATION_TARGETS[base].some((target) => readable.has(target));
+    };
+    const all = reconcile({ runs: stored, missing, retried, declared: (saved?.source_totals ?? {}) as unknown as DeclaredTotals, currency });
+    const lines = all.filter((line) => visible(line.key));
+    const hidden = [...new Set(all.filter((line) => !visible(line.key)).flatMap((line) => RECONCILIATION_TARGETS[baseOf(line.key)]))]
+      .filter((target) => !readable.has(target) && every.some((table) => table.target_key === target));
+    if (hidden.length > 0) notices.push(`Tu usuario no puede ver ${listed(hidden.map((target) => IMPORT_TARGET_LABELS[target]))}: ${hidden.length === 1 ? 'su total no está' : 'sus totales no están'} aquí.`);
+
+    const files = new Map<number, string>(sources.map((source) => [source.id, source.file_name]));
+    type Table = (typeof tables)[number];
+    const byId = new Map<string, Table>(tables.map((table) => [table.id.toString(), table]));
+    const byKey = new Map<string, Table>(tables.map((table) => [`${table.run_id}:${table.source_id}:${table.table_key}`, table]));
+    const numberOf = new Map<number, number>(counted.map((r) => [r.id, r.number]));
+    const imports = counted.map((r): ReconciliationImport => {
+      const tally = r.tally as unknown as ImportRunTally | null;
+      return {
+        public_id: r.public_id,
+        number: r.number,
+        file_names: sources.filter((source) => source.run_id === r.id).map((source) => source.file_name),
+        received: tally?.total.received ?? 0,
+        outcomes: { ...(tally?.total.outcomes ?? {}) },
+        tables: (tally?.tables ?? []).map((table) => ({
+          label: `${tableLabel(byId.get(table.table_id))}${table.retry ? ' (reintento)' : ''}`,
+          file_name: files.get(table.source_id) ?? '',
+          locator: byId.get(table.table_id)?.locator ?? '',
+          received: table.received,
+          outcomes: table.outcomes,
+        })),
+      };
+    });
+    const status = overallStatus(lines);
+    return {
+      run,
+      run_ids,
+      visible,
+      currency,
+      view: {
+        public_id: run.public_id,
+        number: run.number,
+        can_edit: this.access.isAuthor(run),
+        status,
+        subtitle: lines.some((line) => line.status !== 'no_data')
+          ? 'Comparé los totales con los de tu sistema anterior.'
+          : 'Escribe los totales de tu sistema anterior y los comparo con los de Vendix.',
+        lines,
+        imports,
+        consult: consult.map((group) => {
+          const table = byKey.get(`${group.run_id}:${group.source_id}:${group.table_key}`);
+          return {
+            import_number: numberOf.get(group.run_id) ?? 0,
+            label: tableLabel(table),
+            file_name: files.get(group.source_id) ?? '',
+            rows: group.rows,
+            reason: missingReasonText(group.outcome, group.code),
+          };
+        }),
+        notices,
+      },
+    };
+  }
+
+  /** Targets whoever asks may read; the ones of the books, with the rule of the books. */
+  private async readableTargets(): Promise<Set<ImportTargetKey>> {
+    const viewer = this.access.context();
+    const books = booksReader(viewer, this.fiscalScope);
+    const readable = new Set<ImportTargetKey>();
+    for (const target of new Set(Object.values(RECONCILIATION_TARGETS).flat())) {
+      if (!importCanReadTarget(target, viewer.permissions ?? [], !!viewer.is_super_admin)) continue;
+      if (!SHARED_BOOKS.includes(target) || (await books(target))) readable.add(target);
+    }
+    return readable;
+  }
+
+  private async missing(migration: Migration, line: string, offset: number, limit: number): Promise<{ data: ReconciliationMissingRow[]; total: number }> {
+    const viewer = this.access.context();
+    const { run, run_ids } = migration;
+    if (run_ids.length === 0) return { data: [], total: 0 };
+    const archive = !!viewer.is_super_admin || (viewer.permissions ?? []).includes(IMPORT_PERMISSIONS.archive_read);
+    const rows = await readResults(this.prisma, run.store_id, (tx) => missingRows(tx, run.store_id, run_ids, line, { offset, limit, archive }));
+    const [runs, sources, tables] = rows.length === 0 ? [[], [], []] : await Promise.all([
+      this.prisma.import_runs.findMany({ where: { id: { in: run_ids } }, select: { id: true, public_id: true, number: true } }),
+      this.prisma.import_sources.findMany({ where: { run_id: { in: run_ids } }, select: { id: true, file_name: true } }),
+      this.prisma.import_tables.findMany({ where: { run_id: { in: run_ids } }, select: { run_id: true, source_id: true, table_key: true, locator: true } }),
+    ]);
+    return {
+      total: rows[0]?.total ?? 0,
+      data: rows.map((row) => {
+        const from = runs.find((r) => r.id === row.run_id);
+        return {
+          line,
+          line_label: lineLabel(line),
+          import_public_id: from?.public_id ?? '',
+          import_number: from?.number ?? 0,
+          file_name: sources.find((source) => source.id === row.source_id)?.file_name ?? '',
+          locator: tables.find((t) => t.run_id === row.run_id && t.source_id === row.source_id && t.table_key === row.table_key)?.locator ?? '',
+          row_number: row.row_number,
+          document: row.document,
+          amount: isCountLine(line) || row.amount === null ? null : new Prisma.Decimal(row.amount).toFixed(),
+          amount_text: isCountLine(line) ? null : row.amount === null ? 'No se pudo leer' : figureText(row.amount, isMoneyLine(line), migration.currency),
+          outcome: row.outcome,
+          reason: missingReasonText(row.outcome, row.failure_code),
+        };
+      }),
+    };
+  }
+
+  /** The rows of every line for the files. A row is of its amount and of its units: both lines list it. */
+  private async allMissing(migration: Migration): Promise<{ rows: ReconciliationMissingRow[]; total: number }> {
+    const rows: ReconciliationMissingRow[] = [];
+    let total = 0;
+    for (const { key, missing_rows } of migration.view.lines) {
+      if (missing_rows === 0 || key.endsWith(':all')) continue;
+      total += missing_rows;
+      if (rows.length < MAX_FILE_ROWS) rows.push(...(await this.missing(migration, key, 0, MAX_FILE_ROWS - rows.length)).data);
+    }
+    return { rows, total };
+  }
+
+  private async issued(store_id: number): Promise<{ store: string; tz: string; at: Date }> {
+    const [store, tz] = await Promise.all([
+      this.prisma.stores.findFirst({ where: { id: store_id }, select: { name: true } }),
+      resolveStoreTimezone(this.prisma, store_id),
+    ]);
+    return { store: store?.name ?? '', tz, at: new Date() };
+  }
+}

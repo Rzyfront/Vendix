@@ -67,7 +67,7 @@ interface TableNames {
   decided_by: unknown;
 }
 
-function tableLabel(table: TableNames | undefined): string {
+export function tableLabel(table: Pick<TableNames, 'unsupported_kind' | 'deferred_kind' | 'target_key'> | undefined): string {
   const labels: [string | null | undefined, Readonly<Record<string, string>>][] = [
     [table?.unsupported_kind, IMPORT_UNSUPPORTED_LABELS],
     [table?.deferred_kind, IMPORT_DEFERRED_LABELS],

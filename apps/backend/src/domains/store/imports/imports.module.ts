@@ -100,6 +100,8 @@ import { ImportRowOutcomesService } from './outcomes/import-row-outcomes.service
 import { ImportHistoryController } from './history/import-history.controller';
 import { ImportHistoryService } from './history/import-history.service';
 import { ImportReportsController } from './reports/import-reports.controller';
+import { ReconciliationController } from './reports/migration-reconciliation/reconciliation.controller';
+import { ReconciliationService } from './reports/migration-reconciliation/reconciliation.service';
 import { ImportReportsService } from './reports/import-reports.service';
 import { ImportRevertsController } from './revert/import-reverts.controller';
 import {
@@ -153,6 +155,9 @@ import { ImportVexEligibility } from './vex/import-vex-eligibility';
  *   child; `ImportApplyReconciler` (every minute, worker only) recovers dead
  *   loads, approvals past their life and expired drafts.
  * - u2-08: downloads «lo importado» and «filas con error» (`reports/`).
+ * - u6-13: the report that compares a migration with the previous system
+ *   (`reports/migration-reconciliation/`): its totals are kept when the load
+ *   ends; behind `IMPORT_ENABLED_SCOPE.reconciliation`.
  * - u3-13: the undo engine (`revert/`): preview, start, status and approval
  *   request (`ImportRevertsController`), its job inside `import-apply`
  *   (routed by name in `ImportApplyProcessor`, same locks), the recovery of
@@ -231,6 +236,7 @@ import { ImportVexEligibility } from './vex/import-vex-eligibility';
     CustomerSalesHistoryController,
     ImportsController,
     ImportReportsController,
+    ReconciliationController,
     ImportAiController,
     ImportSplitController,
     ImportSourceArchiveController,
@@ -277,6 +283,7 @@ import { ImportVexEligibility } from './vex/import-vex-eligibility';
     { provide: ImportApplyJobProbe, useClass: BullImportApplyJobProbe },
     ImportApplyReconciler,
     ImportReportsService,
+    ReconciliationService,
     ...IMPORT_REVERT_PROVIDERS,
     ImportRevertEngine,
     ImportRevertService,
