@@ -342,6 +342,8 @@ const AROUND_A_NAME = 'pagar|cobrar|cuentas|por|entre|bodegas|maquina|registrado
 const MOVEMENT_WORD = new RegExp(`^(cuenta|cobro|consignacion|bancari[ao]|asiento|contable|letra|cambio|giro|cheque|pagare|planilla|parcial|web|gastos?|bancarios|seguridad|social|cierre|anual|mensual|apertura|provision|depreciacion|impuestos?|parafiscales|prestaciones|sociales|intereses|comision(es)?|arriendo|causacion|anticipos?|sales|order|invoice|credit|debit|memo|receipt|payment|shop|pagos?|abonos?|cuotas?|cartera|nomina|menor|mayor|inicial|entrada|salida|traslado|ajuste|transferencia|manual|domicilio|mostrador|sede|sucursal|bodega|local|${AROUND_A_NAME})$`);
 /** The ones that go before a name as much as before a number: with a word nobody knows next to them, it is one («Cuenta por pagar Laura 12»). */
 const MAY_BRING_A_NAME = new RegExp(`(?<![a-z])(${AROUND_A_NAME})(?![a-z])`);
+/** Of two letters, and no name: «Cuenta por pagar al 12». «Li», «Jo» and «Wu» are. */
+const JOINS_WORDS = /^(al|su|un|se|si)$/;
 /** A table of the restaurant, not a surname. */
 const TABLE_OUTSIDE = /^mesa(?= terraza(?![a-z]))/;
 const PREFIX = new RegExp(`^(${VOUCHER_PREFIX})$`);
@@ -350,8 +352,9 @@ const PREFIX = new RegExp(`^(${VOUCHER_PREFIX})$`);
  * voucher read as a name; also short ones after the number («FV-120-Ana-Ruiz»)
  * or written like a name («Ana.Ruiz.12»), one with an initial («Laura G. 12»)
  * the one next to a figure as long as a cédula ({@link mayBeTheirDocument})
- * and the one next to {@link MAY_BRING_A_NAME}. «BOG-MED-100» does not. `places`: the words of the branch
- * or the company of the row, nobody's name either («CALI-NORTE-1000»).
+ * and the one next to {@link MAY_BRING_A_NAME}, there also of two letters («Remesa Li 12»).
+ * «BOG-MED-100» does not. `places`: the words of the branch or the company of
+ * the row, nobody's name either («CALI-NORTE-1000»).
  */
 function readsAsAName(number: string, places: ReadonlySet<string>): boolean {
   const text = plainText(number).trim().replace(TABLE_OUTSIDE, '');
@@ -359,9 +362,10 @@ function readsAsAName(number: string, places: ReadonlySet<string>): boolean {
     word.length >= from && !VOUCHER_WORD.test(word) && !MOVEMENT_WORD.test(word) && !PREFIX.test(word) && !places.has(word);
   const count = (separator: RegExp, from: number) => text.split(separator).filter((part) => /^[a-z]+\.?$/.test(part) && strange(part.replace('.', ''), from)).length;
   if (count(/[\s,;:()"']+/, 2) > 1 || count(/[^a-z]+/, 4) > 1) return true;
-  const loose = text.split(/[^a-z]+/).filter((word) => strange(word, 3));
-  if (loose.length > 0 && MAY_BRING_A_NAME.test(text)) return true;
-  if (figuresOf(text).some((figure) => loose.some((word) => mayBeTheirDocument(word, figure)))) return true;
+  const loose = (from: number) => text.split(/[^a-z]+/).filter((word) => strange(word, from));
+  if (MAY_BRING_A_NAME.test(text) && loose(2).some((word) => !JOINS_WORDS.test(word))) return true;
+  const likeAName = new Set((number.normalize('NFC').match(/(?<!\p{L})\p{Lu}\p{Ll}{2,}(?!\p{L})/gu) ?? []).map(plainText));
+  if (figuresOf(text).some((figure) => loose(3).some((word) => mayBeTheirDocument(word, figure, likeAName.has(word))))) return true;
   const some = (words: Iterable<string>) => [...words].filter((word) => strange(plainText(word), 3)).length;
   if (some(text.replace(/^\D*\d+/, '').match(/(?<![a-z\d])[a-z]+(?![a-z\d])/g) ?? []) > 1) return true;
   if (some(number.normalize('NFC').match(/(?<!\p{L})\p{Lu}\p{Ll}{2,}(?!\p{L})/gu) ?? []) > 1) return true;
@@ -371,12 +375,13 @@ function readsAsAName(number: string, places: ReadonlySet<string>): boolean {
  * A word next to a figure as long as a cédula: «Laura 521234», «Ana 5212345»,
  * «ANA-52123456». «PEPA-123456», «CCF-1234567» and «TIQ-0001234» are a prefix
  * and its consecutive: short, impossible to say or with zeros in front.
+ * `likeAName`: «Ana 521234», which no prefix is written like.
  */
-function mayBeTheirDocument(word: string, figure: string): boolean {
+function mayBeTheirDocument(word: string, figure: string, likeAName: boolean): boolean {
   if (!/^\d{6,10}$/.test(figure)) return false;
   if (figure.length > 7) return true;
   if (figure.length === 7 && word.length > 3) return true;
-  return !figure.startsWith('0') && (figure.length === 7 ? /[aeiouy]/.test(word) : word.length > 4);
+  return !figure.startsWith('0') && (figure.length === 7 ? /[aeiouy]/.test(word) : likeAName || word.length > 4);
 }
 /** «SOL-120», «EPM 123456»: one prefix and its number, which a company may take from its own name. */
 const PREFIX_AND_NUMBER = /^[a-z]+[\d\s./#_-]*\d$/;

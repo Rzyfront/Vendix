@@ -699,11 +699,13 @@ describe('Índice de una fila archivada (u6-02)', () => {
     [['Responsable sucursal', 'Factura'], ['Laura Gómez', 'FV-120 Laura Gómez'], null],
     ...['Laura 52123456', 'ANA-52123456', '52123456-ANA', 'Laura 52.123.456', 'Laura 1012345678', 'FV-120 Laura Gómez', 'Laura-Gómez-12', 'Laura Mesa 12',
       'Cuenta por pagar Laura 12', 'Cuentas por cobrar Carolina 12', 'Cuenta por cobrar a Laura 12', 'Mercancia Laura 12', 'Remesa Carolina 12', 'Traslado entre bodegas Ana 12', 'Laura Terraza 5', 'Mesa Laura Terraza 5',
-      'Ana 5212345', 'Luz 5212345', 'Laura 521234', 'ANA-1234567', '5212345 Ana'].map(
+      'Ana 5212345', 'Luz 5212345', 'Laura 521234', 'ANA-1234567', '5212345 Ana', 'Ana 521234', 'Luz-521234',
+      // Names of two letters.
+      'Cuenta por pagar Li 12', 'Cuenta por cobrar a Jo 12', 'Pagar a Li 12', 'Remesa Li 12', 'Li entre bodegas 12', 'Li-4 por cobrar', 'Li Wu-4 por cobrar'].map(
       (value): [string[], string[], null] => [['Factura', 'Total'], [value, '100'], null],
     ),
     [['Factura', 'Total'], ['SETP990000001', '100'], 'SETP990000001'],
-    ...['PAGO 100234', 'Cuenta por pagar 12', 'CCF-1234567', 'PEPA-123456', 'TIQ-0001234'].map((value): [string[], string[], string] => [['Factura', 'Total'], [value, '100'], value]),
+    ...['PAGO 100234', 'Cuenta por pagar 12', 'Cuenta por pagar al 12', 'Cuenta por pagar de la sede 12', 'Remesa a la bodega 12', 'Cuenta por pagar FV-12', 'TIQ-123456', 'CCF-1234567', 'PEPA-123456', 'TIQ-0001234'].map((value): [string[], string[], string] => [['Factura', 'Total'], [value, '100'], value]),
   ])('%j = %j deja el número %j (u6-12)', (columns, cells, number) => {
     const indexer = new ImportArchiveIndexer(columns, [cells], false, { secret: 's', store_id: 4 });
     expect(indexer.read(cells).document_number).toBe(number);
