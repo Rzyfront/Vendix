@@ -1,5 +1,8 @@
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
 import { Workbook } from 'exceljs';
 import { pdfText } from '../../../documents/templates/pdf-text.testutil';
+import { originNote } from './reconciliation.copy';
 import { reconcile } from './reconciliation.rules';
 import { PDF_MAX_ROWS, buildReconciliationPdf } from './reconciliation.pdf';
 import { buildReconciliationWorkbook } from './reconciliation.xlsx';
@@ -65,6 +68,18 @@ describe('Informe de cuadre · archivos (u6-13)', () => {
     const paper = plain(pdfText(await buildReconciliationPdf(view, { rows, total: rows.length }, issued)));
     expect(paper).toContain(plain(`Aquí están ${PDF_MAX_ROWS} de ${rows.length} filas`));
     expect(paper).not.toContain(`FV-${PDF_MAX_ROWS + 1}cartera`);
+  });
+
+  it('cuando el Excel tampoco las trae todas, no lo promete', async () => {
+    const rows = Array.from({ length: PDF_MAX_ROWS + 5 }, (_, i) => row(i + 1));
+    const paper = plain(pdfText(await buildReconciliationPdf(view, { rows, total: 30_000 }, issued)));
+    expect(paper).toContain(plain('El Excel trae las primeras 205; todas están en el informe en pantalla.'));
+    expect(paper).not.toContain(plain('El Excel trae las demás'));
+  });
+
+  it('de dónde sale el total lo dicen igual la pantalla y los archivos', () => {
+    const screen = readFileSync(resolve(__dirname, '../../../../../../../frontend/src/app/private/modules/store/settings/imports/pages/run/reconciliation/reconciliation.copy.ts'), 'utf8');
+    for (const origin_from of ['person', 'file_total'] as const) expect(screen).toContain(`${origin_from}: '${originNote({ origin_from })}'`);
   });
 
   it('el Excel trae las mismas cifras como números', async () => {

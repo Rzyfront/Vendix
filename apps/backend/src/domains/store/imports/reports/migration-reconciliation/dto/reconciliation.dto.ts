@@ -1,9 +1,12 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, ArrayUnique, IsArray, IsInt, IsOptional, IsUUID, Matches, Max, Min, ValidateIf } from 'class-validator';
-import { RECONCILIATION_LINE_RE } from '../reconciliation.types';
+import { ArrayMaxSize, ArrayUnique, IsArray, IsInt, IsOptional, IsUUID, Matches, Max, Min, ValidateBy, ValidateIf } from 'class-validator';
+import { RECONCILIATION_LINE_RE, isMoneyLine } from '../reconciliation.types';
 
 const LINE_MESSAGE = 'El total no es uno de los del informe.';
+const MONEY_RE = /^-?\d{1,15}(\.\d{1,2})?$/;
+/** «12,375 kg»: units have more decimals than money. */
+const UNITS_RE = /^-?\d{1,15}(\.\d{1,6})?$/;
 export const RECONCILIATION_MAX_IMPORTS = 200;
 
 /** Never accepts a `store_id`: the store always comes from the request context. */
@@ -36,7 +39,13 @@ export class SaveSourceTotalDto {
 
   @ApiProperty({ example: '12400000.00', nullable: true, description: 'Total del sistema anterior; `null` lo quita' })
   @ValidateIf((dto: SaveSourceTotalDto) => dto.amount !== null)
-  @Matches(/^-?\d{1,15}(\.\d{1,2})?$/, { message: 'Escribe solo el número, con máximo dos decimales.' })
+  @ValidateBy({
+    name: 'sourceTotal',
+    validator: {
+      validate: (value: unknown, args) => typeof value === 'string' && (isMoneyLine(String((args?.object as SaveSourceTotalDto).line)) ? MONEY_RE : UNITS_RE).test(value),
+      defaultMessage: (args) => (isMoneyLine(String((args?.object as SaveSourceTotalDto).line)) ? 'Escribe solo el número, con máximo dos decimales.' : 'Escribe solo el número, con máximo seis decimales.'),
+    },
+  })
   amount: string | null;
 }
 

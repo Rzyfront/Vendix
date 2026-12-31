@@ -31,7 +31,7 @@ export const RECONCILIATION_BASES = [
 export type ReconciliationBase = (typeof RECONCILIATION_BASES)[number];
 export type ReconciliationLineKey = ReconciliationBase | `journal_debit:${string}` | `journal_credit:${string}`;
 
-/** A row counts as one: both sides are rows of the file, so they can say «Cuadra» by themselves. */
+/** Counted from the rows of the files, on both sides: nothing to compare without a total. */
 export const COUNT_BASES: readonly ReconciliationBase[] = ['products', 'customers'];
 const UNIT_BASES: readonly ReconciliationBase[] = [...COUNT_BASES, 'inventory_units'];
 
@@ -60,12 +60,21 @@ export const RECONCILIATION_LINE_RE = /^(products|inventory_units|inventory_valu
 
 /** One line of one table, kept when the load ends. Decimal texts. */
 export interface StoredLine {
-  /** What its rows add up to in the file; `null` when they do not say it (a trial balance with its balances). */
+  /**
+   * What its rows add up to in the file; `null` when they do not say it: a
+   * trial balance with its balances, rows without a cost, no row that could be read.
+   */
   file: string | null;
   /** Rows whose figure could not be read: `file` is short of them. */
   unread: number;
-  /** What the load left in Vendix. */
+  /** What the load left in Vendix, in the units of the file. */
   vendix: string;
+  /** Rows with a quantity and no cost: nothing to read, and nothing to correct. */
+  silent?: number;
+  /** Of them, the ones whose stock was already the same: `vendix` does not have what they are worth. */
+  unvalued?: number;
+  /** What Vendix has over the file for keeping the cost per gram with two decimals. */
+  rounding?: string;
 }
 
 export interface StoredReconciliationTable {
@@ -73,6 +82,8 @@ export interface StoredReconciliationTable {
   source_id: number;
   table_key: string;
   sha256: string;
+  /** The table of the whole file, when this one is a part Vendix made of it: `printed` is of all of them. */
+  whole?: string;
   target_key: ImportTargetKey;
   /** Rows of another import, loaded again: what the file brought is counted there. */
   retry: boolean;
@@ -86,8 +97,16 @@ export interface StoredReconciliation {
   tables: StoredReconciliationTable[];
 }
 
-/** `import_migrations.source_totals`. */
-export type DeclaredTotals = Record<string, { amount: string; by: number; at: string }>;
+/** A total the person wrote, and the imports it was written for: put with others, it is still only of those. */
+export interface DeclaredTotal {
+  amount: string;
+  by: number;
+  at: string;
+  runs: number[];
+}
+
+/** `import_migrations.source_totals`, by line. */
+export type DeclaredTotals = Record<string, DeclaredTotal[]>;
 
 /** Rows of the group that did not get to Vendix, by line and reason. */
 export interface MissingGroup {

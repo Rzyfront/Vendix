@@ -14,6 +14,7 @@ import {
   type ReconciliationReason,
   type ReconciliationStatus,
   type RetriedFigures,
+  type StoredLine,
   type StoredReconciliationTable,
 } from './reconciliation.types';
 
@@ -111,41 +112,80 @@ export interface ReconciliationInput {
   currency: string;
 }
 
-/** Tables whose rows are the ones of the previous system: each table of each file once. */
-function readings(runs: readonly CountedRun[]): StoredReconciliationTable[][] {
-  const files = new Map<string, Map<string, StoredReconciliationTable[]>>();
+/** A table of a file of the previous system: once, however many imports or parts read it. */
+interface Reading {
+  tables: StoredReconciliationTable[];
+  /** Imports that read it. */
+  runs: ReadonlySet<number>;
+}
+
+const fileOf = (table: StoredReconciliationTable): string => table.whole ?? `${table.sha256}|${table.table_key}`;
+
+function readings(runs: readonly CountedRun[]): Map<string, Reading> {
+  const files = new Map<string, { by: Map<string, StoredReconciliationTable[]>; runs: Set<number> }>();
   for (const run of runs) {
     for (const table of run.tables.filter((t) => !t.retry)) {
-      const key = `${table.sha256}|${table.table_key}`;
-      const by = files.get(key) ?? new Map<string, StoredReconciliationTable[]>();
+      const file = files.get(fileOf(table)) ?? { by: new Map<string, StoredReconciliationTable[]>(), runs: new Set<number>() };
       const group = run.split_group_id ?? String(run.run_id);
-      by.set(group, [...(by.get(group) ?? []), table]);
-      files.set(key, by);
+      file.by.set(group, [...(file.by.get(group) ?? []), table]);
+      file.runs.add(run.run_id);
+      files.set(fileOf(table), file);
     }
   }
   // The last time it was imported: the one whose results count.
-  return [...files.values()].map((by) => [...by.values()].at(-1)!);
+  return new Map([...files].map(([key, { by, runs: read }]) => [key, { tables: [...by.values()].at(-1)!, runs: read }]));
+}
+
+/** What the previous system said of a line, and who says it. */
+interface Said {
+  total: Decimal | null;
+  from: 'person' | 'file_total' | null;
+  /** Totals the person wrote that were added up. */
+  written: number;
+  /** The person wrote one, but only of some of these imports. */
+  partial: boolean;
 }
 
 export function reconcile({ runs, missing, retried, declared, currency }: ReconciliationInput): ReconciliationLineView[] {
   const all = runs.flatMap((run) => run.tables);
   const files = readings(runs);
-  const counted = [...files.flat(), ...all.filter((t) => t.retry)];
+  const once = [...files.values()].flatMap((file) => file.tables);
+  const again = all.filter((t) => t.retry);
+  /** Its rows are the ones of a file that is already here. */
+  const alone = again.filter((t, i) => !files.has(fileOf(t)) && again.findIndex((other) => fileOf(other) === fileOf(t)) === i);
 
-  /** The total of the files, only when every file of the line has one. */
-  const printedOf = (key: string): string | null => {
+  /**
+   * The total of every file of the line: the one the person wrote for its
+   * import, or the one it brings. With one missing there is none: it would be
+   * compared with what the other files loaded too.
+   */
+  const saidOf = (key: string): Said => {
     const base = baseOf(key);
     const has = (table: StoredReconciliationTable) => (yearOf(key) === 'all' ? Object.keys(table.lines).some((line) => baseOf(line) === base) : key in table.lines);
-    const own = files.filter((tables) => tables.some(has));
-    const totals = own.map((tables) => tables.find((table) => table.printed[key] !== undefined)?.printed[key]);
-    return own.length > 0 && totals.every((total): total is string => total !== undefined) ? sum(totals).toFixed() : null;
+    const own = [...files.values()].filter((file) => file.tables.some(has));
+    const covered = new Set<Reading>();
+    const spoken = new Set<number>();
+    const amounts: string[] = [];
+    // The last one written wins over the ones of the same files.
+    for (const entry of [...(declared[key] ?? [])].sort((a, b) => b.at.localeCompare(a.at))) {
+      const of = own.filter((file) => entry.runs.some((id) => file.runs.has(id)));
+      if (!runs.some((run) => entry.runs.includes(run.run_id)) || of.some((file) => covered.has(file)) || entry.runs.some((id) => spoken.has(id))) continue;
+      for (const file of of) covered.add(file);
+      for (const id of entry.runs) spoken.add(id);
+      amounts.push(entry.amount);
+    }
+    const written = amounts.length;
+    const printed = own.filter((file) => !covered.has(file)).map((file) => file.tables.find((table) => table.printed[key] !== undefined)?.printed[key]);
+    const totals = printed.filter((total): total is string => total !== undefined);
+    if (totals.length < printed.length || (own.length === 0 && written === 0)) return { total: null, from: null, written, partial: written > 0 };
+    return { total: sum([...amounts, ...totals]), from: written > 0 ? 'person' : 'file_total', written, partial: false };
   };
 
   const keys = new Set([...all.flatMap((table) => Object.keys(table.lines)), ...Object.keys(declared)]);
   // The file adds its years together: the only thing to compare is all of them.
   for (const base of ['journal_debit', 'journal_credit']) {
     const years = [...keys].filter((key) => baseOf(key) === base && yearOf(key) !== 'all');
-    if (years.length > 1 && printedOf(`${base}:all`) !== null && years.some((key) => printedOf(key) === null)) keys.add(`${base}:all`);
+    if (saidOf(`${base}:all`).total !== null && years.some((key) => saidOf(key).total === null)) keys.add(`${base}:all`);
   }
 
   return [...keys]
@@ -154,35 +194,36 @@ export function reconcile({ runs, missing, retried, declared, currency }: Reconc
       const base = baseOf(key);
       const own = (line: string): boolean => (yearOf(key) === 'all' ? baseOf(line) === base : line === key);
       const money = isMoneyLine(key);
+      const counts = isCountLine(key);
       const text = (value: string | Decimal) => figureText(value, money, currency);
       const linesOf = (tables: readonly StoredReconciliationTable[]) =>
         tables.flatMap((table) => Object.entries(table.lines).filter(([line]) => own(line)).map(([, line]) => line));
+      const adds = (lines: readonly StoredLine[], field: 'unread' | 'silent' | 'unvalued') => lines.reduce((n, line) => n + (line[field] ?? 0), 0);
 
       const mine = missing.filter((group) => own(group.line) && group.rows > 0);
-      const again = retried.filter((group) => own(group.line));
-      const fileLines = linesOf(counted);
+      // A product loaded again is one of the file, even if only the row of one of its variants was.
+      const before = counts ? [] : retried.filter((group) => own(group.line));
+      const fileLines = linesOf([...once, ...(counts ? alone : again)]);
       const known = fileLines.length > 0 && fileLines.every((line) => line.file !== null);
-      const rows = known ? sum(fileLines.map((line) => line.file as string)).sub(sum(again.map((group) => group.amount))) : null;
-      const unread = known ? fileLines.reduce((n, line) => n + line.unread, 0) - again.reduce((n, group) => n + group.unread, 0) : 0;
+      const rows = known ? sum(fileLines.map((line) => line.file as string)).sub(sum(before.map((group) => group.amount))) : null;
+      const unread = Math.max(0, adds(fileLines, 'unread') - before.reduce((n, group) => n + group.unread, 0));
+      const silent = adds(fileLines, 'silent');
       const missed = sum(mine.map((group) => group.amount));
       // Rows on both sides: what is in Vendix is what the files brought and did not miss.
-      const vendix = isCountLine(key) && rows ? rows.sub(missed) : sum(linesOf(all).map((line) => line.vendix));
+      const vendix = counts && rows ? rows.sub(missed) : sum(linesOf(all).map((line) => line.vendix));
+      const rounding = sum(linesOf(all).map((line) => line.rounding ?? '0'));
 
-      const written = declared[key]?.amount ?? null;
-      const printed = written === null ? printedOf(key) : null;
-      const total = written ?? printed;
+      const { total, from, written, partial } = saidOf(key);
       const missing_rows = mine.reduce((n, group) => n + group.rows, 0);
+      const short = missing_rows > 0 || unread > 0;
 
       let status: ReconciliationStatus;
-      let origin: Decimal | null = total === null ? null : dec(total);
-      if (origin) status = vendix.equals(origin) ? 'match' : 'review';
-      else if (isCountLine(key) && rows) {
-        origin = rows;
-        status = vendix.equals(rows) ? 'match' : 'review';
-      } else if (rows && (!vendix.equals(rows) || missing_rows > 0 || unread > 0)) {
+      let origin: Decimal | null = total;
+      if (origin) status = vendix.equals(origin) && !short ? 'match' : 'review';
+      else if (rows && (short || !vendix.sub(rounding).equals(rows))) {
         origin = rows;
         status = 'review';
-      } else status = missing_rows > 0 ? 'review' : 'no_data';
+      } else status = short ? 'review' : 'no_data';
 
       const difference = origin ? vendix.sub(origin) : null;
       const reasons: ReconciliationReason[] = mine.map((group) => ({
@@ -192,14 +233,25 @@ export function reconcile({ runs, missing, retried, declared, currency }: Reconc
       }));
 
       const notes: string[] = [];
-      if (status === 'no_data' && rows && !rows.isZero()) {
-        notes.push(`Lo que cargaste suma ${text(rows)}, pero el archivo no trae el total de tu sistema anterior. Escríbelo para compararlo.`);
+      if (partial) notes.push('El total que escribiste es solo de una parte de estas importaciones. Escribe el de todas juntas para compararlo.');
+      else if (status === 'no_data' && rows && !rows.isZero()) {
+        const brings = counts ? `El archivo trae ${text(rows)} ${ROW_NAMES[base][rows.equals(1) ? 0 : 1]}` : `Lo que cargaste suma ${text(rows)}`;
+        notes.push(`${brings}, pero no trae el total de tu sistema anterior. Escríbelo para compararlo.`);
       } else if (status === 'no_data') notes.push('El archivo no trae el total de tu sistema anterior. Escríbelo para compararlo.');
-      if (status === 'review' && total === null && rows && !isCountLine(key)) notes.push('El archivo no trae un total: se compara con la suma de sus filas.');
+      if (written > 1 && !partial) notes.push('El total del sistema anterior es la suma de los que escribiste en cada importación.');
+      if (status === 'review' && total === null && origin) notes.push('El archivo no trae un total: se compara con la suma de sus filas.');
       if (unread > 0) notes.push(unread === 1 ? '1 fila trae una cifra que no se pudo leer.' : `${count(unread)} filas traen una cifra que no se pudo leer.`);
-      const unexplained = status === 'review' && difference ? difference.add(missed) : dec('0');
-      if (unexplained.isPositive() && !unexplained.isZero()) {
-        notes.push(`En Vendix quedaron ${text(unexplained)} de más: puede ser una fila que agregaste o corregiste en Revisar, o un archivo cargado dos veces.`);
+      if (silent > 0) notes.push(`El archivo no trae el costo de ${count(silent)} ${silent === 1 ? 'fila' : 'filas'}.`);
+      const unvalued = adds(linesOf(all), 'unvalued');
+      if (unvalued > 0) notes.push(`Vendix ya tenía la existencia de ${count(unvalued)} de ellas: su valor no está sumado aquí.`);
+      if (difference && !rounding.isZero()) {
+        notes.push(`${text(rounding.abs())} ${rounding.isNegative() ? 'de menos' : 'de más'} en Vendix son del costo por unidad de inventario, que se guarda con dos decimales.`);
+      }
+      const unexplained = status === 'review' && difference ? difference.add(missed).sub(rounding) : dec('0');
+      if (difference?.isZero() && !unexplained.isZero()) {
+        notes.push('El total coincide aunque falten filas: revisa si una fila que agregaste o corregiste en Revisar compensa lo que falta.');
+      } else if (unexplained.isPositive() && !unexplained.isZero()) {
+        notes.push(`En Vendix quedaron ${text(unexplained)} de más: puede ser ${surplusOf(base, { unread, silent, several: runs.length > 1 })}.`);
       } else if (unexplained.isNegative()) {
         notes.push(`${text(unexplained.abs())} de la diferencia no están en ninguna fila que se quedara por fuera: revisa el total o las filas que cambiaste en Revisar.`);
       }
@@ -210,19 +262,31 @@ export function reconcile({ runs, missing, retried, declared, currency }: Reconc
         money,
         origin: origin?.toFixed() ?? null,
         origin_text: origin ? text(origin) : 'Sin dato',
-        origin_from: written !== null ? 'person' : printed !== null ? 'file_total' : origin ? 'file_rows' : null,
+        origin_from: from ?? (origin ? 'file_rows' : null),
         vendix: vendix.toFixed(),
         vendix_text: text(vendix),
         difference: difference?.toFixed() ?? null,
         difference_text: difference ? text(difference) : null,
         status,
         status_text: STATUS_TEXTS[status],
-        headline: headlineOf(base, reasons, missing_rows, missed, text, isCountLine(key)),
+        headline: headlineOf(base, reasons, missing_rows, missed, text, counts),
         reasons,
         missing_rows,
         notes,
       };
     });
+}
+
+/** Where a figure Vendix has and the previous system does not may come from: only what can have happened. */
+function surplusOf(base: ReconciliationBase, { unread, silent, several }: { unread: number; silent: number; several: boolean }): string {
+  const causes = [
+    ...(unread > 0 ? ['lo que valen las filas que no se pudieron leer'] : []),
+    ...(silent > 0 ? ['el costo que esos productos ya tenían en Vendix'] : []),
+    ...(base === 'opening_debit' || base === 'opening_credit' ? ['la línea de cuadre que Vendix agrega a los saldos iniciales'] : []),
+    'una fila que agregaste o corregiste en Revisar',
+    ...(several ? ['un archivo cargado dos veces'] : []),
+  ];
+  return causes.length === 1 ? causes[0] : `${causes.slice(0, -1).join(', ')} o ${causes.at(-1)}`;
 }
 
 /** «Falta 1 factura de $50.000: el saldo no es válido». */

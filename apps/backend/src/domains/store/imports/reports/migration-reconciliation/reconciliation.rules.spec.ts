@@ -10,7 +10,7 @@ import type { StoredReconciliationTable } from './reconciliation.types';
  * anterior al lado de los de Vendix, para saber qué falta y por qué.
  *
  * Pasos en pantalla: Configuración → Importación inteligente → abrir la
- * importación → «Ver el cuadre con mi sistema anterior».
+ * importación → «Comparar con mi sistema anterior».
  */
 
 let seq = 0;
@@ -27,7 +27,7 @@ const table = (target_key: ImportTargetKey, lines: StoredReconciliationTable['li
 });
 const run = (run_id: number, tables: StoredReconciliationTable[], split_group_id: string | null = null): CountedRun => ({ run_id, split_group_id, tables });
 const report = (input: Partial<ReconciliationInput>) => reconcile({ runs: [], missing: [], retried: [], declared: {}, currency: 'COP', ...input });
-const written = (amount: string) => ({ amount, by: 1, at: '2026-12-31T00:00:00.000Z' });
+const written = (amount: string, runs: number[] = [1], at = '2026-12-31T00:00:00.000Z') => [{ amount, by: 1, at, runs }];
 
 describe('Informe de cuadre · reglas (u6-13)', () => {
   describe('una cartera de $12.400.000 en el archivo y $12.350.000 cargados', () => {
@@ -80,7 +80,7 @@ describe('Informe de cuadre · reglas (u6-13)', () => {
   });
 
   it('un total que se nombra sin nada cargado queda por revisar, nunca cuadrado', () => {
-    expect(report({ declared: { layaway: written('250000') } })[0]).toMatchObject({ label: 'Planes separe (abonado)', status: 'review', vendix_text: '$0', difference_text: '−$250.000' });
+    expect(report({ runs: [run(1, [])], declared: { layaway: written('250000') } })[0]).toMatchObject({ label: 'Planes separe (abonado)', status: 'review', vendix_text: '$0', difference_text: '−$250.000' });
   });
 
   describe('varias importaciones de la misma migración', () => {
@@ -102,6 +102,44 @@ describe('Informe de cuadre · reglas (u6-13)', () => {
         ],
       });
       expect(line.status).toBe('no_data');
+    });
+
+    describe('cada una con el total que la persona escribió: $10.000.000 y $5.000.000', () => {
+      const of = (n: number, amount: string) => run(n, [table('receivables_opening', { receivables: { file: amount, unread: 0, vendix: amount } })]);
+      const both = [of(1, '10000000'), of(2, '5000000')];
+      const each = [...written('10000000', [1], '2026-12-30T00:00:00.000Z'), ...written('5000000', [2])];
+
+      it('juntas se comparan con los dos', () => {
+        const [line] = report({ runs: both, declared: { receivables: each } });
+        expect(line).toMatchObject({ status: 'match', origin_text: '$15.000.000', vendix_text: '$15.000.000', difference_text: '$0', origin_from: 'person' });
+        expect(line.notes).toEqual(['El total del sistema anterior es la suma de los que escribiste en cada importación.']);
+      });
+
+      it('con el de una sola pide el de todas, y nunca lo da por el de las dos', () => {
+        const [line] = report({ runs: both, declared: { receivables: written('10000000') } });
+        expect(line).toMatchObject({ status: 'no_data', origin: null, difference: null });
+        expect(line.notes).toEqual([expect.stringMatching(/solo de una parte de estas importaciones/)]);
+      });
+
+      it('el que se escribe con todas juntas manda; el que trae el otro archivo completa el de una', () => {
+        const joint = [...each, ...written('16000000', [1, 2], '2026-12-31T10:00:00.000Z')];
+        expect(report({ runs: both, declared: { receivables: joint } })[0]).toMatchObject({ origin_text: '$16.000.000', difference_text: '−$1.000.000' });
+        const prints = run(2, [table('receivables_opening', { receivables: { file: '5000000', unread: 0, vendix: '5000000' } }, { printed: { receivables: '5000000' } })]);
+        expect(report({ runs: [both[0], prints], declared: { receivables: written('10000000') } })[0]).toMatchObject({ status: 'match', origin_text: '$15.000.000' });
+      });
+
+      it('el mismo archivo importado dos veces no suma su total dos veces', () => {
+        const same = (n: number) => run(n, [table('receivables_opening', { receivables: { file: '100', unread: 0, vendix: '100' } }, { sha256: 'a' })]);
+        const [line] = report({ runs: [same(1), same(2)], declared: { receivables: [...written('100', [1], '2026-12-30T00:00:00.000Z'), ...written('100', [2])] } });
+        expect(line).toMatchObject({ origin_text: '$100', vendix_text: '$200' });
+        expect(line.notes.join(' ')).toContain('un archivo cargado dos veces');
+      });
+    });
+
+    it('la variante que se reintenta no es otro producto', () => {
+      const first = table('products', { products: { file: '1', unread: 0, vendix: '1' } }, { sha256: 'a' });
+      const again = table('products', { products: { file: '1', unread: 0, vendix: '1' } }, { sha256: 'a', retry: true });
+      expect(report({ runs: [run(1, [first]), run(2, [again])], declared: { products: written('1') } })[0]).toMatchObject({ status: 'match', vendix_text: '1' });
     });
 
     it('una fila reintentada cuenta una vez, con su última cifra', () => {
@@ -152,6 +190,63 @@ describe('Informe de cuadre · reglas (u6-13)', () => {
     ]);
   });
 
+  it('un libro dividido por periodos se compara con el total del libro entero, también si falta una parte', () => {
+    const part = (n: number, year: string, amount: string) =>
+      run(n, [table('journal_entries', { [`journal_debit:${year}`]: { file: amount, unread: 0, vendix: amount } }, { whole: 'period_of:1:9', printed: { 'journal_debit:all': '100' } })], 'g');
+    const all = (lines: ReturnType<typeof report>) => lines.find((line) => line.key === 'journal_debit:all');
+    expect(all(report({ runs: [part(1, '2025', '70'), part(2, '2026', '30')] }))).toMatchObject({ status: 'match', origin_text: '$100', origin_from: 'file_total' });
+    const first = report({ runs: [part(1, '2025', '70')] });
+    expect(first.map((line) => [line.label, line.status, line.difference_text])).toEqual([['Débitos de 2025', 'no_data', null], ['Débitos de todos los años', 'review', '−$30']]);
+  });
+
+  it.each([
+    ['products', 'products', '3000', 'El archivo trae 3.000 productos'],
+    ['customers', 'customers', '1', 'El archivo trae 1 cliente'],
+  ] as const)('%s: contar las filas del archivo no es el total del sistema anterior', (target, key, n, brings) => {
+    const all = [run(1, [table(target, { [key]: { file: n, unread: 0, vendix: n } })])];
+    const lines = report({ runs: all });
+    expect(lines[0]).toMatchObject({ status: 'no_data', origin: null, difference: null });
+    expect(lines[0].notes).toEqual([`${brings}, pero no trae el total de tu sistema anterior. Escríbelo para compararlo.`]);
+    expect(overallStatus(lines)).toBe('no_data');
+    expect(report({ runs: all, declared: { [key]: written(n) } })[0].status).toBe('match');
+    expect(report({ runs: all, missing: [{ line: key, outcome: 'error', code: null, rows: 1, amount: '1' }] })[0]).toMatchObject({ status: 'review', difference_text: '−1' });
+  });
+
+  it('si el total coincide pero falta una fila, no dice «Cuadra»', () => {
+    const [line] = report({
+      runs: [run(1, [table('receivables_opening', { receivables: { file: '150', unread: 0, vendix: '100' } }, { printed: { receivables: '100' } })])],
+      missing: [{ line: 'receivables', outcome: 'error', code: 'invalid_amount', rows: 1, amount: '50' }],
+    });
+    expect(line).toMatchObject({ status: 'review', difference_text: '$0', missing_rows: 1 });
+    expect(line.notes).toEqual([expect.stringMatching(/^El total coincide aunque falten filas/)]);
+  });
+
+  it('un archivo sin costos no le inventa $0 al sistema anterior ni dice que no se pudo leer', () => {
+    const value = (vendix: string) => report({ runs: [run(1, [table('products', { inventory_value: { file: null, unread: 0, vendix, silent: 500 } })])] })[0];
+    for (const line of [value('0'), value('90')]) {
+      expect(line).toMatchObject({ status: 'no_data', origin: null, origin_text: 'Sin dato', difference: null });
+      expect(line.notes).toEqual(['El archivo no trae el total de tu sistema anterior. Escríbelo para compararlo.', 'El archivo no trae el costo de 500 filas.']);
+    }
+  });
+
+  it('si ninguna cifra se pudo leer lo dice, sin tomar $0 como el total de antes', () => {
+    const [line] = report({ runs: [run(1, [table('receivables_opening', { receivables: { file: null, unread: 2, vendix: '0' } })])] });
+    expect(line).toMatchObject({ status: 'review', origin: null, notes: ['2 filas traen una cifra que no se pudo leer.'] });
+  });
+
+  it('el redondeo del costo por gramo se dice y no se confunde con una fila de más', () => {
+    const own = { inventory_value: { file: '228999.38', unread: 0, vendix: '229061.25', rounding: '61.87' } };
+    expect(report({ runs: [run(1, [table('products', own)])] })[0]).toMatchObject({ status: 'no_data', difference: null });
+    const [line] = report({ runs: [run(1, [table('products', own)])], declared: { inventory_value: written('228999.38') } });
+    expect(line).toMatchObject({ status: 'review', difference_text: '$61,87' });
+    expect(line.notes).toEqual(['$61,87 de más en Vendix son del costo por unidad de inventario, que se guarda con dos decimales.']);
+  });
+
+  it('lo que sobra en los saldos iniciales puede ser la línea de cuadre de Vendix', () => {
+    const [line] = report({ runs: [run(1, [table('opening_balances', { opening_debit: { file: '100', unread: 0, vendix: '120' } })])], declared: { opening_debit: written('100') } });
+    expect(line.notes.join(' ')).toContain('la línea de cuadre que Vendix agrega a los saldos iniciales');
+  });
+
   it('una fila que no se pudo leer nunca deja la línea cuadrada sin decirlo', () => {
     const [line] = report({ runs: [run(1, [table('receivables_opening', { receivables: { file: '100', unread: 1, vendix: '100' } })])] });
     expect(line.status).toBe('review');
@@ -192,6 +287,16 @@ describe('Total que trae el archivo (u6-13)', () => {
     expect(of('products', [{ column_index: 0, field: 'stock_quantity' }, { column_index: 1, header: 'Costo Total', field: null }, { column_index: 2, header: 'Total venta', field: null }], { 0: '30', 1: '900', 2: '1200' })).toEqual({
       inventory_units: '30', inventory_value: '900',
     });
+  });
+
+  it('las bodegas de la organización también leen el suyo', () => {
+    expect(of('org_inventory_adjustments', [{ column_index: 0, field: 'quantity' }, { column_index: 1, header: 'Valor total', field: null }], { 0: '30', 1: '900' })).toEqual({ inventory_units: '30', inventory_value: '900' });
+  });
+
+  it('se lee con los decimales que la persona dijo después, como sus filas', () => {
+    const read = (decimal: string) =>
+      printedLines('receivables_opening', [{ column_index: 2, field: 'balance' }], { row_number: 9, values: { 2: '12400' }, texts: { 2: '12.400' } }, { plans_repeat: false, lines: [], layout_ops: [{ op: 'parse', col: 2, decimal }] });
+    expect([read(','), read('.')]).toEqual([{ receivables: '12400' }, { receivables: '12.4' }]);
   });
 
   it('no usa los débitos del periodo de un balance de prueba, ni el total de planes con varias filas', () => {

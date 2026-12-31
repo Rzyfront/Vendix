@@ -104,7 +104,7 @@ export async function buildReconciliationPdf(view: ReconciliationView, missing: 
       [{ title: 'Total', width: 96 }, { title: 'Documento', width: 86 }, { title: 'Archivo y fila', width: 130 }, { title: 'Valor', width: 80, right: true }, { title: 'Motivo', width: 140 }],
       shown.map((r) => [{ text: r.line_label }, { text: r.document ?? '' }, { text: `${r.file_name} · fila ${r.row_number}` }, { text: r.amount_text ?? '' }, { text: r.reason }]),
     );
-    if (missing.total > shown.length) write(`Aquí están ${shown.length} de ${countText(missing.total)}. El Excel trae las demás.`, { color: SOFT });
+    if (missing.total > shown.length) write(`Aquí están ${shown.length} de ${countText(missing.total)}. ${missing.rows.length < missing.total ? `El Excel trae las primeras ${countText(missing.rows.length, false)}; todas están en el informe en pantalla` : 'El Excel trae las demás'}.`, { color: SOFT });
   }
   table(
     'Qué pasó con cada fila',

@@ -45,6 +45,7 @@ import { settleRowOutcomes } from '../../outcomes/import-row-outcomes.store';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
 import { ReconciliationService } from './reconciliation.service';
+import { saveReconciliation } from './reconciliation.store';
 import type { ReconciliationLineView, ReconciliationView } from './reconciliation.types';
 
 /**
@@ -54,7 +55,7 @@ import type { ReconciliationLineView, ReconciliationView } from './reconciliatio
  * anterior al lado de los de Vendix, para saber qué falta y por qué.
  *
  * Pasos en pantalla: Importar → subir la cartera → «Importar» → Listo →
- * «Ver el cuadre» → escribir $12.400.000 en «Por cobrar» → −$50.000, con la
+ * «Comparar con mi sistema anterior» → escribir $12.400.000 en «Por cobrar» → −$50.000, con la
  * factura que no entró.
  *
  * Real writers, load and report over a disposable Postgres:
@@ -92,6 +93,8 @@ interface Sheet {
   /** Rows the preview left with an error. */
   bad?: number[];
   key?: string;
+  /** Product of each row, as the preview groups its variants. */
+  groups?: string[];
   movement?: string;
   /** Figure of the «Total» row by column. */
   total?: Record<string, string>;
@@ -168,7 +171,7 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
       });
       await db().import_staging_rows.createMany({
         data: sheet.rows.map((data, i) => ({
-          ...tenant, run_id: run.id, table_id: table.id, row_ref: `${source.id}:${key}:${at[i]}`, row_number: at[i], action: 'create', data: data as Prisma.InputJsonValue,
+          ...tenant, run_id: run.id, table_id: table.id, row_ref: `${source.id}:${key}:${at[i]}`, row_number: at[i], group_key: sheet.groups?.[i] ?? null, action: 'create', data: data as Prisma.InputJsonValue,
           ...(sheet.bad?.includes(at[i])
             ? { status: 'error', errors: [{ field: 'party_tax_id', code: 'party_required', message: 'No trae cliente', severity: 'error' }] }
             : { status: 'valid' }),
@@ -186,8 +189,8 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     return job;
   }
   /** A load whose modules are not here: only its results, as the runner closes them. */
-  async function settle(store: SpecStore, sheets: Sheet[], done: Record<string, string>): Promise<ImportApplyJobData> {
-    const job = await createRun(store, sheets);
+  async function settle(store: SpecStore, sheets: Sheet[], done: Record<string, string>, values: RunValues = {}): Promise<ImportApplyJobData> {
+    const job = await createRun(store, sheets, values);
     for (const [key, status] of Object.entries(done)) {
       const [table, row] = key.split(':');
       await db().$executeRawUnsafe(`UPDATE import_staging_rows s SET status = $1 FROM import_tables t WHERE t.id = s.table_id AND s.run_id = $2 AND t.table_key = $3 AND s.row_number = $4`, status, job.run_id, table, Number(row));
@@ -321,12 +324,18 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     const store = await createStore();
     const one = await load(store, [portfolio(store)]);
     const two = await load(store, [portfolio(store, { bad: [], rows: [bill(store, 'FV-9', '600000')] })]);
-    await as(store, () => report.saveTotal(two.public_id, 'receivables', '13000000'));
+    await as(store, () => report.saveTotal(two.public_id, 'receivables', '700000'));
     const offered = await as(store, () => report.imports(one.public_id));
     expect(offered.map((c) => [c.public_id, c.included])).toEqual([[two.public_id, false]]);
 
+    // The total of one of them is not the one of both.
+    const half = line(await as(store, () => report.group(one.public_id, [two.public_id])), 'receivables');
+    expect(half.origin_from).toBe('file_rows');
+    expect(half.notes.join(' ')).toContain('solo de una parte de estas importaciones');
+    await as(store, () => report.group(one.public_id, []));
+    await as(store, () => report.saveTotal(one.public_id, 'receivables', '12400000'));
     const both = await as(store, () => report.group(one.public_id, [two.public_id]));
-    expect(says(line(both, 'receivables'))).toEqual(['$13.000.000', '$12.950.000', '−$50.000', 'Revisar']);
+    expect(says(line(both, 'receivables'))).toEqual(['$13.100.000', '$12.950.000', '−$150.000', 'Revisar']);
     expect((await view(store, two)).lines).toEqual(both.lines);
     expect((await as(store, () => report.imports(one.public_id)))[0].included).toBe(true);
 
@@ -339,7 +348,17 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
 
     const alone = await as(store, () => report.group(one.public_id, []));
     expect(alone.imports).toHaveLength(1);
-    expect(line(alone, 'receivables').vendix_text).toBe('$12.350.000');
+    // Each one goes back to its own total.
+    expect(says(line(alone, 'receivables'))).toEqual(['$12.400.000', '$12.350.000', '−$50.000', 'Revisar']);
+    expect(says(line(await view(store, two), 'receivables'))).toEqual(['$700.000', '$600.000', '−$100.000', 'Revisar']);
+
+    // Written for both, it is of both; taken away, none of the two shows up again.
+    await as(store, () => report.group(one.public_id, [two.public_id]));
+    expect(says(line(await as(store, () => report.saveTotal(two.public_id, 'receivables', '13000000')), 'receivables'))).toEqual(['$13.000.000', '$12.950.000', '−$50.000', 'Revisar']);
+    expect(line(await as(store, () => report.group(one.public_id, [])), 'receivables').origin_text).toBe('$12.400.000');
+    await as(store, () => report.group(one.public_id, [two.public_id]));
+    expect(line(await as(store, () => report.saveTotal(one.public_id, 'receivables', null)), 'receivables').origin_from).toBe('file_rows');
+    await as(store, () => report.group(one.public_id, []));
 
     const foreign = await createStore();
     const theirs = await load(foreign, [portfolio(foreign)]);
@@ -391,7 +410,9 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     // A count leaves what the file says, whatever there was.
     const count = await view(store, await load(store, [{ target: 'inventory_adjustments', movement: 'stock_count', rows: [{ sku: `T-${tag}`, quantity: '9' }] }]));
     expect(line(count, 'inventory_units')).toMatchObject({ vendix: '9', status: 'no_data', missing_rows: 0 });
-    expect(line(count, 'inventory_value')).toMatchObject({ vendix: '90' });
+    // The file brings no cost: Vendix used the one of the product, and nobody says the other system had $0.
+    expect(line(count, 'inventory_value')).toMatchObject({ vendix: '90', origin: null, origin_text: 'Sin dato', status: 'no_data' });
+    expect(line(count, 'inventory_value').notes).toEqual(['El archivo no trae el total de tu sistema anterior. Escríbelo para compararlo.', 'El archivo no trae el costo de 1 fila.']);
 
     const entry = (voucher: string, entry_date: string, amount: string): Row[] => [
       { voucher, entry_date, account_code: '110505', debit: amount, credit: '' },
@@ -406,6 +427,31 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
       ['journal_debit:2026', 'Débitos de 2026', '$500'],
       ['journal_credit:2026', 'Créditos de 2026', '$500'],
     ]);
+
+    const other = await createStore();
+    const opening = await load(other, [{ target: 'opening_balances', total: { debit: '1000.5', credit: '1000.5' }, rows: [{ account_code: '110505', debit: '1000.5', credit: null }, { account_code: '310505', debit: null, credit: '1000.5' }] }]);
+    const balances = await view(other, opening);
+    for (const side of ['opening_debit', 'opening_credit']) expect(says(line(balances, side))).toEqual(['$1.000,50', '$1.000,50', '$0', 'Cuadra']);
+  });
+
+  it('la parte de un libro que Vendix dividió por periodos se compara con el total del libro entero', async () => {
+    const store = await createStore();
+    const rows = [{ voucher: 'CE-1', entry_date: '2025-12-15', account_code: '110505', debit: '1000', credit: '' }, { voucher: 'CE-1', entry_date: '2025-12-15', account_code: '310505', debit: '', credit: '1000' }];
+    const job = await createRun(store, [{ target: 'journal_entries', movement: 'journal_entry', fields: ['debit', 'credit'], rows }]);
+    const tenant = { store_id: store.store_id, organization_id: store.organization_id };
+    // The whole book stays with the first part, set aside, with its «Total» row.
+    const original = await db().import_sources.create({ data: { ...tenant, run_id: job.run_id, file_name: 'libro.xlsx', sha256: 'f'.repeat(64), size_bytes: 1, storage_status: 'stored' } });
+    const whole = await db().import_tables.create({
+      data: {
+        ...tenant, run_id: job.run_id, source_id: original.id, table_key: 's9', target_key: 'journal_entries', locator: 'Libro', status: 'skipped', decided_by: { replaced_by: 'periods' },
+        column_map: [{ column_index: 3, field: 'debit' }, { column_index: 4, field: 'credit' }], source_totals: { row_number: 9, values: { 3: '1500', 4: '1500' } },
+      },
+    });
+    await db().import_sources.updateMany({ where: { run_id: job.run_id, id: { not: original.id } }, data: { origin_ref: `period_of:${job.run_id}:${whole.id}` } });
+    await as(store, () => runner.execute(job, JOB));
+    const seen = await view(store, job);
+    expect(line(seen, 'journal_debit:2025')).toMatchObject({ vendix_text: '$1.000', status: 'no_data' });
+    expect(says(line(seen, 'journal_debit:all'))).toEqual(['$1.500', '$1.000', '−$500', 'Revisar']);
   });
 
   it('productos, clientes, saldos a favor y planes separe: los que ya estaban cuentan, los que fallaron se dicen', async () => {
@@ -422,12 +468,52 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     );
     const seen = await view(store, job);
     expect(says(line(seen, 'products'))).toEqual(['3', '2', '−1', 'Revisar']);
-    expect(line(seen, 'customers')).toMatchObject({ status: 'match', origin_text: '2', vendix_text: '2' });
+    expect(line(seen, 'customers')).toMatchObject({ status: 'no_data', origin_text: 'Sin dato', vendix_text: '2' });
     expect(line(seen, 'inventory_units')).toMatchObject({ origin_text: '5', missing_rows: 1 });
     expect(line(seen, 'inventory_value').notes).toContain('1 fila trae una cifra que no se pudo leer.');
     expect(line(seen, 'wallets')).toMatchObject({ origin_text: '$2.000', vendix_text: '$0', missing_rows: 2 });
     expect(line(seen, 'layaway')).toMatchObject({ origin_text: '$800', missing_rows: 2 });
     expect(line(seen, 'layaway').headline).toMatch(/^Faltan 2 planes separe por \$800/);
+  });
+
+  it('una camiseta con tres tallas es un producto: está si entró alguna de sus filas, y se dice una vez si no entró ninguna', async () => {
+    const store = await createStore();
+    const rows = ['S', 'M', 'L', 'S', 'M'].map((variant_size, i) => ({ name: i < 3 ? 'Camiseta' : 'Buzo', variant_size }));
+    const sha = 'e'.repeat(64);
+    const first = await settle(store, [{ target: 'products', movement: 'create', rows, groups: ['a', 'a', 'a', 'b', 'b'] }], { 's1:1': 'error', 's1:2': 'applied', 's1:3': 'applied', 's1:4': 'error', 's1:5': 'error' }, { sha });
+    const products = line(await view(store, first), 'products');
+    expect(says(products)).toEqual(['2', '1', '−1', 'Revisar']);
+    expect(products).toMatchObject({ missing_rows: 1, headline: expect.stringMatching(/^Falta 1 producto/) });
+    expect((await as(store, () => report.rows(first.public_id, { line: 'products' }))).data.map((row) => row.row_number)).toEqual([4]);
+
+    // Loaded again, its first row fails once more and the other one creates it.
+    await settle(store, [{ target: 'products', movement: 'create', at: [4, 5], rows: rows.slice(3), groups: ['b', 'b'] }], { 's1:4': 'error', 's1:5': 'applied' }, { sha, retry: true, parent_run_id: first.run_id });
+    const again = await as(store, () => report.saveTotal(first.public_id, 'products', '2'));
+    expect(says(line(again, 'products'))).toEqual(['2', '2', '0', 'Cuadra']);
+  });
+
+  it('un catálogo sin costos no dice que el sistema anterior tenía $0', async () => {
+    const store = await createStore();
+    const rows = [{ name: 'A', stock_quantity: '3' }, { name: 'B', stock_quantity: '2' }, { name: 'C', stock_quantity: '' }];
+    const seen = await view(store, await settle(store, [{ target: 'products', movement: 'create', fields: ['name', 'stock_quantity'], rows }], { 's1:1': 'applied', 's1:2': 'error', 's1:3': 'applied' }));
+    expect(line(seen, 'inventory_units')).toMatchObject({ origin_text: '5', missing_rows: 1 });
+    expect(line(seen, 'inventory_value')).toMatchObject({ origin: null, origin_text: 'Sin dato', difference: null, status: 'no_data', missing_rows: 0 });
+    expect(line(seen, 'inventory_value').notes).toContain('El archivo no trae el costo de 2 filas.');
+  });
+
+  it('si el informe falla, la carga termina igual y el informe dice que no tiene totales', async () => {
+    const store = await createStore();
+    const job = await createRun(store, [portfolio(store, { bad: [], rows: [bill(store, 'FV-1', '100')] })]);
+    // Something nobody expected in what the analysis kept: Postgres rejects the read of the report.
+    await db().$executeRawUnsafe(`UPDATE import_tables SET row_ledger = row_ledger || '{"retry": "?"}'::jsonb WHERE run_id = $1`, job.run_id);
+    const outcome = await db().$transaction(async (tx: any) => {
+      await tx.$executeRawUnsafe(`UPDATE import_runs SET status = 'completed' WHERE id = $1`, job.run_id);
+      await saveReconciliation(tx, { id: job.run_id, store_id: store.store_id });
+      return 'closed';
+    });
+    expect(outcome).toBe('closed');
+    expect(await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } })).toMatchObject({ status: 'completed', reconciliation: null });
+    expect(await view(store, job)).toMatchObject({ lines: [], status: 'no_data', notices: [expect.stringContaining('no tiene guardados los totales de su carga')] });
   });
 
   it('una cartera de 20.000 filas se guarda y se lee sin comparar cada fila con todas las demás', async () => {
@@ -465,5 +551,33 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     expect(line(seen, 'receivables')).toMatchObject({ missing_rows: 10_000, vendix: '0' });
     expect(page.total).toBe(10_000);
     expect(Math.max(first.ms, again.ms, read)).toBeLessThan(15_000);
+  });
+
+  it('un catálogo de 20.000 filas con variantes y existencias se guarda dentro del mismo tope', async () => {
+    const store = await createStore();
+    const rows = 20_000;
+    const job = await createRun(store, [{ target: 'products', movement: 'create', fields: ['name', 'stock_quantity', 'cost_price'], at: [1, rows], rows: [] }]);
+    const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id } });
+    // Four sizes each; of one product in four no size loads.
+    await db().$executeRawUnsafe(
+      `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, group_key, action, status, data)
+       SELECT $1, $2, $3, $4, n::text, n, 'p' || ((n - 1) / 4), 'create', CASE WHEN ((n - 1) / 4) % 4 = 0 THEN 'error' ELSE 'applied' END,
+         jsonb_build_object('name', 'P', 'stock_quantity', '2', 'cost_price', '10.5') FROM generate_series(1, $5::int) n`,
+      job.run_id, store.store_id, store.organization_id, table.id, rows,
+    );
+    await db().$executeRawUnsafe(
+      `INSERT INTO import_row_outcomes (run_id, store_id, organization_id, source_id, table_key, row_number, outcome)
+       SELECT $1, $2, $3, $4, 's1', n, 'created' FROM generate_series(1, $5::int) n WHERE ((n - 1) / 4) % 4 <> 0`,
+      job.run_id, store.store_id, store.organization_id, table.source_id, rows,
+    );
+    const from = Date.now();
+    await db().$transaction((tx: any) => settleRowOutcomes(tx, { id: job.run_id, store_id: store.store_id }), { timeout: 60_000 });
+    const ms = Date.now() - from;
+    await db().import_runs.updateMany({ where: { id: job.run_id }, data: { status: 'completed' } });
+    console.info(`20.000 filas: guardar productos ${ms} ms`);
+    const seen = await view(store, job);
+    expect(says(line(seen, 'products'))).toEqual(['5.000', '3.750', '−1.250', 'Revisar']);
+    expect(line(seen, 'inventory_value')).toMatchObject({ origin_text: '$420.000', missing_rows: 5_000 });
+    expect(ms).toBeLessThan(15_000);
   });
 });

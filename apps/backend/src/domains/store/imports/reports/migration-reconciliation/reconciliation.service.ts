@@ -24,6 +24,7 @@ import {
   baseOf,
   isCountLine,
   isMoneyLine,
+  type DeclaredTotal,
   type DeclaredTotals,
   type ReconciliationCandidate,
   type ReconciliationFile,
@@ -60,6 +61,15 @@ interface Migration {
 
 const storedOf = (value: unknown): StoredReconciliation | null =>
   value && typeof value === 'object' && Array.isArray((value as StoredReconciliation).tables) ? (value as StoredReconciliation) : null;
+
+/** The totals written for some of these imports and for no other one. */
+const totalsWithin = (totals: DeclaredTotals, ids: readonly number[]): DeclaredTotals =>
+  Object.fromEntries(
+    Object.entries(totals).flatMap(([line, written]): [string, DeclaredTotal[]][] => {
+      const own = written.filter((total) => total.runs.every((id) => ids.includes(id)));
+      return own.length > 0 ? [[line, own]] : [];
+    }),
+  );
 
 const listed = (names: readonly string[]): string => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} y ${names.at(-1)}`);
 
@@ -156,7 +166,7 @@ export class ReconciliationService {
       const kept = (await tx.import_runs.findMany({ where: tenantWhere(store, { id: { in: removed } }), select: { id: true, user_id: true } }))
         .filter((other) => !this.access.canOpen(other)).map((other) => other.id);
       for (const id of kept) together.add(id);
-      await setMigration(tx, run.store_id, removed.filter((id) => !together.has(id)), null);
+      await this.takeOut(tx, run, removed.filter((id) => !together.has(id)));
       if (together.size === own.length && before.length === own.length) return;
       const ids = [...together];
       const mine = await this.ensureMigration(tx, run, own);
@@ -164,8 +174,12 @@ export class ReconciliationService {
         where: tenantWhere(store, { id: { not: mine.id }, runs: { some: { id: { in: ids } } } }),
         orderBy: { id: 'asc' },
       });
-      // What was written for one of them is not lost; what this migration already says stays.
-      const totals = joined.reduce<DeclaredTotals>((all, other) => ({ ...(other.source_totals as unknown as DeclaredTotals), ...all }), mine.totals);
+      // Each total stays with the imports it was written for: they add up, and go back with them.
+      const totals: DeclaredTotals = { ...mine.totals };
+      for (const other of joined) {
+        for (const [line, written] of Object.entries(totalsWithin(other.source_totals as unknown as DeclaredTotals, ids))) totals[line] = [...(totals[line] ?? []), ...written];
+        await this.forget(tx, other, ids);
+      }
       await setMigration(tx, run.store_id, ids, mine.id);
       await this.saveTotals(tx, run.store_id, mine.id, totals);
     });
@@ -183,10 +197,41 @@ export class ReconciliationService {
       await lockMigrations(tx, run.store_id);
       const own = await migrationRunIds(tx, run.store_id, run.id);
       const { id, totals } = await this.ensureMigration(tx, run, own);
-      const { [line]: _before, ...rest } = totals;
-      await this.saveTotals(tx, run.store_id, id, amount === null ? rest : { ...rest, [line]: { amount, by, at: new Date().toISOString() } });
+      const { [line]: before = [], ...rest } = totals;
+      // Taken away, no other one shows up in its place; written again, the ones of each import wait for when they are apart.
+      const kept = before.filter(({ runs }) => !runs.every((other) => own.includes(other)) || (amount !== null && !own.every((other) => runs.includes(other))));
+      const written = amount === null ? kept : [...kept, { amount, by, at: new Date().toISOString(), runs: own }];
+      await this.saveTotals(tx, run.store_id, id, { ...rest, ...(written.length > 0 ? { [line]: written } : {}) });
     });
     return this.view(publicId);
+  }
+
+  /** Imports that leave the migration, each one with the totals that were written for it alone. */
+  private async takeOut(tx: Prisma.TransactionClient, run: StagingRunRecord, ids: readonly number[]): Promise<void> {
+    const store = { store_id: run.store_id };
+    const left = new Set(ids);
+    const from = await tx.import_migrations.findFirst({ where: tenantWhere(store, { runs: { some: { id: { in: [...ids] } } } }), orderBy: { id: 'asc' } });
+    for (const id of ids) {
+      if (!left.has(id)) continue;
+      const own = (await migrationRunIds(tx, run.store_id, id, false)).filter((other) => left.has(other));
+      for (const other of own) left.delete(other);
+      const totals = totalsWithin((from?.source_totals ?? {}) as unknown as DeclaredTotals, own);
+      if (from) await this.forget(tx, from, own);
+      const alone = from && Object.keys(totals).length > 0
+        ? await tx.import_migrations.create({ data: { ...store, organization_id: run.organization_id, created_by: from.created_by, source_totals: totals as unknown as Prisma.InputJsonValue } })
+        : null;
+      await setMigration(tx, run.store_id, own, alone?.id ?? null);
+    }
+  }
+
+  /** The totals of the imports that go to another migration do not stay in this one. */
+  private async forget(tx: Prisma.TransactionClient, from: { id: number; store_id: number }, ids: readonly number[]): Promise<void> {
+    const { source_totals } = await tx.import_migrations.findFirstOrThrow({ where: tenantWhere({ store_id: from.store_id }, { id: from.id }), select: { source_totals: true } });
+    const rest = Object.entries(source_totals as unknown as DeclaredTotals).flatMap(([line, written]): [string, DeclaredTotal[]][] => {
+      const others = written.filter((total) => !total.runs.every((id) => ids.includes(id)));
+      return others.length > 0 ? [[line, others]] : [];
+    });
+    await this.saveTotals(tx, from.store_id, from.id, Object.fromEntries(rest));
   }
 
   /** The migration of these imports; the first change creates it. */
@@ -236,7 +281,7 @@ export class ReconciliationService {
     const rest = open.filter((r) => r.status !== 'reverted' && !LEFT_NOTHING.includes(r.status) && !storedOf(r.reconciliation));
     const active = (r: RunOfReport) => IMPORT_RUN_ACTIVE_STATUSES.includes(r.status as ImportRunStatus);
     say(rest.filter(active), 'todavía no termina: sus totales no están aquí.', 'todavía no terminan: sus totales no están aquí.');
-    say(rest.filter((r) => !active(r)), 'se cargó antes de que Vendix guardara estos totales y no se puede comparar.', 'se cargaron antes de que Vendix guardara estos totales y no se pueden comparar.');
+    say(rest.filter((r) => !active(r)), 'no tiene guardados los totales de su carga y no se puede comparar.', 'no tienen guardados los totales de su carga y no se pueden comparar.');
 
     const run_ids = counted.map((r) => r.id);
     const migration_id = found.find((r) => r.migration_id !== null)?.migration_id ?? null;
@@ -263,7 +308,7 @@ export class ReconciliationService {
       const own = every.filter((table) => Object.keys(table.lines).some((key) => baseOf(key) === base)).map((table) => table.target_key);
       return own.length > 0 ? own.every((target) => readable.has(target)) : RECONCILIATION_TARGETS[base].some((target) => readable.has(target));
     };
-    const all = reconcile({ runs: stored, missing, retried, declared: (saved?.source_totals ?? {}) as unknown as DeclaredTotals, currency });
+    const all = reconcile({ runs: stored, missing, retried, declared: totalsWithin((saved?.source_totals ?? {}) as unknown as DeclaredTotals, ids), currency });
     const lines = all.filter((line) => visible(line.key));
     const hidden = [...new Set(all.filter((line) => !visible(line.key)).flatMap((line) => RECONCILIATION_TARGETS[baseOf(line.key)]))]
       .filter((target) => !readable.has(target) && every.some((table) => table.target_key === target));
