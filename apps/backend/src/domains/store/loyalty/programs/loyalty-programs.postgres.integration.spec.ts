@@ -757,7 +757,13 @@ describeDestructiveE2E('Configurar la fidelidad contra Postgres real (QUI-1492)'
   it('el ajuste escribe motivo y persona, una sola vez, y no deja la tarjeta en contra', async () => {
     const { actor, store_id, program } = await activeShop();
     const card = await newCard(program.id, store_id);
-    await adjust(actor, card, 2, 'la-misma-llave');
+    const expected = { cycle_no: 1, stamps: 0 };
+    const approved = { stamps: 2, reason: 'Corrección de prueba', idempotency_key: 'la-misma-llave', expected };
+    await customers.adjust(actor, card, approved, NOW);
+    // Aprobado con otro avance: no escribe. La misma llave ya guardada sí responde.
+    await expect(customers.adjust(actor, card, { ...approved, idempotency_key: 'otra-llave' }, NOW)).rejects.toEqual(
+      code('LOYALTY_ADJUST_NOT_ALLOWED'),
+    );
     const detail = await adjust(actor, card, 2, 'la-misma-llave');
     expect(detail).toMatchObject({ stamps: 2, phone: '••• 0000' });
     expect(detail.ledger).toEqual([

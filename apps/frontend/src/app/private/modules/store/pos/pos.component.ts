@@ -639,6 +639,13 @@ const DOCUMENT_SHORTCUT_KEYS = new Set([
         }
       </div>
 
+      <!-- En celular va encima del pie, con su propio espacio: flotando tapaba «Ver detalle».
+           Si la pantalla es muy baja se desplaza por dentro y «Cobrar» sigue a la vista. -->
+      <app-pos-holder-warning
+        class="block min-h-0 overflow-y-auto"
+        [customerId]="selectedCustomer()?.id ?? null"
+      ></app-pos-holder-warning>
+
       <!-- Mobile Footer (visible on mobile and tablet for sidebar sync) -->
       @if (usesMobileCart()) {
         <app-pos-mobile-footer
@@ -880,8 +887,6 @@ const DOCUMENT_SHORTCUT_KEYS = new Set([
       (closed)="onChargeModalClosed()"
       (paymentSubmitted)="onPaymentSubmitted($event)"
     ></app-order-payment-modal>
-
-    <app-pos-holder-warning [customerId]="selectedCustomer()?.id ?? null"></app-pos-holder-warning>
 
     <app-pos-customer-modal
       [isOpen]="showCustomerModal()"

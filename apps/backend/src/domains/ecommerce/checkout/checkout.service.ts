@@ -1550,6 +1550,29 @@ export class CheckoutService {
   }
 
   /**
+   * QUI-1543: pedido sin forma de pago, para acordarla por WhatsApp. Solo vale
+   * si la tienda recibe por WhatsApp y no tiene ninguna para esa entrega: así
+   * nadie se salta el pago de una tienda que sí lo ofrece.
+   */
+  private async assertPaymentAgreementAllowed(
+    dto: CheckoutDto,
+    isPickup: boolean,
+  ): Promise<void> {
+    if (!dto.pending_payment_agreement) return;
+    const { whatsapp_checkout, whatsapp_number } =
+      await this.getCheckoutSettings();
+    if (
+      dto.channel !== 'whatsapp' ||
+      dto.payment_method_id != null ||
+      !whatsapp_checkout ||
+      whatsapp_number.length === 0 ||
+      (await this.getPaymentMethods(isPickup ? 'pickup' : 'delivery')).length > 0
+    ) {
+      throw new VendixHttpException(ErrorCodes.ECOM_CHECKOUT_002);
+    }
+  }
+
+  /**
    * QUI-1217: the permissions the buyer marked at checkout. A signed-in buyer
    * or a guest whose customer was just created sets both ways; a guest that
    * matched an existing account can only withdraw permissions (a typed phone
@@ -2763,8 +2786,11 @@ export class CheckoutService {
     // aquí — Prisma ignoraría el filtro `id: undefined` y devolvería un
     // método arbitrario, por eso el guard salta todo el bloque en vez de
     // dejar que la query corra igual.
+    // pending_payment_agreement: igual, sin forma de pago elegida.
+    const without_payment =
+      !!dto.pending_shipping_assignment || !!dto.pending_payment_agreement;
     let payment_method: any = null;
-    if (!dto.pending_shipping_assignment) {
+    if (!without_payment) {
       payment_method = await this.prisma.store_payment_methods.findFirst({
         where: {
           id: dto.payment_method_id,
@@ -3071,6 +3097,8 @@ export class CheckoutService {
         'La dirección de envío es requerida',
       );
     }
+
+    await this.assertPaymentAgreementAllowed(dto, delivery_type === 'pickup');
 
     // QUI-850: El pago en efectivo solo está disponible para entrega 'pickup' (recoger en tienda).
     if (
@@ -3607,8 +3635,11 @@ export class CheckoutService {
             // collection) and the order auto-finished unpaid. Scoped to
             // ON_DELIVERY only: online/transfer methods keep their historical
             // shape (their confirmation settles the order).
-            ...(payment_method?.system_payment_method?.processing_mode ===
-            payment_processing_mode_enum.ON_DELIVERY
+            // QUI-1543: también los pedidos sin forma de pago (pago o envío
+            // por acordar), que nadie ha cobrado.
+            ...(without_payment ||
+            payment_method?.system_payment_method?.processing_mode ===
+              payment_processing_mode_enum.ON_DELIVERY
               ? { total_paid: 0, remaining_balance: grand_total }
               : {}),
             shipping_address_id,
@@ -3624,6 +3655,8 @@ export class CheckoutService {
             notes: dto.notes?.trim() || undefined,
             internal_notes: dto.pending_shipping_assignment
               ? 'Pedido por WhatsApp con envío pendiente de asignar. Contactar al comprador para acordar el método y costo de envío.'
+              : dto.pending_payment_agreement
+              ? 'Pedido por WhatsApp sin forma de pago. Contactar al comprador para acordar el pago.'
               : dto.notes?.trim() || undefined,
             placed_at: new Date(),
             order_items: {
@@ -3887,7 +3920,7 @@ export class CheckoutService {
       nothing_to_pay &&
       ['wompi', 'addi'].includes(payment_method?.system_payment_method?.type ?? '');
     let created_payment: { id: number } | null = null;
-    if (!dto.pending_shipping_assignment && !skips_gateway) {
+    if (!without_payment && !skips_gateway) {
       created_payment = await this.prisma.payments.create({
         data: {
           order_id: order.id,
@@ -3998,9 +4031,10 @@ export class CheckoutService {
 
     // pending_shipping_assignment: nunca facturar DIAN automáticamente — el
     // envío ($0 en este punto) todavía no está acordado con el comprador, y
-    // una factura con costo de envío en cero sería incorrecta.
+    // una factura con costo de envío en cero sería incorrecta. Tampoco con el
+    // pago por acordar: la factura declara la forma de pago.
     const invoice_id =
-      dto.pending_shipping_assignment || is_guest
+      without_payment || is_guest
         ? null
         : await this.createInvoiceIfConfigured(order.id);
     const guestArtifacts = is_guest

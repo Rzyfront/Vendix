@@ -97,22 +97,6 @@
             }
           </app-button>
 
-          @if (whatsappEnabled()) {
-            <app-button
-              variant="primary"
-              [fullWidth]="true"
-              customClasses="!bg-[#25D366] hover:!bg-[#1da851] !border-[#25D366]"
-              data-testid="cart-whatsapp"
-              [loading]="whatsappBusy()"
-              [disabled]="whatsappBusy()"
-              (clicked)="finalizeViaWhatsApp()"
-            >
-              <app-whatsapp-logo slot="icon" [size]="18" />
-              Finalizar por WhatsApp
-            </app-button>
-            <app-whatsapp-direct-checkout />
-          }
-
           <app-button
             variant="outline"
             [fullWidth]="true"

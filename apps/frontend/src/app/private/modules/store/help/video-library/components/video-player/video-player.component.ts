@@ -18,7 +18,10 @@ import { VideoSourceType } from '../../models/video.model';
   standalone: true,
   imports: [SpinnerComponent],
   template: `
-    <div class="relative w-full aspect-video bg-neutral-900 rounded-2xl overflow-hidden shadow-xl border border-neutral-800">
+    <div
+      class="relative w-full bg-neutral-900 overflow-hidden"
+      [class]="fill() ? 'vp-fill h-full' : 'aspect-video rounded-2xl shadow-xl border border-neutral-800'"
+    >
       @if (isDirectVideo()) {
         <video
           #html5Player
@@ -58,6 +61,10 @@ import { VideoSourceType } from '../../models/video.model';
   `,
   styles: [
     `
+      .vp-fill {
+        border-radius: var(--player-radius, 1rem);
+      }
+
       /* Suprimir el círculo/botón de carga central nativo del Shadow DOM de Chromium */
       video::-webkit-media-controls-overlay-play-button,
       video::-webkit-media-controls-overlay-enclosure {
@@ -75,6 +82,8 @@ export class VideoPlayerComponent {
   externalId = input<string | null | undefined>(null);
   autoplay = input<boolean>(false);
   seekSeconds = input<number | null>(null);
+  /** Ocupa la caja que le den, con la forma del video, en vez del cuadro 16:9. */
+  fill = input<boolean>(false);
 
   ended = output<void>();
 

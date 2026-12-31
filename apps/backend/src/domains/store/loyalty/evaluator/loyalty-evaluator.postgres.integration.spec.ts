@@ -8,6 +8,7 @@ import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
 import type { LoyaltySource } from '../rules/loyalty-rules.types';
 import { LoyaltySalesService } from '../sales/loyalty-sales.service';
 import { loyaltyTicketText } from '../sales/loyalty-ticket.util';
+import { LoyaltyHealthService } from '../settings/loyalty-health.service';
 import { LoyaltySettingsService } from '../settings/loyalty-settings.service';
 import { LoyaltyEvaluatorService, SWEEP_WINDOWS } from './loyalty-evaluator.service';
 
@@ -636,6 +637,26 @@ describeDestructiveE2E('Sellos que despiertan solos contra Postgres real (QUI-14
         sales.preview(other.store_id, { customer_id: other.customer_id, order_id: sale.id, items: [{ quantity: 1, total: 30_000 }] }),
       ).rejects.toMatchObject({ errorCode: 'ORD_FIND_001' });
     });
+  });
+
+  it('salud: cuenta la venta atrasada y la tarjeta que no cuadra, y nada con la función apagada', async () => {
+    const health = new LoyaltyHealthService(prisma, settings, evaluator);
+    const w = await world();
+    const before = (await health.read())!;
+    const [late, recent] = [await sell(w, 30_000, { at: ago(11 * 60_000) }), await sell(w, 30_000, { at: ago(5 * 60_000) })];
+    const minute = new Date();
+    await prisma.loyalty_accounts.update({ where: { id: w.account_id }, data: { stamps_balance: 5 } });
+    expect(await health.read(minute)).toEqual({
+      late_sales: before.late_sales + 1, unbalanced_cards: before.unbalanced_cards + 1, google: null,
+    });
+    await prisma.loyalty_accounts.update({ where: { id: w.account_id }, data: { stamps_balance: 0 } });
+    await sweep();
+    expect([await stamps(late), await stamps(recent)]).toEqual([1, 1]);
+    expect(await health.read()).toMatchObject({ late_sales: before.late_sales, unbalanced_cards: before.unbalanced_cards });
+    await settings.updatePlatform({ google: true }, null);
+    expect(await health.read()).toMatchObject({ google: { waiting: 0, stuck: 0, limited: 0 } });
+    await settings.updatePlatform({ enabled: false, google: false }, null);
+    expect(await health.read()).toBeNull();
   });
 
   it('apagada en Vendix no mide, no barre, no vence y no responde', async () => {

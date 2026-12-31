@@ -1,4 +1,4 @@
-import { DestroyRef, Injectable, effect, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { environment } from '../../../environments/environment';
@@ -30,6 +30,14 @@ type ConsentState =
   | 'submitting'
   | 'applied'
   | 'unavailable';
+
+const IN_COURSE: readonly ConsentState[] = [
+  'preparing',
+  'reading',
+  'ready',
+  'recording',
+  'submitting',
+];
 
 /** Local to a confirmation control. Dedicated audio never enters NgRx or a chat turn. */
 @Injectable()
@@ -66,6 +74,12 @@ export class VexiVoiceConsentService {
         this.cancel(
           'Se interrumpió la sesión. Solicita otro código o usa Aprobar.',
         );
+    });
+    const in_course = computed(() => IN_COURSE.includes(this.state()));
+    effect((onCleanup) => {
+      if (!in_course()) return;
+      untracked(() => this.safety.holdForConsent());
+      onCleanup(() => this.safety.releaseConsent());
     });
     if (typeof window !== 'undefined') {
       const blur = () =>

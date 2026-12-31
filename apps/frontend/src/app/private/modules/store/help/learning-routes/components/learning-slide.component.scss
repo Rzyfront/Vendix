@@ -92,11 +92,16 @@
 }
 
 .ls-player app-learning-video {
-  width: min(100cqw, calc(100cqh * 16 / 9));
+  width: min(100cqw, calc(100cqh * var(--video-ratio)));
 }
 
 .ls-inline-video {
   width: min(100%, calc(640 * var(--ls-u)));
+}
+
+/* Uno vertical se mide por el alto: a lo ancho no cabría en la diapositiva. */
+.ls-inline-video.ls-inline-tall {
+  width: min(100%, calc(560 * var(--ls-u) * var(--video-ratio)));
 }
 
 .ls-has-media[data-layout='image_right'],
@@ -156,10 +161,10 @@
   }
 
   .ls-has-media:not([data-layout='image_full'], .ls-only-media):has(.ls-player) {
-    grid-template-rows: calc(100cqw * 9 / 16) minmax(0, 1fr);
+    grid-template-rows: min(calc(100cqw / var(--main-ratio)), 60cqh) minmax(0, 1fr);
   }
 
-  .ls-has-media .ls-media {
+  .ls-has-media[data-layout] .ls-media {
     order: 0;
   }
 
@@ -256,6 +261,105 @@
 .ls-button:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
+}
+
+/* El video que se está viendo, solo y sin mover su nodo: así no se recarga ni pierde el segundo. */
+@mixin expanded {
+  background: transparent;
+
+  .ls-media:has(.ls-on) {
+    position: absolute;
+    inset: 0;
+    background: transparent;
+  }
+
+  .ls-media:not(:has(.ls-on)),
+  .ls-blocks > :not(.ls-on) {
+    visibility: hidden;
+  }
+
+  .ls-body {
+    position: static;
+  }
+
+  .ls-inline-video.ls-on {
+    position: absolute;
+    inset: 0;
+    width: min(100cqw, calc(100cqh * var(--video-ratio)));
+    height: min(100cqh, calc(100cqw / var(--video-ratio)));
+    margin: auto;
+  }
+}
+
+/* Celular parado. */
+@media (orientation: portrait) and (max-width: 639px) {
+  .ls-slide {
+    --player-radius: 0;
+  }
+
+  .ls-slide.ls-expanded.ls-tall {
+    @include expanded;
+  }
+
+  /* De borde a borde: se salta el margen del texto. */
+  .ls-inline-video:not(.ls-inline-tall) {
+    width: 100cqw;
+    margin-inline: calc(-40 * var(--ls-u));
+  }
+
+  .ls-inline-video.ls-inline-tall {
+    align-self: center;
+    width: min(100%, calc(70cqh * var(--video-ratio)));
+  }
+
+  /* El video del texto que está de turno va arriba, en el lugar de la imagen, y el texto debajo. */
+  .ls-slide.ls-pinned[data-layout] {
+    --pin-height: min(calc(100cqw / var(--pin-ratio)), 60cqh);
+
+    isolation: isolate;
+    grid-template: var(--pin-height) minmax(0, 1fr) / minmax(0, 1fr);
+
+    .ls-media {
+      visibility: hidden;
+    }
+
+    /* La imagen de fondo sigue detrás del texto. */
+    &[data-layout='image_full'] .ls-media {
+      z-index: -1;
+      visibility: visible;
+    }
+
+    .ls-body {
+      position: static;
+      grid-row: 2;
+    }
+
+    .ls-blocks {
+      margin-block: 0 auto;
+    }
+
+    .ls-inline-video.ls-pin {
+      position: absolute;
+      inset: 0 0 auto;
+      width: calc(var(--pin-height) * var(--pin-ratio));
+      margin: 0 auto;
+    }
+  }
+}
+
+/* Celular acostado. El ancho mínimo descarta un celular parado con el teclado abierto. */
+@media (orientation: landscape) and (max-height: 480px) and (min-width: 560px) {
+  .ls-slide {
+    --player-radius: 0;
+  }
+
+  .ls-slide.ls-expanded {
+    @include expanded;
+  }
+
+  .ls-has-media[data-layout='image_top']:has(.ls-player):not(.ls-only-media) {
+    grid-template: minmax(0, 1fr) / minmax(0, 3fr) minmax(0, 2fr);
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {

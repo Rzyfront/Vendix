@@ -151,6 +151,7 @@ src/domains/ecommerce/workflows-public/workflow-tracking.spec.ts
 src/domains/fiscal-operations/services/declared-entities.util.spec.ts
 src/domains/fiscal-operations/services/fiscal-config-checklist.service.spec.ts
 src/domains/fiscal-operations/services/tax-declaration-excluded.spec.ts
+src/domains/help-center/articles/articles.service.spec.ts
 src/domains/organization/accounts-payable/org-accounts-payable.purchase-notice.spec.ts
 src/domains/organization/api-partner/documents/documents.service.spec.ts
 src/domains/organization/api-partner/documents/dto/documents.dto.spec.ts
@@ -220,7 +221,9 @@ src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
 src/domains/store/addresses/addresses.customer-locations.spec.ts
 src/domains/store/ai-chat/ai-chat.batch-continuation.spec.ts
 src/domains/store/ai-chat/ai-chat.conversation-title.spec.ts
+src/domains/store/ai-chat/ai-chat.silence-turn.spec.ts
 src/domains/store/ai-chat/ai-chat.voice-quota.spec.ts
+src/domains/store/ai-chat/chat-stream-replay.spec.ts
 src/domains/store/ai-chat/chat-turn-journal.spec.ts
 src/domains/store/ai-chat/turn-announcement.util.spec.ts
 src/domains/store/analytics/analytics-metrics.contract.spec.ts
@@ -255,6 +258,7 @@ src/domains/store/coupons/coupons.service.spec.ts
 src/domains/store/customers/customer-bulk-filters.spec.ts
 src/domains/store/customers/customers-bulk-edit.controller.spec.ts
 src/domains/store/customers/customers-bulk-edit.service.spec.ts
+src/domains/store/customers/customers.service.guest-checkout-name.spec.ts
 src/domains/store/customers/customers.service.open-balance.spec.ts
 src/domains/store/customers/dto/bulk-edit-customers.coverage.spec.ts
 src/domains/store/data-collection/ai-draft/template-ai-draft.builder.spec.ts

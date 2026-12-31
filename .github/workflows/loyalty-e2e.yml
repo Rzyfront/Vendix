@@ -1,0 +1,199 @@
+# QUI-1492 · Recorrido en pantalla de la tarjeta de fidelidad: sistema completo
+# (base, API y aplicación) desechable y con datos inventados. Las imágenes de cada
+# criterio, en celular y escritorio, quedan en el artefacto «fidelidad-pantallas».
+# Solo corre cuando cambia la tarjeta de fidelidad o al pedirlo: compila todo y tarda.
+name: Fidelidad en pantalla
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'apps/frontend/e2e/loyalty/**'
+      - '.github/workflows/loyalty-e2e.yml'
+      - 'apps/backend/src/domains/store/loyalty/**'
+      - 'apps/backend/src/domains/ecommerce/loyalty/**'
+      - 'apps/frontend/src/app/private/modules/store/marketing/loyalty/**'
+      - 'apps/frontend/src/app/private/modules/store/loyalty-counter/**'
+      - 'apps/frontend/src/app/private/modules/store/pos/**/*loyalty*'
+      - 'apps/frontend/src/app/private/modules/super-admin/loyalty/**'
+      - 'apps/frontend/src/app/public/ecommerce/pages/loyalty/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: loyalty-e2e-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Cada parte se compila en su propio equipo (juntas agotan la memoria) y se guarda al terminar:
+  # un recorrido que falla no obliga a compilar otra vez.
+  compilar-api:
+    name: Compilar la API
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      key: ${{ steps.dist.outputs.cache-primary-key }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        id: dist
+        with:
+          path: apps/backend/dist
+          key: loyalty-e2e-api-${{ hashFiles('apps/backend/src/**', 'apps/backend/prisma/schema.prisma', 'apps/backend/*.json', 'package-lock.json') }}
+      - uses: actions/setup-node@v4
+        if: steps.dist.outputs.cache-hit != 'true'
+        with:
+          node-version: '24'
+          cache: npm
+      - if: steps.dist.outputs.cache-hit != 'true'
+        run: npm ci
+      - name: Generar Prisma Client
+        if: steps.dist.outputs.cache-hit != 'true'
+        working-directory: apps/backend
+        run: npx prisma generate
+        env:
+          DATABASE_URL: postgresql://x:x@localhost:5432/x
+      - name: Compilar
+        if: steps.dist.outputs.cache-hit != 'true'
+        run: npm run build -w apps/backend
+      - uses: actions/cache/save@v4
+        if: steps.dist.outputs.cache-hit != 'true'
+        with:
+          path: apps/backend/dist
+          key: ${{ steps.dist.outputs.cache-primary-key }}
+  compilar-web:
+    name: Compilar la aplicación
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      key: ${{ steps.dist.outputs.cache-primary-key }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        id: dist
+        with:
+          path: apps/frontend/dist
+          key: loyalty-e2e-web-${{ hashFiles('apps/frontend/src/**', 'apps/frontend/public/**', 'apps/frontend/*.json', 'libs/**', 'apps/backend/src/common/money-kernel/**', 'package-lock.json') }}
+      - uses: actions/setup-node@v4
+        if: steps.dist.outputs.cache-hit != 'true'
+        with:
+          node-version: '24'
+          cache: npm
+      - if: steps.dist.outputs.cache-hit != 'true'
+        run: npm ci
+      - name: Compilar
+        if: steps.dist.outputs.cache-hit != 'true'
+        working-directory: apps/frontend
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: npx ng build --configuration development
+      - uses: actions/cache/save@v4
+        if: steps.dist.outputs.cache-hit != 'true'
+        with:
+          path: apps/frontend/dist
+          key: ${{ steps.dist.outputs.cache-primary-key }}
+  recorrido:
+    needs: [compilar-api, compilar-web]
+    name: Fidelidad en pantalla
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg15
+        env:
+          POSTGRES_USER: vendix
+          POSTGRES_PASSWORD: vendix
+          POSTGRES_DB: vendix_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U vendix -d vendix_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://vendix:vendix@localhost:5432/vendix_test?schema=public
+      PGPASSWORD: vendix
+      E2E_OUT: ${{ github.workspace }}/pantallas
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - run: npm ci
+      - name: Generar Prisma Client
+        working-directory: apps/backend
+        run: npx prisma generate
+      - name: Crear el esquema
+        working-directory: apps/backend
+        run: |
+          set -euo pipefail
+          run() { psql -h localhost -U vendix -d vendix_test -v ON_ERROR_STOP=1 -q "$@"; }
+          run -c 'CREATE EXTENSION IF NOT EXISTS vector'
+          npx prisma migrate diff --from-empty --to-schema prisma/schema.prisma --script > "$RUNNER_TEMP/schema.sql"
+          run -f "$RUNNER_TEMP/schema.sql"
+          # Lo que Prisma no modela: reglas de las tablas e índices parciales.
+          run -f prisma/migrations/20270626090000_loyalty_core/migration.sql
+          run -f prisma/migrations/20270626090600_loyalty_coupon_reward_index/migration.sql
+      - name: Datos inventados
+        working-directory: apps/backend
+        run: npx ts-node -T -P tsconfig.json -r tsconfig-paths/register ../frontend/e2e/loyalty/seed.ts
+      - uses: actions/cache/restore@v4
+        with:
+          path: apps/backend/dist
+          key: ${{ needs.compilar-api.outputs.key }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: apps/frontend/dist
+          key: ${{ needs.compilar-web.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Instalar Playwright (usa el Chrome del equipo)
+        run: |
+          google-chrome --version
+          npm install --no-save --no-package-lock @playwright/test@1.56.1
+      - name: Encender el sistema
+        run: |
+          set -euo pipefail
+          mkdir -p "$E2E_OUT"
+          # Llaves de un solo uso, creadas aquí.
+          secret() { openssl rand -hex 32; }
+          export NODE_ENV=development PORT=3000 BASE_DOMAIN=vendix.com THROTTLE_LIMIT=1000000 \
+            JWT_SECRET="$(secret)" JWT_REFRESH_SECRET="$(secret)" DIAN_ENCRYPTION_KEY="$(secret)" \
+            PAYMENT_ENCRYPTION_KEY="$(secret)" LOYALTY_ENCRYPTION_KEY="$(secret)" \
+            REDIS_HOST=127.0.0.1 REDIS_PORT=6379 AWS_REGION=us-east-1 AWS_ACCESS_KEY_ID=x \
+            AWS_SECRET_ACCESS_KEY=x AWS_S3_BUCKET=x S3_BUCKET_NAME=x AWS_EC2_METADATA_DISABLED=true
+          (cd apps/backend && nohup node dist/src/main > "$RUNNER_TEMP/api.log" 2>&1 &)
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj '/CN=vendix.com' \
+            -keyout "$RUNNER_TEMP/key.pem" -out "$RUNNER_TEMP/cert.pem" 2>/dev/null
+          root="$(dirname "$(find apps/frontend/dist \( -name index.html -o -name index.csr.html \) | awk '{print length, $0}' | sort -n | head -1 | cut -d' ' -f2-)")"
+          nohup node apps/frontend/e2e/loyalty/proxy.cjs "$root" "$RUNNER_TEMP/key.pem" "$RUNNER_TEMP/cert.pem" > "$RUNNER_TEMP/web.log" 2>&1 &
+          for _ in $(seq 1 90); do
+            curl -sf http://127.0.0.1:3000/api/public/domains/resolve/cafe-prueba.vendix.com > /dev/null && exit 0
+            sleep 2
+          done
+          tail -80 "$RUNNER_TEMP/api.log"; exit 1
+      - name: Recorrido
+        run: node node_modules/@playwright/test/cli.js test --config apps/frontend/e2e/loyalty/playwright.config.ts
+      - name: Últimos errores de la API
+        if: failure()
+        run: grep -E "ERROR|WARN" "$RUNNER_TEMP/api.log" | tail -80 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fidelidad-pantallas
+          path: pantallas
+          retention-days: 30
+          if-no-files-found: ignore

@@ -181,6 +181,9 @@ export class PaymentTimeoutCleanupJob {
             // QUI-1533: el pedido de WhatsApp que registró la tienda espera su pago
             // como cualquier venta de caja: no es un checkout abandonado.
             { NOT: STAFF_WHATSAPP_WHERE },
+            // QUI-1543: el pago se acuerda con la tienda por WhatsApp, así que el
+            // pedido nace sin fila de `payments`: tampoco es un checkout abandonado.
+            { NOT: { channel: 'whatsapp', payments: { none: {} } } },
           ],
           // checkout-whatsapp-location-fallback (Paso 1): órdenes con envío
           // por asignar (`pending_shipping_assignment`) se crean SIN fila de

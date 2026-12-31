@@ -2,6 +2,7 @@ import { OrdersService } from './orders.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { EMPTY_SHIPPING_TAX } from '../shipping/utils/shipping-tax.util';
 import { ErrorCodes } from 'src/common/errors';
+import { resolveIsPrepaid } from '../dispatch-routes/utils/route-stop-calc';
 
 /**
  * `assignShipping` — copia del impuesto del envío:
@@ -712,6 +713,7 @@ describe('OrdersService.assignShipping — permiso del precio de envío a mano (
 
   beforeEach(() => {
     prisma = {
+      $transaction: jest.fn((run: any) => run(prisma)),
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       orders: {
         findFirst: jest.fn().mockResolvedValue({
@@ -808,5 +810,79 @@ describe('OrdersService.assignShipping — permiso del precio de envío a mano (
     expect(overrideEvents()[0][1].payload).toMatchObject({
       reason: 'quote_unavailable', calculated_cost: null, charged_cost: 5000,
     });
+  });
+});
+
+/**
+ * QUI-1543 — el domiciliario cobra `remaining_balance`: al asignar el envío, un
+ * pedido por cobrar pasa a deber el total nuevo.
+ */
+describe('OrdersService.assignShipping — saldo por cobrar', () => {
+  const RESCUE = {
+    id: 10, store_id: 1, state: 'pending_payment', channel: 'whatsapp',
+    delivery_type: 'other', shipping_method_id: null, shipping_cost: 0,
+    subtotal_amount: 10000, tax_amount: 1900, discount_amount: 0,
+    grand_total: 11900, total_paid: 0, remaining_balance: 11900,
+  };
+
+  /** La orden como queda guardada tras asignar un envío de $5.000. */
+  async function assign(over: object, paidMeanwhile = 0): Promise<any> {
+    const row: any = { ...RESCUE, ...over };
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+      store_id: 1, organization_id: 1, user_id: 9,
+      permissions: ['store:pos:shipping_price_override'],
+    } as any);
+    const prisma: any = {
+      $transaction: jest.fn((run: any) => {
+        row.total_paid = Number(row.total_paid) + paidMeanwhile;
+        return run(prisma);
+      }),
+      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
+      orders: {
+        findFirst: jest.fn().mockImplementation(async () => ({ ...row })),
+        update: jest.fn(async ({ data }: any) => Object.assign(row, data)),
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          const match = Object.entries(where).every(([key, value]) => row[key] === value);
+          if (match) Object.assign(row, data);
+          return { count: match ? 1 : 0 };
+        }),
+      },
+      shipping_methods: {
+        findFirst: jest.fn().mockResolvedValue({ id: 4, store_id: 1, type: 'own_fleet', is_active: true }),
+      },
+    };
+    const service: any = Object.create(OrdersService.prototype);
+    service.prisma = prisma;
+    service.eventEmitter = { emit: jest.fn() };
+    service.shippingTaxService = { snapshotForRate: jest.fn() };
+    service.logger = { warn: jest.fn() };
+    return service.assignShipping(10, { shipping_method_id: 4, shipping_cost: 5000 });
+  }
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each([
+    ['rescate con envío por asignar', {}],
+    ['rescate anterior, que nació con saldo 0', { remaining_balance: 0 }],
+    ['pago por acordar al que le cambian el envío', {
+      delivery_type: 'home_delivery', shipping_method_id: 3, shipping_cost: 2000,
+      grand_total: 13900, remaining_balance: 13900,
+    }],
+  ])('%s: se cobra el total completo en la ruta', async (_name, over) => {
+    const order = await assign(over);
+    expect(order.grand_total).toBe(16900);
+    expect(order.remaining_balance).toBe(16900);
+    expect(resolveIsPrepaid({ order })).toBe(false);
+  });
+
+  it.each([
+    ['en línea sin confirmar (saldo 0)', { channel: 'ecommerce', delivery_type: 'home_delivery', shipping_method_id: 3, remaining_balance: 0 }, 0],
+    ['venta a crédito', { payment_form: '2', remaining_balance: 12500 }, 12500],
+  ])('%s: el saldo no se toca', async (_name, over, balance) => {
+    expect((await assign(over)).remaining_balance).toBe(balance);
+  });
+
+  it('si un pago entró mientras se asignaba, no pisa su saldo', async () => {
+    expect((await assign({}, 11900)).remaining_balance).toBe(11900);
   });
 });

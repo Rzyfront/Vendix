@@ -22,6 +22,13 @@ export class LoyaltyNoticeSettingsController {
     return this.response.success(await this.notices.read(currentStaff().store_id));
   }
 
+  /** Las plantillas de promociones de la tienda y, si no sirven para los avisos, por qué. */
+  @Get('templates')
+  @Permissions('store:loyalty:manage')
+  async templates() {
+    return this.response.success(await this.notices.templates(currentStaff().store_id));
+  }
+
   @Patch()
   @Permissions('store:loyalty:manage')
   async update(@Body() dto: UpdateLoyaltyNoticeSettingsDto) {

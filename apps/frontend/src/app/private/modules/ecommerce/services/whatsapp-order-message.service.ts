@@ -46,39 +46,51 @@ export interface WhatsappOrderSummary {
 export interface WhatsappOrderMessageOptions {
   /** Nombre del comprador para el saludo; vacío = saludo genérico. */
   customerName?: string;
-  /**
-   * checkout-whatsapp-location-fallback: bloque de envío pendiente (cliente,
-   * teléfono, dirección, notas, subtotal) y «Total (sin envío)».
-   */
-  pendingShipping?: boolean;
-  /**
-   * Por qué el envío quedó por definir (línea «Motivo»). Solo el rescate del
-   * mapa la manda; el pedido directo sin dirección no lleva motivo.
-   */
-  pendingReason?: string;
   contactName?: string;
   contactPhone?: string;
+  /** Dirección suelta, cuando no viene ya en `deliveryLines`. */
   address?: { line1: string; line2?: string; city: string; state: string };
-  notes?: string;
-  /** Flujo normal: entrega/dirección («Domicilio» / «Recoger en tienda»). */
+  /** Entrega, dirección y reservas, una por línea. */
   deliveryLines?: string[];
+  /** Forma de pago y su estado («Transferencia (pendiente)»). */
+  payment?: string;
+  /** Rescate sin tarifa: el envío lo define la tienda y el total va sin él. */
+  pendingShipping?: boolean;
 }
 
 /**
- * Mensaje del pedido para el WhatsApp de la tienda: lo arma desde la orden
- * creada (lo realmente comprado, nunca el carrito local), lo copia al
- * portapapeles y abre `wa.me/<número de la tienda>?text=<pedido>`.
- *
- * Única fuente para el botón directo del carrito/su barra y para el checkout,
- * así el texto no se separa entre flujos. El «Pitch recomendado» de la tienda
- * (`ecommerce.checkout.whatsapp_pitch`) NUNCA va en el mensaje (decisión de
- * Rafael): siempre el saludo del cliente.
+ * Mensaje con el que el cliente llega al WhatsApp de la tienda cuando su
+ * pedido YA está creado (QUI-1543). Se arma desde la orden del servidor (lo
+ * realmente comprado), nunca desde el carrito. El «Pitch recomendado» de la
+ * tienda (`ecommerce.checkout.whatsapp_pitch`) NUNCA va en el mensaje
+ * (decisión de Rafael): siempre el saludo del cliente.
  */
 @Injectable({ providedIn: 'root' })
 export class WhatsappOrderMessageService {
   private readonly tenantFacade = inject(TenantFacade);
   private readonly currency = inject(CurrencyFormatService);
   private readonly toast = inject(ToastService);
+
+  /** La tienda eligió «Enviar al cliente a WhatsApp al terminar» y tiene número. */
+  enabled(): boolean {
+    return (
+      !!this.tenantFacade.getCurrentDomainConfig()?.customConfig?.ecommerce
+        ?.checkout?.whatsapp_checkout && !!this.storePhone()
+    );
+  }
+
+  /** Enlace al chat de la tienda con el pedido escrito; '' sin número. */
+  chatUrl(order: WhatsappOrderSummary, opts: WhatsappOrderMessageOptions = {}): string {
+    const phone = this.storePhone();
+    return phone
+      ? `https://wa.me/${phone}?text=${encodeURIComponent(this.buildText(order, opts))}`
+      : '';
+  }
+
+  /** En la misma pestaña: ningún navegador lo bloquea y «atrás» vuelve al pedido. */
+  open(url: string): void {
+    window.location.assign(url);
+  }
 
   /** Número de la tienda (solo dígitos); vacío si no hay. */
   storePhone(): string {
@@ -119,64 +131,46 @@ export class WhatsappOrderMessageService {
     const shippingCost = Number(order.shipping_cost ?? 0);
     const discountAmount = Number(order.discount_amount ?? 0);
     const pending = !!opts.pendingShipping;
-    // Flujo normal: productos + envío − descuento = Total.
-    const totalsLines = pending
-      ? ''
-      : [
-          shippingCost > 0 ? `*Envío:* ${fmt(shippingCost)}` : '',
-          discountAmount > 0 ? `*Descuento:* -${fmt(discountAmount)}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n');
     const customerName = opts.customerName?.trim() ?? '';
     const header = customerName
-      ? `Hola, soy *${customerName}*! Acabo de comprar en *${storeName}* 🛒`
-      : `Hola! Acabo de comprar en *${storeName}* 🛒`;
-    // Flujo normal: teléfono del comprador (si hay) y entrega. En el fallback
-    // va en `pendingLines`.
-    const deliveryLines = pending
-      ? ''
-      : [
-          opts.contactPhone ? `*Teléfono:* ${opts.contactPhone}` : '',
-          ...(opts.deliveryLines ?? []),
-        ]
-          .filter(Boolean)
-          .join('\n');
-    const pendingLines = pending
-      ? [
-          opts.contactName ? `*Cliente:* ${opts.contactName}` : '',
-          opts.contactPhone ? `*Teléfono:* ${opts.contactPhone}` : '',
-          opts.address
-            ? `*Dirección:* ${[
-                opts.address.line1,
-                opts.address.line2,
-                opts.address.city,
-                opts.address.state,
-              ]
-                .filter(Boolean)
-                .join(', ')}`
-            : '',
-          opts.notes ? `*Notas:* ${opts.notes}` : '',
-          `*Envío:* por definir con la tienda`,
-          `*Subtotal:* ${fmt(grossSubtotal)}`,
-          discountAmount > 0 ? `*Descuento:* -${fmt(discountAmount)}` : '',
-        ]
-          .filter(Boolean)
-          .join('\n')
-      : '';
-    return (
-      `${header}\n\n` +
-      `*Pedido:* ${order.order_number}\n\n` +
-      (itemLines ? `*Productos:*\n${itemLines}\n\n` : '') +
-      (deliveryLines ? `${deliveryLines}\n\n` : '') +
-      (pendingLines ? `${pendingLines}\n\n` : '') +
-      (totalsLines ? `${totalsLines}\n\n` : '') +
-      `${pending ? '*Total (sin envío):*' : '*Total:*'} ${fmt(Number(order.total))}\n\n` +
-      (pending && opts.pendingReason
-        ? `*Motivo:* ${opts.pendingReason}\n\n`
-        : '') +
-      `Quedo atento para coordinar el pago y la entrega!`
-    );
+      ? `Hola, soy *${customerName}*! Ya hice mi pedido en *${storeName}* 🛒`
+      : `Hola! Ya hice mi pedido en *${storeName}* 🛒`;
+    // Productos + envío − descuento = Total.
+    const blocks = [
+      [header],
+      [`*Pedido:* ${order.order_number}`],
+      itemLines ? [`*Productos:*\n${itemLines}`] : [],
+      [
+        opts.contactName ? `*Cliente:* ${opts.contactName}` : '',
+        opts.contactPhone ? `*Teléfono:* ${opts.contactPhone}` : '',
+        ...(opts.deliveryLines ?? []),
+        opts.address
+          ? `*Dirección:* ${[
+              opts.address.line1,
+              opts.address.line2,
+              opts.address.city,
+              opts.address.state,
+            ]
+              .filter(Boolean)
+              .join(', ')}`
+          : '',
+      ],
+      [
+        pending ? '*Envío:* por definir con la tienda' : '',
+        pending ? `*Subtotal:* ${fmt(grossSubtotal)}` : '',
+        !pending && shippingCost > 0 ? `*Envío:* ${fmt(shippingCost)}` : '',
+        discountAmount > 0 ? `*Descuento:* -${fmt(discountAmount)}` : '',
+      ],
+      [
+        opts.payment ? `*Forma de pago:* ${opts.payment}` : '',
+        `${pending ? '*Total (sin envío):*' : '*Total:*'} ${fmt(Number(order.total))}`,
+      ],
+      ['Quedo pendiente de la confirmación. ¡Gracias!'],
+    ];
+    return blocks
+      .map((lines) => lines.filter(Boolean).join('\n'))
+      .filter(Boolean)
+      .join('\n\n');
   }
 
   /**

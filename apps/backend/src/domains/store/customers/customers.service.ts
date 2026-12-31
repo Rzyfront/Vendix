@@ -784,8 +784,8 @@ export class CustomersService {
       const hashedPassword = await this.generateUnreachablePassword();
       const formattedFirstName =
         toTitleCase(guest.first_name ?? '') || 'Cliente';
-      const formattedLastName =
-        toTitleCase(guest.last_name ?? '') || 'Invitado';
+      // QUI-1543: la compra pide un solo nombre; sin apellido queda vacío.
+      const formattedLastName = toTitleCase(guest.last_name ?? '');
 
       const buildUserData = (username: string) =>
         this.buildGuestUserData({

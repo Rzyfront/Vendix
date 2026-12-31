@@ -80,6 +80,8 @@
 **/core/services/vexi-ui-command.service.spec.ts
 **/core/services/vexi-voice-consent.service.spec.ts
 **/core/services/vexi-voice-pipeline.service.spec.ts
+**/core/services/voice-activity-detector.spec.ts
+**/core/services/voice-cue.service.spec.ts
 **/core/services/voice-move-notice.service.spec.ts
 **/core/services/voice-usage.service.spec.ts
 **/core/store/auth/auth.effects.ai-connect.spec.ts
@@ -214,6 +216,7 @@
 **/ecommerce/components/see-all-buttons.solid.spec.ts
 **/ecommerce/components/table-receipt-upload/table-receipt-upload.component.spec.ts
 **/ecommerce/components/whatsapp-direct-checkout/whatsapp-direct-checkout.component.spec.ts
+**/ecommerce/directives/keyboard-dismiss.directive.spec.ts
 **/ecommerce/pages/account/order-detail/order-detail.component.spec.ts
 **/ecommerce/pages/booking/booking.component.spec.ts
 **/ecommerce/pages/cart/cart.whatsapp-direct.spec.ts
@@ -227,6 +230,7 @@
 **/ecommerce/pages/checkout/checkout.guest-inline.spec.ts
 **/ecommerce/pages/checkout/checkout.loyalty-reward.spec.ts
 **/ecommerce/pages/guest-order-summary/guest-order-summary.component.spec.ts
+**/ecommerce/pages/guest-order-summary/guest-order-summary.finish.spec.ts
 **/ecommerce/pages/home/home.component.spec.ts
 **/ecommerce/pages/hotel-booking/hotel-reservation-status.component.spec.ts
 **/ecommerce/pages/menus/menus-page.component.spec.ts
@@ -888,6 +892,7 @@
 **/store/ecommerce/slider-profile-logo-save.spec.ts
 **/store/exogenous/exogenous.component.spec.ts
 **/store/help/learning-routes/components/learning-video.component.spec.ts
+**/store/help/learning-routes/pages/learning-viewer.layout.spec.ts
 **/store/help/learning-routes/pages/learning-viewer.page.spec.ts
 **/store/help/learning-routes/state/learning-player.store.spec.ts
 **/store/help/learning-routes/state/player-route.spec.ts
@@ -982,12 +987,15 @@
 **/store/vex/components/vex-log-sidebar/vex-log-sidebar.component.spec.ts
 **/store/vex/components/vex-markdown/vex-code-highlight.util.spec.ts
 **/store/vex/components/vex-payment-check-card/vex-payment-check-card.component.spec.ts
+**/store/vex/components/vex-presence/vex-presence.component.spec.ts
 **/store/vex/components/vex-usage-bar/vex-usage-bar.component.spec.ts
 **/store/vex/components/vex-user-menu/vex-user-menu.component.spec.ts
 **/store/vex/state/vex-chat.store.spec.ts
 **/store/vex/state/vex-context-meter.util.spec.ts
 **/store/vex/state/vex-conversation-groups.util.spec.ts
 **/store/vex/state/vex-conversation-purge.util.spec.ts
+**/store/vex/state/vex-live.store.spec.ts
+**/store/vex/state/vex-live.util.spec.ts
 **/store/vex/state/vex-presence.state.spec.ts
 **/store/vex/state/vex-reminders.util.spec.ts
 **/store/vex/state/vex-suggestions.util.spec.ts

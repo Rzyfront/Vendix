@@ -3464,8 +3464,8 @@ export class OrderDetailsPageComponent {
     // habilitado/deshabilitado, esto solo avisa).
     if (this.blockedByMissingShipping()) {
       // checkout-whatsapp-location-fallback: una orden 'other' sin metodo de
-      // envio casi siempre viene del fallback de WhatsApp (el comprador no
-      // pudo ubicarse en el mapa) en vez de un gate generico de envio.
+      // envio casi siempre viene del fallback de WhatsApp (sin ubicacion en
+      // el mapa o sin cobertura) en vez de un gate generico de envio.
       const pendingFromWhatsappFallback =
         order.delivery_type === 'other' && !order.shipping_method_id;
       alerts.push({
@@ -3474,7 +3474,7 @@ export class OrderDetailsPageComponent {
         color: 'warning',
         icon: 'alert-triangle',
         label: pendingFromWhatsappFallback
-          ? 'Envío por asignar — el cliente no pudo ubicarse en el mapa. Asigna método y tarifa antes de cobrar o despachar.'
+          ? 'Envío por asignar — el cliente pidió sin tarifa de envío. Asigna método y tarifa antes de cobrar o despachar.'
           : 'Asigna un método de envío para continuar con el flujo.',
       } as OrderActionConfig);
     }

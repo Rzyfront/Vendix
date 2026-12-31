@@ -118,7 +118,8 @@ export interface CheckoutRequest {
   /**
    * Requerido en el checkout normal. Se omite por completo (undefined) en el
    * fallback WhatsApp (`pending_shipping_assignment:true`): la orden nace sin
-   * pago porque el total real todavía no incluye el envío.
+   * pago porque el total real todavía no incluye el envío. También con
+   * `pending_payment_agreement`.
    */
   payment_method_id?: number;
   notes?: string;
@@ -188,6 +189,11 @@ export interface CheckoutRequest {
    * `PATCH /store/orders/:id/shipping`.
    */
   pending_shipping_assignment?: boolean;
+  /**
+   * La tienda no tiene forma de pago para esta entrega: el pedido lleva su
+   * envío real y el pago se acuerda por WhatsApp. Exige `channel: 'whatsapp'`.
+   */
+  pending_payment_agreement?: boolean;
 }
 
 export interface CheckoutResponse {

@@ -201,6 +201,63 @@ describe('AIEngineService: images and voice in the AI balance (QUI-1477)', () =>
     });
   });
 
+  describe('audio generated ahead of the voice (QUI-1541)', () => {
+    it('charges when it sounds, and nothing when it never does', async () => {
+      for (const sounded of [true, false]) {
+        const { service, pool } = build('vexi_voice_tts', 'realtime_voice', {
+          generateSpeech: jest
+            .fn()
+            .mockResolvedValue({ success: true, audioBase64: 'QUJD', contentType: 'audio/mpeg' }),
+        });
+        let sound!: (heard: boolean) => void;
+        const heard = new Promise<boolean>((resolve) => (sound = resolve));
+        // The audio is handed over at once: only the charge waits.
+        await inStore(() =>
+          service.runSpeech('x', { text: 'hola' }, undefined, { deliver: () => true, heard }),
+        );
+        expect(pool.consumeUse).not.toHaveBeenCalled();
+        sound(sounded);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(pool.consumeUse).toHaveBeenCalledTimes(sounded ? 1 : 0);
+      }
+    });
+  });
+
+  describe('balance check with voice that has not sounded (QUI-1541)', () => {
+    it('counts it until it sounds or is silenced', async () => {
+      const { service, pool } = build('vexi_voice_tts', 'realtime_voice', {
+        generateSpeech: jest
+          .fn()
+          .mockResolvedValue({ success: true, audioBase64: 'QUJD', contentType: 'audio/mpeg' }),
+      });
+      const sounds: Array<(heard: boolean) => void> = [];
+      const speak = () =>
+        inStore(() =>
+          service.runSpeech('x', { text: 'hola' }, undefined, {
+            heard: new Promise<boolean>((resolve) => sounds.push(resolve)),
+          }),
+        );
+      const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+      await speak();
+      expect(pool.assertAvailable).toHaveBeenLastCalledWith(STORE);
+      await speak();
+      const [, options] = pool.assertAvailable.mock.lastCall;
+      expect(options.unheardSeconds).toBeGreaterThan(0);
+      await speak();
+      expect(pool.assertAvailable.mock.lastCall[1].unheardSeconds).toBeCloseTo(
+        options.unheardSeconds * 2,
+      );
+
+      sounds[0](true);
+      sounds[1](false);
+      sounds[2](false);
+      await settled();
+      await speak();
+      expect(pool.assertAvailable).toHaveBeenLastCalledWith(STORE);
+    });
+  });
+
   describe('dictation', () => {
     const options = { inputAudio: { data: 'QUJD', format: 'webm' } };
     const dictate = (response: object) =>

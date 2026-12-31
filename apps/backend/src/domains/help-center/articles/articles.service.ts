@@ -246,7 +246,9 @@ export class ArticlesService {
       },
     });
 
-    if (!article) {
+    // Ruta pública: un borrador responde igual que uno que no existe. El súper
+    // administrador lo lee por su propio servicio.
+    if (article?.status !== 'PUBLISHED') {
       throw new NotFoundException('Article not found');
     }
 

@@ -639,6 +639,27 @@ describe('AiPoolService', () => {
       expect(charge().map((c) => c[9])).toEqual([100_000, 320_000]);
     });
 
+    it('QUI-1541: voice that has not sounded yet already counts as spent', async () => {
+      openWindow(9_900_000);
+      const pool = service();
+      await expect(pool.check(STORE, now)).resolves.toMatchObject({ allowed: true });
+      // 15 s = 80,000 tokens fit; 30 s = 160,000 do not.
+      await expect(pool.check(STORE, now, { unheardSeconds: 15 })).resolves.toMatchObject({
+        allowed: true,
+      });
+      await expect(pool.check(STORE, now, { unheardSeconds: 30 })).resolves.toMatchObject({
+        allowed: false,
+        blockedBy: { key: 'window' },
+      });
+      // Only the 60,000 the plan cannot pay come out of the top-up.
+      await expect(
+        service(undefined, 60_001).check(STORE, now, { unheardSeconds: 30 }),
+      ).resolves.toMatchObject({ allowed: true, source: 'topup' });
+      await expect(
+        service(undefined, 60_000).check(STORE, now, { unheardSeconds: 30 }),
+      ).resolves.toMatchObject({ allowed: false });
+    });
+
     it('a plan without AI creates no image', async () => {
       resolver.resolveSubscription.mockResolvedValue({
         found: true,

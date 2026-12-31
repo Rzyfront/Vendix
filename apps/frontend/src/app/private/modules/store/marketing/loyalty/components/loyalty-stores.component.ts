@@ -58,6 +58,7 @@ interface Choice {
   selector: 'app-loyalty-stores',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'block' },
   imports: [
     AlertBannerComponent,
     ButtonComponent,

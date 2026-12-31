@@ -34,7 +34,7 @@ describe('VexiVoiceConsentService (QUI-1298 M1)', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: AuthFacade, useValue: { user: signal({ id: 33 }) } },
-        { provide: VexiVoiceSafetyService, useValue: { epoch: signal(0) } },
+        { provide: VexiVoiceSafetyService, useValue: { epoch: signal(0), holdForConsent: () => undefined, releaseConsent: () => undefined } },
         {
           provide: VexiVoicePipelineService,
           useValue: {

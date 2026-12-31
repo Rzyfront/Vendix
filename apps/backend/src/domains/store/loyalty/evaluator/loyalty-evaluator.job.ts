@@ -13,8 +13,10 @@ export class LoyaltyEvaluatorJob {
   constructor(private readonly evaluator: LoyaltyEvaluatorService) {}
 
   @Cron('*/5 * * * *')
-  recent(): Promise<void> {
-    return this.once('barrido', () => this.evaluator.sweep(SWEEP_WINDOWS.recent));
+  async recent(): Promise<void> {
+    // Antes del barrido: lo que él mismo recoge no es un atraso.
+    await this.once('ventas atrasadas', () => this.evaluator.watchLate());
+    await this.once('barrido', () => this.evaluator.sweep(SWEEP_WINDOWS.recent));
   }
 
   @Cron('30 1 * * *', TIME_ZONE)
