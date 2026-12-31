@@ -708,12 +708,15 @@ describe('OrdersBulkService', () => {
         order(2, [line()], { delivery_type: 'other', shipping_method_id: 3 }),
         order(3, [line()], { shipping_address_snapshot: { phone: '300' } }),
         order(4, [line({ product_id: null })]),
+        // Con otro producto, el ítem libre no frena la orden.
+        order(5, [line(), line({ product_id: null })]),
       ]);
       expect(items.map((item) => item.code)).toEqual([
         'ORD_SHIP_REQUIRED_001',
         undefined,
         'DISPATCH_NOTE_NO_SHIPPING_ADDRESS',
         'ORD_BULK_CUSTOM_LINE',
+        undefined,
       ]);
     });
 

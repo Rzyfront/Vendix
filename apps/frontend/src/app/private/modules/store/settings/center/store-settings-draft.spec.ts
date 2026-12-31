@@ -63,6 +63,16 @@ describe('StoreSettingsDraft', () => {
     expect(draft.dirty()).toBeFalse();
   });
 
+  it('de Despachos envía solo lo que cambió: no pisa lo que otra persona acaba de guardar', async () => {
+    const draft = await open();
+    draft.update('dispatch', { enable_dispatch_to_pool: false });
+    stored = { ...stored, dispatch: { ...stored.dispatch, enable_dispatch_with_remision: false } } as never;
+    await draft.save();
+    expect(api.saveSettingsNow.calls.mostRecent().args[0]).toEqual({
+      dispatch: { enable_dispatch_to_pool: false },
+    } as never);
+  });
+
   it('un bloque que el servidor reemplaza va completo y con lo último guardado en el módulo', async () => {
     const draft = await open();
     draft.update('membership', { ambient_access_enabled: true });

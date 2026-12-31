@@ -381,7 +381,10 @@ export class GenerateDispatchWizardComponent {
     for (const line of notes.flatMap((note) => note.dispatch_note_items ?? [])) {
       const id = line.sales_order_item_id;
       if (id == null) continue;
-      sent.set(id, (sent.get(id) ?? 0) + Number(line.dispatched_quantity));
+      sent.set(
+        id,
+        (sent.get(id) ?? 0) + Number(line.dispatched_quantity) - (line.returned_quantity ?? 0),
+      );
     }
     return sent;
   }
@@ -414,7 +417,11 @@ export class GenerateDispatchWizardComponent {
   private buildItemRows(sent: ReadonlyMap<number, number>): DispatchItemRow[] {
     return (this.order()?.order_items ?? [])
       // Una línea cancelada conserva su cantidad: se excluye por `cancelled_at`.
-      .filter((it: OrderItem) => !it.cancelled_at && Number(it.quantity) > 0)
+      // Un ítem libre no tiene producto y no cabe en una remisión.
+      .filter(
+        (it: OrderItem) =>
+          !it.cancelled_at && it.product_id !== null && Number(it.quantity) > 0,
+      )
       .map((it: OrderItem) => {
         const ratio = dispatchPriceRatio(it);
         return {

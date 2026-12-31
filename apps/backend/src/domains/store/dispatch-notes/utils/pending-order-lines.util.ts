@@ -3,12 +3,14 @@ import { activeStopWhere } from '../../dispatch-routes/utils/active-stop';
 import { looksLikeAnnexedReplacement } from './return-replacement.util';
 
 /**
- * Regla única de «línea despachable pendiente»: no cancelada y con unidades sin
- * remisión. La usan la creación (`createFromOrder` sin líneas explícitas) y las
+ * Regla única de «línea despachable pendiente»: con producto, no cancelada y con
+ * unidades sin remisión. La usan la creación (`createFromOrder` sin líneas explícitas) y las
  * vistas previas que la anticipan, así que lo previsto es lo que se crea.
  */
 export interface DispatchableOrderLine {
   id: number;
+  /** `null` = ítem libre: no cabe en una remisión. Quien use la regla debe leerlo. */
+  product_id: number | null;
   quantity: unknown;
   /** Lo reembolsado ya no se le debe al cliente. Quien use la regla debe leerlo. */
   refunded_qty: unknown;
@@ -21,12 +23,22 @@ export const keptUnits = (
   line: Pick<DispatchableOrderLine, 'quantity' | 'refunded_qty'>,
 ): number => Number(line.quantity ?? 0) - Number(line.refunded_qty ?? 0);
 
-/** Unidades de cada línea de la orden que ya llevan sus remisiones vigentes. */
+/** Lo que una línea de remisión sigue llevando: sin lo que ya volvió. */
+const carriedUnits = (item: {
+  dispatched_quantity: unknown;
+  returned_quantity?: number;
+}): number => Number(item.dispatched_quantity ?? 0) - (item.returned_quantity ?? 0);
+
+/**
+ * Unidades de cada línea de la orden que ya llevan sus remisiones vigentes. Para saber
+ * lo pendiente, las remisiones pasan antes por `withReturnedUnits`.
+ */
 export function dispatchedUnitsByLine(
   notes: ReadonlyArray<{
     dispatch_note_items?: ReadonlyArray<{
       sales_order_item_id: number | null;
       dispatched_quantity: unknown;
+      returned_quantity?: number;
     }> | null;
   }>,
 ): Map<number, number> {
@@ -36,8 +48,7 @@ export function dispatchedUnitsByLine(
       if (item.sales_order_item_id == null) continue;
       units.set(
         item.sales_order_item_id,
-        (units.get(item.sales_order_item_id) ?? 0) +
-          Number(item.dispatched_quantity ?? 0),
+        (units.get(item.sales_order_item_id) ?? 0) + carriedUnits(item),
       );
     }
   }
@@ -49,7 +60,7 @@ export function pendingOrderLines<T extends DispatchableOrderLine>(
   dispatched: ReadonlyMap<number, number>,
 ): Array<T & { pending: number }> {
   return lines
-    .filter((line) => !line.cancelled_at)
+    .filter((line) => !line.cancelled_at && line.product_id !== null)
     .map((line) => ({
       ...line,
       pending: keptUnits(line) - (dispatched.get(line.id) ?? 0),
@@ -234,6 +245,8 @@ export interface OrderNoteLoad {
     product_id: number;
     product_variant_id: number | null;
     dispatched_quantity: unknown;
+    /** Lo que ya volvió (`withReturnedUnits`). */
+    returned_quantity?: number;
     product?: { name: string } | null;
   }>;
   /** Solo las de `openRouteStopWhere`: vacío = remisión suelta. */
@@ -338,7 +351,7 @@ function carriedProducts(
       .map((item) => ({
         note,
         item,
-        quantity: toUnits(item.dispatched_quantity),
+        quantity: carriedUnits(item),
         line:
           item.sales_order_item_id == null
             ? undefined
@@ -468,4 +481,13 @@ export function compareNotesWithOrder<T extends ComparableOrderLine>(
       ? `${withMore(routedFacts)}. Ya va en ruta: revísala antes de que se entregue`
       : null,
   };
+}
+
+/** La orden solo lleva ítems libres (sin contar lo cancelado): no hay qué remitir. */
+export const FREE_ITEMS_ONLY_MESSAGE = 'Solo tiene ítems libres, que no van en una remisión';
+export function hasOnlyFreeItems(
+  lines: ReadonlyArray<{ product_id: number | null; cancelled_at?: Date | string | null }>,
+): boolean {
+  const live = lines.filter((line) => !line.cancelled_at);
+  return live.length > 0 && live.every((line) => line.product_id === null);
 }

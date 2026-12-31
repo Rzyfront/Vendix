@@ -34,6 +34,7 @@ describe('CarrierDeliveryService — por cobrar con datáfono', () => {
       {} as any,
       { emit: jest.fn() } as unknown as EventEmitter2,
       {} as any,
+      {} as any,
     );
     jest
       .spyOn(RequestContextService, 'getContext')

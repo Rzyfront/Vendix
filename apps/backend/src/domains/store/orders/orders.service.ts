@@ -2755,13 +2755,7 @@ export class OrdersService {
         // Y lo que una ruta condonó por no entregado (`balance_adjusted`).
         order_events: {
           ...ORDER_LINK_EVENTS,
-          where: {
-            OR: [
-              { event_type: { in: [ORDER_LINK_EVENTS.where.event_type, 'balance_adjusted'] } },
-              // Borrador cobrado fuera de la venta del POS, que siempre lo pasa a `created`.
-              { event_type: 'state_changed', from_state: 'draft', to_state: { not: 'created' } },
-            ],
-          },
+          where: { event_type: { in: [ORDER_LINK_EVENTS.where.event_type, 'balance_adjusted'] } },
           select: { ...ORDER_LINK_EVENTS.select, event_type: true, amount: true },
         },
         // S23 — scheduled order: "Enviar a cocina" is offered on this page.
@@ -3020,10 +3014,6 @@ export class OrdersService {
     const written_off_amount = (order.order_events ?? [])
       .filter((event) => event.event_type === 'balance_adjusted')
       .reduce((sum, event) => sum + Number(event.amount ?? 0), 0);
-    // La venta del POS nunca lo cerró: su tiquete de despacho no ha salido.
-    const charged_from_draft = (order.order_events ?? []).some(
-      (event) => event.event_type === 'state_changed',
-    );
     // QUI-1440 — con saldo por pagar, lo entregado se cancela; si no, se reembolsa.
     const orderChargedInFull =
       orderHasSettledPayment &&
@@ -3082,7 +3072,6 @@ export class OrdersService {
       ...links,
       ...(uncredited_invoices ? { uncredited_invoices } : {}),
       ...(seller_inactive ? { seller_inactive } : {}),
-      ...(charged_from_draft ? { charged_from_draft } : {}),
       order_events: undefined,
       order_items: orderItemsWithActions,
       cancellation_policy: getOrderCancellationPolicy({ ...order, ...emptiedFacts }),

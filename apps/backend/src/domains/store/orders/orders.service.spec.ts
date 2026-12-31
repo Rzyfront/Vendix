@@ -1622,21 +1622,6 @@ describe('OrdersService', () => {
       expect(result.forced_transition).toMatchObject({ user_id: 999, user_name: null });
     });
 
-    it('dice si era un borrador cobrado fuera de la venta del POS, sin exponer los eventos', async () => {
-      const row = { id: 14, state: 'processing', order_items: [], payments: [] };
-      mockPrismaService.orders.findFirst.mockClear();
-      mockPrismaService.orders.findFirst.mockResolvedValueOnce({
-        ...row, order_events: [{ event_type: 'state_changed', payload: null, amount: null }],
-      });
-      expect(await service.findOne(14)).toMatchObject({ charged_from_draft: true, order_events: undefined });
-      expect(mockPrismaService.orders.findFirst.mock.calls[0][0].include.order_events.where.OR).toContainEqual({
-        event_type: 'state_changed', from_state: 'draft', to_state: { not: 'created' },
-      });
-
-      mockPrismaService.orders.findFirst.mockResolvedValueOnce({ ...row, order_events: [] });
-      expect(await service.findOne(14)).not.toHaveProperty('charged_from_draft');
-    });
-
     it('QUI-578: sin organización en el contexto no consulta usuarios', async () => {
       const ctxSpy = jest
         .spyOn(RequestContextService, 'getContext')

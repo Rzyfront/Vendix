@@ -84,6 +84,7 @@ describe('DispatchNotesService — createFromOrder prorratea el impuesto de lín
     }));
     txMock = {
       $queryRaw: jest.fn().mockResolvedValue([{ state: 'processing' }]),
+      refund_items: { findMany: jest.fn().mockResolvedValue([]) },
       dispatch_notes: {
         create: txCreate,
         findFirst: jest.fn().mockResolvedValue(null),

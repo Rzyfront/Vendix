@@ -35,12 +35,20 @@ interface PreviewCard {
   buttons: PreviewButton[];
 }
 
-/** WhatsApp-like bubble that renders a template design with its examples. */
+/**
+ * WhatsApp-like bubble that renders a template design with its examples.
+ * With `thumbnail` it is the same drawing at half size, cropped to the box the
+ * parent gives it; `inert` leaves it out of the keyboard and the screen reader.
+ */
 @Component({
   selector: 'app-wa-template-preview',
   standalone: true,
   imports: [IconComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    '[class.thumbnail]': 'thumbnail()',
+    '[attr.inert]': "thumbnail() ? '' : null",
+  },
   styles: [
     `
       .chat {
@@ -49,6 +57,20 @@ interface PreviewCard {
       .bubble {
         background: var(--color-surface, #fff);
         border: 1px solid var(--color-border, #e5e7eb);
+      }
+      :host(.thumbnail) {
+        display: block;
+        overflow: hidden;
+      }
+      :host(.thumbnail) .chat {
+        width: 200%;
+        max-width: none;
+        min-height: 200%;
+        transform: scale(0.5);
+        transform-origin: top left;
+      }
+      :host(.thumbnail) .cards {
+        overflow: hidden;
       }
     `,
   ],
@@ -59,6 +81,7 @@ interface PreviewCard {
           @if (media.format === 'IMAGE' && media.url) {
             <img
               class="mb-2 max-h-48 w-full rounded-lg object-cover"
+              [attr.loading]="thumbnail() ? 'lazy' : null"
               [src]="media.url"
               [alt]="media.filename || 'Imagen del encabezado'"
               data-testid="wa-preview-image"
@@ -98,11 +121,11 @@ interface PreviewCard {
         <p class="mt-0.5 text-right text-[11px] text-[var(--color-text-muted)]" data-testid="wa-preview-time">{{ time }}</p>
       </div>
       @if (cards().length) {
-        <div class="mt-2 flex max-w-full gap-2 overflow-x-auto pb-1" data-testid="wa-preview-cards">
+        <div class="cards mt-2 flex max-w-full gap-2 overflow-x-auto pb-1" data-testid="wa-preview-cards">
           @for (card of cards(); track $index) {
             <div class="bubble flex w-48 shrink-0 flex-col overflow-hidden rounded-2xl shadow-sm">
               @if (card.format === 'IMAGE' && card.url) {
-                <img class="h-28 w-full object-cover" [src]="card.url" alt="Imagen de la tarjeta" />
+                <img class="h-28 w-full object-cover" [attr.loading]="thumbnail() ? 'lazy' : null" [src]="card.url" alt="Imagen de la tarjeta" />
               } @else {
                 <div class="flex h-28 items-center justify-center bg-[var(--color-surface-muted)] text-[var(--color-text-secondary)]">
                   <app-icon [name]="card.format === 'VIDEO' ? 'video' : 'image'" [size]="24"></app-icon>
@@ -138,6 +161,8 @@ export class WhatsappTemplatePreviewComponent {
   readonly design = input.required<WaTemplateDesign>();
   /** Tokens of the variables: a bound one shows the token's sample, the rest the example. */
   readonly bindings = input<WaTemplateBindings | string[] | null>(null);
+  /** Miniature to recognize the template in a list. */
+  readonly thumbnail = input(false);
 
   private readonly resolved = computed(() => normalizeWaTemplateBindings(this.bindings()));
 

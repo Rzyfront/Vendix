@@ -60,8 +60,7 @@ export interface AfterChargeOptions {
   invoice?: boolean;
   /**
    * El cobro entró como venta del POS (`/payments/pos`), que factura al cobrar aunque
-   * la orden lleve domicilio: el ticket espera la factura. Nadie abrió su confirmación,
-   * así que el tiquete de despacho también sale desde aquí.
+   * la orden lleve domicilio: el ticket espera la factura.
    */
   invoicesNow?: boolean;
   /** La petición falló y no se sabe si alcanzó a cobrar: se imprime solo si la orden quedó pagada. */
@@ -83,6 +82,8 @@ export interface AfterChargeOptions {
    * «Al vender» todavía no ha salido.
    */
   shippedNow?: boolean;
+  /** Quedó contra entrega: la venta está confirmada, aunque falte cobrarla. */
+  cashOnDelivery?: boolean;
 }
 
 /** Lo que cobró un intento cuya respuesta se perdió. Sin órdenes, se vuelve a buscar. */
@@ -213,7 +214,7 @@ export class SaleTicketAutoPrintService {
     orderId: number | string | null | undefined,
     options: AfterChargeOptions = {},
   ): Promise<void> {
-    const { paymentId, route, awaitPayment = !!route } = options;
+    const { dispatch = true, paymentId, route, awaitPayment = !!route, cashOnDelivery = false } = options;
     const id = Number(orderId);
     if (!Number.isInteger(id) || id <= 0) return;
 
@@ -247,6 +248,10 @@ export class SaleTicketAutoPrintService {
     }
     if (options.deskDeposit && !paidByDeskDeposit(order)) return;
     if (!isOrderPaidInFull(order)) {
+      // Como en el POS: vendido contra entrega, «Al vender» saca solo el tiquete.
+      if (cashOnDelivery && dispatch && this.dispatchTicketPrint.saleDecision(order) === true) {
+        await this.printDispatchTicket(id, order);
+      }
       if (paidButOpen(order) && (await this.documentPrint.readAutoPrint('pos_sale_ticket').catch(() => true))) {
         this.offerExplicit(id, STILL_OPEN_MESSAGE);
       }
@@ -300,7 +305,7 @@ export class SaleTicketAutoPrintService {
       console.error('[Ticket al cobrar] No se pudo imprimir:', error);
       this.offerReprint(id, error);
     }
-    return dispatch && (await this.printDispatchTicket(id, order, invoicesNow, shippedNow));
+    return dispatch && (await this.printDispatchTicket(id, order, shippedNow));
   }
 
   /** Este equipo ya atendió un cobro de la orden. */
@@ -587,22 +592,15 @@ export class SaleTicketAutoPrintService {
    * lo imprime al quedar pagada la venta. En las demás tiendas ya salió al guardar.
    * Responde si le tocaba salir desde aquí.
    */
-  private async printDispatchTicket(
-    id: number,
-    order: Order,
-    leftPos = false,
-    shippedNow = false,
-  ): Promise<boolean> {
+  private async printDispatchTicket(id: number, order: Order, shippedNow = false): Promise<boolean> {
     if (order.delivery_type !== 'home_delivery') return false;
     if (NO_DISPATCH_STATES.has(order.state) && !(shippedNow && SHIPPED_STATES.includes(order.state))) return false;
-    // Con «Al vender», el envío guardado con saldo ya sacó su tiquete en el POS.
+    // Con «Al vender», el envío vendido con saldo ya sacó su tiquete en el POS.
     if (this.dispatchTicketPrint.saleTicketPrinted(id)) return false;
     // Si la tienda eligió cuándo sale en los envíos, manda esa elección y no el formato.
+    // Si ya salió en otro equipo, el servidor no lo repite.
     const decision = this.dispatchTicketPrint.saleDecision(order);
     if (decision === false) return false;
-    // Con «Al vender», la venta del POS ya lo sacó, quizás en otro equipo. No lo han
-    // sacado un pedido web o de WhatsApp, un borrador ni una venta que nadie confirmó.
-    if (decision && order.channel === 'pos' && !order.charged_from_draft && !leftPos) return false;
     const data = dispatchData(order);
     try {
       if (decision === null) {
@@ -621,7 +619,7 @@ export class SaleTicketAutoPrintService {
       this.offer(
         'Tiquete de despacho',
         printFailureMessage(error, 'No se pudo imprimir el tiquete de despacho.'),
-        () => this.dispatchTicketPrint.printDispatchTicket(data, 'explicit'),
+        () => this.dispatchTicketPrint.reprintSaleTicket(data),
       );
     }
     return true;

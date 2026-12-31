@@ -212,6 +212,20 @@ describe('DispatchCouriersService — domiciliarios rápidos (S7, S8)', () => {
     await expect(similar()).resolves.toEqual({ id: 1, name: 'Juan' });
   });
 
+  it('el corto que casi no se usa sugiere el largo, si es el único que empieza así', async () => {
+    const row = { store_id: 1, last_used_at: null };
+    db.rows = [
+      { ...row, id: 1, name: 'Juan', normalized_name: 'juan', uses_count: 2 },
+      { ...row, id: 2, name: 'Juan Pérez', normalized_name: 'juan perez', uses_count: 86 },
+      { ...row, id: 3, name: 'Juana', normalized_name: 'juana', uses_count: 90 },
+    ];
+    const similar = async () =>
+      (await service.findAll()).find((c) => c.id === 1)?.similar_to ?? null;
+    await expect(similar()).resolves.toEqual({ id: 2, name: 'Juan Pérez' });
+    db.rows.push({ ...row, id: 4, name: 'Juan Gómez', normalized_name: 'juan gomez', uses_count: 5 });
+    await expect(similar()).resolves.toBeNull();
+  });
+
   it('unir suma los despachos y conserva el último uso; borrar quita el nombre; las remisiones no cambian', async () => {
     const old = new Date('2026-01-01');
     const recent = new Date('2026-12-30');

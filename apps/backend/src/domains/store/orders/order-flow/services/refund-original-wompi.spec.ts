@@ -162,6 +162,10 @@ function build(sold?: ReturnType<typeof sale>) {
     inventory_transactions: {
       findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), count: jest.fn(async () => 0),
     },
+    dispatch_notes: {
+      findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null),
+      update: jest.fn(async () => ({})), updateMany: jest.fn(async () => ({ count: 0 })),
+    },
     stores: { findUnique: jest.fn(async () => ({ default_location_id: 5, organization_id: 1 })) },
     inventory_locations: { findFirst: jest.fn(async () => ({ id: 5 })) },
     withholding_calculations: { findMany: jest.fn(async () => []) },

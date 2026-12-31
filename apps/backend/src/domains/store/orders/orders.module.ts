@@ -17,6 +17,8 @@ import { SettingsModule } from '../settings/settings.module';
 import { ShippingModule } from '../shipping/shipping.module';
 import { DispatchNotesModule } from '../dispatch-notes/dispatch-notes.module';
 import { DispatchRoutesModule } from '../dispatch-routes/dispatch-routes.module';
+import { VendixPrintModule } from '../vendix-print/vendix-print.module';
+import { DispatchTicketQueueService } from '../vendix-print/services/dispatch-ticket-queue.service';
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
 import { StockValidatorService } from '../inventory/shared/services/stock-validator.service';
 import { SellableStockAllocator } from '../inventory/shared/services/sellable-stock-allocator.service';
@@ -77,6 +79,8 @@ import { ServiceAllocationModule } from '../reservations/service-allocation.modu
     ShippingModule,
     DispatchNotesModule,
     DispatchRoutesModule,
+    // El tiquete de la remisión que confirma el asistente de IA. No importa órdenes: sin ciclo.
+    VendixPrintModule,
     // QUI-1412: reprogramar en lote. No importa órdenes: sin ciclo.
     ScheduledOrdersModule,
     PurchaseOrdersModule,
@@ -143,6 +147,7 @@ export class OrdersModule implements OnModuleInit {
     private readonly ordersBulkService: OrdersBulkService,
     private readonly adjustmentsService: InventoryAdjustmentsService,
     private readonly returnDecisionService: ReturnDecisionService,
+    private readonly dispatchTickets: DispatchTicketQueueService,
   ) {}
 
   onModuleInit(): void {
@@ -159,6 +164,7 @@ export class OrdersModule implements OnModuleInit {
         dispatchNotesService: this.dispatchNotesService,
         sessionsService: this.sessionsService,
         orderFlowService: this.orderFlowService,
+        dispatchTickets: this.dispatchTickets,
         refundFlowService: this.refundFlowService,
         stockValidatorService: this.stockValidatorService,
         ordersBulkService: this.ordersBulkService,
@@ -174,6 +180,7 @@ export class OrdersModule implements OnModuleInit {
       createOrderWriteTools({
         orderFlowService: this.orderFlowService,
         dispatchNotesService: this.dispatchNotesService,
+        dispatchTickets: this.dispatchTickets,
       }),
     );
   }

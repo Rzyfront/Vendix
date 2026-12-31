@@ -1628,6 +1628,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       }) as PosFiscalStatus;
 
     beforeEach(() => {
+      localStorage.removeItem('vendix_dispatch_ticket_printed');
       sent = [];
       paper = { auto_print: true };
       mockToastService.show = jasmine.createSpy('show').and.returnValue('toast-1');
@@ -1851,6 +1852,29 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       ticketDone();
       await settle();
       expect(sent).toEqual(['tiquete']);
+    });
+
+    it('«Ver detalle» mientras responde la DIAN: sale el ticket y detrás el tiquete', async () => {
+      let ticketDone: () => void = () => undefined;
+      mockSaleTicket.afterCharge.and.callFake(
+        () =>
+          new Promise<void>((resolve) => {
+            ticketDone = () => {
+              sent.push('ticket');
+              resolve();
+            };
+          }),
+      );
+      sell('on_sale');
+      await settle();
+      component.goToOrderDetail();
+      fixture.destroy();
+      await settle();
+      expect(mockSaleTicket.afterCharge).toHaveBeenCalledTimes(1);
+      expect(sent).toEqual([]);
+      ticketDone();
+      await settle();
+      expect(sent).toEqual(['ticket', 'tiquete']);
     });
 
     it('transferencia por verificar: no hay ticket que esperar y sale el tiquete', async () => {

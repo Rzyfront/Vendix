@@ -118,6 +118,8 @@ describe('Reembolso antes de entrega — dar de baja una línea solo reservada (
   let tables: Record<string, MemoryTable>;
   let refunds: RefundFlowService;
   let returnSerials: jest.SpyInstance;
+  /** Remisiones de la orden; el filtro de reposiciones anexas no aplica aquí. */
+  let dispatchNotes: Row[];
   /** Corre al abrir la transacción del reembolso, antes de sus lecturas. */
   let onTransaction: (() => void) | undefined;
 
@@ -130,6 +132,7 @@ describe('Reembolso antes de entrega — dar de baja una línea solo reservada (
     orderState?: string;
   }) => {
     onTransaction = undefined;
+    dispatchNotes = [];
     const variantId = opts.variantId ?? null;
     const unitsOf = (line: LineSeed) => line.stock_units_consumed ?? line.quantity;
     const locations = opts.locations ?? [
@@ -209,6 +212,10 @@ describe('Reembolso antes de entrega — dar de baja una línea solo reservada (
 
     const prisma: any = {
       ...tables,
+      dispatch_notes: {
+        findMany: async ({ where }: Row) =>
+          dispatchNotes.filter((note) => matches(note, { status: where.status })),
+      },
       orders: {
         update: tables.orders.update,
         updateMany: tables.orders.updateMany,
@@ -588,6 +595,46 @@ describe('Reembolso antes de entrega — dar de baja una línea solo reservada (
 
       expect(level()).toEqual({ quantity_on_hand: 10, quantity_reserved: 0, quantity_available: 10 });
       expect(stockMoves()).toEqual([2]);
+    });
+  });
+
+  // Despacho rápido — la primera remisión marca la línea entera como entregada.
+  describe('línea remitida en parte: de 3 salió 1 (quedan 9 y 2 apartadas)', () => {
+    const line = { id: 1, quantity: 3, committed: true, delivered: true };
+    const arrangePartial = () => {
+      arrange({ onHand: 9, lines: [line], locations: [{ id: LOCATION_ID, onHand: 9, reserved: [2] }] });
+      dispatchNotes = [
+        {
+          id: 31, status: 'delivered', delivered_at: new Date(),
+          dispatch_note_items: [{ sales_order_item_id: 1, dispatched_quantity: 1 }],
+        },
+      ];
+      tables.inventory_transactions.rows.push({
+        id: 1, order_item_id: 1, product_id: PRODUCT_ID, quantity_change: -1,
+        notes: 'Despacho remisión #31', transaction_date: new Date(), order_items: { order_id: ORDER_ID },
+      });
+    };
+    const newMoves = () => stockMoves().slice(1);
+
+    it('reembolsar las 2 que faltan suelta su apartado y no suma existencias', async () => {
+      arrangePartial();
+      await refund({ ...line, quantity: 2 }, 'restock');
+      expect(level()).toEqual({ quantity_on_hand: 9, quantity_reserved: 0, quantity_available: 9 });
+      expect(newMoves()).toEqual([]);
+    });
+
+    it('reembolsar las 3 reingresa solo la que salió', async () => {
+      arrangePartial();
+      await refund(line, 'restock');
+      expect(level()).toEqual({ quantity_on_hand: 10, quantity_reserved: 0, quantity_available: 10 });
+      expect(newMoves()).toEqual([1]);
+    });
+
+    it('«Está dañado» en las 3 da de baja las 2 que seguían en la tienda', async () => {
+      arrangePartial();
+      await refund(line, 'write_off');
+      expect(level()).toEqual({ quantity_on_hand: 7, quantity_reserved: 0, quantity_available: 7 });
+      expect(newMoves()).toEqual([-2]);
     });
   });
 

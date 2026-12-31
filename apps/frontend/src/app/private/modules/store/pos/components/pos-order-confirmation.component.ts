@@ -2205,6 +2205,7 @@ private authFacade = inject(AuthFacade);
       this.toastService.warning('Esta venta todavía no tiene detalle disponible.');
       return;
     }
+    // Como al cerrar: con el ticket aún por salir, el tiquete lo espera.
     this.handOverPendingPrint();
     this.cleanupFiscalPrintTimeout();
     this.awaitingFiscalPrint.set(false);

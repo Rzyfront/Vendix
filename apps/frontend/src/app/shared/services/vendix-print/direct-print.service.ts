@@ -55,6 +55,11 @@ export interface DirectPrintRequest {
    * documento son dos hojas, aunque lleguen seguidos.
    */
   occasion?: string;
+  /**
+   * Identificador fijo de una salida automática: con el mismo entra una sola vez en
+   * la cola, aunque la pidan otro equipo o una pantalla recargada.
+   */
+  onceId?: string;
 }
 
 /** Un documento que arma la pantalla, ya listo y con las medidas de su papel. */
@@ -165,8 +170,14 @@ export class DirectPrintService {
       .join('|');
     // La comanda automática va sin identificador: entra una sola vez aunque la
     // pidan varias pantallas. Cada envío a cocina es un ticket nuevo.
-    const request_id =
-      request.automatic && format === 'kitchen_ticket' ? undefined : this.requestId(key);
+    // Igual el tiquete automático de una remisión: sale una vez, también entre equipos.
+    const once =
+      request.automatic &&
+      (format === 'kitchen_ticket' ||
+        (format === 'dispatch_ticket' && document_id.includes(':note:')));
+    const request_id = once
+      ? undefined
+      : ((request.automatic && request.onceId) || this.requestId(key));
     const sent = await this.deliver(key, () =>
       firstValueFrom(
         this.api

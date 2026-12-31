@@ -263,17 +263,28 @@ export class CourierNameModalComponent {
   onManaged(): void {
     if (!this.managing()) return;
     this.managing.set(false);
-    if (this.isOpen()) this.loadCouriers();
+    if (this.isOpen()) this.loadCouriers(true);
+  }
+
+  /** El nombre elegido se borró o se unió a otro: dejarlo escrito lo crearía de nuevo. */
+  private clearIfGone(before: DispatchCourier[], after: DispatchCourier[]): void {
+    const key = this.typedKey();
+    const picked = before.find((courier) => courierNameKey(courier.name) === key);
+    if (!picked || after.some((courier) => courierNameKey(courier.name) === key)) return;
+    // Editado conserva su `id`; unido o borrado desaparece y se elige otra vez.
+    const renamed = after.find((courier) => courier.id === picked.id);
+    this.form.controls.courier_name.setValue(renamed?.name ?? '');
   }
 
   /** Si falla, se escribe el nombre a mano como siempre. */
-  private loadCouriers(): void {
+  private loadCouriers(managed = false): void {
     this.couriersLoaded.set(false);
     this.couriersService
       .list()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (couriers) => {
+          if (managed) this.clearIfGone(this.couriers(), couriers);
           this.couriers.set(couriers);
           this.couriersLoaded.set(true);
         },

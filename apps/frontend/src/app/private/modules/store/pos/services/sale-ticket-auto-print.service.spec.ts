@@ -39,6 +39,7 @@ describe('SaleTicketAutoPrintService', () => {
   let resolveAndPrint: jasmine.Spy;
   let getFiscalStatus: jasmine.Spy;
   let printFromPos: jasmine.Spy;
+  let reprintSaleTicket: jasmine.Spy;
   let saleTicketPrinted: jasmine.Spy;
   let saleDecision: jasmine.Spy;
   let saleReady: jasmine.Spy;
@@ -77,6 +78,7 @@ describe('SaleTicketAutoPrintService', () => {
     resolveAndPrint = jasmine.createSpy('resolveAndPrint').and.resolveTo({ documents: 1, copies: 1 });
     getFiscalStatus = jasmine.createSpy('getFiscalStatus').and.returnValue(of({ state: 'pending' }));
     printFromPos = jasmine.createSpy('printFromPos').and.resolveTo(null);
+    reprintSaleTicket = jasmine.createSpy('reprintSaleTicket').and.resolveTo(null);
     saleTicketPrinted = jasmine.createSpy('saleTicketPrinted').and.returnValue(false);
     saleDecision = jasmine.createSpy('saleDecision').and.returnValue(null);
     saleReady = jasmine.createSpy('saleReady').and.resolveTo();
@@ -95,7 +97,7 @@ describe('SaleTicketAutoPrintService', () => {
               of({ is_active: true, definition: { paper: { auto_print_after_pos_sale: afterPosSale() } } }),
           },
         },
-        { provide: DispatchTicketPrintService, useValue: { printFromPos, saleTicketPrinted, saleDecision } },
+        { provide: DispatchTicketPrintService, useValue: { printFromPos, reprintSaleTicket, saleTicketPrinted, saleDecision } },
         { provide: PosFiscalService, useValue: { getFiscalStatus } },
         { provide: LoyaltyCounterService, useValue: { open: loyaltyOpen, saleReady } },
         { provide: AuthFacade, useValue: { activeFiscalAreas: areas } },
@@ -522,6 +524,16 @@ describe('SaleTicketAutoPrintService', () => {
     expect(printFromPos).toHaveBeenCalledTimes(1);
   });
 
+  it('«Reimprimir» el tiquete de despacho lo cuenta como el de la venta', async () => {
+    afterPosSale.set(true);
+    load({ delivery_type: 'home_delivery', state: 'processing' });
+    printFromPos.and.rejectWith(new Error('sin impresora'));
+    await charge();
+    toast.show.calls.mostRecent().args[0].action.onClick();
+    await settle();
+    expect(reprintSaleTicket).toHaveBeenCalledTimes(1);
+  });
+
   it('si la impresión falla ofrece reimprimir y no lanza', async () => {
     resolveAndPrint.and.rejectWith(new Error('sin impresora'));
     await charge();
@@ -853,6 +865,46 @@ describe('SaleTicketAutoPrintService', () => {
       expect(printFromPos).toHaveBeenCalledTimes(1);
     });
 
+    it('«Al vender» y cobrada y despachada de una vez: sale detrás del ticket', async () => {
+      saleDecision.and.returnValue(true);
+      load({ delivery_type: 'home_delivery', state: 'finished', channel: 'pos' });
+      await charge({ shippedNow: true });
+      expect(resolveAndPrint).toHaveBeenCalledBefore(printFromPos);
+      expect(printFromPos).toHaveBeenCalledTimes(1);
+    });
+
+    it('«Al vender»: guardado en el POS o pedido web, al cobrarlo desde el detalle sale', async () => {
+      saleDecision.and.returnValue(true);
+      load({ delivery_type: 'home_delivery', state: 'processing', channel: 'pos' });
+      await charge();
+      expect(printFromPos).toHaveBeenCalledTimes(1);
+      load({
+        delivery_type: 'home_delivery', state: 'processing', channel: 'ecommerce',
+        payments: [{ id: 9, amount: '100', state: 'succeeded' }],
+      });
+      await charge();
+      expect(printFromPos).toHaveBeenCalledTimes(2);
+    });
+
+    it('contra entrega desde el detalle: «Al vender» saca solo el tiquete, sin ticket de venta', async () => {
+      const unpaid = {
+        delivery_type: 'home_delivery', state: 'pending_payment', total_paid: '0', remaining_balance: '100',
+        payments: [{ id: 1, amount: '100', state: 'pending' }],
+      };
+      load(unpaid);
+      saleDecision.and.returnValue(true);
+      await charge();
+      expect(printFromPos).not.toHaveBeenCalled();
+      await charge({ cashOnDelivery: true });
+      expect(printFromPos).toHaveBeenCalledTimes(1);
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+      for (const decision of [false, null]) {
+        saleDecision.and.returnValue(decision);
+        await charge({ cashOnDelivery: true });
+      }
+      expect(printFromPos).toHaveBeenCalledTimes(1);
+    });
+
     it('no se repite si ya salió al guardar el envío', async () => {
       afterPosSale.set(true);
       saleTicketPrinted.and.returnValue(true);
@@ -861,41 +913,10 @@ describe('SaleTicketAutoPrintService', () => {
       expect(printFromPos).not.toHaveBeenCalled();
     });
 
-    it('con «Al vender» no repite el que otro equipo sacó al guardar en el POS; un pedido web sí lo saca', async () => {
-      afterPosSale.set(true);
-      saleDecision.and.returnValue(true);
-      await charge();
-      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
-      expect(printFromPos).not.toHaveBeenCalled();
-
-      load({
-        channel: 'ecommerce',
-        delivery_type: 'home_delivery',
-        state: 'processing',
-        payments: [{ id: 9, amount: '100', state: 'succeeded' }],
-      });
-      await charge();
-      expect(printFromPos).toHaveBeenCalledTimes(1);
-    });
-
-    it('con «Al vender» sale el de un borrador del POS cobrado después, sin importar la casilla del formato', async () => {
-      saleDecision.and.returnValue(true);
-      load({ delivery_type: 'home_delivery', state: 'processing', charged_from_draft: true });
-      await charge();
-      expect(resolveAndPrint).toHaveBeenCalledBefore(printFromPos);
-      expect(printFromPos).toHaveBeenCalledTimes(1);
-    });
-
-    it('con «Al vender» sale el de una venta del POS que nadie confirmó', async () => {
-      saleDecision.and.returnValue(true);
-      await charge({ invoicesNow: true });
-      expect(printFromPos).toHaveBeenCalledTimes(1);
-    });
-
     it('si la tienda eligió no imprimirlo al vender, no sale aunque la casilla esté encendida', async () => {
       afterPosSale.set(true);
       saleDecision.and.returnValue(false);
-      load({ channel: 'ecommerce', delivery_type: 'home_delivery', state: 'processing', charged_from_draft: true });
+      load({ channel: 'ecommerce', delivery_type: 'home_delivery', state: 'processing' });
       await charge();
       expect(resolveAndPrint).toHaveBeenCalledTimes(1);
       expect(printFromPos).not.toHaveBeenCalled();

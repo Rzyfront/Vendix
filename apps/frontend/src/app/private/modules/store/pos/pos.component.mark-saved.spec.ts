@@ -193,6 +193,19 @@ describe('POS «Cobrar saldo» con varios métodos', () => {
     expect(component.saleTicket.afterCharge).toHaveBeenCalledOnceWith(777);
   });
 
+  it('si quedó contra entrega lo avisa; una transferencia por verificar no lo es', () => {
+    const { component, flowPayOrder } = setup();
+    const charge = (response: object) => {
+      flowPayOrder.and.returnValue(of({ payment: {}, payment_recorded: false, ...response }));
+      component.isCharging.set(false);
+      component.readyToPayOrder.set({ id: 777, grand_total: 50000 });
+      component.onPaymentSubmitted(submit);
+      return component.saleTicket.afterCharge.calls.mostRecent().args;
+    };
+    expect(charge({})).toEqual([777, { cashOnDelivery: true }]);
+    expect(charge({ awaiting_transfer: true })).toEqual([777]);
+  });
+
   it('un cobro rechazado no pide el ticket; si se perdió la respuesta, se revisa la orden', () => {
     const { component, flowPayOrder } = setup();
     const fail = (status: number) =>

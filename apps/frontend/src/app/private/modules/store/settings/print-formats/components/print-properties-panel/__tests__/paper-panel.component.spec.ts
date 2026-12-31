@@ -10,6 +10,7 @@ import {
 } from '../../../../../../../../core/models/print-formats.model';
 import { DocumentPrintService } from '../../../../../../../../shared/services/print/document-print.service';
 import { StoreSettingsFacade } from '../../../../../../../../core/store/store-settings/store-settings.facade';
+import { SettingsCenterService } from '../../../../center/settings-center.service';
 
 /**
  * pos-venta-completada R5/R6.2 — checkbox «Impresión automática» del panel
@@ -19,6 +20,7 @@ describe('PrintPaperPanelComponent — impresión automática POS (R5/R6.2)', ()
   let fixture: ComponentFixture<PrintPaperPanelComponent>;
   let component: PrintPaperPanelComponent;
   const settings = signal<any>(null);
+  const sections = signal<{ groups: { id: string }[] }[]>([]);
 
   const definition = (auto_print?: boolean): PrintFormatDefinition =>
     ({
@@ -46,12 +48,14 @@ describe('PrintPaperPanelComponent — impresión automática POS (R5/R6.2)', ()
 
   beforeEach(async () => {
     settings.set(null);
+    sections.set([{ groups: [{ id: 'despachos' }] }]);
     await TestBed.configureTestingModule({
       imports: [PrintPaperPanelComponent],
       providers: [
         provideRouter([]),
         { provide: DocumentPrintService, useValue: {} },
         { provide: StoreSettingsFacade, useValue: { settings } },
+        { provide: SettingsCenterService, useValue: { sections } },
       ],
     }).compileComponents();
   });
@@ -90,6 +94,16 @@ describe('PrintPaperPanelComponent — impresión automática POS (R5/R6.2)', ()
     fixture.componentRef.setInput('definition', definition(false));
     fixture.detectChanges();
     expect(line().textContent).toContain('Al despachar');
+  });
+
+  it('despacho: sin acceso a Industria → Despachos no ofrece el enlace', () => {
+    sections.set([{ groups: [{ id: 'reparto' }] }]);
+    settings.set({ dispatch: { ticket_print: 'on_dispatch' } });
+    render('dispatch_ticket', definition(true));
+    const line = fixture.debugElement.query(By.css('[data-testid="shipping-ticket-print"]'))
+      .nativeElement as HTMLElement;
+    expect(line.textContent).toContain('Envíos a domicilio: Al despachar');
+    expect(line.querySelector('a')).toBeNull();
   });
 
   it('R6.2: FE POS con emisión automática apagada ⇒ checkbox deshabilitado, apagado y con enlace a Facturación', async () => {

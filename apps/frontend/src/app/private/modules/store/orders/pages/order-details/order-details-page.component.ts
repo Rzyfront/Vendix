@@ -3391,8 +3391,11 @@ export class OrderDetailsPageComponent {
     const dispatch = this.order()?.available_actions?.find(
       (action) => action.code === 'dispatch_order',
     );
+    // Si el servidor deja despachar, no manda la copia de ajustes de este equipo,
+    // que puede estar vieja.
+    if (dispatch?.enabled) return false;
     if (dispatch && this.dishesPolicy() !== 'off') {
-      return !dispatch.enabled && dispatch.reason === 'ORDER_HAS_PENDING_KITCHEN_ITEMS';
+      return dispatch.reason === 'ORDER_HAS_PENDING_KITCHEN_ITEMS';
     }
     return this.unfiredKitchenItems().length > 0 || this.undeliveredKitchenItems().length > 0;
   });
@@ -5327,9 +5330,11 @@ export class OrderDetailsPageComponent {
     request$.pipe(
       tap({
         next: (res) => {
-          // Un abono a crédito no emite la factura: el ticket no la espera.
-          void this.saleTicket.afterCharge(orderId, { invoice: !isCredit });
           const online = res.online_payment;
+          const cashOnDelivery =
+            !isCredit && res.payment_recorded === false && !res.awaiting_transfer && !online;
+          // Un abono a crédito no emite la factura: el ticket no la espera.
+          void this.saleTicket.afterCharge(orderId, { invoice: !isCredit, ...(cashOnDelivery && { cashOnDelivery }) });
           if (online?.state === 'pending' || online?.state === 'authorized') {
             this.saleTicket.trackPending(orderId, online.payment_id, { invoice: !isCredit });
           }
@@ -6866,10 +6871,11 @@ export class OrderDetailsPageComponent {
     process$.pipe(
       tap({
         next: (result) => {
+          const shippedNow = result?.shipped_now === true;
           // Sin `payment` no se cobró nada; con él, otro equipo pudo cobrar antes y sacar su ticket.
-          if (submission.flow.payment && result?.payment_applied !== false) {
-            void this.saleTicket.afterCharge(orderId, { shippedNow: result?.shipped_now === true });
-          }
+          const charged = !!submission.flow.payment && result?.payment_applied !== false;
+          const receipt = charged ? this.saleTicket.afterCharge(orderId, { shippedNow }) : Promise.resolve();
+          if (shippedNow) void receipt.then(() => this.printFastTrackDispatch(orderId));
         },
         // El cobro pudo quedar hecho aunque fallara el envío o la entrega.
         error: (error: unknown) => {
@@ -6899,6 +6905,22 @@ export class OrderDetailsPageComponent {
         this.toastService.error(err.message || 'Error al procesar la orden');
       },
     });
+  }
+
+  /**
+   * «Procesar orden completa» despachó la orden: detrás del ticket y del tiquete de la
+   * venta (`afterCharge`) va el del despacho, según el ajuste. Se relee: el envío pudo
+   * asignarse aquí.
+   */
+  private async printFastTrackDispatch(orderId: string): Promise<void> {
+    const before = this.order();
+    const order = await firstValueFrom(this.ordersService.getOrderById(orderId)).catch(() =>
+      String(before?.id) === String(orderId) ? before : null,
+    );
+    if (!order || order.delivery_type !== 'home_delivery') return;
+    if (this.dispatchTicketPrint.printsOnDispatch(order)) {
+      await this.autoPrintDispatchTicket(order, 'dispatch');
+    }
   }
 
   openRefundModal(): void {
@@ -7370,7 +7392,12 @@ export class OrderDetailsPageComponent {
     try {
       await this.dispatchTicketPrint.autoPrintDispatchTicket(
         this.buildDispatchTicketData(order),
-        { decided, onDispatch: moment === 'dispatch' },
+        {
+          decided,
+          onDispatch: moment === 'dispatch',
+          ...(moment === 'sale' &&
+            decided && { saleTotal: order.grand_total, saleTip: order.tip_amount }),
+        },
       );
     } catch (err) {
       // El servicio ya mostró el toast persistente; aquí sólo dejamos rastro.

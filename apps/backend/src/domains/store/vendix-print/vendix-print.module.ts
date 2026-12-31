@@ -6,6 +6,7 @@ import { PrintFormatsModule } from '../print-formats/print-formats.module';
 import { PrintAgentController, PrintAgentPairingController } from './print-agent.controller';
 import { PrintAgentGuard } from './print-agent.guard';
 import { PrintJobsMaintenanceJob } from './print-jobs-maintenance.job';
+import { DispatchTicketQueueService } from './services/dispatch-ticket-queue.service';
 import { PrintAgentHubService } from './services/print-agent-hub.service';
 import { PrintAgentJobsService } from './services/print-agent-jobs.service';
 import { PrintAgentsService } from './services/print-agents.service';
@@ -28,6 +29,7 @@ import { VendixPrintController } from './vendix-print.controller';
     PrintRoutesService,
     PrintDestinationsService,
     PrintJobsService,
+    DispatchTicketQueueService,
     PrintAgentJobsService,
     PrintJobsMaintenanceJob,
     PrintAgentGuard,
@@ -36,6 +38,7 @@ import { VendixPrintController } from './vendix-print.controller';
   ],
   exports: [
     PrintJobsService,
+    DispatchTicketQueueService,
     PrintDestinationsService,
     PrintAgentHubService,
     PrintAgentsService,

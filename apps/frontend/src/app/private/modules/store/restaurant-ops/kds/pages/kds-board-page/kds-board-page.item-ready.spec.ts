@@ -798,10 +798,11 @@ describe('KdsBoardPageComponent · plato por plato', () => {
       return { page: fixture.componentInstance, control, tap };
     }
 
+    // Con un solo plato en el ticket ya no hay marca por plato (Rafael, 31-dic:
+    // kds-item-ready.spec.ts), así que aquí solo se toca lo que el ticket ofrece.
     const cases = [
       { label: 'Iniciar', status: 'pending', sent: () => start, first: [1], second: [2] },
       { label: 'Listo', status: 'in_preparation', sent: () => markReady, first: [1], second: [2] },
-      { label: 'Ajiaco', status: 'in_preparation', sent: () => setItemReady, first: [10, true], second: [20, true] },
     ] as const;
     for (const { label, status, sent, first, second } of cases) {
       it(`«${label}»: el segundo toque en el mismo punto se ignora; pasado el margen cuenta`, async () => {

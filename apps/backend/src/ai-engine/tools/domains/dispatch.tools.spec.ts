@@ -22,6 +22,7 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
     routeFlowService?: Record<string, any>;
     dispatchNotesService?: Record<string, any>;
     vehiclesService?: Record<string, any>;
+    dispatchTickets?: Record<string, any>;
   } = {}) {
     const deps = {
       dispatchRoutesService: {
@@ -66,6 +67,11 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
         update: jest.fn(),
         remove: jest.fn(),
         ...overrides.vehiclesService,
+      } as any,
+      dispatchTickets: {
+        printConfirmed: jest.fn().mockResolvedValue({}),
+        printCreated: jest.fn().mockResolvedValue({}),
+        ...overrides.dispatchTickets,
       } as any,
     } satisfies DispatchToolDeps;
     return { deps, tools: createDispatchTools(deps) };
@@ -1131,6 +1137,8 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
         expect.objectContaining({
           items: [expect.objectContaining({ order_item_id: 7 })],
         }),
+        // Confirmarla entrega los platos con la misma regla de «Despachar».
+        { deliver_dishes: true },
       );
       expect(answer.remision.dispatch_number).toBe('REM-0101');
       expect(answer.next_step).toMatch(/planilla/);
@@ -1217,6 +1225,88 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
   });
 
   // ─── Paso 13: D-2/D-4/D-6/D-7 ────────────────────────────────────
+  // Ninguna pantalla imprime lo que confirma el asistente.
+  describe('tiquete de despacho', () => {
+    const confirmed = [{ id: 101, order_id: 55 }];
+    const missing = { unprinted_ticket_orders: ['ORD-55'] };
+    const run = async (
+      name: string,
+      args: Record<string, unknown>,
+      services: Parameters<typeof buildTools>[0],
+    ) => {
+      const dispatchTickets = {
+        printConfirmed: jest.fn().mockResolvedValue(missing),
+        printCreated: jest.fn().mockResolvedValue(missing),
+      };
+      const { tools } = buildTools({ ...services, dispatchTickets });
+      const answer = JSON.parse(await getTool(tools, name).handler!(args, CONTEXT));
+      expect(answer.tiquete_despacho).toMatch(/falta imprimir el tiquete de despacho de ORD-55/);
+      return dispatchTickets;
+    };
+
+    it('crear una remisión o un lote pide el de cada una', async () => {
+      const one = await run(
+        'manage_dispatch_notes',
+        {
+          action: 'create_from_order',
+          order_id: 55,
+          target_status: 'confirmed',
+          items: [{ order_item_id: 7, dispatched_quantity: 3 }],
+        },
+        { dispatchNotesService: { createFromOrder: jest.fn().mockResolvedValue({ id: 101 }) } },
+      );
+      expect(one.printCreated).toHaveBeenCalledWith([101]);
+
+      const batch = await run(
+        'manage_dispatch_notes',
+        { action: 'create_from_orders_batch', orders: [55, 56] },
+        {
+          dispatchNotesService: {
+            createFromOrdersBatch: jest.fn().mockResolvedValue({
+              results: [
+                { status: 'created', order_id: 55, dispatch_note_id: 101, dispatch_number: 'R' },
+                { status: 'failed', order_id: 56, error_code: 'X', message: 'sin stock' },
+              ],
+              partial: true,
+            }),
+          },
+        },
+      );
+      expect(batch.printCreated).toHaveBeenCalledWith([101]);
+    });
+
+    it('despachar, crear o ampliar una planilla pide el de las que confirmó', async () => {
+      const route = { ...ROUTE_DRAFT, confirmed_dispatch_notes: confirmed };
+      const findOne = jest.fn().mockResolvedValue(ROUTE_DRAFT);
+      const calls = [
+        await run(
+          'transition_route_stop',
+          { action: 'dispatch', route_id: 9 },
+          {
+            dispatchRoutesService: { findOne },
+            routeFlowService: { dispatch: jest.fn().mockResolvedValue(route) },
+          },
+        ),
+        await run(
+          'manage_dispatch_route',
+          { action: 'add-stops', route_id: 9, stops: [{ dispatch_note_id: 101 }] },
+          { dispatchRoutesService: { findOne, addStops: jest.fn().mockResolvedValue(route) } },
+        ),
+        await run(
+          'manage_dispatch_route',
+          {
+            action: 'create',
+            planned_date: '2026-12-28',
+            driver_user_id: 12,
+            stops: [{ dispatch_note_id: 101, stop_sequence: 1 }],
+          },
+          { dispatchRoutesService: { findOne, create: jest.fn().mockResolvedValue(route) } },
+        ),
+      ];
+      for (const tickets of calls) expect(tickets.printConfirmed).toHaveBeenCalledWith(confirmed);
+    });
+  });
+
   describe('manage_dispatch_route (D-2)', () => {
     const ARGS_CREATE = {
       action: 'create',

@@ -766,6 +766,7 @@
 **/settings/templates/print/ticket-logo-size.component.spec.ts
 **/settings/templates/shared/template-editor-layout.component.spec.ts
 **/settings/templates/shared/template-removal.component.spec.ts
+**/settings/templates/whatsapp/lib/whatsapp-template-preview.component.spec.ts
 **/settings/trash/**/*.spec.ts
 **/settings/users/components/store-user-edit-modal.component.spec.ts
 **/shared/components/ai-job-progress/ai-job-progress.component.spec.ts
@@ -888,6 +889,7 @@
 **/shared/utils/store-slug-availability.validator.spec.ts
 **/shared/utils/whatsapp-username.util.spec.ts
 **/store-delivery/state/active-route.store.spec.ts
+**/store-delivery/utils/unprinted-tickets.util.spec.ts
 **/store/accounting/accounting.component.spec.ts
 **/store/accounting/components/bank-reconciliation/bank-accounts.component.spec.ts
 **/store/accounting/components/bank-reconciliation/bank-reconciliation-v2.spec.ts

@@ -57,6 +57,7 @@ const orderTools = (over: Record<string, any> = {}) => (read: jest.Mock) =>
   createOrdersTools({
     ordersService: { findOne: read, ...over.orders },
     orderFlowService: over.flow,
+    dispatchTickets: { printShipped: jest.fn().mockResolvedValue({}) },
     stockValidatorService: { findInsufficientLines: jest.fn().mockResolvedValue([]) },
   } as any);
 

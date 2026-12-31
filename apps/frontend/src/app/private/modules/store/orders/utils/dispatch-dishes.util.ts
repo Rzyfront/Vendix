@@ -37,8 +37,11 @@ function dishStatus(item: OrderItem): string | null {
   return item.cancelled_at ? null : (item.kitchen_ticket_items?.[0]?.status ?? null);
 }
 
+/** Platos que quedan en la línea; 0 si ya se reembolsó toda. */
 function units(item: OrderItem): number {
-  const quantity = Number(item.quantity);
+  const refunded = Number(item.refunded_qty ?? 0);
+  if (refunded > 0 && refunded >= Number(item.quantity)) return 0;
+  const quantity = Number(item.quantity) - refunded;
   // Un plato por peso cuenta como uno.
   return Number.isInteger(quantity) && quantity > 0 ? quantity : 1;
 }
@@ -85,11 +88,27 @@ const DISH_STATUS: Record<string, string> = {
 
 const KITCHEN_BLOCK = 'ORDER_HAS_PENDING_KITCHEN_ITEMS';
 
-function buildBlock(blocking: BlockedDish[], order: Order | null | undefined, message: string): DispatchBlock {
+/** Qué falta, agrupado por lo que hay que hacer. */
+function blockMessage(blocking: BlockedDish[]): string {
+  const names = (match: (status: string) => boolean) =>
+    blocking.filter((dish) => match(dish.status)).map((dish) => dish.name).join(', ');
+  const cancelled = names((status) => status === 'cancelled');
+  const notReady = names((status) => status !== 'not_sent' && status !== 'cancelled');
+  const notSent = names((status) => status === 'not_sent');
+  return [
+    notReady && `Falta que la cocina marque listo: ${notReady}.`,
+    notSent && `Falta enviar a cocina: ${notSent}.`,
+    cancelled && `Comanda cancelada: ${cancelled}. Reenvía o cancela el plato.`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+function buildBlock(blocking: BlockedDish[], order: Order | null | undefined): DispatchBlock {
   const items = order?.order_items ?? [];
   const blockingIds = new Set(blocking.map((dish) => dish.order_item_id));
   const line = (name: string, status: string, item?: OrderItem) => ({
-    label: item ? `${units(item)} × ${name}` : name,
+    label: item && units(item) > 0 ? `${units(item)} × ${name}` : name,
     status: DISH_STATUS[status] ?? 'Pendiente',
     ready: status === 'ready',
   });
@@ -98,13 +117,15 @@ function buildBlock(blocking: BlockedDish[], order: Order | null | undefined, me
     dishes: [
       // Los que ya están listos también se muestran: así se ve cuál falta.
       ...items
-        .filter((item) => dishStatus(item) === 'ready' && !blockingIds.has(item.id))
+        .filter(
+          (item) => dishStatus(item) === 'ready' && !blockingIds.has(item.id) && units(item) > 0,
+        )
         .map((item) => line(item.product_name, 'ready', item)),
       ...blocking.map((dish) =>
         line(dish.name, dish.status, items.find((item) => item.id === dish.order_item_id)),
       ),
     ],
-    message,
+    message: blockMessage(blocking),
   };
 }
 
@@ -121,7 +142,7 @@ export function dispatchBlockFromError(
   const parsed = parseApiError((error as { original?: unknown } | null)?.original ?? error);
   const dishes = (parsed.details as { dishes?: BlockedDish[] } | null)?.dishes;
   if (parsed.errorCode !== KITCHEN_BLOCK || !Array.isArray(dishes) || !dishes.length) return null;
-  return buildBlock(dishes, order, parsed.userMessage);
+  return buildBlock(dishes, order);
 }
 
 /** El mismo bloqueo, visto en la orden ya cargada. `null`: no se sabe qué plato falta. */
@@ -151,21 +172,5 @@ export function dispatchBlockFromOrder(
       });
     }
   }
-  if (!blocking.length) return null;
-  const names = (match: (status: string) => boolean) =>
-    blocking.filter((dish) => match(dish.status)).map((dish) => dish.name).join(', ');
-  const cancelled = names((status) => status === 'cancelled');
-  const notReady = names((status) => status !== 'not_sent' && status !== 'cancelled');
-  const notSent = names((status) => status === 'not_sent');
-  return buildBlock(
-    blocking,
-    order,
-    [
-      notReady && `Falta que la cocina marque listo: ${notReady}.`,
-      notSent && `Falta enviar a cocina: ${notSent}.`,
-      cancelled && `Comanda cancelada: ${cancelled}. Reenvía o cancela el plato.`,
-    ]
-      .filter(Boolean)
-      .join(' '),
-  );
+  return blocking.length ? buildBlock(blocking, order) : null;
 }

@@ -24,6 +24,20 @@ export function resolveDeliverDishesPolicy(settings: unknown): DeliverDishesPoli
   return physical ? 'all' : 'ready';
 }
 
+/**
+ * ¿El tiquete sale solo al despachar? Sin elección, solo en cocina física. La
+ * misma regla que `printsTicketOnDispatch` en la web.
+ */
+export function printsTicketOnDispatch(settings: unknown): boolean {
+  const { dispatch, restaurant } = (settings ?? {}) as {
+    dispatch?: { ticket_print?: unknown } | null;
+    restaurant?: { kitchen_mode?: unknown } | null;
+  };
+  const choice = dispatch?.ticket_print;
+  if (choice == null) return normalizeKitchenMode(restaurant?.kitchen_mode) === 'physical';
+  return choice === 'on_dispatch' || choice === 'both';
+}
+
 /** `client`: un `tx` o un servicio prisma con scope. */
 export async function loadDeliverDishesPolicy(
   client: {

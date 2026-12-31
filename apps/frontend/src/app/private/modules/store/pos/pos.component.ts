@@ -150,7 +150,7 @@ import {
 import { PaymentMethodsCatalogService } from '../../../../shared/services/payment-methods-catalog.service';
 import { OrderPaymentModalComponent } from '../orders/components/order-payment-modal/order-payment-modal.component';
 import type { Order } from '../orders/interfaces/order.interface';
-import type { PayOrderDto } from '../orders/interfaces/order.interface';
+import type { PayOrderDto, PayOrderResponse } from '../orders/interfaces/order.interface';
 import {
   PaymentMethodState,
   type StorePaymentMethod,
@@ -3614,7 +3614,11 @@ export class PosComponent {
       .pipe(
         // Este cobro no abre la confirmación: el ticket sale desde aquí.
         tap({
-          next: () => void this.saleTicket.afterCharge(order.id),
+          next: (response: PayOrderResponse) => {
+            const cashOnDelivery =
+              response?.payment_recorded === false && !response.awaiting_transfer;
+            void this.saleTicket.afterCharge(order.id, ...(cashOnDelivery ? [{ cashOnDelivery }] : []));
+          },
           // Se perdió la respuesta: el cobro pudo quedar registrado.
           error: (error: unknown) => {
             if (chargeMayBeLost(error)) void this.saleTicket.afterCharge(order.id, { uncertain: true, since });

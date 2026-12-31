@@ -19,6 +19,7 @@ import {
   openRouteStopWhere,
   pendingUnits,
 } from '../dispatch-notes/utils/pending-order-lines.util';
+import { withReturnedUnits } from '../inventory/shared/helpers/partially-dispatched-lines.helper';
 import { DispatchRoutesService } from '../dispatch-routes/dispatch-routes.service';
 import { effectiveDriverUserId } from '../dispatch-routes/utils/carrier-route-guard';
 import { normalizeKitchenMode } from '../kitchen-fire/kitchen-mode.util';
@@ -682,7 +683,7 @@ export class OrdersBulkEditService {
       if (free.length) freeNotes.set(order.id, free);
       const load = compareNotesWithOrder(
         order.order_items,
-        order.dispatch_notes,
+        await withReturnedUnits(this.prisma, order.id, order.dispatch_notes),
       );
       loads.set(order.id, load);
       const units = pendingUnits(load.pending);
