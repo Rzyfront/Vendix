@@ -43,13 +43,14 @@ function matches(row: Row | null | undefined, where: Row | undefined): boolean {
       return (value ?? []).some((item: Row) => matches(item, condition.some));
     }
     if ('in' in condition) return condition.in.includes(value);
+    if ('notIn' in condition) return !condition.notIn.includes(value);
     if ('gte' in condition || 'lte' in condition) {
       return (
         (condition.gte === undefined || value >= condition.gte) &&
         (condition.lte === undefined || value <= condition.lte)
       );
     }
-    if ('not' in condition) return value !== condition.not;
+    if ('not' in condition) return (value ?? null) !== condition.not;
     if ('lt' in condition) return value < condition.lt;
     if ('gt' in condition) return value > condition.gt;
     if ('contains' in condition) {
@@ -89,6 +90,19 @@ function scopedTable(rows: Row[], people: Map<number, Row>) {
         .map(hydrate),
     ),
     count: jest.fn(async ({ where }: Row = {}) => visible(where).length),
+    /** By `conversation_id` with the `_max` of one field, as the row marks ask. */
+    groupBy: jest.fn(async ({ where, _max }: Row) => {
+      const field = Object.keys(_max)[0];
+      const groups = new Map<number, unknown>();
+      for (const row of visible(where)) {
+        const max = groups.get(row.conversation_id) as never;
+        if (max === undefined || row[field] > max) groups.set(row.conversation_id, row[field]);
+      }
+      return [...groups].map(([conversation_id, value]) => ({
+        conversation_id,
+        _max: { [field]: value },
+      }));
+    }),
     updateMany: jest.fn(async ({ where, data }: Row) => {
       const targets = visible(where);
       targets.forEach((row) => Object.assign(row, data));
@@ -97,6 +111,7 @@ function scopedTable(rows: Row[], people: Map<number, Row>) {
     create: jest.fn(async ({ data }: Row) => {
       const row = {
         id: rows.length ? Math.max(...rows.map((r) => r.id)) + 1 : 1,
+        is_automatic: false, // column default
         ...data,
         store_id: store(),
       };
@@ -558,6 +573,112 @@ describe('CrmConversationsService', () => {
       as('ownerA');
       const { data } = await service.list({ assigned: String(SELLER_A) });
       expect(data[0].last_message_preview).toMatchObject({ text: '[image]', direction: 'inbound' });
+    });
+
+    describe('QUI-1545 · «Atendiendo» y «Orden creada» en la lista', () => {
+      const ago = (hours: number) => new Date(Date.now() - hours * HOUR);
+      const add = (ctx: ReturnType<typeof setup>, data: Row) => {
+        const rows = ctx.prisma.crm_messages.rows as Row[];
+        rows.push({
+          id: Math.max(...rows.map((row) => row.id)) + 1,
+          store_id: STORE_A,
+          conversation_id: 2,
+          direction: 'outbound',
+          channel: 'whatsapp',
+          status: 'sent',
+          body: 'x',
+          is_automatic: false,
+          created_at: new Date(),
+          ...data,
+        });
+      };
+      const inbound = (hours: number): Row => ({
+        direction: 'inbound',
+        status: 'received',
+        created_at: ago(hours),
+      });
+      const order = (hours: number, id = 77): Row => ({
+        channel: 'internal_note',
+        is_automatic: true,
+        business_ref_type: 'order',
+        business_ref_id: id,
+        created_at: ago(hours),
+      });
+      const row = async (ctx: ReturnType<typeof setup>, id = 2) =>
+        (await ctx.service.list({})).data.find((item) => item.id === id)!;
+
+      beforeEach(() => as('ownerA'));
+
+      it('muestra a la última persona que respondió, sin cambiar al responsable', async () => {
+        const ctx = setup();
+        expect((await row(ctx, 1)).attending_user).toBeNull();
+        await ctx.service.send(1, { body: 'Hola', client_request_id: 'a-1' });
+        expect((await row(ctx, 1)).attending_user?.id).toBe(OWNER_A);
+        as('sellerA');
+        await ctx.service.send(1, { body: 'Sigo yo', client_request_id: 'a-2' });
+        const last = await row(ctx, 1);
+        expect(last.attending_user).toEqual(
+          expect.objectContaining({ first_name: `User${SELLER_A}`, last_name: 'Test' }),
+        );
+        expect(last.assigned_user?.id).toBe(SELLER_A);
+      });
+
+      it.each([
+        ['la IA o un flujo', { is_automatic: true, origin: 'flow' }],
+        ['una campaña, aunque lleve quién la creó', { sent_by_user_id: OWNER_A, campaign_id: 3 }],
+        ['un aviso de otro módulo', { sent_by_user_id: OWNER_A, origin: 'direct' }],
+        ['una plantilla automática o un envío sin persona', { sent_by_user_id: null }],
+        ['una nota interna', { sent_by_user_id: OWNER_A, channel: 'internal_note' }],
+        ['un mensaje que no salió', { sent_by_user_id: OWNER_A, status: 'failed' }],
+        ['un correo que rebotó', { sent_by_user_id: OWNER_A, channel: 'email', status: 'bounced' }],
+      ])('no cuenta %s', async (_name, data) => {
+        const ctx = setup();
+        add(ctx, data);
+        expect((await row(ctx)).attending_user).toBeNull();
+        // Nor does it hide the person who had already answered.
+        const answered = setup();
+        add(answered, { sent_by_user_id: SELLER_A });
+        add(answered, data);
+        expect((await row(answered)).attending_user?.id).toBe(SELLER_A);
+      });
+
+      it('marca el chat apenas se crea la orden, una sola vez aunque haya varias', async () => {
+        const ctx = setup();
+        expect((await row(ctx)).order_in_window).toBe(false);
+        for (const id of [77, 78]) {
+          await ctx.service.addSystemNote(2, `Orden ${id}`, {
+            business_ref_type: 'order',
+            business_ref_id: id,
+          });
+        }
+        expect((await row(ctx)).order_in_window).toBe(true);
+        expect((await row(ctx, 1)).order_in_window).toBe(false);
+      });
+
+      it('sigue marcado si el cliente escribe después sin que la ventana se cierre', async () => {
+        const ctx = setup();
+        // The window opened 45 h ago and never closed: 45 → 23 → 1.
+        [inbound(45), order(40), inbound(23), inbound(1)].forEach((data) => add(ctx, data));
+        expect((await row(ctx)).order_in_window).toBe(true);
+      });
+
+      it('una orden de la ventana anterior no cuenta', async () => {
+        const ctx = setup();
+        [inbound(45), order(40), inbound(1)].forEach((data) => add(ctx, data));
+        expect((await row(ctx)).order_in_window).toBe(false);
+        // Created with no window open at all.
+        const closed = setup();
+        [order(10), inbound(1)].forEach((data) => add(closed, data));
+        expect((await row(closed)).order_in_window).toBe(false);
+      });
+
+      it('con la ventana cerrada, u otra referencia que no es orden, no hay marca', async () => {
+        const ctx = setup();
+        add(ctx, { ...order(30), conversation_id: 4 });
+        add(ctx, { ...order(0), business_ref_type: 'booking' });
+        expect((await row(ctx, 4)).order_in_window).toBe(false);
+        expect((await row(ctx)).order_in_window).toBe(false);
+      });
     });
 
     it('detalle con la ventana de 24 h', async () => {
