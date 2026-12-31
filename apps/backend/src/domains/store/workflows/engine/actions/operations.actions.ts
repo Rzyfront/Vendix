@@ -21,6 +21,8 @@ import {
   returnedId,
 } from './workflow-action.types';
 import { flowOutboundLog } from './flow-outbound-log';
+import { hasPaymentAppliedMark } from '../../../../../common/errors/mark-payment-applied.util';
+import { CHARGED_BUT_FAILED_SUMMARY, paymentWasApplied } from '../../../../../ai-engine/tools/bridge/bridge-charge-tickets';
 
 type OrderTargetState = 'shipped' | 'delivered' | 'cancelled';
 
@@ -168,13 +170,24 @@ export class WorkflowOperationsActions implements WorkflowActionGroup {
       amount: must(input.money('amount'), 'amount'),
       payment_reference: input.text('reference', 200),
     };
-    const paid = await ctx.asPublisher(() =>
-      this.orderFlow.payOrder(orderId, dto),
-    );
-    return {
-      record_id: returnedId(paid.order, 'Order payment'),
-      ticket_cobro: { order_id: orderId },
-    };
+    try {
+      const paid = await ctx.asPublisher(() =>
+        this.orderFlow.payOrder(orderId, dto),
+      );
+      return {
+        record_id: returnedId(paid.order, 'Order payment'),
+        ticket_cobro: { order_id: orderId },
+      };
+    } catch (error) {
+      // El cobro quedó aunque falló un paso posterior: si se diera por fallido, se cobraría otra vez.
+      const body = (error as { getResponse?: () => unknown } | null)?.getResponse?.();
+      if (!hasPaymentAppliedMark(error) && !paymentWasApplied(body)) throw error;
+      return {
+        record_id: orderId,
+        ticket_cobro: { order_id: orderId },
+        warnings: [CHARGED_BUT_FAILED_SUMMARY],
+      };
+    }
   }
 
   private async changeOrderStatus(
