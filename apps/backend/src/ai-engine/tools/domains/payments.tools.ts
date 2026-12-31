@@ -156,14 +156,17 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
       };
     }
     // Para que el panel saque el ticket: solo con el pago releído.
-    let ticket: { order_id: number; payment_id: number } | undefined;
+    let ticket: { order_id: number; payment_id: number; pending?: true } | undefined;
+    // Solo la pasarela pide un paso siguiente; lo manual lo sigue la pantalla al releer la orden.
+    const next = charge?.nextAction?.type;
+    const online = (status === 'pending' || status === 'authorized') && !!next && next !== 'none';
     const check = await readBack(
       async () =>
         charge?.transactionId
           ? paymentsService.getSavedPayment(charge.transactionId, buildUser(context))
           : null,
       (saved) => {
-        ticket = { order_id: saved.order_id, payment_id: saved.id };
+        ticket = { order_id: saved.order_id, payment_id: saved.id, ...(online && { pending: true as const }) };
         return {
           estado: saved.state,
           monto: saved.amount,

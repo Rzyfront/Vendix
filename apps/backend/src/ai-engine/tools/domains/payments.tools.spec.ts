@@ -307,6 +307,22 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
       expect(answer.ticket_cobro).toEqual({ order_id: 412, payment_id: 90 });
     });
 
+    it('un cobro que espera a la pasarela queda en seguimiento para sacar su ticket al aprobarse', async () => {
+      const { tools } = buildTools({
+        paymentsService: {
+          processPayment: jest.fn().mockResolvedValue({
+            data: { success: true, status: 'pending', transactionId: 'TX-1', nextAction: { type: 'await' } },
+          }),
+          getSavedPayment: jest
+            .fn()
+            .mockResolvedValue({ id: 90, state: 'pending', amount: 85000, order_id: 412, order_number: 'ORD-412' }),
+        },
+        storePaymentMethodsService: { findOne: jest.fn().mockResolvedValue(CASH_METHOD) },
+      });
+      const answer = JSON.parse(await getTool(tools, 'create_pos_payment').handler!(EXISTING_ARGS, CONTEXT));
+      expect(answer.ticket_cobro).toEqual({ order_id: 412, payment_id: 90, pending: true });
+    });
+
     it('un cobro rechazado por el medio no se presenta como aplicado', async () => {
       const { tools } = buildTools({
         paymentsService: {
