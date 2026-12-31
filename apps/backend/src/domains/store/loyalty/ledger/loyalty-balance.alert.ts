@@ -51,9 +51,10 @@ export class LoyaltyBalanceAlert {
         dedupeKey: LATE_KEY,
         source: SOURCE,
         severity: 'warning',
-        title: 'Hay ventas sin sellos de fidelidad',
+        title: 'Hay ventas sin revisar en la tarjeta de fidelidad',
         summary:
-          'Llevan más de 10 minutos pagadas y sin revisar. Las ventas y los pagos siguen igual. ' +
+          'Tuvieron un pago, una devolución o una verificación hace más de 10 minutos y sus sellos siguen sin revisar. ' +
+          'Las ventas y los pagos siguen igual. ' +
           'Se sigue intentando cada 5 minutos: revisa que el worker y la cola loyalty-evaluate estén corriendo.',
         details: { Ventas: sales },
         tags: ['loyalty'],

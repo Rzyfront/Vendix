@@ -13,7 +13,7 @@ const HOUR = 3_600_000;
 /** Cuánto se recuerda el interruptor de Vendix entre avisos de venta. */
 const SWITCH_TTL = 60_000;
 
-/** Una venta pagada hace más de esto y sin medir va atrasada. */
+/** Una venta con un pago, devolución o verificación de hace más de esto y sin medir va atrasada. */
 const LATE_MS = 10 * 60_000;
 
 /** Hasta dónde mira cada barrido. */
