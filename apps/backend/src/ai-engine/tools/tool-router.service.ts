@@ -828,7 +828,10 @@ export class ToolRouterService {
     const name = this.registry.canonicalName(raw);
     const doc = this.documents(authorized).docs.find((d) => d.name === name);
     if (!doc) {
-      const exists = this.registry.getAll().some((t) => t.name === name);
+      // Un área que Vendix no le ofrece a esta tienda no se nombra: no existe.
+      const exists = this.registry
+        .getAll()
+        .some((t) => t.name === name && !this.registry.isDomainHidden(t.domain));
       return JSON.stringify({
         error: exists
           ? `Tu rol no permite usar la herramienta "${raw}".`

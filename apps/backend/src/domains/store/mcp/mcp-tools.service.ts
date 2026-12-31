@@ -223,6 +223,7 @@ export class McpToolsService implements McpSurface<McpSession> {
   ) {}
 
   async listTools(session: McpSession): Promise<McpToolDefinition[]> {
+    await this.registry.loadHiddenDomains?.(session.context);
     const direct = MCP_DIRECT_ACTIONS.flatMap((name) => {
       const tool = this.allowed(session, name);
       return tool
@@ -253,6 +254,7 @@ export class McpToolsService implements McpSurface<McpSession> {
     const call = unwrap(name, args);
     let answer: Answer;
     try {
+      await this.registry.loadHiddenDomains?.(session.context);
       answer = await this.answer(session, name, call);
     } catch (error) {
       this.logger.error(
@@ -569,6 +571,7 @@ export class McpToolsService implements McpSurface<McpSession> {
       !tool.requiresConfirmation &&
       !tool.clientSide &&
       !tool.orgPanelOnly &&
+      !this.registry.isDomainHidden?.(tool.domain, context) &&
       (tool.access === 'public' ||
         (!!tool.requiredPermissions?.length &&
           holdsToolPermissions(tool, context.permissions ?? [])))

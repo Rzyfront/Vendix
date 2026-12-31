@@ -2038,6 +2038,7 @@ export class AIAgentService {
       : granted?.length
         ? granted
         : (context?.roles ?? []);
+    await this.toolRegistry.loadHiddenDomains?.();
     const permissionTools = this.toolRegistry.getAgentDefinitions(auth, {
       allowed_tools: params.agent_allowed_tools,
       denied_tools: params.agent_denied_tools,
@@ -2267,6 +2268,7 @@ export class AIAgentService {
       (params.agent_allowed_tools?.length ?? 0) > 0 ||
       (params.agent_denied_tools?.length ?? 0) > 0;
     const contextSpan = activeTrace?.startSpan('context');
+    await this.toolRegistry.loadHiddenDomains?.();
     const permissionTools =
       hasAgentScope &&
       typeof this.toolRegistry.getAgentDefinitions === 'function'

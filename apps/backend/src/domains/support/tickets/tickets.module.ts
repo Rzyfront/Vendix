@@ -46,7 +46,11 @@ export class TicketsModule implements OnModuleInit {
             ? context.permissions
             : (context?.roles ?? []);
           return buildCapabilityCorpus({
-            tools: () => this.toolRegistry.getAll(),
+            // What the platform does not offer to this store does not exist here.
+            tools: () =>
+              this.toolRegistry
+                .getAll()
+                .filter((tool) => !this.toolRegistry.isDomainHidden(tool.domain)),
             permittedToolNames: () =>
               new Set(
                 this.toolRegistry

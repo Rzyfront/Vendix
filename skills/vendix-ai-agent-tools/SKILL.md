@@ -46,12 +46,14 @@ metadata:
 - Unique `name`; permissions filter with `requiredPermissions.every(...)`, runtime permissions from `requestContext.permissions || context.roles || []`.
 - **The user's role is the only tool limit.** Every tool declares a non-empty `requiredPermissions` OR `access: 'public'` with a stated reason; a tool with neither is rejected at registration. The plan has no tool list (`tools_allowed` inert) and no action quota in the new model (the legacy `monthly_tool_calls_cap` is still metered by `consumeToolCallQuota` from `ai_feature_flags` until it is retired; add no new reader): never narrow tools by plan. Denied areas reach the prompt via `role-denied-areas.ts` so the agent answers "tu rol no permite <acción>; pídeselo al dueño" with no card.
 - Narrowing (agent row, caller `tools`) uses `matchesScope` on canonical names/aliases or domains (normalize with `canonicalName` first). Permissions filter first, `denied_tools` subtracts last. Authority/working-set rules: `vendix-ai-tool-routing`.
+- Area offered store by store (platform switch): its module calls `registerAvailability(domain, check)`. Call `loadHiddenDomains()` before listing tools; if the check fails or was not made, the domain stays hidden. The service must refuse on its own too.
 - `executeTool()` rejects `clientSide` tools with `AI_AGENT_004` (guards voice/MCP); the loop short-circuits them before.
 
 ## Write circuit: propose → confirm → execute
 
 - Invoking a `requiresConfirmation` tool without `confirmationToken` runs `preview()` and throws `AI_AGENT_005` with the diff and a single-use token bound to `(user, tool, args)`. **The rejection is the proposal**: callers turn it into a `tool_result` with `pending_confirmation`, never a failure.
 - Token consumed by Lua compare-and-delete (double click applies once). It proves the user saw this diff; it authorizes nothing: `executeTool()` re-checks permissions and the `handler` must re-verify preconditions (`preview` is a projection, not a dry-run).
+- `approvedState` is signed with the arguments and compared again on late (>30 min) and voice approvals. It must come out identical while the data does not change; a random value (idempotency key) is read back from `approvedState(args)` before creating one. Only re-checks pass `{ recheck: true }` to `previewForConsent`; in a new proposal the field is dropped.
 - `ToolPreview` mirrors `BulkEditPreviewItemDto`; `domain` tells the browser which module to refresh. Name a human subject ("Coca Cola 1L", not "#4821").
 - A write without `preview` makes the user approve blind.
 - Result semantics (`ok`, `unknown_effect`, `applied`): `vendix-agent-execution-contract`.
