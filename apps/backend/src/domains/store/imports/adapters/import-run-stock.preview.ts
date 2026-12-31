@@ -1,7 +1,10 @@
+import { Prisma } from '@prisma/client';
+import { isMeasurableDimension } from '@common/money-kernel/uom-conversion';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { loadKitchenContext, resolveKitchenFields } from '../../products/services/product-kitchen-fields.util';
 import { parseProductTypeCell } from '../../products/services/product-type-cell.util';
 import { stockColumnMovement } from '../apply/import-apply.types';
+import { importRetriedRuns, leftWithoutStock } from '../common/import-retried-runs';
 import { importSplitOtherParts } from '../common/import-split-runs';
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
 import type { ImportStagingRow } from '../contracts/imports-contract';
@@ -55,6 +58,9 @@ export interface RunStockCatalog {
   column: RunColumnStock[];
 }
 
+/** Sheets that give a product its first units. */
+const STOCK_SHEETS = ['inventory_adjustments', BATCHES_KEY] as const;
+
 /** Movements of a Products table that create records. */
 const CREATES: ReadonlySet<string> = new Set(['create', 'upsert']);
 
@@ -99,7 +105,9 @@ export class ImportRunStockPreview {
   async read(storeId: number, runId: number): Promise<RunStockCatalog> {
     const out: RunStockCatalog = { owners: new Map(), column: [] };
     await this.addTables(out, storeId, runId);
+    if (!(await this.loadsStockSheet(runId))) return out;
     await this.addOtherPart(out, storeId, runId);
+    await this.addRetried(out, storeId, runId);
     return out;
   }
 
@@ -150,16 +158,61 @@ export class ImportRunStockPreview {
     const db = this.prisma.withoutScope() as never;
     const [other] = await importSplitOtherParts(db, storeId, runId);
     if (!other || PART_WITHOUT_PRODUCTS.has(other.status)) return;
-    const sheets = (await this.prisma.import_tables.findMany({
-      where: { run_id: runId, target_key: { in: ['inventory_adjustments', BATCHES_KEY] }, movement: 'initial_stock' },
-      select: { status: true, decided_by: true },
-    })) as { status: string; decided_by: unknown }[];
-    if (!sheets.some((t) => !STAGING_IGNORED_TABLE_STATUSES.includes(t.status) && !isStagingTableReplaced(t))) return;
     const file: RunStockCatalog = { owners: new Map(), column: [] };
     await this.addTables(file, storeId, other.id);
     const created = PART_LOADED.has(other.status) ? await this.createdSkus(storeId, other.id) : null;
     for (const [key, owner] of file.owners) {
       if (!out.owners.has(key) && (!created || created.has(key))) out.owners.set(key, owner);
+    }
+  }
+
+  /** Whether some sheet of the run may give a product its first units. */
+  private async loadsStockSheet(runId: number): Promise<boolean> {
+    const sheets = (await this.prisma.import_tables.findMany({
+      where: { run_id: runId, target_key: { in: [...STOCK_SHEETS] }, movement: 'initial_stock' },
+      select: { status: true, decided_by: true },
+    })) as { status: string; decided_by: unknown }[];
+    return sheets.some((t) => !STAGING_IGNORED_TABLE_STATUSES.includes(t.status) && !isStagingTableReplaced(t));
+  }
+
+  /**
+   * «Corregir ahora» copies only the rows that failed: the products loaded
+   * well, so their sheet stays in the import before. The ones still waiting
+   * for their initial stock count here as the load finds them
+   * ({@link leftWithoutStock}), with the name, unit and cost of the store.
+   */
+  private async addRetried(out: RunStockCatalog, storeId: number, runId: number): Promise<void> {
+    const db = this.prisma.withoutScope() as never;
+    const store = { store_id: storeId };
+    const family = await importRetriedRuns(db, storeId, runId);
+    if (family.retried.length === 0) return;
+    const asked = importScopedSql`SELECT lower(btrim(r."data" ->> 'sku')) FROM "import_staging_rows" r JOIN "import_tables" t ON t."id" = r."table_id" AND t."run_id" = r."run_id"
+      WHERE r."run_id" = ${runId} AND ${tenantSql(store, 'r')} AND t."target_key" = ANY(${[...STOCK_SHEETS]}::text[]) AND t."movement" = 'initial_stock' AND r."excluded" = false`;
+    const found = await importScopedQueryRaw<
+      { sku: string; product_sku: string | null; name: string; tracks: boolean | null; cost: string | null; product_cost: string | null; variant_skus: string[] | null; unit: string | null; dimension: string | null }[]
+    >(
+      db,
+      importScopedSql`
+        SELECT p."sku", NULL AS product_sku, p."name", p."track_inventory" AS tracks, p."cost_price"::text AS cost, NULL AS product_cost,
+          (SELECT array_agg(v."sku" ORDER BY v."id") FROM "product_variants" v WHERE v."product_id" = p."id") AS variant_skus, u."code" AS unit, u."dimension"::text AS dimension
+        FROM "products" p LEFT JOIN "units_of_measure" u ON u."id" = p."stock_uom_id"
+        WHERE ${tenantSql(store, 'p')} AND p."state"::text <> 'archived' AND lower(btrim(p."sku")) IN (${asked})
+          AND ${leftWithoutStock(storeId, family, 'products', Prisma.sql`p."id"`)}
+        UNION ALL
+        SELECT v."sku", p."sku", COALESCE(v."name", p."name"), COALESCE(v."track_inventory_override", p."track_inventory"), v."cost_price"::text, p."cost_price"::text,
+          NULL, u."code", u."dimension"::text
+        FROM "product_variants" v JOIN "products" p ON p."id" = v."product_id" LEFT JOIN "units_of_measure" u ON u."id" = p."stock_uom_id"
+        WHERE ${tenantSql(store, 'p')} AND p."state"::text <> 'archived' AND lower(btrim(v."sku")) IN (${asked})
+          AND ${leftWithoutStock(storeId, family, 'product_variants', Prisma.sql`v."id"`)}`,
+    );
+    for (const { sku, product_sku, name, tracks, cost, product_cost, variant_skus, unit, dimension } of found) {
+      const key = textKey(sku);
+      if (!key || out.owners.has(key)) continue;
+      out.owners.set(key, {
+        sku, name, tracks: !!tracks, cost: Number(cost ?? 0), product_cost: Number(product_cost ?? 0), variant_skus,
+        ...(product_sku ? { product_sku } : {}),
+        ...(unit && isMeasurableDimension(dimension) ? { stock_unit: unit } : {}),
+      });
     }
   }
 

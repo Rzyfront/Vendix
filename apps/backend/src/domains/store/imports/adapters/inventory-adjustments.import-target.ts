@@ -39,6 +39,8 @@ import {
   subledgersStoresOf,
   subledgersSubject,
   withoutBookFigures,
+  hideBookFigures,
+  ANSWER_AGAIN,
   type SubledgerColumn,
   type SubledgersNow,
   newlyBrought,
@@ -70,6 +72,7 @@ import {
 } from './products-measure';
 import { quantityDecimals } from '../staging/quantity-decimals';
 import { columnRef, compileLayout, entryRef, layoutRow, readColumnMap, readLayoutOps, readRaw, writtenTexts } from '../staging/staging-layout';
+import { importRetriedRuns, leftWithoutStock } from '../common/import-retried-runs';
 import { importSplitOtherParts } from '../common/import-split-runs';
 import type { UomRef } from '@common/money-kernel/uom-conversion';
 import {
@@ -232,7 +235,7 @@ const STOCK_DISCOUNTED_NOTICE =
   'Tus saldos iniciales se cargaron descontando este inventario: si lo deshaces, contabilidad quedará con menos de lo que trae tu balance. Ajústalo con un asiento o reemplaza los saldos iniciales.';
 /** An opening balance appeared after the review and D17 has no answer. */
 export const INVENTORY_OPENING_UNANSWERED = 'opening_unanswered';
-/** Why the answer does not hold. What to do about it depends on the target (`openingRetry`). */
+/** Why the answer does not hold. What to do about it: {@link OPENING_RETRIES}. */
 const OPENING_CHANGED_MESSAGE = 'Los saldos iniciales ya no son los que revisaste y falta decir si los nuevos incluyen el inventario';
 const OPENING_UNANSWERED_MESSAGE = 'Se publicaron saldos iniciales después de revisar esta carga y falta decir si ya incluyen el inventario';
 const OPENING_GONE_MESSAGE = 'Dijiste que tus saldos contables ya incluyen este inventario, pero esos saldos ya no están en tu contabilidad';
@@ -241,12 +244,19 @@ export const openingLeftMessage = (seen: Prisma.Decimal, now: Prisma.Decimal): s
 const OPENING_BRINGS_MESSAGE = 'Cuando revisaste, tus saldos iniciales no traían inventario y ahora sí lo traen: falta decir si ya incluyen este';
 /** «Sí» with no balance in the books: like the portfolio, the row does not load (PERLA-ASIENTOS 4). */
 const OPENING_NOT_POSTED_MESSAGE = 'Dijiste que tus saldos contables ya incluyen este inventario, pero no hay ningún balance publicado: sin él, este inventario no quedaría en tus libros';
-/** The balance of this same import loaded without an entry: trying it again would bring nothing else. */
-const OPENING_RECORDED_MESSAGE = 'Dijiste que tus saldos contables ya incluyen este inventario, pero tu balance no publicó ningún asiento: todo lo que traía ya estaba registrado. Sin asiento, este inventario no quedaría en tus libros';
+/** The balance of this same import loaded without an entry (all recorded, or its rows were left out): trying it again would bring nothing else. */
+const OPENING_RECORDED_MESSAGE = 'Dijiste que tus saldos contables ya incluyen este inventario, pero tu balance no publicó ningún asiento: lo que traía ya estaba registrado o quedó por fuera de la carga. Sin asiento, este inventario no quedaría en tus libros';
 const OPENING_RECORDED_RETRY = 'Si es inventario nuevo, usa «Corregir ahora» y responde «No» para cargarlo con su asiento; si ya está en tu inventario, no lo cargues otra vez';
+/** The balance that was in the books is gone: without another one, the next try loads it with its entry. */
+const OPENING_GONE_RETRY = 'Vuelve a cargar tu balance y usa «Corregir ahora» para responder otra vez; sin balance, «Corregir ahora» lo carga con su asiento';
 const OPENING_NOT_POSTED_RETRY = 'Corrige el balance y usa «Corregir ahora» para cargar las dos hojas, o responde «No» para cargarlo con su asiento';
-/** What to do about each: they are loaded again from here, not by hand. */
+/**
+ * What to do about the ones that are not just answered again. «Corregir ahora»
+ * reads them all again (`IMPORT_MISSED_TURN_CODES`), and they are still the
+ * initial stock of their products ({@link leftWithoutStock}).
+ */
 const OPENING_RETRIES: ReadonlyMap<string, string> = new Map([
+  [OPENING_GONE_MESSAGE, OPENING_GONE_RETRY],
   [OPENING_NOT_POSTED_MESSAGE, OPENING_NOT_POSTED_RETRY],
   [OPENING_RECORDED_MESSAGE, OPENING_RECORDED_RETRY],
 ]);
@@ -411,7 +421,6 @@ const STOCK_REPEATED_MESSAGE =
 // ─── Internal shapes ────────────────────────────────────────────────────────
 
 export type Db = Prisma.TransactionClient;
-type RawDb = Pick<Db, '$queryRaw' | '$executeRaw'>;
 
 export interface ParsedRow {
   sku: string;
@@ -896,13 +905,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     return runStoreId;
   }
 
-  /**
-   * What to do with a row the answer about the balance stopped. In a store the
-   * product already exists on the next try, so its initial stock would be left
-   * out: the same way as `opening_unanswered` in the result of the products.
-   */
-  protected get openingRetry(): string {
-    return STOCK_BY_HAND;
+  /** Why the row does not load and what to do about it, for whoever loads. */
+  private openingRefusal(question: string, derived: boolean, reads_books: boolean): string {
+    // Created by the row itself, the product is already there and its sheet has nothing to retry: only by hand.
+    if (derived) return `${reads_books ? question : hideBookFigures(question)}. ${STOCK_BY_HAND}`;
+    const message = `${question}. ${OPENING_RETRIES.get(question) ?? ANSWER_AGAIN}`;
+    return reads_books ? message : withoutBookFigures(message);
   }
 
   /** The balance that may include the stock of those stores, and what it leaves for it; `null` = none. */
@@ -1147,12 +1155,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       // their stock may come in part 2 (§12.1).
       const parts = runId === null ? [] : await importSplitOtherParts(db, storeId, runId);
       const runIds = runId === null ? [] : [runId, ...parts.map((part) => part.id)];
-      const { public_id, retried } = runId === null ? { public_id: null, retried: [] } : await this.retriedRuns(db, storeId, runId);
-      const own_marks = [...(public_id === null ? [] : [public_id]), ...parts.map((part) => part.public_id)].map(importSourceModule);
-      const createdByRun = (entity: string, id: Prisma.Sql): Prisma.Sql =>
+      const own = runId === null ? { retried: [], marks: [] } : await importRetriedRuns(db, storeId, runId);
+      const family = { ...own, marks: [...own.marks, ...parts.map((part) => importSourceModule(part.public_id))] };
+      const createdByRun = (entity: 'products' | 'product_variants', id: Prisma.Sql): Prisma.Sql =>
         runId === null
           ? Prisma.sql`false`
-          : Prisma.sql`(${retried.length === 0 ? Prisma.sql`false` : this.leftWithoutStock(store, retried, own_marks, entity, id)} OR EXISTS (SELECT 1 FROM "import_run_items" own
+          : Prisma.sql`(${leftWithoutStock(storeId, family, entity, id)} OR EXISTS (SELECT 1 FROM "import_run_items" own
               WHERE own."run_id" = ANY(${runIds}::int[]) AND ${tenantSql(store, 'own')}
                 AND ((own."entity" = ${entity} AND own."entity_id" = ${id} AND own."action" = 'created')
                   OR (own."entity" = 'products' AND own."entity_id" = p."id" AND own."action" = 'updated'
@@ -1249,39 +1257,6 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       products,
       locations: locations.map((l) => ({ ...l, id: toId(l.id) })),
     };
-  }
-
-  /** This import and the ones it retries («Corregir ahora»), of any generation. */
-  private async retriedRuns(db: Pick<Db, '$queryRaw'>, store_id: number, run_id: number): Promise<{ public_id: string | null; retried: number[] }> {
-    const found = await rows<{ id: number; public_id: string }>(
-      db,
-      importScopedSql`WITH RECURSIVE "up" AS (
-          SELECT r."id", r."public_id", r."parent_run_id" FROM "import_runs" r WHERE r."id" = ${run_id} AND ${tenantSql({ store_id }, 'r')}
-          UNION SELECT p."id", p."public_id", p."parent_run_id" FROM "import_runs" p JOIN "up" u ON p."id" = u."parent_run_id" WHERE ${tenantSql({ store_id }, 'p')}
-        ) SELECT "id", "public_id"::text AS public_id FROM "up"`,
-    );
-    return {
-      public_id: found.find((r) => toId(r.id) === run_id)?.public_id ?? null,
-      retried: found.map((r) => toId(r.id)).filter((id) => id !== run_id),
-    };
-  }
-
-  /**
-   * Created by an import this one retries, and nobody else moved its stock:
-   * the rows that failed there may still give it its initial stock. What this
-   * retry already loaded (`own_marks`: another warehouse, another variant,
-   * another page) does not count. Once anything else moved it, nobody touches
-   * it, as with any product of the store (§18.4.2).
-   */
-  private leftWithoutStock(store: ImportTenantScope, retried: readonly number[], own_marks: readonly string[], entity: string, id: Prisma.Sql): Prisma.Sql {
-    return Prisma.sql`(EXISTS (SELECT 1 FROM "import_run_items" was
-        WHERE was."run_id" = ANY(${[...retried]}::int[]) AND ${tenantSql(store, 'was')}
-          AND was."entity" = ${entity} AND was."entity_id" = ${id} AND was."action" = 'created')
-      AND NOT EXISTS (SELECT 1 FROM "inventory_movements" moved WHERE moved."product_id" = p."id"
-        AND (moved."source_module" IS NULL OR moved."source_module" <> ALL(${[...own_marks]}::text[])))
-      AND NOT EXISTS (SELECT 1 FROM "stock_levels" had WHERE had."product_id" = p."id" AND had."quantity_on_hand" <> 0
-        AND NOT EXISTS (SELECT 1 FROM "inventory_movements" own_move WHERE own_move."product_id" = p."id" AND own_move."to_location_id" = had."location_id"
-          AND own_move."product_variant_id" IS NOT DISTINCT FROM had."product_variant_id" AND own_move."source_module" = ANY(${[...own_marks]}::text[]))))`;
   }
 
   /**
@@ -3052,10 +3027,11 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       const question = plan.movement === 'initial_stock' ? await unanswered() : null;
       // Without a value it changes no books, and «Revisar» did not ask about it either.
       if (question && (await this.costsSomething(tx, organizationId, storeId, at, loc.id, parsed.unit_cost))) {
-        // Created by the row itself, the product is already there on the next try: only by hand.
-        const retry = derivedTables.has(tableId) ? undefined : OPENING_RETRIES.get(question);
-        if (retry) fail('IMPORT_ROW_INVALID', `${question}. ${retry}`);
-        else fail(INVENTORY_OPENING_UNANSWERED, `${(await maySeeBooks()) ? question : withoutBookFigures(question)}. ${this.openingRetry}`);
+        fail(
+          // The balance failed with it: the same error as the portfolio, and correcting it reads this sheet again.
+          question === OPENING_NOT_POSTED_MESSAGE && !derivedTables.has(tableId) ? 'IMPORT_ROW_INVALID' : INVENTORY_OPENING_UNANSWERED,
+          this.openingRefusal(question, derivedTables.has(tableId), await maySeeBooks()),
+        );
         continue;
       }
       // SP21: the gate is resolved BEFORE writing and never thrown inside the

@@ -61,14 +61,25 @@ const BOOK_FIGURES: readonly (readonly [RegExp, string])[] = [
   [new RegExp(`las cifras ya no son las que revisaste: .* suma ${MONEY}`), 'lo que traen no coincide con lo que revisaste'],
 ];
 
+/** What to do about an answer that no longer holds, when the row is loaded again from here. */
+export const ANSWER_AGAIN = 'Usa «Corregir ahora» y responde otra vez';
+/** That instruction, at the end of the errors of a load: whoever may not see the books cannot answer. */
+const ANSWER_YOURSELF = new RegExp(String.raw`(?:: vuelve a cargar esta tabla y responde (?:otra vez|si ya la incluyen)|\. ${ANSWER_AGAIN})\.?$`);
+
+/** The error of a load without the figures of the books. */
+export const hideBookFigures = (message: string): string => BOOK_FIGURES.reduce((text, [figures, said]) => text.replace(figures, said), message);
+
 /**
  * The error of a load for somebody who may not read the entries
- * (PERLA-ASIENTOS 8): it says that it does not match and who has to answer.
+ * (PERLA-ASIENTOS 8): it says that it does not match and who has to answer,
+ * instead of asking them to.
  * One without figures of the books stays as it is.
  */
 export function withoutBookFigures(message: string): string {
-  const plain = BOOK_FIGURES.reduce((text, [figures, said]) => text.replace(figures, said), message);
-  return plain === message ? message : `${plain.replace(/\.$/, '')}${plain.endsWith('?') ? '' : '.'} ${ASK_WHO_READS_BOOKS}`;
+  const plain = hideBookFigures(message);
+  if (plain === message) return message;
+  const said = plain.replace(ANSWER_YOURSELF, '').replace(/\.$/, '');
+  return `${said}${said.endsWith('?') ? '' : '.'} ${ASK_WHO_READS_BOOKS}`;
 }
 
 /** What the card saves of each accounting (`suggested.details.books`). */

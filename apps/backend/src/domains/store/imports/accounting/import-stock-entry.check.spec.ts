@@ -248,7 +248,7 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     return execute(store, run);
   };
 
-  /** The opening balances are off here: their sheet was waiting its turn, behind the stock, when it loaded (without one, «Sí» loads nothing: u5-61). */
+  /** The opening balances are off here: this stands in for a balance that was in the books when the stock loaded. Since u5-61 it loads first and without one «Sí» loads nothing, so this covers stock loaded before that. */
   const balanceAboutToLoad = () => jest.spyOn(OpeningBalancesImportTarget.prototype, 'balanceNow').mockResolvedValue({ subject: 'run', left: null } as never);
 
   const adjustmentsOf = (store: SpecStore) => db().inventory_adjustments.count({ where: { organization_id: store.organization_id } });

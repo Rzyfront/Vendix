@@ -776,7 +776,7 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
     ['«Sí» y todo sigue igual', { subject: 'live:1', left: 15 }, 'yes', { subject: 'live:1', left: 15 }, null],
     ['«Sí» al balance de esta importación, que todavía no carga', { subject: 'run', left: 15 }, 'yes', { subject: 'run', left: null }, null],
     ['«Sí» al balance de esta importación, que falló', { subject: 'run', left: 15 }, 'yes', null, 'no hay ningún balance publicado'],
-    ['«Sí» al balance de esta importación, que cargó sin asiento', { subject: 'run', left: 15 }, 'yes', null, 'no publicó ningún asiento: todo lo que traía ya estaba registrado', true],
+    ['«Sí» al balance de esta importación, que cargó sin asiento', { subject: 'run', left: 15 }, 'yes', null, 'no publicó ningún asiento: lo que traía ya estaba registrado o quedó por fuera de la carga', true],
     ['«No» porque no traía inventario, y ahora sí', { subject: 'live:1', left: 0 }, 'no', { subject: 'live:2', left: 15 }, 'ahora sí lo traen'],
     ['«No» porque no traía inventario, y sigue sin traerlo', { subject: 'live:1', left: 0 }, 'no', { subject: 'live:1', left: 0 }, null],
     ['«No» viendo que lo traía', { subject: 'live:1', left: 15 }, 'no', { subject: 'live:1', left: 15 }, null],
@@ -791,7 +791,7 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       const sku = `SKU-${uid()}`;
       await w.product({ sku });
       const { results } = await w.load('initial_stock', [{ sku, quantity: 3, unit_cost: 5 }]);
-      expect(results[0]).toMatchObject(why === null ? { status: 'created' } : { status: 'error', error: { code: seen.subject === 'run' ? 'IMPORT_ROW_INVALID' : 'opening_unanswered', message: expect.stringContaining(why) } });
+      expect(results[0]).toMatchObject(why === null ? { status: 'created' } : { status: 'error', error: { code: seen.subject === 'run' && !recorded ? 'IMPORT_ROW_INVALID' : 'opening_unanswered', message: expect.stringContaining(why) } });
       // A row without a value changes no books: it loads whatever the balance is (u5-61).
       const free = `SKU-${uid()}`;
       await w.product({ sku: free, cost_price: 0 });
@@ -800,8 +800,10 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       if (recorded) return expect(results[0].error?.message).toContain('Si es inventario nuevo, usa «Corregir ahora» y responde «No»');
       // Like the portfolio: it is loaded again with its balance, not by hand (u5-61).
       if (seen.subject === 'run' && why !== null) return expect(results[0].error?.message).toContain('Corrige el balance y usa «Corregir ahora» para cargar las dos hojas, o responde «No» para cargarlo con su asiento');
-      // The next try leaves out the stock of a product the store already has: it says where to load it.
-      if (why !== null) expect(results[0].error?.message).toMatch(/\. Carga su cantidad en Inventario → Ajustes → Carga con plantilla\. Esa carga crea su asiento: si tu balance ya trae este inventario, quedaría dos veces/);
+      if (why === null) return;
+      // Without a balance there is nothing to answer again: the next try loads it with its entry (u5-61).
+      expect(results[0].error?.message).toMatch(now === null ? /\. Vuelve a cargar tu balance y usa «Corregir ahora» para responder otra vez; sin balance, «Corregir ahora» lo carga con su asiento$/ : /\. Usa «Corregir ahora» y responde otra vez$/);
+      expect(results[0].error?.message).not.toContain('Carga con plantilla');
     });
   });
 

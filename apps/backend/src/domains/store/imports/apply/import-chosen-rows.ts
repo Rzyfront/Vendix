@@ -40,9 +40,10 @@ const NO_TIME_MESSAGE = 'Esta fila no se alcanzó a cargar. Reintenta las filas 
 /**
  * Failures of a row that has nothing to correct: reading it again is enough.
  * `opening_changed` (u5-41): the opening balances were others when it loaded;
- * reading it again asks about the ones of today.
+ * reading it again asks about the ones of today. `opening_unanswered` (u5-61):
+ * the same, of the initial stock.
  */
-export const IMPORT_MISSED_TURN_CODES = ['record_busy', 'page_time_exhausted', 'opening_changed'] as const;
+export const IMPORT_MISSED_TURN_CODES = ['record_busy', 'page_time_exhausted', 'opening_changed', 'opening_unanswered'] as const;
 
 /** What the file changes in a record, worked out with the record locked. */
 export interface ChosenUnitPlan {
