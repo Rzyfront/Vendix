@@ -335,7 +335,9 @@ test.describe.serial('Tarjeta de fidelidad', () => {
     });
     await reaches(account, 1);
     await guest.reload();
-    await expect(guest.getByTestId('movements')).toBeVisible();
+    // Los movimientos se ven después de confirmar la tarjeta en caja.
+    await expect(guest.getByTestId('stamps')).toHaveText('1 de 3');
+    await expect(guest.getByTestId('movements')).toHaveCount(0);
     await settle(guest);
     await shots(guest, '13-tarjeta-con-sello', { forced: true });
     await api('owner', 'POST', `store/loyalty/cards/${card.public_id}/confirm`, {});
