@@ -1056,6 +1056,7 @@ describe('DispatchNoteEventsListener — handleDelivered → sello de order_item
     };
     const order = { delivery_type: 'home_delivery', order_items: [line(11, 1), line(12, 99)] };
     arrange(order.order_items, [soda]);
+    prismaMock.refund_items = { findMany: jest.fn().mockResolvedValue([]) };
     prismaMock.orders.findFirst.mockImplementation(async ({ where }: any) =>
       where.state ? order : null,
     );
