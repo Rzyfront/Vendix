@@ -11205,6 +11205,9 @@ export class OrderFlowService {
               })
             ).get(orderItemId) ?? 0)
           : 0;
+      // Sin la marca (remisión anulada) no hay nada afuera: tampoco vuelve nada.
+      const unitsKeptInStore =
+        !preparedDish && !line.inventory_committed ? cancelledUnits : inStoreUnits;
       // QUI-1419 — cada unidad vuelve al costo de la salida que la sacó.
       const parts =
         destination === 'restock'
@@ -11396,6 +11399,8 @@ export class OrderFlowService {
             quantity_before: freshItem!.quantity,
             quantity_cancelled: partialUnits,
             quantity_after: partial.split.keepUnits,
+            // Las que seguían en la tienda: el inventario no las cuenta como devueltas.
+            ...(unitsKeptInStore > 0 ? { units_never_out: unitsKeptInStore } : {}),
             ...partial.cancelledMoney,
             ...(!preparedDish && pendingCost > 0
               ? { [DELIVERED_STOCK_COST_KEY]: -pendingCost }

@@ -1,4 +1,4 @@
-import { linesFreedByVoid, unitsNeverOut } from '../helpers/partially-dispatched-lines.helper';
+import { linesFreedByVoid, partiallyDispatchedLines, unitsNeverOut } from '../helpers/partially-dispatched-lines.helper';
 import { OrderStockCommitService } from './order-stock-commit.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { StockLevelManager } from './stock-level-manager.service';
@@ -1710,12 +1710,14 @@ describe('línea repartida en varias remisiones', () => {
       item.refunded_qty = Number(item.refunded_qty ?? 0) + units;
     };
     /** Cancelar unidades entregadas: la línea baja y queda el evento. */
-    const cancel = (units: number) => {
+    const cancel = (units: number, units_never_out?: number) => {
       events.push({
         order_item_id: 10, created_at: new Date(++clock),
-        payload: { partial: true, delivered: true, quantity_cancelled: units },
+        payload: { partial: true, delivered: true, quantity_cancelled: units, units_never_out },
       });
-      order.order_items[0].quantity -= units;
+      const item = order.order_items[0] as { quantity: number; delivered_at: Date | null };
+      item.quantity -= units;
+      item.delivered_at = new Date(clock);
     };
     return { tx, deliver, finish, voidNote, refund, cancel, note, notes, out, stock, exits, exitOf, order };
   };
@@ -2055,6 +2057,129 @@ describe('línea repartida en varias remisiones', () => {
       expect(await neverOut(t, 10)).toBe(4);
       t.refund(6);
       expect(await neverOut(t, 4)).toBe(4);
+    });
+
+    it('entregada la de 4 y la de 6 en camino: las 3 devueltas sí vuelven, y quedan afuera 7', async () => {
+      const t = setup();
+      await t.deliver(t.note(1, 10, 4));
+      const second = t.note(2, 10, 6);
+      for (const status of ['draft', 'confirmed']) {
+        second.status = status;
+        if (!t.notes.includes(second)) t.notes.push(second);
+        expect(await neverOut(t, 3)).toBe(0);
+      }
+      t.exits.push(t.exitOf(10, 'Refund #1: no las quiso', SODA, 3));
+      t.refund(3);
+      // Afuera queda 1: lo demás sigue en la tienda, con la otra remisión.
+      expect(await neverOut(t, 1)).toBe(0);
+      expect(await neverOut(t, 3)).toBe(2);
+      second.status = 'delivered';
+      await t.deliver(second);
+      expect(t.out(SODA)).toEqual([4, -3, 6]);
+      expect(await neverOut(t, 7)).toBe(0);
+    });
+
+    describe('devueltas 3 de la entregada (4) y anulada la que iba en camino (6)', () => {
+      const arrange = async (how: string) => {
+        const t = setup();
+        await t.deliver(t.note(1, 10, 4));
+        const second = { ...t.note(2, 10, 6), status: 'confirmed' };
+        t.notes.push(second);
+        if (how === 'cancelar') {
+          t.cancel(3);
+        } else {
+          if (how === 'restock') t.exits.push(t.exitOf(10, 'Refund #1: no las quiso', SODA, 3));
+          t.refund(3, how);
+        }
+        await t.voidNote(second);
+        return t;
+      };
+
+      it.each(['restock', 'write_off', 'cancelar'])(
+        '%s: de las 7 que quedan, solo 1 está afuera',
+        async (how) => {
+          expect(await neverOut(await arrange(how), 7)).toBe(6);
+        },
+      );
+
+      it.each(['restock', 'write_off', 'cancelar'])('%s: el cierre saca las 6', async (how) => {
+        const t = await arrange(how);
+        await t.finish();
+        expect(t.out(SODA).filter((units) => units > 0)).toEqual([4, 6]);
+        await t.finish();
+        expect(t.out(SODA).filter((units) => units > 0)).toEqual([4, 6]);
+      });
+    });
+
+    it('cancelar 3 con la remisión ya anulada: salen solo las 7 que quedan', async () => {
+      const t = setup();
+      const first = t.note(1, 10, 10);
+      await t.deliver(first);
+      await t.voidNote(first);
+      t.cancel(3, 3);
+      await t.deliver(t.note(2, 10, 7));
+      await t.finish();
+      expect(t.out(SODA)).toEqual([10, 7]);
+    });
+
+    it('cancelar 1 que ya había salido y anular: el cierre repone la que volvió dos veces', async () => {
+      const t = setup();
+      const first = t.note(1, 10, 7);
+      await t.deliver(first);
+      t.notes.push({ ...t.note(2, 10, 3), status: 'draft' });
+      t.cancel(1); // +1
+      await t.voidNote(first); // +7
+      await t.finish();
+      // Volvieron 8 de 7: con 10 más, el cliente queda con sus 9.
+      expect(t.out(SODA)).toEqual([7, 10]);
+    });
+
+    it('empaque ×6: cancelar 5 de las 6 que salieron y anular: el cliente queda con sus 5', async () => {
+      const t = setup({ stock_units_consumed: 60 });
+      const first = t.note(1, 10, 6);
+      await t.deliver(first); // −36
+      t.notes.push({ ...t.note(2, 10, 4), status: 'draft' });
+      t.cancel(5); // +30
+      Object.assign(t.order.order_items[0], { stock_units_consumed: 30 });
+      await t.voidNote(first); // +30: la línea ya es de 5.
+      await t.finish();
+      // −36 + 30 + 30 − 54 = −30
+      expect(t.out(SODA)).toEqual([36, 54]);
+    });
+
+    it.each(['restock', 'write_off'])('combo remitido en parte y %s del resto: el cierre no saca más', async (how) => {
+      const t = setup();
+      await t.deliver(t.note(1, 10, 7));
+      t.order.order_items[0].products.is_combo = true;
+      t.refund(3, how);
+      expect(await neverOut(t, 7)).toBe(0);
+      const partial = await partiallyDispatchedLines(t.tx, { order_id: 1, line_ids: [10] });
+      expect(partial.get(10)).toEqual({ out: 7, sent: 7 });
+    });
+
+    it('cancelar 3 que nunca salieron no resta de lo entregado', async () => {
+      const t = setup();
+      await t.deliver(t.note(1, 10, 4));
+      t.cancel(3, 3);
+      expect(await neverOut(t, 7)).toBe(3);
+      await t.finish();
+      expect(t.out(SODA)).toEqual([4, 3]);
+    });
+
+    it('la otra ya se entregó pero aún no descuenta: tampoco cuenta como sin salir', async () => {
+      const t = setup();
+      await t.deliver(t.note(1, 10, 4));
+      t.notes.push(t.note(2, 10, 6));
+      expect(await neverOut(t, 3)).toBe(0);
+    });
+
+    it('con 2 sin remitir y 4 en camino, primero se toman las 2', async () => {
+      const t = setup();
+      await t.deliver(t.note(1, 10, 4));
+      t.notes.push({ ...t.note(2, 10, 4), status: 'confirmed' });
+      expect(await neverOut(t, 3)).toBe(2);
+      expect(await neverOut(t, 6)).toBe(2);
+      expect(await neverOut(t, 8)).toBe(4);
     });
 
     it('una línea sin remisiones no se toca', async () => {

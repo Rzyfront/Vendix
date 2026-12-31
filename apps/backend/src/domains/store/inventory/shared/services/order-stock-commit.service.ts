@@ -524,7 +524,8 @@ export class OrderStockCommitService {
       order.order_items ?? [],
     );
 
-    // Con una remisión anulada, lo reembolsado que nunca salió no se descuenta.
+    // Con una remisión anulada, lo reembolsado que nunca salió no se descuenta. Sin
+    // reembolsos solo se mira la que figura entregada: pudo tener unidades canceladas.
     const after_void = await unitsToCommitAfterVoid(tx, {
       order_id: orderId,
       lines: (order.order_items ?? []).filter(
@@ -532,7 +533,7 @@ export class OrderStockCommitService {
           !line.inventory_committed &&
           !line.inventory_consumed_at_fire &&
           !line.cancelled_at &&
-          Number(line.refunded_qty ?? 0) > 0,
+          (Number(line.refunded_qty ?? 0) > 0 || line.delivered_at != null),
       ),
     });
 
@@ -554,7 +555,13 @@ export class OrderStockCommitService {
       const units_due = after_void.get(item.id);
       const due =
         units_due !== undefined
-          ? stockUnitsAfter(item, 0, units_due)
+          ? // Puede pasar de la línea: lo que volvió dos veces sale además.
+            stockUnitsAfter(item, 0, Math.min(units_due, Number(item.quantity))) +
+            Math.round(
+              (Math.max(0, units_due - Number(item.quantity)) *
+                resolveLineStockUnits(item.quantity, item.quantity, item.stock_units_consumed)) /
+                Number(item.quantity),
+            )
           : Number(item.stock_units_consumed ?? item.quantity);
 
       // QUI-999: a `stock` line consumes its add-ons where the line is

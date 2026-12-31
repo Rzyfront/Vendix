@@ -506,14 +506,26 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
       );
     });
 
+    it('con la remisión anulada (sin marca), las canceladas quedan como nunca salidas', async () => {
+      const ctx = build({ line: 30000, quantity: 3 });
+      ctx.line.inventory_committed = false;
+      await ctx.cancel({ quantity: 2, expectedQuantity: 3 });
+      expect(ctx.stock.updateStock).not.toHaveBeenCalled();
+      expect(ctx.history.record).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ payload: expect.objectContaining({ units_never_out: 2 }) }),
+      );
+    });
+
     it('de 3 salió 1 en una remisión: cancelar 2 suelta su apartado y no suma existencias', async () => {
       const ctx = build({ line: 30000, quantity: 3 });
-      ctx.tx.dispatch_notes.findMany.mockResolvedValue([
-        {
-          id: 31, status: 'delivered', delivered_at: new Date(),
-          dispatch_note_items: [{ sales_order_item_id: ITEM, dispatched_quantity: 1 }],
-        },
-      ]);
+      const delivered = {
+        id: 31, status: 'delivered', delivered_at: new Date(),
+        dispatch_note_items: [{ sales_order_item_id: ITEM, dispatched_quantity: 1 }],
+      };
+      ctx.tx.dispatch_notes.findMany.mockImplementation(async ({ where }: any) =>
+        !where.status?.in || where.status.in.includes(delivered.status) ? [delivered] : [],
+      );
       ctx.tx.inventory_transactions.findMany.mockResolvedValue([
         { id: 1, order_item_id: ITEM, product_id: 11, quantity_change: -1, notes: 'Despacho remisión #31', transaction_date: new Date() },
       ]);
@@ -522,6 +534,13 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
       expect(ctx.stock.updateStock).not.toHaveBeenCalled();
       expect(ctx.stock.releaseReservationQuantity).toHaveBeenCalledWith(
         'order', ORDER, 11, undefined, 2, 'cancelled', expect.anything(),
+      );
+      // El inventario lo lee después: esas 2 no volvieron, nunca salieron.
+      expect(ctx.history.record).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          payload: expect.objectContaining({ quantity_cancelled: 2, units_never_out: 2 }),
+        }),
       );
     });
 
