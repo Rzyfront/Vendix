@@ -19,6 +19,7 @@ import {
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
+import { AutoValidatedChargeService } from '../../../../../core/services/auto-validated-charge.service';
 import { chargeMayBeLost, happenedSince } from '../../../../../core/utils/request-outcome.util';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { DocumentPrintService } from '../../../../../shared/services/print/document-print.service';
@@ -72,6 +73,11 @@ export interface AfterChargeOptions {
   since?: number;
   /** Solo si el último pago es un anticipo que recibió el personal: uno en línea no imprime. */
   deskDeposit?: boolean;
+  /**
+   * Este mismo cobro despachó la orden: ya se lee como despachada, pero su tiquete
+   * «Al vender» todavía no ha salido.
+   */
+  shippedNow?: boolean;
 }
 
 /** Lo que cobró un intento cuya respuesta se perdió. Sin órdenes, se vuelve a buscar. */
@@ -122,7 +128,20 @@ const LOST_APPROVAL_MESSAGE =
 const NOT_PRINTED_MESSAGE = 'El cobro quedó registrado, pero el ticket no se imprimió.';
 
 /** Una orden en estos estados ya salió (o se anuló): su tiquete de despacho no aplica. */
-const NO_DISPATCH_STATES = new Set(['shipped', 'delivered', 'finished', 'cancelled', 'refunded']);
+const SHIPPED_STATES = ['shipped', 'delivered', 'finished'];
+const NO_DISPATCH_STATES = new Set([...SHIPPED_STATES, 'cancelled', 'refunded']);
+
+/** La orden no había salido al pedir el cobro: si sale con él, le falta su tiquete de despacho. */
+export function notShippedYet(state: string | null | undefined): boolean {
+  return !!state && !NO_DISPATCH_STATES.has(state);
+}
+
+/** Lo que recuerda un pago por confirmar para cuando se apruebe. */
+interface PendingCharge {
+  orderId: number;
+  /** `false`: ese cobro no emite la factura. */
+  invoice?: boolean;
+}
 
 /**
  * El ticket de venta de una orden guardada sale solo cuando el personal la cobra.
@@ -150,7 +169,10 @@ export class SaleTicketAutoPrintService {
   private readonly handled = new Map<number, HandledCharge>();
 
   /** Pago en línea por confirmar iniciado por el personal en este equipo → su orden. */
-  private readonly pending = new Map<number, number>();
+  private readonly pending = new Map<number, PendingCharge>();
+
+  /** Órdenes cobradas por transferencia en este equipo que esperan al banco. */
+  private readonly transfers = new Set<number>();
 
   /** Orden con un cobro sin respuesta que se está releyendo; uno nuevo lo reemplaza. */
   private readonly watching = new Map<number, LostAttempt>();
@@ -160,6 +182,20 @@ export class SaleTicketAutoPrintService {
 
   /** Verificar pagos en lote o cerrar una planilla pide varios tickets: salen de a uno. */
   private printing: Promise<unknown> = Promise.resolve();
+
+  constructor() {
+    // El asistente las valida sin nadie en pantalla. Si las verifica una persona, imprime ella.
+    inject(AutoValidatedChargeService)
+      .charges$.pipe(takeUntilDestroyed())
+      .subscribe(({ order_id, payment_id, invoice }) => {
+        if (!this.transfers.delete(Number(order_id))) return;
+        void this.afterCharge(order_id, {
+          paymentId: payment_id,
+          awaitPayment: true,
+          ...(invoice === false && { invoice }),
+        });
+      });
+  }
 
   /**
    * Un cobro de esta orden respondió bien. Se relee la orden: solo imprime si quedó
@@ -208,9 +244,11 @@ export class SaleTicketAutoPrintService {
         this.offerExplicit(id, STILL_OPEN_MESSAGE);
       }
       // El cobro sin respuesta dejó un pago en línea por aprobar: su ticket sale al aprobarse.
-      if (watch?.since !== undefined) this.trackLostOnline(id, order, watch.since);
+      if (watch?.since !== undefined) this.trackLostOnline(id, order, watch.since, options);
+      if (awaitsOwnTransfer(order)) this.trackTransfer(id);
       return;
     }
+    this.transfers.delete(id);
     const payments = settledPaymentsKey(order);
     const attended = this.handled.get(id);
     if (attended?.payments === payments) {
@@ -232,7 +270,7 @@ export class SaleTicketAutoPrintService {
 
   /** El ticket y, detrás, el tiquete de despacho. Responde si a este le tocaba salir. Nunca lanza. */
   private async printCharge(id: number, order: Order, options: AfterChargeOptions): Promise<boolean> {
-    const { dispatch = true, route, invoice = true, invoicesNow } = options;
+    const { dispatch = true, route, invoice = true, invoicesNow, shippedNow } = options;
     let enabled: boolean;
     try {
       enabled =
@@ -255,7 +293,7 @@ export class SaleTicketAutoPrintService {
       console.error('[Ticket al cobrar] No se pudo imprimir:', error);
       this.offerReprint(id, error);
     }
-    return dispatch && (await this.printDispatchTicket(id, order, invoicesNow));
+    return dispatch && (await this.printDispatchTicket(id, order, invoicesNow, shippedNow));
   }
 
   /** Este equipo ya atendió un cobro de la orden. */
@@ -356,9 +394,13 @@ export class SaleTicketAutoPrintService {
    * El personal inició un pago en línea que quedó por confirmar: cuando se apruebe
    * sale el ticket, aunque la pantalla ya no esté.
    */
-  trackPending(orderId: number | string, paymentId: number): void {
+  trackPending(
+    orderId: number | string,
+    paymentId: number,
+    { invoice }: Pick<AfterChargeOptions, 'invoice'> = {},
+  ): void {
     const id = Number(orderId);
-    this.pending.set(paymentId, id);
+    this.pending.set(paymentId, { orderId: id, invoice });
     timer(PENDING_POLL_MS, PENDING_POLL_MS)
       .pipe(
         take(PENDING_POLL_TRIES),
@@ -368,7 +410,12 @@ export class SaleTicketAutoPrintService {
       .subscribe(() => void this.checkPending(id));
   }
 
-  private trackLostOnline(id: number, order: Order, since: number): void {
+  /** Se cobró aquí por transferencia y falta el banco: si el asistente la valida, sale el ticket. */
+  trackTransfer(orderId: number | string): void {
+    this.transfers.add(Number(orderId));
+  }
+
+  private trackLostOnline(id: number, order: Order, since: number, { invoice }: AfterChargeOptions): void {
     for (const payment of order.payments ?? []) {
       if (
         payment.state === 'pending' &&
@@ -376,7 +423,7 @@ export class SaleTicketAutoPrintService {
         happenedSince(payment.created_at, since) &&
         !this.pending.has(Number(payment.id))
       ) {
-        this.trackPending(id, Number(payment.id));
+        this.trackPending(id, Number(payment.id), { invoice });
       }
     }
   }
@@ -384,21 +431,21 @@ export class SaleTicketAutoPrintService {
   /** La orden cambió: si un pago propio ya se aprobó, sale su ticket. Nunca lanza. */
   async checkPending(orderId: number | string): Promise<void> {
     const id = Number(orderId);
-    if (![...this.pending.values()].includes(id)) return;
+    if (![...this.pending.values()].some((charge) => charge.orderId === id)) return;
     let order: Order;
     try {
       order = await firstValueFrom(this.orders.getOrderById(String(id)));
     } catch {
       return; // Se vuelve a mirar en la siguiente vuelta.
     }
-    for (const [paymentId, pendingOrderId] of this.pending) {
+    for (const [paymentId, { orderId: pendingOrderId, invoice }] of this.pending) {
       if (pendingOrderId !== id) continue;
       const state = order.payments?.find((payment) => Number(payment.id) === paymentId)?.state;
       if (!state || state === 'pending' || state === 'authorized') continue;
       this.pending.delete(paymentId);
       // El saldo puede bajar un instante después de que el pago quede aprobado.
       if (state === 'succeeded' || state === 'captured') {
-        void this.afterCharge(id, { paymentId, awaitPayment: true });
+        void this.afterCharge(id, { paymentId, awaitPayment: true, ...(invoice === false && { invoice }) });
       }
     }
   }
@@ -530,8 +577,14 @@ export class SaleTicketAutoPrintService {
    * lo imprime al quedar pagada la venta. En las demás tiendas ya salió al guardar.
    * Responde si le tocaba salir desde aquí.
    */
-  private async printDispatchTicket(id: number, order: Order, leftPos = false): Promise<boolean> {
-    if (order.delivery_type !== 'home_delivery' || NO_DISPATCH_STATES.has(order.state)) return false;
+  private async printDispatchTicket(
+    id: number,
+    order: Order,
+    leftPos = false,
+    shippedNow = false,
+  ): Promise<boolean> {
+    if (order.delivery_type !== 'home_delivery') return false;
+    if (NO_DISPATCH_STATES.has(order.state) && !(shippedNow && SHIPPED_STATES.includes(order.state))) return false;
     // Con «Al vender», el envío guardado con saldo ya sacó su tiquete en el POS.
     if (this.dispatchTicketPrint.saleTicketPrinted(id)) return false;
     // Si la tienda eligió cuándo sale en los envíos, manda esa elección y no el formato.
@@ -621,11 +674,27 @@ function paidButOpen(order: Order): boolean {
   return order.state === 'draft' && isOrderPaidInFull({ ...order, state: 'processing' });
 }
 
+/** Acaba de quedar una transferencia que caja cobró y el banco aún no confirma. */
+function awaitsOwnTransfer(order: Order): boolean {
+  return (order.payments ?? []).some(
+    (payment) =>
+      payment.state === 'pending' &&
+      payment.gateway_response?.metadata?.awaiting_bank === true &&
+      happenedSince(payment.updated_at ?? payment.created_at, Date.now()),
+  );
+}
+
+/** Cuándo contó el pago. El de «Addi me la pagó», al responderlo: Addi lo aprobó antes. */
+function countedAt(payment: Payment): string | null | undefined {
+  const late = payment.gateway_response?.late_return;
+  return late?.status === 'kept' && late.at ? late.at : (payment.paid_at ?? payment.created_at);
+}
+
 /** El último pago recibido es de antes de `since`. Sin fecha no se sabe: `false`. */
 function paidBefore(order: Order, since: number): boolean {
   const dates = (order.payments ?? [])
     .filter((payment) => payment.state === 'succeeded' || payment.state === 'captured')
-    .map((payment) => payment.paid_at ?? payment.created_at)
+    .map(countedAt)
     .filter((at) => !!at);
   return dates.length > 0 && !dates.some((at) => happenedSince(at, since));
 }

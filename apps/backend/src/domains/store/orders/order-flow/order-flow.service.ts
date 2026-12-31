@@ -5966,6 +5966,8 @@ export class OrderFlowService {
         projectionError = error instanceof VendixHttpException
           ? error
           : new VendixHttpException(ErrorCodes.POS_TABLE_SESSION_PROJECTION_FAILED_001);
+        // El pago ya se confirmó aquí: la pantalla saca su ticket aunque falle este paso.
+        if (result.confirmedPaymentId != null) markPaymentApplied(projectionError);
       }
     }
     for (const effect of afterCommit) await effect();
@@ -6112,7 +6114,12 @@ export class OrderFlowService {
     if (projectionError) throw projectionError;
     // Explicit result for callbacks: a no-op on a cancelled order is NOT a
     // successful confirmation. Existing HTTP callers still receive an order.
-    return { ...result.order, payment_confirmation_applied: result.applied };
+    return {
+      ...result.order,
+      payment_confirmation_applied: result.applied,
+      // `false`: la orden avanzó, pero el dinero ya estaba («Addi me la pagó»). Sin cobro no hay ticket.
+      payment_collected: result.confirmedPaymentId != null,
+    };
   }
 
   /**
@@ -18022,13 +18029,17 @@ export class OrderFlowService {
    *
    * `payment_applied` tells whether THIS call collected the money, so the screen
    * only prints the ticket of its own charge. When a later step fails after the
-   * charge, the error carries it in `details`.
+   * charge, the error carries it in `details`. `shipped_now`: this call shipped it.
    */
   async fastTrackOrder(orderId: number, dto: FastTrackOrderDto) {
     const stepsExecuted: string[] = [];
     try {
       const order = await this.runFastTrack(orderId, dto, stepsExecuted);
-      return order && { ...order, payment_applied: stepsExecuted.includes('pay') };
+      return order && {
+        ...order,
+        payment_applied: stepsExecuted.includes('pay'),
+        shipped_now: stepsExecuted.includes('ship'),
+      };
     } catch (error) {
       if (stepsExecuted.includes('pay')) markPaymentApplied(error);
       throw error;

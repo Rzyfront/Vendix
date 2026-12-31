@@ -1814,6 +1814,7 @@ private authFacade = inject(AuthFacade);
     // `Guardar`.
     // Borrador o transferencia por verificar: no hay ticket que esperar; ya impreso, tampoco.
     if (!this.derivedIsPaid() || this.autoPrintedOrderId === this.orderId) {
+      if (this.awaitsTransfer() && this.orderId) this.saleTicket.trackTransfer(this.orderId);
       this.releaseWithoutReceipt(this.orderId);
       return;
     }

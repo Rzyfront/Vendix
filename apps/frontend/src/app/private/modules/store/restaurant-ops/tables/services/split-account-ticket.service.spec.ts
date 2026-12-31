@@ -196,6 +196,30 @@ describe('SplitAccountTicketService', () => {
     expect(printer.print).toHaveBeenCalledTimes(1);
   });
 
+  it('respuesta perdida con un pago en línea por aprobar: lo sigue; uno manual o viejo, no', async () => {
+    const tracked = spyOn(service, 'trackPending');
+    const follow = async (payment: object) => {
+      tracked.calls.reset();
+      const id = 990;
+      const pending = { id: 55, amount: '4000.00', state: 'pending', can_confirm: false, created_at: new Date().toISOString(), ...payment };
+      const unpaid = account({ id, payment_state: 'pending', total_paid: '0.00', payments: [pending] as never });
+      jasmine.clock().install();
+      try {
+        void service.recoverCharge({ status: 504 }, id, () => of({ source_order_id: 7, accounts: [unpaid] }));
+        for (const pause of [0, 2000, 4000, 8000]) {
+          jasmine.clock().tick(pause);
+          for (let i = 0; i < 20; i++) await Promise.resolve();
+        }
+      } finally {
+        jasmine.clock().uninstall();
+      }
+      return tracked.calls.allArgs();
+    };
+    expect(await follow({})).toEqual([[7, 55]]);
+    expect(await follow({ can_confirm: true })).toEqual([]);
+    expect(await follow({ created_at: '2020-01-01T00:00:00Z' })).toEqual([]);
+  });
+
   it('si no se puede releer la cuenta, avisa', async () => {
     const drain = async () => {
       for (let i = 0; i < 20; i++) await Promise.resolve();

@@ -139,7 +139,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
   let mockStoreSettingsFacade: any;
   let mockStore: any;
   let mockDispatchTicketPrint: any;
-  let mockSaleTicket: { afterCharge: jasmine.Spy; attended: jasmine.Spy; alreadyPrinted: jasmine.Spy };
+  let mockSaleTicket: { afterCharge: jasmine.Spy; attended: jasmine.Spy; alreadyPrinted: jasmine.Spy; trackTransfer: jasmine.Spy };
   const isRestaurantSignal = signal(false);
   const kitchenModeSignal = signal<'virtual' | 'physical' | 'hybrid'>('virtual');
   let mockKitchenPrint: {
@@ -224,6 +224,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       afterCharge: jasmine.createSpy('afterCharge').and.resolveTo(),
       attended: jasmine.createSpy('attended').and.returnValue(false),
       alreadyPrinted: jasmine.createSpy('alreadyPrinted').and.resolveTo(null),
+      trackTransfer: jasmine.createSpy('trackTransfer'),
     };
 
     mockDispatchTicketPrint = {
@@ -1856,6 +1857,8 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       sell('on_sale', { ...unpaid, awaiting_transfer: true });
       await settle();
       expect(sent).toEqual(['tiquete']);
+      // Si el asistente la valida después, el ticket sale en este equipo.
+      expect(mockSaleTicket.trackTransfer).toHaveBeenCalled();
     });
 
     it('si el ticket falla, el tiquete sale igual', async () => {

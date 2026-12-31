@@ -10965,7 +10965,8 @@ describe('OrderFlowService.confirmPayment — rechaza al personal sobre pago man
 
     const result: any = await service.confirmPayment(ORDER_ID);
 
-    expect(result.payment_confirmation_applied).toBe(true);
+    // Avanza la orden, pero no recibió dinero: el ticket ya salió al cobrarla («Addi me la pagó»).
+    expect(result).toMatchObject({ payment_confirmation_applied: true, payment_collected: false });
     const claim = prismaMock.orders.updateMany.mock.calls.find(
       (call: any[]) => call[0]?.data?.state === 'processing',
     );

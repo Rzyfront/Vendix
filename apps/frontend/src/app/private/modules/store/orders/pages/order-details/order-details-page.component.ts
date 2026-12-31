@@ -37,7 +37,7 @@ import {
 import { PaymentReceiptUploadComponent } from '../../../payment-center/components/payment-receipt-upload/payment-receipt-upload.component';
 import { OrderAutoFinishNoteComponent } from '../../../payment-center/components/order-auto-finish-note/order-auto-finish-note.component';
 import { TransferMarkComponent } from '../../../payment-center/components/transfer-mark/transfer-mark.component';
-import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
+import { SaleTicketAutoPrintService, notShippedYet } from '../../../pos/services/sale-ticket-auto-print.service';
 import { NgClass, NgTemplateOutlet, DatePipe } from '@angular/common';
 import {
   CdkConnectedOverlay,
@@ -5331,7 +5331,7 @@ export class OrderDetailsPageComponent {
           void this.saleTicket.afterCharge(orderId, { invoice: !isCredit });
           const online = res.online_payment;
           if (online?.state === 'pending' || online?.state === 'authorized') {
-            this.saleTicket.trackPending(orderId, online.payment_id);
+            this.saleTicket.trackPending(orderId, online.payment_id, { invoice: !isCredit });
           }
         },
         // Se perdió la respuesta: el cobro pudo quedar registrado.
@@ -6092,6 +6092,19 @@ export class OrderDetailsPageComponent {
                 (!this.confirmPaymentFailed || this.saleTicket.attended(id));
               this.confirmPaymentFailed = false;
               if (repeated) return;
+              if (confirmed?.payment_confirmation_applied !== false && confirmed?.payment_collected === false) {
+                // El dinero ya estaba, y su ticket salió al cobrarlo. Con «Addi me la pagó»
+                // también salió el tiquete de despacho «Al vender», quizás en otro equipo.
+                const answered = (confirmed.payments ?? order?.payments ?? []).some(
+                  (payment) => !!payment.gateway_response?.late_return?.answered_by_user_id,
+                );
+                const dispatchOut =
+                  !!order &&
+                  (this.dispatchTicketPrint.saleTicketPrinted(order.id) ||
+                    (answered && this.dispatchTicketPrint.saleDecision(order) === true));
+                if (order && !dispatchOut) void this.autoPrintDispatchTicket(order, 'sale');
+                return;
+              }
               void this.saleTicket.afterCharge(id, { dispatch: false }).then(() => {
                 if (order) void this.autoPrintDispatchTicket(order, 'sale');
               });
@@ -6839,18 +6852,19 @@ export class OrderDetailsPageComponent {
       : this.ordersService.flowFastTrack(this.orderId, submission.flow);
     const orderId = this.orderId;
     const since = Date.now();
+    const shippable = notShippedYet(this.order()?.state);
     process$.pipe(
       tap({
         next: (result) => {
           // Sin `payment` no se cobró nada; con él, otro equipo pudo cobrar antes y sacar su ticket.
           if (submission.flow.payment && result?.payment_applied !== false) {
-            void this.saleTicket.afterCharge(orderId);
+            void this.saleTicket.afterCharge(orderId, { shippedNow: result?.shipped_now === true });
           }
         },
         // El cobro pudo quedar hecho aunque fallara el envío o la entrega.
         error: (error: unknown) => {
           if (submission.flow.payment && mayHaveCharged(error)) {
-            void this.saleTicket.afterCharge(orderId, { uncertain: true, since });
+            void this.saleTicket.afterCharge(orderId, { uncertain: true, since, shippedNow: shippable });
           }
         },
       }),

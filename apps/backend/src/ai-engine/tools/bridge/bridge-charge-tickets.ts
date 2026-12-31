@@ -30,16 +30,25 @@ const creditPayment: OrdersOf = ({ data, path }) => {
   const online = obj(data.online_payment);
   return [
     { order_id, invoice: false },
-    ...(unconfirmed(online.state) ? [pendingRef(order_id, online.payment_id)] : []),
+    ...(unconfirmed(online.state) ? [{ ...pendingRef(order_id, online.payment_id), invoice: false as const }] : []),
   ];
 };
+/** Sin dinero nuevo (otro ya lo confirmó, o «Addi me la pagó») el ticket ya salió. */
 const confirmedOrder: OrdersOf = (charge) =>
-  charge.data.payment_confirmation_applied === false ? [] : orderInPath(charge);
+  charge.data.payment_confirmation_applied === false || charge.data.payment_collected === false
+    ? []
+    : orderInPath(charge);
+/** La misma petición cobró y despachó: su tiquete de despacho «Al vender» también sale. */
+const shippedNow = (data: Data) => (data.shipped_now === true ? { shipped_now: true as const } : {});
 /** Sin `payment` en la petición, o si otro equipo ya había cobrado, no se cobró nada. */
 const fastTrack: OrdersOf = (charge) =>
-  charge.body.payment && charge.data.payment_applied !== false ? orderInPath(charge) : [];
+  charge.body.payment && charge.data.payment_applied !== false
+    ? [{ order_id: pathOrder(charge.path), ...shippedNow(charge.data) }]
+    : [];
 const cashSessionOrder: OrdersOf = ({ data, body }) =>
-  obj(body.flow).payment && data.payment_applied !== false ? [{ order_id: body.order_id }] : [];
+  obj(body.flow).payment && data.payment_applied !== false
+    ? [{ order_id: body.order_id, ...shippedNow(data) }]
+    : [];
 /** Cobro de una orden existente: la respuesta trae el resultado de la pasarela. */
 const storePayment: OrdersOf = ({ data, body }) =>
   received(obj(data.data).status) ? [{ order_id: body.orderId }] : [];
@@ -192,6 +201,7 @@ export function bridgeChargeTickets(
       ...(ref.dispatch === false && { dispatch: false }),
       ...(ref.invoice === false && { invoice: false }),
       ...(ref.pending && { pending: true }),
+      ...(ref.shipped_now && { shipped_now: true }),
     });
   }
   return [...tickets.values()];

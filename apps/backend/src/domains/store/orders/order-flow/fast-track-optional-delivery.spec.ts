@@ -30,7 +30,7 @@ describe('OrderFlowService.fastTrackOrder — quién cobró (ticket de venta)', 
   const dto = { payment: { store_payment_method_id: 1 }, confirm_delivery: false } as any;
 
   it('dice si esta llamada cobró o si la orden ya venía pagada', async () => {
-    await expect(build(false).service.fastTrackOrder(1, dto)).resolves.toMatchObject({ payment_applied: true });
+    await expect(build(false).service.fastTrackOrder(1, dto)).resolves.toMatchObject({ payment_applied: true, shipped_now: true });
     const paid = build(true);
     await expect(paid.service.fastTrackOrder(1, dto)).resolves.toMatchObject({ payment_applied: false });
     expect(paid.pay).not.toHaveBeenCalled();

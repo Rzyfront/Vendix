@@ -122,7 +122,7 @@ describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
         { order_id: 8, pending: true },
       ],
     });
-    expect(trackPending.calls.allArgs()).toEqual([[7, 10]]);
+    expect(trackPending.calls.allArgs()).toEqual([[7, 10, { invoice: undefined }]]);
     expect(afterCharge).not.toHaveBeenCalled();
   });
 

@@ -98,7 +98,18 @@ describe('PosSessionCloseModalComponent — órdenes pendientes (QUI-920)', () =
     component.processCurrentFinishOrder({ flow: {} });
     expect(afterCharge).not.toHaveBeenCalled();
     component.processCurrentFinishOrder({ flow: { payment: {} as never } });
-    expect(afterCharge).toHaveBeenCalledOnceWith(order('processing').id);
+    expect(afterCharge).toHaveBeenCalledOnceWith(order('processing').id, { shippedNow: false });
+  });
+
+  it('si cobró y despachó de una vez, el tiquete de despacho no se pierde', () => {
+    Object.assign(component, { session: signal({ id: 7 }) });
+    Object.assign(TestBed.inject(PosCashRegisterService), {
+      processCashSessionOrder: () => of({ state: 'shipped', payment_applied: true, shipped_now: true }),
+    });
+    component.finishWorkflowOrders.set([order('processing')]);
+    component.finishWorkflowIndex.set(0);
+    component.processCurrentFinishOrder({ flow: { payment: {} as never } });
+    expect(afterCharge).toHaveBeenCalledOnceWith(1, { shippedNow: true });
   });
 
   it('si otro equipo ya la había cobrado, no pide el ticket', () => {
@@ -126,8 +137,8 @@ describe('PosSessionCloseModalComponent — órdenes pendientes (QUI-920)', () =
       component.processCurrentFinishOrder({ flow: { payment: {} as never } });
       return afterCharge;
     };
-    expect(process({ status: 0 })).toHaveBeenCalledOnceWith(1, { uncertain: true, since: jasmine.any(Number) });
-    expect(process({ status: 409, error: { error_code: 'X', details: { payment_applied: true } } })).toHaveBeenCalledOnceWith(1, { uncertain: true, since: jasmine.any(Number) });
+    expect(process({ status: 0 })).toHaveBeenCalledOnceWith(1, { uncertain: true, since: jasmine.any(Number), shippedNow: true });
+    expect(process({ status: 409, error: { error_code: 'X', details: { payment_applied: true } } })).toHaveBeenCalledOnceWith(1, { uncertain: true, since: jasmine.any(Number), shippedNow: true });
     // Rechazada sin cobrar: ya estaba finalizada por otro equipo.
     expect(process({ status: 400, error: { error_code: 'ORD_FAST_TRACK_INVALID_STATE_001' } })).not.toHaveBeenCalled();
     expect(process({ status: 409, error: { error_code: 'ORD_CASH_SESSION_ORDER_STALE_001' } })).not.toHaveBeenCalled();

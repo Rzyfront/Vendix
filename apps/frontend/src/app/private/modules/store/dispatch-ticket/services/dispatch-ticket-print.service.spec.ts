@@ -388,6 +388,12 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
     expect(documentPrint.printViaGateway).not.toHaveBeenCalled();
   });
 
+  it('recuerda que el tiquete de la venta ya salió, aunque pasen los 30 segundos', async () => {
+    expect(service.saleTicketPrinted(data.orderId)).toBeFalse();
+    await service.printFromPos(data, makeContext());
+    expect(service.saleTicketPrinted(data.orderId)).toBeTrue();
+  });
+
   it('deduplicates repeated automatic prints but still allows explicit reprints', async () => {
     await service.printFromPos(data, makeContext());
     const duplicate = await service.printFromPos(data, makeContext());

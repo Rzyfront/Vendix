@@ -18,6 +18,8 @@ export interface ChargeTicketRef {
   invoice?: boolean;
   /** Pago en línea por confirmar (`payment_id`): el ticket sale cuando se apruebe. */
   pending?: boolean;
+  /** La misma petición cobró y despachó: el tiquete de despacho «Al vender» aún no ha salido. */
+  shipped_now?: boolean;
 }
 
 /**
@@ -98,7 +100,9 @@ export async function printChargeTicket(injector: Injector, output: unknown): Pr
     await Promise.all(
       tickets.map(async (ticket) => {
         if (ticket.pending) {
-          if (ticket.payment_id) printer.trackPending(ticket.order_id, ticket.payment_id);
+          if (ticket.payment_id) {
+            printer.trackPending(ticket.order_id, ticket.payment_id, { invoice: ticket.invoice });
+          }
           return;
         }
         await printer.afterCharge(ticket.order_id, {
@@ -107,6 +111,7 @@ export async function printChargeTicket(injector: Injector, output: unknown): Pr
           ...(ticket.route && { route: ticket.route }),
           ...(ticket.dispatch === false && { dispatch: false }),
           ...(ticket.invoice === false && { invoice: false }),
+          ...(ticket.shipped_now && { shippedNow: true }),
         });
       }),
     );

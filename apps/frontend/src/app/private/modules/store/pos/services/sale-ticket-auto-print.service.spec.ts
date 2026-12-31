@@ -3,6 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { Subject, of, throwError } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { AutoValidatedChargeService } from '../../../../../core/services/auto-validated-charge.service';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { DocumentPrintService } from '../../../../../shared/services/print/document-print.service';
@@ -182,6 +183,58 @@ describe('SaleTicketAutoPrintService', () => {
       await tick(10_000);
       expect(resolveAndPrint).toHaveBeenCalledTimes(1);
     });
+  });
+
+  describe('transferencia cobrada aquí que espera al banco', () => {
+    const waiting = (minutesAgo = 0, awaiting_bank = true) => {
+      const at = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+      load({
+        state: 'pending_payment',
+        total_paid: '0',
+        remaining_balance: '100',
+        payments: [{ id: 9, amount: '100', state: 'pending', created_at: at, updated_at: at, gateway_response: { metadata: { awaiting_bank } } }],
+      });
+    };
+    const validated = async (order_id = 7) => {
+      load({ payments: [{ id: 9, amount: '100', state: 'succeeded' }] });
+      TestBed.inject(AutoValidatedChargeService).receive({ type: 'payment.auto_validated', ticket: { order_id, payment_id: 9 } });
+      await settle();
+    };
+
+    it('no imprime al cobrar; cuando el asistente la valida sale el ticket, una vez', async () => {
+      waiting();
+      await charge();
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+      await validated();
+      await validated();
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+    });
+
+    it('la venta que muestra la confirmación del POS también', async () => {
+      service.trackTransfer(7);
+      await validated();
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+    });
+
+    it('la que cobró otro equipo, o la que envió el cliente, no sale aquí', async () => {
+      await validated();
+      waiting(30);
+      await charge();
+      await validated();
+      waiting(0, false);
+      await charge();
+      await validated();
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+    });
+  });
+
+  it('un abono en línea a crédito aprobado después no espera la factura', async () => {
+    areas.set(['invoicing']);
+    load({ payments: [{ id: 8, amount: '100', state: 'succeeded' }] });
+    service.trackPending(7, 8, { invoice: false });
+    await tick(10_000);
+    expect(getFiscalStatus).not.toHaveBeenCalled();
+    expect(resolveAndPrint).toHaveBeenCalledTimes(1);
   });
 
   it('vuelve a imprimir si se anula el pago y se cobra de nuevo', async () => {
@@ -551,6 +604,22 @@ describe('SaleTicketAutoPrintService', () => {
       expect(resolveAndPrint.calls.mostRecent().args[0].trigger).toBe('explicit');
     });
 
+    it('«Addi me la pagó» cuenta desde la respuesta, no desde que Addi aprobó', async () => {
+      load({
+        payments: [
+          {
+            id: 1,
+            amount: '100',
+            state: 'succeeded',
+            paid_at: new Date(Date.now() - 60 * 60_000).toISOString(),
+            gateway_response: { late_return: { status: 'kept', at: new Date().toISOString() } },
+          },
+        ],
+      });
+      await charge({ uncertain: true, since: Date.now() });
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+    });
+
     it('con el ajuste apagado tampoco avisa', async () => {
       readAutoPrint.and.resolveTo(false);
       paidAt(10);
@@ -758,6 +827,19 @@ describe('SaleTicketAutoPrintService', () => {
       expect(printFromPos).toHaveBeenCalledTimes(1);
       expect(resolveAndPrint).toHaveBeenCalledBefore(printFromPos);
       expect(printFromPos.calls.mostRecent().args[1].origin).toBe('sale_completed');
+    });
+
+    it('si el mismo cobro despachó la orden, sale detrás del ticket; si ya estaba despachada, no', async () => {
+      afterPosSale.set(true);
+      const shipped = (id: number) =>
+        load({ delivery_type: 'home_delivery', state: 'shipped', payments: [{ id, amount: '100', state: 'succeeded' }] });
+      shipped(1);
+      await charge({ shippedNow: true });
+      expect(resolveAndPrint).toHaveBeenCalledBefore(printFromPos);
+      expect(printFromPos).toHaveBeenCalledTimes(1);
+      shipped(2);
+      await charge();
+      expect(printFromPos).toHaveBeenCalledTimes(1);
     });
 
     it('no se repite si ya salió al guardar el envío', async () => {

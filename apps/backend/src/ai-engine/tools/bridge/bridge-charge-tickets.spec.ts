@@ -177,7 +177,7 @@ describe('cobros del puente: qué ticket sale de cada respuesta', () => {
     ['abono a cartera de una venta', 'POST store/accounts-receivable/:id/payment', { ar: { source_type: 'credit_sale', source_id: 7 } }, {}, [{ order_id: 7, invoice: false }]],
     ['cartera que no es de una venta', 'POST store/accounts-receivable/:id/payment', { ar: { source_type: 'manual', source_id: 7 } }, {}, []],
     ['abono a crédito', CREDIT, { order: { id: 7 } }, {}, [{ order_id: 7, invoice: false }], creditPath],
-    ['abono a crédito en línea por confirmar', CREDIT, { online_payment: { payment_id: 90, state: 'pending' } }, {}, [{ order_id: 7, invoice: false }, { order_id: 7, payment_id: 90, pending: true }], creditPath],
+    ['abono a crédito en línea por confirmar', CREDIT, { online_payment: { payment_id: 90, state: 'pending' } }, {}, [{ order_id: 7, invoice: false }, { order_id: 7, payment_id: 90, pending: true, invoice: false }], creditPath],
     ['POS en línea por confirmar', POS, { ...posSale, payment: { id: 90, status: 'pending', nextAction: { type: 'await' } } }, { order_id: 7 }, [{ order_id: 7, payment_id: 90, pending: true }]],
     ['POS pendiente sin pasarela', POS, { ...posSale, payment: { id: 90, status: 'pending' } }, { order_id: 7 }, [{ order_id: 7 }]],
     ['cobro en línea desde el detalle', FLOW_PAY, { payment: { id: 90, transaction_id: 't' } }, { payment_type: 'online' }, [{ order_id: 7, payment_id: 90, pending: true }], flowPath],
@@ -205,6 +205,9 @@ describe('cobros del puente: qué ticket sale de cada respuesta', () => {
     const body = { payment: {} };
     const path = 'store/orders/7/flow/fast-track';
     expect(tickets(FAST, { id: 7, payment_applied: true }, body, path)).toEqual([{ order_id: 7 }]);
+    expect(tickets(FAST, { id: 7, payment_applied: true, shipped_now: true }, body, path)).toEqual([
+      { order_id: 7, shipped_now: true },
+    ]);
     expect(tickets(FAST, { id: 7, payment_applied: false }, body, path)).toEqual([]);
     expect(tickets(CASH, { id: 7, payment_applied: false }, { order_id: 7, flow: body })).toEqual([]);
     const settle = 'POST store/service-sessions/:id/settle';
@@ -217,6 +220,9 @@ describe('cobros del puente: qué ticket sale de cada respuesta', () => {
     const path = 'store/orders/7/flow/confirm-payment';
     expect(tickets(route, { id: 7, payment_confirmation_applied: false }, {}, path)).toEqual([]);
     expect(tickets(route, { id: 7, payment_confirmation_applied: true }, {}, path)).toEqual([{ order_id: 7 }]);
+    // «Addi me la pagó» ya sacó el ticket: confirmar después solo hace avanzar la orden.
+    const no_money = { id: 7, payment_confirmation_applied: true, payment_collected: false };
+    expect(tickets(route, no_money, {}, path)).toEqual([]);
   });
 });
 

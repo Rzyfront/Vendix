@@ -202,8 +202,7 @@ export class DispatchTicketPrintService {
         ? { ...held.context, order: { ...held.context.order, isShippingSale: true } }
         : held.context;
     try {
-      const result = await this.printFromPos(held.data, context);
-      if ((result?.copies ?? 0) > 0) this.printedSales.add(key);
+      await this.printFromPos(held.data, context);
     } catch (err) {
       this.offerReprint(err, held.data);
     } finally {
@@ -444,7 +443,7 @@ export class DispatchTicketPrintService {
       ) {
         return null;
       }
-      return this.printDispatchTicket(data, 'automatic', { decided: true });
+      return this.rememberSale(data, await this.printDispatchTicket(data, 'automatic', { decided: true }));
     }
 
     let detail: StorePrintFormatDetail;
@@ -503,7 +502,13 @@ export class DispatchTicketPrintService {
       return null;
     }
 
-    return this.printDispatchTicket(data, 'automatic');
+    return this.rememberSale(data, await this.printDispatchTicket(data, 'automatic'));
+  }
+
+  /** Salió el tiquete de esta venta: otro disparo de la misma venta no lo repite. */
+  private rememberSale(data: DispatchTicketData, result: PrintResult | null): PrintResult | null {
+    if ((result?.copies ?? 0) > 0) this.printedSales.add(String(data.orderId));
+    return result;
   }
 
   private isVoided(value: unknown): boolean {

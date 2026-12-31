@@ -6,7 +6,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DocumentPrintService, type PrintTrigger } from '../../../../../../shared/services/print';
 import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
 import { printFailureMessage } from '../../../../../../shared/services/vendix-print/direct-print.service';
-import { chargeMayBeLost } from '../../../../../../core/utils/request-outcome.util';
+import { chargeMayBeLost, happenedSince } from '../../../../../../core/utils/request-outcome.util';
 import type { TicketData } from '../../../pos/models/ticket.model';
 import { PosTicketService } from '../../../pos/services/pos-ticket.service';
 import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
@@ -122,7 +122,9 @@ export class SplitAccountTicketService {
     read: () => Observable<{ source_order_id: number; accounts: SplitFinancialAccount[] } | null>,
   ): Promise<void> {
     if (!chargeMayBeLost(error)) return;
+    const since = Date.now();
     let failed = false;
+    let online: { orderId: number; paymentId: number } | null = null;
     for (const delay of LOST_CHARGE_DELAYS_MS) {
       if (delay) await firstValueFrom(timer(delay));
       try {
@@ -132,12 +134,18 @@ export class SplitAccountTicketService {
         if (split && account && accountStatus(account) === 'paid') {
           return await this.afterCharge(split.source_order_id, account);
         }
+        // Quedó un pago en línea por aprobar (el manual lo confirma una persona).
+        const waiting = account?.payments.find(
+          (p) => p.state === 'pending' && !p.can_confirm && happenedSince(p.created_at, since),
+        );
+        online = split && waiting ? { orderId: split.source_order_id, paymentId: waiting.id } : null;
       } catch (reason) {
         console.warn('[Ticket al cobrar] No se pudo leer la división:', reason);
         failed = true;
       }
     }
-    if (failed) {
+    if (online) this.trackPending(online.orderId, online.paymentId);
+    else if (failed) {
       await this.injector
         .get(SaleTicketAutoPrintService)
         .offerUncertain('Ticket de la cuenta', () => this.recoverCharge(error, accountId, read));

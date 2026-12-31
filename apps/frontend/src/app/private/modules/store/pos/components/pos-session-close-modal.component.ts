@@ -37,7 +37,7 @@ import {
   CashSessionPendingOrders,
   CashSessionCloseDecision,
 } from '../services/pos-cash-register.service';
-import { SaleTicketAutoPrintService } from '../services/sale-ticket-auto-print.service';
+import { SaleTicketAutoPrintService, notShippedYet } from '../services/sale-ticket-auto-print.service';
 import {
   CashSessionReportComponent,
   CASH_METHOD_LABELS,
@@ -1534,12 +1534,15 @@ export class PosSessionCloseModalComponent {
         tap({
           // `payment_applied: false`: otro equipo ya la había cobrado, con su ticket.
           next: (result) => {
-            if ((result as { payment_applied?: boolean } | null)?.payment_applied === false) return;
-            void ticket?.afterCharge(order.id);
+            const done = result as { payment_applied?: boolean; shipped_now?: boolean } | null;
+            if (done?.payment_applied === false) return;
+            void ticket?.afterCharge(order.id, { shippedNow: done?.shipped_now === true });
           },
           // El cobro pudo quedar hecho aunque fallara el envío o la entrega.
           error: (err) => {
-            if (mayHaveCharged(err)) void ticket?.afterCharge(order.id, { uncertain: true, since });
+            if (mayHaveCharged(err)) {
+              void ticket?.afterCharge(order.id, { uncertain: true, since, shippedNow: notShippedYet(order.state) });
+            }
           },
         }),
         finishInBackground(),

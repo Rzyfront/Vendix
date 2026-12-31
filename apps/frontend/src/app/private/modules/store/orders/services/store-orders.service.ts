@@ -684,8 +684,13 @@ export class StoreOrdersService {
     );
   }
 
-  /** `payment_confirmation_applied: false`: el pago ya estaba confirmado. */
-  flowConfirmPayment(orderId: string): Observable<Order & { payment_confirmation_applied?: boolean }> {
+  /**
+   * `payment_confirmation_applied: false`: el pago ya estaba confirmado.
+   * `payment_collected: false`: la orden avanzó sin recibir dinero, que ya estaba.
+   */
+  flowConfirmPayment(
+    orderId: string,
+  ): Observable<Order & { payment_confirmation_applied?: boolean; payment_collected?: boolean }> {
     const url = `${this.apiUrl}/store/orders/${orderId}/flow/confirm-payment`;
     return this.http.post<any>(url, {}).pipe(
       map((r) => r.data || r),
@@ -732,8 +737,12 @@ export class StoreOrdersService {
    * POST /store/orders/:id/flow/fast-track
    * Executes pay (optional) + ship + deliver + finish in a single call.
    * `payment_applied: false`: this call collected nothing (the order was already paid).
+   * `shipped_now`: this call shipped it.
    */
-  flowFastTrack(orderId: string, dto: FastTrackOrderDto): Observable<Order & { payment_applied?: boolean }> {
+  flowFastTrack(
+    orderId: string,
+    dto: FastTrackOrderDto,
+  ): Observable<Order & { payment_applied?: boolean; shipped_now?: boolean }> {
     const url = `${this.apiUrl}/store/orders/${orderId}/flow/fast-track`;
     return this.http.post<any>(url, dto).pipe(
       map((r) => r.data || r),

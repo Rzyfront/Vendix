@@ -113,7 +113,23 @@ describe('OrderFlowService.confirmPayment — manualValidation (QUI-1197)', () =
       prismaMock,
       expect.objectContaining({ type: 'payment_registered', paymentId: 5001, source: 'http' }),
     );
-    expect((result as any).payment_confirmation_applied).toBe(true);
+    expect(result).toMatchObject({ payment_confirmation_applied: true, payment_collected: true });
+  });
+
+  it('si el pago se confirma y falla la lectura de la mesa, el error dice que se cobró', async () => {
+    const { service } = buildHarness();
+    // `getOrder` simulado devuelve la orden ya cobrada después de guardar.
+    jest.spyOn(service as any, 'getOrder')
+      .mockResolvedValueOnce(pendingOrder([manualPayment({ id: 5001 })]))
+      .mockResolvedValueOnce(pendingOrder([manualPayment({ id: 5001 })]))
+      .mockResolvedValue(pendingOrder([manualPayment({ id: 5001, state: 'succeeded' })], { state: 'processing' }));
+    jest.spyOn(service as any, 'isSalePaid').mockImplementation(() => {
+      throw new Error('sin conexión');
+    });
+    const error: any = await service
+      .confirmPayment(ORDER_ID, { source: 'http', paymentId: 5001, manualValidation: true })
+      .catch((failure: any) => failure);
+    expect(error.getResponse().details).toMatchObject({ payment_applied: true });
   });
 
   it('QUI-1519: valida el aviso de una orden guardada sin mesa', async () => {
