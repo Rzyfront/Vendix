@@ -1,5 +1,5 @@
 import { signal } from '@angular/core';
-import { TestBed, fakeAsync, flushMicrotasks, tick } from '@angular/core/testing';
+import { TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
@@ -46,12 +46,21 @@ describe('SaleTicketAutoPrintService', () => {
 
   const load = (overrides: Record<string, unknown> = {}) =>
     getOrderById.and.returnValue(of(paidOrder(overrides)));
-  const charge = (options = {}) => {
+  /** Las pruebas corren sin zone.js: se vacían a mano las promesas encadenadas. */
+  const settle = async () => {
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+  };
+  const tick = async (ms: number) => {
+    jasmine.clock().tick(ms);
+    await settle();
+  };
+  const charge = async (options = {}) => {
     void service.afterCharge(7, options);
-    flushMicrotasks();
+    await settle();
   };
 
   beforeEach(() => {
+    jasmine.clock().install();
     areas.set([]);
     loyaltyOpen.set(false);
     afterPosSale.set(false);
@@ -94,22 +103,24 @@ describe('SaleTicketAutoPrintService', () => {
     service = TestBed.inject(SaleTicketAutoPrintService);
   });
 
-  it('imprime una sola vez la orden pagada por completo', fakeAsync(() => {
-    charge();
-    charge();
+  afterEach(() => jasmine.clock().uninstall());
+
+  it('imprime una sola vez la orden pagada por completo', async () => {
+    await charge();
+    await charge();
     expect(resolveAndPrint).toHaveBeenCalledOnceWith({
       documentType: 'pos_order',
       documentId: 7,
       trigger: 'automatic',
     });
-  }));
+  });
 
-  it('vuelve a imprimir si se anula el pago y se cobra de nuevo', fakeAsync(() => {
-    charge();
+  it('vuelve a imprimir si se anula el pago y se cobra de nuevo', async () => {
+    await charge();
     load({ payments: [{ id: 1, amount: '100', state: 'cancelled' }, { id: 2, amount: '100', state: 'succeeded' }] });
-    charge();
+    await charge();
     expect(resolveAndPrint).toHaveBeenCalledTimes(2);
-  }));
+  });
 
   const notPaid: Array<[string, Record<string, unknown>]> = [
     ['un abono que deja saldo', { payments: [{ id: 1, amount: '40', state: 'succeeded' }], remaining_balance: '60' }],
@@ -120,110 +131,110 @@ describe('SaleTicketAutoPrintService', () => {
     ['una orden con cuentas divididas', { active_financial_split_id: 3 }],
   ];
   for (const [name, overrides] of notPaid) {
-    it(`no imprime con ${name}`, fakeAsync(() => {
+    it(`no imprime con ${name}`, async () => {
       load(overrides);
-      charge();
+      await charge();
       expect(resolveAndPrint).not.toHaveBeenCalled();
-    }));
+    });
   }
 
-  it('en una orden dividida pide el ticket de la cuenta de ese pago', fakeAsync(() => {
+  it('en una orden dividida pide el ticket de la cuenta de ese pago', async () => {
     load({ active_financial_split_id: 3 });
-    charge({ paymentId: 10 });
+    await charge({ paymentId: 10 });
     expect(afterPayment).toHaveBeenCalledOnceWith(7, 10);
     expect(resolveAndPrint).not.toHaveBeenCalled();
-  }));
+  });
 
-  it('un abono no imprime y el cobro que completa la orden sí', fakeAsync(() => {
+  it('un abono no imprime y el cobro que completa la orden sí', async () => {
     load({ payments: [{ id: 1, amount: '40', state: 'succeeded' }], remaining_balance: '60' });
-    charge();
+    await charge();
     load({ payments: [{ id: 1, amount: '40', state: 'succeeded' }, { id: 2, amount: '60', state: 'succeeded' }] });
-    charge();
+    await charge();
     expect(resolveAndPrint).toHaveBeenCalledTimes(1);
-  }));
+  });
 
-  it('espera los sellos del cliente antes de imprimir', fakeAsync(() => {
+  it('espera los sellos del cliente antes de imprimir', async () => {
     loyaltyOpen.set(true);
     load({ customer_id: 5 });
-    charge();
+    await charge();
     expect(saleReady).toHaveBeenCalledBefore(resolveAndPrint);
-  }));
+  });
 
   describe('con factura electrónica automática', () => {
     beforeEach(() => areas.set(['invoicing']));
 
-    it('imprime cuando la factura queda emitida', fakeAsync(() => {
+    it('imprime cuando la factura queda emitida', async () => {
       getFiscalStatus.and.returnValues(of({ state: 'pending' }), of({ state: 'issued', invoice_number: 'FE-1' }));
-      charge();
+      await charge();
       expect(resolveAndPrint).not.toHaveBeenCalled();
-      tick(1500);
+      await tick(1500);
       expect(resolveAndPrint).toHaveBeenCalledTimes(1);
       expect(toast.success).toHaveBeenCalledWith('Factura FE-1 aceptada por la DIAN');
-      tick(10_000);
+      await tick(10_000);
       expect(resolveAndPrint).toHaveBeenCalledTimes(1);
-    }));
+    });
 
-    it('imprime a los 10 segundos si la DIAN no responde', fakeAsync(() => {
-      charge();
-      tick(9_999);
+    it('imprime a los 10 segundos si la DIAN no responde', async () => {
+      await charge();
+      await tick(9_999);
       expect(resolveAndPrint).not.toHaveBeenCalled();
-      tick(1);
+      await tick(1);
       expect(resolveAndPrint).toHaveBeenCalledTimes(1);
       expect(toast.warning).toHaveBeenCalledWith(FISCAL_PRINT_TIMEOUT_MESSAGE);
-    }));
+    });
 
-    it('imprime el comprobante si la factura falla', fakeAsync(() => {
+    it('imprime el comprobante si la factura falla', async () => {
       getFiscalStatus.and.returnValue(of({ state: 'failed', message: 'Falta el NIT' }));
-      charge();
+      await charge();
       expect(resolveAndPrint).toHaveBeenCalledTimes(1);
       expect(toast.warning.calls.mostRecent().args[0]).toContain('Falta el NIT');
-    }));
+    });
 
-    it('no espera ni avisa si la tienda no imprime sola', fakeAsync(() => {
+    it('no espera ni avisa si la tienda no imprime sola', async () => {
       canAutoPrint.and.resolveTo(false);
-      charge();
+      await charge();
       expect(getFiscalStatus).not.toHaveBeenCalled();
       expect(resolveAndPrint).not.toHaveBeenCalled();
       expect(toast.warning).not.toHaveBeenCalled();
-    }));
+    });
   });
 
-  it('si la impresión falla ofrece reimprimir y no lanza', fakeAsync(() => {
+  it('si la impresión falla ofrece reimprimir y no lanza', async () => {
     resolveAndPrint.and.rejectWith(new Error('sin impresora'));
-    charge();
+    await charge();
     expect(toast.show).toHaveBeenCalledTimes(1);
     resolveAndPrint.and.resolveTo({ documents: 1, copies: 1 });
     toast.show.calls.mostRecent().args[0].action.onClick();
-    flushMicrotasks();
+    await settle();
     expect(resolveAndPrint.calls.mostRecent().args[0].trigger).toBe('explicit');
     expect(toast.dismiss).toHaveBeenCalledWith('t1');
-  }));
+  });
 
-  it('si no puede leer la orden no imprime sola y ofrece reimprimir', fakeAsync(() => {
+  it('si no puede leer la orden no imprime sola y ofrece reimprimir', async () => {
     getOrderById.and.returnValue(throwError(() => new Error('red')));
-    charge();
+    await charge();
     expect(resolveAndPrint).not.toHaveBeenCalled();
     expect(toast.show).toHaveBeenCalledTimes(1);
-  }));
+  });
 
   describe('tiquete de despacho', () => {
     beforeEach(() => load({ delivery_type: 'home_delivery', state: 'processing' }));
 
-    it('sale después del ticket si la tienda lo imprime al vender', fakeAsync(() => {
+    it('sale después del ticket si la tienda lo imprime al vender', async () => {
       afterPosSale.set(true);
-      charge();
+      await charge();
       expect(printFromPos).toHaveBeenCalledTimes(1);
       expect(resolveAndPrint).toHaveBeenCalledBefore(printFromPos);
       expect(printFromPos.calls.mostRecent().args[1].origin).toBe('sale_completed');
-    }));
+    });
 
-    it('no sale si la tienda no lo imprime al vender o si la pantalla ya lo hace', fakeAsync(() => {
-      charge();
+    it('no sale si la tienda no lo imprime al vender o si la pantalla ya lo hace', async () => {
+      await charge();
       expect(printFromPos).not.toHaveBeenCalled();
       afterPosSale.set(true);
       load({ delivery_type: 'home_delivery', state: 'processing', payments: [{ id: 9, amount: '100', state: 'succeeded' }] });
-      charge({ dispatch: false });
+      await charge({ dispatch: false });
       expect(printFromPos).not.toHaveBeenCalled();
-    }));
+    });
   });
 });
