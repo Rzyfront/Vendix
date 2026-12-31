@@ -353,8 +353,31 @@ function build(
     walletBalance as any,
   );
   // The folio view is a plain read; these specs assert the writes.
-  jest.spyOn(service, 'getFolio').mockResolvedValue({} as any);
+  const folioView = jest.spyOn(service, 'getFolio').mockResolvedValue({} as any);
+  /** Los pagos como los devuelve la vista real del folio, solo con las columnas que pide. */
+  const readFolioPayments = async () => {
+    folioView.mockRestore();
+    jest.spyOn(service, 'vatExemptionStatus').mockResolvedValue({ applied: false } as any);
+    Object.assign(prisma.orders, {
+      findFirst: jest.fn(async ({ select }: any) => ({
+        ...order,
+        order_items: [],
+        payments: payments.map((payment) =>
+          Object.fromEntries(
+            Object.entries(payment).filter(([column]) => select.payments.select[column]),
+          ),
+        ),
+      })),
+    });
+    Object.assign(prisma.lodging_room_nights, { count: jest.fn(async () => 0) });
+    Object.assign(prisma, {
+      lodging_room_charges: { findMany: jest.fn(async () => []) },
+      lodging_deposits: { findMany: jest.fn(async () => deposits.map((d) => ({ ...d }))) },
+    });
+    return (await service.getFolio(1)).payments;
+  };
   return {
+    readFolioPayments,
     closedDays,
     online,
     service,
@@ -839,27 +862,27 @@ describe('LodgingFolioService (H3.4)', () => {
     it.each(['pending', 'cancelled'])(
       'un link %s posterior no le quita el cobro a quien recibió el efectivo',
       async (status) => {
-        const { service, payments, deposits } = build({ deposit: 200000 });
+        const { service, payments, deposits, readFolioPayments } = build({ deposit: 200000 });
         Object.assign(deposits[0], { method: 'cash', created_by_user_id: JUAN });
         deposits.push(link(status));
         await service.postNights(1);
 
-        const folio = await service.applyDeposit(1);
+        await service.applyDeposit(1);
 
-        expect(folio.payments[0].collected_online).toBe(false);
+        expect((await readFolioPayments())[0].collected_online).toBe(false);
         expect(payments[0]).toMatchObject({ amount: 200000, collected_by_user_id: JUAN });
         expect(JSON.stringify(payments[0])).not.toContain('collected_online');
       },
     );
 
     it('un link pagado es «En línea», no de quien lo generó', async () => {
-      const { service, payments, deposits } = build({ deposit: 200000 });
+      const { service, payments, deposits, readFolioPayments } = build({ deposit: 200000 });
       Object.assign(deposits[0], link('completed'), { amount: 200000 });
       await service.postNights(1);
 
-      const folio = await service.applyDeposit(1);
+      await service.applyDeposit(1);
 
-      expect(folio.payments[0].collected_online).toBe(true);
+      expect((await readFolioPayments())[0].collected_online).toBe(true);
       expect(payments[0]).toMatchObject({ amount: 200000, collected_by_user_id: null });
       expect(paymentCollector(payments[0], 'pos')).toEqual({
         kind: 'online',
@@ -893,14 +916,14 @@ describe('LodgingFolioService (H3.4)', () => {
   });
   describe('applying the online reservation payment (H6.6)', () => {
     it('the web payment pays the folio as a direct payment: no wallet, no new entry', async () => {
-      const { service, payments, order, online, walletBalance, eventEmitter, cashMovements } = build({
+      const { service, payments, order, online, walletBalance, eventEmitter, cashMovements, readFolioPayments } = build({
         online: 225000,
       });
       await service.postNights(1); // $250.000 + IVA = $297.500
 
-      const folio = await service.applyOnlinePayments(1);
+      await service.applyOnlinePayments(1);
 
-      expect(folio.payments[0].collected_online).toBe(true);
+      expect((await readFolioPayments())[0].collected_online).toBe(true);
       expect(payments).toHaveLength(1);
       expect(payments[0]).toMatchObject({
         order_id: 500,

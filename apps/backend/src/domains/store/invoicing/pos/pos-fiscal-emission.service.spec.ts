@@ -1098,6 +1098,7 @@ describe('PosFiscalEmissionService', () => {
     it('sin documento y con auto_emit apagado ⇒ not_applicable «not_emitted», no «Emitiendo…»', async () => {
       const { service, prisma, invoicing } = createService();
       prisma.invoices.findFirst.mockResolvedValue(null);
+      prisma.orders.findFirst.mockResolvedValue({ id: 1, channel: 'pos', created_at: new Date(), updated_at: new Date() });
       invoicing.getPosInvoicingSettings.mockResolvedValue({ auto_emit: false, on_failure: 'block' });
 
       const result = await service.getStatusForOrder(1);
