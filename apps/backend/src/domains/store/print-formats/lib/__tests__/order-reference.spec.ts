@@ -97,10 +97,12 @@ describe('impresos', () => {
     const definition = {
       ...base,
       sections: base.sections.map((s) =>
-        s.type === 'footer' ? { ...s, enabled: true, custom_content: '{{document.order_reference}}' } : s,
+        s.type === 'totals_summary' ? { ...s, custom_content: '{{document.order_reference}}' } : s,
       ),
     };
-    expect(html('fiscal_electronic_invoice', { order }, definition)).not.toContain('section-order-reference');
+    const out = html('fiscal_electronic_invoice', { order }, definition);
+    expect(out).not.toContain('section-order-reference');
+    expect(out.split('Orden POS: #ORD2612300001')).toHaveLength(2);
   });
 
   it('PDF: solo agrega el código y no toca las notas', () => {
