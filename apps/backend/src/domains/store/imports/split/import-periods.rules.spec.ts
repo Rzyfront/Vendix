@@ -40,6 +40,19 @@ describe('reparto de asientos por año y mes (§18.2, u6-12)', () => {
     expect(total).toEqual({ rows: 20, debit: '500.00', credit: '500.00' });
   });
 
+  it('una fila de total sin fecha no abre una parte: va con la última que tiene campo', () => {
+    const total = { ...line('fila-99', null, 50, 50), total: true };
+    const lines = [...entry('a', '2023-01-10', 10, 4), ...entry('b', '2024-01-10', 10, 3), total];
+    const plan = planOf(lines, 4);
+    expect(plan.parts.map((p) => [p.from, p.rows, p.debit])).toEqual([['2023-01', 4, '10.00'], ['2024-01', 4, '10.00']]);
+    expect(plan.partOf(total)).toBe(2);
+    expect(plan.total).toEqual({ rows: 8, debit: '20.00', credit: '20.00' });
+    // The last one is full: with the one before.
+    expect(planOf([...entry('a', '2023-01-10', 10, 3), ...entry('b', '2024-01-10', 10, 4), total], 4).partOf(total)).toBe(1);
+    // A line of an entry without a date is not a total: it is told first.
+    expect(planOf([...lines, line('x', null, 5)], 4).parts[0].from).toBeNull();
+  });
+
   it('un comprobante en el borde del mes no se parte: va entero al mes de su primera fecha', () => {
     // It only balances whole: 31 of January against 1 of February.
     const edge = [line('ce-9', '2024-01-31', 500), line('ce-9', '2024-02-01', 0, 500)];

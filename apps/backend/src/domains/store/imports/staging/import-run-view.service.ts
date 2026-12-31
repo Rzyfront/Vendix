@@ -104,6 +104,7 @@ import { importCanReadTarget } from '../reports/import-report-permissions';
 import type { ImportRevertHandler } from '../revert/import-revert.service';
 import type { ImportApplyDb } from '../apply/import-apply.repository';
 import { toImportRunStatus } from '../runs/import-run.view';
+import { UNDONE_PERIOD, currentPeriodPart } from '../split/import-periods.rules';
 import { IMPORT_SPLIT_PREVIOUS_DONE, importFilesRowLimit } from '../split/import-split.rules';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportStagingDecisionsService, type StagingDecisionRecord } from './import-staging-decisions.service';
@@ -1882,13 +1883,15 @@ export class ImportRunViewService {
     const plan = importPeriodsOf(first?.context)?.plan;
     const previous = all.find((p) => p.split_part === part - 1);
     const started = !!first?.confirmed_at;
+    /** Only the part whose turn it is may wait for somebody: the ones before it already loaded. */
+    const turn = started ? currentPeriodPart(all) : undefined;
     const waits = (p: SplitSibling): boolean => {
+      if (['partial', 'failed', 'cancelled', 'expired', 'needs_input', ...UNDONE_PERIOD].includes(p.status)) return true;
       const periods = importPeriodsOf(p.context);
-      if (periods?.left_out) return false;
-      if (periods?.stopped || ['partial', 'failed', 'cancelled', 'expired', 'needs_input'].includes(p.status)) return true;
+      if (['uploaded', 'ready'].includes(p.status) && periods?.stopped) return true;
       return p.status === 'ready' && p.split_part !== 1 && p.revision !== periods?.auto_revision;
     };
-    const stopped = started ? all.find(waits) : undefined;
+    const stopped = turn && waits(turn) ? turn : undefined;
     return {
       group_id: run.split_group_id as string,
       part,

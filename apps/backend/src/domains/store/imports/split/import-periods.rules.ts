@@ -1,6 +1,7 @@
 import { IMPORT_ENABLED_SCOPE, IMPORT_MAX_ROWS, IMPORT_PERIOD_MAX_PARTS } from '../contracts/import-decisions';
 import type { ImportPeriodPart, ImportPeriodTotals, ImportPeriodsView } from '../contracts/imports-contract';
 import type { WholeReading, WholeTable } from '../analysis/import-table-analysis.service';
+import { importPeriodsOf } from '../extract/tabular/tabular-limits';
 import type { NormalizedRow } from '../normalize/normalize.types';
 import type { StagingRunRecord } from '../staging/staging.types';
 import { importSplitCount } from './import-split.rules';
@@ -20,6 +21,18 @@ export const IMPORT_PERIODS_MESSAGE = 'Los asientos de este archivo ya se repart
 
 /** Rows one part loads: the cap of any import. */
 export const importPeriodMaxRows = (): number => Math.min(IMPORT_ENABLED_SCOPE.max_rows, IMPORT_MAX_ROWS);
+
+/** Undone after loading: if parts remain, the person says whether they go on. */
+export const UNDONE_PERIOD: readonly string[] = ['reverted', 'partially_reverted'];
+
+/**
+ * The part whose turn it is, of the ones in order: the first that did not end
+ * loaded nor was left out. `undefined`: none is left to load.
+ */
+export function currentPeriodPart<P extends { status: string; context?: unknown }>(parts: readonly P[]): P | undefined {
+  const open = parts.filter((p) => p.status !== 'completed' && !importPeriodsOf(p.context)?.left_out);
+  return open.some((p) => !UNDONE_PERIOD.includes(p.status)) ? open[0] : undefined;
+}
 
 /** What the plan needs of a line of the file. */
 export interface PeriodLine {
@@ -71,9 +84,12 @@ export class PeriodPlanner {
   private readonly vouchers = new Map<string, Map<string, Sums>>();
   private readonly years = new Map<string, Sums>();
   private readonly all = none();
+  /** Vouchers with something to load: a «Total» without a date is of none. */
+  private readonly loads = new Set<string>();
 
   add(line: PeriodLine): void {
     const mine: Sums = line.total ? { rows: 1, debit: 0n, credit: 0n } : { rows: 1, debit: line.debit, credit: line.credit };
+    if (!line.total) this.loads.add(line.key);
     let dates = this.vouchers.get(line.key);
     if (!dates) this.vouchers.set(line.key, (dates = new Map()));
     const date = line.date ?? NO_DATE;
@@ -100,7 +116,13 @@ export class PeriodPlanner {
       else units.push({ key, sums: { ...sums } });
       months.set(month, units);
     };
+    /** Totals without a date: they load nothing, so they open no part of their own. */
+    const loose: { key: string; sums: Sums }[] = [];
     for (const [key, dates] of this.vouchers) {
+      if (!this.loads.has(key) && this.loads.size > 0 && dates.size === 1 && dates.has(NO_DATE)) {
+        loose.push({ key, sums: dates.get(NO_DATE) as Sums });
+        continue;
+      }
       const homes = monthsOfVoucher(dates);
       if (homes.size === 1) whole.set(key, [...homes.keys()][0]);
       else apart.set(key, new Map([...homes].flatMap(([month, own]) => own.map((date) => [date, month] as const))));
@@ -133,6 +155,14 @@ export class PeriodPlanner {
         part.to = label;
         home.set(`${month}|${key}`, parts.length);
       }
+    }
+    for (const { key, sums } of loose) {
+      let at = parts.length - 1;
+      while (at >= 0 && parts[at].rows + sums.rows > max) at -= 1;
+      if (at < 0) at = parts.push({ ...none(), from: null, to: null }) - 1;
+      add(parts[at], sums);
+      whole.set(key, NO_DATE);
+      home.set(`${NO_DATE}|${key}`, at + 1);
     }
     if (parts.length > IMPORT_PERIOD_MAX_PARTS) {
       return { ok: false, reason: `Los asientos ocuparían ${importSplitCount(parts.length)} importaciones y el máximo es ${IMPORT_PERIOD_MAX_PARTS}. Divide el archivo por años` };

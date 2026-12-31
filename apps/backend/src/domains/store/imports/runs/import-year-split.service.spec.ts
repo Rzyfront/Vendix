@@ -4,7 +4,9 @@ jest.mock('bullmq', () => jest.requireActual('../apply/import-apply.fakes-spec')
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
 import { FULL_IMPORT_SCOPE, useImportScope } from '../contracts/testing/import-scope.testing';
 import { importPeriodsOf } from '../extract/tabular/tabular-limits';
-import { IMPORT_APPLY_QUEUE } from '../contracts/imports-contract';
+import { IMPORT_ANALYZE_QUEUE, IMPORT_APPLY_QUEUE } from '../contracts/imports-contract';
+import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
+import { ImportSplitService } from '../split/import-split.service';
 import { LEDGER_HEADERS, lineCells, LargeFilesWorld, ledger, ledgerCsv, sumsByYear, type LargeRun, type LargeStore, type Line } from './import-large-files.pg-fixtures-spec';
 
 /**
@@ -54,6 +56,7 @@ describeDestructiveE2E('u6-12 · asientos de varios años por periodos (Postgres
     await world.answer(store, run, YES);
     return run;
   }
+  const stoppedAt = async (store: LargeStore, run: LargeRun): Promise<number | undefined> => ((await world.view(store, run)) as any).split.periods.stopped_at;
   const sumsOf = async (store: LargeStore) => {
     const out: Line[] = [];
     for (const entry of await world.entries(store)) {
@@ -186,23 +189,230 @@ describeDestructiveE2E('u6-12 · asientos de varios años por periodos (Postgres
     expect(new Set((await world.parts(run)).map((p) => p.status))).toEqual(new Set(['completed']));
     const left = new Set(lines.filter((l) => l.voucher === odd.voucher));
     expect(await sumsOf(store)).toEqual(sumsByYear(lines.filter((l) => !left.has(l))));
+    // The progress says it is all loaded: nothing waits any more.
+    expect(await stoppedAt(store, run)).toBeUndefined();
+    expect((await world.parts(run)).filter((p) => importPeriodsOf(p.context)?.stopped)).toEqual([]);
+  });
+
+  it('mientras carga la parte que la persona confirmó, el avance no dice que está detenido', async () => {
+    const store = await world.store();
+    const lines = book();
+    (lines.find((l) => l.date.startsWith('2023-06')) as Line).account = '999999';
+    const run = await divided(store, lines);
+    await world.confirm(store, run);
+    const at = await stoppedAt(store, run);
+    const part = (await world.parts(run)).find((p) => p.split_part === at);
+    const seen: (number | undefined)[] = [];
+    world.before = async (job) => {
+      if (job.queue === IMPORT_APPLY_QUEUE && !job.name.includes('archive')) seen.push(await stoppedAt(store, run));
+    };
+    await world.confirm(store, part);
+    expect(seen.length).toBeGreaterThan(1);
+    expect(new Set(seen)).toEqual(new Set([undefined]));
+  });
+
+  it('la tienda ya tiene los periodos del primer año: lo que la persona responde en la parte que pregunta vale para las que siguen', async () => {
+    const store = await world.store();
+    await world.db().fiscal_periods.createMany({
+      data: Array.from({ length: 12 }, (_, m) => ({
+        organization_id: store.organization_id, accounting_entity_id: store.entity, name: `2022-${m + 1}`,
+        start_date: new Date(Date.UTC(2022, m, 1)), end_date: new Date(Date.UTC(2022, m + 1, 0)), status: 'open',
+      })),
+    });
+    const lines = book();
+    const run = await world.upload(store, 'libro diario.csv', ledgerCsv(lines));
+    await world.choose(store, run, 'periods');
+    expect(await world.answer(store, run, YES)).not.toContain('period');
+    await world.confirm(store, run);
+
+    // The first part of 2023 asks once.
+    const at = (await stoppedAt(store, run)) as number;
+    const part = (await world.parts(run)).find((p) => p.split_part === at);
+    expect(part.status).toBe('needs_input');
+    expect(await world.answer(store, part, YES)).toEqual(['period']);
+    await world.confirm(store, part);
+    expect((await world.parts(run)).map((p) => p.status)).toEqual((await world.parts(run)).map(() => 'completed'));
+    expect(await stoppedAt(store, run)).toBeUndefined();
+    expect(await sumsOf(store)).toEqual(sumsByYear(lines));
+  });
+
+  it('una línea en cero y una fila de total no detienen la carga: una sola confirmación', async () => {
+    const store = await world.store();
+    const lines = book();
+    const at = lines.findIndex((l) => l.date.startsWith('2024-06'));
+    const withZero = [...lines.slice(0, at + 1), { ...lines[at], debit: 0, credit: 0 }, ...lines.slice(at + 1)];
+    const total = ['', '', '', 'TOTAL GENERAL', '1000', '1000'].join(';');
+    const run = await world.upload(store, 'libro diario.csv', Buffer.concat([ledgerCsv(withZero), Buffer.from(`${total}\n`)]));
+    await world.choose(store, run, 'periods');
+    await world.answer(store, run, YES);
+    await world.confirm(store, run);
+    const parts = await world.parts(run);
+    expect(parts.map((p) => p.status)).toEqual(parts.map(() => 'completed'));
+    const loaded = await sumsOf(store);
+    for (const [year, { debit, credit }] of sumsByYear(lines)) expect(loaded.get(year)).toMatchObject({ debit, credit });
+  });
+
+  it('deshacer una parte detiene las que faltan hasta «Continuar»', async () => {
+    const store = await world.store();
+    const lines = book();
+    const run = await divided(store, lines);
+    // Undone as soon as it loads, before the next one is asked for.
+    let undone = false;
+    world.before = async (job) => {
+      if (undone || job.queue !== IMPORT_ANALYZE_QUEUE) return;
+      const { split_part } = await world.row({ id: job.data.run_id });
+      if (split_part !== 3) return;
+      undone = true;
+      const [, second] = await world.parts(run);
+      await world.db().import_runs.update({ where: { id: second.id }, data: { status: 'reverted' } });
+    };
+    await world.confirm(store, run);
+    expect((await world.parts(run)).map((p) => p.status).slice(0, 4)).toEqual(['completed', 'reverted', 'needs_input', 'uploaded']);
+    expect(await stoppedAt(store, run)).toBe(2);
+    await world.as(store, () => world.periods.resume(run.public_id));
+    await world.pump();
+    expect((await world.parts(run)).map((p) => p.status)).toEqual((await world.parts(run)).map((p) => (p.split_part === 2 ? 'reverted' : 'completed')));
+    expect(await stoppedAt(store, run)).toBeUndefined();
+  });
+
+  it('la parte 1 falla después de confirmada: «Continuar» la deja otra vez para revisar, y al confirmarla sigue el resto', async () => {
+    const store = await world.store();
+    const lines = book();
+    const run = await divided(store, lines);
+    world.before = async (job) => {
+      if (job.queue !== IMPORT_APPLY_QUEUE || job.name.includes('archive')) return;
+      world.jobs.length = 0;
+      await world.db().import_runs.update({ where: { id: run.id }, data: { status: 'failed', failure_code: 'IMPORT_LOAD_FAILED' } });
+    };
+    await world.confirm(store, run);
+    world.before = null;
+    expect(await stoppedAt(store, run)).toBe(1);
+
+    const again = await world.as(store, () => world.periods.resume(run.public_id));
+    expect(again.part).toBe(1);
+    expect(again.public_id).not.toBe(run.public_id);
+    await world.pump();
+    const first = (await world.parts(run)).find((p) => p.public_id === again.public_id);
+    await world.answer(store, first, YES);
+    await world.confirm(store, first);
+    const live = (await world.parts(run)).filter((p) => !importPeriodsOf(p.context)?.made_again);
+    expect(live.map((p) => [p.split_part, p.status])).toEqual(live.map((_, i) => [i + 1, 'completed']));
+    expect(await sumsOf(store)).toEqual(sumsByYear(lines));
+  });
+
+  it('una parte que cargó a medias y ya no se puede continuar no traba las demás', async () => {
+    const store = await world.store();
+    const run = await divided(store, book());
+    let half: any;
+    world.before = async (job) => {
+      const { split_part } = await world.row({ id: job.data.run_id });
+      if (half || split_part !== 3 || job.queue !== IMPORT_ANALYZE_QUEUE) return;
+      [, half] = await world.parts(run);
+      await world.db().import_runs.update({ where: { id: half.id }, data: { status: 'partial', undo_until: new Date(Date.now() + 48 * 3_600_000) } });
+    };
+    await world.confirm(store, run);
+    expect(await stoppedAt(store, run)).toBe(2);
+    // It can still be continued: that goes first.
+    await expect(world.as(store, () => world.periods.resume(run.public_id))).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_STATE_CONFLICT' });
+    await world.db().import_runs.update({ where: { id: half.id }, data: { undo_until: new Date(Date.now() - 1) } });
+    await world.as(store, () => world.periods.resume(run.public_id));
+    await world.pump();
+    expect((await world.parts(run)).map((p) => p.status)).toEqual((await world.parts(run)).map((p) => (p.split_part === 2 ? 'partial' : 'completed')));
+  });
+
+  it('dos avisos a la vez dan un solo paso, y nadie recibe un «necesita revisión» de una parte que sigue sola', async () => {
+    const store = await world.store();
+    const lines = book();
+    const run = await divided(store, lines);
+    const { split_group_id } = await world.row(run);
+    const group = { store_id: store.store_id, split_group_id };
+    world.before = async () => {
+      void world.periods.advance(group);
+      void world.periods.advance(group);
+    };
+    // The worst moment, once: the other notice takes the revision of the part between the reading and the confirmation of this one.
+    const splitter = world.get(ImportSplitService);
+    const order = splitter.assertConfirmOrder.bind(splitter);
+    const signal = () => {
+      let done: () => void = () => undefined;
+      const wait = new Promise<void>((resolve) => {
+        done = () => resolve();
+      });
+      return { wait, done: () => done() };
+    };
+    const [taken, lost] = [signal(), signal()];
+    let turn: 'none' | 'racing' | 'over' = 'none';
+    const racing = jest.spyOn(splitter, 'assertConfirmOrder').mockImplementation(async (public_id, revision) => {
+      if (public_id === run.public_id || turn === 'over') return order(public_id, revision);
+      if (turn === 'none') {
+        turn = 'racing';
+        await Promise.race([world.periods.advance(group), taken.wait]);
+        turn = 'over';
+        setTimeout(lost.done, 1000);
+        return order(public_id, revision);
+      }
+      const now = await order(public_id, revision);
+      taken.done();
+      await lost.wait;
+      return now;
+    });
+    try {
+      await world.confirm(store, run);
+      world.before = null;
+      await Promise.all([1, 2, 3, 4].map(() => world.periods.advance(group)));
+      await world.pump();
+    } finally {
+      racing.mockRestore();
+    }
+    expect(turn).toBe('over');
+    const parts = await world.parts(run);
+    expect(parts.map((p) => [p.status, importPeriodsOf(p.context)?.stopped ?? false])).toEqual(parts.map(() => ['completed', false]));
+    expect(await sumsOf(store)).toEqual(sumsByYear(lines));
+  });
+
+  it('un servicio que no responde un momento no detiene la cadena; si sigue sin responder, avisa', async () => {
+    const store = await world.store();
+    const run = await divided(store, book());
+    const lifecycle = world.get(ImportRunLifecycleService);
+    const analyze = lifecycle.analyze.bind(lifecycle);
+    const down = jest.spyOn(lifecycle, 'analyze').mockRejectedValue(new Error('connect ECONNREFUSED'));
+    const { split_group_id } = await world.row(run);
+    const group = { store_id: store.store_id, split_group_id };
+    const second = async () => (await world.parts(run))[1];
+    try {
+      await world.confirm(store, run);
+      expect([(await second()).status, importPeriodsOf((await second()).context)?.stopped, await stoppedAt(store, run)]).toEqual(['uploaded', undefined, undefined]);
+      for (let i = 0; i < 5; i += 1) await world.periods.advance(group);
+      expect(await stoppedAt(store, run)).toBe(2);
+      down.mockImplementation(analyze);
+      await world.as(store, () => world.periods.resume(run.public_id));
+      await world.pump();
+    } finally {
+      down.mockRestore();
+    }
+    expect(new Set((await world.parts(run)).map((p) => p.status))).toEqual(new Set(['completed']));
   });
 
   it('a quien le quitaron el permiso no le siguen cargando partes', async () => {
     const store = await world.store();
     const run = await divided(store, book());
-    world.before = (job) => {
-      if (job.queue === IMPORT_APPLY_QUEUE && !job.name.includes('archive')) world.granted = [];
-    };
     const all = world.granted;
+    const advance = world.periods.advance.bind(world.periods);
+    // Taken away when the first part has loaded: from there on it goes with the permissions of that moment.
+    const moved = jest.spyOn(world.periods, 'advance').mockImplementation(async (group) => {
+      if ((await world.parts(run))[0].status === 'completed') world.granted = [];
+      return advance(group);
+    });
     try {
-      // The load of the first part still runs with the permissions of its confirmation.
-      await world.confirm(store, run).catch(() => undefined);
+      await world.confirm(store, run);
     } finally {
+      moved.mockRestore();
       world.granted = all;
     }
     const parts = await world.parts(run);
+    expect(parts.slice(0, 3).map((p) => [p.status, importPeriodsOf(p.context)?.stopped ?? false])).toEqual([['completed', false], ['uploaded', true], ['uploaded', false]]);
     expect(parts.slice(1).filter((p) => p.confirmed_at)).toEqual([]);
+    expect(await stoppedAt(store, run)).toBe(2);
   });
 
   it('otra tienda no ve ni mueve las partes', async () => {

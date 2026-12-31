@@ -174,7 +174,9 @@ export interface ImportPeriodsContext {
   auto_revision?: number;
   /** The chain left it for the person: the ones after it wait. */
   stopped?: true;
-  /** «Continuar» went on without it: the person had discarded it. */
+  /** Times in a row a step failed because a service did not answer. */
+  tries?: number;
+  /** «Continuar» went on without it: the person had discarded or undone it, or it loaded half. */
   left_out?: true;
   /** Another import took its place after it failed. */
   made_again?: true;

@@ -13,8 +13,8 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { JOURNAL_ENTRIES_IMPORT_FIELDS, JOURNAL_VALUES, journalLineOf } from '../adapters/accounting/journal-entries.plan';
 import { ImportTableAnalysisService, type WholeTable } from '../analysis/import-table-analysis.service';
 import { ImportApplyPermissionsReader } from '../apply/import-apply.ports';
-import { importScopedQueryRaw, importScopedSql, importScopedTx, tenantSql } from '../common/import-tenant-sql';
-import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, importScopedTx, tenantSql } from '../common/import-tenant-sql';
+import { IMPORT_LIMITS, importCanContinueUntil } from '../contracts/import-decisions';
 import { IMPORT_LARGE_MODES, IMPORT_PERMISSIONS, type ImportLargeMode, type ImportPeriodPart } from '../contracts/imports-contract';
 import {
   IMPORT_LARGE_MODE_KEY,
@@ -29,7 +29,10 @@ import {
   IMPORT_PERIODS_MESSAGE,
   ImportPeriodsStage,
   PeriodPlanner,
+  UNDONE_PERIOD,
+  currentPeriodPart,
   periodName,
+  periodOrigin,
   periodOriginRef,
   type PeriodLine,
   type PeriodPlan,
@@ -74,12 +77,19 @@ const GONE_MESSAGE = 'El archivo de esta parte ya no está guardado. Vuelve a su
 
 /** Answers that say how to read or load the whole file, not what to do with the books of some months. */
 const SAME_ANSWER: readonly string[] = ['movement', 'journal_grouping', 'period'];
-/** Rows left out that need nobody: totals, what the person chose not to load and what was already loaded. */
-const OUT_ON_PURPOSE: readonly string[] = ['total_row', 'excluded_by_decision'];
-/** A part that loaded, or that was undone after loading: the next one goes. */
-const DONE: readonly string[] = ['completed', 'reverted', 'partially_reverted'];
+/** Rows left out that need nobody: totals, lines in zero and what the person chose not to load. */
+const OUT_ON_PURPOSE: readonly string[] = ['total_row', 'zero_balance', 'excluded_by_decision'];
 /** A part that never wrote and can be made again. */
 const LOST: readonly string[] = ['failed', 'expired'];
+/** Where a part can be left stopped: once it loads, nobody waits for it. */
+const REVIEWED: readonly string[] = ['uploaded', 'ready', 'needs_input'];
+/** Times a step is tried when Redis, S3 or the database do not answer, one a minute, before the person is told. */
+const STEP_TRIES = 5;
+/** `context` of the first part: who moves the group now ({@link ImportYearSplitService.takeTurn}). */
+const TURN_KEY = 'periods_turn';
+/** A turn older than this is of a process that died with it. */
+const TURN_MAX_MINUTES = 10;
+const SWEEP_GROUPS = 200;
 
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -128,6 +138,8 @@ interface Slice {
 export class ImportYearSplitService extends ImportPeriodsStage {
   private readonly logger = new Logger(ImportYearSplitService.name);
   private sweeping = false;
+  /** Last group the sweep looked at: many that wait for somebody never keep the rest from their turn. */
+  private sweptUpTo: string | null = null;
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -458,11 +470,13 @@ export class ImportYearSplitService extends ImportPeriodsStage {
     this.sweeping = true;
     try {
       const waiting = await this.prisma.withoutScope().import_runs.findMany({
-        where: { status: { in: ['uploaded', 'ready', 'needs_input'] }, split_group_id: { not: null }, split_part: { gt: 1 }, context: { path: [IMPORT_PERIODS_KEY], not: Prisma.AnyNull } },
+        where: { status: { in: [...REVIEWED] }, split_group_id: this.sweptUpTo ? { gt: this.sweptUpTo } : { not: null }, split_part: { gt: 1 }, context: { path: [IMPORT_PERIODS_KEY], not: Prisma.AnyNull } },
         select: { store_id: true, split_group_id: true },
         distinct: ['split_group_id'],
-        take: 200,
+        orderBy: { split_group_id: 'asc' },
+        take: SWEEP_GROUPS,
       });
+      this.sweptUpTo = waiting.length < SWEEP_GROUPS ? null : (waiting[waiting.length - 1].split_group_id as string);
       for (const { store_id, split_group_id } of waiting) await this.onMoved({ store_id, split_group_id: split_group_id as string });
     } catch (error) {
       this.logger.error(`[ImportPeriods] sweep failed: ${(error as Error)?.message ?? error}`);
@@ -483,27 +497,46 @@ export class ImportYearSplitService extends ImportPeriodsStage {
       }
       return;
     }
-    const part = current(parts);
-    if (!part || part === first) return;
+    if (!(await this.takeTurn(first))) return;
+    let more = false;
+    try {
+      // Read again: whoever had the turn may have moved it.
+      more = await this.move(await this.partsOf(group));
+    } finally {
+      more = (await this.leaveTurn(first)) || more;
+    }
+    if (more) await this.advance(group);
+  }
+
+  /** One step of the part whose turn it is. `true`: there is another one to take now. */
+  private async move(parts: readonly Part[]): Promise<boolean> {
+    const [first] = parts;
+    // The person confirmed it: it stopped nothing any more.
+    for (const p of parts) {
+      const periods = importPeriodsOf(p.context);
+      if (p.status === 'completed' && periods?.stopped) await this.setPeriods(p, { ...periods, stopped: undefined });
+    }
+    const part = currentPeriodPart(parts);
+    if (!part || part === first) return false;
     const periods = importPeriodsOf(part.context) as ImportPeriodsContext;
-    if (periods.stopped) return;
+    if (periods.stopped) return false;
     const { skip_invalid } = record(record(first.context).confirm);
     if (part.status === 'uploaded') {
       await this.renew(parts);
       await this.setPeriods(part, { ...periods, auto_revision: part.revision + 1 });
       await this.stepped(part, () => this.lifecycle.analyze(part.public_id, { revision: part.revision }));
-      return;
+      return false;
     }
     // Once the person touched it, it is theirs to confirm.
-    if (part.revision !== periods.auto_revision) return;
+    if (part.revision !== periods.auto_revision) return false;
+    const before = parts.slice(0, parts.indexOf(part));
     if (part.status === 'needs_input' && part.needs_input_reason === 'decisions') {
       // Its move to «Lista» was told before its revision was noted: it goes on from here.
-      if (await this.stepped(part, () => this.answerAsFirst(part, first))) await this.advance(group);
-      return;
+      return this.stepped(part, () => this.answerAsBefore(part, before));
     }
-    if (part.status !== 'ready') return;
+    if (part.status !== 'ready') return false;
     await this.stepped(part, async () => {
-      if (skip_invalid !== true && (await this.leavesOut(part, first))) return false;
+      if (skip_invalid !== true && (await this.leavesOut(part, before))) return false;
       if (!(await this.sameSums(part, first))) {
         this.logger.error(`[ImportPeriods] run=${part.public_id} part=${part.split_part}: its rows are not the ones of the file`);
         return false;
@@ -511,15 +544,49 @@ export class ImportYearSplitService extends ImportPeriodsStage {
       const revision = (await this.splitter.assertConfirmOrder(part.public_id, part.revision)) ?? part.revision;
       await this.lifecycle.confirm(part.public_id, { revision, skip_invalid: skip_invalid === true });
     });
+    return false;
   }
 
   /**
-   * The cards of a part whose answer in the first one was a rule for the whole
-   * file ({@link SAME_ANSWER}). With any other card open nothing is answered:
-   * the person has to look at it. `false`: it waits for them.
+   * One at a time per group: the event of a part and the sweep of each minute
+   * may arrive together, and the one that lost would tell the person that a
+   * part waits for them while it loads. Who does not get it leaves word, and
+   * the one that has it looks again when it ends.
    */
-  private async answerAsFirst(part: Part, first: Part): Promise<boolean> {
-    const said = new Map((await this.decisions.list(first.id)).filter((d) => d.status === 'resolved').map((d) => [d.kind as string, chosenOf(d.chosen)]));
+  private async takeTurn({ id, store_id }: Part): Promise<boolean> {
+    const taken = await importScopedQueryRaw<{ mine: boolean }[]>(
+      this.prisma.withoutScope(),
+      importScopedSql`UPDATE "import_runs" r
+        SET "context" = jsonb_set(COALESCE(r."context", '{}'::jsonb), ARRAY[${TURN_KEY}]::text[], CASE
+          WHEN (r."context" -> ${TURN_KEY}::text ->> 'until')::timestamptz > now() THEN (r."context" -> ${TURN_KEY}::text) || '{"again": true}'::jsonb
+          ELSE jsonb_build_object('until', now() + ${TURN_MAX_MINUTES}::int * interval '1 minute', 'again', false) END)
+        WHERE r."id" = ${id} AND ${tenantSql({ store_id }, 'r')}
+        RETURNING NOT (r."context" -> ${TURN_KEY}::text ->> 'again')::boolean AS mine`,
+    );
+    return taken[0]?.mine === true;
+  }
+
+  /** `true`: somebody asked meanwhile. */
+  private async leaveTurn({ id, store_id }: Part): Promise<boolean> {
+    const left = await importScopedQueryRaw<{ again: boolean | null }[]>(
+      this.prisma.withoutScope(),
+      importScopedSql`WITH had AS (
+          SELECT h."id", (h."context" -> ${TURN_KEY}::text ->> 'again')::boolean AS again FROM "import_runs" h
+          WHERE h."id" = ${id} AND ${tenantSql({ store_id }, 'h')} FOR UPDATE
+        )
+        UPDATE "import_runs" r SET "context" = r."context" - ${TURN_KEY}::text FROM had WHERE r."id" = had."id" RETURNING had.again`,
+    );
+    return left[0]?.again === true;
+  }
+
+  /**
+   * The cards of a part whose answer in an earlier one was a rule for the
+   * whole file ({@link SAME_ANSWER}): the last thing the person said, in
+   * whichever part it was first asked. With any other card open nothing is
+   * answered: the person has to look at it. `false`: it waits for them.
+   */
+  private async answerAsBefore(part: Part, before: readonly Part[]): Promise<boolean> {
+    const said = await this.saidIn(before);
     let revision = part.revision;
     for (let i = 0; i < SAME_ANSWER.length; i += 1) {
       const open = (await this.decisions.list(part.id)).filter((d) => d.status === 'open' && d.impact === 'high');
@@ -535,25 +602,47 @@ export class ImportYearSplitService extends ImportPeriodsStage {
     return false;
   }
 
+  /** What was answered in those parts, the latest one over the ones before. */
+  private async saidIn(parts: readonly Part[]): Promise<Map<string, string>> {
+    const said = new Map<string, string>();
+    for (const part of parts) {
+      for (const card of await this.decisions.list(part.id)) {
+        const value = card.status === 'resolved' ? chosenOf(card.chosen) : null;
+        if (value) said.set(card.kind, value);
+      }
+    }
+    return said;
+  }
+
   /**
    * «Continuar»: from the part that stopped, never from the start. One that
-   * did not write is made again; one the person discarded is left out.
+   * did not write is made again (the first one, with its review, because its
+   * answers are the ones of the rest); one the person discarded or undid, or
+   * that loaded half and can no longer go on, stays as it is and the next goes.
    */
   async resume(publicId: string): Promise<{ public_id: string; part: number }> {
     const run = await this.access.authored(publicId);
     if (!run.split_group_id || !importPeriodsOf(run.context)) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     const group = { store_id: run.store_id, split_group_id: run.split_group_id };
     const parts = await this.partsOf(group);
-    const part = parts[0]?.confirmed_at ? current(parts) : parts[0];
+    const part = parts[0]?.confirmed_at ? currentPeriodPart(parts) : parts[0];
     if (!part) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'Todas las partes ya se cargaron.');
     const answer = { public_id: part.public_id, part: part.split_part };
     const periods = importPeriodsOf(part.context) ?? {};
-    if (part.split_part > 1 && part.status === 'uploaded') {
-      await this.setPeriods(part, { ...periods, stopped: undefined });
-    } else if (part.split_part > 1 && part.status === 'cancelled') {
+    const first = part === parts[0];
+    const until = importCanContinueUntil(part.undo_until);
+    const past = part.status === 'partial' && !(until && until.getTime() > Date.now());
+    if (!first && part.status === 'uploaded') {
+      await this.setPeriods(part, { ...periods, stopped: undefined, tries: undefined });
+    } else if (UNDONE_PERIOD.includes(part.status) || past || (!first && part.status === 'cancelled')) {
       await this.setPeriods(part, { ...periods, left_out: true });
-    } else if (part.split_part > 1 && LOST.includes(part.status)) {
+    } else if (LOST.includes(part.status) && (!first || part.confirmed_at)) {
       answer.public_id = await this.again(part);
+      if (first) {
+        await this.renew(parts);
+        await this.lifecycle.analyze(answer.public_id, { revision: 0 });
+        return answer;
+      }
     } else {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, `La parte ${part.split_part} te está esperando: ábrela para revisarla.`, answer);
     }
@@ -564,7 +653,8 @@ export class ImportYearSplitService extends ImportPeriodsStage {
   /** The same slices in a new import, in the place of a part that never wrote. */
   private async again(part: Part): Promise<string> {
     const scope = { store_id: part.store_id };
-    const sources = await this.prisma.import_sources.findMany({ where: { run_id: part.id }, orderBy: { id: 'asc' } });
+    // The first part also has the whole file, for its other sheets: they stay with the import that failed.
+    const sources = (await this.prisma.import_sources.findMany({ where: { run_id: part.id }, orderBy: { id: 'asc' } })).filter((s) => periodOrigin(s.origin_ref));
     const public_id = randomUUID() as string;
     const copies: { s3_key: string; source: (typeof sources)[number] }[] = [];
     for (const source of sources) {
@@ -582,7 +672,8 @@ export class ImportYearSplitService extends ImportPeriodsStage {
         data: { context: { ...record(part.context), [IMPORT_PERIODS_KEY]: { ...importPeriodsOf(part.context), made_again: true } } as unknown as Prisma.InputJsonObject },
       });
       if (!left.count) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
-      const { confirm: _confirm, [IMPORT_ANALYSIS_SOURCES_KEY]: _read, [IMPORT_PENDING_ANALYSIS_KEY]: _pending, [STAGING_EDIT_LEASE_KEY]: _lease, ...context } = record(part.context);
+      const { confirm: _confirm, [IMPORT_ANALYSIS_SOURCES_KEY]: _read, [IMPORT_PENDING_ANALYSIS_KEY]: _pending, [STAGING_EDIT_LEASE_KEY]: _lease, [TURN_KEY]: _turn, ...context } = record(part.context);
+      const plan = importPeriodsOf(part.context)?.plan;
       const created = await tx.import_runs.create({
         data: {
           ...scope,
@@ -591,7 +682,7 @@ export class ImportYearSplitService extends ImportPeriodsStage {
           number: await nextImportRunNumber(tx, part.store_id),
           user_id: part.user_id,
           origin: part.origin,
-          context: { ...context, [IMPORT_PERIODS_KEY]: {} } as Prisma.InputJsonObject,
+          context: { ...context, [IMPORT_PERIODS_KEY]: plan ? { plan } : {} } as unknown as Prisma.InputJsonObject,
           status: 'uploaded',
           revision: 0,
           stage_progress: initialImportStageProgress() as unknown as Prisma.InputJsonValue,
@@ -630,17 +721,29 @@ export class ImportYearSplitService extends ImportPeriodsStage {
     return parts.filter((p) => importPeriodsOf(p.context) && !importPeriodsOf(p.context)?.made_again);
   }
 
-  /** One step in the name of who confirmed the first part, with the permissions they have now. `false`: it was not taken. */
+  /**
+   * One step in the name of who confirmed the first part, with the permissions
+   * they have now. `false`: it was not taken. What the person has to see stops
+   * the group there; a service that did not answer is tried again by the sweep.
+   */
   private async stepped(part: Part, step: () => Promise<unknown>): Promise<boolean> {
+    let passing = false;
     const outcome = await this.as(part, step).catch((error: unknown) => {
-      this.logger.warn(`[ImportPeriods] run=${part.public_id} part=${part.split_part} stopped: ${(error as Error)?.message ?? error}`);
+      passing = !(error instanceof VendixHttpException) || error.getStatus() >= 500;
+      this.logger.warn(`[ImportPeriods] run=${part.public_id} part=${part.split_part} ${passing ? 'not now' : 'stopped'}: ${(error as Error)?.message ?? error}`);
       return false;
     });
     if (outcome !== false) return true;
-    // Another call of the chain may have moved it: only a part still there waits.
+    // It may have moved before it failed: only a part still there waits.
     const now = (await this.prisma.withoutScope().import_runs.findFirst({ where: { id: part.id, store_id: part.store_id } })) as Part | null;
     if (!now || now.status !== part.status) return false;
-    await this.setPeriods(now, { ...importPeriodsOf(now.context), stopped: true });
+    const periods = importPeriodsOf(now.context) ?? {};
+    const tries = (periods.tries ?? 0) + 1;
+    if (passing && tries < STEP_TRIES) {
+      await this.setPeriods(now, { ...periods, tries });
+      return false;
+    }
+    await this.setPeriods(now, { ...periods, tries: undefined, stopped: true });
     // Now it is told: while it went on by itself nobody was.
     const at = { status: now.status, needs_input_reason: now.needs_input_reason } as ImportRunMove['to'];
     await this.hooks?.afterMove({ run_id: now.id, store_id: now.store_id, from: { status: 'analyzing' }, to: at, sets_completion: false });
@@ -664,13 +767,15 @@ export class ImportYearSplitService extends ImportPeriodsStage {
     );
   }
 
+  /** Writes only its key: the rest of the context may have changed since it was read. */
   private async setPeriods(part: Part, periods: ImportPeriodsContext): Promise<void> {
-    const context = { ...record(part.context), [IMPORT_PERIODS_KEY]: JSON.parse(JSON.stringify(periods)) };
-    const moved = await this.prisma.withoutScope().import_runs.updateMany({
-      where: { id: part.id, store_id: part.store_id, revision: part.revision, status: part.status },
-      data: { context: context as Prisma.InputJsonObject },
-    });
-    if (moved.count) part.context = context;
+    const value = JSON.stringify(periods);
+    const moved = await importScopedExecuteRaw(
+      this.prisma.withoutScope(),
+      importScopedSql`UPDATE "import_runs" SET "context" = jsonb_set(COALESCE("context", '{}'::jsonb), ARRAY[${IMPORT_PERIODS_KEY}]::text[], ${value}::jsonb), "updated_at" = now()
+        WHERE "id" = ${part.id} AND ${tenantSql({ store_id: part.store_id })} AND "revision" = ${part.revision} AND "status"::text = ${part.status}`,
+    );
+    if (moved) part.context = { ...record(part.context), [IMPORT_PERIODS_KEY]: JSON.parse(value) };
   }
 
   /** The parts that wait their turn do not expire while the ones before load. */
@@ -687,10 +792,9 @@ export class ImportYearSplitService extends ImportPeriodsStage {
    * error, and vouchers the plan only warns about (an account that is not in
    * the chart, a closed period). In the first part the person saw them.
    */
-  private async leavesOut(part: Part, first: Part): Promise<boolean> {
+  private async leavesOut(part: Part, before: readonly Part[]): Promise<boolean> {
     const chosen = [...OUT_ON_PURPOSE];
-    const said = (await this.decisions.list(first.id)).find((d) => d.kind === 'period' && d.status === 'resolved');
-    if (said && chosenOf(said.chosen) === JOURNAL_VALUES.exclude) chosen.push('period_missing');
+    if ((await this.saidIn(before)).get('period') === JOURNAL_VALUES.exclude) chosen.push('period_missing');
     const [found] = await importScopedQueryRaw<{ out: boolean }[]>(
       this.prisma.withoutScope(),
       importScopedSql`SELECT EXISTS (
@@ -735,11 +839,6 @@ const chosenOf = (chosen: unknown): string | null => {
   const { value } = record(chosen);
   return typeof value === 'string' ? value : null;
 };
-
-/** The part whose turn it is: the first one that neither loaded nor was left out. */
-function current(parts: readonly Part[]): Part | undefined {
-  return parts.find((p) => !DONE.includes(p.status) && !importPeriodsOf(p.context)?.left_out);
-}
 
 /** `1250000`, `1234,50`: never three decimals, which would read as thousands. */
 function figure(value: number): string {
