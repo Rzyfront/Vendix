@@ -88,6 +88,33 @@ describe('AIChatService — callar la voz', () => {
     expect(jest.getTimerCount()).toBe(0);
   });
 
+  it('si la respuesta falla a la mitad, la voz se cierra y nadie sigue preguntando', async () => {
+    const turnJournal = journal();
+    const voice = voiceTurn();
+    const close = jest.fn(() => void (voice.over = true));
+    const service = serviceWith({
+      turnJournal: Object.assign(turnJournal, { dropNext: jest.fn() }),
+      streamIntents: {
+        consume: jest.fn().mockResolvedValue({ conversation_id: 7, speak: true }),
+      },
+      getConversation: jest.fn().mockResolvedValue({ id: 7, status: 'active', messages: [] }),
+      runValidatedMessageStream: async function* (...args: any[]) {
+        const opened = Object.assign(voice, { close });
+        service.watchSilence(7, 's', opened);
+        args[args.length - 1](opened);
+        yield { type: 'text', content: 'Hoy' };
+        throw new Error('AI_POOL_001');
+      },
+    });
+    await expect(async () => {
+      for await (const _ of service.executeMessageStream(7, 's'));
+    }).rejects.toThrow('AI_POOL_001');
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(voice.abort).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
   it('callar antes de que la voz arranque también vale', async () => {
     const turnJournal = journal();
     const service = serviceWith({ turnJournal });

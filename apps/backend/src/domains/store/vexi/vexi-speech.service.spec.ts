@@ -1322,6 +1322,48 @@ describe('VexiSpeechService', () => {
       expect(meter).toHaveBeenCalledTimes(3);
     });
 
+    it('QUI-1541: «Escuchar» never charges again what already sounded, however the text arrived', async () => {
+      prisma.ai_engine_applications.findUnique.mockResolvedValue(null);
+      aiEngine.runSpeech.mockResolvedValue({
+        success: true,
+        audioBase64: 'QUJD',
+        contentType: 'audio/mpeg',
+      });
+      const answers = [
+        'Las ventas de esta semana suman 8.450.000 pesos y superan en un 14 por ciento a las de la semana pasada. El día más fuerte fue el sábado.',
+        '¡Hola! Ya reviso lo que necesitas.\n\n## Clientes\n\n1. **Ana María Restrepo**: $ 1.500.000\n2. *Pérez y Asociados*: $ 320.500\n\n- [Ver el reporte](https://vendix.com/r/1)\n- Entra a vendix.com... ¿Quieres verlo?!',
+        'Estos son los datos:\n\n| Producto | Ventas |\n|---|---|\n| Café de la Sierra | 1.200 |\n| Panela | 85 |\n\n```json\n{"a": [1, 2]}\n```\n\nEl producto que más se vendió en la tienda principal durante todo el mes fue el café.',
+      ];
+      for (const [i, answer] of answers.entries()) {
+        for (let size = 1; size <= 7; size++) {
+          // The store name keeps every round out of the previous one's cache.
+          const text = `En la tienda ${'abcdefg'[size - 1]}${'xyz'[i]} esto pasó: ${answer}`;
+          const turn = await service.openTurn(Date.now(), { chargeWhenHeard: true });
+          for (let at = 0; at < text.length; at += size)
+            turn.push(text.slice(at, at + size));
+          turn.flush();
+          const heard: VexiAudioFrame[] = [];
+          for await (const frame of turn.settleOrdered()) heard.push(frame);
+          await new Promise((resolve) => setImmediate(resolve));
+          // Everything the short stub audio had time to sound is paid.
+          const spoken = aiEngine.runSpeech.mock.calls.map(([, vars]) => vars.text);
+          turn.abort();
+          await new Promise((resolve) => setImmediate(resolve));
+
+          aiEngine.runSpeech.mockClear();
+          const meter = jest.fn();
+          const again = await service.synthesizeText(text, { meter });
+          expect(again.frames).toHaveLength(heard.length);
+          const charged = aiEngine.runSpeech.mock.calls.map(([, vars]) => vars.text);
+          expect(charged).not.toContain(spoken[0]);
+          // Same cuts: only what had not sounded, never a different piece.
+          expect(spoken).toEqual(expect.arrayContaining(charged));
+          expect(meter).toHaveBeenCalledTimes(charged.length);
+          aiEngine.runSpeech.mockClear();
+        }
+      }
+    });
+
     it('strips markdown over the whole message before cutting it', async () => {
       prisma.ai_engine_applications.findUnique.mockResolvedValue(null);
       aiEngine.runSpeech.mockImplementation(

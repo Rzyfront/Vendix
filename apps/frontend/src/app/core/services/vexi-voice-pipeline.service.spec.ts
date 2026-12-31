@@ -461,6 +461,21 @@ describe('VexiVoicePipelineService playback ordering and continuity', () => {
     expect(stopped()).toEqual([]);
   });
 
+  it('cerrar o recargar la página mientras habla también le avisa al servidor', () => {
+    const http = TestBed.inject(HttpTestingController);
+    const stopped = () => http.match((req) => req.url.endsWith('/conversations/7/turn/voice/stop'));
+    service.primeAudio();
+    window.dispatchEvent(new Event('pagehide'));
+    expect(stopped()).toEqual([]);
+    service.startTurn('stream-1', 7);
+    service.enqueue('stream-1', frame(0, 'part-0'));
+    window.dispatchEvent(new Event('pagehide'));
+    const calls = stopped();
+    expect(calls.map((call) => call.request.body)).toEqual([{ stream_id: 'stream-1' }]);
+    expect(calls[0].request.keepalive).toBeTrue();
+    expect(service.speaking()).toBeFalse();
+  });
+
   it('una respuesta que terminó de sonar, o que se reconecta, no se da por interrumpida', () => {
     const http = TestBed.inject(HttpTestingController);
     service.primeAudio();

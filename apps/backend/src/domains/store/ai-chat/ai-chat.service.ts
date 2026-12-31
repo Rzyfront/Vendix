@@ -2141,6 +2141,7 @@ export class AIChatService {
       : null;
     // Batch id stamped on the persisted reply (`continuation_batch_id`), if any.
     let narratedBatchId: string | null = null;
+    const spoken: { voice?: VexiSpeechTurn } = {};
     try {
       yield* this.runValidatedMessageStream(
         conversationId,
@@ -2160,9 +2161,14 @@ export class AIChatService {
         speechSignal,
         turn,
         halt,
+        (voice) => {
+          spoken.voice = voice;
+        },
       );
     } finally {
       watch?.stop();
+      // QUI-1541: a turn that failed halfway leaves nobody closing its voice.
+      spoken.voice?.close?.();
       if (halt.notice) turn?.cutBy(halt.notice);
       // Released whenever the turn did not narrate the batch: it failed before
       // persisting, or it was cut before the model said or proposed anything.
@@ -2350,6 +2356,7 @@ export class AIChatService {
     speechSignal: AbortSignal | undefined = signal,
     turnHandle?: ChatTurnHandle,
     halt: TurnHalt = {},
+    onVoice?: (voice: VexiSpeechTurn) => void,
   ): AsyncGenerator<ChatStreamFrame> {
 
     // Contrato con el frontend: la salida de una continuación es una fila
@@ -2391,6 +2398,7 @@ export class AIChatService {
         chargeWhenHeard: true,
       });
       const turn = voice;
+      onVoice?.(turn);
       for (const cut of new Set([signal, speechSignal])) {
         if (cut?.aborted) turn.abort();
         else cut?.addEventListener('abort', () => turn.abort(), { once: true });
@@ -2484,7 +2492,8 @@ export class AIChatService {
       emittedGreeting = plannedFirstTurnGreeting;
       yield { type: 'text', content: `${emittedGreeting}\n\n` };
       if (voice) {
-        voice.push(emittedGreeting);
+        // Same text that is saved: «Escuchar» must cut it the same way.
+        voice.push(`${emittedGreeting}\n\n`);
         const drained =
           typeof voice.drainOrdered === 'function'
             ? voice.drainOrdered()

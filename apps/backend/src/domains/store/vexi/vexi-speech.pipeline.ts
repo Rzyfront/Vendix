@@ -206,6 +206,10 @@ export class VexiSpeechTurn {
   private nextIndex = 0;
   private nextOrderedIndex = 0;
   private aborted = false;
+  /** Nothing else is generated or handed over; what was sent still sounds. */
+  private closed = false;
+  /** Closed before its last segment: what sounded is a fragment. */
+  private unfinished = false;
   private fillerPhrase: string | null = null;
   /** Jobs allowed at once now; a provider that limits requests lowers it. */
   private limit: number;
@@ -291,10 +295,13 @@ export class VexiSpeechTurn {
     // Marked even when aborted: the token did arrive, and the measurement is
     // about the model's latency, not about whether anyone was still listening.
     this.mark('first_token');
-    if (this.aborted) return;
+    if (this.closed) return;
 
-    const clean = this.markdown.push(text);
-    if (clean) {
+    // Letter by letter, like the segmenter: a live answer and «Escuchar» must
+    // clean and cut the same text the same way.
+    for (const letter of text) {
+      const clean = this.markdown.push(letter);
+      if (!clean) continue;
       for (const segment of this.segmenter.push(clean)) this.enqueue(segment);
     }
     this.pump();
@@ -302,7 +309,7 @@ export class VexiSpeechTurn {
 
   /** End of turn: the remainder is spoken even if it never closed a sentence. */
   flush(): void {
-    if (this.aborted) return;
+    if (this.closed) return;
 
     const clean = this.markdown.flush();
     if (clean) {
@@ -322,7 +329,7 @@ export class VexiSpeechTurn {
    * complete turn may be offered as the message's reusable audio.
    */
   isComplete(): boolean {
-    return !this.aborted && this.lost.length === 0;
+    return !this.aborted && !this.unfinished && this.lost.length === 0;
   }
 
   /** Nothing left to generate, to hand over or to charge. */
@@ -393,7 +400,7 @@ export class VexiSpeechTurn {
 
   /** Waits for the queue and everything in flight, so `drain()` returns it all. */
   async settle(): Promise<void> {
-    while (this.active.size || (!this.aborted && this.queue.length)) {
+    while (this.active.size || (!this.closed && this.queue.length)) {
       this.pump();
       // Aborted with a queue that will never start: nothing left to await.
       if (!this.active.size) break;
@@ -410,7 +417,7 @@ export class VexiSpeechTurn {
   async *settleOrdered(): AsyncGenerator<VexiAudioFrame> {
     for (const frame of this.drainOrdered()) yield frame;
 
-    while (!this.aborted && (this.active.size || this.queue.length)) {
+    while (!this.closed && (this.active.size || this.queue.length)) {
       this.pump();
       if (!this.active.size) break;
       // Also wakes up on an interruption: what is in flight is not awaited.
@@ -418,10 +425,7 @@ export class VexiSpeechTurn {
       for (const frame of this.drainOrdered()) yield frame;
     }
 
-    if (this.aborted) {
-      this.report();
-      return;
-    }
+    if (this.closed) return;
 
     // Defensive tail flush: if anything remains in orderedReady after all jobs
     // finished, emit in ascending index order so no segment is ever stranded.
@@ -449,6 +453,20 @@ export class VexiSpeechTurn {
   abort(): void {
     this.aborted = true;
     for (const index of [...this.unheard.keys()]) this.settleHeard(index, false);
+    this.close();
+  }
+
+  /**
+   * The turn is over, also when it failed halfway: what was not handed over
+   * never will be, so it is neither generated nor charged. What was already
+   * sent keeps sounding and is charged as it does. Harmless after a full turn.
+   */
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.unfinished = !this.reported;
+    for (const [index, segment] of [...this.unheard])
+      if (!segment.timer) this.settleHeard(index, false);
     this.signalArrival();
     this.queue.length = 0;
     this.orderedReady.clear();
@@ -505,7 +523,7 @@ export class VexiSpeechTurn {
    */
   private pump(): void {
     while (
-      !this.aborted &&
+      !this.closed &&
       this.active.size < this.limit &&
       this.queue.length
     ) {
@@ -527,7 +545,7 @@ export class VexiSpeechTurn {
   private async slowDown(index: number): Promise<void> {
     this.limit = Math.max(1, this.limit - 1);
     const ahead = () => [...this.active.keys()].filter((i) => i < index).length;
-    while (!this.aborted && ahead() >= this.limit) await this.arrival;
+    while (!this.closed && ahead() >= this.limit) await this.arrival;
   }
 
   /** Wakes whoever waits for audio; the next wait needs a new arrival. */
@@ -551,7 +569,7 @@ export class VexiSpeechTurn {
         job.text,
         this.params,
         this.currency,
-        () => !this.aborted,
+        () => !this.closed,
         {
           onRateLimited: () => this.slowDown(job.index),
           ...(heard ? { heard } : {}),
@@ -570,7 +588,7 @@ export class VexiSpeechTurn {
       }
 
       // Audio nobody hears is neither metered nor charged (QUI-1477).
-      if (this.aborted) {
+      if (this.closed) {
         this.skipped.add(job.index);
         return;
       }

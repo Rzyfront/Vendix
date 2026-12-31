@@ -786,6 +786,58 @@ describe('VexiSpeechTurn — cobro al sonar', () => {
   });
 });
 
+describe('VexiSpeechTurn — la respuesta falla a la mitad', () => {
+  it('cobra lo entregado cuando suena, descarta el resto y no queda nada pendiente', async () => {
+    const heard: Array<Promise<boolean>> = [];
+    const source = new StubSource();
+    const synthesize = source.synthesize.bind(source);
+    source.synthesize = (async (...args: any[]) => {
+      heard.push(args[4].heard);
+      return { ...(await synthesize(args[0])), generated: true, seconds: 0.05 };
+    }) as never;
+    const meter = jest.fn();
+    const turn = new VexiSpeechTurn(source, PARAMS, Date.now(), 'COP', meter, 2, true);
+    turn.push('Uno. Dos. ');
+    await tick();
+    expect(turn.drainOrdered()).toHaveLength(2);
+    turn.push('Tres. Cuatro. Cinco. ');
+    await tick();
+
+    turn.close();
+    expect(turn.isComplete()).toBe(false);
+    expect(turn.isOver()).toBe(false); // «Dos.» todavía suena.
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(meter.mock.calls).toEqual([[0.05, 0], [0.05, 1]]);
+    expect((await Promise.all(heard)).slice(2)).not.toContain(true);
+    expect(turn.isOver()).toBe(true);
+    const calls = heard.length;
+    turn.push('Seis. ');
+    await tick();
+    expect(heard).toHaveLength(calls);
+  });
+
+  it('callar después de cerrar sigue sin cobrar lo que no sonó', async () => {
+    const source = new StubSource();
+    const synthesize = source.synthesize.bind(source);
+    source.synthesize = (async (...args: any[]) => ({
+      ...(await synthesize(args[0])),
+      generated: true,
+      seconds: 60,
+    })) as never;
+    const meter = jest.fn();
+    const turn = new VexiSpeechTurn(source, PARAMS, Date.now(), 'COP', meter, 2, true);
+    turn.push('Uno. Dos. ');
+    turn.flush();
+    for await (const _ of turn.settleOrdered());
+    turn.close();
+    expect(turn.isComplete()).toBe(true);
+    turn.abort();
+    await tick();
+    expect(turn.isOver()).toBe(true);
+    expect(meter.mock.calls).toEqual([[60, 0]]);
+  });
+});
+
 describe('VexiSpeechTurn — entrega mientras el modelo trabaja', () => {
   it('entrega el audio que se termina durante una herramienta lenta, en orden', async () => {
     const source = new StubSource('manual');

@@ -123,7 +123,7 @@ function splitsUnit(before: string, after: string): boolean {
  */
 function mayContinue(text: string): boolean {
   const token = /\S+$/.exec(text)?.[0] ?? '';
-  return /\d\.$/.test(token) || /^www\./i.test(token) || /[@/.].*\.$/.test(token.replace(/\.+$/, '.'));
+  return /\d\.$/.test(token) || /^(?:www|vendix)\./i.test(token) || /[@/.].*\.$/.test(token.replace(/\.+$/, '.'));
 }
 
 /** Index just past the first real sentence terminator, or null if none closed. */
@@ -199,10 +199,21 @@ export class VexiSpeechSegmenter {
   private buffer = '';
   private emitted = 0;
 
-  /** Feeds newly streamed text and returns whatever became speakable. */
+  /**
+   * Feeds newly streamed text and returns whatever became speakable.
+   *
+   * One letter at a time, so the cuts depend on the text and never on how it
+   * arrived: what is already paid is recognised by the exact text of its
+   * segment, and «Escuchar» receives at once what the live answer received in
+   * pieces.
+   */
   push(chunk: string): string[] {
-    this.buffer += chunk;
-    return this.drain(false);
+    const out: string[] = [];
+    for (const letter of chunk) {
+      this.buffer += letter;
+      out.push(...this.drain(false));
+    }
+    return out;
   }
 
   /**
@@ -280,6 +291,8 @@ export class VexiSpeechSegmenter {
     const clause = lastClauseEnd(buffer, target, !force);
     if (clause !== null && clause > floor) return clause;
 
+    // The best pause may be the last one, still waiting for its next words.
+    if (!force && this.awaitsWords(floor, target)) return null;
     const space = this.pauseWithin(floor, target, force);
     if (space !== null) return space;
 
@@ -290,6 +303,20 @@ export class VexiSpeechSegmenter {
       if (this.canPauseAt(at, force)) return at;
     }
     return force ? buffer.length : null;
+  }
+
+  /** Is the window still missing the words that decide its last pauses? */
+  private awaitsWords(floor: number, target: number): boolean {
+    if (this.buffer.length <= target) return true;
+    for (let at = target; at > floor; at--)
+      if (/\s/.test(this.buffer[at]) && !this.knowsNextWords(at)) return true;
+    return false;
+  }
+
+  /** The next two words decide whether a figure or a name goes on. */
+  private knowsNextWords(at: number): boolean {
+    const after = this.buffer.slice(at + 1, at + 40);
+    return /^\S+\s+\S+\s/.test(after) || after.length >= 39;
   }
 
   /** Last space of the window worth pausing at: a line end or a connector first. */
@@ -314,10 +341,9 @@ export class VexiSpeechSegmenter {
   private canPauseAt(at: number, force: boolean): boolean {
     if (this.buffer[at] === '\n') return true;
     if (!/\s/.test(this.buffer[at] ?? '')) return false;
+    // "10 | por ciento", "Ana | de la Cruz": while they arrive, no cut here.
+    if (!force && !this.knowsNextWords(at)) return false;
     const after = this.buffer.slice(at + 1, at + 40);
-    // The next two words decide whether the figure or the name goes on ("10 |
-    // por ciento", "Ana | de la Cruz"): while they arrive, no cut here.
-    if (!force && !/^\S+\s+\S+\s/.test(after) && after.length < 39) return false;
     return !splitsUnit(this.buffer.slice(Math.max(0, at - 60), at), after);
   }
 }

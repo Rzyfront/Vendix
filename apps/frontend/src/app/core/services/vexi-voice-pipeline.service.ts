@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom, throwError, type MonoTypeOperatorFunction } from 'rxjs';
 import { map, timeout } from 'rxjs/operators';
@@ -364,6 +364,19 @@ export class VexiVoicePipelineService {
   /** Cuánto ha sonado ya de la respuesta con la voz de Vendix, sin rellenos ni esperas. */
   private heardMs = 0;
   private playingFiller = false;
+
+  constructor() {
+    if (typeof window === 'undefined') return;
+    // Closing or reloading the page also silences the answer: what never
+    // sounded is not charged (QUI-1541).
+    const leave = () => {
+      if (this.serverTurn) this.interrupt();
+    };
+    window.addEventListener('pagehide', leave);
+    inject(DestroyRef).onDestroy(() =>
+      window.removeEventListener('pagehide', leave),
+    );
+  }
 
   /**
    * Unlocks the reusable `HTMLAudioElement` synchronously inside a user
@@ -1241,6 +1254,8 @@ export class VexiVoicePipelineService {
       this.http.post(
         `${environment.apiUrl}/store/ai-chat/conversations/${turn.conversation_id}/turn/voice/stop`,
         { stream_id: turn.stream_id },
+        // It must also go out when the page is closing.
+        { keepalive: true },
       ),
     ).catch(() => undefined);
   }
