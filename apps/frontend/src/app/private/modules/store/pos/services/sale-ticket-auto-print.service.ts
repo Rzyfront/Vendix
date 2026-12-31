@@ -34,10 +34,22 @@ export interface AfterChargeOptions {
   paymentId?: number;
   /** El servidor registra el pago después de responder: se relee la orden hasta verlo. */
   awaitPayment?: boolean;
+  /**
+   * Cobro en ruta (parada liquidada o ruta cerrada): el pago y la entrega se registran
+   * después de responder, y la factura se emite al quedar entregada la orden.
+   */
+  route?: RouteCharge;
+  /** `false`: este cobro no emite la factura; el ticket no la espera. */
+  invoice?: boolean;
 }
+
+export type RouteCharge = 'settle' | 'close';
 
 /** Pausas entre lecturas mientras el servidor termina de registrar el pago. */
 const AWAIT_PAYMENT_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 8000, 15000, 30000];
+
+/** Pausas entre lecturas mientras la orden cobrada en ruta pasa a entregada (15 s). */
+const AWAIT_DELIVERY_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 8000];
 
 /** Pago en línea por confirmar: se relee la orden cada 10 s durante 15 minutos. */
 const PENDING_POLL_MS = 10_000;
@@ -91,7 +103,7 @@ export class SaleTicketAutoPrintService {
     orderId: number | string | null | undefined,
     options: AfterChargeOptions = {},
   ): Promise<void> {
-    const { dispatch = true, paymentId, awaitPayment = false } = options;
+    const { dispatch = true, paymentId, route, awaitPayment = !!route, invoice = true } = options;
     const id = Number(orderId);
     if (!Number.isInteger(id) || id <= 0) return;
 
@@ -100,11 +112,9 @@ export class SaleTicketAutoPrintService {
       order = await this.readOrder(id, awaitPayment);
     } catch (error) {
       console.warn('[Ticket al cobrar] No se pudo leer la orden:', error);
-      // No se sabe si quedó pagada: reintentar vuelve a aplicar toda la regla.
-      if (await this.documentPrint.canAutoPrint('pos_sale_ticket')) {
-        this.offer('Ticket de venta', printFailureMessage(error, NOT_PRINTED_MESSAGE), () =>
-          this.afterCharge(id, options),
-        );
+      // Sin red tampoco se lee el ajuste: solo se calla si se sabe que no imprime sola.
+      if (await this.documentPrint.readAutoPrint('pos_sale_ticket').catch(() => true)) {
+        this.offerRetry(id, options, error);
       }
       return;
     }
@@ -118,8 +128,24 @@ export class SaleTicketAutoPrintService {
     if (this.handled.get(id) === payments) return;
     this.handled.set(id, payments);
 
+    let enabled: boolean;
     try {
-      await this.printTicket(id, order);
+      enabled =
+        (await this.documentPrint.readAutoPrint('pos_sale_ticket')) ||
+        (await this.documentPrint.readAutoPrint('pos_electronic_invoice'));
+    } catch (error) {
+      console.warn('[Ticket al cobrar] No se pudo leer el ajuste de impresión:', error);
+      this.handled.delete(id);
+      this.offerRetry(id, options, error);
+      return;
+    }
+
+    try {
+      // Sin ningún formato que salga solo, no se espera, no se consulta ni se avisa nada.
+      if (enabled) {
+        if (route && invoice) order = await this.awaitDelivery(id, order, route);
+        await this.printTicket(id, order, invoice);
+      }
     } catch (error) {
       console.error('[Ticket al cobrar] No se pudo imprimir:', error);
       this.offerReprint(id, error);
@@ -176,22 +202,38 @@ export class SaleTicketAutoPrintService {
     return order;
   }
 
-  private async printTicket(id: number, order: Order): Promise<void> {
-    // Sin ningún formato que salga solo, no se espera, no se consulta ni se avisa nada.
-    const enabled =
-      (await this.documentPrint.canAutoPrint('pos_sale_ticket')) ||
-      (await this.documentPrint.canAutoPrint('pos_electronic_invoice'));
-    if (!enabled) return;
+  /**
+   * La factura de un pedido con entrega se emite al quedar entregado, y en ruta eso
+   * pasa después del cobro. Se relee la orden hasta verla entregada, solo si esa
+   * entrega va a facturar. Con la tienda en «al cerrar la ruta», liquidar una parada
+   * no entrega nada todavía: no se espera.
+   */
+  private async awaitDelivery(id: number, order: Order, route: RouteCharge): Promise<Order> {
+    const areas = this.auth.activeFiscalAreas();
+    const settings = this.settings.settings();
+    if (route === 'settle' && settings?.dispatch?.order_state_update_mode !== 'live') return order;
+    const invoicesOnDelivery = (current: Order) =>
+      !chargeEmitsInvoice(current, areas, settings) &&
+      chargeEmitsInvoice({ ...current, state: 'delivered' }, areas, settings);
+    for (const delay of AWAIT_DELIVERY_DELAYS_MS) {
+      if (!invoicesOnDelivery(order)) break;
+      await firstValueFrom(timer(delay));
+      // La orden ya se leyó pagada: si esta lectura falla, se imprime con lo que hay.
+      order = await firstValueFrom(this.orders.getOrderById(String(id))).catch(() => order);
+    }
+    return order;
+  }
 
+  private async printTicket(id: number, order: Order, invoice: boolean): Promise<void> {
     if (this.loyalty.open() && order.customer_id) await this.loyalty.saleReady(id);
 
     const areas = this.auth.activeFiscalAreas();
     const settings = this.settings.settings();
-    if (chargeEmitsInvoice(order, areas, settings)) this.announce(await this.fiscalOutcome(id));
+    if (invoice && chargeEmitsInvoice(order, areas, settings)) this.announce(await this.fiscalOutcome(id));
 
     // El servicio de impresión comprueba el ajuste de la tienda para el formato final.
     // Sin emisión en el mostrador, la factura no tiene ajuste propio: manda el del ticket.
-    await this.enqueue(() =>
+    const job = this.enqueue(() =>
       this.documentPrint.resolveAndPrint({
         documentType: 'pos_order',
         documentId: id,
@@ -199,6 +241,13 @@ export class SaleTicketAutoPrintService {
         autoPrintFormat: emitsInvoiceAutomatically(areas, settings) ? undefined : 'pos_sale_ticket',
       }),
     );
+    // Si no termina, lo que sigue (el tiquete de despacho) sale cuando se libera la fila.
+    let released = false;
+    job.catch((error: unknown) => {
+      if (released) this.offerReprint(id, error);
+    });
+    await Promise.race([job, this.printing]);
+    released = true;
   }
 
   /** Pone una impresión automática en la fila: salen de a una. */
@@ -260,6 +309,13 @@ export class SaleTicketAutoPrintService {
         () => this.dispatchTicketPrint.printDispatchTicket(data, 'explicit'),
       );
     }
+  }
+
+  /** No se supo si el ticket debía salir: reintentar vuelve a aplicar toda la regla. */
+  private offerRetry(id: number, options: AfterChargeOptions, error: unknown): void {
+    this.offer('Ticket de venta', printFailureMessage(error, NOT_PRINTED_MESSAGE), () =>
+      this.afterCharge(id, options),
+    );
   }
 
   private offerReprint(id: number, error: unknown): void {

@@ -87,7 +87,13 @@ export class SplitAccountTicketService {
         .join(',');
       if (this.handled.get(account.id) === payments) return;
       this.handled.set(account.id, payments);
-      if (!(await this.injector.get(DocumentPrintService).canAutoPrint('pos_sale_ticket'))) return;
+      try {
+        if (!(await this.injector.get(DocumentPrintService).readAutoPrint('pos_sale_ticket'))) return;
+      } catch (error) {
+        this.handled.delete(account.id);
+        this.offerRetry(`Ticket ${account.label}`, error, () => this.afterCharge(orderId, account));
+        return;
+      }
 
       try {
         await this.injector
@@ -95,13 +101,7 @@ export class SplitAccountTicketService {
           .enqueue(() => this.print(orderId, account, 'automatic'));
       } catch (error) {
         console.error('[Ticket al cobrar] No se pudo imprimir la cuenta:', error);
-        this.injector
-          .get(SaleTicketAutoPrintService)
-          .offer(
-            `Ticket ${account.label}`,
-            printFailureMessage(error, 'El cobro quedó registrado, pero el ticket no se imprimió.'),
-            () => this.print(orderId, account),
-          );
+        this.offerRetry(`Ticket ${account.label}`, error, () => this.print(orderId, account));
       }
     } catch (error) {
       console.error('[Ticket al cobrar] Falló el ticket de la cuenta:', error);
@@ -150,7 +150,18 @@ export class SplitAccountTicketService {
       await this.afterCharge(orderId, account);
     } catch (error) {
       console.warn('[Ticket al cobrar] No se pudo leer la división:', error);
+      this.offerRetry('Ticket de la cuenta', error, () => this.afterPayment(orderId, paymentId));
     }
+  }
+
+  private offerRetry(title: string, error: unknown, retry: () => Promise<unknown>): void {
+    this.injector
+      .get(SaleTicketAutoPrintService)
+      .offer(
+        title,
+        printFailureMessage(error, 'El cobro quedó registrado, pero el ticket no se imprimió.'),
+        retry,
+      );
   }
 
   /** QUI-1441 — RNT según la plantilla del ticket. Si no se puede leer, el ticket sale igual, sin él. */
@@ -199,6 +210,7 @@ export class SplitAccountTicketService {
       subtotal: money(account.subtotal_amount),
       tax: money(account.tax_amount),
       discount: money(account.discount_amount),
+      shipping: money(account.shipping_cost),
       total: money(account.grand_total),
       paymentMethod: breakdown.map((b) => b.label).join(' / ') || 'N/A',
       paymentBreakdown: breakdown.length > 1 ? breakdown : undefined,

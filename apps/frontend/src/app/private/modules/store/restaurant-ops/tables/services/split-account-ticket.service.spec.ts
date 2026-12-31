@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DocumentPrintService } from '../../../../../../shared/services/print';
@@ -55,8 +55,8 @@ describe('SplitAccountTicketService', () => {
   let tables: jasmine.SpyObj<TablesService>;
 
   beforeEach(() => {
-    printer = jasmine.createSpyObj('DocumentPrintService', ['print', 'canAutoPrint']);
-    printer.canAutoPrint.and.resolveTo(true);
+    printer = jasmine.createSpyObj('DocumentPrintService', ['print', 'readAutoPrint']);
+    printer.readAutoPrint.and.resolveTo(true);
     printer.print.and.resolveTo(undefined as never);
     saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['offer', 'enqueue']);
     saleTicket.enqueue.and.callFake((job) => job());
@@ -80,7 +80,7 @@ describe('SplitAccountTicketService', () => {
   it('cuenta pagada imprime una vez; repetida no imprime de nuevo', async () => {
     await service.afterCharge(41, account());
     await service.afterCharge(41, account());
-    expect(printer.canAutoPrint).toHaveBeenCalledWith('pos_sale_ticket');
+    expect(printer.readAutoPrint).toHaveBeenCalledWith('pos_sale_ticket');
     expect(printer.print).toHaveBeenCalledTimes(1);
   });
 
@@ -99,7 +99,7 @@ describe('SplitAccountTicketService', () => {
   });
 
   it('con la impresión automática apagada no imprime', async () => {
-    printer.canAutoPrint.and.resolveTo(false);
+    printer.readAutoPrint.and.resolveTo(false);
     await service.afterCharge(41, account());
     expect(printer.print).not.toHaveBeenCalled();
   });
@@ -112,6 +112,19 @@ describe('SplitAccountTicketService', () => {
     printer.print.and.resolveTo(undefined as never);
     await saleTicket.offer.calls.mostRecent().args[2]();
     expect(printer.print).toHaveBeenCalledTimes(2);
+  });
+
+  it('si no se puede leer el ajuste o la división, ofrece reintentar', async () => {
+    printer.readAutoPrint.and.rejectWith(new Error('sin red'));
+    await service.afterCharge(41, account());
+    expect(printer.print).not.toHaveBeenCalled();
+    printer.readAutoPrint.and.resolveTo(true);
+    await saleTicket.offer.calls.mostRecent().args[2]();
+    expect(printer.print).toHaveBeenCalledTimes(1);
+
+    tables.getFinancialSplit.and.returnValue(throwError(() => new Error('sin red')));
+    await service.afterPayment(42, 11);
+    expect(saleTicket.offer).toHaveBeenCalledTimes(2);
   });
 
   it('un pago confirmado fuera del panel imprime la cuenta que lo contiene', async () => {

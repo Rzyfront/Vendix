@@ -186,6 +186,17 @@ describe('DocumentPrintService Print Formats gates', () => {
     expect(await service.canAutoPrint('dispatch_ticket')).toBeFalse();
   });
 
+  it('readAutoPrint tells an unreadable setting from a plain «no»', async () => {
+    const failure = (status: number) => throwError(() => new HttpErrorResponse({ status }));
+    for (const status of [0, 503]) {
+      gateway.getFormatDetail.and.returnValue(failure(status));
+      await expectAsync(service.readAutoPrint('pos_sale_ticket')).toBeRejected();
+      expect(await service.canAutoPrint('pos_sale_ticket')).toBeFalse();
+    }
+    gateway.getFormatDetail.and.returnValue(failure(403));
+    expect(await service.readAutoPrint('pos_sale_ticket')).toBeFalse();
+  });
+
   it('allows explicit manual printing with auto_print off without querying the auto gate', async () => {
     gateway.renderDocument.and.returnValue(of({ html: '<html>ticket</html>', copies: 1 } as any));
     const result = await service.printViaGateway({

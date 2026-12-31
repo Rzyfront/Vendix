@@ -34,7 +34,7 @@ describe('Ticket al cobrar en planillas y rutas', () => {
   it('liquidar una parada con dinero pide el ticket, sin tiquete de despacho', () => {
     TestBed.inject(PlanillasRutasService).settleStop(7, 55, {} as never).subscribe();
     answer('/stops/55/settle', { id: 55, collected_order_id: 340 });
-    expect(tickets.afterCharge).toHaveBeenCalledOnceWith(340, { dispatch: false });
+    expect(tickets.afterCharge).toHaveBeenCalledOnceWith(340, { dispatch: false, route: 'settle' });
   });
 
   it('la app del repartidor no pide el ticket: su sesión no puede leer la orden', () => {
@@ -49,12 +49,12 @@ describe('Ticket al cobrar en planillas y rutas', () => {
     expect(tickets.afterCharge).not.toHaveBeenCalled();
   });
 
-  it('el cierre rápido pide un ticket por orden cobrada, esperando el pago', () => {
+  it('el cierre rápido pide un ticket por orden cobrada, esperando el pago y la entrega', () => {
     TestBed.inject(PlanillasRutasService).quickClose(7, {} as never).subscribe();
     answer('/7/quick-close', { already_closed: false, collected_order_ids: [340, 341] });
     expect(tickets.afterCharge.calls.allArgs()).toEqual([
-      [340, { dispatch: false, awaitPayment: true }],
-      [341, { dispatch: false, awaitPayment: true }],
+      [340, { dispatch: false, route: 'close' }],
+      [341, { dispatch: false, route: 'close' }],
     ]);
   });
 
@@ -80,6 +80,6 @@ describe('Ticket al cobrar en planillas y rutas', () => {
       .confirmScan(7, new File([''], 'hoja.pdf'), { stops: [] })
       .subscribe();
     answer('/7/scan/confirm', { collected_order_ids: [340] });
-    expect(tickets.afterCharge).toHaveBeenCalledOnceWith(340, { dispatch: false });
+    expect(tickets.afterCharge).toHaveBeenCalledOnceWith(340, { dispatch: false, route: 'settle' });
   });
 });

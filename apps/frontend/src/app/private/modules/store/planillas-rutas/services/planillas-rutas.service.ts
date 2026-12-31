@@ -39,7 +39,7 @@ import {
   SettleStopDto,
   VoidDispatchRouteDto,
 } from '../interfaces/planilla.interface';
-import { SaleTicketAutoPrintService } from '../../pos/services/sale-ticket-auto-print.service';
+import { SaleTicketAutoPrintService, type RouteCharge } from '../../pos/services/sale-ticket-auto-print.service';
 
 /**
  * Stats cards cache, one entry per store and emptied on every store switch
@@ -58,18 +58,13 @@ export class PlanillasRutasService {
 
   /**
    * Ticket de venta de cada orden en la que entró dinero. El tiquete de despacho
-   * no sale: la mercancía ya está en ruta.
+   * no sale: la mercancía ya está en ruta. `route` espera el pago y la entrega, que
+   * el servidor puede registrar después de responder.
    */
-  private printSaleTickets(
-    orderIds: ReadonlyArray<number | undefined> = [],
-    awaitPayment = false,
-  ): void {
+  private printSaleTickets(orderIds: ReadonlyArray<number | undefined> = [], route: RouteCharge): void {
     for (const id of orderIds) {
       if (!id) continue;
-      void this.injector.get(SaleTicketAutoPrintService).afterCharge(id, {
-        dispatch: false,
-        ...(awaitPayment ? { awaitPayment } : {}),
-      });
+      void this.injector.get(SaleTicketAutoPrintService).afterCharge(id, { dispatch: false, route });
     }
   }
 
@@ -283,7 +278,7 @@ export class PlanillasRutasService {
       )
       .pipe(
         map((r) => r.data),
-        tap((stop) => this.printSaleTickets([stop?.collected_order_id])),
+        tap((stop) => this.printSaleTickets([stop?.collected_order_id], 'settle')),
         finishInBackground(),
         // Keep the backend error_code: the pages react to
         // DISPATCH_ROUTE_STOP_ALREADY_SETTLED by code, not by message text.
@@ -371,8 +366,7 @@ export class PlanillasRutasService {
         ),
         tap((result) => {
           this.invalidateStatsCache();
-          // En una ruta larga el pago se sigue registrando tras la respuesta.
-          this.printSaleTickets(result.collected_order_ids, true);
+          this.printSaleTickets(result.collected_order_ids, 'close');
         }),
         finishInBackground(),
       );
@@ -484,7 +478,7 @@ export class PlanillasRutasService {
         map((r) => r.data as ConfirmRouteSheetResult),
         tap((result) => {
           this.invalidateStatsCache();
-          this.printSaleTickets(result.collected_order_ids);
+          this.printSaleTickets(result.collected_order_ids, 'settle');
         }),
         finishInBackground(),
         catchError((e) => throwError(() => new Error(this.extractMessage(e)))),
