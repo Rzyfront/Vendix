@@ -173,7 +173,7 @@ export class VexiVoiceConfirmationService {
         unknown
       >;
       const fresh = await this.authority.runAuthorized(current, () =>
-        this.registry.previewForConsent(tool, args),
+        this.registry.previewForConsent(tool, args, { recheck: true }),
       );
       let token = input.confirmation_token;
       if (session.agentKey === 'vex') {
@@ -311,6 +311,7 @@ export class VexiVoiceConfirmationService {
       this.registry.previewForConsent(
         proposal.tool,
         JSON.parse(JSON.stringify(proposal.arguments)),
+        { recheck: true },
       ),
     );
     if (

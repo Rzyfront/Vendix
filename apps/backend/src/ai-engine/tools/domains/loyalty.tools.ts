@@ -40,7 +40,7 @@ import type { LoyaltyStoreSettingsService } from '../../../domains/store/loyalty
 import type { RegisteredTool, ToolExecutionContext, ToolPreview } from '../interfaces/tool.interface';
 import { approvedState } from './bulk-write.helpers';
 import {
-  conceal,
+  concealPreview,
   LOYALTY_SCREEN,
   LOYALTY_TOOL_DOMAIN,
   loyaltyAnswer,
@@ -334,7 +334,7 @@ export function createLoyaltyTools(deps: LoyaltyToolDeps): RegisteredTool[] {
       if (!actor) return loyaltyPreviewError(target, NO_STORE);
       try {
         const { approvedState: state, ...shown } = await run(args ?? {}, actor);
-        return { ...conceal(shown), ...(state && { approvedState: state }) };
+        return { ...concealPreview(shown), ...(state && { approvedState: state }) };
       } catch (error) {
         return loyaltyPreviewFailure(target, error);
       }
@@ -1025,8 +1025,11 @@ export function createLoyaltyTools(deps: LoyaltyToolDeps): RegisteredTool[] {
             ? 'No le alcanzan los sellos: se anulará un premio sin reclamar.'
             : 'Queda registrado con tu usuario y el motivo.',
         domain: LOYALTY_TOOL_DOMAIN,
-        // La llave nace con la vista previa: el mismo ajuste aprobado no se anota dos veces.
-        approvedState: { card: cardState(card), idempotency_key: randomUUID() },
+        // La llave nace con la propuesta y se conserva al volver a revisarla: el mismo ajuste no se anota dos veces.
+        approvedState: {
+          card: cardState(card),
+          idempotency_key: approvedState<{ idempotency_key?: string }>(args)?.idempotency_key ?? randomUUID(),
+        },
       };
     }),
     handler: writes(async (args, actor) => {

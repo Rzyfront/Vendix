@@ -33,6 +33,15 @@ export function conceal<T>(value: T): T {
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, conceal(item)])) as T;
 }
 
+const CONCEALED = 'Aquí un enlace o un celular sale tapado; al aprobar se guarda completo.';
+
+/** La vista previa, y el aviso de que se aprueba un texto que no se ve completo. */
+export function concealPreview(preview: ToolPreview): ToolPreview {
+  const shown = conceal(preview);
+  const hides = preview.changes.some(({ to }, at) => to !== shown.changes[at].to);
+  return hides ? { ...shown, message: [shown.message, CONCEALED].filter(Boolean).join(' ') } : shown;
+}
+
 export const loyaltyAnswer = (body: Record<string, unknown>): string => JSON.stringify(conceal(body));
 
 /** Un rechazo que la propia herramienta conoce: no se escribió nada. */

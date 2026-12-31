@@ -813,8 +813,17 @@ export class AIToolRegistry {
     return this.executeToolRaw(name, args, options);
   }
 
-  /** G re-reads the SAME domain preview; it cannot execute or mint approval. */
-  async previewForConsent(name: string, args: Record<string, unknown>) {
+  /**
+   * G re-reads the SAME domain preview; it cannot execute or mint approval.
+   * `recheck`: `args` are the signed ones of a proposal already shown, so the
+   * preview may read the state it approved. Never set it for a new proposal:
+   * there that field comes from the model and is dropped.
+   */
+  async previewForConsent(
+    name: string,
+    args: Record<string, unknown>,
+    options?: { recheck?: boolean },
+  ) {
     const canonicalName = this.canonicalName(name);
     const tool = this.get(canonicalName);
     const context = RequestContextService.asyncLocalStorage.getStore();
@@ -841,6 +850,7 @@ export class AIToolRegistry {
     const validation = validateToolArgs(canonicalName, tool.parameters, args);
     if (!validation.ok)
       throw new VendixHttpException(ErrorCodes.AI_AGENT_004, validation.error);
+    if (!options?.recheck) delete args[APPROVED_STATE_ARG];
     const raw = await tool.preview(args, context);
     const preview = bindApprovedState(
       args,
@@ -1114,6 +1124,7 @@ export class AIToolRegistry {
     conversationId?: number,
   ): Promise<void> {
     if (!confirmationToken) {
+      delete args?.[APPROVED_STATE_ARG];
       const preview = bindApprovedState(
         args,
         tool.preview

@@ -6,7 +6,7 @@ import { LOYALTY_BENEFIT_KINDS, type LoyaltyBenefitKind } from '../../../messagi
 import type { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import { CRM_PERMISSIONS, CRM_TOOL_DOMAIN, parseIdList, requireStoreId } from './crm-tools.shared';
 import {
-  conceal,
+  concealPreview,
   LOYALTY_TOOL_DOMAIN,
   loyaltyAnswer,
   loyaltyPreviewError,
@@ -138,7 +138,7 @@ export function createLoyaltyCampaignTools(deps: LoyaltyCampaignToolDeps): Regis
             `Al cupón le quedan ${estimate.prize_cost.uses_left} usos: no alcanza para todas.`,
         ].filter(Boolean);
         const row = (field: string, label: string, to: unknown) => ({ field, label, from: null, to });
-        return conceal({
+        return concealPreview({
           status: warnings.length ? ('warning' as const) : ('ok' as const),
           target: dto.name,
           label: `Preparar la campaña «${dto.name}»`,

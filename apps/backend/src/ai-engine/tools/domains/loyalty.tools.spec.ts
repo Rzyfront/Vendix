@@ -1,5 +1,11 @@
+import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { EXAMPLE_RULES, exampleDesign } from '../../../domains/store/loyalty/programs/program-rules';
+import { writeBatchArgsHash } from '../../../domains/store/vex/services/write-batch.service';
+import { WriteBatchExecutorService } from '../../../domains/store/vex/services/write-batch-executor.service';
+import { VexiVoiceConfirmationService } from '../../../domains/store/vexi/vexi-voice-confirmation.service';
+import { VexiVoiceConsentService } from '../../../domains/store/vexi/vexi-voice-consent.service';
+import { AIToolRegistry, toolPreviewHash } from '../ai-tool-registry';
 import { APPROVED_STATE_ARG } from '../interfaces/tool.interface';
 import { conceal } from './loyalty-tools.shared';
 import { createLoyaltyTools, reasonText } from './loyalty.tools';
@@ -178,6 +184,15 @@ describe('lo que nunca sale', () => {
       safe: ['2030-01-31T23:59:00-05:00', '2030-01-31', '$3.001.234.567', 'ORD-3001234567', '3000'],
       at,
     });
+  });
+
+  it('la vista previa avisa si lo que se aprueba sale tapado', async () => {
+    const { preview } = setup();
+    const notice = expect.stringContaining('al aprobar se guarda completo');
+    const hidden = await preview('save_loyalty_program', { terms_text: 'Escribe al 3001234567' });
+    expect(JSON.stringify(hidden.changes)).toContain('••• 4567');
+    expect(hidden.message).toEqual(notice);
+    expect((await preview('save_loyalty_program', { terms_text: 'Solo en la tienda' })).message).not.toEqual(notice);
   });
 
   it('la configuración no trae el enlace del QR', async () => {
@@ -436,4 +451,138 @@ describe('proponer cambios', () => {
     expect((await run('adjust_loyalty_stamps', { ...ADJUST, ...over })).error).toContain(message);
     expect(deps.customers.adjust).not.toHaveBeenCalled();
   });
+});
+
+describe('aprobar un ajuste de sellos', () => {
+  const TOOL = 'adjust_loyalty_stamps';
+  const inStore = <T>(work: () => Promise<T>) =>
+    RequestContextService.runIsolated({ ...CONTEXT, permissions: ['store:loyalty:adjust'] } as never, work);
+
+  /** La propuesta como queda guardada, con lo que firmó su vista previa. */
+  async function propose() {
+    const { deps, tools } = setup();
+    const confirmations = { issue: jest.fn().mockResolvedValue('token'), redeem: jest.fn().mockResolvedValue('ok') };
+    const registry = new AIToolRegistry(confirmations as never);
+    registry.register(tools.get(TOOL)!);
+    const { arguments: args, preview } = await registry.previewForConsent(TOOL, { ...ADJUST });
+    const signed = JSON.parse(JSON.stringify(args));
+    return { deps, registry, confirmations, signed, preview, key: signed[APPROVED_STATE_ARG].idempotency_key };
+  }
+
+  async function approveLate({ registry, confirmations, signed, preview }: Awaited<ReturnType<typeof propose>>) {
+    const step = {
+      step_id: 's1',
+      order: 1,
+      tool: TOOL,
+      arguments: signed,
+      label: 'Sumar 1 sello',
+      args_hash: writeBatchArgsHash(TOOL, signed),
+      preview_hash: toolPreviewHash(preview),
+      tool_version: '1',
+      preview,
+      affected_records: 1,
+      compensable: false,
+      status: 'pending',
+    };
+    const row = {
+      id: 'b1',
+      ...CONTEXT,
+      conversation_id: 9,
+      status: 'proposed',
+      steps: [step],
+      created_at: new Date(Date.now() - 31 * 60_000),
+    };
+    const executor = new WriteBatchExecutorService(
+      { ai_agent_write_batches: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) } } as never,
+      { loadOwned: async () => row, getView: async () => ({ id: 'b1' }) } as never,
+      registry,
+      confirmations as never,
+      {
+        applyDurableEffect: async (_input: unknown, dispatch: () => Promise<string>) => ({
+          output: await dispatch(),
+          result: { status: 'ok', effect_status: 'applied' },
+        }),
+      } as never,
+      { recordApplied: jest.fn(), recordAppliedNarration: jest.fn() } as never,
+      { log: jest.fn() } as never,
+      { consumeAIQuota: jest.fn() } as never,
+      { emit: jest.fn() } as never,
+    );
+    await executor.approve({ batchId: 'b1', userId: CONTEXT.user_id, stepIds: ['s1'] });
+  }
+
+  it('a los 31 minutos se aplica una vez, con la llave de la propuesta', () =>
+    inStore(async () => {
+      const proposal = await propose();
+      await approveLate(proposal);
+      expect(proposal.deps.customers.adjust.mock.calls).toEqual([
+        [ACTOR, ADJUST.card_id, expect.objectContaining({ stamps: 1, idempotency_key: proposal.key })],
+      ]);
+    }));
+
+  it('a los 31 minutos, si la tarjeta cambió, no se aplica nada', () =>
+    inStore(async () => {
+      const proposal = await propose();
+      proposal.deps.customers.detail.mockResolvedValue(card({ stamps: 3 }));
+      await approveLate(proposal);
+      expect(proposal.deps.customers.adjust).not.toHaveBeenCalled();
+    }));
+
+  it('por voz se puede aprobar la misma propuesta', () =>
+    inStore(async () => {
+      const { registry, signed, preview } = await propose();
+      const session = { conversationId: 9, agentKey: 'vexi', objectiveId: 'o1', stepId: null };
+      let proposal: Record<string, unknown> = {};
+      const consent = {
+        validateSession: async () => session,
+        registerProposal: async (input: { arguments: unknown; preview: unknown }) => {
+          proposal = {
+            ...session,
+            ...input,
+            argumentsHash: VexiVoiceConsentService.hash(input.arguments),
+            previewHash: toolPreviewHash(input.preview as never),
+          };
+          return { proposal_id: 'p1' };
+        },
+        getProposal: async () => proposal,
+        issueChallenge: async () => ({ challenge_id: 'c1' }),
+      };
+      const authority = {
+        resolveAuthority: async () => ({
+          objective_id: 'o1',
+          step_id: null,
+          authorizedDefinitions: [{ function: { name: TOOL } }],
+        }),
+        assertWritable: jest.fn(),
+        runAuthorized: (_current: unknown, work: () => unknown) => work(),
+      };
+      const voice = new VexiVoiceConfirmationService(
+        consent as never,
+        authority as never,
+        registry,
+        {} as never,
+        {} as never,
+        {} as never,
+      );
+      const challenge = await voice.challenge({
+        session_id: 's1',
+        tool: TOOL,
+        arguments: signed,
+        confirmation_token: 'token',
+      });
+      expect(challenge).toMatchObject({ challenge_id: 'c1', preview: { target: preview.target } });
+      // El permiso firmado cubre estos mismos argumentos.
+      expect(proposal.arguments).toEqual(signed);
+    }));
+
+  it('una propuesta nueva no hereda la llave que mande el modelo', () =>
+    inStore(async () => {
+      const { registry, signed, key } = await propose();
+      const copied = () => JSON.parse(JSON.stringify(signed));
+      const batch = await registry.previewForConsent(TOOL, copied());
+      expect(batch.arguments[APPROVED_STATE_ARG]).not.toHaveProperty('idempotency_key', key);
+      const single = await registry.executeTool(TOOL, copied()).catch((error) => error.getResponse().details);
+      expect(single.arguments[APPROVED_STATE_ARG].idempotency_key).toEqual(expect.any(String));
+      expect(single.arguments[APPROVED_STATE_ARG].idempotency_key).not.toBe(key);
+    }));
 });
