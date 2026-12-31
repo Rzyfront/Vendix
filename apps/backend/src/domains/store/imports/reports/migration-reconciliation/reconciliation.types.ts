@@ -195,6 +195,13 @@ export interface ReconciliationView {
   notices: string[];
 }
 
+/** Rows for the PDF and the workbook, and the lines that do not have all of theirs. */
+export interface ReconciliationMissing {
+  rows: readonly ReconciliationMissingRow[];
+  total: number;
+  cut: readonly { label: string; shown: number; total: number }[];
+}
+
 /** A row that did not get to Vendix, with where it is in the file. */
 export interface ReconciliationMissingRow {
   line: string;
@@ -220,6 +227,8 @@ export interface ReconciliationCandidate {
   /** Its retries and the other parts of its file: they come and go with it. */
   with: number[];
   date: string;
+  /** Why its totals are not in the report; `null`, they are. */
+  state: string | null;
   included: boolean;
 }
 

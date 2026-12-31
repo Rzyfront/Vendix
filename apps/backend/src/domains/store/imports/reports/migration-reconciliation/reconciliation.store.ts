@@ -11,7 +11,7 @@ import { IMPORT_OUTCOME_CODES } from '../../outcomes/import-row-outcomes.types';
 import { periodOrigin } from '../../split/import-periods.rules';
 import { STOCK_TARGETS, hasBalances, printedLines, unitsTotalText } from './reconciliation-totals';
 import { KEY_CHARS, PART_CHARS, fingerprint, recordKey, taxIdOf, type RecordKey } from './reconciliation.fingerprints';
-import type { RepeatedRecords, StoredRecord } from './reconciliation.records';
+import type { RecordRow, RepeatedRecords, StoredRecord } from './reconciliation.records';
 import type { MissingGroup, RetriedFigures, StoredLine, StoredReconciliation, StoredReconciliationTable } from './reconciliation.types';
 
 /**
@@ -93,6 +93,11 @@ const rowFigures = Prisma.sql`CASE
 const plain = (field: string): Prisma.Sql => Prisma.sql`regexp_replace(lower(${text(field)}), '\\s+', ' ', 'g')`;
 const taxId = (field: string): Prisma.Sql => taxIdOf(text(field));
 const isoDate = (value: Prisma.Sql): Prisma.Sql => Prisma.sql`COALESCE(substring(${value} FROM '^[0-9]{4}-[0-9]{2}-[0-9]{2}'), '')`;
+/** Type and number, as the load names an entry (`journal-entries.plan.ts`): «CE 1» and «RC 1» of the same day are two. */
+const voucher = Prisma.sql`(CASE WHEN ${plain('voucher')} = '' THEN NULL
+    WHEN ${plain('voucher_type')} = '' OR (starts_with(${plain('voucher')}, ${plain('voucher_type')}) AND (substr(${plain('voucher')}, length(${plain('voucher_type')}) + 1) ~ '^[-[:space:]_./#:]'
+      OR (${plain('voucher_type')} ~ '[[:alpha:]]$' AND substr(${plain('voucher')}, length(${plain('voucher_type')}) + 1) ~ '^[0-9]'))) THEN ${plain('voucher')}
+    ELSE ${plain('voucher_type')} || '-' || ${plain('voucher')} END)`;
 const size = Prisma.sql`concat_ws('|', ${plain('name')}, ${plain('variant_size')}, ${plain('variant_color')}, ${plain('variant_diameter')}, ${plain('variant_material')})`;
 const customerName = Prisma.sql`COALESCE(NULLIF(${plain('full_name')}, ''), NULLIF(${plain('legal_name')}, ''), btrim(${plain('first_name')} || ' ' || ${plain('last_name')}))`;
 
@@ -206,7 +211,7 @@ function fileLines(tx: Db, run: Run): Promise<FileLineRow[]> {
             COALESCE(NULLIF(lower(btrim(COALESCE(s."data" ->> 'plan_number', ''))), ''), '#' || s."row_number")) END AS plan_head,
           -- Only the first line of an entry may bring its date.
           CASE WHEN t."target_key" = 'journal_entries' THEN COALESCE(NULLIF(${text('entry_date')}, ''), MAX(NULLIF(${text('entry_date')}, '')) OVER entry) END AS entry_on,
-          CASE WHEN t."target_key" = 'journal_entries' THEN COALESCE(NULLIF(${plain('voucher')}, ''), MAX(NULLIF(${plain('voucher')}, '')) OVER entry, '') END AS entry_voucher
+          CASE WHEN t."target_key" = 'journal_entries' THEN COALESCE(${voucher}, MAX(${voucher}) OVER entry, '') END AS entry_voucher
         FROM tables t JOIN "import_staging_rows" s ON s."table_id" = t."id" AND s."run_id" = ${run.id} AND ${tenantSql(store, 's')}
           LEFT JOIN entered n ON n.table_id = s."table_id" AND n.row_ref = s."row_ref"
         WINDOW entry AS (PARTITION BY s."table_id", COALESCE(s."group_key", '#' || s."row_number"))
@@ -335,32 +340,50 @@ const ALWAYS: Partial<Record<ImportTargetKey, readonly string[]>> = {
 };
 
 const logger = new Logger('ImportReconciliation');
-/** A slow base takes the totals of the report, never the end of the load (`LOAD_END_TX`, 100 s): 20.000 rows take 3 s. */
-const SAVE_STATEMENT_MS = 30_000;
+/** Of all its reads together: a slow base takes the totals of the report, never the end of the load (`LOAD_END_TX`, 100 s). 20.000 rows take 3 s. */
+const SAVE_MS = 30_000;
+
+/** Runs one read with the time the ones before left; without any it fails instead of starting. */
+type Step = <T>(read: () => Promise<T>) => Promise<T>;
+
+export function withinBudget(tx: Pick<Db, '$executeRaw'>, ms: number): Step {
+  const until = Date.now() + ms;
+  return async (read) => {
+    const left = until - Date.now();
+    if (left <= 0) throw new Error(`its ${ms} ms are over`);
+    await tx.$executeRaw`SELECT set_config('statement_timeout', ${String(left)}::text, true)`;
+    return read();
+  };
+}
+
+/** What failed, by its code: the message of Postgres may bring a value of the row. */
+const faultOf = (error: unknown): string => {
+  const { code, meta, name, message } = (error ?? {}) as { code?: string; meta?: { code?: string }; name?: string; message?: string };
+  return code ? [name, code, meta?.code].filter(Boolean).join(' ') : `${name ?? 'Error'}: ${message ?? ''}`;
+};
 
 /**
  * Runs in the transaction that ends the load, after the results of its rows
  * are written. What fails here only leaves the import without its totals, and
  * the report says so: the load is already in Vendix and has to end.
  */
-export async function saveReconciliation(tx: Db, run: Run): Promise<void> {
+export async function saveReconciliation(tx: Db, run: Run, ms = SAVE_MS): Promise<void> {
   await tx.$executeRaw`SAVEPOINT import_reconciliation`;
   try {
     const [{ before }] = await tx.$queryRaw<{ before: string }[]>`SELECT current_setting('statement_timeout') AS before`;
-    await tx.$executeRaw`SELECT set_config('statement_timeout', ${String(SAVE_STATEMENT_MS)}::text, true)`;
-    await writeReconciliation(tx, run);
+    await writeReconciliation(tx, run, withinBudget(tx, ms));
     await tx.$executeRaw`SELECT set_config('statement_timeout', ${before}::text, true)`;
   } catch (error) {
     // The transaction itself gone (a lost connection): this fails too and the load is closed again.
     await tx.$executeRaw`ROLLBACK TO SAVEPOINT import_reconciliation`;
-    logger.error(`run=${run.id}: ${(error as Error)?.message ?? error}`);
+    logger.error(`run=${run.id}: ${faultOf(error)}`);
   }
   await tx.$executeRaw`RELEASE SAVEPOINT import_reconciliation`;
 }
 
-async function writeReconciliation(tx: Db, run: Run): Promise<void> {
+async function writeReconciliation(tx: Db, run: Run, step: Step): Promise<void> {
   const store = { store_id: run.store_id };
-  const tables = await importScopedQueryRaw<
+  const tables = await step(() => importScopedQueryRaw<
     { table_id: string; source_id: number; table_key: string; sha256: string; target_key: ImportTargetKey; retry: boolean; column_map: unknown; source_totals: unknown; layout_ops: unknown; decided_by: unknown; origin_ref: string | null; staged: boolean; plans_repeat: boolean }[]
   >(
     tx,
@@ -374,17 +397,17 @@ async function writeReconciliation(tx: Db, run: Run): Promise<void> {
         AND t."row_ledger" IS NOT NULL AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES]}::text[])
         AND COALESCE(t."decided_by" ->> ${STAGING_REPLACED_BY_KEY}::text, '') = ''
       ORDER BY t."id"`,
-  );
-  const stored = await tx.import_runs.findFirst({ where: tenantWhere(store, { id: run.id }), select: { reconciliation: true } });
+  ));
+  const stored = await step(() => tx.import_runs.findFirst({ where: tenantWhere(store, { id: run.id }), select: { reconciliation: true } }));
   const earlier = new Map(((stored?.reconciliation as unknown as StoredReconciliation | null)?.tables ?? []).map((t) => [t.table_id, t]));
   const [files, loaded] = tables.length
-    ? await withoutLoops(tx, async () => [await fileLines(tx, run), await vendixLines(tx, run)] as const)
+    ? await withoutLoops(tx, async () => [await step(() => fileLines(tx, run)), await step(() => vendixLines(tx, run))] as const)
     : [[], []];
-  const wholes = await wholeTables(tx, run.store_id, tables.map((table) => table.origin_ref));
+  const wholes = await wholeTables(tx, run.store_id, tables.map((table) => table.origin_ref), step);
   const totals = new Map<string, string | null>();
   for (const { table_id, retry, target_key, column_map, source_totals, layout_ops, decided_by, staged } of tables) {
     const written = staged && !retry ? unitsTotalText(target_key, column_map, source_totals, layout_ops) : null;
-    if (written !== null) totals.set(table_id, await quantityTotal(tx, { id: BigInt(table_id), run_id: run.id, ...store, target_key, column_map, layout_ops, decided_by }, written));
+    if (written !== null) totals.set(table_id, await step(() => quantityTotal(tx, { id: BigInt(table_id), run_id: run.id, ...store, target_key, column_map, layout_ops, decided_by }, written)));
   }
   const keyed = recordKey(run.store_id) !== null;
   if (!keyed) logger.error(`run=${run.id}: ${IMPORT_ARCHIVE_SECRET_ENV} is not set, its records keep no fingerprints`);
@@ -429,25 +452,25 @@ async function writeReconciliation(tx: Db, run: Run): Promise<void> {
       return { ...table, lines, printed };
     }),
   };
-  await tx.import_runs.updateMany({
+  await step(() => tx.import_runs.updateMany({
     where: tenantWhere(store, { id: run.id }),
     data: { reconciliation: result as unknown as Prisma.InputJsonValue },
-  });
+  }));
 }
 
 /**
  * The book Vendix split by periods (§10.4): its parts are files of their own
  * without the «Total» row, which stayed in the table of the whole one.
  */
-async function wholeTables(tx: Db, store_id: number, refs: readonly (string | null)[]): Promise<Map<string, Pick<StoredReconciliationTable, 'whole' | 'printed'>>> {
+async function wholeTables(tx: Db, store_id: number, refs: readonly (string | null)[], step: Step): Promise<Map<string, Pick<StoredReconciliationTable, 'whole' | 'printed'>>> {
   const found = new Map<string, Pick<StoredReconciliationTable, 'whole' | 'printed'>>();
   for (const ref of new Set(refs)) {
     const origin = periodOrigin(ref);
     if (!ref || !origin) continue;
-    const table = await tx.import_tables.findFirst({
+    const table = await step(() => tx.import_tables.findFirst({
       where: tenantWhere({ store_id }, { id: origin.table_id, run_id: origin.run_id }),
       select: { target_key: true, column_map: true, source_totals: true, layout_ops: true },
-    });
+    }));
     const { column_map, source_totals, layout_ops } = table ?? {};
     // Of all its years: a part does not know which ones the others have.
     found.set(ref, { whole: ref, printed: printedLines('journal_entries', column_map, source_totals, { plans_repeat: false, lines: [], layout_ops }) });
@@ -513,27 +536,83 @@ const lastResults = (store_id: number, runIds: readonly number[], solved: Repeat
           AND ${inVendix(Prisma.sql`f.key`)})
     ORDER BY c."sha256", o."table_key", o."row_number", f.key, array_position(${[...runIds]}::int[], o."run_id") DESC`;
 
-export interface KeptRecord {
-  id: string;
+/** A table whose records may be in another one. */
+export interface RecordTable {
   run_id: number;
   source_id: number;
   table_key: string;
-  row_number: number;
-  record: StoredRecord;
-  out: string[];
+  target_key: ImportTargetKey;
+  /** See {@link RecordRow}. */
+  file: string;
+  part: string;
 }
 
-/** The rows of some tables with what tells their record: to find the ones several files have. */
-export function keptRecords(db: Reader, store_id: number, tables: readonly { run_id: number; source_id: number; table_key: string }[]): Promise<KeptRecord[]> {
-  return importScopedQueryRaw<KeptRecord[]>(
+export interface SharedRecords {
+  rows: (Omit<RecordRow, 'file' | 'part' | 'out'> & { out: string[]; table: number })[];
+  /** Tables with records that are in no other one, by line. */
+  alone: { table: number; line: string }[];
+  /** Tables with more repeated records than `max`: none of theirs is here. */
+  over: number[];
+}
+
+/** Records of the same kind: the stock of a product is also in the tables of inventory. */
+const familyOf = (target: ImportTargetKey): string => (STOCK_TARGETS.includes(target) ? 'products' : target);
+
+/**
+ * The rows of some tables that may be of the same record: only the ones with
+ * a key in two files, or with stock left twice by the same one, leave the
+ * database. The parts of a book share none: their keys carry the date.
+ */
+export async function sharedRecords(db: Reader, store_id: number, tables: readonly RecordTable[], max: number): Promise<SharedRecords> {
+  const numbers = (names: readonly string[]): number[] => names.map((name) => names.indexOf(name));
+  const families = tables.map((table) => familyOf(table.target_key));
+  const found = await importScopedQueryRaw<{ id: string | null; table: number | null; run_id: number; row_number: number; record: StoredRecord; out: string[]; line: string | null; family: string | null }[]>(
     db,
-    importScopedSql`SELECT o."id"::text AS id, o."run_id", o."source_id", o."table_key", o."row_number", o."record",
-        ARRAY(SELECT jsonb_object_keys(COALESCE(o."figures", '{}'::jsonb))) AS out
-      FROM "import_row_outcomes" o
-      WHERE ${tenantSql({ store_id }, 'o')} AND o."record" IS NOT NULL AND (o."run_id", o."source_id", o."table_key") IN
-        (SELECT u.run_id, u.source_id, u.table_key FROM unnest(${tables.map((t) => t.run_id)}::int[], ${tables.map((t) => t.source_id)}::int[], ${tables.map((t) => t.table_key)}::text[]) AS u(run_id, source_id, table_key))
-      ORDER BY o."id"`,
+    importScopedSql`WITH tables AS MATERIALIZED (
+        SELECT * FROM unnest(${tables.map((_, i) => i)}::int[], ${tables.map((t) => t.run_id)}::int[], ${tables.map((t) => t.source_id)}::int[], ${tables.map((t) => t.table_key)}::text[],
+          ${families}::text[], ${numbers(tables.map((t) => t.file))}::int[], ${numbers(tables.map((t) => t.part))}::int[]) AS u(n, run_id, source_id, table_key, family, file, part)
+      ), kept AS MATERIALIZED (
+        SELECT o."id", t.n, t.family, t.file, t.part, o."run_id", o."row_number", o."record", o."figures"
+        FROM "import_row_outcomes" o JOIN tables t ON t.run_id = o."run_id" AND t.source_id = o."source_id" AND t.table_key = o."table_key"
+        WHERE ${tenantSql({ store_id }, 'o')} AND o."record" IS NOT NULL
+      ), tags AS MATERIALIZED (
+        SELECT k."id", k.n, k.family, k.file, g.tag, g.stock, g.alike, jsonb_exists(k."record", 'left') AS moved
+        FROM kept k CROSS JOIN LATERAL (
+          -- With another date it is another one; without it, it may be of any.
+          SELECT concat_ws('|', 'day', x.key, k."record" #>> '{own,d}') AS tag, false AS stock, true AS alike FROM jsonb_array_elements_text(k."record" #> '{own,k}') AS x(key) WHERE k."record" #>> '{own,d}' IS NOT NULL
+          UNION ALL SELECT concat_ws('|', 'key', x.key), false, k."record" #>> '{own,d}' IS NULL FROM jsonb_array_elements_text(k."record" #> '{own,k}') AS x(key)
+          UNION ALL SELECT concat_ws('|', 'stock', x.key), true, true FROM jsonb_array_elements_text(k."record" #> '{stock,k}') AS x(key)
+          UNION ALL SELECT concat_ws('|', 'entity', k."record" ->> 'entity'), false, true WHERE jsonb_exists(k."record", 'entity')
+          UNION ALL SELECT concat_ws('|', 'place', k."record" ->> 'place'), true, true WHERE jsonb_exists(k."record", 'place')
+        ) g
+      ), repeated AS MATERIALIZED (
+        SELECT g.family, g.tag FROM tags g GROUP BY g.family, g.tag
+        HAVING BOOL_OR(g.alike) AND (MIN(g.file) <> MAX(g.file) OR (BOOL_OR(g.stock) AND MIN(g.n) FILTER (WHERE g.moved) <> MAX(g.n) FILTER (WHERE g.moved)))
+      ), picked AS MATERIALIZED (
+        SELECT DISTINCT g."id" FROM tags g JOIN repeated r ON r.family = g.family AND r.tag = g.tag
+      ), places AS MATERIALIZED (
+        SELECT DISTINCT k.part, k."row_number" FROM kept k JOIN picked p ON p."id" = k."id"
+      ), shared AS MATERIALIZED (
+        -- With what its same row said in another import, whatever key it had.
+        SELECT k."id", k.family FROM kept k JOIN places a ON a.part = k.part AND a."row_number" = k."row_number"
+      ), fits AS MATERIALIZED (
+        SELECT z.family, SUM(z.rows) OVER (ORDER BY z.rows, z.family) <= ${max}::int AS fit FROM (SELECT s.family, COUNT(*) AS rows FROM shared s GROUP BY s.family) z
+      )
+      SELECT x."id"::text AS id, x.n AS table, x."run_id", x."row_number", x."record", x.out, x.line, x.family FROM (
+        SELECT k."id", k.n, k."run_id", k."row_number", k."record", ARRAY(SELECT jsonb_object_keys(COALESCE(k."figures", '{}'::jsonb))) AS out, NULL::text AS line, NULL::text AS family
+          FROM kept k JOIN shared s ON s."id" = k."id" JOIN fits f ON f.family = k.family AND f.fit
+        UNION ALL SELECT DISTINCT NULL::bigint, k.n, NULL::int, NULL::int, NULL::jsonb, NULL::text[], l.line, NULL::text
+          FROM kept k LEFT JOIN shared s ON s."id" = k."id" CROSS JOIN LATERAL jsonb_object_keys(k."record" -> 'said') AS l(line) WHERE s."id" IS NULL
+        UNION ALL SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, f.family FROM fits f WHERE NOT f.fit
+      ) x ORDER BY x."id"`,
   );
+  const out: SharedRecords = { rows: [], alone: [], over: [] };
+  for (const { id, table, line, family, ...row } of found) {
+    if (family !== null) out.over.push(...tables.flatMap((_, i) => (families[i] === family ? [i] : [])));
+    else if (line !== null) out.alone.push({ table: Number(table), line });
+    else out.rows.push({ ...row, id: id!, table: Number(table) });
+  }
+  return out;
 }
 
 export function missingGroups(db: Reader, store_id: number, runIds: readonly number[], solved: RepeatedRecords['solved'] = []): Promise<MissingGroup[]> {

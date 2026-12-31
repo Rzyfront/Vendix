@@ -2,7 +2,7 @@ import { formatStoreDate, localTimeString } from '@common/utils/store-timezone.u
 import { textCell, type ImportReportCell } from '../import-report-cells';
 import { buildImportReportWorkbook, type ImportReportSheet } from '../import-report-workbook';
 import { OUTCOME_LABELS, countText, originNote } from './reconciliation.copy';
-import type { ReconciliationIssue, ReconciliationMissingRow, ReconciliationView } from './reconciliation.types';
+import type { ReconciliationIssue, ReconciliationMissing, ReconciliationView } from './reconciliation.types';
 
 /** The same report as a workbook: its figures are numbers, so the accountant can add them up. */
 
@@ -15,7 +15,7 @@ const figure = (value: string | null): ImportReportCell => {
 };
 const number = (value: number | null): ImportReportCell => (value === null ? EMPTY : { kind: 'number', value });
 
-export function buildReconciliationWorkbook(view: ReconciliationView, missing: { rows: readonly ReconciliationMissingRow[]; total: number }, issued: ReconciliationIssue): Promise<Buffer> {
+export function buildReconciliationWorkbook(view: ReconciliationView, missing: ReconciliationMissing, issued: ReconciliationIssue): Promise<Buffer> {
   const outcomes = Object.keys(OUTCOME_LABELS);
   const sheets: ImportReportSheet[] = [
     {
@@ -63,7 +63,10 @@ export function buildReconciliationWorkbook(view: ReconciliationView, missing: {
         `Importación #${view.number} · ${formatStoreDate(issued.at, issued.tz)} ${localTimeString(issued.at, issued.tz)}`,
         'Los totales de Vendix son los del momento de la carga.',
         ...view.notices,
-        ...(missing.total > missing.rows.length ? [`«No quedó en Vendix» trae ${missing.rows.length} de ${countText(missing.total)}. Las demás están en el informe en pantalla.`] : []),
+        ...(missing.total > missing.rows.length ? [
+              `«No quedó en Vendix» trae ${countText(missing.rows.length, false)} de ${countText(missing.total)}. Las demás están en el informe en pantalla.`,
+              ...missing.cut.map(({ label, shown, total }) => `${label}: ${countText(shown, false)} de ${countText(total)}.`),
+            ] : []),
       ].map((line) => [textCell(line)]),
     },
   ];

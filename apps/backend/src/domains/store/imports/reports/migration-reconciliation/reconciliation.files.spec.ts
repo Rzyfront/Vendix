@@ -51,7 +51,7 @@ const plain = (text: string): string => text.replace(/−/g, '-').replace(/\s+/g
 
 describe('Informe de cuadre · archivos (u6-13)', () => {
   it('el PDF dice lo mismo que la pantalla, línea por línea', async () => {
-    const paper = plain(pdfText(await buildReconciliationPdf(view, { rows: [row(3)], total: 1 }, issued)));
+    const paper = plain(pdfText(await buildReconciliationPdf(view, { rows: [row(3)], total: 1, cut: [] }, issued)));
     const says = [
       view.subtitle,
       ...view.notices,
@@ -65,14 +65,14 @@ describe('Informe de cuadre · archivos (u6-13)', () => {
 
   it('con muchas filas dice cuántas muestra y que el Excel trae las demás', async () => {
     const rows = Array.from({ length: PDF_MAX_ROWS + 5 }, (_, i) => row(i + 1));
-    const paper = plain(pdfText(await buildReconciliationPdf(view, { rows, total: rows.length }, issued)));
+    const paper = plain(pdfText(await buildReconciliationPdf(view, { rows, total: rows.length, cut: [] }, issued)));
     expect(paper).toContain(plain(`Aquí están ${PDF_MAX_ROWS} de ${rows.length} filas`));
     expect(paper).not.toContain(`FV-${PDF_MAX_ROWS + 1}cartera`);
   });
 
   it('cuando el Excel tampoco las trae todas, no lo promete', async () => {
     const rows = Array.from({ length: PDF_MAX_ROWS + 5 }, (_, i) => row(i + 1));
-    const paper = plain(pdfText(await buildReconciliationPdf(view, { rows, total: 30_000 }, issued)));
+    const paper = plain(pdfText(await buildReconciliationPdf(view, { rows, total: 30_000, cut: [] }, issued)));
     expect(paper).toContain(plain('El Excel trae las primeras 205; todas están en el informe en pantalla.'));
     expect(paper).not.toContain(plain('El Excel trae las demás'));
   });
@@ -84,12 +84,20 @@ describe('Informe de cuadre · archivos (u6-13)', () => {
 
   it('el Excel trae las mismas cifras como números', async () => {
     const book = new Workbook();
-    await book.xlsx.load((await buildReconciliationWorkbook(view, { rows: [row(3)], total: 1 }, issued)) as unknown as ArrayBuffer);
+    await book.xlsx.load((await buildReconciliationWorkbook(view, { rows: [row(3)], total: 1, cut: [] }, issued)) as unknown as ArrayBuffer);
     expect(book.worksheets.map((sheet) => sheet.name)).toEqual(['Totales', 'No quedó en Vendix', 'Filas', 'Para consultar', 'Aviso']);
     const totals = book.getWorksheet('Totales')!;
     const seen = Array.from({ length: totals.rowCount }, (_, i) => totals.getRow(i + 1)).map((r) => [1, 2, 3, 4, 5].map((c) => r.getCell(c).value));
     expect(seen).toContainEqual(['Por cobrar', 12400000, 12350000, -50000, 'Revisar']);
     expect(seen).toContainEqual(['Por pagar', 9150000.25, 9150000.25, 0, 'Cuadra']);
     expect(seen).toContainEqual(['Saldos a favor', 'Sin dato', 80000, null, 'Sin dato para comparar']);
+  });
+
+  it('si no caben todas las filas, el Excel dice de cuáles totales faltan', async () => {
+    const book = new Workbook();
+    await book.xlsx.load((await buildReconciliationWorkbook(view, { rows: [row(3)], total: 12_001, cut: [{ label: 'Productos', shown: 9_999, total: 12_000 }] }, issued)) as unknown as ArrayBuffer);
+    const says: unknown[] = [];
+    book.getWorksheet('Aviso')!.eachRow((one) => says.push(one.getCell(1).value));
+    expect(says).toContain('Productos: 9.999 de 12.000 filas.');
   });
 });

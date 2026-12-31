@@ -37,6 +37,8 @@ export interface RecordRow {
   run_id: number;
   /** The table of the previous system it comes from: the same one however many imports read it. */
   file: string;
+  /** The part of that table it was read from, when Vendix shared it out by periods; the table itself without it. */
+  part?: string;
   row_number: number;
   record: StoredRecord;
   /** Lines in which the row did not get to Vendix. */
@@ -51,13 +53,18 @@ export interface RecordChain {
 }
 
 export interface RepeatedRecords {
-  /** Every record of the files with something repeated, also the ones that are only once. */
+  /** Every record that is in several files, and one of each file that is only there. */
   chains: RecordChain[];
   /** Rows without result that another one solves: they are not missing. */
   solved: { id: string; line: string }[];
   /** Stock of Vendix a later count replaced, by line. */
   replaced: Record<string, string>;
+  /** Lines with more than {@link MAX_REPEATED}: theirs were not looked for, and none of them may say «Cuadra». */
+  over?: readonly ReconciliationBase[];
 }
+
+/** Repeated records read into memory for a report: the ones of a catalog of 30.000 rows exported twice. */
+export const MAX_REPEATED = 60_000;
 
 export const NO_REPEATED: RepeatedRecords = { chains: [], solved: [], replaced: {} };
 
@@ -70,11 +77,14 @@ interface Said {
 interface Occurrence {
   run: number;
   file: string;
+  part: string;
   /** Its row: the same one when another import reads the same file. */
   row: string;
   keys: StoredKeys;
   entity?: string;
   stock: boolean;
+  /** An entry of the books: its number and its date are not enough. */
+  entry: boolean;
   /** Loaded twice, Vendix has both: a wallet, an opening entry. */
   adds: boolean;
   move?: 'count' | 'delta';
@@ -91,7 +101,7 @@ function occurrencesOf(rows: readonly RecordRow[], order: ReadonlyMap<number, nu
   const found: Occurrence[] = [];
   /** The lines of a voucher, or of an invoice, are one record. */
   const together = new Map<string, Occurrence>();
-  for (const { id, run_id, file, row_number, record, out } of rows) {
+  for (const { id, run_id, file, part = file, row_number, record, out } of rows) {
     const lines = Object.entries(record.said);
     for (const stock of [false, true]) {
       const own = lines.filter(([line]) => isStock(line) === stock);
@@ -100,7 +110,7 @@ function occurrencesOf(rows: readonly RecordRow[], order: ReadonlyMap<number, nu
       const said = new Map(own.map(([line, amount]): [string, Said] => [line, { amount: amount === null ? null : new Prisma.Decimal(amount), out: out.includes(line) ? [id] : [], loaded: !out.includes(line) }]));
       const base = baseOf(own[0][0]);
       const run = order.get(run_id) ?? 0;
-      const same = !stock && !SINGLE.includes(base) && keys.k.length > 0 ? JSON.stringify([run, file, keys]) : null;
+      const same = !stock && !SINGLE.includes(base) && keys.k.length > 0 ? JSON.stringify([run, file, part, keys]) : null;
       const known = same === null ? undefined : together.get(same);
       if (known) {
         for (const [line, more] of said) {
@@ -110,7 +120,8 @@ function occurrencesOf(rows: readonly RecordRow[], order: ReadonlyMap<number, nu
         continue;
       }
       const occurrence: Occurrence = {
-        run, file, row: `${file}|${row_number}`, keys, stock, said,
+        run, file, part, row: `${part}|${row_number}`, keys, stock, said,
+        entry: base === 'journal_debit' || base === 'journal_credit',
         entity: stock ? record.place : record.entity,
         adds: stock || ADDS.includes(base),
         ...(stock ? { move: record.move, left: record.left } : {}),
@@ -124,6 +135,10 @@ function occurrencesOf(rows: readonly RecordRow[], order: ReadonlyMap<number, nu
 
 const isLoaded = (o: Occurrence): boolean => [...o.said.values()].some((said) => said.loaded);
 
+/** Some figure of both is the same one. */
+const agree = (a: Occurrence, b: Occurrence): boolean =>
+  [...a.said].some(([line, { amount }]) => amount && !amount.isZero() && b.said.get(line)?.amount?.equals(amount));
+
 /** `true`, the same; `null`, one of them does not say it. */
 const same = (a?: string, b?: string): boolean | null => (a && b ? a === b : null);
 
@@ -134,6 +149,8 @@ const same = (a?: string, b?: string): boolean | null => (a && b ? a === b : nul
 function likeness(a: Occurrence, b: Occurrence): number {
   if (a.row === b.row) return 4;
   if (a.entity && b.entity) return a.entity === b.entity ? 4 : 0;
+  // As the load does (`repeatedOf`): two entries with the same number, day and another total are two.
+  if (a.entry && !agree(a, b)) return 0;
   const party = same(a.keys.p, b.keys.p);
   const date = same(a.keys.d, b.keys.d);
   const silent = (field: 'p' | 'd'): boolean => a.stock || (!a.keys[field] && !b.keys[field]) || (!a.keys[field] && !isLoaded(a)) || (!b.keys[field] && !isLoaded(b));
@@ -142,7 +159,7 @@ function likeness(a: Occurrence, b: Occurrence): number {
   if (party === null) return silent('p') ? 2 : 0;
   // The document of the party was the mistake: the number, the date and the amount are the same.
   if (a.stock || isLoaded(a) === isLoaded(b) || !a.keys.d) return 0;
-  return [...a.said].some(([line, { amount }]) => amount && !amount.isZero() && b.said.get(line)?.amount?.equals(amount)) ? 1 : 0;
+  return agree(a, b) ? 1 : 0;
 }
 
 /** Groups by key and party: thousands of third parties of one account share its key, and only one of them is each row. */
@@ -176,7 +193,8 @@ function groupsOf(occurrences: readonly Occurrence[]): Occurrence[][] {
         if (other && doubt) break;
         if (seen.has(group)) continue;
         seen.add(group);
-        if (o.move !== 'delta' && group.some((one) => one.run === o.run && one.file === o.file)) continue;
+        // Neither two rows of a file nor two of the parts it was shared out in are the same record.
+        if (o.move !== 'delta' && group.some((one) => one.file === o.file && (one.run === o.run || one.part !== o.part))) continue;
         const how = Math.max(...group.map((one) => likeness(one, o)));
         if (how === 0) continue;
         if (!best || how > best.how) [best, doubt] = [{ group, how }, false];
@@ -227,6 +245,8 @@ export function repeatedRecords(rows: readonly RecordRow[], runs: readonly numbe
   const chains: RecordChain[] = [];
   const solved: RepeatedRecords['solved'] = [];
   const replaced = new Map<string, Decimal>();
+  /** Of the ones that are only once it matters that there are some, not how many. */
+  const once = new Set<string>();
   for (const group of groupsOf(occurrencesOf(rows, new Map(runs.map((id, i) => [id, i]))))) {
     for (const line of new Set(group.flatMap((o) => [...o.said.keys()]))) {
       const found = chainsOf(group, line);
@@ -240,6 +260,11 @@ export function repeatedRecords(rows: readonly RecordRow[], runs: readonly numbe
         for (const o of chain) {
           said.delete(o.file);
           said.set(o.file, o.said.get(line)!.amount?.toFixed() ?? null);
+        }
+        if (said.size === 1) {
+          const [file] = said.keys();
+          if (once.has(`${line}|${file}`)) continue;
+          once.add(`${line}|${file}`);
         }
         chains.push({ line, said: [...said].map(([file, amount]) => ({ file, amount })) });
       }

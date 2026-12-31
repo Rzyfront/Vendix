@@ -1,7 +1,7 @@
 import { PDFDocument } from '@common/pdf/pdfkit';
 import { formatStoreDate, localTimeString } from '@common/utils/store-timezone.util';
 import { OUTCOME_LABELS, countText, originNote } from './reconciliation.copy';
-import type { ReconciliationIssue, ReconciliationMissingRow, ReconciliationStatus, ReconciliationView } from './reconciliation.types';
+import type { ReconciliationIssue, ReconciliationMissing, ReconciliationStatus, ReconciliationView } from './reconciliation.types';
 
 /** The report for the accountant (§18.2): the same texts the screen shows, on Letter. */
 
@@ -29,7 +29,7 @@ interface CellText {
   color?: string;
 }
 
-export async function buildReconciliationPdf(view: ReconciliationView, missing: { rows: readonly ReconciliationMissingRow[]; total: number }, issued: ReconciliationIssue): Promise<Buffer> {
+export async function buildReconciliationPdf(view: ReconciliationView, missing: ReconciliationMissing, issued: ReconciliationIssue): Promise<Buffer> {
   const doc = new PDFDocument({ size: 'LETTER', margin: MARGIN, bufferPages: true, info: { Title: 'Informe de cuadre', Creator: 'Vendix' } });
   const chunks: Buffer[] = [];
   const done = new Promise<Buffer>((resolve, reject) => {

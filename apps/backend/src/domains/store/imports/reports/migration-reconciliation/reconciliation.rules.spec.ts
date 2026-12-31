@@ -1,4 +1,6 @@
-import { figureText, overallStatus, reconcile, type CountedRun, type ReconciliationInput } from './reconciliation.rules';
+import { RepeatedCache } from './reconciliation.cache';
+import { withinBudget } from './reconciliation.store';
+import { figureText, overallStatus, reconcile, shareRows, type CountedRun, type ReconciliationInput } from './reconciliation.rules';
 import { repeatedRecords, type RecordRow, type StoredRecord } from './reconciliation.records';
 import { printedLines, unitsTotalText } from './reconciliation-totals';
 import type { ImportTargetKey } from '../../contracts/imports-contract';
@@ -224,6 +226,64 @@ describe('Informe de cuadre · reglas (u6-13)', () => {
       }
     });
 
+    describe('dos asientos con el mismo número y fecha (CE 1 y RC 1 sin su tipo)', () => {
+      const entry = (run_id: number, amount: string, out = false): RecordRow => ({
+        id: String(run_id), run_id, file: `f${run_id}`, row_number: 1, record: { own: { k: ['1'], d: 'enero' }, said: { 'journal_debit:2026': amount, 'journal_credit:2026': amount } }, out: out ? ['journal_debit:2026', 'journal_credit:2026'] : [],
+      });
+      const seen = (...rows: RecordRow[]) => {
+        const repeated = repeatedRecords(rows, rows.map((row) => row.run_id));
+        const missing = rows.filter((row) => row.out.length > 0 && !repeated.solved.some(({ id }) => id === row.id)).map((row) => ({ line: 'journal_debit:2026', outcome: 'error', code: null, rows: 1, amount: row.record.said['journal_debit:2026']! }));
+        const runs = rows.map(({ run_id, record, out }) => {
+          const amount = record.said['journal_debit:2026']!;
+          return run(run_id, [table('journal_entries', { 'journal_debit:2026': { file: amount, unread: 0, vendix: out.length > 0 ? '0' : amount } }, { sha256: `f${run_id}`, printed: { 'journal_debit:2026': amount } })]);
+        });
+        // `fileOf` of a table is its file and its sheet.
+        const chains = repeated.chains.map((chain) => ({ ...chain, said: chain.said.map((said) => ({ ...said, file: `${said.file}|s0` })) }));
+        return report({ runs, missing, repeated: { ...repeated, chains } })[0];
+      };
+
+      it('con otro total son dos: falla uno y falta, entran los dos y cuadran', () => {
+        expect(seen(entry(1, '100', true), entry(2, '250'))).toMatchObject({ status: 'review', origin_text: '$350', vendix_text: '$250', missing_rows: 1 });
+        expect(seen(entry(1, '100'), entry(2, '250', true))).toMatchObject({ status: 'review', origin_text: '$350', vendix_text: '$100', missing_rows: 1 });
+        expect(seen(entry(1, '100'), entry(2, '250'))).toMatchObject({ status: 'match', origin_text: '$350', vendix_text: '$350' });
+      });
+
+      it('con el mismo total es el mismo: corregido deja de faltar, y cargado dos veces no cuadra', () => {
+        expect(seen(entry(1, '100', true), entry(2, '100'))).toMatchObject({ status: 'match', origin_text: '$100', missing_rows: 0 });
+        expect(seen(entry(1, '100'), entry(2, '100'))).toMatchObject({ status: 'review', origin_text: '$100', vendix_text: '$200' });
+      });
+
+      it('las partes de un libro no se comparan entre sí, y la que se reintenta sigue siendo su fila', () => {
+        const part = (run_id: number, name: string, out = false): RecordRow => ({ ...entry(run_id, '100', out), file: 'libro', part: name });
+        expect(repeatedRecords([part(1, 'a', true), part(2, 'b')], [1, 2]).solved).toEqual([]);
+        expect(repeatedRecords([part(1, 'a', true), part(2, 'a')], [1, 2]).solved).toHaveLength(2);
+      });
+    });
+
+    it('con demasiados registros repetidos lo dice y no da la línea por cuadrada', () => {
+      const same = (n: number) => run(n, [table('customers', { customers: { file: '3', unread: 0, vendix: '3' } }, { printed: {} })]);
+      const input = { runs: [same(1), same(2)], declared: { customers: written('6', [1, 2]) } };
+      expect(report(input)[0].status).toBe('match');
+      const [line] = report({ ...input, repeated: { chains: [], solved: [], replaced: {}, over: ['customers'] } });
+      expect(line.status).toBe('review');
+      expect(line.notes[0]).toContain('más de 60.000 registros repetidos');
+    });
+
+    it('lo que se repite se busca una vez por informe, y lo guardado nunca pasa del tope', async () => {
+      const cache = new RepeatedCache(3);
+      const found = (n: number) => ({ chains: [], replaced: {}, solved: Array.from({ length: n }, (_, i) => ({ id: String(i), line: 'customers' })) });
+      const read = jest.fn(async () => found(1));
+      await Promise.all([cache.get('a', read), cache.get('a', read)]);
+      await cache.get('a', read);
+      expect(read).toHaveBeenCalledTimes(1);
+      await cache.get('b', async () => found(2));
+      await cache.get('a', read);
+      expect(read).toHaveBeenCalledTimes(2);
+      // What failed is asked again.
+      await expect(cache.get('c', async () => Promise.reject(new Error('x')))).rejects.toThrow('x');
+      await expect(cache.get('c', async () => found(0))).resolves.toEqual(found(0));
+    });
+
     it('si nada dice cuál de dos facturas es, no resuelve ninguna', () => {
       const two = { target: 'receivables_opening' as const, vendix: '80000', rows: [bill('FV-3', '50000', { own: { k: ['FV-3'], p: 'ana', d: 'enero' } }), bill('FV-3', '30000', { own: { k: ['FV-3'], p: 'luis', d: 'enero' } })] };
       const doubt = { target: 'receivables_opening' as const, vendix: '0', rows: [bill('FV-3', '50000', { out: 'error', own: { k: ['FV-3'], d: 'enero' } })] };
@@ -294,6 +354,10 @@ describe('Informe de cuadre · reglas (u6-13)', () => {
       ['Débitos de todos los años', 'match'],
       ['Créditos de todos los años', 'match'],
     ]);
+    // Its only total is compared: the report is «Cuadra» and no year asks for another one.
+    expect(overallStatus(lines)).toBe('match');
+    expect(lines[0].notes).toEqual(['El archivo trae un solo total para todos los años: está comparado en «Débitos de todos los años».']);
+    expect(overallStatus([...lines, { key: 'customers', status: 'no_data' }])).toBe('no_data');
   });
 
   it('un libro dividido por periodos se compara con el total del libro entero, también si falta una parte', () => {
@@ -378,6 +442,29 @@ describe('Informe de cuadre · reglas (u6-13)', () => {
     expect([figureText('-1234567.5', true, 'COP'), figureText('0', true, 'COP'), figureText('1500', false, 'COP'), figureText('12.5', false, 'COP'), figureText('10', true, 'USD')]).toEqual([
       '−$1.234.567,50', '$0', '1.500', '12,5', 'USD 10',
     ]);
+  });
+});
+
+describe('Topes del informe (u6-13)', () => {
+  it('las filas del Excel se reparten: diez mil productos no dejan por fuera la factura', () => {
+    expect(shareRows([10_000, 1, 40], 10_000)).toEqual([9_959, 1, 40]);
+    expect(shareRows([30_000, 20_000], 10_000)).toEqual([5_000, 5_000]);
+    expect(shareRows([3, 2], 10)).toEqual([3, 2]);
+  });
+
+  it('el tiempo es de todas las lecturas juntas, no de cada una', async () => {
+    jest.useFakeTimers();
+    try {
+      const given: string[] = [];
+      const step = withinBudget({ $executeRaw: ((_sql: TemplateStringsArray, ms: string) => (given.push(ms), Promise.resolve(0))) as never }, 30_000);
+      const slow = async () => jest.advanceTimersByTime(20_000);
+      await step(slow);
+      await step(slow);
+      await expect(step(slow)).rejects.toThrow('30000 ms');
+      expect(given).toEqual(['30000', '10000']);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 

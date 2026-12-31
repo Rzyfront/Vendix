@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { importOutcomeReasonText } from '../../outcomes/import-row-outcomes.labels';
 import type { ImportRowOutcome } from '../../contracts/imports-contract';
-import { NO_REPEATED, type RecordChain, type RepeatedRecords } from './reconciliation.records';
+import { MAX_REPEATED, NO_REPEATED, type RecordChain, type RepeatedRecords } from './reconciliation.records';
 import {
   RECONCILIATION_BASES,
   baseOf,
@@ -259,10 +259,14 @@ export function reconcile({ runs, missing, retried, declared, repeated = NO_REPE
       const { total, from, written, partial } = saidOf(key);
       const missing_rows = mine.reduce((n, group) => n + group.rows, 0);
       const short = missing_rows > 0 || unread > 0;
+      /** Too many repeated records to look for them: what is in two files counts twice. */
+      const over = repeated.over?.includes(base) ?? false;
+      /** The file has one total for all its years, and it is compared in a line of its own. */
+      const inAll = yearOf(key) !== null && yearOf(key) !== 'all' && keys.has(`${base}:all`);
 
       let status: ReconciliationStatus;
       let origin: Decimal | null = total;
-      if (origin) status = vendix.equals(origin) && !short ? 'match' : 'review';
+      if (origin) status = vendix.equals(origin) && !short && !over ? 'match' : 'review';
       else if (rows && (short || !vendix.sub(rounding).equals(rows))) {
         origin = rows;
         status = 'review';
@@ -280,7 +284,9 @@ export function reconcile({ runs, missing, retried, declared, repeated = NO_REPE
         const [one, many] = ROW_NAMES[base];
         notes.push(`${count(twice.length)} ${twice.length === 1 ? `${one} está en más de un archivo o en más de una hoja: cuenta` : `${many} están en más de un archivo o en más de una hoja: cada una cuenta`} una sola vez, con lo último que cargaste.`);
       }
+      if (over) notes.push(`Estos archivos tienen más de ${count(MAX_REPEATED)} registros repetidos y no los comparé uno por uno: lo que está en dos archivos cuenta dos veces. Quita del informe la importación que repite los datos.`);
       if (partial) notes.push('El total que escribiste es solo de una parte de estas importaciones. Escribe el de todas juntas para compararlo.');
+      else if (status === 'no_data' && inAll) notes.push(`El archivo trae un solo total para todos los años: está comparado en «${lineLabel(`${base}:all`)}».`);
       else if (status === 'no_data' && rows && !rows.isZero()) {
         const brings = counts ? `El archivo trae ${text(rows)} ${ROW_NAMES[base][rows.equals(1) ? 0 : 1]}` : `Lo que cargaste suma ${text(rows)}`;
         notes.push(`${brings}, pero no trae el total de tu sistema anterior. Escríbelo para compararlo.`);
@@ -350,8 +356,22 @@ function headlineOf(base: ReconciliationBase, reasons: readonly ReconciliationRe
   return `${rows === 1 ? `Falta 1 ${one}` : `Faltan ${count(rows)} ${many}`}${worth}${why}`;
 }
 
-/** Of the whole report: it only «Cuadra» when every line does. */
-export function overallStatus(lines: readonly Pick<ReconciliationLineView, 'status'>[]): ReconciliationStatus {
+/** Rows each line of a file gets when they do not all fit: the short ones whole, and the rest in equal parts. */
+export function shareRows(wanted: readonly number[], max: number): number[] {
+  const given = wanted.map(() => 0);
+  let left = max;
+  const order = wanted.map((_, i) => i).sort((a, b) => wanted[a] - wanted[b]);
+  order.forEach((i, at) => {
+    given[i] = Math.min(wanted[i], Math.floor(left / (order.length - at)));
+    left -= given[i];
+  });
+  return given;
+}
+
+/** Of the whole report: it only «Cuadra» when every line does. A year without a total goes with the one of all of them. */
+export function overallStatus(all: readonly Pick<ReconciliationLineView, 'key' | 'status'>[]): ReconciliationStatus {
+  const together = new Set(all.filter(({ key, status }) => yearOf(key) === 'all' && status !== 'no_data').map(({ key }) => baseOf(key)));
+  const lines = all.filter(({ key, status }) => !(status === 'no_data' && yearOf(key) !== null && together.has(baseOf(key))));
   if (lines.some((line) => line.status === 'review')) return 'review';
   return lines.length > 0 && lines.every((line) => line.status === 'match') ? 'match' : 'no_data';
 }

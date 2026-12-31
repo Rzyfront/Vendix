@@ -17,9 +17,10 @@ import { ImportRunAccessService } from '../../staging/import-run-access.service'
 import type { StagingRunRecord } from '../../staging/staging.types';
 import { importCanReadTarget } from '../import-report-permissions';
 import { buildReconciliationPdf } from './reconciliation.pdf';
-import { NO_REPEATED, repeatedRecords, type RepeatedRecords } from './reconciliation.records';
-import { figureText, fileOf, lineLabel, missingReasonText, overallStatus, reconcile, type CountedRun } from './reconciliation.rules';
-import { consultGroups, fixableRuns, keptRecords, lockMigrations, migrationRunIds, missingGroups, missingRows, readResults, retriedFigures, setMigration } from './reconciliation.store';
+import { RepeatedCache } from './reconciliation.cache';
+import { MAX_REPEATED, NO_REPEATED, repeatedRecords, type RepeatedRecords } from './reconciliation.records';
+import { figureText, lineLabel, missingReasonText, overallStatus, reconcile, shareRows, type CountedRun } from './reconciliation.rules';
+import { consultGroups, fixableRuns, lockMigrations, migrationRunIds, missingGroups, missingRows, readResults, retriedFigures, setMigration, sharedRecords } from './reconciliation.store';
 import {
   RECONCILIATION_TARGETS,
   baseOf,
@@ -30,6 +31,7 @@ import {
   type ReconciliationCandidate,
   type ReconciliationFile,
   type ReconciliationImport,
+  type ReconciliationMissing,
   type ReconciliationMissingRow,
   type ReconciliationView,
   type StoredReconciliation,
@@ -51,16 +53,25 @@ const RUN = {
 
 type RunOfReport = Prisma.import_runsGetPayload<{ select: typeof RUN }>;
 
-/** Everything the report is made of, read once. */
-interface Migration {
+/** The imports of a migration and what each one kept. */
+interface Scope {
   run: StagingRunRecord;
-  view: ReconciliationView;
-  /** Imports that count, and the lines whoever asks may see. */
+  /** All of them, and the ones that count, in the order they were loaded. */
+  found: RunOfReport[];
+  counted: RunOfReport[];
+  stored: (CountedRun & { tables: readonly StoredReconciliationTable[] })[];
   run_ids: number[];
+  /** Lines whoever asks may see, and the targets they may read. */
   visible: (line: string) => boolean;
+  readable: ReadonlySet<ImportTargetKey>;
+  currency: string;
+}
+
+/** Everything the report is made of, read once. */
+interface Migration extends Scope {
+  view: ReconciliationView;
   /** Rows another file of the migration already solved. */
   solved: RepeatedRecords['solved'];
-  currency: string;
 }
 
 const storedOf = (value: unknown): StoredReconciliation | null =>
@@ -74,6 +85,18 @@ const totalsWithin = (totals: DeclaredTotals, ids: readonly number[]): DeclaredT
       return own.length > 0 ? [[line, own]] : [];
     }),
   );
+
+const isActive = (status: string): boolean => IMPORT_RUN_ACTIVE_STATUSES.includes(status as ImportRunStatus);
+
+/** Why the totals of an import are not in the report. */
+function stateOf({ status, reconciliation }: { status: string; reconciliation: unknown }): string | null {
+  if (status === 'reverted') return 'Se deshizo: no cuenta en el informe.';
+  if (status === 'failed') return 'Falló: no cargó nada.';
+  if (status === 'cancelled') return 'Se canceló: no cargó nada.';
+  if (status === 'expired') return 'Venció sin cargarse.';
+  if (storedOf(reconciliation)) return null;
+  return isActive(status) ? 'Todavía no termina.' : 'No tiene guardados los totales de su carga.';
+}
 
 const listed = (names: readonly string[]): string => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} y ${names.at(-1)}`);
 
@@ -100,6 +123,8 @@ function familiesOf<T extends { id: number; parent_run_id: number | null; split_
  */
 @Injectable()
 export class ReconciliationService {
+  private readonly repeats = new RepeatedCache();
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly access: ImportRunAccessService,
@@ -113,9 +138,11 @@ export class ReconciliationService {
   async rows(publicId: string, query: { line: string; page?: number; limit?: number }) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 50;
-    const migration = await this.migration(publicId);
-    if (!migration.visible(query.line)) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
-    const { data, total } = await this.missing(migration, query.line, (page - 1) * limit, limit);
+    const scope = await this.scope(publicId);
+    if (!scope.visible(query.line)) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
+    // One page of rows does not work out the whole report again.
+    const { solved } = await this.repeated(scope.run.store_id, scope.stored);
+    const { data, total } = await this.missing({ ...scope, solved }, query.line, (page - 1) * limit, limit);
     return { data, total, page, limit };
   }
 
@@ -152,16 +179,19 @@ export class ReconciliationService {
     const mine = { user_id: this.access.context().user_id };
     const free = this.access.canOpen({ user_id: -1 }) ? { OR: [mine, { migration_id: null }] } : mine;
     const [inside, outside, tz] = await Promise.all([
-      this.prisma.import_runs.findMany({ where: { ...where, id: { in: others } }, select, orderBy: { id: 'desc' } }),
+      // Also the ones without totals: what is not on the list is taken out when it is saved.
+      this.prisma.import_runs.findMany({ where: { id: { in: others } }, select: { ...select, status: true, reconciliation: true }, orderBy: { id: 'desc' } }),
       this.prisma.import_runs.findMany({ where: { ...where, ...free, id: { notIn: grouped } }, select, orderBy: { id: 'desc' }, take: MAX_CANDIDATES }),
       resolveStoreTimezone(this.prisma, run.store_id),
     ]);
+    const states = new Map<number, string | null>(inside.map((other) => [other.id, stateOf(other)]));
     return familiesOf([...inside, ...outside].filter((other) => this.access.canOpen(other))).map(([first, ...rest]) => ({
       public_id: first.public_id,
       number: first.number,
       file_names: [...new Set([first, ...rest].flatMap((other) => other.sources.map((source) => source.file_name)))],
       with: rest.map((other) => other.number),
       date: formatStoreDate(first.completed_at ?? first.created_at, tz),
+      state: states.get(first.id) ?? null,
       included: others.includes(first.id),
     }));
   }
@@ -216,12 +246,13 @@ export class ReconciliationService {
   async saveTotal(publicId: string, line: string, amount: string | null): Promise<ReconciliationView> {
     this.assertOn();
     const run = await this.access.authored(publicId);
-    const { visible } = await this.migration(publicId);
+    const { visible } = await this.scope(publicId);
     if (!visible(line)) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
     const by = this.access.context().user_id;
     await importScopedTx(this.prisma, { store_id: run.store_id }, async (tx) => {
       await lockMigrations(tx, run.store_id);
       const own = await migrationRunIds(tx, run.store_id, run.id);
+      if (amount === null && (await tx.import_runs.count({ where: tenantWhere({ store_id: run.store_id }, { id: { in: own }, migration_id: { not: null } }) })) === 0) return;
       const { id, totals } = await this.ensureMigration(tx, run, own);
       const { [line]: before = [], ...rest } = totals;
       // Taken away, no other one shows up in its place; written again, the ones of each import wait for when they are apart.
@@ -282,7 +313,7 @@ export class ReconciliationService {
     }
   }
 
-  private async migration(publicId: string): Promise<Migration> {
+  private async scope(publicId: string): Promise<Scope> {
     this.assertOn();
     const run = await this.access.visible(publicId);
     const { store_id } = run;
@@ -292,6 +323,25 @@ export class ReconciliationService {
       this.prisma.store_settings.findFirst({ where: { store_id }, select: { settings: true } }),
     ]);
     const currency = mergeStoreSettingsWithDefaults(settings?.settings)?.general?.currency || 'COP';
+    // In the order they were loaded: the last word is the one of the last import.
+    const loadedAt = (r: RunOfReport) => (r.completed_at ?? r.created_at).getTime();
+    const counted = found.filter((r) => this.access.canOpen(r) && r.status !== 'reverted' && !LEFT_NOTHING.includes(r.status) && storedOf(r.reconciliation))
+      .sort((a, b) => loadedAt(a) - loadedAt(b) || a.id - b.id);
+    const stored = counted.map((r) => ({ run_id: r.id, split_group_id: r.split_group_id, tables: storedOf(r.reconciliation)!.tables }));
+    const readable = await this.readableTargets();
+    const every = stored.flatMap((r) => r.tables);
+    const visible = (line: string): boolean => {
+      const base = baseOf(line);
+      const own = every.filter((table) => Object.keys(table.lines).some((key) => baseOf(key) === base)).map((table) => table.target_key);
+      return own.length > 0 ? own.every((target) => readable.has(target)) : RECONCILIATION_TARGETS[base].some((target) => readable.has(target));
+    };
+    return { run, found, counted, stored, run_ids: counted.map((r) => r.id), visible, readable, currency };
+  }
+
+  private async migration(publicId: string): Promise<Migration> {
+    const scope = await this.scope(publicId);
+    const { run, found, counted, stored, run_ids, visible, readable, currency } = scope;
+    const { store_id } = run;
     const notices: string[] = [];
     const numbers = (runs: readonly RunOfReport[]) => `${runs.length === 1 ? 'La importación' : 'Las importaciones'} ${listed(runs.map((r) => `#${r.number}`))}`;
     const say = (runs: readonly RunOfReport[], one: string, many: string) => {
@@ -303,29 +353,25 @@ export class ReconciliationService {
     say(open.filter((r) => r.user_id !== run.user_id), 'la hizo otra persona: su informe muestra estos mismos totales.', 'las hizo otra persona: su informe muestra estos mismos totales.');
     const undone = open.filter((r) => r.status === 'reverted');
     say(undone, 'se deshizo: no cuenta en el informe.', 'se deshicieron: no cuentan en el informe.');
-    // In the order they were loaded: the last word is the one of the last import.
-    const loadedAt = (r: RunOfReport) => (r.completed_at ?? r.created_at).getTime();
-    const counted = open.filter((r) => r.status !== 'reverted' && !LEFT_NOTHING.includes(r.status) && storedOf(r.reconciliation))
-      .sort((a, b) => loadedAt(a) - loadedAt(b) || a.id - b.id);
+    const nothing = (status: string) => open.filter((r) => r.status === status);
+    say(nothing('failed'), 'falló y no cargó nada: no cuenta en el informe.', 'fallaron y no cargaron nada: no cuentan en el informe.');
+    say(nothing('cancelled'), 'se canceló y no cargó nada: no cuenta en el informe.', 'se cancelaron y no cargaron nada: no cuentan en el informe.');
+    say(nothing('expired'), 'venció sin cargarse: no cuenta en el informe.', 'vencieron sin cargarse: no cuentan en el informe.');
     say(counted.filter((r) => r.status === 'partially_reverted'), 'se deshizo en parte después: aquí están los totales del momento de la carga.', 'se deshicieron en parte después: aquí están los totales del momento de la carga.');
     const rest = open.filter((r) => r.status !== 'reverted' && !LEFT_NOTHING.includes(r.status) && !storedOf(r.reconciliation));
-    const active = (r: RunOfReport) => IMPORT_RUN_ACTIVE_STATUSES.includes(r.status as ImportRunStatus);
+    const active = (r: RunOfReport) => isActive(r.status);
     say(rest.filter(active), 'todavía no termina: sus totales no están aquí.', 'todavía no terminan: sus totales no están aquí.');
     say(rest.filter((r) => !active(r)), 'no tiene guardados los totales de su carga y no se puede comparar.', 'no tienen guardados los totales de su carga y no se pueden comparar.');
 
     say(counted.filter((r) => storedOf(r.reconciliation)?.unkeyed), 'no guardó con qué reconocer un registro repetido: si está en otro archivo o en otra hoja, cuenta cada vez.', 'no guardaron con qué reconocer un registro repetido: si está en otro archivo o en otra hoja, cuenta cada vez.');
 
-    const run_ids = counted.map((r) => r.id);
     const migration_id = found.find((r) => r.migration_id !== null)?.migration_id ?? null;
-    const stored = counted.map((r) => ({ run_id: r.id, split_group_id: r.split_group_id, tables: storedOf(r.reconciliation)!.tables }));
-    const [saved, [missing, retried, repeated], consult] = await Promise.all([
+    const repeated = await this.repeated(store_id, stored);
+    const [saved, [missing, retried], consult] = await Promise.all([
       migration_id === null ? null : this.prisma.import_migrations.findFirst({ where: { id: migration_id }, select: { source_totals: true } }),
       run_ids.length
-        ? readResults(this.prisma, store_id, async (tx) => {
-            const found = await this.repeated(tx, store_id, stored);
-            return [await missingGroups(tx, store_id, run_ids, found.solved), await retriedFigures(tx, store_id, run_ids), found] as const;
-          })
-        : ([[], [], NO_REPEATED] as const),
+        ? readResults(this.prisma, store_id, async (tx) => [await missingGroups(tx, store_id, run_ids, repeated.solved), await retriedFigures(tx, store_id, run_ids)] as const)
+        : ([[], []] as const),
       run_ids.length ? consultGroups(this.prisma, store_id, run_ids) : [],
     ]);
     const mine = counted.filter((r) => this.access.isAuthor(r)).map((r) => r.id);
@@ -339,14 +385,8 @@ export class ReconciliationService {
       fixableRuns(this.prisma, store_id, mine),
     ]);
 
-    const readable = await this.readableTargets();
     const every = stored.flatMap((r) => r.tables);
-    const visible = (line: string): boolean => {
-      const base = baseOf(line);
-      const own = every.filter((table) => Object.keys(table.lines).some((key) => baseOf(key) === base)).map((table) => table.target_key);
-      return own.length > 0 ? own.every((target) => readable.has(target)) : RECONCILIATION_TARGETS[base].some((target) => readable.has(target));
-    };
-    const all = reconcile({ runs: stored, missing, retried, repeated, declared: totalsWithin((saved?.source_totals ?? {}) as unknown as DeclaredTotals, ids), currency });
+    const all = reconcile({ runs: stored, missing, retried, repeated, declared: totalsWithin((saved?.source_totals ?? {}) as unknown as DeclaredTotals, found.map((r) => r.id)), currency });
     const lines = all.filter((line) => visible(line.key));
     const hidden = [...new Set(all.filter((line) => !visible(line.key)).flatMap((line) => RECONCILIATION_TARGETS[baseOf(line.key)]))]
       .filter((target) => !readable.has(target) && every.some((table) => table.target_key === target));
@@ -377,11 +417,8 @@ export class ReconciliationService {
     });
     const status = overallStatus(lines);
     return {
-      run,
-      run_ids,
-      visible,
+      ...scope,
       solved: repeated.solved,
-      currency,
       view: {
         public_id: run.public_id,
         number: run.number,
@@ -407,18 +444,31 @@ export class ReconciliationService {
     };
   }
 
-  /** The same record in two tables of the migration. With only one of each kind there is nothing to look for. */
-  private async repeated(tx: Prisma.TransactionClient, store_id: number, runs: readonly CountedRun[]): Promise<RepeatedRecords> {
-    const tables = runs.flatMap((run) => run.tables.map((table) => ({ ...table, run_id: run.run_id })));
-    const kindsOf = (table: StoredReconciliationTable) => new Set(Object.keys(table.lines).map(baseOf));
-    const shared = tables.filter((table, i) => tables.some((other, j) => i !== j && [...kindsOf(other)].some((kind) => kindsOf(table).has(kind))));
-    if (shared.length === 0) return NO_REPEATED;
-    const files = new Map(shared.map((table) => [`${table.run_id}|${table.source_id}|${table.table_key}`, fileOf(table)]));
-    const rows = await keptRecords(tx, store_id, shared);
-    return repeatedRecords(
-      rows.map(({ source_id, table_key, ...row }) => ({ ...row, file: files.get(`${row.run_id}|${source_id}|${table_key}`) ?? '' })),
-      runs.map((run) => run.run_id),
-    );
+  /**
+   * The same record in two tables of the migration. With only one of each
+   * kind there is nothing to look for, and neither among the parts of a book.
+   */
+  private repeated(store_id: number, runs: readonly CountedRun[]): Promise<RepeatedRecords> {
+    const all = runs.flatMap((run) => run.tables.map((table) => ({ ...table, run_id: run.run_id, part: `${table.sha256}|${table.table_key}` })));
+    // A part loaded again is still of its book.
+    const whole = new Map(all.flatMap((table) => (table.whole ? [[table.part, table.whole] as const] : [])));
+    const tables = all.map((table) => ({ ...table, file: whole.get(table.part) ?? table.part, kinds: new Set(Object.keys(table.lines).map(baseOf)) }));
+    const shared = tables.filter((table) => tables.some((other) => other !== table && (other.file !== table.file || other.part === table.part) && [...other.kinds].some((kind) => table.kinds.has(kind))));
+    if (shared.length === 0) return Promise.resolve(NO_REPEATED);
+    return this.repeats.get(JSON.stringify([store_id, runs]), async () => {
+      const { rows, alone, over } = await readResults(this.prisma, store_id, (tx) => sharedRecords(tx, store_id, shared, MAX_REPEATED));
+      const found = repeatedRecords(rows.map(({ table, ...row }) => ({ ...row, file: shared[table].file, part: shared[table].part })), runs.map((run) => run.run_id));
+      // One of each file that is only there says enough: how many they are changes nothing.
+      const only = new Set([
+        ...alone.map(({ table, line }) => `${line}\n${shared[table].file}`),
+        ...over.flatMap((table) => Object.keys(shared[table].lines).map((line) => `${line}\n${shared[table].file}`)),
+      ]);
+      const chains = [...only].map((one) => {
+        const [line, file] = one.split('\n');
+        return { line, said: [{ file, amount: null }] };
+      });
+      return { ...found, chains: [...found.chains, ...chains], over: [...new Set(over.flatMap((table) => [...shared[table].kinds]))] };
+    });
   }
 
   /** Targets whoever asks may read; the ones of the books, with the rule of the books. */
@@ -433,7 +483,7 @@ export class ReconciliationService {
     return readable;
   }
 
-  private async missing(migration: Migration, line: string, offset: number, limit: number): Promise<{ data: ReconciliationMissingRow[]; total: number }> {
+  private async missing(migration: Pick<Migration, 'run' | 'run_ids' | 'solved' | 'currency'>, line: string, offset: number, limit: number): Promise<{ data: ReconciliationMissingRow[]; total: number }> {
     const viewer = this.access.context();
     const { run, run_ids } = migration;
     if (run_ids.length === 0) return { data: [], total: 0 };
@@ -467,15 +517,17 @@ export class ReconciliationService {
   }
 
   /** The rows of every line for the files. A row is of its amount and of its units: both lines list it. */
-  private async allMissing(migration: Migration): Promise<{ rows: ReconciliationMissingRow[]; total: number }> {
+  private async allMissing(migration: Migration): Promise<ReconciliationMissing> {
+    const lines = migration.view.lines.filter(({ key, missing_rows }) => missing_rows > 0 && !key.endsWith(':all'));
+    // Ten thousand products do not leave out the invoice of the portfolio.
+    const share = shareRows(lines.map(({ missing_rows }) => missing_rows), MAX_FILE_ROWS);
     const rows: ReconciliationMissingRow[] = [];
-    let total = 0;
-    for (const { key, missing_rows } of migration.view.lines) {
-      if (missing_rows === 0 || key.endsWith(':all')) continue;
-      total += missing_rows;
-      if (rows.length < MAX_FILE_ROWS) rows.push(...(await this.missing(migration, key, 0, MAX_FILE_ROWS - rows.length)).data);
-    }
-    return { rows, total };
+    for (const [i, { key }] of lines.entries()) if (share[i] > 0) rows.push(...(await this.missing(migration, key, 0, share[i])).data);
+    return {
+      rows,
+      total: lines.reduce((n, { missing_rows }) => n + missing_rows, 0),
+      cut: lines.flatMap(({ label, missing_rows: total }, i) => (share[i] < total ? [{ label, shown: share[i], total }] : [])),
+    };
   }
 
   private async issued(store_id: number): Promise<{ store: string; tz: string; at: Date }> {

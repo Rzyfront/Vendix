@@ -10,6 +10,7 @@ import { Workbook } from 'exceljs';
 import { RequestContextService, type RequestContext } from '@common/context/request-context.service';
 import { ErrorCodes } from '@common/errors';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
+import { FiscalGateService } from '@common/services/fiscal-gate.service';
 import { FiscalProcessReadinessService } from '@common/services/fiscal-process-readiness.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
@@ -31,10 +32,16 @@ import { CostingMethodResolverService } from '../../../inventory/shared/services
 import { CostingService } from '../../../inventory/shared/services/costing.service';
 import { StockLevelManager } from '../../../inventory/shared/services/stock-level-manager.service';
 import { InventoryTransactionsService } from '../../../inventory/transactions/inventory-transactions.service';
+import { LayawayService } from '../../../layaway/layaway.service';
+import { WalletBalanceService } from '../../../wallet/services/wallet-balance.service';
+import { WalletService } from '../../../wallet/wallet.service';
+import { ChartOfAccountsImportTargetsRegistrar } from '../../adapters/accounting/chart-of-accounts.import-target';
 import { JournalEntriesImportTargetsRegistrar } from '../../adapters/accounting/journal-entries-import-targets.registrar';
 import { OpeningBalancesImportTargetsRegistrar } from '../../adapters/accounting/opening-balances.import-target';
 import { OpeningPortfolioImportTargetsRegistrar } from '../../adapters/accounting/payables-opening.import-target';
 import { InventoryAdjustmentsImportTargetsRegistrar } from '../../adapters/inventory-adjustments-import-targets.registrar';
+import { LayawayOpeningImportTargetsRegistrar } from '../../adapters/layaway/layaway-opening.import-target';
+import { WalletsOpeningImportTargetsRegistrar } from '../../adapters/wallets/wallets-opening.import-target';
 import { FakeRedis, FixedPermissions, ManualSignals } from '../../apply/import-apply.fakes-spec';
 import { ImportApplyLockService } from '../../apply/import-apply-lock.service';
 import { PrismaImportApplyTransactions, SystemImportApplyClock } from '../../apply/import-apply.providers';
@@ -46,8 +53,8 @@ import { settleRowOutcomes } from '../../outcomes/import-row-outcomes.store';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
 import { ReconciliationService } from './reconciliation.service';
-import { forgetDocument, forgetRows } from './reconciliation.fingerprints';
-import { saveReconciliation } from './reconciliation.store';
+import { forgetDocument, forgetRows, taxIdOf } from './reconciliation.fingerprints';
+import { saveReconciliation, sharedRecords, type RecordTable } from './reconciliation.store';
 import type { ReconciliationLineView, ReconciliationView } from './reconciliation.types';
 
 /**
@@ -234,14 +241,16 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
         ImportTargetRegistry, OpeningBalancesImportTargetsRegistrar, AccountsReceivableService, AccountsPayableService,
         OpeningPortfolioImportTargetsRegistrar, JournalEntriesImportTargetsRegistrar, OperatingScopeService, CostingMethodResolverService,
         CostingService, InventoryTransactionsService, StockLevelManager, InventoryAdjustmentsService, InventoryAdjustmentsImportTargetsRegistrar,
+        ChartOfAccountsImportTargetsRegistrar, WalletBalanceService, WalletService, WalletsOpeningImportTargetsRegistrar, LayawayService, LayawayOpeningImportTargetsRegistrar,
         ImportRunAccessService, ReconciliationService,
         { provide: EventEmitter2, useValue: { emit: () => true, emitAsync: async () => [] } },
         { provide: SessionsService, useValue: { assertSessionForSales: async () => undefined } },
         { provide: MovementsService, useValue: { recordModuleCashMovement: async () => undefined } },
+        { provide: FiscalGateService, useValue: { isAreaEnabled: async () => true, isSubflowEnabled: async () => true } },
         { provide: CACHE_MANAGER, useValue: { get: async () => undefined, set: async () => undefined } },
       ],
     })
-      .useMocker(() => ({}))
+      .useMocker((token) => (typeof token === 'function' && token.name === 'PlanFeatureGateService' ? { isEnabled: async () => true } : {}))
       .compile();
     await module.init();
     prisma = module.get(StorePrismaService);
@@ -437,6 +446,62 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     expect(line(await view(mine, written), 'customers').vendix_text).toBe('3');
   });
 
+  it('dos personas con documento de letra y guion no son la misma: el saldo que no entró sigue faltando', async () => {
+    const forms = ['V-12345678', 'v 12345678', 'V-87654321', 'PE-123456', 'J-12345678-9', '52-123-456', '52-999-111', '900.123.456-7', 'NIT 900123456', '0052123456', 'C.C. 52.123.456', '52123456.0'];
+    const read = await db().$queryRaw(Prisma.sql`SELECT ${taxIdOf(Prisma.sql`x.form`)} AS id FROM unnest(${forms}::text[]) WITH ORDINALITY AS x(form, n) ORDER BY x.n`);
+    expect(read.map(({ id }: { id: string }) => id)).toEqual(['v12345678', 'v12345678', 'v87654321', 'pe123456', 'j123456789', '52123456', '52999111', '900123456', '900123456', '52123456', '52123456', '52123456']);
+
+    const store = await createStore();
+    const owed = (party_tax_id: string, balance: string): Sheet => ({ target: 'wallets_opening', rows: [{ party_tax_id, balance }], total: { balance } });
+    const first = await settle(store, [owed('V-12345678', '500000')], { 's1:1': 'error' });
+    const other = await settle(store, [owed('V-87654321', '300000')], { 's1:1': 'applied' });
+    expect(line(await as(store, () => report.group(first.public_id, [other.public_id])), 'wallets')).toMatchObject({ origin_text: '$800.000', missing_rows: 1, status: 'review' });
+    // The same person, however each file writes it.
+    const same = await settle(store, [owed('v 12345678', '500000')], { 's1:1': 'applied' });
+    expect(line(await as(store, () => report.group(first.public_id, [same.public_id])), 'wallets')).toMatchObject({ origin_text: '$500.000', missing_rows: 0 });
+    // Whoever asks to be erased with zeros in front, or with the hyphen, is found.
+    await forgetDocument(db(), store.store_id, ['V-12345678']);
+    const kept = (await db().import_row_outcomes.findMany({ where: { store_id: store.store_id }, orderBy: { id: 'asc' } })).map((row: any) => row.record.own.k.length);
+    expect(kept).toEqual([0, 1, 0]);
+  });
+
+  it('el egreso «CE 1» y el recibo «RC 1» del mismo día son dos asientos: si uno no entró, falta', async () => {
+    const store = await createStore();
+    const entry = (voucher_type: string, voucher: string, amount: string, account = '310505'): Row[] => [
+      { voucher_type, voucher, entry_date: '2026-01-15', account_code: '110505', debit: amount, credit: '' },
+      { voucher_type, voucher, entry_date: '2026-01-15', account_code: account, debit: '', credit: amount },
+    ];
+    const book = (rows: Row[], amount: string, bad: number[] = []): Sheet => ({ target: 'journal_entries', movement: 'journal_entry', rows, bad, total: { debit: amount, credit: amount } });
+    const paid = await load(store, [book(entry('CE', '1', '100'), '100', [1, 2])]);
+    const received = await load(store, [book(entry('RC', '1', '250'), '250')]);
+    const both = await as(store, () => report.group(paid.public_id, [received.public_id]));
+    expect(says(line(both, 'journal_debit:2026'))).toEqual(['$350', '$250', '−$100', 'Revisar']);
+    expect(line(both, 'journal_debit:2026').missing_rows).toBe(1);
+    // Loaded in another file, with its type in the number, it is the same one.
+    const fixed = await load(store, [book(entry('', 'CE-1', '100'), '100')]);
+    const all = await as(store, () => report.group(paid.public_id, [received.public_id, fixed.public_id]));
+    for (const side of ['journal_debit:2026', 'journal_credit:2026']) expect(says(line(all, side))).toEqual(['$350', '$350', '$0', 'Cuadra']);
+  });
+
+  it('los saldos a favor y los planes separe que carga Vendix de verdad cuadran con su total', async () => {
+    const store = await createStore();
+    const { id: location_id } = await db().inventory_locations.create({ data: { organization_id: store.organization_id, store_id: store.store_id, name: 'Tienda', code: `L-${tag}-${++sequence}`, type: 'store', is_active: true, is_default: true } });
+    const sku = `TV-${tag}`;
+    const { id: product_id } = await db().products.create({ data: { store_id: store.store_id, name: sku, slug: sku.toLowerCase(), sku, base_price: 300_000, cost_price: 100_000, state: 'active', track_inventory: true, stock_quantity: 5 } });
+    await db().stock_levels.create({ data: { product_id, location_id, quantity_on_hand: 5, quantity_available: 5, quantity_reserved: 0, cost_per_unit: 100_000 } });
+    await db().inventory_cost_layers.create({ data: { organization_id: store.organization_id, product_id, location_id, quantity_remaining: 5, unit_cost: 100_000, received_at: new Date() } });
+    const installment_date = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
+    const job = await load(store, [
+      { target: 'wallets_opening', rows: [{ party_tax_id: store.customer, balance: 50_000.5 }, { party_tax_id: '', balance: 20_000 }], bad: [2], total: { balance: '70000.50' } },
+      { target: 'layaway_opening', rows: [{ party_tax_id: store.customer, product_sku: sku, plan_number: 'S-1', total: 300_000, paid: 120_000, installment_date }], total: { paid: '120000' } },
+    ]);
+    expect(await db().wallets.findMany({ where: { store_id: store.store_id } })).toEqual([expect.objectContaining({ balance: new Prisma.Decimal('50000.5') })]);
+    expect(await db().layaway_plans.count({ where: { store_id: store.store_id } })).toBe(1);
+    const seen = await view(store, job);
+    expect(says(line(seen, 'wallets'))).toEqual(['$70.000,50', '$50.000,50', '−$20.000', 'Revisar']);
+    expect(says(line(seen, 'layaway'))).toEqual(['$120.000', '$120.000', '$0', 'Cuadra']);
+  });
+
   it('sin el secreto no guarda ninguna huella, conserva los totales y lo dice', async () => {
     const store = await createStore();
     const { IMPORT_ARCHIVE_SECRET: secret, NODE_ENV: env } = process.env;
@@ -536,6 +601,22 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     // Without reading them, a missing row may be in one of them and it is said.
     expect((await view(store, mine)).notices).toContainEqual(expect.stringContaining('puede estar cargada en ellas'));
     await as(store, () => report.group(mine.public_id, []), reader);
+
+    // One that has not ended, or that failed, is on the list of its report: saving does not take it out unseen.
+    await as(store, () => report.group(mine.public_id, [theirs.public_id]), reader);
+    for (const [status, state, said] of [['applying', 'Todavía no termina.', 'todavía no termina'], ['failed', 'Falló: no cargó nada.', 'falló y no cargó nada']]) {
+      await db().import_runs.updateMany({ where: { id: theirs.run_id }, data: { status, reconciliation: Prisma.DbNull } });
+      expect(await as(store, () => report.imports(mine.public_id), reader)).toEqual([expect.objectContaining({ public_id: theirs.public_id, included: true, state })]);
+      expect((await view(store, mine, reader)).notices).toContainEqual(expect.stringContaining(said));
+    }
+    await as(store, () => report.group(mine.public_id, []), reader);
+    // To take away a total nobody wrote leaves nothing behind.
+    const migrations = () => db().import_migrations.count({ where: { store_id: store.store_id } });
+    const before = await migrations();
+    const lonely = await load(store, [portfolio(store, { bad: [], rows: [bill(store, 'LO-1', '10')] })]);
+    await as(store, () => report.saveTotal(lonely.public_id, 'receivables', null));
+    expect(await migrations()).toBe(before);
+    await db().import_runs.updateMany({ where: { id: lonely.run_id }, data: { status: 'reverted' } });
 
     await as(store, () => report.saveTotal(theirs.public_id, 'receivables', '30'), { ...reader, user_id: other.id });
     expect(await as(store, () => report.imports(mine.public_id), reader)).toEqual([]);
@@ -689,6 +770,60 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     expect(outcome).toBe('closed');
     expect(await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } })).toMatchObject({ status: 'completed', reconciliation: null });
     expect(await view(store, job)).toMatchObject({ lines: [], status: 'no_data', notices: [expect.stringContaining('no tiene guardados los totales de su carga')] });
+  });
+
+  it('si se acaba el tiempo del informe, la carga termina igual', async () => {
+    const store = await createStore();
+    const job = await createRun(store, [portfolio(store, { bad: [], rows: [bill(store, 'FV-1', '100')] })]);
+    await db().$transaction(async (tx: any) => {
+      await tx.$executeRawUnsafe(`UPDATE import_runs SET status = 'completed' WHERE id = $1`, job.run_id);
+      await saveReconciliation(tx, { id: job.run_id, store_id: store.store_id }, 0);
+      expect(await tx.$queryRawUnsafe(`SELECT current_setting('statement_timeout') AS t`)).toEqual([{ t: '0' }]);
+    });
+    expect(await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } })).toMatchObject({ status: 'completed', reconciliation: null });
+  });
+
+  it('de varias importaciones de 60.000 clientes solo lee los que se repiten, y la página siguiente no los busca de nuevo', async () => {
+    const store = await createStore();
+    const rows = 60_000;
+    const jobs: ImportApplyJobData[] = [];
+    /** Three files with ten customers in common, and the last one of them brings the one that failed. */
+    for (const n of [0, 1, 2]) {
+      const job = await settle(store, [{ target: 'customers', movement: 'create', rows: [{ full_name: `Solo ${n}` }] }], { 's1:1': 'applied' }, { sha: `${n}c`.padEnd(64, '0') });
+      const { source_id } = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id } });
+      await db().$executeRawUnsafe(
+        `INSERT INTO import_row_outcomes (run_id, store_id, organization_id, source_id, table_key, row_number, outcome, record, figures)
+         SELECT $1, $2, $3, $4, 's1', n, CASE WHEN n = 2 AND $5::int = 0 THEN 'error' ELSE 'created' END,
+           jsonb_build_object('own', jsonb_build_object('k', jsonb_build_array(CASE WHEN n <= 11 THEN 'x' ELSE $5::int || 'k' END || n)), 'said', jsonb_build_object('customers', '1')),
+           CASE WHEN n = 2 AND $5::int = 0 THEN jsonb_build_object('customers', '1') END
+         FROM generate_series(2, $6::int) n`,
+        job.run_id, store.store_id, store.organization_id, source_id, n, rows,
+      );
+      jobs.push(job);
+    }
+    const [first, ...others] = jobs;
+    const tables: RecordTable[] = await Promise.all(jobs.map(async ({ run_id }) => {
+      const { source_id, table_key, target_key } = await db().import_tables.findFirstOrThrow({ where: { run_id } });
+      return { run_id, source_id, table_key, target_key, file: String(run_id), part: String(run_id) };
+    }));
+    const from = Date.now();
+    const found = await sharedRecords(db(), store.store_id, tables, 1_000);
+    console.info(`180.000 filas: buscar las repetidas ${Date.now() - from} ms`);
+    expect(found.rows).toHaveLength(30);
+    expect(found.alone).toHaveLength(3);
+    expect(await sharedRecords(db(), store.store_id, tables, 29)).toMatchObject({ rows: [], over: [0, 1, 2] });
+    // The parts Vendix shared a book out in are never one against the other.
+    expect((await sharedRecords(db(), store.store_id, tables.map((table) => ({ ...table, file: 'whole' })), 1_000)).rows).toEqual([]);
+
+    const seen = await as(store, () => report.group(first.public_id, others.map((job) => job.public_id)));
+    expect(line(seen, 'customers')).toMatchObject({ missing_rows: 0 });
+    const read = jest.spyOn((report as any).repeats, 'get');
+    const known = await (report as any).repeats.entries.size;
+    expect((await as(store, () => report.rows(first.public_id, { line: 'customers', page: 2 }))).total).toBe(0);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect((report as any).repeats.entries.size).toBe(known);
+    read.mockRestore();
+    expect(Date.now() - from).toBeLessThan(40_000);
   });
 
   it('una cartera de 20.000 filas se guarda y se lee sin comparar cada fila con todas las demás', async () => {
