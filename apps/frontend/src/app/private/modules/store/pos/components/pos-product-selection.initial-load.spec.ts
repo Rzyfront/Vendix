@@ -242,6 +242,14 @@ describe('PosProductSelectionComponent — carga inicial (QUI-1396)', () => {
         expect(add).toHaveBeenCalledOnceWith(exact as never);
       });
 
+      it('QUI-1535: con el nombre exacto agrega ese producto y no uno más barato', async () => {
+        const small = { id: '1', name: 'Coca Cola 250 ml', sku: 'C-250' };
+        const regular = { id: '2', name: 'Coca Cola', sku: 'C-1' };
+        const { pos, add } = await enter('coca cola', [small, regular]);
+        pos.onSearchEnter();
+        expect(add).toHaveBeenCalledOnceWith(regular as never);
+      });
+
       it('si el texto no es un código, agrega el primero que se ve', async () => {
         const { pos, add } = await enter('media', [media], 25);
         searchProducts.and.returnValue(of({ products: [{ id: '30', sku: 'X' }], total: 25, page: 1 }));
@@ -270,6 +278,20 @@ describe('PosProductSelectionComponent — carga inicial (QUI-1396)', () => {
         await settle();
         expect(add).not.toHaveBeenCalled();
       });
+    });
+
+    it('QUI-1535: con variantes, la tarjeta muestra el precio de la más barata', async () => {
+      const { componentInstance: pos } = await mount();
+      const shirt = {
+        final_price: 50000,
+        active_promotion: { promotional_price: 25000 },
+        variants_price: { price: 2500, regular_price: 5000, from: true },
+      };
+      expect(pos.promotionalPrice(shirt)).toBe(2500);
+      expect(pos.regularPrice(shirt)).toBe(5000);
+      expect(pos.hasGenuinePromotion(shirt)).toBeTrue();
+      expect(pos.hasGenuinePromotion({ ...shirt, variants_price: { price: 5000, regular_price: 5000, from: true } })).toBeFalse();
+      expect(pos.regularPrice({ final_price: 900 })).toBe(900);
     });
 
     /** QUI-1535 — ventana «Buscar productos» de la caja en tabla. */

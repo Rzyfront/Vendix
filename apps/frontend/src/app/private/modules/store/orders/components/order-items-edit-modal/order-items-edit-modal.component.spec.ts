@@ -208,6 +208,51 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
     });
   });
 
+  describe('QUI-1535 — precio de las variantes y de la línea nueva', () => {
+    const variant = { id: 11, sku: 'S', final_price: 1000 };
+    const shirt = (promo: object | null) =>
+      ({
+        id: 1,
+        name: 'Camiseta',
+        base_price: 5000,
+        final_price: 5000,
+        product_variants: [variant],
+        variants_price: { price: 500, regular_price: 1000, from: true },
+        active_promotion: promo,
+      }) as unknown as Product;
+    const half = { type: 'percentage', discount_percentage: 50, promotional_price: 2500 };
+
+    it('la fila lleva el de la más barata; la variante y su línea, la misma promoción', () => {
+      const { component } = create();
+      const product = shirt(half);
+      expect(component.priceOf(product)).toBe(500);
+      expect(component.priceOf(product, product.product_variants![0])).toBe(500);
+      component.addProduct(product, product.product_variants![0]);
+      expect(component.draft().at(-1)!.display_price).toBe(500);
+    });
+
+    it('un monto fijo depende del total: la línea conserva el precio de lista', () => {
+      const { component } = create();
+      const product = shirt({ type: 'fixed_amount', discount_amount: 300, promotional_price: 4700 });
+      expect(component.priceOf(product, product.product_variants![0])).toBe(700);
+      component.addProduct(product, product.product_variants![0]);
+      expect(component.draft().at(-1)!.display_price).toBe(1000);
+    });
+
+    it('si «Ver más» falla, avisa y conserva lo que ya se ve', async () => {
+      const { fixture, component } = create();
+      getProducts.and.returnValue(of({ data: [{ id: 1 }], pagination: { totalPages: 2 } }));
+      component.onSearchInput('cafe');
+      await settle(fixture);
+      getProducts.and.returnValue(throwError(() => new Error('sin red')));
+      component.loadMoreResults();
+      await settle(fixture);
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(component.searchResults().length).toBe(1);
+      expect(component.hasMoreResults()).toBeTrue();
+    });
+  });
+
   describe('QUI-1512 — nota y «Para llevar»', () => {
     it('viajan solo las líneas que cambiaron, también en cocina o entregadas', () => {
       const { component } = create();

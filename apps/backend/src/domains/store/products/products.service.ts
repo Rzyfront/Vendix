@@ -2851,9 +2851,51 @@ export class ProductsService {
   }
 
   /**
+   * Precios de las variantes con impuestos y oferta: el menor y si difieren.
+   * `null` sin variantes o si ninguna tiene precio.
+   */
+  private variantPriceRange(
+    product: any,
+  ): { min: number; differs: boolean } | null {
+    const prices = ((product.product_variants ?? []) as any[])
+      .map((variant) => calculateVariantFinalPrice(variant, product))
+      .filter((price) => price > 0);
+    if (!prices.length) return null;
+    const min = Math.min(...prices);
+    return { min, differs: prices.some((price) => price !== min) };
+  }
+
+  /**
+   * QUI-1535 — lo que muestra la fila de un producto con variantes: el precio
+   * de la más barata, el mismo por el que se ordena. `from` pide «Desde».
+   */
+  private async resolveVariantsPrices(
+    products: any[],
+    promotions: PromotionRecord[] | null,
+  ): Promise<
+    Map<number, { price: number; regular_price: number; from: boolean }>
+  > {
+    const result = new Map<
+      number,
+      { price: number; regular_price: number; from: boolean }
+    >();
+    const priced = products.filter((product) => this.variantPriceRange(product));
+    if (!priced.length) return result;
+    const prices = await this.resolveCardPrices(priced, promotions);
+    for (const product of priced) {
+      const { min, differs } = this.variantPriceRange(product)!;
+      result.set(product.id, {
+        price: prices.get(product.id) ?? min,
+        regular_price: min,
+        from: differs,
+      });
+    }
+    return result;
+  }
+
+  /**
    * Precio que muestra la fila del producto: con impuestos, oferta y promoción
-   * vigente. Con variantes también manda el que se ve (QUI-1535): ordenar por
-   * la variante más barata dejaba tarjetas caras entre las baratas.
+   * vigente. Con variantes, el de la más barata (QUI-1527).
    */
   private async resolveCardPrices(
     products: any[],
@@ -2862,7 +2904,8 @@ export class ProductsService {
     const prices = new Map<number, number>(
       products.map((product) => [
         product.id,
-        this.calculateFinalPrice(product),
+        this.variantPriceRange(product)?.min ??
+          this.calculateFinalPrice(product),
       ]),
     );
     if (!promotions?.length) return prices;
@@ -4054,10 +4097,12 @@ export class ProductsService {
     // (batch query). Cards use the promotional unit price computed off the
     // tax-inclusive `final_price`, so the displayed savings stay consistent
     // with the rest of the listing pricing math.
-    const [activePromotionsByProductId, variantCounts] = await Promise.all([
-      this.resolveActivePromotionsForListing(products, activePromotions),
-      withVariants ? null : this.countVariantsByProduct(products),
-    ]);
+    const [activePromotionsByProductId, variantCounts, variantsPrices] =
+      await Promise.all([
+        this.resolveActivePromotionsForListing(products, activePromotions),
+        withVariants ? null : this.countVariantsByProduct(products),
+        this.resolveVariantsPrices(products, activePromotions),
+      ]);
     const variantCountOf = (product: (typeof products)[number]): number =>
       variantCounts
         ? (variantCounts.get(product.id) ?? 0)
@@ -4180,6 +4225,7 @@ export class ProductsService {
             is_on_sale: product.is_on_sale,
             final_price: this.calculateFinalPrice(product),
             active_promotion: activePromotion,
+            variants_price: variantsPrices.get(product.id) ?? null,
             sku: product.sku,
             barcode: product.barcode,
             scale_code: product.scale_code,
@@ -4418,6 +4464,7 @@ export class ProductsService {
           is_on_sale: product.is_on_sale,
           final_price: this.calculateFinalPrice(product),
           active_promotion: activePromotion,
+          variants_price: variantsPrices.get(product.id) ?? null,
           sku: product.sku,
           barcode: product.barcode,
           scale_code: product.scale_code,

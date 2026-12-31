@@ -79,7 +79,7 @@ import {
   weighMaxFor,
 } from '../utils/manual-weigh.util';
 import { availableStockLabel } from '../utils/product-card-stock.util';
-import { findByExactCode } from '../utils/product-code-match.util';
+import { findExactMatch } from '../utils/product-code-match.util';
 import { PRESENTATION_ON_TABLE_MESSAGE } from '../utils/line-units.util';
 import {
   REGISTER_REQUIRED_MESSAGE,
@@ -586,10 +586,13 @@ export function scannedPriceTierIdOf(product: {
                   </p>
 
                   <div class="text-xs font-black text-slate-900 mt-1 flex items-baseline gap-1.5">
+                    @if (product.variants_price?.from) {
+                      <span class="text-[10px] font-normal text-slate-500">Desde</span>
+                    }
                     @if (hasGenuinePromotion(product)) {
                       <span>{{ promotionalPrice(product) | currency }}</span>
                       <span class="text-[10px] text-slate-400 line-through font-normal">
-                        {{ product.final_price | currency }}
+                        {{ regularPrice(product) | currency }}
                       </span>
                     } @else if (showsFreeServiceLabel(product)) {
                       <span>{{ freeServiceLabel }}</span>
@@ -855,6 +858,9 @@ export function scannedPriceTierIdOf(product: {
                   >
                     <!-- Price -->
                     <div class="flex flex-col min-w-0">
+                      @if (product.variants_price?.from) {
+                        <span class="text-[10px] text-slate-500 leading-tight">Desde</span>
+                      }
                       @if (hasGenuinePromotion(product)) {
                         <div class="flex items-baseline gap-1 flex-wrap">
                           <span
@@ -872,7 +878,7 @@ export function scannedPriceTierIdOf(product: {
                           <span
                             class="text-[10px] sm:text-xs text-slate-400 line-through"
                           >
-                            {{ product.final_price | currency }}
+                            {{ regularPrice(product) | currency }}
                           </span>
                         </div>
                       } @else if (showsFreeServiceLabel(product)) {
@@ -2032,7 +2038,7 @@ export class PosProductSelectionComponent implements OnInit {
       this.toastService.info(
         product === this.filteredProducts()[0]
           ? 'El primer resultado está agotado'
-          : 'El producto con ese código está agotado',
+          : 'El producto que escribiste está agotado',
       );
       return;
     }
@@ -2058,7 +2064,7 @@ export class PosProductSelectionComponent implements OnInit {
     if (target) await this.addFromSearch(target, query);
   }
 
-  /** El del código exacto o, si no es un código, el primero que se ve. */
+  /** El del código o nombre exacto o, si no lo hay, el primero que se ve. */
   protected async confirmMatch(query: string): Promise<any> {
     let result: SearchResult | null;
     try {
@@ -2080,18 +2086,18 @@ export class PosProductSelectionComponent implements OnInit {
     }
     // El cajero ya escribió otra cosa (o salió): ese Enter no agrega nada.
     if (!result || this.searchQuery().trim() !== query) return undefined;
-    return findByExactCode(result.products, query) ?? this.filteredProducts()[0];
+    return findExactMatch(result.products, query) ?? this.filteredProducts()[0];
   }
 
   /**
    * Lo que elige Enter entre lo ya cargado; `null` si hay que confirmarlo con
    * `confirmMatch`: la grilla no empieza por lo más parecido (salvo con
-   * «Destacados y más vendidos»), así que un código exacto puede estar más abajo.
+   * «Destacados y más vendidos»), así que el código o nombre exacto puede estar más abajo.
    */
   protected loadedMatch(query: string): any {
     const products = this.filteredProducts();
     if (this.sortBy() === 'featured') return products[0];
-    const exact = findByExactCode(products, query);
+    const exact = findExactMatch(products, query);
     if (!exact && this.hasMoreResults()) return null;
     return exact ?? products[0];
   }
@@ -2161,9 +2167,11 @@ export class PosProductSelectionComponent implements OnInit {
    */
   productCardLabel(product: any): string {
     const name = String(product?.name ?? 'Producto');
-    const price = this.formatPrice(
-      Number(product?.final_price ?? product?.price ?? 0),
+    const variants = product?.variants_price;
+    const amount = this.formatPrice(
+      Number(variants?.price ?? product?.final_price ?? product?.price ?? 0),
     );
+    const price = variants?.from ? `Desde ${amount}` : amount;
     if (this.isProductCardUnavailable(product)) {
       return `${name}, ${price}, Agotado`;
     }
@@ -3621,8 +3629,15 @@ export class PosProductSelectionComponent implements OnInit {
    * precio REGULAR (sin promo) y es seguro tacharlo como "antes".
    */
   hasGenuinePromotion(product: any): boolean {
+    const variants = product?.variants_price;
+    if (variants) return variants.price < variants.regular_price;
     const promo = product?.active_promotion;
     return !!promo && Number(promo.promotional_price) < Number(product.final_price);
+  }
+
+  /** Precio sin promoción; con variantes, el de la más barata (QUI-1535). */
+  regularPrice(product: any): number {
+    return Number(product?.variants_price?.regular_price ?? product?.final_price ?? 0);
   }
 
   /**
@@ -3656,6 +3671,7 @@ export class PosProductSelectionComponent implements OnInit {
    * `sale_price` crudo, neto y sin impuesto, subestimando el precio grande).
    */
   promotionalPrice(product: any): number {
+    if (product?.variants_price) return Number(product.variants_price.price);
     const promo = product?.active_promotion;
     if (promo && Number.isFinite(Number(promo.promotional_price))) {
       return Number(promo.promotional_price);

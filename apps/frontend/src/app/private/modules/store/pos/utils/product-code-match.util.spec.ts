@@ -1,4 +1,4 @@
-import { findByExactCode } from './product-code-match.util';
+import { findByExactCode, findExactMatch } from './product-code-match.util';
 
 /** QUI-1527 · Enter en el buscador del POS agrega el producto de ese código. */
 describe('findByExactCode', () => {
@@ -29,5 +29,22 @@ describe('findByExactCode', () => {
   it('un código parcial o solo signos no coincide con nada', () => {
     expect(findByExactCode(products, 'CAFE')).toBeUndefined();
     expect(findByExactCode(products, '--')).toBeUndefined();
+  });
+});
+
+/** QUI-1535 · la lista empieza por el más barato, no por el que se escribió. */
+describe('findExactMatch', () => {
+  const small = { id: 1, name: 'Coca Cola 250 ml', sku: 'C-250' };
+  const regular = { id: 2, name: 'Coca-Cola', sku: 'C-1' };
+
+  it('prefiere el que se llama exactamente así, sin contar signos ni mayúsculas', () => {
+    expect(findExactMatch([small, regular], 'coca cola')).toBe(regular);
+  });
+
+  it('el código manda sobre el nombre y un texto parcial no elige ninguno', () => {
+    const named = { id: 3, name: 'C-250', sku: 'X' };
+    expect(findExactMatch([named, small], 'c-250')).toBe(small);
+    expect(findExactMatch([small, regular], 'coca')).toBeUndefined();
+    expect(findExactMatch([small, regular], '--')).toBeUndefined();
   });
 });

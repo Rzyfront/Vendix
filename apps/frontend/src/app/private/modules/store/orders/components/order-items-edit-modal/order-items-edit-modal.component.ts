@@ -462,7 +462,10 @@ export class OrderItemsEditModalComponent {
       .subscribe(({ term, page, response }) => {
         this.searching.set(false);
         this.loadingMore.set(false);
-        if (!response) return;
+        if (!response) {
+          if (page > 1) this.toastService.error('No se pudieron cargar más productos. Intenta de nuevo.');
+          return;
+        }
         const found = response.data ?? [];
         this.searchResults.update((shown) => {
           if (page === 1) return found;
@@ -703,12 +706,35 @@ export class OrderItemsEditModalComponent {
 
   /**
    * Precio de venta del resultado, con impuesto y promoción vigente: el mismo
-   * por el que viene ordenada la lista (QUI-1535).
+   * por el que viene ordenada la lista (QUI-1535). Con variantes, la fila del
+   * producto lleva el de la más barata.
    */
   priceOf(product: Product, variant: ProductVariant | null = null): number {
+    if (!variant && product.variants_price) return product.variants_price.price;
     const price = this.finalUnitPrice(product, variant, resolveBaseUnitPrice(product, variant));
-    if (variant || !product.active_promotion) return price;
-    return Math.min(price, Number(product.active_promotion.promotional_price));
+    const promo = product.active_promotion;
+    if (!promo || promo.is_quantity_tiered) return price;
+    if (!variant) return Math.min(price, Number(promo.promotional_price));
+    const off =
+      promo.type === 'percentage'
+        ? (price * (Number(promo.discount_percentage) || 0)) / 100
+        : Number(promo.discount_amount) || 0;
+    const cap = Number(promo.max_discount_amount) || Infinity;
+    return round2(Math.max(0, price - Math.min(off, cap)));
+  }
+
+  /**
+   * Precio de la línea nueva: con promoción solo si es un porcentaje simple,
+   * que vale igual con cualquier cantidad. Un monto fijo, un tope o una compra
+   * mínima dependen del total, y ese lo calcula el servidor.
+   */
+  private linePrice(product: Product, variant: ProductVariant | null, basePrice: number): number {
+    const promo = product.active_promotion;
+    const plainPercentage =
+      promo?.type === 'percentage' && !promo.max_discount_amount && !promo.min_purchase_amount;
+    return plainPercentage
+      ? this.priceOf(product, variant)
+      : this.finalUnitPrice(product, variant, basePrice);
   }
 
   variantName(variant: ProductVariant): string {
@@ -751,7 +777,7 @@ export class OrderItemsEditModalComponent {
       variant_sku: variant?.sku ?? null,
       variant_label: variant ? this.variantName(variant) : '',
       image_url: variant?.image_url || product.image_url || null,
-      display_price: this.finalUnitPrice(product, variant, price),
+      display_price: this.linePrice(product, variant, price),
       base_price: price,
       quantity: 1,
       original_quantity: 0,

@@ -380,6 +380,9 @@
                       class="text-text-secondary group-hover:text-primary transition-colors"
                     />
                   } @else {
+                    <span class="text-sm font-semibold text-text-primary tabular-nums">
+                      {{ product.variants_price?.from ? 'Desde ' : '' }}{{ priceOf(product) | currency }}
+                    </span>
                     <app-icon
                       [name]="expandedProductId() === product.id ? 'chevron-down' : 'chevron-right'"
                       [size]="16"

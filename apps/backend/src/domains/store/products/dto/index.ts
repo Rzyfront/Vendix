@@ -2007,8 +2007,8 @@ export class ProductQueryDto {
    * QUI-1527 — orden del listado, sobre todo el conjunto filtrado. Solo, manda
    * también con búsqueda, categoría o marca. Con `best_selling_first`
    * («Destacados y más vendidos» del POS) ordena el RESTO, detrás de los que
-   * se anteponen. El precio es el que muestra la fila del producto; los que no
-   * tienen precio van al final (QUI-1535).
+   * se anteponen. El precio es el que muestra la fila del producto (con
+   * variantes, el menor de ellas); sin precio, al final (QUI-1535).
    * Ausente → el orden no cambia. Con `barcode` no aplica.
    */
   @IsOptional()

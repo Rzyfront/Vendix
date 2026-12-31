@@ -127,7 +127,17 @@ export interface Product {
   online_purchase_status_message?: string;
   final_price: number;
   /** Promoción automática vigente (`GET /store/products`), con impuesto. */
-  active_promotion?: { promotional_price: number } | null;
+  active_promotion?: {
+    type?: string;
+    promotional_price: number;
+    discount_percentage?: number;
+    discount_amount?: number;
+    max_discount_amount?: number | null;
+    min_purchase_amount?: number | null;
+    is_quantity_tiered?: boolean;
+  } | null;
+  /** QUI-1535 — precio de la variante más barata; `from`: las hay más caras. */
+  variants_price?: VariantsPrice | null;
   // Multi-tarifa (Phase 4): per-product tier overrides.
   // Packaging (units-per-package) now lives on the price tier / override,
   // not on the product.
@@ -733,6 +743,13 @@ export interface StockByLocationDto {
 }
 
 // Query DTOs
+/** Con impuesto; `price` incluye la promoción vigente. */
+export interface VariantsPrice {
+  price: number;
+  regular_price: number;
+  from: boolean;
+}
+
 export interface ProductQueryDto {
   page?: number;
   limit?: number;

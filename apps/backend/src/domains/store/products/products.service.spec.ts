@@ -2177,8 +2177,7 @@ describe('ProductsService', () => {
         },
       ];
       // Precio de tarjeta: 1=3000 · 2=1190 (IVA encima) · 3=1000 (IVA incluido)
-      // · 4=9000 (el de su fila, aunque tenga variantes más baratas) · 5=800
-      // (oferta) · 6=3000 (más nuevo).
+      // · 4=500 (su variante más barata) · 5=800 (oferta) · 6=3000 (más nuevo).
       const catalog: any[] = [
         { id: 1, name: 'Ñame', base_price: 3000, created_at: day(1) },
         { id: 2, name: 'arroz', base_price: 1000, created_at: day(2), product_tax_assignments: iva19(false) },
@@ -2246,8 +2245,8 @@ describe('ProductsService', () => {
       const featuredOrder = { featured_first: true, best_selling_first: true, sort_by: 'price_asc' };
 
       it.each([
-        ['price_asc', [5, 3, 2, 6, 1, 4]],
-        ['price_desc', [4, 6, 1, 2, 3, 5]],
+        ['price_asc', [4, 5, 3, 2, 6, 1]],
+        ['price_desc', [6, 1, 2, 3, 5, 4]],
         ['name_asc', [3, 2, 1, 6, 5, 4]],
         ['name_desc', [4, 5, 6, 1, 2, 3]],
         ['newest', [6, 5, 4, 3, 2, 1]],
@@ -2268,11 +2267,11 @@ describe('ProductsService', () => {
 
       it('destacados y más vendidos: el resto va de menor a mayor precio', async () => {
         rank = new Map([[1, 0]]);
-        expect(await list(featuredOrder)).toEqual([6, 1, 5, 3, 2, 4]);
+        expect(await list(featuredOrder)).toEqual([6, 1, 4, 5, 3, 2]);
       });
 
       it('destacados y más vendidos en una tienda sin ventas: destacados → menor precio', async () => {
-        expect(await list(featuredOrder)).toEqual([6, 5, 3, 2, 1, 4]);
+        expect(await list(featuredOrder)).toEqual([6, 4, 5, 3, 2, 1]);
       });
 
       it('sin sort_by el resto sigue por los más recientes (otras pantallas no cambian)', async () => {
@@ -2292,7 +2291,7 @@ describe('ProductsService', () => {
           ),
         );
         try {
-          expect(await list({ sort_by: 'price_asc' })).toEqual([1, 5, 3, 2, 6, 4]);
+          expect(await list({ sort_by: 'price_asc' })).toEqual([1, 4, 5, 3, 2, 6]);
         } finally {
           engine.findActiveAutoPromotionsForProducts = original;
         }
@@ -2306,7 +2305,7 @@ describe('ProductsService', () => {
         const res = await service.findAll({
           page: 1, limit: 2, pos_optimized: true, search: 'zapato', sort_by: 'price_asc',
         } as any);
-        expect(res.data.map((row: any) => row.id)).toEqual([2, 1]);
+        expect(res.data.map((row: any) => row.id)).toEqual([4, 2]);
         expect(res.meta.total).toBe(3);
         expect(ranked).toHaveBeenCalledWith(expect.objectContaining({ skip: 0 }));
       });
@@ -2316,7 +2315,7 @@ describe('ProductsService', () => {
         const page = async (n: number) =>
           (await service.findAll({ page: n, limit: 2, pos_optimized: true, sort_by: 'price_asc' } as any))
             .data.map((row: any) => row.id);
-        expect(await page(1)).toEqual([5, 3]);
+        expect(await page(1)).toEqual([4, 5]);
         expect(await page(2)).toEqual([3, 4]);
       });
 
@@ -2324,12 +2323,34 @@ describe('ProductsService', () => {
         const free = { id: 7, name: 'Sin precio', base_price: 0, created_at: day(7), is_featured: false, stock_levels: [] };
         catalog.push(free);
         try {
-          expect(await list({ sort_by: 'price_asc' })).toEqual([5, 3, 2, 6, 1, 4, 7]);
-          expect(await list({ sort_by: 'price_desc' })).toEqual([4, 6, 1, 2, 3, 5, 7]);
+          expect(await list({ sort_by: 'price_asc' })).toEqual([4, 5, 3, 2, 6, 1, 7]);
+          expect(await list({ sort_by: 'price_desc' })).toEqual([6, 1, 2, 3, 5, 4, 7]);
         } finally {
           catalog.pop();
         }
       });
+
+      it.each([{ pos_optimized: true }, { include_variants: true }])(
+        'QUI-1535: con variantes devuelve el precio por el que ordena, con promoción (%j)',
+        async (mode) => {
+          const engine = (service as any).promotionEngine;
+          const original = engine.findActiveAutoPromotionsForProducts;
+          spyOnService('loadListingPromotions').mockResolvedValue([{ id: 1 }]);
+          engine.findActiveAutoPromotionsForProducts = jest.fn(async (inputs: any[]) =>
+            new Map(inputs.filter((p) => p.product_id === 4)
+              .map((p) => [4, { promotional_price: p.unit_price / 2 }])),
+          );
+          try {
+            const res = await service.findAll({ page: 1, limit: 10, sort_by: 'price_asc', ...mode } as any);
+            const row = (id: number): any => res.data.find((product: any) => product.id === id);
+            expect(res.data[0].id).toBe(4);
+            expect(row(4).variants_price).toEqual({ price: 250, regular_price: 500, from: true });
+            expect(row(1).variants_price).toBeNull();
+          } finally {
+            engine.findActiveAutoPromotionsForProducts = original;
+          }
+        },
+      );
 
       it('QUI-1535: por encima del tope, los sin precio también van al final y no se repite ni falta ninguno', async () => {
         const rows = [

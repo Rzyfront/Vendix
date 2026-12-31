@@ -172,7 +172,7 @@ interface PickedProduct {
                 <span class="doc-search__code">{{ product.sku || '—' }}</span>
                 <span class="doc-search__name">{{ product.name }}</span>
                 <span class="doc-search__stock">{{ stockText(product) }}</span>
-                <span class="doc-search__price">{{ priceOf(product) | currency }}</span>
+                <span class="doc-search__price">{{ product.variants_price?.from ? 'Desde ' : '' }}{{ priceOf(product) | currency }}</span>
               </button>
             }
           }
@@ -302,7 +302,7 @@ interface PickedProduct {
                   }
                 </span>
                 <span class="picker__stock" role="cell">{{ stockText(product) }}</span>
-                <span class="picker__price num" role="cell">{{
+                <span class="picker__price num" role="cell">{{ product.variants_price?.from ? 'Desde ' : '' }}{{
                   priceOf(product) | currency
                 }}</span>
                 <span class="picker__qty" role="cell">
@@ -524,7 +524,7 @@ export class PosDocumentSearchComponent extends PosProductSelectionComponent {
 
   /** El mismo precio que muestra la tarjeta del catálogo gráfico. */
   priceOf(product: Product): number {
-    return this.hasGenuinePromotion(product)
+    return product.variants_price || this.hasGenuinePromotion(product)
       ? this.promotionalPrice(product)
       : Number(product.final_price ?? product.price ?? 0);
   }
@@ -608,7 +608,7 @@ export class PosDocumentSearchComponent extends PosProductSelectionComponent {
     this.picked.set(next);
   }
 
-  /** Enter en la ventana: elige el del código escrito o el primero; si ya está, suma uno. */
+  /** Enter en la ventana: elige el del código o nombre escrito, o el primero; si ya está, suma uno. */
   async onPickerEnter(): Promise<void> {
     const query = this.searchQuery().trim();
     if (!query) {

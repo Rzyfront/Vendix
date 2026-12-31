@@ -247,8 +247,8 @@ import {
               (click)="choose(+found.id)"
             >
               <span class="min-w-0 flex-1 break-words">{{ found.name }}</span>
-              <span class="shrink-0 text-xs text-[var(--color-text-secondary)]">{{
-                found.active_promotion?.promotional_price ?? found.final_price ?? found.price | currency
+              <span class="shrink-0 text-xs text-[var(--color-text-secondary)]">{{ found.variants_price?.from ? 'Desde ' : '' }}{{
+                found.variants_price?.price ?? found.active_promotion?.promotional_price ?? found.final_price ?? found.price | currency
               }}</span>
             </button>
           }

@@ -114,4 +114,13 @@ export const PRODUCT_PRICE_SORT_SELECT = {
       },
     },
   },
+  product_variants: {
+    select: {
+      is_on_sale: true,
+      sale_price: true,
+      price_override: true,
+      service_pricing_type: true,
+      service_duration_minutes: true,
+    },
+  },
 } satisfies Prisma.productsSelect;
