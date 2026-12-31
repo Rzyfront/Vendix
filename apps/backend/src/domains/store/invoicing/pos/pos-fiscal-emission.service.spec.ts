@@ -1152,6 +1152,68 @@ describe('PosFiscalEmissionService', () => {
       expect((await service.getStatusForOrder(1)).state).toBe(state);
     });
 
+    // La nota con envío se factura en borrador y se cobra después: al cobrar, la
+    // emisión automática apenas empieza y el ticket debe esperarla.
+    describe('factura anterior al cobro', () => {
+      const status = async (opts: {
+        invoice?: Record<string, unknown>;
+        order?: Record<string, unknown>;
+        payment?: Record<string, unknown>;
+        auto_emit?: boolean;
+        blocked_at?: Date;
+      }) => {
+        const { service, prisma, invoicing, retry_queue, validatedInvoice } = createService({
+          invoicing: { getEcommerceInvoicingSettings: jest.fn().mockResolvedValue({ auto_emit: false }) },
+        });
+        prisma.invoices.findFirst.mockResolvedValue({
+          ...validatedInvoice, status: 'draft', created_at: minutesAgo(60), updated_at: minutesAgo(60), ...opts.invoice,
+        });
+        invoicing.getPosInvoicingSettings.mockResolvedValue({ auto_emit: opts.auto_emit ?? true, on_failure: 'block' });
+        prisma.orders.findFirst.mockResolvedValue({
+          id: 1, channel: 'pos', delivery_type: 'home_delivery', state: 'delivered', payment_form: '1',
+          created_at: minutesAgo(60), updated_at: new Date(),
+          payments: [{ gateway_response: {}, created_at: minutesAgo(60), paid_at: minutesAgo(1), ...opts.payment }],
+          ...opts.order,
+        });
+        if (opts.blocked_at) {
+          retry_queue.getRetryStatusByInvoiceIds.mockResolvedValue(
+            new Map([[5, { status: 'failed', attempts: 0, max_attempts: 5, next_retry_at: new Date(), last_error: 'Falta el NIT', updated_at: opts.blocked_at }]]),
+          );
+        }
+        return (await service.getStatusForOrder(1)).state;
+      };
+      const route = { payment_type: 'dispatch_route' };
+
+      it.each([
+        ['borrador viejo recién cobrado', {}, 'pending'],
+        ['borrador viejo y venta de mostrador recién cobrada', { order: { delivery_type: 'direct_delivery', state: 'finished' } }, 'pending'],
+        ['cobrada hace 10 min', { payment: { paid_at: minutesAgo(10) } }, 'failed'],
+        ['sin emisión automática', { auto_emit: false }, 'failed'],
+        ['aún sin entregar', { order: { state: 'processing' } }, 'failed'],
+        ['a crédito', { order: { payment_form: '2' } }, 'failed'],
+        ['rechazada antes del cobro', { invoice: { status: 'rejected' } }, 'pending'],
+        ['rechazada después del cobro', { invoice: { status: 'rejected', updated_at: new Date() } }, 'failed'],
+        ['bloqueada antes del cobro', { blocked_at: minutesAgo(30) }, 'pending'],
+        ['bloqueada después del cobro', { blocked_at: new Date() }, 'failed'],
+        ['cobrada en planilla con factura previa', { payment: { gateway_response: route, created_at: minutesAgo(1) } }, 'pending'],
+        ['cobrada en planilla y facturada después', { invoice: { created_at: minutesAgo(5) }, payment: { gateway_response: route, created_at: minutesAgo(6) } }, 'failed'],
+      ])('%s', async (_name, opts, expected) => {
+        expect(await status(opts)).toBe(expected);
+      });
+    });
+
+    it('una venta de mostrador cobrada en planilla sí se emite sola', async () => {
+      const { service, prisma, invoicing } = createService();
+      prisma.invoices.findFirst.mockResolvedValue(null);
+      invoicing.getPosInvoicingSettings.mockResolvedValue({ auto_emit: true, on_failure: 'block' });
+      prisma.orders.findFirst.mockResolvedValue({
+        id: 1, channel: 'pos', delivery_type: 'direct_delivery', created_at: new Date(), updated_at: new Date(),
+        payments: [{ gateway_response: { payment_type: 'dispatch_route' } }],
+      });
+
+      expect((await service.getStatusForOrder(1)).state).toBe('pending');
+    });
+
     it('consultar el estado admite a quien lee órdenes; emitir sigue siendo de la caja', () => {
       const permissions = (method: 'getFiscalStatus' | 'emit') =>
         Reflect.getMetadata(PERMISSIONS_KEY, PosFiscalController.prototype[method]);
