@@ -51,6 +51,12 @@ import { parseVariantAttributes } from '../../../../../shared/utils/variant-attr
 import { bookingNoteText } from '../../../../../shared/utils/booking-note.util';
 import { ItemListComponent } from '../../../../../shared/components/item-list/item-list.component';
 import { ItemListCardConfig } from '../../../../../shared/components/item-list/item-list.interfaces';
+import { WhatsappOrderMessageService } from '../../services/whatsapp-order-message.service';
+import {
+  markSentToWhatsapp,
+  startedAddiHere,
+  wasSentToWhatsapp,
+} from '../../utils/order-finish.util';
 import { OrderReviewsService } from '../../services/order-reviews.service';
 import {
   ORDER_REVIEW_QUICK_TAG_LABELS,
@@ -318,6 +324,18 @@ export interface GuestOrderSummary {
                 >¡Gracias por tu compra! Registramos tu pedido con éxito.</span
               >
             </div>
+            <!-- QUI-1543: siempre a la vista por si WhatsApp no se abrió solo. -->
+            @if (storeChatUrl(); as chatUrl) {
+              <a
+                class="store-chat no-print"
+                data-testid="order-open-whatsapp"
+                [href]="chatUrl"
+                (click)="rememberStoreChat()"
+              >
+                <app-whatsapp-logo [size]="18" />
+                <span>Abrir WhatsApp y enviar mi pedido a la tienda</span>
+              </a>
+            }
           }
 
           @if (paidWithAddi() && (orderId() || reviewToken())) {
@@ -325,6 +343,7 @@ export interface GuestOrderSummary {
               class="no-print"
               [orderId]="orderId()"
               [publicOrderToken]="reviewToken() || null"
+              (approved)="onAddiApproved()"
               (resolved)="addiResolved.emit()"
             />
           }
@@ -1101,6 +1120,28 @@ export interface GuestOrderSummary {
         background: var(--color-success-light);
         color: var(--color-text-primary);
         font-size: var(--fs-sm);
+      }
+
+      .store-chat {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.5rem;
+        min-height: 44px;
+        padding: 0.6rem 1rem;
+        border: 1px solid var(--color-border);
+        border-radius: var(--radius-md);
+        background: var(--color-surface);
+        color: var(--color-text-primary);
+        font-size: var(--fs-sm);
+        font-weight: var(--fw-semibold);
+        text-align: center;
+        text-decoration: none;
+      }
+
+      .store-chat:focus-visible {
+        outline: 2px solid var(--color-primary);
+        outline-offset: 2px;
       }
 
       .success-banner app-icon {
@@ -2133,9 +2174,34 @@ export class GuestOrderSummaryComponent implements OnInit {
     (this.summary()?.order.payments ?? []).some((payment) => payment.method_type === 'addi'),
   );
   private readonly routePurchaseConfirmed = signal(false);
-  readonly justPurchased = computed(() => this.embedded()
-    ? this.purchaseConfirmed() === true
-    : this.purchaseConfirmed() ?? this.routePurchaseConfirmed());
+  /** Volvió de Wompi por redirección: la compra cuenta cuando el pago entra. */
+  private readonly routeWompiReturn = signal(false);
+  /** QUI-1543: Addi aprobó un pago que salió desde este navegador. */
+  private readonly addiApproved = signal(false);
+  readonly justPurchased = computed(() => {
+    if (this.addiApproved()) return true;
+    if (this.embedded()) return this.purchaseConfirmed() === true;
+    return (
+      this.purchaseConfirmed() ??
+      (this.routePurchaseConfirmed() ||
+        (this.routeWompiReturn() && this.isPaid(this.summary()?.order.payments)))
+    );
+  });
+
+  // QUI-1543 — cierre: calificación y, al enviarla o cerrarla, WhatsApp.
+  private readonly whatsappMessage = inject(WhatsappOrderMessageService);
+  /** Embebido: lo que el mensaje necesita y el resumen de cuenta no trae. */
+  readonly buyer = input<{ name?: string; bookings?: GuestOrderBooking[] } | null>(null);
+  /** Chat de la tienda con el pedido escrito; '' si no hay que enviar al cliente. */
+  readonly storeChatUrl = computed(() => {
+    const data = this.summary();
+    if (!data || !this.justPurchased() || !this.whatsappMessage.enabled()) return '';
+    if (['cancelled', 'refunded'].includes(data.order.state)) return '';
+    return this.buildStoreChatUrl(data);
+  });
+  private readonly reviewFailed = signal(false);
+  private storeChatOpened = false;
+  private storeChatTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Paso 9 — visor de comprobante (patrón admin order-details).
   readonly receiptPreview = signal<GuestReceiptPreview | null>(null);
@@ -2217,6 +2283,27 @@ export class GuestOrderSummaryComponent implements OnInit {
     });
     this.destroyRef.onDestroy(() => {
       if (this.reviewAutoOpenTimer) clearTimeout(this.reviewAutoOpenTimer);
+      if (this.storeChatTimer) clearTimeout(this.storeChatTimer);
+    });
+
+    // QUI-1543 — sin calificación pendiente (ya calificó, la cerró antes, no
+    // aplica o no cargó) el cliente pasa igual al WhatsApp de la tienda.
+    effect(() => {
+      if (!this.storeChatUrl()) return;
+      const status = this.reviewStatus();
+      const failed = this.reviewFailed();
+      untracked(() => {
+        const nothingToReview =
+          !!status &&
+          (!status.can_review_experience || this.isReviewDismissed(status.order_id));
+        if (failed || nothingToReview) {
+          this.goToStoreChat();
+        } else if (!status && !this.storeChatTimer) {
+          this.storeChatTimer = setTimeout(() => {
+            if (!this.reviewStatus()) this.goToStoreChat();
+          }, 8000);
+        }
+      });
     });
 
     // Paso 9 — fusión SSE→summary. El effect solo depende de los signals
@@ -2240,6 +2327,9 @@ export class GuestOrderSummaryComponent implements OnInit {
     this.currencyService.loadCurrency();
     this.routePurchaseConfirmed.set(
       this.route.snapshot.queryParamMap.get('success') === 'true',
+    );
+    this.routeWompiReturn.set(
+      this.route.snapshot.queryParamMap.get('wompi_callback') === 'true',
     );
 
     // Embebido: sin token de ruta ni fetch — el padre alimenta `summaryInput`.
@@ -2323,7 +2413,10 @@ export class GuestOrderSummaryComponent implements OnInit {
     status$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (status) => this.reviewStatus.set(status),
       // Las reseñas son un extra: si falla el status, la tarjeta no se muestra.
-      error: () => this.reviewStatus.set(null),
+      error: () => {
+        this.reviewStatus.set(null);
+        this.reviewFailed.set(true);
+      },
     });
   }
 
@@ -2351,16 +2444,115 @@ export class GuestOrderSummaryComponent implements OnInit {
       });
     }
     this.reloadReviewStatus();
+    this.goToStoreChat();
   }
 
   onExperienceDismissed(): void {
     const id = this.reviewStatus()?.order_id;
-    if (id == null) return;
-    try {
-      localStorage.setItem(`vx_order_review_dismissed_${id}`, '1');
-    } catch {
-      /* almacenamiento no disponible: se ignora */
+    if (id != null) {
+      try {
+        localStorage.setItem(`vx_order_review_dismissed_${id}`, '1');
+      } catch {
+        /* almacenamiento no disponible: se ignora */
+      }
     }
+    this.goToStoreChat();
+  }
+
+  // ==========================================================================
+  // CIERRE EN WHATSAPP (QUI-1543)
+  // ==========================================================================
+
+  /** Token del invitado o id de la orden de cuenta. */
+  private orderKey(): string {
+    return this.reviewToken() || String(this.orderId() ?? '');
+  }
+
+  onAddiApproved(): void {
+    if (startedAddiHere(this.orderKey())) this.addiApproved.set(true);
+  }
+
+  /** Pasa al chat de la tienda una sola vez por pedido, en la misma pestaña. */
+  private goToStoreChat(): void {
+    const url = this.storeChatUrl();
+    if (!url || this.storeChatOpened || wasSentToWhatsapp(this.orderKey())) return;
+    this.rememberStoreChat();
+    this.whatsappMessage.open(url);
+  }
+
+  rememberStoreChat(): void {
+    this.storeChatOpened = true;
+    markSentToWhatsapp(this.orderKey());
+  }
+
+  private isPaid(payments?: GuestOrderPayment[] | null): boolean {
+    return (payments ?? []).some((p) =>
+      ['succeeded', 'captured', 'paid'].includes(p.state),
+    );
+  }
+
+  private buildStoreChatUrl(data: GuestOrderSummary): string {
+    const { order, customer } = data;
+    const addr = order.shipping_address;
+    const pickup = order.delivery_type === 'pickup';
+    const address = addr
+      ? [this.addressStreet(addr), this.addressCity(addr)].filter(Boolean).join(', ')
+      : '';
+    const items = (order.items ?? []).filter((i) => !i.cancelled_at);
+    const bookings = (this.buyer()?.bookings ?? order.bookings ?? []).filter(
+      (b) => !this.isBookingCancelled(b),
+    );
+    return this.whatsappMessage.chatUrl(
+      {
+        order_number: String(order.order_number),
+        total: order.grand_total,
+        discount_amount: order.discount_amount,
+        shipping_cost: order.shipping_cost,
+        items: items.map((i) => ({
+          name: i.product_name,
+          variant_sku: i.variant_sku ?? null,
+          variant_attributes: i.variant_attributes,
+          addons: i.addons,
+          quantity: i.quantity,
+          total_price: i.line_total_gross ?? i.total_price,
+        })),
+      },
+      {
+        customerName:
+          this.buyer()?.name ||
+          [customer?.first_name, customer?.last_name].filter(Boolean).join(' '),
+        contactPhone: addr?.phone_number || customer?.phone || undefined,
+        deliveryLines: [
+          pickup && this.showsPhysicalProgress() ? '*Entrega:* Recoger en tienda' : '',
+          !pickup && address ? '*Entrega:* Domicilio' : '',
+          !pickup && address ? `*Dirección:* ${address}` : '',
+          ...bookings.map(
+            (b) => `*Reserva:* ${[b.product_name, this.bookingSchedule(b)].filter(Boolean).join(' · ')}`,
+          ),
+        ],
+        payment: this.paymentText(order),
+        // El rescate sin tarifa es el único pedido que nace por este canal.
+        pendingShipping: order.channel === 'whatsapp' && order.delivery_type === 'other',
+      },
+    );
+  }
+
+  /** «Transferencia (comprobante enviado)», «Wompi (pagado)»… */
+  private paymentText(order: GuestOrderData): string {
+    const active = (order.payments ?? []).filter(
+      (p) => !['failed', 'cancelled', 'refunded'].includes(p.state),
+    );
+    if (!active.length) {
+      return Number(order.grand_total) > 0 ? 'por acordar con la tienda' : 'sin cobro';
+    }
+    return active
+      .map((p) => {
+        const paid =
+          this.isPaid([p]) || (p.method_type === 'addi' && this.addiApproved());
+        const state = paid ? 'pagado' : p.has_receipt ? 'comprobante enviado' : 'pendiente';
+        return `${p.method || 'Pago'} (${state})`;
+      })
+      .join(', ');
   }
 
   private isReviewDismissed(orderId: number): boolean {

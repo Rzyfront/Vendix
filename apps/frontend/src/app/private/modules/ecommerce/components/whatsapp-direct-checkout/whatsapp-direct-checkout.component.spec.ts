@@ -481,7 +481,7 @@ describe('WhatsappDirectCheckoutComponent — pedido directo por WhatsApp', () =
     const text = sentText();
     expect(writeText).toHaveBeenCalledOnceWith(text);
     expect(toast.success).toHaveBeenCalledWith(jasmine.any(String), 'Pedido copiado');
-    expect(text.startsWith('Hola, soy *Ana Pérez*! Acabo de comprar en *Roku Shop* 🛒')).toBeTrue();
+    expect(text.startsWith('Hola, soy *Ana Pérez*! Ya hice mi pedido en *Roku Shop* 🛒')).toBeTrue();
     expect(text).not.toContain('Bienvenido');
     expect(text).toContain('*Pedido:* ORD-2001');
     expect(text).toContain('  - Xbox Series X 1TB x2 — $3099000');
