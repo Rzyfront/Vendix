@@ -1,6 +1,6 @@
 import { VexiVoiceSafetyService } from '../../../../../core/services/vexi-voice-safety.service';
 import { Injectable, Injector, inject } from '@angular/core';
-import { printChargeTicket } from '../../../../../core/utils/charge-ticket.util';
+import { printChargeTicket, recoverChargeTicket } from '../../../../../core/utils/charge-ticket.util';
 import { finishInBackground } from '../../../../../core/utils/finish-in-background.util';
 import { HttpClient } from '@angular/common/http';
 import { Observable, catchError, map, of, tap } from 'rxjs';
@@ -450,7 +450,18 @@ export class VexApiService {
       .post<{ data: VexPaymentCheck }>(`${this.paymentChecksBase}/${checkId}/apply`, { payment_ref: paymentRef })
       .pipe(
         map((res) => res.data),
-        tap((data) => void printChargeTicket(this.injector, data)),
+        tap({
+          next: (data) => void printChargeTicket(this.injector, data),
+          error: (error: unknown) =>
+            void recoverChargeTicket(this.injector, error, () =>
+              this.getPaymentCheck(checkId).pipe(
+                map((check) => ({
+                  state: check.outcome === 'answered' && check.applied_to?.payment_ref === paymentRef ? ('done' as const) : ('idle' as const),
+                  output: check,
+                })),
+              ),
+            ),
+        }),
         finishInBackground(),
       );
   }
@@ -476,7 +487,23 @@ export class VexApiService {
       )
       .pipe(
         map((res) => res.data),
-        tap((data) => void printChargeTicket(this.injector, data)),
+        tap({
+          next: (data) => void printChargeTicket(this.injector, data),
+          error: (error: unknown) =>
+            void recoverChargeTicket(this.injector, error, () =>
+              this.getBatch(batchId).pipe(
+                map(({ status, steps }) => ({
+                  state:
+                    status === 'executing'
+                      ? ('running' as const)
+                      : status === 'proposed'
+                        ? ('idle' as const)
+                        : ('done' as const),
+                  output: { tickets_cobro: steps.flatMap((step) => step.tickets_cobro ?? []) },
+                })),
+              ),
+            ),
+        }),
         finishInBackground(),
       );
   }
@@ -873,7 +900,10 @@ export class VexApiService {
       )
       .pipe(
         map((res) => res.data),
-        tap((data) => void printChargeTicket(this.injector, data?.output)),
+        tap({
+          next: (data) => void printChargeTicket(this.injector, data?.output),
+          error: (error: unknown) => void recoverChargeTicket(this.injector, error),
+        }),
         finishInBackground(),
       );
   }
@@ -914,7 +944,10 @@ export class VexApiService {
       })
       .pipe(
         map((res) => res.data),
-        tap((data) => void printChargeTicket(this.injector, data?.output)),
+        tap({
+          next: (data) => void printChargeTicket(this.injector, data?.output),
+          error: (error: unknown) => void recoverChargeTicket(this.injector, error),
+        }),
         finishInBackground(),
       );
   }

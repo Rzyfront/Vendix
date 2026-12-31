@@ -15,6 +15,7 @@ import { printChargeTicket } from './charge-ticket.util';
 describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
   let afterCharge: jasmine.Spy;
   let trackPending: jasmine.Spy;
+  let warnLostApproval: jasmine.Spy;
   let http: HttpTestingController;
   const output = JSON.stringify({ ok: true, ticket_cobro: { order_id: 7, payment_id: 10 } });
 
@@ -25,12 +26,13 @@ describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
   beforeEach(() => {
     afterCharge = jasmine.createSpy('afterCharge').and.resolveTo();
     trackPending = jasmine.createSpy('trackPending');
+    warnLostApproval = jasmine.createSpy('warnLostApproval').and.resolveTo();
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
         provideHttpClient(),
         provideHttpClientTesting(),
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge, trackPending } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge, trackPending, warnLostApproval } },
         { provide: StreamTicketService, useValue: {} },
         { provide: VexiVoiceSafetyService, useValue: {} },
         { provide: VexiVoicePipelineService, useValue: {} },
@@ -176,6 +178,46 @@ describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
     await done;
     expect(afterCharge.calls.allArgs().map(([id]) => id)).toEqual([7, 8]);
     expect(afterCharge.calls.mostRecent().args[1].awaitPayment).toBeTrue();
+  });
+
+  describe('se perdió la respuesta de la aprobación', () => {
+    const lose = (path: string, status = 504) =>
+      http.expectOne((r) => r.method === 'POST' && r.url.endsWith(path)).flush({ message: 'x' }, { status, statusText: 'x' });
+    const ignore = { error: () => undefined };
+
+    it('el lote de Vex quedó aplicado: saca los tickets que guardó cada paso', async () => {
+      const done = printed();
+      TestBed.inject(VexApiService).approveBatch('b1', ['s1', 's2']).subscribe(ignore);
+      lose('/batches/b1/approve');
+      flush('/batches/b1', { status: 'applied', steps: [{ step_id: 's1' }, { step_id: 's2', tickets_cobro: [{ order_id: 7 }] }] });
+      await done;
+      expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: undefined });
+    });
+
+    it('el comprobante quedó aplicado: saca el ticket de su venta', async () => {
+      const done = printed();
+      TestBed.inject(VexApiService).applyPaymentCheck(3, 'order_payment:10').subscribe(ignore);
+      lose('/store/payment-checks/3/apply');
+      flush('/store/payment-checks/3', {
+        outcome: 'answered',
+        applied_to: { payment_ref: 'order_payment:10' },
+        ticket_cobro: { order_id: 7, payment_id: 10 },
+      });
+      await done;
+      expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: 10 });
+    });
+
+    it('una acción suelta avisa que se revise; un rechazo no', async () => {
+      const api = TestBed.inject(VexiApiService);
+      api.applyConfirmation('pay_order', {}, 't').subscribe(ignore);
+      lose('/store/vexi/confirmations/apply', 409);
+      const warned = new Promise<void>((resolve) => warnLostApproval.and.callFake(async () => resolve()));
+      api.applyConfirmation('pay_order', {}, 't').subscribe(ignore);
+      lose('/store/vexi/confirmations/apply');
+      await warned;
+      expect(warnLostApproval).toHaveBeenCalledTimes(1);
+      expect(afterCharge).not.toHaveBeenCalled();
+    });
   });
 
   it('validar la transferencia en la tarjeta de Vex saca el ticket', async () => {

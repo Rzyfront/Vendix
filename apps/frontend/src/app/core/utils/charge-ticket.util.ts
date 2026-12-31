@@ -1,6 +1,8 @@
 import { Injector } from '@angular/core';
+import { type Observable, catchError, firstValueFrom, of, timer } from 'rxjs';
 
 import { ToastService } from '../../shared/components/toast/toast.service';
+import { chargeMayBeLost } from './request-outcome.util';
 
 /** El cobro que el servidor acaba de hacer con una acción aprobada por la persona. */
 export interface ChargeTicketRef {
@@ -42,6 +44,42 @@ export function chargeTicketsOf(output: unknown): ChargeTicketRef[] {
     }
   }
   return [...byCharge.values()];
+}
+
+/** Cómo quedó la acción aprobada: `idle`, nadie la ejecutó. */
+export interface LostApproval {
+  state: 'done' | 'running' | 'idle';
+  output?: unknown;
+}
+
+/** Pausas entre lecturas: el servidor puede seguir aplicando lo aprobado. */
+const LOST_APPROVAL_DELAYS_MS: readonly number[] = [0, 2000, 4000, 8000, 15_000, 30_000];
+
+/**
+ * Falló la respuesta de una acción aprobada, que pudo cobrar. `read` dice cómo quedó y
+ * saca sus tickets; si no hay dónde leerlo, o no se supo, avisa. Nunca lanza.
+ */
+export async function recoverChargeTicket(
+  injector: Injector,
+  error: unknown,
+  read?: () => Observable<LostApproval>,
+): Promise<void> {
+  if (!chargeMayBeLost(error)) return;
+  try {
+    let last: LostApproval | null = null;
+    for (const delay of read ? LOST_APPROVAL_DELAYS_MS : []) {
+      if (delay) await firstValueFrom(timer(delay));
+      last = await firstValueFrom(read!().pipe(catchError(() => of(null))));
+      if (last?.state === 'done') return await printChargeTicket(injector, last.output);
+    }
+    if (last?.state === 'idle') return;
+    const { SaleTicketAutoPrintService } = await import(
+      '../../private/modules/store/pos/services/sale-ticket-auto-print.service'
+    );
+    await injector.get(SaleTicketAutoPrintService).warnLostApproval();
+  } catch (reason) {
+    console.warn('[Ticket al cobrar] No se pudo revisar la acción aprobada:', reason);
+  }
 }
 
 /**
