@@ -89,7 +89,21 @@ describe('OrderDispatchFlowComponent (QUI-1460)', () => {
   const child = <T>(type: new () => T): T | undefined =>
     fixture.debugElement.query(By.directive(type))?.componentInstance as T | undefined;
 
-  async function open(methods: DispatchMethod[], fresh: Order = order()): Promise<void> {
+  async function open(
+    methods: DispatchMethod[],
+    fresh: Order = order(),
+    // Lo activo en la tienda; `methods` es lo que además permite el rol.
+    storeMethods: DispatchMethod[] = methods,
+  ): Promise<void> {
+    settings.set({
+      ...settings(),
+      dispatch: {
+        ...settings()?.dispatch,
+        enable_dispatch_with_remision: storeMethods.includes('with-note'),
+        enable_dispatch_direct_delivery: storeMethods.includes('direct'),
+        enable_dispatch_to_pool: storeMethods.includes('to-dispatch'),
+      },
+    });
     orders.getOrderById.and.returnValue(of(fresh));
     fixture = TestBed.createComponent(OrderDispatchFlowComponent);
     fixture.componentRef.setInput('order', order());
@@ -152,6 +166,12 @@ describe('OrderDispatchFlowComponent (QUI-1460)', () => {
     expect(pool.publishToPool).toHaveBeenCalledOnceWith(12);
     expect(toast.success).toHaveBeenCalledOnceWith('Orden enviada a despacho');
     expect(finished).toHaveBeenCalledTimes(1);
+  });
+
+  it('con dos formas en la tienda y permiso para una sola, pregunta antes de enviar', async () => {
+    await open(['to-dispatch'], order(), ['with-note', 'to-dispatch']);
+    expect(child(SelectorStub)!.isOpen()).toBeTrue();
+    expect(pool.publishToPool).not.toHaveBeenCalled();
   });
 
   it('varias formas: abre la ventana solo con las activas; cerrarla no despacha', async () => {

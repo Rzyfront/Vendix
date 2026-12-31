@@ -59,6 +59,8 @@ interface HeldSaleTicket {
   data: DispatchTicketData;
   context: PosDispatchPrintContext;
   pickup: boolean;
+  /** El ticket ya salió; el tiquete espera la factura pedida a mano. */
+  awaitingInvoice?: boolean;
   timer: ReturnType<typeof setTimeout>;
   /** El tiquete de la venta ya salió o se descartó. */
   resolve: () => void;
@@ -161,6 +163,16 @@ export class DispatchTicketPrintService {
     return orderId != null && this.heldSales.has(String(orderId));
   }
 
+  /** Salió el ticket, pero falta la factura: la reserva sigue, con su mismo tope. */
+  deferUntilInvoice(orderId: number | string | null | undefined): void {
+    const held = this.heldSales.get(String(orderId));
+    if (held) held.awaitingInvoice = true;
+  }
+
+  awaitsInvoice(orderId: number | string | null | undefined): boolean {
+    return !!this.heldSales.get(String(orderId))?.awaitingInvoice;
+  }
+
   /**
    * Imprime el tiquete reservado, si lo hay. `afterReceipt`: salió el ticket de la
    * venta; una recogida solo lleva tiquete en ese caso, como siempre. Nunca lanza.
@@ -175,7 +187,7 @@ export class DispatchTicketPrintService {
     this.heldSales.delete(key);
     clearTimeout(held.timer);
     const context =
-      held.pickup && afterReceipt
+      held.pickup && (afterReceipt || held.awaitingInvoice)
         ? { ...held.context, order: { ...held.context.order, isShippingSale: true } }
         : held.context;
     try {

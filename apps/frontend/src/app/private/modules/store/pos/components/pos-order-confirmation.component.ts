@@ -2067,6 +2067,10 @@ private authFacade = inject(AuthFacade);
   private afterReceipt(orderId: string | null, trigger: PrintTrigger): void {
     if (orderId === this.orderId && (this.awaitingFiscalPrint() || this.printing())) return;
     if (this.dispatchTicketPrint.hasHeldSale(orderId)) {
+      if (this.manualInvoicePending(orderId)) {
+        this.dispatchTicketPrint.deferUntilInvoice(orderId);
+        return;
+      }
       void this.dispatchTicketPrint.releaseSale(orderId, { afterReceipt: true });
       return;
     }
@@ -2084,6 +2088,30 @@ private authFacade = inject(AuthFacade);
       order: this.isPickupSale() ? { ...order, delivery_type: 'pickup' } : order,
       counterEnabled: this.printDispatchTicketOnCounter(),
     });
+  }
+
+  /** El cajero pidió la factura de esta venta y todavía no ha salido. */
+  private manualInvoicePending(orderId: string | null): boolean {
+    return (
+      orderId !== null &&
+      orderId === this.orderId &&
+      (this.creatingInvoice() ||
+        this.manualInvoicePrintFor === orderId ||
+        this.queuedManualInvoicePrintFor === orderId)
+    );
+  }
+
+  /** La factura que se esperaba ya no va a imprimir nada: sale el tiquete. */
+  private releaseAfterInvoice(): void {
+    const orderId = this.orderId;
+    if (
+      !this.dispatchTicketPrint.awaitsInvoice(orderId) ||
+      this.manualInvoicePending(orderId) ||
+      this.printing()
+    ) {
+      return;
+    }
+    void this.dispatchTicketPrint.releaseSale(orderId, { afterReceipt: true });
   }
 
   /**
@@ -2211,6 +2239,11 @@ private authFacade = inject(AuthFacade);
    * del indicador), así ningún clic se pierde en silencio.
    */
   private resolveInvoiceClick(): void {
+    this.decideInvoiceClick();
+    this.releaseAfterInvoice();
+  }
+
+  private decideInvoiceClick(): void {
     if (!this.creatingInvoice()) return;
 
     // 1. Config DIAN cargando: se espera su resultado (con tope propio).
@@ -2324,6 +2357,7 @@ private authFacade = inject(AuthFacade);
       const waitingConfig = this.invoiceAwaitingConfig();
       this.awaitingManualEmit = false;
       this.finishInvoiceAction();
+      this.releaseAfterInvoice();
       this.toastService.warning(
         waitingConfig
           ? 'No se pudo verificar la configuración de facturación electrónica. Intenta de nuevo.'
@@ -2390,6 +2424,11 @@ private authFacade = inject(AuthFacade);
    *    segundos.
    */
   onFiscalStatus(status: PosFiscalStatus): void {
+    this.applyFiscalStatus(status);
+    this.releaseAfterInvoice();
+  }
+
+  private applyFiscalStatus(status: PosFiscalStatus): void {
     this.fiscalStatus.set(status);
     // El cajero pidió la FE con «Factura» y todavía no salió (H1/H3).
     const manualPrintPending =

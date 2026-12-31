@@ -36,15 +36,20 @@ export function enabledDispatchMethods(
 }
 
 /**
- * Con qué método arranca «Despachar» sin preguntar: el único activo o el
- * predeterminado de la tienda, si sigue activo. `null`: preguntar.
+ * Con qué método arranca «Despachar» sin preguntar: el único activo en la
+ * tienda o su predeterminado, si la persona puede usarlo (`available`).
+ * `null`: preguntar. Tener permiso para uno solo no basta.
  */
 export function presetDispatchMethod(
-  enabled: DispatchMethod[],
-  dispatch: { default_method?: DispatchMethod | 'ask' | null } | null | undefined,
+  available: DispatchMethod[],
+  dispatch:
+    | (DispatchMethodFlags & { default_method?: DispatchMethod | 'ask' | null })
+    | null
+    | undefined,
 ): DispatchMethod | null {
-  if (enabled.length === 1) return enabled[0];
-  return enabled.find((method) => method === dispatch?.default_method) ?? null;
+  const store = enabledDispatchMethods(dispatch);
+  const preset = store.length === 1 ? store[0] : dispatch?.default_method;
+  return available.find((method) => method === preset) ?? null;
 }
 
 /**

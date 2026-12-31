@@ -40,8 +40,15 @@ describe('order-dispatch.util (QUI-1460)', () => {
     expect(presetDispatchMethod(all, { default_method: 'ask' })).toBeNull();
     expect(presetDispatchMethod(all, { default_method: 'direct' })).toBe('direct');
     expect(presetDispatchMethod(['with-note', 'to-dispatch'], { default_method: 'direct' })).toBeNull();
-    expect(presetDispatchMethod(['with-note'], { default_method: 'direct' })).toBe('with-note');
     expect(presetDispatchMethod([], { default_method: 'direct' })).toBeNull();
+  });
+
+  it('salta la pregunta con un solo método en la tienda, no por tener permiso para uno', () => {
+    const onlyNote = { enable_dispatch_direct_delivery: false, enable_dispatch_to_pool: false };
+    expect(presetDispatchMethod(['with-note'], onlyNote)).toBe('with-note');
+    expect(presetDispatchMethod([], onlyNote)).toBeNull();
+    const two = { enable_dispatch_direct_delivery: false, default_method: 'ask' as const };
+    expect(presetDispatchMethod(['to-dispatch'], two)).toBeNull();
   });
 
   it('en la fila manda `can_send`, y el estado en vivo la apaga', () => {

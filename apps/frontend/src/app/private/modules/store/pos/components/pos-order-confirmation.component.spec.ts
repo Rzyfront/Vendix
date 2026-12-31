@@ -222,6 +222,8 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       hasHeldSale: jasmine.createSpy('hasHeldSale').and.returnValue(false),
       releaseSale: jasmine.createSpy('releaseSale').and.resolveTo(undefined),
       printAfterManualReceipt: jasmine.createSpy('printAfterManualReceipt').and.resolveTo(undefined),
+      deferUntilInvoice: jasmine.createSpy('deferUntilInvoice'),
+      awaitsInvoice: jasmine.createSpy('awaitsInvoice').and.returnValue(false),
       printsOnDispatch: jasmine.createSpy('printsOnDispatch').and.returnValue(false),
       printOnDispatch: jasmine.createSpy('printOnDispatch').and.resolveTo(undefined),
       printConfirmed: jasmine.createSpy('printConfirmed').and.resolveTo(undefined),
@@ -1543,6 +1545,8 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
         hasHeldSale: service.hasHeldSale.bind(service),
         releaseSale: service.releaseSale.bind(service),
         printAfterManualReceipt: service.printAfterManualReceipt.bind(service),
+        deferUntilInvoice: service.deferUntilInvoice.bind(service),
+        awaitsInvoice: service.awaitsInvoice.bind(service),
       });
       mockTicketService.shouldAutoPrint.and.resolveTo(true);
       mockTicketService.printTicket.and.callFake(() => {
@@ -1628,6 +1632,38 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
           await flush();
           expect(sent).toEqual(expected);
           jasmine.clock().tick(120_000);
+          await flush();
+          expect(sent).toEqual(expected);
+        } finally {
+          jasmine.clock().uninstall();
+        }
+      });
+    }
+
+    const invoiceCases: Array<[string, PosFiscalStatus['state'] | null, string[]]> = [
+      ['aceptada', 'issued', ['ticket', 'ticket', 'tiquete']],
+      ['rechazada', 'failed', ['ticket', 'tiquete']],
+      ['sin respuesta, al tope de 60 s', null, ['ticket', 'tiquete']],
+    ];
+    for (const [label, state, expected] of invoiceCases) {
+      it(`«Factura» a mano con la DIAN demorada (${label}): el tiquete la espera`, async () => {
+        const flush = async () => {
+          for (let i = 0; i < 40; i++) await Promise.resolve();
+        };
+        Object.assign(component, {
+          dianConfigsLoading: signal(false),
+          fiscalIndicator: () => ({ working: () => false, emitNow: () => true, refresh: () => true }),
+        });
+        jasmine.clock().install();
+        try {
+          sell('on_sale');
+          await flush();
+          component.createInvoice();
+          jasmine.clock().tick(10_000);
+          await flush();
+          expect(sent).toEqual(['ticket']);
+          if (state) component.onFiscalStatus(fiscal(state));
+          else jasmine.clock().tick(50_000);
           await flush();
           expect(sent).toEqual(expected);
         } finally {
