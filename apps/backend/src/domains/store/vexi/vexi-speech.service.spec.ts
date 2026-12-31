@@ -14,7 +14,11 @@ import {
 } from './vexi-speech.service';
 import { VexiSpeechCache } from './vexi-speech.cache';
 import { isSynthesisLoss, type VexiAudioFrame } from './vexi-speech.pipeline';
-import { SEGMENT_TARGETS, VOICE_FILLERS } from './vexi-speech.constants';
+import {
+  MAX_SEGMENT_LENGTH,
+  SEGMENT_TARGETS,
+  VOICE_FILLERS,
+} from './vexi-speech.constants';
 
 describe('firstSentenceEnd', () => {
   it('requires whitespace or end-of-string after the terminator', () => {
@@ -202,6 +206,15 @@ describe('VexiSpeechSegmenter', () => {
     '15 de enero de 2027',
     'Ferretería y Pinturas',
     'Pérez y Asociados',
+    '12 millones de pesos',
+    'un millón de pesos',
+    'medio millón de pesos',
+    '3 y media',
+    'Cl. 45 # 12-30',
+    'Nro. 4589',
+    'Of. 301',
+    'Pérez y Cía. Ltda.',
+    'EE. UU.',
   ])('never splits «%s», wherever the budget ends', (unit) => {
     for (let pad = 0; pad < 60; pad++) {
       const words = 'la nota dice eso mismo '.repeat(4).slice(0, pad).trim();
@@ -216,6 +229,26 @@ describe('VexiSpeechSegmenter', () => {
         expect(segments.some((segment) => segment.includes(unit))).toBe(true);
       }
     }
+  });
+
+  it('a long text without a single pause is cut in linear time, at its spaces', () => {
+    const text = 'CAMISETA POLO NEGRA TALLA M '.repeat(430).slice(0, 12_000).trim();
+    const segmenter = new VexiSpeechSegmenter();
+    // Looking again at everything pending with each letter took about 20 s.
+    // Counted instead of timed: the clock of a loaded machine proves nothing.
+    const looks = jest.spyOn(segmenter as never, 'canPauseAt');
+    const segments = [...segmenter.push(text), ...segmenter.flush()];
+
+    expect(looks.mock.calls.length).toBeLessThan(text.length * 60);
+    expect(segments.join(' ')).toBe(text);
+    for (const segment of segments)
+      expect(segment.length).toBeLessThanOrEqual(MAX_SEGMENT_LENGTH);
+  });
+
+  it('a text without spaces is still bounded', () => {
+    const segmenter = new VexiSpeechSegmenter();
+    const segments = [...segmenter.push('A'.repeat(1_500)), ...segmenter.flush()];
+    expect(segments.map((s) => s.length)).toEqual([600, 600, 300]);
   });
 
   it('consumes punctuation-only text instead of speaking it', () => {

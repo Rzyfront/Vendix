@@ -39,6 +39,12 @@ export const SENTENCE_TOLERANCE = 1.4;
 export const MIN_CUT_FRACTION = 0.5;
 
 /**
+ * Longest segment ever handed to the synthesizer. Text without a single pause
+ * (a list in capitals reads as one endless name) is cut here, at a space.
+ */
+export const MAX_SEGMENT_LENGTH = 600;
+
+/**
  * Default number of segments of one turn synthesizing at the same time.
  *
  * Three (QUI-1541): while one plays the next ones are already on their way, so

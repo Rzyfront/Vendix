@@ -1,4 +1,5 @@
 import {
+  MAX_SEGMENT_LENGTH,
   MIN_CUT_FRACTION,
   SEGMENT_TARGETS,
   SENTENCE_TOLERANCE,
@@ -52,6 +53,15 @@ const ABBREVIATIONS = new Set([
   'tel',
   'apto',
   'art',
+  'cl',
+  'cll',
+  'dg',
+  'nro',
+  'of',
+  'cía',
+  'cia',
+  'ltda',
+  'ee',
 ]);
 
 /** Words a speaker pauses before: the best place for a cut without a comma. */
@@ -82,6 +92,13 @@ const FIGURE_GOES_ON = new RegExp(`^y\\s+${FIGURE_REST}`, 'iu');
 const FIGURE_AND_BEFORE = new RegExp(`(?<!\\p{L})${NUMBER_WORD}\\s+y$`, 'iu');
 const FIGURE_REST_AFTER = new RegExp(`^${FIGURE_REST}`, 'iu');
 
+/** "12 millones de | pesos", "un millón de | pesos". */
+const MILLIONS_OF_BEFORE = /(?<!\p{L})mill(?:[oó]n|ones)\s+de$/iu;
+/** "3 | y media", "3 y | media". */
+const HALF_AFTER = /^y\s+(?:medi[oa]|cuarto)(?!\p{L})/iu;
+const DIGIT_AND_BEFORE = /\p{N}\s+y$/iu;
+const HALF_REST_AFTER = /^(?:medi[oa]|cuarto)(?!\p{L})/iu;
+
 const MONTH =
   '(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre)';
 /** "15 de | enero", "enero | de 2027", "enero de | 2027". */
@@ -93,6 +110,9 @@ const MONTH_AFTER = new RegExp(`^${MONTH}(?!\\p{L})`, 'iu');
 const CAPITAL_BEFORE = /(?<![\p{L}\p{N}])\p{Lu}[\p{L}\p{N}'’&-]*$/u;
 const NAME_AND_BEFORE = /(?<![\p{L}\p{N}])\p{Lu}[\p{L}\p{N}'’&-]*\s+[ye&]$/u;
 
+/** How far past a space the words that follow it are looked at. */
+const NEXT_WORDS = 40;
+
 /**
  * Would a pause at this space fall inside a figure ("$ 1.500", "2 millones"),
  * a name ("Ana María", "María de la Cruz") or an abbreviation ("Cra. 45")?
@@ -100,6 +120,9 @@ const NAME_AND_BEFORE = /(?<![\p{L}\p{N}])\p{Lu}[\p{L}\p{N}'’&-]*\s+[ye&]$/u;
 function splitsUnit(before: string, after: string): boolean {
   if (FIGURE_BEFORE.test(before) && !CONNECTOR.test(after)) return true;
   if (FIGURE_AFTER.test(after)) return true;
+  if (/\p{N}$/u.test(before) && HALF_AFTER.test(after)) return true;
+  if (DIGIT_AND_BEFORE.test(before) && HALF_REST_AFTER.test(after)) return true;
+  if (MILLIONS_OF_BEFORE.test(before)) return true;
   if (TENS_BEFORE.test(before) && /^y\s/i.test(after)) return true;
   if (FIGURE_AND_BEFORE.test(before) && FIGURE_REST_AFTER.test(after)) return true;
   if (NUMBER_WORD_BEFORE.test(before))
@@ -198,6 +221,13 @@ export function hasWordCharacter(text: string): boolean {
 export class VexiSpeechSegmenter {
   private buffer = '';
   private emitted = 0;
+  /**
+   * What was already searched in vain in `buffer`. Text only gets appended, so
+   * those answers are final: looking again with every letter makes a long text
+   * without pauses cost its length squared, and it blocks the whole process.
+   */
+  private windowSpent = false;
+  private searchedTo = 0;
 
   /**
    * Feeds newly streamed text and returns whatever became speakable.
@@ -244,6 +274,8 @@ export class VexiSpeechSegmenter {
 
       const raw = this.buffer.slice(0, cut).trim();
       this.buffer = this.buffer.slice(cut);
+      this.windowSpent = false;
+      this.searchedTo = 0;
 
       // Punctuation or stray glyphs on their own are consumed, never spoken:
       // a synthesizer handed "—" either errors or emits a noise.
@@ -264,6 +296,7 @@ export class VexiSpeechSegmenter {
   private findCut(force: boolean): number | null {
     const target = this.currentTarget();
     const buffer = this.buffer;
+    if (this.windowSpent) return this.cutPastWindow(target, force);
 
     // Best case: a sentence closed and it is not absurdly long. Taking it whole
     // beats honouring the budget — the budget exists to bound latency, and a
@@ -295,14 +328,38 @@ export class VexiSpeechSegmenter {
     if (!force && this.awaitsWords(floor, target)) return null;
     const space = this.pauseWithin(floor, target, force);
     if (space !== null) return space;
+    this.windowSpent =
+      buffer.length >
+      Math.max(target * SENTENCE_TOLERANCE, target + NEXT_WORDS);
 
+    return this.cutPastWindow(target, force);
+  }
+
+  private cutPastWindow(target: number, force: boolean): number | null {
+    const buffer = this.buffer;
     // Nothing to cut on yet. A longer segment is better than a word, a figure
     // or a name in two halves: take the first pause past the budget, or wait.
-    for (let at = target; at < buffer.length; at++) {
+    const end = Math.min(buffer.length, MAX_SEGMENT_LENGTH + 1);
+    for (let at = Math.max(target, this.searchedTo); at < end; at++) {
       if (/[,;:]/.test(buffer[at - 1]) && /\s/.test(buffer[at])) return at;
       if (this.canPauseAt(at, force)) return at;
+      // Its next words are all here: this place will never be a pause.
+      if (at + NEXT_WORDS <= buffer.length) this.searchedTo = at + 1;
     }
+    if (buffer.length > MAX_SEGMENT_LENGTH) return this.cutAtLimit();
     return force ? buffer.length : null;
+  }
+
+  /** No pause in the longest segment allowed: its last space, off a figure. */
+  private cutAtLimit(): number {
+    let last: number | null = null;
+    for (let at = MAX_SEGMENT_LENGTH; at > MAX_SEGMENT_LENGTH / 2; at--) {
+      if (!/\s/.test(this.buffer[at])) continue;
+      if (!/[\p{N}$€]\s[\p{N}$€]|[$€]\s/u.test(this.buffer.slice(at - 1, at + 2)))
+        return at;
+      last ??= at;
+    }
+    return last ?? MAX_SEGMENT_LENGTH;
   }
 
   /** Is the window still missing the words that decide its last pauses? */
@@ -315,8 +372,8 @@ export class VexiSpeechSegmenter {
 
   /** The next two words decide whether a figure or a name goes on. */
   private knowsNextWords(at: number): boolean {
-    const after = this.buffer.slice(at + 1, at + 40);
-    return /^\S+\s+\S+\s/.test(after) || after.length >= 39;
+    const after = this.buffer.slice(at + 1, at + NEXT_WORDS);
+    return /^\S+\s+\S+\s/.test(after) || after.length >= NEXT_WORDS - 1;
   }
 
   /** Last space of the window worth pausing at: a line end or a connector first. */
@@ -330,7 +387,7 @@ export class VexiSpeechSegmenter {
       if (!this.canPauseAt(at, force)) continue;
       if (
         this.buffer[at] === '\n' ||
-        CONNECTOR.test(this.buffer.slice(at + 1, at + 40))
+        CONNECTOR.test(this.buffer.slice(at + 1, at + NEXT_WORDS))
       )
         return at;
       last ??= at;
@@ -343,7 +400,7 @@ export class VexiSpeechSegmenter {
     if (!/\s/.test(this.buffer[at] ?? '')) return false;
     // "10 | por ciento", "Ana | de la Cruz": while they arrive, no cut here.
     if (!force && !this.knowsNextWords(at)) return false;
-    const after = this.buffer.slice(at + 1, at + 40);
+    const after = this.buffer.slice(at + 1, at + NEXT_WORDS);
     return !splitsUnit(this.buffer.slice(Math.max(0, at - 60), at), after);
   }
 }
