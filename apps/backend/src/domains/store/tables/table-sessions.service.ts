@@ -200,7 +200,7 @@ export type TablePaymentConfirmation =
       payment_confirmation_applied?: false;
     }
   /** QUI-1488 — transferencia que sigue sin cobrarse hasta verificarla en Pagos. */
-  | { state: 'pending'; payment_id: number; awaiting_transfer: true };
+  | { state: 'pending'; payment_id: number; order_id: number; awaiting_transfer: true };
 
 /** QUI-1488 — Pagos comprobó en el banco un pago por QR que esperaba. */
 export interface BankVerifiedConfirmation {
