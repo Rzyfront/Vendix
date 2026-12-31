@@ -22,6 +22,7 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 // Mounted at controller scope so the library/CRUD endpoints that do NOT
 // read `x-store-id` keep their original behaviour.
 import { StoreTenantGuard } from '@common/guards/store-tenant.guard';
+import { VENDIX_PRINT_PERMISSIONS } from '../../vendix-print/vendix-print.constants';
 import { PrintFormatsService } from '../services/print-formats.service';
 import { PrintGatewayService } from '../services/print-gateway.service';
 // [print-editor-dsk P3.1] — Servicio que alimenta el picker de
@@ -86,7 +87,7 @@ export class PrintFormatsController {
   }
 
   @Get(':formatType')
-  @Permissions('store:settings:read', 'invoicing:read', 'store:pos:access', 'store:orders:read', 'store:settings:update', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE)
+  @Permissions('store:settings:read', 'invoicing:read', 'store:pos:access', 'store:orders:read', 'store:settings:update', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE, VENDIX_PRINT_PERMISSIONS.PRINT, VENDIX_PRINT_PERMISSIONS.READ)
   // Quien imprime también debe poder leer la política automática vigente.
   @ApiOperation({ summary: 'Get print format configuration and template detail' })
   async getFormatDetail(@Param('formatType', ParsePrintFormatTypePipe) formatType: print_format_type_enum) {
