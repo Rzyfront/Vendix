@@ -621,6 +621,23 @@ describe('Índice de una fila archivada (u6-02)', () => {
     [['Laura Gómez', '$ 1.250.000'], []],
     // Nothing but words, and one of them is again in the rows.
     [['Laura Gómez', 'Norte'], [['Ana Ruiz', 'Sur'], ['Luis Paz', 'Norte']]],
+    // A known word is also what a row has in its column of kinds.
+    ...['Factura', 'CC', 'NIT', 'Nota crédito', 'Cuenta por cobrar', 'Factura de venta', 'Abono saldo', 'Pago total', 'Recibo de caja', 'Cliente ocasional'].flatMap(
+      (kind): [string[], string[][]][] => [
+        [['FV-1', 'Laura Gómez', kind, '100'], []],
+        [['FV-1', 'Laura Gómez', kind, '100'], [['FV-2', 'Ana Ruiz', kind, '200']]],
+        [['Laura Gómez', kind], [['Ana Ruiz', kind]]],
+        [['31/01/2024', 'Laura Gómez', kind], [['31/01/2024', 'Ana Ruiz', 'Otro']]],
+      ],
+    ),
+    [['2024-01-02', 'FV-1', 'Laura Gómez', 'Producto', '100'], []],
+    [['Laura Gómez', 'CC', 'Cali', 'Contado'], [['Ana Ruiz', 'CC', 'Cali', 'Crédito']]],
+    [['31/01/2024', 'Laura Gómez', 'Recibo de caja', '100'], []],
+    [['31/01/2024', 'Laura Gómez', 'Recibo de caja'], []],
+    [['Factura', 'FV-1', 'Laura Gómez', '100'], [['Factura', 'FV-2', 'Ana Ruiz', '200']]],
+    [['2024-01-31', 'Laura Gómez', 'Saldo inicial', '100'], []],
+    [['Laura Gómez', 'Cliente frecuente', '100'], []],
+    [['2024-01', 'Laura Gómez', 'Recibo'], [['2024-02', 'Ana Ruiz', 'Factura']]],
   ])('la primera fila %j son datos: ningún pedazo queda en las columnas (u6-12)', (first, below) => {
     expect(maskArchiveColumns(first, below)).toEqual(first.map((_, at) => `Columna ${at + 1}`));
   });
@@ -632,9 +649,12 @@ describe('Índice de una fila archivada (u6-02)', () => {
       ['Zona', '2023', '2024'],
       ['Rubro', 'Detalle interno', 'Columna 3'],
       ['Factura', 'Nota rara', '31/01/2024'],
+      // Every one is known, also when the report writes its header again.
+      ['Factura', 'Cliente', 'Forma de pago', '30', '60', '90'],
     ]) {
       expect(maskArchiveColumns(headers, [['a', 'b', 'c']])).toEqual(headers);
     }
+    expect(maskArchiveColumns(['Factura', 'Cliente', 'Total'], [['FV-1', 'Ana', '100'], ['Factura', 'Cliente', 'Total']])).toEqual(['Factura', 'Cliente', 'Total']);
   });
 
   it('tapar un encabezado no hace perder los permisos de nómina (u6-12)', () => {
@@ -645,12 +665,17 @@ describe('Índice de una fila archivada (u6-02)', () => {
       ['Salario', '900123456'],
       ['52123456', 'Devengado', 'Deducciones', 'Neto a pagar'],
       ['Empleado', '52123456', 'Anticipo de nómina'],
+      // Data, with what they were paid for: only the words that ask for it stay.
+      ['FV-1', 'Laura Gómez', 'Anticipo de nómina', '100'],
+      ['FV-1', 'Salario Laura Gómez', '100'],
+      ['31/01/2024', 'Laura Gómez', 'Préstamo empleado', '100'],
     ]) {
       expect(asks(headers).length).toBeGreaterThan(0);
       const masked = maskArchiveColumns(headers);
       expect([headers, asks(masked.map(String))]).toEqual([headers, asks(headers)]);
-      expect(masked.join()).not.toMatch(/\d{5}/);
+      expect(masked.join()).not.toMatch(/\d{5}|laura|g[oó]mez/i);
     }
+    expect(maskArchiveColumns(['FV-1', 'Laura Gómez', 'Pago nómina', '100']).join()).not.toMatch(/laura|g[oó]mez/i);
   });
 
   it.each<[string[], string[], string | null]>([
@@ -672,11 +697,13 @@ describe('Índice de una fila archivada (u6-02)', () => {
     [['Empresa', 'Factura'], ['Laura Gómez', 'FV-120 Laura Gómez'], null],
     [['Sucursal', 'Cliente', 'Factura'], ['Laura Gómez', 'Laura Gómez', 'FV-120 Laura Gómez'], null],
     [['Responsable sucursal', 'Factura'], ['Laura Gómez', 'FV-120 Laura Gómez'], null],
-    ...['Laura 52123456', 'ANA-52123456', '52123456-ANA', 'Laura 52.123.456', 'Laura 1012345678', 'FV-120 Laura Gómez', 'Laura-Gómez-12', 'Laura Mesa 12'].map(
+    ...['Laura 52123456', 'ANA-52123456', '52123456-ANA', 'Laura 52.123.456', 'Laura 1012345678', 'FV-120 Laura Gómez', 'Laura-Gómez-12', 'Laura Mesa 12',
+      'Cuenta por pagar Laura 12', 'Cuentas por cobrar Carolina 12', 'Cuenta por cobrar a Laura 12', 'Mercancia Laura 12', 'Remesa Carolina 12', 'Traslado entre bodegas Ana 12', 'Laura Terraza 5', 'Mesa Laura Terraza 5',
+      'Ana 5212345', 'Luz 5212345', 'Laura 521234', 'ANA-1234567', '5212345 Ana'].map(
       (value): [string[], string[], null] => [['Factura', 'Total'], [value, '100'], null],
     ),
     [['Factura', 'Total'], ['SETP990000001', '100'], 'SETP990000001'],
-    [['Factura', 'Total'], ['PAGO 100234', '100'], 'PAGO 100234'],
+    ...['PAGO 100234', 'Cuenta por pagar 12', 'CCF-1234567', 'PEPA-123456', 'TIQ-0001234'].map((value): [string[], string[], string] => [['Factura', 'Total'], [value, '100'], value]),
   ])('%j = %j deja el número %j (u6-12)', (columns, cells, number) => {
     const indexer = new ImportArchiveIndexer(columns, [cells], false, { secret: 's', store_id: 4 });
     expect(indexer.read(cells).document_number).toBe(number);
