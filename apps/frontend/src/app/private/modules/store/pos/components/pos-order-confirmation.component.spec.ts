@@ -1183,7 +1183,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     await open(1002);
     expect(component.awaitingFiscalPrint()).toBe(true);
     fixture.destroy();
-    expect(mockSaleTicket.afterCharge.calls.allArgs().map(([id]: [string]) => id)).toEqual(['1001', '1002']);
+    expect(mockSaleTicket.afterCharge.calls.allArgs().map((args) => args[0])).toEqual(['1001', '1002']);
   });
 
   it('cerrar con el ticket ya impreso no lo pide otra vez', async () => {
