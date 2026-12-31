@@ -185,7 +185,9 @@ describe('InventoryAdjustmentsImportTarget · un producto que se lleva en gramos
     const { parsed, issues, data } = read(quantity, movement);
     expect(parsed.quantity).toBe(loaded);
     expect(issues).toEqual([expect.objectContaining({ field: 'quantity', severity: 'warning', message })]);
-    expect(data.__stocked).toEqual({ unit: 'g', from: { quantity, unit_cost: undefined } });
+    // As the file says it too: what the report that compares with the previous system adds up (u6-13).
+    const said = Number(quantity.replace(' kg', '').replace(',', '.'));
+    expect(data.__stocked).toEqual({ unit: 'g', from: { quantity, unit_cost: undefined }, file: { quantity: said, value: null } });
   });
 
   it.each([['7,5', 'stock_unit_required'], ['10 caja', 'stock_unit_not_converted'], ['0,0005 kg', 'measure_not_exact']])('«%s» queda en error con su motivo', (quantity, code) => {

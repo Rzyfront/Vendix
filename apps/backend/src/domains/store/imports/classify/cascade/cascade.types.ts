@@ -23,7 +23,7 @@ import type {
   MovementKind,
 } from '../../contracts/imports-contract';
 import type { ClassifierPayload } from '../../contracts/import-target-handler.types';
-import type { NormalizedTable } from '../../normalize/normalize.types';
+import type { NormalizedSourceTotals, NormalizedTable } from '../../normalize/normalize.types';
 import type { ImportRowLedger } from '../../normalize/row-ledger';
 
 /** One table of the run, as the analysis lane hands it to the cascade. */
@@ -77,6 +77,8 @@ export interface CascadeTableInput {
   others_beyond_sample?: true;
   /** Rows it brought and which ones are not records (§18.1), stored as it comes. */
   row_ledger?: ImportRowLedger;
+  /** Figures of its «Total» row, stored as they come (u6-13). */
+  source_totals?: NormalizedSourceTotals;
   /**
    * Registered without classifying it (u6-21a): no level, card nor staging.
    * `hidden_sheet` · a hidden sheet with data; `totals` · every row it brought
@@ -276,6 +278,7 @@ export interface CascadeTableResult {
   deferred?: ImportDeferredKindEntry;
   unsupported_kind?: ImportUnsupportedKind;
   row_ledger?: ImportRowLedger;
+  source_totals?: NormalizedSourceTotals;
   /** Set aside with headers of employees or payroll: downloading the original asks for that permission (§18.2). */
   is_payroll?: boolean;
   /** Why a `skipped` table does not load. */

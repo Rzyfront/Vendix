@@ -61,6 +61,9 @@ import {
   MEASURE_CODES,
   STOCKED_KEY,
   costInStock,
+  exactCost,
+  fileStock,
+  type FileStock,
   costUnitIn,
   measureNumber,
   needsColumn,
@@ -450,6 +453,7 @@ interface StockedCells {
   unit: string;
   /** The cells as the file wrote them, to read them again. */
   from: { quantity: unknown; unit_cost: unknown };
+  file?: FileStock;
 }
 
 const stockedCells = (data: Record<string, unknown>): StockedCells | null => (data[STOCKED_KEY] as StockedCells | undefined) ?? null;
@@ -1652,7 +1656,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     }
     const { parsed, issues } = parse(data, movement);
     const failed = notices.some((i) => i.severity === 'error');
-    const marked = { ...data, [STOCKED_KEY]: { unit: unit.code, from: { quantity, unit_cost } } satisfies StockedCells };
+    const exact = typeof cost === 'number' ? exactCost(cost, costUnitIn(stated, unit, units), unit) : null;
+    const file = fileStock(reading.said, reading.quantity, exact);
+    const marked = { ...data, [STOCKED_KEY]: { unit: unit.code, from: { quantity, unit_cost }, file } satisfies StockedCells };
     return { ...(failed ? {} : { parsed }), issues: [...notices, ...issues], ...(parsed && !failed ? { data: marked } : {}) };
   }
 

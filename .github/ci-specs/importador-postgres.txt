@@ -60,6 +60,7 @@ src/domains/store/imports/ingest/import-source-remove.service.spec.ts
 src/domains/store/imports/match/import-existing-choice.postgres.spec.ts
 src/domains/store/imports/match/import-existing.postgres.spec.ts
 src/domains/store/imports/outcomes/import-row-outcomes.postgres.spec.ts
+src/domains/store/imports/reports/migration-reconciliation/reconciliation.postgres.spec.ts
 src/domains/store/imports/revert/import-revert.postgres.spec.ts
 src/domains/store/imports/revert/posterior-activity.probe.spec.ts
 src/domains/store/imports/runs/import-run-control.service.spec.ts

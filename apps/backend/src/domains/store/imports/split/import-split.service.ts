@@ -1170,6 +1170,7 @@ export class ImportSplitService implements ImportSplitStage {
               classifier_payload: jsonInput(t.classifier_payload),
               atomicity: t.atomicity as string | null,
               apply_order: t.apply_order as number | null,
+              source_totals: jsonInput(t.source_totals),
               row_count: 0,
             },
             select: { id: true },

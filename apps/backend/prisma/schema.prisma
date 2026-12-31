@@ -744,6 +744,7 @@ model order_events {
 
 model organizations {
   import_runs          import_runs[]
+  import_migrations import_migrations[]
   cost_centers         cost_centers[]
   platform_crm_links   platform_crm_links[]
   workflow_definitions workflow_definitions[]
@@ -1175,6 +1176,7 @@ model stores {
   attendance_marks           attendance_marks[]
   attendance_consents        attendance_consents[]
   import_runs                import_runs[]
+  import_migrations import_migrations[]
   import_mapping_cache       import_mapping_cache[]
   cost_centers               cost_centers[]
   accounting_entry_lines     accounting_entry_lines[]              @relation("accounting_entry_lines_store")
@@ -3094,6 +3096,12 @@ model import_runs {
   // pending cuando cambia el resultado de sus filas: continuar, cerrar, deshacer.
   // Índice parcial de los que faltan (id) en la migración.
   archive_status            String?              @db.VarChar(10)
+  // Cuadre contra el sistema anterior (§18.2, u6-13): por hoja y línea, lo que
+  // traía el archivo y lo que quedó en Vendix al cargar. Solo ids y cifras. No
+  // se recalcula ni se purga.
+  reconciliation            Json?
+  // Importaciones de la misma migración (u6-13). NULL = sola.
+  migration_id              Int?
   created_at                DateTime             @default(now()) @db.Timestamptz(6)
   updated_at                DateTime             @default(now()) @updatedAt @db.Timestamptz(6)
   store                     stores               @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -3101,6 +3109,7 @@ model import_runs {
   user                      users                @relation(fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   parent_run                import_runs?         @relation("import_runs_retry", fields: [parent_run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
   retry_runs                import_runs[]        @relation("import_runs_retry")
+  migration                 import_migrations?   @relation(fields: [migration_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
   sources                   import_sources[]
   tables                    import_tables[]
   decisions                 import_decisions[]
@@ -3117,7 +3126,30 @@ model import_runs {
   @@index([store_id, created_at])
   @@index([store_id, status])
   @@index([expires_at])
+  @@index([store_id, migration_id])
   @@map("import_runs")
+}
+
+/// Migración desde otro sistema (§18.2, u6-13): agrupa sus importaciones y
+/// guarda los totales del sistema anterior que escribió la persona.
+model import_migrations {
+  id              Int           @id @default(autoincrement())
+  store_id        Int
+  organization_id Int
+  // { línea: [{ amount, by, at, runs }] }: cada total con las importaciones para
+  // las que se escribió. Solo cifras.
+  source_totals   Json          @default("{}")
+  created_by      Int?
+  created_at      DateTime      @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime      @default(now()) @updatedAt @db.Timestamptz(6)
+  store           stores        @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  organization    organizations @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  runs            import_runs[]
+
+  // Destino de la FK compuesta de import_runs.
+  @@unique([id, store_id])
+  @@index([store_id])
+  @@map("import_migrations")
 }
 
 model import_sources {
@@ -3234,6 +3266,10 @@ model import_tables {
   // { received, first_row, last_row, discarded: [{ from, to, reason }] }, sin
   // valores (§18.1, u6-21a). No se purga.
   row_ledger         Json?
+  // Cifras de la fila «Total» del archivo: { row_number, values: { columna:
+  // cifra }, texts: { columna: cifra como la escribió el archivo } }. Solo
+  // números, nunca un documento (§18.2, u6-13). No se purga.
+  source_totals      Json?
   apply_order        Int?
   apply_cursor       Json?
   // Página que un escritor confirma fuera de la transacción del runner: se
@@ -3393,6 +3429,13 @@ model import_row_outcomes {
   matched_by      String?        @db.VarChar(16)
   entity          String?        @db.VarChar(40)
   entity_id       Int?
+  // Lo que valía una fila que no cargó, por línea del cuadre: { línea: cifra }.
+  // Solo números (u6-13).
+  figures         Json?
+  // Qué registro es, para reconocerlo en otro archivo de la misma migración:
+  // huellas de sus llaves (HMAC por tienda, con secreto del servidor), cifras e
+  // ids. Las huellas se vacían al borrar a una persona (u6-13, u6-14).
+  record          Json?
   created_at      DateTime       @default(now()) @db.Timestamptz(6)
   updated_at      DateTime       @default(now()) @updatedAt @db.Timestamptz(6)
   run             import_runs    @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)

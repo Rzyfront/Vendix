@@ -45,6 +45,7 @@ const IMPORT_MODELS = [
   'import_archives',
   'import_archive_entries',
   'import_archive_attachments',
+  'import_migrations',
 ] as const;
 
 async function buildService(): Promise<StorePrismaService> {

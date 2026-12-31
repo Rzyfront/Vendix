@@ -170,6 +170,7 @@ function emptyResult(input: CascadeTableInput): CascadeTableResult {
     classifier_payload: null,
     classifier_payload_sha256: null,
     ...(input.row_ledger ? { row_ledger: input.row_ledger } : {}),
+    ...(input.source_totals ? { source_totals: input.source_totals } : {}),
   };
 }
 

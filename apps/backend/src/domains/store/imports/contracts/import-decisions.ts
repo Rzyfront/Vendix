@@ -294,6 +294,12 @@ export interface ImportEnabledScope {
    *   do not run in CI (`IMPORTS_LARGE_MEASURE`, `IMPORTS_LARGE_CASES`).
    */
   large_files: boolean;
+  /**
+   * Report that compares an import with the previous system (§18.2, u6-13).
+   * Switched on with O6. What it compares is kept by every load, also while it
+   * is off: nobody could work it out later.
+   */
+  reconciliation: boolean;
 }
 
 /**
@@ -312,6 +318,7 @@ export const IMPORT_ENABLED_SCOPE: ImportEnabledScope = {
   free_text: false,
   undo: true,
   large_files: false,
+  reconciliation: false,
 };
 
 /**

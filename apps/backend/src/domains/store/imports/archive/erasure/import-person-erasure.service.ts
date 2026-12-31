@@ -227,6 +227,7 @@ export class ImportPersonErasureService {
     return this.lock.hold(store_id, async () => {
       let touched = !dto.after;
       try {
+        if (!dto.after) await this.repo.forgetDocument(store_id, person.document.written());
         return await this.walk(dto.after ?? 0, async (set, impact) => {
           const found = await this.find(set, person);
           touched ||= found.unfinished || found.attachments.length > 0;

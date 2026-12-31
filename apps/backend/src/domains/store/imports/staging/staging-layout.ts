@@ -304,7 +304,7 @@ function plainDigits(text: string): string {
  * with a comma → «1234.50». `null` when the text cannot be read that way
  * («1.5» or «1,234.50» with a comma): the separator says nothing about it.
  */
-function decimalText(text: string, decimal: ',' | '.'): string | null {
+export function decimalText(text: string, decimal: ',' | '.'): string | null {
   const value = decimal === ',' ? parseCommaDecimalNumber(text) : parseRenderedNumber(text);
   if (value === null) return null;
   const digits = text.replace(/[^\d.,]/g, '');
