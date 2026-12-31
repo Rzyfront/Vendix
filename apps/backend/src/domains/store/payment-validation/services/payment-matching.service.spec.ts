@@ -303,6 +303,18 @@ describe('PaymentMatchingService.candidatesForPayment', () => {
     expect(range.lte).toEqual(at(15));
   });
 
+  // QUI-1533: lo registró la tienda en el chat; el que terminó el cliente por WhatsApp sigue como en línea.
+  it.each([
+    ['que registró la tienda usa la ventana de caja', 5, [1]],
+    ['que armó el cliente usa la ventana en línea', null, [1, 2]],
+  ])('pedido de WhatsApp %s', async (_name, created_by_user_id, expected) => {
+    const { prisma, service } = build();
+    const order = { id: 910, state: 'pending_payment', channel: 'whatsapp', created_by_user_id, users: null };
+    arrange(prisma, [orderPaymentRow(10, { orders: order })], [noticeRow(1, { occurred_at: at(14) }), noticeRow(2, { occurred_at: at(16) })]);
+    const { candidates } = await service.candidatesForPayment('order_payment:10');
+    expect(candidates.map((c) => c.notice_id).sort()).toEqual(expected);
+  });
+
   it('anticipo: usa la referencia del comprobante y la fecha de envío', async () => {
     const { prisma, service } = build();
     // Trae comprobante: se mira si ya se leyó otro valor, aun con la IA apagada (QUI-1464).

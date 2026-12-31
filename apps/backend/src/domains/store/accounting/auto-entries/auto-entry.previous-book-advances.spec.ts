@@ -22,6 +22,7 @@ function build(overrides: Record<string, unknown> = {}) {
       groupBy: async () => [{ customer_id: 9, _sum: { amount: 100_000 } }],
     },
     bank_accounts: { findFirst: async () => null },
+    stores: { findUnique: async () => ({ timezone: 'America/Bogota' }) },
     ...overrides,
   };
   const service = new AutoEntryService(

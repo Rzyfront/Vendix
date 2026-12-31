@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { saleLane } from '../../orders/shared/sale-lane.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
@@ -38,7 +39,7 @@ import {
 import { isReportedAtTable, isReportedPayment } from '../../reported-payments/reported-payment.util';
 import { awaitingBankSince, isAwaitedTablePayment, isAwaitingBank } from '../awaited-transfer.util';
 import { rowsOfReceipt } from '../auto/payment-auto-rules';
-import { paymentSourceSql } from './payment-source.sql';
+import { paymentLaneSql, paymentSourceSql } from './payment-source.sql';
 import { onlyAccountOfBank, SourceAccounts } from './recipient-account.util';
 import { sourceAccounts, storeSources } from '../sources/notice-source.store';
 import { findAccountBank } from '../../accounting/bank-reconciliation/parsers/statement-bank.util';
@@ -148,6 +149,7 @@ const ORDER_PAYMENT_INCLUDE = {
       id: true,
       state: true,
       channel: true,
+      created_by_user_id: true,
       users: { select: { first_name: true, last_name: true } },
     },
   },
@@ -251,7 +253,7 @@ export class PaymentMatchingService {
     const storeId = RequestContextService.getStoreId();
     if (!storeId) return [];
     const rows = (await this.prisma.withoutScope().$queryRaw(
-      Prisma.sql`${paymentSourceSql(storeId)} SELECT u.* FROM u WHERE ${where}`,
+      Prisma.sql`${paymentSourceSql(storeId)} SELECT u.*, ${paymentLaneSql} AS lane FROM u WHERE ${where}`,
     )) as any[];
     return rows.map((row) => {
       const source = { source_type: row.source_type as PaymentSourceType, source_id: Number(row.source_id) };
@@ -260,7 +262,7 @@ export class PaymentMatchingService {
         ref: formatPaymentRef(source),
         amount: Number(row.amount),
         registered_at: new Date(row.registered_at),
-        channel: row.channel ?? null,
+        channel: row.lane ?? null,
         customer_name: row.customer_name ?? null,
         bank_account_id: row.bank_account_id != null ? Number(row.bank_account_id) : null,
         receipt_reference: ['ar_payment', 'wallet_topup'].includes(source.source_type) ? (row.reference ?? null) : null,
@@ -520,7 +522,7 @@ export class PaymentMatchingService {
       source_id: payment.id,
       amount: Number(payment.amount),
       registered_at: payment.created_at ?? new Date(0),
-      channel: order?.channel ?? null,
+      channel: order ? saleLane(order) : null,
       customer_name: fullName(order?.users),
       bank_account_id: payment.bank_account_id ?? null,
       receipt_reference: null,

@@ -647,6 +647,7 @@ export class ServiceSessionsService {
             state: true,
             service_session_id: true,
             channel: true,
+            created_by_user_id: true,
             delivery_type: true,
             ...BOOKING_ORDER_PAID_SELECT,
           },
@@ -1940,6 +1941,7 @@ export class ServiceSessionsService {
       state: string;
       service_session_id: number | null;
       channel: string | null;
+      created_by_user_id: number | null;
       delivery_type: string | null;
       payments: ReadonlyArray<{ state: string }>;
     },
@@ -1988,7 +1990,7 @@ export class ServiceSessionsService {
    */
   private async isKeptPosSaleOrder(
     tx: Prisma.TransactionClient,
-    order: Parameters<typeof rentalOrderBalance>[0] & { id: number; service_session_id: number | null; channel: string | null; delivery_type: string | null },
+    order: Parameters<typeof rentalOrderBalance>[0] & { id: number; service_session_id: number | null; channel: string | null; created_by_user_id: number | null; delivery_type: string | null },
     cartItemId: string | null | undefined,
   ): Promise<boolean> {
     if (order.service_session_id || !(KEPT_POS_SALE_STATES as readonly string[]).includes(order.state) || !isPresentialPosSale(order)) return false;

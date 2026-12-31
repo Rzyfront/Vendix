@@ -10,7 +10,7 @@ import {
   UpdateQuotationDto,
   QuotationQueryDto,
 } from './dto';
-import { quotation_status_enum, Prisma } from '@prisma/client';
+import { order_channel_enum, quotation_status_enum, Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { OrdersService } from '../orders/orders.service';
@@ -976,7 +976,11 @@ export class QuotationsService {
     return this.findOne(id);
   }
 
-  async convertToOrder(id: number) {
+  async convertToOrder(
+    id: number,
+    /** QUI-1533: de dónde vino la venta, si no es de donde se hizo la cotización. */
+    options: { channel?: order_channel_enum } = {},
+  ) {
     const quotation = await this.findOne(id);
     if (quotation.status !== quotation_status_enum.accepted) {
       throw new VendixHttpException(
@@ -1101,7 +1105,7 @@ export class QuotationsService {
         discount_amount: header.discount,
         total_amount: header.grand_total,
         internal_notes: `Convertida desde cotización ${quotation.quotation_number}`,
-        channel: quotation.channel,
+        channel: options.channel ?? quotation.channel,
         // S4: la ubicación elegida en la cotización viaja a la orden.
         ...((quotation as any).customer_address_id != null
           ? { shipping_address_id: (quotation as any).customer_address_id }

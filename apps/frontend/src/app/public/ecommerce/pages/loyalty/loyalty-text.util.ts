@@ -19,6 +19,24 @@ export function rewardText(reward: LoyaltyReward, money: Money): string {
   }
 }
 
+/** Los sellos con que empieza. Vacío: ninguno. */
+export const welcomeText = (stamps: number): string =>
+  stamps > 0 ? `Empiezas con ${stamps === 1 ? 'un sello' : `${stamps} sellos`} de regalo.` : '';
+
+/** Los rechazos que el texto general le explica al cajero, dichos a quien compra. Los demás salen de `ERROR_MESSAGES`. */
+const REWARD_ERRORS: Record<string, string> = {
+  LOYALTY_REWARD_TAKEN: 'Este premio ya se usó o está apartado en otro pedido. Si no terminaste de pagarlo, se libera cuando ese pedido se cancele.',
+  LOYALTY_REWARD_EXPIRED: 'Este premio venció. Quítalo para seguir con tu pedido.',
+  LOYALTY_REWARD_OTHER_CUSTOMER: 'Este premio es de otra persona. Solo puede usarlo el dueño de la tarjeta.',
+  LOYALTY_REWARD_SIGN_IN:
+    'Para usar tus premios en línea entra con tu cuenta, o muestra tu tarjeta una vez en la caja y haz el pedido con el mismo celular de la tarjeta.',
+  LOYALTY_REWARD_CARD_BLOCKED: 'Tu tarjeta de fidelidad está bloqueada. Pregunta en la tienda.',
+  LOYALTY_REWARD_STORE_CREDIT: 'Este premio ya está en tu saldo a favor.',
+  LOYALTY_REWARD_PRODUCT_MISSING: 'Agrega a tu pedido el producto del premio.',
+};
+export const rewardErrorText = (code: string | null | undefined): string | null =>
+  (code && REWARD_ERRORS[code]) || null;
+
 /** Cómo se gana un sello, en una frase. */
 export function earnText({ earn }: Pick<LoyaltyProgramView, 'earn'>, money: Money): string {
   const minimum = earn.min_purchase > 0 ? ` desde ${money(earn.min_purchase)}` : '';

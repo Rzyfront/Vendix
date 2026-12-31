@@ -77,9 +77,9 @@ export class KitchenPrintListener {
     await this.inStore(store_id, async () => {
       const order = await this.prisma.orders.findFirst({
         where: { id: order_id },
-        select: { channel: true },
+        select: { channel: true, created_by_user_id: true },
       });
-      const source = autoFireSourceOf(order?.channel);
+      const source = order && autoFireSourceOf(order);
       if (source && source !== 'counter') await this.autoFire.send({ store_id, order_id, source });
     });
   }

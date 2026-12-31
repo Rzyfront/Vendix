@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Prisma, user_state_enum } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { localDateString, resolveTimezoneCascade } from '@common/utils/store-timezone.util';
+import { STAFF_WHATSAPP_WHERE } from '../../orders/shared/sale-lane.util';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import {
   findStoreCustomersByContact,
@@ -118,6 +119,9 @@ export interface EnrollInput {
   /** La da alguien de la tienda con la persona presente: queda confirmada, salvo que el celular ya sea de otro. */
   counter?: { user_id: number; customer_id?: number };
 }
+
+/** La orden que se junta, y lo que hace falta para reconocer a quien está en su mesa. */
+type LinkInput = Pick<EnrollInput, 'store_id' | 'at_table' | 'first_name'> & { order_id: number };
 
 /** El avance y los premios que este enlace puede mostrar. */
 export interface CardProgress {
@@ -358,7 +362,7 @@ export class LoyaltyCardsService {
    */
   private async tableGuest(
     db: Pick<Tx, 'orders'>,
-    { at_table, order_id, store_id, first_name }: EnrollInput,
+    { at_table, order_id, store_id, first_name }: Pick<EnrollInput, 'at_table' | 'order_id' | 'store_id' | 'first_name'>,
   ): Promise<{ id: number; same_name: boolean } | null> {
     if (!at_table || !order_id) return null;
     const order = await db.orders.findFirst({
@@ -535,7 +539,7 @@ export class LoyaltyCardsService {
    */
   private async linkOrder(
     card: { id: number; account_id: number; link_status: string },
-    input: EnrollInput & { order_id: number },
+    input: LinkInput,
     born: boolean,
   ): Promise<void> {
     const { order_id, store_id } = input;
@@ -573,7 +577,11 @@ export class LoyaltyCardsService {
                 : await this.takeOrder(tx, order_id, store_id, customer_id);
           if (!allowed) return 'not_own';
         }
-        await tx.loyalty_card_orders.createMany({ data: [{ card_id: card.id, order_id }] });
+        // Dos toques seguidos la juntan una sola vez.
+        await tx.loyalty_card_orders.createMany({
+          data: [{ card_id: card.id, order_id }],
+          skipDuplicates: true,
+        });
         return 'linked';
       }),
     );
@@ -581,12 +589,79 @@ export class LoyaltyCardsService {
     const measured = await this.ledger.evaluate(source);
     // Si ya sumaba por su cuenta en esta tarjeta, este teléfono también la ve.
     if (outcome === 'paid_before' && measured?.account_id === card.account_id && measured.stamps > 0) {
-      await this.prisma.loyalty_card_orders.create({ data: { card_id: card.id, order_id } });
+      await this.prisma.loyalty_card_orders.createMany({
+        data: [{ card_id: card.id, order_id }],
+        skipDuplicates: true,
+      });
     }
   }
 
+  /**
+   * Junta una compra a una tarjeta que ya existe, con las reglas de `linkOrder`: una ya
+   * pagada sin los datos de su dueño no suma. No dice si sumó.
+   */
+  async joinOrder({ id, account_id, link_status }: LoyaltyCard, order_id: number, store_id: number): Promise<void> {
+    try {
+      await this.linkOrder({ id, account_id, link_status }, { order_id, store_id, first_name: '' }, false);
+    } catch (error) {
+      // Si alcanzó a enlazarse, sus sellos se vuelven a pedir.
+      await this.evaluator.wake(store_id, { type: 'order', id: order_id });
+      throw error;
+    }
+  }
+
+  /** Si ese enlace abre una tarjeta de ese programa en esta tienda. */
+  async opensProgram(token: unknown, program_id: number, store_id: number): Promise<boolean> {
+    const card = await this.lookup(token);
+    return (
+      card !== null &&
+      card.link_status !== 'revoked' &&
+      card.account.program_id === program_id &&
+      this.worksIn(card, store_id)
+    );
+  }
+
+  /**
+   * Si una compra en línea se puede juntar a una tarjeta: sigue en pie, cumple para dar
+   * sello, no está en la de nadie y no es de otro cliente que el que entró con su cuenta
+   * (`null`: nadie entró).
+   */
+  async canJoinOrder(
+    order_id: number,
+    store_id: number,
+    customer_id: number | null,
+    version: LoyaltyVersion,
+  ): Promise<boolean> {
+    const order = await this.prisma.orders.findFirst({
+      where: {
+        id: order_id,
+        store_id,
+        ...(customer_id !== null && { OR: [{ customer_id }, { customer_id: null }] }),
+        channel: { in: ['ecommerce', 'whatsapp'] },
+        // QUI-1533: el pedido de WhatsApp que registró la tienda no es una compra en línea.
+        NOT: STAFF_WHATSAPP_WHERE,
+        state: { notIn: ['draft', 'cancelled', 'refunded'] },
+        loyalty_card_orders: { none: {} },
+      },
+      select: { customer_id: true },
+    });
+    if (!order) return false;
+    if (order.customer_id === null && !(await this.isFree(this.prisma, order_id, store_id))) return false;
+    return this.ledger.qualifies({ type: 'order', id: order_id }, version);
+  }
+
+  /** Quien entró con su cuenta ya tiene la tarjeta de ese programa. */
+  async hasCard(customer_id: number, program_id: number): Promise<boolean> {
+    const where = { customer_id, program_id, status: { not: 'closed' } };
+    return (await this.prisma.loyalty_accounts.count({ where })) > 0;
+  }
+
   /** Sin cliente, ni factura viva, ni cartera abierta. */
-  private async isFree(tx: Tx, order_id: number, store_id: number): Promise<boolean> {
+  private async isFree(
+    tx: Pick<Tx, 'orders' | 'accounts_receivable'>,
+    order_id: number,
+    store_id: number,
+  ): Promise<boolean> {
     const open_receivables = await tx.accounts_receivable.count({
       where: {
         store_id,
@@ -671,6 +746,32 @@ export class LoyaltyCardsService {
     return card && this.worksIn(card, store_id) && canRedeemOnline(card.link_status)
       ? card.account.customer_id
       : null;
+  }
+
+  /**
+   * Los premios de un enlace para un pedido en línea; `null` si no abre en esta tienda.
+   * `new` y `unconfirmed` responden `can_use: false`, sin decir de quién es el celular.
+   */
+  async linkRewards(
+    token: unknown,
+    store_id: number,
+  ): Promise<{ can_use: boolean; rewards: CardProgress['rewards'] } | null> {
+    const card = await this.lookup(token);
+    if (!card || card.link_status === 'revoked' || !this.worksIn(card, store_id)) return null;
+    if (!canRedeemOnline(card.link_status)) return { can_use: false, rewards: [] };
+    if (card.account.status !== 'active') return null;
+    return { can_use: true, rewards: await this.rewards(card.account_id) };
+  }
+
+  /** Los premios de quien entró con su cuenta que se entregan en esta tienda. */
+  async customerRewards(customer_id: number, store_id: number): Promise<CardProgress['rewards']> {
+    const accounts = await this.prisma.loyalty_accounts.findMany({
+      where: { customer_id, status: 'active' },
+      orderBy: { id: 'desc' },
+      select: { id: true, program: { select: { ends_at: true, stores: { select: PROGRAM_STORE } } } },
+    });
+    const here = accounts.filter(({ program }) => rewardStores(program).includes(store_id));
+    return (await Promise.all(here.map(({ id }) => this.rewards(id)))).flat();
   }
 
   private async lookup(token: unknown): Promise<LoyaltyCard | null> {
