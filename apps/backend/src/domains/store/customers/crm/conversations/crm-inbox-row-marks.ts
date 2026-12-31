@@ -1,6 +1,8 @@
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
+/** «Orden creada» lasts less than the window: an old order must not hide a new request. */
+const ORDER_MARK_MS = 8 * 60 * 60 * 1000;
 
 export interface AttendingPerson {
   id: number;
@@ -50,20 +52,23 @@ export async function attendingPeople(
 
 /**
  * QUI-1545 · «Orden creada»: chats whose newest order (the note the chat order
- * leaves in the thread) belongs to the 24-hour window open right now.
+ * leaves in the thread) is under 8 hours old and belongs to the 24-hour window
+ * open right now, with the moment the mark ends: 8 hours after that order, or
+ * when the window closes if that comes first.
  * `openWindows` are only the chats with an open window.
  */
-export async function chatsWithOrderInWindow(
+export async function orderMarkExpirations(
   prisma: StorePrismaService,
   openWindows: Array<{ id: number; last_inbound_at: Date }>,
-): Promise<Set<number>> {
-  if (openWindows.length === 0) return new Set();
+): Promise<Map<number, Date>> {
+  if (openWindows.length === 0) return new Map();
   const notes = await prisma.crm_messages.groupBy({
     by: ['conversation_id'],
     where: {
       conversation_id: { in: openWindows.map((chat) => chat.id) },
       channel: 'internal_note',
       business_ref_type: 'order',
+      created_at: { gt: new Date(Date.now() - ORDER_MARK_MS) },
     },
     _max: { created_at: true },
   });
@@ -73,14 +78,21 @@ export async function chatsWithOrderInWindow(
     ),
   );
 
-  const marked = new Set<number>();
+  const marked = new Map<number, Date>();
+  const mark = (chat: { id: number; last_inbound_at: Date }, ordered: Date) =>
+    marked.set(
+      chat.id,
+      new Date(
+        Math.min(ordered.getTime() + ORDER_MARK_MS, chat.last_inbound_at.getTime() + WINDOW_MS),
+      ),
+    );
   // The customer wrote after the order: the window may have closed in between.
-  const toCheck: Array<{ id: number; ordered: Date }> = [];
+  const toCheck: Array<{ id: number; last_inbound_at: Date; ordered: Date }> = [];
   for (const chat of openWindows) {
     const ordered = orderedAt.get(chat.id);
     if (!ordered) continue;
-    if (ordered >= chat.last_inbound_at) marked.add(chat.id);
-    else toCheck.push({ id: chat.id, ordered });
+    if (ordered >= chat.last_inbound_at) mark(chat, ordered);
+    else toCheck.push({ ...chat, ordered });
   }
   if (toCheck.length === 0) return marked;
 
@@ -98,8 +110,8 @@ export async function chatsWithOrderInWindow(
   for (const { conversation_id, created_at } of inbound) {
     times.set(conversation_id, [...(times.get(conversation_id) ?? []), created_at.getTime()]);
   }
-  for (const { id, ordered } of toCheck) {
-    if (sameWindow(ordered.getTime(), times.get(id) ?? [])) marked.add(id);
+  for (const chat of toCheck) {
+    if (sameWindow(chat.ordered.getTime(), times.get(chat.id) ?? [])) mark(chat, chat.ordered);
   }
   return marked;
 }

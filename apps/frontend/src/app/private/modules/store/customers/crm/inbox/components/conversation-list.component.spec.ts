@@ -315,8 +315,8 @@ describe('ConversationListComponent AI agent', () => {
 
     it('the order icon is named for screen readers and does not open the chat', async () => {
       await render([
-        row({ id: 1, order_in_window: true, window_expires_at: inHours(5), unread_count: 2 }),
-        row({ id: 2, order_in_window: false, window_expires_at: inHours(5) }),
+        row({ id: 1, order_mark_expires_at: inHours(5), unread_count: 2 }),
+        row({ id: 2, order_mark_expires_at: null, window_expires_at: inHours(5) }),
       ]);
       const opened: number[] = [];
       fixture.componentInstance.selected.subscribe((id) => opened.push(id));
@@ -327,7 +327,7 @@ describe('ConversationListComponent AI agent', () => {
       expect(opened).toEqual([]);
     });
 
-    it('the order icon leaves on its own when the 24 h window closes', async () => {
+    it('the order icon leaves on its own when its time ends, with the 24 h window still open', async () => {
       jasmine.clock().install();
       try {
         jasmine.clock().mockDate(new Date('2026-12-31T15:00:00.000Z'));
@@ -340,7 +340,7 @@ describe('ConversationListComponent AI agent', () => {
         });
         fixture = TestBed.createComponent(ConversationListComponent);
         fixture.componentRef.setInput('conversations', [
-          row({ id: 1, order_in_window: true, window_expires_at: inHours(2) }),
+          row({ id: 1, order_mark_expires_at: inHours(2), window_expires_at: inHours(18) }),
         ]);
         host = fixture.nativeElement as HTMLElement;
         fixture.detectChanges();

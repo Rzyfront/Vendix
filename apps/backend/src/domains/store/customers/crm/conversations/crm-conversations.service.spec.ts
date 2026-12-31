@@ -644,40 +644,67 @@ describe('CrmConversationsService', () => {
 
       it('marca el chat apenas se crea la orden, una sola vez aunque haya varias', async () => {
         const ctx = setup();
-        expect((await row(ctx)).order_in_window).toBe(false);
+        expect((await row(ctx)).order_mark_expires_at).toBeNull();
         for (const id of [77, 78]) {
           await ctx.service.addSystemNote(2, `Orden ${id}`, {
             business_ref_type: 'order',
             business_ref_id: id,
           });
         }
-        expect((await row(ctx)).order_in_window).toBe(true);
-        expect((await row(ctx, 1)).order_in_window).toBe(false);
+        expect((await row(ctx)).order_mark_expires_at).not.toBeNull();
+        expect((await row(ctx, 1)).order_mark_expires_at).toBeNull();
       });
 
       it('sigue marcado si el cliente escribe después sin que la ventana se cierre', async () => {
         const ctx = setup();
-        // The window opened 45 h ago and never closed: 45 → 23 → 1.
-        [inbound(45), order(40), inbound(23), inbound(1)].forEach((data) => add(ctx, data));
-        expect((await row(ctx)).order_in_window).toBe(true);
+        // The window opened 28 h ago and never closed: 28 → 6 → 1.
+        [inbound(28), order(7), inbound(6), inbound(1)].forEach((data) => add(ctx, data));
+        expect((await row(ctx)).order_mark_expires_at).not.toBeNull();
+      });
+
+      it('dura 8 horas desde la orden, aunque la ventana de 24 h siga abierta', async () => {
+        const ctx = setup();
+        [inbound(9), order(7.9), inbound(1)].forEach((data) => add(ctx, data));
+        const left = (await row(ctx)).order_mark_expires_at!.getTime() - Date.now();
+        expect(left / HOUR).toBeCloseTo(0.1, 2);
+
+        const old = setup();
+        [inbound(9), order(8), inbound(1)].forEach((data) => add(old, data));
+        expect(await row(old)).toMatchObject({ window_open: true, order_mark_expires_at: null });
+      });
+
+      it('una orden nueva renueva las 8 horas', async () => {
+        const ctx = setup();
+        [inbound(9), order(7), order(2, 78), inbound(1)].forEach((data) => add(ctx, data));
+        const left = (await row(ctx)).order_mark_expires_at!.getTime() - Date.now();
+        expect(left / HOUR).toBeCloseTo(6, 2);
+      });
+
+      it('termina antes si la ventana se cierra antes', async () => {
+        const ctx = setup();
+        const chat = (ctx.prisma.crm_conversations.rows as Row[]).find((item) => item.id === 2)!;
+        chat.last_inbound_at = ago(22);
+        [inbound(22), order(1)].forEach((data) => add(ctx, data));
+        const left = (await row(ctx)).order_mark_expires_at!.getTime() - Date.now();
+        expect(left / HOUR).toBeCloseTo(2, 2);
       });
 
       it('una orden de la ventana anterior no cuenta', async () => {
         const ctx = setup();
-        [inbound(45), order(40), inbound(1)].forEach((data) => add(ctx, data));
-        expect((await row(ctx)).order_in_window).toBe(false);
+        [inbound(30), order(7), inbound(1)].forEach((data) => add(ctx, data));
+        expect((await row(ctx)).order_mark_expires_at).toBeNull();
         // Created with no window open at all.
         const closed = setup();
-        [order(10), inbound(1)].forEach((data) => add(closed, data));
-        expect((await row(closed)).order_in_window).toBe(false);
+        [order(7), inbound(1)].forEach((data) => add(closed, data));
+        expect((await row(closed)).order_mark_expires_at).toBeNull();
       });
 
       it('con la ventana cerrada, u otra referencia que no es orden, no hay marca', async () => {
         const ctx = setup();
-        add(ctx, { ...order(30), conversation_id: 4 });
+        add(ctx, { ...order(2), conversation_id: 4 });
         add(ctx, { ...order(0), business_ref_type: 'booking' });
-        expect((await row(ctx, 4)).order_in_window).toBe(false);
-        expect((await row(ctx)).order_in_window).toBe(false);
+        expect((await row(ctx, 4)).order_mark_expires_at).toBeNull();
+        expect((await row(ctx)).order_mark_expires_at).toBeNull();
       });
     });
 

@@ -25,7 +25,7 @@ import {
 import { isActiveStoreStaff } from '../shared/crm-access';
 import { CRM_CAPTIONLESS_TYPES, CRM_CAPTION_MAX_LENGTH, resolveOutboundMedia } from './crm-message-attachments';
 import { resolveInboxTemplate } from './crm-inbox-template-send';
-import { attendingPeople, chatsWithOrderInWindow } from './crm-inbox-row-marks';
+import { attendingPeople, orderMarkExpirations } from './crm-inbox-row-marks';
 import { whatsappFailureText } from './whatsapp-failure-text';
 import {
   emailStatusWhere,
@@ -201,7 +201,7 @@ export class CrmConversationsService {
       this.agentStates(viewer.store_id, rows),
       this.pendingActions(viewer.store_id, ids),
       attendingPeople(this.prisma, ids),
-      chatsWithOrderInWindow(this.prisma, openWindows),
+      orderMarkExpirations(this.prisma, openWindows),
     ]);
     const data = rows.map((row, index) => ({
       ...this.toConversation(row),
@@ -209,7 +209,7 @@ export class CrmConversationsService {
       pending_actions: pending.get(row.id) ?? 0,
       last_message_preview: previews[index],
       attending_user: attending.get(row.id) ?? null,
-      order_in_window: ordered.has(row.id),
+      order_mark_expires_at: ordered.get(row.id) ?? null,
     }));
     return { data, total, page, limit };
   }
