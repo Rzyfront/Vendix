@@ -37,17 +37,15 @@ describe('Ticket al cobrar en planillas y rutas', () => {
     expect(tickets.afterCharge).toHaveBeenCalledOnceWith(340, { dispatch: false });
   });
 
-  it('el repartidor liquida con dinero y pide el ticket', () => {
+  it('la app del repartidor no pide el ticket: su sesión no puede leer la orden', () => {
     TestBed.inject(RepartosService).settleStop(55, {} as never).subscribe();
     answer('/stops/55/settle', { id: 55, collected_order_id: 340 });
-    expect(tickets.afterCharge).toHaveBeenCalledOnceWith(340, { dispatch: false });
+    expect(tickets.afterCharge).not.toHaveBeenCalled();
   });
 
   it('una parada sin cobro (rechazo, prepago, reintento) no pide ticket', () => {
     TestBed.inject(PlanillasRutasService).settleStop(7, 55, {} as never).subscribe();
     answer('/stops/55/settle', { id: 55 });
-    TestBed.inject(RepartosService).settleStop(56, {} as never).subscribe();
-    answer('/stops/56/settle', { id: 56 });
     expect(tickets.afterCharge).not.toHaveBeenCalled();
   });
 
