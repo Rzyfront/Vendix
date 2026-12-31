@@ -1097,7 +1097,7 @@ export class OrdersBulkEditService {
       where: { id: { in: itemIds }, order_id: { in: orderIds } },
       select: { order_id: true },
     });
-    return [...new Set(rows.map((row) => row.order_id))];
+    return [...new Set<number>(rows.map((row) => row.order_id))];
   }
 
   // ─── Internos ───────────────────────────────────────────────────────
