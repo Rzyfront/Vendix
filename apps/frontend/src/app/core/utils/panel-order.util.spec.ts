@@ -10,6 +10,7 @@ import { ORG_ADMIN_MENU_ITEMS } from '../../private/layouts/organization-admin/o
 import { STORE_ADMIN_MENU_ITEMS } from '../../private/layouts/store-admin/store-admin-menu-items';
 import {
   LANDING_MODULES,
+  LANDING_SUBMODULES,
   changePanelOrder,
   hideMenuItems,
   movePanelKey,
@@ -78,6 +79,37 @@ describe('resolvePanelOrder (QUI-1392)', () => {
     const neighbor = RECOMMENDED[RECOMMENDED.indexOf('products') - 1];
     expect(modules[modules.indexOf(neighbor) + 1]).toBe('products');
     expect(modules.length).toBe(RECOMMENDED.length);
+  });
+
+  it('Rutas de aprendizaje va de primera en Ayuda; quien ya ordenó conserva lo suyo (QUI-1542)', () => {
+    expect(resolvePanelOrder(null, null).submodules['help']).toEqual([
+      'help_learning_routes',
+      'help_support',
+      'help_pqrs',
+      'help_center',
+      'help_videos',
+    ]);
+    const mine = ['help_videos', 'help_support', 'help_pqrs', 'help_center', 'help_learning_routes'];
+    const saved = { modules: [], submodules: { help: mine } };
+    expect(resolvePanelOrder(saved, null).submodules['help']).toEqual(mine);
+    expect(resolvePanelOrder(null, saved).submodules['help']).toEqual(mine);
+
+    // Ordenó Ayuda antes de que existieran las rutas: siguen después de Centro de Ayuda.
+    const older = { submodules: { help: ['help_videos', 'help_center', 'help_support', 'help_pqrs'] } };
+    expect(resolvePanelOrder(older, null).submodules['help']).toEqual([
+      'help_videos',
+      'help_center',
+      'help_learning_routes',
+      'help_support',
+      'help_pqrs',
+    ]);
+
+    // La primera pantalla no cambia: quien solo tiene Ayuda sigue entrando a Soporte.
+    const landing = (user: unknown) =>
+      resolvePanelOrder(user, null, LANDING_MODULES, LANDING_SUBMODULES).submodules['help'];
+    expect(landing(null)[0]).toBe('help_support');
+    expect(landing(saved)).toEqual(mine);
+    expect([...landing(null)].sort()).toEqual([...mine].sort());
   });
 
   it('ignora lo que ya no existe, lo repetido y lo dañado', () => {

@@ -134,4 +134,65 @@ describe('LearningVideoComponent (QUI-1503)', () => {
     expect(requested).not.toHaveBeenCalled();
     expect(posted).toEqual([{ event: 'command', func: 'pauseVideo', args: [] }]);
   });
+
+  describe('la forma del video (QUI-1542)', () => {
+    const host = () => fixture.nativeElement as HTMLElement;
+    const shapes = () => {
+      const seen: number[] = [];
+      fixture.componentInstance.shape.subscribe((ratio) => seen.push(ratio));
+      return seen;
+    };
+
+    it('uno propio dice la suya; el editor, que no la pide, conserva el cuadro 16:9', () => {
+      for (const fit of [true, false]) {
+        mount(video(), false);
+        fixture.componentRef.setInput('fit', fit);
+        fixture.detectChanges();
+        const seen = shapes();
+        const element = host().querySelector('video')!;
+        spyOnProperty(element, 'videoWidth').and.returnValue(720);
+        spyOnProperty(element, 'videoHeight').and.returnValue(1280);
+        element.dispatchEvent(new Event('loadedmetadata'));
+        fixture.detectChanges();
+        expect(seen).toEqual(fit ? [9 / 16] : []);
+        expect(host().style.getPropertyValue('--video-ratio')).toBe(fit ? '0.5625' : '');
+        expect(!!host().querySelector('.aspect-video')).toBe(!fit);
+      }
+    });
+
+    it('Vimeo la contesta en dos mensajes', () => {
+      mount(video({ video_source: 'VIMEO', video_url: 'x', external_id: '123' }), false);
+      fixture.componentRef.setInput('fit', true);
+      fixture.detectChanges();
+      const seen = shapes();
+      const answer = (data: Record<string, unknown>) =>
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            source: host().querySelector('iframe')!.contentWindow,
+            origin: 'https://player.vimeo.com',
+            data: JSON.stringify(data),
+          }),
+        );
+      answer({ event: 'ready' });
+      expect(posted).toContain({ method: 'getVideoWidth' });
+      answer({ method: 'getVideoWidth', value: 1080 });
+      expect(seen).toEqual([]);
+      answer({ method: 'getVideoHeight', value: 1920 });
+      expect(seen).toEqual([1080 / 1920]);
+    });
+
+    it('YouTube: solo se pregunta en el visor, y sin respuesta queda horizontal', async () => {
+      const ask = spyOn(window, 'fetch').and.rejectWith(new Error('sin red'));
+      const clip = video({ video_source: 'YOUTUBE', video_url: 'x', external_id: 'abcdefghijk' });
+      mount(clip, false);
+      expect(ask).not.toHaveBeenCalled();
+      const seen = shapes();
+      fixture.componentRef.setInput('fit', true);
+      fixture.detectChanges();
+      await Promise.resolve();
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(seen).toEqual([]);
+      expect(host().style.getPropertyValue('--video-ratio')).toContain('1.77');
+    });
+  });
 });
