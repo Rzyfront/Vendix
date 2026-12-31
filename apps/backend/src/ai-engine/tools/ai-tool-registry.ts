@@ -205,6 +205,11 @@ export class AIToolRegistry {
   private aliases = new Map<string, string>();
   /** Reads that joined another one, by the name of the tool they joined. */
   private merged = new Map<string, Map<string, RegisteredTool>>();
+  /** Domains the platform offers store by store, with how to ask. */
+  private availability = new Map<
+    string,
+    (store_id: number) => Promise<boolean>
+  >();
 
   constructor(
     private readonly confirmations: VexiConfirmationService,
@@ -423,11 +428,61 @@ export class AIToolRegistry {
     );
   }
 
-  /** What only makes sense in the organization panel is not shown in a store. */
+  /**
+   * A domain the platform offers store by store: its tools stay out of every
+   * list until `check` says yes for the store of the turn.
+   */
+  registerAvailability(
+    domain: string,
+    check: (store_id: number) => Promise<boolean>,
+  ): void {
+    this.availability.set(domain, check);
+  }
+
+  /**
+   * Leaves in `context` the domains its store does not have. Call it before
+   * asking for a list: those are synchronous, and without this answer (or if
+   * the check fails) the domain stays hidden.
+   */
+  async loadHiddenDomains(
+    context = RequestContextService.getContext(),
+  ): Promise<void> {
+    if (!context || !this.availability.size) return;
+    const { store_id } = context;
+    const hidden = await Promise.all(
+      [...this.availability].map(async ([domain, check]) => {
+        try {
+          return store_id && (await check(store_id)) ? [] : [domain];
+        } catch (error) {
+          this.logger.warn(
+            `Domain "${domain}" stays hidden: ${(error as Error)?.message}`,
+          );
+          return [domain];
+        }
+      }),
+    );
+    context.hidden_tool_domains = hidden.flat();
+  }
+
+  isDomainHidden(
+    domain: string,
+    context = RequestContextService.getContext(),
+  ): boolean {
+    return (
+      this.availability.has(domain) &&
+      (context?.hidden_tool_domains?.includes(domain) ?? true)
+    );
+  }
+
+  /**
+   * What only makes sense in the organization panel is not shown in a store,
+   * nor what the platform does not offer to this one.
+   */
   private isOfferedHere(tool: RegisteredTool): boolean {
     return (
-      !tool.orgPanelOnly ||
-      RequestContextService.getContext()?.app_type === 'ORG_ADMIN'
+      !this.isDomainHidden(tool.domain) &&
+      (!tool.orgPanelOnly ||
+        RequestContextService.getContext()?.app_type === 'ORG_ADMIN')
     );
   }
 
