@@ -160,6 +160,8 @@ const REGISTERED_SEND_SITES: RegisteredSite[] = [
 ];
 
 const EXCLUDED_SEND_SITES: ExcludedSite[] = [
+  { file: 'domains/superadmin/subscriptions/rewards/reward-notices.service.ts', member: 'emailAdmin', calls: 1, reason: 'Aviso interno a Vendix de una recompensa (QUI-1531)' },
+  { file: 'domains/superadmin/subscriptions/rewards/reward-notices.service.ts', member: 'emailStore', calls: 1, reason: 'Recompensa de suscripción: Vendix a la tienda (QUI-1531)' },
   { file: 'domains/auth/auth.service.ts', member: 'registerOwner', calls: 1, reason: 'Verificación del dueño: Vendix a la tienda' },
   { file: 'domains/auth/auth.service.ts', member: 'registerStaff', calls: 1, reason: 'Bienvenida de personal (interno)' },
   // r2 H9: also reached from the public `resendEmailVerification`, which

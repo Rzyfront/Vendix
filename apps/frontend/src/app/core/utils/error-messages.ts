@@ -1128,6 +1128,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Otra persona cambió esta recarga. Revisa los valores actuales y vuelve a guardar.',
   AI_TOPUP_011: 'La facturación de las recargas de IA está apagada.',
   AI_TOPUP_012: 'La factura de esa recarga ya no espera esa decisión.',
+  REWARD_001: 'La tienda no tiene una suscripción activa.',
+  REWARD_002: 'No se puede dar esa recompensa a esta tienda.',
   SUBSCRIPTION_007:
     'Tu suscripción está vencida; algunas funciones de IA están limitadas.',
   SUBSCRIPTION_008: 'Suscripción suspendida por falta de pago.',

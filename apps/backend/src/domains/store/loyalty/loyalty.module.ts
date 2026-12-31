@@ -47,6 +47,8 @@ import { LoyaltyNoticeSettingsService } from './notices/loyalty-notice-settings.
 import { LoyaltyNoticesJob } from './notices/loyalty-notices.job';
 import { LoyaltyCatalogService } from './programs/loyalty-catalog.service';
 import { LoyaltyProgramsService } from './programs/loyalty-programs.service';
+import { LoyaltyResultsController } from './results/loyalty-results.controller';
+import { LoyaltyResultsService } from './results/loyalty-results.service';
 import { LoyaltyCreditService } from './rewards/loyalty-credit.service';
 import { LoyaltyRewardSweepJob } from './rewards/loyalty-reward-sweep.job';
 import { LoyaltyRewardsController } from './rewards/loyalty-rewards.controller';
@@ -76,6 +78,7 @@ import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.s
     LoyaltyRewardsController,
     PassLogoController,
     LoyaltyNoticeSettingsController,
+    LoyaltyResultsController,
   ],
   providers: [
     LoyaltySettingsService,
@@ -123,6 +126,7 @@ import { LoyaltyStoreSettingsService } from './settings/loyalty-store-settings.s
     LoyaltyProgramsService,
     LoyaltyCustomersService,
     LoyaltyCampaignChannel,
+    LoyaltyResultsService,
   ],
   exports: [
     LoyaltySettingsService,

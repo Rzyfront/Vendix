@@ -20,6 +20,7 @@ describe('CrmConversationsController · permisos', () => {
     ['findOne', 'store:crm_inbox:read'],
     ['messages', 'store:crm_inbox:read'],
     ['markRead', 'store:crm_inbox:read'],
+    ['markAllRead', 'store:crm_inbox:read'],
     ['send', 'store:crm_inbox:manage'],
     ['uploadAttachment', 'store:crm_inbox:manage'],
     ['addNote', 'store:crm_inbox:manage'],

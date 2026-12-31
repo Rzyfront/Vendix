@@ -32,6 +32,7 @@ import {
   AI_TOPUP_RECONCILE_BATCH,
   AI_TOPUP_RECONCILE_MIN_AGE_MS,
   AI_TOPUP_REFERENCE_PREFIX,
+  AI_TOPUP_REWARD_METHOD,
   AiTopupPaymentMethod,
   AiTopupReversalReason,
 } from '../config/ai-topup.config';
@@ -94,7 +95,7 @@ export interface AiTopupView {
   created_at: Date;
   failure_reason: string | null;
   validity_days: number;
-  payment_method: AiTopupPaymentMethod;
+  payment_method: AiTopupPaymentMethod | typeof AI_TOPUP_REWARD_METHOD;
   /** What Wompi says was used: CARD, PSE, NEQUI... (null until known). */
   gateway_payment_method: string | null;
   /** Credited, but its time is over: what was left is worth zero. */
@@ -1666,7 +1667,7 @@ export class AiTopupService {
           ? row.failure_reason
           : null,
       validity_days: row.validity_days,
-      payment_method: row.payment_method as AiTopupPaymentMethod,
+      payment_method: row.payment_method as AiTopupView['payment_method'],
       gateway_payment_method: row.gateway_payment_method,
       expired,
       awaiting_payment: this.isAwaitingPayment(row),

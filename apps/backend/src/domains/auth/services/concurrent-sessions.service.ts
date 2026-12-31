@@ -2,6 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
+import {
+  PLAN_RANK_SELECT,
+  rewardPlanInForce,
+} from '../../store/subscriptions/types/reward-plan';
 
 const PLAN_SESSION_SELECT = {
   code: true,
@@ -260,13 +264,17 @@ export class ConcurrentSessionsService {
         select: {
           state: true,
           plan: { select: PLAN_SESSION_SELECT },
-          paid_plan: { select: PLAN_SESSION_SELECT },
+          paid_plan: { select: { ...PLAN_SESSION_SELECT, ...PLAN_RANK_SELECT } },
+          reward_plan_until: true,
+          reward_plan: { select: { ...PLAN_SESSION_SELECT, ...PLAN_RANK_SELECT } },
         },
       }),
     ]);
     // A trial keeps its own session limit (it does NOT reflect Impulsa:
     // the trial mirror covers AI only; release #1519 P0-1).
-    const plan = sub ? (sub.state === 'trial' ? sub.plan : sub.paid_plan) : null;
+    const plan = sub
+      ? (rewardPlanInForce(sub) ?? (sub.state === 'trial' ? sub.plan : sub.paid_plan))
+      : null;
     const raw = plan?.max_concurrent_sessions ?? null;
     return {
       limit: raw && raw > 0 ? raw : null,

@@ -55,6 +55,17 @@ describe('WorkflowLimitsService (P7.1)', () => {
       expect(plans.findUnique).toHaveBeenCalledWith({ where: { id: 7 }, select: { workflow_limits: true } });
     });
 
+    it('a better plan given as a reward rules while it lasts (QUI-1531)', async () => {
+      const { service, plans } = buildLimits(db, {
+        limits: { monthly_instances: 90_000 },
+        paidPlanId: 7,
+        planId: 7,
+        rewardPlanId: 12,
+      });
+      expect((await service.effectiveLimits(1)).monthly_instances).toBe(90_000);
+      expect(plans.findUnique).toHaveBeenCalledWith({ where: { id: 12 }, select: { workflow_limits: true } });
+    });
+
     it('a trial store (no paid plan) reads its trial plan; a store without any plan gets the defaults', async () => {
       const trial = buildLimits(db, { limits: { monthly_instances: 5 }, paidPlanId: null, planId: 4 });
       expect((await trial.service.effectiveLimits(1)).monthly_instances).toBe(5);

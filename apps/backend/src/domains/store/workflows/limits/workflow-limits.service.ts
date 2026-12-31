@@ -65,12 +65,12 @@ export class WorkflowLimitsService {
     private readonly notifications: NotificationsService,
   ) {}
 
-  /** Caps of the plan the store is on (paid plan when paid, trial plan otherwise). */
+  /** Caps of the plan the store is on (a better one given as a reward, the paid one, or its trial). */
   async effectiveLimits(storeId: number): Promise<WorkflowEffectiveLimits> {
     const sub = await this.resolver.resolveSubscription(storeId);
     // Workflow limits are not AI: a trial keeps its own (the trial mirror
     // covers AI only; release #1519 P0-1).
-    const planId = sub.paidPlanId ?? sub.planId;
+    const planId = sub.rewardPlanId ?? sub.paidPlanId ?? sub.planId;
     const plan = planId
       ? await this.global.subscription_plans.findUnique({
           where: { id: planId },

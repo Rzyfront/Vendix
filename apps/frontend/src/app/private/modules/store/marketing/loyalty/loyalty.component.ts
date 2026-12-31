@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 
+import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import {
   ButtonComponent,
   DialogService,
@@ -14,6 +15,7 @@ import { UNSAVED_CHANGES_DIALOG } from '../../../../../shared/components/dialog/
 import { warnOnUnload } from '../../settings/templates/shared/unsaved-changes.guard';
 import { LoyaltyCardsComponent } from './components/loyalty-cards.component';
 import { LoyaltyConfigureComponent } from './components/loyalty-configure.component';
+import { LoyaltyResultsComponent } from './components/loyalty-results.component';
 import { LoyaltyEditorStore } from './services/loyalty-editor.store';
 
 /** QUI-1492 · Marketing › Fidelidad. */
@@ -25,6 +27,7 @@ import { LoyaltyEditorStore } from './services/loyalty-editor.store';
     ButtonComponent,
     LoyaltyCardsComponent,
     LoyaltyConfigureComponent,
+    LoyaltyResultsComponent,
     ModalComponent,
     StickyHeaderComponent,
   ],
@@ -57,6 +60,8 @@ import { LoyaltyEditorStore } from './services/loyalty-editor.store';
       } @else if (editor.store(); as store) {
         @if (tab() === 'configure') {
           <app-loyalty-configure />
+        } @else if (tab() === 'results') {
+          <app-loyalty-results [timezone]="store.timezone" />
         } @else {
           <app-loyalty-cards [timezone]="store.timezone" [hasPast]="editor.hasPastCards()" />
         }
@@ -97,6 +102,7 @@ export class LoyaltyComponent {
   protected readonly editor = inject(LoyaltyEditorStore);
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
+  private readonly auth = inject(AuthFacade);
 
   protected readonly picked = signal('configure');
   readonly activating = signal(false);
@@ -104,14 +110,23 @@ export class LoyaltyComponent {
 
   protected readonly ready = computed(() => !!this.editor.overview() && !!this.editor.settings());
 
-  /** Without the permission to configure, only the customers are left. */
+  /**
+   * Without the permission to configure, that tab is not there. The results have costs and
+   * what each cashier did, so they ask for the one of who supervises.
+   */
   readonly tabs = computed<StickyHeaderTab[]>(() => [
     ...(this.editor.canManage()
       ? [{ id: 'configure', label: 'Configurar', icon: 'settings' }]
       : []),
     { id: 'cards', label: 'Clientes', icon: 'users' },
+    ...(this.auth.hasPermission('store:loyalty:adjust')
+      ? [{ id: 'results', label: 'Resultados', icon: 'bar-chart' }]
+      : []),
   ]);
-  readonly tab = computed(() => (this.editor.canManage() ? this.picked() : 'cards'));
+  readonly tab = computed(() => {
+    const tabs = this.tabs();
+    return tabs.some(({ id }) => id === this.picked()) ? this.picked() : tabs[0].id;
+  });
 
   readonly badge = computed<{ text: string; color: StickyHeaderBadgeColor }>(() => {
     if (!this.ready()) return { text: '', color: 'gray' };

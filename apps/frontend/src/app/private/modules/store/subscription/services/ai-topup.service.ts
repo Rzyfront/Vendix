@@ -39,6 +39,8 @@ export interface AiTopupOffer {
 
 /** `checkout`: Wompi's window (PSE, Nequi...). */
 export type AiTopupPaymentMethod = 'card' | 'checkout';
+/** QUI-1531 — given by Vendix as a reward: nothing was charged. */
+export const AI_TOPUP_REWARD_METHOD = 'reward';
 
 /** `reversed`: paid, then voided/refunded/charged back (tokens no longer count). */
 export type AiTopupState = 'pending' | 'paid' | 'failed' | 'reversed';
@@ -65,7 +67,7 @@ export interface AiTopup {
   created_at: string;
   failure_reason: string | null;
   validity_days: number;
-  payment_method: AiTopupPaymentMethod;
+  payment_method: AiTopupPaymentMethod | typeof AI_TOPUP_REWARD_METHOD;
   gateway_payment_method: string | null;
   expired: boolean;
   /** Window payment not finished yet: nothing was charged. */
@@ -262,5 +264,6 @@ export function aiTopupMethodLabel(
   topup: Pick<AiTopup, 'payment_method' | 'gateway_payment_method'>,
 ): string {
   if (topup.payment_method === 'card') return 'Tarjeta guardada';
+  if (topup.payment_method === AI_TOPUP_REWARD_METHOD) return 'Recompensa de Vendix';
   return GATEWAY_METHOD_LABELS[topup.gateway_payment_method ?? ''] ?? 'PSE, Nequi u otro medio';
 }

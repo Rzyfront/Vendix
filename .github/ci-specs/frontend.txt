@@ -324,6 +324,7 @@
 **/manufacturing/settings/components/plant-form-modal/plant-form.util.spec.ts
 **/marketing/anuncios/services/ad-reference-images.spec.ts
 **/marketing/loyalty/components/loyalty-cards.component.spec.ts
+**/marketing/loyalty/components/loyalty-results.component.spec.ts
 **/marketing/loyalty/loyalty.component.spec.ts
 **/marketing/loyalty/services/loyalty-poster.service.spec.ts
 **/marketing/loyalty/utils/loyalty-card.util.spec.ts
@@ -537,6 +538,7 @@
 **/pos/utils/phone-format-hint.util.spec.ts
 **/pos/utils/pos-date-time.util.spec.ts
 **/pos/utils/pos-discount-tax.util.spec.ts
+**/pos/utils/product-code-match.util.spec.ts
 **/pos/utils/register-stock-gate.util.spec.ts
 **/price-tier-form-page/price-tier-form-page.component.spec.ts
 **/price-tiers/services/price-tier-cache.service.spec.ts
@@ -1038,11 +1040,15 @@
 **/super-admin/official-uvt/official-uvt.component.spec.ts
 **/super-admin/roles/utils/superadmin-assignable-roles.spec.ts
 **/super-admin/stores/activity/components/store-activity-detail-modal.component.spec.ts
+**/super-admin/subscriptions/components/give-reward-modal/give-reward-modal.component.spec.ts
+**/super-admin/subscriptions/components/store-coupon-modal/store-coupon-modal.component.spec.ts
 **/super-admin/subscriptions/pages/ai-rates/ai-rates.component.spec.ts
 **/super-admin/subscriptions/pages/ai-topups/ai-topup-invoicing.component.spec.ts
 **/super-admin/subscriptions/pages/ai-topups/ai-topup-offers.component.spec.ts
 **/super-admin/subscriptions/pages/plans/plan-form.component.spec.ts
 **/super-admin/subscriptions/pages/plans/workflow-limits.util.spec.ts
+**/super-admin/subscriptions/pages/rewards/rewards.component.spec.ts
+**/super-admin/tenants/pages/subscription/tenant-subscription.component.spec.ts
 **/super-admin/workflows-ops/**/*.spec.ts
 **/support-document/platform-support-document.component.spec.ts
 **/support/components/create-ticket-modal/create-ticket-modal.component.spec.ts

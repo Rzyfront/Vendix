@@ -275,6 +275,22 @@ describe('AIEntitlementsResolverService (T10)', () => {
     expect(redis.set).toHaveBeenCalledWith('sub:entitlements:7', expect.any(String), 'EX', 60);
   });
 
+  it('QUI-1531: a given plan rules while it lasts', async () => {
+    const { service } = build({
+      state: 'active',
+      plan_id: 10,
+      paid_plan_id: 10,
+      promotional_applied_at: null,
+      plan: planRow(),
+      paid_plan: planRow({ base_price: 60_000, billing_cycle: 'monthly' }),
+      reward_plan: planRow({ id: 20, base_price: 100_000, billing_cycle: 'monthly' }),
+      reward_plan_until: new Date(Date.now() + 86_400_000),
+      promotional_plan: null,
+      partner_override: null,
+    });
+    expect((await service.resolveForStore(7)).planId).toBe(20);
+  });
+
   it('cuotas-ia-planes: a trial plan reflects Vendix Impulsa and Vex/Vexi are always on (R31, R32, R34)', async () => {
     const impulsaRows = legacyFlagsToAIEntitlements(FULL_FLAGS).map((r) => ({
       ...r,

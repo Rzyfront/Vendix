@@ -38,6 +38,7 @@ export interface LimitsFixture {
   paidPlanId?: number | null;
   planId?: number | null;
   capabilityPlanId?: number | null;
+  rewardPlanId?: number | null;
 }
 
 /** The real service over the fake database, with a scripted plan, resolver and notifier. */
@@ -49,6 +50,7 @@ export function buildLimits(db: FakeWorkflowDb, fixture: LimitsFixture = {}) {
       paidPlanId: fixture.paidPlanId === undefined ? 1 : fixture.paidPlanId,
       planId: fixture.planId === undefined ? 1 : fixture.planId,
       capabilityPlanId: fixture.capabilityPlanId ?? null,
+      rewardPlanId: fixture.rewardPlanId ?? null,
     })),
   };
   const notifications = { createAndBroadcast: jest.fn(async () => undefined) };

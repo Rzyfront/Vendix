@@ -45,6 +45,7 @@ import {
  *   POST  /store/customers/crm/conversations/:id/messages text, file or template (202)
  *   POST  /store/customers/crm/conversations/:id/attachments photo, video, audio, document or sticker to send
  *   POST  /store/customers/crm/conversations/:id/notes    internal note
+ *   POST  /store/customers/crm/conversations/read-all     mark the filtered WhatsApp chats as read
  *   POST  /store/customers/crm/conversations/:id/read
  *   POST  /store/customers/crm/conversations/:id/close
  *   POST  /store/customers/crm/conversations/:id/reopen
@@ -156,6 +157,14 @@ export class CrmConversationsController {
     return this.response.created(
       await this.service.addNote(id, dto.body, dto.client_request_id),
     );
+  }
+
+  /** QUI-1537 · Takes the filters of the list, in the query like the list. */
+  @Post('read-all')
+  @HttpCode(HttpStatus.OK)
+  @Permissions('store:crm_inbox:read')
+  async markAllRead(@Query() query: CrmConversationsQueryDto) {
+    return this.response.success(await this.service.markAllRead(query));
   }
 
   @Post(':id/read')

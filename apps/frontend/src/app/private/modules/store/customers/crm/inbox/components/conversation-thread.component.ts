@@ -212,7 +212,7 @@ export type ThreadAction =
                   (click)="runFromMenu('read', menu)"
                 >
                   <app-icon name="check-check" [size]="16"></app-icon>
-                  Marcar leído
+                  Marcar como leído
                 </button>
               }
               @if (canPauseAgent()) {
@@ -295,7 +295,7 @@ export type ThreadAction =
                   (click)="action.emit('read')"
                 >
                   <app-icon name="check-check" [size]="12"></app-icon>
-                  <span>Marcar leído</span>
+                  <span>Marcar como leído</span>
                 </button>
               }
               @if (canPauseAgent()) {

@@ -560,6 +560,14 @@ describe('Marketing › Fidelidad · Configurar (QUI-1492)', () => {
     expect(el.querySelector('app-loyalty-cards')).not.toBeNull();
   });
 
+  it('Resultados solo lo ve quien supervisa, aunque no pueda configurar', async () => {
+    await mount(PROGRAM, { permissions: ['store:loyalty:read', 'store:loyalty:adjust'] });
+    expect(page.tabs().map(({ id }) => id)).toEqual(['cards', 'results']);
+    expect(page.tab()).toBe('cards');
+    page['picked'].set('results');
+    expect(page.tab()).toBe('results');
+  });
+
   it('todo control tiene nombre para quien usa lector de pantalla', async () => {
     await mount();
     const nameless = [...el.querySelectorAll<HTMLElement>('button, input, select, textarea')].filter((control) => {
