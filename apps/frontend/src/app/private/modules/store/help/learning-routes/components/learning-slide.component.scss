@@ -164,7 +164,7 @@
     grid-template-rows: min(calc(100cqw / var(--main-ratio)), 60cqh) minmax(0, 1fr);
   }
 
-  .ls-has-media .ls-media {
+  .ls-has-media[data-layout] .ls-media {
     order: 0;
   }
 
