@@ -12,6 +12,7 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import {
+  DialogService,
   EmptyStateComponent,
   ToastService,
 } from '../../../../../../shared/components';
@@ -119,6 +120,10 @@ const REFRESH_DEBOUNCE_MS = 400;
             (loadMore)="loadMore()"
             (retry)="reloadList()"
             (clearFilters)="clearFilters()"
+            [unreadTotal]="stats()?.unread ?? 0"
+            [markingAll]="markingAll()"
+            (markRead)="markRead($event, false, false)"
+            (markAllRead)="markAllRead()"
           ></app-crm-conversation-list>
         </aside>
 
@@ -211,6 +216,7 @@ export class InboxComponent {
   private readonly inbox = inject(CrmInboxService);
   private readonly stream = inject(CrmInboxStreamService);
   private readonly toast = inject(ToastService);
+  private readonly dialog = inject(DialogService);
   private readonly router = inject(Router);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
@@ -230,6 +236,7 @@ export class InboxComponent {
   protected readonly conversations = signal<CrmConversation[]>([]);
   protected readonly listLoading = signal(false);
   protected readonly loadingMore = signal(false);
+  protected readonly markingAll = signal(false);
   protected readonly listError = signal<string | null>(null);
   protected readonly page = signal(1);
   protected readonly totalPages = signal(1);
@@ -331,7 +338,7 @@ export class InboxComponent {
         ? [figure('unassigned', 'sin asignar', 'sin asignar', 'Ver las conversaciones sin asignar')]
         : []),
       figure('mine', 'mía', 'mías', 'Ver mis conversaciones'),
-      figure('unread', 'sin leer', 'sin leer'),
+      figure('unread', 'sin leer', 'sin leer', 'Ver las conversaciones sin leer'),
     ];
   });
   protected readonly unreadSummary = computed(() => {
@@ -409,7 +416,9 @@ export class InboxComponent {
   }
 
   protected onFigure(id: string): void {
-    if (id === 'open' || id === 'unassigned' || id === 'mine') this.filter.set(id);
+    if (id === 'open' || id === 'unassigned' || id === 'mine' || id === 'unread') {
+      this.filter.set(id);
+    }
   }
 
   protected onHeaderAction(id: string): void {
@@ -770,20 +779,59 @@ export class InboxComponent {
     );
   }
 
-  private async markRead(id: number, quiet: boolean): Promise<void> {
-    if (!quiet) this.busy.set('read');
+  /** `quiet`: nobody asked for it. `inThread`: asked from the open chat. */
+  protected async markRead(id: number, quiet: boolean, inThread = !quiet): Promise<void> {
+    if (inThread) this.busy.set('read');
     try {
       await firstValueFrom(this.inbox.markRead(id));
       const current = this.selected();
       if (current?.id === id) this.selected.set({ ...current, unread_count: 0 });
       this.conversations.update((list) =>
-        list.map((c) => (c.id === id ? { ...c, unread_count: 0 } : c)),
+        this.filter() === 'unread'
+          ? list.filter((c) => c.id !== id)
+          : list.map((c) => (c.id === id ? { ...c, unread_count: 0 } : c)),
       );
+      // The rows that left «No leídas» make room for the next ones.
+      if (this.filter() === 'unread') void this.reloadList(true);
       void this.loadStats();
     } catch (error) {
       if (!quiet) this.toast.error(parseApiError(error).userMessage);
     } finally {
-      if (!quiet) this.busy.set(null);
+      if (inThread) this.busy.set(null);
+    }
+  }
+
+  /** QUI-1537 · The scope is told before: the list may hold more than it shows. */
+  protected async markAllRead(): Promise<void> {
+    if (this.markingAll()) return;
+    const query = this.query();
+    const filtered = Object.values(query).some((value) => value !== undefined);
+    const confirmed = await this.dialog.confirm({
+      title: 'Marcar todo como leído',
+      message:
+        (filtered
+          ? 'Se marcarán como leídas las conversaciones de WhatsApp sin leer que cumplen los filtros y la búsqueda actuales, también las que aún no se han cargado en la lista.'
+          : 'Se marcarán como leídas todas las conversaciones de WhatsApp sin leer, también las que aún no se han cargado en la lista.') +
+        ' Los correos y SMS no cambian. Tus clientes no reciben ningún aviso.',
+      confirmText: 'Marcar como leído',
+      cancelText: 'Cancelar',
+    });
+    if (!confirmed) return;
+    this.markingAll.set(true);
+    try {
+      const { updated } = await firstValueFrom(this.inbox.markAllRead(query));
+      this.toast.success(
+        updated === 0
+          ? 'No había conversaciones de WhatsApp sin leer'
+          : updated === 1
+            ? '1 conversación marcada como leída'
+            : `${updated} conversaciones marcadas como leídas`,
+      );
+      await Promise.all([this.reloadList(), this.loadStats()]);
+    } catch (error) {
+      this.toast.error(parseApiError(error).userMessage);
+    } finally {
+      this.markingAll.set(false);
     }
   }
 

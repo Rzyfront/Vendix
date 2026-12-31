@@ -90,6 +90,7 @@ describe('crm-inbox.utils', () => {
   describe('inboxQuery', () => {
     it('maps each tab to its API filter', () => {
       expect(inboxQuery('all', '')).toEqual({ q: undefined });
+      expect(inboxQuery('unread', '')).toEqual({ unread: true, q: undefined });
       expect(inboxQuery('unassigned', '')).toEqual({ assigned: 'unassigned', q: undefined });
       expect(inboxQuery('mine', '')).toEqual({ assigned: 'me', q: undefined });
       expect(inboxQuery('open', '')).toEqual({ status: 'open', q: undefined });

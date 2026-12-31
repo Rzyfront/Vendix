@@ -467,6 +467,8 @@ export function inboxQuery(
 
 function tabQuery(filter: InboxFilter): CrmConversationsQuery {
   switch (filter) {
+    case 'unread':
+      return { unread: true };
     case 'unassigned':
       return { assigned: 'unassigned' };
     case 'mine':

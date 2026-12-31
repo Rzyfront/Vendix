@@ -33,6 +33,14 @@ describe('CrmInboxService · nota interna (QUI-1254 r1 H2)', () => {
     expect(await saved).toEqual(jasmine.objectContaining({ id: 801 }));
   });
 
+  it('QUI-1537 · marks all as read with the filters of the list', async () => {
+    const done = firstValueFrom(service.markAllRead({ assigned: 'me', unread: true, q: undefined }));
+    const request = http.expectOne(`${service.baseUrl}/read-all?assigned=me&unread=true`);
+    expect(request.request.method).toBe('POST');
+    request.flush({ success: true, data: { updated: 2 } });
+    expect(await done).toEqual({ updated: 2 });
+  });
+
   it('QUI-1524 · uploads the file of a message as a form', async () => {
     const file = new File(['%PDF-1.7'], 'a.pdf', { type: 'application/pdf' });
     const saved = firstValueFrom(service.uploadAttachment(5, 'document', file));

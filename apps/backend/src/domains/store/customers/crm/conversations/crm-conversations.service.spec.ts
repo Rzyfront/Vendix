@@ -1472,6 +1472,67 @@ describe('CrmConversationsService', () => {
       expect(prisma.crm_conversations.rows[0].unread_count).toBe(0);
     });
 
+    describe('QUI-1537 · no leídas y marcar todo como leído', () => {
+      const withUnread = () => {
+        const context = setup();
+        context.prisma.crm_conversations.rows.push(
+          conversation({ id: 7, store_id: STORE_A, assigned_user_id: OTHER_SELLER_A, unread_count: 4 }),
+          conversation({ id: 8, store_id: STORE_A, channel: 'email', contact_address: 'ana@example.com', unread_count: 1 }),
+          conversation({ id: 9, store_id: STORE_A, status: 'closed', unread_count: 1 }),
+        );
+        const unread = () =>
+          Object.fromEntries(
+            context.prisma.crm_conversations.rows
+              .filter((row: Row) => row.unread_count > 0)
+              .map((row: Row) => [row.id, row.unread_count]),
+          );
+        return { ...context, unread };
+      };
+
+      it('«No leídas» lista lo mismo que cuenta su contador', async () => {
+        const { service } = withUnread();
+        as('ownerA');
+        const { data, total } = await service.list({ unread: 'true' });
+        expect(data.map((row) => row.id).sort()).toEqual([1, 7, 8]);
+        expect(total).toBe((await service.stats()).unread);
+      });
+
+      it('al marcar una como leída sale de «No leídas»', async () => {
+        const { service } = withUnread();
+        as('ownerA');
+        await service.markRead(7);
+        const { data } = await service.list({ unread: 'true' });
+        expect(data.map((row) => row.id)).not.toContain(7);
+      });
+
+      it('limpia WhatsApp y deja igual los correos y la otra tienda', async () => {
+        const { service, unread, events, outbound } = withUnread();
+        as('ownerA');
+        await expect(service.markAllRead({})).resolves.toEqual({ updated: 3 });
+        expect(unread()).toEqual({ 8: 1, 50: 7 });
+        expect(events.publish).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'crm.conversation', store_id: STORE_A, assigned_user_id: SELLER_A }),
+        );
+        expect(outbound.enqueue).not.toHaveBeenCalled();
+      });
+
+      it('respeta los filtros de la lista', async () => {
+        const { service, unread } = withUnread();
+        as('ownerA');
+        await expect(service.markAllRead({ assigned: String(SELLER_A) })).resolves.toEqual({ updated: 1 });
+        expect(unread()).toEqual({ 7: 4, 8: 1, 9: 1, 50: 7 });
+        await expect(service.markAllRead({ channel: 'email' })).resolves.toEqual({ updated: 0 });
+        expect(unread()).toEqual({ 7: 4, 8: 1, 9: 1, 50: 7 });
+      });
+
+      it('el vendedor solo marca las asignadas a él', async () => {
+        const { service, unread } = withUnread();
+        as('sellerA');
+        await expect(service.markAllRead({})).resolves.toEqual({ updated: 1 });
+        expect(unread()).toEqual({ 7: 4, 8: 1, 9: 1, 50: 7 });
+      });
+    });
+
     it('cerrar y reabrir', async () => {
       const { service, events } = setup();
       as('ownerA');

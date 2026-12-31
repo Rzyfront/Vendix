@@ -51,15 +51,19 @@ export class CrmInboxService {
   private readonly http = inject(HttpClient);
   readonly baseUrl = `${environment.apiUrl}/store/customers/crm/conversations`;
 
-  list(query: CrmConversationsQuery): Observable<CrmConversationsPage> {
+  private toParams(query: CrmConversationsQuery): HttpParams {
     let params = new HttpParams();
     for (const [key, value] of Object.entries(query)) {
       if (value !== undefined && value !== null && value !== '') {
         params = params.set(key, String(value));
       }
     }
+    return params;
+  }
+
+  list(query: CrmConversationsQuery): Observable<CrmConversationsPage> {
     return this.http
-      .get<ApiResponse<CrmConversation[]>>(this.baseUrl, { params })
+      .get<ApiResponse<CrmConversation[]>>(this.baseUrl, { params: this.toParams(query) })
       .pipe(
         map((response) => {
           const meta = (response.meta ?? {}) as Partial<PaginationMeta>;
@@ -152,6 +156,17 @@ export class CrmInboxService {
       .post<
         ApiResponse<{ id: number; unread_count: number }>
       >(`${this.baseUrl}/${id}/read`, {})
+      .pipe(map((response) => response.data));
+  }
+
+  /** QUI-1537 · Every unread WhatsApp chat of the filtered list, loaded or not. */
+  markAllRead(query: CrmConversationsQuery): Observable<{ updated: number }> {
+    return this.http
+      .post<ApiResponse<{ updated: number }>>(
+        `${this.baseUrl}/read-all`,
+        {},
+        { params: this.toParams(query) },
+      )
       .pipe(map((response) => response.data));
   }
 

@@ -466,12 +466,13 @@ export class MetaWhatsappInboundService {
 
     const latest = (current: Date | null | undefined) =>
       current && current > sentAt ? current : sentAt;
+    const answered = await this.answeredFromPhone(conversation.id, sentAt);
     const saved = await this.prisma.crm_conversations.update({
       where: { id: conversation.id },
       data: {
         last_message_at: latest(conversation.last_message_at),
         last_inbound_at: latest(conversation.last_inbound_at),
-        unread_count: { increment: 1 },
+        ...(answered ? {} : { unread_count: { increment: 1 } }),
         status: 'open',
         closed_at: null,
         social_channel_id: channel.id,
@@ -522,8 +523,9 @@ export class MetaWhatsappInboundService {
   /**
    * A message the business sent from the WhatsApp Business app. The
    * customer is `to`. It is stored as a sent outbound message but never
-   * bumps unread or `last_inbound_at`: only a customer message opens the
-   * 24h window (Meta), and the business already knows what it wrote.
+   * bumps `last_inbound_at`: only a customer message opens the 24h window
+   * (Meta). Who answers has read the chat, so what came before the echo stops
+   * counting as unread (QUI-1537).
    * Without a phone, the customer is known by their user id (QUI-1257).
    * A person of the store wrote it, so the AI keeps quiet as after an answer
    * from the inbox.
@@ -571,43 +573,51 @@ export class MetaWhatsappInboundService {
       sentAt,
     );
 
+    const lastMessageAt = conversation.last_message_at;
+    const identity = await this.identityChanges(channel.store_id, conversation, contact);
     let createdId: number;
     try {
-      const created = await this.prisma.crm_messages.create({
-        data: {
-          store_id: channel.store_id,
-          conversation_id: conversation.id,
-          direction: 'outbound',
-          channel: 'whatsapp',
-          status: 'sent',
-          body: this.extractBody(echo),
-          media: media
-            ? (media as unknown as Prisma.InputJsonValue)
-            : undefined,
-          provider: PROVIDER,
-          provider_message_id: wamid,
-          webhook_event_id: eventId,
-          sent_at: sentAt,
-          created_at: sentAt,
-          sent_by_user_id: null,
-          ...(editedAt ? { edited_at: editedAt } : {}),
+      // Together: once the message exists, a retry of the event skips it and
+      // the badge would stay.
+      createdId = await this.prisma.$transaction(
+        async (tx: Prisma.TransactionClient) => {
+          const created = await tx.crm_messages.create({
+            data: {
+              store_id: channel.store_id,
+              conversation_id: conversation.id,
+              direction: 'outbound',
+              channel: 'whatsapp',
+              status: 'sent',
+              body: this.extractBody(echo),
+              media: media
+                ? (media as unknown as Prisma.InputJsonValue)
+                : undefined,
+              provider: PROVIDER,
+              provider_message_id: wamid,
+              webhook_event_id: eventId,
+              sent_at: sentAt,
+              created_at: sentAt,
+              sent_by_user_id: null,
+              ...(editedAt ? { edited_at: editedAt } : {}),
+            },
+          });
+          await tx.crm_conversations.update({
+            where: { id: conversation.id },
+            data: {
+              last_message_at:
+                lastMessageAt && lastMessageAt > sentAt ? lastMessageAt : sentAt,
+              ...identity,
+            },
+          });
+          // An edit is not an answer; its original clears the badge on arrival.
+          if (!editedAt) await this.markReadUntil(tx, conversation.id, sentAt);
+          return created.id;
         },
-      });
-      createdId = created.id;
+      );
     } catch (error) {
       if ((error as { code?: string })?.code === 'P2002' && !editedAt) return 'duplicate';
       throw error;
     }
-
-    const lastMessageAt = conversation.last_message_at;
-    await this.prisma.crm_conversations.update({
-      where: { id: conversation.id },
-      data: {
-        last_message_at:
-          lastMessageAt && lastMessageAt > sentAt ? lastMessageAt : sentAt,
-        ...(await this.identityChanges(channel.store_id, conversation, contact)),
-      },
-    });
 
     await this.events.publish({
       type: 'crm.message',
@@ -619,6 +629,52 @@ export class MetaWhatsappInboundService {
       direction: 'outbound',
     });
     return 'created';
+  }
+
+  /**
+   * QUI-1537: the store answered from the phone at `answeredAt`, so only what
+   * the customer wrote since then stays unread. Never raises the count: those
+   * messages may have been read in Vendix already. Local only: Meta gets no
+   * read receipt.
+   */
+  private async markReadUntil(
+    tx: Prisma.TransactionClient,
+    conversationId: number,
+    answeredAt: Date,
+  ): Promise<void> {
+    // `gte`: Meta dates in whole seconds; in a tie the message stays unread.
+    const pending = await tx.crm_messages.count({
+      where: {
+        conversation_id: conversationId,
+        direction: 'inbound',
+        created_at: { gte: answeredAt },
+      },
+    });
+    await tx.crm_conversations.updateMany({
+      where: { id: conversationId, unread_count: { gt: pending } },
+      data: { unread_count: pending },
+    });
+  }
+
+  /**
+   * QUI-1537: a customer message can arrive after the echo that answered it
+   * (Meta does not keep the order, and a failed event is retried later). Only
+   * messages of the webhook carry `webhook_event_id`, so outbound ones are echoes.
+   */
+  private async answeredFromPhone(
+    conversationId: number,
+    sentAt: Date,
+  ): Promise<boolean> {
+    const echo = await this.prisma.crm_messages.findFirst({
+      where: {
+        conversation_id: conversationId,
+        direction: 'outbound',
+        webhook_event_id: { not: null },
+        created_at: { gt: sentAt },
+      },
+      select: { id: true },
+    });
+    return !!echo;
   }
 
   /**
@@ -766,6 +822,13 @@ export class MetaWhatsappInboundService {
             other && other.created_at > sentAt ? other.created_at : sentAt,
         },
       });
+    }
+
+    // Before the message, like the rest: a retry starts over.
+    if (!inbound) {
+      await this.prisma.$transaction((tx: Prisma.TransactionClient) =>
+        this.markReadUntil(tx, stored.conversation_id, sentAt),
+      );
     }
 
     const original = this.extractBody(message);

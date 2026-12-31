@@ -402,7 +402,7 @@ export interface CrmConversationsPage {
 }
 
 /** Tabs of the inbox list. */
-export type InboxFilter = 'all' | 'unassigned' | 'mine' | 'open' | 'closed';
+export type InboxFilter = 'all' | 'unread' | 'unassigned' | 'mine' | 'open' | 'closed';
 
 /** Channel, origin, delivery and date filters of the inbox list. */
 export interface InboxAdvancedFilters {
@@ -430,6 +430,8 @@ export interface CrmConversationsQuery {
   date_to?: string;
   /** QUI-1215 · AI attention filter. */
   ai?: CrmAiFilter;
+  /** QUI-1537 · Only chats with unread messages. */
+  unread?: true;
   page?: number;
   limit?: number;
 }

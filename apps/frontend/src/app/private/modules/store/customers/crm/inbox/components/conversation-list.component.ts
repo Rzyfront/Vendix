@@ -43,6 +43,7 @@ export type { InboxFilter };
 
 const FILTER_TABS: ScrollableTab[] = [
   { id: 'all', label: 'Todas' },
+  { id: 'unread', label: 'No leídas' },
   { id: 'unassigned', label: 'Sin asignar' },
   { id: 'mine', label: 'Mías' },
   { id: 'open', label: 'Abiertas' },
@@ -160,6 +161,22 @@ const ADVANCED_FILTERS: FilterConfig[] = [
           ariaLabel="Filtrar conversaciones"
           (tabChange)="filter.set($any($event))"
         ></app-scrollable-tabs>
+        @if (canMarkAll()) {
+          <button
+            type="button"
+            class="inline-flex h-8 items-center gap-1 self-end rounded-full px-3 text-xs font-semibold text-primary hover:bg-primary/5 disabled:opacity-60"
+            data-testid="mark-all-read"
+            [disabled]="markingAll()"
+            (click)="markAllRead.emit()"
+          >
+            <app-icon
+              [name]="markingAll() ? 'loader-2' : 'check-check'"
+              [spin]="markingAll()"
+              [size]="14"
+            ></app-icon>
+            Marcar todo como leído
+          </button>
+        }
       </div>
 
       <div class="min-h-0 flex-1 overflow-y-auto" role="list">
@@ -200,91 +217,107 @@ const ADVANCED_FILTERS: FilterConfig[] = [
           </div>
         } @else {
           @for (conversation of conversations(); track conversation.id) {
-            <button
-              type="button"
-              role="listitem"
-              class="flex w-full items-start gap-3 border-b border-[var(--color-border)] px-3 py-3 text-left transition-colors hover:bg-primary/5 focus-visible:bg-primary/10 focus-visible:outline-none"
-              [class.bg-primary/10]="conversation.id === selectedId()"
-              [attr.aria-current]="conversation.id === selectedId() ? 'true' : null"
-              (click)="selected.emit(conversation.id)"
-            >
-              <div
-                class="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary"
-                aria-hidden="true"
+            <div role="listitem" class="relative">
+              <button
+                type="button"
+                class="flex w-full items-start gap-3 border-b border-[var(--color-border)] px-3 py-3 text-left transition-colors hover:bg-primary/5 focus-visible:bg-primary/10 focus-visible:outline-none"
+                [class.bg-primary/10]="conversation.id === selectedId()"
+                [attr.aria-current]="conversation.id === selectedId() ? 'true' : null"
+                (click)="selected.emit(conversation.id)"
               >
-                {{ avatar(conversation) }}
-                <span
-                  class="absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full border border-[var(--color-border)] bg-surface text-[var(--color-text-secondary)]"
+                <div
+                  class="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary"
+                  aria-hidden="true"
                 >
-                  <app-icon [name]="channelIcon(conversation)" [size]="12"></app-icon>
-                </span>
-              </div>
-              <div class="min-w-0 flex-1">
-                <div class="flex items-baseline justify-between gap-2">
-                  <p
-                    class="truncate text-sm text-[var(--color-text-primary)]"
-                    [class.font-bold]="conversation.unread_count > 0"
-                    [class.font-semibold]="conversation.unread_count === 0"
+                  {{ avatar(conversation) }}
+                  <span
+                    class="absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full border border-[var(--color-border)] bg-surface text-[var(--color-text-secondary)]"
                   >
-                    {{ title(conversation) }}
-                  </p>
-                  <span class="shrink-0 text-xs text-[var(--color-text-secondary)]">
-                    {{ time(conversation) }}
+                    <app-icon [name]="channelIcon(conversation)" [size]="12"></app-icon>
                   </span>
                 </div>
-                <div class="mt-1 flex items-center justify-between gap-2">
-                  <p class="truncate text-xs text-[var(--color-text-secondary)]">
-                    @if (conversation.last_message_preview?.direction === 'outbound') {
-                      <span class="font-semibold">Tú: </span>
-                    }
-                    {{ conversation.last_message_preview?.text || 'Sin mensajes' }}
-                  </p>
-                  @if (conversation.unread_count > 0) {
-                    <span
-                      class="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-bold text-on-primary"
-                      [attr.aria-label]="conversation.unread_count + ' sin leer'"
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-baseline justify-between gap-2">
+                    <p
+                      class="truncate text-sm text-[var(--color-text-primary)]"
+                      [class.font-bold]="conversation.unread_count > 0"
+                      [class.font-semibold]="conversation.unread_count === 0"
                     >
-                      {{ conversation.unread_count }}
+                      {{ title(conversation) }}
+                    </p>
+                    <span class="shrink-0 text-xs text-[var(--color-text-secondary)]">
+                      {{ time(conversation) }}
                     </span>
-                  }
-                </div>
-                <div class="mt-2 flex flex-wrap items-center gap-2">
-                  @if (conversation.status === 'closed') {
-                    <app-badge variant="neutral" size="xsm">
-                      {{ statusLabel(conversation) }}
-                    </app-badge>
-                  }
-                  <span class="truncate text-xs text-[var(--color-text-secondary)]">
-                    {{ assigneeLabel(conversation) }}
-                  </span>
-                  @if (conversation.agent_state) {
-                    <app-crm-agent-status-chip [state]="conversation.agent_state"></app-crm-agent-status-chip>
-                  }
-                  @if ((conversation.pending_actions ?? 0) > 0) {
-                    <app-badge variant="warning" size="xsm" data-testid="pending-badge">
-                      <span class="inline-flex items-center gap-1">
-                        <span
-                          class="inline-flex animate-pulse motion-reduce:animate-none"
-                          data-testid="pending-badge-pulse"
-                          aria-hidden="true"
-                        >
-                          <app-icon name="bell" [size]="12"></app-icon>
-                        </span>
-                        Pide permiso ({{ conversation.pending_actions }})
+                  </div>
+                  <div class="mt-1 flex items-center justify-between gap-2">
+                    <p class="truncate text-xs text-[var(--color-text-secondary)]">
+                      @if (conversation.last_message_preview?.direction === 'outbound') {
+                        <span class="font-semibold">Tú: </span>
+                      }
+                      {{ conversation.last_message_preview?.text || 'Sin mensajes' }}
+                    </p>
+                    @if (conversation.unread_count > 0) {
+                      <span
+                        class="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-bold text-on-primary"
+                        [attr.aria-label]="conversation.unread_count + ' sin leer'"
+                      >
+                        {{ conversation.unread_count }}
                       </span>
-                    </app-badge>
-                  }
-                  @if (conversation.ad; as ad) {
-                    <span
-                      class="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary-on-tint"
-                    >
-                      <app-icon name="megaphone" [size]="11"></app-icon>
-                      <span class="truncate">Llegó por el anuncio {{ adName(ad) }}</span>
+                    }
+                  </div>
+                  <div
+                    class="mt-2 flex flex-wrap items-center gap-2"
+                    [class.pr-9]="conversation.unread_count > 0"
+                  >
+                    @if (conversation.status === 'closed') {
+                      <app-badge variant="neutral" size="xsm">
+                        {{ statusLabel(conversation) }}
+                      </app-badge>
+                    }
+                    <span class="truncate text-xs text-[var(--color-text-secondary)]">
+                      {{ assigneeLabel(conversation) }}
                     </span>
-                  }
+                    @if (conversation.agent_state) {
+                      <app-crm-agent-status-chip [state]="conversation.agent_state"></app-crm-agent-status-chip>
+                    }
+                    @if ((conversation.pending_actions ?? 0) > 0) {
+                      <app-badge variant="warning" size="xsm" data-testid="pending-badge">
+                        <span class="inline-flex items-center gap-1">
+                          <span
+                            class="inline-flex animate-pulse motion-reduce:animate-none"
+                            data-testid="pending-badge-pulse"
+                            aria-hidden="true"
+                          >
+                            <app-icon name="bell" [size]="12"></app-icon>
+                          </span>
+                          Pide permiso ({{ conversation.pending_actions }})
+                        </span>
+                      </app-badge>
+                    }
+                    @if (conversation.ad; as ad) {
+                      <span
+                        class="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary-on-tint"
+                      >
+                        <app-icon name="megaphone" [size]="11"></app-icon>
+                        <span class="truncate">Llegó por el anuncio {{ adName(ad) }}</span>
+                      </span>
+                    }
+                  </div>
                 </div>
-              </div>
-            </button>
+              </button>
+              @if (conversation.unread_count > 0) {
+                <button
+                  type="button"
+                  class="absolute bottom-0 right-1 flex h-9 w-9 items-center justify-center rounded-full text-primary hover:bg-primary/10 focus-visible:bg-primary/10"
+                  title="Marcar como leído"
+                  [attr.aria-label]="'Marcar como leído: ' + title(conversation)"
+                  data-testid="row-mark-read"
+                  (click)="markRead.emit(conversation.id)"
+                >
+                  <app-icon name="check-check" [size]="16"></app-icon>
+                </button>
+              }
+            </div>
           }
           @if (hasMore()) {
             <div class="p-3">
@@ -318,6 +351,9 @@ export class ConversationListComponent {
   readonly advanced = input<InboxAdvancedFilters>({});
   /** Store timezone: «Hoy» and «Este mes» of the date filter are store days (r9 H11). */
   readonly timezone = input<string | null>(null);
+  /** Unread chats of the whole inbox: some may be in pages not loaded yet. */
+  readonly unreadTotal = input(0);
+  readonly markingAll = input(false);
   readonly advancedChange = output<InboxAdvancedFilters>();
 
   readonly selected = output<number>();
@@ -325,6 +361,8 @@ export class ConversationListComponent {
   readonly loadMore = output<void>();
   readonly retry = output<void>();
   readonly clearFilters = output<void>();
+  readonly markRead = output<number>();
+  readonly markAllRead = output<void>();
 
   protected readonly skeletonRows = [1, 2, 3, 4, 5];
   /**
@@ -368,6 +406,16 @@ export class ConversationListComponent {
   );
   protected readonly emailOnly = computed(() => hasEmailFilters(this.advanced()));
 
+  /** QUI-1537 · Only for WhatsApp chats, and only with something to mark. */
+  protected readonly canMarkAll = computed(() => {
+    const channel = this.advanced().channel;
+    if ((channel && channel !== 'whatsapp') || this.emailOnly()) return false;
+    return (
+      this.conversations().some((c) => c.channel === 'whatsapp' && c.unread_count > 0) ||
+      (this.hasMore() && this.unreadTotal() > 0)
+    );
+  });
+
   protected readonly tabs = computed(() =>
     this.canSeeAll()
       ? FILTER_TABS
@@ -381,16 +429,30 @@ export class ConversationListComponent {
       this.activeAdvanced() > 0,
   );
 
+  /** «No leídas» alone and empty is good news, not a search without results. */
+  private readonly onlyUnread = computed(
+    () =>
+      this.filter() === 'unread' &&
+      this.searchText().trim() === '' &&
+      this.activeAdvanced() === 0,
+  );
+
   protected readonly emptyTitle = computed(() =>
-    this.hasFilters() ? 'Sin resultados' : 'Aún no hay conversaciones',
+    this.onlyUnread()
+      ? 'No tienes conversaciones sin leer'
+      : this.hasFilters()
+        ? 'Sin resultados'
+        : 'Aún no hay conversaciones',
   );
 
   protected readonly emptyDescription = computed(() =>
-    this.hasFilters()
-      ? 'Ninguna conversación coincide con los filtros o la búsqueda.'
-      : this.canSeeAll()
-        ? 'Cuando un cliente te escriba por WhatsApp, SMS o correo, la conversación aparecerá aquí.'
-        : 'Aquí verás las conversaciones que te asignen.',
+    this.onlyUnread()
+      ? 'Las conversaciones con mensajes nuevos aparecerán aquí.'
+      : this.hasFilters()
+        ? 'Ninguna conversación coincide con los filtros o la búsqueda.'
+        : this.canSeeAll()
+          ? 'Cuando un cliente te escriba por WhatsApp, SMS o correo, la conversación aparecerá aquí.'
+          : 'Aquí verás las conversaciones que te asignen.',
   );
 
   protected adName(ad: CrmAdRef): string {
