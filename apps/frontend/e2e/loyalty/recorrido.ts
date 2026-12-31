@@ -79,6 +79,17 @@ async function closeExtras(page: Page): Promise<void> {
   if (await week.isVisible().catch(() => false)) await week.click();
 }
 
+/** Abre por el QR de la mesa y pasa la bienvenida como un cliente que no se registra. */
+async function sitDown(page: Page): Promise<void> {
+  await page.goto(`${SHOP}/?mesa=qb-1`);
+  const welcome = page.locator('app-table-welcome-wizard');
+  await expect(welcome).toBeVisible({ timeout: 60_000 });
+  await welcome.getByRole('button', { name: 'Continuar', exact: true }).click();
+  await welcome.getByRole('button', { name: /Continuar sin registrarme/ }).click();
+  await expect(welcome).toHaveCount(0);
+  await settle(page);
+}
+
 const product = (sku: string) => rows('select id, name, base_price::float price from products where sku=$1', [sku]).then(([p]) => p);
 
 /** Una venta de caja pagada en efectivo. */
@@ -188,8 +199,7 @@ test.describe.serial('Tarjeta de fidelidad', () => {
   });
 
   test('6 · con la función apagada nada aparece', async () => {
-    await guest.goto(`${SHOP}/?mesa=qb-1`);
-    await settle(guest);
+    await sitDown(guest);
     await expect(guest.getByTestId('loyalty-banner')).toHaveCount(0);
     await shots(guest, '60-apagada-tienda', { forced: true });
     await guest.goto(`${SHOP}/fidelidad`);
@@ -218,7 +228,12 @@ test.describe.serial('Tarjeta de fidelidad', () => {
     const main = admin.getByRole('button', { name: 'Tarjeta de fidelidad en Vendix' });
     await expect(main).toBeVisible({ timeout: 60_000 });
     await main.click();
-    await expect(admin.getByTestId('loyalty-health')).toBeVisible();
+    // El interruptor se pinta antes de confirmar: solo cuenta lo que quedó guardado.
+    const saved = admin.waitForResponse(
+      (res) => res.request().method() === 'PATCH' && res.url().endsWith('/superadmin/loyalty/config'),
+    );
+    await admin.getByRole('button', { name: 'Encender', exact: true }).click();
+    expect((await saved).status()).toBe(200);
     await api('admin', 'PATCH', `superadmin/loyalty/stores/${STORE}`, { allowed: true });
     await admin.reload();
     await expect(admin.getByTestId('loyalty-health').locator('dd').first()).toBeVisible();
@@ -251,10 +266,13 @@ test.describe.serial('Tarjeta de fidelidad', () => {
   });
 
   test('1 · QR de la mesa, tarjeta guardada y la compra pagada suma sola', async () => {
-    const table = await one(`select id from tables where public_token='qb-1'`);
     const food = await product('QB-4-2');
-    const opened = await api('owner', 'POST', 'store/table-sessions', { table_id: table, guest_count: 1 });
-    const session = opened.id ?? opened.session.id;
+    // La cuenta la abrió el QR al escanearlo; el mesero solo agrega.
+    const session = await one(
+      `select s.id from table_sessions s join tables t on t.id=s.table_id
+        where t.public_token='qb-1' and s.closed_at is null order by s.id desc limit 1`,
+    );
+    expect(session).toBeTruthy();
     await api('owner', 'POST', `store/table-sessions/${session}/add-items`, { items: [{ product_id: food.id, quantity: 1 }] });
 
     await guest.goto(`${SHOP}/?mesa=qb-1`);
@@ -403,19 +421,26 @@ test.describe.serial('Tarjeta de fidelidad', () => {
     await api('owner', 'POST', `store/customers/crm/segments/${segment.id}/members`, { customer_ids: [customer] });
     await db.query('update users set email=$2 where id=$1', [customer, 'ana.prueba@example.invalid']);
     const outcome: string[] = [];
-    for (const content of [
+    const estimate = async (content: Json): Promise<number> => {
+      const data = await api('owner', 'POST', 'store/customers/crm/campaigns/estimate', { segment_ids: [segment.id], ...content });
+      outcome.push(`${content.channel}: ${data.recipients} destinatarios, ${data.excluded_no_consent} sin permiso`);
+      return data.recipients;
+    };
+    const messages = [
       { channel: 'sms', body: 'Hoy hay limonada' },
       { channel: 'email', subject: 'Hoy hay limonada', body: 'Ven hoy' },
-      { channel: 'loyalty_card', body: 'Hoy hay limonada' },
-    ]) {
-      const res = await call('owner', 'POST', 'store/customers/crm/campaigns/estimate', { segment_ids: [segment.id], ...content });
-      outcome.push(`${content.channel}: ${res.status} ${JSON.stringify(res.body.data ?? res.body).slice(0, 500)}`);
-      if (res.status < 300) expect(res.body.data.recipients).toBe(0);
-    }
+    ];
+    const answer = (value: string) =>
+      db.query('update store_users set sms_consent=$3, email_consent=$3 where store_id=$1 and user_id=$2', [STORE, customer, value]);
+    const [given] = await rows('select sms_consent, email_consent from store_users where store_id=$1 and user_id=$2', [STORE, customer]);
+    expect(given).toEqual({ sms_consent: 'opted_out', email_consent: 'opted_out' });
+    for (const content of messages) expect(await estimate(content), content.channel).toBe(0);
+    // La misma persona, si acepta, sí cuenta: el 0 es por su respuesta y no por un grupo vacío.
+    await answer('opted_in');
+    for (const content of messages) expect(await estimate(content), content.channel).toBe(1);
+    await answer('opted_out');
     writeFileSync(`${OUT}/5-publicidad.txt`, outcome.join('\n'));
-    console.log(outcome.join('\n'));
-    expect(outcome.filter((line) => /: 20\d /.test(line)).length).toBeGreaterThanOrEqual(2);
-    facts.push('5 · Ana no aceptó promociones: 0 destinatarios en las campañas estimadas.');
+    facts.push('5 · Ana no aceptó promociones: 0 destinatarios por SMS y correo; la misma persona, si acepta, da 1.');
   });
 
   test('6 · apagar de nuevo la esconde y no borra nada', async () => {

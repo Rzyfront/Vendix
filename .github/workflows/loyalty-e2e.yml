@@ -1,7 +1,7 @@
 # QUI-1492 · Recorrido en pantalla de la tarjeta de fidelidad: sistema completo
 # (base, API y aplicación) desechable y con datos inventados. Las imágenes de cada
 # criterio, en celular y escritorio, quedan en el artefacto «fidelidad-pantallas».
-# Solo corre cuando cambia el recorrido o al pedirlo: compila todo y tarda.
+# Solo corre cuando cambia la tarjeta de fidelidad o al pedirlo: compila todo y tarda.
 name: Fidelidad en pantalla
 
 on:
@@ -10,6 +10,13 @@ on:
     paths:
       - 'apps/frontend/e2e/loyalty/**'
       - '.github/workflows/loyalty-e2e.yml'
+      - 'apps/backend/src/domains/store/loyalty/**'
+      - 'apps/backend/src/domains/ecommerce/loyalty/**'
+      - 'apps/frontend/src/app/private/modules/store/marketing/loyalty/**'
+      - 'apps/frontend/src/app/private/modules/store/loyalty-counter/**'
+      - 'apps/frontend/src/app/private/modules/store/pos/**/*loyalty*'
+      - 'apps/frontend/src/app/private/modules/super-admin/loyalty/**'
+      - 'apps/frontend/src/app/public/ecommerce/pages/loyalty/**'
   workflow_dispatch:
 
 permissions:
