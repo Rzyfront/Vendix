@@ -12,6 +12,7 @@ import type {
   MovementKind,
 } from '../../../../../../shared/constants/imports-contract';
 import type { ImportTemplateEntry } from '../constants/import-templates';
+import { sha256ByPieces } from './import-sha256';
 
 /** `{ success, message, data }` of `ResponseService`. */
 interface ApiEnvelope<T> {
@@ -76,8 +77,12 @@ export const importFileExtension = (name: string): string => {
 export const importFileMime = (file: File): string =>
   file.type || MIME_BY_EXTENSION[importFileExtension(file.name)] || 'application/octet-stream';
 
+/** Over this, a file is read by pieces to work out its sha256: 500 MB at once closes the tab of a small computer. */
+const WHOLE_SHA256_MAX_BYTES = 25 * 1024 * 1024;
+
 /** Lowercase hex sha256 of the file (the server checks it, §11.2). */
 export async function importFileSha256(file: Blob): Promise<string> {
+  if (file.size > WHOLE_SHA256_MAX_BYTES) return sha256ByPieces(file);
   const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
