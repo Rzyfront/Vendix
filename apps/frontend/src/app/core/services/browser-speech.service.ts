@@ -179,6 +179,8 @@ export class BrowserSpeechService {
   readonly recommendedVoice = computed(() => this._voices()[0] ?? null);
 
   private generation = 0;
+  /** El equipo ya empezó a decir el fragmento: antes de eso solo hay espera. */
+  private audible = false;
   private unlocked = false;
   /** El navegador ya rechazó una lectura por falta de toque; solo `unlock()` lo limpia. */
   private blockedUntilGesture = false;
@@ -281,6 +283,11 @@ export class BrowserSpeechService {
   isSpeaking(): boolean {
     const synth = this.getSynth();
     return this._speaking() || synth?.speaking === true;
+  }
+
+  /** ¿Se oye ya? `speaking` también cuenta la espera antes de que suene. */
+  isAudible(): boolean {
+    return this.audible;
   }
 
   /**
@@ -435,6 +442,7 @@ export class BrowserSpeechService {
       const finish = (outcome: ChunkOutcome) => {
         if (settled) return;
         settled = true;
+        this.audible = false;
         this.clearActiveTimer();
         if (this.activeResolve === onStop) this.activeResolve = null;
         if (outcome === 'blocked') this.markBlocked();
@@ -474,6 +482,7 @@ export class BrowserSpeechService {
 
       utterance.onstart = () => {
         started = true;
+        this.audible = !settled;
       };
       utterance.onend = () => finish(gen === this.generation ? 'ok' : 'error');
       utterance.onerror = (event: SpeechSynthesisErrorEvent) => {

@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { HttpClientTestingModule, HttpTestingController } from '@angular/common/http/testing';
 import { BrowserSpeechService } from './browser-speech.service';
 import { SpokenQueueService } from './spoken-queue.service';
-import { VexiVoicePipelineService, speakableEnd } from './vexi-voice-pipeline.service';
+import { CLIP_TIMEOUT_MS, VexiVoicePipelineService, speakableEnd } from './vexi-voice-pipeline.service';
 import { VexiVoiceSafetyService } from './vexi-voice-safety.service';
 
 class FakeAudio {
@@ -266,6 +266,39 @@ describe('VexiVoicePipelineService playback ordering and continuity', () => {
     service.enqueue('turn-2', frame(0, 'part-0'));
     player.currentTime = 0;
     expect(service.reading()!.heard_ms).toBe(0);
+  });
+
+  it('«suena» solo mientras la voz se oye, no en las esperas', () => {
+    service.primeAudio();
+    const player = FakeAudio.instances[0];
+    service.startTurn('turn-1');
+    service.enqueue('turn-1', frame(0, 'part-0'));
+    expect(service.speaking()).toBeTrue();
+    expect(service.sounding()).toBeFalse();
+    player.currentTime = 0.3;
+    expect(service.sounding()).toBeTrue();
+    // Terminó un pedazo y el siguiente no ha llegado: sigue «hablando», callada.
+    player.emit('ended');
+    expect(service.speaking()).toBeTrue();
+    expect(service.sounding()).toBeFalse();
+  });
+
+  it('un pedazo del modo en vivo sin respuesta falla como falta de conexión', async () => {
+    jasmine.clock().install();
+    try {
+      const http = TestBed.inject(HttpTestingController);
+      const text = service.transcribeClip(new Blob(['a']), { conversation_id: 7, agent_key: 'vex' });
+      const failed = text.then(
+        () => null,
+        (error: unknown) => error,
+      );
+      const request = http.expectOne((req) => req.url.endsWith('/confirmations/transcribe'));
+      jasmine.clock().tick(CLIP_TIMEOUT_MS + 1);
+      expect(await failed).toEqual({ status: 0 });
+      expect(request.cancelled).toBeTrue();
+    } finally {
+      jasmine.clock().uninstall();
+    }
   });
 
   it('does not double-advance when play() rejects and an error event also fires', async () => {

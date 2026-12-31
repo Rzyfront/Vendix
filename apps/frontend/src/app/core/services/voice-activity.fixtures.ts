@@ -24,6 +24,15 @@ export const voice = (ms: number, loud = 0.2) =>
     return sample * loud * 0.5 * syllable + noise() * 0.001;
   });
 
+/** Voz seguida, como la de Vex por el altavoz: entre sílabas casi no baja. */
+export const steadyVoice = (ms: number, loud = 0.2) =>
+  build(ms, (t) => {
+    const syllable = 0.45 + 0.55 * Math.sin(Math.PI * ((t * 5) % 1));
+    let sample = 0;
+    for (let h = 1; h <= 8; h++) sample += Math.sin(2 * Math.PI * 180 * h * t) / h;
+    return sample * loud * 0.5 * syllable + noise() * 0.001;
+  });
+
 /** Motor parejo, con tono y sin sílabas. */
 export const engine = (ms: number, loud = 0.2) =>
   build(ms, (t) => (Math.sign(Math.sin(2 * Math.PI * 110 * t)) + noise()) * loud * 0.5);

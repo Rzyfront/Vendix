@@ -7,9 +7,10 @@ import {
   LiveMicrophoneService,
 } from '../../../../../core/services/live-microphone.service';
 import { PanelVoicePreferencesService } from '../../../../../core/services/panel-voice-preferences.service';
+import { SpokenQueueService } from '../../../../../core/services/spoken-queue.service';
 import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voice-pipeline.service';
 import { VexiVoiceSafetyService } from '../../../../../core/services/vexi-voice-safety.service';
-import { engine, quiet, voice } from '../../../../../core/services/voice-activity.fixtures';
+import { engine, quiet, steadyVoice, voice } from '../../../../../core/services/voice-activity.fixtures';
 import { VoiceCueService } from '../../../../../core/services/voice-cue.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { VexChatStore } from './vex-chat.store';
@@ -17,7 +18,11 @@ import { LIVE_IDLE_MS, VexLiveStore } from './vex-live.store';
 
 describe('VexLiveStore · conversar en vivo (QUI-1540)', () => {
   const speaking = signal(false);
+  /** Suena la voz del equipo; `owner` dice de quién. */
   const announcing = signal(false);
+  let owner: 'payments' | null;
+  /** La voz de Vex ya se oye; `speaking` también cubre la espera. */
+  let sounding: boolean;
   const typing = signal(false);
   const resuming = signal(false);
   const voice_mode = signal(false);
@@ -67,6 +72,8 @@ describe('VexLiveStore · conversar en vivo (QUI-1540)', () => {
     active_id.set(7);
     answer.set('');
     heard_ms = 3000;
+    owner = null;
+    sounding = true;
     replies = [];
     handle = { setEnabled: jasmine.createSpy('setEnabled'), close: jasmine.createSpy('close') };
     transcribeClip = jasmine.createSpy('transcribeClip').and.callFake(
@@ -99,6 +106,7 @@ describe('VexLiveStore · conversar en vivo (QUI-1540)', () => {
           provide: VexiVoicePipelineService,
           useValue: {
             speaking,
+            sounding: () => speaking() && sounding,
             reading: () => (speaking() ? { text: null, before: '', rate: 1, heard_ms } : null),
             transcribeClip,
             primeAudio: () => undefined,
@@ -106,6 +114,7 @@ describe('VexLiveStore · conversar en vivo (QUI-1540)', () => {
           },
         },
         { provide: BrowserSpeechService, useValue: { speaking: announcing } },
+        { provide: SpokenQueueService, useValue: { owner: () => owner } },
         {
           provide: LiveMicrophoneService,
           useValue: {
@@ -198,6 +207,38 @@ describe('VexLiveStore · conversar en vivo (QUI-1540)', () => {
     expect(chat.sendMessage).toHaveBeenCalledOnceWith('Mejor las de ayer');
   });
 
+  it('por altavoz no se calla con su propia voz, aunque antes suenen los avisos', async () => {
+    for (let turn = 1; turn <= 3; turn++) {
+      await say(`Pregunta ${turn}`);
+      speaking.set(true);
+      // La voz tarda en arrancar: hay silencio, pero todavía no es su eco.
+      sounding = false;
+      hear(quiet(2000));
+      sounding = true;
+      hear(steadyVoice(4000, 0.06));
+      expect(chat.stopAudio).not.toHaveBeenCalled();
+      speaking.set(false);
+      hear(quiet(1000));
+    }
+    expect(transcribeClip).toHaveBeenCalledTimes(3);
+  });
+
+  it('un anuncio de pago no entra al chat ni calla a Vex', async () => {
+    owner = 'payments';
+    speaking.set(true);
+    announcing.set(true);
+    hear(voice(3000, 0.4));
+    announcing.set(false);
+    hear(quiet(1500));
+    await settle();
+    expect(chat.stopAudio).not.toHaveBeenCalled();
+    expect(transcribeClip).not.toHaveBeenCalled();
+    speaking.set(false);
+    hear(quiet(1000));
+    await say('Hola');
+    expect(chat.sendMessage).toHaveBeenCalledOnceWith('Hola');
+  });
+
   it('no se responde a sí mismo aunque el micrófono lo oiga', async () => {
     answer.set('El producto más vendido fue la hamburguesa doble');
     for (const echo of ['El producto más', 'más vendido fue la', 'producto más vendido fue la hamburguesa']) {
@@ -254,6 +295,21 @@ describe('VexLiveStore · conversar en vivo (QUI-1540)', () => {
     expect(transcribeClip).not.toHaveBeenCalled();
     safety.releaseConsent();
     expect(live.paused()).toBeFalse();
+  });
+
+  it('lo dicho antes de una confirmación por voz se envía cuando esta termina', async () => {
+    const safety = TestBed.inject(VexiVoiceSafetyService);
+    hear(voice(900));
+    hear(quiet(1500));
+    await settle();
+    safety.holdForConsent();
+    replies[0].resolve('Muéstrame los gastos');
+    await settle();
+    hear(quiet(500));
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+    safety.releaseConsent();
+    hear(quiet(100));
+    expect(chat.sendMessage).toHaveBeenCalledOnceWith('Muéstrame los gastos');
   });
 
   it('crea el chat solo cuando hay algo que decir', async () => {

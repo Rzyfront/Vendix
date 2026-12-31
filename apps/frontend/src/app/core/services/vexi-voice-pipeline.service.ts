@@ -1,7 +1,7 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { firstValueFrom } from 'rxjs';
-import { map } from 'rxjs/operators';
+import { firstValueFrom, throwError, type MonoTypeOperatorFunction } from 'rxjs';
+import { map, timeout } from 'rxjs/operators';
 import { VexiVoiceSafetyService } from './vexi-voice-safety.service';
 import { BrowserSpeechService, type BrowserSpeakResult } from './browser-speech.service';
 import { SpokenQueueService } from './spoken-queue.service';
@@ -102,6 +102,17 @@ const CHUNK_INTERVAL_MS = 1000;
  * normal provider latency while still recovering from a genuinely lost frame.
  */
 const HOLE_TOLERANCE_MS = 8000;
+
+/**
+ * QUI-1540 · Longest wait for one piece of a live conversation. Without it a dead
+ * network keeps the piece pending, and the microphone open, forever.
+ */
+export const CLIP_TIMEOUT_MS = 45_000;
+
+/** Gives up after `CLIP_TIMEOUT_MS`, reported like any other lost connection. */
+export function withClipTimeout<T>(): MonoTypeOperatorFunction<T> {
+  return timeout({ first: CLIP_TIMEOUT_MS, with: () => throwError(() => ({ status: 0 })) });
+}
 
 /** Minimal valid silent WAV used to unlock HTMLAudioElement inside a user gesture. */
 const SILENT_WAV_DATA_URI =
@@ -559,7 +570,10 @@ export class VexiVoicePipelineService {
     return firstValueFrom(
       this.http
         .post<{ data: { text: string } }>(`${this.baseUrl}/confirmations/transcribe`, form)
-        .pipe(map((res) => (res.data?.text ?? '').trim())),
+        .pipe(
+          map((res) => (res.data?.text ?? '').trim()),
+          withClipTimeout(),
+        ),
     );
   }
 
@@ -778,6 +792,16 @@ export class VexiVoicePipelineService {
     if (result.reason === 'blocked') this.blockedTurnId.set(turnId);
     else if (result.reason === 'no_spanish_voice') this.notice(NO_SPANISH_VOICE_MESSAGE);
     else if (result.reason === 'unsupported') this.notice(UNSUPPORTED_BROWSER_SPEECH_MESSAGE);
+  }
+
+  /**
+   * ¿Se oye la voz ahora mismo? `speaking` sigue encendido mientras la voz
+   * arranca y en las esperas entre un pedazo y otro.
+   */
+  sounding(): boolean {
+    if (!this.speaking()) return false;
+    if (this.utterance) return this.browserSpeech.isAudible();
+    return this.playing && (this.player?.currentTime ?? 0) > 0;
   }
 
   /** Por dónde va la lectura; `null` si no está hablando. */

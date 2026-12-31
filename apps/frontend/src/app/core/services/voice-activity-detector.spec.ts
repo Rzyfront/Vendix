@@ -4,7 +4,7 @@ import {
   VoiceResampler,
   encodeVoiceWav,
 } from './voice-activity-detector';
-import { engine, join, knock, quiet, voice } from './voice-activity.fixtures';
+import { engine, join, knock, quiet, steadyVoice, voice } from './voice-activity.fixtures';
 
 const seconds = (samples: Float32Array) => samples.length / VOICE_SAMPLE_RATE;
 
@@ -85,6 +85,22 @@ describe('VoiceActivityDetector (QUI-1540)', () => {
     hear(voice(6000, 0.05), true);
     expect(log).toEqual([]);
     hear(voice(1200, 0.4), true);
+    expect(log).toEqual(['started-over']);
+  });
+
+  it('un aviso o una espera no enseñan cuánto eco entra: la voz de Vex no pasa por una persona', () => {
+    const push = (audio: Float32Array, voiced: boolean) => {
+      for (let at = 0; at < audio.length; at += 341)
+        detector.push(audio.slice(at, at + 341), true, voiced);
+    };
+    push(quiet(3000), false);
+    push(steadyVoice(4000, 0.06), true);
+    expect(log).toEqual([]);
+    // Otra espera larga no borra lo aprendido.
+    push(quiet(8000), false);
+    push(steadyVoice(4000, 0.06), true);
+    expect(log).toEqual([]);
+    push(steadyVoice(1200, 0.4), true);
     expect(log).toEqual(['started-over']);
   });
 

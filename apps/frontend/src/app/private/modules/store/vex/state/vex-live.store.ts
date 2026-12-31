@@ -1,16 +1,19 @@
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
+import { firstValueFrom, from } from 'rxjs';
 import { BrowserSpeechService } from '../../../../../core/services/browser-speech.service';
 import {
   type LiveMicrophone,
   LiveMicrophoneService,
 } from '../../../../../core/services/live-microphone.service';
 import { PanelVoicePreferencesService } from '../../../../../core/services/panel-voice-preferences.service';
+import { SpokenQueueService } from '../../../../../core/services/spoken-queue.service';
 import {
   type VexiReading,
   VexiVoicePipelineService,
   micIssueFrom,
   micLevelFromFloat,
   transcriptionIssueFrom,
+  withClipTimeout,
 } from '../../../../../core/services/vexi-voice-pipeline.service';
 import { VexiVoiceSafetyService } from '../../../../../core/services/vexi-voice-safety.service';
 import {
@@ -72,6 +75,7 @@ export class VexLiveStore {
   private readonly chat = inject(VexChatStore);
   private readonly pipeline = inject(VexiVoicePipelineService);
   private readonly speech = inject(BrowserSpeechService);
+  private readonly spoken = inject(SpokenQueueService);
   private readonly microphone = inject(LiveMicrophoneService);
   private readonly prefs = inject(PanelVoicePreferencesService);
   private readonly safety = inject(VexiVoiceSafetyService);
@@ -122,6 +126,8 @@ export class VexLiveStore {
   private last_activity = 0;
   private last_level = 0;
   private speaker_until = 0;
+  /** Hasta cuándo suena un anuncio que no es de Vex (un pago, la cocina). */
+  private announcement_until = 0;
   private failures = 0;
   private empties = 0;
   private clock: ReturnType<typeof setInterval> | null = null;
@@ -208,18 +214,24 @@ export class VexLiveStore {
   // --- lo que oye ------------------------------------------------------------
 
   private onAudio(samples: Float32Array): void {
+    // Lo que quedó esperando a que terminara una confirmación por voz.
+    this.flush();
     if (this._muted() || this.paused()) {
       if (this.phrase) this.dropPhrase();
       this._level.set(0);
       return;
     }
     const now = Date.now();
-    if (this.pipeline.speaking() || this.speech.speaking()) this.speaker_until = now + SPEAKER_TAIL_MS;
+    const announcing = this.speech.speaking() && this.spoken.owner() !== 'vex';
+    if (announcing) this.announcement_until = now + SPEAKER_TAIL_MS;
+    if (announcing || this.pipeline.speaking()) this.speaker_until = now + SPEAKER_TAIL_MS;
     const speaker = now < this.speaker_until;
     if (this.pipeline.speaking()) this.vex_reading = this.pipeline.reading();
     else if (!speaker) this.vex_reading = null;
     this.detector.sensitivity = this.prefs.sensitivity();
-    this.detector.push(samples, speaker);
+    // Lo que empieza durante un anuncio es el anuncio, no la persona.
+    if (now < this.announcement_until && !this.detector.speaking) this.detector.drop();
+    else this.detector.push(samples, speaker, !announcing && this.pipeline.sounding());
     // La respuesta empezó a sonar mientras la persona ya hablaba.
     if (this.detector.speaking && this.pipeline.speaking()) this.chat.stopAudio();
     if (this._phase() === 'opening' && (speaker || this.detector.ready)) {
@@ -259,9 +271,9 @@ export class VexLiveStore {
 
   private async transcribe(phrase: Phrase, samples: Float32Array): Promise<string> {
     if (phrase.conversation_id === null) {
-      this.ensuring ??= this.chat
-        .ensureVoiceConversation()
-        .finally(() => (this.ensuring = null));
+      this.ensuring ??= firstValueFrom(
+        from(this.chat.ensureVoiceConversation()).pipe(withClipTimeout()),
+      ).finally(() => (this.ensuring = null));
       phrase.conversation_id = await this.ensuring;
       if (phrase.conversation_id === null) throw new Error(VEX_COPY.composer.voice_no_chat);
     }
@@ -329,9 +341,12 @@ export class VexLiveStore {
     return isUsableTranscript(text) && !echo ? text : '';
   }
 
-  /** Envía lo dicho. Si la persona ya siguió hablando, espera y va todo junto. */
+  /**
+   * Envía lo dicho. Si la persona ya siguió hablando, espera y va todo junto.
+   * Durante una confirmación por voz también espera: enviarlo la cancelaría.
+   */
   private flush(): void {
-    if (!this.outbox.length || this.detector.speaking || this.transcribing()) return;
+    if (!this.outbox.length || this.paused() || this.detector.speaking || this.transcribing()) return;
     const text = this.outbox.join(' ');
     this.outbox = [];
     this.last_activity = Date.now();
@@ -447,6 +462,7 @@ export class VexLiveStore {
     this.outbox = [];
     this.queue = Promise.resolve();
     this.speaker_until = 0;
+    this.announcement_until = 0;
     this._transcribing.set(0);
     this._level.set(null);
     this._muted.set(false);

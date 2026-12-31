@@ -84,8 +84,8 @@ interface Frame {
   level: number;
   loud: boolean;
   pitched: boolean;
-  /** Ya se contó como ruido del lugar. */
-  learned?: boolean;
+  /** Dónde contarla si pasa y no era el comienzo de una voz. */
+  unlearned?: number[];
 }
 
 /** Valor bajo el cual queda la fracción `at` de la lista. */
@@ -165,8 +165,11 @@ export class VoiceActivityDetector {
   /**
    * `speaker`: el equipo está sonando (Vex o un aviso). Lo que se oiga entonces
    * es eco hasta que alguien suene claramente por encima.
+   *
+   * `voice`: de verdad se oye una voz. Solo ahí se aprende cuánto eco entra: en
+   * un aviso o una espera casi no hay, y la voz de Vex pasaría por una persona.
    */
-  push(samples: Float32Array, speaker: boolean): void {
+  push(samples: Float32Array, speaker: boolean, voice = speaker): void {
     let data = samples;
     if (this.rest.length) {
       data = new Float32Array(this.rest.length + samples.length);
@@ -175,7 +178,7 @@ export class VoiceActivityDetector {
     }
     let at = 0;
     for (; at + VOICE_FRAME_SAMPLES <= data.length; at += VOICE_FRAME_SAMPLES)
-      this.frame(data.slice(at, at + VOICE_FRAME_SAMPLES), speaker);
+      this.frame(data.slice(at, at + VOICE_FRAME_SAMPLES), speaker, voice);
     this.rest = data.slice(at);
   }
 
@@ -209,7 +212,7 @@ export class VoiceActivityDetector {
     return speaker ? Math.max(base, percentile(this.echo, 0.95) * ECHO_OVER) : base;
   }
 
-  private frame(samples: Float32Array, speaker: boolean): void {
+  private frame(samples: Float32Array, speaker: boolean, voice: boolean): void {
     this.level = this.level * 0.5 + this.loudness(samples) * 0.5;
     const both = new Float32Array(VOICE_FRAME_SAMPLES * 2);
     both.set(this.previous);
@@ -227,24 +230,24 @@ export class VoiceActivityDetector {
       pitched: loud && hasVoicePitch(both),
     };
     if (this.phrase) this.follow(frame);
-    else this.wait(frame, speaker);
+    else this.wait(frame, speaker, voice);
   }
 
-  private wait(frame: Frame, speaker: boolean): void {
+  private wait(frame: Frame, speaker: boolean, voice: boolean): void {
     const calibrated = speaker ? this.echo.length * FRAME_MS >= ECHO_LEARN_MS : this.ready;
-    const learned = speaker ? this.echo : this.ambient;
+    const heard = !speaker ? this.ambient : voice ? this.echo : null;
     // Lo que sonó fuerte puede ser el comienzo de una voz: solo cuenta como
     // ruido del lugar cuando ya pasó y no lo era. Si no, la voz se tapa sola.
-    if (!frame.loud || !calibrated) {
-      this.learn(learned, frame.level);
-      frame.learned = true;
+    if (heard) {
+      if (frame.loud && calibrated) frame.unlearned = heard;
+      else this.learn(heard, frame.level);
     }
 
     this.recent.push(frame);
     const keep = (START_WINDOW_MS + PRE_ROLL_MS) / FRAME_MS;
     if (this.recent.length > keep) {
       const past = this.recent.shift()!;
-      if (!past.learned) this.learn(learned, past.level);
+      if (past.unlearned) this.learn(past.unlearned, past.level);
     }
     if (!calibrated || !frame.loud) return;
 
