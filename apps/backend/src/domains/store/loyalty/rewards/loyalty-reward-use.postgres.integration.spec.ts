@@ -1325,6 +1325,13 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
     type Channel = 'online' | 'whatsapp';
     const CHANNELS: Channel[] = ['online', 'whatsapp'];
     afterEach(() => jest.restoreAllMocks());
+    // El número de pedido sale del conteo de órdenes del día: si una prueba
+    // mueve `created_at` fuera del día (`letItExpire`), el siguiente pedido
+    // repetiría el número y chocaría con la llave única. Aquí se mide el premio,
+    // no la numeración, así que cada pedido de esta sección lleva uno propio.
+    beforeEach(() => {
+      jest.spyOn(checkout as any, 'generateOrderNumber').mockImplementation(async () => `L-${run}-${++next}`);
+    });
 
     /** La tienda en línea: `null` = un invitado, sin entrar con su cuenta. */
     const visit = <T>(shop: Shop, customer_id: number | null, fn: () => Promise<T>): Promise<T> =>
