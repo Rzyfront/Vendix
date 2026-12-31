@@ -553,6 +553,8 @@ describe('DispatchTicketPrintService POS auto-print policy', () => {
       expect(saleTicketOnceId('41', 119.25)).toBe(onceId);
       expect(saleTicketOnceId(41, '130')).not.toBe(onceId);
       expect(saleTicketOnceId(41, undefined)).toBeUndefined();
+      // Cobrarla después con propina no la vuelve otra venta.
+      expect(saleTicketOnceId(41, '129.25', '10')).toBe(onceId);
     });
 
     it('que el de la venta ya salió sobrevive a recargar y no cuenta como el del despacho', async () => {

@@ -465,6 +465,25 @@ describe('SaleTicketAutoPrintService', () => {
       expect(printFromPos).toHaveBeenCalledTimes(2);
     });
 
+    it('contra entrega desde el detalle: «Al vender» saca solo el tiquete, sin ticket de venta', async () => {
+      const unpaid = {
+        delivery_type: 'home_delivery', state: 'pending_payment', total_paid: '0', remaining_balance: '100',
+        payments: [{ id: 1, amount: '100', state: 'pending' }],
+      };
+      load(unpaid);
+      saleDecision.and.returnValue(true);
+      await charge();
+      expect(printFromPos).not.toHaveBeenCalled();
+      await charge({ cashOnDelivery: true });
+      expect(printFromPos).toHaveBeenCalledTimes(1);
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+      for (const decision of [false, null]) {
+        saleDecision.and.returnValue(decision);
+        await charge({ cashOnDelivery: true });
+      }
+      expect(printFromPos).toHaveBeenCalledTimes(1);
+    });
+
     it('no se repite si ya salió al guardar el envío', async () => {
       afterPosSale.set(true);
       saleTicketPrinted.and.returnValue(true);

@@ -41,6 +41,8 @@ export interface AfterChargeOptions {
   route?: RouteCharge;
   /** `false`: este cobro no emite la factura; el ticket no la espera. */
   invoice?: boolean;
+  /** Quedó contra entrega: la venta está confirmada, aunque falte cobrarla. */
+  cashOnDelivery?: boolean;
 }
 
 export type RouteCharge = 'settle' | 'close';
@@ -103,7 +105,14 @@ export class SaleTicketAutoPrintService {
     orderId: number | string | null | undefined,
     options: AfterChargeOptions = {},
   ): Promise<void> {
-    const { dispatch = true, paymentId, route, awaitPayment = !!route, invoice = true } = options;
+    const {
+      dispatch = true,
+      paymentId,
+      route,
+      awaitPayment = !!route,
+      invoice = true,
+      cashOnDelivery = false,
+    } = options;
     const id = Number(orderId);
     if (!Number.isInteger(id) || id <= 0) return;
 
@@ -123,7 +132,13 @@ export class SaleTicketAutoPrintService {
     if (order.active_financial_split_id) {
       return this.injector.get(SplitAccountTicketService).afterPayment(id, paymentId);
     }
-    if (!isOrderPaidInFull(order)) return;
+    if (!isOrderPaidInFull(order)) {
+      // Como en el POS: vendido contra entrega, «Al vender» saca solo el tiquete.
+      if (cashOnDelivery && dispatch && this.dispatchTicketPrint.saleDecision(order) === true) {
+        await this.printDispatchTicket(id, order);
+      }
+      return;
+    }
     const payments = settledPaymentsKey(order);
     if (this.handled.get(id) === payments) return;
     this.handled.set(id, payments);

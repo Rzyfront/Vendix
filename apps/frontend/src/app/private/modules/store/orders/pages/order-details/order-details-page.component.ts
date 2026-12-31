@@ -5308,8 +5308,10 @@ export class OrderDetailsPageComponent {
     const orderId = this.orderId;
     request$.pipe(
       tap((res) => {
-        void this.saleTicket.afterCharge(orderId);
         const online = res.online_payment;
+        const cashOnDelivery =
+          !isCredit && res.payment_recorded === false && !res.awaiting_transfer && !online;
+        void this.saleTicket.afterCharge(orderId, ...(cashOnDelivery ? [{ cashOnDelivery }] : []));
         if (online?.state === 'pending' || online?.state === 'authorized') {
           this.saleTicket.trackPending(orderId, online.payment_id);
         }
@@ -6809,10 +6811,15 @@ export class OrderDetailsPageComponent {
           )
       : this.ordersService.flowFastTrack(this.orderId, submission.flow);
     const orderId = this.orderId;
+    const wasShipped = ['shipped', 'delivered'].includes(this.order()?.state ?? '');
     process$.pipe(
-      tap(() => {
+      tap((result) => {
         // Sin `payment` no se cobró nada: la orden ya venía pagada.
-        if (submission.flow.payment) void this.saleTicket.afterCharge(orderId);
+        const charged = !!submission.flow.payment;
+        const leftNow =
+          !wasShipped && ['shipped', 'delivered', 'finished'].includes(result?.state ?? '');
+        const receipt = charged ? this.saleTicket.afterCharge(orderId) : Promise.resolve();
+        if (leftNow) void receipt.then(() => this.printFastTrackTickets(orderId, charged));
       }),
       finishInBackground(),
       takeUntilDestroyed(this.destroyRef),
@@ -6835,6 +6842,25 @@ export class OrderDetailsPageComponent {
         this.toastService.error(err.message || 'Error al procesar la orden');
       },
     });
+  }
+
+  /**
+   * «Procesar orden completa» cobra y despacha de una vez: cuando se lee la orden ya
+   * salió, así que `afterCharge` no saca su tiquete. Detrás del ticket van el de la
+   * venta y el del despacho, según el ajuste. Se relee: el envío pudo asignarse aquí.
+   */
+  private async printFastTrackTickets(orderId: string, charged: boolean): Promise<void> {
+    const before = this.order();
+    const order = await firstValueFrom(this.ordersService.getOrderById(orderId)).catch(() =>
+      String(before?.id) === String(orderId) ? before : null,
+    );
+    if (!order || order.delivery_type !== 'home_delivery') return;
+    if (charged && this.dispatchTicketPrint.saleDecision(order) === true) {
+      await this.autoPrintDispatchTicket(order, 'sale');
+    }
+    if (this.dispatchTicketPrint.printsOnDispatch(order)) {
+      await this.autoPrintDispatchTicket(order, 'dispatch');
+    }
   }
 
   openRefundModal(): void {
@@ -7309,7 +7335,8 @@ export class OrderDetailsPageComponent {
         {
           decided,
           onDispatch: moment === 'dispatch',
-          ...(moment === 'sale' && decided && { saleTotal: order.grand_total }),
+          ...(moment === 'sale' &&
+            decided && { saleTotal: order.grand_total, saleTip: order.tip_amount }),
         },
       );
     } catch (err) {

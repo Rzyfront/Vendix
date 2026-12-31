@@ -36,6 +36,7 @@ export interface PosDispatchPrintContext {
     delivery_type?: string | null;
     isShippingSale?: boolean;
     grand_total?: unknown;
+    tip_amount?: unknown;
     total_paid?: unknown;
     remaining_balance?: unknown;
   };
@@ -78,11 +79,16 @@ const printedSaleKey = (orderId: number | string): string => `sale:${orderId}`;
 /**
  * Identificador fijo (UUID) del tiquete «Al vender» de una orden: el servidor lo
  * recibe una sola vez, salga del POS o del detalle, en este equipo o en otro. Lleva
- * el total: si la orden cambió, es otro tiquete. `undefined`: no se conoce el total.
+ * el total sin propina: si la orden cambió, es otro tiquete; sumar la propina al
+ * cobrar, no. `undefined`: no se conoce el total.
  */
-export function saleTicketOnceId(orderId: unknown, total: unknown): string | undefined {
+export function saleTicketOnceId(
+  orderId: unknown,
+  total: unknown,
+  tip?: unknown,
+): string | undefined {
   const id = Number(orderId);
-  const cents = Math.round(Number(total ?? NaN) * 100);
+  const cents = Math.round((Number(total ?? NaN) - (Number(tip ?? 0) || 0)) * 100);
   if (!Number.isInteger(id) || id <= 0 || !Number.isSafeInteger(cents) || cents < 0) {
     return undefined;
   }
@@ -472,7 +478,11 @@ export class DispatchTicketPrintService {
       }
       const result = await this.printDispatchTicket(data, 'automatic', {
         decided: true,
-        onceId: saleTicketOnceId(data.orderId, context.order.grand_total),
+        onceId: saleTicketOnceId(
+          data.orderId,
+          context.order.grand_total,
+          context.order.tip_amount,
+        ),
       });
       this.rememberPrinted(result, printedSaleKey(data.orderId));
       return result;
@@ -702,11 +712,13 @@ export class DispatchTicketPrintService {
       decided,
       onDispatch,
       saleTotal,
+      saleTip,
     }: {
       decided?: boolean;
       onDispatch?: boolean;
       /** Es el de «Al vender» de una orden con este total. */
       saleTotal?: unknown;
+      saleTip?: unknown;
     } = {},
   ): Promise<void> {
     try {
@@ -716,7 +728,7 @@ export class DispatchTicketPrintService {
         decided,
         // Con su propia clave, «Ambos» saca los dos aunque se despache enseguida.
         ...(onDispatch && { occasion: `dispatch-order:${data.orderId}` }),
-        ...(saleTotal != null && { onceId: saleTicketOnceId(data.orderId, saleTotal) }),
+        ...(saleTotal != null && { onceId: saleTicketOnceId(data.orderId, saleTotal, saleTip) }),
       });
       if (saleTotal != null) this.rememberPrinted(result, printedSaleKey(data.orderId));
       if (onDispatch) this.rememberDispatchPrint(data.orderId, result);
