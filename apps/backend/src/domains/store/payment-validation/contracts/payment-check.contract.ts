@@ -56,6 +56,8 @@ export interface ChargeTicketRef {
   invoice?: false;
   /** Pago en línea por confirmar (`payment_id`): el ticket sale cuando se apruebe. */
   pending?: true;
+  /** La misma petición cobró y despachó: el tiquete de despacho «Al vender» aún no ha salido. */
+  shipped_now?: true;
 }
 
 export interface PaymentCheckAnswer {

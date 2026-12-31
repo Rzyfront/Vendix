@@ -1,3 +1,5 @@
+import type { ChargeTicketRef } from './payment-check.contract';
+
 export const PAYMENT_CONFIRMED_EVENT = 'payment_validation.confirmed';
 export const PAYMENT_ATTEMPT_BLOCKED_EVENT = 'payment_validation.attempt_blocked';
 
@@ -6,6 +8,8 @@ export interface PaymentConfirmedEvent {
   store_id: number; payment_ref: string; amount: number; currency: string;
   source: 'manual' | 'assistant'; notice_id: number | null;
   occurred_at: string;  // ISO UTC
+  /** Solo si el asistente cobró una orden ahora: el equipo que la cobró saca su ticket. */
+  ticket?: ChargeTicketRef;
 }
 
 /**
