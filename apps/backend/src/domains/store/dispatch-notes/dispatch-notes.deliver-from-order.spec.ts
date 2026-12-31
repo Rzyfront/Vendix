@@ -135,11 +135,14 @@ function setup(kitchen_mode: string, statuses: Array<string | null>, chosen?: bo
       }),
     },
     dispatch_notes: {
+      // Una copia, como la base: otra transacción no cambia lo ya leído.
       findFirst: jest.fn(async ({ where }: any) =>
-        [...db.notes]
-          .reverse()
-          .find((n) => (typeof where.id === 'number' ? n.id === where.id : !where.id?.gt || n.id > where.id.gt)) ??
-        null,
+        structuredClone(
+          [...db.notes]
+            .reverse()
+            .find((n) => (typeof where.id === 'number' ? n.id === where.id : !where.id?.gt || n.id > where.id.gt)) ??
+            null,
+        ),
       ),
       findMany: jest.fn(async ({ where }: any) =>
         [...db.notes].reverse().filter((n) => !where.status?.in || where.status.in.includes(n.status)),
