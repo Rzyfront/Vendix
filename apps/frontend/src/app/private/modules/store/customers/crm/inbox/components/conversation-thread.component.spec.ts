@@ -618,12 +618,12 @@ describe('ConversationThreadComponent header layout (QUI-1251)', () => {
   it('the «⋯» menu offers the same actions and each emits the same event as its button', async () => {
     await render(PHONE, { unread_count: 2 });
     await openMenu();
-    expect(labels()).toEqual(['Marcar leído', 'Pausar IA', 'Asignar', 'Cerrar']);
+    expect(labels()).toEqual(['Marcar como leído', 'Pausar IA', 'Asignar', 'Cerrar']);
     for (const [label, event] of [
       ['Pausar IA', 'agent-pause'],
       ['Asignar', 'assign'],
       ['Cerrar', 'close'],
-      ['Marcar leído', 'read'],
+      ['Marcar como leído', 'read'],
     ] as const) {
       if (!items().length) await openMenu();
       item(label).click();

@@ -257,6 +257,49 @@ describe('ConversationListComponent AI agent', () => {
     expect(host.querySelectorAll('app-crm-agent-status-chip').length).toBe(1);
   });
 
+  describe('QUI-1537 · mark as read', () => {
+    const markAll = () => host.querySelector<HTMLButtonElement>('[data-testid="mark-all-read"]');
+
+    it('only an unread row offers «Marcar como leído», and it does not open the chat', async () => {
+      await render([row({ id: 1, unread_count: 3 }), row({ id: 2 })]);
+      const marked: number[] = [];
+      const opened: number[] = [];
+      fixture.componentInstance.markRead.subscribe((id) => marked.push(id));
+      fixture.componentInstance.selected.subscribe((id) => opened.push(id));
+      const buttons = host.querySelectorAll<HTMLButtonElement>('[data-testid="row-mark-read"]');
+      expect(buttons.length).toBe(1);
+      expect(buttons[0].getAttribute('aria-label')).toContain('Marcar como leído');
+      buttons[0].click();
+      expect(marked).toEqual([1]);
+      expect(opened).toEqual([]);
+    });
+
+    it('«Marcar todo como leído» shows only with WhatsApp chats to mark', async () => {
+      await render([row({ id: 1, unread_count: 3 })]);
+      let asked = 0;
+      fixture.componentInstance.markAllRead.subscribe(() => asked++);
+      markAll()!.click();
+      expect(asked).toBe(1);
+
+      fixture.componentRef.setInput('conversations', [
+        row({ id: 1 }),
+        row({ id: 2, channel: 'email', unread_count: 1 }),
+      ]);
+      fixture.componentRef.setInput('unreadTotal', 1);
+      await fixture.whenStable();
+      expect(markAll()).toBeNull();
+
+      // The unread ones may be in the pages not loaded yet.
+      fixture.componentRef.setInput('hasMore', true);
+      await fixture.whenStable();
+      expect(markAll()).not.toBeNull();
+
+      fixture.componentRef.setInput('advanced', { channel: 'email' });
+      await fixture.whenStable();
+      expect(markAll()).toBeNull();
+    });
+  });
+
   it('a row with pending_actions shows the pulsing «Pide permiso (n)» badge', async () => {
     await render([row({ id: 1, pending_actions: 2 }), row({ id: 2, pending_actions: 0 })]);
     const badges = host.querySelectorAll('[data-testid="pending-badge"]');
