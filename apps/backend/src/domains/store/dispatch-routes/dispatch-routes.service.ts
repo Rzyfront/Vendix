@@ -35,7 +35,7 @@ import {
 import { carrierRoleWhere } from '@common/utils/role-scope.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { GeocodingService } from '../../ecommerce/geocoding/geocoding.service';
-import { RouteFlowService } from './route-flow/route-flow.service';
+import { RouteFlowService, confirmedOrderNotes } from './route-flow/route-flow.service';
 import { ORDER_DISPATCH_UPDATED_EVENT } from '../orders/services/order-sse.service';
 import { resolveStoreTimezone } from '../../../common/utils/store-timezone.util';
 import {
@@ -661,7 +661,10 @@ export class DispatchRoutesService {
             previous_driver: null,
           });
         }
-        return withoutRoutePaymentResponses(created);
+        return {
+          ...withoutRoutePaymentResponses(created),
+          confirmed_dispatch_notes: confirmedOrderNotes(confirmedPayloads),
+        };
       } catch (error) {
         if (
           error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -1132,7 +1135,10 @@ export class DispatchRoutesService {
     this.routeFlow.emitConfirmedNotes(confirmedPayloads);
     emitCarrierRouteUpdated(this.eventEmitter, store_id, updated, 'stops_added');
     this.announceRouteAssigned(store_id, new_notes);
-    return withoutRoutePaymentResponses(updated);
+    return {
+      ...withoutRoutePaymentResponses(updated),
+      confirmed_dispatch_notes: confirmedOrderNotes(confirmedPayloads),
+    };
   }
 
   async update(id: number, dto: UpdateDispatchRouteDto) {

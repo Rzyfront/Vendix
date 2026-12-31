@@ -1,5 +1,6 @@
 import { DispatchNotesService } from './dispatch-notes.service';
 import { DispatchNotesController } from './dispatch-notes.controller';
+import { DispatchNoteFlowService } from './dispatch-note-flow/dispatch-note-flow.service';
 import { RequestContextService } from '@common/context/request-context.service';
 
 /**
@@ -68,6 +69,14 @@ function setup(kitchen_mode: string, statuses: Array<string | null>, chosen?: bo
 
   const client: any = {
     $queryRaw: jest.fn(async () => [{ state: db.state }]),
+    stores: { findFirst: jest.fn(async () => ({ industries: ['restaurant'] })) },
+    users: { findUnique: jest.fn(async () => ({ id: 9, state: 'active' })) },
+    dispatch_route_stops: { findMany: jest.fn(async () => []) },
+    dispatch_note_items: {
+      findMany: jest.fn(async ({ where }: any) =>
+        db.notes.find((n) => n.id === where.dispatch_note_id).dispatch_note_items,
+      ),
+    },
     store_settings: { findFirst: jest.fn(async () => ({ settings: db.settings })) },
     stock_reservations: { findFirst: jest.fn(async () => ({ location_id: 50 })) },
     orders: {
@@ -87,6 +96,9 @@ function setup(kitchen_mode: string, statuses: Array<string | null>, chosen?: bo
       })),
     },
     order_items: {
+      count: jest.fn(async ({ where }: any) =>
+        db.lines.filter((l) => where.id.in.includes(l.id) && l.products.product_type === 'prepared').length,
+      ),
       findMany: jest.fn(async ({ where }: any) =>
         db.lines
           .filter((l) => where.id.in.includes(l.id))
@@ -124,9 +136,23 @@ function setup(kitchen_mode: string, statuses: Array<string | null>, chosen?: bo
     },
     dispatch_notes: {
       findFirst: jest.fn(async ({ where }: any) =>
-        [...db.notes].reverse().find((n) => !where.id?.gt || n.id > where.id.gt) ?? null,
+        [...db.notes]
+          .reverse()
+          .find((n) => (typeof where.id === 'number' ? n.id === where.id : !where.id?.gt || n.id > where.id.gt)) ??
+        null,
       ),
-      findMany: jest.fn(async () => [...db.notes].reverse()),
+      findMany: jest.fn(async ({ where }: any) =>
+        [...db.notes].reverse().filter((n) => !where.status?.in || where.status.in.includes(n.status)),
+      ),
+      count: jest.fn(async ({ where }: any) => db.notes.filter((n) => n.status === where.status).length),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const hit = db.notes.filter((n) => n.id === where.id && n.status === where.status);
+        hit.forEach((n) => Object.assign(n, data));
+        return { count: hit.length };
+      }),
+      update: jest.fn(async ({ where, data }: any) =>
+        Object.assign(db.notes.find((n) => n.id === where.id), data),
+      ),
       create: jest.fn(async ({ data }: any) => {
         const note = {
           ...data,
@@ -173,9 +199,24 @@ function setup(kitchen_mode: string, statuses: Array<string | null>, chosen?: bo
     recordMany: jest.fn(async (_tx: unknown, rows: any[]) => db.history.push(...rows)),
   }, couriers);
   const service = new (DispatchNotesService as any)(...deps) as DispatchNotesService;
+  const orderFlow = {
+    reconcileOrderFromDispatch: jest.fn(async () => {
+      db.state = 'shipped';
+    }),
+  };
+  const flow = new DispatchNoteFlowService(
+    client,
+    events as never,
+    { isSerialized: jest.fn(async () => false) } as never,
+    {} as never,
+    orderFlow as never,
+    couriers as never,
+    { recordMany: jest.fn(async (_tx: unknown, rows: any[]) => db.history.push(...rows)) } as never,
+    kitchenFire as never,
+  );
   const stock = jest.spyOn(service as any, 'validateDispatchItemsStock').mockResolvedValue(undefined);
   const delivered = () => events.emit.mock.calls.filter(([name]) => name === 'dispatch_note.delivered');
-  return { service, client, couriers, kitchenFire, stock, delivered, db: () => db };
+  return { service, flow, orderFlow, client, couriers, kitchenFire, stock, delivered, db: () => db };
 }
 
 describe('DispatchNotesService.deliverFromOrder — despacho rápido', () => {
@@ -336,7 +377,10 @@ describe('DispatchNotesService.deliverFromOrder — despacho rápido', () => {
     const send = (dispatched_quantity: number) =>
       t.service.createFromOrder(
         ORDER_ID,
-        { items: [{ order_item_id: 2, dispatched_quantity, location_id: 50 }] } as any,
+        {
+          target_status: 'confirmed',
+          items: [{ order_item_id: 2, dispatched_quantity, location_id: 50 }],
+        } as any,
         { deliver_dishes: true },
       );
     await expect(send(1)).rejects.toMatchObject({
@@ -368,6 +412,115 @@ describe('DispatchNotesService.deliverFromOrder — despacho rápido', () => {
       errorCode: 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
     });
     expect(t.client.store_settings.findFirst).not.toHaveBeenCalled();
+  });
+});
+
+describe('Remisión en borrador (D5): la cocina cambia al confirmar', () => {
+  beforeEach(() => {
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ store_id: STORE_ID, user_id: 1, organization_id: 5 } as any);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const draft = (t: ReturnType<typeof setup>, items: any[] = []) =>
+    t.service.createFromOrder(ORDER_ID, { target_status: 'draft', items } as any, { deliver_dishes: true });
+  const statuses = (t: ReturnType<typeof setup>) => t.db().rows.map((row) => row.status);
+
+  it('guardar el borrador no entrega platos ni avisa a la cocina', async () => {
+    const t = setup('physical', ['in_preparation', 'pending']);
+    await draft(t);
+    expect(t.db().notes[0].status).toBe('draft');
+    expect(statuses(t)).toEqual(['in_preparation', 'pending']);
+    expect(t.db().lines.some((l) => l.delivered_at)).toBe(false);
+    expect(t.db().history).toEqual([]);
+    expect(t.kitchenFire.emitTicketUpdatedEvent).not.toHaveBeenCalled();
+    expect(t.db().state).toBe('processing');
+  });
+
+  it('anular el borrador no deja nada que devolver', async () => {
+    const t = setup('physical', ['in_preparation']);
+    await draft(t);
+    const { rows, lines, tickets, state } = structuredClone(t.db());
+    await t.flow.void(1, { void_reason: 'Se equivocó' } as never);
+    expect(t.db().notes[0].status).toBe('voided');
+    expect(t.db()).toMatchObject({ rows, lines, tickets, state });
+  });
+
+  it('física: confirmar entrega todos los platos y la orden queda enviada', async () => {
+    const t = setup('physical', ['in_preparation', 'pending']);
+    await draft(t);
+    await t.flow.confirm(1);
+    expect(statuses(t)).toEqual(['delivered', 'delivered']);
+    expect(t.db().notes[0].status).toBe('confirmed');
+    expect(t.db().history).toHaveLength(2);
+    expect(t.kitchenFire.emitTicketUpdatedEvent).toHaveBeenCalledWith(70);
+    expect(t.orderFlow.reconcileOrderFromDispatch).toHaveBeenCalledWith(ORDER_ID, STORE_ID);
+  });
+
+  it('pantalla: con un plato sin terminar no confirma, lo nombra y no cambia nada', async () => {
+    const t = setup('virtual', ['ready', 'ready'], true);
+    await draft(t);
+    t.db().rows[1].status = 'in_preparation';
+    await expect(t.flow.confirm(1)).rejects.toMatchObject({
+      errorCode: 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
+      message: expect.stringContaining('Sopa'),
+    });
+    expect(statuses(t)).toEqual(['ready', 'in_preparation']);
+    expect(t.db().notes[0].status).toBe('draft');
+    expect(t.orderFlow.reconcileOrderFromDispatch).not.toHaveBeenCalled();
+
+    t.db().rows[1].status = 'ready';
+    await t.flow.confirm(1);
+    expect(statuses(t)).toEqual(['delivered', 'delivered']);
+  });
+
+  it('ajuste apagado: confirmar no entrega y espera a la cocina', async () => {
+    const t = setup('physical', ['delivered'], false);
+    await draft(t);
+    t.db().rows[0].status = 'ready';
+    await expect(t.flow.confirm(1)).rejects.toMatchObject({
+      errorCode: 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
+    });
+    expect(statuses(t)).toEqual(['ready']);
+    t.db().rows[0].status = 'delivered';
+    await t.flow.confirm(1);
+    expect(t.db().notes[0].status).toBe('confirmed');
+  });
+
+  it('doble toque al confirmar: los platos se entregan una sola vez', async () => {
+    const t = setup('physical', ['in_preparation']);
+    await draft(t);
+    const taps = await Promise.allSettled([t.flow.confirm(1), t.flow.confirm(1)]);
+    expect(taps.map((tap) => tap.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(t.db().history).toHaveLength(1);
+  });
+
+  it('solo entrega los platos de esa remisión; con otra en borrador la orden no queda enviada', async () => {
+    const t = setup('physical', ['in_preparation', 'in_preparation']);
+    const only = (order_item_id: number) => [{ order_item_id, dispatched_quantity: 1, location_id: 50 }];
+    await draft(t, only(1));
+    await draft(t, only(2));
+    await t.flow.confirm(1);
+    expect(statuses(t)).toEqual(['delivered', 'in_preparation']);
+    expect(t.orderFlow.reconcileOrderFromDispatch).not.toHaveBeenCalled();
+    await t.flow.confirm(2);
+    expect(statuses(t)).toEqual(['delivered', 'delivered']);
+    expect(t.orderFlow.reconcileOrderFromDispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('lote: confirmadas entregan sus platos; en borrador no', async () => {
+    const sent = setup('physical', ['in_preparation']);
+    const batch = await sent.service.createFromOrdersBatch({
+      orders: [ORDER_ID],
+      target_status: 'confirmed',
+    } as any);
+    expect(batch.results[0].status).toBe('created');
+    expect(statuses(sent)).toEqual(['delivered']);
+
+    const saved = setup('physical', ['in_preparation']);
+    await saved.service.createFromOrdersBatch({ orders: [ORDER_ID], target_status: 'draft' } as any);
+    expect(statuses(saved)).toEqual(['in_preparation']);
   });
 });
 

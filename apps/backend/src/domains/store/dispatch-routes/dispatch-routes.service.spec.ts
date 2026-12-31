@@ -7,6 +7,12 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { RouteNumberGenerator } from './utils/route-number-generator';
 import { GeocodingService } from '../../ecommerce/geocoding/geocoding.service';
 
+// Confirmar un borrador entrega sus platos: aquí ninguno los tiene.
+const dispatchNoteFlowMock = {
+  deliverDraftDishesInTx: jest.fn().mockResolvedValue([]),
+  announceKitchen: jest.fn().mockResolvedValue(undefined),
+};
+
 describe('DispatchRoutesService — create (route assembly + numbering)', () => {
   let service: DispatchRoutesService;
   let prismaMock: any;
@@ -106,7 +112,7 @@ describe('DispatchRoutesService — create (route assembly + numbering)', () => 
       {} as any,
       {} as any,
       orderFlowServiceMock as any,
-      {} as any,
+      dispatchNoteFlowMock as any,
       {} as any,
     );
 
@@ -146,6 +152,43 @@ describe('DispatchRoutesService — create (route assembly + numbering)', () => 
           created_by_user_id: USER_ID,
         }),
       }),
+    );
+  });
+
+  it('despacho rápido: confirmar el borrador entrega sus platos y devuelve la remisión para su tiquete', async () => {
+    const [draft, other] = buildExistingNotes() as any[];
+    prismaMock.dispatch_notes.findMany.mockResolvedValue([
+      { ...draft, status: 'draft', order_id: 55 },
+      { ...other, status: 'confirmed', order_id: 56 },
+    ]);
+    prismaMock.dispatch_route_stops.findMany.mockResolvedValue([]);
+    prismaMock.dispatch_routes.create.mockImplementation((args: any) => ({ id: 1, ...args.data }));
+    dispatchNoteFlowMock.deliverDraftDishesInTx.mockResolvedValueOnce([70]);
+
+    const route: any = await service.create(baseDto() as any);
+
+    expect(dispatchNoteFlowMock.deliverDraftDishesInTx).toHaveBeenCalledTimes(1);
+    expect(dispatchNoteFlowMock.deliverDraftDishesInTx).toHaveBeenCalledWith(prismaMock, {
+      id: draft.id,
+      order_id: 55,
+      store_id: STORE_ID,
+    });
+    expect(dispatchNoteFlowMock.announceKitchen).toHaveBeenCalledWith([70]);
+    expect(route.confirmed_dispatch_notes).toEqual([{ id: draft.id, order_id: 55 }]);
+  });
+
+  it('despacho rápido: si falta un plato en cocina, el borrador no se confirma', async () => {
+    const [draft] = buildExistingNotes() as any[];
+    prismaMock.dispatch_notes.findMany.mockResolvedValue(
+      (buildExistingNotes() as any[]).map((note) => ({ ...note, status: 'draft', order_id: 55 })),
+    );
+    prismaMock.dispatch_route_stops.findMany.mockResolvedValue([]);
+    prismaMock.dispatch_routes.create.mockImplementation((args: any) => ({ id: 1, ...args.data }));
+    dispatchNoteFlowMock.deliverDraftDishesInTx.mockRejectedValueOnce(new Error('Falta: Sopa'));
+
+    await expect(service.create(baseDto() as any)).rejects.toThrow('Falta: Sopa');
+    expect(prismaMock.dispatch_notes.update).not.toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: draft.id } }),
     );
   });
 
@@ -367,7 +410,7 @@ describe('DispatchRoutesService — addStops (eligibility + auto-confirm)', () =
       // compilar: el mock ya estaba declarado arriba, sólo faltaba pasarlo.
       // La suite entera no corría desde entonces, sin que nadie lo notara.
       orderFlowServiceMock as any,
-      {} as any,
+      dispatchNoteFlowMock as any,
       {} as any,
     );
 

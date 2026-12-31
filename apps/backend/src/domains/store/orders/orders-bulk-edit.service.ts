@@ -919,6 +919,10 @@ export class OrdersBulkEditService {
       });
       const notes: Array<{ order_id: number; note_id: number }> = [];
       const toCreate: number[] = [];
+      /** Remisiones confirmadas aquí, por orden: la pantalla imprime su tiquete. */
+      const confirmed = new Map<number, number[]>();
+      const markConfirmed = (order_id: number, note_id: number) =>
+        confirmed.set(order_id, [...(confirmed.get(order_id) ?? []), note_id]);
       for (const item of items) {
         if (item.status === 'error' || item.status === 'skipped') {
           results.push(this.settled(item));
@@ -946,6 +950,7 @@ export class OrdersBulkEditService {
                 order_id: row.order_id,
                 note_id: row.dispatch_note_id,
               });
+              markConfirmed(row.order_id, row.dispatch_note_id);
             } else {
               results.push({
                 id: row.order_id,
@@ -985,14 +990,19 @@ export class OrdersBulkEditService {
             stop_sequence: index + 1,
           })),
         });
+        for (const note of route.confirmed_dispatch_notes ?? []) {
+          markConfirmed(note.order_id, note.id);
+        }
         results.push(
           ...orderIds.map((id) => {
             const warnings = notices.get(id);
+            const dispatch_note_ids = confirmed.get(id);
             return {
               id,
               status: 'ok' as const,
               message: `Va en la ruta ${route.route_number}`,
               ...(warnings && { warnings }),
+              ...(dispatch_note_ids && { dispatch_note_ids }),
             };
           }),
         );
@@ -1004,6 +1014,7 @@ export class OrdersBulkEditService {
             status: 'error' as const,
             code,
             message: `Su remisión quedó lista, pero no se pudo crear la ruta: ${message}. Puedes repetir la acción.`,
+            ...(confirmed.has(id) && { dispatch_note_ids: confirmed.get(id) }),
           })),
         );
         return results;

@@ -229,9 +229,9 @@ const DISPATCH_NOTE_INCLUDE = {
 
 export interface CreateFromOrderOptions {
   /**
-   * Entrega también los platos que permita el ajuste de la tienda. Solo lo pide
-   * el botón «Despachar»: remisión masiva, repartidores y agentes siguen
-   * esperando a que la cocina entregue.
+   * Entrega también los platos que permita el ajuste de la tienda, solo si la
+   * remisión nace confirmada: un borrador los entrega al confirmarse. Lo piden
+   * «Despachar» y el lote; repartidores y agentes esperan a que la cocina entregue.
    */
   deliver_dishes?: boolean;
   /** La remisión nace entregada, en la misma transacción. */
@@ -2666,7 +2666,12 @@ export class DispatchNotesService {
         last_note_id: last_note?.id ?? 0,
       });
       await this.assertWithinPending(tx, order, effective_items);
-      if (dishes_policy !== 'off') {
+      // Un borrador no toca la cocina: sus platos se entregan al confirmarlo.
+      if (is_confirmed && dishes_policy !== 'off') {
+        const units = new Map<number, number>();
+        for (const { order_item_id: id, dispatched_quantity } of effective_items) {
+          units.set(id, (units.get(id) ?? 0) + Number(dispatched_quantity));
+        }
         kitchen_ticket_ids = await deliverDishesInTx(
           tx,
           {
@@ -2674,11 +2679,7 @@ export class DispatchNotesService {
             store_id,
             organization_id: context?.organization_id ?? null,
             user_id: user_id ?? null,
-            order_item_ids: [...new Set(effective_items.map((item) => item.order_item_id))],
-            // `sent` ya incluye lo que lleva esta remisión.
-            partial_item_ids: order.order_items
-              .filter((item) => (sent.get(item.id)?.units ?? 0) < Number(item.quantity))
-              .map((item) => item.id),
+            units,
             isRestaurant,
             policy: dishes_policy,
           },
@@ -3036,11 +3037,15 @@ export class DispatchNotesService {
         await this.prisma.$transaction(async () => {
           for (const oid of dto.orders) {
             try {
-              const note = await this.createFromOrder(oid, {
-                target_status: dto.target_status ?? 'confirmed',
-                items: dto.items_by_order?.[oid],
-                route_assignment: dto.route_assignment,
-              } as any);
+              const note = await this.createFromOrder(
+                oid,
+                {
+                  target_status: dto.target_status ?? 'confirmed',
+                  items: dto.items_by_order?.[oid],
+                  route_assignment: dto.route_assignment,
+                } as any,
+                { deliver_dishes: true },
+              );
               results.push({
                 status: 'created',
                 order_id: oid,
@@ -3065,11 +3070,15 @@ export class DispatchNotesService {
     let partial = false;
     for (const oid of dto.orders) {
       try {
-        const note = await this.createFromOrder(oid, {
-          target_status: dto.target_status ?? 'confirmed',
-          items: dto.items_by_order?.[oid],
-          route_assignment: dto.route_assignment,
-        } as any);
+        const note = await this.createFromOrder(
+          oid,
+          {
+            target_status: dto.target_status ?? 'confirmed',
+            items: dto.items_by_order?.[oid],
+            route_assignment: dto.route_assignment,
+          } as any,
+          { deliver_dishes: true },
+        );
         results.push({
           status: 'created',
           order_id: oid,

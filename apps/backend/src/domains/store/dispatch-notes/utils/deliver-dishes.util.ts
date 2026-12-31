@@ -8,17 +8,20 @@ import {
   kitchenDispatchBlocker,
   kitchenDispatchError,
 } from '../../orders/order-flow/order-action-policy.util';
-import type { DeliverDishesPolicy } from '../../settings/utils/dispatch-kitchen-policy.util';
+import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
+import {
+  type DeliverDishesPolicy,
+  loadDeliverDishesPolicy,
+} from '../../settings/utils/dispatch-kitchen-policy.util';
+import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 
 export interface DeliverDishesInput {
   order_id: number;
   store_id: number;
   organization_id: number | null;
   user_id: number | null;
-  /** Líneas que lleva la remisión: solo sus platos se entregan. */
-  order_item_ids: number[];
-  /** De esas, las que salen incompletas: un plato se entrega entero o no sale. */
-  partial_item_ids: number[];
+  /** Líneas que lleva la remisión y sus unidades: solo sus platos se entregan. */
+  units: ReadonlyMap<number, number>;
   isRestaurant: boolean;
   policy: DeliverDishesPolicy;
 }
@@ -38,7 +41,8 @@ export async function deliverDishesInTx(
   input: DeliverDishesInput,
   history?: Pick<OrderHistoryService, 'recordMany'>,
 ): Promise<number[]> {
-  const { order_id, order_item_ids, policy } = input;
+  const { order_id, policy } = input;
+  const order_item_ids = [...input.units.keys()];
   if (order_item_ids.length === 0) return [];
 
   // La cocina no bloquea la orden: se bloquean sus filas antes de leerlas.
@@ -61,6 +65,7 @@ export async function deliverDishesInTx(
     select: {
       id: true,
       product_name: true,
+      quantity: true,
       cancelled_at: true,
       skip_kds: true,
       products: { select: { product_type: true } },
@@ -88,7 +93,10 @@ export async function deliverDishesInTx(
   if (dishes.length === 0) return [];
   // La entrega y la salida de inventario son por línea completa: entregar 1 de
   // 3 dejaría las otras 2 sin descontar nunca.
-  const split = dishes.filter((dish) => input.partial_item_ids.includes(dish.id));
+  const sent = await unitsAlreadySent(tx, order_id, order_item_ids);
+  const split = dishes.filter(
+    (dish) => (sent.get(dish.id) ?? 0) + (input.units.get(dish.id) ?? 0) < Number(dish.quantity),
+  );
   if (split.length > 0) {
     const names = split.map((dish) => dish.product_name).join(', ');
     throw new VendixHttpException(
@@ -155,4 +163,84 @@ export async function deliverDishesInTx(
     );
   }
   return [...new Set([...ticket_ids, ...superseded])];
+}
+
+/** Unidades de cada línea que ya salieron. Un borrador todavía no sacó nada. */
+async function unitsAlreadySent(
+  tx: Prisma.TransactionClient,
+  order_id: number,
+  order_item_ids: number[],
+): Promise<Map<number, number>> {
+  const notes = await tx.dispatch_notes.findMany({
+    where: { order_id, status: { in: ['confirmed', 'delivered', 'invoiced'] } },
+    select: {
+      dispatch_note_items: {
+        where: { sales_order_item_id: { in: order_item_ids } },
+        select: { sales_order_item_id: true, dispatched_quantity: true },
+      },
+    },
+  });
+  return unitsByLine(notes.flatMap((note) => note.dispatch_note_items));
+}
+
+/** La misma línea puede venir repartida en varios lotes o bodegas. */
+function unitsByLine(
+  items: ReadonlyArray<{ sales_order_item_id: number | null; dispatched_quantity: number }>,
+): Map<number, number> {
+  const units = new Map<number, number>();
+  for (const { sales_order_item_id: id, dispatched_quantity } of items) {
+    if (id != null) units.set(id, (units.get(id) ?? 0) + Number(dispatched_quantity));
+  }
+  return units;
+}
+
+/**
+ * Entrega los platos de una remisión en borrador al CONFIRMARLA, en la misma
+ * transacción y antes de cambiar su estado. Sin platos no bloquea nada. Las
+ * entradas y las reposiciones anexas no llevan líneas de la orden.
+ */
+export async function deliverDraftNoteDishesInTx(
+  tx: Prisma.TransactionClient,
+  note: { id: number; order_id: number | null; store_id: number },
+  actor: { organization_id: number | null; user_id: number | null },
+  history?: Pick<OrderHistoryService, 'recordMany'>,
+): Promise<number[]> {
+  const { order_id, store_id } = note;
+  if (order_id == null) return [];
+  const items = await tx.dispatch_note_items.findMany({
+    where: {
+      dispatch_note_id: note.id,
+      sales_order_item_id: { not: null },
+      dispatch_note: { direction: 'outbound' },
+    },
+    select: { sales_order_item_id: true, dispatched_quantity: true },
+  });
+  const units = unitsByLine(items);
+  if (units.size === 0) return [];
+  const dishes = await tx.order_items.count({
+    where: {
+      id: { in: [...units.keys()] },
+      order_id,
+      OR: [{ kitchen_ticket_items: { some: {} } }, { products: { product_type: 'prepared' } }],
+    },
+  });
+  if (dishes === 0) return [];
+
+  await lockOrderLifecycle(tx, order_id, store_id);
+  const store = await tx.stores.findFirst({
+    where: { id: store_id },
+    select: { industries: true },
+  });
+  return deliverDishesInTx(
+    tx,
+    {
+      order_id,
+      store_id,
+      ...actor,
+      units,
+      isRestaurant: storeIsRestaurant(store?.industries),
+      policy: await loadDeliverDishesPolicy(tx, store_id),
+    },
+    history,
+  );
 }

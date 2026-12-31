@@ -261,6 +261,8 @@ interface PartialSettlePlan {
 interface AppliedSettle {
   updated_stop: SettleStopRecord;
   deliveredEventPayload: DeliveredNotePayload | null;
+  /** Tickets de cocina entregados al confirmar un borrador en la parada. */
+  kitchen_ticket_ids: number[];
 }
 
 /** A validated settle of ONE stop, ready to be written in a transaction. */
@@ -509,6 +511,19 @@ export interface ConfirmedNotePayload {
   store_id: number;
   sales_order_id: number | null;
   order_id: number | null;
+  /** Tableros por poner al día: no viaja en el evento. */
+  kitchen_ticket_ids?: number[];
+  /** Reposición anexa: no lleva platos ni tiquete de la orden. No viaja en el evento. */
+  annexed?: boolean;
+}
+
+/** Remisiones de órdenes que se acaban de confirmar: la pantalla imprime su tiquete. */
+export function confirmedOrderNotes(
+  payloads: ReadonlyArray<ConfirmedNotePayload>,
+): Array<{ id: number; order_id: number }> {
+  return payloads.flatMap(({ dispatch_note_id: id, order_id, annexed }) =>
+    order_id != null && !annexed ? [{ id, order_id }] : [],
+  );
 }
 
 /**
@@ -522,6 +537,8 @@ export interface ConfirmableNote {
   status: string;
   sales_order_id: number | null;
   order_id: number | null;
+  reason?: string | null;
+  related_dispatch_id?: number | null;
 }
 
 @Injectable()
@@ -739,6 +756,11 @@ export class RouteFlowService {
     const payloads: ConfirmedNotePayload[] = [];
     for (const note of notes) {
       if (note.status !== 'draft') continue;
+      const kitchen_ticket_ids = await this.dispatchNoteFlow.deliverDraftDishesInTx(tx, {
+        id: note.id,
+        order_id: note.order_id,
+        store_id,
+      });
       await tx.dispatch_notes.update({
         where: { id: note.id },
         data: {
@@ -754,6 +776,8 @@ export class RouteFlowService {
         store_id,
         sales_order_id: note.sales_order_id,
         order_id: note.order_id,
+        kitchen_ticket_ids,
+        annexed: note.reason === 'replacement_shipment' && note.related_dispatch_id != null,
       });
     }
     return payloads;
@@ -765,9 +789,14 @@ export class RouteFlowService {
    * note's 'confirmed' status already persisted. No-op for an empty list.
    */
   emitConfirmedNotes(payloads: ReadonlyArray<ConfirmedNotePayload>): void {
-    for (const payload of payloads) {
+    for (const { kitchen_ticket_ids, annexed: _annexed, ...payload } of payloads) {
       this.eventEmitter.emit('dispatch_note.confirmed', payload);
+      this.announceKitchen(kitchen_ticket_ids);
     }
+  }
+
+  private announceKitchen(ticket_ids: number[] | undefined): void {
+    if (ticket_ids?.length) void this.dispatchNoteFlow.announceKitchen(ticket_ids);
   }
 
   /**
@@ -959,7 +988,10 @@ export class RouteFlowService {
     }
 
     this.logger.log(`Planilla #${id} despachada con ${updated.stops.length} paradas`);
-    return this.withDerivedStopPrepaid(updated);
+    return {
+      ...this.withDerivedStopPrepaid(updated),
+      confirmed_dispatch_notes: confirmedOrderNotes(confirmedEventPayloads),
+    };
   }
 
   /**
@@ -1039,6 +1071,7 @@ export class RouteFlowService {
       await assertExpectedDriverInTx(tx, id, store_id, opts);
       return this.applySettleInTx(tx, prepared);
     });
+    this.announceKitchen(applied.kitchen_ticket_ids);
     await this.emitSettleSideEffects(prepared, applied.deliveredEventPayload);
     emitCarrierRouteUpdated(this.eventEmitter, store_id, route, 'stop_updated');
     return applied.updated_stop;
@@ -1769,7 +1802,16 @@ export class RouteFlowService {
     // delivered too (stock leaves for the whole note; the return brings back
     // the restocked units).
     let deliveredEventPayload: DeliveredNotePayload | null = null;
+    let kitchen_ticket_ids: number[] = [];
     if (dto.result === 'delivered' || dto.result === 'partial') {
+      // Una remisión que salió en borrador se confirma aquí: entrega sus platos.
+      if (stop.dispatch_note.status === 'draft') {
+        kitchen_ticket_ids = await this.dispatchNoteFlow.deliverDraftDishesInTx(tx, {
+          id: stop.dispatch_note.id,
+          order_id: stop.dispatch_note.order_id ?? null,
+          store_id: plan.store_id,
+        });
+      }
       deliveredEventPayload = await this.markDispatchNoteDeliveredInTx(
         tx,
         stop.dispatch_note as any,
@@ -1811,6 +1853,7 @@ export class RouteFlowService {
     return {
       updated_stop,
       deliveredEventPayload,
+      kitchen_ticket_ids,
     };
   }
 
@@ -2503,6 +2546,7 @@ export class RouteFlowService {
     for (let i = 0; i < plans.length; i++) {
       const plan = plans[i];
       if (plan.kind === 'settle') {
+        this.announceKitchen(delivered[i]?.kitchen_ticket_ids);
         try {
           await this.emitSettleSideEffects(
             plan,
@@ -3831,6 +3875,7 @@ export class RouteFlowService {
     for (let i = 0; i < plans.length; i++) {
       const plan = plans[i];
       if (plan.kind === 'release') continue;
+      this.announceKitchen(applied[i]?.kitchen_ticket_ids);
       const payload = applied[i]?.deliveredEventPayload ?? null;
       await this.emitSettleSideEffects(
         plan,

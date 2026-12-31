@@ -285,6 +285,8 @@ export class BulkOrderResultItemDto {
    * reserva … tiene anticipo; cancélala desde Reservas.»). Ausente si no hay.
    */
   warnings?: string[];
+  /** Remisiones que esta acción confirmó: la pantalla imprime su tiquete. */
+  dispatch_note_ids?: number[];
 }
 
 /** Resultado agregado de cualquier operación masiva de órdenes. */

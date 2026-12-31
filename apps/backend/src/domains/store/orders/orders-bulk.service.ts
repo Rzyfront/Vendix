@@ -1145,6 +1145,7 @@ export class OrdersBulkService {
           id: row.order_id,
           status: 'ok',
           message: `Remisión ${row.dispatch_number} creada y asignada a ruta ${dto.route_id}`,
+          dispatch_note_ids: [row.dispatch_note_id],
           ...(notice && { warnings: [notice] }),
         });
       } else if (row.status === 'skipped') {

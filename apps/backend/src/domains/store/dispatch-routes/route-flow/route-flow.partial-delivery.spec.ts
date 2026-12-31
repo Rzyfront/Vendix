@@ -136,7 +136,11 @@ describe('RouteFlowService — partial delivery (QUI-1127)', () => {
       emitPaymentReceived: jest.fn(),
       emitWithholding: jest.fn(),
     };
-    dispatchNoteFlowMock = { receive: jest.fn().mockResolvedValue({}) };
+    dispatchNoteFlowMock = {
+      receive: jest.fn().mockResolvedValue({}),
+      deliverDraftDishesInTx: jest.fn().mockResolvedValue([]),
+      announceKitchen: jest.fn().mockResolvedValue(undefined),
+    };
     numberGeneratorMock = {
       generateNextNumber: jest.fn().mockResolvedValue('REM2612060002'),
     };
