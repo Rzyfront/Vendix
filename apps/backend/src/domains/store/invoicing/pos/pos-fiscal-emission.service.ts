@@ -57,6 +57,13 @@ const IN_FLIGHT_WINDOW_MS = 3 * 60_000;
  */
 const ENQUEUE_GRACE_MS = 30_000;
 
+/** Cobro recibido, con lo que hace falta para saber cuándo y por dónde entró. */
+interface ReceivedPayment {
+  gateway_response: unknown;
+  paid_at: Date | null;
+  created_at: Date | null;
+}
+
 /** Mensaje de un documento que quedó a medio camino y nadie lo va a mover. */
 const STALLED_EMISSION_MESSAGE =
   'El envío a la DIAN no se completó y no quedó ningún reintento programado. Pulsa «Reintentar» para enviarlo de nuevo.';
@@ -1010,7 +1017,7 @@ export class PosFiscalEmissionService {
       const order = await this.findSaleLane(order_id);
       if (!order) return null;
       const charged_at = this.latestTime(
-        ...(order.payments ?? []).map((payment) => payment.paid_at ?? payment.created_at),
+        ...(order.payments ?? []).map((payment: ReceivedPayment) => payment.paid_at ?? payment.created_at),
       );
       if (charged_at === null || Date.now() - charged_at >= IN_FLIGHT_WINDOW_MS) return null;
 
@@ -1058,9 +1065,7 @@ export class PosFiscalEmissionService {
     return order.delivery_type === 'home_delivery' || !isPresentialPosSale(order);
   }
 
-  private routePayments<T extends { gateway_response: unknown }>(order: {
-    payments?: T[];
-  }): T[] {
+  private routePayments(order: { payments?: ReceivedPayment[] }): ReceivedPayment[] {
     return (order.payments ?? []).filter(
       (payment) =>
         (payment.gateway_response as { payment_type?: string } | null)?.payment_type ===
