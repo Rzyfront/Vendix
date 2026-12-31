@@ -25,6 +25,7 @@ import {
   LEARNING_VIEWER_PANEL,
   type LearningViewerPanelInputs,
 } from '../../../../../../shared/learning-routes/learning-viewer-panel';
+import { FullscreenService } from '../../../../../../shared/services/fullscreen.service';
 import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 import { panelReading } from '../../../../../../shared/utils/panel-reading.util';
 import { LearningPathsService } from '../../learning-paths/services/learning-paths.service';
@@ -45,6 +46,10 @@ const INTERACTIVE = 'button, a, input, textarea, select, video, iframe, [content
 /** Desde aquí un gesto es deslizar y no tocar. */
 const DRAG_START_PX = 10;
 const WIDE = '(min-width: 1100px)';
+const PHONE_UPRIGHT = '(orientation: portrait) and (max-width: 639px)';
+
+/** El iPhone no abre páginas a pantalla completa, solo un video propio. */
+type PhoneVideo = HTMLVideoElement & { webkitEnterFullscreen?: () => void };
 
 interface Gesture {
   id: number;
@@ -89,6 +94,7 @@ export class LearningViewerPage {
   private readonly router = inject(Router);
   private readonly activated = inject(ActivatedRoute);
   private readonly document = inject(DOCUMENT);
+  private readonly fullscreen = inject(FullscreenService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly injector = inject(Injector);
   private readonly stage = viewChild<ElementRef<HTMLElement>>('stage');
@@ -146,13 +152,40 @@ export class LearningViewerPage {
     const slide = this.player.slide();
     return this.route()?.source === 'videos' && !!slide && !this.player.watched().has(slide.key);
   });
+  /** Hay algo que leer además del video que se está viendo. */
+  protected readonly hasText = computed(() => {
+    const watching = this.player.watchingId();
+    return (
+      watching !== null &&
+      !!this.player
+        .slide()
+        ?.content.blocks.some((block) => block.type !== 'video' || block.video?.id !== watching)
+    );
+  });
+  private readonly pageFullscreen = this.fullscreen.isFullscreenSupported();
+  protected readonly isFullscreen = this.fullscreen.isFullscreenSignal.asReadonly();
+  protected readonly canFullscreen = computed(() => {
+    if (this.pageFullscreen) return true;
+    const segment = this.player.segment();
+    return (
+      this.player.watchingId() !== null &&
+      segment?.kind === 'video' &&
+      segment.video.video_source === 'DIRECT_S3' &&
+      'webkitEnterFullscreen' in HTMLVideoElement.prototype
+    );
+  });
+  /** La abrió este visor: al salir la cierra, y respeta la que ya estaba puesta. */
+  private openedFullscreen = false;
   protected readonly remaining = computed(() => minutesLabel(this.player.remainingSeconds()));
   protected readonly minutes = minutesLabel;
 
   constructor() {
     const host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
     afterNextRender(() => this.document.body.appendChild(host));
-    this.destroyRef.onDestroy(() => host.remove());
+    this.destroyRef.onDestroy(() => {
+      host.remove();
+      if (this.openedFullscreen) void this.fullscreen.exitFullscreen().catch(() => undefined);
+    });
 
     // Otra ruta en el mismo visor («Sigue con»): guarda esta y abre la nueva.
     effect(() => {
@@ -252,6 +285,36 @@ export class LearningViewerPage {
     if (open) this.panelMounted.set(true);
     // En celular la hoja tapa la lección: se pausa para no perderse nada.
     if (open && !this.document.defaultView?.matchMedia?.(WIDE)?.matches) this.player.pause();
+  }
+
+  protected async toggleFullscreen(): Promise<void> {
+    try {
+      if (!this.pageFullscreen) {
+        this.stage()
+          ?.nativeElement.querySelector<PhoneVideo>('.ls-on video, .ls-player video')
+          ?.webkitEnterFullscreen?.();
+        return;
+      }
+      const opening = !this.isFullscreen();
+      // Toda la página y no solo el visor: así los avisos y ventanas se siguen viendo.
+      await this.fullscreen.toggleFullscreen();
+      this.openedFullscreen = opening;
+      if (opening) await this.layDown();
+    } catch {
+      // El navegador no lo permitió: la lección sigue igual.
+    }
+  }
+
+  /** Con el celular parado, un video horizontal se acuesta para llenar la pantalla. */
+  private async layDown(): Promise<void> {
+    const watching = this.player.watchingId();
+    if (watching === null || this.player.isTall(watching)) return;
+    const view = this.document.defaultView;
+    if (!view?.matchMedia?.(PHONE_UPRIGHT)?.matches) return;
+    const orientation = view.screen.orientation as ScreenOrientation & {
+      lock?: (to: 'landscape') => Promise<void>;
+    };
+    await orientation?.lock?.('landscape');
   }
 
   /** Al escribir se pausa: la pregunta queda en la diapositiva que la motivó. */

@@ -888,6 +888,7 @@
 **/store/ecommerce/slider-profile-logo-save.spec.ts
 **/store/exogenous/exogenous.component.spec.ts
 **/store/help/learning-routes/components/learning-video.component.spec.ts
+**/store/help/learning-routes/pages/learning-viewer.layout.spec.ts
 **/store/help/learning-routes/pages/learning-viewer.page.spec.ts
 **/store/help/learning-routes/state/learning-player.store.spec.ts
 **/store/help/learning-routes/state/player-route.spec.ts

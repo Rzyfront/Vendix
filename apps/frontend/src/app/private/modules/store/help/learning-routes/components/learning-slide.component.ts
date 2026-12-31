@@ -7,6 +7,7 @@ import {
   type LearningSlideView,
 } from '../../../../../../shared/learning-routes/learning-routes.contract';
 import { LearningPlayerStore } from '../state/learning-player.store';
+import { slideSegments } from '../state/player-route';
 import { LearningVideoComponent } from './learning-video.component';
 
 type Entrance = 'none' | 'fade' | 'slide_left' | 'slide_right' | 'slide_up' | 'zoom';
@@ -32,12 +33,18 @@ const TEXT_SIZE = { eyebrow: 20, title: 54, text: 28, list: 26, button: 24 } as 
       [attr.data-enter]="current() ? entrance() : null"
       [class.ls-has-media]="hasMedia()"
       [class.ls-only-media]="hasMedia() && !hasBody()"
+      [class.ls-expanded]="stageVideo() !== null"
+      [class.ls-tall]="player.isTall(stageVideo())"
+      [style.--main-ratio]="item.video ? player.shapeOf(item.video.id) : null"
     >
       @if (hasMedia()) {
         <div class="ls-media">
           @if (item.kind === 'video' && item.video; as clip) {
             <div class="ls-player">
               <app-learning-video
+                [class.ls-on]="stageVideo() === clip.id"
+                [fit]="true"
+                (shape)="player.videoShape(clip.id, $event)"
                 [video]="clip"
                 [turn]="isTurn(clip.id)"
                 [playing]="player.playing()"
@@ -100,6 +107,10 @@ const TEXT_SIZE = { eyebrow: 20, title: 54, text: 28, list: 26, button: 24 } as 
                   @if (block.video && !repeatsMain(block.video.id)) {
                     <app-learning-video
                       class="ls-inline-video"
+                      [class.ls-on]="stageVideo() === block.video.id"
+                      [class.ls-inline-tall]="player.isTall(block.video.id)"
+                      [fit]="true"
+                      (shape)="player.videoShape(block.video.id, $event)"
                       [video]="block.video"
                       [turn]="isTurn(block.video.id)"
                       [playing]="player.playing()"
@@ -169,6 +180,16 @@ export class LearningSlideComponent {
   protected readonly entrance = computed<Entrance>(() =>
     this.animate() ? this.slide().effect : 'none',
   );
+
+  /**
+   * El video que en un celular se queda con todo el espacio. Las vecinas ya vienen así
+   * si arrancan con video: al deslizar no cambian de forma.
+   */
+  protected readonly stageVideo = computed(() => {
+    if (this.current()) return this.player.textShown() ? null : this.player.watchingId();
+    const [first] = slideSegments(this.slide());
+    return first?.kind === 'video' ? first.video.id : null;
+  });
 
   protected isTurn(videoId: number): boolean {
     return this.current() && this.player.phase() === 'playing' && this.player.videoId() === videoId;
