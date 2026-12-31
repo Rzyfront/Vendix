@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 jest.mock('bullmq', () => jest.requireActual('../apply/import-apply.fakes-spec').bullmqDouble());
 
+import { Prisma } from '@prisma/client';
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
@@ -283,6 +284,13 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
 
   const PRODUCT = ['name', 'sku', 'base_price', 'cost_price', 'stock_quantity', '_unit'];
   const HEADERS = ['Producto', 'SKU', 'Precio', 'Costo', 'Cantidad', 'Unidad'];
+  /** What the load kept to compare with the previous system, with its figures as plain numbers. */
+  const reconciled = async (p: Preview, table = 0): Promise<any> => {
+    const { reconciliation } = await db().import_runs.findUniqueOrThrow({ where: { id: p.run.id }, select: { reconciliation: true } });
+    const plain = (value: unknown) => (typeof value === 'string' ? new Prisma.Decimal(value).toFixed() : value);
+    const { lines } = reconciliation.tables[table];
+    return Object.fromEntries(Object.entries(lines).map(([key, line]: [string, any]) => [key, Object.fromEntries(Object.entries(line).map(([field, value]) => [field, plain(value)]))]));
+  };
   const cardOf = async (p: Preview): Promise<any> =>
     (await db().import_decisions.findMany({ where: { run_id: p.run.id, kind: 'format', status: { not: 'obsolete' } } })).find((d: any) => d.suggested?.column === 'measure');
   const answer = async (store: SpecStore, p: Preview, value: string) => {
@@ -341,6 +349,12 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
     const entries = await entriesOf(a, p, 2);
     const totals = entries.map((e: any) => [Number(e.total_debit), Number(e.total_credit)]).sort((x, y) => x[0] - y[0]);
     expect(totals).toEqual([[48_000, 48_000], [259_875, 259_875]]);
+    // The report that compares with the previous system says kilos on both sides (u6-13).
+    expect(await reconciled(p)).toEqual({
+      products: { file: '2', unread: 0, vendix: '2' },
+      inventory_units: { file: '36.375', unread: 0, vendix: '36.375' },
+      inventory_value: { file: '307875', unread: 0, vendix: '307875' },
+    });
 
     expect(await undo(a, p)).toBe('reverted');
     expect((await db().products.findFirstOrThrow({ where: { store_id: a.store_id, sku } })).state).toBe('archived');
@@ -379,6 +393,12 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
       'El costo por kg no da exacto por g: se guarda 18,51. Este inventario queda en 229.061,25 y con el costo del archivo sería 228.999,38.',
     );
     expect([saffron.status, codes(saffron)]).toEqual(['error', ['measure_not_exact']]);
+    // The report that compares with the previous system knows how much of the difference is that rounding (u6-13).
+    await load(a, p);
+    expect(await reconciled(p)).toMatchObject({
+      inventory_units: { file: '12.49845', vendix: '12.375' },
+      inventory_value: { file: '231591.83', unread: 0, vendix: '229061.25', rounding: '61.87' },
+    });
   });
 
   it('«12,375» por unidad queda con error: nunca doce mil unidades', async () => {
@@ -1139,6 +1159,8 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
         await load(store, p);
         const now = await seen(store, sku);
         expect(now).toMatchObject({ stock: grams, total: grams, cost: 21, value: grams * 21 });
+        const units = quantity.replace(' kg', '').replace(',', '.');
+        expect(await reconciled(p)).toMatchObject({ inventory_units: { file: units, unread: 0, vendix: units }, inventory_value: { file: null, unread: 0, silent: 1 } });
         if (movement === 'stock_count') {
           const hand = await countedByHand(grams);
           expect(now).toEqual(hand.seen);
@@ -1210,6 +1232,11 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
         expect(codes(await rowOf(store, sheet))).toContain('sold_by_measure');
         await load(store, list);
         expect(await seen(store, sku)).toMatchObject({ stock_unit: 'g', scale: 1_000, stock: grams, cost: unit_cost, value: grams * unit_cost });
+        const units = quantity.replace(' kg', '').replace(',', '.');
+        expect(await reconciled(sheet, 1)).toEqual({
+          inventory_units: { file: units, unread: 0, vendix: units },
+          inventory_value: { file: String(grams * unit_cost), unread: 0, vendix: String(grams * unit_cost) },
+        });
       });
     });
   });
