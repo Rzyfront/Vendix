@@ -638,6 +638,7 @@ src/domains/store/reservations/reservations.station-length.spec.ts
 src/domains/store/scheduled-orders/jobs/scheduled-order-reminders.job.spec.ts
 src/domains/store/service-deposits/service-deposits.service.spec.ts
 src/domains/store/service-reminders/service-reminders.service.spec.ts
+src/domains/store/service-sessions/service-sessions.delivery.spec.ts
 src/domains/store/service-sessions/service-sessions.service.spec.ts
 src/domains/store/service-sessions/utils/served-line.util.spec.ts
 src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts

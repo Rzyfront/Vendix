@@ -12,7 +12,7 @@ import {
   Injector,
 } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
-import { EMPTY, finalize, forkJoin, fromEvent, interval, of } from 'rxjs';
+import { EMPTY, finalize, forkJoin, fromEvent, interval, of, tap } from 'rxjs';
 import { catchError, filter, switchMap } from 'rxjs/operators';
 import {
   FormBuilder,
@@ -58,6 +58,7 @@ import { StoreSettingsService } from '../../settings/general/services/store-sett
 // tolera EXACTAMENTE 1 centavo; la traducción fiel es
 // `differsByAtLeastCents(a, b, 2)`, no el umbral por defecto (1).
 import { differsByAtLeastCents } from '@money-kernel/money-compare';
+import { finishInBackground } from '../../../../../core/utils/finish-in-background.util';
 
 /** Intervalo de refresco del resumen mientras el modal está abierto (QUI-572). */
 const SUMMARY_POLL_MS = 10_000;
@@ -1524,14 +1525,16 @@ export class PosSessionCloseModalComponent {
     }
     this.finishWorkflowBusy.set(true);
     this.finishWorkflowError.set('');
+    // Con `payment` se cobra el saldo de una orden guardada.
+    const ticket = submission.flow.payment ? this.injector.get(SaleTicketAutoPrintService) : null;
     this.cashRegisterService.processCashSessionOrder(session.id, order.id, order.version, submission.flow, submission.shipping)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        tap(() => void ticket?.afterCharge(order.id)),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (result: unknown) => {
-          // Con `payment` se cobró el saldo de una orden guardada.
-          if (submission.flow.payment) {
-            void this.injector.get(SaleTicketAutoPrintService).afterCharge(order.id);
-          }
           const finalState = (result as { state?: string } | null)?.state;
           if (finalState !== 'finished') {
             this.finishWorkflowBusy.set(false);

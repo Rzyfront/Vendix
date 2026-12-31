@@ -577,4 +577,26 @@ describe('ServiceStationsService — ticket al liquidar', () => {
     settle({ order_id: 200, applied: '5000.00' });
     expect(afterCharge).toHaveBeenCalledOnceWith(200);
   });
+
+  it('«Finalizar» y «Dejar por cobrar» lo piden solo si el cierre aplicó el anticipo', () => {
+    let data: unknown;
+    afterCharge.calls.reset();
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: HttpClient, useValue: { post: () => of({ data }), patch: () => of({ data }) } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: (id: number) => afterCharge(id) } },
+        { provide: CurrencyFormatService, useValue: {} },
+      ],
+    });
+    const service = TestBed.inject(ServiceStationsService);
+
+    data = { id: 30, status: 'closed' };
+    service.closeSession(30).subscribe();
+    service.closeSessionPending(30).subscribe();
+    expect(afterCharge).not.toHaveBeenCalled();
+    data = { id: 30, status: 'closed', order_id: 200, applied: 50000 };
+    service.closeSession(30).subscribe();
+    expect(afterCharge).toHaveBeenCalledOnceWith(200);
+  });
 });

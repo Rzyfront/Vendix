@@ -5,7 +5,7 @@ import { Component, computed, DestroyRef, inject, signal, viewChild } from '@ang
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
-import { catchError, debounceTime, distinctUntilChanged, filter, fromEvent, interval, of, Subject, switchMap } from 'rxjs';
+import { catchError, debounceTime, distinctUntilChanged, filter, fromEvent, interval, of, Subject, switchMap, tap } from 'rxjs';
 import {
   BadgeComponent,
   ButtonComponent,
@@ -84,6 +84,7 @@ import { Actions } from '@ngrx/effects';
 import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
 import { panelHour } from '../../../../../../../shared/utils/panel-reading.util';
 import { VexFabClearDirective } from '../../../../../../../shared/components/vex-floating-avatar/vex-fab-clear.directive';
+import { finishInBackground } from '../../../../../../../core/utils/finish-in-background.util';
 
 /** QUI-1192: the account line carries its service state (delivery, kitchen); see `StationServiceLine`. */
 type SessionOrderItem = StationServiceLine;
@@ -1525,10 +1526,13 @@ export class ServiceSessionPageComponent {
     this.paying.set(true);
     this.ordersApi
       .flowPayOrder(String(order.id), dto)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        tap(() => void this.saleTicket.afterCharge(order.id)),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (res) => {
-          void this.saleTicket.afterCharge(order.id);
           this.paying.set(false);
           this.closePayModal();
           const change = res.payment?.change ? ` — Cambio: ${this.currencyService.format(res.payment.change)}` : '';

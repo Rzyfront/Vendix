@@ -39,6 +39,8 @@ import {
 } from '../../interfaces/dispatch-note.interface';
 import { voidBlockedMessage } from '../../utils/receipt-in-progress.util';
 import { isActiveRouteStop } from '../../utils/active-route-stop.util';
+import { tap } from 'rxjs';
+import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
 
 @Component({
   selector: 'app-dispatch-note-detail-page',
@@ -446,17 +448,17 @@ export class DispatchNoteDetailPageComponent {
 
     this.showInvoiceModal.set(false);
     const closeOnly = canCloseWithoutCollection(dn);
+    const ticket = !closeOnly && dn.order_id ? this.injector.get(SaleTicketAutoPrintService) : null;
     this.dispatchNotesService.invoice(dn.id)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        // El pago se registra en un evento posterior a la respuesta.
+        tap(() => void ticket?.afterCharge(dn.order_id, { dispatch: false, awaitPayment: true })),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: () => {
           this.toastService.success(closeOnly ? CLOSE_SUCCESS : COLLECT_AND_CLOSE_SUCCESS);
-          // El pago se registra en un evento posterior a la respuesta.
-          if (!closeOnly && dn.order_id) {
-            void this.injector
-              .get(SaleTicketAutoPrintService)
-              .afterCharge(dn.order_id, { dispatch: false, awaitPayment: true });
-          }
           this.loadDispatchNote(dn.id);
         },
         // QUI-893 B3: shows "Abre tu caja para registrar pagos." when blocked.

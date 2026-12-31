@@ -9,7 +9,7 @@ import {
   canConfirmTablePayments,
 } from '../../../../../../../core/utils/payment-confirm-permission.util';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { interval, timeout } from 'rxjs';
+import { interval, timeout, tap } from 'rxjs';
 import {
   CardComponent,
   StickyHeaderComponent,
@@ -89,6 +89,7 @@ import { TableAccountWindowsComponent } from '../../components/table-account-win
 import type { TableAccountAction, TableAccountActionId } from '../../utils/table-actions.util';
 import { VexFabClearDirective } from '../../../../../../../shared/components/vex-floating-avatar/vex-fab-clear.directive';
 import { LoyaltyPanelComponent } from '../../../../loyalty-counter/loyalty-panel.component';
+import { finishInBackground } from '../../../../../../../core/utils/finish-in-background.util';
 
 /** Un producto de la cuenta, listo para pintar su línea (QUI-1346). */
 interface SessionLine {
@@ -1628,10 +1629,13 @@ export class TableSessionPageComponent extends TableAccountActions implements On
           ? { tip_amount: payload.tip_amount }
           : {}),
       })
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        tap(() => void this.saleTicket.afterCharge(orderId)),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (result) => {
-          void this.saleTicket.afterCharge(orderId);
           this.isConfirmingPayment.set(false);
           this.isConfirmOpen.set(false);
           this.pendingConfirmPayment.set(null);

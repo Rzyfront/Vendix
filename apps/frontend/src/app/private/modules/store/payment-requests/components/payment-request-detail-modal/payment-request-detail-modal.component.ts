@@ -25,6 +25,7 @@ import {
 } from '../../interfaces/payment-request.interface';
 import { PaymentRequestsService } from '../../services/payment-requests.service';
 import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
+import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
 
 type PendingAction = 'reject' | 'cancel' | 'addi-returned' | 'addi-paid' | null;
 
@@ -137,6 +138,7 @@ export class PaymentRequestDetailModalComponent {
           ...(res?.data?.await_payment && { awaitPayment: true }),
         });
       }),
+      finishInBackground(),
     );
     this.run(confirm$, 'Pago confirmado.', 'No fue posible confirmar el pago.');
   }

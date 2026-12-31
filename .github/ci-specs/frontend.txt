@@ -95,6 +95,7 @@
 **/core/utils/charge-ticket.util.spec.ts
 **/core/utils/color-contrast.spec.ts
 **/core/utils/domain-preload.util.spec.ts
+**/core/utils/finish-in-background.util.spec.ts
 **/core/utils/keyboard-modality.util.spec.ts
 **/core/utils/layout-mode.util.spec.ts
 **/core/utils/marketing-surface.util.spec.ts

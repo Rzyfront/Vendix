@@ -215,6 +215,7 @@ import { LoyaltyCardWindowComponent } from '../loyalty-counter/loyalty-card-wind
 import { LoyaltyCounterService } from '../loyalty-counter/loyalty-counter.service';
 import { isLoyaltyCardCode } from '../loyalty-counter/loyalty-counter.util';
 import { PosLoyaltyService } from './services/pos-loyalty.service';
+import { finishInBackground } from '../../../../core/utils/finish-in-background.util';
 
 /**
  * Espera antes de enfocar el buscador al entrar al POS: deja que la vista
@@ -3603,11 +3604,14 @@ export class PosComponent {
       ? this.paymentService.whenOrderSaved(cart, Number(order.id), charge)
       : charge()
     )
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        // Este cobro no abre la confirmación: el ticket sale desde aquí.
+        tap(() => void this.saleTicket.afterCharge(order.id)),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (response: any) => {
-          // Este cobro no abre la confirmación: el ticket sale desde aquí.
-          void this.saleTicket.afterCharge(order.id);
           this.isCharging.set(false);
           this.chargeModalOpen.set(false);
           this.focusSearchSoon();

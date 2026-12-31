@@ -4,6 +4,7 @@ import { map, Observable, tap } from 'rxjs';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { environment } from '../../../../../../../environments/environment';
+import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
 
 export interface PaginatedApiResponse<T> {
   success: boolean;
@@ -787,7 +788,13 @@ export class ServiceStationsService {
 
   /** Normal close (409 when a balance is pending). */
   closeSession(sessionId: number): Observable<unknown> {
-    return this.http.patch<unknown>(`${environment.apiUrl}/store/service-sessions/${sessionId}`, { action: 'close' });
+    return this.http
+      .patch<unknown>(`${environment.apiUrl}/store/service-sessions/${sessionId}`, { action: 'close' })
+      .pipe(
+        map((r) => this.unwrap(r)),
+        tap((closed) => this.printDepositTicket(closed)),
+        finishInBackground(),
+      );
   }
 
   /** Admin close that leaves the balance receivable; returns the pending balance. */
@@ -797,7 +804,17 @@ export class ServiceStationsService {
         `${environment.apiUrl}/store/service-sessions/${sessionId}/close-pending`,
         {},
       )
-      .pipe(map((r) => this.unwrap(r)));
+      .pipe(
+        map((r) => this.unwrap(r)),
+        tap((closed) => this.printDepositTicket(closed)),
+        finishInBackground(),
+      );
+  }
+
+  /** Solo si el anticipo aplicó dinero: devolver el sobrante no es un cobro. */
+  private printDepositTicket(result: unknown): void {
+    const { order_id, applied } = (result ?? {}) as { order_id?: number; applied?: number | string };
+    if (Number(applied) > 0) void this.injector.get(SaleTicketAutoPrintService).afterCharge(order_id);
   }
 
   pauseResumeSession(sessionId: number, action: 'pause' | 'resume'): Observable<unknown> {
@@ -830,12 +847,8 @@ export class ServiceStationsService {
       .post<{ data?: SettleSessionResult } | SettleSessionResult>(`${environment.apiUrl}/store/service-sessions/${sessionId}/settle`, body)
       .pipe(
         map((r) => this.unwrap(r)),
-        // Solo si el anticipo aplicó dinero: devolver el sobrante no es un cobro.
-        tap((result) => {
-          if ('applied' in result && Number(result.applied) > 0) {
-            void this.injector.get(SaleTicketAutoPrintService).afterCharge(result.order_id);
-          }
-        }),
+        tap((result) => this.printDepositTicket(result)),
+        finishInBackground(),
       );
   }
 

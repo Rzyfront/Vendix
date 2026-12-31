@@ -84,6 +84,8 @@ import {
 } from '../../../planillas-rutas/utils/card-terminal-due.util';
 import { isActiveRouteStop } from '../../utils/active-route-stop.util';
 import { initialPageSize, pageSizeOptions } from '../../../../../../shared/utils/panel-reading.util';
+import { tap } from 'rxjs';
+import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
 
 /** QUI-1331 — filtros que se conservan al abrir un detalle y volver. */
 const LIST_URL: ListUrlConfig = {
@@ -789,18 +791,18 @@ export class DispatchNoteListComponent {
   }
 
   private runInvoice(id: number, closeOnly: boolean, collectOrderId?: number | null): void {
+    const ticket = !closeOnly && collectOrderId ? this.injector.get(SaleTicketAutoPrintService) : null;
     this.dispatchNotesService
       .invoice(id)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        // El pago se registra en un evento posterior a la respuesta.
+        tap(() => void ticket?.afterCharge(collectOrderId, { dispatch: false, awaitPayment: true })),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: () => {
           this.toastService.success(closeOnly ? CLOSE_SUCCESS : COLLECT_AND_CLOSE_SUCCESS);
-          // El pago se registra en un evento posterior a la respuesta.
-          if (!closeOnly && collectOrderId) {
-            void this.injector
-              .get(SaleTicketAutoPrintService)
-              .afterCharge(collectOrderId, { dispatch: false, awaitPayment: true });
-          }
           this.loadDispatchNotes();
         },
         // QUI-893 B3: "Abre tu caja para registrar pagos." / cuentas divididas.
