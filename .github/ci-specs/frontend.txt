@@ -470,8 +470,8 @@
 **/planillas-rutas/components/stop-release-modal/stop-release-modal.component.spec.ts
 **/planillas-rutas/components/stop-settle-modal/stop-settle-modal.component.spec.ts
 **/planillas-rutas/pages/planilla-detail-page/planilla-detail-page.not-found.spec.ts
-**/planillas-rutas/services/planillas-rutas.ticket.spec.ts
 **/planillas-rutas/services/planillas-rutas.service.spec.ts
+**/planillas-rutas/services/planillas-rutas.ticket.spec.ts
 **/planillas-rutas/utils/dispatchable-orders-picker.spec.ts
 **/pop-checkout-shell/steps/pop-confirm-step.component.spec.ts
 **/pop/components/pop-product-selection.import.spec.ts
@@ -764,6 +764,7 @@
 **/settings/templates/print/ticket-logo-size.component.spec.ts
 **/settings/templates/shared/template-editor-layout.component.spec.ts
 **/settings/templates/shared/template-removal.component.spec.ts
+**/settings/templates/whatsapp/lib/whatsapp-template-preview.component.spec.ts
 **/settings/trash/**/*.spec.ts
 **/settings/users/components/store-user-edit-modal.component.spec.ts
 **/shared/components/ai-job-progress/ai-job-progress.component.spec.ts
