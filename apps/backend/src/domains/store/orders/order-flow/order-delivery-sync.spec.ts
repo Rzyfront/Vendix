@@ -319,8 +319,24 @@ describe('OrderFlowService.syncOrderDeliveryAfterItemChange — escritura + SSE'
     withNotes(0);
     await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'advance');
     expect(prismaMock.orders.findFirst).toHaveBeenCalledTimes(1);
-    expect(prismaMock.orders.findFirst.mock.calls[0][0].select._count).toEqual({
-      select: { dispatch_notes: { where: { status: { in: ['confirmed', 'delivered', 'invoiced'] } } } },
+    // Confirmada pero esperando repartidor, o en una planilla sin despachar: no ha salido.
+    expect(prismaMock.orders.findFirst.mock.calls[0][0].select._count.select.dispatch_notes.where).toEqual({
+      OR: [
+        { status: { in: ['delivered', 'invoiced'] } },
+        {
+          status: 'confirmed',
+          NOT: {
+            OR: [
+              { order: { dispatch_pool_at: { not: null }, claimed_by_carrier_user_id: null } },
+              {
+                dispatch_route_stops: {
+                  some: { status: { notIn: ['released', 'rejected'] }, route: { status: 'draft' } },
+                },
+              },
+            ],
+          },
+        },
+      ],
     });
     withNotes(1, 'shipped');
     await service.syncOrderDeliveryAfterItemChange(ORDER_ID, 'advance');

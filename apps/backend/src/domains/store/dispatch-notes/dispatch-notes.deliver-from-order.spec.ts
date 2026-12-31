@@ -198,7 +198,7 @@ function setup(kitchen_mode: string, statuses: Array<string | null>, chosen?: bo
     { recomputeOrderFulfillment: jest.fn() },
   ];
   while (deps.length < DispatchNotesService.length) deps.push(undefined);
-  deps.splice(-3, 3, kitchenFire, {
+  deps.splice(-4, 3, kitchenFire, {
     recordMany: jest.fn(async (_tx: unknown, rows: any[]) => db.history.push(...rows)),
   }, couriers);
   const service = new (DispatchNotesService as any)(...deps) as DispatchNotesService;
@@ -219,6 +219,7 @@ function setup(kitchen_mode: string, statuses: Array<string | null>, chosen?: bo
     kitchenFire as never,
     fulfillment as never,
   );
+  Object.assign(service, { noteFlow: flow });
   const stock = jest.spyOn(service as any, 'validateDispatchItemsStock').mockResolvedValue(undefined);
   const delivered = () => events.emit.mock.calls.filter(([name]) => name === 'dispatch_note.delivered');
   return { service, flow, fulfillment, orderFlow, client, couriers, kitchenFire, stock, delivered, db: () => db };
@@ -530,6 +531,40 @@ describe('Remisión en borrador (D5): la cocina cambia al confirmar', () => {
     expect(t.fulfillment.recomputeOrderFulfillment).toHaveBeenCalledWith(ORDER_ID, STORE_ID);
     expect(statuses(t)).toEqual(['delivered']);
     expect(t.orderFlow.reconcileOrderFromDispatch).not.toHaveBeenCalled();
+  });
+
+  it('creada ya confirmada: la orden queda enviada solo si no le falta nada', async () => {
+    const t = setup('physical', ['in_preparation']);
+    const whole = t.client.orders.findFirst.getMockImplementation();
+    // Remisión parcial: la base dice que la orden no está remitida completa.
+    t.client.orders.findFirst.mockImplementation(async (args: any) =>
+      args.where?.dispatch_fulfillment === 'full' ? null : whole(args),
+    );
+    await t.service.createFromOrder(
+      ORDER_ID,
+      { target_status: 'confirmed', items: [] } as any,
+      { deliver_dishes: true },
+    );
+    expect(t.fulfillment.recomputeOrderFulfillment).toHaveBeenCalledWith(ORDER_ID, STORE_ID);
+    expect(t.orderFlow.reconcileOrderFromDispatch).not.toHaveBeenCalled();
+    expect(t.db().state).toBe('processing');
+
+    const full = setup('physical', ['in_preparation']);
+    await full.service.createFromOrder(
+      ORDER_ID,
+      { target_status: 'confirmed', items: [] } as any,
+      { deliver_dishes: true },
+    );
+    expect(full.orderFlow.reconcileOrderFromDispatch).toHaveBeenCalledWith(ORDER_ID, STORE_ID);
+
+    // Esperando repartidor sigue en la tienda.
+    const waiting = setup('physical', ['in_preparation']);
+    await waiting.service.createFromOrder(
+      ORDER_ID,
+      { target_status: 'confirmed', items: [] } as any,
+      { deliver_dishes: true, awaiting_carrier: true },
+    );
+    expect(waiting.orderFlow.reconcileOrderFromDispatch).not.toHaveBeenCalled();
   });
 
   it('lote: confirmadas entregan sus platos; en borrador no', async () => {

@@ -86,35 +86,47 @@ export const LEFT_TO_DISPATCH_NOTE_SELECT = {
  * entregó a mano fuera de un domicilio: a domicilio, «entregado» en cocina es
  * al mensajero, no al cliente.
  */
-export function linesLeftToDispatch<
-  T extends {
-    id: number;
-    product_id: number | null;
-    product_variant_id: number | null;
-    quantity: unknown;
-    refunded_qty?: unknown;
-    cancelled_at?: Date | string | null;
-    delivered_at?: Date | string | null;
-  },
->(
+export function linesLeftToDispatch<T extends LeftToDispatchLine>(
   lines: ReadonlyArray<T> | null | undefined,
-  notes: ReadonlyArray<{
-    status: string;
-    direction?: string | null;
-    dispatch_note_items?: ReadonlyArray<{
-      sales_order_item_id: number | null;
-      product_id: number;
-      product_variant_id: number | null;
-      dispatched_quantity: unknown;
-    }> | null;
-  }>,
+  notes: ReadonlyArray<LeftToDispatchNote>,
   delivery_type: string | null | undefined,
 ): T[] {
+  return unitsWithoutNote(
+    lines,
+    notes.filter((note) => note.status !== 'draft'),
+    delivery_type,
+  ).map(({ line }) => line);
+}
+
+interface LeftToDispatchLine {
+  id: number;
+  product_id: number | null;
+  product_variant_id: number | null;
+  quantity: unknown;
+  refunded_qty?: unknown;
+  cancelled_at?: Date | string | null;
+  delivered_at?: Date | string | null;
+}
+
+interface LeftToDispatchNote {
+  status: string;
+  direction?: string | null;
+  dispatch_note_items?: ReadonlyArray<{
+    sales_order_item_id: number | null;
+    product_id: number;
+    product_variant_id: number | null;
+    dispatched_quantity: unknown;
+  }> | null;
+}
+
+/** La misma cuenta con las unidades, y con los borradores como ya remitidos. */
+export function unitsWithoutNote<T extends LeftToDispatchLine>(
+  lines: ReadonlyArray<T> | null | undefined,
+  notes: ReadonlyArray<LeftToDispatchNote>,
+  delivery_type: string | null | undefined,
+): Array<{ line: T; units: number }> {
   const sentNotes = notes.filter(
-    (note) =>
-      note.status !== 'draft' &&
-      note.status !== 'voided' &&
-      note.direction !== 'inbound',
+    (note) => note.status !== 'voided' && note.direction !== 'inbound',
   );
   const linked = dispatchedUnitsByLine(sentNotes);
   const productKey = (row: {
@@ -131,8 +143,8 @@ export function linesLeftToDispatch<
     );
   }
 
-  return (lines ?? []).filter((line) => {
-    if (line.cancelled_at || line.product_id == null) return false;
+  return (lines ?? []).flatMap((line) => {
+    if (line.cancelled_at || line.product_id == null) return [];
     let sent = linked.get(line.id) ?? 0;
     const need = Number(line.quantity ?? 0) - Number(line.refunded_qty ?? 0);
     const key = productKey(line);
@@ -145,10 +157,10 @@ export function linesLeftToDispatch<
       unlinked.set(key, unlinked.get(key)! - taken);
     }
     if (sent === 0 && line.delivered_at && delivery_type !== 'home_delivery') {
-      return false;
+      return [];
     }
     // Sumar decimales deja residuos (0,3 − 0,1 − 0,2): eso no es una unidad pendiente.
-    return need - sent > 1e-6;
+    return need - sent > 1e-6 ? [{ line, units: need - sent }] : [];
   });
 }
 

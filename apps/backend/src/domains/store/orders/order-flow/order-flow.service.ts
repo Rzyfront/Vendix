@@ -763,8 +763,23 @@ export interface KitchenBridgeResult {
 
 /** Una orden con algo despachado que todavía puede ponerse al día. */
 const AWAITING_DISPATCH_STATES: order_state_enum[] = ['processing', 'pending_payment'];
+/**
+ * Lo que ya salió de la tienda. Una remisión confirmada que espera repartidor, o
+ * en una planilla sin despachar, sigue en la tienda: la pone al día su salida.
+ */
 const SENT_NOTE_WHERE: Prisma.dispatch_notesWhereInput = {
-  status: { in: ['confirmed', 'delivered', 'invoiced'] },
+  OR: [
+    { status: { in: ['delivered', 'invoiced'] } },
+    {
+      status: 'confirmed',
+      NOT: {
+        OR: [
+          { order: { dispatch_pool_at: { not: null }, claimed_by_carrier_user_id: null } },
+          { dispatch_route_stops: { some: { ...activeStopWhere(), route: { status: 'draft' } } } },
+        ],
+      },
+    },
+  ],
 };
 
 /**

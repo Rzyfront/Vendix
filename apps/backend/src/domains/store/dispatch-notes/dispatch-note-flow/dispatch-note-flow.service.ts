@@ -195,7 +195,7 @@ export class DispatchNoteFlowService {
    * con él sale todo lo que faltaba. Con unidades por remitir u otro borrador
    * la orden sigue en preparación y admite otra remisión.
    */
-  private async shipOrderSentInFull(note: {
+  async shipOrderSentInFull(note: {
     order_id: number | null;
     store_id: number;
   }): Promise<void> {
@@ -395,7 +395,12 @@ export class DispatchNoteFlowService {
    * Despacho rápido (D5) — confirmar entrega los platos de la remisión en la
    * misma transacción: si falta uno, no se confirma nada.
    */
-  async confirm(id: number, dto?: ConfirmDispatchNoteDto) {
+  async confirm(
+    id: number,
+    dto?: ConfirmDispatchNoteDto,
+    /** Queda esperando repartidor: la orden pasa a enviada cuando él salga. */
+    options: { awaiting_carrier?: boolean } = {},
+  ) {
     const dispatch_note = await this.getDispatchNote(id);
 
     this.validateTransition(
@@ -461,7 +466,7 @@ export class DispatchNoteFlowService {
       });
 
       await this.announceKitchen(kitchen_ticket_ids);
-      await this.shipOrderSentInFull(updated);
+      if (!options.awaiting_carrier) await this.shipOrderSentInFull(updated);
 
       this.logger.log(`Dispatch note #${id} confirmed`);
       return updated;
@@ -554,7 +559,7 @@ export class DispatchNoteFlowService {
     });
 
     await this.announceKitchen(kitchen_ticket_ids);
-    await this.shipOrderSentInFull(updated);
+    if (!options.awaiting_carrier) await this.shipOrderSentInFull(updated);
 
     this.logger.log(
       `Dispatch note #${id} confirmed (serials ${isPurchaseReceipt ? 'registered' : 'reserved'})`,

@@ -79,10 +79,15 @@ import {
 } from './utils/order-line-value.util';
 import {
   EVERY_LINE_CANCELLED_MESSAGE,
+  LEFT_TO_DISPATCH_LINE_SELECT,
+  LEFT_TO_DISPATCH_NOTE_SELECT,
   dispatchedUnitsByLine,
   isEveryLineCancelled,
   pendingOrderLines,
+  unitsWithoutNote,
 } from './utils/pending-order-lines.util';
+import { partiallyDispatchedLines } from '../inventory/shared/helpers/partially-dispatched-lines.helper';
+import { DispatchNoteFlowService } from './dispatch-note-flow/dispatch-note-flow.service';
 import { RouteNumberGenerator } from '../dispatch-routes/utils/route-number-generator';
 import { activeStopWhere } from '../dispatch-routes/utils/active-stop';
 import {
@@ -236,6 +241,8 @@ export interface CreateFromOrderOptions {
   deliver_dishes?: boolean;
   /** La remisión nace entregada, en la misma transacción. */
   deliver?: { courier_name?: string };
+  /** Queda esperando repartidor: la orden pasa a enviada cuando él salga. */
+  awaiting_carrier?: boolean;
 }
 
 /** Rechazos que también recibe quien repite un despacho ya hecho. */
@@ -286,6 +293,7 @@ export class DispatchNotesService {
     private readonly kitchenFire?: KitchenFireService,
     private readonly orderHistory?: OrderHistoryService,
     private readonly couriers?: DispatchCouriersService,
+    private readonly noteFlow?: DispatchNoteFlowService,
   ) {}
 
   // ───────────────────────────────────────────────────────────────────────
@@ -2623,11 +2631,26 @@ export class DispatchNotesService {
     // blocks the remisión after a legitimate handoff (especially when the
     // store explicitly allowed overselling), even though the delivery commit
     // below is claim-once and will not consume those lines again.
+    // Una línea que otra remisión sacó solo en parte sí descuenta lo que falta.
+    const partly_out = await partiallyDispatchedLines(this.prisma, {
+      order_id,
+      line_ids: order.order_items
+        .filter(
+          (line) =>
+            line.inventory_committed &&
+            !line.inventory_consumed_at_fire &&
+            dispatch_items.some((item) => item.sales_order_item_id === line.id),
+        )
+        .map((line) => line.id),
+    });
     const stockPendingItems = dispatch_items.filter((item) => {
       const source = order.order_items.find(
         (line) => line.id === item.sales_order_item_id,
       );
-      return !source?.inventory_committed && !source?.inventory_consumed_at_fire;
+      return (
+        !source?.inventory_consumed_at_fire &&
+        (!source?.inventory_committed || partly_out.has(source.id))
+      );
     });
     await this.validateDispatchItemsStock(store_id, order_id, stockPendingItems);
 
@@ -2822,6 +2845,12 @@ export class DispatchNotesService {
           `[createFromOrder] Failed to recompute dispatch_fulfillment for order #${dispatch_note.order_id}: ${err?.message}`,
         );
       }
+    }
+
+    // La misma regla que al confirmar un borrador: enviada solo si con ella sale
+    // todo lo que faltaba. Entregada, su propio evento pone la orden al día.
+    if (is_confirmed && !options.deliver && !options.awaiting_carrier) {
+      await this.noteFlow?.shipOrderSentInFull(dispatch_note);
     }
 
     return dispatch_note;
@@ -4048,10 +4077,9 @@ export class DispatchNotesService {
    * evaluadas SÓLO cuando la orden aún no está pooleada:
    * - state ∈ {@link POOL_PUBLISHABLE_ORDER_STATES}
    * - delivery_type != 'direct_delivery'
-   * - si `dispatch_fulfillment === 'full'`, debe quedar al menos una remisión
-   *   viva SIN parada de ruta activa (algo que el repartidor pueda tomar).
-   * - sin remisión ACTIVA (dispatch_notes no anuladas) → se crea una; con ella,
-   *   no se crea otra (evita doble despacho).
+   * - lo que ninguna remisión lleva se remite y los borradores se confirman.
+   * - debe quedar al menos una remisión viva SIN parada de ruta activa (algo que
+   *   el repartidor pueda tomar).
    *
    * IMPORTANTE: la orden queda con `dispatch_fulfillment = 'full'` (la remisión
    * cubre todo lo pendiente). Eso es lo ESPERADO para una orden pooleada, y por
@@ -4071,8 +4099,11 @@ export class DispatchNotesService {
         state: true,
         delivery_type: true,
         shipping_method_id: true,
-        dispatch_fulfillment: true,
         dispatch_pool_at: true,
+        order_items: {
+          select: LEFT_TO_DISPATCH_LINE_SELECT,
+          orderBy: { id: 'asc' },
+        },
       },
     });
 
@@ -4122,64 +4153,63 @@ export class DispatchNotesService {
       throw new VendixHttpException(ErrorCodes.ORD_SHIP_REQUIRED_001);
     }
 
-    // Ya remitida al 100% → sólo se rechaza si NO queda nada que un repartidor
-    // pueda tomar. `dispatch_fulfillment === 'full'` por sí solo NO alcanza: una
-    // publicación anterior que creó la remisión y murió antes de escribir
-    // `dispatch_pool_at` (los dos pasos no comparten transacción) deja la orden
-    // en 'full' sin pool, y el guard a secas la condenaba a un 400 permanente
-    // sin más salida que anular la remisión. Lo que de verdad importa es que
-    // exista una remisión viva SIN parada de ruta activa: eso es exactamente lo
-    // que el claim del repartidor adjunta a su ruta.
-    if (order.dispatch_fulfillment === 'full') {
-      const takeableNotes = await this.prisma.dispatch_notes.count({
-        where: {
-          order_id,
-          status: { in: ['draft', 'confirmed'] },
-          dispatch_route_stops: { none: activeStopWhere() },
-          // QUI-1127 fase 2: an annexed $0 replacement is not the order's.
-          ...NOT_ANNEXED_REPLACEMENT_WHERE,
-        },
-      });
-      if (takeableNotes === 0) {
-        throw new VendixHttpException(
-          ErrorCodes.DSP_ORDER_STATE_001,
-          `La orden #${order_id} ya está remitida por completo y no tiene remisiones disponibles para el repartidor. Revise sus remisiones y paradas de ruta antes de publicarla.`,
-          {
-            order_id,
-            reason: 'order_fully_dispatched_nothing_takeable',
-          },
-        );
-      }
-    }
-
-    // Idempotencia de despacho: la remisión es la primitiva de inventario del
-    // pool. Si la orden aún NO tiene remisión ACTIVA (no anulada), la creamos
-    // ANTES de poolear (confirmada, SIN ruta) para que el carrier sólo la
-    // ADJUNTE al reclamar en vez de crearla. Si ya existe una remisión activa,
-    // NO creamos otra (idempotente): otro flujo ya la despachó.
-    const activeNotes = await this.prisma.dispatch_notes.count({
+    // Sale TODO lo que falta: los borradores se confirman y lo que ninguna
+    // remisión lleva se remite. Lo ya entregado o en una ruta no se toca. Si no
+    // queda ninguna remisión que el repartidor pueda tomar, no se publica: la
+    // orden aparecería en su lista y al tomarla fallaría o iría incompleta.
+    const notes = await this.prisma.dispatch_notes.findMany({
       where: {
         order_id,
         status: { not: 'voided' },
+        // QUI-1127 fase 2: an annexed $0 replacement is not the order's.
         ...NOT_ANNEXED_REPLACEMENT_WHERE,
       },
+      select: {
+        ...LEFT_TO_DISPATCH_NOTE_SELECT,
+        dispatch_route_stops: { where: activeStopWhere(), select: { id: true } },
+      },
+      orderBy: { id: 'asc' },
     });
-    let dispatch_note_id: number | undefined;
-    if (activeNotes === 0) {
+    const takeable = notes.filter(
+      (note) =>
+        note.direction !== 'inbound' &&
+        (note.status === 'draft' || note.status === 'confirmed') &&
+        note.dispatch_route_stops.length === 0,
+    );
+    const left = unitsWithoutNote(order.order_items, notes, order.delivery_type);
+    if (notes.length > 0 && takeable.length === 0 && left.length === 0) {
+      throw new VendixHttpException(
+        ErrorCodes.DSP_ORDER_STATE_001,
+        `La orden #${order_id} ya está remitida por completo y no tiene remisiones disponibles para el repartidor. Revise sus remisiones y paradas de ruta antes de publicarla.`,
+        {
+          order_id,
+          reason: 'order_fully_dispatched_nothing_takeable',
+        },
+      );
+    }
+
+    const confirmed_dispatch_notes: Array<{ id: number; order_id: number }> = [];
+    if (notes.length === 0 || left.length > 0) {
       try {
-        // `items: []` → quick-accept de TODAS las unidades pendientes.
-        // `route_assignment.mode: 'none'` → sin parada de ruta.
+        // Sin remisiones, `items: []` = todo lo pendiente (y su propio aviso si no
+        // hay nada). `route_assignment.mode: 'none'` → sin parada de ruta.
         // Es uno de los métodos de «Despachar»: entrega los platos igual.
         const note = await this.createFromOrder(
           order_id,
           {
             target_status: 'confirmed',
             route_assignment: { mode: 'none' },
-            items: [],
+            items:
+              notes.length === 0
+                ? []
+                : left.map(({ line, units }) => ({
+                    order_item_id: line.id,
+                    dispatched_quantity: units,
+                  })),
           },
-          { deliver_dishes: true },
+          { deliver_dishes: true, awaiting_carrier: true },
         );
-        dispatch_note_id = note?.id;
+        confirmed_dispatch_notes.push({ id: note.id, order_id });
       } catch (err) {
         // QUI-557: un fallo tipado de `createFromOrder` (p.ej.
         // DISPATCH_NOTE_INSUFFICIENT_STOCK o DISPATCH_NOTE_NO_SHIPPING_ADDRESS)
@@ -4201,6 +4231,10 @@ export class DispatchNotesService {
           },
         );
       }
+    }
+    for (const draft of takeable.filter((note) => note.status === 'draft')) {
+      await this.noteFlow?.confirm(draft.id, undefined, { awaiting_carrier: true });
+      confirmed_dispatch_notes.push({ id: draft.id, order_id });
     }
     // IMPORTANTE: NO re-leemos `dispatch_fulfillment` tras crear la remisión.
     // `createFromOrder` lo recomputa (puede quedar 'full') y bloquearía el pool
@@ -4234,12 +4268,12 @@ export class DispatchNotesService {
       });
     }
 
-    // La remisión que creó esta llamada: la pantalla imprime su tiquete.
+    // Las que confirmó esta llamada: la pantalla imprime su tiquete.
     return {
       order_id,
       pooled_at: pooled_at.toISOString(),
       already_pooled,
-      ...(dispatch_note_id != null && { dispatch_note_id }),
+      confirmed_dispatch_notes,
     };
   }
 
