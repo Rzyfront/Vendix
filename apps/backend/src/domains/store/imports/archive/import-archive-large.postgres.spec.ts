@@ -306,7 +306,7 @@ describeDestructiveE2E('u6-12 · archivos grandes al archivo histórico (Postgre
     const cells = function* (): Generator<string> {
       yield `${HEAD}<worksheet xmlns="${NS}/spreadsheetml/2006/main"><sheetData>`;
       let r = 0;
-      for (const row of wide(11, 12)) {
+      for (const row of wide(10, 12)) {
         r += 1;
         yield `<row r="${r}">${row.map((v, i) => (typeof v === 'number' ? `<c r="${String.fromCharCode(65 + i)}${r}"><v>${v}</v></c>` : `<c r="${String.fromCharCode(65 + i)}${r}" t="inlineStr"><is><t>${v}</t></is></c>`)).join('')}</row>`;
       }
