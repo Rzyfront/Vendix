@@ -104,3 +104,9 @@ Gate: toca inventario y cobro, así que la revisión debe dar ≥90 sin BLOCKER 
 - **Revisión 4, planillas:** salir de la pantalla ya no corta la impresión al crear, agregar paradas o despachar.
 - **Revisión 4, preguntar siempre:** tener permiso para un solo método no salta la pregunta.
 - **Revisión 4, unir:** solo sugiere unir hacia el domiciliario con igual o más usos.
+- **Revisión 5, entrega completa:** solo dice que la orden ya se entregó si todas sus remisiones salieron. Con una en borrador o confirmada, la nombra y no repite el aviso de entrega.
+- **Revisión 5, reembolsos:** lo reembolsado ya no se remite, ni en «Entrega completa», ni en los asistentes, ni en lote. Un plato con unidades reembolsadas sale con las que quedan.
+- **Revisión 5, inventario:** cerrar, anular, reembolsar y volver a remitir sí descuenta. Anular una remisión que no movió nada conserva la marca de lo que ya se había descontado por otro camino.
+- **Revisión 5, estado:** un ítem libre no frena la orden. Una remisión confirmada en una planilla sin despachar no la marca enviada: lo hace la salida de la ruta.
+- **Revisión 5, tiquete:** espera la factura que el cajero ya pidió. Finalizar no lo repite si la remisión salió desde otro equipo. La ventana no lo promete con el formato apagado.
+- **Revisión 5, ajustes:** guardar General no pisa lo elegido en Industria. Apagar ahí el método predeterminado lo olvida.
