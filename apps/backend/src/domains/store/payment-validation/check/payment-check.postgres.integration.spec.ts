@@ -289,9 +289,13 @@ describeDestructiveE2E('Consultar y aplicar un pago contra Postgres real (QUI-14
     });
     const applied = await as(ana, () => server().apply(id, first.ref));
     expect(applied).toMatchObject({ applied_to: { payment_ref: first.ref }, ticket_cobro: { payment_id: first.paymentId } });
-    // Se perdió la respuesta: releer la consulta o reintentar todavía dicen qué ticket sacar.
+    // Se perdió la respuesta: releer la consulta todavía dice qué ticket sacar.
     expect(await as(ana, () => server().get(id))).toMatchObject({ ticket_cobro: applied.ticket_cobro });
-    expect((await as(ana, () => server().apply(id, first.ref))).ticket_cobro).toEqual(applied.ticket_cobro);
+    // Aplicarla otra vez desde otra pestaña no cobra, así que no trae ticket ni borra el guardado.
+    const repeated = await as(ana, () => server().apply(id, first.ref));
+    expect(repeated).toMatchObject({ applied_to: { payment_ref: first.ref } });
+    expect(repeated).not.toHaveProperty('ticket_cobro');
+    expect(await as(ana, () => server().get(id))).toMatchObject({ ticket_cobro: applied.ticket_cobro });
 
     // La misma foto otra vez, de otra persona: ya se usó, aunque el pago de Beto siga libre.
     const again = answered(await as(beto, async () => server().check({ channel: 'vex', attachment_id: await photo(beto, content) })));

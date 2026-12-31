@@ -314,7 +314,11 @@ export class PaymentCheckService {
   private async applyRow(row: Row, paymentRef: string): Promise<PaymentCheckAnswer> {
     const ctx = this.context();
     const parsed = parseValidatableRef(paymentRef);
-    if (row.applied_payment_ref === paymentRef && (await this.isCharged(paymentRef))) return row.answer as unknown as PaymentCheckAnswer;
+    if (row.applied_payment_ref === paymentRef && (await this.isCharged(paymentRef))) {
+      // Repetida (otra pestaña): aquí no se cobró. Quien perdió la respuesta lee su ticket en `get`.
+      const { ticket_cobro: _printed, ...answer } = row.answer as unknown as PaymentCheckAnswer;
+      return answer;
+    }
     if (row.applied_payment_ref || row.status !== 'confirmed' || !row.notice_id) {
       throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_NOT_CONFIRMED);
     }
@@ -365,7 +369,7 @@ export class PaymentCheckService {
       can_apply: false,
       applied_to: { payment_ref: paymentRef, order_label: label },
       ...(warning ? { warning } : {}),
-      // Se guarda: si se pierde esta respuesta, reintentar todavía saca el ticket.
+      // Se guarda: si se pierde esta respuesta, al releer la consulta todavía sale el ticket.
       ...(ticket ? { ticket_cobro: ticket } : {}),
     };
     // El cobro ya quedó: lo que sigue no puede deshacerlo ni esconderlo, y si un paso falla el otro se hace igual.
