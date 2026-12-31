@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { INDUSTRY_MODULE_KEY } from '../decorators/industry-module.decorator';
 import { IndustryModuleGuard } from '../guards/industry-module.guard';
 import { MODULE_INDUSTRIES } from './module-industries';
+import { DispatchCouriersController } from '../../domains/store/dispatch-couriers/dispatch-couriers.controller';
 import { DispatchNotesController } from '../../domains/store/dispatch-notes/dispatch-notes.controller';
 import { DispatchRoutesController } from '../../domains/store/dispatch-routes/dispatch-routes.controller';
 import { RouteFlowController } from '../../domains/store/dispatch-routes/route-flow/route-flow.controller';
@@ -53,6 +54,7 @@ import { TablesController } from '../../domains/store/tables/tables.controller';
 
 // A removed decorator or guard on any admin controller fails this spec.
 const EXPECTED: Array<[string, new (...args: any[]) => unknown, string | string[]]> = [
+  ['DispatchCouriersController', DispatchCouriersController, 'orders_dispatch_notes'],
   ['DispatchNotesController', DispatchNotesController, 'orders_dispatch_notes'],
   ['DispatchRoutesController', DispatchRoutesController, 'orders_dispatch_routes'],
   ['RouteFlowController', RouteFlowController, 'orders_dispatch_routes'],

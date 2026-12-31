@@ -23,6 +23,8 @@ import {
   canCollectViaShip,
   hasKitchenLinesAwaitingHandoff,
   kitchenHandoffBlocker,
+  kitchenDispatchBlocker,
+  kitchenDispatchError,
   describeKitchenHandoffBlocker,
   canDeliverItem,
   canCancelItem,
@@ -1613,5 +1615,71 @@ describe('order-action-policy — un cobro devuelto sin quitar productos se vuel
     expect(getUnpaidBalanceForFinish(sale({ active_financial_split_id: 9, remaining_balance: 0 }))).toBe(0);
     expect(canPay(sale({ payments: [{ ...directPayment(50), id: 1 }, { ...directPayment(100), id: 2 }],
       refunds: [returned(50)] })).enabled).toBe(false);
+  });
+});
+
+describe('order-action-policy — «Despachar» entrega los platos (despacho rápido)', () => {
+  const dish = (id: number, product_name: string, status?: string) => ({
+    id,
+    product_name,
+    cancelled_at: null,
+    skip_kds: false,
+    products: { product_type: 'prepared' },
+    kitchen_ticket_items: status ? [{ status }] : [],
+  });
+  const block = (items: ReturnType<typeof dish>[], deliverDishes: 'off' | 'ready' | 'all') => {
+    const blocker = kitchenDispatchBlocker(items, { isRestaurant: true, deliverDishes });
+    return blocker && kitchenDispatchError(blocker, deliverDishes);
+  };
+
+  it.each(['pending', 'in_preparation', 'ready'])('física: %s no frena', (status) => {
+    expect(block([dish(1, 'Bandeja', status)], 'all')).toBeNull();
+  });
+
+  it('pantalla: listo no frena; los demás se nombran', () => {
+    expect(block([dish(1, 'Bandeja', 'ready')], 'ready')).toBeNull();
+    const error = block(
+      [dish(1, 'Bandeja', 'ready'), dish(2, 'Sopa', 'pending'), dish(3, 'Arroz', 'in_preparation')],
+      'ready',
+    );
+    expect(error?.errorCode).toBe('ORDER_HAS_PENDING_KITCHEN_ITEMS');
+    expect(error?.message).toContain('Falta que la cocina marque listo: Sopa, Arroz.');
+  });
+
+  it.each(['ready', 'all'] as const)('%s: lo que nunca fue a cocina frena siempre', (policy) => {
+    expect(block([dish(1, 'Bandeja')], policy)?.message).toContain('Falta enviar a cocina: Bandeja.');
+  });
+
+  it.each(['off', 'ready', 'all'] as const)('%s: una comanda cancelada frena con su mensaje', (policy) => {
+    const items = [dish(1, 'Bandeja', 'cancelled')];
+    expect(block(items, policy)?.message).toBe(
+      describeKitchenHandoffBlocker(kitchenHandoffBlocker(items, { isRestaurant: true })!),
+    );
+  });
+
+  it.each(['pending', 'in_preparation', 'ready', 'delivered', 'expired', 'cancelled', undefined])(
+    'apagado: %s frena igual que siempre',
+    (status) => {
+      const items = [dish(1, 'Bandeja', status)];
+      expect(block(items, 'off') !== null).toBe(
+        kitchenHandoffBlocker(items, { isRestaurant: true }) !== null,
+      );
+    },
+  );
+
+  it('el listado y el detalle siguen la misma regla; sin ella, la de siempre', () => {
+    const row = {
+      state: 'processing',
+      delivery_type: 'home_delivery',
+      dispatch_fulfillment: 'none',
+      order_items: [dish(1, 'Bandeja', 'in_preparation')],
+    };
+    expect(canSendFromList(row, { isRestaurant: true })).toBe(false);
+    expect(canSendFromList(row, { isRestaurant: true, deliverDishes: 'ready' })).toBe(false);
+    expect(canSendFromList(row, { isRestaurant: true, deliverDishes: 'all' })).toBe(true);
+
+    const detail = { state: 'processing', delivery_type: 'home_delivery', hasPendingKitchen: true };
+    expect(canDispatchOrder(detail).enabled).toBe(false);
+    expect(canDispatchOrder({ ...detail, hasKitchenBlockingDispatch: false }).enabled).toBe(true);
   });
 });

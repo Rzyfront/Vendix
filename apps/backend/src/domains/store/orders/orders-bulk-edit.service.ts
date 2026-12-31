@@ -121,6 +121,7 @@ const carrierSelect = (store_id: number) =>
       select: {
         id: true,
         quantity: true,
+        refunded_qty: true,
         cancelled_at: true,
         product_id: true,
         product_variant_id: true,
@@ -919,6 +920,10 @@ export class OrdersBulkEditService {
       });
       const notes: Array<{ order_id: number; note_id: number }> = [];
       const toCreate: number[] = [];
+      /** Remisiones confirmadas aquí, por orden: la pantalla imprime su tiquete. */
+      const confirmed = new Map<number, number[]>();
+      const markConfirmed = (order_id: number, note_id: number) =>
+        confirmed.set(order_id, [...(confirmed.get(order_id) ?? []), note_id]);
       for (const item of items) {
         if (item.status === 'error' || item.status === 'skipped') {
           results.push(this.settled(item));
@@ -939,13 +944,17 @@ export class OrdersBulkEditService {
           const batch = await this.dispatchNotesService.createFromOrdersBatch({
             orders: group,
             target_status: 'confirmed',
-          } as Parameters<DispatchNotesService['createFromOrdersBatch']>[0]);
+          } as Parameters<DispatchNotesService['createFromOrdersBatch']>[0], {
+            // Van a una planilla: la orden pasa a enviada cuando la ruta salga.
+            awaiting_carrier: true,
+          });
           for (const row of batch.results) {
             if (row.status === 'created') {
               notes.push({
                 order_id: row.order_id,
                 note_id: row.dispatch_note_id,
               });
+              markConfirmed(row.order_id, row.dispatch_note_id);
             } else {
               results.push({
                 id: row.order_id,
@@ -975,39 +984,44 @@ export class OrdersBulkEditService {
       const ready = notes.filter((note) => !excess.has(note.order_id));
       if (!ready.length) return results;
 
-      const orderIds = [...new Set(ready.map((note) => note.order_id))];
-      try {
-        const route = await this.dispatchRoutesService.create({
-          driver_user_id: dto.carrier_user_id,
-          planned_date: dto.planned_date!,
-          stops: ready.map((note, index) => ({
-            dispatch_note_id: note.note_id,
-            stop_sequence: index + 1,
-          })),
+      const creation = await this.createCarrierRoute(dto, ready);
+      const { route, orderIds } = creation;
+      for (const [id, error] of creation.held) {
+        results.push({
+          ...this.failure(id, error),
+          ...(confirmed.has(id) && { dispatch_note_ids: confirmed.get(id) }),
         });
-        results.push(
-          ...orderIds.map((id) => {
-            const warnings = notices.get(id);
-            return {
-              id,
-              status: 'ok' as const,
-              message: `Va en la ruta ${route.route_number}`,
-              ...(warnings && { warnings }),
-            };
-          }),
-        );
-      } catch (error) {
-        const { code, message } = this.describe(error);
+      }
+      if (!route) {
+        if (!orderIds.length) return results;
+        const { code, message } = this.describe(creation.error);
         results.push(
           ...orderIds.map((id) => ({
             id,
             status: 'error' as const,
             code,
             message: `Su remisión quedó lista, pero no se pudo crear la ruta: ${message}. Puedes repetir la acción.`,
+            ...(confirmed.has(id) && { dispatch_note_ids: confirmed.get(id) }),
           })),
         );
         return results;
       }
+      for (const note of route.confirmed_dispatch_notes ?? []) {
+        markConfirmed(note.order_id, note.id);
+      }
+      results.push(
+        ...orderIds.map((id) => {
+          const warnings = notices.get(id);
+          const dispatch_note_ids = confirmed.get(id);
+          return {
+            id,
+            status: 'ok' as const,
+            message: `Va en la ruta ${route.route_number}`,
+            ...(warnings && { warnings }),
+            ...(dispatch_note_ids && { dispatch_note_ids }),
+          };
+        }),
+      );
       // Igual que al agregarlas a una ruta: dejan de ofrecerse a los demás
       // mensajeros. La ruta ya existe: un fallo aquí no la da por no creada.
       try {
@@ -1024,6 +1038,70 @@ export class OrdersBulkEditService {
     } finally {
       await Promise.all(leases.map((handle) => handle.release()));
     }
+  }
+
+  /**
+   * Crea la ruta. Un borrador con un plato que la cocina no ha terminado no frena
+   * a las demás: se aparta su orden y se intenta con el resto. Crear la ruta es
+   * una sola transacción, así que el intento fallido no deja nada a medias.
+   */
+  private async createCarrierRoute(
+    dto: BulkEditOrdersDto,
+    notes: Array<{ order_id: number; note_id: number }>,
+  ): Promise<{
+    route?: Awaited<ReturnType<DispatchRoutesService['create']>>;
+    error?: unknown;
+    /** Órdenes que siguen en juego: van en la ruta o comparten el error. */
+    orderIds: number[];
+    held: Map<number, unknown>;
+  }> {
+    const held = new Map<number, unknown>();
+    let rest = notes;
+    while (rest.length) {
+      const orderIds = [...new Set(rest.map((note) => note.order_id))];
+      try {
+        const route = await this.dispatchRoutesService.create({
+          driver_user_id: dto.carrier_user_id,
+          planned_date: dto.planned_date!,
+          stops: rest.map((note, index) => ({
+            dispatch_note_id: note.note_id,
+            stop_sequence: index + 1,
+          })),
+        });
+        return { route, orderIds, held };
+      } catch (error) {
+        const blocked = await this.ordersHeldByKitchen(error, orderIds);
+        if (!blocked.length) return { error, orderIds, held };
+        for (const id of blocked) held.set(id, error);
+        rest = rest.filter((note) => !held.has(note.order_id));
+      }
+    }
+    return { orderIds: [], held };
+  }
+
+  /** De qué órdenes son los platos por los que la cocina no deja despachar. */
+  private async ordersHeldByKitchen(
+    error: unknown,
+    orderIds: number[],
+  ): Promise<number[]> {
+    if (
+      !(error instanceof VendixHttpException) ||
+      error.errorCode !== ErrorCodes.ORDER_HAS_PENDING_KITCHEN_ITEMS.code
+    ) {
+      return [];
+    }
+    const { details } = error.getResponse() as {
+      details?: { dishes?: Array<{ order_item_id?: number | null }> };
+    };
+    const itemIds = (details?.dishes ?? [])
+      .map((dish) => dish.order_item_id)
+      .filter((id): id is number => typeof id === 'number');
+    if (!itemIds.length) return [];
+    const rows = await this.prisma.order_items.findMany({
+      where: { id: { in: itemIds }, order_id: { in: orderIds } },
+      select: { order_id: true },
+    });
+    return [...new Set<number>(rows.map((row) => row.order_id))];
   }
 
   // ─── Internos ───────────────────────────────────────────────────────

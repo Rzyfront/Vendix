@@ -12,7 +12,7 @@ const STOP_WORDS = new Set([
 /** Above any sum of word weights: the setting called exactly that goes first. */
 const EXACT_NAME = 1000;
 const EXACT_LABEL = 500;
-/** Breaks ties: «whatsapp» is «WhatsApp y redes» before «Pedido por WhatsApp». */
+/** Breaks ties: «whatsapp» is «WhatsApp y redes» before «Enviar al cliente a WhatsApp al terminar». */
 const NAME_START = 0.5;
 
 const words = (text: string): string[] => normalizeText(text).split(/[^a-z0-9]+/).filter(Boolean);

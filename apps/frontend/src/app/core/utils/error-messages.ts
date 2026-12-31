@@ -251,6 +251,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ECOM_CHECKOUT_001: 'Error en el proceso de compra.',
   ECOM_CHECKOUT_002: 'Método de pago inválido.',
   ECOM_CHECKOUT_003: 'Método de envío inválido.',
+  ECOM_CHECKOUT_006:
+    'Tu pedido se está procesando. Espera unos segundos y vuelve a intentar.',
   ECOM_CHECKOUT_PENDING_SHIPPING_001:
     'Esta tienda no recibe pedidos por WhatsApp. Marca tu ubicación en el mapa para calcular el envío.',
   // Ecommerce checkout — validación cliente de dirección de envío
@@ -992,6 +994,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esta orden no admite remisión en su estado actual. Revísala antes de despacharla.',
   DSP_ORDER_CONCURRENT_001:
     'Otra persona acaba de despachar esta orden. Revisa su remisión antes de volver a enviarla.',
+  DSP_COURIER_FIND_001: 'Ese nombre ya no está en la lista. Actualiza la pantalla.',
+  DSP_COURIER_DUP_001: 'Ese nombre ya está guardado.',
+  DSP_COURIER_NAME_001: 'Escribe un nombre con letras o números.',
+  DSP_COURIER_MERGE_001: 'Elige otro nombre para unirlo.',
 
   // ICA Municipal Tax
   ICA_RATE_NOT_FOUND: 'No se encontró tarifa ICA para el municipio.',
@@ -1124,6 +1130,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Otra persona cambió esta recarga. Revisa los valores actuales y vuelve a guardar.',
   AI_TOPUP_011: 'La facturación de las recargas de IA está apagada.',
   AI_TOPUP_012: 'La factura de esa recarga ya no espera esa decisión.',
+  REWARD_001: 'La tienda no tiene una suscripción activa.',
+  REWARD_002: 'No se puede dar esa recompensa a esta tienda.',
   SUBSCRIPTION_007:
     'Tu suscripción está vencida; algunas funciones de IA están limitadas.',
   SUBSCRIPTION_008: 'Suscripción suspendida por falta de pago.',

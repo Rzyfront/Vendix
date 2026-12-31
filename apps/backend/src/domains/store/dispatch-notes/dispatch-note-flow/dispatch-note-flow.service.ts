@@ -1,4 +1,14 @@
-import { isAnnexedReplacementNote } from '../utils/return-replacement.util';
+import {
+  NOT_ANNEXED_REPLACEMENT_WHERE,
+  isAnnexedReplacementNote,
+} from '../utils/return-replacement.util';
+import {
+  deliverOrderNoteDishesInTx,
+} from '../utils/deliver-dishes.util';
+import { findMissingSerialLines } from '../../dispatch-routes/utils/route-missing-serials.util';
+import { STOP_NOTE_ITEMS_SELECT } from '../../dispatch-routes/utils/route-stop-includes';
+import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
+import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import {
   Injectable,
   BadRequestException,
@@ -6,6 +16,8 @@ import {
   Logger,
   Optional,
 } from '@nestjs/common';
+import { DispatchFulfillmentListener } from '../listeners/dispatch-fulfillment.listener';
+import { DispatchCouriersService } from '../../dispatch-couriers/dispatch-couriers.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -26,7 +38,7 @@ import { SerialNumberEnforcementService } from '../../inventory/serial-numbers/s
 import { InventorySerialNumbersService } from '../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { Turns } from 'src/common/utils/turns.util';
-import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
+import { OrderFlowService, SENT_NOTE_WHERE } from '../../orders/order-flow/order-flow.service';
 import { CreditNoteBalanceService } from '../../invoicing/credit-notes/credit-note-balance.service';
 import {
   OPEN_RETURN_NOTE_WHERE,
@@ -147,7 +159,172 @@ export class DispatchNoteFlowService {
     // QUI-893 B3 — cash-session gate of an off-route contra entrega invoice.
     // `@Optional()` keeps the manual 4-arg constructions of older specs.
     @Optional() private readonly orderFlowService?: OrderFlowService,
+    // Despacho rápido: guarda el nombre usado. Opcional por la misma razón.
+    @Optional() private readonly couriers?: DispatchCouriersService,
+    // Confirmar entrega los platos: historial de la orden y tableros de cocina.
+    @Optional() private readonly orderHistory?: OrderHistoryService,
+    @Optional() private readonly kitchenFire?: KitchenFireService,
+    @Optional() private readonly dispatchFulfillment?: DispatchFulfillmentListener,
   ) {}
+
+  /**
+   * Entrega los platos de un borrador dentro de la transacción que lo confirma,
+   * sea aquí o en una planilla. `together` son los otros borradores de la orden que
+   * se confirman a la vez: un plato repartido entre ellos sale completo. Devuelve
+   * los tickets para {@link announceKitchen}.
+   */
+  async deliverDraftDishesInTx(
+    tx: Prisma.TransactionClient,
+    note: { id: number; order_id: number | null; store_id: number; together?: number[] },
+  ): Promise<number[]> {
+    const context = RequestContextService.getContext();
+    if (note.order_id == null) return [];
+    return deliverOrderNoteDishesInTx(
+      tx,
+      {
+        order_id: note.order_id,
+        store_id: note.store_id,
+        note_ids: [note.id, ...(note.together ?? [])],
+      },
+      {
+        organization_id: context?.organization_id ?? null,
+        user_id: context?.user_id ?? null,
+      },
+      this.orderHistory,
+    );
+  }
+
+  /**
+   * Confirma los borradores de una orden en la transacción de quien la despacha,
+   * con la orden ya bloqueada. Entrega sus platos junto con los de `units`, lo que
+   * lleva la remisión que nace con ellos. Los que esperan seriales siguen en
+   * borrador: se piden cuando salga la ruta.
+   *
+   * `confirmed` son los avisos `dispatch_note.confirmed` por emitir tras el commit.
+   */
+  async confirmOrderDraftsInTx(
+    tx: Prisma.TransactionClient,
+    scope: { order_id: number; store_id: number; draft_ids: number[] },
+    units?: ReadonlyMap<number, number>,
+  ) {
+    const { order_id, store_id, draft_ids } = scope;
+    const context = RequestContextService.getContext();
+    const drafts =
+      draft_ids.length > 0
+        ? await tx.dispatch_notes.findMany({
+            where: { id: { in: draft_ids }, order_id, store_id },
+            select: {
+              id: true,
+              dispatch_number: true,
+              status: true,
+              order_id: true,
+              sales_order_id: true,
+              dispatch_location_id: true,
+              dispatch_note_items: STOP_NOTE_ITEMS_SELECT,
+            },
+            orderBy: { id: 'asc' },
+          })
+        : [];
+    // Otra persona lo confirmó, lo anuló o lo borró mientras tanto.
+    if (
+      drafts.length !== draft_ids.length ||
+      drafts.some((draft) => draft.status !== 'draft')
+    ) {
+      throw new VendixHttpException(ErrorCodes.DSP_ORDER_CONCURRENT_001);
+    }
+    const waiting = new Set(
+      (
+        await findMissingSerialLines(
+          tx,
+          drafts.map((dispatch_note) => ({ status: 'pending', dispatch_note })),
+          'leaving',
+        )
+      ).map((line) => line.dispatch_note_id),
+    );
+    const leaving = drafts.filter((draft) => !waiting.has(draft.id));
+    const kitchen_ticket_ids = await deliverOrderNoteDishesInTx(
+      tx,
+      { order_id, store_id, note_ids: leaving.map((draft) => draft.id), units },
+      {
+        organization_id: context?.organization_id ?? null,
+        user_id: context?.user_id ?? null,
+      },
+      this.orderHistory,
+    );
+    for (const draft of leaving) {
+      const { count } = await tx.dispatch_notes.updateMany({
+        where: { id: draft.id, status: 'draft' },
+        data: {
+          status: 'confirmed',
+          confirmed_by_user_id: context?.user_id,
+          confirmed_at: new Date(),
+          updated_at: new Date(),
+        },
+      });
+      if (count === 0) throw new VendixHttpException(ErrorCodes.DSP_ORDER_CONCURRENT_001);
+    }
+    return {
+      kitchen_ticket_ids,
+      confirmed: leaving.map((draft) => ({
+        dispatch_note_id: draft.id,
+        dispatch_number: draft.dispatch_number,
+        store_id,
+        sales_order_id: draft.sales_order_id,
+        order_id,
+      })),
+    };
+  }
+
+  /** Tras el commit: pone al día los tableros abiertos. Nunca lanza. */
+  async announceKitchen(ticket_ids: ReadonlyArray<number>): Promise<void> {
+    for (const ticket_id of new Set(ticket_ids)) {
+      await this.kitchenFire?.emitTicketUpdatedEvent(ticket_id);
+    }
+  }
+
+  /**
+   * Guardar un borrador ya no marca la orden enviada: lo hace confirmarlo, si
+   * con él sale todo lo que faltaba. Con unidades por remitir, otro borrador o una
+   * remisión que sigue en la tienda (planilla sin despachar, esperando repartidor)
+   * la orden sigue en preparación. Lo que falta lo cuenta
+   * `reconcileOrderFromDispatch`: el resumen `dispatch_fulfillment` no llega a
+   * completo si la orden tiene un ítem libre, que no cabe en una remisión.
+   */
+  async shipOrderSentInFull(note: {
+    order_id: number | null;
+    store_id: number;
+  }): Promise<void> {
+    if (note.order_id == null || !this.orderFlowService) return;
+    try {
+      // El evento lo recalcula sin que nadie lo espere: la pantalla relee la orden
+      // al volver y debe verlo al día.
+      await this.dispatchFulfillment?.recomputeOrderFulfillment(note.order_id, note.store_id);
+      const order = await this.prisma.orders.findFirst({
+        where: {
+          id: note.order_id,
+          store_id: note.store_id,
+          state: { in: ['processing', 'pending_payment'] },
+        },
+        select: { id: true },
+      });
+      if (!order) return;
+      const in_store = await this.prisma.dispatch_notes.count({
+        where: {
+          order_id: order.id,
+          status: { in: ['draft', 'confirmed'] },
+          ...NOT_ANNEXED_REPLACEMENT_WHERE,
+          NOT: SENT_NOTE_WHERE,
+        },
+      });
+      if (in_store > 0) return;
+      await this.orderFlowService.reconcileOrderFromDispatch(order.id, note.store_id);
+    } catch (error) {
+      // La remisión ya quedó confirmada: su entrega vuelve a poner la orden al día.
+      this.logger.error(
+        `[confirm] No se pudo marcar enviada la orden #${note.order_id}: ${(error as Error).message}`,
+      );
+    }
+  }
 
   /**
    * QUI-1130 — post-commit notice to the carrier of each route that lost a
@@ -312,10 +489,17 @@ export class DispatchNoteFlowService {
    * and linked, never reserved, and they become sellable when it is received.
    *
    * Non-serialized products ignore the serial fields completely (the
-   * enforcement service no-ops). When NO line is serialized, the legacy single
-   * `dispatch_notes.update` path is taken (no transaction overhead).
+   * enforcement service no-ops).
+   *
+   * Despacho rápido (D5) — confirmar entrega los platos de la remisión en la
+   * misma transacción: si falta uno, no se confirma nada.
    */
-  async confirm(id: number, dto?: ConfirmDispatchNoteDto) {
+  async confirm(
+    id: number,
+    dto?: ConfirmDispatchNoteDto,
+    /** Queda esperando repartidor: la orden pasa a enviada cuando él salga. */
+    options: { awaiting_carrier?: boolean } = {},
+  ) {
     const dispatch_note = await this.getDispatchNote(id);
 
     this.validateTransition(
@@ -346,9 +530,7 @@ export class DispatchNoteFlowService {
       (dto?.item_serials ?? []).map((s) => [s.dispatch_note_item_id, s]),
     );
 
-    // Detect whether any line is serialized. If none are, keep the original
-    // lightweight non-transactional update (behavior unchanged for the 99%
-    // of remisiones that carry no serialized goods).
+    // Detect whether any line is serialized: most remisiones carry none.
     let anySerialized = false;
     for (const item of dispatch_note.dispatch_note_items) {
       if (await this.serialEnforcement.isSerialized(item.product_id)) {
@@ -358,15 +540,20 @@ export class DispatchNoteFlowService {
     }
 
     if (!anySerialized) {
-      const updated = await this.prisma.dispatch_notes.update({
-        where: { id },
-        data: {
-          status: 'confirmed',
-          confirmed_by_user_id: user_id,
-          confirmed_at: new Date(),
-          updated_at: new Date(),
-        },
-        include: DISPATCH_NOTE_INCLUDE,
+      let kitchen_ticket_ids: number[] = [];
+      const updated = await this.prisma.$transaction(async (tx) => {
+        kitchen_ticket_ids = await this.deliverDraftDishesInTx(tx, dispatch_note);
+        await this.claimTransition(tx, dispatch_note, 'confirmed');
+        return tx.dispatch_notes.update({
+          where: { id },
+          data: {
+            status: 'confirmed',
+            confirmed_by_user_id: user_id,
+            confirmed_at: new Date(),
+            updated_at: new Date(),
+          },
+          include: DISPATCH_NOTE_INCLUDE,
+        });
       });
 
       this.eventEmitter.emit('dispatch_note.confirmed', {
@@ -377,6 +564,9 @@ export class DispatchNoteFlowService {
         order_id: updated.order_id,
       });
 
+      await this.announceKitchen(kitchen_ticket_ids);
+      if (!options.awaiting_carrier) await this.shipOrderSentInFull(updated);
+
       this.logger.log(`Dispatch note #${id} confirmed`);
       return updated;
     }
@@ -386,7 +576,9 @@ export class DispatchNoteFlowService {
       dispatch_note.subtype === 'purchase_receipt';
 
     // ── Serialized path: enforce + reserve + link + snapshot, all-or-nothing.
+    let kitchen_ticket_ids: number[] = [];
     const updated = await this.prisma.$transaction(async (tx) => {
+      kitchen_ticket_ids = await this.deliverDraftDishesInTx(tx, dispatch_note);
       if (isPurchaseReceipt) {
         // Dos toques seguidos: el segundo encuentra la remisión ya confirmada.
         await this.claimTransition(tx, dispatch_note, 'confirmed');
@@ -464,6 +656,9 @@ export class DispatchNoteFlowService {
       sales_order_id: updated.sales_order_id,
       order_id: updated.order_id,
     });
+
+    await this.announceKitchen(kitchen_ticket_ids);
+    if (!options.awaiting_carrier) await this.shipOrderSentInFull(updated);
 
     this.logger.log(
       `Dispatch note #${id} confirmed (serials ${isPurchaseReceipt ? 'registered' : 'reserved'})`,
@@ -646,6 +841,7 @@ export class DispatchNoteFlowService {
       origin: 'dispatch_note_flow',
     };
     this.eventEmitter.emit('dispatch_note.delivered', deliveredEvent);
+    await this.couriers?.recordUse(updated.store_id, dto.courier_name);
 
     this.logger.log(`Dispatch note #${id} delivered`);
     return updated;

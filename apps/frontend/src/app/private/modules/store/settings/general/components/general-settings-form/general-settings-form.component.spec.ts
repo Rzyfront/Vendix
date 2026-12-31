@@ -1,3 +1,4 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 
@@ -8,6 +9,7 @@ import {
   StoreSlugStatus,
 } from '../../../../../../../shared/utils/store-slug-availability.validator';
 import { StoreSettingsService } from '../../services/store-settings.service';
+import { AccessGateService } from '../../../../../../../core/services/access-gate.service';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import {
   GeneralSettings,
@@ -64,6 +66,7 @@ describe('GeneralSettingsForm · slug (QUI-1003)', () => {
         },
         { provide: CurrencyFormatService, useValue: { currencyCode: () => 'COP' } },
         { provide: StoreSettingsService, useValue: { checkSlugAvailability } },
+        { provide: AccessGateService, useValue: { loyaltyAvailable: signal(false) } },
         {
           provide: AuthFacade,
           useValue: {

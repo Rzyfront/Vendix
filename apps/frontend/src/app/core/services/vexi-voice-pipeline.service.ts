@@ -1,7 +1,7 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { firstValueFrom } from 'rxjs';
-import { map } from 'rxjs/operators';
+import { firstValueFrom, throwError, type MonoTypeOperatorFunction } from 'rxjs';
+import { map, timeout } from 'rxjs/operators';
 import { VexiVoiceSafetyService } from './vexi-voice-safety.service';
 import { BrowserSpeechService, type BrowserSpeakResult } from './browser-speech.service';
 import { SpokenQueueService } from './spoken-queue.service';
@@ -19,15 +19,37 @@ import { environment } from '../../../environments/environment';
  *
  * `permission` exists because the browser's mic dialog eats the gesture that
  * opened it: the first hold can never be a real recording, and the UI has to say
- * so instead of appearing broken.
+ * so instead of appearing broken. `preparing`: the microphone is opening and
+ * nothing said now is recorded yet.
  */
 export type VexiPipelineState =
   | 'idle'
+  | 'preparing'
   | 'permission'
   | 'recording'
   | 'transcribing'
   | 'speaking'
   | 'error';
+
+/**
+ * Why the last attempt to speak did not become a message. Each surface says it
+ * in its own words; `errorMessage` keeps the short text for the others.
+ */
+export type VexiVoiceIssue =
+  /** The browser just granted the microphone; the hold was spent on its dialog. */
+  | 'permission_ready'
+  | 'permission_denied'
+  | 'no_microphone'
+  | 'mic_busy'
+  | 'unsupported'
+  | 'mic_failed'
+  /** Unplugged, or taken by a call, while recording. */
+  | 'mic_lost'
+  | 'too_short'
+  | 'no_speech'
+  | 'too_long'
+  | 'offline'
+  | 'transcription';
 
 /** A synthesized piece of the answer, as the stream delivers it. */
 export interface VexiAudioFrame {
@@ -45,6 +67,8 @@ export interface VexiVoiceMarks {
   perceivedMs?: number;
   /** Mic up → first sample of *content* audible, fillers excluded. */
   contentMs?: number;
+  /** Silence between one piece of the answer and the next, in ms (QUI-1541). */
+  gapsMs?: number[];
   /** The server's marks, relative to the moment the stream opened. */
   server: Record<string, number>;
 }
@@ -54,6 +78,9 @@ export interface VexiVoiceMarks {
  * without a round trip — a mis-tap must not cost an STT call.
  */
 const MIN_TALK_MS = 350;
+
+/** A browser that never announces the start of the recording must not block it. */
+const RECORDER_START_TIMEOUT_MS = 1500;
 
 /** Smallest recording worth transcribing. A container header alone exceeds none. */
 const MIN_BLOB_BYTES = 1500;
@@ -72,11 +99,25 @@ const CHUNK_INTERVAL_MS = 1000;
  * How long playback waits for a missing index before skipping it.
  *
  * A gap is normal: one failed segment degrades to text-only and its index never
- * arrives. A 400-char synthesis call to MiniMax/OpenAI regularly takes 2-4 s, so
- * 1.5 s skipped segments that were still on their way. 8 s comfortably clears
- * normal provider latency while still recovering from a genuinely lost frame.
+ * arrives. The server hands the segments over in order and only moves past the
+ * ones it gave up on, so a later index already means the missing one is lost:
+ * waiting for it is only silence.
  */
-const HOLE_TOLERANCE_MS = 8000;
+const HOLE_TOLERANCE_MS = 300;
+
+/**
+ * QUI-1540 · Longest wait for one piece of a live conversation. Without it a dead
+ * network keeps the piece pending, and the microphone open, forever.
+ */
+export const CLIP_TIMEOUT_MS = 45_000;
+
+/** Gives up after `CLIP_TIMEOUT_MS`, reported like any other lost connection. */
+export function withClipTimeout<T>(): MonoTypeOperatorFunction<T> {
+  return timeout({ first: CLIP_TIMEOUT_MS, with: () => throwError(() => ({ status: 0 })) });
+}
+
+/** QUI-1541 · A first sentence longer than this starts at its first pause. */
+const FIRST_PIECE_CHARS = 40;
 
 /** Minimal valid silent WAV used to unlock HTMLAudioElement inside a user gesture. */
 const SILENT_WAV_DATA_URI =
@@ -123,6 +164,47 @@ export function micLevelFromSamples(samples: ArrayLike<number>): number {
   return Math.min(1, Math.max(0, rms * 4));
 }
 
+/** The same loudness for samples that already come between -1 and 1. */
+export function micLevelFromFloat(samples: Float32Array): number {
+  if (samples.length === 0) return 0;
+  let sum = 0;
+  for (const sample of samples) sum += sample * sample;
+  return Math.min(1, Math.sqrt(sum / samples.length) * 4);
+}
+
+/** What `getUserMedia` / `MediaRecorder` failed on. */
+export function micIssueFrom(error: unknown): VexiVoiceIssue {
+  switch ((error as { name?: string } | null)?.name) {
+    case 'NotAllowedError':
+    case 'SecurityError':
+      return 'permission_denied';
+    case 'NotFoundError':
+      return 'no_microphone';
+    case 'NotReadableError':
+      return 'mic_busy';
+    default:
+      return 'mic_failed';
+  }
+}
+
+export function transcriptionIssueFrom(error: unknown): VexiVoiceIssue {
+  const status = (error as { status?: number } | null)?.status;
+  if (status === 0) return 'offline';
+  if (status === 413) return 'too_long';
+  return 'transcription';
+}
+
+/** Por dónde va la lectura en voz alta. */
+export interface VexiReading {
+  /** Lo que lee la voz del dispositivo; `null`: la de Vendix, que llega sin su texto. */
+  text: string | null;
+  /** La frase anterior de la voz del dispositivo: su final pudo oírse también. */
+  before: string;
+  /** Cuánto lleva sonando `text` o, si es `null`, toda la respuesta. */
+  heard_ms: number;
+  rate: number;
+}
+
 interface DeviceTurn {
   id: string;
   prefs: Pick<VoiceReadoutPrefs, 'voiceURI' | 'rate' | 'volume'>;
@@ -146,6 +228,19 @@ export function speakableEnd(text: string, from: number): number {
   return end;
 }
 
+/**
+ * QUI-1541 · Mientras nada ha sonado, una primera frase larga empieza por su
+ * primera pausa (coma, dos puntos). Nunca dentro de una cifra ni de un formato.
+ */
+export function firstPauseEnd(text: string): number {
+  for (const match of text.matchAll(/[^\s\d][,;:](?=\s)/g)) {
+    const end = match.index + match[0].length;
+    if (end < FIRST_PIECE_CHARS) continue;
+    return /[`[\]|]/.test(text.slice(0, end)) ? 0 : end;
+  }
+  return 0;
+}
+
 @Injectable({ providedIn: 'root' })
 export class VexiVoicePipelineService {
   private readonly http = inject(HttpClient);
@@ -164,6 +259,8 @@ export class VexiVoicePipelineService {
 
   readonly state = signal<VexiPipelineState>('idle');
   readonly errorMessage = signal<string | null>(null);
+  /** Why the last attempt did not become a message; `null` once a new one starts. */
+  readonly issue = signal<VexiVoiceIssue | null>(null);
 
   /**
    * True once the mic prompt has been answered. The first hold is spent on the
@@ -199,6 +296,10 @@ export class VexiVoicePipelineService {
   // --- capture -------------------------------------------------------------
 
   private recorder: MediaRecorder | null = null;
+  /** Changes with every attempt and with `cancelTurn`: a late microphone is closed. */
+  private attempt = 0;
+  /** Changes only with `cancelTurn`: a late text is dropped. */
+  private cancels = 0;
   private captureContext: { conversation_id: number; agent_key: 'vex' } | null =
     null;
   private micStream: MediaStream | null = null;
@@ -231,23 +332,51 @@ export class VexiVoicePipelineService {
   private nextIndex = 0;
   private playing = false;
   /**
-   * Single persistent audio element reused across every segment of a turn.
+   * Two persistent audio elements that take turns: while one plays, the other
+   * already holds the next segment, so the change is not heard (QUI-1541).
    *
    * Constructing `new Audio(url)` per segment breaks after ~1 second on Safari,
    * iOS and strict-autoplay Chrome: the initial filler plays while transient
    * user activation is still open, then the LLM runs for several seconds,
    * activation expires, and every subsequent `new Audio().play()` rejects with
-   * `NotAllowedError` — silently dropping the entire answer. Unlocking ONE
-   * element inside the user's click/pointer gesture via `primeAudio()` keeps
+   * `NotAllowedError` — silently dropping the entire answer. Unlocking BOTH
+   * elements inside the user's click/pointer gesture via `primeAudio()` keeps
    * playback authorised for every segment that follows.
    */
   private player: HTMLAudioElement | null = null;
+  private standby: HTMLAudioElement | null = null;
+  /** Segment already loaded in `standby`. */
+  private standbyUrl: string | null = null;
+  /** When the last segment ended, to measure the silence until the next one. */
+  private endedAt: number | null = null;
+  /** Live answer whose audio the server is still generating or charging. */
+  private serverTurn: { stream_id: string; conversation_id: number } | null = null;
+  /** Live answers the person silenced: nothing reads them again by itself. */
+  private readonly silenced = new Set<string>();
   private currentUrl: string | null = null;
   private cleanupListeners: (() => void) | null = null;
   private holeTimer: ReturnType<typeof setTimeout> | null = null;
   private turnFinished = false;
   /** Respuesta que la voz del dispositivo va leyendo mientras Vex la escribe. */
   private deviceTurn: DeviceTurn | null = null;
+  /** Lo que la voz del dispositivo está diciendo y desde cuándo. */
+  private utterance: { text: string; before: string; rate: number; since: number } | null = null;
+  /** Cuánto ha sonado ya de la respuesta con la voz de Vendix, sin rellenos ni esperas. */
+  private heardMs = 0;
+  private playingFiller = false;
+
+  constructor() {
+    if (typeof window === 'undefined') return;
+    // Closing or reloading the page also silences the answer: what never
+    // sounded is not charged (QUI-1541).
+    const leave = () => {
+      if (this.serverTurn) this.interrupt();
+    };
+    window.addEventListener('pagehide', leave);
+    inject(DestroyRef).onDestroy(() =>
+      window.removeEventListener('pagehide', leave),
+    );
+  }
 
   /**
    * Unlocks the reusable `HTMLAudioElement` synchronously inside a user
@@ -257,26 +386,25 @@ export class VexiVoicePipelineService {
   primeAudio(): void {
     this.browserSpeech.unlock();
     if (this.playing || typeof Audio === 'undefined') return;
-    const player = this.ensurePlayer();
-    if (!player) return;
+    this.ensurePlayers();
+    for (const player of [this.player, this.standby]) {
+      if (player) this.unlockPlayer(player);
+    }
+  }
 
+  private unlockPlayer(player: HTMLAudioElement): void {
     player.muted = true;
     player.src = SILENT_WAV_DATA_URI;
-    const attempt = player.play();
-    if (attempt && typeof attempt.then === 'function') {
-      void attempt
-        .then(() => {
-          if (!this.playing) {
-            player.pause();
-            player.muted = false;
-          }
-        })
-        .catch(() => {
-          if (!this.playing) player.muted = false;
-        });
-    } else if (!this.playing) {
+    // Meanwhile it may have become the one that plays, or hold a segment.
+    const rest = () => {
+      if (this.playing && player === this.player) return;
+      player.pause();
       player.muted = false;
-    }
+    };
+    const attempt = player.play();
+    if (attempt && typeof attempt.then === 'function')
+      void attempt.then(rest, rest);
+    else rest();
   }
 
   /**
@@ -307,18 +435,33 @@ export class VexiVoicePipelineService {
   }): Promise<boolean> {
     this.safety.invalidate();
     if (this.recorder) return true;
+    const attempt = ++this.attempt;
     this.captureContext = context ?? null;
 
     this.errorMessage.set(null);
+    this.issue.set(null);
     // Barge-in: whatever Vexi was saying stops the moment the person starts
     // talking, and the audio still arriving for that turn is dropped.
     this.interrupt();
 
+    this.state.set('preparing');
+    if (
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      this.failStart('unsupported');
+      return false;
+    }
+
     try {
+      // Granted on an earlier visit: there is no dialog, so this hold records.
+      if (!this.permissionResolved() && (await this.permissionGranted()))
+        this.permissionResolved.set(true);
+      if (attempt !== this.attempt) return false;
       const needsPrompt = !this.permissionResolved();
       if (needsPrompt) this.state.set('permission');
 
-      this.micStream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           // Mono and processed: the transcriber wants intelligible speech, not
           // fidelity, and every byte saved is upload time on the critical path.
@@ -329,25 +472,50 @@ export class VexiVoicePipelineService {
         },
       });
       this.permissionResolved.set(true);
+      // Cancelled, or another attempt began, while the microphone was opening.
+      if (attempt !== this.attempt) {
+        stream.getTracks().forEach((track) => track.stop());
+        return false;
+      }
+      this.micStream = stream;
 
       if (needsPrompt) {
         // The dialog tore the hold apart — the pointer is long gone. Release the
         // mic and let the person start a real turn.
         this.releaseMic();
         this.state.set('idle');
+        this.issue.set('permission_ready');
         return false;
       }
 
-      this.beginCapture();
-      return true;
+      await this.beginCapture();
+      return attempt === this.attempt;
     } catch (error) {
-      this.releaseMic();
-      this.state.set('error');
-      this.errorMessage.set(
-        (error as Error)?.name === 'NotAllowedError'
-          ? 'No tengo permiso para usar el micrófono.'
-          : 'No pude abrir el micrófono.',
-      );
+      if (attempt === this.attempt) this.failStart(micIssueFrom(error));
+      return false;
+    }
+  }
+
+  private failStart(issue: VexiVoiceIssue): void {
+    this.releaseMic();
+    this.recorder = null;
+    this.state.set('error');
+    this.issue.set(issue);
+    this.errorMessage.set(
+      issue === 'permission_denied'
+        ? 'No tengo permiso para usar el micrófono.'
+        : 'No pude abrir el micrófono.',
+    );
+  }
+
+  /** False also where the browser cannot tell: then the first hold asks. */
+  private async permissionGranted(): Promise<boolean> {
+    try {
+      const status = await navigator.permissions.query({
+        name: 'microphone' as PermissionName,
+      });
+      return status.state === 'granted';
+    } catch {
       return false;
     }
   }
@@ -363,6 +531,7 @@ export class VexiVoicePipelineService {
   async stopRecording(): Promise<string | null> {
     if (!this.recorder) return null;
 
+    const cancels = this.cancels;
     this.releasedAt = Date.now();
     const heldMs = this.releasedAt - this.recordingStartedAt;
     const turnId = this.turnId!;
@@ -371,6 +540,7 @@ export class VexiVoicePipelineService {
     this.closing = true;
     if (this.recorder.state !== 'inactive') this.recorder.stop();
     await this.stopped;
+    if (cancels !== this.cancels) return null;
     this.releaseMic();
 
     const tail = this.tailParts.length
@@ -383,6 +553,7 @@ export class VexiVoicePipelineService {
 
     if (heldMs < MIN_TALK_MS || totalBytes < MIN_BLOB_BYTES) {
       this.state.set('idle');
+      this.issue.set('too_short');
       return null;
     }
 
@@ -396,6 +567,7 @@ export class VexiVoicePipelineService {
       this.uploads = [];
 
       const text = await this.transcribe(turnId, tail, format);
+      if (cancels !== this.cancels) return null;
       this.mark({ releaseToTextMs: Date.now() - this.releasedAt });
       this.transcript.set(text || null);
 
@@ -403,18 +575,46 @@ export class VexiVoicePipelineService {
         // A hold that caught no speech. Not an error — the person changed their
         // mind, and a failure toast for that is noise.
         this.state.set('idle');
+        this.issue.set('no_speech');
         return null;
       }
 
+      // Without this the microphone stayed blocked after dictating whenever the
+      // answer was not read aloud: nothing else leaves `transcribing`.
+      if (this.state() === 'transcribing') this.state.set('idle');
       return text;
     } catch (error) {
+      if (cancels !== this.cancels) return null;
       this.state.set('error');
+      this.issue.set(transcriptionIssueFrom(error));
       this.errorMessage.set(
         (error as any)?.error?.message ||
           'No pude entender el audio. Prueba de nuevo.',
       );
       return null;
     }
+  }
+
+  /**
+   * QUI-1540 · Text of one piece of a live conversation, already recorded. Same
+   * endpoint and limits as dictation: it never approves a change.
+   */
+  transcribeClip(
+    clip: Blob,
+    context: { conversation_id: number; agent_key: 'vex' },
+  ): Promise<string> {
+    const form = new FormData();
+    form.append('conversation_id', String(context.conversation_id));
+    form.append('agent_key', context.agent_key);
+    form.append('file', clip, 'live.wav');
+    return firstValueFrom(
+      this.http
+        .post<{ data: { text: string } }>(`${this.baseUrl}/confirmations/transcribe`, form)
+        .pipe(
+          map((res) => (res.data?.text ?? '').trim()),
+          withClipTimeout(),
+        ),
+    );
   }
 
   /** Drops the recording without transcribing it. */
@@ -430,14 +630,31 @@ export class VexiVoicePipelineService {
     this.state.set('idle');
   }
 
+  /**
+   * The person gave up before the message was sent: drops the microphone that
+   * is still opening, the recording, or the text on its way.
+   */
+  cancelTurn(): void {
+    this.attempt++;
+    this.cancels++;
+    this.cancelRecording();
+    if (['preparing', 'permission', 'transcribing'].includes(this.state()))
+      this.state.set('idle');
+  }
+
   // --- playback ------------------------------------------------------------
 
   /**
    * Declares which stream may speak. Everything queued for a previous one is
    * discarded here rather than left to arrive late over the old connection.
    */
-  startTurn(streamId: string): void {
+  startTurn(streamId: string, conversationId?: number): void {
+    // The same answer again (reconnected, or read by the device): not a cut.
+    if (this.serverTurn?.stream_id === streamId) this.serverTurn = null;
     this.resetPlayback();
+    // Only a live answer keeps generating audio: that is what can be stopped.
+    if (conversationId !== undefined)
+      this.serverTurn = { stream_id: streamId, conversation_id: conversationId };
     this.acceptingStreamId = streamId;
     this.activeTurnId.set(streamId);
     this.turnFinished = false;
@@ -447,12 +664,15 @@ export class VexiVoicePipelineService {
   /** Accepts a synthesized segment. Ignores anything from another turn. */
   enqueue(streamId: string, frame: VexiAudioFrame): void {
     if (streamId !== this.acceptingStreamId) return;
+    // Already played, skipped or waiting: never twice, never out of order.
+    if (frame.index < this.nextIndex || this.pending.has(frame.index)) return;
 
     const url = URL.createObjectURL(
       this.toBlob(frame.audio_base64, frame.content_type),
     );
     this.pending.set(frame.index, { url, filler: frame.filler === true });
     this.pump();
+    this.preloadNext();
   }
 
   /** Records a server-side latency mark. */
@@ -474,6 +694,7 @@ export class VexiVoicePipelineService {
     this.turnFinished = true;
     this.clearHoleTimer();
     if (!this.playing && !this.pending.size) {
+      this.serverTurn = null;
       this.acceptingStreamId = null;
       this.activeTurnId.set(null);
       if (this.state() === 'speaking') this.state.set('idle');
@@ -543,7 +764,9 @@ export class VexiVoicePipelineService {
   pushDeviceText(turnId: string, text: string): void {
     const turn = this.deviceTurn;
     if (turn?.id !== turnId || turn.finished || !text.startsWith(turn.taken)) return;
-    const end = speakableEnd(text, turn.taken.length);
+    const end =
+      speakableEnd(text, turn.taken.length) ||
+      (turn.taken ? 0 : firstPauseEnd(text));
     if (end <= turn.taken.length) return;
     turn.queue.push(text.slice(turn.taken.length, end));
     turn.taken = text.slice(0, end);
@@ -595,16 +818,21 @@ export class VexiVoicePipelineService {
     prefs: Pick<VoiceReadoutPrefs, 'voiceURI' | 'rate' | 'volume'>,
     wanted: () => boolean,
   ): Promise<BrowserSpeakResult> {
-    return this.spoken.turn('vex', async () =>
-      wanted()
-        ? this.browserSpeech.speak(text, {
-            voiceURI: prefs.voiceURI,
-            rate: prefs.rate,
-            volume: prefs.volume / 100,
-            stripMarkdown: true,
-          })
-        : { ok: false, reason: 'cancelled' },
-    );
+    return this.spoken.turn('vex', async () => {
+      if (!wanted()) return { ok: false, reason: 'cancelled' };
+      this.utterance = {
+        text,
+        before: this.utterance?.text ?? '',
+        rate: prefs.rate,
+        since: Date.now(),
+      };
+      return this.browserSpeech.speak(text, {
+        voiceURI: prefs.voiceURI,
+        rate: prefs.rate,
+        volume: prefs.volume / 100,
+        stripMarkdown: true,
+      });
+    });
   }
 
   private settleDevice(turnId: string, result: BrowserSpeakResult | null): void {
@@ -617,7 +845,32 @@ export class VexiVoicePipelineService {
     else if (result.reason === 'unsupported') this.notice(UNSUPPORTED_BROWSER_SPEECH_MESSAGE);
   }
 
-  /** Stops playback and drops everything queued. */
+  /**
+   * ¿Se oye la voz ahora mismo? `speaking` sigue encendido mientras la voz
+   * arranca y en las esperas entre un pedazo y otro.
+   */
+  sounding(): boolean {
+    if (!this.speaking()) return false;
+    if (this.utterance) return this.browserSpeech.isAudible();
+    return this.playing && (this.player?.currentTime ?? 0) > 0;
+  }
+
+  /** Por dónde va la lectura; `null` si no está hablando. */
+  reading(): VexiReading | null {
+    if (!this.speaking()) return null;
+    if (this.utterance) {
+      const { since, ...rest } = this.utterance;
+      return { ...rest, heard_ms: Date.now() - since };
+    }
+    return { text: null, before: '', rate: 1, heard_ms: this.heardMs + this.segmentMs() };
+  }
+
+  /** Did the person silence this answer? Then no other voice reads it. */
+  wasSilenced(streamId: string): boolean {
+    return this.silenced.has(streamId);
+  }
+
+  /** Stops playback, drops everything queued and tells the server to stop. */
   interrupt(): void {
     this.acceptingStreamId = null;
     this.activeTurnId.set(null);
@@ -645,12 +898,15 @@ export class VexiVoicePipelineService {
       const samples = new Uint8Array(analyser.fftSize);
       this.levelContext = context;
       let last = 0;
+      void context.resume().catch(() => undefined);
       const tick = (now: number): void => {
         if (this.levelContext !== context) return;
         this.levelFrame = requestAnimationFrame(tick);
         // ~15 readings per second are enough for a wave and cheap to render.
         if (now - last < 66) return;
         last = now;
+        // Suspended, it reads pure silence: say «unknown», not «quiet».
+        if (context.state !== 'running') return;
         analyser.getByteTimeDomainData(samples);
         this.micLevel.set(micLevelFromSamples(samples));
       };
@@ -669,7 +925,8 @@ export class VexiVoicePipelineService {
     this.micLevel.set(null);
   }
 
-  private beginCapture(): void {
+  /** Resolves when the recorder is really capturing, never before. */
+  private async beginCapture(): Promise<void> {
     this.startLevelMeter();
     this.turnId = this.newTurnId();
     this.mimeType = this.pickMimeType();
@@ -708,8 +965,28 @@ export class VexiVoicePipelineService {
       this.uploads.push(this.uploadChunk(this.turnId!, event.data));
     };
 
+    const started = new Promise<void>((resolve) => {
+      const timeout = setTimeout(resolve, RECORDER_START_TIMEOUT_MS);
+      recorder.addEventListener(
+        'start',
+        () => {
+          clearTimeout(timeout);
+          resolve();
+        },
+        { once: true },
+      );
+    });
     recorder.start(CHUNK_INTERVAL_MS);
     this.recorder = recorder;
+    this.micStream!.getAudioTracks()[0]?.addEventListener('ended', () => {
+      if (this.recorder !== recorder || this.closing || !this.captureContext) return;
+      this.cancelRecording();
+      this.issue.set('mic_lost');
+    });
+    await started;
+    // Released or cancelled before it got to record.
+    if (this.recorder !== recorder || this.closing) return;
+    this.recordingStartedAt = Date.now();
     this.state.set('recording');
   }
 
@@ -782,9 +1059,24 @@ export class VexiVoicePipelineService {
     this.play(next);
   }
 
-  private play(item: QueuedAudio): void {
+  /** Leaves the next segment loaded in the element that is not playing. */
+  private preloadNext(): void {
+    const next = this.playing ? this.pending.get(this.nextIndex) : undefined;
+    if (!next || !this.standby || this.standbyUrl === next.url) return;
+    this.standbyUrl = next.url;
+    this.standby.muted = false;
+    this.standby.preload = 'auto';
+    this.standby.src = next.url;
+    this.standby.load();
+  }
+
+  private play(item: QueuedAudio, usePreloaded = true): void {
     const generation = this.generation;
-    const audio = this.ensurePlayer();
+    this.ensurePlayers();
+    const preloaded = usePreloaded && this.standbyUrl === item.url;
+    if (preloaded) [this.player, this.standby] = [this.standby, this.player];
+    this.standbyUrl = null;
+    const audio = this.player;
     if (!audio) {
       URL.revokeObjectURL(item.url);
       return;
@@ -796,9 +1088,10 @@ export class VexiVoicePipelineService {
     }
 
     this.playing = true;
+    this.playingFiller = item.filler;
     this.currentUrl = item.url;
     audio.muted = false;
-    audio.src = item.url;
+    if (!preloaded) audio.src = item.url;
     this.state.set('speaking');
 
     if (this.marks().perceivedMs === undefined && this.releasedAt) {
@@ -812,6 +1105,12 @@ export class VexiVoicePipelineService {
       this.mark({ contentMs: Date.now() - this.releasedAt });
     }
 
+    const started = () => {
+      if (this.endedAt === null) return;
+      const gap = Date.now() - this.endedAt;
+      this.endedAt = null;
+      this.mark({ gapsMs: [...(this.marks().gapsMs ?? []), gap] });
+    };
     let settled = false;
     const finish = () => {
       if (settled) return;
@@ -825,20 +1124,26 @@ export class VexiVoicePipelineService {
       // into the next one — that queue belongs to an answer nobody is waiting on.
       if (generation !== this.generation) return;
 
+      this.heardMs += this.segmentMs();
+      // The filler covers a wait: what follows it is not a cut of the answer.
+      this.endedAt = item.filler ? null : Date.now();
       this.playing = false;
 
       if (this.pending.size) {
         this.pump();
       } else if (this.turnFinished) {
+        this.serverTurn = null;
         this.acceptingStreamId = null;
         this.activeTurnId.set(null);
         this.state.set('idle');
       }
     };
 
+    audio.addEventListener('playing', started);
     audio.addEventListener('ended', finish);
     audio.addEventListener('error', finish);
     this.cleanupListeners = () => {
+      audio.removeEventListener('playing', started);
       audio.removeEventListener('ended', finish);
       audio.removeEventListener('error', finish);
     };
@@ -848,21 +1153,38 @@ export class VexiVoicePipelineService {
       void playResult.catch((error: unknown) => {
         if (
           generation === this.generation &&
+          !settled &&
           (error as DOMException | null)?.name === 'NotAllowedError'
-        )
+        ) {
+          // Safari authorises each element on its own: the one that was
+          // already playing may still be allowed to go on.
+          if (preloaded) {
+            settled = true;
+            this.currentUrl = null;
+            [this.player, this.standby] = [this.standby, this.player];
+            this.play(item, false);
+            return;
+          }
           this.blockedTurnId.set(this.activeTurnId());
+        }
         // Autoplay refused, or the format is not decodable here. Skipping keeps
         // the rest of the answer audible instead of stalling the queue on it.
         finish();
       });
     }
+    this.preloadNext();
   }
 
-  private ensurePlayer(): HTMLAudioElement | null {
-    if (this.player) return this.player;
-    if (typeof Audio === 'undefined') return null;
-    this.player = new Audio();
-    return this.player;
+  /** Lo que ha sonado del pedazo actual, si es parte de la respuesta. */
+  private segmentMs(): number {
+    if (!this.playing || this.playingFiller) return 0;
+    return (this.player?.currentTime || 0) * 1000;
+  }
+
+  private ensurePlayers(): void {
+    if (typeof Audio === 'undefined') return;
+    this.player ??= new Audio();
+    this.standby ??= new Audio();
   }
 
   private detachListeners(): void {
@@ -890,18 +1212,24 @@ export class VexiVoicePipelineService {
 
   private resetPlayback(): void {
     this.generation++;
+    this.stopServerVoice();
     this.deviceTurn = null;
+    this.utterance = null;
+    this.heardMs = 0;
     this.clearHoleTimer();
     this.detachListeners();
     // El anuncio de un pago o de la cocina no es de Vex: termina de sonar.
     const speaker = this.spoken.owner();
     if (!speaker || speaker === 'vex') this.browserSpeech.stop();
 
-    if (this.player) {
-      this.player.pause();
-      this.player.removeAttribute('src');
-      this.player.load();
+    for (const player of [this.player, this.standby]) {
+      if (!player) continue;
+      player.pause();
+      player.removeAttribute('src');
+      player.load();
     }
+    this.standbyUrl = null;
+    this.endedAt = null;
     if (this.currentUrl) {
       URL.revokeObjectURL(this.currentUrl);
       this.currentUrl = null;
@@ -911,6 +1239,25 @@ export class VexiVoicePipelineService {
     this.nextIndex = 0;
     this.playing = false;
     this.marks.set({ server: {} });
+  }
+
+  /**
+   * The answer was cut while the server was still ahead of the voice: it stops
+   * generating, and what never sounded is not charged. Best effort.
+   */
+  private stopServerVoice(): void {
+    const turn = this.serverTurn;
+    if (!turn) return;
+    this.serverTurn = null;
+    this.silenced.add(turn.stream_id);
+    void firstValueFrom(
+      this.http.post(
+        `${environment.apiUrl}/store/ai-chat/conversations/${turn.conversation_id}/turn/voice/stop`,
+        { stream_id: turn.stream_id },
+        // It must also go out when the page is closing.
+        { keepalive: true },
+      ),
+    ).catch(() => undefined);
   }
 
   private releaseMic(): void {

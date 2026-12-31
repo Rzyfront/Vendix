@@ -17,7 +17,7 @@ describe('DispatchNoteFlowService.deliver — dispatch_note.delivered contract (
     dispatch_number: 'REM-1',
   };
 
-  const build = () => {
+  const build = (couriers?: { recordUse: jest.Mock }) => {
     const prisma = {
       dispatch_notes: {
         findFirst: jest.fn().mockResolvedValue(NOTE),
@@ -42,6 +42,7 @@ describe('DispatchNoteFlowService.deliver — dispatch_note.delivered contract (
       {} as never,
       {} as never,
       {} as never,
+      couriers as never,
     );
     jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(9 as never);
     return { service, prisma, eventEmitter };
@@ -72,6 +73,12 @@ describe('DispatchNoteFlowService.deliver — dispatch_note.delivered contract (
       order_id: 7777,
       origin: 'dispatch_note_flow',
     });
+  });
+
+  it('despacho rápido: guarda el nombre usado en la tienda de la remisión', async () => {
+    const couriers = { recordUse: jest.fn() };
+    await build(couriers).service.deliver(900, { courier_name: 'Juan' } as never);
+    expect(couriers.recordUse).toHaveBeenCalledWith(100, 'Juan');
   });
 
   // QUI-1130 — an off-route delivery releases the note's still-open stop.

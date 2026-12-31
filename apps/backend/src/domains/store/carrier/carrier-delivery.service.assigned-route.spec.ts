@@ -408,7 +408,7 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
         is_carrier_route: true,
         stops: [],
       });
-      prisma.dispatch_notes = { findFirst: jest.fn().mockResolvedValue(null) };
+      prisma.dispatch_notes = { findMany: jest.fn().mockResolvedValue([]) };
       prisma.dispatch_route_stops.findFirst.mockResolvedValue({ id: 9 });
       dispatchNotes.createFromOrder = jest.fn().mockResolvedValue({ id: 91 });
 
@@ -418,10 +418,34 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
         order_id: 55,
       });
       // Sin líneas, `createFromOrder` deja fuera lo cancelado.
-      expect(dispatchNotes.createFromOrder).toHaveBeenCalledWith(55, {
-        target_status: 'confirmed',
-        items: [],
-        route_assignment: { mode: 'existing', route_id: 400 },
+      expect(dispatchNotes.createFromOrder).toHaveBeenCalledWith(
+        55,
+        {
+          target_status: 'confirmed',
+          items: [],
+          route_assignment: { mode: 'existing', route_id: 400 },
+        },
+        { awaiting_carrier: true },
+      );
+    });
+
+    it('toma todas las remisiones que siguen en la tienda, nunca una ya entregada o en otra ruta', async () => {
+      prisma.orders.updateMany.mockResolvedValue({ count: 1 });
+      prisma.dispatch_routes.findFirst.mockResolvedValue({ id: 400, is_carrier_route: true, stops: [] });
+      prisma.dispatch_notes = { findMany: jest.fn().mockResolvedValue([{ id: 91 }, { id: 92 }]) };
+      prisma.dispatch_route_stops.findFirst.mockResolvedValue({ id: 9 });
+      const addStops = jest.fn().mockResolvedValue({});
+      Object.assign(service, { dispatchRoutesService: { addStops } });
+
+      await expect(service.claim(55)).resolves.toMatchObject({ stop_id: 9 });
+
+      expect(prisma.dispatch_notes.findMany.mock.calls[0][0].where).toMatchObject({
+        order_id: 55,
+        status: { in: ['draft', 'confirmed'] },
+        dispatch_route_stops: { none: { status: { notIn: ['released', 'rejected'] } } },
+      });
+      expect(addStops).toHaveBeenCalledWith(400, {
+        stops: [{ dispatch_note_id: 91 }, { dispatch_note_id: 92 }],
       });
     });
   });

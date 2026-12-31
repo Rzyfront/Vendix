@@ -1679,7 +1679,7 @@ export class EcommerceComponent {
 
     if (!number || !confirm || number !== confirm) {
       await this.dialogService.confirm({
-        title: 'WhatsApp Checkout',
+        title: 'Enviar al cliente a WhatsApp al terminar',
         message:
           !number || !confirm
             ? 'Debes ingresar y confirmar tu número de WhatsApp para activar esta opción.'

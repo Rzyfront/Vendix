@@ -15,6 +15,7 @@ import {
   describeDestructiveE2E,
 } from '../../../../testing/destructive-e2e.guard';
 import { CheckoutService } from '../../../ecommerce/checkout/checkout.service';
+import { EcommerceLoyaltyService } from '../../../ecommerce/loyalty/ecommerce-loyalty.service';
 import { StorefrontPriceService } from '../../../ecommerce/shared/services/storefront-price.service';
 import { AccountMappingService } from '../../accounting/account-mappings/account-mapping.service';
 import { AccountingEntryFailureService } from '../../accounting/auto-entries/accounting-entry-failure.service';
@@ -50,12 +51,15 @@ import { TableSessionsService } from '../../tables/table-sessions.service';
 import { TaxesService } from '../../taxes/taxes.service';
 import { newCardToken, newScanCode } from '../cards/card-codes';
 import { LoyaltyCardsService } from '../cards/loyalty-cards.service';
+import { LoyaltyTurnService } from '../cards/loyalty-turn.service';
+import { LoyaltyEvaluatorService, SWEEP_WINDOWS } from '../evaluator/loyalty-evaluator.service';
 import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
 import { LoyaltySalesService } from '../sales/loyalty-sales.service';
 import { readLoyaltySale } from '../ledger/sale-facts.reader';
 import { cleanupVariantForeignKeys } from '../../products/services/product-variant.service';
 import { releaseRewardVariants } from '../programs/reward-variant.guard';
 import { LoyaltySecretsService } from '../loyalty-secrets.service';
+import type { LoyaltySource } from '../rules/loyalty-rules.types';
 import { LoyaltySettingsService } from '../settings/loyalty-settings.service';
 import { claimLoyaltyRewardInTx } from './loyalty-reward-claim.util';
 import { LoyaltyRewardSweepJob } from './loyalty-reward-sweep.job';
@@ -1679,6 +1683,255 @@ describeDestructiveE2E('Usar el premio contra Postgres real (QUI-1492)', () => {
         await loyalty.updatePlatform({ enabled: true, all_stores: true }, null);
       }
       expect((await rewardOf(id)).status).toBe('available');
+    });
+  });
+
+  /**
+   * Cierre: como dueño, quiero que activar, comprar, ganar, usar el premio y anular cuadren
+   * de punta a punta, y que apagar y encender la función no pierda ni duplique nada.
+   */
+  describe('de punta a punta', () => {
+    const settled = new LoyaltyLedgerService(
+      globalPrisma, loyalty, { report: jest.fn() } as never, { announce: jest.fn() } as never,
+    );
+    let asked: LoyaltySource[] = [];
+    const evaluator = new LoyaltyEvaluatorService(
+      globalPrisma, loyalty, settled, { add: async (sources: LoyaltySource[]) => asked.push(...sources) } as never,
+      { report: jest.fn(), late: jest.fn(), caughtUp: jest.fn() } as never,
+    );
+    const noRedis = { set: jest.fn().mockRejectedValue(new Error('sin Redis')) };
+    const realCards = new LoyaltyCardsService(
+      globalPrisma, loyalty, secrets, settled, customers, history, new LoyaltyTurnService(noRedis as never), evaluator,
+    );
+    const site = new EcommerceLoyaltyService(
+      globalPrisma, loyalty, realCards, { checkEnroll: async () => undefined } as never,
+      { announceTableChanged: jest.fn() } as never, {} as never, { isEnforce: () => false } as never,
+      { signUrl: async () => undefined } as never, { available: async () => false } as never, rewards,
+    );
+    site.enroll_floor_ms = 0;
+
+    /** El barrido de cada 5 minutos, con la cola atendida enseguida. */
+    const catchUp = async () => {
+      asked = [];
+      await evaluator.sweep(SWEEP_WINDOWS.recent);
+      for (const source of asked) await settled.evaluate(source);
+      return asked.length;
+    };
+    const turn = (enabled: boolean) => loyalty.updatePlatform({ enabled }, null);
+    const stampsRequired = (w: World, stamps_required: number) =>
+      db.loyalty_program_versions.update({ where: { id: w.version_id }, data: { stamps_required } });
+    const cardOf = async (account_id: number) =>
+      (await db.loyalty_accounts.findUniqueOrThrow({ where: { id: account_id } })).stamps_balance;
+    const movements = (account_id: number) =>
+      db.loyalty_ledger.findMany({ where: { account_id }, orderBy: { id: 'asc' } });
+    const stampsOf = async (order_id: number) =>
+      (await db.loyalty_ledger.aggregate({ where: { source_type: 'order', source_id: order_id, kind: { in: ['purchase', 'reversal'] } }, _sum: { stamps: true } }))
+        ._sum.stamps ?? 0;
+    const buyLemonade = async (w: World) => saved((await charge(w, [{ item: w.lemonade }])).order.id);
+    const rewardsOf = (account_id: number) =>
+      db.loyalty_rewards.findMany({ where: { account_id }, orderBy: { id: 'asc' } });
+    const badCards = async () => (await evaluator.unbalanced()).map((row) => row.id);
+
+    afterEach(() => turn(true));
+
+    it('QR de la mesa → pagar → sello → completar → premio en caja → anular', async () => {
+      const w = await newWorld();
+      await stampsRequired(w, 2);
+      const check = await openCheck(w, [w.burger, w.lemonade]);
+      await db.orders.update({ where: { id: check.order_id }, data: { customer_id: null } });
+      const { order_number } = await saved(check.order_id);
+      const phone = `301${String(run % 1000).padStart(3, '0')}${String(++next).padStart(4, '0')}`;
+      const { card_token } = await site.enroll(
+        { store_id: w.shop.store_id, organization_id, customer_id: null } as never,
+        {
+          first_name: 'Ana', phone, marketing_opt_in: false, terms_version: `1.${w.version_id}`,
+          source: 'table_qr', table_token: order_number,
+        } as never,
+        { ip: '10.0.0.1' },
+      );
+      const card = await db.loyalty_cards.findUniqueOrThrow({
+        where: { token_hash: secrets.hmac('token', card_token!) }, include: { account: true },
+      });
+      const { id: account_id, customer_id } = card.account;
+      await catchUp();
+      expect(await cardOf(account_id)).toBe(0); // la mesa sigue sin pagar
+
+      await charge(w, [], { table_session_id: check.session_id, customer_id: undefined });
+      await catchUp();
+      expect([await cardOf(account_id), await stampsOf(check.order_id)]).toEqual([1, 1]);
+
+      await realCards.confirmAtCounter({ card_public_id: card.public_id, store_id: w.shop.store_id, user_id: user.id });
+      const mine: World = { ...w, account_id, customer_id: customer_id! };
+      const second = await buyLemonade(mine);
+      await catchUp();
+      const [reward] = await rewardsOf(account_id);
+      expect([await cardOf(account_id), reward.status]).toEqual([0, 'available']);
+
+      const { coupon_code } = await prepare(w.shop, reward.id);
+      const third = await saved((await charge(mine, [{ item: w.burger }, { item: w.lemonade }], { coupon_code })).order.id);
+      await catchUp();
+      expect([third.total, await cardOf(account_id), (await rewardOf(reward.id)).status]).toEqual([8_000, 1, 'used']);
+      expect(await codeOf(charge(mine, [{ item: w.burger }], { coupon_code }))).not.toBe('sin error');
+      expect([await stockOf(w.burger), await stockOf(w.lemonade)]).toEqual([98, 97]);
+
+      await giveBack(mine, third, [w.burger, w.lemonade]);
+      await catchUp();
+      expect([await cardOf(account_id), await stampsOf(third.id)]).toEqual([0, 0]);
+      expect(await rewardOf(reward.id)).toMatchObject({ status: 'available', order_id: null });
+      expect([await stockOf(w.burger), await stockOf(w.lemonade)]).toEqual([99, 98]);
+      // La que completó la tarjeta sigue contando.
+      expect(await stampsOf(second.id)).toBe(1);
+      expect(await badCards()).not.toContain(account_id);
+    });
+
+    it('encender, apagar y volver a encender no pierde ni duplica', async () => {
+      const w = await newWorld();
+      const first = await buyLemonade(w);
+      await catchUp();
+      expect(await cardOf(w.account_id)).toBe(1);
+
+      await turn(false);
+      const off = await buyLemonade(w);
+      expect(await catchUp()).toBe(0);
+      expect(await settled.evaluate({ type: 'order', id: off.id })).toBeNull();
+      expect((await movements(w.account_id)).length).toBe(1);
+
+      await turn(true);
+      await catchUp();
+      expect([await cardOf(w.account_id), await stampsOf(off.id)]).toEqual([2, 1]);
+
+      await turn(false);
+      await giveBack(w, first, [w.lemonade]);
+      await catchUp();
+      expect(await cardOf(w.account_id)).toBe(2);
+      for (const enabled of [true, false, true]) {
+        await turn(enabled);
+        await catchUp();
+      }
+      expect([await cardOf(w.account_id), await stampsOf(first.id), await stampsOf(off.id)]).toEqual([1, 0, 1]);
+      expect((await movements(w.account_id)).map((row) => row.stamps)).toEqual([1, 1, -1]);
+      expect(await badCards()).not.toContain(w.account_id);
+    });
+
+    it('un día de ventas: sellos, premios, inventario y contabilidad dan lo mismo', async () => {
+      const w = await newWorld();
+      await stampsRequired(w, 3);
+      await new DefaultChartOfAccountsSeederService(globalPrisma, fiscal).seed({
+        organization_id, store_id: w.shop.store_id,
+      });
+      const orders_sold: number[] = [];
+      for (let n = 0; n < 6; n++) {
+        orders_sold.push((await buyLemonade(w)).id);
+        await catchUp();
+      }
+      const won = await rewardsOf(w.account_id);
+      expect(won.map((row) => row.status)).toEqual(['available', 'available']);
+      for (const { id } of won) {
+        const { coupon_code } = await prepare(w.shop, id);
+        orders_sold.push((await charge(w, [{ item: w.burger }, { item: w.lemonade }], { coupon_code })).order.id);
+        await catchUp();
+      }
+      await book(w.shop);
+      const books = await ledgerOf(w.shop); // antes de devolver
+      const last = await saved(orders_sold.at(-1)!);
+      await giveBack(w, last, [w.lemonade]); // solo lo pagado: el premio ya se consumió
+      await catchUp();
+
+      // Ventas contra sellos.
+      const stamps = await Promise.all(orders_sold.map(stampsOf));
+      expect(stamps).toEqual([1, 1, 1, 1, 1, 1, 1, 0]);
+      expect(await cardOf(w.account_id)).toBe(7 - 2 * 3);
+
+      // Premios contra órdenes, cupones, inventario y contabilidad.
+      const used = await rewardsOf(w.account_id);
+      expect(used.map((row) => [row.status, row.order_id])).toEqual([['used', orders_sold[6]], ['used', orders_sold[7]]]);
+      expect(await db.coupon_uses.count({ where: { order_id: { in: orders_sold } } })).toBe(2);
+      expect([await stockOf(w.burger), await stockOf(w.lemonade)]).toEqual([98, 93]);
+      const given = used.reduce((sum, row) => sum + Number(row.discount_gross), 0);
+      expect(pesos(given)).toBe(44_000);
+      expect(pesos(books[417510] * 1.08)).toBe(44_000);
+      expect(Math.abs(Object.values(books).reduce((sum, value) => sum + value, 0))).toBeLessThan(0.005);
+      const cost = 2 * 8_000 + 8 * 3_000;
+      expect(Object.values(books)).toEqual(expect.arrayContaining([cost, -cost]));
+      expect(await badCards()).not.toContain(w.account_id);
+    });
+
+    it('apagada, una venta queda igual que en una tienda sin tarjeta y no escribe nada', async () => {
+      const sellIn = async (with_program: boolean) => {
+        const w = await newWorld();
+        if (!with_program) {
+          await db.loyalty_program_stores.deleteMany({ where: { store_id: w.shop.store_id } });
+          await db.store_loyalty_settings.deleteMany({ where: { store_id: w.shop.store_id } });
+        }
+        await new DefaultChartOfAccountsSeederService(globalPrisma, fiscal).seed({
+          organization_id, store_id: w.shop.store_id,
+        });
+        sent.length = 0;
+        const response = await charge(w, [{ item: w.burger }, { item: w.lemonade, quantity: 2 }]);
+        const order = await saved(response.order.id);
+        await catchUp();
+        await book(w.shop);
+        const { state, subtotal_amount, discount_amount, tax_amount, grand_total, remaining_balance, coupon_id, coupon_code } = order;
+        const sale = {
+          answer: Object.keys(response).sort(), events: sent.map(([name]) => name),
+          order: { state, coupon_id, coupon_code, money: [subtotal_amount, discount_amount, tax_amount, grand_total, remaining_balance].map(Number) },
+          lines: order.order_items.map((line) => [Number(line.unit_price), line.quantity, Number(line.total_price), Number(line.discount_amount)]),
+          paid: paid(order), stock: [await stockOf(w.burger), await stockOf(w.lemonade)], books: await ledgerOf(w.shop),
+        };
+        return { w, order, sale };
+      };
+      await turn(false);
+      const plain = await sellIn(false);
+      const hidden = await sellIn(true);
+      expect(hidden.sale).toEqual(plain.sale);
+      expect(await movements(hidden.w.account_id)).toEqual([]);
+      expect(await db.loyalty_evaluations.count({ where: { store_id: { in: [plain.w.shop.store_id, hidden.w.shop.store_id] } } })).toBe(0);
+      expect(await codeOf(prepare(hidden.w.shop, await newReward(hidden.w)))).not.toBe('sin error');
+    });
+
+    it('premio sin existencias: no se vende ni se gasta; al llegar, sí', async () => {
+      const w = await newWorld();
+      const id = await newReward(w);
+      const { coupon_code } = await prepare(w.shop, id);
+      const setStock = (quantity: number) =>
+        db.stock_levels.updateMany({
+          where: { product_id: w.burger.id }, data: { quantity_on_hand: quantity, quantity_available: quantity },
+        });
+      const lines = [{ item: w.burger }, { item: w.lemonade }];
+      await setStock(0);
+      expect(await codeOf(charge(w, lines, { coupon_code }))).not.toBe('sin error');
+      expect(await rewardOf(id)).toMatchObject({ status: 'available', order_id: null });
+      expect(await db.payments.count({ where: { orders: { store_id: w.shop.store_id } } })).toBe(0);
+      await setStock(1);
+      expect((await saved((await charge(w, lines, { coupon_code })).order.id)).total).toBe(8_000);
+      expect([(await rewardOf(id)).status, await stockOf(w.burger)]).toEqual(['used', 0]);
+    });
+
+    it('si el producto sube de precio, el premio cubre el precio del día', async () => {
+      const w = await newWorld();
+      const id = await newReward(w);
+      const { coupon_code } = await prepare(w.shop, id);
+      await db.products.update({ where: { id: w.burger.id }, data: { base_price: 25_000 } });
+      const burger = { ...w.burger, price: 25_000 };
+      const order = await saved((await charge(w, [{ item: burger }, { item: w.lemonade }], { coupon_code })).order.id);
+      expect([order.total, pesos((await rewardOf(id)).discount_gross)]).toEqual([8_000, 25_000]);
+    });
+
+    it('dos fichas de la misma persona son dos tarjetas, y ninguna usa el premio de la otra', async () => {
+      const w = await newWorld();
+      const other_id = await newCustomer('Ana');
+      const other = await db.loyalty_accounts.create({
+        data: {
+          organization_id, program_id: w.program_id, customer_id: other_id, cycle_version_id: w.version_id,
+          enrolled_store_id: w.shop.store_id,
+        },
+      });
+      await buyLemonade(w);
+      await buyLemonade({ ...w, customer_id: other_id });
+      await catchUp();
+      expect([await cardOf(w.account_id), await cardOf(other.id)]).toEqual([1, 1]);
+      const { coupon_code } = await prepare(w.shop, await newReward(w));
+      expect(await codeOf(charge({ ...w, customer_id: other_id }, [{ item: w.burger }], { coupon_code }))).not.toBe('sin error');
     });
   });
 });

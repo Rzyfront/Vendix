@@ -7570,6 +7570,26 @@ export const ErrorCodes = {
     devMessage:
       'Otra persona acaba de despachar esta orden. Revisa su remisión antes de volver a enviarla.',
   },
+  DSP_COURIER_FIND_001: {
+    code: 'DSP_COURIER_FIND_001',
+    httpStatus: 404,
+    devMessage: 'Ese nombre ya no está en la lista. Actualiza la pantalla.',
+  },
+  DSP_COURIER_DUP_001: {
+    code: 'DSP_COURIER_DUP_001',
+    httpStatus: 409,
+    devMessage: 'Ese nombre ya está guardado.',
+  },
+  DSP_COURIER_NAME_001: {
+    code: 'DSP_COURIER_NAME_001',
+    httpStatus: 400,
+    devMessage: 'Escribe un nombre con letras o números.',
+  },
+  DSP_COURIER_MERGE_001: {
+    code: 'DSP_COURIER_MERGE_001',
+    httpStatus: 400,
+    devMessage: 'Elige otro nombre para unirlo.',
+  },
   DSP_ORDER_DELIVERY_001: {
     code: 'DSP_ORDER_DELIVERY_001',
     httpStatus: 400,
@@ -9198,6 +9218,18 @@ export const ErrorCodes = {
     code: 'AI_TOPUP_012',
     httpStatus: 409,
     devMessage: 'The invoice of the AI top-up is no longer waiting for that decision',
+  },
+
+  // Rewards given by Vendix (QUI-1531)
+  REWARD_001: {
+    code: 'REWARD_001',
+    httpStatus: 409,
+    devMessage: 'La tienda no tiene una suscripción activa',
+  },
+  REWARD_002: {
+    code: 'REWARD_002',
+    httpStatus: 409,
+    devMessage: 'No se puede dar esa recompensa a esta tienda',
   },
 
   // Partner / reseller

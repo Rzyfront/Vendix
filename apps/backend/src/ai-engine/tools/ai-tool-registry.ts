@@ -205,6 +205,11 @@ export class AIToolRegistry {
   private aliases = new Map<string, string>();
   /** Reads that joined another one, by the name of the tool they joined. */
   private merged = new Map<string, Map<string, RegisteredTool>>();
+  /** Domains the platform offers store by store, with how to ask. */
+  private availability = new Map<
+    string,
+    (store_id: number) => Promise<boolean>
+  >();
 
   constructor(
     private readonly confirmations: VexiConfirmationService,
@@ -423,11 +428,61 @@ export class AIToolRegistry {
     );
   }
 
-  /** What only makes sense in the organization panel is not shown in a store. */
+  /**
+   * A domain the platform offers store by store: its tools stay out of every
+   * list until `check` says yes for the store of the turn.
+   */
+  registerAvailability(
+    domain: string,
+    check: (store_id: number) => Promise<boolean>,
+  ): void {
+    this.availability.set(domain, check);
+  }
+
+  /**
+   * Leaves in `context` the domains its store does not have. Call it before
+   * asking for a list: those are synchronous, and without this answer (or if
+   * the check fails) the domain stays hidden.
+   */
+  async loadHiddenDomains(
+    context = RequestContextService.getContext(),
+  ): Promise<void> {
+    if (!context || !this.availability.size) return;
+    const { store_id } = context;
+    const hidden = await Promise.all(
+      [...this.availability].map(async ([domain, check]) => {
+        try {
+          return store_id && (await check(store_id)) ? [] : [domain];
+        } catch (error) {
+          this.logger.warn(
+            `Domain "${domain}" stays hidden: ${(error as Error)?.message}`,
+          );
+          return [domain];
+        }
+      }),
+    );
+    context.hidden_tool_domains = hidden.flat();
+  }
+
+  isDomainHidden(
+    domain: string,
+    context = RequestContextService.getContext(),
+  ): boolean {
+    return (
+      this.availability.has(domain) &&
+      (context?.hidden_tool_domains?.includes(domain) ?? true)
+    );
+  }
+
+  /**
+   * What only makes sense in the organization panel is not shown in a store,
+   * nor what the platform does not offer to this one.
+   */
   private isOfferedHere(tool: RegisteredTool): boolean {
     return (
-      !tool.orgPanelOnly ||
-      RequestContextService.getContext()?.app_type === 'ORG_ADMIN'
+      !this.isDomainHidden(tool.domain) &&
+      (!tool.orgPanelOnly ||
+        RequestContextService.getContext()?.app_type === 'ORG_ADMIN')
     );
   }
 
@@ -562,12 +617,14 @@ export class AIToolRegistry {
   /**
    * Permissions the caller lacks among the tools hidden from them, sorted and
    * deduplicated. Lets the turn tell the model which areas the role cannot use
-   * (T13) without listing the hidden tools themselves.
+   * (T13) without listing the hidden tools themselves. A domain this store does
+   * not have is never named: no role would give it.
    */
   getDeniedPermissions(userPermissions?: string[]): string[] {
     const held = new Set(userPermissions ?? []);
     const denied = new Set<string>();
     for (const tool of this.tools.values()) {
+      if (this.isDomainHidden(tool.domain)) continue;
       if (this.isPermitted(tool, userPermissions)) continue;
       for (const p of tool.requiredPermissions ?? []) {
         if (!held.has(p)) denied.add(p);
@@ -726,8 +783,10 @@ export class AIToolRegistry {
     const wanted = new Set(name.split('_').filter(Boolean));
     if (!wanted.size) return [];
 
-    return [...this.tools.keys()]
-      .map((candidate) => {
+    return [...this.tools.values()]
+      // A name the store does not have would tell it that the feature exists.
+      .filter((tool) => !this.isDomainHidden(tool.domain))
+      .map(({ name: candidate }) => {
         const parts = candidate.split('_').filter(Boolean);
         const shared = parts.filter((part) => wanted.has(part)).length;
         return { candidate, shared };
@@ -756,8 +815,17 @@ export class AIToolRegistry {
     return this.executeToolRaw(name, args, options);
   }
 
-  /** G re-reads the SAME domain preview; it cannot execute or mint approval. */
-  async previewForConsent(name: string, args: Record<string, unknown>) {
+  /**
+   * G re-reads the SAME domain preview; it cannot execute or mint approval.
+   * `recheck`: `args` are the signed ones of a proposal already shown, so the
+   * preview may read the state it approved. Never set it for a new proposal:
+   * there that field comes from the model and is dropped.
+   */
+  async previewForConsent(
+    name: string,
+    args: Record<string, unknown>,
+    options?: { recheck?: boolean },
+  ) {
     const canonicalName = this.canonicalName(name);
     const tool = this.get(canonicalName);
     const context = RequestContextService.asyncLocalStorage.getStore();
@@ -784,6 +852,7 @@ export class AIToolRegistry {
     const validation = validateToolArgs(canonicalName, tool.parameters, args);
     if (!validation.ok)
       throw new VendixHttpException(ErrorCodes.AI_AGENT_004, validation.error);
+    if (!options?.recheck) delete args[APPROVED_STATE_ARG];
     const raw = await tool.preview(args, context);
     const preview = bindApprovedState(
       args,
@@ -1057,6 +1126,7 @@ export class AIToolRegistry {
     conversationId?: number,
   ): Promise<void> {
     if (!confirmationToken) {
+      delete args?.[APPROVED_STATE_ARG];
       const preview = bindApprovedState(
         args,
         tool.preview

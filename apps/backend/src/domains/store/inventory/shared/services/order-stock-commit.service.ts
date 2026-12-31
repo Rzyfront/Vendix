@@ -35,6 +35,13 @@ import {
 import { StockValidatorService } from './stock-validator.service';
 import { DELIVERED_STOCK_COST_EVENTS, deliveredStockCostOf } from '../helpers/delivered-stock-cost.helper';
 import { loadComboLeaves, type ComboLeaf } from '../helpers/combo-availability.helper';
+import { partiallyDispatchedLines, type PartlyOut } from '../helpers/partially-dispatched-lines.helper';
+import {
+  LEFT_TO_DISPATCH_LINE_SELECT,
+  LEFT_TO_DISPATCH_NOTE_SELECT,
+  linesLeftToDispatch,
+} from '../../../dispatch-notes/utils/pending-order-lines.util';
+import { NOT_ANNEXED_REPLACEMENT_WHERE } from '../../../dispatch-notes/utils/return-replacement.util';
 import { claimDeliveryRows, retryWhileStockBusy } from '../helpers/stock-lock.helper';
 import { runStockBatch, stockBatchOf } from '../helpers/stock-batch.helper';
 
@@ -138,6 +145,22 @@ export const soldCostOf = (
   (Number(line.cost_price ?? 0) * (line.stock_units_consumed ?? line.quantity) * units) /
   line.quantity;
 
+/**
+ * Unidades de inventario entre lo que ya salió de una línea y `until`, las dos en
+ * unidades de la orden. Se restan los acumulados para que las partes de un empaque
+ * sumen siempre lo mismo que la línea.
+ */
+const stockUnitsAfter = (
+  line: { quantity: number; stock_units_consumed?: number | null },
+  already_out: number,
+  until: number,
+): number =>
+  Math.max(
+    0,
+    resolveLineStockUnits(until, line.quantity, line.stock_units_consumed) -
+      resolveLineStockUnits(already_out, line.quantity, line.stock_units_consumed),
+  );
+
 export interface CommitResult {
   totalCost: number;
   committedItemCount: number;
@@ -195,6 +218,11 @@ interface CommitLine {
    * movement still points at the combo's `order_item_id`.
    */
   skip_claim?: boolean;
+  /**
+   * La línea ya está marcada, pero solo salió la parte que llevó otra remisión:
+   * `quantity` trae lo que falta y se descuenta sin volver a marcarla.
+   */
+  is_remainder?: boolean;
 }
 
 /**
@@ -485,6 +513,13 @@ export class OrderStockCommitService {
         })) ?? [];
     }
 
+    // Lo que falta de una línea que una remisión sacó en parte sale con este cierre.
+    const partly_out = await this.lockPartiallyDispatchedLines(
+      tx,
+      orderId,
+      order.order_items ?? [],
+    );
+
     // One pool per commit run: two lines cannot take the same batch stock.
     const addonPool = new Map();
     // One unit converter per commit run: its catalog / stock-unit cache is
@@ -494,6 +529,12 @@ export class OrderStockCommitService {
 
     for (const item of order.order_items || []) {
       if (!item.product_id) continue;
+      const partly = partly_out.get(item.id);
+      const kept = Number(item.quantity) - Number(item.refunded_qty ?? 0);
+      // Si las remisiones entregadas ya llevan todo, cada una descuenta lo suyo.
+      const remainder = partly
+        ? stockUnitsAfter(item, partly.sent >= kept ? kept : partly.out, kept)
+        : null;
 
       // QUI-999: a `stock` line consumes its add-ons where the line is
       // consumed (here); `kds` lines at the kitchen fire, `production` lines
@@ -519,6 +560,7 @@ export class OrderStockCommitService {
           addonPool,
           addonToStock,
           tx,
+          remainder,
         );
         if (combo.handled) {
           totalCost += combo.cost;
@@ -537,7 +579,8 @@ export class OrderStockCommitService {
         product_variant_id: item.product_variant_id ?? undefined,
         // D4 multi-tarifa: deduct the real stock units when a price tier
         // resolved a pack size > 1, else the logical line quantity.
-        quantity: item.stock_units_consumed ?? item.quantity,
+        quantity: remainder ?? item.stock_units_consumed ?? item.quantity,
+        is_remainder: remainder != null,
         track_inventory: !!effectiveTracking,
         product_type: item.products?.product_type ?? null,
         product_name: item.product_variants?.name ?? item.products?.name ?? null,
@@ -715,6 +758,8 @@ export class OrderStockCommitService {
     pool: Map<any, any>,
     addonToStock: AddonToStock,
     tx: Prisma.TransactionClient,
+    /** Unidades que faltan de un combo que una remisión sacó en parte. */
+    remainder: number | null = null,
   ): Promise<{ handled: boolean; cost: number; committed: boolean }> {
     const notHandled = { handled: false, cost: 0, committed: false };
     if (
@@ -741,12 +786,12 @@ export class OrderStockCommitService {
     const done = { handled: true, cost: 0, committed: false };
     if (
       item.cancelled_at != null ||
-      item.inventory_committed === true ||
+      (item.inventory_committed === true && remainder == null) ||
       item.inventory_consumed_at_fire === true
     ) {
       return done;
     }
-    const units = Number(item.stock_units_consumed ?? item.quantity);
+    const units = Number(remainder ?? item.stock_units_consumed ?? item.quantity);
     if (!Number.isFinite(units) || units <= 0) return done;
 
     // Explode BEFORE claiming: an active recipe without components (e.g. a
@@ -764,11 +809,13 @@ export class OrderStockCommitService {
     if (totals.size === 0) return notHandled;
 
     const db: any = tx;
-    const claimed = await db.order_items.updateMany({
-      where: { id: item.id, inventory_committed: false },
-      data: { inventory_committed: true, inventory_committed_at: new Date() },
-    });
-    if (claimed.count === 0) return done;
+    if (remainder == null) {
+      const claimed = await db.order_items.updateMany({
+        where: { id: item.id, inventory_committed: false },
+        data: { inventory_committed: true, inventory_committed_at: new Date() },
+      });
+      if (claimed.count === 0) return done;
+    }
 
     // A combo line may hold a reservation of its own (tracked combo reserved
     // at checkout): consume it without touching on_hand — the combo itself
@@ -1282,6 +1329,7 @@ export class OrderStockCommitService {
     // (sales_order-linked remisiones settle their own sales_order_items; there
     // are no order_items rows to mark.)
     let orderItemMatcher: ((line: any) => any | undefined) | null = null;
+    let partly_out = new Map<number, PartlyOut>();
     if (dispatchNote.order_id) {
       const order = await db.orders.findUnique({
         where: { id: dispatchNote.order_id },
@@ -1303,6 +1351,12 @@ export class OrderStockCommitService {
         },
       });
       orderItemMatcher = this.buildOrderItemMatcher(order?.order_items ?? []);
+      partly_out = await this.lockPartiallyDispatchedLines(
+        tx,
+        dispatchNote.order_id,
+        order?.order_items ?? [],
+        dispatchNote.id,
+      );
     }
 
     let totalCost = 0;
@@ -1317,6 +1371,19 @@ export class OrderStockCommitService {
           ? variantMap.get(item.product_variant_id)
           : undefined;
       const matched = orderItemMatcher ? orderItemMatcher(item) : undefined;
+      // Otra remisión ya sacó parte de esta línea: ahora sale lo de esta.
+      const already_out = matched ? partly_out.get(matched.id)?.out : undefined;
+      const remainder =
+        already_out != null
+          ? stockUnitsAfter(
+              matched,
+              already_out,
+              Math.min(
+                already_out + Number(item.dispatched_quantity),
+                Number(matched.quantity),
+              ),
+            )
+          : null;
 
       const comboLeaves = comboLeavesById.get(item.product_id);
       if (comboLeaves) {
@@ -1330,6 +1397,7 @@ export class OrderStockCommitService {
           reservationRefType,
           reservationRefId,
           tx,
+          remainder,
         );
         totalCost += combo.cost;
         if (combo.committed) committedItemCount++;
@@ -1352,11 +1420,14 @@ export class OrderStockCommitService {
         // `commitOrderDelivery` lo corrija después. Se deriva de la línea de
         // orden emparejada, en proporción para despachos parciales, con la misma
         // función que usa la devolución.
-        quantity: resolveLineStockUnits(
-          item.dispatched_quantity,
-          matched?.quantity,
-          matched?.stock_units_consumed,
-        ),
+        quantity:
+          remainder ??
+          resolveLineStockUnits(
+            item.dispatched_quantity,
+            matched?.quantity,
+            matched?.stock_units_consumed,
+          ),
+        is_remainder: remainder != null,
         track_inventory: !!effectiveTracking,
         product_type: product?.product_type ?? null,
         product_name: variantRow?.name ?? product?.name ?? null,
@@ -1386,6 +1457,10 @@ export class OrderStockCommitService {
     // Defensive sweep of any residual active reservations for the order/SO ref
     // — o para la propia remisión cuando es standalone. Con el tipo fijo en
     // 'order' este barrido consumía reservas de la orden del mismo número.
+    // Con algo por remitir, su apartado sigue vivo: cada línea ya soltó lo suyo.
+    if (await this.orderHasUnitsLeft(db, dispatchNote)) {
+      return { totalCost, committedItemCount };
+    }
     await this.stockLevelManager.releaseReservationsByReference(
       reservationRefType,
       reservationRefId,
@@ -1395,6 +1470,63 @@ export class OrderStockCommitService {
     );
 
     return { totalCost, committedItemCount };
+  }
+
+  /**
+   * Unidades ya remitidas de las líneas que salieron solo en parte. Bloquea esas
+   * filas antes de leer: otra entrega de la misma línea espera su turno.
+   */
+  private async lockPartiallyDispatchedLines(
+    tx: Prisma.TransactionClient,
+    order_id: number,
+    lines: ReadonlyArray<{
+      id: number;
+      inventory_committed?: boolean | null;
+      inventory_consumed_at_fire?: boolean | null;
+      cancelled_at?: Date | null;
+    }>,
+    note_id?: number,
+  ): Promise<Map<number, PartlyOut>> {
+    const line_ids = lines
+      .filter(
+        (line) =>
+          line.inventory_committed === true &&
+          !line.inventory_consumed_at_fire &&
+          !line.cancelled_at,
+      )
+      .map((line) => line.id);
+    if (line_ids.length === 0) return new Map();
+    await tx.$queryRaw`
+      SELECT id FROM order_items WHERE id IN (${Prisma.join(line_ids)})
+      ORDER BY id FOR NO KEY UPDATE
+    `;
+    return partiallyDispatchedLines(tx, { order_id, line_ids, note_id });
+  }
+
+  /** A la orden de esta remisión todavía le falta mercancía por salir. */
+  private async orderHasUnitsLeft(
+    db: any,
+    note: { id: number; order_id?: number | null; sales_order_id?: number | null },
+  ): Promise<boolean> {
+    if (!note.order_id || note.sales_order_id) return false;
+    const [order, notes] = await Promise.all([
+      db.orders.findUnique({
+        where: { id: note.order_id },
+        select: {
+          delivery_type: true,
+          order_items: { select: LEFT_TO_DISPATCH_LINE_SELECT, orderBy: { id: 'asc' } },
+        },
+      }),
+      db.dispatch_notes.findMany({
+        where: {
+          order_id: note.order_id,
+          status: { in: ['delivered', 'invoiced'] },
+          ...NOT_ANNEXED_REPLACEMENT_WHERE,
+        },
+        select: LEFT_TO_DISPATCH_NOTE_SELECT,
+      }),
+    ]);
+    return linesLeftToDispatch(order?.order_items, notes, order?.delivery_type).length > 0;
   }
 
   /**
@@ -1416,24 +1548,27 @@ export class OrderStockCommitService {
     reservationRefType: ReservationRefType,
     reservationRefId: number,
     tx?: Prisma.TransactionClient,
+    remainder: number | null = null,
   ): Promise<{ cost: number; committed: boolean }> {
     const skipped = { cost: 0, committed: false };
     if (
       matched &&
       (matched.cancelled_at != null ||
-        matched.inventory_committed === true ||
+        (matched.inventory_committed === true && remainder == null) ||
         matched.inventory_consumed_at_fire === true)
     ) {
       return skipped;
     }
-    const units = resolveLineStockUnits(
-      item.dispatched_quantity,
-      matched?.quantity,
-      matched?.stock_units_consumed,
-    );
+    const units =
+      remainder ??
+      resolveLineStockUnits(
+        item.dispatched_quantity,
+        matched?.quantity,
+        matched?.stock_units_consumed,
+      );
     if (!(Number(units) > 0)) return skipped;
 
-    if (matched?.id != null) {
+    if (matched?.id != null && remainder == null) {
       const db: any = tx ?? this.prisma;
       const claimed = await db.order_items.updateMany({
         where: { id: matched.id, inventory_committed: false },
@@ -1496,7 +1631,7 @@ export class OrderStockCommitService {
     // 2. Idempotency: already consumed (at fire) or already committed.
     if (
       line.inventory_consumed_at_fire === true ||
-      line.inventory_committed === true
+      (line.inventory_committed === true && !line.is_remainder)
     ) {
       return { cost: 0, committed: false };
     }
@@ -1530,7 +1665,7 @@ export class OrderStockCommitService {
     //    non-blocking, no serials) the conditional UPDATE serializes on its own
     //    and there is no post-claim throw to undo. Lines with no order_item_id
     //    (pure standalone remisión) keep their listener-side idempotency guard.
-    if (line.order_item_id != null && !line.skip_claim) {
+    if (line.order_item_id != null && !line.skip_claim && !line.is_remainder) {
       const claimed = await db.order_items.updateMany({
         where: { id: line.order_item_id, inventory_committed: false },
         data: {
@@ -1884,12 +2019,24 @@ export class OrderStockCommitService {
   /**
    * Build a claim-once matcher over an order's order_items, keyed by
    * product/variant, so each dispatch line maps to at most one order line.
+   * The line's own link wins: with the same product on two order lines, matching
+   * by product flags the other one, which then never leaves inventory.
    */
   private buildOrderItemMatcher(
     orderItems: any[],
   ): (dispatchItem: any) => any | undefined {
     const claimed = new Set<number>();
     return (dispatchItem: any): any | undefined => {
+      const linked =
+        dispatchItem.sales_order_item_id == null
+          ? -1
+          : orderItems.findIndex((oi) => oi.id === dispatchItem.sales_order_item_id);
+      if (linked >= 0) {
+        // Same line split in several lots: only the first one claims it.
+        if (claimed.has(linked)) return undefined;
+        claimed.add(linked);
+        return orderItems[linked];
+      }
       for (let i = 0; i < orderItems.length; i++) {
         if (claimed.has(i)) continue;
         const oi = orderItems[i];

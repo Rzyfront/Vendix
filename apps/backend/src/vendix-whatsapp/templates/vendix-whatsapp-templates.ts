@@ -8,6 +8,7 @@ export type VendixWhatsappTemplateKey =
   | 'payment_pending'
   | 'cash_discrepancy'
   | 'digest'
+  | 'reward'
   | 'cash_close';
 
 export interface VendixWhatsappTemplate {
@@ -52,6 +53,12 @@ export const VENDIX_WHATSAPP_TEMPLATES: Record<VendixWhatsappTemplateKey, Vendix
     name: 'vendix_resumen_avisos_v1',
     body: 'Avisos de {{1}} mientras no recibías mensajes: {{2}}. Puedes verlos en Vendix.',
     examples: ['Tienda Centro', '3 pedidos nuevos y 1 producto con poco inventario'],
+  },
+  // QUI-1531: cambio en la suscripción de la tienda, contado por Vendix.
+  reward: {
+    name: 'vendix_recompensa_v1',
+    body: 'Actualización de tu suscripción de Vendix en {{1}}: te dimos {{2}}. Motivo: {{3}}. Gracias por ser un buen cliente de Vendix.',
+    examples: ['Tienda Centro', '15 días más del plan Pro', 'Recomendaste Vendix a otro comercio'],
   },
   // Al final: pedir su aprobación exige subir antes un PDF de ejemplo.
   cash_close: {

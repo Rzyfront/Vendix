@@ -4,10 +4,9 @@ import { ButtonComponent } from '../../../../../shared/components/button/button.
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 
 /**
- * Fallback shown when the buyer's address could not be located on the map
- * (no coordinates resolved) and the checkout needs another way to capture
- * the delivery point. Offers to continue the order over WhatsApp instead of
- * forcing the buyer to keep fighting the map picker.
+ * Fallback shown when the buyer's address could not be located on the map, or
+ * the store does not ship there. Offers to place the order anyway and agree on
+ * the shipping over WhatsApp, where the buyer lands when the order is done.
  *
  * Wraps the shared `app-modal`, mirroring the visual language of
  * `LocationPermissionModalComponent` (hero band + icon halo + stacked
@@ -29,6 +28,8 @@ import { IconComponent } from '../../../../../shared/components/icon/icon.compon
 export class WhatsappFallbackModalComponent {
   readonly isOpen = model<boolean>(false);
   readonly loading = input<boolean>(false);
+  /** Sin ubicación en el mapa, o la tienda no llega a la dirección. */
+  readonly reason = input<'location' | 'coverage'>('location');
 
   readonly confirm = output<void>();
   readonly decline = output<void>();

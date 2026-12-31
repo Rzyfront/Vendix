@@ -48,6 +48,23 @@ describe('GuestCheckoutFormComponent', () => {
     expect(cmp.pendingMessage()).toBe('');
   });
 
+  it('QUI-1543: un solo campo de nombre; el apellido aparece solo para facturar a una persona', async () => {
+    const fixture = await render({ invoicingEnabled: true });
+    const cmp = fixture.componentInstance;
+    const lastName = () => fixture.nativeElement.querySelector('[formcontrolname="last_name"]');
+    expect(lastName()).toBeNull();
+    cmp.toggleBilling();
+    await fixture.whenStable();
+    expect(lastName()).not.toBeNull();
+    cmp.form.patchValue({ first_name: 'Ana', last_name: 'Gil', phone: '3001234567' });
+    cmp.form.controls.person_type.setValue('JURIDICA');
+    await fixture.whenStable();
+    expect(lastName()).toBeNull();
+    expect(cmp.value().last_name).toBeUndefined();
+    cmp.toggleBilling();
+    expect(cmp.value()).toEqual({ first_name: 'Ana', phone: '3001234567' });
+  });
+
   it('con nombre y número sigue y entrega solo lo escrito', async () => {
     const fixture = await render();
     const cmp = fixture.componentInstance;

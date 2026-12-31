@@ -28,6 +28,18 @@ export class LoyaltyNoticeSettingsService {
     return this.current(store_id);
   }
 
+  /** Las que sirven primero. `problem`: qué le falta a la que no sirve. */
+  async templates(store_id: number): Promise<Array<{ id: number; name: string; language: string; problem: string | null }>> {
+    await this.checkAvailable(store_id);
+    const rows = await this.prisma.crm_message_templates.findMany({
+      where: { store_id, category: 'MARKETING' },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    });
+    return rows
+      .map((row) => ({ id: row.id, name: row.name, language: row.language, problem: noticeTemplateProblem(row) }))
+      .sort((a, b) => Number(a.problem !== null) - Number(b.problem !== null));
+  }
+
   async update(
     owner: { store_id: number; organization_id: number; user_id: number },
     change: UpdateLoyaltyNoticeSettingsDto,

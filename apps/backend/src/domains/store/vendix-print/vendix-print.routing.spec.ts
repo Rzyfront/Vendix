@@ -382,6 +382,13 @@ describe('Vendix Print — reglas de destino', () => {
       expect(t.db.rows('print_jobs').map((j) => j.title)).toEqual(['Despacho ORD-50', 'Remisión REM-8']);
     });
 
+    it('el tiquete de una remisión recién creada va a la misma impresora y conserva su id', async () => {
+      t.route(STORE, 'dispatch_ticket', barra);
+      await print('dispatch_ticket', '50:note:80');
+      expect(sent()).toEqual([['50:note:80', 'Barra']]);
+      expect(t.db.rows('print_jobs')[0]).toMatchObject({ title: 'Despacho ORD-50', source_id: 50 });
+    });
+
     it('el cierre sale en la impresora de su propia caja', async () => {
       t.route(STORE, 'cash_session_close', caja, { cash_register_id: 31 });
       t.route(STORE, 'cash_session_close', barra, { cash_register_id: 32 });

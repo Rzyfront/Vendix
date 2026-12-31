@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { StorePlanActivationCatalogService } from './store-plan-activation-catalog.service';
+import { couponExtensionPayload } from '../../../store/subscriptions/types/reward-plan';
 import { VendixHttpException } from '../../../../common/errors';
 
 const D = (v: string | number) => new Prisma.Decimal(v);
@@ -58,6 +59,9 @@ function build(opts: {
   planById?: any;
   sub?: any;
   invoices?: any[];
+  givenDays?: any[];
+  coupons?: any[];
+  renewal?: any;
   store?: any;
 }) {
   const prisma: any = {
@@ -81,6 +85,13 @@ function build(opts: {
     },
     subscription_invoices: {
       findMany: jest.fn().mockResolvedValue(opts.invoices ?? []),
+      findFirst: jest.fn().mockResolvedValue(opts.renewal ?? null),
+    },
+    store_subscription_rewards: {
+      findMany: jest.fn().mockResolvedValue(opts.givenDays ?? []),
+    },
+    subscription_events: {
+      findMany: jest.fn().mockResolvedValue(opts.coupons ?? []),
     },
   };
   const billing: any = { computePricing: jest.fn(computePricing) };
@@ -192,6 +203,88 @@ describe('StorePlanActivationCatalogService', () => {
       expect(res.pending_credit_applied).toBe('50000.00');
       expect(res.invoice_total).toBe('0.00');
       expect(res.change_kind).toBe('resubscribe');
+    });
+
+    it('the days given as a reward are lost but worth nothing (QUI-1531)', async () => {
+      const end = new Date(now.getTime() + 45 * DAY);
+      const h = build({
+        planById: plan(),
+        sub: {
+          id: 5,
+          state: 'active',
+          plan_id: 3,
+          effective_price: D(30000),
+          current_period_start: new Date(now.getTime() - 15 * DAY),
+          current_period_end: end,
+          metadata: null,
+          partner_override: null,
+        },
+        givenDays: [{ days: 30, valid_until: end, created_at: now }],
+      });
+      const res = await h.svc.preview(1, { plan_id: 1 } as any, now);
+      expect(res.warnings.find((w) => w.code === 'UNUSED_PERIOD_LOST')?.data).toEqual({
+        days_remaining: 45,
+        estimated_value: '15000.00',
+      });
+    });
+
+    it('the days of a coupon are lost but worth nothing (QUI-1531)', async () => {
+      const end = new Date(now.getTime() + 60 * DAY);
+      const h = build({
+        planById: plan(),
+        sub: {
+          id: 5,
+          state: 'active',
+          plan_id: 3,
+          effective_price: D(30000),
+          current_period_start: now,
+          current_period_end: end,
+          metadata: null,
+          partner_override: null,
+        },
+        coupons: [
+          {
+            created_at: now,
+            payload: couponExtensionPayload(
+              {
+                start: new Date(now.getTime() - 15 * DAY),
+                end: new Date(now.getTime() + 15 * DAY),
+              },
+              end,
+            ),
+          },
+        ],
+      });
+      const res = await h.svc.preview(1, { plan_id: 1 } as any, now);
+      expect(res.warnings.find((w) => w.code === 'UNUSED_PERIOD_LOST')?.data).toEqual({
+        days_remaining: 60,
+        estimated_value: '15000.00',
+      });
+    });
+
+    it('the renewal charged ahead is lost too, at its whole price (QUI-1531)', async () => {
+      const end = new Date(now.getTime() + DAY);
+      const next = new Date(end.getTime() + 30 * DAY);
+      const h = build({
+        planById: plan(),
+        sub: {
+          id: 5,
+          state: 'active',
+          plan_id: 3,
+          effective_price: D(30000),
+          current_period_start: new Date(end.getTime() - 30 * DAY),
+          current_period_end: end,
+          next_billing_at: next,
+          metadata: null,
+          partner_override: null,
+        },
+        renewal: { state: 'paid', period_start: end, period_end: next },
+      });
+      const res = await h.svc.preview(1, { plan_id: 1 } as any, now);
+      expect(res.warnings.find((w) => w.code === 'UNUSED_PERIOD_LOST')?.data).toEqual({
+        days_remaining: 31,
+        estimated_value: '31000.00',
+      });
     });
 
     it('emits void-invoices, unused-period and underpayment warnings', async () => {

@@ -1,14 +1,16 @@
 import { computed, inject, type Signal } from '@angular/core';
 import type { Router } from '@angular/router';
-import { firstValueFrom, type Observable } from 'rxjs';
+import { firstValueFrom } from 'rxjs';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import type { ToastService } from '../../../../../shared/components/index';
-import type { DispatchNotesService } from '../../dispatch-notes/services/dispatch-notes.service';
+import type {
+  DeliveredFromOrder,
+  DispatchNotesService,
+} from '../../dispatch-notes/services/dispatch-notes.service';
 import type { DispatchMethod } from '../components/dispatch-method-selector-modal/dispatch-method-selector-modal.component';
 import type { Order } from '../interfaces/order.interface';
-import type { StoreOrdersService } from '../services/store-orders.service';
 
 /** Lo que comparten el POS, el detalle y el listado para despachar una orden. */
 
@@ -34,6 +36,23 @@ export function enabledDispatchMethods(
 }
 
 /**
+ * Con qué método arranca «Despachar» sin preguntar: el único activo en la
+ * tienda o su predeterminado, si la persona puede usarlo (`available`).
+ * `null`: preguntar. Tener permiso para uno solo no basta.
+ */
+export function presetDispatchMethod(
+  available: DispatchMethod[],
+  dispatch:
+    | (DispatchMethodFlags & { default_method?: DispatchMethod | 'ask' | null })
+    | null
+    | undefined,
+): DispatchMethod | null {
+  const store = enabledDispatchMethods(dispatch);
+  const preset = store.length === 1 ? store[0] : dispatch?.default_method;
+  return available.find((method) => method === preset) ?? null;
+}
+
+/**
  * Formas de despacho activas que además puede usar esta persona. Se llama en
  * un contexto de inyección (campo de un componente).
  */
@@ -47,6 +66,15 @@ export function injectOrderDispatchMethods(): Signal<DispatchMethod[]> {
       (method) => method !== 'direct' || canDeliver,
     );
   });
+}
+
+/** Por qué no hay ninguna forma de despachar: la tienda las apagó o falta el permiso. */
+export function noDispatchMethodMessage(
+  dispatch: DispatchMethodFlags | null | undefined,
+): string {
+  return enabledDispatchMethods(dispatch).length > 0
+    ? 'No tienes permiso para despachar órdenes.'
+    : 'Esta tienda no tiene ningún método de despacho habilitado. Actívalo en Configuración → Industria → Despachos.';
 }
 
 /**
@@ -78,38 +106,35 @@ export function isMissingShippingAddress(order: Order): boolean {
 }
 
 /**
- * «Entrega completa»: remisión confirmada SIN ruta con todo lo pendiente
- * (`items: []`), marcada como entregada en el mismo gesto. El estado final de
- * la orden lo deriva el servidor a partir de la remisión entregada.
+ * «Entrega completa»: platos, remisión SIN ruta con todo lo pendiente y entrega,
+ * en una sola operación del servidor. El estado final de la orden lo deriva él.
  */
-export async function deliverWholeOrder(
+export function deliverWholeOrder(
   dispatchNotes: DispatchNotesService,
   orderId: number,
   courierName: string,
-): Promise<void> {
-  const note = await firstValueFrom(
-    dispatchNotes.createFromOrder(orderId, {
-      target_status: 'confirmed',
-      route_assignment: { mode: 'none' },
-      items: [],
-    }),
+): Promise<DeliveredFromOrder> {
+  return firstValueFrom(
+    dispatchNotes.deliverFromOrder(orderId, { courier_name: courierName }),
   );
-  await firstValueFrom(dispatchNotes.deliver(note.id, { courier_name: courierName }));
 }
 
+/** Un borrador no despacha: ni entrega platos, ni imprime, ni cambia la orden. */
+export const DRAFT_NOTE_SAVED =
+  'Remisión guardada en borrador. Confírmala para despachar la orden.';
+
+export const NOTE_GENERATED = 'Remisión generada';
+
 /**
- * Marca la orden como enviada después de generar su remisión: `processing` por
- * el flujo de envío; contra entrega (`pending_payment`) por cambio manual, sin
- * confirmar el pago. `null` = la orden ya pasó de ese punto.
+ * Qué decir tras generar una remisión confirmada, con la orden ya releída: el
+ * servidor la marca enviada solo si con ella salió todo lo que faltaba.
  */
-export function shipAfterDispatchNote(
-  orders: StoreOrdersService,
-  orderId: string,
-  state: Order['state'],
-): Observable<Order> | null {
-  if (state === 'processing') return orders.flowShipOrder(orderId, {});
-  if (state === 'pending_payment') return orders.updateOrderStatus(orderId, 'shipped');
-  return null;
+export function generatedNoteMessage(order: Pick<Order, 'state'>): string {
+  if (order.state === 'shipped') return 'Orden despachada y marcada como enviada';
+  if (order.state === 'processing' || order.state === 'pending_payment') {
+    return 'Remisión generada. La orden sigue en preparación: falta despachar el resto.';
+  }
+  return NOTE_GENERATED;
 }
 
 /** Aviso de un despacho fallido: qué producto falta, qué dato falta o por qué. */

@@ -36,6 +36,8 @@ export const CODEMODE_EXCLUDED: Readonly<Record<string, string>> = Object.freeze
   get_payment_status: 'may query the payment gateway for the live state of a payment',
   get_protected_payments:
     'the answer names people and sales of several stores; it is told as is, not scripted',
+  find_loyalty_card: 'names customers with their stamps; it is told as is, not scripted',
+  list_expiring_loyalty_rewards: 'names customers with their rewards; it is told as is, not scripted',
   semantic_search: 'calls the AI embedding model to vectorize the query',
   quote_shipping: 'geocoding and routing providers are consulted to price the shipment',
   list_shipping_config:

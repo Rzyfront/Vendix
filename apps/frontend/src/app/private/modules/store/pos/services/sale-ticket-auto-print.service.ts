@@ -290,6 +290,8 @@ export class SaleTicketAutoPrintService {
    */
   private async printDispatchTicket(id: number, order: Order): Promise<void> {
     if (order.delivery_type !== 'home_delivery' || NO_DISPATCH_STATES.has(order.state)) return;
+    // Con «Al vender», el envío guardado con saldo ya sacó su tiquete en el POS.
+    if (this.dispatchTicketPrint.saleTicketPrinted(id)) return;
     const data = dispatchData(order);
     try {
       const format = await firstValueFrom(this.printGateway.getFormatDetail('dispatch_ticket'));

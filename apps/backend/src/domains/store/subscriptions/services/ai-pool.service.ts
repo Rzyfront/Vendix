@@ -157,6 +157,11 @@ export interface AiPoolCheckOptions {
    * is left. A message in progress gets no margin for them.
    */
   images?: number;
+  /**
+   * Seconds of voice already generated that have not sounded yet (QUI-1541):
+   * they are charged when they do, but they already count as spent here.
+   */
+  unheardSeconds?: number;
 }
 
 /** The month of the pool with its breakdown, read in one go (QUI-1477). */
@@ -266,16 +271,28 @@ export class AiPoolService {
     };
   }
 
-  /** Usage of the three windows + level, for the meters. Read-only. */
+  /**
+   * Usage of the three windows + level, for the meters. Read-only. `pending`:
+   * tokens already committed that are not charged yet.
+   */
   async getStatus(
     storeId: number,
     now: Date = new Date(),
+    pending = 0,
   ): Promise<AiPoolStatus | null> {
     if (!Number.isInteger(storeId) || storeId <= 0) return null;
     const ctx = await this.contextFor(storeId);
     if (!ctx) return null;
     const periods = aiPoolPeriods(ctx.anchor, now);
     const usage = await this.readUsage(storeId, periods, now);
+    if (pending > 0) {
+      usage.window = {
+        ...usage.window,
+        tokens: usage.window.tokens + pending,
+      };
+      usage.week += pending;
+      usage.month += pending;
+    }
     return evaluateAiPool(ctx.limits, usage, periods);
   }
 
@@ -325,7 +342,10 @@ export class AiPoolService {
       if (turn?.open) turn.admittedStoreId = storeId;
     };
     try {
-      const status = await this.getStatus(storeId, now);
+      const pending = options.unheardSeconds
+        ? aiPoolUseTokens(await this.rates(), 'voice', options.unheardSeconds)
+        : 0;
+      const status = await this.getStatus(storeId, now, pending);
       if (!status) return open;
       const needed = options.images
         ? aiPoolUseTokens(await this.rates(), 'image', options.images)
@@ -340,7 +360,18 @@ export class AiPoolService {
       // A plan without AI (cap 0, API plan R33) never spends a top-up.
       if (blockedBy.tokens_cap > 0) {
         const topup = await this.topupBalance(storeId, now);
-        if (topup.tokens > 0 && aiPoolPlanLeft(status) + topup.tokens >= needed) {
+        // The part of the pending voice the plan cannot pay is the top-up's.
+        const owed = Math.min(
+          pending,
+          Math.max(
+            0,
+            ...status.windows.map((w) => w.tokens_used - w.tokens_cap),
+          ),
+        );
+        if (
+          topup.tokens > owed &&
+          aiPoolPlanLeft(status) + topup.tokens >= needed
+        ) {
           admit();
           return { ...open, source: 'topup', status, topupTokens: topup.tokens };
         }

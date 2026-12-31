@@ -26,6 +26,15 @@ export interface LoyaltyStore {
   allowed: boolean;
 }
 
+/** How the card is doing across Vendix. */
+export interface LoyaltyHealth {
+  /** Paid more than 10 minutes ago and still without stamps. */
+  late_sales: number;
+  unbalanced_cards: number;
+  /** `null`: Google Wallet is off. */
+  google: { waiting: number; stuck: number; limited: number } | null;
+}
+
 /** A Google Wallet issuer account. The key goes in and never comes back. */
 export interface LoyaltyIssuer {
   id: number;
@@ -63,6 +72,13 @@ export class LoyaltyAdminService {
     return this.http
       .get<{ data: LoyaltyPlatform }>(`${this.url}/config`)
       .pipe(map(({ data }) => data));
+  }
+
+  /** `null`: the card is off and there is nothing to check. */
+  health(): Observable<LoyaltyHealth | null> {
+    return this.http
+      .get<{ data?: LoyaltyHealth | null }>(`${this.url}/health`)
+      .pipe(map(({ data }) => data ?? null));
   }
 
   update(patch: Partial<LoyaltyPlatform>): Observable<unknown> {

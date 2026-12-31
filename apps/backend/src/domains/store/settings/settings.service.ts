@@ -1175,6 +1175,15 @@ export class SettingsService {
       };
     }
 
+    // `dispatch` se mezcla por clave: logística e Industria guardan cada una lo
+    // suyo, y reemplazar la sección borraría la elección de la otra.
+    if (dto.dispatch !== undefined) {
+      (updatedSettings as any).dispatch = {
+        ...((currentSettings as any).dispatch ?? {}),
+        ...dto.dispatch,
+      };
+    }
+
     // `apps` se mezcla por clave, como `vex`.
     if (dto.apps !== undefined) {
       (updatedSettings as any).apps = {

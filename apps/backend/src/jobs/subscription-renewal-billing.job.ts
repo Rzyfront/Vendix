@@ -130,12 +130,10 @@ export class SubscriptionRenewalBillingJob {
             sub.scheduled_cancel_at &&
             new Date(sub.scheduled_cancel_at) <= new Date()
           ) {
-            this.logger.log(
-              `Subscription ${sub.id}: scheduled cancellation reached, transitioning to cancelled`,
-            );
-
-            await this.prisma.store_subscriptions.update({
-              where: { id: sub.id },
+            // QUI-1531: days given after the list was made moved the
+            // cancellation, so its date is asked again in the same write.
+            const { count } = await this.prisma.store_subscriptions.updateMany({
+              where: { id: sub.id, scheduled_cancel_at: { lte: new Date() } },
               data: {
                 state: 'cancelled',
                 cancelled_at: new Date(),
@@ -144,6 +142,12 @@ export class SubscriptionRenewalBillingJob {
                 updated_at: new Date(),
               },
             });
+            if (count === 0) {
+              this.logger.log(
+                `Subscription ${sub.id}: scheduled cancellation moved or voided, skipping`,
+              );
+              continue;
+            }
 
             await this.prisma.subscription_events.create({
               data: {
@@ -175,10 +179,12 @@ export class SubscriptionRenewalBillingJob {
             continue;
           }
 
-          const invoice = await this.billingService.issueInvoice(sub.id);
+          const invoice = await this.billingService.issueInvoice(sub.id, {
+            dueBefore: tomorrow,
+          });
 
           if (!invoice) {
-            // Free-plan / zero-price skip — no charge needed.
+            // Free-plan / zero-price skip, or no longer due — no charge needed.
             this.logger.log(
               `Subscription ${sub.id}: no invoice issued (zero-price or skipped)`,
             );

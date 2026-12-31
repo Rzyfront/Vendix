@@ -340,9 +340,11 @@ export class WriteBatchExecutorService {
     );
     const checked = readInOrder(selected, async (step) => {
       try {
+        // On a copy: the step keeps the arguments that were approved.
         const consent = await this.toolRegistry.previewForConsent(
           step.tool,
-          step.arguments,
+          { ...step.arguments },
+          { recheck: true },
         );
         return toolPreviewHash(consent.preview) === step.preview_hash;
       } catch (error) {

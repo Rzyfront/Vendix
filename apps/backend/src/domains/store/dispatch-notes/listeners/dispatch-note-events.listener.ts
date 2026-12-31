@@ -22,7 +22,10 @@ import {
   PURCHASE_ORDER_RECEIVE_BATCH_SIZE,
 } from '../../orders/purchase-orders/purchase-order-receive-queue.service';
 import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
-import { isAnnexedReplacementNote } from '../utils/return-replacement.util';
+import {
+  isAnnexedReplacementNote,
+  NOT_ANNEXED_REPLACEMENT_WHERE,
+} from '../utils/return-replacement.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { resolveLineStockUnits } from '../../products/services/packaging.util';
 import { loadComboLeaves } from '../../inventory/shared/helpers/combo-availability.helper';
@@ -44,7 +47,13 @@ import {
   type ReturnedLine,
   type ReturnedPart,
 } from '../../orders/shared/returned-parts.util';
+import { linesFreedByVoid } from '../../inventory/shared/helpers/partially-dispatched-lines.helper';
 import { runStockBatch, stockBatchOf } from '../../inventory/shared/helpers/stock-batch.helper';
+import {
+  LEFT_TO_DISPATCH_LINE_SELECT,
+  LEFT_TO_DISPATCH_NOTE_SELECT,
+  linesLeftToDispatch,
+} from '../utils/pending-order-lines.util';
 import { claimDeliveryRows } from '../../inventory/shared/helpers/stock-lock.helper';
 
 /** Líneas por transacción al recibir: acota cuánto duran tomadas las filas. */
@@ -575,7 +584,8 @@ export class DispatchNoteEventsListener {
    *   - Orden COMPLETA (todas las remisiones activas entregadas/facturadas):
    *     se sella TODA línea sin entregar y sin cancelar. Incluye las que nunca
    *     viajaron en una remisión (un plato preparado, una bebida) — si la orden
-   *     salió completa, el cliente las recibió.
+   *     salió completa, el cliente las recibió. Con unidades por remitir y la
+   *     orden aún en preparación no salió completa: se trata como parcial.
    *   - Despacho PARCIAL: sólo las líneas que viajan en ESTA remisión.
    *     `dispatch_note_items` no guarda `order_item_id`, así que se emparejan
    *     por producto+variante reclamando cada fila UNA sola vez, el mismo
@@ -602,6 +612,7 @@ export class DispatchNoteEventsListener {
     dispatch_note_items: {
       product_id: number | null;
       product_variant_id: number | null;
+      sales_order_item_id?: number | null;
     }[];
   }): Promise<void> {
     if (!dispatch_note.order_id) return;
@@ -624,12 +635,38 @@ export class DispatchNoteEventsListener {
     if (pending.length === 0) return;
 
     const notes = await db.dispatch_notes.findMany({
-      where: { order_id, store_id, status: { not: 'voided' } },
-      select: { status: true },
+      where: {
+        order_id,
+        store_id,
+        status: { not: 'voided' },
+        ...NOT_ANNEXED_REPLACEMENT_WHERE,
+      },
+      select: LEFT_TO_DISPATCH_NOTE_SELECT,
     });
-    const allFulfilled =
+    let allFulfilled =
       notes.length > 0 &&
       notes.every((n) => n.status === 'delivered' || n.status === 'invoiced');
+    if (allFulfilled) {
+      // Misma regla que el estado de la orden (`reconcileOrderFromDispatch`).
+      const order = await db.orders.findFirst({
+        where: {
+          id: order_id,
+          store_id,
+          state: { in: ['processing', 'pending_payment'] },
+        },
+        select: {
+          delivery_type: true,
+          order_items: {
+            select: LEFT_TO_DISPATCH_LINE_SELECT,
+            orderBy: { id: 'asc' },
+          },
+        },
+      });
+      allFulfilled =
+        !order ||
+        linesLeftToDispatch(order.order_items, notes, order.delivery_type)
+          .length === 0;
+    }
 
     let targetIds: number[];
     if (allFulfilled) {
@@ -639,12 +676,15 @@ export class DispatchNoteEventsListener {
       targetIds = [];
       for (const line of dispatch_note.dispatch_note_items || []) {
         if (line.product_id == null) continue;
-        const match = pending.find(
-          (it) =>
-            !claimed.has(it.id) &&
-            it.product_id === line.product_id &&
-            (it.product_variant_id ?? null) ===
-              (line.product_variant_id ?? null),
+        // La remisión sabe qué línea lleva: con el mismo plato repetido, buscar
+        // por producto marcaría la otra cuando la suya ya está entregada.
+        const match = pending.find((it) =>
+          line.sales_order_item_id != null
+            ? it.id === line.sales_order_item_id
+            : !claimed.has(it.id) &&
+              it.product_id === line.product_id &&
+              (it.product_variant_id ?? null) ===
+                (line.product_variant_id ?? null),
         );
         if (match) {
           claimed.add(match.id);
@@ -2024,9 +2064,9 @@ export class DispatchNoteEventsListener {
   /**
    * Libera el flag `inventory_committed` de los `order_items` de la orden
    * ligada, invirtiendo el claim atómico que hizo `commitDispatchDelivery` al
-   * entregar. Usa un match claim-once (producto + variante) para liberar UN
-   * order_item por línea de la remisión, evitando liberar de más cuando la
-   * orden tiene varias líneas del mismo producto. Aislado: los fallos se
+   * entregar. Libera la línea que la remisión lleva; sin vínculo usa un match
+   * claim-once (producto + variante) para liberar UN order_item por línea,
+   * evitando liberar de más cuando la orden repite el producto. Aislado: los fallos se
    * loguean, no re-lanzan.
    */
   private async releaseCommittedOrderItems(dispatch_note: any): Promise<void> {
@@ -2054,11 +2094,12 @@ export class DispatchNoteEventsListener {
       );
       const toRelease: number[] = [];
       for (const line of dispatch_note.dispatch_note_items) {
-        const idx = available.findIndex(
-          (oi) =>
-            oi.product_id === line.product_id &&
-            (oi.product_variant_id ?? null) ===
-              (line.product_variant_id ?? null),
+        const idx = available.findIndex((oi) =>
+          line.sales_order_item_id != null
+            ? oi.id === line.sales_order_item_id
+            : oi.product_id === line.product_id &&
+              (oi.product_variant_id ?? null) ===
+                (line.product_variant_id ?? null),
         );
         if (idx >= 0) {
           toRelease.push(available[idx].id);
@@ -2067,13 +2108,22 @@ export class DispatchNoteEventsListener {
       }
       if (toRelease.length === 0) return;
 
+      // Línea partida: si otra remisión entregada ya sacó unidades, la marca se
+      // queda y la próxima salida descuenta solo lo que falta.
+      const released = await linesFreedByVoid(this.prisma.withoutScope(), {
+        order_id: dispatch_note.order_id,
+        line_ids: toRelease,
+        voided_note_id: dispatch_note.id,
+      });
+      if (released.length === 0) return;
+
       await this.prisma.order_items.updateMany({
-        where: { id: { in: toRelease }, inventory_committed: true },
+        where: { id: { in: released }, inventory_committed: true },
         data: { inventory_committed: false, inventory_committed_at: null },
       });
 
       this.logger.log(
-        `[voided] Remisión #${dispatch_note.dispatch_number}: ${toRelease.length} order_item(s) liberados (inventory_committed=false)`,
+        `[voided] Remisión #${dispatch_note.dispatch_number}: ${released.length} order_item(s) liberados (inventory_committed=false)`,
       );
     } catch (err: any) {
       this.logger.error(

@@ -167,7 +167,7 @@ const day = (date: Date, timezone: string) =>
   localDateString(date, timezone).split('-').reverse().join('/');
 const count = (value: number, one: string, many: string) => `${value} ${value === 1 ? one : many}`;
 
-function waiting(minutes: number): string {
+export function waiting(minutes: number): string {
   if (minutes % 1440 === 0) return count(minutes / 1440, 'día', 'días');
   return minutes % 60 === 0 ? count(minutes / 60, 'hora', 'horas') : count(minutes, 'minuto', 'minutos');
 }
@@ -330,3 +330,26 @@ export function estimateReward(
     percent: sales_per_reward ? Math.round((reward_cost / sales_per_reward) * 1000) / 10 : null,
   };
 }
+
+/**
+ * Todo lo que una persona aprueba de su tarjeta, para saber si cambió antes de guardar.
+ * Es un texto porque la base reordena las llaves de un objeto.
+ */
+export const loyaltyProgramState = (program: {
+  id: number;
+  status: string;
+  version: number;
+  ends_at: Date | null;
+  design: LoyaltyDesign & { name: string; card_title: string | null; icon: string };
+  rules: LoyaltyProgramRules;
+}): string => {
+  const { name, card_title, bg_color, fg_color, accent_color, icon } = program.design;
+  return JSON.stringify([
+    program.id,
+    program.status,
+    program.version,
+    program.ends_at,
+    [name, card_title, bg_color, fg_color, accent_color, icon],
+    cleanRules(program.rules),
+  ]);
+};

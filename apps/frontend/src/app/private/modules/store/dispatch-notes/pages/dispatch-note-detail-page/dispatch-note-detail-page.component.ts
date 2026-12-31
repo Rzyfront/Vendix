@@ -3,6 +3,7 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
+import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
 import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
@@ -140,6 +141,7 @@ import { finishInBackground } from '../../../../../../core/utils/finish-in-backg
           [initialName]="dn.courier_name ?? ''"
           title="Editar domiciliario"
           confirmLabel="Guardar"
+          [savesName]="false"
           [hint]="courierHint()"
           (confirmed)="handleCourierUpdate($event)"
         ></app-courier-name-modal>
@@ -170,8 +172,10 @@ export class DispatchNoteDetailPageComponent {
   private toastService = inject(ToastService);
   private dialogService = inject(DialogService);
   private notePrint = inject(DispatchNotePrintService);
+  private readonly ticketPrint = inject(DispatchTicketPrintService);
   private destroyRef = inject(DestroyRef);
   private injector = inject(Injector);
+  private destroyed = false;
 
   dispatch_note = signal<DispatchNote | null>(null);
   is_loading = signal(false);
@@ -206,6 +210,7 @@ export class DispatchNoteDetailPageComponent {
   creatingReplacement = signal(false);
 
   constructor() {
+    this.destroyRef.onDestroy(() => (this.destroyed = true));
     // Follow the route param, not just the snapshot: opening another remisión
     // of the chain (or «Atrás» in the browser) reuses this component.
     this.route.paramMap
@@ -317,12 +322,13 @@ export class DispatchNoteDetailPageComponent {
     id: number,
     body?: { item_serials: ConfirmDispatchNoteItemSerialsDto[] },
   ): void {
+    // Sin `takeUntilDestroyed`: salir de la pantalla no debe dejarla sin tiquete.
     this.dispatchNotesService.confirm(id, body)
-      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (confirmed) => {
           this.toastService.success('Remisión confirmada');
-          this.loadDispatchNote(id);
+          void this.ticketPrint.printOnConfirm(confirmed);
+          if (!this.destroyed) this.loadDispatchNote(id);
         },
         error: (err: Error) =>
           this.toastService.error(extractApiError(err).message || 'Error al confirmar la remisión'),

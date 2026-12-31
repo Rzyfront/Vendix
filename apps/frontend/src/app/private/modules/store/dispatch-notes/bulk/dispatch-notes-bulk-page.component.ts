@@ -22,6 +22,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Observable, firstValueFrom } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { DispatchTicketPrintService } from '../../dispatch-ticket/services/dispatch-ticket-print.service';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
 import {
   AlertBannerComponent,
@@ -173,6 +174,7 @@ export class DispatchNotesBulkPageComponent {
   private readonly notesService = inject(DispatchNotesService);
   private readonly listUrl = inject(ListUrlStateService);
   private readonly printService = inject(DispatchNotePrintService);
+  private readonly ticketPrint = inject(DispatchTicketPrintService);
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly authFacade = inject(AuthFacade);
   private readonly toast = inject(ToastService);
@@ -574,7 +576,7 @@ export class DispatchNotesBulkPageComponent {
     for (const note of eligible) {
       let row: BulkRowResult;
       try {
-        await firstValueFrom(
+        const updated = await firstValueFrom(
           this.call(
             action.id,
             note.id,
@@ -582,6 +584,8 @@ export class DispatchNotesBulkPageComponent {
             isShippingDispatchNote(note) ? courier : '',
           ),
         );
+        // Sin esperar: la impresora no detiene la tanda.
+        if (action.id === 'confirm') void this.ticketPrint.printOnConfirm(updated);
         row = {
           id: note.id,
           number: note.dispatch_number,

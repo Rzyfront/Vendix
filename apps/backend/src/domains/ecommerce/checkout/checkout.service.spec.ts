@@ -2926,6 +2926,63 @@ describe('CheckoutService - promotions and coupons', () => {
   });
 
   /**
+   * QUI-1543 — tienda sin forma de pago para la entrega elegida: el pedido se
+   * crea con su entrega real y el pago se acuerda por WhatsApp.
+   */
+  describe('pending_payment_agreement — pedido con el pago por acordar', () => {
+    const settings = (checkout: object = { whatsapp_checkout: true, whatsapp_number: '+573001234567' }) =>
+      storePrisma.store_settings.findUnique.mockResolvedValue({ settings: { ecommerce: { checkout } } });
+    const dto = (over: object = {}) =>
+      ({
+        channel: 'whatsapp',
+        pending_payment_agreement: true,
+        shipping_method_id: 1,
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        ...over,
+      }) as any;
+
+    beforeEach(() => {
+      settings();
+      prisma.store_payment_methods.findMany.mockResolvedValue([]);
+      storePrisma.shipping_methods.findFirst.mockResolvedValue({
+        id: 1, type: 'pickup', store_id: STORE_ID, is_active: true,
+      });
+      prisma.orders.create.mockImplementation(({ data }: any) =>
+        Promise.resolve({ ...data, id: 1, store_id: STORE_ID, order_items: [] }),
+      );
+    });
+
+    it('conserva la entrega, queda todo por cobrar y no crea pago ni factura', async () => {
+      const invoice = jest.spyOn(service as any, 'createInvoiceIfConfigured');
+      await service.checkout(dto());
+      const { data } = prisma.orders.create.mock.calls[0][0];
+      expect(data).toMatchObject({
+        channel: 'whatsapp', delivery_type: 'pickup', shipping_method_id: 1,
+        state: 'pending_payment', total_paid: 0,
+      });
+      expect(data.remaining_balance).toBe(data.grand_total);
+      expect(data.internal_notes).toContain('acordar el pago');
+      expect(prisma.payments.create).not.toHaveBeenCalled();
+      expect(invoice).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['la tienda sí tiene una forma de pago', () =>
+        prisma.store_payment_methods.findMany.mockResolvedValue([
+          { id: 9, system_payment_method: { type: 'cash', display_name: 'Efectivo' } },
+        ]), {}],
+      ['la tienda no recibe por WhatsApp', () => settings({ whatsapp_checkout: false, whatsapp_number: '+57300' }), {}],
+      ['la tienda no tiene número', () => settings({ whatsapp_checkout: true, whatsapp_number: '' }), {}],
+      ['no viene por WhatsApp', () => undefined, { channel: 'ecommerce' }],
+      ['trae forma de pago', () => undefined, { payment_method_id: 9 }],
+    ])('lo rechaza si %s', async (_why, arrange, over) => {
+      arrange();
+      await expect(service.checkout(dto(over))).rejects.toMatchObject({ errorCode: 'ECOM_CHECKOUT_002' });
+      expect(prisma.orders.create).not.toHaveBeenCalled();
+    });
+  });
+
+  /**
    * checkout-whatsapp-location-fallback (Paso 1) — `pending_shipping_assignment`.
    * Cuando el comprador no pudo ser ubicado (sin GPS/geocode), el storefront
    * ofrece confirmar por WhatsApp SIN método/tarifa de envío; la tienda lo
@@ -2986,6 +3043,10 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(capturedOrderData.shipping_method_id).toBeNull();
       expect(capturedOrderData.shipping_rate_id).toBeNull();
       expect(capturedOrderData.state).toBe('pending_payment');
+      // QUI-1543: nace por cobrar; con saldo 0 la ruta lo daba por pagado.
+      expect(capturedOrderData.total_paid).toBe(0);
+      expect(capturedOrderData.grand_total).toBeGreaterThan(0);
+      expect(capturedOrderData.remaining_balance).toBe(capturedOrderData.grand_total);
       // Aviso operativo staff-only en `internal_notes`; `notes` queda libre
       // para la observación del comprador (el KDS la lee de ahí).
       expect(capturedOrderData.internal_notes).toEqual(

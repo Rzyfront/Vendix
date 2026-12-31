@@ -566,4 +566,25 @@ describe('AiTopupInvoicingService (QUI-1502)', () => {
     expect(t.row.next_attempt_at.getTime()).toBeLessThan(FUTURE.getTime());
     expect(t.alerts.capture).toHaveBeenCalledTimes(1);
   });
+
+  it('QUI-1531: a reward is never invoiced nor listed as waiting for a decision', async () => {
+    const t = setup();
+    await t.service.list('undecided', 1, 10);
+    expect(t.prisma.store_ai_topups.findMany.mock.calls[0][0].where).toMatchObject({
+      payment_method: { not: 'reward' },
+    });
+
+    t.prisma.$queryRaw = jest.fn(async () => []);
+    t.prisma.$transaction = jest.fn(async (work: any) => work(t.prisma));
+    t.prisma.store_ai_topups.findUnique = jest.fn(async () => ({
+      state: 'paid',
+      payment_method: 'reward',
+      invoice: null,
+    }));
+    t.prisma.ai_topup_invoices.upsert = jest.fn();
+    await expect(t.service.decide(7, 'invoice', 3)).rejects.toMatchObject({
+      errorCode: 'AI_TOPUP_012',
+    });
+    expect(t.prisma.ai_topup_invoices.upsert).not.toHaveBeenCalled();
+  });
 });

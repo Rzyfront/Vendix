@@ -317,9 +317,15 @@ export interface ReplacementRequestUser {
  * super admin bypasses it there too).
  */
 export function userMayCreateOrders(user: ReplacementRequestUser | undefined): boolean {
+  return userHasPermission(user, 'store:orders:create');
+}
+
+/** Segundo permiso de una ruta: `@Permissions` con varios acepta cualquiera. */
+export function userHasPermission(
+  user: ReplacementRequestUser | undefined,
+  name: string,
+): boolean {
   if (!user) return false;
   if (user.roles?.includes('super_admin')) return true;
-  return (user.permissions ?? []).some(
-    (p) => p.name === 'store:orders:create' && p.status === 'active',
-  );
+  return (user.permissions ?? []).some((p) => p.name === name && p.status === 'active');
 }

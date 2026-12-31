@@ -105,6 +105,9 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/stock-adjust.tools.ts': 'operation',
   'ai-engine/tools/domains/kitchen.tools.ts': 'operation',
   'ai-engine/tools/domains/lodging.tools.ts': 'operation',
+  // Tarjeta de fidelidad: reglas, sellos y campaña en borrador; no factura ni declara.
+  'ai-engine/tools/domains/loyalty.tools.ts': 'operation',
+  'ai-engine/tools/domains/loyalty-campaign.tools.ts': 'operation',
   'ai-engine/tools/domains/marketing.tools.ts': 'operation',
   'ai-engine/tools/domains/memberships.tools.ts': 'operation',
   'ai-engine/tools/domains/menus.tools.ts': 'operation',

@@ -27,6 +27,7 @@ const STATUS: Record<LoyaltyIssuer['status'], { label: string; badge: BadgeVaria
   selector: 'app-loyalty-issuers',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'block' },
   imports: [BadgeComponent, ButtonComponent, LoyaltyIssuerFormComponent],
   template: `
     <section class="rounded-2xl border border-border bg-surface" aria-labelledby="loyalty-issuers">

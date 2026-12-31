@@ -42,6 +42,8 @@ describe('CheckoutComponent — venta cruzada antes de pagar (QUI-1138)', () => 
         items: options.cartProductIds.map((product_id) => ({ product_id })),
       }),
       is_submitting: signal(false),
+      keyboard: () => undefined,
+      host: { nativeElement: document.createElement('div') },
       crossSellOpen: signal(false),
       crossSellTitle: signal(''),
       crossSellProducts: signal([]),

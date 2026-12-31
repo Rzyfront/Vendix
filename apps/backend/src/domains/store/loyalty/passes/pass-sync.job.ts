@@ -20,7 +20,7 @@ export const PASS_SYNC_LEASE_MINUTES = 5;
 /** Espera después de cada falla (minutos). La última se repite: un pase nunca se abandona. */
 export const PASS_SYNC_BACKOFF_MINUTES = [1, 5, 30, 120, 360];
 /** En esta falla seguida se avisa a Vendix, una vez por emisor. */
-const ATTEMPTS_TO_REPORT = PASS_SYNC_BACKOFF_MINUTES.length;
+export const ATTEMPTS_TO_REPORT = PASS_SYNC_BACKOFF_MINUTES.length;
 const CYCLE_BUDGET_MS = 50_000;
 
 const stuckKey = (issuer_id: number) => `loyalty-pass-sync:${issuer_id}`;

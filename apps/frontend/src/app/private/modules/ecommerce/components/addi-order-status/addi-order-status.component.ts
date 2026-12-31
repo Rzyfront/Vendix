@@ -102,6 +102,8 @@ export class AddiOrderStatusComponent implements OnInit {
 
   /** Addi answered while the customer was here: the order has to be read again. */
   readonly resolved = output<void>();
+  /** The payment is approved, whether it was just answered or already was on opening. */
+  readonly approved = output<void>();
 
   readonly status = signal<AddiOrderStatus | null>(null);
   readonly busy = signal(false);
@@ -165,7 +167,10 @@ export class AddiOrderStatusComponent implements OnInit {
       return;
     }
     this.stop();
-    if (status?.status === 'approved') this.cart.clearCartPaidWithAddi(this.cartKey());
+    if (status?.status === 'approved') {
+      this.cart.clearCartPaidWithAddi(this.cartKey());
+      this.approved.emit();
+    }
     if (status && this.sawWaiting()) this.resolved.emit();
   }
 

@@ -173,6 +173,16 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 | Cajero, mesero | ✓ | ✓ | ✓ | | |
 | Los demás | | | | | |
 
+**Vex** (`ai-engine/tools/domains/loyalty*.ts`)
+- Consulta: cómo está la tarjeta, resultados, la tarjeta de un cliente, por qué una venta no dio sello y los premios por vencer. Propone: crear o cambiar la tarjeta, activarla, pausarla, ajustar sellos y preparar una campaña.
+- Cada propuesta muestra qué cambia y el costo. Al aprobar se vuelve a mirar: si la tarjeta cambió, no se aplica nada. El ajuste lleva una llave que nace con la vista previa, así no se anota dos veces.
+- Pide los mismos permisos que la pantalla. Los resultados piden `store:loyalty:adjust`.
+- No ve emisores ni enlaces y no usa un premio en una venta. El puente genérico (`NOT_FOR_AGENTS`) tampoco llega a las rutas de fidelidad. `conceal` tapa enlaces y celulares de los textos libres.
+- Las herramientas solo aparecen en las tiendas donde Vendix ofrece la función (`registerAvailability`). Si no se puede saber, no aparecen.
+- La campaña queda en borrador: la persona la envía en Clientes › Campañas.
+- Se hace en pantalla: terminar la tarjeta en una fecha y, con varias sedes, cambiar el premio o los productos.
+- Para una IA externa solo hay consultas.
+
 ## Tasks
 - [x] T1 Tablas, interruptores y permisos (`fidelidad-base`)
 - [x] T2 Configurar el programa (`fidelidad-config`)
@@ -184,12 +194,40 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - [x] T5a Usar el premio en caja, mesa y órdenes (`fidelidad-premio`)
 - [x] T5b Saldo a favor con su asiento (`fidelidad-saldo`)
 - [x] T5b-1 Botón «Usar premio» en la caja y la mesa (`fidelidad-caja`)
-- [ ] T5c Pedidos en línea y por WhatsApp (`fidelidad-premio-linea`) y botón «Usar premio» (`fidelidad-caja`)
+- [x] T5c Pedidos en línea y por WhatsApp (`fidelidad-premio-linea`) y botón «Usar premio» (`fidelidad-caja`)
 - [x] T6a Emisores, cola de pases y vigilancia de vencimiento (`fidelidad-emisores`)
 - [x] T6b Google Wallet (`fidelidad-google`)
 - [x] T6c Avisos (`fidelidad-avisos`)
 - [x] T6d Campañas (`fidelidad-campanas`)
 - [x] T6e Resultados (`fidelidad-resultados`)
+- [x] T7 Vex consulta y propone (`fidelidad-vex`)
+- [ ] T8 Prueba completa y lista para encender (`fidelidad-cierre`). Queda abierta hasta cumplir las condiciones de abajo.
+
+## Para encender
+
+Publicada, sigue apagada. Orden: tienda de prueba de Vendix → una tienda voluntaria una semana, con revisión diaria → Google → todas. Cómo encender, revisar, apagar y manejar emisores: `skills/vendix-loyalty/references/encendido.md`.
+
+| Condición | Quién confirma | Para |
+|---|---|---|
+| QUI-1488 en producción | Vendix | Primera tienda real |
+| IVA e INC del premio, en producto gratis y en descuento | Contador | Primera tienda real |
+| Cuenta 523560 para el saldo a favor | Contador | Primera tienda real |
+| Texto de datos, y que diga que la tarjeta envía avisos | Abogado | Primera tienda real |
+| `LOYALTY_ENCRYPTION_KEY` igual en la API y el worker | Vendix | Tienda de prueba |
+| Recorrido en la tienda de prueba, con un iPhone y un Android | Vendix | Primera tienda real |
+| Semana voluntaria sin diferencias entre ventas y sellos, ni entre premios, inventario y contabilidad | Vendix y el comercio | Abrir a más tiendas |
+| Google aprueba la publicación; prueba con cuenta y Android reales; releer su documentación | Vendix | Google Wallet |
+| Publicar la ayuda, que está en borrador | Vendix | Todas |
+| Sí a cada paso | Rafael | Todos |
+
+**Casos límite del plan (§14).** Tienen prueba automática todos, menos:
+- Producto que es paquete o caja como premio, y sedes con NIT distinto: siguen la regla general, sin prueba propia.
+- Entrega parcial en ruta: probada la regla, no la ruta completa.
+- Teléfono sin datos, quitar el pase y falla de Google con cuenta real: se prueban con equipo real.
+
+**Pendientes conocidos**
+- Dos editores de módulos no muestran Fidelidad: usuarios de la organización (`user-config-modal.component.ts`) y tiendas en superadmin (`tenant-modules.component.ts`). El de la tienda ya la muestra.
+- Si una tienda cambia de emisor, la copia guardada en Google con el anterior deja de actualizarse.
 
 ## Log
 - 2026-12-29 · T1. Módulo `store/loyalty`, pantalla de superadministrador en Sistema › Tarjeta de fidelidad y 12 migraciones. Las columnas nuevas de cupones y campañas no salen en las respuestas de hoy: quien las necesite debe pedirlas.
@@ -288,3 +326,8 @@ Nadie comprueba el celular al activar, así que cada enlace dice cuánto se sabe
 - 2026-12-30 · T6e. El costo de un premio que era un paquete se guardaba como el de una sola unidad (`rewardCost`). Ahora es el del paquete entero.
 - 2026-12-30 · Límite conocido: las compras por separado (plan separe) dan sello, pero no suman en lo vendido porque no son una orden.
 - 2026-12-30 · T6e, corrección 1. El premio cobrado en una mesa, o agregado a una orden, quedaba «sin costo registrado» aunque su producto lo tuviera: esas líneas nacen con `cost_price` vacío. `rewardCost` toma entonces el de la variante o el producto al entregarlo (`resolveCostPrice`). Los ya entregados no se recalculan. Un premio en línea sin `used_by` sale «En línea» por el canal de la orden, y una venta a crédito cuenta para quien recibió el último abono en Cartera.
+- 2026-12-30 · T7. Sin migraciones ni permisos nuevos. Vex no terminaba de quedar oculto con el interruptor apagado: el puente genérico alcanzaba las rutas de fidelidad, incluidos los emisores. Ahora no las lista. El plan no decía cómo ocultar herramientas por tienda: se agregó `registerAvailability` al registro, que sirve para cualquier área.
+- 2026-12-31 · T8. Migración `20270706150000_help_article_loyalty_card` (solo inserta): la ayuda nace en borrador, porque el centro de ayuda y Vexi leen todo lo publicado aunque la función esté apagada.
+- 2026-12-31 · T8. Corregido: Vex nombraba herramientas ocultas y podía aplicar un ajuste sobre una tarjeta que ya había cambiado; el editor de módulos de la tienda no mostraba Fidelidad. Súper administrador muestra el estado de la función y avisa si las ventas llevan dos vueltas del barrido sin sellos.
+- 2026-12-31 · T8. El recorrido en pantalla corre en GitHub («Fidelidad en pantalla») con datos inventados y una base que se borra al terminar.
+- 2026-12-31 · T8, corrección 1. La tienda ya escoge en Configurar el medio, la plantilla, el máximo por semana y los días sin volver. La ayuda en borrador no se puede leer desde la API del centro de ayuda. El recorrido confirma «Encender», pasa la bienvenida de la mesa y prueba también que sí llega publicidad a quien la aceptó; corre cuando cambia cualquier parte de la tarjeta.

@@ -6,7 +6,6 @@ import {
   signal,
   computed,
   ChangeDetectionStrategy,
-  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { CommonModule } from '@angular/common';
@@ -25,8 +24,6 @@ import {
 } from '../../services/catalog.service';
 
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
-import { WhatsappLogoComponent } from '../../components/whatsapp-logo/whatsapp-logo.component';
-import { WhatsappDirectCheckoutComponent } from '../../components/whatsapp-direct-checkout/whatsapp-direct-checkout.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { ProductCarouselComponent } from '../../components/product-carousel/product-carousel.component';
 import { ProductQuickViewModalComponent } from '../../components/product-quick-view-modal/product-quick-view-modal.component';
@@ -55,8 +52,6 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
     CommonModule,
     RouterModule,
     IconComponent,
-    WhatsappLogoComponent,
-    WhatsappDirectCheckoutComponent,
     ButtonComponent,
     ProductCarouselComponent,
     ProductQuickViewModalComponent,
@@ -116,13 +111,6 @@ export class CartComponent implements OnInit {
   recommendedProducts = signal<EcommerceProduct[]>([]);
   readonly quickViewOpen = signal(false);
   readonly selectedProductSlug = signal<string | null>(null);
-
-  /** Misma regla que la barra del carrito: activo Y con número configurado. */
-  whatsappEnabled(): boolean {
-    const checkout =
-      this.tenantFacade.getCurrentDomainConfig()?.customConfig?.ecommerce?.checkout;
-    return !!checkout?.whatsapp_checkout && !!checkout.whatsapp_number?.trim();
-  }
 
   /** QUI-1227 · 13A: impuestos en el resumen (ajuste de tienda, oculto por defecto). */
   showTaxes(): boolean {
@@ -343,27 +331,6 @@ export class CartComponent implements OnInit {
   continueShopping(): void {
     this.router.navigate(['/catalog']);
   }
-
-  private readonly whatsappDirect = viewChild(WhatsappDirectCheckoutComponent);
-
-  /**
-   * «Finalizar por WhatsApp»: pedido DIRECTO, como antes (registro
-   * obligatorio → login; invitado → datos cortos; crea la orden, copia el
-   * pedido y abre el chat de la tienda). Ver `WhatsappDirectCheckoutComponent`.
-   */
-  finalizeViaWhatsApp(): void {
-    this.whatsappDirect()?.start();
-  }
-
-  /**
-   * Pedido por WhatsApp en curso (deshabilita el botón). r8 n2: también si
-   * la orden la envió otra instancia (el «en vuelo» vive en el servicio).
-   */
-  readonly whatsappBusy = computed(
-    () =>
-      this.store_ui_service.whatsappOrderInFlight() ||
-      (this.whatsappDirect()?.busy() ?? false),
-  );
 
   onQuickView(product: EcommerceProduct): void {
     this.selectedProductSlug.set(product.slug);

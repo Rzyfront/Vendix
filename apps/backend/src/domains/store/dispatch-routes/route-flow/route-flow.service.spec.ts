@@ -143,7 +143,10 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
       cashSettlementMock as any,
       pdfExportMock as any,
       orderFlowServiceMock as any,
-      {} as any, // DispatchNoteFlowService (only partial deliveries)
+      {
+        deliverDraftDishesInTx: jest.fn().mockResolvedValue([]),
+        announceKitchen: jest.fn().mockResolvedValue(undefined),
+      } as any, // DispatchNoteFlowService
       {} as any, // DispatchNumberGenerator (only partial deliveries)
     );
 

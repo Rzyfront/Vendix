@@ -47,6 +47,7 @@ import { type PlanModuleFamily } from '../../shared/constants/plan-modules';
 import { canUserAccessDashboard } from '../utils/dashboard-access.util';
 import {
   LANDING_MODULES,
+  LANDING_SUBMODULES,
   hideMenuItems,
   orderMenuItems,
   panelOfMenu,
@@ -342,14 +343,18 @@ export class MenuFilterService {
     equal: (a, b) => JSON.stringify(a) === JSON.stringify(b),
   });
   /** T99: same saved orders, but without one the first screen does not follow the menu. */
-  private readonly landingOrder = computed(() => this.resolveOrder(LANDING_MODULES));
+  private readonly landingOrder = computed(() => this.resolveOrder(LANDING_MODULES, LANDING_SUBMODULES));
   private readonly panelOrder$ = toObservable(this.panelOrder);
 
-  private resolveOrder(modules?: readonly string[]) {
+  private resolveOrder(
+    modules?: readonly string[],
+    inside?: Readonly<Record<string, readonly string[]>>,
+  ) {
     return resolvePanelOrder(
       savedPanelOrder(this.authFacade.userSettings?.()?.config),
       savedPanelOrder(this.authFacade.storeSettings?.()),
       modules,
+      inside,
     );
   }
 

@@ -72,6 +72,26 @@ describe('PrintPaperPanelComponent — impresión automática POS (R5/R6.2)', ()
     expect(component.autoPrintChecked()).toBe(true);
   });
 
+  it('despacho: muestra lo que decide Industria → Despachos en envíos y lo enlaza, sin otra casilla', () => {
+    const line = () =>
+      fixture.debugElement.query(By.css('[data-testid="shipping-ticket-print"]'))
+        .nativeElement as HTMLElement;
+    settings.set({ dispatch: { ticket_print: 'on_dispatch' } });
+    render('dispatch_ticket', definition(true));
+    expect(line().textContent).toContain('Envíos a domicilio: Al despachar');
+    expect(line().querySelector('a')!.getAttribute('href')).toBe(
+      '/admin/configuracion/industria/despachos?ajuste=tiquete-despacho',
+    );
+
+    // Sin elección, la casilla del formato todavía decide la venta.
+    settings.set({ restaurant: { kitchen_mode: 'physical' } });
+    fixture.detectChanges();
+    expect(line().textContent).toContain('Ambos');
+    fixture.componentRef.setInput('definition', definition(false));
+    fixture.detectChanges();
+    expect(line().textContent).toContain('Al despachar');
+  });
+
   it('R6.2: FE POS con emisión automática apagada ⇒ checkbox deshabilitado, apagado y con enlace a Facturación', async () => {
     settings.set({ invoicing: { pos: { auto_emit: false } } });
     render('pos_electronic_invoice', definition(true));

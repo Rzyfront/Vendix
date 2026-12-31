@@ -63,6 +63,8 @@ describe('CheckoutComponent — invitado sin ventana (QUI-1227)', () => {
       plan_items_needing_booking: () => [],
       selected_payment_method_id: () => 1,
       is_submitting: signal(false),
+      wompiWidgetLoading: signal(false),
+      showOrderSuccessOverlay: signal(false),
       missingScheduleForOptions: () => null,
       requiresPaymentReceipt: () => false,
     });

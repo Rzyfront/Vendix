@@ -7,6 +7,7 @@ import { VexiSpeechSegmenter, hasWordCharacter } from './vexi-speech.segmenter';
 import {
   VexiSpeechTurn,
   type LostSegment,
+  type SynthesisSignals,
   type SynthesisLoss,
   type VexiAudioFrame,
   type VoiceMeter,
@@ -63,6 +64,8 @@ export interface SpeechTurnOptions {
   agentKey?: string | null;
   /** Called once per generated segment, for the per-agent voice quota. */
   meter?: VoiceMeter;
+  /** Live answers: meter and charge each segment when it starts to sound. */
+  chargeWhenHeard?: boolean;
 }
 
 export { stripMarkdownForSpeech };
@@ -95,6 +98,13 @@ export function isTransientSpeechError(
   return TRANSIENT_SPEECH_MESSAGE.test(message);
 }
 
+/** Too many requests at once: retried, and the turn asks for fewer. */
+function isRateLimitError(message: string, statusCode?: number): boolean {
+  return statusCode === undefined
+    ? /rate.?limit|too many requests|\b429\b/i.test(message)
+    : statusCode === 429;
+}
+
 /** Result of synthesizing a whole message on demand («Escuchar»). */
 export interface SynthesizedText {
   frames: VexiAudioFrame[];
@@ -104,7 +114,7 @@ export interface SynthesizedText {
 }
 
 /** Who pays a provider call (QUI-1477). */
-interface SpeechCharge {
+interface SpeechCharge extends SynthesisSignals {
   /** Fillers are shared by every store: none pays for them. */
   platformAudio?: boolean;
   /** Asked when the audio arrives: `false` = nobody hears it, not charged. */
@@ -120,6 +130,7 @@ type ProviderResult =
 interface FailedAttempt {
   reason: string;
   transient: boolean;
+  rateLimited?: boolean;
   retryAfterMs?: number;
 }
 
@@ -227,6 +238,7 @@ export class VexiSpeechService {
       currency,
       options.meter,
       concurrency,
+      options.chargeWhenHeard === true,
     );
   }
 
@@ -235,7 +247,7 @@ export class VexiSpeechService {
    * `vexi_voice_tts.metadata.speech.max_concurrency` (integer 1–8). That app is
    * the one every spoken turn runs through — also when a catalog voice (Gemini
    * via OpenRouter, MiniMax…) does the synthesis — so the knob is the same for
-   * every provider. A missing, invalid or unreadable value means 1.
+   * every provider. A missing, invalid or unreadable value means the default.
    */
   async resolveSynthesisConcurrency(): Promise<number> {
     let limit = DEFAULT_SYNTHESIS_CONCURRENCY;
@@ -442,6 +454,7 @@ export class VexiSpeechService {
     currency?: string,
     /** Asked when the audio arrives: `false` = nobody hears it, not charged. */
     wanted?: () => boolean,
+    signals?: SynthesisSignals,
   ): Promise<SynthesizedAudio | SynthesisLoss | null> {
     // Order matters: the markdown strip has to run first because it is what
     // removes the list marker "1. ", and the number pass would otherwise see the
@@ -460,10 +473,20 @@ export class VexiSpeechService {
     const hit = this.cache.get(key);
     if (hit) return { ...hit, generated: false, seconds: 0 };
 
-    const result = await this.callProvider(spoken, params, { wanted });
+    const result = await this.callProvider(spoken, params, {
+      wanted,
+      ...signals,
+    });
     if (!result.ok) return { lost: true, reason: result.reason };
     const audio = result.audio;
-    this.cache.set(key, audio);
+    // What is cached is served for free, so it must be paid for: audio made
+    // ahead of the voice is only kept once it sounds. If it never does,
+    // «Escuchar» generates it again and charges it like any other audio.
+    if (!signals?.heard) this.cache.set(key, audio);
+    else
+      void signals.heard.then((heard) => {
+        if (heard) this.cache.set(key, audio);
+      });
     // Measured here, at synthesis (§3.7): the only place that knows a provider
     // call produced audio. Cache hits above are free and never counted.
     return {
@@ -485,7 +508,8 @@ export class VexiSpeechService {
    * Because `VexiSpeechCache` keys on `(spokenText, params)` — never on turn
    * index — clicking «Escuchar» on a message already spoken in voice mode (or
    * previously listened to) hits the cache for every segment with zero provider
-   * calls.
+   * calls. What was silenced before it sounded was never charged nor cached: it
+   * is generated and charged here.
    *
    * `options` carries the agent voice and the quota meter, exactly as a
    * streaming turn does; without them the turn uses the shared voice and is
@@ -646,7 +670,11 @@ export class VexiSpeechService {
       const outcome = await this.attemptProvider(text, params, charge);
       if ('audio' in outcome) return { ok: true, audio: outcome.audio };
       const failure = outcome;
+      const turn = failure.rateLimited ? charge.onRateLimited?.() : undefined;
 
+      // Interrupted meanwhile: nobody is waiting for this segment.
+      if (charge.wanted?.() === false)
+        return { ok: false, reason: failure.reason };
       const backoff = SYNTHESIS_RETRY_DELAYS_MS[attempt];
       if (!failure.transient || backoff === undefined) {
         this.logger.warn(
@@ -662,13 +690,16 @@ export class VexiSpeechService {
         `Speech synthesis transient failure (attempt ${attempt + 1}), retrying in ${delay} ms: ${failure.reason}`,
       );
       await this.wait(delay);
+      await turn;
+      if (charge.wanted?.() === false)
+        return { ok: false, reason: failure.reason };
     }
   }
 
   private async attemptProvider(
     text: string,
     params: SpeechCacheParams,
-    { platformAudio, wanted }: SpeechCharge,
+    { platformAudio, wanted, heard }: SpeechCharge,
   ): Promise<FailedAttempt | { audio: CachedAudio }> {
     try {
       const response = await this.aiEngine.runSpeech(
@@ -696,6 +727,7 @@ export class VexiSpeechService {
                 ...(params.configId ? { configId: params.configId } : {}),
                 ...(platformAudio ? { platformAudio } : {}),
                 ...(wanted ? { deliver: wanted } : {}),
+                ...(heard ? { heard } : {}),
               },
             ]
           : []),
@@ -717,6 +749,7 @@ export class VexiSpeechService {
           ? `${response.statusCode}: ${reason}`
           : reason,
         transient: isTransientSpeechError(reason, response.statusCode),
+        rateLimited: isRateLimitError(reason, response.statusCode),
         retryAfterMs: response.retryAfterMs,
       };
     } catch (error) {
@@ -730,6 +763,7 @@ export class VexiSpeechService {
       return {
         reason: status ? `${status}: ${reason}` : reason,
         transient: !noBalance && isTransientSpeechError(reason, status),
+        rateLimited: !noBalance && isRateLimitError(reason, status),
       };
     }
   }

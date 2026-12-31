@@ -68,6 +68,8 @@ export interface LoyaltyAdjustment {
   actor_user_id: number;
   /** Repetir la misma no vuelve a escribir. */
   idempotency_key: string;
+  /** Cómo estaba la tarjeta cuando se aprobó. Si ya cambió, no se escribe. */
+  expected?: { cycle_no: number; stamps: number };
 }
 
 /** `already`: ya lo tenía. Los tres últimos: no se le puede dar. */
@@ -333,7 +335,7 @@ export class LoyaltyLedgerService {
    */
   async adjust(
     account_id: number,
-    { stamps, reason, store_id, actor_user_id, idempotency_key: key }: LoyaltyAdjustment,
+    { stamps, reason, store_id, actor_user_id, idempotency_key: key, expected }: LoyaltyAdjustment,
     now = new Date(),
   ): Promise<{ balance: number; written: boolean }> {
     const why = reason.trim();
@@ -348,6 +350,9 @@ export class LoyaltyLedgerService {
       const { tx, card } = locked;
       if ((await tx.loyalty_ledger.count({ where: { idempotency_key } })) > 0) {
         return { balance: locked.balance, written: false };
+      }
+      if (expected && (card.cycle_no !== expected.cycle_no || locked.balance !== expected.stamps)) {
+        throw refused('La tarjeta cambió después de la vista previa, así que no se aplicó nada.');
       }
       if (card.status !== 'active') throw refused('Esta tarjeta ya no está activa.');
       const { status, ends_at } = card.program;

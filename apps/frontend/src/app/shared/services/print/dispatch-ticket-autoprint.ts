@@ -106,3 +106,69 @@ export function shouldAutoPrintDispatchTicket(
 
   return true;
 }
+
+// ─── Despacho rápido: cuándo sale solo el tiquete de una orden con envío ─────
+
+export type DispatchTicketPrintChoice = 'never' | 'on_sale' | 'on_dispatch' | 'both';
+
+/** Las opciones, como se leen en Industria → Despachos y en Formatos de impresión. */
+export const DISPATCH_TICKET_PRINT_OPTIONS: readonly {
+  value: DispatchTicketPrintChoice;
+  label: string;
+}[] = [
+  { value: 'never', label: 'Nunca' },
+  { value: 'on_sale', label: 'Al vender' },
+  { value: 'on_dispatch', label: 'Al despachar' },
+  { value: 'both', label: 'Ambos' },
+];
+
+/** Lo que decide `settings.dispatch.ticket_print` y, sin elección, el modo de cocina. */
+export interface DispatchTicketSettings {
+  /** Ausente o `null`: la tienda no ha elegido. */
+  choice: DispatchTicketPrintChoice | null;
+  physicalKitchen: boolean;
+}
+
+export function dispatchTicketSettings(
+  settings:
+    | {
+        dispatch?: { ticket_print?: DispatchTicketPrintChoice | null } | null;
+        restaurant?: { kitchen_mode?: unknown } | null;
+      }
+    | null
+    | undefined,
+): DispatchTicketSettings {
+  return {
+    choice: settings?.dispatch?.ticket_print ?? null,
+    physicalKitchen: settings?.restaurant?.kitchen_mode === 'physical',
+  };
+}
+
+/** Orden que sale a domicilio: la única que obedece `ticket_print`. */
+export function isShippingOrder(
+  order: { delivery_type?: string | null; isShippingSale?: boolean } | null | undefined,
+): boolean {
+  if (order?.delivery_type) return order.delivery_type === 'home_delivery';
+  return order?.isShippingSale === true;
+}
+
+/** Al vender. `null`: sin elección, manda el formato (`paper.auto_print`), como siempre. */
+export function printsTicketOnSale({ choice }: DispatchTicketSettings): boolean | null {
+  return choice === null ? null : choice === 'on_sale' || choice === 'both';
+}
+
+/** Al despachar. Sin elección, encendido solo en cocina física. */
+export function printsTicketOnDispatch({ choice, physicalKitchen }: DispatchTicketSettings): boolean {
+  return choice === null ? physicalKitchen : choice === 'on_dispatch' || choice === 'both';
+}
+
+/** Lo que la tienda tiene hoy, haya elegido o no: es lo que muestran los ajustes. */
+export function effectiveTicketPrint(
+  settings: DispatchTicketSettings,
+  paperAutoPrint: boolean,
+): DispatchTicketPrintChoice {
+  const sale = printsTicketOnSale(settings) ?? paperAutoPrint;
+  const dispatch = printsTicketOnDispatch(settings);
+  if (sale) return dispatch ? 'both' : 'on_sale';
+  return dispatch ? 'on_dispatch' : 'never';
+}

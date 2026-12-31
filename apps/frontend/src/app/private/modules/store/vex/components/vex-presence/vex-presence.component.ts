@@ -4,20 +4,13 @@ import { IconComponent } from '../../../../../../shared/components/icon/icon.com
 import { VexChatStore } from '../../state/vex-chat.store';
 import { VexPresenceStore } from '../../state/vex-presence.store';
 import {
+  VEX_PRESENCE_ICONS,
   VEX_WAVE_SHAPE,
-  VexPresenceState,
   formatVexElapsed,
+  vexPresenceLabel,
   vexWaveBarScale,
 } from '../../state/vex-presence.state';
 import { VEX_COPY } from '../../vex-copy';
-
-const STATIC_ICONS: Record<VexPresenceState, string> = {
-  listening_text: 'message-square',
-  listening_voice: 'mic',
-  thinking: 'brain',
-  speaking: 'volume-2',
-  silent: 'moon',
-};
 
 /**
  * The Vex mark, animated by the ONE presence state (`VexPresenceStore`):
@@ -37,6 +30,9 @@ const STATIC_ICONS: Record<VexPresenceState, string> = {
  * label; and «Detener» for the read-aloud appears here only when no message
  * of the thread offers it (the message being read has its own «Detener»).
  *
+ * `quiet` keeps only the label for screen readers, while the voice indicator of
+ * the composer draws the same state in big.
+ *
  * With `prefers-reduced-motion: reduce` the animations are replaced by a
  * static icon next to the same text.
  */
@@ -48,6 +44,7 @@ const STATIC_ICONS: Record<VexPresenceState, string> = {
   template: `
     <div
       class="vex-presence inline-flex items-center gap-2 min-w-0 max-w-full"
+      [class.sr-only]="quiet()"
       [class.vex-presence--chip]="variant() === 'chip'"
       [attr.data-state]="state()"
     >
@@ -300,6 +297,8 @@ export class VexPresenceComponent {
   readonly mark = input(true);
   /** Makes the label an `aria-live="polite"` region. Set it on ONE instance only. */
   readonly live = input(false);
+  /** Leaves only the text for screen readers: the state is drawn elsewhere. */
+  readonly quiet = input(false);
 
   protected readonly state = this.presence.state;
   /**
@@ -309,9 +308,11 @@ export class VexPresenceComponent {
    */
   protected readonly stop_reading_here = computed(
     () =>
-      this.presence.reading_aloud() && this.presence.speaking_message_id() === null,
+      !this.quiet() &&
+      this.presence.reading_aloud() &&
+      this.presence.speaking_message_id() === null,
   );
-  protected readonly static_icon = computed(() => STATIC_ICONS[this.state()]);
+  protected readonly static_icon = computed(() => VEX_PRESENCE_ICONS[this.state()]);
   protected readonly elapsed = computed(() =>
     formatVexElapsed(this.presence.recording_seconds()),
   );
@@ -323,20 +324,7 @@ export class VexPresenceComponent {
     return VEX_WAVE_SHAPE.map((weight) => vexWaveBarScale(level, weight));
   });
 
-  protected readonly label = computed(() => {
-    switch (this.state()) {
-      case 'listening_text':
-        return this.copy.listening_text;
-      case 'listening_voice':
-        return this.copy.listening_voice;
-      case 'thinking':
-        return this.copy.thinking;
-      case 'speaking':
-        return this.presence.reading_aloud()
-          ? this.copy.speaking_voice
-          : this.copy.speaking_writing;
-      default:
-        return this.copy.silent;
-    }
-  });
+  protected readonly label = computed(() =>
+    vexPresenceLabel(this.state(), this.presence.reading_aloud()),
+  );
 }
