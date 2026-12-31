@@ -86,7 +86,8 @@ export class DispatchFulfillmentListener {
    *
    * Replicates the backfill of migration 20260716120005 and EXTENDS it with a
    * legacy fallback (QUI-497):
-   *  - per order line that is not cancelled: ordered_qty = order_items.quantity.
+   *  - per order line with product that is not cancelled: ordered_qty =
+   *    order_items.quantity - refunded_qty, the same units `pendingOrderLines` sees.
    *  - PRIMARY link: SUM(dispatch_note_items.dispatched_quantity) WHERE
    *    dispatch_note_items.sales_order_item_id = order_items.id AND
    *    dispatch_notes.status <> 'voided'.
@@ -122,13 +123,15 @@ export class DispatchFulfillmentListener {
         oi.id AS order_item_id,
         oi.product_id,
         oi.product_variant_id,
-        oi.quantity::numeric AS ordered_qty
+        (oi.quantity - COALESCE(oi.refunded_qty, 0))::numeric AS ordered_qty
       FROM order_items oi
       JOIN orders o ON o.id = oi.order_id
       WHERE oi.order_id = $1
         AND o.store_id = $2
         -- Lo cancelado no se despacha: no cuenta como pendiente.
         AND oi.cancelled_at IS NULL
+        -- Un ítem libre no va en una remisión.
+        AND oi.product_id IS NOT NULL
       ORDER BY oi.id ASC
       `,
       order_id,
@@ -218,11 +221,13 @@ export class DispatchFulfillmentListener {
       }
     }
 
-    const totalLines = lines.length;
+    // Reembolsada completa sin haber salido: no hay nada que remitir de ella.
+    const owed = lines.filter((l) => l.ordered_qty > 0 || l.dispatched > 0);
+    const totalLines = owed.length;
     let fullLines = 0;
     let partialLines = 0;
-    for (const l of lines) {
-      if (l.ordered_qty > 0 && l.dispatched >= l.ordered_qty) fullLines++;
+    for (const l of owed) {
+      if (l.dispatched > 0 && l.dispatched >= l.ordered_qty) fullLines++;
       else if (l.dispatched > 0 && l.dispatched < l.ordered_qty) partialLines++;
     }
 

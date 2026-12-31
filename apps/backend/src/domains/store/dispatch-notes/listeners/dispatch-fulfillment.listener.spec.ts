@@ -67,4 +67,27 @@ describe('DispatchFulfillmentListener — reposición anexada a la orden origina
       dispatch_fulfillment: 'full',
     });
   });
+
+  it('ni lo reembolsado ni un ítem libre cuentan como pendientes de remitir', async () => {
+    const { listener, prisma, recompute } = build(false);
+    recompute.mockRestore();
+    // La 2 se reembolsó completa sin salir; la 3, después de salir.
+    prisma.$queryRawUnsafe
+      .mockResolvedValueOnce([
+        { order_item_id: 1, product_id: 5, product_variant_id: null, ordered_qty: 2 },
+        { order_item_id: 2, product_id: 6, product_variant_id: null, ordered_qty: 0 },
+        { order_item_id: 3, product_id: 7, product_variant_id: null, ordered_qty: 0 },
+      ])
+      .mockResolvedValueOnce([
+        { sales_order_item_id: 1, product_id: 5, product_variant_id: null, qty: 2 },
+        { sales_order_item_id: 3, product_id: 7, product_variant_id: null, qty: 1 },
+      ]);
+    await listener.recomputeOrderFulfillment(7777, 100);
+    const linesSql = prisma.$queryRawUnsafe.mock.calls[0][0] as string;
+    expect(linesSql).toContain('oi.quantity - COALESCE(oi.refunded_qty, 0)');
+    expect(linesSql).toContain('oi.product_id IS NOT NULL');
+    expect(prisma.orders.updateMany.mock.calls[0][0].data).toEqual({
+      dispatch_fulfillment: 'full',
+    });
+  });
 });

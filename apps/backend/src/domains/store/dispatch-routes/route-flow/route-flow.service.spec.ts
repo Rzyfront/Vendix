@@ -1009,6 +1009,24 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
       expect(res.status).toBe('dispatched');
     });
 
+    it('una parada liberada no confirma su remisión: ya no va en la ruta', async () => {
+      const stop = dispatchableStop();
+      const released = {
+        ...stop,
+        id: 701,
+        status: 'released',
+        dispatch_note: { ...stop.dispatch_note, id: 901, status: 'draft' },
+      };
+      const route = draftRoute({ stops: [stop, released] });
+      prismaMock.dispatch_routes.findFirst.mockResolvedValue(route);
+      prismaMock.dispatch_routes.update.mockResolvedValue({ ...route, status: 'dispatched' });
+      const confirm = jest
+        .spyOn(service as any, 'confirmDraftNotesInTx')
+        .mockResolvedValue([]);
+      await service.dispatch(ROUTE_ID);
+      expect((confirm.mock.calls[0][1] as any[]).map((note) => note.id)).toEqual([900]);
+    });
+
     it('conductor externo: cualquier usuario con permiso despacha', async () => {
       const route = draftRoute({
         is_primary_driver_external: true,
