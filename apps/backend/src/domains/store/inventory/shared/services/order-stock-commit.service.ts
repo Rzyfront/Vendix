@@ -35,7 +35,7 @@ import {
 import { StockValidatorService } from './stock-validator.service';
 import { DELIVERED_STOCK_COST_EVENTS, deliveredStockCostOf } from '../helpers/delivered-stock-cost.helper';
 import { loadComboLeaves, type ComboLeaf } from '../helpers/combo-availability.helper';
-import { partiallyDispatchedLines } from '../helpers/partially-dispatched-lines.helper';
+import { partiallyDispatchedLines, type PartlyOut } from '../helpers/partially-dispatched-lines.helper';
 import {
   LEFT_TO_DISPATCH_LINE_SELECT,
   LEFT_TO_DISPATCH_NOTE_SELECT,
@@ -529,12 +529,11 @@ export class OrderStockCommitService {
 
     for (const item of order.order_items || []) {
       if (!item.product_id) continue;
-      const remainder = partly_out.has(item.id)
-        ? stockUnitsAfter(
-            item,
-            partly_out.get(item.id)!,
-            Number(item.quantity) - Number(item.refunded_qty ?? 0),
-          )
+      const partly = partly_out.get(item.id);
+      const kept = Number(item.quantity) - Number(item.refunded_qty ?? 0);
+      // Si las remisiones entregadas ya llevan todo, cada una descuenta lo suyo.
+      const remainder = partly
+        ? stockUnitsAfter(item, partly.sent >= kept ? kept : partly.out, kept)
         : null;
 
       // QUI-999: a `stock` line consumes its add-ons where the line is
@@ -1330,7 +1329,7 @@ export class OrderStockCommitService {
     // (sales_order-linked remisiones settle their own sales_order_items; there
     // are no order_items rows to mark.)
     let orderItemMatcher: ((line: any) => any | undefined) | null = null;
-    let partly_out = new Map<number, number>();
+    let partly_out = new Map<number, PartlyOut>();
     if (dispatchNote.order_id) {
       const order = await db.orders.findUnique({
         where: { id: dispatchNote.order_id },
@@ -1373,7 +1372,7 @@ export class OrderStockCommitService {
           : undefined;
       const matched = orderItemMatcher ? orderItemMatcher(item) : undefined;
       // Otra remisión ya sacó parte de esta línea: ahora sale lo de esta.
-      const already_out = matched ? partly_out.get(matched.id) : undefined;
+      const already_out = matched ? partly_out.get(matched.id)?.out : undefined;
       const remainder =
         already_out != null
           ? stockUnitsAfter(
@@ -1487,7 +1486,7 @@ export class OrderStockCommitService {
       cancelled_at?: Date | null;
     }>,
     note_id?: number,
-  ): Promise<Map<number, number>> {
+  ): Promise<Map<number, PartlyOut>> {
     const line_ids = lines
       .filter(
         (line) =>

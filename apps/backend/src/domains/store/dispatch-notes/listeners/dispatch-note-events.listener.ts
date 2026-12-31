@@ -2113,6 +2113,7 @@ export class DispatchNoteEventsListener {
       const still_out = await partiallyDispatchedLines(this.prisma.withoutScope(), {
         order_id: dispatch_note.order_id,
         line_ids: toRelease,
+        voided_note_id: dispatch_note.id,
       });
       const released = toRelease.filter((id) => !still_out.has(id));
       if (released.length === 0) return;

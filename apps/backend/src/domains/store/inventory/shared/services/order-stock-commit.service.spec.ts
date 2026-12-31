@@ -1671,7 +1671,7 @@ describe('línea repartida en varias remisiones', () => {
       );
     const out = (product: number) =>
       exits.filter((exit) => exit.product === product).map((exit) => -exit.units);
-    return { deliver, finish, note, out, stock, exits, order };
+    return { deliver, finish, note, notes, out, stock, exits, order };
   };
 
   it('6 y luego 4: salen 10 con su costo, y repetir la entrega no descuenta más', async () => {
@@ -1714,6 +1714,28 @@ describe('línea repartida en varias remisiones', () => {
     expect(t.out(CHAIR)).toEqual([1]);
 
     await t.finish();
+    expect(t.out(SODA)).toEqual([6, 4]);
+  });
+
+  it('una remisión entregada que aún no descuenta: el cierre le deja lo suyo', async () => {
+    const t = setup();
+    await t.deliver(t.note(1, 10, 6));
+    const late = t.note(2, 10, 4);
+    t.notes.push(late);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([6]);
+
+    await t.deliver(late);
+    expect(t.out(SODA)).toEqual([6, 4]);
+  });
+
+  it('con otra entrega pendiente y algo sin remitir, entre el cierre y ella salen 10', async () => {
+    const t = setup();
+    await t.deliver(t.note(1, 10, 6));
+    const late = t.note(2, 10, 2);
+    t.notes.push(late);
+    await t.finish();
+    await t.deliver(late);
     expect(t.out(SODA)).toEqual([6, 4]);
   });
 
