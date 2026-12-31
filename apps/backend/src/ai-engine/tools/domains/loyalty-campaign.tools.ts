@@ -45,7 +45,7 @@ function parse(args: Record<string, any>): { ok: true; dto: CreateCrmCampaignDto
   }
   const ends_at = cleanString(args.double_stamp_until);
   if (kind === 'double_stamp' && (!ends_at || !INSTANT.test(ends_at))) {
-    return fail('Pregunta hasta qué día y hora dura el doble sello y escríbelo como 2030-01-31T23:59:00-05:00.');
+    return fail('Pregunta hasta qué día y hora dura el doble sello y escríbelo en ISO 8601 con el desfase horario de la tienda.');
   }
   const coupon_id = toPositiveInt(args.coupon_id);
   if (kind === 'coupon' && !coupon_id) return fail('Falta el cupón. Búscalo con list_coupons.');
@@ -101,7 +101,7 @@ export function createLoyaltyCampaignTools(deps: LoyaltyCampaignToolDeps): Regis
         },
         double_stamp_until: {
           type: 'string',
-          description: 'Hasta cuándo dura el doble sello (máx. 7 días), con hora y zona: 2030-01-31T23:59:00-05:00.',
+          description: 'Hasta cuándo dura el doble sello (máx. 7 días), en ISO 8601 con hora y el desfase horario de la tienda.',
         },
         coupon_id: { type: 'number', description: 'Cupón que se regala (list_coupons).' },
         message: { type: 'string', description: `Mensaje en la tarjeta (máx. ${MAX_MESSAGE}), sin enlaces ni llaves.` },

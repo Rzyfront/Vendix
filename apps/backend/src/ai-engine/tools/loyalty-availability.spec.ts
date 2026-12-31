@@ -1,6 +1,7 @@
 import { Controller, Get, Patch } from '@nestjs/common';
 import { MetadataScanner, Reflector } from '@nestjs/core';
 import { RequestContextService } from '@common/context/request-context.service';
+import { TicketsModule } from '../../domains/support/tickets/tickets.module';
 import { McpToolsService } from '../../domains/store/mcp/mcp-tools.service';
 import { AIToolRegistry } from './ai-tool-registry';
 import { ApiCatalogService } from './bridge/api-catalog.service';
@@ -131,6 +132,30 @@ describe('una IA externa', () => {
     expect(await ask(8, 'get_loyalty_program')).toEqual({ isError: true, error_code: 'PERMISSION_DENIED' });
     expect((await ask(OFFERED_STORE, 'get_loyalty_program')).error_code).not.toBe('PERMISSION_DENIED');
   });
+});
+
+it('al pedir una función nueva, no se delata la fidelidad donde no se ofrece', async () => {
+  const registry = registryWith(available);
+  new TicketsModule(
+    registry,
+    { listFor: () => [], coveredPermissions: () => [] } as never,
+    { findCapabilityRequest: async () => ({ exists: false, already_voted: false, own: false, votes: 0 }) } as never,
+  ).onModuleInit();
+  const ask = (store_id: number) =>
+    RequestContextService.runIsolated(contextOf(store_id) as never, async () => {
+      await registry.loadHiddenDomains();
+      const result = await registry.get('request_capability')!.preview!(
+        {
+          failure_kind: 'missing_capability',
+          capability_key: 'loyalty-stamps',
+          user_request: 'ajustar los sellos de una tarjeta de fidelidad',
+        },
+        { organization_id: 3, store_id, user_id: 11 } as never,
+      );
+      return JSON.stringify(result);
+    });
+  expect(await ask(OFFERED_STORE)).toContain('Eso ya existe');
+  expect(await ask(8)).not.toContain('Eso ya existe');
 });
 
 @Controller('store/loyalty/programs')
