@@ -67,6 +67,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
     service_deposits: { findMany: jest.fn() },
     ar_payments: { findFirst: jest.fn().mockResolvedValue(null) },
     inventory_transactions: { count: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
+    dispatch_notes: { count: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     $transaction: jest.fn(),
   };
   const manualRefundDelivery = { deliver: jest.fn(), enqueue: jest.fn() };
@@ -85,6 +86,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
   const mockStockLevelManager = {
     updateStock: jest.fn().mockResolvedValue(undefined),
     releaseReservationQuantity: jest.fn().mockResolvedValue(0),
+    releaseReservationsByReference: jest.fn().mockResolvedValue(undefined),
     recordDamagedReturn: jest.fn().mockResolvedValue(undefined),
   };
 
@@ -1276,6 +1278,43 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       });
       expect(mockPrisma.$transaction).not.toHaveBeenCalled();
       expect(mockPrisma.refunds.create).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['sin remisiones por entregar suelta lo apartado de lo que nunca salió', 0, true, 1],
+      ['con una remisión por entregar conserva lo apartado', 1, true, 0],
+      ['un reembolso parcial conserva lo apartado', 0, false, 0],
+    ])('%s', async (_name, open_notes, is_full_refund, releases) => {
+      mockPrisma.orders.findFirst.mockResolvedValue(comboOrder);
+      mockCalculationService.calculate.mockResolvedValue({
+        ...comboCalculation('no_return'),
+        is_full_refund,
+      });
+      mockPrisma.stores.findUnique.mockResolvedValue({ default_location_id: 7, organization_id: 1 });
+      mockPrisma.dispatch_notes.count.mockResolvedValue(open_notes);
+      mockPrisma.refunds.create.mockResolvedValue({ id: 90, state: 'completed' });
+      mockPrisma.refund_items.create.mockResolvedValue({ id: 91 });
+      mockPrisma.refund_items.findMany.mockResolvedValue([]);
+      mockPrisma.order_items.findMany.mockResolvedValue([]);
+      mockPrisma.$queryRaw.mockResolvedValue([]);
+      mockPrisma.$transaction.mockImplementation((run: any) => run(mockPrisma));
+
+      await service.createRefund(1, {
+        items: [{ order_item_id: 1, quantity: 1, inventory_action: 'no_return' }],
+        include_shipping: false,
+        refund_method: 'cash',
+        reason: 'test',
+      } as any);
+
+      expect(mockStockLevelManager.releaseReservationsByReference).toHaveBeenCalledTimes(releases);
+      if (releases > 0) {
+        expect(mockStockLevelManager.releaseReservationsByReference).toHaveBeenCalledWith(
+          'order',
+          1,
+          'cancelled',
+          mockPrisma,
+        );
+      }
     });
   });
 

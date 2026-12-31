@@ -2585,6 +2585,26 @@ export class RefundFlowService {
 
         // 5. Update order state only if full refund
         if (calculation.is_full_refund) {
+          // El reembolso de un combo no suelta lo apartado de las unidades que nunca
+          // salieron: con la orden reembolsada y sin remisiones por entregar, sobra.
+          if (
+            !stockFailure &&
+            order.order_items.some((line) => line.products?.is_combo === true) &&
+            (await tx.dispatch_notes.count({
+              where: {
+                order_id: orderId,
+                direction: 'outbound',
+                status: { in: ['draft', 'confirmed'] },
+              },
+            })) === 0
+          ) {
+            await this.stockLevelManager.releaseReservationsByReference(
+              'order',
+              orderId,
+              'cancelled',
+              tx,
+            );
+          }
           await tx.orders.update({
             where: { id: orderId },
             data: {
