@@ -1098,7 +1098,7 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
         // The page never got to the addresses, and nobody's was changed.
         expect((await photo()).addresses).toEqual(before.addresses);
 
-        expect(await adopt(job)).toEqual({ adopted: 2, unrecognised: 0, gone: 0 });
+        expect(await adopt(job)).toEqual({ adopted: 2, unrecognised: 0, gone: 0, notices: [] });
         expect(JSON.stringify((await rowsOf(job))[0].errors)).toContain('interrumpió antes de guardar la dirección');
         expect(await undo(s, job)).toEqual({ 'suppliers:updated': 'reverted' });
         expect(await photo()).toEqual(before);
@@ -1368,7 +1368,7 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
         ]);
         expect(added(before, await photo())).toHaveLength(1);
         if (continued) await goOn(job);
-        else expect(await adopt(job)).toEqual({ adopted: 1, unrecognised: 0, gone: 0 });
+        else expect(await adopt(job)).toEqual({ adopted: 1, unrecognised: 0, gone: 0, notices: [] });
         expect(added(before, await photo())).toHaveLength(1);
         expect((await itemsOf(job)).map(({ entity_id, action }) => [entity_id, action])).toEqual([[moved.id, 'updated']]);
 
@@ -1385,7 +1385,7 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
         const edited = await photo();
 
         // The other customer of the page is undone as always.
-        expect(await adopt(job)).toEqual({ adopted: 1, unrecognised: 1, gone: 0 });
+        expect(await adopt(job)).toEqual({ adopted: 1, unrecognised: 1, gone: 0, notices: [] });
         expect(await undo(s, job)).toEqual({ 'customers:updated': 'reverted' });
         expect(await photo()).toEqual({ ...edited, addresses: edited.addresses.filter(({ user_id, id }) => user_id !== other.id || before.addresses.some((a) => a.id === id)) });
       });
@@ -1402,7 +1402,7 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
         const targets = [customerRow(away), customerRow(both)];
         const job = continued === null ? await update('customers', 'upsert', targets) : await cut('customers', 'upsert', targets);
         if (continued) await goOn(job);
-        if (continued === false) expect(await adopt(job)).toEqual({ adopted: 2, unrecognised: 0, gone: 0 });
+        if (continued === false) expect(await adopt(job)).toEqual({ adopted: 2, unrecognised: 0, gone: 0, notices: [] });
         const loaded = await photo();
         expect(added(before, loaded).map(({ user_id, store_id }) => [user_id, store_id])).toEqual([
           [away.id, s.store_id],
@@ -1488,7 +1488,7 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
         const [mine] = added(before, await photo());
         await db().addresses.update({ where: { id: mine.id }, data: { city: 'Palmira' } });
 
-        expect(await adopt(job)).toEqual({ adopted: 0, unrecognised: 1, gone: 0 });
+        expect(await adopt(job)).toEqual({ adopted: 0, unrecognised: 1, gone: 0, notices: [] });
       });
 
       it.each(['create', 'upsert'] as const)('%s: a new customer in two rows, cut after the first one and continued, is archived by the undo', async (movement) => {

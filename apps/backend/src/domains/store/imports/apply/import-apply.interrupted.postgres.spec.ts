@@ -972,7 +972,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
 
       const pages = new PrismaImportRevertInterruptedPages(new ImportApplyRepository(), registry);
       const seen = await inStore(a, () => db().$transaction((tx: any) => pages.adopt(tx, job, { settle: true, now: new Date() }), { timeout: 60_000 }));
-      expect(seen).toEqual({ adopted: 50, unrecognised: 0, gone: 0 });
+      expect(seen).toEqual({ adopted: 50, unrecognised: 0, gone: 0, notices: [] });
       const saved = (await productsOf(a, rows)).map((p) => p.id);
       expect((await itemsOf(job, 'products')).map((i) => i.entity_id).sort()).toEqual([...saved].sort());
       expect((await stockOf(rows)).reduce((sum, n) => sum + n, 0)).toBe(250);
