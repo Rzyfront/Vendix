@@ -55,6 +55,7 @@ export class StoreCouponService {
     await this.promotional.applyCoupon(storeId, code, userId, {
       keepPaidPeriod: true,
       keepRenewalChoice: true,
+      rejectOpenInvoice: true,
     });
     return coupon;
   }

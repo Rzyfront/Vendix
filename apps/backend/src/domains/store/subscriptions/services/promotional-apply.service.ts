@@ -3,6 +3,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
   Prisma,
   store_subscription_state_enum,
+  store_subscriptions,
   subscription_billing_cycle_enum,
 } from '@prisma/client';
 import Redis from 'ioredis';
@@ -12,7 +13,10 @@ import {
   SubscriptionResolverService,
   computePromoOverlayState,
 } from './subscription-resolver.service';
-import { SubscriptionStateService } from './subscription-state.service';
+import {
+  EnsureOperationalContext,
+  SubscriptionStateService,
+} from './subscription-state.service';
 import {
   AI_FEATURE_KEYS,
   FeatureConfig,
@@ -73,8 +77,17 @@ export interface CouponApplyOptions {
   keepPaidPeriod?: boolean;
   /** Someone else adds it: the store keeps its auto-renewal and its scheduled cancellation. */
   keepRenewalChoice?: boolean;
+  /** Reject it if the store owes an invoice: paying it later would add no time. */
+  rejectOpenInvoice?: boolean;
+}
+
+/** What `applyCoupon` adds to `apply`. */
+export interface CouponRecord {
   /** Saved together with the coupon and its period, or not at all. */
-  record?: (tx: Prisma.TransactionClient) => Promise<void>;
+  record?: (
+    tx: Prisma.TransactionClient,
+    before: store_subscriptions,
+  ) => Promise<void>;
 }
 
 /** Dates of a store once a coupon is added. */
@@ -240,8 +253,8 @@ export class PromotionalApplyService {
 
     await this.apply(storeId, promoPlan.id, {
       ...options,
-      record: async (tx) => {
-        const extension = await this.paidPeriodExtended(tx, sub);
+      record: async (tx, before) => {
+        const extension = await this.paidPeriodExtended(tx, before);
         await tx.subscription_events.create({
           data: {
             store_subscription_id: sub.id,
@@ -289,7 +302,8 @@ export class PromotionalApplyService {
 
   /**
    * QUI-1531 — the dates a store would have with this coupon, under the rules
-   * of `apply()` with `keepPaidPeriod` and `keepRenewalChoice`. Read-only.
+   * of `apply()` with every option on. Throws if the store owes an invoice.
+   * Read-only.
    */
   async datesWithCoupon(
     storeId: number,
@@ -310,6 +324,7 @@ export class PromotionalApplyService {
       now.getTime() + this.resolvePromoDurationDays(promoPlan) * DAY_MS,
     );
     const keepsDates = this.paidPast(sub, couponEnd);
+    if (!keepsDates) await this.requireNoOpenInvoice(this.prisma, sub.id);
     const period_end = keepsDates
       ? sub.current_period_end!
       : this.stateService.computeReactivationWindow({
@@ -330,7 +345,8 @@ export class PromotionalApplyService {
       period_end,
       cancels_at,
       next_billing_at:
-        cancels_at || !sub.plan || sub.plan.is_free
+        // The daily renewal never bills a trial.
+        cancels_at || sub.state === 'trial' || !sub.plan || sub.plan.is_free
           ? null
           : keepsDates
             ? sub.next_billing_at
@@ -388,21 +404,44 @@ export class PromotionalApplyService {
     const until = after?.current_period_end;
     if (!until || until.getTime() <= end.getTime()) return {};
     // Paying an open invoice may keep these dates: then those days are paid.
-    const open = await tx.subscription_invoices.count({
+    return (await this.hasOpenInvoice(tx, before.id))
+      ? {}
+      : couponExtensionPayload({ start: before.current_period_start, end }, until);
+  }
+
+  private async hasOpenInvoice(
+    db: Pick<Prisma.TransactionClient, 'subscription_invoices'>,
+    subscriptionId: number,
+  ): Promise<boolean> {
+    const open = await db.subscription_invoices.count({
       where: {
-        store_subscription_id: before.id,
+        store_subscription_id: subscriptionId,
         state: { in: ['issued', 'overdue'] },
       },
     });
-    return open > 0
-      ? {}
-      : couponExtensionPayload({ start: before.current_period_start, end }, until);
+    return open > 0;
+  }
+
+  /**
+   * QUI-1531 — an active store that pays a pending invoice keeps its dates, so
+   * after the coupon it would pay a period and receive no days for it.
+   */
+  private async requireNoOpenInvoice(
+    db: Pick<Prisma.TransactionClient, 'subscription_invoices'>,
+    subscriptionId: number,
+  ): Promise<void> {
+    if (await this.hasOpenInvoice(db, subscriptionId)) {
+      throw new VendixHttpException(
+        ErrorCodes.PROMO_001,
+        'La tienda tiene una factura de suscripción por pagar. Regístrala o anúlala antes de agregar el cupón.',
+      );
+    }
   }
 
   async apply(
     storeId: number,
     promoPlanId: number,
-    options: CouponApplyOptions = {},
+    options: CouponApplyOptions & CouponRecord = {},
   ): Promise<void> {
     const promoPlan = await this.prisma.subscription_plans.findUnique({
       where: { id: promoPlanId },
@@ -421,112 +460,103 @@ export class PromotionalApplyService {
       );
     }
 
-    const sub = await this.prisma.store_subscriptions.findUnique({
-      where: { store_id: storeId },
-      include: {
-        plan: true,
-        promotional_plan: true,
-        partner_override: { include: { base_plan: true } },
-      },
-    });
+    // The lock comes first and the reads after it see what it waited for: days
+    // given by someone else at the same time are never cut (QUI-1531).
+    const applied = await this.prisma.$transaction(
+      async (tx: Prisma.TransactionClient) => {
+        await tx.$queryRaw`SELECT id FROM store_subscriptions WHERE store_id = ${storeId} FOR UPDATE`;
+        const sub = await tx.store_subscriptions.findUnique({
+          where: { store_id: storeId },
+          include: {
+            plan: true,
+            promotional_plan: true,
+            partner_override: { include: { base_plan: true } },
+          },
+        });
 
-    if (!sub) {
-      throw new VendixHttpException(ErrorCodes.SUBSCRIPTION_001);
-    }
+        if (!sub) {
+          throw new VendixHttpException(ErrorCodes.SUBSCRIPTION_001);
+        }
+        // The same coupon got here first (double redemption).
+        if (options.record && sub.promotional_plan_id === promoPlanId) return null;
 
-    // QUI-1531: a coupon whose days are over never beats the new one.
-    const currentPromo = this.promoInForce(sub);
-    const effectivePromoPlan = this.resolveHighestPriorityPromo(
-      currentPromo,
-      promoPlan,
-    );
+        // QUI-1531: a coupon whose days are over never beats the new one.
+        const currentPromo = this.promoInForce(sub);
+        const effectivePromoPlan = this.resolveHighestPriorityPromo(
+          currentPromo,
+          promoPlan,
+        );
 
-    // RNC-39: no_plan rows have no base plan to derive features from.
-    const baseFeatures = this.coerceFeatures(
-      sub.plan?.ai_feature_flags ?? null,
-    );
-    let resolvedFeatures: ResolvedFeatures = baseFeatures;
+        // RNC-39: no_plan rows have no base plan to derive features from.
+        const baseFeatures = this.coerceFeatures(
+          sub.plan?.ai_feature_flags ?? null,
+        );
+        let resolvedFeatures: ResolvedFeatures = baseFeatures;
 
-    if (sub.partner_override?.feature_overrides) {
-      resolvedFeatures = this.applyPartnerRestriction(
-        resolvedFeatures,
-        this.coerceFeatures(sub.partner_override.feature_overrides),
-      );
-    }
+        if (sub.partner_override?.feature_overrides) {
+          resolvedFeatures = this.applyPartnerRestriction(
+            resolvedFeatures,
+            this.coerceFeatures(sub.partner_override.feature_overrides),
+          );
+        }
 
-    const promoFeatures = this.coerceFeatures(
-      effectivePromoPlan.ai_feature_flags,
-    );
-    resolvedFeatures = this.applyOverlayUnion(resolvedFeatures, promoFeatures);
+        const promoFeatures = this.coerceFeatures(
+          effectivePromoPlan.ai_feature_flags,
+        );
+        resolvedFeatures = this.applyOverlayUnion(resolvedFeatures, promoFeatures);
 
-    const now = new Date();
-    const currentState = sub.state as store_subscription_state_enum;
+        const now = new Date();
+        const currentState = sub.state as store_subscription_state_enum;
 
-    // Derive the promo window from the EFFECTIVE (winning) promo plan so the
-    // extension reflects the overlay actually governing features.
-    const effectivePromoFull =
-      currentPromo && effectivePromoPlan.id === currentPromo.id
-        ? currentPromo
-        : promoPlan;
-    const durationDays = this.resolvePromoDurationDays(effectivePromoFull);
-    const periodEnd = new Date(now.getTime() + durationDays * DAY_MS);
+        // Derive the promo window from the EFFECTIVE (winning) promo plan so the
+        // extension reflects the overlay actually governing features.
+        const effectivePromoFull =
+          currentPromo && effectivePromoPlan.id === currentPromo.id
+            ? currentPromo
+            : promoPlan;
+        const durationDays = this.resolvePromoDurationDays(effectivePromoFull);
+        const periodEnd = new Date(now.getTime() + durationDays * DAY_MS);
 
-    // BUSINESS RULE — applying a free plan or a coupon IS an activation like
-    // any other: the store must come out operational no matter which state it
-    // came in from.
-    //
-    // This used to be gated on a local `REACTIVATABLE_STATES` list that
-    // deliberately excluded `cancelled` / `expired`. That exclusion WAS the
-    // bug: when the gate evaluated to false the method still wrote the feature
-    // overlay and returned HTTP 200 without ever calling the state service, so
-    // the UI reported "plan activado" while the store stayed degraded — a
-    // silent success, the worst failure mode available.
-    //
-    // Whether a transition is needed, and by which legal route, is no longer
-    // decided here. That policy lives in `ensureOperational`, so the call is
-    // UNCONDITIONAL: the seam is a no-op when the store is already
-    // `active`/`trial`, takes one hop from grace/suspended/blocked/draft/
-    // no_plan/pending_payment, and walks `cancelled`/`expired` out through
-    // `pending_payment` (never by shortcutting their terminality). Its exit
-    // guard re-reads the row and throws if the store did not end up
-    // operational, so a 200 from here now means what it says.
-    //
-    // Runs in the seam's own Serializable transaction, and `write` (overlay +
-    // record) runs in it too: if anything fails nothing is saved, and a retry
-    // starts from the period the store really had (QUI-1531).
-    //
-    // `periodEnd` is passed as the promo window base. The seam owns the whole
-    // scheduling cleanup from here on — `scheduled_cancel_at`, `auto_renew`,
-    // `suspend_at`, `cancel_at`, `grace_*_until`, `lock_reason` and the
-    // `current_period_*` / `next_billing_at` window (minus the grace days the
-    // store already consumed) — so none of it is duplicated in the overlay
-    // update below. Two writers computing the same window is exactly how they
-    // drift apart again.
-    //
-    // QUI-1531: with `keepPaidPeriod`, a store that already paid past the
-    // coupon keeps its dates; the coupon only adds its features.
-    const paidPastCoupon =
-      options.keepPaidPeriod === true && this.paidPast(sub, periodEnd);
-    const write = async (tx: Prisma.TransactionClient) => {
-      await tx.store_subscriptions.update({
-        where: { id: sub.id },
-        data: {
-          promotional_plan_id: effectivePromoPlan.id,
-          promotional_applied_at: now,
-          resolved_features:
-            resolvedFeatures as unknown as Prisma.InputJsonValue,
-          resolved_at: now,
-          updated_at: now,
-        },
-      });
-      await options.record?.(tx);
-    };
-    if (paidPastCoupon) {
-      await this.prisma.$transaction(write);
-    } else {
-      await this.stateService.ensureOperational(
-        storeId,
-        {
+        // BUSINESS RULE — applying a free plan or a coupon IS an activation like
+        // any other: the store must come out operational no matter which state it
+        // came in from.
+        //
+        // This used to be gated on a local `REACTIVATABLE_STATES` list that
+        // deliberately excluded `cancelled` / `expired`. That exclusion WAS the
+        // bug: when the gate evaluated to false the method still wrote the feature
+        // overlay and returned HTTP 200 without ever calling the state service, so
+        // the UI reported "plan activado" while the store stayed degraded — a
+        // silent success, the worst failure mode available.
+        //
+        // Whether a transition is needed, and by which legal route, is no longer
+        // decided here. That policy lives in `ensureOperational`, so the call is
+        // UNCONDITIONAL: the seam is a no-op when the store is already
+        // `active`/`trial`, takes one hop from grace/suspended/blocked/draft/
+        // no_plan/pending_payment, and walks `cancelled`/`expired` out through
+        // `pending_payment` (never by shortcutting their terminality). Its exit
+        // guard re-reads the row and throws if the store did not end up
+        // operational, so a 200 from here now means what it says.
+        //
+        // Everything runs in this transaction, holding the row lock since before
+        // the store was read: if anything fails nothing is saved, and the dates
+        // that decide are the ones the store really has (QUI-1531).
+        //
+        // `periodEnd` is passed as the promo window base. The seam owns the whole
+        // scheduling cleanup from here on — `scheduled_cancel_at`, `auto_renew`,
+        // `suspend_at`, `cancel_at`, `grace_*_until`, `lock_reason` and the
+        // `current_period_*` / `next_billing_at` window (minus the grace days the
+        // store already consumed) — so none of it is duplicated in the overlay
+        // update below. Two writers computing the same window is exactly how they
+        // drift apart again.
+        //
+        // QUI-1531: with `keepPaidPeriod`, a store that already paid past the
+        // coupon keeps its dates; the coupon only adds its features.
+        const paidPastCoupon =
+          options.keepPaidPeriod === true && this.paidPast(sub, periodEnd);
+        if (options.rejectOpenInvoice && !paidPastCoupon) {
+          await this.requireNoOpenInvoice(tx, sub.id);
+        }
+        const context: EnsureOperationalContext = {
           reason: 'promotional_coupon_reactivation',
           periodEnd,
           keepRenewalChoice: options.keepRenewalChoice,
@@ -536,9 +566,39 @@ export class PromotionalApplyService {
             duration_days: durationDays,
             current_period_end: periodEnd.toISOString(),
           },
-        },
-        write,
-      );
+        };
+        const reactivated = paidPastCoupon
+          ? null
+          : await this.stateService.ensureOperationalInTx(tx, storeId, context);
+
+        await tx.store_subscriptions.update({
+          where: { id: sub.id },
+          data: {
+            promotional_plan_id: effectivePromoPlan.id,
+            promotional_applied_at: now,
+            resolved_features: resolvedFeatures as unknown as Prisma.InputJsonValue,
+            resolved_at: now,
+            updated_at: now,
+          },
+        });
+        await options.record?.(tx, sub);
+
+        return {
+          promoPlanId: effectivePromoPlan.id,
+          previousPromoPlanId: sub.promotional_plan_id,
+          reactivated: reactivated && {
+            context,
+            result: { ...reactivated, fromState: currentState },
+          },
+        };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+    );
+    if (!applied) return;
+
+    if (applied.reactivated) {
+      const { context, result } = applied.reactivated;
+      await this.stateService.announceOperational(storeId, context, result);
     }
 
     // Invalidate AFTER the state transition + overlay write so the next
@@ -548,8 +608,8 @@ export class PromotionalApplyService {
 
     this.eventEmitter.emit('subscription.promotional.applied', {
       storeId,
-      promoPlanId: effectivePromoPlan.id,
-      previousPromoPlanId: sub.promotional_plan_id,
+      promoPlanId: applied.promoPlanId,
+      previousPromoPlanId: applied.previousPromoPlanId,
     });
   }
 

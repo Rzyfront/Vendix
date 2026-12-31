@@ -521,36 +521,36 @@ export class SubscriptionStateService {
    * holding a `FOR UPDATE` row lock for the whole path, so a competing
    * webhook/cron writer either waits or finds the store already operational
    * and no-ops.
-   *
-   * `alsoWrite` runs in that same transaction once the store is operational:
-   * what the caller records and the new period are saved together or not at all.
    */
   async ensureOperational(
     storeId: number,
     ctx: EnsureOperationalContext,
-    alsoWrite?: (tx: Prisma.TransactionClient) => Promise<void>,
   ): Promise<EnsureOperationalResult> {
     if (!Number.isInteger(storeId) || storeId <= 0) {
       throw new VendixHttpException(ErrorCodes.SUBSCRIPTION_INTERNAL_ERROR);
     }
 
     const result = await this.prisma.$transaction(
-      async (tx: any) => {
-        const outcome = await this.ensureOperationalInTxInternal(
-          tx,
-          storeId,
-          ctx,
-        );
-        await alsoWrite?.(tx);
-        return outcome;
-      },
+      async (tx: any) => this.ensureOperationalInTxInternal(tx, storeId, ctx),
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
 
+    await this.announceOperational(storeId, ctx, result);
+
+    return { finalState: result.finalState, path: result.path };
+  }
+
+  /**
+   * Post-commit half of `ensureOperational`. A caller of
+   * `ensureOperationalInTx` runs it AFTER its own transaction commits.
+   */
+  async announceOperational(
+    storeId: number,
+    ctx: EnsureOperationalContext,
+    result: EnsureOperationalResult & { fromState: State },
+  ): Promise<void> {
     // Idempotent no-op: nothing changed, so nothing to invalidate or emit.
-    if (!result.path.length) {
-      return { finalState: result.finalState, path: [] };
-    }
+    if (!result.path.length) return;
 
     // Post-commit side effects. Failures must NOT roll back the reactivation
     // (it already committed). Log + best-effort only.
@@ -574,8 +574,6 @@ export class SubscriptionStateService {
       triggeredByJob: ctx.triggeredByJob,
       path: result.path,
     });
-
-    return { finalState: result.finalState, path: result.path };
   }
 
   /**

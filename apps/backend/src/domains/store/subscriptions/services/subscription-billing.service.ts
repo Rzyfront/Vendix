@@ -127,6 +127,18 @@ export class SubscriptionBillingService {
           return null;
         }
 
+        // QUI-1531: the store leaves before the period this would charge.
+        if (
+          opts.dueBefore &&
+          sub.scheduled_cancel_at &&
+          sub.scheduled_cancel_at <= opts.dueBefore
+        ) {
+          this.logger.log(
+            `INVOICE_SKIPPED_SCHEDULED_CANCEL sub=${sub.id} cancels=${sub.scheduled_cancel_at.toISOString()}`,
+          );
+          return null;
+        }
+
         // RNC-39: subscriptions in 'no_plan' have no plan_id. They MUST NOT
         // emit invoices — there is nothing to bill. Log and bail.
         if (!sub.plan_id || !sub.plan) {

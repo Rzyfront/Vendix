@@ -52,6 +52,8 @@ describe('PromotionalApplyService', () => {
         update: jest.fn().mockResolvedValue({}),
       },
     };
+    prismaMock.$queryRaw = jest.fn(async () => [{ id: 1 }]);
+    prismaMock.subscription_invoices = { count: jest.fn(async () => 0) };
     prismaMock.$transaction = jest.fn(async (cb: any) => cb(prismaMock));
     resolverMock = { invalidate: jest.fn().mockResolvedValue(undefined) };
     eventEmitterMock = { emit: jest.fn() };
@@ -66,10 +68,11 @@ describe('PromotionalApplyService', () => {
     };
     stateServiceMock = {
       transition: jest.fn().mockResolvedValue({}),
-      ensureOperational: jest.fn(async (_storeId: number, _ctx: unknown, alsoWrite?: any) => {
-        await alsoWrite?.(prismaMock);
-        return { finalState: 'active', path: ['active'] };
-      }),
+      ensureOperationalInTx: jest.fn(async () => ({
+        finalState: 'active',
+        path: ['active'],
+      })),
+      announceOperational: jest.fn(async () => undefined),
     };
 
     service = new PromotionalApplyService(
@@ -211,6 +214,11 @@ describe('PromotionalApplyService', () => {
     prismaMock.store_subscriptions.findUnique.mockResolvedValue(
       subFixture({ state: initialState }),
     );
+    // The coupon runs in one transaction: the one of the store in memory.
+    prismaMock.$transaction = jest.fn(async (cb: any) => cb(harness.tx));
+    harness.tx.store_subscriptions.findUnique =
+      prismaMock.store_subscriptions.findUnique;
+    harness.tx.subscription_invoices = prismaMock.subscription_invoices;
     return harness;
   }
 
@@ -452,7 +460,7 @@ describe('PromotionalApplyService', () => {
         subFixture({ current_period_end: paidUntil }),
       );
       await service.apply(10, 99, { keepPaidPeriod: true });
-      expect(stateServiceMock.ensureOperational).not.toHaveBeenCalled();
+      expect(stateServiceMock.ensureOperationalInTx).not.toHaveBeenCalled();
       expect(prismaMock.store_subscriptions.update).toHaveBeenCalledTimes(1);
       const { data } = prismaMock.store_subscriptions.update.mock.calls[0][0];
       expect(data.promotional_plan_id).toBe(99);
@@ -464,7 +472,7 @@ describe('PromotionalApplyService', () => {
         subFixture({ state: 'cancelled', current_period_end: paidUntil }),
       );
       await service.apply(10, 99, { keepPaidPeriod: true });
-      expect(stateServiceMock.ensureOperational).toHaveBeenCalledTimes(1);
+      expect(stateServiceMock.ensureOperationalInTx).toHaveBeenCalledTimes(1);
     });
 
     it('without the option nothing changes', async () => {
@@ -472,7 +480,7 @@ describe('PromotionalApplyService', () => {
         subFixture({ current_period_end: paidUntil }),
       );
       await service.apply(10, 99);
-      expect(stateServiceMock.ensureOperational).toHaveBeenCalledTimes(1);
+      expect(stateServiceMock.ensureOperationalInTx).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -546,6 +554,11 @@ describe('PromotionalApplyService', () => {
       expect(h.row.auto_renew).toBe(true);
     });
 
+    it('a trial has no next charge', async () => {
+      store({}, 'trial');
+      expect((await service.datesWithCoupon(10, 99)).next_billing_at).toBeNull();
+    });
+
     it('announces the dates it keeps when the store paid past the coupon', async () => {
       const [end, charge] = [inDays(300), inDays(301)];
       store({ current_period_end: end, next_billing_at: charge });
@@ -554,6 +567,94 @@ describe('PromotionalApplyService', () => {
         next_billing_at: charge,
         cancels_at: null,
       });
+    });
+  });
+
+  describe('with an invoice to pay (QUI-1531)', () => {
+    const inDays = (days: number) => new Date(Date.now() + days * 86_400_000);
+    const bySuperAdmin = {
+      keepPaidPeriod: true,
+      keepRenewalChoice: true,
+      rejectOpenInvoice: true,
+    };
+    const owing = (state: string, end: Date) => {
+      const h = withStoreInState(state);
+      h.row.current_period_end = end;
+      prismaMock.store_subscriptions.findUnique.mockResolvedValue(
+        subFixture({ state, current_period_end: end }),
+      );
+      prismaMock.subscription_invoices.count.mockResolvedValue(1);
+      return h;
+    };
+    const rejected = {
+      errorCode: 'PROMO_001',
+      message: expect.stringContaining('factura de suscripción por pagar'),
+    };
+
+    it.each([
+      ['grace_soft', -5],
+      ['suspended', -20],
+      ['active', 1],
+    ])('the super admin cannot add it and nothing is saved (%s)', async (state, days) => {
+      const h = owing(state, inDays(days));
+      const before = { ...h.row };
+      await expect(service.datesWithCoupon(10, 99)).rejects.toMatchObject(rejected);
+      await expect(service.apply(10, 99, bySuperAdmin)).rejects.toMatchObject(rejected);
+      expect(h.row).toEqual(before);
+      expect(h.events).toEqual([]);
+      expect(eventEmitterMock.emit).not.toHaveBeenCalled();
+      expect(prismaMock.subscription_invoices.count).toHaveBeenLastCalledWith({
+        where: { store_subscription_id: 1, state: { in: ['issued', 'overdue'] } },
+      });
+    });
+
+    it('a store that paid past the coupon keeps its dates, so it can have it', async () => {
+      const h = owing('active', inDays(300));
+      expect((await service.datesWithCoupon(10, 99)).period_end).toEqual(
+        h.row.current_period_end,
+      );
+      await service.apply(10, 99, bySuperAdmin);
+      expect(h.row.promotional_plan_id).toBe(99);
+    });
+
+    it('the coupon the store redeems itself does not change', async () => {
+      const h = owing('grace_soft', inDays(-5));
+      await service.apply(10, 99);
+      expect(h.row.state).toBe('active');
+      expect(h.emitter.emit).toHaveBeenCalledWith(
+        'subscription.state.changed',
+        expect.objectContaining({ fromState: 'grace_soft', toState: 'active' }),
+      );
+    });
+  });
+
+  describe('two people at the same time (QUI-1531)', () => {
+    it('decides with the dates read after the lock, not with older ones', async () => {
+      const h = withStoreInState('active');
+      const extended = new Date(Date.now() + 40 * 86_400_000);
+      // Someone gives days while the coupon waits for the lock.
+      const lock = h.tx.$queryRaw.getMockImplementation();
+      h.tx.$queryRaw.mockImplementation(async (...args: unknown[]) => {
+        h.row.current_period_end = extended;
+        prismaMock.store_subscriptions.findUnique.mockResolvedValue(
+          subFixture({ current_period_end: extended }),
+        );
+        return lock(...args);
+      });
+      await service.apply(10, 99, { keepPaidPeriod: true });
+      expect(h.row.promotional_plan_id).toBe(99);
+      expect(h.row.current_period_end).toEqual(extended);
+    });
+
+    it('the same coupon redeemed twice is recorded once', async () => {
+      const h = withStoreInState('active');
+      prismaMock.subscription_plans.findFirst = jest.fn(async () => promoPlan());
+      h.tx.store_subscriptions.findUnique = jest.fn(async () =>
+        subFixture({ promotional_plan: promoPlan(), promotional_plan_id: 99 }),
+      );
+      await service.applyCoupon(10, 'HOLA', 3);
+      expect(h.events).toEqual([]);
+      expect(eventEmitterMock.emit).not.toHaveBeenCalled();
     });
   });
 
@@ -645,8 +746,11 @@ describe('PromotionalApplyService', () => {
       prismaMock.store_subscriptions.findUnique.mockResolvedValue(
         subFixture({ current_period_start: start, current_period_end: paid }),
       );
-      h.tx.store_subscriptions.findUnique = jest.fn(async () => ({ ...h.row }));
-      h.tx.subscription_invoices = { count: jest.fn(async () => 0) };
+      h.tx.store_subscriptions.findUnique = jest.fn(async ({ select }: any) =>
+        select
+          ? { ...h.row }
+          : subFixture({ current_period_start: start, current_period_end: paid }),
+      );
       h.tx.subscription_events.create.mockRejectedValueOnce(new Error('cut'));
 
       await expect(service.applyCoupon(10, 'HOLA', 3)).rejects.toThrow('cut');

@@ -127,13 +127,13 @@ describe('SubscriptionBillingService', () => {
   describe('issueInvoice', () => {
     describe('dueBefore: el cron cobra solo lo que todavía toca (QUI-1531)', () => {
       const cutoff = new Date('2026-05-02T02:00:00Z');
-      const issue = async (next_billing_at: Date | null, opts = {}) => {
+      const issue = async (next_billing_at: Date | null, opts = {}, over = {}) => {
         prismaMock.$queryRaw
           .mockResolvedValueOnce([{ id: 1 }]) // FOR UPDATE
           .mockResolvedValueOnce([]); // last invoice number
         prismaMock.store_subscriptions.findUniqueOrThrow = jest
           .fn()
-          .mockResolvedValue(subFixture({ next_billing_at }));
+          .mockResolvedValue(subFixture({ next_billing_at, ...over }));
         prismaMock.subscription_invoices.create.mockImplementation(
           async ({ data }: any) => ({ id: 9, ...data }),
         );
@@ -151,6 +151,19 @@ describe('SubscriptionBillingService', () => {
         const due = new Date('2026-05-01T00:00:00Z');
         expect(await issue(due, { dueBefore: cutoff })).toMatchObject({ id: 9 });
         expect(await issue(new Date('2027-01-01T00:00:00Z'))).toMatchObject({ id: 9 });
+      });
+
+      const due = new Date('2026-05-02T00:00:00Z');
+      const leaving = (scheduled_cancel_at: Date) =>
+        issue(due, { dueBefore: cutoff }, { scheduled_cancel_at });
+
+      it('no factura el día anterior a una tienda que pidió cancelar', async () => {
+        expect(await leaving(due)).toBeNull();
+        expect(prismaMock.subscription_invoices.create).not.toHaveBeenCalled();
+      });
+
+      it('si la tienda se va después del próximo cobro, sí factura', async () => {
+        expect(await leaving(new Date('2026-06-02T00:00:00Z'))).toMatchObject({ id: 9 });
       });
     });
 

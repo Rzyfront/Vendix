@@ -32,6 +32,7 @@ describe('StoreCouponService (QUI-1531)', () => {
     expect(t.promotional.applyCoupon).toHaveBeenCalledWith(5, 'HOLA', 3, {
       keepPaidPeriod: true,
       keepRenewalChoice: true,
+      rejectOpenInvoice: true,
     });
   });
 
