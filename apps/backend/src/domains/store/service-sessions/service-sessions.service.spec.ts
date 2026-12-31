@@ -1100,6 +1100,23 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
       await expect(service.transition(21, { action: 'close' } as any)).resolves.toMatchObject({ status: 'closed' });
     });
 
+    it('el anticipo se aplicó y luego se rechaza el cierre: el error lo dice', async () => {
+      jest.spyOn(service, 'findOne')
+        .mockResolvedValueOnce({ ...session, deposit: { settled_at: null, balance: 100000 } } as any)
+        .mockResolvedValue({ ...session, deposit: { settled_at: new Date(), balance: 0 } } as any);
+      prisma.service_sessions.findFirst.mockResolvedValue({ deposit_on_order: true });
+      jest.spyOn(service, 'getSettlement').mockResolvedValue({ leftover: 0, to_collect: 0 } as any);
+      jest.spyOn(service, 'settle').mockResolvedValue({ applied: 100000 } as any);
+      tx.orders.findFirst.mockResolvedValue({ remaining_balance: 50000 });
+
+      await expect(service.transition(21, { action: 'close' } as any)).rejects.toMatchObject({
+        response: expect.objectContaining({
+          error_code: 'STATION_006',
+          details: expect.objectContaining({ payment_applied: true }),
+        }),
+      });
+    });
+
     it('QUI-1366 — al cerrar reenvía a la barra lo que quedó por entregar; pausar no', async () => {
       const emitOpenDeliveryTicketsOfOrder = jest.fn().mockResolvedValue(undefined);
       (service as any).kitchenFire = { emitOpenDeliveryTicketsOfOrder };

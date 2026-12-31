@@ -14,6 +14,7 @@ import {
   VendixHttpException,
   isPrismaBusyError,
 } from '../errors';
+import { hasPaymentAppliedMark } from '../errors/mark-payment-applied.util';
 import { RequestContextService } from '../context/request-context.service';
 import {
   alertIdentityFromRequest,
@@ -310,6 +311,11 @@ export class AllExceptionsFilter implements ExceptionFilter {
         `[AllExceptionsFilter] Unhandled exception on ${request.method} ${safePath}:`,
         redactSensitiveRoute(exception instanceof Error ? exception.stack || exception.message : String(exception), request.url),
       );
+    }
+
+    // El cobro ya había entrado cuando falló (ver `markPaymentApplied`).
+    if (hasPaymentAppliedMark(exception)) {
+      details = { ...(details || {}), payment_applied: true };
     }
 
     const responseBody: Record<string, any> = {

@@ -5356,6 +5356,58 @@ describe('OrderFlowService.payOrder — finish-falla restaura estado (1060 paso 
     });
   });
 
+  it.each(['created', 'shipped'])(
+    'cupón agotado al cobrar en %s: rechaza, anula el pago y la orden vuelve a su estado',
+    async (from) => {
+      const { service, prismaMock, emitter } = buildService();
+      prismaMock.orders.findFirst.mockResolvedValue({
+        state: from,
+        coupon_id: 5,
+        store_id: 4,
+      });
+      prismaMock.coupons.findFirst.mockResolvedValue({
+        id: 5,
+        is_active: true,
+        current_uses: 1,
+        max_uses: 1,
+      });
+      prismaMock.order_events = { findMany: jest.fn().mockResolvedValue([]) };
+      jest.spyOn(service as any, 'getOrder').mockResolvedValue({
+        id: 1,
+        state: from,
+        delivery_type: 'direct_delivery',
+        grand_total: 4000,
+        currency: 'COP',
+        store_id: 4,
+        payments: [],
+        remaining_balance: 4000,
+      });
+      const update = jest.spyOn(service as any, 'updateOrderState');
+
+      await expect(service.payOrder(1, DTO)).rejects.toMatchObject({
+        errorCode: 'ORD_EDIT_COUPON_COMMIT_001',
+      });
+
+      expect(prismaMock.payments.update).toHaveBeenCalledWith({
+        where: { id: 999 },
+        data: expect.objectContaining({
+          state: 'cancelled',
+          gateway_response: expect.objectContaining({
+            cancellation_reason: 'coupon_commit_blocked',
+          }),
+        }),
+      });
+      expect(prismaMock.orders.updateMany).toHaveBeenCalledWith({
+        where: { id: 1, state: 'processing' },
+        data: expect.objectContaining({ state: from }),
+      });
+      expect(update).not.toHaveBeenCalled();
+      expect(
+        emitter.emitAsync.mock.calls.filter((c: any[]) => c[0] === 'payment.received'),
+      ).toHaveLength(0);
+    },
+  );
+
   it('finish OK: NO restaura (el claim es el único updateMany)', async () => {
     const { service, prismaMock } = buildService();
     jest

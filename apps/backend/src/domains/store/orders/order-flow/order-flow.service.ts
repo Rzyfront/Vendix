@@ -122,7 +122,6 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
-  HttpException,
   InternalServerErrorException,
   Logger,
   Optional,
@@ -153,6 +152,7 @@ import {
   resolveTipPolicy,
 } from '@common/utils/tip.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { markPaymentApplied } from 'src/common/errors/mark-payment-applied.util';
 import type { ErrorCodeEntry } from 'src/common/errors/error-codes';
 import { FinancialSplitErrors } from 'src/common/errors/financial-split-error-codes';
 import {
@@ -3886,6 +3886,32 @@ export class OrderFlowService {
       routeUndelivered: routeUndelivered.gt(0),
       financialIdempotencyKey: this.buildPayIdempotencyKey(orderId, dto.idempotency_key),
     };
+    // El cupón se consume con los tramos ya guardados: si lo rechaza, se
+    // compensan y la orden vuelve a su estado («la orden NO queda pagada»).
+    const commitCouponOrCompensate = async (
+      legPayments: Parameters<OrderFlowService['cancelLegPayments']>[0],
+    ): Promise<void> => {
+      try {
+        await this.commitCouponUseForOrder(orderId);
+      } catch (error) {
+        await this.cancelLegPayments(legPayments, 'coupon_commit_blocked');
+        paymentCompensated = true;
+        // El borrador lo reabre el catch externo (libera además sus reservas).
+        if (preClaimState !== 'draft') {
+          await this.restorePreClaimState(orderId, preClaimState);
+        }
+        try {
+          await this.cancelDeferredCashSignalAfterRestore(
+            order.store_id, orderId, legPayments, paymentHistoryCtx, preClaimState,
+          );
+        } catch (signalError) {
+          this.logger.error(
+            `[flow/pay coupon deferred cash signal] order=${orderId}: ${(signalError as Error)?.message ?? signalError}`,
+          );
+        }
+        throw error;
+      }
+    };
     // Fase 2 paso 5 — carril "registrar pago": SÓLO aquí `dto.amount` define lo
     // cobrado. Cubre el marcador manual y los parciales siguientes (el primer
     // registro ya anuló el marcador, así que `pending_payment` + abonos
@@ -4320,15 +4346,16 @@ export class OrderFlowService {
       );
       paymentPersisted = true;
 
+      // Round 1 MAJOR #13 — cupón en `flow/pay` (shipped):
+      // si la orden trae `coupon_id` y no existe `coupon_uses` aún,
+      // crea la fila + incrementa `current_uses` UNA vez. Va antes de mover
+      // estado y marcadores para poder compensar.
+      await commitCouponOrCompensate(legPayments);
+
       // The claim temporarily moved shipped -> processing. Restore its
       // logistics state and persist the settled balance with the payment.
       await this.updateOrderState(orderId, 'shipped', settledBalanceMetadata, { historyFromState: preClaimState });
       await this.closeSettlementMarkers(order, markerIdsToVoid, legPayments.map(({ payment }) => payment));
-
-      // Round 1 MAJOR #13 — cupón en `flow/pay` (shipped):
-      // si la orden trae `coupon_id` y no existe `coupon_uses` aún,
-      // crea la fila + incrementa `current_uses` UNA vez.
-      await this.commitCouponUseForOrder(orderId);
 
       const updatedOrder = await this.prisma.orders.findFirst({
         where: { id: orderId },
@@ -4385,7 +4412,7 @@ export class OrderFlowService {
       );
       paymentPersisted = true;
 
-      await this.commitCouponUseForOrder(orderId);
+      await commitCouponOrCompensate(legPayments);
 
       let updatedOrder;
       try {
@@ -4458,7 +4485,7 @@ export class OrderFlowService {
       );
       paymentPersisted = true;
 
-      await this.commitCouponUseForOrder(orderId);
+      await commitCouponOrCompensate(legPayments);
 
       let updatedOrder;
       let paymentFinishPending = false;
@@ -4532,7 +4559,7 @@ export class OrderFlowService {
 
       // Round 1 MAJOR #13 — cupón en `flow/pay` (direct):
       // consume una vez si la orden aún no tiene `coupon_uses` para este cupón.
-      await this.commitCouponUseForOrder(orderId);
+      await commitCouponOrCompensate(legPayments);
 
       // Only auto-finish for direct_delivery (POS) or other (no shipping method).
       // Orders with home_delivery or pickup need fulfillment stages.
@@ -17990,13 +18017,7 @@ export class OrderFlowService {
       const order = await this.runFastTrack(orderId, dto, stepsExecuted);
       return order && { ...order, payment_applied: stepsExecuted.includes('pay') };
     } catch (error) {
-      if (stepsExecuted.includes('pay') && error instanceof HttpException) {
-        const body = error.getResponse();
-        if (body && typeof body === 'object') {
-          const { details } = body as { details?: Record<string, unknown> };
-          Object.assign(body, { details: { ...details, payment_applied: true } });
-        }
-      }
+      if (stepsExecuted.includes('pay')) markPaymentApplied(error);
       throw error;
     }
   }

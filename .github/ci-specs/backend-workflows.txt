@@ -115,6 +115,7 @@ src/common/ai-ingest/sheets/sheet-parser.service.spec.ts
 src/common/ai-scan-jobs/ai-job-failure.util.spec.ts
 src/common/ai-scan-jobs/ai-sync-scan-endpoints.retired.spec.ts
 src/common/banks/colombian-banks.spec.ts
+src/common/filters/http-exception.filter.spec.ts
 src/common/incidents/platform-incident.service.spec.ts
 src/common/platform-alerts/platform-alert-job-watcher.service.spec.ts
 src/common/platform-alerts/platform-alert-policy.spec.ts

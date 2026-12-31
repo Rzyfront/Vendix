@@ -4,6 +4,7 @@ import { entity_type_enum, order_items, payments_state_enum, Prisma } from '@pri
 import { filter } from 'rxjs';
 import { resolveStationUsageRules, stationNeedsProvider } from '../service-stations/station-usage-rules.util';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import { markPaymentApplied } from '../../../common/errors/mark-payment-applied.util';
 import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
 import {
   CatalogPriceProduct,
@@ -1623,6 +1624,26 @@ export class ServiceSessionsService {
     allowPendingBalance: boolean,
     settleDepositInTx?: (tx: Prisma.TransactionClient) => Promise<void>,
   ) {
+    // `settle` confirma aparte: si el cierre falla después, el error dice que el anticipo sí se aplicó.
+    let depositApplied = false;
+    try {
+      return await this.applyTransition(id, dto, allowPendingBalance, settleDepositInTx, () => {
+        depositApplied = true;
+      });
+    } catch (error) {
+      if (depositApplied) markPaymentApplied(error);
+      throw error;
+    }
+  }
+
+  /** Pasos de {@link runTransition}; `onDepositApplied` avisa que hay ticket que sacar. */
+  private async applyTransition(
+    id: number,
+    dto: ServiceSessionTransitionDto,
+    allowPendingBalance: boolean,
+    settleDepositInTx: ((tx: Prisma.TransactionClient) => Promise<void>) | undefined,
+    onDepositApplied: () => void,
+  ) {
     const { storeId, userId } = this.requireContext();
     let balancePending = 0;
     /** El cierre aplicó un anticipo a la cuenta: la pantalla saca el ticket de esa orden. */
@@ -1654,6 +1675,7 @@ export class ServiceSessionsService {
               applied: Number(settled.applied),
               ...('no_ticket' in settled && { no_ticket: true as const }),
             };
+            if (!depositCollected.no_ticket) onDepositApplied();
           }
           existing = await this.findOne(id);
         }

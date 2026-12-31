@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { PaymentType } from './dto';
 import { OrderFlowService } from './order-flow.service';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
@@ -44,6 +45,20 @@ describe('OrderFlowService.fastTrackOrder — quién cobró (ticket de venta)', 
     };
     expect(await detailsOf(false)).toMatchObject({ a: 1, payment_applied: true });
     expect(await detailsOf(true)).not.toHaveProperty('payment_applied');
+  });
+
+  it('un error de Prisma después de cobrar queda marcado; si falla antes, no', async () => {
+    const p2002 = () =>
+      new Prisma.PrismaClientKnownRequestError('dup', { code: 'P2002', clientVersion: 'test' });
+
+    const after = build(false);
+    after.ship.mockRejectedValue(p2002());
+    await expect(after.service.fastTrackOrder(1, dto)).rejects.toMatchObject({ payment_applied: true });
+
+    const before = build(false);
+    before.pay.mockRejectedValue(p2002());
+    const error = await before.service.fastTrackOrder(1, dto).catch((e) => e);
+    expect(error).not.toHaveProperty('payment_applied');
   });
 });
 
