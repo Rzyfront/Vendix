@@ -2355,7 +2355,11 @@ export interface ImportSplitView {
     status: ImportRunStatus;
     /** It is being loaded and waits for approvals: it is not a part left to start. */
     waits_approval?: true;
+    /** The person went on without it: nobody waits for it any more (u6-12). */
+    left_out?: true;
   }[];
+  /** The same, of this part. */
+  left_out?: true;
   /** «Carga primero la parte 1»: the earlier part that has to end first. */
   blocked_by_part?: number;
   /** Only a file shared out by year and month. */

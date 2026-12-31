@@ -318,6 +318,90 @@ describeDestructiveE2E('u6-12 · asientos de varios años por periodos (Postgres
     await world.as(store, () => world.periods.resume(run.public_id));
     await world.pump();
     expect((await world.parts(run)).map((p) => p.status)).toEqual((await world.parts(run)).map((p) => (p.split_part === 2 ? 'partial' : 'completed')));
+    // The progress knows that nobody waits for it any more, from any part and from its own page.
+    const { split } = (await world.view(store, run)) as any;
+    expect(split.siblings.filter((s: any) => s.left_out).map((s: any) => s.part)).toEqual([2]);
+    expect(split.left_out).toBeUndefined();
+    expect(((await world.view(store, half)) as any).split.left_out).toBe(true);
+  });
+
+  it('dos «Continuar» a la vez dejan una sola copia de la parte que falló', async () => {
+    const store = await world.store();
+    const lines = book();
+    const run = await divided(store, lines);
+    world.before = async (job) => {
+      if (job.queue !== IMPORT_APPLY_QUEUE || job.name.includes('archive')) return;
+      const { id, split_part } = await world.row({ id: job.data.run_id });
+      if (split_part !== 2) return;
+      world.jobs.length = 0;
+      await world.db().import_runs.update({ where: { id }, data: { status: 'failed', failure_code: 'IMPORT_LOAD_FAILED' } });
+    };
+    await world.confirm(store, run);
+    world.before = null;
+    expect(await stoppedAt(store, run)).toBe(2);
+
+    // Both read the part before either of them makes it again.
+    const periods = world.periods as any;
+    const again = periods.again.bind(periods);
+    let both: () => void = () => undefined;
+    const read = new Promise<void>((resolve) => (both = resolve));
+    let arrived = 0;
+    const racing = jest.spyOn(periods, 'again').mockImplementation(async (part) => {
+      arrived += 1;
+      if (arrived === 2) both();
+      await read;
+      return again(part);
+    });
+    let clicks: PromiseSettledResult<unknown>[];
+    try {
+      clicks = await Promise.allSettled([1, 2].map(() => world.as(store, () => world.periods.resume(run.public_id))));
+    } finally {
+      racing.mockRestore();
+    }
+    expect(clicks.map((c) => c.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect((clicks.find((c) => c.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject({ errorCode: 'IMPORT_RUN_STATE_CONFLICT' });
+    await world.pump();
+    const parts = await world.parts(run);
+    expect(parts.filter((p) => p.split_part === 2)).toHaveLength(2);
+    const live = parts.filter((p) => !importPeriodsOf(p.context)?.made_again);
+    expect(live.map((p) => [p.split_part, p.status])).toEqual(live.map((_, i) => [i + 1, 'completed']));
+    expect(await sumsOf(store)).toEqual(sumsByYear(lines));
+  });
+
+  it('quien tardó más que su turno no suelta el de quien lo tomó después', async () => {
+    const store = await world.store();
+    const run = await divided(store, book());
+    const first = await world.row(run);
+    const periods = world.periods as any;
+    const late = await periods.takeTurn(first);
+    expect(late).toBeTruthy();
+    await world.db().$executeRawUnsafe(`UPDATE import_runs SET context = jsonb_set(context, '{periods_turn,until}', to_jsonb(now() - interval '1 minute')) WHERE id = ${first.id}`);
+    const now = await periods.takeTurn(first);
+    expect(now).toBeTruthy();
+    expect(await periods.leaveTurn(first, late)).toBe(false);
+    // Still taken: this one leaves word, and who has it finds it.
+    expect(await periods.takeTurn(first)).toBeFalsy();
+    expect(await periods.leaveTurn(first, now)).toBe(true);
+    expect((await world.row(run)).context.periods_turn).toBeUndefined();
+  });
+
+  it('dos trabajos reparten el mismo archivo: el que llega tarde no borra los archivos de las partes', async () => {
+    const store = await world.store();
+    const lines = book();
+    const periods = world.periods as any;
+    const create = periods.create.bind(periods);
+    const late = jest.spyOn(periods, 'create').mockImplementationOnce(async (...args) => {
+      await create(...args);
+      return create(...args);
+    });
+    try {
+      const run = await divided(store, lines);
+      expect(late).toHaveBeenCalledTimes(1);
+      await world.confirm(store, run);
+      expect(await sumsOf(store)).toEqual(sumsByYear(lines));
+    } finally {
+      late.mockRestore();
+    }
   });
 
   it('dos avisos a la vez dan un solo paso, y nadie recibe un «necesita revisión» de una parte que sigue sola', async () => {

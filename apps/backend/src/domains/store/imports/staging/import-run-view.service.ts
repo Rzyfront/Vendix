@@ -1892,12 +1892,14 @@ export class ImportRunViewService {
       return p.status === 'ready' && p.split_part !== 1 && p.revision !== periods?.auto_revision;
     };
     const stopped = turn && waits(turn) ? turn : undefined;
+    const leftOut = (p: SplitSibling) => (importPeriodsOf(p.context)?.left_out ? { left_out: true as const } : {});
     return {
       group_id: run.split_group_id as string,
       part,
       total: plan?.parts.length ?? all.length,
       requested: true,
       ...(previous && !IMPORT_SPLIT_PREVIOUS_DONE.includes(previous.status as ImportRunStatus) ? { blocked_by_part: part - 1 } : {}),
+      ...leftOut(run as SplitSibling),
       siblings: all
         .filter((p) => p !== run)
         .map((p) => ({
@@ -1906,6 +1908,7 @@ export class ImportRunViewService {
           part: p.split_part ?? 1,
           status: toImportRunStatus(p.status),
           ...(p.status === 'needs_input' && p.needs_input_reason === 'approval' ? { waits_approval: true as const } : {}),
+          ...leftOut(p),
         })),
       ...(plan ? { periods: { ...plan, started, ...(stopped ? { stopped_at: stopped.split_part ?? 1 } : {}) } } : {}),
     };

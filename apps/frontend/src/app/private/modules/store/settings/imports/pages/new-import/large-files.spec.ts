@@ -160,6 +160,22 @@ describe('Archivos grandes (u6-12, §18.2)', () => {
     expect(button('Continuar', panel())).toBeDefined();
   });
 
+  it('una parte a medias que se dejó así no queda «en curso»: el avance sigue con la que carga y termina', async () => {
+    const leftOut = (view: ImportSplitView): ImportSplitView => ({ ...view, siblings: view.siblings.map((s) => (s.part === 2 ? { ...s, left_out: true as const } : s)) });
+    await open(importRunViewFixture({ public_id: 'imp_1', status: 'completed', split: leftOut(split(1, ['completed', 'partial', 'applying'])) }));
+    expect(flat(panel())).toContain('Cargando la parte 3 de 3');
+    button('Ver los periodos', panel()).click();
+    await render();
+    expect(Array.from(panel().querySelectorAll('[data-part]')).map(cells)).toEqual(['1. ene. a dic. 2023 Cargada', '2. ene. 2024 Cargada a medias', '3. feb. a mar. 2024 En curso']);
+
+    // Nothing is left to load: it says so, and asks the server nothing more.
+    const timers = spyOn(window, 'setInterval').and.callThrough();
+    const ended = split(2, ['completed', 'partial', 'completed']);
+    await open(importRunViewFixture({ public_id: 'imp_2', status: 'partial', split: { ...ended, left_out: true } }));
+    expect(flat(panel().querySelector('[data-testid="periods-state"]'))).toBe('Terminamos. Una parte quedó sin cargar completa.');
+    expect(timers.calls.allArgs().filter(([, every]) => every === 10_000)).toEqual([]);
+  });
+
   it('«Dividir en 2» sigue sin este avance', async () => {
     const { periods: _periods, ...two } = split(1, ['applying', 'uploaded', 'uploaded']);
     await open(importRunViewFixture({ public_id: 'imp_1', status: 'applying', split: { ...two, total: 2 } }));

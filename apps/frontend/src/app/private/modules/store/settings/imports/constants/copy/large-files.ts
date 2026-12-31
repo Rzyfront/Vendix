@@ -22,6 +22,8 @@ export const IMPORT_LARGE_COPY = {
   answers: 'Lo que respondas aquí sobre el tipo de movimiento, crear periodos contables y agrupar asientos vale para todas las partes.',
   running: (part: number, total: number): string => `Cargando la parte ${part} de ${total}`,
   done: 'Todos los periodos se cargaron',
+  doneWithout: (parts: number): string =>
+    parts === 1 ? 'Terminamos. Una parte quedó sin cargar completa.' : `Terminamos. ${parts} partes quedaron sin cargar completas.`,
   stopped: (part: number, total: number): string => `Nos detuvimos en la parte ${part} de ${total}. Lo ya cargado no se repite.`,
   rows: (done: string, total: string): string => `${done} de ${total} líneas`,
   resume: 'Continuar',
@@ -40,5 +42,5 @@ export const IMPORT_LARGE_COPY = {
     if (from === to) return `${month(from)} ${from.slice(0, 4)}`;
     return `${month(from)} a ${month(to)} ${to.slice(0, 4)}`;
   },
-  status: { done: 'Cargada', running: 'En curso', waiting: 'En espera', stopped: 'Te espera', out: 'No se carga' },
+  status: { done: 'Cargada', running: 'En curso', waiting: 'En espera', stopped: 'Te espera', out: 'No se carga', half: 'Cargada a medias' },
 } as const;

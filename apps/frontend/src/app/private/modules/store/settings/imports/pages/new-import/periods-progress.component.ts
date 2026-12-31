@@ -117,10 +117,12 @@ export class ImportPeriodsProgressComponent {
     const split = view?.split;
     const periods = split?.periods;
     if (!view || !split || !periods) return null;
-    const byPart = new Map([...split.siblings, { public_id: view.public_id, part: split.part, status: view.status }].map((run) => [run.part, run]));
+    const byPart = new Map([...split.siblings, { public_id: view.public_id, part: split.part, status: view.status, left_out: split.left_out }].map((run) => [run.part, run]));
     const loaded = (part: number): boolean => LOADED.includes(byPart.get(part)?.status ?? 'uploaded');
     // Past a part the person left out, the ones after it say that it goes on.
-    const next = periods.parts.find(({ part }) => !loaded(part) && byPart.get(part)?.status !== 'cancelled') ?? null;
+    const out = (part: number): boolean => !loaded(part) && (byPart.get(part)?.status === 'cancelled' || !!byPart.get(part)?.left_out);
+    const missing = periods.parts.filter(({ part }) => out(part)).length;
+    const next = periods.parts.find(({ part }) => !loaded(part) && !out(part)) ?? null;
     const stopped = periods.stopped_at ?? null;
     const total = periods.total.rows;
     const rows = periods.parts.reduce((sum, part) => sum + (loaded(part.part) ? part.rows : 0), 0);
@@ -135,8 +137,8 @@ export class ImportPeriodsProgressComponent {
           ? status.done
           : !periods.started
             ? status.waiting
-            : byPart.get(part.part)?.status === 'cancelled'
-              ? status.out
+            : out(part.part)
+              ? byPart.get(part.part)?.status === 'partial' ? status.half : status.out
               : part.part === next?.part && stopped === null
                 ? status.running
                 : status.waiting;
@@ -144,7 +146,7 @@ export class ImportPeriodsProgressComponent {
     });
     let text: string = this.copy.before(split.total);
     if (stopped !== null) text = this.copy.stopped(stopped, split.total);
-    else if (periods.started) text = next ? this.copy.running(next.part, split.total) : this.copy.done;
+    else if (periods.started) text = next ? this.copy.running(next.part, split.total) : missing ? this.copy.doneWithout(missing) : this.copy.done;
     return {
       started: periods.started,
       running: periods.started && stopped === null && !!next,
