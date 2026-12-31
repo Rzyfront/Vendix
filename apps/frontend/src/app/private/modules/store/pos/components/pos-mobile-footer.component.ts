@@ -129,19 +129,17 @@ import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
     `,
   styles: [
     `
+      /* QUI-1534: takes its own space below the product list instead of
+         floating over it, so its height (which varies) never hides a product. */
       :host {
         display: block;
+        flex: none;
       }
 
       .pos-mobile-footer {
-        position: fixed;
-        bottom: 0;
-        left: 0;
-        right: 0;
+        position: relative;
         z-index: 40;
-        background: rgba(var(--color-surface-rgb, 255, 255, 255), 0.92);
-        backdrop-filter: blur(20px);
-        -webkit-backdrop-filter: blur(20px);
+        background: var(--color-surface);
         border-top: 1px solid var(--color-border);
         padding: 10px 12px;
         padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
@@ -348,16 +346,6 @@ import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
       .cobrar-btn:focus-visible {
         outline: 2px solid var(--color-primary);
         outline-offset: 2px;
-      }
-
-      /* Tablet: Sync with sidebar width */
-      @media (min-width: 768px) and (max-width: 1023px) {
-        .pos-mobile-footer {
-          left: var(
-            --sidebar-width-current,
-            var(--sidebar-width-collapsed, 4rem)
-          );
-        }
       }
 
       /* iPad and larger - hide this footer */
