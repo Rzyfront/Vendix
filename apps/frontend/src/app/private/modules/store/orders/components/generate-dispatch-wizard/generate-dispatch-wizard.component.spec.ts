@@ -200,6 +200,12 @@ describe('GenerateDispatchWizardComponent — la orden se relee con la ventana a
     expect(wizard.hasDispatchableItems()).toBeFalse();
   });
 
+  it('un ítem libre no se propone: no cabe en una remisión', () => {
+    const { wizard, show } = open();
+    show(1, [chair, { ...table, product_id: null }]);
+    expect(Object.keys(wizard.quantities())).toEqual(['7']);
+  });
+
   it('una línea cancelada o quitada sale de la remisión', () => {
     const { wizard, show } = open();
     show(1, [chair, table]);

@@ -294,8 +294,12 @@ export class SaleTicketAutoPrintService {
     if (this.dispatchTicketPrint.saleTicketPrinted(id)) return;
     const data = dispatchData(order);
     try {
-      const format = await firstValueFrom(this.printGateway.getFormatDetail('dispatch_ticket'));
-      if (format?.definition?.paper?.auto_print_after_pos_sale !== true) return;
+      // Un pedido que no pasó por la caja no ha sacado su tiquete: manda «Al vender».
+      const decided = order.channel !== 'pos' && this.dispatchTicketPrint.saleDecision(order) === true;
+      if (!decided) {
+        const format = await firstValueFrom(this.printGateway.getFormatDetail('dispatch_ticket'));
+        if (format?.definition?.paper?.auto_print_after_pos_sale !== true) return;
+      }
       await this.enqueue(() =>
         this.dispatchTicketPrint.printFromPos(data, {
           origin: 'sale_completed',

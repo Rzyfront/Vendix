@@ -414,7 +414,11 @@ export class GenerateDispatchWizardComponent {
   private buildItemRows(sent: ReadonlyMap<number, number>): DispatchItemRow[] {
     return (this.order()?.order_items ?? [])
       // Una línea cancelada conserva su cantidad: se excluye por `cancelled_at`.
-      .filter((it: OrderItem) => !it.cancelled_at && Number(it.quantity) > 0)
+      // Un ítem libre no tiene producto y no cabe en una remisión.
+      .filter(
+        (it: OrderItem) =>
+          !it.cancelled_at && it.product_id !== null && Number(it.quantity) > 0,
+      )
       .map((it: OrderItem) => {
         const ratio = dispatchPriceRatio(it);
         return {

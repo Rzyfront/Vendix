@@ -39,6 +39,7 @@ describe('SaleTicketAutoPrintService', () => {
   let getFiscalStatus: jasmine.Spy;
   let printFromPos: jasmine.Spy;
   let saleTicketPrinted: jasmine.Spy;
+  let saleDecision: jasmine.Spy;
   let saleReady: jasmine.Spy;
   let afterPayment: jasmine.Spy;
   let toast: { show: jasmine.Spy; dismiss: jasmine.Spy; success: jasmine.Spy; warning: jasmine.Spy };
@@ -76,6 +77,7 @@ describe('SaleTicketAutoPrintService', () => {
     getFiscalStatus = jasmine.createSpy('getFiscalStatus').and.returnValue(of({ state: 'pending' }));
     printFromPos = jasmine.createSpy('printFromPos').and.resolveTo(null);
     saleTicketPrinted = jasmine.createSpy('saleTicketPrinted').and.returnValue(false);
+    saleDecision = jasmine.createSpy('saleDecision').and.returnValue(null);
     saleReady = jasmine.createSpy('saleReady').and.resolveTo();
     afterPayment = jasmine.createSpy('afterPayment').and.resolveTo();
     toast = jasmine.createSpyObj('toast', ['show', 'dismiss', 'success', 'warning']);
@@ -92,7 +94,7 @@ describe('SaleTicketAutoPrintService', () => {
               of({ is_active: true, definition: { paper: { auto_print_after_pos_sale: afterPosSale() } } }),
           },
         },
-        { provide: DispatchTicketPrintService, useValue: { printFromPos, saleTicketPrinted } },
+        { provide: DispatchTicketPrintService, useValue: { printFromPos, saleTicketPrinted, saleDecision } },
         { provide: PosFiscalService, useValue: { getFiscalStatus } },
         { provide: LoyaltyCounterService, useValue: { open: loyaltyOpen, saleReady } },
         { provide: AuthFacade, useValue: { activeFiscalAreas: areas } },
@@ -436,6 +438,19 @@ describe('SaleTicketAutoPrintService', () => {
       expect(printFromPos).toHaveBeenCalledTimes(1);
       expect(resolveAndPrint).toHaveBeenCalledBefore(printFromPos);
       expect(printFromPos.calls.mostRecent().args[1].origin).toBe('sale_completed');
+    });
+
+    it('«Al vender»: el pedido web cobrado desde el detalle lo saca; el del POS ya lo sacó', async () => {
+      saleDecision.and.returnValue(true);
+      load({ delivery_type: 'home_delivery', state: 'processing', channel: 'pos' });
+      await charge();
+      expect(printFromPos).not.toHaveBeenCalled();
+      load({
+        delivery_type: 'home_delivery', state: 'processing', channel: 'ecommerce',
+        payments: [{ id: 9, amount: '100', state: 'succeeded' }],
+      });
+      await charge();
+      expect(printFromPos).toHaveBeenCalledTimes(1);
     });
 
     it('no se repite si ya salió al guardar el envío', async () => {
