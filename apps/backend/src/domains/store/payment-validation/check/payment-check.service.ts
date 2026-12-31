@@ -46,6 +46,7 @@ import {
   receiptAccounts,
 } from './payment-check.rules';
 import { describeCheck } from './payment-check.text';
+import type { ChargeTicketRef } from '../contracts/payment-check.contract';
 
 export const VALIDATE_PERMISSION = 'store:payments:validate';
 const MINUTE = 60_000;
@@ -351,9 +352,10 @@ export class PaymentCheckService {
 
     // Reservar no es cobrar: solo se responde «aplicado» si la venta quedó cobrada.
     let warning = false;
+    let ticket: ChargeTicketRef | undefined;
     if (!(own && (await this.isCharged(paymentRef)))) {
       await this.assertReceiptUnused(row, paymentRef, notice, origin);
-      warning = await this.charge(paymentRef, notice.id, origin);
+      ({ warning, ticket } = await this.charge(paymentRef, notice.id, origin));
     }
 
     const label = (await this.saleLabels([payment])).get(paymentRef) ?? paymentRef;
@@ -374,7 +376,7 @@ export class PaymentCheckService {
     if (row.attachment_id && row.receipt_sha256) {
       await this.afterCharge(row.id, () => this.keepReceipt(row, parsed, paymentRef, ctx.storeId));
     }
-    return answer;
+    return ticket ? { ...answer, ticket_cobro: ticket } : answer;
   }
 
   private async afterCharge(checkId: number, step: () => Promise<unknown>): Promise<void> {
@@ -393,15 +395,19 @@ export class PaymentCheckService {
     paymentRef: string,
     noticeId: number,
     check: { channel: PaymentCheckChannel; check_id: number; receipt_sha256: string | null },
-  ): Promise<boolean> {
+  ): Promise<{ warning: boolean; ticket?: ChargeTicketRef }> {
     try {
-      const { warning } = await this.actions.validate(paymentRef, { notice_id: noticeId, check });
-      return !!warning;
+      const result = await this.actions.validate(paymentRef, { notice_id: noticeId, check });
+      const { order_id, payment_id, await_payment } = result as Partial<ChargeTicketRef>;
+      return {
+        warning: !!result.warning,
+        ...(order_id ? { ticket: { order_id, payment_id, await_payment } } : {}),
+      };
     } catch (error) {
       if (!(error instanceof VendixHttpException)) throw error;
       const use = await this.prisma.bank_payment_notice_uses.findFirst({ where: { notice_id: noticeId } });
       const own = !!use && `${use.source_type}:${use.source_id}` === paymentRef;
-      if (own && (await this.isCharged(paymentRef))) return false;
+      if (own && (await this.isCharged(paymentRef))) return { warning: false };
       if (error.errorCode === ErrorCodes.PAYVAL_NOTICE_ALREADY_USED.code) {
         const { details } = error.getResponse() as { details?: { payment_ref?: string } };
         if (details?.payment_ref === paymentRef) throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_IN_PROGRESS);

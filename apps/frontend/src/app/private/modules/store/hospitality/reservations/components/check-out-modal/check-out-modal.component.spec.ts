@@ -1,10 +1,13 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { HttpClient } from '@angular/common/http';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 
 import { CheckOutModalComponent } from './check-out-modal.component';
 import { LodgingReservationsService } from '../../services/lodging-reservations.service';
+import { SaleTicketAutoPrintService } from '../../../../pos/services/sale-ticket-auto-print.service';
+import { SplitAccountTicketService } from '../../../../restaurant-ops/tables/services/split-account-ticket.service';
 import { PaymentMethodsCatalogService } from '../../../../../../../shared/services/payment-methods-catalog.service';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
@@ -134,5 +137,81 @@ describe('CheckOutModalComponent — limpieza sugerida al cerrar', () => {
     owner.set(false);
     permissions.set(['store:lodging:housekeeping:assign']);
     expect(component.canAssignClean()).toBeTrue();
+  });
+});
+
+describe('LodgingReservationsService — ticket al cobrar en el hotel', () => {
+  let ticket: jasmine.Spy;
+  let splitTicket: jasmine.Spy;
+  let response: unknown;
+  let offline = false;
+  let service: LodgingReservationsService;
+
+  const desk = { collected_online: false };
+  const online = { collected_online: true };
+  const out = (payments: object[], extra: object = {}, balance = 0) => {
+    response = { data: { folio: { order_id: 61, balance, payments }, ...extra } };
+    service.checkOut(9, { request_id: 'r' }).subscribe();
+  };
+
+  beforeEach(() => {
+    offline = false;
+    ticket = jasmine.createSpy('afterCharge');
+    splitTicket = jasmine.createSpy('splitAfterCharge');
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: HttpClient, useValue: { get: () => of(response), post: () => (offline ? throwError(() => new Error('sin red')) : of(response)) } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: ticket } },
+        { provide: SplitAccountTicketService, useValue: { afterCharge: splitTicket } },
+      ],
+    });
+    service = TestBed.inject(LodgingReservationsService);
+  });
+
+  it('pagado antes en recepción: la salida sin medio de pago pide el ticket', () => {
+    out([desk]);
+    expect(ticket).toHaveBeenCalledOnceWith(61);
+  });
+
+  it('pago en línea más saldo cobrado por el personal: pide el ticket', () => {
+    out([online, desk]);
+    expect(ticket).toHaveBeenCalledOnceWith(61);
+  });
+
+  it('todo en línea, a crédito, sin pagos o leyendo el folio: no lo pide', () => {
+    out([online]);
+    out([], {}, 100);
+    out([desk], {}, 100);
+    out([]);
+    service.getFolio(9).subscribe();
+    expect(ticket).not.toHaveBeenCalled();
+  });
+
+  it('la salida que otro equipo ya hizo no repite el ticket; el reintento propio sí lo saca', () => {
+    out([desk], { already_checked_out: true });
+    expect(ticket).not.toHaveBeenCalled();
+
+    offline = true;
+    service.checkOut(9, { request_id: 'r' }).subscribe({ error: () => undefined });
+    offline = false;
+    out([desk], { already_checked_out: true });
+    out([desk], { already_checked_out: true });
+    expect(ticket).toHaveBeenCalledOnceWith(61);
+  });
+
+  it('folio dividido: la salida no saca otro ticket', () => {
+    out([desk], { invoices: [] });
+    expect(ticket).not.toHaveBeenCalled();
+    expect(splitTicket).not.toHaveBeenCalled();
+  });
+
+  it('cobrar una cuenta del folio dividido pide el ticket de esa cuenta', () => {
+    response = { data: { source_order_id: 61, accounts: [{ id: 1 }, { id: 2 }] } };
+    service
+      .payFolioSplitAccount(9, 2, { store_payment_method_id: 4, amount: 10, request_id: 'r' })
+      .subscribe();
+    expect(splitTicket).toHaveBeenCalledOnceWith(61, { id: 2 } as never);
+    expect(ticket).not.toHaveBeenCalled();
   });
 });

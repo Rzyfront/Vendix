@@ -10,8 +10,10 @@ import { InvoiceRetryQueueService } from '../services/invoice-retry-queue.servic
 import { FiscalDocumentFinding } from '../validators/fiscal-document.validator';
 import type { EmitReadinessFinding } from '../invoice-flow/emit-readiness.contract';
 import { PosFiscalState, PosFiscalStatus } from './pos-fiscal-status.interface';
-import { INVOICE_AUTO_SEND_FAILED_ALERT } from './presential-pos-sale';
+import { INVOICE_AUTO_SEND_FAILED_ALERT, isPresentialPosSale } from './presential-pos-sale';
 // Plan order-truth-and-invoice-tz (Step 6) — writer único de order_events.
+import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
+import { isOrderFullyPaid } from '../../payments/services/payment-validator.service';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import { CreditNoteBalanceService } from '../credit-notes/credit-note-balance.service';
 
@@ -56,6 +58,13 @@ const IN_FLIGHT_WINDOW_MS = 3 * 60_000;
  * margen todavía se lee `pending`.
  */
 const ENQUEUE_GRACE_MS = 30_000;
+
+/** Cobro recibido, con lo que hace falta para saber cuándo y por dónde entró. */
+interface ReceivedPayment {
+  gateway_response: unknown;
+  paid_at: Date | null;
+  created_at: Date | null;
+}
 
 /** Mensaje de un documento que quedó a medio camino y nadie lo va a mover. */
 const STALLED_EMISSION_MESSAGE =
@@ -667,7 +676,15 @@ export class PosFiscalEmissionService {
       };
     }
 
-    const status = await this.buildStatus(order_id, invoice, []);
+    let status = await this.buildStatus(order_id, invoice, []);
+    // La factura puede ser anterior al cobro (la nota con envío la crea en
+    // borrador): recién cobrada, la emisión automática apenas la va a mover.
+    if (status.state === 'failed') {
+      const charged_at = await this.recentChargeToEmit(order_id, invoice);
+      if (charged_at !== null) {
+        status = await this.buildStatus(order_id, invoice, [], undefined, charged_at);
+      }
+    }
     // Sólo en `failed` por prevalidación (documento aún sin transmitir): en
     // `pending`/`issued` no se hace ninguna llamada extra.
     if (
@@ -741,6 +758,8 @@ export class PosFiscalEmissionService {
         pdf_url: true,
         contingency_deadline: true,
         created_at: true,
+        updated_at: true,
+        sent_at: true,
       },
     });
   }
@@ -797,6 +816,8 @@ export class PosFiscalEmissionService {
     invoice: Awaited<ReturnType<PosFiscalEmissionService['findLatestSalesInvoice']>>,
     blockers: FiscalDocumentFinding[],
     failure_message?: string,
+    /** Cobro reciente que va a mover esta factura: solo cuenta lo fallado después. */
+    charged_at: number | null = null,
   ): Promise<PosFiscalStatus> {
     if (!invoice) {
       return this.failed(
@@ -829,8 +850,16 @@ export class PosFiscalEmissionService {
     // bloqueado por prevalidación (`recordBlocked`, attempts 0) y el que agotó
     // su cadencia— y es lo que impide que el sondeo del POS siga diciendo
     // «emitiendo…» sobre un `draft` que nadie va a mover.
+    const before_charge = (...dates: Array<Date | null | undefined>) => {
+      const time = this.latestTime(...dates);
+      return charged_at !== null && time !== null && time < charged_at;
+    };
     const retry_blocked =
-      retry_row && retry_row.status === 'failed' ? retry_row : null;
+      retry_row && retry_row.status === 'failed' && !before_charge(retry_row.updated_at)
+        ? retry_row
+        : null;
+    const rejected_before_charge =
+      invoice.status === 'rejected' && before_charge(invoice.updated_at, invoice.sent_at);
 
     // R4: un `draft`/`validated` sin reintento vivo, sin constancia y sin fallo
     // de este mismo intento caía al «sigue en curso» de `deriveState` aunque
@@ -838,11 +867,12 @@ export class PosFiscalEmissionService {
     // distinguir «en vuelo» de «a medio camino».
     const stalled_message =
       !retry_alive && !retry_blocked && !failure_message
-        ? await this.stalledEmissionMessage(invoice)
+        ? await this.stalledEmissionMessage(invoice, charged_at)
         : null;
 
     const { state, message } = this.deriveState(
-      invoice,
+      // Lo rechazado antes del cobro se vuelve a enviar: cuenta como en curso.
+      rejected_before_charge ? { ...invoice, status: 'validated' } : invoice,
       Boolean(retry_alive),
       failure_message ?? stalled_message ?? undefined,
       retry_blocked?.last_error ?? null,
@@ -955,21 +985,118 @@ export class PosFiscalEmissionService {
 
   /**
    * ¿Hay una emisión automática que vaya a crear el documento de esta venta?
-   * Sólo con `auto_emit` encendido y la venta tocada hace menos de
+   * Sólo con el `auto_emit` de su carril encendido (mostrador o tienda en línea,
+   * igual que quien la dispara) y la venta tocada hace menos de
    * `IN_FLIGHT_WINDOW_MS`. Sin fecha legible se asume en vuelo (conservador:
    * es lo que se respondía antes).
    */
   private async automaticEmissionInFlight(order_id: number): Promise<boolean> {
-    const settings = await this.invoicing.getPosInvoicingSettings();
-    if (settings?.auto_emit !== true) return false;
+    const order = await this.findSaleLane(order_id);
+    // Lo cobrado en planilla sin factura previa no se emite solo
+    // (`emitDeliveredOrderInvoiceIfReady`): no hay nada que esperar.
+    if (order && this.isDeliveryLane(order) && this.routePayments(order).length > 0) {
+      return false;
+    }
+    if (!(await this.laneAutoEmits(order))) return false;
 
-    const order = await this.prisma.orders.findFirst({
-      where: { id: order_id },
-      select: { created_at: true, updated_at: true },
-    });
     const last_touch = this.latestTime(order?.created_at, order?.updated_at);
     if (last_touch === null) return true;
     return Date.now() - last_touch < IN_FLIGHT_WINDOW_MS;
+  }
+
+  /**
+   * Instante (ms) del último cobro si hace menos de `IN_FLIGHT_WINDOW_MS` y ese
+   * cobro emite solo la factura que ya existía; `null` si nadie la va a mover.
+   * Repite las condiciones de `emitDeliveredOrderInvoiceIfReady` para el pedido
+   * con entrega. No mira `orders.updated_at`: el fallo de la emisión también la
+   * mueve. Nunca lanza: sin la lectura se conserva el `failed`.
+   */
+  private async recentChargeToEmit(
+    order_id: number,
+    invoice: { created_at?: Date | null },
+  ): Promise<number | null> {
+    try {
+      const order = await this.findSaleLane(order_id);
+      // Un abono no emite, y una orden dividida se factura por cuenta y a mano.
+      if (!order || order.active_financial_split_id || !isOrderFullyPaid(order)) return null;
+      const charged_at = this.latestTime(
+        ...(order.payments ?? []).map((payment: ReceivedPayment) => payment.paid_at ?? payment.created_at),
+      );
+      if (charged_at === null || Date.now() - charged_at >= IN_FLIGHT_WINDOW_MS) return null;
+
+      if (this.isDeliveryLane(order)) {
+        if (order.state !== 'delivered' && order.state !== 'finished') return null;
+        if (order.payment_form === '2') return null;
+        const created = this.latestTime(invoice.created_at);
+        const invoiced_before = this.routePayments(order).every((payment) => {
+          const collected = this.latestTime(payment.created_at);
+          return created !== null && collected !== null && created <= collected;
+        });
+        if (!invoiced_before) return null;
+      }
+      return (await this.laneAutoEmits(order)) ? charged_at : null;
+    } catch (error) {
+      this.logger.warn(
+        `POS: no se pudo leer el cobro del pedido #${order_id}: ${this.describe(error)}`,
+      );
+      return null;
+    }
+  }
+
+  /** La orden y sus cobros recibidos, para saber qué carril la factura. */
+  private findSaleLane(order_id: number) {
+    return this.prisma.orders.findFirst({
+      where: { id: order_id },
+      select: {
+        created_at: true,
+        updated_at: true,
+        state: true,
+        payment_form: true,
+        channel: true,
+        created_by_user_id: true,
+        delivery_type: true,
+        grand_total: true,
+        tip_amount: true,
+        active_financial_split_id: true,
+        payments: {
+          where: { state: { in: ['succeeded', 'captured', 'partially_refunded'] } },
+          select: {
+            id: true,
+            state: true,
+            amount: true,
+            withheld_amount: true,
+            gateway_response: true,
+            paid_at: true,
+            created_at: true,
+          },
+        },
+        refunds: COMPLETED_REFUNDS_NET_SELECT,
+      },
+    });
+  }
+
+  /** Mismo corte que `emitDeliveredOrderInvoiceIfReady`: se factura al entregar. */
+  private isDeliveryLane(order: Parameters<typeof isPresentialPosSale>[0]): boolean {
+    return order.delivery_type === 'home_delivery' || !isPresentialPosSale(order);
+  }
+
+  private routePayments(order: { payments?: ReceivedPayment[] }): ReceivedPayment[] {
+    return (order.payments ?? []).filter(
+      (payment) =>
+        (payment.gateway_response as { payment_type?: string } | null)?.payment_type ===
+        'dispatch_route',
+    );
+  }
+
+  /** `auto_emit` del carril: mostrador o tienda en línea. */
+  private async laneAutoEmits(
+    order: Parameters<typeof isPresentialPosSale>[0] | null,
+  ): Promise<boolean> {
+    const settings =
+      !order || isPresentialPosSale(order)
+        ? await this.invoicing.getPosInvoicingSettings()
+        : await this.invoicing.getEcommerceInvoicingSettings();
+    return settings?.auto_emit === true;
   }
 
   /**
@@ -979,12 +1106,15 @@ export class PosFiscalEmissionService {
    * la misma llave de idempotencia; si la DIAN ya lo había recibido responde
    * «procesado anteriormente» (Regla 90) y se confirma con GetStatus.
    */
-  private async stalledEmissionMessage(invoice: {
-    id: number;
-    status: string;
-    transmission_status: string | null;
-    created_at?: Date | null;
-  }): Promise<string | null> {
+  private async stalledEmissionMessage(
+    invoice: {
+      id: number;
+      status: string;
+      transmission_status: string | null;
+      created_at?: Date | null;
+    },
+    charged_at: number | null = null,
+  ): Promise<string | null> {
     if (invoice.status !== 'draft' && invoice.status !== 'validated') return null;
     if (invoice.transmission_status === 'contingency') return null;
 
@@ -1020,7 +1150,10 @@ export class PosFiscalEmissionService {
 
     const now = Date.now();
     const older_than = (time: number | null, ms: number) =>
-      time !== null && now - time >= ms;
+      time !== null &&
+      now - time >= ms &&
+      // Señal anterior a un cobro que acaba de disparar la emisión: no la juzga.
+      !(charged_at !== null && time < charged_at);
 
     if (!transmission) {
       // Sin transmisión: el documento se creó (y quizá se validó) pero nunca se

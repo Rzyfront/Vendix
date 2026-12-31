@@ -420,8 +420,16 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     return {
       record_id: returnedId(paymentOf(result), 'Receivable payment'),
       ...(!paymentMethod && { warnings: [NO_METHOD_WARNING] }),
+      ...saleTicketOf(result),
     };
   }
+}
+
+/** Only a sale receivable points to an order; its ticket prints once settled. */
+function saleTicketOf(result: unknown): Pick<WorkflowActionResult, 'ticket_cobro'> {
+  const ar = (result as { ar?: { source_type?: string; source_id?: number | null } } | null)?.ar;
+  const fromSale = ar?.source_type === 'credit_sale' || ar?.source_type === 'order';
+  return fromSale && ar?.source_id ? { ticket_cobro: { order_id: Number(ar.source_id) } } : {};
 }
 
 /** `registerPayment` returns `{ payment, ar }`. */

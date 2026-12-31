@@ -1,3 +1,4 @@
+import { SaleTicketAutoPrintService } from '../../../../pos/services/sale-ticket-auto-print.service';
 import { OverlayContainer } from '@angular/cdk/overlay';
 import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
@@ -66,6 +67,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
   let dialog: jasmine.SpyObj<DialogService>;
   let router: { navigate: jasmine.Spy; url: string };
   let finishScreen: jasmine.Spy;
+  let saleTicket: jasmine.SpyObj<SaleTicketAutoPrintService>;
   let permissions: ReturnType<typeof signal<string[]>>;
   let lastEvent: ReturnType<typeof signal<unknown>>;
   let settings: ReturnType<typeof signal<object>>;
@@ -88,6 +90,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
     dialog = jasmine.createSpyObj('DialogService', ['confirm', 'confirmChoice']);
     router = { navigate: jasmine.createSpy('navigate').and.resolveTo(true), url: '/admin/restaurant-ops/tables' };
     finishScreen = jasmine.createSpy('finish');
+    saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['afterCharge']);
     permissions = signal([
       'store:table_sessions:read', 'store:table_sessions:update', 'store:pos:access', 'store:orders:read',
       'store:tables:update', 'store:kitchen_fire:read', 'store:kitchen_fire:create',
@@ -99,6 +102,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
         provideZonelessChangeDetection(),
         { provide: LoyaltyCounterService, useValue: { open: () => false } },
         { provide: TablesService, useValue: api },
+        { provide: SaleTicketAutoPrintService, useValue: saleTicket },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: dialog },
         { provide: Router, useValue: router },
@@ -428,6 +432,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
         table_session_id: 7, store_payment_method_id: 3, total_amount: 20000, expected_amount_due: 20000,
       }),
     );
+    expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(session().order_id);
     expect(api.closeSession).toHaveBeenCalledOnceWith(7);
     expect(finished).toBe(1);
     expect(changed).toBeGreaterThan(0);
@@ -443,6 +448,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
     api.payTableSession.and.returnValue(throwError(() => 'La cuenta cambió'));
     host.onPay(PAYMENT);
     expect(toast.error).toHaveBeenCalledOnceWith('La cuenta cambió');
+    expect(saleTicket.afterCharge).not.toHaveBeenCalled();
     expect(api.closeSession).not.toHaveBeenCalled();
     expect(host.busy()).toBeFalse();
   });

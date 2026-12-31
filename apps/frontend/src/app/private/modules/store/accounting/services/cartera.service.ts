@@ -1,6 +1,6 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, Injector, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { Observable, map } from 'rxjs';
+import { Observable, map, tap } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import {
   AccountReceivable,
@@ -29,10 +29,13 @@ import {
   toReceivable,
   toUpcomingPayable,
 } from '../utils/cartera-response.util';
+import { SaleTicketAutoPrintService } from '../../pos/services/sale-ticket-auto-print.service';
+import { finishInBackground } from '../../../../../core/utils/finish-in-background.util';
 
 @Injectable({ providedIn: 'root' })
 export class CarteraService {
   private http = inject(HttpClient);
+  private injector = inject(Injector);
   private ar_url = `${environment.apiUrl}/store/accounts-receivable`;
   private ap_url = `${environment.apiUrl}/store/accounts-payable`;
 
@@ -66,7 +69,16 @@ export class CarteraService {
   }
 
   registerArPayment(id: number, dto: RegisterArPaymentDto): Observable<{ data: any }> {
-    return this.http.post<{ data: any }>(`${this.ar_url}/${id}/payment`, dto);
+    return this.http.post<{ data: any }>(`${this.ar_url}/${id}/payment`, dto).pipe(
+      tap((res) => {
+        // Solo una cartera de venta apunta a una orden.
+        const ar = res?.data?.ar;
+        if (ar?.source_type === 'credit_sale' || ar?.source_type === 'order') {
+          void this.injector.get(SaleTicketAutoPrintService).afterCharge(ar.source_id);
+        }
+      }),
+      finishInBackground(),
+    );
   }
 
   createArAgreement(id: number, dto: CreatePaymentAgreementDto): Observable<{ data: any }> {

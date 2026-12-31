@@ -193,6 +193,12 @@ describe('DirectPrintService', () => {
     };
     const ids = () => api.sendLocal.calls.allArgs().map(([body]) => body.request_id);
 
+    it('la hoja que sale sola no pregunta dónde imprimir', async () => {
+      savePrintDestinationPreference('ask');
+      expect((await direct.sendLocal({ ...SHEET, automatic: true }))?.jobs).toEqual([job]);
+      expect(confirmChoice).not.toHaveBeenCalled();
+    });
+
     it('va a la impresora de las cuentas con su papel y sus copias', async () => {
       expect((await direct.sendLocal({ ...SHEET, orderId: 50 }))?.jobs).toEqual([job]);
       expect(live.printsDirect).toHaveBeenCalledOnceWith('bill');

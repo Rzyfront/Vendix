@@ -18,6 +18,7 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { TooltipComponent } from '../../../../../../shared/components/tooltip/tooltip.component';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { ProviderNamePipe } from '../../../../../../shared/pipes/provider-name/provider-name.pipe';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { OrderDetailSseService } from '../../services/order-detail-sse.service';
 import { OrderDetailsPageComponent } from './order-details-page.component';
@@ -91,6 +92,7 @@ describe('OrderDetailsPageComponent — «Entregar» en vivo', () => {
             tipPolicy: () => null,
           },
         },
+        { provide: SaleTicketAutoPrintService, useValue: { checkPending: () => Promise.resolve() } },
         { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, isHybridKitchen: () => false, canPrintTickets: () => false, printCorrection } },
         {
           provide: OrderDetailSseService,

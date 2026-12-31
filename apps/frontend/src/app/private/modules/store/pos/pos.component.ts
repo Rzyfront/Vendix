@@ -101,6 +101,7 @@ import {
   PosCustomer,
 } from './services/pos-customer.service';
 import { PosPaymentService } from './services/pos-payment.service';
+import { SaleTicketAutoPrintService } from './services/sale-ticket-auto-print.service';
 import { PosOrderService } from './services/pos-order.service';
 import { StoreOrdersService } from '../orders/services/store-orders.service';
 import { PosProductSelectionComponent } from './components/pos-product-selection.component';
@@ -214,6 +215,7 @@ import { LoyaltyCardWindowComponent } from '../loyalty-counter/loyalty-card-wind
 import { LoyaltyCounterService } from '../loyalty-counter/loyalty-counter.service';
 import { isLoyaltyCardCode } from '../loyalty-counter/loyalty-counter.util';
 import { PosLoyaltyService } from './services/pos-loyalty.service';
+import { finishInBackground } from '../../../../core/utils/finish-in-background.util';
 
 /**
  * Espera antes de enfocar el buscador al entrar al POS: deja que la vista
@@ -1504,6 +1506,7 @@ export class PosComponent {
   private readonly paymentMethodsCatalogService = inject(
     PaymentMethodsCatalogService,
   );
+  private readonly saleTicket = inject(SaleTicketAutoPrintService);
   // CP-DTLP Phase E.2 — disparador POS del tiquete de despacho (cadena
   // explícita al cierre de venta, defense-in-depth del `maybeAutoPrint`).
   private readonly dispatchTicketPrint = inject(DispatchTicketPrintService);
@@ -3606,7 +3609,12 @@ export class PosComponent {
       ? this.paymentService.whenOrderSaved(cart, Number(order.id), charge)
       : charge()
     )
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        // Este cobro no abre la confirmación: el ticket sale desde aquí.
+        tap(() => void this.saleTicket.afterCharge(order.id)),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (response: any) => {
           this.isCharging.set(false);
@@ -3808,6 +3816,7 @@ export class PosComponent {
         // QUI-1358 — el servidor envía los platos a cocina dentro del cobro.
         kitchenExpected: this.hasUnfiredPreparedItems(),
         isCreditSale: !!paymentData.isCreditSale,
+        isSavedOrder: !!paymentData.isSavedOrder,
         isAnonymousSale: !!paymentData.isAnonymousSale,
         items:
           paymentData.order?.items ||

@@ -2,6 +2,7 @@ import {
   Component,
   DestroyRef,
   inject,
+  Injector,
   output,
   signal,
   computed,
@@ -45,6 +46,7 @@ import {
   REASON_LABELS,
 } from '../../constants/dispatch-note.constants';
 import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { ImportButtonComponent } from '../../../settings/imports/components/import-button/import-button.component';
 import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 import { AssignRouteModalComponent } from '../assign-route-modal/assign-route-modal.component';
@@ -83,6 +85,8 @@ import {
 } from '../../../planillas-rutas/utils/card-terminal-due.util';
 import { isActiveRouteStop } from '../../utils/active-route-stop.util';
 import { initialPageSize, pageSizeOptions } from '../../../../../../shared/utils/panel-reading.util';
+import { tap } from 'rxjs';
+import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
 
 /** QUI-1331 — filtros que se conservan al abrir un detalle y volver. */
 const LIST_URL: ListUrlConfig = {
@@ -123,6 +127,7 @@ export class DispatchNoteListComponent {
   private destroyRef = inject(DestroyRef);
   private destroyed = false;
   private router = inject(Router);
+  private injector = inject(Injector);
   private authFacade = inject(AuthFacade);
   /** «Importar»: las líneas de un archivo para una remisión nueva (importador). */
   protected readonly importEntry = injectImportEntry('document_lines', 'store:dispatch_notes:create');
@@ -788,13 +793,19 @@ export class DispatchNoteListComponent {
   onCollectConfirmed(): void {
     const dn = this.collectTargetNote();
     this.onCollectModalOpenChange(false);
-    if (dn) this.runInvoice(dn.id, false);
+    if (dn) this.runInvoice(dn.id, false, dn.order_id);
   }
 
-  private runInvoice(id: number, closeOnly: boolean): void {
+  private runInvoice(id: number, closeOnly: boolean, collectOrderId?: number | null): void {
+    const ticket = !closeOnly && collectOrderId ? this.injector.get(SaleTicketAutoPrintService) : null;
     this.dispatchNotesService
       .invoice(id)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        // El pago se registra en un evento posterior a la respuesta.
+        tap(() => void ticket?.afterCharge(collectOrderId, { dispatch: false, awaitPayment: true })),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: () => {
           this.toastService.success(closeOnly ? CLOSE_SUCCESS : COLLECT_AND_CLOSE_SUCCESS);

@@ -158,6 +158,30 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
 
   afterEach(() => jest.clearAllMocks());
 
+  it.each([
+    ['con dinero informa la orden cobrada', 200, false, 7777],
+    ['prepagada no informa orden', 0, true, undefined],
+  ])('ticket al cobrar: %s', async (_name, collected, prepaid, expected) => {
+    prismaMock.dispatch_routes.findFirst.mockResolvedValue(buildRoute());
+    prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(
+      buildStop({
+        dispatch_note: {
+          ...buildStop().dispatch_note,
+          order_id: 7777,
+          ...(prepaid ? { invoice: { payment_date: new Date() } } : {}),
+        },
+      }),
+    );
+
+    const result = await service.settleStop(ROUTE_ID, STOP_ID, {
+      result: 'delivered',
+      collected_amount: collected,
+      payment_method: 'cash',
+    } as any);
+
+    expect(result?.collected_order_id).toBe(expected);
+  });
+
   // ── a) CONTADO (cash, fully delivered) ─────────────────────────────
   it('a) cash stop (collected fully, delivered): emits payment_received, not credit_sale', async () => {
     prismaMock.dispatch_routes.findFirst.mockResolvedValue(buildRoute());

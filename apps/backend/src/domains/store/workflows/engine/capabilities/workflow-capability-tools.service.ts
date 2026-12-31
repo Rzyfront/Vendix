@@ -42,6 +42,8 @@ export type AiToolCallOutcome =
       repeated?: boolean;
       /** QUI-1215: what a read tool found (handed to the AI, never stored). */
       data?: unknown;
+      /** The order a person just charged by approving: their screen prints its ticket. */
+      ticket_cobro?: { order_id: number };
     }
   | { status: 'pending_approval'; call_key: string }
   | { status: 'rejected'; call_key: string }
@@ -650,6 +652,7 @@ export class WorkflowCapabilityToolsService {
       status: 'done',
       record_id: result.record_id,
       ...(result.data !== undefined && { data: result.data }),
+      ...(mode === 'ask' && result.ticket_cobro && { ticket_cobro: result.ticket_cobro }),
     };
   }
 

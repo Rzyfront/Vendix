@@ -1404,6 +1404,8 @@ describe('orders.tools · contrato T4', () => {
       });
 
       expect(answer.cobro).toEqual({ order_id: 301 });
+      // Con esto el panel saca el ticket del cobro.
+      expect(answer.ticket_cobro).toEqual({ order_id: 301, payment_id: 1 });
       expect(answer.quedo).toEqual({
         numero: 'ORD260800301',
         estado: 'processing',

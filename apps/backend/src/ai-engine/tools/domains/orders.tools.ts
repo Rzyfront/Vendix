@@ -2062,7 +2062,9 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           }
           await orderFlowService.payOrder(orderId, validated.dto);
           const seen = new Set((fresh.payments ?? []).map((p: any) => p.id));
+          let paymentId: number | undefined;
           const check = await readOrderBack(orderId, (order) => {
+            paymentId = (order.payments ?? []).find((p: any) => !seen.has(p.id))?.id;
             const waiting = (order.payments ?? []).filter(
               (p: any) =>
                 (!seen.has(p.id) && ['pending', 'authorized'].includes(p.state)) ||
@@ -2080,6 +2082,8 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           });
           return JSON.stringify({
             cobro: { order_id: orderId },
+            // Para que el panel saque el ticket de este cobro.
+            ticket_cobro: { order_id: orderId, payment_id: paymentId },
             ...check,
             ...(check.verificado && {
               next_step: check.quedo.cobro_por_confirmar

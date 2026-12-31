@@ -835,6 +835,8 @@ export interface ConfirmTablePaymentResult {
   state: 'succeeded' | 'pending';
   payment_id: number;
   awaiting_transfer?: boolean;
+  /** `false`: otro equipo ya lo había confirmado. */
+  payment_confirmation_applied?: boolean;
 }
 
 /**

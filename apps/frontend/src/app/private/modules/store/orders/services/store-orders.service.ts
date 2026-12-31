@@ -684,7 +684,8 @@ export class StoreOrdersService {
     );
   }
 
-  flowConfirmPayment(orderId: string): Observable<Order> {
+  /** `payment_confirmation_applied: false`: el pago ya estaba confirmado. */
+  flowConfirmPayment(orderId: string): Observable<Order & { payment_confirmation_applied?: boolean }> {
     const url = `${this.apiUrl}/store/orders/${orderId}/flow/confirm-payment`;
     return this.http.post<any>(url, {}).pipe(
       map((r) => r.data || r),

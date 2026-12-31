@@ -128,7 +128,7 @@ export class LodgingCheckOutService {
     // Repeated check-out: never a second invoice, only a retry of the same one.
     if (reservation.status === 'checked_out' && folio.status === 'closed') {
       await this.retryAfterClose(folio.order_id, store_id, context?.organization_id, user_id);
-      return this.result(reservation_id, folio.order_id, true);
+      return { ...(await this.result(reservation_id, folio.order_id, true)), already_checked_out: true };
     }
     if (reservation.status !== 'checked_in' || folio.status !== 'open') {
       throw new VendixHttpException(ErrorCodes.LODGING_CHECKOUT_001);
@@ -335,7 +335,9 @@ export class LodgingCheckOutService {
     );
 
     // A concurrent click closed it first: answer with its result, no emission.
-    if (!closed) return this.result(reservation_id, folio.order_id, false);
+    if (!closed) {
+      return { ...(await this.result(reservation_id, folio.order_id, false)), already_checked_out: true };
+    }
 
     // H4.1 — the TRA report of the departure listens; it never blocks the desk.
     this.eventEmitter.emit(LODGING_CHECKED_OUT_EVENT, { store_id, reservation_id });

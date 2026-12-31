@@ -4,6 +4,7 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { StoreOrdersService } from '../../services/store-orders.service';
 import { CreditSurplusModalComponent } from './credit-surplus-modal.component';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 
 /** QUI-1360 — devolver o abonar lo que el cliente pagó de más en línea. */
 describe('CreditSurplusModalComponent', () => {
@@ -11,6 +12,7 @@ describe('CreditSurplusModalComponent', () => {
   let orders: jasmine.SpyObj<StoreOrdersService>;
   let toast: jasmine.SpyObj<ToastService>;
   let events: string[];
+  let afterCharge: jasmine.Spy;
 
   const open = (balance = 8000, can = { canReturn: true, canApply: true }) => {
     Object.entries(can).forEach(([name, value]) => fixture.componentRef.setInput(name, value));
@@ -31,10 +33,12 @@ describe('CreditSurplusModalComponent', () => {
   beforeEach(() => {
     orders = jasmine.createSpyObj('orders', ['getCreditSurplus', 'returnCreditSurplus', 'applyCreditSurplus']);
     toast = jasmine.createSpyObj('toast', ['success', 'error']);
+    afterCharge = jasmine.createSpy('afterCharge').and.resolveTo();
     TestBed.configureTestingModule({
       imports: [CreditSurplusModalComponent],
       providers: [
         { provide: StoreOrdersService, useValue: orders },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge } },
         { provide: ToastService, useValue: toast },
         { provide: CurrencyFormatService, useValue: { format: (n: number) => `$${n}`, loadCurrency: () => undefined } },
       ],
@@ -64,6 +68,7 @@ describe('CreditSurplusModalComponent', () => {
     expect(orders.returnCreditSurplus).toHaveBeenCalledOnceWith(77, { amount: 20000, method: 'cash' });
     answer.next({ resolution: { amount: 20000 } });
     expect(events).toEqual(['resolved', 'closed']);
+    expect(afterCharge).not.toHaveBeenCalled();
   });
 
   it('abona hasta lo que debe la venta y dice cuánto sigue por conciliar', () => {
@@ -76,6 +81,19 @@ describe('CreditSurplusModalComponent', () => {
     );
     modal.submit();
     expect(orders.applyCreditSurplus).toHaveBeenCalledOnceWith(77, { amount: 8000, accounts_receivable_id: 92 });
+    expect(afterCharge).toHaveBeenCalledOnceWith(2);
+  });
+
+  it('cerrar antes de la respuesta no pierde el ticket', () => {
+    const answer = new Subject<any>();
+    orders.applyCreditSurplus.and.returnValue(answer);
+    open();
+    fixture.componentInstance.choice.set('ar:92');
+    fixture.componentInstance.submit();
+    fixture.destroy();
+    answer.next({ resolution: { amount: 8000 } });
+    expect(afterCharge).toHaveBeenCalledOnceWith(2);
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   it('solo ofrece lo que la persona tiene permiso de hacer', () => {

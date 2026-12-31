@@ -50,6 +50,7 @@ describe('POS «Guardar» marca el carrito como guardado (QUI-1324)', () => {
       // La copia de la pantalla todavía trae el precio anterior.
       cartState: signal<any>({ items: [{ id: 'line-1', finalPrice: 1000 }], summary: { total: 1000 } }),
       destroyRef: { onDestroy: () => () => undefined },
+      saleTicket: { afterCharge: jasmine.createSpy('afterCharge') },
       buildEditorRequest: (state: any) => ({ items: state.items.map((item: any) => item.finalPrice) }),
       fetchPaymentMethodsCatalog: jasmine.createSpy('fetchPaymentMethodsCatalog'),
     });
@@ -65,6 +66,7 @@ describe('POS «Guardar» marca el carrito como guardado (QUI-1324)', () => {
     expect(cartService.saveOrder).toHaveBeenCalledTimes(1);
     expect(cartService.markSaved).toHaveBeenCalledOnceWith(savedOrder);
     expect(component.editingOrder()).toBe(savedOrder);
+    expect(component.saleTicket.afterCharge).not.toHaveBeenCalled();
     expect(component.toastService.success).toHaveBeenCalledOnceWith('Orden #ORD-777 guardada');
   });
 
@@ -110,6 +112,7 @@ describe('POS «Cobrar saldo» y la propina que la orden ya traía (QUI-1362)', 
       toastService: { success: () => undefined, error: () => undefined, warning: () => undefined },
       readyToPayOrder: signal<any>({ id: 777, grand_total: 110000, tip_amount: 10000 }),
       isCharging: signal(false),
+      saleTicket: { afterCharge: jasmine.createSpy('afterCharge') },
       chargeModalOpen: signal(true),
       destroyRef: { onDestroy: () => () => undefined },
       focusSearchSoon: () => undefined,
@@ -142,6 +145,7 @@ describe('POS «Cobrar saldo» con varios métodos', () => {
       toastService: { success: () => undefined, error: () => undefined, warning: () => undefined },
       readyToPayOrder: signal<any>({ id: 777, grand_total: 11933.33 }),
       isCharging: signal(charging),
+      saleTicket: { afterCharge: jasmine.createSpy('afterCharge') },
       chargeModalOpen: signal(true),
       destroyRef: { onDestroy: () => () => undefined },
       focusSearchSoon: () => undefined,
@@ -181,6 +185,21 @@ describe('POS «Cobrar saldo» con varios métodos', () => {
     component.readyToPayOrder.set({ id: 777, grand_total: 50000, tip_amount: '2000.00' });
     component.onPaymentSubmitted(single);
     expect(flowPayOrder.calls.mostRecent().args[1].amount).toBe(53000);
+  });
+
+  it('al responder bien pide el ticket una vez con la orden cobrada', () => {
+    const { component } = setup();
+    component.onPaymentSubmitted(submit);
+    expect(component.saleTicket.afterCharge).toHaveBeenCalledOnceWith(777);
+  });
+
+  it('un cobro fallido no pide el ticket', () => {
+    const { component, flowPayOrder } = setup();
+    flowPayOrder.and.returnValue(throwError(() => new Error('red')));
+    component.ordersService.extractApiError = () => ({ message: 'x' });
+    component.releaseCollectedOrder = () => undefined;
+    component.onPaymentSubmitted(submit);
+    expect(component.saleTicket.afterCharge).not.toHaveBeenCalled();
   });
 
   it('mientras un cobro está en curso no envía otro', () => {

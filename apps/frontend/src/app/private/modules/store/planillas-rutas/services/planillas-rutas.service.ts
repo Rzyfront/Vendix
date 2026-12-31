@@ -4,6 +4,7 @@ import { Observable, of, throwError } from 'rxjs';
 import { catchError, map, shareReplay, tap } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { finishInBackground } from '../../../../../core/utils/finish-in-background.util';
 import {
   StoreScopedCache,
   activeStoreId,
@@ -42,6 +43,7 @@ import {
   SettleStopDto,
   VoidDispatchRouteDto,
 } from '../interfaces/planilla.interface';
+import { SaleTicketAutoPrintService, type RouteCharge } from '../../pos/services/sale-ticket-auto-print.service';
 
 /**
  * Stats cards cache, one entry per store and emptied on every store switch
@@ -57,6 +59,18 @@ export class PlanillasRutasService {
   private readonly aiScanJobs = inject(AiScanJobService);
   private readonly authFacade = inject(AuthFacade);
   private readonly injector = inject(Injector);
+
+  /**
+   * Ticket de venta de cada orden en la que entró dinero. El tiquete de despacho
+   * no sale: la mercancía ya está en ruta. `route` espera el pago y la entrega, que
+   * el servidor puede registrar después de responder.
+   */
+  private printSaleTickets(orderIds: ReadonlyArray<number | undefined> = [], route: RouteCharge): void {
+    for (const id of orderIds) {
+      if (!id) continue;
+      void this.injector.get(SaleTicketAutoPrintService).afterCharge(id, { dispatch: false, route });
+    }
+  }
 
   list(query: DispatchRouteQuery = {}): Observable<PaginatedDispatchRoutesResponse> {
     const params = new URLSearchParams();
@@ -287,6 +301,8 @@ export class PlanillasRutasService {
       )
       .pipe(
         map((r) => r.data),
+        tap((stop) => this.printSaleTickets([stop?.collected_order_id], 'settle')),
+        finishInBackground(),
         // Keep the backend error_code: the pages react to
         // DISPATCH_ROUTE_STOP_ALREADY_SETTLED by code, not by message text.
         catchError((e) =>
@@ -355,12 +371,27 @@ export class PlanillasRutasService {
   quickClose(
     id: number,
     dto: QuickCloseDto,
-  ): Observable<{ already_closed: boolean; route: DispatchRoute }> {
+  ): Observable<{
+    already_closed: boolean;
+    route: DispatchRoute;
+    collected_order_ids?: number[];
+  }> {
     return this.http
       .post<any>(`${this.apiUrl}/store/dispatch-routes/${id}/quick-close`, dto)
       .pipe(
-        map((r) => r.data as { already_closed: boolean; route: DispatchRoute }),
-        tap(() => this.invalidateStatsCache()),
+        map(
+          (r) =>
+            r.data as {
+              already_closed: boolean;
+              route: DispatchRoute;
+              collected_order_ids?: number[];
+            },
+        ),
+        tap((result) => {
+          this.invalidateStatsCache();
+          this.printSaleTickets(result.collected_order_ids, 'close');
+        }),
+        finishInBackground(),
       );
   }
 
@@ -468,7 +499,11 @@ export class PlanillasRutasService {
       )
       .pipe(
         map((r) => r.data as ConfirmRouteSheetResult),
-        tap(() => this.invalidateStatsCache()),
+        tap((result) => {
+          this.invalidateStatsCache();
+          this.printSaleTickets(result.collected_order_ids, 'settle');
+        }),
+        finishInBackground(),
         catchError((e) => throwError(() => new Error(this.extractMessage(e)))),
       );
   }

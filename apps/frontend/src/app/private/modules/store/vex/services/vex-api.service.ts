@@ -1,7 +1,9 @@
 import { VexiVoiceSafetyService } from '../../../../../core/services/vexi-voice-safety.service';
-import { Injectable, inject } from '@angular/core';
+import { Injectable, Injector, inject } from '@angular/core';
+import { printChargeTicket } from '../../../../../core/utils/charge-ticket.util';
+import { finishInBackground } from '../../../../../core/utils/finish-in-background.util';
 import { HttpClient } from '@angular/common/http';
-import { Observable, catchError, map, of } from 'rxjs';
+import { Observable, catchError, map, of, tap } from 'rxjs';
 import {
   replayEventSource,
   replayStreamUrl,
@@ -396,6 +398,7 @@ export interface VexConversationsPage {
 @Injectable({ providedIn: 'root' })
 export class VexApiService {
   private readonly http = inject(HttpClient);
+  private readonly injector = inject(Injector);
   private readonly streamTicket = inject(StreamTicketService);
   private readonly voiceSafety = inject(VexiVoiceSafetyService);
   private readonly replayStreams = new Set<string>();
@@ -445,7 +448,11 @@ export class VexApiService {
   applyPaymentCheck(checkId: number, paymentRef: string): Observable<VexPaymentCheck> {
     return this.http
       .post<{ data: VexPaymentCheck }>(`${this.paymentChecksBase}/${checkId}/apply`, { payment_ref: paymentRef })
-      .pipe(map((res) => res.data));
+      .pipe(
+        map((res) => res.data),
+        tap((data) => void printChargeTicket(this.injector, data)),
+        finishInBackground(),
+      );
   }
 
   /** F5: current state of a write batch (the card polls this while executing). */
@@ -467,7 +474,11 @@ export class VexApiService {
         `${this.vexBase}/batches/${encodeURIComponent(batchId)}/approve`,
         { step_ids: stepIds },
       )
-      .pipe(map((res) => res.data));
+      .pipe(
+        map((res) => res.data),
+        tap((data) => void printChargeTicket(this.injector, data)),
+        finishInBackground(),
+      );
   }
 
   rejectBatch(batchId: string): Observable<VexWriteBatchResult> {
@@ -860,7 +871,11 @@ export class VexApiService {
             : {}),
         },
       )
-      .pipe(map((res) => res.data));
+      .pipe(
+        map((res) => res.data),
+        tap((data) => void printChargeTicket(this.injector, data?.output)),
+        finishInBackground(),
+      );
   }
 
   /**
@@ -897,7 +912,11 @@ export class VexApiService {
         confirmation_token: confirmationToken,
         conversation_id: conversationId,
       })
-      .pipe(map((res) => res.data));
+      .pipe(
+        map((res) => res.data),
+        tap((data) => void printChargeTicket(this.injector, data?.output)),
+        finishInBackground(),
+      );
   }
 
   /** Short-lived signed URL (plus mime/name) of a chat attachment handle. */

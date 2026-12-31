@@ -170,6 +170,7 @@ export class LodgingFolioService {
             },
             lodging_deposit: { select: { id: true } },
             transaction_id: true,
+            gateway_response: true,
           },
           orderBy: { id: 'asc' },
         },
@@ -260,6 +261,11 @@ export class LodgingFolioService {
             p.store_payment_method?.system_payment_method?.display_name ||
             'Pago',
         paid_at: p.paid_at ?? p.created_at,
+        // Pagado en línea por el huésped: nadie del personal recibió ese dinero.
+        collected_online:
+          isOnlinePaymentTransaction(folio.id, p.transaction_id) ||
+          (p.gateway_response as { lodging_folio?: { collected_online?: boolean } } | null)
+            ?.lodging_folio?.collected_online === true,
       })),
       subtotal: Number(order.subtotal_amount),
       tax_amount: Number(order.tax_amount),

@@ -24,6 +24,7 @@ import { PosCartService } from '../../../services/pos-cart.service';
 import { PosCashRegisterService } from '../../../services/pos-cash-register.service';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 import { SerialNumbersService } from '../../../../serial-numbers/services/serial-numbers.service';
+import { SaleTicketAutoPrintService } from '../../../services/sale-ticket-auto-print.service';
 
 /**
  * Hotfix release 1209 — «Cobrar $X» no abría el checkout del POS:
@@ -72,6 +73,7 @@ describe('PosPaymentStepComponent — montaje con el collector real (hotfix NG09
     await TestBed.configureTestingModule({
       imports: [PosPaymentStepComponent],
       providers: [
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: () => Promise.resolve() } },
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: CurrencyFormatService, useValue: currencyMock },

@@ -10,6 +10,7 @@ import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/di
 import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
 import { DispatchNote } from '../../interfaces/dispatch-note.interface';
 import { DispatchNoteListComponent } from './dispatch-note-list.component';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 
 /**
  * QUI-1023 (34B) — entregar desde la lista: una remisión de envío pide el
@@ -208,6 +209,7 @@ describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
   let service: jasmine.SpyObj<DispatchNotesService>;
   let dialog: jasmine.SpyObj<DialogService>;
   let toast: jasmine.SpyObj<ToastService>;
+  let tickets: jasmine.SpyObj<SaleTicketAutoPrintService>;
 
   beforeEach(() => {
     service = jasmine.createSpyObj<DispatchNotesService>('DispatchNotesService', [
@@ -222,6 +224,8 @@ describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
     dialog.confirm.and.resolveTo(true);
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning']);
 
+    tickets = jasmine.createSpyObj<SaleTicketAutoPrintService>('SaleTicketAutoPrintService', ['afterCharge']);
+
     TestBed.configureTestingModule({
       imports: [DispatchNoteListComponent],
       providers: [
@@ -229,6 +233,7 @@ describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
         { provide: DispatchNotesService, useValue: service },
         { provide: DialogService, useValue: dialog },
         { provide: ToastService, useValue: toast },
+        { provide: SaleTicketAutoPrintService, useValue: tickets },
         { provide: CurrencyFormatService, useValue: { format: (v: number) => `$${v}` } },
         { provide: DispatchNotePrintService, useValue: {} },
         { provide: DispatchTicketPrintService, useValue: {} },
@@ -275,6 +280,7 @@ describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
     expect(service.invoice).toHaveBeenCalledWith(21);
     expect(cmp.showCollectModal()).toBeFalse();
     expect(toast.success).toHaveBeenCalledWith('Saldo cobrado y remisión cerrada');
+    expect(tickets.afterCharge).toHaveBeenCalledOnceWith(5, { dispatch: false, awaitPayment: true });
   });
 
   it('si al abrir ya no hay saldo (cobrada o cuenta dividida), no abre el modal ni cobra', async () => {
@@ -302,6 +308,7 @@ describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
     const cmp = list();
     await cmp.invoiceDispatchNote(withBalance);
     cmp.onCollectConfirmed();
+    expect(tickets.afterCharge).not.toHaveBeenCalled();
     expect(toast.success).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith(
       jasmine.stringContaining('cuentas divididas'),
@@ -326,5 +333,6 @@ describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
     expect(data.message).toBe('La remisión quedará cerrada. No se registra ningún cobro en tu caja.');
     expect(service.invoice).toHaveBeenCalledWith(21);
     expect(toast.success).toHaveBeenCalledWith('Remisión cerrada');
+    expect(tickets.afterCharge).not.toHaveBeenCalled();
   });
 });

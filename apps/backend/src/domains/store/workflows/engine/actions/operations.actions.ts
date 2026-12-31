@@ -171,7 +171,10 @@ export class WorkflowOperationsActions implements WorkflowActionGroup {
     const paid = await ctx.asPublisher(() =>
       this.orderFlow.payOrder(orderId, dto),
     );
-    return { record_id: returnedId(paid.order, 'Order payment') };
+    return {
+      record_id: returnedId(paid.order, 'Order payment'),
+      ticket_cobro: { order_id: orderId },
+    };
   }
 
   private async changeOrderStatus(

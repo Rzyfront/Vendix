@@ -1554,6 +1554,16 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                 cobrado: Number(updated.collected_amount ?? 0),
                 vueltas: Number(updated.change_amount ?? 0),
                 retencion: Number(updated.withholding_amount ?? 0),
+                // Con dinero recibido, el panel saca el ticket si la orden quedó pagada.
+                // El pago de la orden lo registra un evento, después de responder.
+                ...('collected_order_id' in updated &&
+                  updated.collected_order_id != null && {
+                    ticket_cobro: {
+                      order_id: Number(updated.collected_order_id),
+                      await_payment: true,
+                      route: 'settle',
+                    },
+                  }),
                 next_step:
                   'Cuando todas las paradas estén liquidadas o liberadas, cierra con close + declared_cash.',
                 ...(await routeNow(routeId, Number(stop.id))),

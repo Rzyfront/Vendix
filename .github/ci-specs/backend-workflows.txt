@@ -47,6 +47,7 @@ src/ai-engine/tools/_adapters/order.adapter.spec.ts
 src/ai-engine/tools/ai-tool-registry.merge.spec.ts
 src/ai-engine/tools/ai-tool-registry.spec.ts
 src/ai-engine/tools/applied-output.spec.ts
+src/ai-engine/tools/bridge/bridge-charge-tickets.spec.ts
 src/ai-engine/tools/domains/accounting.tools.spec.ts
 src/ai-engine/tools/domains/ai-toolbox.generate-image.spec.ts
 src/ai-engine/tools/domains/bulk-purchase-orders.tools.spec.ts
@@ -317,6 +318,8 @@ src/domains/store/expenses/expense-receipt.service.spec.ts
 src/domains/store/expenses/expense-scan.processor.spec.ts
 src/domains/store/expenses/expense-scanner.ingest.spec.ts
 src/domains/store/hospitality/reservations/check-out/check-out.service.spec.ts
+src/domains/store/hospitality/reservations/folio-split/folio-split.service.spec.ts
+src/domains/store/hospitality/reservations/folio/folio.service.spec.ts
 src/domains/store/hospitality/reservations/room-charges/room-charges.service.spec.ts
 src/domains/store/inventory/adjustments/inventory-adjustments-bulk.service.spec.ts
 src/domains/store/inventory/adjustments/inventory-adjustments.release-by-product.spec.ts
@@ -504,6 +507,7 @@ src/domains/store/orders/utils/installment-schedule-calculator.spec.ts
 src/domains/store/orders/utils/invoice-lock.util.spec.ts
 src/domains/store/orders/utils/pos-order-number.util.spec.ts
 src/domains/store/payment-links/payment-links.service.spec.ts
+src/domains/store/payment-requests/payment-requests.service.spec.ts
 src/domains/store/payment-validation/ai/adapters/payment-ai.schemas.spec.ts
 src/domains/store/payment-validation/ai/adapters/payment-classifier.adapter.spec.ts
 src/domains/store/payment-validation/ai/adapters/receipt-vision.adapter.spec.ts
@@ -648,6 +652,7 @@ src/domains/store/reservations/reservations.station-length.spec.ts
 src/domains/store/scheduled-orders/jobs/scheduled-order-reminders.job.spec.ts
 src/domains/store/service-deposits/service-deposits.service.spec.ts
 src/domains/store/service-reminders/service-reminders.service.spec.ts
+src/domains/store/service-sessions/service-sessions.delivery.spec.ts
 src/domains/store/service-sessions/service-sessions.service.spec.ts
 src/domains/store/service-sessions/utils/served-line.util.spec.ts
 src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts

@@ -793,6 +793,40 @@ describe('dispatch.tools · D-1 list / D-3 transition / D-5 notes', () => {
       );
       expect(answer.resultado).toBe('delivered');
       expect(answer.remision).toBe('REM-0101');
+      // Remisión sin orden: no hay a qué sacarle ticket.
+      expect(answer.ticket_cobro).toBeUndefined();
+    });
+
+    it.each([
+      ['250000', { collected_order_id: 412 }, { order_id: 412, await_payment: true, route: 'settle' }],
+      ['0', {}, undefined],
+    ])('settle con recaudo %s: ticket de la orden solo si la ruta dice que la cobró', async (collected, stop, ticket) => {
+      const { tools } = buildTools({
+        dispatchRoutesService: {
+          findOne: jest.fn().mockResolvedValue({
+            ...ROUTE_DRAFT,
+            status: 'in_transit',
+            stops: [{ ...STOP_PENDING, dispatch_note: { ...STOP_PENDING.dispatch_note, order_id: 412 } }],
+          }),
+        },
+        routeFlowService: {
+          settleStop: jest.fn().mockResolvedValue({
+            result: 'delivered',
+            collected_amount: collected,
+            change_amount: '0',
+            withholding_amount: '0',
+            ...stop,
+          }),
+        },
+      });
+      const answer = JSON.parse(
+        await getTool(tools, 'transition_route_stop').handler!(
+          { action: 'settle', route_id: 9, stop_id: 31, result: 'delivered', collected_amount: 250000, payment_method: 'cash' },
+          CONTEXT,
+        ),
+      );
+
+      expect(answer.ticket_cobro).toEqual(ticket);
     });
 
     it.each([undefined, '', 'como siempre'])(

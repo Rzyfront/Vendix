@@ -1,7 +1,8 @@
-import { Injectable, effect, signal } from '@angular/core';
+import { Injectable, Injector, effect, inject, signal } from '@angular/core';
 import { HttpClient, HttpParams, HttpResponse } from '@angular/common/http';
-import { Observable, map, tap, catchError, of } from 'rxjs';
+import { Observable, firstValueFrom, map, tap, catchError, of } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
+import { finishInBackground } from '../../../../../core/utils/finish-in-background.util';
 import {
   Booking,
   BookingStats,
@@ -27,6 +28,7 @@ import {
   CreateRescheduleRequestDto,
   DecideRescheduleRequestDto,
 } from '../interfaces/reservation.interface';
+import { SaleTicketAutoPrintService } from '../../pos/services/sale-ticket-auto-print.service';
 import { AvailableProviderUser, BulkProviderServicesResult, FreeProvidersAtTime, ProviderConflictsAtTime, RescheduleRequest } from '../interfaces/reservation.interface';
 
 // Re-export so consumers (reschedule-requests-page, reschedule-requests-panel)
@@ -86,6 +88,7 @@ export interface PaginatedResponse<T> {
 })
 export class ReservationsService {
   private apiUrl = `${environment.apiUrl}/store/reservations`;
+  private readonly injector = inject(Injector);
 
   /**
    * Booking IDs that have been auto-archived by the today panel
@@ -340,7 +343,21 @@ export class ReservationsService {
   registerPrepayPayment(id: number, body: RegisterPrepayPaymentInput): Observable<{ paid_amount: number; fully_paid: boolean }> {
     return this.http
       .post<any>(`${this.apiUrl}/${id}/prepay-payment`, body)
-      .pipe(map((response) => response.data || response));
+      .pipe(
+        map((response) => response.data || response),
+        tap((result) => this.printPrepaidOrderTicket(id, result?.order_id)),
+        finishInBackground(),
+      );
+  }
+
+  /** Un cobro repetido responde sin la orden: se relee la reserva y, si falla, se avisa. */
+  private printPrepaidOrderTicket(bookingId: number, orderId?: number): void {
+    const ticket = this.injector.get(SaleTicketAutoPrintService);
+    if (orderId) return void ticket.afterCharge(orderId);
+    const reread = async () => ticket.afterCharge((await firstValueFrom(this.getReservation(bookingId))).order_id);
+    reread().catch(() =>
+      ticket.offer('Ticket de venta', 'El cobro quedó registrado, pero el ticket no se imprimió.', reread),
+    );
   }
 
   /** QUI-1166 «Registrar anticipo»: the consumable deposit ($0 rental) received in person; answers the `deposit` block. */

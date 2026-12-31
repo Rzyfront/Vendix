@@ -9,9 +9,10 @@ import {
   signal,
   computed,
   DestroyRef,
+  Injector,
 } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
-import { EMPTY, finalize, forkJoin, fromEvent, interval, of } from 'rxjs';
+import { EMPTY, finalize, forkJoin, fromEvent, interval, of, tap } from 'rxjs';
 import { catchError, filter, switchMap } from 'rxjs/operators';
 import {
   FormBuilder,
@@ -36,6 +37,7 @@ import {
   CashSessionPendingOrders,
   CashSessionCloseDecision,
 } from '../services/pos-cash-register.service';
+import { SaleTicketAutoPrintService } from '../services/sale-ticket-auto-print.service';
 import {
   CashSessionReportComponent,
   CASH_METHOD_LABELS,
@@ -56,6 +58,7 @@ import { StoreSettingsService } from '../../settings/general/services/store-sett
 // tolera EXACTAMENTE 1 centavo; la traducción fiel es
 // `differsByAtLeastCents(a, b, 2)`, no el umbral por defecto (1).
 import { differsByAtLeastCents } from '@money-kernel/money-compare';
+import { finishInBackground } from '../../../../../core/utils/finish-in-background.util';
 
 /** Intervalo de refresco del resumen mientras el modal está abierto (QUI-572). */
 const SUMMARY_POLL_MS = 10_000;
@@ -1148,6 +1151,7 @@ export class PosSessionCloseModalComponent {
 
   private fb = inject(FormBuilder);
   private cashRegisterService = inject(PosCashRegisterService);
+  private injector = inject(Injector);
   private toastService = inject(ToastService);
   private sessionReturn = inject(CashSessionReturn);
   private reportPrint = inject(CashSessionReportPrintService);
@@ -1521,8 +1525,14 @@ export class PosSessionCloseModalComponent {
     }
     this.finishWorkflowBusy.set(true);
     this.finishWorkflowError.set('');
+    // Con `payment` se cobra el saldo de una orden guardada.
+    const ticket = submission.flow.payment ? this.injector.get(SaleTicketAutoPrintService) : null;
     this.cashRegisterService.processCashSessionOrder(session.id, order.id, order.version, submission.flow, submission.shipping)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        tap(() => void ticket?.afterCharge(order.id)),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (result: unknown) => {
           const finalState = (result as { state?: string } | null)?.state;

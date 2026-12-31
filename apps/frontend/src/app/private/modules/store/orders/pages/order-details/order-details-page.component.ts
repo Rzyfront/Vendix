@@ -37,6 +37,7 @@ import {
 import { PaymentReceiptUploadComponent } from '../../../payment-center/components/payment-receipt-upload/payment-receipt-upload.component';
 import { OrderAutoFinishNoteComponent } from '../../../payment-center/components/order-auto-finish-note/order-auto-finish-note.component';
 import { TransferMarkComponent } from '../../../payment-center/components/transfer-mark/transfer-mark.component';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { NgClass, NgTemplateOutlet, DatePipe } from '@angular/common';
 import {
   CdkConnectedOverlay,
@@ -112,7 +113,7 @@ import {
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
 import { REPLACE_ORDER_PARAM } from '../../../pos/utils/credit-sale-replacement.util';
 import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-interop';
-import { defer, EMPTY, forkJoin, firstValueFrom, of, Subject, timer } from 'rxjs';
+import { defer, EMPTY, forkJoin, firstValueFrom, of, Subject, timer, tap } from 'rxjs';
 import { debounceTime, switchMap, finalize, catchError, filter, map, retry, take } from 'rxjs/operators';
 import {
   StoreOrdersService,
@@ -1673,6 +1674,7 @@ import { AppImageDirective } from '../../../../../../shared/directives/app-image
 import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 import { panelHour, prefersReducedMotion } from '../../../../../../shared/utils/panel-reading.util';
 import { PanelClockPipe } from '../../../../../../shared/pipes/panel-clock.pipe';
+import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
 
 /** QUI-1288 — `return_to` aceptado: ruta interna de la app, nunca otro host. */
 export function isInternalReturnUrl(url: string | null | undefined): url is string {
@@ -4230,6 +4232,7 @@ export class OrderDetailsPageComponent {
   // desde acá sólo lanzamos el manual al pulsar el botón del header o de
   // la card "Gestión de Envío".
   private readonly dispatchTicketPrint = inject(DispatchTicketPrintService);
+  private readonly saleTicket = inject(SaleTicketAutoPrintService);
   private readonly countryService = inject(CountryService);
   // CP-DTLP Phase E.3 — guard del disparador manual (default true ADR-7).
   readonly settingsFacade = inject(StoreSettingsFacade);
@@ -4432,6 +4435,7 @@ export class OrderDetailsPageComponent {
           untracked(() => this.applyProductionOrderEvent(evt.raw));
         }
         untracked(() => this.splitRefreshKey.update((value) => value + 1));
+        void this.saleTicket.checkPending(this.orderId);
         this.loadData();
       }
     });
@@ -4889,9 +4893,14 @@ export class OrderDetailsPageComponent {
   verifyOnlineAbono(paymentId: number): void {
     if (this.verifyingPaymentId() !== null || this.discardingPaymentId() !== null) return;
     this.verifyingPaymentId.set(paymentId);
+    const orderId = this.orderId;
     this.ordersService
       .verifyOnlineAbono(paymentId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        tap((status) => this.printAbonoTicket(orderId, status)),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (status) => {
           this.verifyingPaymentId.set(null);
@@ -4918,9 +4927,14 @@ export class OrderDetailsPageComponent {
     if (!confirmed) return;
     const paymentId = Number(payment.id);
     this.discardingPaymentId.set(paymentId);
+    const orderId = this.orderId;
     this.ordersService
       .discardOnlineAbono(paymentId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        tap((status) => this.printAbonoTicket(orderId, status)),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (status) => {
           this.discardingPaymentId.set(null);
@@ -4966,9 +4980,16 @@ export class OrderDetailsPageComponent {
     if (!confirmed || this.answeringAddi() !== null) return;
     const paymentId = Number(payment.id);
     this.answeringAddi.set({ paymentId, answer });
+    const orderId = this.orderId;
     this.ordersService
       .answerAddiLatePayment(paymentId, answer)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        tap(() => {
+          if (paid) void this.saleTicket.afterCharge(orderId);
+        }),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: ({ message }) => {
           this.answeringAddi.set(null);
@@ -4981,6 +5002,15 @@ export class OrderDetailsPageComponent {
           this.loadData();
         },
       });
+  }
+
+  /** Falló «Confirmar pago» en esta pantalla: el reintento sí pide el ticket. */
+  private confirmPaymentFailed = false;
+
+  /** El abono en línea ya se resolvió: pide el ticket aunque se salga de la orden. */
+  private printAbonoTicket(orderId: string | null, status: OnlineAbonoStatus): void {
+    if (status.state !== 'succeeded' && status.state !== 'captured') return;
+    void this.saleTicket.afterCharge(orderId);
   }
 
   /** Muestra lo que de verdad pasó con el pago y refresca la orden si cambió. */
@@ -5272,7 +5302,18 @@ export class OrderDetailsPageComponent {
       ? this.ordersService.flowCreditPayment(this.orderId, dto)
       : this.ordersService.flowPayOrder(this.orderId, dto);
 
-    request$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    const orderId = this.orderId;
+    request$.pipe(
+      tap((res) => {
+        void this.saleTicket.afterCharge(orderId);
+        const online = res.online_payment;
+        if (online?.state === 'pending' || online?.state === 'authorized') {
+          this.saleTicket.trackPending(orderId, online.payment_id);
+        }
+      }),
+      finishInBackground(),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe({
       next: (res) => {
         this.showPayModal.set(false);
         this.isProcessingAction.set(false);
@@ -5999,24 +6040,42 @@ export class OrderDetailsPageComponent {
       .then((confirmed: boolean) => {
         if (!confirmed || !this.orderId) return;
 
+        const id = this.orderId;
         this.isProcessingAction.set(true);
         this.ordersService
-          .flowConfirmPayment(this.orderId)
-          .pipe(takeUntilDestroyed(this.destroyRef))
-          .subscribe({
-            next: () => {
+          .flowConfirmPayment(id)
+          .pipe(
+            tap((confirmed) => {
               const order = this.order();
-              this.isProcessingAction.set(false);
-              this.toastService.success('Pago confirmado exitosamente');
-              this.loadData();
               // QUI-731 (D.2): auto-imprimir tiquete de despacho tras confirmar
               // el pago. Se desacopla de `isProcessingAction` para no congelar
               // el resto de acciones mientras el print (hasta 18 s) corre; la
               // cola FIFO de `DispatchTicketPrintService` serializa y el toast
               // de éxito/error informa al operador del resultado de cada una.
-              if (order) void this.autoPrintDispatchTicket(order, 'sale');
+              // El ticket de venta sale primero; el de despacho, detrás.
+              // Si otra caja ya lo había confirmado, ella imprimió el ticket; tras un
+              // error aquí, el pago pudo quedar registrado sin ticket.
+              const repeated =
+                confirmed?.payment_confirmation_applied === false && !this.confirmPaymentFailed;
+              this.confirmPaymentFailed = false;
+              const ticket = repeated
+                ? Promise.resolve()
+                : this.saleTicket.afterCharge(id, { dispatch: false });
+              void ticket.then(() => {
+                if (order) void this.autoPrintDispatchTicket(order, 'sale');
+              });
+            }),
+            finishInBackground(),
+            takeUntilDestroyed(this.destroyRef),
+          )
+          .subscribe({
+            next: () => {
+              this.isProcessingAction.set(false);
+              this.toastService.success('Pago confirmado exitosamente');
+              this.loadData();
             },
             error: (err) => {
+              this.confirmPaymentFailed = true;
               this.isProcessingAction.set(false);
               this.toastService.error(
                 err.message || 'Error al confirmar el pago',
@@ -6746,7 +6805,15 @@ export class OrderDetailsPageComponent {
             ),
           )
       : this.ordersService.flowFastTrack(this.orderId, submission.flow);
-    process$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    const orderId = this.orderId;
+    process$.pipe(
+      tap(() => {
+        // Sin `payment` no se cobró nada: la orden ya venía pagada.
+        if (submission.flow.payment) void this.saleTicket.afterCharge(orderId);
+      }),
+      finishInBackground(),
+      takeUntilDestroyed(this.destroyRef),
+    ).subscribe({
       next: (result) => {
         this.isProcessingAction.set(false);
         this.showFastTrackModal.set(false);
@@ -7022,13 +7089,26 @@ export class OrderDetailsPageComponent {
     this.confirmingPaymentId.set(null);
   }
 
+  /** El intento anterior falló sin saberse si el pago entró: su reintento sí saca el ticket. */
+  private confirmTablePaymentFailed = false;
+
   confirmTablePayment(paymentId: number): void {
     const session = this.tableSession();
     if (!session || this.isConfirmingTablePayment()) return;
     this.isConfirmingTablePayment.set(true);
+    const orderId = this.orderId;
     this.tablesService
       .confirmPayment(session.id, paymentId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        tap((result) => {
+          // Otro equipo ya confirmó este pago y sacó su ticket.
+          const repeated = result?.payment_confirmation_applied === false && !this.confirmTablePaymentFailed;
+          this.confirmTablePaymentFailed = false;
+          if (!repeated) void this.saleTicket.afterCharge(orderId, { invoice: false });
+        }),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: (result) => {
           this.isConfirmingTablePayment.set(false);
@@ -7044,6 +7124,7 @@ export class OrderDetailsPageComponent {
         },
         error: (err: unknown) => {
           this.isConfirmingTablePayment.set(false);
+          this.confirmTablePaymentFailed = true;
           this.toastService.error(typeof err === 'string' ? err : 'No se pudo confirmar el pago');
           // La cuenta pudo cambiar en otro equipo: se trae el estado real.
           this.refreshOrder();

@@ -13,7 +13,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Observable, Subscription, finalize, firstValueFrom, switchMap } from 'rxjs';
+import { Observable, Subscription, finalize, firstValueFrom, switchMap, tap } from 'rxjs';
 
 import {
   SpinnerComponent,
@@ -55,6 +55,7 @@ import { CartState } from '../../../models/cart.model';
 import { PosCartService } from '../../../services/pos-cart.service';
 import { PosRestaurantIntegrationService } from '../../../services/pos-restaurant-integration.service';
 import { extractApiError } from '../../../../../../../shared/utils/http-error.util';
+import { finishInBackground } from '../../../../../../../core/utils/finish-in-background.util';
 import { isTipPolicyActive } from '../../../../../../../core/utils/tip-policy.util';
 import { isOnscreenKeypadEnabled } from '../../../../../../../core/utils/onscreen-keypad.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
@@ -85,6 +86,7 @@ import {
 import { PosSaleReplacementService } from '../../../services/pos-sale-replacement.service';
 import { PosSaleReplacementNoticeComponent } from '../../pos-sale-replacement-notice.component';
 import { PosSellerCodeService } from '../../../services/pos-seller-code.service';
+import { SaleTicketAutoPrintService } from '../../../services/sale-ticket-auto-print.service';
 import { PosSellerCodeFieldComponent } from '../../pos-seller-code-field/pos-seller-code-field.component';
 import { PosCashRegisterService } from '../../../services/pos-cash-register.service';
 import { CartItem } from '../../../models/cart.model';
@@ -735,6 +737,8 @@ export class PosPaymentStepComponent implements OnInit {
   private wompiPaymentDbId: number | null = null;
   /** Montos guardados de la venta que espera a Wompi, para la confirmación. */
   private wompiSaleTotals: SavedSaleTotals = {};
+  private wompiOrderId: number | null = null;
+  private readonly saleTicket = inject(SaleTicketAutoPrintService);
   readonly wompiPollingState = signal<{
     active: boolean;
     attempts: number;
@@ -1636,7 +1640,15 @@ export class PosPaymentStepComponent implements OnInit {
           .pipe(switchMap(charge))
       : charge();
 
-    obs.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    // Una orden guardada queda cobrada aunque se salga antes de la respuesta.
+    const charge$ = editingId == null
+      ? obs
+      : obs.pipe(
+          tap((response) => this.printAfterLeaving(editingId, response)),
+          finishInBackground(),
+        );
+
+    charge$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: (response) => {
           // CP-POS-MODAL-SCOPE-001 / Phase F.11 — flowPayOrder's response
           // shape (PayOrderResponse) does NOT carry a top-level `success`
@@ -1725,6 +1737,21 @@ export class PosPaymentStepComponent implements OnInit {
         },
       });
   }
+
+  /**
+   * La respuesta llegó con la pantalla ya cerrada: nadie abre la confirmación,
+   * que es la que imprime, y el ticket sale desde aquí.
+   */
+  private printAfterLeaving(orderId: number, response: PosSalePaymentResponse): void {
+    if (!this.destroyRef.destroyed || response.success === false) return;
+    const paymentId = response.payment?.id;
+    if (response.nextAction && response.nextAction.type !== 'none') {
+      if (typeof paymentId === 'number') this.saleTicket.trackPending(orderId, paymentId);
+      return;
+    }
+    void this.saleTicket.afterCharge(orderId);
+  }
+
   /**
    * Desglose por método para el tiquete local. Prefiere `response.payments`
    * (contrato del backend: misma forma que `payment`, solo presente si se
@@ -1806,6 +1833,8 @@ export class PosPaymentStepComponent implements OnInit {
     if (this.gateStationDeposit(submit)) return;
 
     this.processing.set(true);
+    // Se mira antes de cobrar: al responder, el carrito ya puede haber cambiado.
+    const isSavedOrder = isAdoptedOrEditedOrder(this.editingOrderId(), this.cartState()!.linkedOrderId);
 
     // QUI-1159 — libre y cuotas viajan por el mismo endpoint con su
     // `credit_type`: el abono inicial (y la cuenta de destino si fue
@@ -1838,6 +1867,7 @@ export class PosPaymentStepComponent implements OnInit {
             order: response.order,
             message: response.message,
             isCreditSale: true,
+            isSavedOrder,
             fulfillment: this.fulfillment(),
             tableId: this.tableId(),
           });
@@ -1883,6 +1913,7 @@ export class PosPaymentStepComponent implements OnInit {
     if (!nextAction) return;
 
     this.wompiSaleTotals = savedSaleTotals(response?.order);
+    this.wompiOrderId = response?.order?.id ?? response?.data?.order?.id ?? null;
     this.wompiPaymentId =
       response?.payment?.transaction_id ||
       response?.transactionId ||
@@ -1891,6 +1922,11 @@ export class PosPaymentStepComponent implements OnInit {
 
     const dbId = response?.payment?.id ?? response?.data?.payment?.id ?? null;
     this.wompiPaymentDbId = typeof dbId === 'number' ? dbId : null;
+
+    // Si se cierra la ventana o se agota la espera, el ticket sale al aprobarse.
+    if (this.wompiOrderId && this.wompiPaymentDbId && nextAction.type !== 'none') {
+      this.saleTicket.trackPending(this.wompiOrderId, this.wompiPaymentDbId);
+    }
 
     switch (nextAction.type) {
       case 'redirect':
@@ -2050,6 +2086,8 @@ export class PosPaymentStepComponent implements OnInit {
     this.wompiAwaitingPayment.set(false);
     this.wompiAwaitingMessage.set('');
     this.processing.set(false);
+    // La confirmación que abre este evento no trae la orden: no imprime.
+    void this.saleTicket.afterCharge(this.wompiOrderId);
     this.paymentCompleted.emit({
       success: true,
       message: 'Pago con Wompi procesado correctamente',
