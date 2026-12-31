@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+import { Readable } from 'node:stream';
 import * as XLSX from 'xlsx';
 import { detectImportFile } from '@common/ai-ingest/ingest-file.detector';
 import { buildDocx, buildHandZip, buildWideXlsx, buildXlsx, collect } from '../extract/tabular/tabular.fixtures-spec';
@@ -74,6 +76,32 @@ describe('ImportArchiveReader (u6-02)', () => {
     const line = Array.from({ length: 210 }, (_, c) => `v${c}`).join(';');
     const parts = await readAll('b1.zip', buildHandZip([{ name: 'b1.csv', data: Buffer.from(`${line}\n${line}\n`) }]), 'application/zip');
     expect(parts.flatMap((p) => p.rows).map((r) => r.c.length)).toEqual([210, 210]);
+  });
+
+  describe('un archivo de más de 25 MB que no es texto ni Excel (u6-12)', () => {
+    const MB = 1024 * 1024;
+    const original = async (file_name: string, buffer: Buffer, mime: string) => {
+      const s3 = {
+        downloadFile: async () => buffer,
+        downloadHead: async (_key: string, length: number) => ({ body: buffer.subarray(0, length), size: buffer.length }),
+        downloadStream: async () => ({ body: Readable.from([buffer]), size: buffer.length }),
+      };
+      return new ImportArchiveReader(s3 as never).original('k', { file_name, mime, size_bytes: buffer.length }, 4);
+    };
+    const zip = buildHandZip([
+      { name: 'ventas.csv', data: Buffer.from('sku;precio\nA-1;5\nA-2;6\n') },
+      { name: 'fotos.bin', data: randomBytes(31 * MB) },
+    ]);
+    const pdf = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(31 * MB, 0x20), Buffer.from('\n%%EOF')]);
+
+    it.each(['todo.zip', 'todo.xlsx', 'todo.csv'])('el ZIP «%s» se guarda con sus tablas', async (file_name) => {
+      const parts = await original(file_name, zip, 'application/zip');
+      expect((await collect(parts!)).flatMap((p) => p.rows).map((r) => r.c)).toEqual([['sku', 'precio'], ['A-1', '5'], ['A-2', '6']]);
+    });
+
+    it.each(['facturas.pdf', 'facturas.csv'])('el PDF «%s» no tiene columnas propias: se guarda por la copia de sus filas', async (file_name) => {
+      expect(await original(file_name, pdf, 'application/pdf')).toBeNull();
+    });
   });
 
   it('una hoja oculta se lee con sus filas', async () => {
@@ -660,6 +688,14 @@ describe('Índice de una fila archivada (u6-02)', () => {
     [['Laura Gómez', 'Cali'], [['Ana Ruiz', 'Bogotá'], ['Luis de la Paz', 'Pasto']]],
     [['LAURA GÓMEZ', 'CALI'], [['ANA RUIZ', 'BOGOTÁ']]],
     [['Laura Gómez', 'Zona Norte'], [['Ana Ruiz', 'Zona Sur']]],
+    // Not every row below is written as a name, nor every word of the row is unknown.
+    [['Laura Gómez', 'Cali'], [['Pedro Pérez', 'Bogotá'], ['Juan', 'Pasto']]],
+    [['Laura Gómez', 'Cali'], [['Pedro Pérez', 'Bogotá'], ['CONSUMIDOR final', 'Pasto']]],
+    [['Laura Gómez', '(601) 2345678'], [['Juan', '(601) 2345679'], ['Ana Ruiz', '(604) 2345670']]],
+    [['Laura Gómez', '(601) 2345678'], []],
+    [['Factura', 'Laura Gómez', 'Efectivo'], [['Recibo', 'Ana Ruiz', 'Tarjeta']]],
+    [['Laura Gómez', 'Contado'], [['Tienda La 14', 'Crédito']]],
+    [['laura gómez', 'bogotá'], [['ana ruiz', 'cali']]],
   ])('la primera fila %j son datos: ningún pedazo queda en las columnas (u6-12)', (first, below) => {
     expect(maskArchiveColumns(first, below)).toEqual(first.map((_, at) => `Columna ${at + 1}`));
   });
@@ -693,6 +729,11 @@ describe('Índice de una fila archivada (u6-02)', () => {
     [['Nombre Comercial', 'Grupo Principal'], [['Laura Gómez', 'Aseo Hogar']]],
     [['Barrio', 'Dueño Actual'], [['Granada', 'Laura Gómez']]],
     [['Rubro', 'Encargado'], [['Aseo Hogar', 'Laura Gómez']]],
+    [['DUEÑO ACTUAL', 'RUBRO'], [['Laura Gómez', 'Aseo'], ['Ana Ruiz', 'Hogar']]],
+    [['Factura', 'Dueño Actual'], [['FV-1', 'Laura Gómez'], ['FV-2', 'Ana Ruiz']]],
+    [['Turno', 'Efectivo', 'Tarjeta'], [['Mañana', '100', '200']]],
+    [['Factura', 'Cliente', 'Contado', 'Crédito'], [['FV-1', 'Laura Gómez', 'X', '']]],
+    [['Cliente', 'Teléfono (601)'], [['Laura Gómez', '(601) 2345678']]],
   ])('el encabezado real %j se conserva encima de datos (u6-12)', (headers, below) => {
     expect(maskArchiveColumns(headers, below)).toEqual(headers);
   });

@@ -154,8 +154,8 @@ const columnAt = (_: unknown, at: number): string => `Columna ${at + 1}`;
  * that comes again right below, unless every word is a known header; and a
  * date, by what its column has below («31/01/2024» may head a column of sales).
  * An e-mail or an address is data too, and so is a code numbered like the ones
- * below it («C001» over «C002»), or a name over names when no word of the row
- * is of a header. In doubt it is data: the names as they came are in S3.
+ * below it («C001» over «C002»), a kind over kinds («Contado» over «Crédito»),
+ * or a name over names when no word of the row is of a header. In doubt it is data: the names as they came are in S3.
  */
 function isDataRow(names: readonly string[], below: readonly (readonly string[])[]): boolean {
   const written = names
@@ -166,7 +166,10 @@ function isDataRow(names: readonly string[], below: readonly (readonly string[])
   const everyKnown = all.length > 0 && known.length === all.length;
   const mostKnown = known.length > 0 && known.length * 2 >= all.length;
   const under = (at: number): string[] => below.map((row) => (row[at] ?? '').trim()).filter((value) => value !== '');
-  if (known.length === 0 && !all.some(({ name }) => startsAHeader(name)) && written.some(({ name, at }) => isNameOverNames(name, under(at)))) return true;
+  // «Factura» over «Recibo» is a kind, not the name of the column of the numbers.
+  const kinds = all.filter(({ name, at }) => isKind(name) && under(at).length > 0 && !under(at).some((value) => /\d/.test(value)));
+  if (kinds.some(({ at }) => under(at).some(isKind))) return true;
+  if (known.every((cell) => kinds.includes(cell)) && !all.some(({ name }) => startsAHeader(name)) && written.some(({ name, at }) => isNameOverNames(name, under(at)))) return true;
   return written.some(({ name, at, kind }) => {
     if (kind === 'voucher' || kind === 'contact') return true;
     if (kind === 'street') return !mostKnown;
@@ -189,11 +192,17 @@ const HEADER_START =
 /** The place alone names a column; «Zona Norte» and «Barrio Norte» are in a row. */
 const PLACE_ALONE = /^ (zona|barrio|sector|region|sede|sucursal|vereda|corregimiento|ruta) $/;
 const startsAHeader = (name: string): boolean => has(name, HEADER_START) || has(name, PLACE_ALONE);
-/** «Laura Gómez», «Ana de la Cruz», «LAURA GÓMEZ»: words written the way a name is. */
-const WRITTEN_LIKE_NAMES = [/^\p{Lu}[\p{Ll}']+(\s+(de|del|la|las|los|y))*(\s+\p{Lu}[\p{Ll}']+\.?){1,5}$/u, /^\p{Lu}{2,}(\s+\p{Lu}[\p{Lu}']*\.?){1,6}$/u];
+/** «Laura Gómez», «Ana de la Cruz», «LAURA GÓMEZ», «laura gómez»: words written the way a name is. */
+const WRITTEN_LIKE_NAMES = [/^\p{Ll}[\p{Ll}']+(\s+[\p{Ll}']+\.?){1,6}$/u, /^\p{Lu}[\p{Ll}']+(\s+(de|del|la|las|los|y))*(\s+\p{Lu}[\p{Ll}']+\.?){1,5}$/u, /^\p{Lu}{2,}(\s+\p{Lu}[\p{Lu}']*\.?){1,6}$/u];
 function isNameOverNames(name: string, values: readonly string[]): boolean {
-  return values.length > 0 && WRITTEN_LIKE_NAMES.some((like) => [name, ...values].every((text) => like.test(text.normalize('NFC'))));
+  const written = (like: RegExp, text: string): boolean => like.test(text.normalize('NFC'));
+  // Half of them is enough: «Juan» or «CONSUMIDOR final» come among the others.
+  return values.length > 0 && WRITTEN_LIKE_NAMES.some((like) => written(like, name) && values.filter((value) => written(like, value)).length * 2 >= values.length);
 }
+/** What a row has in its column of kinds: how it was paid, which document it is. */
+const KIND =
+  /^ (efectivo|(de )?contado|(a )?credito|tarjeta( (de )?(credito|debito))?|debito|transferencia( bancaria)?|consignacion|cheque|datafono|nequi|daviplata|pse|factura( de venta)?|recibo( de caja)?|nota (credito|debito)|remision|cotizacion|cuenta de cobro|cc|nit|ce|ti|pasaporte) $/;
+const isKind = (name: string): boolean => has(name, KIND);
 
 /** «C001», «CL-1», «12A»: letters and figures in one short word. */
 const isCode = (text: string): boolean => /^[a-z\d]+([-_./#][a-z\d]+)*$/.test(text) && /[a-z]/.test(text) && /\d/.test(text) && text.replace(/[^a-z]/g, '').length <= 6;
@@ -238,6 +247,8 @@ const EMAIL_OR_SITE = /[^\s@]@[^\s@]+\.[a-z]{2,}|^(https?:\/\/|www\.)\S/;
 const STREET = '(calle|cll?|carrera|cra|kra|cr|kr|avenida|avda?|av|transversal|transv|tv|diagonal|diag|dg|circular|circunvalar|autopista|manzana|mz|kilometro|km)';
 /** «Calle 10 # 5-20», «Cra 5 No. 12-30», «Av. 3N 25-10»: a street and the number of the door. */
 const ADDRESS = new RegExp(`(^|[^a-z])${STREET}[.\\s]*\\d+\\s*[a-z]{0,4}(\\s+(bis|sur|norte|este|oeste))*[\\s,.]*(#|n[°o]?\\.?|num(ero)?|nro\\.?|-|casa|lote|lt)?[\\s.]*\\d+`);
+/** «(601) 2345678», «+57 (300) 123-4567». */
+const PHONE_WITH_AREA = /^(\+?\d{1,3}\s*)?\(\+?\d{1,4}\)\s*\d[\d\s.-]{4,}\d$/;
 /** «Calle 5»: also what a column of streets could be called. */
 const STREET_ALONE = new RegExp(`^${STREET}[.\\s]*\\d+\\s*[a-z]{0,2}(?![a-z])`);
 /**
@@ -247,7 +258,7 @@ const STREET_ALONE = new RegExp(`^${STREET}[.\\s]*\\d+\\s*[a-z]{0,2}(?![a-z])`);
  */
 function valueKind(name: string): 'voucher' | 'contact' | 'street' | 'amount' | 'date' | 'month' | null {
   const text = plainText(name).trim();
-  if (EMAIL_OR_SITE.test(text) || ADDRESS.test(text)) return 'contact';
+  if (EMAIL_OR_SITE.test(text) || ADDRESS.test(text) || PHONE_WITH_AREA.test(text)) return 'contact';
   if (STREET_ALONE.test(text)) return 'street';
   if (VOUCHER.test(text) || VOUCHER_IN_PARTS.test(text)) return 'voucher';
   if (/^(19|20)\d{2}(\D?\d{2})?$/.test(text)) return 'month';
