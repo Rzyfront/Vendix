@@ -90,3 +90,9 @@ Gate: toca inventario y cobro, así que la revisión debe dar ≥90 sin BLOCKER 
 - **Revisión 2, permisos:** el detalle y el POS solo ofrecen los métodos que la persona puede usar, también el predeterminado.
 - **Revisión 2, lote de mensajero:** una orden frenada por la cocina se aparta con su motivo y las demás salen en la ruta.
 - **Revisión 2, consultas:** poner la orden al día no añade consultas al cancelar o entregar un producto: las remisiones se cuentan en la lectura de la orden que ya se hacía. El tope de QUI-1396 no cambia.
+- **Revisión 3, inventario:** una línea repartida en varias remisiones descuenta en cada una solo lo suyo, y el apartado de lo que no salió sigue vivo. Si el resto se entrega al cerrar la orden, el cierre descuenta lo que falta. Repetir una entrega no resta dos veces.
+- **Revisión 3, estado:** una remisión creada ya confirmada pone la orden al día en el servidor, con la misma regla del borrador. La pantalla ya no la marca enviada: la relee y dice cómo quedó. También aplica al lote.
+- **Revisión 3, «Enviar a despacho»:** confirma los borradores, remite lo que falta e imprime un tiquete por cada remisión. El repartidor toma todas las que siguen en la tienda. Mientras espera repartidor, o en una planilla sin despachar, cancelar un producto no marca la orden enviada.
+- **Revisión 3, ajustes:** una tienda solo restaurante abre Despachos y los platos, sin el resto del módulo. Apagar y encender «Entregar los platos» no deja una elección.
+- **Revisión 3, tiquete:** si no sale, siempre se ofrece «Reimprimir», salvo con el formato apagado. Lo ya impreso se recuerda por remisión.
+- **Revisión 3, unir:** renombrar un domiciliario al nombre de otro ofrece unirlos.
