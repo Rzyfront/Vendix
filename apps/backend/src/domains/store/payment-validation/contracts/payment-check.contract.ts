@@ -58,6 +58,8 @@ export interface ChargeTicketRef {
   pending?: true;
   /** La misma petición cobró y despachó: el tiquete de despacho «Al vender» aún no ha salido. */
   shipped_now?: true;
+  /** Cobro como venta del POS: factura al cobrar, aunque la orden lleve domicilio. */
+  invoices_now?: true;
 }
 
 export interface PaymentCheckAnswer {

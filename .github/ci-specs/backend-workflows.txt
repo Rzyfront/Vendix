@@ -689,6 +689,7 @@ src/domains/store/tables/dto/bulk-create-tables.dto.spec.ts
 src/domains/store/tables/dto/update-table-positions.dto.spec.ts
 src/domains/store/tables/order-table-assignment.spec.ts
 src/domains/store/tables/split-account-payment.service.spec.ts
+src/domains/store/tables/split-order.service.spec.ts
 src/domains/store/tables/table-sessions.controller.spec.ts
 src/domains/store/tables/table-sessions.service.spec.ts
 src/domains/store/tables/tables.service.spec.ts

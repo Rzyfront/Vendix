@@ -55,6 +55,11 @@ describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
     ]);
   });
 
+  it('un cobro como venta del POS espera su factura aunque lleve domicilio', async () => {
+    await printChargeTicket(TestBed.inject(Injector), { ticket_cobro: { order_id: 7, invoices_now: true } });
+    expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: undefined, invoicesNow: true });
+  });
+
   it('si la impresión no carga, avisa que el ticket no salió', async () => {
     const warning = jasmine.createSpy('warning');
     const injector = Injector.create({

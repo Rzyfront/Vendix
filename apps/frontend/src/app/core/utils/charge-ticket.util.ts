@@ -20,6 +20,8 @@ export interface ChargeTicketRef {
   pending?: boolean;
   /** La misma petición cobró y despachó: el tiquete de despacho «Al vender» aún no ha salido. */
   shipped_now?: boolean;
+  /** Cobro como venta del POS: factura al cobrar, aunque la orden lleve domicilio. */
+  invoices_now?: boolean;
 }
 
 /**
@@ -112,6 +114,7 @@ export async function printChargeTicket(injector: Injector, output: unknown): Pr
           ...(ticket.dispatch === false && { dispatch: false }),
           ...(ticket.invoice === false && { invoice: false }),
           ...(ticket.shipped_now && { shippedNow: true }),
+          ...(ticket.invoices_now && { invoicesNow: true }),
         });
       }),
     );

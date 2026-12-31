@@ -1246,11 +1246,13 @@ export function createApiBridgeTools({
           if (!response.ok) {
             // El cobro quedó aunque falló algo después: cuenta como aplicado,
             // para que nadie cobre de nuevo y la pantalla saque el ticket.
-            if (paymentWasApplied(parseJson(responseBody))) {
+            const errorBody = parseJson(responseBody);
+            if (paymentWasApplied(errorBody)) {
               const charged = failedChargeTickets(
                 `${method} ${entry.path}`,
                 requestPath(args.path),
                 args.body,
+                errorBody,
               );
               return JSON.stringify({
                 applied: true,

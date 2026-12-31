@@ -5169,7 +5169,7 @@ export class TableSessionsService {
         this.eventEmitter.emit('payment.awaiting_transfer', { store_id: storeId, payment_id: result.payment_id });
         this.eventEmitter.emit(ORDER_PAYMENTS_CHANGED_EVENT, { store_id: storeId, order_id: result.orderId });
       }
-      return { state: 'pending', payment_id: result.payment_id, awaiting_transfer: true };
+      return { state: 'pending', payment_id: result.payment_id, order_id: result.orderId, awaiting_transfer: true };
     }
 
     // The payment and order balance are committed before B.1 opens its own
@@ -5294,7 +5294,7 @@ export class TableSessionsService {
       throw new VendixHttpException(
         ErrorCodes.POS_TABLE_SESSION_PROJECTION_FAILED_001,
         undefined,
-        result.noop ? undefined : { payment_applied: true },
+        result.noop ? undefined : { payment_applied: true, order_id: result.orderId },
       );
     }
 

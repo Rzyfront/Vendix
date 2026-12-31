@@ -360,7 +360,14 @@ export class PaymentValidationActionsService {
       // registro propio, escrito en esa transacción, dice si el cobro quedó hecho.
       if (!scored || !(await this.wasValidatedByAssistant(ctx.storeId, parsed, noticeId))) throw error;
       this.logger.warn(`[auto] ${ref} cobrado; efecto posterior falló: ${(error as Error).message}`);
-      if (!payment.collected) charged = { order_id: payment.order_id ?? undefined, payment_id: payment.source_id };
+      if (!payment.collected) {
+        charged = {
+          order_id: payment.order_id ?? undefined,
+          payment_id: payment.source_id,
+          // La cuenta de la mesa sigue abierta: este pago no factura.
+          ...(payment.at_table && { invoice: false as const }),
+        };
+      }
     }
     await this.auditValidated(ctx, ref, parsed, noticeId, scored, 'assistant');
     await this.emitConfirmed(ctx.storeId, payment, noticeId, 'assistant', charged);

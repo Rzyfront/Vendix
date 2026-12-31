@@ -1112,7 +1112,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
       await expect(service.transition(21, { action: 'close' } as any)).rejects.toMatchObject({
         response: expect.objectContaining({
           error_code: 'STATION_006',
-          details: expect.objectContaining({ payment_applied: true }),
+          details: expect.objectContaining({ payment_applied: true, order_id: session.order_id }),
         }),
       });
     });

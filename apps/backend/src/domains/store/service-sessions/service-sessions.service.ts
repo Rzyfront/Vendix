@@ -1625,13 +1625,13 @@ export class ServiceSessionsService {
     settleDepositInTx?: (tx: Prisma.TransactionClient) => Promise<void>,
   ) {
     // `settle` confirma aparte: si el cierre falla después, el error dice que el anticipo sí se aplicó.
-    let depositApplied = false;
+    let depositOrderId: number | null = null;
     try {
-      return await this.applyTransition(id, dto, allowPendingBalance, settleDepositInTx, () => {
-        depositApplied = true;
+      return await this.applyTransition(id, dto, allowPendingBalance, settleDepositInTx, (orderId) => {
+        depositOrderId = orderId;
       });
     } catch (error) {
-      if (depositApplied) markPaymentApplied(error);
+      if (depositOrderId) markPaymentApplied(error, depositOrderId);
       throw error;
     }
   }
@@ -1642,7 +1642,7 @@ export class ServiceSessionsService {
     dto: ServiceSessionTransitionDto,
     allowPendingBalance: boolean,
     settleDepositInTx: ((tx: Prisma.TransactionClient) => Promise<void>) | undefined,
-    onDepositApplied: () => void,
+    onDepositApplied: (orderId: number) => void,
   ) {
     const { storeId, userId } = this.requireContext();
     let balancePending = 0;
@@ -1675,7 +1675,7 @@ export class ServiceSessionsService {
               applied: Number(settled.applied),
               ...('no_ticket' in settled && { no_ticket: true as const }),
             };
-            if (!depositCollected.no_ticket) onDepositApplied();
+            if (!depositCollected.no_ticket) onDepositApplied(depositCollected.order_id);
           }
           existing = await this.findOne(id);
         }

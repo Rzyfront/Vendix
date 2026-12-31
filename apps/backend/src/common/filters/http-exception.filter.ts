@@ -14,7 +14,7 @@ import {
   VendixHttpException,
   isPrismaBusyError,
 } from '../errors';
-import { hasPaymentAppliedMark } from '../errors/mark-payment-applied.util';
+import { hasPaymentAppliedMark, paymentAppliedDetails } from '../errors/mark-payment-applied.util';
 import { RequestContextService } from '../context/request-context.service';
 import {
   alertIdentityFromRequest,
@@ -315,7 +315,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     // El cobro ya había entrado cuando falló (ver `markPaymentApplied`).
     if (hasPaymentAppliedMark(exception)) {
-      details = { ...(details || {}), payment_applied: true };
+      details = { ...(details || {}), ...paymentAppliedDetails(exception) };
     }
 
     const responseBody: Record<string, any> = {

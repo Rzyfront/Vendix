@@ -498,6 +498,7 @@ describe('AllExceptionsFilter — el cobro ya había entrado', () => {
     expect(res.body.error_code).toBe('SYS_INTERNAL_001');
     expect(res.body.details).toEqual({ payment_applied: true });
 
+    expect(respond(markPaymentApplied(new Error('boom'), 7)).body.details).toEqual({ payment_applied: true, order_id: 7 });
     expect(respond(new Error('boom')).body.details).toBeUndefined();
   });
 

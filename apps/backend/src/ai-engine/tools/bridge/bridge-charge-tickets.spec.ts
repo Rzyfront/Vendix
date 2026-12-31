@@ -145,14 +145,14 @@ describe('cobros del puente: qué ticket sale de cada respuesta', () => {
     ['orden de caja sin pago', CASH, { id: 7 }, { order_id: 7, flow: {} }, []],
     ['pago recibido', PAY, { success: true, data: { status: 'succeeded' } }, { orderId: 7 }, [{ order_id: 7 }]],
     ['pago por confirmar', PAY, { success: true, data: { status: 'pending' } }, { orderId: 7 }, []],
-    ['POS sobre orden guardada', POS, posSale, { order_id: 7 }, [{ order_id: 7 }]],
-    ['POS que cobra una mesa', POS, posSale, { table_session_id: 4 }, [{ order_id: 7 }]],
+    ['POS sobre orden guardada', POS, posSale, { order_id: 7 }, [{ order_id: 7, invoices_now: true }]],
+    ['POS que cobra una mesa', POS, posSale, { table_session_id: 4 }, [{ order_id: 7, invoices_now: true }]],
     ['POS venta nueva', POS, posSale, { items: [] }, []],
     ['POS solo guarda', POS, posSale, { order_id: 7, is_draft: true, requires_payment: false }, []],
     ['POS a crédito', POS, posSale, { order_id: 7, requires_payment: false }, []],
     ['pago de mesa', TABLE, { state: 'succeeded', order_id: 7, payment_id: 90 }, {}, [{ order_id: 7, payment_id: 90, invoice: false }]],
     ['pago de mesa ya aplicado', TABLE, { state: 'succeeded', order_id: 7, payment_id: 90, payment_confirmation_applied: false }, {}, []],
-    ['pago de mesa que espera al banco', TABLE, { state: 'pending', order_id: 7, payment_id: 90 }, {}, []],
+    ['pago de mesa que espera al banco', TABLE, { state: 'pending', awaiting_transfer: true, order_id: 7, payment_id: 90 }, {}, [{ order_id: 7, invoice: false }]],
     ['cuenta dividida', SPLIT, account('succeeded'), {}, [{ order_id: 7, payment_id: 90 }]],
     ['cuenta por confirmar', SPLIT, account('pending'), {}, []],
     ['cuenta confirmada', SPLIT_CONFIRM, account('succeeded'), {}, [{ order_id: 7, payment_id: 90 }]],
@@ -179,7 +179,8 @@ describe('cobros del puente: qué ticket sale de cada respuesta', () => {
     ['abono a crédito', CREDIT, { order: { id: 7 } }, {}, [{ order_id: 7, invoice: false }], creditPath],
     ['abono a crédito en línea por confirmar', CREDIT, { online_payment: { payment_id: 90, state: 'pending' } }, {}, [{ order_id: 7, invoice: false }, { order_id: 7, payment_id: 90, pending: true, invoice: false }], creditPath],
     ['POS en línea por confirmar', POS, { ...posSale, payment: { id: 90, status: 'pending', nextAction: { type: 'await' } } }, { order_id: 7 }, [{ order_id: 7, payment_id: 90, pending: true }]],
-    ['POS pendiente sin pasarela', POS, { ...posSale, payment: { id: 90, status: 'pending' } }, { order_id: 7 }, [{ order_id: 7 }]],
+    ['POS pendiente sin pasarela', POS, { ...posSale, payment: { id: 90, status: 'pending' } }, { order_id: 7 }, [{ order_id: 7, invoices_now: true }]],
+    ['POS que cobra un domicilio guardado', POS, { ...posSale, order: { id: 7, delivery_type: 'home_delivery' } }, { order_id: 7, delivery_type: 'home_delivery' }, [{ order_id: 7, invoices_now: true }]],
     ['cobro en línea desde el detalle', FLOW_PAY, { payment: { id: 90, transaction_id: 't' } }, { payment_type: 'online' }, [{ order_id: 7, payment_id: 90, pending: true }], flowPath],
     ['cobro directo desde el detalle', FLOW_PAY, { payment: { id: 90 } }, { payment_type: 'direct' }, [{ order_id: 7 }], flowPath],
     ['aviso enlazado', 'POST store/payment-center/notices/:id/link', { status: 'validated', order_id: 7, payment_id: 90 }, {}, [{ order_id: 7, payment_id: 90 }]],
@@ -265,6 +266,24 @@ describe('cobros del puente: el servidor falló después de cobrar', () => {
     const out = JSON.parse(await write({ success: false }));
     expect(out).toMatchObject({ applied: false });
     expect(out.tickets_cobro).toBeUndefined();
+  });
+
+  it('mesa o atención: la orden la dice el error', () => {
+    const error = { details: { payment_applied: true, order_id: 7 } };
+    const table = 'POST store/table-sessions/:id/payments/:paymentId/confirm';
+    expect(failedChargeTickets(table, 'store/table-sessions/4/payments/9/confirm', {}, error)).toEqual([
+      { order_id: 7, invoice: false },
+    ]);
+    const settle = 'POST store/service-sessions/:id/settle';
+    expect(failedChargeTickets(settle, 'store/service-sessions/4/settle', {}, error)).toEqual([{ order_id: 7 }]);
+  });
+
+  it('un abono a crédito no espera factura; una venta del POS sí', () => {
+    const credit = 'POST store/orders/:orderId/flow/credit-payment';
+    expect(failedChargeTickets(credit, 'store/orders/7/flow/credit-payment')).toEqual([{ order_id: 7, invoice: false }]);
+    expect(failedChargeTickets('POST store/payments/pos', 'store/payments/pos', { order_id: 7 })).toEqual([
+      { order_id: 7, invoices_now: true },
+    ]);
   });
 
   it('una mesa sin orden conocida no saca ticket', () => {

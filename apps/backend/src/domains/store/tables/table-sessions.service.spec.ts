@@ -1136,7 +1136,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect(error).toBeInstanceOf(VendixHttpException);
       expect(error.errorCode).toBe('POS_TABLE_SESSION_PROJECTION_FAILED_001');
       // The screen learns the money is in: it still prints the ticket.
-      expect(error.getResponse().details).toMatchObject({ payment_applied: true });
+      expect(error.getResponse().details).toMatchObject({ payment_applied: true, order_id: orderId });
       // Payment kept succeeded; balances committed.
       expect(prismaMock.payments.updateMany).toHaveBeenCalledTimes(1);
       expect(prismaMock.orders.update).toHaveBeenCalledTimes(1);

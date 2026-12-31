@@ -63,12 +63,16 @@ const posPayment: OrdersOf = ({ data, body }) => {
   const next = obj(payment.nextAction).type;
   return unconfirmed(payment.status) && next && next !== 'none' && payment.id
     ? [pendingRef(order_id, payment.id)]
-    : [{ order_id }];
+    : [{ order_id, invoices_now: true }];
 };
-const tablePayment: OrdersOf = ({ data }) =>
-  data.payment_confirmation_applied !== false && data.state === 'succeeded'
-    ? [{ order_id: data.order_id, payment_id: data.payment_id, invoice: false }]
-    : [];
+/** Si espera al banco va sin el pago: la pantalla relee la orden y sigue la transferencia. */
+const tablePayment: OrdersOf = ({ data }) => {
+  if (data.payment_confirmation_applied === false) return [];
+  if (data.state === 'succeeded') {
+    return [{ order_id: data.order_id, payment_id: data.payment_id, invoice: false }];
+  }
+  return data.awaiting_transfer === true ? [{ order_id: data.order_id, invoice: false }] : [];
+};
 const splitAccount: OrdersOf = ({ data }) => {
   if (data.payment_confirmation_applied === false) return [];
   const payment = obj(data.payment);
@@ -202,6 +206,7 @@ export function bridgeChargeTickets(
       ...(ref.invoice === false && { invoice: false }),
       ...(ref.pending && { pending: true }),
       ...(ref.shipped_now && { shipped_now: true }),
+      ...(ref.invoices_now && { invoices_now: true }),
     });
   }
   return [...tickets.values()];
@@ -217,13 +222,25 @@ export const CHARGED_BUT_FAILED_SUMMARY =
 export const CHARGED_BUT_FAILED_NEXT_STEP =
   'El dinero ya entró. Dile a la persona que no cobre otra vez ni repita la acción, y que revise la orden para completar lo que faltó.';
 
+/** Cuándo factura cada cobro, si no es lo que dice la orden. */
+const FAILED_CHARGE_INVOICE: Record<string, Pick<ChargeTicketRef, 'invoice' | 'invoices_now'>> = {
+  'POST store/orders/:orderId/flow/credit-payment': { invoice: false },
+  'POST store/table-sessions/:id/payments/:paymentId/confirm': { invoice: false },
+  'POST store/payments/pos': { invoices_now: true },
+};
+
 /**
- * La orden de un cobro que quedó aunque la respuesta fue un error: la de la ruta
- * o la del cuerpo enviado. Si no se conoce (una mesa), sin ticket.
+ * La orden de un cobro que quedó aunque la respuesta fue un error: la de la ruta, la
+ * del cuerpo enviado o la que dice el error (`details.order_id`, en mesas y atenciones).
  */
-export function failedChargeTickets(route: string, path: string, request_body?: unknown): ChargeTicketRef[] {
+export function failedChargeTickets(
+  route: string,
+  path: string,
+  request_body?: unknown,
+  error_body?: unknown,
+): ChargeTicketRef[] {
   if (!CHARGE_ROUTES[route]) return [];
   const body = obj(request_body);
-  const order_id = positive(pathOrder(path) ?? body.order_id ?? body.orderId);
-  return order_id ? [{ order_id }] : [];
+  const order_id = positive(pathOrder(path) ?? body.order_id ?? body.orderId ?? obj(obj(error_body).details).order_id);
+  return order_id ? [{ order_id, ...FAILED_CHARGE_INVOICE[route] }] : [];
 }
