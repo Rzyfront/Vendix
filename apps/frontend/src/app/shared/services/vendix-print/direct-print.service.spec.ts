@@ -103,6 +103,17 @@ describe('DirectPrintService', () => {
     expect(live.announceSent).toHaveBeenCalledOnceWith([job], null);
   });
 
+  it('el tiquete automático de una remisión entra una vez, aunque lo pida otro equipo', async () => {
+    const note = { formatType: 'dispatch_ticket', documentId: '55:note:91' };
+    await direct.send({ ...note, automatic: true });
+    expect(api.send.calls.mostRecent().args[0].request_id).toBeUndefined();
+    // «Reimprimir» y el de la venta siguen igual.
+    await direct.send({ ...note, automatic: false });
+    expect(api.send.calls.mostRecent().args[0].request_id).toBeTruthy();
+    await direct.send({ ...note, documentId: '55', automatic: true });
+    expect(api.send.calls.mostRecent().args[0].request_id).toBeTruthy();
+  });
+
   it('dos toques seguidos son una sola hoja; volver a imprimir después es otra', async () => {
     await direct.send(TICKET);
     await direct.send(TICKET);

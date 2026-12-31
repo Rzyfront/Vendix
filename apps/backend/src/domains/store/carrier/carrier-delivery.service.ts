@@ -281,7 +281,8 @@ export class CarrierDeliveryService {
    * la app de Repartos no puede leer órdenes ni imprimir. Solo envíos, y solo si
    * la tienda lo pide al despachar. Va tras el commit y nunca falla la acción.
    *
-   * `unprinted_ticket_orders`: órdenes cuyo tiquete no llegó a una impresora.
+   * `unprinted_ticket_orders`: órdenes cuyo tiquete no llegó a una impresora. Vacío:
+   * falló antes de saber cuáles.
    */
   private async printDispatchTickets(
     notes: ReadonlyArray<{ id: number; order_id: number }> | undefined,
@@ -318,6 +319,7 @@ export class CarrierDeliveryService {
       this.logger.error(
         `[carrier] No se pudieron imprimir los tiquetes de despacho: ${(error as Error).message}`,
       );
+      return { unprinted_ticket_orders: [] };
     }
     return unprinted.length > 0 ? { unprinted_ticket_orders: [...new Set(unprinted)] } : {};
   }

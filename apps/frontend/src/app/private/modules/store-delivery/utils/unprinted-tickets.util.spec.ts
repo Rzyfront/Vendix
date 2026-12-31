@@ -9,7 +9,12 @@ describe('warnUnprintedTickets', () => {
 
   it('todo impreso: no avisa', () => {
     expect(shown()).not.toHaveBeenCalled();
-    expect(shown([])).not.toHaveBeenCalled();
+  });
+
+  it('falló antes de saber qué órdenes faltan: avisa sin nombrarlas', () => {
+    expect(shown([]).calls.mostRecent().args[0].description).toBe(
+      'No se pudieron imprimir los tiquetes. Pídelos en la tienda.',
+    );
   });
 
   it('dice qué órdenes faltan y el aviso no se va solo', () => {

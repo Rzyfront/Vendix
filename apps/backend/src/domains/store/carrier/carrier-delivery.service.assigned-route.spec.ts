@@ -524,6 +524,13 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
       expect(await service.dispatch(300)).toMatchObject({ unprinted_ticket_orders: ['ORD-55'] });
     });
 
+    it('si falla antes de la cola, la ruta sale y avisa sin nombrar órdenes', async () => {
+      settings('on_dispatch');
+      printFormats.getStoreFormatDetail.mockRejectedValueOnce(new Error('sin red'));
+      expect(await service.dispatch(300)).toMatchObject({ id: 300, unprinted_ticket_orders: [] });
+      expect(printJobs.enqueue).not.toHaveBeenCalled();
+    });
+
     it('tomar un pedido imprime solo lo que se confirmó al tomarlo', async () => {
       settings('on_dispatch');
       prisma.orders.updateMany.mockResolvedValue({ count: 1 });
