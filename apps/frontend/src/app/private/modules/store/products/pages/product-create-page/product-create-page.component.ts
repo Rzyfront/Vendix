@@ -5629,7 +5629,7 @@ export class ProductCreatePageComponent {
         id: 'production_site',
         label: 'Dónde se produce',
         reason:
-          'La tienda es restaurante y manufactura: elige si este producto se produce en Cocina (Producción) o en Planta.',
+          'La tienda es restaurante y manufactura: elige si este producto se produce en Cocina o en Planta.',
         severity: 'required',
         action: { label: 'Elegir dónde se produce', kind: 'focus', target: 'production_site' },
       });
@@ -6848,7 +6848,7 @@ export class ProductCreatePageComponent {
 
   /**
    * CTA para insumos producidos en lote (`is_batch_produced`): el stock de
-   * estos insumos no se compra, se PRODUCE vía Operaciones › Producción.
+   * estos insumos no se compra, se PRODUCE vía Producción › Órdenes de producción.
    * Navega al módulo de órdenes de producción (ruta absoluta, misma
    * convención que `goToPurchase`).
    */

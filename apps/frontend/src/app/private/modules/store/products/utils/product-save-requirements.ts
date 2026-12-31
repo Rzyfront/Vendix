@@ -38,7 +38,7 @@ export const PRODUCT_SAVE_ERROR_MAP: Record<string, ProductSaveErrorInfo> = {
   PRODUCTION_SITE_REQUIRED: {
     label: 'Dónde se produce',
     reason:
-      'La tienda es restaurante y manufactura: elige si este producto se produce en Cocina (Producción) o en Planta.',
+      'La tienda es restaurante y manufactura: elige si este producto se produce en Cocina o en Planta.',
     actionKind: 'focus',
     actionLabel: 'Elegir dónde se produce',
     actionTarget: 'production_site',

@@ -93,6 +93,11 @@ import { AppImageDirective } from '../../../../../../../shared/directives/app-im
                 · Producido: {{ qty(o.produced_qty) }}
               }
             </p>
+            @if (o.plant) {
+              <p class="text-sm text-text-secondary" data-testid="order-plant">
+                Planta: {{ o.plant.name }}
+              </p>
+            }
             <div class="mt-1 flex flex-wrap items-center gap-1">
               <app-badge [variant]="statusVariant(o.status)" size="sm">
                 {{ statusLabel(o.status) }}

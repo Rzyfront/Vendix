@@ -131,6 +131,7 @@ describe('ProductionOrdersService — complete() (Fase C smoke)', () => {
     eventEmitter = { emit: jest.fn() } as any;
 
     prismaMock = {
+      manufacturing_plants: { findFirst: jest.fn().mockResolvedValue(null) },
       production_orders: {
         findFirst: jest.fn(),
         count: jest.fn().mockResolvedValue(0),
@@ -1024,6 +1025,7 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     eventEmitter = { emit: jest.fn() };
     orderStockCommit = { commitOrderLines: jest.fn().mockResolvedValue({ totalCost: 0, committedItemCount: 1 }) };
     prismaMock = {
+      manufacturing_plants: { findFirst: jest.fn().mockResolvedValue(null) },
       // QUI-1013 fase 2: the user has no plant assigned → sees every plant.
       manufacturing_plant_users: { findMany: jest.fn().mockResolvedValue([]) },
       ...outputLogTx(),
@@ -1493,7 +1495,6 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
       undefined,
       sessions as any,
     );
-    prismaMock.manufacturing_plants ??= { findFirst: jest.fn().mockResolvedValue(null) };
     setup({ order: linkedOrder({ plant_id: 5 }) });
 
     await withSession.complete(100, { produced_qty: 3 });
@@ -1579,6 +1580,26 @@ describe('ProductionOrdersService — sale-linked orders (QUI-995)', () => {
     prismaMock.production_orders.findMany.mockClear();
     await service.findAll({} as any);
     expect(prismaMock.production_orders.findMany.mock.calls[0][0].where.AND).toBeUndefined();
+  });
+
+  it('QUI-1532: the kitchen list hides the orders of another plant from a person assigned to one', async () => {
+    prismaMock.production_orders.findMany.mockResolvedValue([]);
+    prismaMock.manufacturing_plant_users.findMany.mockResolvedValue([{ plant_id: 3 }]);
+    await service.findAll({} as any, 'kitchen');
+    expect(prismaMock.production_orders.findMany.mock.calls[0][0].where.AND).toContainEqual({
+      OR: [{ plant_id: { in: [3] } }, { plant_id: null }],
+    });
+  });
+
+  it('QUI-1532: the detail says the plant; an order without plant shows the default one', async () => {
+    prismaMock.manufacturing_plants.findFirst.mockResolvedValue({ id: 1, name: 'Principal' });
+    prismaMock.production_orders.findFirst.mockResolvedValue(
+      linkedOrder({ order_id: null, plant: { id: 4, name: 'Norte' } }),
+    );
+    expect(((await service.getDetail(100)) as any).plant).toEqual({ id: 4, name: 'Norte' });
+
+    prismaMock.production_orders.findFirst.mockResolvedValue(linkedOrder({ order_id: null, plant: null }));
+    expect(((await service.getDetail(100)) as any).plant).toEqual({ id: 1, name: 'Principal' });
   });
 
   it('S19: findAll and findOne (hence getDetail) read the variant name of the order', async () => {
@@ -1775,6 +1796,7 @@ describe('ProductionOrdersService.restart (S21)', () => {
 
   beforeEach(() => {
     prismaMock = {
+      manufacturing_plants: { findFirst: jest.fn().mockResolvedValue(null) },
       ...outputLogTx(),
       production_order_lines: { findMany: jest.fn().mockResolvedValue([]) },
       production_orders: {
@@ -1990,6 +2012,7 @@ describe('ProductionOrdersService.start / cancel (release #1134)', () => {
 
   beforeEach(() => {
     prismaMock = {
+      manufacturing_plants: { findFirst: jest.fn().mockResolvedValue(null) },
       ...outputLogTx(),
       production_order_lines: { findMany: jest.fn().mockResolvedValue([]) },
       production_orders: {

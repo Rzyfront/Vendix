@@ -67,6 +67,9 @@ const LIST_INCLUDE = {
   plant: { select: { id: true, name: true, code: true, is_active: true } },
 } satisfies Prisma.production_ordersInclude;
 
+/** The scoped client is untyped: this is what the list reads. */
+type ListRow = Prisma.production_ordersGetPayload<{ include: typeof LIST_INCLUDE }>;
+
 /**
  * QUI-1532 — the one list of «Órdenes de producción»: kitchen and plant orders
  * together, each row with its `site` so the screen opens the right detail. Only
@@ -180,7 +183,7 @@ export class ProductionOrdersListService {
       }),
       this.prisma.production_orders.count({ where }),
     ]);
-    const data = await this.productionOrders.withRecipeState(store_id, rows);
+    const data = await this.productionOrders.withRecipeState<ListRow>(store_id, rows);
     return {
       data: data.map((row) => ({ ...row, site: siteOf(row) })),
       total,

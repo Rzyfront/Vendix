@@ -10871,7 +10871,7 @@ export const ErrorCodes = {
     code: 'PRODUCTION_SITE_REQUIRED',
     httpStatus: 422,
     devMessage:
-      'Elige dónde se produce: la tienda es restaurante y manufactura, y un producto producido por lote debe decir si va a Cocina (Producción) o a Planta.',
+      'Elige dónde se produce: la tienda es restaurante y manufactura, y un producto producido por lote debe decir si va a Cocina o a Planta.',
   },
   PRODUCTION_SITE_PLANT_INVALID: {
     code: 'PRODUCTION_SITE_PLANT_INVALID',

@@ -140,6 +140,7 @@ src/domains/store/invoicing/utils/exception-to-finding.util.spec.ts
 src/domains/store/invoicing/utils/inclusive-cent.qui1490.spec.ts
 src/domains/store/kitchen-print/kitchen-auto-fire.service.spec.ts
 src/domains/store/kitchen-print/kitchen-print.service.spec.ts
+src/domains/store/manufacturing/orders/production-orders-list.service.spec.ts
 src/domains/store/mcp/catalog/mcp-catalog.spec.ts
 src/domains/store/mcp/catalog/mcp-output.spec.ts
 src/domains/store/mcp/catalog/mcp-payroll-privacy.spec.ts
@@ -170,6 +171,10 @@ src/domains/store/print-formats/lib/__tests__/fit-roll-paper.spec.ts
 src/domains/store/print-formats/lib/__tests__/print-geometry.spec.ts
 src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
 src/domains/store/print-formats/services/__tests__/dispatch-sheets-content.spec.ts
+src/domains/store/production/production-consumption-lines.spec.ts
+src/domains/store/production/production-orders-day.spec.ts
+src/domains/store/production/production-orders-live.spec.ts
+src/domains/store/production/production-orders.service.spec.ts
 src/domains/store/products/products-bulk-image.service.spec.ts
 src/domains/store/products/products.service.variant-image.spec.ts
 src/domains/store/products/services/product-tax-combination.util.spec.ts

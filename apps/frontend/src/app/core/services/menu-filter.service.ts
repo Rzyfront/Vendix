@@ -358,7 +358,7 @@ export class MenuFilterService {
     () => {
       const config = this.authFacade.userSettings?.()?.config;
       return {
-        STORE_ADMIN: savedPanelHidden(config, 'STORE_ADMIN'),
+        STORE_ADMIN: savedPanelHidden(config, 'STORE_ADMIN', this.authFacade.storeIndustries?.()),
         ORG_ADMIN: savedPanelHidden(config, 'ORG_ADMIN'),
       };
     },

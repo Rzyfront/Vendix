@@ -132,10 +132,24 @@ describe('ProductionOrdersService.findDay (QUI-996)', () => {
       expect(prisma.production_orders.findMany).not.toHaveBeenCalled();
     });
 
-    it('Producción (cocina) no cambia: no filtra por planta', async () => {
+    it('QUI-1532: en cocina ve sus plantas y las órdenes sin planta, no las de otra (lista y resumen)', async () => {
       await service.findDay({ date: '2026-11-10' }, 'kitchen');
-      expect(prisma.production_orders.findMany.mock.calls[0][0].where).not.toHaveProperty('plant_id');
-      expect(prisma.manufacturing_plant_users.findMany).not.toHaveBeenCalled();
+      const own = { OR: [{ plant_id: { in: [3] } }, { plant_id: null }] };
+      expect(prisma.production_orders.findMany.mock.calls[0][0].where.AND).toContainEqual(own);
+      expect(prisma.production_orders.groupBy.mock.calls[0][0].where.AND).toContainEqual(own);
+    });
+
+    it('QUI-1532: en cocina, pedir otra planta responde MFG_PLANT_ACCESS_DENIED', async () => {
+      await expect(service.findDay({ date: '2026-11-10', plant_id: 4 }, 'kitchen')).rejects.toMatchObject({
+        errorCode: 'MFG_PLANT_ACCESS_DENIED',
+      });
+      expect(prisma.production_orders.findMany).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1532: en cocina, sin plantas asignadas sigue viendo todo el día', async () => {
+      prisma.manufacturing_plant_users.findMany.mockResolvedValue([]);
+      await service.findDay({ date: '2026-11-10' }, 'kitchen');
+      expect(prisma.production_orders.findMany.mock.calls[0][0].where.AND).toEqual([productionSiteWhere('kitchen')]);
     });
 
     it('el dueño ve todas las plantas aunque esté asignado', async () => {
