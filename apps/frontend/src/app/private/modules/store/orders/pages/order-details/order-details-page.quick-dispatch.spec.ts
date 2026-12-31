@@ -189,7 +189,7 @@ describe('OrderDetailsPageComponent — despacho rápido', () => {
     configure(true, 'physical');
     const { page, http } = open(order(true, dish(1, 'Arroz', 'pending')));
     const prompt = spyOn(
-      page as unknown as { promptViewDispatchNote(id: number, message?: string): Promise<void> },
+      page as unknown as { promptViewDispatchNote(id: number, draft?: boolean): Promise<void> },
       'promptViewDispatchNote',
     ).and.resolveTo();
     page.onDispatchGenerated({ id: 55, status: 'draft' });
