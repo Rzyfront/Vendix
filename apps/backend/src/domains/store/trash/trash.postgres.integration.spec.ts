@@ -1,7 +1,10 @@
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
+import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../testing/destructive-e2e.guard';
+import { CategoriesService } from '../categories/categories.service';
+import { CustomersService } from '../customers/customers.service';
 import { inspectTrash, readTrashCatalog } from './trash-engine';
 import { TrashProductLeftoversService } from './trash-product-leftovers.service';
 import { TRASH_REFERENCES } from './trash-references';
@@ -36,7 +39,8 @@ describeDestructiveE2E('Papelera de reciclaje contra Postgres real (QUI-1530)', 
       } as never,
     });
   };
-  const newStore = async () =>
+  const newStore = () => newStoreOf(organization_id);
+  const newStoreOf = async (organization_id: number) =>
     (
       await prisma.stores.create({
         data: { organization_id, name: 'Tienda', slug: `t-${run}-${++next}`, store_code: `T${next}${run % 100000}` } as never,
@@ -113,8 +117,8 @@ describeDestructiveE2E('Papelera de reciclaje contra Postgres real (QUI-1530)', 
     const all = await list();
     expect(all.total).toBe(2);
     expect(all.types).toEqual([
-      { type: 'products', label: 'Producto', count: 1 },
-      { type: 'customers', label: 'Cliente', count: 1 },
+      { type: 'products', label: 'Producto', count: 1, always_kept: false },
+      { type: 'customers', label: 'Cliente', count: 1, always_kept: false },
     ]);
     const found = await list({ search: 'camion' });
     expect(found.items).toEqual([
@@ -133,11 +137,71 @@ describeDestructiveE2E('Papelera de reciclaje contra Postgres real (QUI-1530)', 
     const product = await newProduct();
     await prisma.audit_logs.create({
       data: {
-        user_id: owner, action: 'PRODUCT_ARCHIVE', resource: 'products', resource_id: product.id,
+        user_id: owner, store_id: store, action: 'PRODUCT_ARCHIVE', resource: 'products', resource_id: product.id,
         created_at: new Date(Date.now() - 86_400_000),
       },
     });
     expect((await list()).items[0].deleted_by).toBeNull();
+  });
+
+  it('quién y cuándo salen del borrado real, no de otra cosa con el mismo número ni de otra empresa', async () => {
+    const storePrisma = new StorePrismaService();
+    const s3Stub = { signUrl: async (url: unknown) => url };
+    const categories = new CategoriesService(
+      storePrisma, {} as never, s3Stub as never, {} as never, { emit: jest.fn() } as never, {} as never,
+    );
+    const customers = new CustomersService(storePrisma, { emit: jest.fn() } as never);
+    const newCategory = (state: string) =>
+      prisma.categories.create({ data: { store_id: store, name: 'Bebidas', slug: `c-${run}-${++next}`, state } as never });
+    const category = await newCategory('active');
+    const old = await newCategory('archived');
+    const customer = await newCustomer({ state: 'active' });
+    const product = await newProduct();
+    const supplier = await prisma.suppliers.create({
+      data: {
+        organization_id, store_id: store, name: 'Proveedor', code: `S${run}${++next}`, state: 'archived',
+        updated_at: new Date('2026-08-05T15:00:00Z'),
+      } as never,
+    });
+    const before = Date.now();
+    await asOwner(() => categories.remove(category.id, {}));
+    await asOwner(() => customers.remove(store, customer.id));
+
+    // Later rows of the interceptor: an expense category, a CRM tag or a
+    // variant of this store, and anything of another company.
+    const stranger = (await newUser({ first_name: 'Ajena' })).id;
+    const elsewhere = await prisma.organizations.create({
+      data: { name: 'Otra', slug: `other-${run}`, email: `other-${run}@example.com` },
+    });
+    const later = new Date(Date.now() + 3_600_000);
+    const targets = [
+      ['categories', category.id], ['categories', old.id], ['customers', customer.id],
+      ['products', product.id], ['suppliers', supplier.id],
+    ] as const;
+    for (const [resource, resource_id] of targets) {
+      const row = { user_id: stranger, resource, resource_id, created_at: later };
+      if (resource !== 'suppliers') {
+        await prisma.audit_logs.create({ data: { ...row, action: 'DELETE', store_id: store, organization_id } });
+      }
+      for (const action of ['DELETE', 'PRODUCT_ARCHIVE', 'CATEGORY_ARCHIVE', 'CUSTOMER_ARCHIVE']) {
+        await prisma.audit_logs.create({
+          data: { ...row, action, store_id: await newStoreOf(elsewhere.id), organization_id: elsewhere.id },
+        });
+      }
+    }
+
+    const found = new Map((await list()).items.map((item) => [`${item.type}:${item.id}`, item]));
+    const archivedCategory = found.get(`categories:${category.id}`)!;
+    expect(archivedCategory.deleted_by).toBe('Dueña Prueba');
+    expect(archivedCategory.deleted_at!.getTime()).toBeLessThan(later.getTime() - 60_000);
+    expect(archivedCategory.deleted_at!.getTime()).toBeGreaterThan(before - 60_000);
+    expect(found.get(`customers:${customer.id}`)!.deleted_by).toBe('Dueña Prueba');
+    // Archived before there was a reliable record: unknown, never a guess.
+    expect(found.get(`categories:${old.id}`)).toMatchObject({ deleted_at: null, deleted_by: null });
+    expect(found.get(`products:${product.id}`)!.deleted_by).toBeNull();
+    expect(found.get(`suppliers:${supplier.id}`)).toMatchObject({
+      deleted_at: new Date('2026-08-05T15:00:00Z'), deleted_by: null,
+    });
   });
 
   it('elimina un producto con todo lo suyo y deja el rastro sin el nombre', async () => {
@@ -199,7 +263,7 @@ describeDestructiveE2E('Papelera de reciclaje contra Postgres real (QUI-1530)', 
     // Archived before the fix: only the audit trail knows when.
     const old = await newSupplier(created);
     await prisma.audit_logs.create({
-      data: { user_id: owner, action: 'DELETE', resource: 'suppliers', resource_id: old.id, created_at: deleted },
+      data: { user_id: owner, organization_id, action: 'DELETE', resource: 'suppliers', resource_id: old.id, created_at: deleted },
     });
     // Archived without an audit row: its own date.
     const silent = await newSupplier(new Date('2026-08-05T15:00:00Z'));

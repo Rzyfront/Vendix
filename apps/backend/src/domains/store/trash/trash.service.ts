@@ -25,7 +25,7 @@ export interface TrashPage {
   page: number;
   limit: number;
   /** Types with something in the bin, whatever the filter. */
-  types: { type: TrashType; label: string; count: number }[];
+  types: { type: TrashType; label: string; count: number; always_kept: boolean }[];
 }
 export interface EmptyTrashResult {
   deleted: number;
@@ -71,7 +71,7 @@ export class TrashService {
       ORDER BY deleted_at DESC NULLS LAST, type, id DESC
       LIMIT ${query.limit} OFFSET ${(query.page - 1) * query.limit}`);
 
-    const [blocked, people] = await Promise.all([this.blockedOf(rows, storeId), this.peopleOf(rows)]);
+    const [blocked, people] = await Promise.all([this.blockedOf(rows, storeId), this.peopleOf(rows, storeId)]);
     return {
       items: rows.map(({ deleted_by_id: _, ...row }) => ({
         ...row,
@@ -86,6 +86,7 @@ export class TrashService {
         type,
         label: TRASH_DEFINITIONS[type].label,
         count: countOf.get(type)!,
+        always_kept: TRASH_DEFINITIONS[type].alwaysKept ?? false,
       })),
     };
   }
@@ -223,8 +224,10 @@ export class TrashService {
   /**
    * Who sent each row to the bin. The audit row must be from the moment of the
    * deletion: an older one belongs to a previous deletion that was restored.
+   * And from this store or its organization (suppliers and taxes are also
+   * deleted from there): never the name of someone from another company.
    */
-  private async peopleOf(rows: readonly Row[]): Promise<Map<string, string>> {
+  private async peopleOf(rows: readonly Row[], storeId: number): Promise<Map<string, string>> {
     const userOf = new Map<string, number>();
     for (const row of rows) if (row.deleted_by_id) userOf.set(`${row.type}:${row.id}`, row.deleted_by_id);
     for (const type of new Set(rows.map((row) => row.type))) {
@@ -235,6 +238,7 @@ export class TrashService {
         SELECT DISTINCT ON (resource_id) resource_id AS id, user_id, created_at FROM audit_logs
         WHERE resource = ${audit.resource} AND action = ANY(${[...audit.actions]})
           AND resource_id = ANY(${ofType.map((row) => row.id)}::int[]) AND user_id IS NOT NULL
+          AND (store_id = ${storeId} OR organization_id = (SELECT s.organization_id FROM stores s WHERE s.id = ${storeId}))
         ORDER BY resource_id, created_at DESC`);
       for (const { id, user_id, created_at } of found) {
         const deletedAt = ofType.find((row) => row.id === id)?.deleted_at;

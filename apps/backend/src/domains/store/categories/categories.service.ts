@@ -36,6 +36,7 @@ import {
 import slugify from 'slugify';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { S3Service } from '@common/services/s3.service';
+import { recordArchive } from '@common/audit/archive-audit.util';
 import { ImageContext } from '@common/config/image-presets';
 import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import { extractS3KeyFromUrl } from '@common/helpers/s3-url.helper';
@@ -321,6 +322,15 @@ export class CategoriesService {
         state: 'archived',
       },
     });
+    // The table has no dates: this row is how the recycle bin knows when and who.
+    if (category.state !== 'archived') {
+      await recordArchive(this.prisma, {
+        action: 'CATEGORY_ARCHIVE',
+        resource: 'categories',
+        resourceId: id,
+        storeId: category.store_id,
+      });
+    }
   }
 
   /**

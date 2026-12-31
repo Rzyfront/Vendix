@@ -188,8 +188,16 @@ export class TrashPageComponent {
 
   readonly totalPages = computed(() => Math.ceil(this.total() / PAGE_LIMIT));
   readonly filtering = computed(() => this.search() !== '' || !!this.filterValues()['type']);
-  /** Everything in the bin, whatever the filter. */
-  private readonly inBin = computed(() => this.types().reduce((sum, type) => sum + type.count, 0));
+  /** What emptying may delete, whatever the filter: without the types that always stay. */
+  private readonly removableTypes = computed(() => this.types().filter((type) => !type.always_kept));
+  private readonly removable = computed(() => this.removableTypes().reduce((sum, type) => sum + type.count, 0));
+  /** The whole bin is on screen and all of it is in use: emptying would delete nothing. */
+  private readonly allInUse = computed(
+    () =>
+      !this.filtering() &&
+      this.items().length === this.total() &&
+      this.items().every((item) => item.blocked_reason !== null),
+  );
   private readonly canDelete = computed(() => this.auth.isOwner() || this.auth.hasPermission('store:trash:delete'));
 
   readonly rows = computed<TrashRow[]>(() => {
@@ -211,17 +219,17 @@ export class TrashPageComponent {
     },
   ]);
   readonly barActions = computed<DropdownAction[]>(() =>
-    this.canDelete() && this.inBin() > 0
+    this.canDelete() && this.removable() > 0 && !this.allInUse()
       ? [{ label: 'Vaciar papelera', icon: 'trash-2', action: 'empty', variant: 'destructive' }]
       : [],
   );
-  /** What the bin holds by type, whatever the filter: emptying takes them all. */
-  readonly typeCounts = computed(() => this.types().map(withCount));
+  readonly typeCounts = computed(() => this.removableTypes().map(withCount));
   readonly emptyMessage = computed(
     () =>
-      `Se eliminará para siempre lo que hay en la papelera (${elements(this.inBin())}). ` +
+      `Se eliminará para siempre lo que no esté en uso (hasta ${elements(this.removable())}). ` +
       'También lo archivado: ya no se podrá restaurar. ' +
-      'Lo que tenga ventas, facturas u otros registros se conserva.',
+      'Lo que tenga ventas, facturas u otros registros se conserva' +
+      (this.removableTypes().length < this.types().length ? ', y las fotos y videos de la galería también.' : '.'),
   );
 
   private readonly nameCell = viewChild.required<TemplateRef<unknown>>('nameCell');

@@ -48,7 +48,7 @@ describe('Papelera de reciclaje', () => {
   const listRequest = (): TestRequest => http.expectOne((req) => req.method === 'GET' && req.url === URL);
   const answer = async (items: TrashItem[]) => {
     listRequest().flush({
-      data: { items, total: items.length, types: items.length ? [{ type: 'products', label: 'Producto', count: items.length }] : [] },
+      data: { items, total: items.length, types: items.length ? [{ type: 'products', label: 'Producto', count: items.length, always_kept: false }] : [] },
     });
     await fixture.whenStable();
   };
@@ -153,8 +153,9 @@ describe('Papelera de reciclaje', () => {
         items: [item()],
         total: 1,
         types: [
-          { type: 'products', label: 'Producto', count: 1 },
-          { type: 'crm_pipelines', label: 'Embudo de ventas', count: 2 },
+          { type: 'products', label: 'Producto', count: 1, always_kept: false },
+          { type: 'crm_pipelines', label: 'Embudo de ventas', count: 2, always_kept: false },
+          { type: 'media', label: 'Foto o video', count: 5, always_kept: true },
         ],
       },
     });
@@ -163,8 +164,20 @@ describe('Papelera de reciclaje', () => {
     await fixture.whenStable();
     const lines = [...(fixture.nativeElement as HTMLElement).querySelectorAll('#trash-confirm-text li')];
     expect(lines.map((line) => line.textContent?.trim())).toEqual(['Producto (1)', 'Embudo de ventas (2)']);
-    expect(text()).toContain('3 elementos');
+    expect(text()).toContain('hasta 3 elementos');
+    expect(text()).toContain('las fotos y videos de la galería también');
     expect(text()).toContain('ya no se podrá restaurar');
+  });
+
+  it('no ofrece vaciar cuando solo queda lo que se conserva', async () => {
+    await open([BLOCKED]);
+    expect(page().barActions()).toEqual([]);
+    page().onFilter({ type: 'media' });
+    listRequest().flush({
+      data: { items: [], total: 0, types: [{ type: 'media', label: 'Foto o video', count: 30, always_kept: true }] },
+    });
+    await fixture.whenStable();
+    expect(page().barActions()).toEqual([]);
   });
 
   it('si algo falla al vaciar, dice cuánto se eliminó y cuánto falta, sin decir que está en uso', async () => {

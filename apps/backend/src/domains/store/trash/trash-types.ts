@@ -50,9 +50,16 @@ export interface TrashTypeDefinition {
   readonly detail?: string;
   readonly deletedAt: string;
   readonly deletedBy?: string;
-  /** `audit_logs.resource` and actions of the soft delete, to know who did it. */
+  /**
+   * `audit_logs.resource` and actions of the soft delete, to know who did it.
+   * The generic `DELETE` only where no other route writes the same resource:
+   * for products, categories and customers it also names images, expense
+   * categories or CRM tags with the same number.
+   */
   readonly audit?: { readonly resource: string; readonly actions: readonly string[] };
   readonly guards?: readonly TrashGuard[];
+  /** Nothing of this type is ever deleted for good: "empty" must not promise it. */
+  readonly alwaysKept?: boolean;
 }
 
 const archived = (storeId: number) =>
@@ -72,17 +79,19 @@ export const TRASH_DEFINITIONS: Readonly<Record<TrashType, TrashTypeDefinition>>
     name: 't.name',
     detail: 't.sku',
     deletedAt: 't.updated_at',
-    audit: { resource: 'products', actions: ['PRODUCT_ARCHIVE', 'DELETE'] },
+    audit: { resource: 'products', actions: ['PRODUCT_ARCHIVE'] },
   },
   categories: {
     label: 'Categoría',
     table: 'categories',
     inTrash: archived,
     name: 't.name',
-    // The table has no dates: the audit trail is the only source.
+    // The table has no dates: the audit trail is the only source. Archived
+    // before QUI-1530, the date is unknown: its `DELETE` row is not reliable.
     deletedAt: `(SELECT MAX(a.created_at) FROM audit_logs a
-      WHERE a.resource = 'categories' AND a.resource_id = t.id AND a.action = 'DELETE')`,
-    audit: { resource: 'categories', actions: ['DELETE'] },
+      WHERE a.resource = 'categories' AND a.resource_id = t.id AND a.action = 'CATEGORY_ARCHIVE'
+        AND a.store_id = t.store_id)`,
+    audit: { resource: 'categories', actions: ['CATEGORY_ARCHIVE'] },
   },
   brands: {
     label: 'Marca',
@@ -101,7 +110,8 @@ export const TRASH_DEFINITIONS: Readonly<Record<TrashType, TrashTypeDefinition>>
     detail: 't.tax_id',
     // Suppliers archived before QUI-1530 kept their old `updated_at`: the audit trail has the real date.
     deletedAt: `GREATEST(t.updated_at, (SELECT MAX(a.created_at) FROM audit_logs a
-      WHERE a.resource = 'suppliers' AND a.resource_id = t.id AND a.action = 'DELETE'))`,
+      WHERE a.resource = 'suppliers' AND a.resource_id = t.id AND a.action = 'DELETE'
+        AND (a.store_id = t.store_id OR a.organization_id = t.organization_id)))`,
     audit: { resource: 'suppliers', actions: ['DELETE'] },
   },
   taxes: {
@@ -157,7 +167,7 @@ export const TRASH_DEFINITIONS: Readonly<Record<TrashType, TrashTypeDefinition>>
     name: `COALESCE(NULLIF(TRIM(CONCAT_WS(' ', t.first_name, t.last_name)), ''), 'Cliente sin nombre')`,
     detail: 't.document_number',
     deletedAt: 't.updated_at',
-    audit: { resource: 'customers', actions: ['DELETE'] },
+    audit: { resource: 'customers', actions: ['CUSTOMER_ARCHIVE'] },
     guards: [
       {
         reason: 'No se puede eliminar porque también hace parte del equipo de trabajo.',
@@ -229,6 +239,7 @@ export const TRASH_DEFINITIONS: Readonly<Record<TrashType, TrashTypeDefinition>>
     inTrash: (storeId) => Prisma.sql`t.store_id = ${storeId} AND t.deleted_at IS NOT NULL`,
     name: `COALESCE(NULLIF(TRIM(t.alt), ''), 'Archivo de la galería')`,
     deletedAt: 't.deleted_at',
+    alwaysKept: true,
     guards: [
       {
         // Published pages, print formats and sent messages keep the file by

@@ -23,7 +23,7 @@ export interface TrashPage {
   items: TrashItem[];
   total: number;
   /** Types with something in the bin, whatever the filter. */
-  types: { type: string; label: string; count: number }[];
+  types: { type: string; label: string; count: number; /** Never deleted for good. */ always_kept: boolean }[];
 }
 
 export interface TrashQuery {
