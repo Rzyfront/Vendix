@@ -51,6 +51,7 @@ describe('WriteBatchService (T34 · propose / read)', () => {
     const registry = {
       canonicalName: (n: string) => n,
       get: jest.fn((n: string) => tools[n]),
+      isDomainHidden: (domain: string) => domain === 'hidden',
       isIrreversible: jest.fn((n: string) => !!tools[n]?.__irreversible),
       previewForConsent: over.previewForConsent ?? previewForConsent,
       getToolVersion: jest.fn().mockReturnValue('1'),
@@ -468,6 +469,15 @@ describe('WriteBatchService (T34 · propose / read)', () => {
         expect(res).toMatchObject({ refused: true, reason: 'not_a_write' });
         expect(h.createMany).not.toHaveBeenCalled();
       }
+    });
+
+    it('QUI-1492: what Vendix does not offer to this store is answered like an unknown tool', async () => {
+      const h = build({ secret_card: writeTool({ domain: 'hidden' }) });
+      const refusal: any = await run(() =>
+        h.service.propose({ conversationId: 1, goal: 'g', steps: [{ tool: 'secret_card', arguments: {}, label: 'L' }] }),
+      );
+      expect(refusal).toMatchObject({ refused: true, reason: 'unknown_tool' });
+      expect(h.previewForConsent).not.toHaveBeenCalled();
     });
 
     it('refuses an unknown tool and an empty step list', async () => {

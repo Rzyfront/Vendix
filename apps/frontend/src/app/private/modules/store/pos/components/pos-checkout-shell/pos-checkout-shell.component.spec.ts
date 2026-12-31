@@ -53,6 +53,7 @@ import {
   FISCAL_NOTICE_NEUTRAL_LINE,
   FiscalModuleNoticeComponent,
 } from '../../../../../../shared/components/fiscal-module-notice/fiscal-module-notice.component';
+import { SaleTicketAutoPrintService } from '../../services/sale-ticket-auto-print.service';
 
 /**
  * CP-POS-CHECKOUT-KEYBOARD — matriz teclado × paso del modal de pago.
@@ -569,6 +570,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     TestBed.configureTestingModule({
       imports: [PosCheckoutShellComponent],
       providers: [
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: () => Promise.resolve() } },
         // pos-envio-flujo — métodos de envío de la lista de «Pedido».
         { provide: PosShippingService, useValue: { getShippingMethods: () => of(shippingMethodsMock) } },
         {
@@ -5382,6 +5384,7 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
     TestBed.configureTestingModule({
       imports: [PosCheckoutShellComponent],
       providers: [
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: () => Promise.resolve() } },
         // pos-envio-flujo — métodos de envío de la lista de «Pedido».
         { provide: PosShippingService, useValue: { getShippingMethods: () => of(shippingMethodsMock) } },
         provideRouter([]),
@@ -5565,6 +5568,7 @@ describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)'
     TestBed.configureTestingModule({
       imports: [PosCheckoutShellComponent],
       providers: [
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: () => Promise.resolve() } },
         // pos-envio-flujo — métodos de envío de la lista de «Pedido».
         { provide: PosShippingService, useValue: { getShippingMethods: () => of(shippingMethodsMock) } },
         provideHttpClient(),

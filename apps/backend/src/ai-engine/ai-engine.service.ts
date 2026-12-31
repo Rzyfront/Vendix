@@ -2535,6 +2535,11 @@ export class AIEngineService
        * more, nothing is charged.
        */
       deliver?: (response: AISpeechResponse) => Promise<void> | boolean;
+      /**
+       * QUI-1541 — audio generated ahead of the voice: charged when it starts
+       * to sound, never when it resolves to `false`. The caller does not wait.
+       */
+      heard?: Promise<boolean>;
       /** Server-made id: the retries of one job charge a single audio. */
       chargeId?: string;
     },
@@ -2552,7 +2557,10 @@ export class AIEngineService
     let characters = 0;
 
     try {
-      const resolved = await this.resolveApplicationExecution(appKey);
+      const storeId = RequestContextService.getStoreId();
+      const resolved = await this.resolveApplicationExecution(appKey, {
+        unheardSeconds: storeId ? this.unheardVoice.get(storeId) : undefined,
+      });
       const app = resolved.app;
       let provider: AIProvider | undefined = resolved.provider;
       resolvedConfigId = resolved.configId;
@@ -2597,20 +2605,32 @@ export class AIEngineService
           (await execution?.deliver?.(response)) !== false &&
           !execution?.platformAudio
         ) {
-          await this.consumeSubscriptionQuota(app.ai_feature_category, 1, {
-            appKey: app.key ?? appKey,
-            callId,
-            poolUse: {
-              use: 'voice',
-              amount: estimateSpeechSeconds(
-                response.audioBase64,
-                response.contentType ?? '',
-                spokenText,
-                speech.speed,
-              ),
-            },
-            poolDedupId: execution?.chargeId,
-          });
+          const seconds = estimateSpeechSeconds(
+            response.audioBase64,
+            response.contentType ?? '',
+            spokenText,
+            speech.speed,
+          );
+          const charge = () =>
+            this.consumeSubscriptionQuota(app.ai_feature_category, 1, {
+              appKey: app.key ?? appKey,
+              callId,
+              poolUse: { use: 'voice', amount: seconds },
+              poolDedupId: execution?.chargeId,
+            });
+          if (!execution?.heard) await charge();
+          else {
+            // Until it sounds, the next segment's balance check counts it.
+            this.addUnheardVoice(storeId, seconds);
+            void execution.heard
+              .then((heard) => (heard ? charge() : undefined))
+              .finally(() => this.addUnheardVoice(storeId, -seconds))
+              .catch((error: unknown) =>
+                this.logger.error(
+                  `Heard audio could not be charged (${appKey}): ${(error as Error)?.message}`,
+                ),
+              );
+          }
         }
       }
 
@@ -3295,7 +3315,24 @@ export class AIEngineService
     };
   }
 
-  private async resolveApplicationExecution(appKey: string): Promise<{
+  /**
+   * QUI-1541 — seconds of voice generated ahead and not charged yet, by store.
+   * In this process only: the answer that generates them also speaks them.
+   */
+  private readonly unheardVoice = new Map<number, number>();
+
+  private addUnheardVoice(storeId: number | undefined, seconds: number): void {
+    if (!storeId) return;
+    const total = (this.unheardVoice.get(storeId) ?? 0) + seconds;
+    // Not exactly 0 after adding and removing decimals.
+    if (total > 0.001) this.unheardVoice.set(storeId, total);
+    else this.unheardVoice.delete(storeId);
+  }
+
+  private async resolveApplicationExecution(
+    appKey: string,
+    gate: { unheardSeconds?: number } = {},
+  ): Promise<{
     app: any;
     provider: AIProvider;
     configId: number | null;
@@ -3312,7 +3349,7 @@ export class AIEngineService
       throw new VendixHttpException(ErrorCodes.AI_APP_003);
     }
 
-    await this.runSubscriptionGate(appKey, app.ai_feature_category);
+    await this.runSubscriptionGate(appKey, app.ai_feature_category, gate);
     await this.checkRateLimit(app);
 
     const configId = app.config_id || this.defaultConfigId;
@@ -3568,14 +3605,18 @@ export class AIEngineService
   private async runSubscriptionGate(
     appKey: string,
     featureCategory: string | null,
-    opts: { stateOnly?: boolean; images?: number } = {},
+    opts: {
+      stateOnly?: boolean;
+      images?: number;
+      unheardSeconds?: number;
+    } = {},
   ): Promise<void> {
     // §8.2 (u1-02): `state_only` (already restricted to the closed list)
     // replaces the plan feature gate by the subscription state gate. The
     // pool gate is the same for everyone.
     if (opts.stateOnly) await this.runStateGate(appKey);
     else await this.runPlanGate(appKey, featureCategory);
-    await this.runAiPoolGate(featureCategory, opts.images);
+    await this.runAiPoolGate(featureCategory, opts.images, opts.unheardSeconds);
   }
 
   /**
@@ -3638,12 +3679,15 @@ export class AIEngineService
   private async runAiPoolGate(
     featureCategory: string | null,
     images?: number,
+    unheardSeconds?: number,
   ): Promise<void> {
     const storeId = RequestContextService.getStoreId();
     if (!storeId || !this.aiPool) return;
     if (featureCategory === 'rag_embeddings') return;
     // QUI-1477: an image has to fit in what is left before it is created.
     if (images) await this.aiPool.assertAvailable(storeId, { images });
+    else if (unheardSeconds)
+      await this.aiPool.assertAvailable(storeId, { unheardSeconds });
     else await this.aiPool.assertAvailable(storeId);
   }
 

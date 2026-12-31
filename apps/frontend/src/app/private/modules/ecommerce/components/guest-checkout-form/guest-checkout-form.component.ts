@@ -74,7 +74,8 @@ const GUEST_FIELD_LABELS: Record<GuestField, string> = {
  * QUI-1227 (decisión 12): datos del comprador sin cuenta DENTRO del checkout,
  * sin ventana obligatoria, para pedidos y reservas.
  *
- * Obligatorios: nombre y número. Correo obligatorio solo al reservar (el
+ * Obligatorios: nombre y número (un solo campo de nombre, QUI-1543; el
+ * apellido se pide solo para la factura a una persona). Correo obligatorio solo al reservar (el
  * servidor lo exige, STATION_BOOKING_014). Debajo, el enlace «Agregar datos
  * de facturación» despliega el tipo de persona (natural por defecto): natural
  * pide tipo y número de documento y se factura con nombre y apellido; jurídica
@@ -114,20 +115,13 @@ const GUEST_FIELD_LABELS: Record<GuestField, string> = {
         </div>
       </header>
 
-      <form [formGroup]="form" class="guest-form__grid guest-form__grid--buyer" (submit)="$event.preventDefault()">
+      <form [formGroup]="form" class="guest-form__grid" (submit)="$event.preventDefault()">
         <app-input
           label="Nombre"
           formControlName="first_name"
           placeholder="Tu nombre"
           [required]="true"
           [error]="errorFor('first_name')"
-        />
-        <app-input
-          label="Apellido"
-          formControlName="last_name"
-          [placeholder]="needsLastName() ? 'Tu apellido' : 'Opcional'"
-          [required]="needsLastName()"
-          [error]="errorFor('last_name')"
         />
         <app-input
           label="Número de celular"
@@ -192,6 +186,14 @@ const GUEST_FIELD_LABELS: Record<GuestField, string> = {
                   placeholder="Seleccionar"
                   [options]="documentTypeOptions"
                   [errorText]="errorFor('document_type') ?? ''"
+                />
+                <!-- QUI-1543: solo la factura a una persona necesita el apellido. -->
+                <app-input
+                  label="Apellido"
+                  formControlName="last_name"
+                  placeholder="Tu apellido"
+                  [required]="needsLastName()"
+                  [error]="errorFor('last_name')"
                 />
               }
               <app-input
@@ -270,15 +272,6 @@ const GUEST_FIELD_LABELS: Record<GuestField, string> = {
         gap: 0.75rem;
       }
 
-      /* Celular: nombre y apellido comparten fila 50/50; lo demás, fila completa. */
-      .guest-form__grid--buyer {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }
-
-      .guest-form__grid--buyer > :nth-child(n + 3) {
-        grid-column: 1 / -1;
-      }
-
       .guest-form__billing-link {
         align-self: flex-start;
         display: inline-flex;
@@ -316,10 +309,6 @@ const GUEST_FIELD_LABELS: Record<GuestField, string> = {
       @media (min-width: 640px) {
         .guest-form__grid {
           grid-template-columns: repeat(2, minmax(0, 1fr));
-        }
-
-        .guest-form__grid--buyer > :nth-child(n + 3) {
-          grid-column: auto;
         }
       }
     `,
@@ -423,6 +412,7 @@ export class GuestCheckoutFormComponent {
         document_type: '',
         document_number: '',
         legal_name: '',
+        last_name: '',
         ...(this.requireEmail() ? {} : { email: '' }),
       });
     }
@@ -458,12 +448,19 @@ export class GuestCheckoutFormComponent {
       : '';
   }
 
-  /** Lleva al primer campo con error, en el orden en que se ven. */
-  focusFirstError(): void {
+  /** Primer campo que falta o está mal, en el orden en que se ven. */
+  firstPendingField(): HTMLElement | null {
     const fields = this.host.nativeElement.querySelectorAll<HTMLElement>('[formcontrolname]');
-    const target = Array.from(fields).find((el) =>
-      GUEST_FIELDS.some((f) => f === el.getAttribute('formcontrolname') && this.fieldError(f)),
+    return (
+      Array.from(fields).find((el) =>
+        GUEST_FIELDS.some((f) => f === el.getAttribute('formcontrolname') && this.fieldError(f)),
+      ) ?? null
     );
+  }
+
+  /** Lleva al primer campo con error y lo deja listo para escribir. */
+  focusFirstError(): void {
+    const target = this.firstPendingField();
     if (!target) return;
     target.scrollIntoView({ behavior: 'smooth', block: 'center' });
     target.querySelector<HTMLElement>('input, select, button')?.focus({ preventScroll: true });
@@ -476,7 +473,7 @@ export class GuestCheckoutFormComponent {
     const pick = (v: string) => v.trim() || undefined;
     const data: GuestCheckoutData = {
       first_name: pick(raw.first_name),
-      last_name: pick(raw.last_name),
+      last_name: billing && !this.isCompany() ? pick(raw.last_name) : undefined,
       phone: pick(raw.phone),
       email: this.requireEmail() || billing ? pick(raw.email) : undefined,
       document_type: billing && pick(raw.document_number) ? pick(raw.document_type) : undefined,

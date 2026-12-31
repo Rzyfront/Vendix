@@ -11,6 +11,7 @@ import { PosTicketService } from '../services/pos-ticket.service';
 import { RepartosService } from '../../../store-delivery/services/repartos.service';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
+import { SaleTicketAutoPrintService } from '../services/sale-ticket-auto-print.service';
 import {
   DispatchTicketPrintService,
   type PosDispatchPrintContext,
@@ -138,6 +139,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
   let mockStoreSettingsFacade: any;
   let mockStore: any;
   let mockDispatchTicketPrint: any;
+  let mockSaleTicket: { afterCharge: jasmine.Spy };
   const isRestaurantSignal = signal(false);
   const kitchenModeSignal = signal<'virtual' | 'physical' | 'hybrid'>('virtual');
   let mockKitchenPrint: {
@@ -218,6 +220,8 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       dispatch: jasmine.createSpy('dispatch'),
     };
 
+    mockSaleTicket = { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo() };
+
     mockDispatchTicketPrint = {
       hasHeldSale: jasmine.createSpy('hasHeldSale').and.returnValue(false),
       releaseSale: jasmine.createSpy('releaseSale').and.resolveTo(undefined),
@@ -246,6 +250,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       providers: [
         { provide: AuthFacade, useValue: mockAuthFacade },
         { provide: ToastService, useValue: mockToastService },
+        { provide: SaleTicketAutoPrintService, useValue: mockSaleTicket },
         { provide: PosTicketService, useValue: mockTicketService },
         { provide: LoyaltyCounterService, useValue: mockLoyalty },
         { provide: RepartosService, useValue: mockRepartosService },
@@ -1177,9 +1182,44 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       jasmine.clock().tick(10000);
       // El timeout cancelado no debe disparar printTicket
       expect(mockTicketService.printTicket).not.toHaveBeenCalled();
+      // El ticket no se pierde: lo saca el servicio que sigue vivo, una sola vez.
+      component.onModalClosed();
+      expect(mockSaleTicket.afterCharge).toHaveBeenCalledOnceWith('1001', { dispatch: false });
     } finally {
       jasmine.clock().uninstall();
     }
+  });
+
+  it('cerrar o salir mientras se espera la factura entrega el ticket; si ya salió, no', async () => {
+    const open = async (id: number) => {
+      fixture.componentRef.setInput('orderData', { ...sampleOrder, id });
+      fixture.componentRef.setInput('isOpen', true);
+      fixture.detectChanges();
+      await fixture.whenStable();
+    };
+    activeFiscalAreasSignal.set(['invoicing']);
+    mockTicketService.shouldAutoPrint.and.resolveTo(true);
+    await open(1001);
+    expect(component.awaitingFiscalPrint()).toBe(true);
+    component.onModalClosed();
+    expect(mockSaleTicket.afterCharge).toHaveBeenCalledOnceWith('1001', { dispatch: false });
+
+    await open(1002);
+    expect(component.awaitingFiscalPrint()).toBe(true);
+    fixture.destroy();
+    expect(mockSaleTicket.afterCharge.calls.allArgs().map((args) => args[0])).toEqual(['1001', '1002']);
+  });
+
+  it('cerrar con el ticket ya impreso no lo pide otra vez', async () => {
+    activeFiscalAreasSignal.set([]);
+    mockTicketService.shouldAutoPrint.and.resolveTo(true);
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('orderData', sampleOrder);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+    component.onModalClosed();
+    expect(mockSaleTicket.afterCharge).not.toHaveBeenCalled();
   });
 
   /**
@@ -1482,6 +1522,41 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     expect(component.fullDispatchOrder()?.id).toBe(1001);
   });
 
+  describe('guardar con saldo no imprime el ticket de venta', () => {
+    const shipping = { ...sampleOrder, state: undefined, status: 'processing', delivery_type: 'home_delivery', isShippingSale: true };
+    const cases: Array<[string, Record<string, unknown>, boolean]> = [
+      ['un abono', { ...sampleOrder, is_partial: true, amount_paid: 20000, remaining_balance: 30000 }, false],
+      ['un envío contra entrega', { ...shipping, payment: null, payment_status: 'pending', remaining_balance: '0' }, false],
+      ['un envío con saldo', { ...shipping, payment_status: 'succeeded', remaining_balance: '10000' }, false],
+      ['una orden guardada que queda a crédito', { ...sampleOrder, isCreditSale: true, isSavedOrder: true, remaining_balance: '30000' }, false],
+      ['una orden guardada a crédito ya saldada', { ...sampleOrder, isCreditSale: true, isSavedOrder: true, remaining_balance: '0' }, true],
+      ['una venta directa a crédito', { ...sampleOrder, isCreditSale: true, isSavedOrder: false, remaining_balance: '30000' }, true],
+      ['un envío pagado', { ...shipping, payment_status: 'succeeded', remaining_balance: '0' }, true],
+      ['una venta pagada', sampleOrder, true],
+    ];
+    for (const [name, order, prints] of cases) {
+      it(`${name}: ${prints ? 'sale' : 'no sale'}, y el despacho no se pierde`, async () => {
+        activeFiscalAreasSignal.set([]);
+        mockTicketService.shouldAutoPrint.and.resolveTo(true);
+        mockDispatchTicketPrint.hasHeldSale.and.returnValue(true);
+        const printReceipt = spyOn(component, 'printReceipt');
+        fixture.componentRef.setInput('isOpen', true);
+        fixture.componentRef.setInput('orderData', order);
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        expect(printReceipt).toHaveBeenCalledTimes(prints ? 1 : 0);
+        // Con ticket, el tiquete sale detrás de él (`printReceipt`); sin ticket, enseguida.
+        const releases = mockDispatchTicketPrint.releaseSale.calls
+          .allArgs()
+          .filter((args: unknown[]) => args[0] === String(sampleOrder.id));
+        expect(releases).toEqual(
+          prints ? [] : [[String(sampleOrder.id), { afterReceipt: true }]],
+        );
+      });
+    }
+  });
+
   /**
    * El tiquete de la venta lo reserva el POS al cobrar y lo suelta esta ventana.
    * Aquí corre el servicio real: solo se simulan la impresora y el formato.
@@ -1714,11 +1789,33 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       total_paid: 0,
       remaining_balance: 50000,
     };
-    it('contra entrega sin pagar: el tiquete sale detrás del ticket', async () => {
+    it('contra entrega sin pagar: sale el tiquete; el ticket espera al cobro', async () => {
       activeFiscalAreasSignal.set([]);
       sell('on_sale', unpaid);
       await settle();
-      expect(sent).toEqual(['ticket', 'tiquete']);
+      expect(sent).toEqual(['tiquete']);
+    });
+
+    it('recogida con saldo: sale su tiquete sin el ticket', async () => {
+      activeFiscalAreasSignal.set([]);
+      sell('never', { ...homeOrder, delivery_type: 'pickup', remaining_balance: 10000 }, true);
+      await settle();
+      expect(sent).toEqual(['tiquete']);
+    });
+
+    it('al cerrar mientras responde la DIAN, el tiquete espera al ticket que sale por fuera', async () => {
+      let ticketDone: () => void = () => undefined;
+      mockSaleTicket.afterCharge.and.returnValue(
+        new Promise<void>((resolve) => (ticketDone = resolve)),
+      );
+      sell('never', { ...homeOrder, delivery_type: 'pickup', isShippingSale: false }, true);
+      await settle();
+      component.onModalClosed();
+      await settle();
+      expect(sent).toEqual([]);
+      ticketDone();
+      await settle();
+      expect(sent).toEqual(['tiquete']);
     });
 
     it('transferencia por verificar: no hay ticket que esperar y sale el tiquete', async () => {

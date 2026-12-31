@@ -108,6 +108,8 @@ describe('Buscador de Configuración', () => {
     'Revisar la cuenta antes de facturar': 'revisar-cuenta',
     'Pedir una calificación privada': 'correos-huesped',
     'Whatsapp Checkout': 'pedido-whatsapp',
+    'Enviar al cliente a WhatsApp al terminar': 'pedido-whatsapp',
+    'Pedido por WhatsApp': 'pedido-whatsapp',
     'Permitir reseñas': 'resenas',
     'Mostrar variantes': 'variantes-linea',
     'Cantidad máxima por item': 'maximo-producto',

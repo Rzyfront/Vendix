@@ -1,0 +1,158 @@
+import type { ChargeTicketRef } from '../../../domains/store/payment-validation/contracts/payment-check.contract';
+
+type Data = Record<string, unknown>;
+type Charge = { data: Data; path: string; body: Data };
+/** Ids sin validar: se filtran al final. */
+type Ref = Omit<ChargeTicketRef, 'order_id' | 'payment_id'> & { order_id: unknown; payment_id?: unknown };
+type OrdersOf = (charge: Charge) => Ref[];
+
+const obj = (value: unknown): Data => (value && typeof value === 'object' ? (value as Data) : {});
+const received = (state: unknown): boolean => state === 'succeeded' || state === 'captured';
+const pathOrder = (path: string): string | undefined =>
+  /^store\/orders\/(\d+)\/flow\//.exec(path)?.[1];
+
+const orderInPath: OrdersOf = ({ path }) => [{ order_id: pathOrder(path) }];
+const confirmedOrder: OrdersOf = (charge) =>
+  charge.data.payment_confirmation_applied === false ? [] : orderInPath(charge);
+/** Sin `payment` en la petición no se cobró nada: la orden ya venía pagada. */
+const fastTrack: OrdersOf = (charge) => (charge.body.payment ? orderInPath(charge) : []);
+const cashSessionOrder: OrdersOf = ({ body }) =>
+  obj(body.flow).payment ? [{ order_id: body.order_id }] : [];
+/** Cobro de una orden existente: la respuesta trae el resultado de la pasarela. */
+const storePayment: OrdersOf = ({ data, body }) =>
+  received(obj(data.data).status) ? [{ order_id: body.orderId }] : [];
+/** Solo una orden guardada: la venta directa nueva la imprime su propia confirmación. */
+const posPayment: OrdersOf = ({ data, body }) => {
+  const saved = body.order_id ?? body.table_session_id ?? body.replaces_order_id;
+  const charged = body.is_draft !== true && body.requires_payment !== false;
+  return saved != null && charged ? [{ order_id: obj(data.order).id }] : [];
+};
+const tablePayment: OrdersOf = ({ data }) =>
+  data.payment_confirmation_applied !== false && data.state === 'succeeded'
+    ? [{ order_id: data.order_id, payment_id: data.payment_id }]
+    : [];
+const splitAccount: OrdersOf = ({ data }) => {
+  const payment = obj(data.payment);
+  return received(payment.state)
+    ? [{ order_id: obj(data.split).source_order_id, payment_id: payment.id }]
+    : [];
+};
+/** La respuesta es la división del folio más el pago de la cuenta. */
+const folioAccount: OrdersOf = ({ data }) =>
+  data.payment_id ? [{ order_id: data.source_order_id, payment_id: data.payment_id }] : [];
+/** Verificar un pago en línea: solo si esta consulta lo aplicó, no si ya lo estaba. */
+const verifiedOnline: OrdersOf = ({ data }) =>
+  received(data.state) && data.alreadyConfirmed !== true ? [{ order_id: data.order_id }] : [];
+/** «Addi me la pagó»: ni sobrante, ni devolución, ni respuesta repetida. */
+const lateAddi: OrdersOf = ({ data }) =>
+  data.payment_applied === true ? [{ order_id: data.order_id, payment_id: data.payment_id }] : [];
+/** Misma regla que la pantalla: cuenta saldada, sin crédito ni todo pagado en línea. */
+const checkOut: OrdersOf = ({ data }) => {
+  if (data.already_checked_out === true) return [];
+  const folio = obj(data.folio);
+  const payments = Array.isArray(folio.payments) ? folio.payments.map(obj) : [];
+  const at_desk = payments.some((payment) => !payment.collected_online);
+  return !data.invoices && Number(folio.balance) <= 0 && at_desk
+    ? [{ order_id: folio.order_id }]
+    : [];
+};
+/** El recaudo de la planilla registra el pago de la orden después de responder. */
+const routeOrders =
+  (route: 'settle' | 'close'): OrdersOf =>
+  ({ data }) =>
+    (Array.isArray(data.collected_order_ids)
+      ? data.collected_order_ids
+      : [data.collected_order_id]
+    ).map((order_id) => ({ order_id, await_payment: true, route }));
+/** Verificar, enlazar un aviso o confirmar una solicitud. */
+const validated: OrdersOf = ({ data }) => [
+  { order_id: data.order_id, payment_id: data.payment_id, await_payment: data.await_payment === true },
+];
+/** Cerrar o liquidar la atención solo cobra cuando aplicó un anticipo a la cuenta. */
+const appliedDeposit: OrdersOf = ({ data }) =>
+  Number(data.applied) > 0 ? [{ order_id: data.order_id }] : [];
+const prepaid: OrdersOf = ({ data }) => [{ order_id: data.order_id }];
+/** Solo una cartera de venta apunta a una orden. */
+const receivable: OrdersOf = ({ data }) => {
+  const ar = obj(data.ar);
+  const from_sale = ar.source_type === 'credit_sale' || ar.source_type === 'order';
+  return from_sale ? [{ order_id: ar.source_id }] : [];
+};
+const appliedSurplus: OrdersOf = ({ data }) => [{ order_id: obj(data.resolution).order_id }];
+/** Contra entrega: se cobra al facturar; con pedido de venta solo se cierra. */
+const invoicedNote: OrdersOf = ({ data }) =>
+  data.sales_order_id == null
+    ? [{ order_id: data.order_id, await_payment: true, dispatch: false }]
+    : [];
+
+/** Rutas que reciben dinero de una venta y qué orden cobraron. */
+export const CHARGE_ROUTES: Record<string, OrdersOf> = {
+  'POST store/orders/:orderId/flow/pay': orderInPath,
+  'POST store/orders/:orderId/flow/credit-payment': orderInPath,
+  'POST store/orders/:orderId/flow/confirm-payment': confirmedOrder,
+  'POST store/orders/:orderId/flow/fast-track': fastTrack,
+  'POST store/orders/bulk/cash-session-process': cashSessionOrder,
+  'POST store/payments': storePayment,
+  'POST store/payments/pos': posPayment,
+  'POST store/payments/pos/confirm-wompi-payment/:paymentId': verifiedOnline,
+  'POST store/payments/credit/confirm-wompi-payment/:paymentId': verifiedOnline,
+  'POST store/payments/addi/late-payment/:paymentId': lateAddi,
+  'POST store/table-sessions/:id/payments/:paymentId/confirm': tablePayment,
+  'POST store/orders/:orderId/split/accounts/:accountId/pay': splitAccount,
+  'POST store/orders/:orderId/split/accounts/:accountId/payments/:paymentId/confirm': splitAccount,
+  'POST store/hospitality/reservations/:id/folio/split/accounts/:accountId/pay': folioAccount,
+  'POST store/hospitality/reservations/:id/check-out': checkOut,
+  'POST store/dispatch-routes/:id/stops/:stopId/settle': routeOrders('settle'),
+  'POST store/dispatch-routes/:id/quick-close': routeOrders('close'),
+  'POST store/dispatch-routes/:id/scan/confirm': routeOrders('settle'),
+  'POST store/dispatch-notes/:id/invoice': invoicedNote,
+  'POST store/accounts-receivable/:id/payment': receivable,
+  'POST store/accounts-receivable/surplus/:paymentId/apply': appliedSurplus,
+  'POST store/payment-requests/:id/confirm': validated,
+  'POST store/payment-center/payments/:ref/validate': validated,
+  'POST store/payment-center/notices/:id/link': validated,
+  'PATCH store/service-sessions/:id': appliedDeposit,
+  'POST store/service-sessions/:id/close-pending': appliedDeposit,
+  'POST store/service-sessions/:id/settle': appliedDeposit,
+  'POST store/reservations/:id/prepay-payment': prepaid,
+};
+
+const positive = (value: unknown): number | undefined => {
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : undefined;
+};
+
+/**
+ * Las órdenes que cobró una escritura del puente, para que la pantalla que la
+ * aprobó saque sus tickets. La pantalla relee cada orden y solo imprime si
+ * quedó pagada completa. Nunca lanza: el cobro ya quedó hecho.
+ */
+export function bridgeChargeTickets(
+  route: string,
+  path: string,
+  response_body: string,
+  request_body?: unknown,
+): ChargeTicketRef[] {
+  const orders_of = CHARGE_ROUTES[route];
+  if (!orders_of) return [];
+  let data: Data = {};
+  try {
+    data = obj((JSON.parse(response_body) as { data?: unknown } | null)?.data);
+  } catch {
+    /* Sin cuerpo legible solo sirve la orden que va en la ruta. */
+  }
+  const tickets = new Map<string, ChargeTicketRef>();
+  for (const ref of orders_of({ data, path, body: obj(request_body) })) {
+    const order_id = positive(ref.order_id);
+    if (!order_id) continue;
+    const payment_id = positive(ref.payment_id);
+    tickets.set(`${order_id}:${payment_id ?? ''}`, {
+      order_id,
+      ...(payment_id && { payment_id }),
+      ...(ref.await_payment && { await_payment: true }),
+      ...(ref.route && { route: ref.route }),
+      ...(ref.dispatch === false && { dispatch: false }),
+    });
+  }
+  return [...tickets.values()];
+}

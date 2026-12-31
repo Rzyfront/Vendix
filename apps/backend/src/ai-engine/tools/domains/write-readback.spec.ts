@@ -25,6 +25,7 @@ import { createOrderWriteTools } from './writes.tools';
 import type { ReadBackCase } from '../../../testing/write-readback-cases/case';
 import { CATALOG_CASES } from '../../../testing/write-readback-cases/catalog.cases';
 import { CRM_CASES } from '../../../testing/write-readback-cases/crm.cases';
+import { LOYALTY_CASES } from '../../../testing/write-readback-cases/loyalty.cases';
 import { OPS_CASES } from '../../../testing/write-readback-cases/ops.cases';
 import { STOCK_CASES } from '../../../testing/write-readback-cases/stock.cases';
 import { createReminderTools } from './reminders.tools';
@@ -542,6 +543,7 @@ const CASES: Case[] = [
   ...CATALOG_CASES,
   ...STOCK_CASES,
   ...CRM_CASES,
+  ...LOYALTY_CASES,
   ...OPS_CASES,
   // ─── Devoluciones, cartera, cocina, contabilidad, fiscal y nómina (QUI-1371) ───
   ...(

@@ -1,10 +1,14 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, Injector, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, of, throwError } from 'rxjs';
-import { catchError, map } from 'rxjs/operators';
+import { catchError, map, tap } from 'rxjs/operators';
 import { environment } from '../../../../../../../environments/environment';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
 import { hospitalityErrorMessage } from '../../shared/hospitality-errors';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
+import type { SplitFinancialAccount } from '../../../restaurant-ops/tables/interfaces';
+import { SplitAccountTicketService } from '../../../restaurant-ops/tables/services/split-account-ticket.service';
 import {
   CancellationQuote,
   CheckInRequest,
@@ -59,6 +63,7 @@ interface ApiResponse<T> {
 @Injectable({ providedIn: 'root' })
 export class LodgingReservationsService {
   private readonly http = inject(HttpClient);
+  private readonly injector = inject(Injector);
   private readonly baseUrl = `${environment.apiUrl}/store/hospitality/reservations`;
   private readonly roomChargesUrl = `${environment.apiUrl}/store/hospitality/room-charges`;
   private readonly nightAuditUrl = `${environment.apiUrl}/store/hospitality/night-audit`;
@@ -541,11 +546,26 @@ export class LodgingReservationsService {
       .pipe(map((res) => res.data), catchError(this.handleError));
   }
 
+  /** Reservas cuya salida falló aquí sin saberse si se cobró: su reintento sí saca el ticket. */
+  private readonly checkOutFailed = new Set<number>();
+
   /** H3.7 — check-out: pays the balance, closes the folio and emits the invoice. */
   checkOut(reservationId: number, body: CheckOutRequest): Observable<CheckOutResult> {
     return this.http
       .post<ApiResponse<CheckOutResult>>(`${this.baseUrl}/${reservationId}/check-out`, body)
-      .pipe(map((res) => res.data), catchError(this.handleError));
+      .pipe(
+        map((res) => res.data),
+        tap({
+          next: (result) => {
+            const retried = this.checkOutFailed.delete(reservationId);
+            // Otro equipo ya hizo esta salida y sacó su ticket.
+            if (!result.already_checked_out || retried) this.printCheckOutTicket(result);
+          },
+          error: () => this.checkOutFailed.add(reservationId),
+        }),
+        finishInBackground(),
+        catchError(this.handleError),
+      );
   }
 
   /** H3.7 — signed URL of the folio invoice PDF (H3.8: of one account when split). */
@@ -597,7 +617,28 @@ export class LodgingReservationsService {
         `${this.baseUrl}/${reservationId}/folio/split/accounts/${accountId}/pay`,
         body,
       )
-      .pipe(map((res) => res.data), catchError(this.handleError));
+      .pipe(
+        map((res) => res.data),
+        tap((split) => this.printSplitTicket(split, accountId)),
+        finishInBackground(),
+        catchError(this.handleError),
+      );
+  }
+
+  /**
+   * La salida deja la cuenta pagada: sale el ticket si el personal recibió dinero
+   * (al salir o antes). No si quedó a crédito ni si todo lo pagó el huésped en
+   * línea. Dividida: cada cuenta ya sacó el suyo al cobrarse.
+   */
+  private printCheckOutTicket({ folio, invoices }: CheckOutResult): void {
+    if (invoices || folio.balance > 0 || !folio.payments.some((p) => !p.collected_online)) return;
+    void this.injector.get(SaleTicketAutoPrintService).afterCharge(folio.order_id);
+  }
+
+  /** La cuenta llega con la misma forma que la división de una mesa (mismo servicio del backend). */
+  private printSplitTicket(split: SplitResult, accountId: number): void {
+    const account = split.accounts.find((a) => a.id === accountId) as unknown as SplitFinancialAccount | undefined;
+    void this.injector.get(SplitAccountTicketService).afterCharge(split.source_order_id, account);
   }
 
   /**

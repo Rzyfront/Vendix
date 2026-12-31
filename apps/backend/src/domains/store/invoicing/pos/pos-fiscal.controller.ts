@@ -4,14 +4,28 @@ import {
   Param,
   ParseIntPipe,
   Post,
+  Req,
   HttpCode,
   HttpStatus,
   UseGuards,
 } from '@nestjs/common';
 import { ResponseService } from '../../../../common/responses/response.service';
+import { UserRole } from '../../../auth/enums/user-role.enum';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { PosFiscalEmissionService } from './pos-fiscal-emission.service';
+
+interface FiscalStatusReader {
+  roles?: string[];
+  permissions?: Array<{ name?: string; status?: string }>;
+}
+
+function canUsePos(user: FiscalStatusReader | undefined): boolean {
+  return Boolean(
+    user?.roles?.includes(UserRole.SUPER_ADMIN) ||
+      user?.permissions?.some((p) => p.name === 'store:pos:access' && p.status === 'active'),
+  );
+}
 
 /**
  * Superficie fiscal DEL POS. Dos rutas y ninguna más: mirar el estado y pedir
@@ -61,8 +75,9 @@ export class PosFiscalController {
   /**
    * Estado fiscal de una venta, para el indicador NO MODAL del POS. Sólo lee.
    *
-   * Mismo permiso que emitir: quien puede pedir el documento puede ver en qué
-   * estado quedó. Separarlos daría un cajero capaz de emitir a ciegas.
+   * Quien puede pedir el documento puede ver en qué estado quedó. También quien
+   * lee órdenes: el supervisor cobra desde el detalle sin `store:pos:access`, y
+   * su ticket debe esperar la factura. Emitir sigue exigiendo `store:pos:access`.
    *
    * `ParseIntPipe` en el `orderId`: con `+order_id` a secas, un identificador no
    * numérico llegaba como `NaN` a la columna `Int` de Prisma y el indicador del
@@ -70,10 +85,16 @@ export class PosFiscalController {
    * corresponde a una ruta mal formada.
    */
   @Get('orders/:orderId/fiscal-status')
-  @Permissions('store:pos:access')
-  async getFiscalStatus(@Param('orderId', ParseIntPipe) order_id: number) {
-    const result = await this.emission.getStatusForOrder(order_id);
-    return this.response_service.success(result);
+  @Permissions('store:pos:access', 'store:orders:read')
+  async getFiscalStatus(
+    @Param('orderId', ParseIntPipe) order_id: number,
+    @Req() request: { user?: FiscalStatusReader },
+  ) {
+    const status = await this.emission.getStatusForOrder(order_id);
+    // El enlace de datos de factura es de la caja: quien solo lee órdenes no lo recibe.
+    return this.response_service.success(
+      canUsePos(request.user) ? status : { ...status, invoice_data_token: null },
+    );
   }
 
   /**

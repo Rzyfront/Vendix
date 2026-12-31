@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RequestContextService } from '@common/context/request-context.service';
+import { resolveStoreTimezone } from '@common/utils/store-timezone.util';
 import { Prisma } from '@prisma/client';
 import Redis from 'ioredis';
 import { REDIS_CLIENT } from '../../../../../common/redis/redis.module';
@@ -581,6 +582,11 @@ export class CrmCampaignsService {
       this.parseSchedule(dto.scheduled_at, dto.channel),
     );
     return (await this.evaluate(content)).estimate;
+  }
+
+  /** Timezone of the store, to tell a date to whoever approves the campaign. */
+  timezone(): Promise<string> {
+    return resolveStoreTimezone(this.prisma, this.storeId());
   }
 
   /** Estimate of a saved campaign; `at` is the new date the person is choosing. */

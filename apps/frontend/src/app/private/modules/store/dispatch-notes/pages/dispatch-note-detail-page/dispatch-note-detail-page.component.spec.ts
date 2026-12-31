@@ -11,6 +11,7 @@ import { DispatchNoteDetailComponent } from '../../components/dispatch-note-deta
 import { DispatchNoteDetailPageComponent } from './dispatch-note-detail-page.component';
 import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
 import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 
 const ticketPrint = { printOnConfirm: jasmine.createSpy('printOnConfirm') };
 const notePrint = { printDirect: jasmine.createSpy('printDirect') };
@@ -96,6 +97,55 @@ describe('DispatchNoteDetailPageComponent (QUI-1023 domiciliario)', () => {
     const page = create();
     page.handleCourierUpdate('   ');
     expect(service.updateCourier).toHaveBeenCalledWith(5, null);
+  });
+});
+
+describe('DispatchNoteDetailPageComponent ticket al cobrar y cerrar', () => {
+  let tickets: jasmine.SpyObj<SaleTicketAutoPrintService>;
+  let service: jasmine.SpyObj<DispatchNotesService>;
+
+  beforeEach(() => {
+    tickets = jasmine.createSpyObj<SaleTicketAutoPrintService>('SaleTicketAutoPrintService', ['afterCharge']);
+    service = jasmine.createSpyObj<DispatchNotesService>('DispatchNotesService', ['invoice', 'getDispatchNote']);
+    service.invoice.and.returnValue(of({} as DispatchNote));
+    service.getDispatchNote.and.returnValue(of({} as DispatchNote));
+    TestBed.configureTestingModule({
+      imports: [DispatchNoteDetailPageComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: SaleTicketAutoPrintService, useValue: tickets },
+        { provide: DispatchNotesService, useValue: service },
+        { provide: ActivatedRoute, useValue: { paramMap: of(convertToParamMap({})) } },
+        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
+        { provide: DialogService, useValue: {} },
+        { provide: DispatchNotePrintService, useValue: notePrint },
+        { provide: DispatchTicketPrintService, useValue: {} },
+      ],
+    });
+    TestBed.overrideComponent(DispatchNoteDetailPageComponent, { set: { template: '', imports: [] } });
+  });
+
+  function invoice(extra: Partial<DispatchNote>) {
+    const page = TestBed.createComponent(DispatchNoteDetailPageComponent).componentInstance;
+    page.dispatch_note.set({
+      id: 21,
+      status: 'delivered',
+      order_id: 5,
+      pending_collection_amount: 30000,
+      ...extra,
+    } as DispatchNote);
+    page.handleInvoice();
+  }
+
+  it('«Cobrar y cerrar» pide el ticket de la orden, esperando el pago', () => {
+    invoice({});
+    expect(tickets.afterCharge).toHaveBeenCalledOnceWith(5, { dispatch: false, awaitPayment: true });
+  });
+
+  it('«Cerrar» (sin cobro) no pide ticket', () => {
+    invoice({ sales_order_id: 9, pending_collection_amount: 0 });
+    expect(service.invoice).toHaveBeenCalledWith(21);
+    expect(tickets.afterCharge).not.toHaveBeenCalled();
   });
 });
 

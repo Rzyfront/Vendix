@@ -27,6 +27,10 @@ import {
   extendLodgingHoldInTx,
   lodgingResubmitDeadlineInTx,
 } from '../hospitality/reservations/booking-engine/lodging-hold-resubmit';
+import { bookingIdFromRentalPurpose } from '../reservations/rental-prepay/rental-prepay-purpose';
+
+const RENTAL_ORDER_READS = 8;
+const RENTAL_ORDER_DELAY_MS = 300;
 
 type Tx = Prisma.TransactionClient;
 
@@ -412,7 +416,43 @@ export class PaymentRequestsService {
     if (!event) {
       throw new VendixHttpException(ErrorCodes.PAYMENT_REQUEST_INVALID_STATE);
     }
-    return this.response.success(event, 'Transferencia confirmada');
+    const order = await this.rentalOrderOf(event.payment_request_id, event.purpose);
+    return this.response.success({ ...event, ...order }, 'Transferencia confirmada');
+  }
+
+  /**
+   * La orden que paga un «cobro para reservar». Su pago lo registra un listener
+   * después de responder; si la reserva aún no tiene orden, se espera a que la
+   * cree. Nunca lanza: la transferencia ya quedó confirmada.
+   */
+  private async rentalOrderOf(
+    requestId: number,
+    purpose: string,
+  ): Promise<{ order_id?: number; await_payment?: boolean }> {
+    const bookingId = bookingIdFromRentalPurpose(purpose);
+    if (bookingId == null) return {};
+    try {
+      const booking = await this.prisma.bookings.findFirst({
+        where: { id: bookingId },
+        select: { order_id: true, status: true },
+      });
+      // Sobre una reserva cancelada o sin asistencia no se registra el pago.
+      if (!booking || booking.status === 'cancelled' || booking.status === 'no_show') return {};
+      if (booking.order_id) return { order_id: booking.order_id, await_payment: true };
+      for (let attempt = 0; attempt < RENTAL_ORDER_READS; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, RENTAL_ORDER_DELAY_MS));
+        const payment = await this.prisma.payments.findFirst({
+          where: { transaction_id: `SVC-RENTAL-PR-${requestId}` },
+          select: { order_id: true },
+        });
+        if (payment) return { order_id: payment.order_id, await_payment: true };
+      }
+    } catch (error: unknown) {
+      this.logger.warn(
+        `No se pudo leer la orden del cobro ${requestId}: ${error instanceof Error ? error.message : error}`,
+      );
+    }
+    return {};
   }
 
   /**

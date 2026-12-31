@@ -1,0 +1,172 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { Injector, provideZonelessChangeDetection } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { ToastService } from '../../shared/components/toast/toast.service';
+import { SaleTicketAutoPrintService } from '../../private/modules/store/pos/services/sale-ticket-auto-print.service';
+import { VexApiService } from '../../private/modules/store/vex/services/vex-api.service';
+import { PanelVoicePreferencesService } from '../services/panel-voice-preferences.service';
+import { StreamTicketService } from '../services/stream-ticket.service';
+import { VexiApiService } from '../services/vexi-api.service';
+import { VexiVoicePipelineService } from '../services/vexi-voice-pipeline.service';
+import { VexiVoiceSafetyService } from '../services/vexi-voice-safety.service';
+import { printChargeTicket } from './charge-ticket.util';
+
+describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
+  let afterCharge: jasmine.Spy;
+  let http: HttpTestingController;
+  const output = JSON.stringify({ ok: true, ticket_cobro: { order_id: 7, payment_id: 10 } });
+
+  /** La impresión se carga aparte: se espera a la llamada. */
+  const printed = () =>
+    new Promise<void>((resolve) => afterCharge.and.callFake(async () => resolve()));
+
+  beforeEach(() => {
+    afterCharge = jasmine.createSpy('afterCharge').and.resolveTo();
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge } },
+        { provide: StreamTicketService, useValue: {} },
+        { provide: VexiVoiceSafetyService, useValue: {} },
+        { provide: VexiVoicePipelineService, useValue: {} },
+        { provide: PanelVoicePreferencesService, useValue: { mode: () => 'auto' } },
+      ],
+    });
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  const flush = (path: string, data: unknown) =>
+    http.expectOne((r) => r.url.endsWith(path)).flush({ data });
+
+  it('lee ticket_cobro del resultado, directo o dentro de data', async () => {
+    const injector = TestBed.inject(Injector);
+    await printChargeTicket(injector, output);
+    await printChargeTicket(injector, { data: { ticket_cobro: { order_id: 8, await_payment: true } } });
+    expect(afterCharge.calls.allArgs()).toEqual([
+      [7, { paymentId: 10 }],
+      [8, { paymentId: undefined, awaitPayment: true }],
+    ]);
+  });
+
+  it('si la impresión no carga, avisa que el ticket no salió', async () => {
+    const warning = jasmine.createSpy('warning');
+    const injector = Injector.create({
+      providers: [
+        { provide: SaleTicketAutoPrintService, useFactory: () => { throw new Error('sin red'); }, deps: [] },
+        { provide: ToastService, useValue: { warning } },
+      ],
+    });
+    await printChargeTicket(injector, output);
+    expect(warning).toHaveBeenCalledOnceWith(jasmine.stringContaining('el ticket no se imprimió'));
+  });
+
+  it('sin ticket_cobro, o con texto suelto, no imprime', async () => {
+    const injector = TestBed.inject(Injector);
+    for (const value of ['{"order_id":7}', 'Orden 7 pagada', null, undefined, {}]) {
+      await printChargeTicket(injector, value);
+    }
+    expect(afterCharge).not.toHaveBeenCalled();
+  });
+
+  it('lee tickets_cobro en la raíz, en data o como texto, uno por orden', async () => {
+    const injector = TestBed.inject(Injector);
+    const batch = [{ order_id: 7, await_payment: true }, { order_id: 8 }, { order_id: 7 }];
+    for (const value of [
+      { tickets_cobro: batch },
+      { data: { tickets_cobro: batch } },
+      JSON.stringify({ tickets_cobro: batch }),
+      JSON.stringify({ data: { tickets_cobro: batch } }),
+    ]) {
+      afterCharge.calls.reset();
+      await printChargeTicket(injector, value);
+      expect(afterCharge.calls.allArgs()).toEqual([
+        [7, { paymentId: undefined, awaitPayment: true }],
+        [8, { paymentId: undefined }],
+      ]);
+    }
+  });
+
+  it('dos cuentas de una misma orden salen las dos; el mismo pago, una vez', async () => {
+    const injector = TestBed.inject(Injector);
+    await printChargeTicket(injector, {
+      tickets_cobro: [
+        { order_id: 7, payment_id: 10 },
+        { order_id: 7, payment_id: 11 },
+        { order_id: 7, payment_id: 10 },
+        { order_id: 8, await_payment: true, dispatch: false },
+        { order_id: 9, await_payment: true, route: 'close' },
+      ],
+    });
+    expect(afterCharge.calls.allArgs()).toEqual([
+      [7, { paymentId: 10 }],
+      [7, { paymentId: 11 }],
+      [8, { paymentId: undefined, awaitPayment: true, dispatch: false }],
+      [9, { paymentId: undefined, awaitPayment: true, route: 'close' }],
+    ]);
+  });
+
+  it('aprobar en Vexi saca el ticket', async () => {
+    const done = printed();
+    TestBed.inject(VexiApiService).applyConfirmation('pay_order', {}, 't').subscribe();
+    flush('/store/vexi/confirmations/apply', { tool: 'pay_order', output });
+    await done;
+    expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: 10 });
+  });
+
+  it('aprobar por voz en Vexi saca el ticket', async () => {
+    const done = printed();
+    TestBed.inject(VexiApiService).applyVoiceProposal('s', 'p').subscribe();
+    flush('/store/vexi/voice/confirmations/apply', { output });
+    await done;
+    expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: 10 });
+  });
+
+  it('un paso de un plan de Vex saca el ticket', async () => {
+    const done = printed();
+    TestBed.inject(VexApiService)
+      .applyConfirmation({ conversationId: 1, planId: 'p', stepId: 's', planToken: 't' })
+      .subscribe();
+    flush('/store/vex/confirmations/apply', { output });
+    await done;
+    expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: 10 });
+  });
+
+  it('una acción suelta de Vex saca el ticket', async () => {
+    const done = printed();
+    TestBed.inject(VexApiService).applyStepConfirmation('pay_order', {}, 't', 1).subscribe();
+    flush('/store/vexi/confirmations/apply', { output });
+    await done;
+    expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: 10 });
+  });
+
+  it('aprobar un lote de Vex saca un ticket por cobro; sin cobros, ninguno', async () => {
+    const api = TestBed.inject(VexApiService);
+    api.approveBatch('b1', ['s1']).subscribe();
+    flush('/batches/b1/approve', { batch: {}, replayed: false });
+    const done = new Promise<void>((resolve) =>
+      afterCharge.and.callFake(async () => {
+        if (afterCharge.calls.count() === 2) resolve();
+      }),
+    );
+    api.approveBatch('b2', ['s1', 's2']).subscribe();
+    flush('/batches/b2/approve', {
+      batch: {},
+      replayed: false,
+      tickets_cobro: [{ order_id: 7, await_payment: true }, { order_id: 8, await_payment: true }],
+    });
+    await done;
+    expect(afterCharge.calls.allArgs().map(([id]) => id)).toEqual([7, 8]);
+    expect(afterCharge.calls.mostRecent().args[1].awaitPayment).toBeTrue();
+  });
+
+  it('validar la transferencia en la tarjeta de Vex saca el ticket', async () => {
+    const done = printed();
+    TestBed.inject(VexApiService).applyPaymentCheck(3, 'order_payment:10').subscribe();
+    flush('/store/payment-checks/3/apply', { ticket_cobro: { order_id: 7, payment_id: 10 } });
+    await done;
+    expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: 10 });
+  });
+});

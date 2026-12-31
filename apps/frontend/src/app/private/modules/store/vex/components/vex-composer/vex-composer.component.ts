@@ -1,9 +1,15 @@
-import { VexiVoicePipelineService } from '../../../../../../core/services/vexi-voice-pipeline.service';
+import {
+  type VexiVoiceIssue,
+  VexiVoicePipelineService,
+} from '../../../../../../core/services/vexi-voice-pipeline.service';
+import { VoiceCueService } from '../../../../../../core/services/voice-cue.service';
 import { VexiRealtimeService } from '../../../../../../core/services/vexi-realtime.service';
 import {
   Component,
   DestroyRef,
   ElementRef,
+  Injector,
+  afterNextRender,
   computed,
   effect,
   inject,
@@ -26,15 +32,32 @@ import {
 } from '../../../../../../shared/constants/ai-attachments';
 import { VexApiService } from '../../services/vex-api.service';
 import { VexChatStore } from '../../state/vex-chat.store';
+import { VexLiveStore } from '../../state/vex-live.store';
 import { VexPresenceStore } from '../../state/vex-presence.store';
-import { vexAvatarEndsThread } from '../../state/vex-presence.state';
+import {
+  type VexVoiceMoment,
+  formatVexElapsed,
+  toVexVoiceMoment,
+  vexAvatarEndsThread,
+} from '../../state/vex-presence.state';
 import { VEX_COPY } from '../../vex-copy';
 import { VexPresenceComponent } from '../vex-presence/vex-presence.component';
+import { VexVoiceStageComponent } from '../vex-voice-stage/vex-voice-stage.component';
 import { VexUsageBarComponent } from '../vex-usage-bar/vex-usage-bar.component';
 
 const MAX_LINES = 8;
 /** How long the floating notice above the box stays up. */
 const NOTICE_MS = 4500;
+/** Why a voice message was not sent, and what to do: it takes longer to read. */
+const VOICE_NOTICE_MS = 9000;
+/** Sliding this far from the press, releasing cancels instead of sending. */
+const CANCEL_SLIDE_PX = 80;
+/** While these last the box belongs to the voice: there is nothing to type. */
+const CAPTURE_MOMENTS: readonly VexVoiceMoment[] = [
+  'preparing_mic',
+  'listening_voice',
+  'transcribing',
+];
 /** A press shorter than this is a tap, not «hold to dictate». */
 const SHORT_TAP_MS = 400;
 const MAX_FILES = AI_ATTACHMENT_MAX_FILES;
@@ -58,7 +81,14 @@ interface StagedFile {
 @Component({
   selector: 'vendix-vex-composer',
   standalone: true,
-  imports: [ButtonComponent, IconComponent, VexPresenceComponent, VexUsageBarComponent],
+  imports: [
+    ButtonComponent,
+    IconComponent,
+    VexPresenceComponent,
+    VexUsageBarComponent,
+    VexVoiceStageComponent,
+  ],
+  host: { '(document:keydown.escape)': 'onEscape()' },
   template: `
     <div class="w-full">
       <!-- ONE status line: what Vex is doing on the left, context use and
@@ -68,11 +98,12 @@ interface StagedFile {
         class="mb-2 px-2 min-h-8 flex items-center justify-between gap-3"
         data-testid="vex-composer-status"
       >
-        <div class="flex-1 min-w-0 flex items-center gap-2">
+        <div class="relative flex-1 min-w-0 flex items-center gap-2">
           <vendix-vex-presence
             variant="chip"
             [live]="true"
-            [mark]="!avatar_in_thread()"
+            [quiet]="!!voice_moment()"
+            [mark]="!avatar_in_thread() && !voice_moment()"
           />
           @if (store.voice_mode()) {
             <span
@@ -172,11 +203,16 @@ interface StagedFile {
            and «Detener» on the message being read. Nothing below the box
            appears or hides, so the buttons never move under the finger. -->
       <div class="relative">
+      <!-- Always on the page: a screen reader only announces what changes inside
+           a region it already knew. -->
+      <div
+        class="absolute bottom-full left-2 right-2 mb-2 z-20"
+        role="status"
+        aria-live="polite"
+      >
       @if (notice(); as message) {
         <div
-          class="absolute bottom-full left-2 right-2 mb-2 z-20 flex items-start gap-2 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-lg px-3 py-2 text-xs text-[var(--color-text-primary)]"
-          role="status"
-          aria-live="polite"
+          class="flex items-start gap-2 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-lg px-3 py-2 text-xs text-[var(--color-text-primary)]"
           data-testid="vex-composer-notice"
         >
           <app-icon name="info" [size]="14" class="shrink-0 mt-px text-[var(--color-text-secondary)]" />
@@ -191,13 +227,97 @@ interface StagedFile {
           </button>
         </div>
       }
+      </div>
       <div
         [class]="
           store.voice_mode()
-            ? 'rounded-3xl bg-[var(--color-surface)] border border-[var(--color-primary)] ring-2 ring-[rgba(var(--color-primary-rgb),0.22)] shadow-lg px-3 py-2 flex items-end gap-1.5 sm:gap-2 transition-all'
-            : 'rounded-3xl bg-[var(--color-surface)] border border-[var(--color-border)] shadow-lg px-3 py-2 flex items-end gap-1.5 sm:gap-2 transition-all'
+            ? 'rounded-3xl bg-[var(--color-surface)] border border-[var(--color-primary)] ring-2 ring-[rgba(var(--color-primary-rgb),0.22)] shadow-lg px-3 py-2 flex flex-wrap items-end gap-1.5 sm:gap-2 transition-all'
+            : 'rounded-3xl bg-[var(--color-surface)] border border-[var(--color-border)] shadow-lg px-3 py-2 flex flex-wrap items-end gap-1.5 sm:gap-2 transition-all'
         "
       >
+        @if (voice_moment(); as moment) {
+          <vendix-vex-voice-stage
+            class="basis-full"
+            [moment]="moment"
+            [hint]="voice_hint()"
+            [level]="presence.mic_level()"
+            [elapsed]="elapsed()"
+            [reading_aloud]="presence.reading_aloud()"
+          />
+        }
+        @if (live.active()) {
+          <!-- While it is on, whether the microphone hears is always written
+               here, whatever Vex is doing. -->
+          <div
+            class="basis-full flex flex-wrap items-center gap-2"
+            data-testid="vex-live-controls"
+          >
+            <span
+              class="flex-1 min-w-max inline-flex items-center gap-2 px-1 text-sm font-semibold text-text-primary"
+              data-testid="vex-live-mic"
+            >
+              <span
+                class="w-2.5 h-2.5 shrink-0 rounded-full"
+                [class]="
+                  live_mic_open()
+                    ? 'bg-[var(--color-error)] animate-pulse motion-reduce:animate-none'
+                    : 'bg-[var(--color-text-secondary)]'
+                "
+                aria-hidden="true"
+              ></span>
+              {{ live_mic_label() }}
+            </span>
+            <button
+              type="button"
+              class="min-h-11 px-3 rounded-full inline-flex items-center gap-1.5 text-sm font-semibold border border-[var(--color-border)] text-text-primary select-none [-webkit-tap-highlight-color:transparent] disabled:opacity-40"
+              [disabled]="live.phase() === 'opening'"
+              data-testid="vex-live-mute"
+              (click)="live.toggleMute()"
+            >
+              <app-icon [name]="live.muted() ? 'mic' : 'mic-off'" [size]="16" />
+              {{ live.muted() ? liveCopy.unmute : liveCopy.mute }}
+            </button>
+            <button
+              type="button"
+              class="min-h-11 px-3 rounded-full inline-flex items-center gap-1.5 text-sm font-semibold bg-text-primary text-background select-none [-webkit-tap-highlight-color:transparent]"
+              [attr.aria-label]="liveCopy.end_aria"
+              data-testid="vex-live-end"
+              (click)="live.stop()"
+            >
+              <app-icon name="x" [size]="16" />
+              {{ liveCopy.end }}
+            </button>
+          </div>
+        }
+        @if (capturing()) {
+          <button
+            type="button"
+            [class]="
+              cancel_armed()
+                ? 'min-h-10 px-3 rounded-full flex items-center gap-1.5 text-sm font-semibold select-none [-webkit-tap-highlight-color:transparent] bg-text-primary text-background'
+                : 'min-h-10 px-3 rounded-full flex items-center gap-1.5 text-sm font-semibold select-none [-webkit-tap-highlight-color:transparent] border border-[var(--color-border)] text-text-primary'
+            "
+            [attr.aria-label]="copy.voice_cancel_aria"
+            data-testid="vex-composer-voice-cancel"
+            (click)="cancelVoice()"
+          >
+            <app-icon name="x" [size]="16" />
+            {{ copy.voice_cancel }}
+          </button>
+          <span class="flex-1" aria-hidden="true"></span>
+        }
+        @if (voice_moment() === 'speaking' && stop_reading_here()) {
+          <app-button
+            class="basis-full"
+            variant="outline"
+            size="sm"
+            data-testid="vex-composer-stop-reading"
+            (clicked)="presence.stopReading()"
+          >
+            <app-icon name="square" [size]="12" slot="icon" />
+            {{ presenceCopy.stop_reading }}
+          </app-button>
+        }
         <input
           #file_input
           type="file"
@@ -213,6 +333,7 @@ interface StagedFile {
           [attr.title]="copy.attach_title"
           [disabled]="store.is_agent_typing()"
           (click)="file_input.click()"
+          [class.hidden]="capturing()"
           class="w-10 h-10 shrink-0 rounded-full flex items-center justify-center text-text-secondary hover:text-text-primary transition-colors disabled:opacity-40 select-none [-webkit-touch-callout:none] [-webkit-tap-highlight-color:transparent]"
         >
           <app-icon name="plus" [size]="20"></app-icon>
@@ -221,6 +342,7 @@ interface StagedFile {
         <textarea
           #input
           rows="1"
+          [class.hidden]="capturing()"
           class="flex-1 min-w-0 resize-none bg-transparent outline-none border-0 py-2 text-text-primary placeholder:text-text-secondary"
           [attr.placeholder]="copy.placeholder"
           [attr.aria-label]="copy.message_label"
@@ -230,7 +352,9 @@ interface StagedFile {
           (paste)="onPaste($event)"
         ></textarea>
 
-        @if (voiceEnabled()) {
+        @if (live.active()) {
+          <!-- The microphone is already open: nothing to hold. -->
+        } @else if (voiceEnabled()) {
           <!-- Micrófono = solo entrada: transcribe lo que dice la persona; la
                respuesta sigue en texto salvo que el modo voz (ondas) esté activo. -->
           <button
@@ -249,6 +373,7 @@ interface StagedFile {
             title="Mantén presionado para dictar (solo entrada)"
             [attr.aria-pressed]="pipeline.recording()"
             (pointerdown)="voiceDown($event)"
+            (pointermove)="voiceMove($event)"
             (pointerup)="voiceUp($event)"
             (pointercancel)="voiceCancel()"
             (keydown.space)="voiceDown($event)"
@@ -256,8 +381,8 @@ interface StagedFile {
             (keydown.enter)="voiceDown($event)"
             (keyup.enter)="voiceUp($event)"
           >
-            <!-- Transcribing: the button is disabled and the status line says
-                 «Pensando»; no second loader here. -->
+            <!-- Transcribing: the button is disabled and the indicator says
+                 «Pasando a texto»; no second loader here. -->
             <app-icon
               [name]="pipeline.recording() ? 'square' : 'mic'"
               [size]="19"
@@ -278,6 +403,7 @@ interface StagedFile {
 
         <!-- Icono de ondas = modo voz: mientras esté activo, cada respuesta de
              Vex se sintetiza automáticamente y se reproduce completa. -->
+        @if (!live.active()) {
         <button
           type="button"
           [class]="
@@ -301,6 +427,7 @@ interface StagedFile {
         >
           <app-icon name="audio-lines" [size]="19" />
         </button>
+        }
 
         @if (store.is_agent_typing()) {
           @if (can_send()) {
@@ -335,6 +462,19 @@ interface StagedFile {
           >
             <app-icon name="send" [size]="18"></app-icon>
           </button>
+        } @else if (voiceEnabled() && !live.active() && !capturing()) {
+          <!-- With nothing written there is nothing to send: this place starts
+               the live conversation. -->
+          <button
+            type="button"
+            class="w-10 h-10 shrink-0 rounded-full flex items-center justify-center bg-primary text-on-primary transition-opacity hover:opacity-90 select-none [-webkit-touch-callout:none] [-webkit-tap-highlight-color:transparent]"
+            [attr.aria-label]="liveCopy.start_aria"
+            [attr.title]="liveCopy.start_title"
+            data-testid="vex-live-start"
+            (click)="startLive()"
+          >
+            <app-icon name="headphones" [size]="19"></app-icon>
+          </button>
         }
       </div>
       </div>
@@ -350,14 +490,22 @@ export class VexComposerComponent {
   protected readonly pipeline = inject(VexiVoicePipelineService);
   private readonly realtime = inject(VexiRealtimeService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
   readonly voiceEnabled = signal(false);
   private voiceHeld = false;
   private voiceDownAt = 0;
+  private voiceDownPoint: { x: number; y: number } | null = null;
+  /** The spoken turn in progress; an answer from an older one is ignored. */
+  private voiceAttempt = 0;
+  /** The turn came from the microphone: its moments are drawn in big. */
+  private readonly voice_turn = signal(false);
+  /** The finger slid away: releasing now cancels. */
+  protected readonly cancel_armed = signal(false);
   /**
    * Floating notice above the box (mic denied, dictation errors, «hold to
    * dictate»). It overlays instead of taking a row under the input, so it
    * never shifts the buttons; it hides by itself after a few seconds.
-   * Recording and transcribing are already shown by the presence chip.
+   * Recording and transcribing are already shown by the voice indicator.
    */
   readonly notice = signal<string | null>(null);
   private notice_timer: ReturnType<typeof setTimeout> | null = null;
@@ -367,20 +515,42 @@ export class VexComposerComponent {
       .voiceConsentEnabled()
       .then((enabled) => this.voiceEnabled.set(enabled));
     effect(() => {
-      const err = this.pipeline.errorMessage();
-      if (err) untracked(() => this.showNotice(err));
+      if (this.pipeline.issue() !== 'mic_lost') return;
+      untracked(() => {
+        if (this.voiceHeld) this.failVoice(this.issueText('mic_lost'));
+      });
+    });
+    effect(() => {
+      const notice = this.live.notice();
+      if (!notice) return;
+      untracked(() => {
+        this.live.clearNotice();
+        this.showNotice(notice.text, notice.sticky ? null : VOICE_NOTICE_MS);
+      });
+    });
+    effect(() => {
+      const text = this.live.unsent();
+      if (text === null) return;
+      untracked(() => {
+        this.live.clearUnsent();
+        this.addToDraft(text);
+      });
     });
     this.destroyRef.onDestroy(() => {
       this.voiceHeld = false;
-      this.pipeline.cancelRecording();
+      // A text on its way is still sent, as always; anything earlier is dropped.
+      if (this.pipeline.state() !== 'transcribing') this.pipeline.cancelTurn();
       if (this.notice_timer) clearTimeout(this.notice_timer);
     });
   }
 
-  showNotice(message: string): void {
+  /** `duration: null` stays until it is closed. */
+  showNotice(message: string, duration: number | null = NOTICE_MS): void {
     if (this.notice_timer) clearTimeout(this.notice_timer);
+    this.notice_timer = null;
     this.notice.set(message);
-    this.notice_timer = setTimeout(() => this.dismissNotice(), NOTICE_MS);
+    if (duration === null) return;
+    this.notice_timer = setTimeout(() => this.dismissNotice(), duration);
   }
 
   dismissNotice(): void {
@@ -411,10 +581,18 @@ export class VexComposerComponent {
     this.store.toggleVoiceMode();
   }
 
+  startLive(): void {
+    this.dismissNotice();
+    this.voice_turn.set(false);
+    void this.live.start();
+  }
+
   voiceDown(event: Event): void {
     event.preventDefault();
     if (
+      this.live.active() ||
       (event as KeyboardEvent).repeat ||
+      this.voiceHeld ||
       !this.voiceEnabled() ||
       this.store.is_agent_typing() ||
       this.pipeline.state() === 'transcribing'
@@ -422,27 +600,47 @@ export class VexComposerComponent {
       return;
     this.dismissNotice();
     this.voiceDownAt = Date.now();
+    this.cues.unlock();
     if (this.store.voice_mode()) this.pipeline.primeAudio();
     this.voiceHeld = true;
+    this.cancel_armed.set(false);
     const pointer = event as PointerEvent;
-    if (pointer.pointerId !== undefined)
+    this.voiceDownPoint = null;
+    if (pointer.pointerId !== undefined) {
+      this.voiceDownPoint = { x: pointer.clientX, y: pointer.clientY };
       (event.currentTarget as HTMLElement).setPointerCapture?.(
         pointer.pointerId,
       );
-    void this.store.ensureVoiceConversation().then(async (conversation_id) => {
-      if (
-        !conversation_id ||
-        !this.voiceHeld ||
-        this.store.activeNumericId() !== conversation_id
-      )
-        return;
-      const started = await this.pipeline.startRecording({
-        conversation_id,
-        agent_key: 'vex',
-      });
-      if (!this.voiceHeld && started) this.pipeline.cancelRecording();
-      if (!started) this.showNotice(this.copy.mic_denied);
+    }
+    this.voice_turn.set(true);
+    this.presence.notePreparing(true);
+    void this.openMicrophone(++this.voiceAttempt);
+  }
+
+  /** «Te escucho, habla» and its sound come only once the audio is recording. */
+  private async openMicrophone(attempt: number): Promise<void> {
+    const conversation_id = await this.store.ensureVoiceConversation();
+    if (attempt !== this.voiceAttempt) return;
+    if (!conversation_id) return this.failVoice(this.copy.voice_no_chat);
+    if (this.store.activeNumericId() !== conversation_id)
+      return this.failVoice(this.copy.voice_interrupted);
+    const started = await this.pipeline.startRecording({
+      conversation_id,
+      agent_key: 'vex',
     });
+    if (attempt !== this.voiceAttempt) return;
+    this.presence.notePreparing(false);
+    if (started) this.cues.play('start');
+    else this.failVoice(this.issueText(this.pipeline.issue()));
+  }
+
+  voiceMove(event: PointerEvent): void {
+    const from = this.voiceDownPoint;
+    if (!this.voiceHeld || !from) return;
+    this.cancel_armed.set(
+      Math.hypot(event.clientX - from.x, event.clientY - from.y) >
+        CANCEL_SLIDE_PX,
+    );
   }
 
   /**
@@ -451,32 +649,150 @@ export class VexComposerComponent {
    * no finger on the button and the next tap would send it.
    */
   voiceCancel(): void {
-    this.voiceHeld = false;
-    this.pipeline.cancelRecording();
+    if (!this.voiceHeld) return;
+    // The permission dialog takes the gesture on phones: it is not a failure.
+    if (this.pipeline.state() === 'permission') this.voiceHeld = false;
+    else this.failVoice(this.copy.voice_interrupted);
+  }
+
+  /** The person gives up: slides away, presses Esc or uses «Cancelar». */
+  cancelVoice(): void {
+    this.failVoice(this.copy.voice_cancelled);
+  }
+
+  protected onEscape(): void {
+    if (this.capturing()) this.cancelVoice();
   }
 
   voiceUp(event: Event): void {
     event.preventDefault();
     if (!this.voiceHeld) return;
+    if (this.cancel_armed()) return this.cancelVoice();
     this.voiceHeld = false;
-    // A quick tap does not record: explain the gesture once, as a popup.
-    if (
-      !this.pipeline.recording() &&
-      Date.now() - this.voiceDownAt < SHORT_TAP_MS
-    )
-      this.showNotice(this.copy.voice_hint);
+    // The dialog is open: `openMicrophone` says what to do once it is answered.
+    if (this.pipeline.state() === 'permission') return;
+    if (!this.pipeline.recording())
+      return this.failVoice(
+        Date.now() - this.voiceDownAt < SHORT_TAP_MS
+          ? this.copy.voice_hint
+          : this.copy.voice_not_ready,
+      );
     if (this.store.voice_mode()) this.pipeline.primeAudio();
-    const conversation = this.store.active_id();
-    void this.pipeline.stopRecording().then((text) => {
-      if (text && this.store.active_id() === conversation)
-        // Micrófono = solo entrada: envía por el flujo normal del store, que
-        // responde en texto salvo cuando el modo voz (ondas) está activo.
-        this.store.sendMessage(text);
-    });
+    void this.sendRecording(this.voiceAttempt, this.store.active_id());
+  }
+
+  private async sendRecording(
+    attempt: number,
+    conversation: string | null,
+  ): Promise<void> {
+    const pending = this.pipeline.stopRecording();
+    this.cues.play('end');
+    const text = await pending;
+    if (attempt !== this.voiceAttempt) return;
+    if (!text) return this.failVoice(this.issueText(this.pipeline.issue()));
+    if (
+      this.store.active_id() !== conversation ||
+      (this.store.is_agent_typing() && !this.is_resuming())
+    ) {
+      // Never lose what was said: it stays written for the person to send.
+      this.failVoice(this.copy.voice_left_written);
+      this.addToDraft(text);
+      return;
+    }
+    this.presence.noteReceived();
+    // Micrófono = solo entrada: envía por el flujo normal del store, que
+    // responde en texto salvo cuando el modo voz (ondas) está activo.
+    this.store.sendMessage(text);
+  }
+
+  /** Leaves what was said written, below what the box already had. */
+  private addToDraft(text: string): void {
+    const draft = [this.text().trim(), text].filter(Boolean).join('\n');
+    // The box may be hidden until the next render, with no height to adjust.
+    afterNextRender(() => this.prefill(draft), { injector: this.injector });
+  }
+
+  /** Ends the spoken turn without sending it and says why. Never in silence. */
+  private failVoice(message: string): void {
+    this.voiceAttempt++;
+    this.voiceHeld = false;
+    this.cancel_armed.set(false);
+    this.voice_turn.set(false);
+    this.presence.notePreparing(false);
+    this.pipeline.cancelTurn();
+    this.showNotice(message, VOICE_NOTICE_MS);
+  }
+
+  /** The server explains its own refusals (plan, AI quota); the rest is ours. */
+  private issueText(issue: VexiVoiceIssue | null): string {
+    const server = this.pipeline.errorMessage();
+    if (issue === 'transcription' && typeof server === 'string') return server;
+    return this.copy.voice_issue[issue ?? 'mic_failed'];
   }
 
   readonly store = inject(VexChatStore);
-  private readonly presence = inject(VexPresenceStore);
+  protected readonly presence = inject(VexPresenceStore);
+  protected readonly live = inject(VexLiveStore);
+  protected readonly liveCopy = VEX_COPY.live;
+  protected readonly live_mic_open = computed(
+    () => !this.live.muted() && !this.live.paused(),
+  );
+  protected readonly live_mic_label = computed(() =>
+    this.live.muted()
+      ? this.liveCopy.mic_muted
+      : this.live.paused()
+        ? this.liveCopy.mic_paused
+        : this.live.phase() === 'opening'
+          ? VEX_COPY.presence.preparing_mic
+          : this.liveCopy.mic_open,
+  );
+  private readonly cues = inject(VoiceCueService);
+  protected readonly presenceCopy = VEX_COPY.presence;
+  /**
+   * What the big indicator shows: the moments of a spoken turn and, in voice
+   * mode, those of every turn. `null` = the usual box and status line.
+   */
+  protected readonly voice_moment = computed(() =>
+    this.voice_turn() || this.store.voice_mode() || this.live.active()
+      ? toVexVoiceMoment(this.presence.state())
+      : null,
+  );
+  protected readonly capturing = computed(() => {
+    // Live, the box stays: hearing a voice must not move anything.
+    if (this.live.active()) return false;
+    const moment = this.voice_moment();
+    return moment !== null && CAPTURE_MOMENTS.includes(moment);
+  });
+  protected readonly elapsed = computed(() =>
+    formatVexElapsed(this.presence.recording_seconds()),
+  );
+  protected readonly voice_hint = computed(() => {
+    const hints = this.copy.voice_moment_hint;
+    const moment = this.voice_moment();
+    if (!moment) return '';
+    if (this.cancel_armed()) return hints.cancel_armed;
+    if (this.pipeline.state() === 'permission') return hints.permission;
+    if (this.live.active()) {
+      const live = this.liveCopy.hint;
+      if (this.live.paused()) return live.paused;
+      if (moment === 'preparing_mic') return live.preparing_mic;
+      if (moment === 'listening_voice') return live.listening_voice;
+      if (moment === 'transcribing') return live.transcribing;
+      if (moment === 'speaking' && !this.live.muted()) return live.speaking;
+    }
+    if (moment === 'speaking')
+      return this.presence.reading_aloud()
+        ? hints.speaking_voice
+        : hints.speaking_writing;
+    if (moment === 'thinking') return this.store.stream_progress() || hints.thinking;
+    return hints[moment];
+  });
+  /** The message being read has its own «Detener»; here only when it is off screen. */
+  protected readonly stop_reading_here = computed(
+    () =>
+      this.presence.reading_aloud() &&
+      this.presence.speaking_message_id() === null,
+  );
   private readonly usage = inject(AiUsageStatusService);
   /** The usage bar also says when the AI renews, so the line gets tight. */
   protected readonly usage_alert = computed(
@@ -543,6 +859,7 @@ export class VexComposerComponent {
     const ids = this.ready_ids();
     const text = this.text().trim() || this.copy.attached_default;
     this.presence.clearTyping();
+    this.voice_turn.set(false);
     this.store.sendMessage(text, ids);
     this.text.set('');
     this.staged.set([]);

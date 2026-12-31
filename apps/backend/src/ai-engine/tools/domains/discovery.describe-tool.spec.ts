@@ -93,6 +93,13 @@ describe('describe_tool (F10/T61)', () => {
     expect(missing.error_code).toBe(denied.error_code);
   });
 
+  it('un área que Vendix no le ofrece a esta tienda responde como si no existiera', () => {
+    const { registry, router, auth } = build();
+    registry.registerAvailability('payroll', async () => false);
+    const hidden = JSON.parse(router.describe({ name: 'payroll_secret' }, auth));
+    expect(hidden.error).toMatch(/^No existe/);
+  });
+
   it('rejects a missing or oversized name', () => {
     const { router, auth } = build();
     for (const name of [undefined, '', 'x'.repeat(101), 5]) {

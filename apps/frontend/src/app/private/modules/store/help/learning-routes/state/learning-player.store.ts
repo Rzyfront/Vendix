@@ -66,6 +66,10 @@ export class LearningPlayerStore {
   readonly cue = signal<PlayerCue>({ at: 0, nonce: 0 });
   /** Series: videos vistos completos. */
   readonly watched = signal<ReadonlySet<string>>(new Set());
+  /** La persona pidió ver el texto junto al video, en el celular. */
+  readonly textShown = signal(false);
+  /** Ancho ÷ alto de los videos que ya se midieron. */
+  private readonly shapes = signal<ReadonlyMap<number, number>>(new Map());
   private readonly preferences = signal(readPreferences());
   private readonly segmentIndex = signal(0);
   /** Segundos dentro del tramo. */
@@ -101,6 +105,10 @@ export class LearningPlayerStore {
     const segment = this.segment();
     return segment?.kind === 'video' ? segment.video.id : null;
   });
+  /** Video que se está viendo: ya no espera un toque para seguir. */
+  readonly watchingId = computed(() =>
+    this.phase() === 'playing' && !this.waiting() ? this.videoId() : null,
+  );
   /** Loom no avisa cuándo pausa ni termina: ahí manda la persona. */
   readonly untracked = computed(() => {
     const segment = this.segment();
@@ -232,6 +240,20 @@ export class LearningPlayerStore {
     this.voice.mute(this.muted());
   }
 
+  videoShape(videoId: number, ratio: number): void {
+    if (this.shapes().get(videoId) !== ratio)
+      this.shapes.update((all) => new Map(all).set(videoId, ratio));
+  }
+
+  isTall(videoId: number | null): boolean {
+    return videoId !== null && this.shapeOf(videoId) < 1;
+  }
+
+  /** Mientras no se sepa, horizontal. */
+  shapeOf(videoId: number): number {
+    return this.shapes().get(videoId) ?? 16 / 9;
+  }
+
   toggleCaptions(): void {
     this.remember({ captions: !this.captions() });
   }
@@ -296,6 +318,7 @@ export class LearningPlayerStore {
     this.halt();
     this.index.set(index);
     this.waiting.set(false);
+    this.textShown.set(false);
     this.retryVoice();
     const { segment, at } = locateSecond(this.segments(), seconds);
     this.enterSegment(segment, at);

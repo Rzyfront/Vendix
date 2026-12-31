@@ -454,6 +454,30 @@ describe('ServiceSessionsService — entrega y cocina como en mesa (QUI-1192)', 
       });
     });
 
+    it.each([
+      ['aplicó el anticipo', { applied: 50000 }, { order_id: 200, applied: 50000 }],
+      ['no aplicó dinero', { applied: 0 }, {}],
+      ['ya estaba liquidada', { already_settled: true }, {}],
+    ])('«Finalizar» dice qué orden cobró solo si %s', async (_name, settled, collected) => {
+      const session = { id: 30, status: 'open', order_id: null as number | null, booking_id: null, deposit: null as object | null };
+      (service.findOne as jest.Mock)
+        .mockResolvedValueOnce({ ...session, order_id: 200, deposit: { settled_at: null, balance: 50000 } })
+        .mockResolvedValue(session);
+      prisma.service_sessions.findFirst.mockResolvedValue({ deposit_on_order: true });
+      jest.spyOn(service, 'getSettlement').mockResolvedValue({ leftover: 0, to_collect: 0 } as any);
+      jest.spyOn(service as any, 'rentalOwedCents').mockResolvedValue(0);
+      jest.spyOn(service, 'settle').mockResolvedValue(settled as any);
+      jest.spyOn(service as any, 'writeProgress').mockResolvedValue(undefined);
+      prisma.$transaction.mockImplementation((fn: any) => fn({
+        service_sessions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        service_allocations: { updateMany: jest.fn() },
+        service_session_tokens: { updateMany: jest.fn() },
+      }));
+      await expect(service.transition(30, { action: 'close' } as any)).resolves.toEqual({
+        id: 30, status: 'closed', closed_at: expect.any(Date), ...collected,
+      });
+    });
+
     it('cancelar la atención cancela la producción no iniciada de su cuenta (mismo evento que cancelOrder)', async () => {
       prisma.order_items.findFirst.mockResolvedValue(null);
       (service.findOne as jest.Mock).mockResolvedValue({ id: 30, status: 'open', order_id: 200, deposit: null, booking_id: null });

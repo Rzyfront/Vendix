@@ -81,6 +81,9 @@ describe('CheckoutComponent — premio que deja el pedido en $0', () => {
     component.payment_methods.set([{ id: 1, type: 'wompi', provider: 'wompi', name: 'Wompi' }]);
     component.selected_payment_method_id.set(1);
     component.isWompiPayment.set(true);
+    // Cada llamada es una compra aparte: la anterior ya soltó el botón.
+    component.is_submitting.set(false);
+    component.wompiWidgetLoading.set(false);
     component.placeOrder();
   };
 

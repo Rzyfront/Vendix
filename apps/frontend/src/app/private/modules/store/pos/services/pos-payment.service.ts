@@ -76,6 +76,8 @@ export interface PosSalePaymentResponse {
   change?: number;
   nextAction?: { type: 'redirect' | '3ds' | 'await' | 'none'; url?: string; data?: any };
   previous_table_status?: TableStatus;
+  /** QUI-1488 — la venta queda pendiente hasta verificar la transferencia. */
+  awaiting_transfer?: boolean;
 }
 
 /** QUI-576 — Línea de retención sufrida tal como la devuelve el backend. */
@@ -1675,6 +1677,7 @@ export class PosPaymentService {
               message: data.message ?? 'Pago aplicado a la orden adoptada',
               change: payment?.change ?? data.change,
               nextAction: payment?.nextAction ?? data.nextAction,
+              ...(data.awaiting_transfer === true && { awaiting_transfer: true }),
             };
           }),
           // Sin gate de caja el `flow/pay` rechaza con
@@ -1730,6 +1733,7 @@ export class PosPaymentService {
         payment: response?.payment,
         message: response?.message ?? 'Pago aplicado a la orden',
         change: response?.change ?? response?.payment?.change,
+        ...(response?.awaiting_transfer === true && { awaiting_transfer: true }),
       }),
       // Igual que la rama multimétodo: abrir caja ante
       // `CASH_SESSION_REQUIRED_001` sin alterar el error.
@@ -1804,8 +1808,13 @@ export class PosPaymentService {
       map((response: any) => {
         const data = response?.data ?? response;
         const payment = data?.payment ?? data;
+        // El procesador deja la transferencia `pending` hasta verificarla en Pagos.
+        const awaitsTransfer =
+          paymentRequest.paymentMethod.type === 'bank_transfer' &&
+          (payment?.data?.status ?? payment?.status ?? payment?.state) === 'pending';
         return {
           success: true,
+          ...(awaitsTransfer && { awaiting_transfer: true }),
           order: {
             id: orderId,
             order_number: orderNumber,

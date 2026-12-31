@@ -1097,7 +1097,21 @@ export class RouteFlowService {
     this.announceKitchen(applied.kitchen_ticket_ids);
     await this.emitSettleSideEffects(prepared, applied.deliveredEventPayload);
     emitCarrierRouteUpdated(this.eventEmitter, store_id, route, 'stop_updated');
-    return applied.updated_stop;
+    const collected_order_id = this.collectedOrderId(prepared);
+    return collected_order_id == null
+      ? applied.updated_stop
+      : { ...applied.updated_stop, collected_order_id };
+  }
+
+  /**
+   * Orden en la que la parada registra dinero recibido (no la retención sola):
+   * con ella la pantalla saca el ticket de venta.
+   */
+  private collectedOrderId(plan: PreparedStopSettle): number | null {
+    const order_id = plan.stop.dispatch_note.order_id;
+    return plan.paymentInput && plan.paymentInput.amount > 0 && order_id != null
+      ? order_id
+      : null;
   }
 
   /**
@@ -2472,6 +2486,8 @@ export class RouteFlowService {
     id: number,
     items: ReadonlyArray<AtomicStopItem>,
     extraWrites?: (tx: Prisma.TransactionClient) => Promise<void>,
+    /** Salida opcional: se llena con las órdenes en las que entró dinero. */
+    collected_order_ids?: Set<number>,
   ): Promise<Array<{ stop_id: number; result: string }>> {
     const store_id = this.getStoreId();
     const user_id = RequestContextService.getContext()?.user_id;
@@ -2569,6 +2585,8 @@ export class RouteFlowService {
     for (let i = 0; i < plans.length; i++) {
       const plan = plans[i];
       if (plan.kind === 'settle') {
+        const order_id = this.collectedOrderId(plan);
+        if (order_id != null) collected_order_ids?.add(order_id);
         this.announceKitchen(delivered[i]?.kitchen_ticket_ids);
         try {
           await this.emitSettleSideEffects(
@@ -3877,9 +3895,16 @@ export class RouteFlowService {
     ]);
     clearTimeout(timer);
 
+    const collected_order_ids = new Set<number>();
+    for (const plan of plans) {
+      const order_id =
+        plan.kind === 'settle' ? this.collectedOrderId(plan) : null;
+      if (order_id != null) collected_order_ids.add(order_id);
+    }
     return {
       already_closed: false,
       route: this.withDerivedStopPrepaid(result.updated),
+      collected_order_ids: [...collected_order_ids],
     };
   }
 

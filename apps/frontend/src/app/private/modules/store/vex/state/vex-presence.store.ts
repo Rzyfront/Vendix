@@ -1,7 +1,9 @@
-import { DestroyRef, Injectable, computed, effect, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
 import { VexiVoicePipelineService } from '../../../../../core/services/vexi-voice-pipeline.service';
 import { VexChatStore } from './vex-chat.store';
+import { VexLiveStore } from './vex-live.store';
 import {
+  VEX_RECEIVED_MS,
   VEX_TYPING_IDLE_MS,
   VexPresenceState,
   resolveSpokenMessageId,
@@ -9,8 +11,8 @@ import {
 } from './vex-presence.state';
 
 /**
- * The single presence state of Vex (`silent`, `listening_*`, `thinking`,
- * `speaking`), shared by the header badge, the composer chip and the thread.
+ * The single presence state of Vex (`silent`, `listening_*`, `transcribing`,
+ * `thinking`, `speaking`…), shared by the header badge, the composer chip and the thread.
  *
  * Sources: keystrokes (`noteTyping`, emitted by the composer), dictation and
  * read-aloud (`VexiVoicePipelineService`, read only) and the turn in flight
@@ -21,10 +23,14 @@ export class VexPresenceStore {
   private readonly destroyRef = inject(DestroyRef);
   private readonly chat = inject(VexChatStore);
   private readonly pipeline = inject(VexiVoicePipelineService);
+  private readonly live = inject(VexLiveStore);
 
   private readonly _typing = signal(false);
   private readonly _recording_seconds = signal(0);
   private typing_timer: ReturnType<typeof setTimeout> | null = null;
+  private readonly _preparing = signal(false);
+  private readonly _received = signal(false);
+  private received_timer: ReturnType<typeof setTimeout> | null = null;
 
   /** Seconds of the current dictation (0 outside listening_voice). */
   readonly recording_seconds = this._recording_seconds.asReadonly();
@@ -55,13 +61,25 @@ export class VexPresenceStore {
 
   readonly state = computed<VexPresenceState>(() =>
     resolveVexPresence({
-      recording: this.pipeline.recording(),
-      transcribing: this.pipeline.state() === 'transcribing',
+      preparing:
+        this._preparing() ||
+        this.live.phase() === 'opening' ||
+        this.pipeline.state() === 'preparing' ||
+        this.pipeline.state() === 'permission',
+      recording: this.pipeline.recording() || this.live.phase() === 'hearing',
+      transcribing:
+        this.pipeline.state() === 'transcribing' || this.live.transcribing(),
+      received: this._received(),
       voice_speaking: this.pipeline.speaking(),
       agent_typing: this.chat.is_agent_typing(),
       streaming_text: this.streaming_text(),
       tool_running: this.tool_running(),
       typing: this._typing(),
+      live: !this.live.active()
+        ? null
+        : this.live.muted() || this.live.paused()
+          ? 'muted'
+          : 'ready',
     }),
   );
 
@@ -77,11 +95,19 @@ export class VexPresenceStore {
     ),
   );
 
-  /** Microphone loudness (0..1) while dictating; `null` when it cannot be measured. */
-  readonly mic_level = computed(() => this.pipeline.micLevel());
+  /** Microphone loudness (0..1) while dictating or in a live conversation; `null` when it cannot be measured. */
+  readonly mic_level = computed(() =>
+    this.live.active() ? this.live.level() : this.pipeline.micLevel(),
+  );
 
   constructor() {
-    this.destroyRef.onDestroy(() => this.clearTyping());
+    this.destroyRef.onDestroy(() => {
+      this.clearTyping();
+      this.clearReceived();
+    });
+    effect(() => {
+      if (this.live.sent() > 0) untracked(() => this.noteReceived());
+    });
     // The dictation timer lives here so every badge shows the same mm:ss.
     effect((onCleanup) => {
       if (this.state() !== 'listening_voice') {
@@ -114,6 +140,25 @@ export class VexPresenceStore {
       this.typing_timer = null;
     }
     this._typing.set(false);
+  }
+
+  /** From the press until the microphone is open (or the attempt ends). */
+  notePreparing(preparing: boolean): void {
+    this._preparing.set(preparing);
+    if (preparing) this.clearReceived();
+  }
+
+  /** What the person said is already in the chat. */
+  noteReceived(): void {
+    this.clearReceived();
+    this._received.set(true);
+    this.received_timer = setTimeout(() => this.clearReceived(), VEX_RECEIVED_MS);
+  }
+
+  private clearReceived(): void {
+    if (this.received_timer) clearTimeout(this.received_timer);
+    this.received_timer = null;
+    this._received.set(false);
   }
 
   /** Stops the read-aloud playback. */

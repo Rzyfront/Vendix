@@ -133,6 +133,8 @@ const stopPrefix = (conversationId: number) =>
   `${STOP_PREFIX}${conversationId}:`;
 const stopKey = (conversationId: number, streamId: string) =>
   `${stopPrefix(conversationId)}${streamId}`;
+const silenceKey = (conversationId: number, streamId: string) =>
+  `vex:turn:silence:${conversationId}:${streamId}`;
 const userKey = (storeId: number, userId: number) =>
   `vex:turn:user:${storeId}:${userId}`;
 
@@ -238,6 +240,29 @@ export class ChatTurnJournalService {
       'EX',
       STOP_TTL_SECONDS,
     );
+  }
+
+  /** QUI-1541 · The voice was silenced; the process that speaks reads the mark. */
+  async markSilence(conversationId: number, streamId: string): Promise<void> {
+    await this.redis.set(
+      silenceKey(conversationId, streamId),
+      '1',
+      'EX',
+      STOP_TTL_SECONDS,
+    );
+  }
+
+  async silenceRequested(
+    conversationId: number,
+    streamId: string,
+  ): Promise<boolean> {
+    try {
+      return (
+        (await this.redis.exists(silenceKey(conversationId, streamId))) === 1
+      );
+    } catch {
+      return false;
+    }
   }
 
   /**

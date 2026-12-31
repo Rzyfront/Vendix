@@ -348,8 +348,19 @@ export class KdsTicketCardComponent {
    */
   canToggleItem(item: KitchenTicketItem): boolean {
     return (
-      this.ticket().status !== 'ready' && canToggleDish(this.ticket(), item, this.autoDelivery())
+      this.ticket().status !== 'ready' &&
+      this.hasSeveralDishes() &&
+      canToggleDish(this.ticket(), item, this.autoDelivery())
     );
+  }
+
+  /**
+   * Con un solo plato vivo no hay marca por plato: la fila entera es el plato y
+   * un toque por error cierra el ticket completo (Rafael, 31-dic). Desde dos
+   * platos sí se marcan uno por uno.
+   */
+  private hasSeveralDishes(): boolean {
+    return (this.ticket().items ?? []).filter((it) => it.status !== 'cancelled').length >= 2;
   }
 
   /** R48 — línea «Por entregar» sin despachar dentro de una comanda con platos. */

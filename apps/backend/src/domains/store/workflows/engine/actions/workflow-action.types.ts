@@ -54,6 +54,11 @@ export interface WorkflowActionResult {
    * waits for a closed month). They stay in the timeline.
    */
   warnings?: string[];
+  /**
+   * The order this action charged, so the screen where a person approved it
+   * prints its ticket. Never stored; a run without a person ignores it.
+   */
+  ticket_cobro?: { order_id: number };
 }
 
 export type WorkflowActionHandler = (

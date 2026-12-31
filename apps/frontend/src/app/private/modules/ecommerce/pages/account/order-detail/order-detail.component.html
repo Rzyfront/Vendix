@@ -34,6 +34,7 @@
       [summaryInput]="guestSummary()"
       [physicalProgressAllowed]="hasPhysicalItems()"
       [purchaseConfirmed]="is_new_order()"
+      [buyer]="{ name: buyerName(), bookings: order.bookings }"
       [orderId]="order.id"
       (receiptUploaded)="loadOrder(order.id)"
       (addiResolved)="loadOrder(order.id)"

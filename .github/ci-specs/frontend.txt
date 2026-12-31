@@ -3,6 +3,7 @@
 **/accounting/components/accounting-flows/accounting-flows.component.spec.ts
 **/accounting/components/budgets/budget-links.spec.ts
 **/accounting/components/collection-activities/ar-collection-panel.component.spec.ts
+**/accounting/components/receivables/receivable-payment-modal.component.spec.ts
 **/address-form-fields/address-form-fields.component.spec.ts
 **/address-map-picker/address-map-picker.component.spec.ts
 **/adjustment-list/adjustment-list.component.spec.ts
@@ -80,6 +81,8 @@
 **/core/services/vexi-ui-command.service.spec.ts
 **/core/services/vexi-voice-consent.service.spec.ts
 **/core/services/vexi-voice-pipeline.service.spec.ts
+**/core/services/voice-activity-detector.spec.ts
+**/core/services/voice-cue.service.spec.ts
 **/core/services/voice-move-notice.service.spec.ts
 **/core/services/voice-usage.service.spec.ts
 **/core/store/auth/auth.effects.ai-connect.spec.ts
@@ -91,8 +94,10 @@
 **/core/utils/ai-job-error.spec.ts
 **/core/utils/async-job-poll.util.spec.ts
 **/core/utils/backend-availability.util.spec.ts
+**/core/utils/charge-ticket.util.spec.ts
 **/core/utils/color-contrast.spec.ts
 **/core/utils/domain-preload.util.spec.ts
+**/core/utils/finish-in-background.util.spec.ts
 **/core/utils/keyboard-modality.util.spec.ts
 **/core/utils/layout-mode.util.spec.ts
 **/core/utils/marketing-surface.util.spec.ts
@@ -216,6 +221,7 @@
 **/ecommerce/components/see-all-buttons.solid.spec.ts
 **/ecommerce/components/table-receipt-upload/table-receipt-upload.component.spec.ts
 **/ecommerce/components/whatsapp-direct-checkout/whatsapp-direct-checkout.component.spec.ts
+**/ecommerce/directives/keyboard-dismiss.directive.spec.ts
 **/ecommerce/pages/account/order-detail/order-detail.component.spec.ts
 **/ecommerce/pages/booking/booking.component.spec.ts
 **/ecommerce/pages/cart/cart.whatsapp-direct.spec.ts
@@ -229,6 +235,7 @@
 **/ecommerce/pages/checkout/checkout.guest-inline.spec.ts
 **/ecommerce/pages/checkout/checkout.loyalty-reward.spec.ts
 **/ecommerce/pages/guest-order-summary/guest-order-summary.component.spec.ts
+**/ecommerce/pages/guest-order-summary/guest-order-summary.finish.spec.ts
 **/ecommerce/pages/home/home.component.spec.ts
 **/ecommerce/pages/hotel-booking/hotel-reservation-status.component.spec.ts
 **/ecommerce/pages/menus/menus-page.component.spec.ts
@@ -443,6 +450,7 @@
 **/payment-center/pages/payments-protected-page/payments-protected-page.component.spec.ts
 **/payment-center/payment-center-rules.spec.ts
 **/payment-center/services/payment-actions.service.spec.ts
+**/payment-requests/components/payment-request-detail-modal/payment-request-detail-modal.component.spec.ts
 **/payment-requests/payment-requests-access.spec.ts
 **/payroll/components/advances/advance-detail/advance-detail.component.spec.ts
 **/payroll/components/payroll-runs/payroll-item-detail/payroll-item-detail.component.spec.ts
@@ -462,6 +470,7 @@
 **/planillas-rutas/components/stop-release-modal/stop-release-modal.component.spec.ts
 **/planillas-rutas/components/stop-settle-modal/stop-settle-modal.component.spec.ts
 **/planillas-rutas/pages/planilla-detail-page/planilla-detail-page.not-found.spec.ts
+**/planillas-rutas/services/planillas-rutas.ticket.spec.ts
 **/planillas-rutas/services/planillas-rutas.service.spec.ts
 **/planillas-rutas/utils/dispatchable-orders-picker.spec.ts
 **/pop-checkout-shell/steps/pop-confirm-step.component.spec.ts
@@ -529,6 +538,7 @@
 **/pos/services/pos-seller-code.service.spec.ts
 **/pos/services/pos-service-station-integration.service.spec.ts
 **/pos/services/pos-ticket.service.spec.ts
+**/pos/services/sale-ticket-auto-print.service.spec.ts
 **/pos/utils/cod-free-credit.util.spec.ts
 **/pos/utils/credit-sale-replacement.util.spec.ts
 **/pos/utils/customer-document-requirement.util.spec.ts
@@ -630,6 +640,7 @@
 **/reports/services/reports-data.service.spec.ts
 **/reports/state/reports.effects.spec.ts
 **/reservation-form-modal/reservation-form-modal.price-edit.spec.ts
+**/reservations/components/booking-detail-modal/register-prepay-dialog/register-prepay-dialog.component.spec.ts
 **/reservations/components/calendar/quick-book-from-slot-modal/quick-book-from-slot-modal.component.spec.ts
 **/reservations/components/check-out-modal/check-out-modal.component.spec.ts
 **/reservations/utils/plan-pricing.util.spec.ts
@@ -704,6 +715,7 @@
 **/restaurant-ops/tables/pages/tables-manage-page/tables-manage-page.floor.spec.ts
 **/restaurant-ops/tables/pages/tables-manage-page/tables-manage-page.positions.spec.ts
 **/restaurant-ops/tables/services/admin-tables-sse.service.spec.ts
+**/restaurant-ops/tables/services/split-account-ticket.service.spec.ts
 **/restaurant-ops/tables/services/tables-floor-read.service.spec.ts
 **/restaurant-ops/tables/services/tables-informal-notes.service.spec.ts
 **/restaurant-ops/tables/utils/auto-delivery-ui.util.spec.ts
@@ -898,6 +910,7 @@
 **/store/ecommerce/slider-profile-logo-save.spec.ts
 **/store/exogenous/exogenous.component.spec.ts
 **/store/help/learning-routes/components/learning-video.component.spec.ts
+**/store/help/learning-routes/pages/learning-viewer.layout.spec.ts
 **/store/help/learning-routes/pages/learning-viewer.page.spec.ts
 **/store/help/learning-routes/state/learning-player.store.spec.ts
 **/store/help/learning-routes/state/player-route.spec.ts
@@ -992,12 +1005,15 @@
 **/store/vex/components/vex-log-sidebar/vex-log-sidebar.component.spec.ts
 **/store/vex/components/vex-markdown/vex-code-highlight.util.spec.ts
 **/store/vex/components/vex-payment-check-card/vex-payment-check-card.component.spec.ts
+**/store/vex/components/vex-presence/vex-presence.component.spec.ts
 **/store/vex/components/vex-usage-bar/vex-usage-bar.component.spec.ts
 **/store/vex/components/vex-user-menu/vex-user-menu.component.spec.ts
 **/store/vex/state/vex-chat.store.spec.ts
 **/store/vex/state/vex-context-meter.util.spec.ts
 **/store/vex/state/vex-conversation-groups.util.spec.ts
 **/store/vex/state/vex-conversation-purge.util.spec.ts
+**/store/vex/state/vex-live.store.spec.ts
+**/store/vex/state/vex-live.util.spec.ts
 **/store/vex/state/vex-presence.state.spec.ts
 **/store/vex/state/vex-reminders.util.spec.ts
 **/store/vex/state/vex-suggestions.util.spec.ts

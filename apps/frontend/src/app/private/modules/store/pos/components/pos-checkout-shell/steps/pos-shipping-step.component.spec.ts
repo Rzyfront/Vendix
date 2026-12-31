@@ -15,6 +15,7 @@ import { of, Subject } from 'rxjs';
 import { PosShippingStepComponent } from './pos-shipping-step.component';
 import { PosShippingService } from '../../../services/pos-shipping.service';
 import { PosPaymentService } from '../../../services/pos-payment.service';
+import { SaleTicketAutoPrintService } from '../../../services/sale-ticket-auto-print.service';
 import { CustomersService } from '../../../../customers/services/customers.service';
 import { CartState } from '../../../models/cart.model';
 import {
@@ -174,6 +175,7 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
       providers: [
         { provide: Router, useValue: { navigate: () => {} } },
         { provide: PosPaymentService, useValue: {} },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: jasmine.createSpy('afterCharge') } },
         { provide: PosShippingService, useValue: { getShippingMethods: () => methods, calculateShipping: calculate, quotePickupShipping: quotePickup, quoteManualShipping: manualQuote, getAddressScope: () => of(null) } },
         { provide: CustomersService, useValue: customers },
         { provide: ToastService, useValue: { show: () => {} } },
@@ -1369,6 +1371,28 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
 
     expect(payment.processShippingSale.calls.mostRecent().args[5]).toBe(700);
   });
+
+  for (const [name, linkedOrderId, leaves, prints] of [
+    ['salir antes de la respuesta', 700, true, true],
+    ['quedarse: la imprime la confirmación', 700, false, false],
+    ['salir de una venta nueva', null, true, false],
+  ] as const) {
+    it(`envío, ${name}: ${prints ? 'sale' : 'no sale'} el ticket desde aquí`, () => {
+      const response$ = new Subject<object>();
+      const payment = TestBed.inject(PosPaymentService) as any;
+      payment.processShippingSale = () => response$;
+      mount({ ...cart(), linkedOrderId } as CartState);
+      const completed = jasmine.createSpy('completed');
+      component.shippingCompleted.subscribe(completed);
+      (component as any).processOrder({}, 'home_delivery', null, 33);
+      if (leaves) fixture.destroy();
+      response$.next({ success: true, order: { id: 700 } });
+
+      const { afterCharge } = TestBed.inject(SaleTicketAutoPrintService) as unknown as { afterCharge: jasmine.Spy };
+      expect(afterCharge.calls.allArgs()).toEqual(prints ? [[700]] : []);
+      expect(completed).toHaveBeenCalledTimes(leaves ? 0 : 1);
+    });
+  }
 
   it('propaga la propina calculada y su mesero al cobro de domicilio', () => {
     const payment = TestBed.inject(PosPaymentService) as any;

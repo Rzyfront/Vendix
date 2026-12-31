@@ -72,13 +72,14 @@ export class LodgingFolioSplitService {
   /** "Cobrar" one account: cash, card or transfer, same cash gate as every sale. */
   async pay(reservation_id: number, account_id: number, dto: FolioSplitPayDto) {
     const folio = await this.openFolio(reservation_id);
-    await this.splitPayments.pay(folio.order_id, account_id, {
+    const paid = await this.splitPayments.pay(folio.order_id, account_id, {
       store_payment_method_id: dto.store_payment_method_id,
       amount: dto.amount,
       amount_received: dto.amount_received,
       idempotency_key: `folio-split-pay-${folio.id}-${dto.request_id}`,
     });
-    return this.splits.getSplit(folio.order_id);
+    // `payment_id`: el ticket de la cuenta se busca por su pago.
+    return { ...(await this.splits.getSplit(folio.order_id)), payment_id: paid?.payment?.id };
   }
 
   // --------------------------------------------------------------- helpers

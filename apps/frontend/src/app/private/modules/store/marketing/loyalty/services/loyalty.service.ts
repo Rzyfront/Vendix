@@ -110,6 +110,21 @@ export interface LoyaltySettings {
     outdated: boolean;
   };
 }
+/** By which means the commercial notices of the card go out, and how many. */
+export interface LoyaltyNoticeSettings {
+  channel: 'whatsapp' | 'email' | null;
+  template_id: number | null;
+  /** 0 to 2, the legal limit. */
+  per_week: number;
+  /** Days without buying before the reminder; `null` for none. */
+  away_days: number | null;
+}
+
+export interface LoyaltyNoticeTemplate extends LoyaltyNamed {
+  language: string;
+  /** Why it cannot be used for the notices. */
+  problem: string | null;
+}
 export type LoyaltyOption = Exclude<keyof LoyaltySettings, 'own_qr'>;
 
 export interface LoyaltyEstimate {
@@ -287,6 +302,18 @@ export class LoyaltyService {
 
   saveSettings(patch: Partial<Record<LoyaltyOption, boolean>>): Observable<LoyaltySettings> {
     return this.patch('settings', patch);
+  }
+
+  noticeSettings(): Observable<LoyaltyNoticeSettings> {
+    return this.get('notice-settings');
+  }
+
+  saveNoticeSettings(patch: Partial<LoyaltyNoticeSettings>): Observable<LoyaltyNoticeSettings> {
+    return this.patch('notice-settings', patch);
+  }
+
+  noticeTemplates(): Observable<LoyaltyNoticeTemplate[]> {
+    return this.get('notice-settings/templates');
   }
 
   ownQr(): Observable<{ url: string; image: string }> {

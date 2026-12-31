@@ -254,6 +254,20 @@ describe('Página del banco de un abono por PSE', () => {
       expect(result).toMatchObject({ state: 'succeeded', next_action: null, unapplied_amount: 20000 });
     });
 
+    it.each(['confirmPosWompiPayment', 'confirmCreditWompiPayment'])(
+      '%s dice la orden y si esta consulta aplicó el pago',
+      async (confirm) => {
+        const h = make(async () => ({ data: txn({}, 'APPROVED') }));
+        await expect(h.service[confirm](502, { id: 33 })).resolves
+          .toMatchObject({ order_id: 1, state: 'succeeded', alreadyConfirmed: false });
+        await expect(h.service[confirm](502, { id: 33 })).resolves
+          .toMatchObject({ order_id: 1, state: 'succeeded', alreadyConfirmed: true });
+        const waiting = make(async () => ({ data: [] }));
+        await expect(waiting.service[confirm](502, { id: 33 })).resolves
+          .toMatchObject({ order_id: 1, state: 'pending' });
+      },
+    );
+
     it('descartar un pago pendiente lo cierra y registra quién lo hizo', async () => {
       const h = make(async () => ({ data: txn() }));
       const result = await h.service.discardCreditWompiPayment(502, { id: 33 });

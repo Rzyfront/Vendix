@@ -10,7 +10,6 @@ import {
   untracked,
 } from '@angular/core';
 import { CatalogService } from '../../modules/ecommerce/services/catalog.service';
-import { WhatsappDirectCheckoutComponent } from '../../modules/ecommerce/components/whatsapp-direct-checkout/whatsapp-direct-checkout.component';
 import { canonicalStoreLinkUrl } from './store-footer-links';
 import { StoreSeoService } from '../../modules/ecommerce/services/store-seo';
 import { isPlatformBrowser, ViewportScroller } from '@angular/common';
@@ -139,7 +138,6 @@ interface FooterSettings {
     CurrencyPipe,
     CartPromotionsComponent,
     CartBarComponent,
-    WhatsappDirectCheckoutComponent,
     BottomBarClearanceDirective,
     OrderLineItemComponent,
     // Appointment redesign phase 2 — in-app notifications bell for the
@@ -781,15 +779,6 @@ export class StoreEcommerceLayoutComponent {
     return !!this.checkoutSettings()?.require_registration;
   }
 
-  /**
-   * «Finalizar por WhatsApp» en la barra del carrito: solo con el checkout por
-   * WhatsApp activo Y un número configurado (sin número WhatsApp no se abre).
-   */
-  cart_bar_whatsapp_enabled(): boolean {
-    const checkout = this.checkoutSettings();
-    return !!checkout?.whatsapp_checkout && !!checkout.whatsapp_number?.trim();
-  }
-
   /** QUI-1227 · 13A: impuestos en el detalle del carrito (oculto por defecto). */
   cart_bar_show_taxes(): boolean {
     return this.checkoutSettings()?.show_tax_breakdown === true;
@@ -803,28 +792,6 @@ export class StoreEcommerceLayoutComponent {
       this.router.navigate(['/checkout']);
     }
   }
-
-  /**
-   * Botón de WhatsApp de la barra del carrito: pedido DIRECTO, igual que el
-   * de la página del carrito (crea la orden, copia el pedido y abre el chat).
-   * Lo atiende el `app-whatsapp-direct-checkout` registrado en
-   * `StoreUiService`: el de este layout o, en `/cart`, el de la página (r4 n2:
-   * un solo pedido directo y un solo modal de datos montados a la vez).
-   */
-  onCartBarWhatsapp(): void {
-    this.store_ui_service.startWhatsappDirect();
-  }
-
-  /**
-   * En `/cart` la página monta su propio pedido directo (también la usa el
-   * layout de reservas, que no tiene este): el layout no monta el suyo.
-   */
-  readonly on_cart_page = computed(
-    () => this.current_url().split(/[?#]/)[0].replace(/\/+$/, '') === '/cart',
-  );
-
-  /** Pedido por WhatsApp en curso: la barra muestra carga y no repite (r4 n1). */
-  readonly cart_bar_whatsapp_busy = this.store_ui_service.whatsappDirectBusy;
 
   private previous_path: string | null = null;
 

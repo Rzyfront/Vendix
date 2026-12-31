@@ -795,6 +795,27 @@ describe('PosPaymentService.processSaleWithPayment — B15(2) orden adoptada mul
     expect(processPaymentForExistingOrder).toHaveBeenCalledTimes(1);
   });
 
+  it('una transferencia por verificar sobre una orden guardada lo dice; una recibida no', async () => {
+    const transfer = { paymentMethod: { id: '3', type: 'bank_transfer' }, bank_account_id: 44 };
+    const charge = (request: object) =>
+      firstValueFrom(service.processSaleWithPayment(cart, request as any, 'current_user'));
+    // El servidor anida el resultado del procesador en `data.data`.
+    const answer = (status: string) =>
+      processPaymentForExistingOrder.and.returnValue(of({ success: true, data: { success: true, data: { success: true, status } } }));
+
+    answer('pending');
+    expect((await charge(transfer)).awaiting_transfer).toBeTrue();
+    expect((await charge({ paymentMethod: { id: '1', type: 'cash' } })).awaiting_transfer).toBeUndefined();
+    answer('succeeded');
+    expect((await charge(transfer)).awaiting_transfer).toBeUndefined();
+
+    flowPayOrder.and.returnValue(of({ order: { state: 'created' }, payment: { id: 900 }, awaiting_transfer: true }));
+    expect((await charge({ ...transfer, tip_amount: 100 })).awaiting_transfer).toBeTrue();
+    expect((await charge({ ...transfer, payments: [
+      { store_payment_method_id: 1, amount: 600 }, { store_payment_method_id: 3, amount: 400 },
+    ] })).awaiting_transfer).toBeTrue();
+  });
+
   it('routes a tipped adopted cash order through flow/pay so the tip is persisted', async () => {
     await firstValueFrom(service.processSaleWithPayment(cart, {
       paymentMethod: { id: '1', type: 'cash' }, cashReceived: 1100,

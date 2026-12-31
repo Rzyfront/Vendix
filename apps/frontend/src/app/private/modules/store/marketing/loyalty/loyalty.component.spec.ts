@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
-import { of, throwError } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { DialogService, ToastService } from '../../../../../shared/components';
@@ -8,6 +8,7 @@ import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { LoyaltyConfigureComponent } from './components/loyalty-configure.component';
 import { LoyaltyDesignComponent } from './components/loyalty-design.component';
 import { LoyaltyItemsPickerComponent } from './components/loyalty-items-picker.component';
+import { LoyaltyNoticesComponent } from './components/loyalty-notices.component';
 import { LoyaltyOfferComponent } from './components/loyalty-offer.component';
 import { LoyaltyStoresComponent } from './components/loyalty-stores.component';
 import { LoyaltyComponent } from './loyalty.component';
@@ -15,6 +16,8 @@ import type { LoyaltyEditorStore } from './services/loyalty-editor.store';
 import { LoyaltyPosterService } from './services/loyalty-poster.service';
 import {
   LoyaltyService,
+  type LoyaltyNoticeSettings,
+  type LoyaltyNoticeTemplate,
   type LoyaltyOverview,
   type LoyaltyProgram,
   type LoyaltyRules,
@@ -61,6 +64,11 @@ const SETTINGS: LoyaltySettings = {
     current_url: 'https://uno.example.com/fidelidad', outdated: false,
   },
 };
+const NOTICES: LoyaltyNoticeSettings = { channel: null, template_id: null, per_week: 2, away_days: 30 };
+const TEMPLATES: LoyaltyNoticeTemplate[] = [
+  { id: 71, name: 'aviso_tarjeta', language: 'es', problem: null },
+  { id: 72, name: 'corta', language: 'es', problem: 'La plantilla debe tener solo dos datos en el texto.' },
+];
 const ESTIMATE = {
   reward_cost: 9000, cost_basis: 'cost' as const, sales_per_reward: 210000, sales_basis: 'history' as const, percent: 4.3,
 };
@@ -81,6 +89,8 @@ describe('Marketing › Fidelidad · Configurar (QUI-1492)', () => {
       settings = SETTINGS,
       permissions = ['store:loyalty:read', 'store:loyalty:manage'],
       previous = null as LoyaltyOverview['previous'],
+      notices = NOTICES,
+      templates = TEMPLATES,
     } = {},
   ) {
     const overview: LoyaltyOverview = {
@@ -90,9 +100,13 @@ describe('Marketing › Fidelidad · Configurar (QUI-1492)', () => {
     api = jasmine.createSpyObj<LoyaltyService>('LoyaltyService', [
       'overview', 'settings', 'saveSettings', 'ownQr', 'create', 'update', 'estimate', 'activate', 'pause', 'end',
       'clearEnd', 'candidates', 'share', 'unshare', 'products', 'earnProducts', 'categories', 'cards',
+      'noticeSettings', 'saveNoticeSettings', 'noticeTemplates',
     ]);
     api.overview.and.returnValue(of(overview));
     api.settings.and.returnValue(of(settings));
+    api.noticeSettings.and.returnValue(of(notices));
+    api.noticeTemplates.and.returnValue(of(templates));
+    api.saveNoticeSettings.and.callFake((change) => of({ ...notices, ...change }));
     api.estimate.and.returnValue(of(ESTIMATE));
     api.products.and.returnValue(of([]));
     api.earnProducts.and.returnValue(of([]));
@@ -415,6 +429,62 @@ describe('Marketing › Fidelidad · Configurar (QUI-1492)', () => {
     expect(poster.print.calls.mostRecent().args[1]).toBe('half_letter');
     await fixture.whenStable();
     expect(find('loyalty-qr')!.textContent).not.toContain('Vuelve a imprimir el QR');
+  });
+
+  /** Escoge en la lista que tiene ese nombre, como lo haría la persona. */
+  const choose = async (label: string, option: string) => {
+    const text = [...find('loyalty-notices')!.querySelectorAll('label')].find((l) => l.textContent?.includes(label))!;
+    const list = el.querySelector<HTMLSelectElement>(`select[id="${text.htmlFor}"]`)!;
+    list.selectedIndex = [...list.options].findIndex((row) => row.textContent?.trim() === option);
+    list.dispatchEvent(new Event('change', { bubbles: true }));
+    await fixture.whenStable();
+  };
+
+  it('avisos: correo, tope y recordatorio se guardan al escogerlos', async () => {
+    await mount();
+    await choose('Enviar también por', 'Correo');
+    expect(api.saveNoticeSettings).toHaveBeenCalledOnceWith({ channel: 'email' });
+    await choose('Máximo por cliente', 'No enviar');
+    expect(api.saveNoticeSettings.calls.mostRecent().args[0]).toEqual({ per_week: 0 });
+    await choose('Recordar a quien no vuelve', 'No recordar');
+    expect(api.saveNoticeSettings.calls.mostRecent().args[0]).toEqual({ away_days: null });
+  });
+
+  it('avisos: WhatsApp espera la plantilla y solo ofrece las que sirven', async () => {
+    await mount();
+    await choose('Enviar también por', 'WhatsApp');
+    expect(api.saveNoticeSettings).not.toHaveBeenCalled();
+    expect(find('loyalty-notices-pending')!.textContent).toContain('Escoge la plantilla');
+    expect(find('loyalty-notices')!.textContent).not.toContain('corta');
+    await choose('Plantilla de WhatsApp', 'aviso_tarjeta (es)');
+    expect(api.saveNoticeSettings).toHaveBeenCalledOnceWith({ channel: 'whatsapp', template_id: 71 });
+    expect(find('loyalty-notices-pending')).toBeNull();
+  });
+
+  it('avisos: sin una plantilla que sirva dice cómo crearla, y volver a «Ninguno» no guarda nada', async () => {
+    await mount(PROGRAM, { templates: [TEMPLATES[1]] });
+    await choose('Enviar también por', 'WhatsApp');
+    expect(find('loyalty-notices-pending')!.textContent).toContain('Configuración → Plantillas → WhatsApp');
+    await choose('Enviar también por', 'Ninguno');
+    expect(find('loyalty-notices-pending')).toBeNull();
+    expect(api.saveNoticeSettings).not.toHaveBeenCalled();
+  });
+
+  it('avisos: si la plantilla en uso dejó de servir, dice por qué', async () => {
+    await mount(PROGRAM, { notices: { ...NOTICES, channel: 'whatsapp', template_id: 72 } });
+    expect(find('loyalty-notices')!.textContent).toContain('solo dos datos');
+  });
+
+  it('avisos: si no se pudo guardar, vuelve lo que estaba', async () => {
+    await mount();
+    const answer = new Subject<LoyaltyNoticeSettings>();
+    api.saveNoticeSettings.and.returnValue(answer);
+    await choose('Enviar también por', 'Correo');
+    answer.error(new Error('red'));
+    await fixture.whenStable();
+    expect(child(LoyaltyNoticesComponent).settings()).toEqual(NOTICES);
+    expect(find('loyalty-notices')!.querySelector('select')!.selectedOptions[0].textContent).toContain('Ninguno');
+    expect(toast.error).toHaveBeenCalled();
   });
 
   it('agregar una sede exige escoger su producto equivalente', async () => {

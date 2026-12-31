@@ -44,6 +44,15 @@ export const LANDING_MODULES: readonly string[] = [
   'settings',
 ];
 
+/**
+ * QUI-1542 · Same rule inside a module, only where it differs from the menu:
+ * whoever has nothing but Ayuda still starts in Soporte. It is also the order an
+ * older saved list was made with, so what that list lacks keeps its place.
+ */
+export const LANDING_SUBMODULES: Readonly<Record<string, readonly string[]>> = {
+  help: ['help_support', 'help_pqrs', 'help_center', 'help_learning_routes', 'help_videos'],
+};
+
 const asRecord = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -77,22 +86,36 @@ export function savedPanelOrder(container: unknown): Partial<PanelOrder> | null 
 /**
  * Complete order: the person's, then the store's, then the recommended one.
  * Decided list by list, so whoever only sorted the modules keeps following the
- * store inside each one. `modules` is the order nobody saved: the menu's, or
- * `LANDING_MODULES` for the first screen.
+ * store inside each one. `modules` and `inside` are the order nobody saved: the
+ * menu's, or `LANDING_MODULES` and `LANDING_SUBMODULES` for the first screen.
  */
-export function resolvePanelOrder(user: unknown, store: unknown, modules = MENU_MODULES): PanelOrder {
+export function resolvePanelOrder(
+  user: unknown,
+  store: unknown,
+  modules = MENU_MODULES,
+  inside: Readonly<Record<string, readonly string[]>> = {},
+): PanelOrder {
   const sources = [asRecord(user), asRecord(store)];
-  const resolve = (recommended: readonly string[], read: (source: Record<string, unknown>) => unknown) => {
+  const resolve = (
+    recommended: readonly string[],
+    read: (source: Record<string, unknown>) => unknown,
+    neighbors = recommended,
+  ) => {
     for (const source of sources) {
       const list = source && savedList(read(source), recommended);
-      if (list) return withMissing(list, recommended);
+      if (list) return withMissing(list, neighbors);
     }
     return [...recommended];
   };
 
   const submodules: Record<string, string[]> = {};
   for (const { key, children } of RECOMMENDED_PANEL_ORDER) {
-    if (children) submodules[key] = resolve(children, (source) => asRecord(source['submodules'])?.[key]);
+    if (children)
+      submodules[key] = resolve(
+        inside[key] ?? children,
+        (source) => asRecord(source['submodules'])?.[key],
+        LANDING_SUBMODULES[key],
+      );
   }
   return {
     modules: resolve(modules, (source) => source['modules']),

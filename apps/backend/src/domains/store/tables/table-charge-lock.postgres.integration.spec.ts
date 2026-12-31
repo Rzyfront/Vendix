@@ -641,7 +641,9 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
           settings = on_charge ? { transfer_verification: { on_charge } } : {};
           const check = await openCheck();
           const transfer = await dinerTransfer(check);
-          expect(await confirm(check, transfer.id)).toEqual({ state: 'succeeded', payment_id: transfer.id });
+          expect(await confirm(check, transfer.id)).toEqual({
+            state: 'succeeded', payment_id: transfer.id, order_id: check.orderId,
+          });
           expect(await received(check.orderId)).toBe(TOTAL);
         }
       });

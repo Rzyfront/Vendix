@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, inject, input, model, output, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Observable, tap } from 'rxjs';
 import { FormsModule } from '@angular/forms';
 import {
   BadgeComponent,
@@ -23,6 +24,8 @@ import {
   PaymentRequestStatus,
 } from '../../interfaces/payment-request.interface';
 import { PaymentRequestsService } from '../../services/payment-requests.service';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
+import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
 
 type PendingAction = 'reject' | 'cancel' | 'addi-returned' | 'addi-paid' | null;
 
@@ -42,6 +45,7 @@ export class PaymentRequestDetailModalComponent {
   private readonly storeSettings = inject(StoreSettingsFacade);
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly saleTicket = inject(SaleTicketAutoPrintService);
 
   readonly isOpen = model(false);
   /** Row selected in the list; the modal fetches the detail (with the signed receipt URL) by id. */
@@ -127,7 +131,16 @@ export class PaymentRequestDetailModalComponent {
   confirmPayment(): void {
     const row = this.view();
     if (!row || !this.canConfirm()) return;
-    this.run(this.api.confirm(row.id), 'Pago confirmado.', 'No fue posible confirmar el pago.');
+    const confirm$ = this.api.confirm(row.id).pipe(
+      tap((res) => {
+        // Sin orden (anticipo, hotel en línea) no hace nada.
+        void this.saleTicket.afterCharge(res?.data?.order_id, {
+          ...(res?.data?.await_payment && { awaitPayment: true }),
+        });
+      }),
+      finishInBackground(),
+    );
+    this.run(confirm$, 'Pago confirmado.', 'No fue posible confirmar el pago.');
   }
 
   rejectReceipt(): void {
@@ -181,7 +194,7 @@ export class PaymentRequestDetailModalComponent {
       });
   }
 
-  private run(call: ReturnType<PaymentRequestsService['confirm']>, success: string, failure: string): void {
+  private run(call: Observable<unknown>, success: string, failure: string): void {
     this.working.set(true);
     call.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: () => {

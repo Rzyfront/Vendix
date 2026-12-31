@@ -6,6 +6,9 @@
   cdkTrapFocus
   [class.lv-still]="still()"
   [class.lv-with-panel]="hasPanel() && panelOpen()"
+  [class.lv-playing]="state() === 'ready' && player.phase() === 'playing'"
+  [class.lv-watching]="player.watchingId() !== null"
+  [class.lv-tall]="player.isTall(player.watchingId())"
 >
   <main class="lv-main">
     <header class="lv-top">
@@ -24,6 +27,30 @@
         >
           {{ player.index() + 1 }} de {{ player.slides().length }}
           <app-icon name="chevron-down" [size]="16" />
+        </button>
+      }
+      @if (hasText()) {
+        <button
+          type="button"
+          class="lv-icon lv-text-toggle"
+          data-testid="viewer-text"
+          [attr.aria-label]="player.textShown() ? 'Ver el video en grande' : 'Ver el texto'"
+          [title]="player.textShown() ? 'Ver el video en grande' : 'Ver el texto'"
+          (click)="player.textShown.set(!player.textShown())"
+        >
+          <app-icon [name]="player.textShown() ? 'video' : 'file-text'" [size]="20" />
+        </button>
+      }
+      @if (canFullscreen()) {
+        <button
+          type="button"
+          class="lv-icon"
+          data-testid="viewer-fullscreen"
+          [attr.aria-label]="isFullscreen() ? 'Salir de pantalla completa' : 'Pantalla completa'"
+          [title]="isFullscreen() ? 'Salir de pantalla completa' : 'Pantalla completa'"
+          (click)="toggleFullscreen()"
+        >
+          <app-icon [name]="isFullscreen() ? 'minimize' : 'maximize'" [size]="20" />
         </button>
       }
       @if (state() === 'ready' && hasPanel()) {
@@ -309,7 +336,7 @@
               [class.lv-ready]="player.waiting() || player.untracked()"
               (click)="go(1)"
             >
-              {{ player.isLast() ? 'Terminar' : 'Siguiente' }}
+              <span>{{ player.isLast() ? 'Terminar' : 'Siguiente' }}</span>
               <app-icon [name]="player.isLast() ? 'check' : 'chevron-right'" [size]="18" />
             </button>
           </div>

@@ -987,8 +987,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             labels: ['Permitir reservas sin iniciar sesión'],
           },
           {
-            id: 'pedido-whatsapp', name: 'Pedido por WhatsApp', hint: 'Terminar la compra en el chat', keywords: 'checkout número',
-            labels: ['Whatsapp Checkout', 'Número de WhatsApp'],
+            id: 'pedido-whatsapp', name: 'Enviar al cliente a WhatsApp al terminar', hint: 'Con su pedido ya hecho', keywords: 'pedido por checkout número',
+            labels: ['Enviar al cliente a WhatsApp al terminar', 'Whatsapp Checkout', 'Número de WhatsApp'],
           },
           {
             id: 'soporte-pago', name: 'Comprobante obligatorio', hint: 'En pagos por transferencia', keywords: 'soporte',

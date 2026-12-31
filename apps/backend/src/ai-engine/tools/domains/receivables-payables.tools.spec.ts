@@ -179,6 +179,25 @@ describe('receivables-payables.tools · cartera y CxP', () => {
     );
   });
 
+  it.each([
+    ['credit_sale', { order_id: 412 }],
+    ['order', { order_id: 412 }],
+    ['invoice', undefined],
+  ])('collect_receivable de origen %s: ticket solo si es una orden', async (source_type, ticket) => {
+    const { byName } = buildTools({
+      accountsReceivableService: {
+        findOne: jest.fn().mockResolvedValue({ ...AR, source_type, source_id: 412 }),
+        registerPayment: jest.fn().mockResolvedValue({ ...AR, balance: 80000 }),
+      },
+    });
+    const out = await run(byName.collect_receivable, {
+      receivable_id: 31,
+      amount: 100000,
+      payment_method: 'cash',
+    });
+    expect(out.ticket_cobro).toEqual(ticket);
+  });
+
   it('collect_receivable rechaza abono mayor que el saldo', async () => {
     const { deps, byName } = buildTools();
     const prev = await preview(byName.collect_receivable, {

@@ -280,7 +280,7 @@ function asRecord(value: unknown): JsonRecord {
                   formControlName="max_concurrency"
                   label="Llamadas simultáneas"
                   type="number"
-                  [placeholder]="'1'"
+                  [placeholder]="'3'"
                   [control]="form.get('speech.max_concurrency')"
                   [disabled]="isSubmitting()"
                 ></app-input>
@@ -295,8 +295,8 @@ function asRecord(value: unknown): JsonRecord {
                   {{ volRange[1] }} (1.5 sube un 50%).
                 }
                 Llamadas simultáneas: cuántos fragmentos de una misma respuesta
-                se sintetizan a la vez (1 a 8, vacío = 1). Súbelo solo si el
-                proveedor de voz no limita las peticiones en paralelo.
+                se sintetizan a la vez (1 a 8, vacío = 3). Si el proveedor
+                de voz limita las peticiones, baja sola en esa respuesta.
               </p>
 
               @if (voiceSuggestions().length) {

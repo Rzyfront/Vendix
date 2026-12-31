@@ -219,8 +219,9 @@ export class CheckoutDto {
    * pago opcional solo cuando `pending_shipping_assignment` es true: la
    * orden se crea sin fila de `payments`, la tienda cobra por fuera del
    * sistema tras contactar al comprador por WhatsApp para acordar envío.
+   * Igual con `pending_payment_agreement`.
    */
-  @ValidateIf((o) => !o.pending_shipping_assignment)
+  @ValidateIf((o) => !o.pending_shipping_assignment && !o.pending_payment_agreement)
   @IsInt()
   @Min(1)
   payment_method_id?: number;
@@ -296,6 +297,23 @@ export class CheckoutDto {
   @IsOptional()
   @IsBoolean()
   pending_shipping_assignment?: boolean;
+
+  /**
+   * QUI-1543 — la tienda no tiene una forma de pago para la entrega elegida:
+   * el pedido se crea con su envío real y el pago se acuerda por WhatsApp.
+   * Requiere `channel='whatsapp'`, sin `payment_method_id`, la tienda con
+   * WhatsApp activo y con número, y que de verdad no haya formas de pago
+   * (`ECOM_CHECKOUT_002` en otro caso). Nace sin fila de `payments` y sin
+   * factura automática.
+   */
+  @ApiPropertyOptional({
+    description:
+      'Cuando es true, crea la orden sin forma de pago para acordarla por WhatsApp. Solo si la tienda no tiene formas de pago para esa entrega.',
+    example: true,
+  })
+  @IsOptional()
+  @IsBoolean()
+  pending_payment_agreement?: boolean;
 }
 
 export class CouponPreviewItemDto {

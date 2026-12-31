@@ -34,7 +34,7 @@ import { scoreCandidate } from './payment-scoring';
 import { lockVerification } from './verification-lock.util';
 import { storeScopedTx } from '../auto/store-scoped-tx';
 import { BlockedAttemptRecorder } from '../blocked/blocked-attempt.recorder';
-import type { PaymentCheckChannel } from '../contracts/payment-check.contract';
+import type { ChargeTicketRef, PaymentCheckChannel } from '../contracts/payment-check.contract';
 import { OrderAutoFinishService } from '../auto-finish/order-auto-finish.service';
 
 export interface ValidatePaymentInput {
@@ -170,8 +170,10 @@ export class PaymentValidationActionsService {
 
     const noteOrder = await this.orderNoter(ctx, parsed, 'manual', input.check?.channel);
     let postCommitWarning: string | null = null;
+    // La orden que este cobro dejó pagada, para que el panel saque su ticket.
+    let charged: Partial<ChargeTicketRef> = {};
     try {
-      await this.confirm(payment, undefined, noteOrder);
+      charged = await this.confirm(payment, undefined, noteOrder);
     } catch (error) {
       // Carrera perdida: el confirmador rechazó ANTES de su commit porque otro
       // actor ya cobró, validó o canceló. Esta llamada no confirmó nada: se
@@ -191,6 +193,9 @@ export class PaymentValidationActionsService {
         // solo vería «ya no está pendiente»).
         this.logger.warn(`[validate] ${ref} cobrado; efecto posterior falló: ${(error as Error).message}`);
         postCommitWarning = (error as { errorCode?: string }).errorCode ?? 'POST_COMMIT_EFFECT_FAILED';
+        if (payment.source_type === 'order_payment') {
+          charged = { order_id: payment.order_id as number, payment_id: payment.source_id };
+        }
       } else if (confirmed === false) {
         if (claim) await this.releaseClaim(ctx.storeId, input.notice_id as number, claim);
         throw error;
@@ -216,6 +221,7 @@ export class PaymentValidationActionsService {
       score: scored?.score ?? null,
       explanation: scored?.explanation ?? null,
       warning: postCommitWarning,
+      ...charged,
     };
   }
 
@@ -890,7 +896,7 @@ export class PaymentValidationActionsService {
     payment: LoadedPayment,
     guard?: (tx: any) => Promise<void>,
     onConfirmed?: (tx: any) => Promise<void>,
-  ): Promise<void> {
+  ): Promise<Partial<ChargeTicketRef>> {
     if (payment.source_type === 'order_payment') {
       const result: any = await this.orderFlowService.confirmPayment(payment.order_id as number, {
         source: guard ? 'job' : 'http',
@@ -902,9 +908,11 @@ export class PaymentValidationActionsService {
       if (result?.payment_confirmation_applied === false) {
         throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
       }
-      return;
+      return { order_id: payment.order_id as number, payment_id: payment.source_id };
     }
-    await this.paymentRequestsService.confirm(payment.source_id, { bankVerified: true });
+    const confirmed: any = await this.paymentRequestsService.confirm(payment.source_id, { bankVerified: true });
+    const { order_id, await_payment } = confirmed?.data ?? {};
+    return order_id ? { order_id, await_payment } : {};
   }
 
   private async lockNotice(tx: any, storeId: number, noticeId: number): Promise<LockedNotice> {

@@ -436,10 +436,15 @@ export class SandboxPolicyService {
       (permission) =>
         currentPermissions.has(permission) && objective.has(permission),
     );
-    const catalog = this.registry.getAgentDefinitions(base.permissions, {
-      allowed_tools: agent.allowed_tools,
-      denied_tools: agent.denied_tools,
-    });
+    // The list reads the domains its store does not have from the current
+    // context: ask again for this one, also in the check that follows a read.
+    await this.registry.loadHiddenDomains?.(base);
+    const catalog = RequestContextService.runIsolated(base, () =>
+      this.registry.getAgentDefinitions(base.permissions, {
+        allowed_tools: agent.allowed_tools,
+        denied_tools: agent.denied_tools,
+      }),
+    );
     const offered = new Set(
       catalog.map((definition) => definition.function.name),
     );

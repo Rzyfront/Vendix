@@ -8576,7 +8576,28 @@ export class OrdersService {
       tip: order.tip_amount ?? 0,
     });
 
-    const updated = await this.prisma.orders.update({
+    // QUI-1543 — la remisión y la ruta cobran lo que diga `remaining_balance`:
+    // un pedido por cobrar debe el total nuevo. El rescate de WhatsApp (envío
+    // por asignar) también, aunque sea anterior y haya nacido en 0. Los demás
+    // en 0 (en línea, POS) y las ventas a crédito no se tocan.
+    const isShippingRescue =
+      order.channel === 'whatsapp' &&
+      order.delivery_type === 'other' &&
+      !order.shipping_method_id;
+    const owesNewTotal =
+      !hasAppliedPayments &&
+      order.payment_form !== '2' &&
+      (Number(order.remaining_balance ?? 0) > 0 || isShippingRescue);
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (owesNewTotal) {
+        // `total_paid: 0`: si un pago entró mientras tanto, manda su saldo.
+        await tx.orders.updateMany({
+          where: { id: orderId, store_id: storeId, total_paid: 0 },
+          data: { remaining_balance: newGrandTotal },
+        });
+      }
+      return tx.orders.update({
       where: { id: orderId },
       data: {
         shipping_method_id: method.id,
@@ -8655,6 +8676,7 @@ export class OrdersService {
           },
         },
       },
+      });
     });
 
     this.eventEmitter.emit('order.shipping_assigned', {

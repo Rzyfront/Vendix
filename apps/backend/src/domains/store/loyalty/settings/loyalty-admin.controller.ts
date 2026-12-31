@@ -21,6 +21,7 @@ import {
 } from '../dto/loyalty-admin.dto';
 import { LOYALTY_ADMIN_PERMISSION } from '../loyalty.constants';
 import { type LoyaltyPlatform, PLATFORM_SWITCHES } from './loyalty-platform';
+import { LoyaltyHealthService } from './loyalty-health.service';
 import { LoyaltySettingsService } from './loyalty-settings.service';
 
 /** Vendix enciende la tarjeta de fidelidad para todas las tiendas o para algunas. */
@@ -31,6 +32,7 @@ import { LoyaltySettingsService } from './loyalty-settings.service';
 export class LoyaltyAdminController {
   constructor(
     private readonly settings: LoyaltySettingsService,
+    private readonly health: LoyaltyHealthService,
     private readonly response: ResponseService,
   ) {}
 
@@ -51,6 +53,12 @@ export class LoyaltyAdminController {
       switchesOf(await this.settings.updatePlatform(patch, currentUser())),
       'Configuración guardada',
     );
+  }
+
+  /** `null` con la función apagada. */
+  @Get('health')
+  async status() {
+    return this.response.success(await this.health.read());
   }
 
   @Get('stores')

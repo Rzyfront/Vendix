@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, Injector, computed, inject, signal } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
@@ -7,6 +7,7 @@ import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/di
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
 import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { ROUTE_DRIVER_PREVAILS_HINT } from '../../utils/dispatch-shipping.util';
 import {
   canCloseWithoutCollection,
@@ -39,6 +40,8 @@ import {
 } from '../../interfaces/dispatch-note.interface';
 import { voidBlockedMessage } from '../../utils/receipt-in-progress.util';
 import { isActiveRouteStop } from '../../utils/active-route-stop.util';
+import { tap } from 'rxjs';
+import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
 
 @Component({
   selector: 'app-dispatch-note-detail-page',
@@ -171,6 +174,7 @@ export class DispatchNoteDetailPageComponent {
   private notePrint = inject(DispatchNotePrintService);
   private readonly ticketPrint = inject(DispatchTicketPrintService);
   private destroyRef = inject(DestroyRef);
+  private injector = inject(Injector);
   private destroyed = false;
 
   dispatch_note = signal<DispatchNote | null>(null);
@@ -450,8 +454,14 @@ export class DispatchNoteDetailPageComponent {
 
     this.showInvoiceModal.set(false);
     const closeOnly = canCloseWithoutCollection(dn);
+    const ticket = !closeOnly && dn.order_id ? this.injector.get(SaleTicketAutoPrintService) : null;
     this.dispatchNotesService.invoice(dn.id)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        // El pago se registra en un evento posterior a la respuesta.
+        tap(() => void ticket?.afterCharge(dn.order_id, { dispatch: false, awaitPayment: true })),
+        finishInBackground(),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
         next: () => {
           this.toastService.success(closeOnly ? CLOSE_SUCCESS : COLLECT_AND_CLOSE_SUCCESS);

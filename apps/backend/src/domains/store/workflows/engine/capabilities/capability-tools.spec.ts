@@ -341,6 +341,21 @@ describe('QUI-1225 · WorkflowCapabilityToolsService (ledger, modes, approval)',
     await expect(call('ask')).resolves.toMatchObject({ status: 'done', record_id: 77 });
   });
 
+  it('approving a charge returns its ticket to that screen only: not to an automatic run nor to the history', async () => {
+    kit.capabilityExecutor.runCapability.mockResolvedValue({ record_id: 77, ticket_cobro: { order_id: 40 } } as never);
+    const pending = (await call('ask')) as { call_key: string };
+    await expect(
+      kit.capabilityTools.confirmPending(instance().id, pending.call_key, approver()),
+    ).resolves.toEqual({ status: 'done', record_id: 77, ticket_cobro: { order_id: 40 } });
+    expect(JSON.stringify(toolEvents())).not.toContain('ticket_cobro');
+    await expect(call('ask')).resolves.not.toHaveProperty('ticket_cobro');
+  });
+
+  it('auto: a charge nobody approved carries no ticket', async () => {
+    kit.capabilityExecutor.runCapability.mockResolvedValue({ record_id: 77, ticket_cobro: { order_id: 40 } } as never);
+    await expect(call('auto')).resolves.toEqual({ status: 'done', record_id: 77 });
+  });
+
   it('review r1 H4 · ask: an approved read asked again is looked up again, never a pending nobody can approve', async () => {
     const READ = workflowCapability('vendix.product.find')!;
     const readTool = offeredCapabilityTools(

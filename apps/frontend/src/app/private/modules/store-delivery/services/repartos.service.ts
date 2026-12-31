@@ -157,6 +157,8 @@ export class RepartosService {
   /**
    * `POST /store/carrier/route/stops/:stopId/settle` — liquida/entrega la
    * parada. Solo `result: 'delivered' | 'rejected'` (partial bloqueado).
+   * No saca el ticket de venta: esta sesión solo llega a `/store/carrier/*`,
+   * sin acceso a la orden ni a los formatos de impresión.
    */
   settleStop(
     stopId: number,

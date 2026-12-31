@@ -191,7 +191,14 @@ import {
 
 /** Lo que quedó tras confirmar un pago de la mesa. */
 export type TablePaymentConfirmation =
-  | { state: 'succeeded'; payment_id: number; effects_pending?: true }
+  | {
+      state: 'succeeded';
+      payment_id: number;
+      order_id: number;
+      effects_pending?: true;
+      /** El pago ya estaba confirmado: esta llamada no cobró nada. */
+      payment_confirmation_applied?: false;
+    }
   /** QUI-1488 — transferencia que sigue sin cobrarse hasta verificarla en Pagos. */
   | { state: 'pending'; payment_id: number; awaiting_transfer: true };
 
@@ -5292,7 +5299,9 @@ export class TableSessionsService {
     return {
       state: 'succeeded',
       payment_id: result.payment_id,
+      order_id: result.orderId,
       ...(effectsPending ? { effects_pending: true } : {}),
+      ...(result.noop ? { payment_confirmation_applied: false } : {}),
     };
   }
 

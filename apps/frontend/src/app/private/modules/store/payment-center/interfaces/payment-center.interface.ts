@@ -273,6 +273,11 @@ export interface ValidateResult {
   score: number | null;
   explanation: string | null;
   warning: string | null;
+  /** La orden que este cobro dejó pagada, para sacar su ticket. */
+  order_id?: number;
+  payment_id?: number;
+  /** El pago de la orden se registra después de responder. */
+  await_payment?: boolean;
 }
 
 export interface StoreBankAccount {

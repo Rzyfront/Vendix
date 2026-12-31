@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { MonoTypeOperatorFunction, firstValueFrom, identity, timeout } from 'rxjs';
 
@@ -382,7 +383,22 @@ export class DocumentPrintService {
    */
   async canAutoPrint(formatType: PrintFormatType, timeoutMs?: number): Promise<boolean> {
     try {
-      if (requiresPosAutoEmit(formatType) && !this.posAutoEmitOn()) return false;
+      return await this.readAutoPrint(formatType, timeoutMs);
+    } catch {
+      // Fail closed: a settings/network failure must never trigger an
+      // automatic print based on stale legacy settings.
+      return false;
+    }
+  }
+
+  /**
+   * Same answer as `canAutoPrint`, but throws when the setting could not be read
+   * (network, server error, timeout), so the caller can tell the cashier the
+   * ticket did not print. A 4xx (no permission, no format) is a plain "no".
+   */
+  async readAutoPrint(formatType: PrintFormatType, timeoutMs?: number): Promise<boolean> {
+    if (requiresPosAutoEmit(formatType) && !this.posAutoEmitOn()) return false;
+    try {
       const detail = await firstValueFrom(
         this.gatewayClient.getFormatDetail(formatType).pipe(this.requestLimit(timeoutMs)),
       );
@@ -390,10 +406,9 @@ export class DocumentPrintService {
         detail.is_active &&
         isPaperAutoPrintOn(formatType, detail.definition?.paper?.auto_print)
       );
-    } catch {
-      // Fail closed: a settings/network failure must never trigger an
-      // automatic print based on stale legacy settings.
-      return false;
+    } catch (error) {
+      if (error instanceof HttpErrorResponse && error.status >= 400 && error.status < 500) return false;
+      throw error;
     }
   }
 
@@ -562,6 +577,7 @@ export class DocumentPrintService {
         widthMm: paper.paperWidthMm,
         printableWidthMm: paper.printableWidthMm,
         contentWidthMm: paper.contentWidthMm,
+        ...(request.trigger === 'automatic' && { automatic: true }),
       });
       if (sent) return { ...sent, documents: bodies.length, format: paper.format };
     }
@@ -910,6 +926,8 @@ export class DocumentPrintService {
      * papel sale como siempre.
      */
     markPreBill?: boolean;
+    /** Automatic only: the format whose store setting decides, instead of the resolved one. */
+    autoPrintFormat?: PrintFormatType;
     /** The caller reports the result: Vendix Print only warns about an offline computer. */
     quiet?: boolean;
   }): Promise<PrintResult> {
@@ -919,7 +937,10 @@ export class DocumentPrintService {
       params.markPreBill === true,
     );
 
-    if (params.trigger === 'automatic' && !(await this.canAutoPrint(resolved.format_type))) {
+    if (
+      params.trigger === 'automatic' &&
+      !(await this.canAutoPrint(params.autoPrintFormat ?? resolved.format_type))
+    ) {
       return {
         documents: 0,
         pages: 0,

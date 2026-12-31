@@ -295,7 +295,7 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
           }),
           getSavedPayment: jest
             .fn()
-            .mockResolvedValue({ state: status, amount: 85000, order_id: 412, order_number: 'ORD-412' }),
+            .mockResolvedValue({ id: 90, state: status, amount: 85000, order_id: 412, order_number: 'ORD-412' }),
         },
         storePaymentMethodsService: { findOne: jest.fn().mockResolvedValue(CASH_METHOD) },
       });
@@ -304,6 +304,7 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
       );
       expect(answer.resumen).toMatch(text);
       expect(answer.quedo).toMatchObject({ estado: status, monto: 85000 });
+      expect(answer.ticket_cobro).toEqual({ order_id: 412, payment_id: 90 });
     });
 
     it('un cobro rechazado por el medio no se presenta como aplicado', async () => {
@@ -320,6 +321,7 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
         await getTool(tools, 'create_pos_payment').handler!(EXISTING_ARGS, CONTEXT),
       );
       expect(answer.error).toMatch(/no entró: Fondos insuficientes/);
+      expect(answer.ticket_cobro).toBeUndefined();
       expect(answer.resumen).toBeUndefined();
     });
 

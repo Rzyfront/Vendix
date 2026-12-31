@@ -249,6 +249,24 @@ describe('H SSE replay is bounded transport, never an execution authority', () =
       }
     });
 
+    it('QUI-1541: silencing cuts the voice at once, also after the turn ended, only in its conversation', async () => {
+      const replay = new ChatStreamReplay<Frame>();
+      let speech!: AbortSignal;
+      let turn!: AbortSignal;
+      await collect(
+        replay.open('opaque', scope, {}, async function* (signal, _checkpoint, voice) {
+          turn = signal;
+          speech = voice;
+          yield { type: 'done' };
+        }),
+      );
+      expect(replay.silence('opaque', 99)).toBe(false);
+      expect(speech.aborted).toBe(false);
+      expect(replay.silence('opaque', 7)).toBe(true);
+      expect(speech.aborted).toBe(true);
+      expect(turn.aborted).toBe(false);
+    });
+
     it('a turn that started alone is attached from zero once, without running again', async () => {
       const replay = new ChatStreamReplay<Frame>();
       const execute = run();
