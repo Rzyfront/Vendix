@@ -583,6 +583,7 @@ src/domains/store/payroll/settlements/settlement-cases.spec.ts
 src/domains/store/payroll/settlements/settlement-flow.service.spec.ts
 src/domains/store/price-tiers/price-tiers.service.spec.ts
 src/domains/store/print-formats/lib/__tests__/kitchen-sheet.spec.ts
+src/domains/store/print-formats/lib/__tests__/order-reference.spec.ts
 src/domains/store/print-formats/lib/__tests__/roll-table-columns.spec.ts
 src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
 src/domains/store/print-formats/providers/__tests__/cash-session-close.provider.spec.ts
@@ -672,6 +673,7 @@ src/domains/store/taxes/utils/order-discount-tax.util.spec.ts
 src/domains/store/template-flows/customer-notices.listener.spec.ts
 src/domains/store/template-flows/template-token-resolver.service.spec.ts
 src/domains/store/templates/variables/print-variables.real-print.spec.ts
+src/domains/store/trash/trash.spec.ts
 src/domains/store/vendix-whatsapp-assistant/payment-check-replies.spec.ts
 src/domains/store/vex/services/plan-approval.service.spec.ts
 src/domains/store/vex/services/vex-block.service.spec.ts

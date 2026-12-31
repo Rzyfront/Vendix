@@ -2390,6 +2390,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   BUDGET_CANNOT_CLOSE: 'Solo se pueden cerrar presupuestos activos.',
   INTERCOMPANY_TRANSACTION_NOT_FOUND:
     'No encontramos la transacción entre empresas. Puede que se haya eliminado.',
+
+  // Papelera de reciclaje (QUI-1530)
+  TRASH_ITEM_NOT_FOUND: 'Ese elemento ya no está en la papelera.',
+  TRASH_ITEM_IN_USE:
+    'No se puede eliminar porque otros registros lo están usando.',
 };
 
 export const EMPTY_CART_MESSAGE = 'El carrito está vacío.';

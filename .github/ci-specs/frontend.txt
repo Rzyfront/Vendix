@@ -736,6 +736,7 @@
 **/settings/templates/print/ticket-logo-size.component.spec.ts
 **/settings/templates/shared/template-editor-layout.component.spec.ts
 **/settings/templates/shared/template-removal.component.spec.ts
+**/settings/trash/**/*.spec.ts
 **/settings/users/components/store-user-edit-modal.component.spec.ts
 **/shared/components/ai-job-progress/ai-job-progress.component.spec.ts
 **/shared/components/ai-usage/ai-usage.util.spec.ts
@@ -904,6 +905,7 @@
 **/store/invoicing/components/note-refund-question/note-refund-question.component.spec.ts
 **/store/invoicing/pages/invoice-create-page/invoice-create-page.component.spec.ts
 **/store/invoicing/utils/invoice-line-math.spec.ts
+**/store/invoicing/utils/invoice-order-reference.util.spec.ts
 **/store/list-return-filters.spec.ts
 **/store/my-notifications/my-notice-rules.component.spec.ts
 **/store/my-notifications/my-notifications.component.spec.ts

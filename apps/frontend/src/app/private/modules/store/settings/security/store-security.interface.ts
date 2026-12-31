@@ -125,6 +125,8 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   SET_DEFAULT: 'Marcó como predeterminado',
   PRODUCT_ARCHIVE: 'Archivó',
   PRODUCT_ARCHIVE_BULK: 'Archivó varios',
+  CATEGORY_ARCHIVE: 'Archivó',
+  CUSTOMER_ARCHIVE: 'Archivó',
   POS_SMART_SEARCH_TOGGLE: 'Cambió la búsqueda inteligente',
   PO_CREATED: 'Creó',
   PO_TAX_CONFIRMED: 'Confirmó el IVA',

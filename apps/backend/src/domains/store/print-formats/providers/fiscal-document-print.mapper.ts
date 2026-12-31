@@ -5,6 +5,7 @@ import {
   ORDER_SHIPPING_SELECT,
   invoiceShippingFields,
 } from '../lib/order-shipping-address';
+import { ORDER_REFERENCE_SELECT, invoiceOrderReferenceText } from '../lib/order-reference';
 import { RESOLUTION_PUBLIC_SELECT } from '../../invoicing/utils/technical-key.util';
 import { normalizeInvoiceTaxRateNumber } from '../../invoicing/utils/invoice-tax-rate.util';
 import { amountToSpanishWords } from '@common/utils/amount-in-words.util';
@@ -186,10 +187,10 @@ export const FISCAL_DOCUMENT_PRINT_INCLUDE = {
   },
 } as const;
 
-/** QUI-1526 — las facturas de venta también leen el envío de su pedido. */
+/** QUI-1526 — las facturas de venta también leen el envío y el código de su pedido. */
 export const FISCAL_INVOICE_PRINT_INCLUDE = {
   ...FISCAL_DOCUMENT_PRINT_INCLUDE,
-  order: { select: ORDER_SHIPPING_SELECT },
+  order: { select: { ...ORDER_SHIPPING_SELECT, ...ORDER_REFERENCE_SELECT } },
 };
 
 export interface FiscalDocumentPrintOptions {
@@ -549,6 +550,7 @@ export function mapFiscalDocumentToPrintData(
         : options.pendingLabel || 'Pendiente',
       notes: invoice.notes || undefined,
       reference_document_number: options.referenceDocumentNumber,
+      order_reference: invoiceOrderReferenceText(invoice),
       // QUI-1526 — envío del pedido, informativo: no toca `customer` (el
       // adquirente que va en el XML) ni los totales. Sin envío, sin claves.
       ...invoiceShippingFields(invoice),

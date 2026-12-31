@@ -149,6 +149,7 @@ const MODEL_ENTRIES: Entry[] = [
   entry('order', 'document.reference_document_number', 'Documento referenciado', 'ORD-1002'),
   entry('order', 'document.shipping_carrier', 'Transportadora', 'Coordinadora'),
   entry('order', 'document.shipping_tracking_number', 'Número de guía', '77221144'),
+  entry('order', 'document.order_reference', 'Orden de origen de la factura', 'Orden POS: #ORD2612080001'),
   entry('order', 'document.shipping_name', 'Envío: entregar a (alias)', 'Carlos'),
   entry('order', 'document.shipping_address', 'Envío: dirección completa', 'Carrera 15 # 88-64, Apto 301, Bogotá D.C.'),
   entry('order', 'document.shipping_address_line1', 'Envío: dirección', 'Carrera 15 # 88-64'),
@@ -420,10 +421,10 @@ const FORMAT_FILLED_FIELDS: Record<string, FilledFields> = {
   },
   pos_electronic_invoice: {
     ...FISCAL_MAPPER,
-    document: [...FISCAL_MAPPER.document, 'cashier_name', 'seller_name', 'table_number', ...ORDER_SHIPPING],
+    document: [...FISCAL_MAPPER.document, 'cashier_name', 'seller_name', 'table_number', 'order_reference', ...ORDER_SHIPPING],
     totals: [...FISCAL_MAPPER.totals, ...withFormatted('tip_amount', 'total_paid'), 'tip_outside_total'],
   },
-  fiscal_electronic_invoice: { ...FISCAL_MAPPER, document: [...FISCAL_MAPPER.document, ...ORDER_SHIPPING] },
+  fiscal_electronic_invoice: { ...FISCAL_MAPPER, document: [...FISCAL_MAPPER.document, 'order_reference', ...ORDER_SHIPPING] },
   credit_note: { ...FISCAL_MAPPER, document: [...FISCAL_MAPPER.document, 'reference_document_number'] },
   fiscal_credit_note: { ...FISCAL_MAPPER, document: [...FISCAL_MAPPER.document, 'reference_document_number'] },
   sales_order_invoice: {

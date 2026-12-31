@@ -90,4 +90,12 @@ describe('invoice-email.template (C.7/F-106)', () => {
     expect(text).toContain('Total a pagar: $119.000');
     expect(text).toContain('https://vendix.online');
   });
+
+  it('QUI-1536: dice la orden de origen solo si la factura nace de una', () => {
+    const with_order = { ...data, order_reference: { label: 'Orden POS', code: '#000123' } };
+    expect(generateInvoiceEmailHtml(with_order)).toMatch(/Orden POS<\/td>[\s\S]*?#000123<\/td>/);
+    expect(generateInvoiceEmailText(with_order)).toContain('Orden POS: #000123\n');
+    expect(generateInvoiceEmailHtml(data)).not.toContain('Orden');
+    expect(generateInvoiceEmailText(data)).not.toContain('Orden');
+  });
 });

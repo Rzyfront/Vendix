@@ -60,6 +60,7 @@ src/domains/store/tables/floor-map-lines.postgres.integration.spec.ts
 src/domains/store/tables/table-charge-lock.postgres.integration.spec.ts
 src/domains/store/tables/table-reprice-lock.postgres.integration.spec.ts
 src/domains/store/tables/tables-order.postgres.integration.spec.ts
+src/domains/store/trash/trash.postgres.integration.spec.ts
 src/domains/store/vendix-whatsapp-assistant/vendix-whatsapp-assistant.postgres.integration.spec.ts
 src/domains/store/workflows/engine/workflow-postgres.integration.spec.ts
 src/domains/store/workflows/gates/approval-gate.postgres.integration.spec.ts
