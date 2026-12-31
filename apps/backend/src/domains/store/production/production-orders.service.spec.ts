@@ -823,6 +823,9 @@ describe('ProductionOrdersService — complete() (Fase C smoke)', () => {
       (prismaMock.production_orders as any).create = jest
         .fn()
         .mockResolvedValue({ id: 1, status: 'draft' });
+      (prismaMock as any).manufacturing_plant_users = {
+        findMany: jest.fn().mockResolvedValue([]),
+      };
     };
 
     it('accepts 3 batches of a recipe that yields 10 (planned 30)', async () => {
@@ -840,9 +843,6 @@ describe('ProductionOrdersService — complete() (Fase C smoke)', () => {
         arrange(10);
         (prismaMock as any).manufacturing_plants = {
           findFirst: jest.fn().mockResolvedValue({ is_active: true }),
-        };
-        (prismaMock as any).manufacturing_plant_users = {
-          findMany: jest.fn().mockResolvedValue([]),
         };
         prismaMock.$transaction.mockImplementation(async (cb: any) => cb(prismaMock));
         const args = new Array(9).fill(undefined);
@@ -868,6 +868,25 @@ describe('ProductionOrdersService — complete() (Fase C smoke)', () => {
         withSequences();
         await service.create(dto as any);
         expect(created()).not.toHaveProperty('plant_id');
+      });
+
+      it.each([
+        ['one active plant: the order is made there', [{ id: 4 }], 4],
+        ['several plants: none is chosen for them', [{ id: 4 }, { id: 5 }], undefined],
+        ['no active plant: none', [], undefined],
+      ])('a person assigned to %s', async (_case, plants, expected) => {
+        withSequences();
+        (prismaMock as any).manufacturing_plant_users.findMany.mockResolvedValue([
+          { plant_id: 4 },
+          { plant_id: 5 },
+        ]);
+        const findMany = jest.fn().mockResolvedValue(plants);
+        (prismaMock as any).manufacturing_plants.findMany = findMany;
+        await service.create(dto as any);
+        expect(findMany).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { store_id: 1, is_active: true, id: { in: [4, 5] } } }),
+        );
+        expect(created().plant_id).toBe(expected);
       });
 
       it.each([

@@ -528,9 +528,11 @@ export class ProductionOrdersService {
       recipe.yield_unit,
     );
 
-    // QUI-1532: made in the chosen plant; without one it stays as before (no
-    // plant: the default one attributes it, the default locations supply it).
+    // QUI-1532: made in the chosen plant, else in the only one of the user;
+    // without either it stays as before (no plant: the default one attributes
+    // it, the default locations supply it).
     if (dto.plant_id != null) await this.assertOrderPlant(store_id, dto.plant_id);
+    const plant_id = dto.plant_id ?? (await this.onlyPlantOfUser(store_id));
 
     const data: Prisma.production_ordersUncheckedCreateInput = {
       store_id,
@@ -540,7 +542,7 @@ export class ProductionOrdersService {
       status: 'draft',
       // A kitchen order: its detail and actions are the ones of this service.
       production_site: 'kitchen',
-      ...(dto.plant_id != null && { plant_id: dto.plant_id }),
+      ...(plant_id != null && { plant_id }),
       // S1: the order is born knowing what it must consume (consumed_qty = 0).
       lines: {
         create: plannedLinesCreate(
@@ -564,6 +566,21 @@ export class ProductionOrdersService {
 
     this.emitUpdated(created);
     return created;
+  }
+
+  /**
+   * The plant of a user assigned to a single active one: the form has nothing
+   * to ask them, so the order must not go unseen to the default plant.
+   */
+  private async onlyPlantOfUser(store_id: number): Promise<number | null> {
+    const access = await resolvePlantAccess(this.plantAccessReader);
+    if (!access.restricted) return null;
+    const plants: Array<{ id: number }> = await this.prisma.manufacturing_plants.findMany({
+      where: { store_id, is_active: true, ...plantAccessWhere(access, 'id') },
+      select: { id: true },
+      take: 2,
+    });
+    return plants.length === 1 ? plants[0].id : null;
   }
 
   /** The plant of a kitchen order: of this store, active and one of the user's. */
