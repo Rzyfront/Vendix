@@ -1493,6 +1493,16 @@ describe('TableNormalizer · el total que trae el archivo (u6-13, S26b)', () => 
     expect(read([HEADER, ...ROWS, ['Subtotal', '', '', '12.400.000,50']])).not.toHaveProperty('source_totals');
   });
 
+  it.each(['TOTAL CARTERA', 'Saldo total', 'Total por cobrar', 'Total de la cartera'])('«%s» es el total de la tabla, no una factura más', (label) => {
+    const table = read([HEADER, ...ROWS, [label, '', '', '12.400.000,50']]);
+    expect(table.rows).toHaveLength(2);
+    expect(balance(table)).toBe('12400000.5');
+  });
+
+  it('un cliente o un producto que se llama parecido sigue siendo una fila', () => {
+    for (const name of ['Total Cartera SAS', 'Total de limpieza', 'Saldo totalizado']) expect(isTotalLine([name, '12.000'])).toBe(false);
+  });
+
   it('guarda el texto de la cifra para leerla con los decimales que se digan después', () => {
     const table = read([HEADER, ...ROWS, ['Total', '900123456', '', '$ 12.400.000,50']]);
     expect(table.source_totals?.texts).toEqual({ [column(table, 'Saldo').index]: '12.400.000,50' });
