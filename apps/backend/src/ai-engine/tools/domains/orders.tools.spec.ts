@@ -1,6 +1,6 @@
 import { toolNextStep } from '../tool-error-guide';
 import { normalizeToolResult } from '../tool-result.normalizer';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { order_channel_enum, order_state_enum } from '@prisma/client';
 import { SORTABLE_COLUMNS } from '../../../domains/store/orders/orders.service';
 import {
@@ -1420,6 +1420,37 @@ describe('orders.tools · contrato T4', () => {
           payment_type: 'direct',
         }),
       );
+    });
+
+    it('un cobro por pasarela por confirmar manda el pago a seguir', async () => {
+      const { deps, tools } = buildTools();
+      deps.ordersService.findOne.mockResolvedValue(PENDING);
+      deps.orderFlowService.payOrder.mockResolvedValue({ payment: { id: 90 } });
+
+      const answer = await run(tools, 'pay_order', {
+        order_id: 301,
+        store_payment_method_id: 4,
+        payment_type: 'online',
+      });
+
+      expect(answer.ticket_cobro).toEqual({ order_id: 301, payment_id: 90, pending: true });
+    });
+
+    it('si falla algo después de cobrar, no lo reporta como fallo y manda el ticket', async () => {
+      const { deps, tools } = buildTools();
+      deps.ordersService.findOne.mockResolvedValue(PENDING);
+      deps.orderFlowService.payOrder.mockRejectedValue(
+        new ConflictException({ message: 'x', details: { payment_applied: true } }),
+      );
+
+      const answer = await run(tools, 'pay_order', {
+        order_id: 301,
+        store_payment_method_id: 4,
+      });
+
+      expect(answer.error).toBeUndefined();
+      expect(answer.ticket_cobro).toEqual({ order_id: 301 });
+      expect(answer.summary).toContain('No lo cobres otra vez');
     });
 
     it('un cobro en línea sin confirmar no se da por pagado', async () => {

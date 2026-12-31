@@ -14,6 +14,7 @@ import { printChargeTicket } from './charge-ticket.util';
 
 describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
   let afterCharge: jasmine.Spy;
+  let trackPending: jasmine.Spy;
   let http: HttpTestingController;
   const output = JSON.stringify({ ok: true, ticket_cobro: { order_id: 7, payment_id: 10 } });
 
@@ -23,12 +24,13 @@ describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
 
   beforeEach(() => {
     afterCharge = jasmine.createSpy('afterCharge').and.resolveTo();
+    trackPending = jasmine.createSpy('trackPending');
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
         provideHttpClient(),
         provideHttpClientTesting(),
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge, trackPending } },
         { provide: StreamTicketService, useValue: {} },
         { provide: VexiVoiceSafetyService, useValue: {} },
         { provide: VexiVoicePipelineService, useValue: {} },
@@ -108,6 +110,18 @@ describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
       [9, { paymentId: undefined, awaitPayment: true, route: 'close' }],
       [10, { paymentId: undefined, invoice: false }],
     ]);
+  });
+
+  it('un pago en línea por confirmar se sigue hasta aprobarse; sin id de pago, nada', async () => {
+    const injector = TestBed.inject(Injector);
+    await printChargeTicket(injector, {
+      tickets_cobro: [
+        { order_id: 7, payment_id: 10, pending: true },
+        { order_id: 8, pending: true },
+      ],
+    });
+    expect(trackPending.calls.allArgs()).toEqual([[7, 10]]);
+    expect(afterCharge).not.toHaveBeenCalled();
   });
 
   it('aprobar en Vexi saca el ticket', async () => {

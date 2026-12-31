@@ -11,9 +11,28 @@ const noInvoice = (data: Data) => (data.invoice === false ? { invoice: false as 
 const obj = (value: unknown): Data => (value && typeof value === 'object' ? (value as Data) : {});
 const received = (state: unknown): boolean => state === 'succeeded' || state === 'captured';
 const pathOrder = (path: string): string | undefined =>
-  /^store\/orders\/(\d+)\/flow\//.exec(path)?.[1];
+  /^store\/orders\/(\d+)\/(?:flow|split)\//.exec(path)?.[1];
+/** Pago que todavía confirma la pasarela. */
+const unconfirmed = (state: unknown): boolean => state === 'pending' || state === 'authorized';
+const pendingRef = (order_id: unknown, payment_id: unknown): Ref => ({ order_id, payment_id, pending: true });
 
 const orderInPath: OrdersOf = ({ path }) => [{ order_id: pathOrder(path) }];
+/** Wompi o billetera desde el detalle: solo esa reserva en línea trae el id del pago. */
+const flowPay: OrdersOf = (charge) => {
+  const { id } = obj(charge.data.payment);
+  return charge.body.payment_type === 'online' && id
+    ? [pendingRef(pathOrder(charge.path), id)]
+    : orderInPath(charge);
+};
+/** Abono a crédito: no factura, y su tramo en línea puede quedar por confirmar. */
+const creditPayment: OrdersOf = ({ data, path }) => {
+  const order_id = pathOrder(path);
+  const online = obj(data.online_payment);
+  return [
+    { order_id, invoice: false },
+    ...(unconfirmed(online.state) ? [pendingRef(order_id, online.payment_id)] : []),
+  ];
+};
 const confirmedOrder: OrdersOf = (charge) =>
   charge.data.payment_confirmation_applied === false ? [] : orderInPath(charge);
 /** Sin `payment` en la petición, o si otro equipo ya había cobrado, no se cobró nada. */
@@ -28,7 +47,14 @@ const storePayment: OrdersOf = ({ data, body }) =>
 const posPayment: OrdersOf = ({ data, body }) => {
   const saved = body.order_id ?? body.table_session_id ?? body.replaces_order_id;
   const charged = body.is_draft !== true && body.requires_payment !== false;
-  return saved != null && charged ? [{ order_id: obj(data.order).id }] : [];
+  if (saved == null || !charged) return [];
+  const order_id = obj(data.order).id;
+  const payment = obj(data.payment);
+  // Solo la pasarela pide un paso siguiente; lo manual no se sigue.
+  const next = obj(payment.nextAction).type;
+  return unconfirmed(payment.status) && next && next !== 'none' && payment.id
+    ? [pendingRef(order_id, payment.id)]
+    : [{ order_id }];
 };
 const tablePayment: OrdersOf = ({ data }) =>
   data.payment_confirmation_applied !== false && data.state === 'succeeded'
@@ -82,9 +108,11 @@ const completedBooking: OrdersOf = ({ data }) => [{ order_id: data.deposit_order
 const receivable: OrdersOf = ({ data }) => {
   const ar = obj(data.ar);
   const from_sale = ar.source_type === 'credit_sale' || ar.source_type === 'order';
-  return from_sale ? [{ order_id: ar.source_id }] : [];
+  return from_sale ? [{ order_id: ar.source_id, invoice: false }] : [];
 };
-const appliedSurplus: OrdersOf = ({ data }) => [{ order_id: obj(data.resolution).order_id }];
+const appliedSurplus: OrdersOf = ({ data }) => [
+  { order_id: obj(data.resolution).order_id, invoice: false },
+];
 /** Contra entrega: se cobra al facturar solo si la orden tenía saldo. */
 const invoicedNote: OrdersOf = ({ data }) =>
   data.collects_balance === true
@@ -93,8 +121,8 @@ const invoicedNote: OrdersOf = ({ data }) =>
 
 /** Rutas que reciben dinero de una venta y qué orden cobraron. */
 export const CHARGE_ROUTES: Record<string, OrdersOf> = {
-  'POST store/orders/:orderId/flow/pay': orderInPath,
-  'POST store/orders/:orderId/flow/credit-payment': orderInPath,
+  'POST store/orders/:orderId/flow/pay': flowPay,
+  'POST store/orders/:orderId/flow/credit-payment': creditPayment,
   'POST store/orders/:orderId/flow/confirm-payment': confirmedOrder,
   'POST store/orders/:orderId/flow/fast-track': fastTrack,
   'POST store/orders/bulk/cash-session-process': cashSessionOrder,
@@ -154,6 +182,8 @@ export function bridgeChargeTickets(
     const order_id = positive(ref.order_id);
     if (!order_id) continue;
     const payment_id = positive(ref.payment_id);
+    // Sin el id del pago no hay a quién seguir.
+    if (ref.pending && !payment_id) continue;
     tickets.set(`${order_id}:${payment_id ?? ''}`, {
       order_id,
       ...(payment_id && { payment_id }),
@@ -161,7 +191,29 @@ export function bridgeChargeTickets(
       ...(ref.route && { route: ref.route }),
       ...(ref.dispatch === false && { dispatch: false }),
       ...(ref.invoice === false && { invoice: false }),
+      ...(ref.pending && { pending: true }),
     });
   }
   return [...tickets.values()];
+}
+
+/** El servidor falló después de cobrar (`details.payment_applied`). */
+export function paymentWasApplied(error_body: unknown): boolean {
+  return obj(obj(error_body).details).payment_applied === true;
+}
+
+export const CHARGED_BUT_FAILED_SUMMARY =
+  'El cobro quedó registrado, pero falló un paso posterior. No lo cobres otra vez: revisa la orden.';
+export const CHARGED_BUT_FAILED_NEXT_STEP =
+  'El dinero ya entró. Dile a la persona que no cobre otra vez ni repita la acción, y que revise la orden para completar lo que faltó.';
+
+/**
+ * La orden de un cobro que quedó aunque la respuesta fue un error: la de la ruta
+ * o la del cuerpo enviado. Si no se conoce (una mesa), sin ticket.
+ */
+export function failedChargeTickets(route: string, path: string, request_body?: unknown): ChargeTicketRef[] {
+  if (!CHARGE_ROUTES[route]) return [];
+  const body = obj(request_body);
+  const order_id = positive(pathOrder(path) ?? body.order_id ?? body.orderId);
+  return order_id ? [{ order_id }] : [];
 }

@@ -53,6 +53,8 @@ export interface ChargeTicketRef {
   dispatch?: false;
   /** `false`: este cobro no emite la factura; el ticket no la espera. */
   invoice?: false;
+  /** Pago en línea por confirmar (`payment_id`): el ticket sale cuando se apruebe. */
+  pending?: true;
 }
 
 export interface PaymentCheckAnswer {

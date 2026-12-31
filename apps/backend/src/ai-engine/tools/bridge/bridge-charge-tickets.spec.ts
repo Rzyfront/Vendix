@@ -1,6 +1,10 @@
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
-import { CHARGE_ROUTES, bridgeChargeTickets } from './bridge-charge-tickets';
+import { RequestContextService } from '../../../common/context/request-context.service';
+import { normalizeToolResult } from '../tool-result.normalizer';
+import { createApiBridgeTools } from './api-bridge.tools';
+import { ApiCatalogService } from './api-catalog.service';
+import { CHARGE_ROUTES, bridgeChargeTickets, failedChargeTickets } from './bridge-charge-tickets';
 
 /** Lo que suena a cobro: la acción de la ruta, no el nombre de su módulo. */
 const LOOKS_LIKE_CHARGE =
@@ -129,6 +133,10 @@ describe('cobros del puente: qué ticket sale de cada respuesta', () => {
     invoice: null,
   });
   const fastPath = 'store/orders/7/flow/fast-track';
+  const CREDIT = 'POST store/orders/:orderId/flow/credit-payment';
+  const creditPath = 'store/orders/7/flow/credit-payment';
+  const FLOW_PAY = 'POST store/orders/:orderId/flow/pay';
+  const flowPath = 'store/orders/7/flow/pay';
 
   it.each<[string, string, unknown, unknown, object[], string?]>([
     ['cierre rápido con pago', FAST, { id: 7 }, { payment: { store_payment_method_id: 1 } }, [{ order_id: 7 }], fastPath],
@@ -165,7 +173,15 @@ describe('cobros del puente: qué ticket sale de cada respuesta', () => {
     ['contra entrega', NOTE, { id: 2, order_id: 7, sales_order_id: null, collects_balance: true }, {}, [{ order_id: 7, await_payment: true, dispatch: false }]],
     ['remisión de pedido de venta', NOTE, { id: 2, order_id: 7, sales_order_id: 5, collects_balance: false }, {}, []],
     ['remisión ya pagada', NOTE, { id: 2, order_id: 7, sales_order_id: null, collects_balance: false }, {}, []],
-    ['saldo a favor', 'POST store/accounts-receivable/surplus/:paymentId/apply', { payment_id: 90, resolution: { kind: 'applied', order_id: 7 }, pending_amount: 0 }, {}, [{ order_id: 7 }]],
+    ['saldo a favor', 'POST store/accounts-receivable/surplus/:paymentId/apply', { payment_id: 90, resolution: { kind: 'applied', order_id: 7 }, pending_amount: 0 }, {}, [{ order_id: 7, invoice: false }]],
+    ['abono a cartera de una venta', 'POST store/accounts-receivable/:id/payment', { ar: { source_type: 'credit_sale', source_id: 7 } }, {}, [{ order_id: 7, invoice: false }]],
+    ['cartera que no es de una venta', 'POST store/accounts-receivable/:id/payment', { ar: { source_type: 'manual', source_id: 7 } }, {}, []],
+    ['abono a crédito', CREDIT, { order: { id: 7 } }, {}, [{ order_id: 7, invoice: false }], creditPath],
+    ['abono a crédito en línea por confirmar', CREDIT, { online_payment: { payment_id: 90, state: 'pending' } }, {}, [{ order_id: 7, invoice: false }, { order_id: 7, payment_id: 90, pending: true }], creditPath],
+    ['POS en línea por confirmar', POS, { ...posSale, payment: { id: 90, status: 'pending', nextAction: { type: 'await' } } }, { order_id: 7 }, [{ order_id: 7, payment_id: 90, pending: true }]],
+    ['POS pendiente sin pasarela', POS, { ...posSale, payment: { id: 90, status: 'pending' } }, { order_id: 7 }, [{ order_id: 7 }]],
+    ['cobro en línea desde el detalle', FLOW_PAY, { payment: { id: 90, transaction_id: 't' } }, { payment_type: 'online' }, [{ order_id: 7, payment_id: 90, pending: true }], flowPath],
+    ['cobro directo desde el detalle', FLOW_PAY, { payment: { id: 90 } }, { payment_type: 'direct' }, [{ order_id: 7 }], flowPath],
     ['aviso enlazado', 'POST store/payment-center/notices/:id/link', { status: 'validated', order_id: 7, payment_id: 90 }, {}, [{ order_id: 7, payment_id: 90 }]],
     ['pago ya cobrado, solo verificado', 'POST store/payment-center/payments/:ref/validate', { status: 'validated' }, {}, []],
     ['anticipo liquidado', 'POST store/service-sessions/:id/settle', { order_id: 7, applied: 5000 }, {}, [{ order_id: 7 }]],
@@ -201,5 +217,52 @@ describe('cobros del puente: qué ticket sale de cada respuesta', () => {
     const path = 'store/orders/7/flow/confirm-payment';
     expect(tickets(route, { id: 7, payment_confirmation_applied: false }, {}, path)).toEqual([]);
     expect(tickets(route, { id: 7, payment_confirmation_applied: true }, {}, path)).toEqual([{ order_id: 7 }]);
+  });
+});
+
+describe('cobros del puente: el servidor falló después de cobrar', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const write = async (error_body: unknown) => {
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+      access_token: 'synthetic-test-only',
+      store_id: 7,
+    } as never);
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify(error_body), { status: 409 }));
+    const catalog = new ApiCatalogService({} as never, {} as never, {} as never);
+    Object.assign(catalog, {
+      entries: [
+        { path: 'store/orders/:orderId/flow/pay', method: 'POST', bodySchema: [], area: 'store', domain: 'orders', requiredPermissions: [] },
+      ],
+    });
+    const tool = createApiBridgeTools({ catalog, attachments: {} } as never).find(
+      (entry) => entry.name === 'write_endpoint',
+    )!;
+    const args = { path: 'store/orders/7/flow/pay', method: 'POST', body: { store_payment_method_id: 4 } };
+    return tool.handler!(args, {} as never);
+  };
+
+  it('avisa que el cobro quedó, sin ofrecer reintento, y manda el ticket', async () => {
+    const raw = await write({ success: false, details: { payment_applied: true } });
+    expect(JSON.parse(raw)).toMatchObject({
+      applied: true,
+      tickets_cobro: [{ order_id: 7 }],
+      summary: expect.stringContaining('No lo cobres otra vez'),
+    });
+    expect(raw).not.toContain('NO se aplicó');
+    expect(normalizeToolResult(raw, { write: true }).effect_status).toBe('applied');
+  });
+
+  it('sin la marca sigue siendo un fallo', async () => {
+    const out = JSON.parse(await write({ success: false }));
+    expect(out).toMatchObject({ applied: false });
+    expect(out.tickets_cobro).toBeUndefined();
+  });
+
+  it('una mesa sin orden conocida no saca ticket', () => {
+    const route = 'POST store/table-sessions/:id/payments/:paymentId/confirm';
+    expect(failedChargeTickets(route, 'store/table-sessions/4/payments/9/confirm')).toEqual([]);
   });
 });

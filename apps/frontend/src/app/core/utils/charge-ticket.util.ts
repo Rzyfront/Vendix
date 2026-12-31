@@ -14,6 +14,8 @@ export interface ChargeTicketRef {
   dispatch?: boolean;
   /** `false`: este cobro no emite la factura; el ticket no la espera. */
   invoice?: boolean;
+  /** Pago en línea por confirmar (`payment_id`): el ticket sale cuando se apruebe. */
+  pending?: boolean;
 }
 
 /**
@@ -56,15 +58,19 @@ export async function printChargeTicket(injector: Injector, output: unknown): Pr
     );
     const printer = injector.get(SaleTicketAutoPrintService);
     await Promise.all(
-      tickets.map((ticket) =>
-        printer.afterCharge(ticket.order_id, {
+      tickets.map(async (ticket) => {
+        if (ticket.pending) {
+          if (ticket.payment_id) printer.trackPending(ticket.order_id, ticket.payment_id);
+          return;
+        }
+        await printer.afterCharge(ticket.order_id, {
           paymentId: ticket.payment_id,
           ...(ticket.await_payment && { awaitPayment: true }),
           ...(ticket.route && { route: ticket.route }),
           ...(ticket.dispatch === false && { dispatch: false }),
           ...(ticket.invoice === false && { invoice: false }),
-        }),
-      ),
+        });
+      }),
     );
   } catch (error) {
     console.warn('[Ticket al cobrar] No se pudo cargar la impresión:', error);

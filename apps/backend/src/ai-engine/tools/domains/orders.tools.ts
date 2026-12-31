@@ -64,6 +64,12 @@ import {
   toolFailure,
   toolNextStep,
 } from '../tool-error-guide';
+import {
+  CHARGED_BUT_FAILED_NEXT_STEP,
+  CHARGED_BUT_FAILED_SUMMARY,
+  paymentWasApplied,
+} from '../bridge/bridge-charge-tickets';
+import { hasPaymentAppliedMark } from '../../../common/errors/mark-payment-applied.util';
 import { TOOL_ERROR_MESSAGES_ES } from '../tool-error-messages.es';
 import { findCashSessionBlock } from './tool-write-helpers';
 import { ReadBack, cautionSummary, readBack, warningsLine } from './read-back';
@@ -2060,7 +2066,12 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               next_step: partialBlock.next_step,
             });
           }
-          await orderFlowService.payOrder(orderId, validated.dto);
+          const paid: unknown = await orderFlowService.payOrder(orderId, validated.dto);
+          // Solo el cobro en línea por pasarela (Wompi, billetera) devuelve el id del pago.
+          const onlineId =
+            validated.dto.payment_type === 'online'
+              ? (paid as { payment?: { id?: number } } | undefined)?.payment?.id
+              : undefined;
           const seen = new Set((fresh.payments ?? []).map((p: any) => p.id));
           let paymentId: number | undefined;
           const check = await readOrderBack(orderId, (order) => {
@@ -2083,7 +2094,9 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
           return JSON.stringify({
             cobro: { order_id: orderId },
             // Para que el panel saque el ticket de este cobro.
-            ticket_cobro: { order_id: orderId, payment_id: paymentId },
+            ticket_cobro: onlineId
+              ? { order_id: orderId, payment_id: onlineId, pending: true }
+              : { order_id: orderId, payment_id: paymentId },
             ...check,
             ...(check.verificado && {
               next_step: check.quedo.cobro_por_confirmar
@@ -2099,6 +2112,17 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             ),
           });
         } catch (error: any) {
+          // El cobro quedó aunque falló un paso posterior: no se reporta como fallo.
+          if (hasPaymentAppliedMark(error) || paymentWasApplied(error?.getResponse?.())) {
+            return JSON.stringify({
+              applied: true,
+              payment_applied: true,
+              cobro: { order_id: orderId },
+              ticket_cobro: { order_id: orderId },
+              summary: CHARGED_BUT_FAILED_SUMMARY,
+              next_step: CHARGED_BUT_FAILED_NEXT_STEP,
+            });
+          }
           const info = describeToolError(error);
           const refusal = await refusalCode(error, orderId, before);
           if (isStockShortage(info.code)) {
