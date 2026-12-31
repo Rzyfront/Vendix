@@ -33,6 +33,7 @@ describe('StoreCouponService (QUI-1531)', () => {
       keepPaidPeriod: true,
       keepRenewalChoice: true,
       rejectOpenInvoice: true,
+      rejectCouponInTheWay: true,
     });
   });
 

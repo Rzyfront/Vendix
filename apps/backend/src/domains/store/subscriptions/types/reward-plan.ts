@@ -42,6 +42,10 @@ export function rewardPlanInForce<T extends RankedPlan>(
   return monthlyPlanPrice(plan) > monthlyPlanPrice(paid) ? plan : null;
 }
 
+/** The only way the super admin has to settle an open subscription invoice. */
+export const OPEN_INVOICE_HELP =
+  'La tienda tiene una factura de suscripción por pagar. Usa «Vender, renovar o cambiar plan» en su ficha: anula esa factura y registra el pago del plan.';
+
 /** A billing period. */
 export interface Period {
   start: Date | null;
@@ -55,7 +59,7 @@ export interface GivenTime {
   created_at: Date;
   /** Days of its own plan, given as a reward. */
   days?: number | null;
-  /** The period a coupon made longer. */
+  /** The period a coupon replaced. */
   previous?: Period;
 }
 
@@ -63,7 +67,8 @@ export interface GivenTime {
  * QUI-1531 — what the store really paid. Given time is not money: it never
  * counts as balance in favour. Each reward or coupon ends exactly where it left
  * the period, so going back from the current end finds the ones still in it; a
- * period charged or rebuilt later ends elsewhere and keeps none.
+ * period charged or rebuilt later ends elsewhere and keeps none. A coupon can
+ * also have cut what was paid: never more than the days the store has left.
  */
 export function paidPeriod(
   sub: { current_period_start?: Date | null; current_period_end: Date | null },
@@ -74,48 +79,66 @@ export function paidPeriod(
     start: sub.current_period_start ?? null,
     end: sub.current_period_end,
   };
-  const newestFirst = [...given].sort(
-    (a, b) => (b.valid_until?.getTime() ?? 0) - (a.valid_until?.getTime() ?? 0),
-  );
-  for (const { days, valid_until, created_at, previous } of newestFirst) {
-    if (valid_until?.getTime() !== period.end.getTime()) continue;
-    if (previous) {
-      period = previous;
-      continue;
-    }
-    if (!days) continue;
-    if (created_at.getTime() < (period.start?.getTime() ?? 0)) break;
-    period = {
+  const left = given
+    .filter(({ days, previous }) => previous || days)
+    .sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
+  for (;;) {
+    const last = left.findIndex(
+      ({ valid_until, created_at, previous }) =>
+        valid_until?.getTime() === period.end.getTime() &&
+        (previous || created_at.getTime() >= (period.start?.getTime() ?? 0)),
+    );
+    if (last < 0) break;
+    const [{ days, previous }] = left.splice(last, 1);
+    period = previous ?? {
       start: period.start,
-      end: new Date(period.end.getTime() - days * 86_400_000),
+      end: new Date(period.end.getTime() - days! * 86_400_000),
     };
   }
-  return period;
+  return period.end > sub.current_period_end
+    ? { start: period.start, end: sub.current_period_end }
+    : period;
 }
 
-/** Payload of `promotional_applied` when the coupon made a period longer. */
-export const couponExtensionPayload = (previous: Period, until: Date) => ({
+/**
+ * Payload of `promotional_applied` when the coupon moved the end of a period.
+ * `openInvoiceIds`: what the store owed then. Paying it later keeps these dates,
+ * so only then the days of the coupon count as paid.
+ */
+export const couponExtensionPayload = (
+  previous: Period,
+  until: Date,
+  openInvoiceIds: number[] = [],
+) => ({
   extended_period: {
     from_start: previous.start?.toISOString() ?? null,
     from_end: previous.end.toISOString(),
     to_end: until.toISOString(),
+    ...(openInvoiceIds.length ? { open_invoice_ids: openInvoiceIds } : {}),
   },
 });
 
-function couponExtension(event: {
+interface CouponEvent {
   payload: Prisma.JsonValue;
   created_at: Date;
-}): GivenTime[] {
-  const extended = (
+}
+
+const extendedPeriod = (event: CouponEvent) =>
+  (
     event.payload as {
       extended_period?: {
         from_start: string | null;
         from_end: string;
         to_end: string;
+        open_invoice_ids?: number[];
       };
     } | null
   )?.extended_period;
+
+function couponExtension(event: CouponEvent, paidInvoices: Set<number>): GivenTime[] {
+  const extended = extendedPeriod(event);
   if (!extended) return [];
+  if (extended.open_invoice_ids?.some((id) => paidInvoices.has(id))) return [];
   return [
     {
       valid_until: new Date(extended.to_end),
@@ -132,7 +155,7 @@ function couponExtension(event: {
 export async function readPaidPeriod(
   db: Pick<
     Prisma.TransactionClient,
-    'store_subscription_rewards' | 'subscription_events'
+    'store_subscription_rewards' | 'subscription_events' | 'subscription_invoices'
   >,
   sub: {
     id: number;
@@ -150,5 +173,22 @@ export async function readPaidPeriod(
       select: { payload: true, created_at: true },
     }),
   ]);
-  return paidPeriod(sub, [...rewards, ...coupons.flatMap(couponExtension)]);
+  const owed = coupons.flatMap(
+    (event) => extendedPeriod(event)?.open_invoice_ids ?? [],
+  );
+  const paid = owed.length
+    ? await db.subscription_invoices.findMany({
+        where: {
+          id: { in: owed },
+          store_subscription_id: sub.id,
+          state: 'paid',
+        },
+        select: { id: true },
+      })
+    : [];
+  const paidInvoices = new Set(paid.map(({ id }) => id));
+  return paidPeriod(sub, [
+    ...rewards,
+    ...coupons.flatMap((event) => couponExtension(event, paidInvoices)),
+  ]);
 }

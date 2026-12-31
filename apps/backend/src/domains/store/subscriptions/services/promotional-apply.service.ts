@@ -22,7 +22,7 @@ import {
   FeatureConfig,
   ResolvedFeatures,
 } from '../types/access.types';
-import { couponExtensionPayload } from '../types/reward-plan';
+import { couponExtensionPayload, OPEN_INVOICE_HELP } from '../types/reward-plan';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { PromotionalRulesEvaluator } from '../evaluators/promotional-rules.evaluator';
 
@@ -79,7 +79,28 @@ export interface CouponApplyOptions {
   keepRenewalChoice?: boolean;
   /** Reject it if the store owes an invoice: paying it later would add no time. */
   rejectOpenInvoice?: boolean;
+  /** Reject it if the coupon the store already has would stay instead. */
+  rejectCouponInTheWay?: boolean;
 }
+
+/** The coupon a store keeps when a new one does not replace it. */
+export interface CouponInTheWay {
+  name: string;
+  until: Date | null;
+}
+
+const longDate = new Intl.DateTimeFormat('es-CO', {
+  dateStyle: 'long',
+  timeZone: 'America/Bogota',
+});
+
+export const couponInTheWayError = ({ name, until }: CouponInTheWay) =>
+  new VendixHttpException(
+    ErrorCodes.PROMO_001,
+    `Esta tienda ya tiene el cupón «${name}»${
+      until ? `, vigente hasta el ${longDate.format(until)}` : ''
+    }. Mientras siga vigente, este cupón no lo reemplaza.`,
+  );
 
 /** What `applyCoupon` adds to `apply`. */
 export interface CouponRecord {
@@ -284,13 +305,28 @@ export class PromotionalApplyService {
   async couponInTheWay(
     storeId: number,
     priority: number,
-  ): Promise<{ name: string; until: Date | null } | null> {
+  ): Promise<CouponInTheWay | null> {
     const sub = await this.prisma.store_subscriptions.findUnique({
       where: { store_id: storeId },
       include: { promotional_plan: true },
     });
-    const current = sub ? this.promoInForce(sub) : null;
-    if (!sub || !current || current.promo_priority < priority) return null;
+    return sub ? this.staysOver(sub, priority) : null;
+  }
+
+  /** The coupon in force that a new one with this priority does not replace. */
+  private staysOver(
+    sub: {
+      promotional_plan: {
+        name: string;
+        promo_priority: number;
+        promo_rules: Prisma.JsonValue;
+      } | null;
+      promotional_applied_at: Date | null;
+    },
+    priority: number,
+  ): CouponInTheWay | null {
+    const current = this.promoInForce(sub);
+    if (!current || current.promo_priority < priority) return null;
     return {
       name: current.name,
       until: computePromoOverlayState(
@@ -383,43 +419,45 @@ export class PromotionalApplyService {
   }
 
   /**
-   * QUI-1531 — writes down what an active store had before the coupon moved the
-   * end of its period: the days of the coupon are not money when it upgrades.
+   * QUI-1531 — writes down what the store had, whatever its state, before the
+   * coupon moved the end of its period: the days of a coupon are never money
+   * when it upgrades. If that end was already over, nothing is left paid.
    */
   private async paidPeriodExtended(
     tx: Prisma.TransactionClient,
     before: {
       id: number;
-      state: store_subscription_state_enum;
       current_period_start: Date | null;
       current_period_end: Date | null;
     },
   ): Promise<object> {
     const end = before.current_period_end;
-    if (before.state !== 'active' || !end) return {};
+    if (!end) return {};
     const after = await tx.store_subscriptions.findUnique({
       where: { id: before.id },
       select: { current_period_end: true },
     });
     const until = after?.current_period_end;
-    if (!until || until.getTime() <= end.getTime()) return {};
-    // Paying an open invoice may keep these dates: then those days are paid.
-    return (await this.hasOpenInvoice(tx, before.id))
-      ? {}
-      : couponExtensionPayload({ start: before.current_period_start, end }, until);
+    if (!until || until.getTime() === end.getTime()) return {};
+    return couponExtensionPayload(
+      { start: before.current_period_start, end },
+      until,
+      await this.openInvoiceIds(tx, before.id),
+    );
   }
 
-  private async hasOpenInvoice(
+  private async openInvoiceIds(
     db: Pick<Prisma.TransactionClient, 'subscription_invoices'>,
     subscriptionId: number,
-  ): Promise<boolean> {
-    const open = await db.subscription_invoices.count({
+  ): Promise<number[]> {
+    const open = await db.subscription_invoices.findMany({
       where: {
         store_subscription_id: subscriptionId,
         state: { in: ['issued', 'overdue'] },
       },
+      select: { id: true },
     });
-    return open > 0;
+    return open.map(({ id }) => id);
   }
 
   /**
@@ -430,10 +468,10 @@ export class PromotionalApplyService {
     db: Pick<Prisma.TransactionClient, 'subscription_invoices'>,
     subscriptionId: number,
   ): Promise<void> {
-    if (await this.hasOpenInvoice(db, subscriptionId)) {
+    if ((await this.openInvoiceIds(db, subscriptionId)).length) {
       throw new VendixHttpException(
         ErrorCodes.PROMO_001,
-        'La tienda tiene una factura de suscripción por pagar. Regístrala o anúlala antes de agregar el cupón.',
+        `${OPEN_INVOICE_HELP} Después agrega el cupón.`,
       );
     }
   }
@@ -479,6 +517,12 @@ export class PromotionalApplyService {
         }
         // The same coupon got here first (double redemption).
         if (options.record && sub.promotional_plan_id === promoPlanId) return null;
+
+        // Checked again under the lock: someone may have added one meanwhile.
+        if (options.rejectCouponInTheWay) {
+          const inTheWay = this.staysOver(sub, promoPlan.promo_priority);
+          if (inTheWay) throw couponInTheWayError(inTheWay);
+        }
 
         // QUI-1531: a coupon whose days are over never beats the new one.
         const currentPromo = this.promoInForce(sub);

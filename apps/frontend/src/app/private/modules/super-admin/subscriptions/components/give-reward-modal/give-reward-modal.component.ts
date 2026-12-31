@@ -102,6 +102,9 @@ const REASON_MAX = 300;
               [value]="planId()"
               (valueChange)="planId.set($event === null ? null : +$event)"
             />
+            @if (replacedPlan(); as message) {
+              <app-alert-banner variant="warning" icon="alert-triangle">{{ message }}</app-alert-banner>
+            }
           }
           @if (kind() === 'plan_days' || kind() === 'plan_upgrade') {
             <app-selector
@@ -213,6 +216,17 @@ export class GiveRewardModalComponent implements OnInit {
     return opts.reward_plan
       ? `Hoy paga el plan ${opts.plan_name} y usa ${opts.reward_plan.name} como recompensa.`
       : `Hoy tiene el plan ${opts.plan_name}.`;
+  });
+  /** The better plan it uses today ends at once if another one is given. */
+  protected readonly replacedPlan = computed(() => {
+    const current = this.options()?.reward_plan;
+    const planId = this.planId();
+    if (!current || !planId || planId === current.id) return null;
+    const until = new Date(current.until).toLocaleDateString('es-CO', {
+      dateStyle: 'long',
+      timeZone: 'America/Bogota',
+    });
+    return `Reemplaza hoy mismo al plan de regalo ${current.name}, que iba hasta el ${until}. Los días que le quedaban se pierden.`;
   });
   protected readonly reasonTooLong = computed(
     () => this.reasonText().trim().length > REASON_MAX,

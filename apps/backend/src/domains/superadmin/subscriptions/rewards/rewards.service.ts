@@ -8,6 +8,7 @@ import { AiTopupOffersService } from '../../../store/subscriptions/services/ai-t
 import { SubscriptionResolverService } from '../../../store/subscriptions/services/subscription-resolver.service';
 import {
   monthlyPlanPrice,
+  OPEN_INVOICE_HELP,
   rewardPlanInForce,
 } from '../../../store/subscriptions/types/reward-plan';
 import { RewardNoticesService } from './reward-notices.service';
@@ -418,7 +419,7 @@ export class RewardsService {
       },
     });
     return open > 0
-      ? 'La tienda tiene una factura de suscripción por pagar. Regístrala o anúlala antes de dar días.'
+      ? `${OPEN_INVOICE_HELP} Después da los días.`
       : null;
   }
 

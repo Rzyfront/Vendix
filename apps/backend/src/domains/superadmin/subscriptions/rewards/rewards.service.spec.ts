@@ -206,7 +206,9 @@ describe('RewardsService (QUI-1531)', () => {
     });
     expect(t.prisma.store_subscriptions.update).not.toHaveBeenCalled();
     expect(t.rewards).toHaveLength(0);
-    expect((await t.service.options(5)).days_blocked_reason).toContain('factura');
+    expect((await t.service.options(5)).days_blocked_reason).toContain(
+      '«Vender, renovar o cambiar plan»',
+    );
 
     const forever = setup({ paid_plan: { ...PRO, billing_cycle: 'lifetime' } });
     expect(await forever.service.options(5)).toMatchObject({

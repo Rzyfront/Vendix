@@ -120,6 +120,29 @@ describe('GiveRewardModalComponent (QUI-1531)', () => {
     );
   });
 
+  it('warns that another gift plan ends the current one and its days are lost', () => {
+    api.options.and.returnValue(
+      of({
+        ...options,
+        plans: [
+          { id: 7, name: 'Pro' },
+          { id: 8, name: 'Turbo' },
+        ],
+        reward_plan: { id: 7, name: 'Pro', until: '2027-01-15T04:00:00Z' },
+      }),
+    );
+    create();
+    modal().chooseKind('plan_upgrade');
+    modal().planId.set(7);
+    fixture.detectChanges();
+    expect(text()).not.toContain('se pierden');
+
+    modal().planId.set(8);
+    fixture.detectChanges();
+    expect(text()).toContain('plan de regalo Pro, que iba hasta el 14 de enero de 2027');
+    expect(text()).toContain('Los días que le quedaban se pierden.');
+  });
+
   it('keeps the same key when a failed attempt is retried', () => {
     api.grant.and.returnValue(throwError(() => new Error('x')));
     create();

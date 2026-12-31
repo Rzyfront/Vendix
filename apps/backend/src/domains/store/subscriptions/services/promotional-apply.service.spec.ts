@@ -1,4 +1,6 @@
 import { PromotionalApplyService } from './promotional-apply.service';
+import { Prisma } from '@prisma/client';
+import { SubscriptionProrationService } from './subscription-proration.service';
 import { SubscriptionStateService } from './subscription-state.service';
 
 /**
@@ -53,7 +55,7 @@ describe('PromotionalApplyService', () => {
       },
     };
     prismaMock.$queryRaw = jest.fn(async () => [{ id: 1 }]);
-    prismaMock.subscription_invoices = { count: jest.fn(async () => 0) };
+    prismaMock.subscription_invoices = { findMany: jest.fn(async () => []) };
     prismaMock.$transaction = jest.fn(async (cb: any) => cb(prismaMock));
     resolverMock = { invalidate: jest.fn().mockResolvedValue(undefined) };
     eventEmitterMock = { emit: jest.fn() };
@@ -583,12 +585,14 @@ describe('PromotionalApplyService', () => {
       prismaMock.store_subscriptions.findUnique.mockResolvedValue(
         subFixture({ state, current_period_end: end }),
       );
-      prismaMock.subscription_invoices.count.mockResolvedValue(1);
+      prismaMock.subscription_invoices.findMany.mockResolvedValue([{ id: 70 }]);
       return h;
     };
     const rejected = {
       errorCode: 'PROMO_001',
-      message: expect.stringContaining('factura de suscripción por pagar'),
+      message: expect.stringMatching(
+        /factura de suscripción por pagar.*«Vender, renovar o cambiar plan»/,
+      ),
     };
 
     it.each([
@@ -603,8 +607,9 @@ describe('PromotionalApplyService', () => {
       expect(h.row).toEqual(before);
       expect(h.events).toEqual([]);
       expect(eventEmitterMock.emit).not.toHaveBeenCalled();
-      expect(prismaMock.subscription_invoices.count).toHaveBeenLastCalledWith({
+      expect(prismaMock.subscription_invoices.findMany).toHaveBeenLastCalledWith({
         where: { store_subscription_id: 1, state: { in: ['issued', 'overdue'] } },
+        select: { id: true },
       });
     });
 
@@ -644,6 +649,33 @@ describe('PromotionalApplyService', () => {
       await service.apply(10, 99, { keepPaidPeriod: true });
       expect(h.row.promotional_plan_id).toBe(99);
       expect(h.row.current_period_end).toEqual(extended);
+    });
+
+    it('another coupon added meanwhile is not replaced nor renewed by a weaker one', async () => {
+      const h = withStoreInState('active');
+      const appliedAt = new Date(Date.now() - 5 * 86_400_000);
+      prismaMock.subscription_plans.findFirst = jest.fn(async () => promoPlan());
+      h.tx.store_subscriptions.findUnique = jest.fn(async () =>
+        subFixture({
+          promotional_plan: promoPlan({
+            id: 50,
+            name: 'Amigos',
+            promo_rules: { duration_days: 30 },
+          }),
+          promotional_plan_id: 50,
+          promotional_applied_at: appliedAt,
+        }),
+      );
+      const before = { ...h.row };
+      await expect(
+        service.applyCoupon(10, 'HOLA', 3, { rejectCouponInTheWay: true }),
+      ).rejects.toMatchObject({
+        errorCode: 'PROMO_001',
+        message: expect.stringContaining('ya tiene el cupón «Amigos»'),
+      });
+      expect(h.row).toEqual(before);
+      expect(h.events).toEqual([]);
+      expect(eventEmitterMock.emit).not.toHaveBeenCalled();
     });
 
     it('the same coupon redeemed twice is recorded once', async () => {
@@ -712,10 +744,12 @@ describe('PromotionalApplyService', () => {
     const paid = new Date('2026-12-31T15:00:00Z');
     const later = new Date('2027-02-28T15:00:00Z');
 
-    const redeem = async (before: object, end: Date, openInvoices = 0) => {
+    const redeem = async (before: object, end: Date, owed: number[] = []) => {
       const event = jest.fn(async (..._args: any[]) => ({}));
       prismaMock.subscription_events = { create: event };
-      prismaMock.subscription_invoices = { count: jest.fn(async () => openInvoices) };
+      prismaMock.subscription_invoices = {
+        findMany: jest.fn(async () => owed.map((id) => ({ id }))),
+      };
       prismaMock.subscription_plans.findFirst = jest.fn(async () => promoPlan());
       prismaMock.subscription_plans.findUnique.mockResolvedValue(promoPlan());
       const row = subFixture({
@@ -731,11 +765,34 @@ describe('PromotionalApplyService', () => {
       return event.mock.calls[0][0].data.payload;
     };
 
-    it('is written down when the coupon makes the period longer', async () => {
-      expect((await redeem({}, later)).extended_period).toEqual({
+    it.each([
+      'active',
+      'cancelled',
+      'expired',
+      'suspended',
+      'blocked',
+      'grace_soft',
+      'grace_hard',
+    ])('is written down whatever the state of the store (%s)', async (state) => {
+      expect((await redeem({ state }, later)).extended_period).toEqual({
         from_start: start.toISOString(),
         from_end: paid.toISOString(),
         to_end: later.toISOString(),
+      });
+    });
+
+    it('is written down with the invoice the store owed', async () => {
+      expect((await redeem({ state: 'grace_soft' }, later, [70])).extended_period).toMatchObject({
+        from_end: paid.toISOString(),
+        open_invoice_ids: [70],
+      });
+    });
+
+    it('is written down when the coupon cuts the period', async () => {
+      const sooner = new Date('2026-12-20T15:00:00Z');
+      expect((await redeem({}, sooner)).extended_period).toMatchObject({
+        from_end: paid.toISOString(),
+        to_end: sooner.toISOString(),
       });
     });
 
@@ -765,11 +822,111 @@ describe('PromotionalApplyService', () => {
     });
 
     it.each([
-      ['the period did not move', {}, paid, 0],
-      ['the store was not active', { state: 'cancelled' }, later, 0],
-      ['an invoice is waiting to be paid', {}, later, 1],
-    ])('is not written down if %s', async (_label, before, end, open) => {
-      expect(await redeem(before, end, open)).not.toHaveProperty('extended_period');
+      ['the period did not move', {}, paid],
+      ['the store never had a period', { current_period_end: null }, later],
+    ])('is not written down if %s', async (_label, before, end) => {
+      expect(await redeem(before, end)).not.toHaveProperty('extended_period');
+    });
+
+    describe('coupon of 60 days and then an upgrade from $100.000 to $200.000', () => {
+      const DAY = 86_400_000;
+      const NOW = new Date('2026-12-30T15:00:00Z');
+      const bySuperAdmin = {
+        keepPaidPeriod: true,
+        keepRenewalChoice: true,
+        rejectOpenInvoice: true,
+        rejectCouponInTheWay: true,
+      };
+      const charge = async (
+        state: string,
+        daysLeft: number,
+        { owed = [] as number[], paidLater = [] as number[], options = {} } = {},
+      ) => {
+        const h = withStoreInState(state);
+        const plan = (id: number) => ({
+          id,
+          code: `plan-${id}`,
+          name: `Plan ${id}`,
+          base_price: new Prisma.Decimal(id === 5 ? 100_000 : 200_000),
+          max_partner_margin_pct: null,
+          billing_cycle: 'monthly',
+        });
+        const end = new Date(NOW.getTime() + daysLeft * DAY);
+        Object.assign(h.row, {
+          ...subFixture({ state }),
+          plan: { ...plan(5), ai_feature_flags: baseFlags },
+          plan_id: 5,
+          paid_plan_id: 5,
+          current_period_start: new Date(end.getTime() - 30 * DAY),
+          current_period_end: end,
+        });
+        const coupon = promoPlan({ promo_rules: { duration_days: 60 } });
+        prismaMock.subscription_plans.findFirst = jest.fn(async () => coupon);
+        prismaMock.subscription_plans.findUnique.mockImplementation(async ({ where }: any) =>
+          where.id === 99 ? coupon : plan(where.id),
+        );
+        prismaMock.store_subscriptions.findUnique.mockImplementation(async () => ({ ...h.row }));
+        prismaMock.subscription_invoices.findMany.mockImplementation(async ({ where }: any) =>
+          (where.state === 'paid' ? paidLater : owed).map((id) => ({ id })),
+        );
+
+        await service.applyCoupon(10, 'HOLA', 3, options);
+        expect(h.row.state).toBe('active');
+        expect(h.row.current_period_end.getTime()).toBeGreaterThan(NOW.getTime() + 30 * DAY);
+
+        const proration = new SubscriptionProrationService(
+          {
+            ...prismaMock,
+            store_subscription_rewards: { findMany: async () => [] },
+            subscription_events: {
+              findMany: async () =>
+                h.events
+                  .filter((e) => e.type === 'promotional_applied')
+                  .map((e) => ({ payload: e.payload, created_at: NOW })),
+            },
+          } as any,
+          {
+            computePricing: (input: any) => ({
+              base_price: input.plan.base_price,
+              margin_pct: new Prisma.Decimal(0),
+              margin_amount: new Prisma.Decimal(0),
+              fixed_surcharge: new Prisma.Decimal(0),
+              effective_price: input.plan.base_price,
+              partner_org_id: null,
+            }),
+          } as any,
+          {} as any,
+          {} as any,
+          {} as any,
+        );
+        const preview = await proration.preview(1, 6);
+        expect(preview.kind).toBe('upgrade');
+        return preview.proration_amount;
+      };
+
+      beforeEach(() => {
+        jest.useFakeTimers({ now: NOW });
+      });
+      afterEach(() => {
+        jest.useRealTimers();
+      });
+
+      it.each(['cancelled', 'expired', 'suspended', 'blocked', 'grace_soft', 'grace_hard'])(
+        'nothing paid is left: it pays the full price (%s, ended 5 days ago)',
+        async (state) => {
+          expect(await charge(state, -5, { options: bySuperAdmin })).toBe('200000.00');
+          expect(await charge(state, -5)).toBe('200000.00');
+        },
+      );
+
+      it('cancelled with 6 paid days left: only those count', async () => {
+        expect(await charge('cancelled', 6, { options: bySuperAdmin })).toBe('180000.00');
+      });
+
+      it('owing an invoice: the coupon counts as paid only if it was paid later', async () => {
+        expect(await charge('grace_soft', -5, { owed: [70] })).toBe('200000.00');
+        expect(await charge('grace_soft', -5, { owed: [70], paidLater: [70] })).toBe('100000.00');
+      });
     });
   });
 });

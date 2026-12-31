@@ -1,6 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
-import { PromotionalApplyService } from '../../../store/subscriptions/services/promotional-apply.service';
+import {
+  couponInTheWayError,
+  PromotionalApplyService,
+} from '../../../store/subscriptions/services/promotional-apply.service';
 
 const REASONS: Record<string, string> = {
   not_found: 'No existe un cupón con ese código.',
@@ -9,11 +12,6 @@ const REASONS: Record<string, string> = {
   not_eligible: 'Esta tienda no cumple las condiciones del cupón.',
   invalid_state: 'Ese cupón no está activo.',
 };
-
-const longDate = new Intl.DateTimeFormat('es-CO', {
-  dateStyle: 'long',
-  timeZone: 'America/Bogota',
-});
 
 /** QUI-1531 — a coupon added to a store by the super admin. */
 @Injectable()
@@ -33,14 +31,7 @@ export class StoreCouponService {
       storeId,
       result.plan!.promo_priority,
     );
-    if (current) {
-      throw new VendixHttpException(
-        ErrorCodes.PROMO_001,
-        `Esta tienda ya tiene el cupón «${current.name}»${
-          current.until ? `, vigente hasta el ${longDate.format(current.until)}` : ''
-        }. Mientras siga vigente, este cupón no lo reemplaza.`,
-      );
-    }
+    if (current) throw couponInTheWayError(current);
     return {
       name: result.plan!.name,
       description: result.plan!.description ?? null,
@@ -56,6 +47,7 @@ export class StoreCouponService {
       keepPaidPeriod: true,
       keepRenewalChoice: true,
       rejectOpenInvoice: true,
+      rejectCouponInTheWay: true,
     });
     return coupon;
   }

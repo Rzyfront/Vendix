@@ -75,6 +75,19 @@ describe('días regalados (QUI-1531)', () => {
     expect(paidPeriodEnd(period(plus(30)), [gift(30, plus(30), before)])).toEqual(plus(30));
   });
 
+  it('un cupón que recorta otro no convierte en pagados los días del primero', () => {
+    const coupon = (from: Date, valid_until: Date, created_at: Date) => ({
+      valid_until,
+      created_at,
+      previous: { start, end: from },
+    });
+    const first = coupon(paid, plus(60), start);
+    const second = coupon(plus(60), plus(30), now);
+    expect(paidPeriodEnd(period(plus(30)), [first, second])).toEqual(paid);
+    // One that cut paid days: never more than the days left.
+    expect(paidPeriodEnd(period(plus(-5)), [coupon(paid, plus(-5), now)])).toEqual(plus(-5));
+  });
+
   it('sin fin de periodo no hay nada que restar', () => {
     expect(paidPeriodEnd(period(null), [])).toBeNull();
   });
