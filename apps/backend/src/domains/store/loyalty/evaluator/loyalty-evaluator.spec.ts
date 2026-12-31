@@ -120,7 +120,7 @@ describe('LoyaltyEvaluatorService', () => {
     expect(await service.watchLate()).toBe(0);
     expect(await service.expireDue()).toBe(0);
     expect(await service.checkBalances()).toBe(0);
-    for (const mock of [prisma.$queryRaw, queue.add, ledger.expire, alert.report, alert.caughtUp]) {
+    for (const mock of [prisma.$queryRaw, queue.add, ledger.expire, alert.report, alert.late]) {
       expect(mock).not.toHaveBeenCalled();
     }
   });
@@ -154,6 +154,26 @@ describe('LoyaltyEvaluatorService', () => {
     await service.watchLate();
     await service.watchLate();
     expect(alert.caughtUp).toHaveBeenCalledTimes(1);
+  });
+
+  it('al apagarla cierra el aviso abierto, y al volver a encender espera otra vez la segunda vuelta', async () => {
+    const { service, prisma, settings, alert } = build();
+    settings.openStores.mockResolvedValue([3]);
+    prisma.$queryRaw.mockResolvedValue([{ source_type: 'order', source_id: 7 }]);
+    await service.watchLate();
+    await service.watchLate();
+    expect(alert.late).toHaveBeenCalledTimes(1);
+
+    settings.openStores.mockResolvedValue([]);
+    await service.watchLate();
+    await service.watchLate();
+    expect(alert.caughtUp).toHaveBeenCalledTimes(1);
+
+    settings.openStores.mockResolvedValue([3]);
+    await service.watchLate();
+    expect(alert.late).toHaveBeenCalledTimes(1);
+    await service.watchLate();
+    expect(alert.late).toHaveBeenCalledTimes(2);
   });
 
   it('avisa los descuadres juntos por negocio', async () => {

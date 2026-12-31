@@ -92,10 +92,10 @@ export class LoyaltyEvaluatorService {
 
   /**
    * Avisa a Vendix si hay ventas atrasadas dos veces seguidas: al volver a encender la
-   * función, las de ese rato aparecen una vez y las recoge el barrido que sigue.
+   * función, las de ese rato aparecen una vez y las recoge el barrido que sigue. Apagada
+   * no hay atraso: el aviso que quedó abierto se cierra.
    */
   async watchLate(now = new Date()): Promise<number> {
-    if ((await this.settings.openStores()).length === 0) return 0;
     const late = await this.lateSales(now);
     if (late > 0 && this.late_before) await this.alert.late(late);
     if (late === 0 && this.late_before !== false) await this.alert.caughtUp();

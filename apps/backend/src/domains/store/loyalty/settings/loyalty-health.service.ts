@@ -6,7 +6,7 @@ import { ATTEMPTS_TO_REPORT } from '../passes/pass-sync.job';
 import { LoyaltySettingsService } from './loyalty-settings.service';
 
 export interface LoyaltyHealth {
-  /** Ventas pagadas hace más de 10 minutos sin medir. */
+  /** Ventas con un pago, devolución o verificación de hace más de 10 minutos sin medir. */
   late_sales: number;
   /** Tarjetas cuyo avance no es la suma de su libro. */
   unbalanced_cards: number;
