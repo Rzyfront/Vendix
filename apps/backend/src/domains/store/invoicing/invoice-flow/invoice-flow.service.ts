@@ -91,6 +91,9 @@ import { supportDocumentIva } from '../../withholding-tax/practiced-withholding-
 import { LateWithholdingService } from '../../withholding-tax/late-withholding.service';
 import { AccountingEntryFailureService } from '../../accounting/auto-entries/accounting-entry-failure.service';
 import { SUPPORT_SETTLEMENT_KEY } from '../support-documents/support-document-settlement.constants';
+import { discountPurchaseInTx } from '../../accounts-payable/utils/ap-purchase-discount.util';
+import type { PurchaseDueTerms } from '../../accounts-payable/utils/ap-due-date.util';
+import { lockPurchaseOrderRow } from '../../orders/purchase-orders/purchase-order-row-lock';
 import {
   WithholdingLine,
   WithholdingRoleValue,
@@ -2031,6 +2034,77 @@ export class InvoiceFlowService {
   }
 
   /**
+   * QUI-1421 — la compra cuya deuda cambia este documento soporte o su nota, ya
+   * bloqueada: antes que la retención tardía y la cuenta, igual que los pagos.
+   *
+   * `null` si el documento no viene de una compra, o si es de los anteriores a
+   * QUI-1421 y tiene su propia cuenta por pagar: esa se sigue ajustando.
+   */
+  private async lockSupportPurchase(
+    tx: Prisma.TransactionClient,
+    accepted: any,
+    is_note: boolean,
+  ): Promise<{ id: number; due_terms?: PurchaseDueTerms } | null> {
+    const document = is_note
+      ? await tx.invoices.findFirst({
+          where: {
+            id: accepted.related_invoice_id,
+            organization_id: accepted.organization_id,
+          },
+          select: { id: true, purchase_order_id: true },
+        })
+      : accepted;
+    if (!document?.purchase_order_id) return null;
+    const own_payable = await tx.accounts_payable.findFirst({
+      where: {
+        organization_id: accepted.organization_id,
+        source_type: 'support_document',
+        source_id: document.id,
+      },
+      select: { id: true },
+    });
+    if (own_payable) return null;
+    const id = Number(document.purchase_order_id);
+    return { id, due_terms: await lockPurchaseOrderRow(tx, id) };
+  }
+
+  /**
+   * QUI-1421 — la deuda de una compra es una sola y nace al recibirla. Su
+   * documento soporte solo le descuenta lo retenido; la nota de ajuste, lo que
+   * devuelve menos la retención que deja sin efecto. Devuelve la parte que bajó
+   * una deuda ya castigada.
+   */
+  private async discountSupportFromPurchase(
+    tx: Prisma.TransactionClient,
+    document: any,
+    is_note: boolean,
+    purchase: { id: number; due_terms?: PurchaseDueTerms },
+  ): Promise<number> {
+    const withheld = new Prisma.Decimal(document.withholding_amount ?? 0);
+    const number = document.invoice_number ?? '';
+    const { written_off, in_favor } = await discountPurchaseInTx(tx, {
+      purchase_order_id: purchase.id,
+      amount: is_note
+        ? new Prisma.Decimal(document.total_amount ?? 0).minus(withheld)
+        : withheld,
+      method: is_note ? 'adjustment_note' : 'withholding',
+      reference: document.invoice_number ?? null,
+      notes: is_note
+        ? `Nota de ajuste ${number}`
+        : `Retención del documento soporte ${number}`,
+      date: document.issue_date ? new Date(document.issue_date) : new Date(),
+      user_id: this.getContext().user_id ?? null,
+      due_terms: purchase.due_terms,
+    });
+    if (in_favor > 0) {
+      this.logger.warn(
+        `Support document #${document.id}: ${in_favor} exceeds what purchase order #${purchase.id} still owes`,
+      );
+    }
+    return written_off;
+  }
+
+  /**
    * La nota de ajuste baja la cuenta por pagar de la compra que corrige; no
    * crea una deuda nueva.
    */
@@ -2264,6 +2338,7 @@ export class InvoiceFlowService {
           WHERE id = ${settlement_id}
           FOR UPDATE`;
         if (!row || row.resolved_at) return null;
+        const purchase = await this.lockSupportPurchase(tx, accepted, is_note);
 
         const { batches, late } = is_note
           ? await this.includeLateWithholding(
@@ -2288,7 +2363,14 @@ export class InvoiceFlowService {
           tx,
         );
         let written_off_amount = 0;
-        if (is_note) {
+        if (purchase) {
+          written_off_amount = await this.discountSupportFromPurchase(
+            tx,
+            updated,
+            is_note,
+            purchase,
+          );
+        } else if (is_note) {
           const applied = await this.applyAdjustmentToAccountsPayable(
             tx,
             updated,
@@ -2302,7 +2384,12 @@ export class InvoiceFlowService {
           where: { id: settlement_id },
           data: { resolved_at: new Date() },
         });
-        return { updated, withholding_breakdown, written_off_amount };
+        return {
+          updated,
+          withholding_breakdown,
+          written_off_amount,
+          purchase_order_id: is_note ? undefined : purchase?.id,
+        };
         // Espera a que terminen los pagos que tengan la cuenta bloqueada.
       },
       { maxWait: 10_000, timeout: 30_000 },
@@ -2311,6 +2398,7 @@ export class InvoiceFlowService {
     await this.emitAccepted(settled.updated, true, {
       withholding_breakdown: settled.withholding_breakdown,
       written_off_amount: settled.written_off_amount,
+      purchase_order_id: settled.purchase_order_id,
       tracking_id,
     });
     return settled.updated;
@@ -6225,8 +6313,10 @@ export class InvoiceFlowService {
     is_support_document: boolean,
     extra: {
       withholding_breakdown: WithholdingLine[];
-      /** Lo que la nota le bajó a una cuenta por pagar ya castigada. */
+      /** Lo que el documento le bajó a una cuenta por pagar ya castigada. */
       written_off_amount?: number;
+      /** Compra que ya registró inventario, IVA y proveedor al recibirse. */
+      purchase_order_id?: number;
       tracking_id?: string;
     },
   ): Promise<void> {
@@ -6256,6 +6346,7 @@ export class InvoiceFlowService {
         supplier_id: updated.supplier_id,
         expense_account_code: updated.expense_account_code ?? undefined,
         written_off_amount: extra.written_off_amount || undefined,
+        purchase_order_id: extra.purchase_order_id,
         customer: updated.customer
           ? {
               id: updated.customer.id,

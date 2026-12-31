@@ -12,8 +12,7 @@ import {
   surplusReturnedWithPayment,
 } from '../../../payments/utils/credit-payment-legs.util';
 import { tracksNonCashPayments } from '../../../cash-registers/movements/cash-movement-policy.util';
-import { costLayerUnits } from '../../../inventory/shared/helpers/cost-layer-units.helper';
-import { restockAtSoldCost } from '../../../inventory/shared/helpers/restock-at-sold-cost.helper';
+import { restockAtSoldCost, restockLeafAtCost } from '../../../inventory/shared/helpers/restock-at-sold-cost.helper';
 import {
   addReturnedCost,
   addReturnedCosts,
@@ -4332,35 +4331,17 @@ export class RefundFlowService {
             ct.product_variant_id ?? undefined,
             tx,
           );
-        const returned = await this.stockLevelManager.updateStock(
-          {
-            product_id: ct.product_id,
-            variant_id: ct.product_variant_id ?? undefined,
-            location_id: locationId,
-            quantity_change: reverseQty,
-            movement_type: 'return',
-            movement_unit_cost: unitCost > 0 ? unitCost : undefined,
-            reason:
-              `Refund #${refundId} restock plato (orden #${orderId} ítem #${orderItemId})` +
-              (motivo ? `: ${motivo}` : ''),
-            source_module: 'dish_refund',
-            create_movement: true,
-            validate_availability: false,
-          },
-          tx,
-        );
-        // updateStock(return) restores quantity/value snapshots but no cost
-        // layer — recreate it at the historical cost (cancelOrderItem canon).
-        await tx.inventory_cost_layers.create({
-          data: {
-            organization_id: organizationId,
-            product_id: ct.product_id,
-            product_variant_id: ct.product_variant_id,
-            location_id: locationId,
-            quantity_remaining: costLayerUnits(returned?.stock_level?.quantity_on_hand, reverseQty),
-            unit_cost: new Prisma.Decimal(unitCost),
-            received_at: new Date(),
-          },
+        await restockLeafAtCost(tx, this.stockLevelManager, organizationId, unitCost, {
+          product_id: ct.product_id,
+          variant_id: ct.product_variant_id ?? undefined,
+          location_id: locationId,
+          quantity_change: reverseQty,
+          reason:
+            `Refund #${refundId} restock plato (orden #${orderId} ítem #${orderItemId})` +
+            (motivo ? `: ${motivo}` : ''),
+          source_module: 'dish_refund',
+          create_movement: true,
+          validate_availability: false,
         });
         reversedLeaves.push({
           product_id: ct.product_id,

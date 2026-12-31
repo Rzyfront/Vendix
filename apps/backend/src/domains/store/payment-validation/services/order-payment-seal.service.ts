@@ -8,7 +8,7 @@ import { computeOrderPendingBalance, PENDING_BALANCE_VOID_STATES } from '../../o
 import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
 import { formatPaymentRef, MatchablePayment } from '../payment-validation.types';
 import { PaymentMatchingService, ReceiptAlert } from './payment-matching.service';
-import { paymentSourceSql } from './payment-source.sql';
+import { paymentLaneSql, paymentSourceSql } from './payment-source.sql';
 
 /** QUI-1520 — sello de Vendix de una orden. Sin sello, la orden no sale en la respuesta. */
 export interface OrderPaymentSeal {
@@ -32,7 +32,7 @@ type SourceRow = {
   order_id: number;
   amount: unknown;
   registered_at: Date | string;
-  channel: string | null;
+  lane: string | null;
   customer_name: string | null;
   bank_account_id: number | null;
   receipt_uploaded_at: Date | null;
@@ -83,7 +83,7 @@ export class OrderPaymentSealService {
 
     const rows = (await this.prisma.withoutScope().$queryRaw(
       Prisma.sql`${paymentSourceSql(storeId)}
-        SELECT u.source_id, u.order_id, u.amount, u.registered_at, u.channel, u.customer_name, u.bank_account_id,
+        SELECT u.source_id, u.order_id, u.amount, u.registered_at, ${paymentLaneSql} AS lane, u.customer_name, u.bank_account_id,
                u.receipt_uploaded_at, u.receipt_s3_key, u.validation_state, u.validated_at
           FROM u
          WHERE u.source_type = 'order_payment' AND u.order_id IN (${Prisma.join(ids)})
@@ -180,7 +180,7 @@ export class OrderPaymentSealService {
       source_id: Number(row.source_id),
       amount: Number(row.amount),
       registered_at: new Date(row.registered_at),
-      channel: row.channel ?? null,
+      channel: row.lane ?? null,
       customer_name: row.customer_name ?? null,
       bank_account_id: row.bank_account_id != null ? Number(row.bank_account_id) : null,
       resubmitted_at: row.receipt_uploaded_at ?? null,

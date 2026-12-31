@@ -38,6 +38,7 @@ import {
   PayableAgingRow,
   PayableAgingTotals,
 } from '../interfaces/payable-aging-row.interface';
+import { PURCHASE_DISCOUNT_METHODS } from '../../accounts-payable/utils/ap-purchase-discount.util';
 
 /**
  * Shape returned by {@link PurchasesAnalyticsService.aggregatePurchaseWindow}.
@@ -956,6 +957,7 @@ export class PurchasesAnalyticsService {
             location: { store_id: storeId },
             supplier_id: { in: supplierIds },
           },
+          payment_method: { notIn: [...PURCHASE_DISCOUNT_METHODS] },
         },
         select: {
           payment_date: true,
