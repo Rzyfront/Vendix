@@ -21,6 +21,7 @@ import { estimateBlocker } from './segments.utils';
       @if (estimate(); as est) {
         <app-crm-campaign-estimate
           [estimate]="est"
+          [benefitKind]="campaign().loyalty_benefit?.kind ?? null"
           [templateName]="campaign().template_name"
           [costChanged]="changed()"
           [confirmed]="confirmed()"

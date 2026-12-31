@@ -51,6 +51,8 @@ const REQUIRED_COLUMNS = [
   'coupons.loyalty_reward_id',
   'coupons.max_units',
   'crm_campaigns.loyalty_program_id',
+  'crm_campaigns.confirmed_recipients',
+  'crm_campaigns.confirmed_prize_cost',
   // Avisos de la tarjeta (20270705090000): Prisma las nombra al encender una tienda.
   'store_loyalty_settings.notice_channel',
   'store_loyalty_settings.notice_template_id',

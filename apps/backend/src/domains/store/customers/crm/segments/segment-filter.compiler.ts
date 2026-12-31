@@ -14,7 +14,8 @@ import {
  *
  * Fields: `tag`, `rfm`, `orders_count`, `total_spent`, `last_order_at`,
  * `source`, `stage`, `pipeline`, `owner`, `created_at`, `consent.<channel>`, `city`,
- * `birthday`, `abandoned_cart`, `meta_ad`, `meta_ad_campaign` and
+ * `birthday`, `abandoned_cart`, `meta_ad`, `meta_ad_campaign`, `loyalty.<…>`
+ * (the loyalty card, only while the store has the function) and
  * `meta.<field_key>` (customer custom fields of `entity_metadata_fields`).
  */
 export const SEGMENT_FILTER_VERSION = 1;
@@ -112,6 +113,14 @@ const FIELDS: Record<string, FieldSpec> = {
   meta_ad: { kind: 'id', operators: ['eq', 'in', 'exists'] },
   /** QUI-1216: arrived through an ad of this campaign label (`crm_ad_campaigns.id`). */
   meta_ad_campaign: { kind: 'id', operators: ['eq', 'in'] },
+  /** QUI-1492: has the loyalty card in force in the store. */
+  'loyalty.has_card': { kind: 'bool', operators: ['exists'] },
+  /** Stamps left to earn the reward. */
+  'loyalty.missing': { kind: 'int', operators: NUMBER_OPS },
+  /** Earned a reward that is still there to be claimed. */
+  'loyalty.reward': { kind: 'bool', operators: ['exists'] },
+  /** Days since the last purchase with the card. */
+  'loyalty.last_visit_days': { kind: 'int', operators: ['within_days', 'older_than_days'] },
 };
 
 /** `entity_metadata_fields.field_type` → how its value is compared. */
@@ -160,6 +169,8 @@ export interface SegmentRequirements {
   owner_ids: number[];
   meta_keys: string[];
   rfm_segments: string[];
+  /** Asks about the loyalty card: only for a store that has it (QUI-1492). */
+  loyalty?: true;
 }
 
 export interface MetaFieldRef {
@@ -428,6 +439,7 @@ export function collectSegmentRequirements(filter: SegmentGroup): SegmentRequire
       }
       const values =
         item.cmp === 'exists' ? [] : Array.isArray(item.value) ? item.value : [item.value];
+      if (item.field.startsWith('loyalty.')) req.loyalty = true;
       if (item.field === 'tag') req.tag_ids.push(...(values as number[]));
       else if (item.field === 'stage') req.stage_ids.push(...(values as number[]));
       else if (item.field === 'pipeline') req.pipeline_ids.push(...(values as number[]));
@@ -444,6 +456,7 @@ export function collectSegmentRequirements(filter: SegmentGroup): SegmentRequire
     owner_ids: [...new Set(req.owner_ids)],
     meta_keys: [...new Set(req.meta_keys)],
     rfm_segments: [...new Set(req.rfm_segments)],
+    ...(req.loyalty && { loyalty: true as const }),
   };
 }
 
@@ -506,6 +519,28 @@ function compileRule(rule: SegmentRule, ctx: SegmentCompileContext): Prisma.Sql 
       return metaAdRule(Prisma.sql`ch."ad_id"`, cmp, value);
     case 'meta_ad_campaign':
       return metaAdRule(Prisma.sql`ad."campaign_id"`, cmp, value);
+    case 'loyalty.has_card':
+      return loyaltyRule(ctx, Prisma.sql`TRUE`, value === true);
+    case 'loyalty.missing':
+      return loyaltyRule(
+        ctx,
+        scalarRule(Prisma.sql`(v."stamps_required" - a."stamps_balance")`, cmp, value, 'int'),
+      );
+    case 'loyalty.reward':
+      return loyaltyRule(
+        ctx,
+        Prisma.sql`EXISTS (SELECT 1 FROM "loyalty_rewards" rw WHERE rw."account_id" = a."id" AND rw."status" = 'available' AND (rw."expires_at" IS NULL OR rw."expires_at" > ${ctx.now.toISOString()}::timestamptz))`,
+        value === true,
+      );
+    case 'loyalty.last_visit_days': {
+      const limit = Prisma.sql`${daysAgo(ctx.now, value as number).toISOString()}::timestamptz`;
+      return loyaltyRule(
+        ctx,
+        cmp === 'within_days'
+          ? Prisma.sql`${LAST_VISIT} >= ${limit}`
+          : Prisma.sql`${LAST_VISIT} < ${limit}`,
+      );
+    }
     default:
       if (field.startsWith('meta.')) return metaRule(rule, ctx);
       throw new SegmentFilterError(`Campo no permitido: ${field}`, 'filter');
@@ -743,6 +778,27 @@ function abandonedCartRule(
     default:
       throw new SegmentFilterError(`Operador no permitido: ${cmp}`, 'filter');
   }
+}
+
+/** Last purchase with the card, or when it was opened if there is none yet. */
+const LAST_VISIT = Prisma.sql`COALESCE(GREATEST(a."last_earned_at", (
+  SELECT MAX(e."paid_at") FROM "loyalty_evaluations" e
+  WHERE e."account_id" = a."id" AND COALESCE(e."reason_code", '') NOT IN ('sale_void', 'not_paid')
+)), a."created_at")`;
+
+/**
+ * QUI-1492: the customer holds the card in force in this store and it meets
+ * `condition` (aliases `a` account, `v` the version the card is filled with).
+ */
+function loyaltyRule(ctx: SegmentCompileContext, condition: Prisma.Sql, has = true): Prisma.Sql {
+  const card = Prisma.sql`EXISTS (
+    SELECT 1 FROM "loyalty_accounts" a
+    JOIN "loyalty_programs" p ON p."id" = a."program_id" AND p."status" = 'active'
+      AND (p."ends_at" IS NULL OR p."ends_at" > ${ctx.now.toISOString()}::timestamptz)
+    JOIN "loyalty_program_stores" ps ON ps."program_id" = p."id" AND ps."store_id" = su."store_id" AND ps."active"
+    JOIN "loyalty_program_versions" v ON v."id" = a."cycle_version_id"
+    WHERE a."customer_id" = su."user_id" AND a."status" = 'active' AND ${condition})`;
+  return has ? card : Prisma.sql`NOT ${card}`;
 }
 
 /** RFM membership is computed by the shared scorer and bound as an id list. */

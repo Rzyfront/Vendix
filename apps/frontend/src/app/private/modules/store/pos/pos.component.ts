@@ -576,7 +576,7 @@ const DOCUMENT_SHORTCUT_KEYS = new Set([
         </div>
 
         <!-- Mobile Layout: Sub-barra + Products + Bottom drawer trigger -->
-        <div class="lg:hidden flex-1 flex flex-col min-h-0 pb-20 w-full h-full">
+        <div class="lg:hidden flex-1 flex flex-col min-h-0 w-full h-full">
           <!-- Sub-barra Sucursal / POS y Estado de Caja / Turno Activo -->
           <div class="flex-none px-3.5 py-2 bg-white flex items-center justify-between border-b border-slate-200/80 relative z-30 shrink-0 shadow-2xs">
             <div class="flex items-center gap-2 min-w-0">
@@ -953,13 +953,6 @@ const DOCUMENT_SHORTCUT_KEYS = new Set([
         background: rgba(var(--color-surface-rgb, 255, 255, 255), 0.85);
         backdrop-filter: blur(20px);
         -webkit-backdrop-filter: blur(20px);
-      }
-
-      /* Mobile: space for fixed footer */
-      @media (max-width: 1023px) {
-        .pos-main-content {
-          padding-bottom: 80px;
-        }
       }
 
       /* Reservations side panel */

@@ -25,7 +25,11 @@ export type ConditionKind =
   | 'city'
   | 'birthday'
   | 'abandoned_cart'
-  | 'rfm';
+  | 'rfm'
+  | 'loyalty_card'
+  | 'loyalty_missing'
+  | 'loyalty_reward'
+  | 'loyalty_away_days';
 
 /** How the value of a condition is entered. */
 export type ConditionInput =
@@ -51,6 +55,10 @@ export interface ConditionDef {
   before?: string;
   after?: string;
   defaultValue: string;
+  /** What the number of a `count` condition counts, for screen readers. */
+  counts?: string;
+  /** Only offered to stores with the loyalty card (QUI-1492). */
+  loyalty?: true;
 }
 
 export const CONDITIONS: readonly ConditionDef[] = [
@@ -71,6 +79,10 @@ export const CONDITIONS: readonly ConditionDef[] = [
   { kind: 'birthday', label: 'Cumple años', input: 'birthday', before: 'Cumple años', defaultValue: 'this_month' },
   { kind: 'abandoned_cart', label: 'Dejó un carrito abandonado', input: 'days', before: 'Dejó un carrito sin comprar en los últimos', after: 'días', defaultValue: '7' },
   { kind: 'rfm', label: 'Es de un tipo de cliente (RFM)', input: 'rfm', before: 'Es del grupo', defaultValue: 'Campeones' },
+  { kind: 'loyalty_card', label: 'Tiene la tarjeta de fidelidad', input: 'none', before: 'Tiene la tarjeta de fidelidad activa', defaultValue: '', loyalty: true },
+  { kind: 'loyalty_missing', label: 'Le faltan pocos sellos', input: 'count', before: 'Para completar su tarjeta le faltan hasta', after: 'sellos', defaultValue: '1', counts: 'Número de sellos', loyalty: true },
+  { kind: 'loyalty_reward', label: 'Tiene un premio sin reclamar', input: 'none', before: 'Tiene un premio de fidelidad sin reclamar', defaultValue: '', loyalty: true },
+  { kind: 'loyalty_away_days', label: 'No usa la tarjeta hace tiempo', input: 'days', before: 'Tiene la tarjeta y no viene hace más de', after: 'días', defaultValue: '30', loyalty: true },
 ];
 
 export const BIRTHDAY_OPTIONS = [
@@ -249,6 +261,18 @@ export function ruleFromCondition(condition: ConditionDraft): SegmentRule | null
     }
     case 'rfm':
       return listRule('rfm', values, (raw) => (RFM_GROUPS.includes(raw) ? raw : null));
+    case 'loyalty_card':
+      return { field: 'loyalty.has_card', cmp: 'exists', value: true };
+    case 'loyalty_missing': {
+      const n = wholeNumber(value, 1, 2_147_483_647);
+      return n === null ? null : { field: 'loyalty.missing', cmp: 'lte', value: n };
+    }
+    case 'loyalty_reward':
+      return { field: 'loyalty.reward', cmp: 'exists', value: true };
+    case 'loyalty_away_days': {
+      const n = wholeNumber(value, 1, MAX_DAYS);
+      return n === null ? null : { field: 'loyalty.last_visit_days', cmp: 'older_than_days', value: n };
+    }
   }
 }
 
@@ -288,6 +312,10 @@ export function conditionFromRule(rule: SegmentRule): ConditionDraft | null {
   if (field === 'last_order_at' && cmp === 'exists' && value === false) return match('never_bought', '');
   if (field === 'created_at' && cmp === 'within_days' && num !== null) return match('new_within_days', num);
   if (field === 'abandoned_cart' && cmp === 'within_days' && num !== null) return match('abandoned_cart', num);
+  if (field === 'loyalty.has_card' && cmp === 'exists' && value === true) return match('loyalty_card', '');
+  if (field === 'loyalty.missing' && cmp === 'lte' && num !== null && num >= 1) return match('loyalty_missing', num);
+  if (field === 'loyalty.reward' && cmp === 'exists' && value === true) return match('loyalty_reward', '');
+  if (field === 'loyalty.last_visit_days' && cmp === 'older_than_days' && num !== null) return match('loyalty_away_days', num);
   return conditionFromListRule(rule);
 }
 
@@ -405,6 +433,14 @@ export function conditionPhrase(condition: ConditionDraft, labels: ConditionLabe
       return `dejaron un carrito sin comprar en los últimos ${days(n)}`;
     case 'rfm':
       return `son ${many ? 'de alguno de los grupos' : 'del grupo'} ${names(values, new Map(values.map((group) => [group, group])), '')}`;
+    case 'loyalty_card':
+      return 'tienen la tarjeta de fidelidad';
+    case 'loyalty_missing':
+      return `les falta${n === 1 ? ' 1 sello' : `n hasta ${n} sellos`} para completar la tarjeta`;
+    case 'loyalty_reward':
+      return 'tienen un premio de fidelidad sin reclamar';
+    case 'loyalty_away_days':
+      return `tienen la tarjeta y no vienen hace más de ${days(n)}`;
   }
 }
 

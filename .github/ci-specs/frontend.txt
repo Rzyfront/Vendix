@@ -143,8 +143,11 @@
 **/customers/crm/pipeline/pipeline.component.spec.ts
 **/customers/crm/segments/campaign-detail-modal.component.spec.ts
 **/customers/crm/segments/campaign-history.component.spec.ts
+**/customers/crm/segments/campaign-loyalty.utils.spec.ts
 **/customers/crm/segments/campaign-send-window.component.spec.ts
 **/customers/crm/segments/campaign-wizard-modal.component.spec.ts
+**/customers/crm/segments/campaign-wizard-modal.loyalty.spec.ts
+**/customers/crm/segments/campaign-wizard-modal.whatsapp.spec.ts
 **/customers/crm/segments/segment-conditions.utils.spec.ts
 **/customers/crm/segments/segment-form-modal.component.spec.ts
 **/customers/crm/segments/segment-members.utils.spec.ts
@@ -920,6 +923,7 @@
 **/store/payment-requests/interfaces/payment-request.interface.spec.ts
 **/store/payroll/pages/payroll-runs-page.component.spec.ts
 **/store/platform-crm/*.spec.ts
+**/store/pos/components/pos-mobile-list-end.spec.ts
 **/store/pos/components/pos-session-detail-modal.component.spec.ts
 **/store/products/components/bulk-image-upload-modal/bulk-image-upload-modal.component.spec.ts
 **/store/products/components/fiscal-category-picker.component.spec.ts

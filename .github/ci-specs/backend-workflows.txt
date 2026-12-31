@@ -397,6 +397,7 @@ src/domains/store/layaway/layaway.cancel-refund.spec.ts
 src/domains/store/layaway/layaway.cash-movement.spec.ts
 src/domains/store/layaway/layaway.create-reservation.spec.ts
 src/domains/store/layaway/layaway.http-contract.spec.ts
+src/domains/store/loyalty/campaigns/campaign-benefit.rules.spec.ts
 src/domains/store/loyalty/cards/card-codes.spec.ts
 src/domains/store/loyalty/cards/card-link.rules.spec.ts
 src/domains/store/loyalty/evaluator/loyalty-evaluator.spec.ts

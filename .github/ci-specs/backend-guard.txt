@@ -95,11 +95,16 @@ src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
 src/domains/store/addresses/addresses.store-permissions.spec.ts
 src/domains/store/attendance/attendance-rules.spec.ts
 src/domains/store/cash-registers/close-notice/close-notice.spec.ts
+src/domains/store/customers/crm/campaigns/campaign-channels.regression.spec.ts
+src/domains/store/customers/crm/campaigns/crm-campaign-audience.spec.ts
+src/domains/store/customers/crm/campaigns/crm-campaign-history.service.spec.ts
 src/domains/store/customers/crm/campaigns/crm-campaign.dispatcher.spec.ts
+src/domains/store/customers/crm/campaigns/crm-campaigns.service.spec.ts
 src/domains/store/customers/crm/conversations/crm-attachments.service.spec.ts
 src/domains/store/customers/crm/conversations/crm-conversations.service.spec.ts
 src/domains/store/customers/crm/conversations/crm-inbox-templates.service.spec.ts
 src/domains/store/customers/crm/conversations/dto/crm-conversations.dto.spec.ts
+src/domains/store/customers/crm/segments/segment-filter.compiler.spec.ts
 src/domains/store/data-collection/template-json/template-json.contract.parity.spec.ts
 src/domains/store/data-collection/template-json/template-json.contract.spec.ts
 src/domains/store/imports/architecture.spec.ts
@@ -237,6 +242,7 @@ src/domains/superadmin/users/users.remove.spec.ts
 src/domains/video-library/learning-routes/community/community-text.spec.ts
 src/domains/video-library/learning-routes/learning-route-content.spec.ts
 src/messaging/advertising-window.spec.ts
+src/messaging/messaging.service.spec.ts
 src/messaging/providers/meta-cloud.provider.spec.ts
 src/messaging/queue/crm-outbound.processor.spec.ts
 src/prisma/base/metered-pool.spec.ts

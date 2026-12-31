@@ -14,6 +14,7 @@ import {
 import { downloadBlob } from '../../../../../../shared/utils/download-blob.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import {
   CampaignEstimate,
@@ -30,12 +31,15 @@ import { CampaignLaunchComponent } from './campaign-launch.component';
 import { CampaignResultsComponent } from './campaign-results.component';
 import { CampaignRetryComponent } from './campaign-retry.component';
 import {
+  CAMPAIGN_CHANNEL_COPY,
   CAMPAIGN_CHANNEL_LABELS,
   CAMPAIGN_STATUS_META,
   campaignSenderLabel,
+  confirmedPrizes,
   customerName,
   estimateBlocker,
   formatUsd,
+  prizeCostText,
   scheduleProblem,
   SCHEDULED_TEMPLATE_NOTE,
   sentText,
@@ -164,8 +168,10 @@ type SendPanel = 'again' | 'retry' | 'follow';
                           <span class="block text-xs text-[var(--color-text-secondary)]">{{ segmentNames(run) }}</span>
                         </span>
                         <span class="flex flex-wrap items-center gap-3 text-xs text-[var(--color-text-secondary)]">
-                          <span>{{ run.recipients_sent }} enviados</span>
-                          <span>{{ run.recipients_delivered ?? 0 }} entregados</span>
+                          <span>{{ run.recipients_sent }} {{ copies[run.channel].sent.many }}</span>
+                          @if (copies[run.channel].arrivals) {
+                            <span>{{ run.recipients_delivered ?? 0 }} entregados</span>
+                          }
                           @if (run.recipients_pending) {
                             <span>{{ run.recipients_pending }} en proceso</span>
                           }
@@ -297,6 +303,7 @@ type SendPanel = 'again' | 'retry' | 'follow';
               } @else {
                 <app-crm-campaign-estimate
                   [estimate]="estimate()!"
+                  [benefitKind]="c.loyalty_benefit?.kind ?? null"
                   [templateName]="c.template_name"
                   [emailTemplateName]="c.email_template_enabled ? (c.email_template_name ?? null) : null"
                   [scheduled]="!!c.scheduled_at || moved()"
@@ -344,6 +351,7 @@ type SendPanel = 'again' | 'retry' | 'follow';
                 @if (estimate(); as est) {
                   <app-crm-campaign-estimate
                     [estimate]="est"
+                    [benefitKind]="c.loyalty_benefit?.kind ?? null"
                     [templateName]="c.template_name"
                     [emailTemplateName]="c.email_template_enabled ? (c.email_template_name ?? null) : null"
                     [sendAt]="newSendAt()"
@@ -425,6 +433,7 @@ export class CampaignDetailModalComponent {
   private readonly api = inject(CrmSegmentsService);
   private readonly toast = inject(ToastService);
   private readonly auth = inject(AuthFacade);
+  private readonly money = inject(CurrencyFormatService);
 
   readonly isOpen = model(false);
   readonly campaignId = input<number | null>(null);
@@ -534,9 +543,13 @@ export class CampaignDetailModalComponent {
     if (this.retrying()) {
       return 'Los mensajes que sigan en cola no se volverán a enviar. El envío conserva sus resultados.';
     }
+    if (c?.channel === 'loyalty_card') {
+      return 'Quienes sigan en cola no recibirán el beneficio. Quienes ya lo tienen en su tarjeta lo conservan.';
+    }
     return 'Los mensajes que sigan en cola no se enviarán. Los ya enviados no se pueden recuperar.';
   });
 
+  protected readonly copies = CAMPAIGN_CHANNEL_COPY;
   protected readonly usd = formatUsd;
   protected readonly dateTime = formatDateTime;
   protected readonly colombiaTime = formatColombiaDateTime;
@@ -573,7 +586,13 @@ export class CampaignDetailModalComponent {
       if (c.status !== 'sending' && !c.recipients_pending && c.cost != null) {
         rows.push({ label: 'Costo estimado de lo enviado', value: formatUsd(c.cost) });
       }
-      rows.push({ label: 'Costo real', value: 'El proveedor no lo informa' });
+      if (c.prize_cost) {
+        rows.push({
+          label: 'Costo estimado de los premios',
+          value: prizeCostText(c.prize_cost, (amount) => this.money.format(amount)),
+        });
+      }
+      if (c.channel !== 'loyalty_card') rows.push({ label: 'Costo real', value: 'El proveedor no lo informa' });
     }
     return rows;
   });
@@ -676,7 +695,18 @@ export class CampaignDetailModalComponent {
 
   protected setNewDate(value: string): void {
     this.newDate.set(value ?? '');
-    this.confirmed.set(false);
+    // On the loyalty card the date moves the benefit: its summary is asked again.
+    if (this.campaign()?.channel === 'loyalty_card') this.clearEstimate();
+    else this.confirmed.set(false);
+  }
+
+  /** The loyalty card is estimated for the date being chosen. */
+  private savedEstimate(id: number): Promise<CampaignEstimate> {
+    const date =
+      this.moving() && this.campaign()?.channel === 'loyalty_card' ? this.newSendAt() : null;
+    return firstValueFrom(
+      date ? this.api.estimateSavedCampaign(id, date) : this.api.estimateSavedCampaign(id),
+    );
   }
 
   private clearEstimate(): void {
@@ -689,15 +719,20 @@ export class CampaignDetailModalComponent {
 
   async reschedule(): Promise<void> {
     const id = this.campaignId();
-    const cost = this.estimate()?.estimated_cost;
+    const est = this.estimate();
     const date = fromLocalInput(this.newDate());
-    if (!id || cost === undefined || !date || !this.canConfirm() || this.newDateProblem() || this.busy()) return;
+    if (!id || !est || !date || !this.canConfirm() || this.newDateProblem() || this.busy()) return;
+    const prizes = confirmedPrizes(est);
     this.busy.set(true);
     this.error.set(null);
     try {
       this.campaign.set(
         await firstValueFrom(
-          this.api.rescheduleCampaign(id, { scheduled_at: date, confirm_estimated_cost: cost }),
+          this.api.rescheduleCampaign(id, {
+            scheduled_at: date,
+            confirm_estimated_cost: est.estimated_cost,
+            ...(prizes && { confirm_prizes: prizes }),
+          }),
         ),
       );
       this.stopMoving();
@@ -719,7 +754,7 @@ export class CampaignDetailModalComponent {
     }
     this.confirmed.set(false);
     try {
-      this.estimate.set(await firstValueFrom(this.api.estimateSavedCampaign(id)));
+      this.estimate.set(await this.savedEstimate(id));
       this.costChanged.set(true);
     } catch (again) {
       this.estimate.set(null);
@@ -754,8 +789,12 @@ export class CampaignDetailModalComponent {
     if (!id || this.busy()) return;
     this.busy.set(true);
     this.error.set(null);
+    const asked = this.newDate();
     try {
-      this.estimate.set(await firstValueFrom(this.api.estimateSavedCampaign(id)));
+      const estimate = await this.savedEstimate(id);
+      // The person changed the date while it was being calculated.
+      if (this.campaign()?.channel === 'loyalty_card' && asked !== this.newDate()) return;
+      this.estimate.set(estimate);
       this.confirmed.set(false);
       this.costChanged.set(false);
     } catch (error) {
@@ -767,12 +806,17 @@ export class CampaignDetailModalComponent {
 
   async send(): Promise<void> {
     const id = this.campaignId();
-    const cost = this.estimate()?.estimated_cost;
-    if (!id || cost === undefined || !this.canConfirm() || this.busy()) return;
+    const est = this.estimate();
+    if (!id || !est || !this.canConfirm() || this.busy()) return;
+    const prizes = confirmedPrizes(est);
     this.busy.set(true);
     this.error.set(null);
     try {
-      const sent = await firstValueFrom(this.api.sendCampaign(id, cost));
+      const sent = await firstValueFrom(
+        prizes
+          ? this.api.sendCampaign(id, est.estimated_cost, prizes)
+          : this.api.sendCampaign(id, est.estimated_cost),
+      );
       this.toast.success(sentText(sent, 'Campaña programada'));
       this.campaign.set(sent);
       this.estimate.set(null);

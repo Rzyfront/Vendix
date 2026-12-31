@@ -19409,6 +19409,7 @@ enum crm_message_channel_enum {
   sms
   email
   internal_note
+  loyalty_card
 }
 
 /// QUI-580 — personal reminders log (bitácora). Each row belongs to ONE user
@@ -20116,6 +20117,10 @@ model crm_campaigns {
   recipients_sent    Int                      @default(0)
   recipients_failed  Int                      @default(0)
   estimated_cost     Decimal?                 @db.Decimal(12, 4)
+  /// Tarjeta de fidelidad (QUI-1492): personas y costo de los premios que se
+  /// confirmaron. El costo queda vacío si no había datos para calcularlo.
+  confirmed_recipients Int?
+  confirmed_prize_cost Decimal?               @db.Decimal(14, 2)
   /// Prepared campaign (QUI-1133): content only, no recipients. It is never
   /// sent itself; each launch copies it into a new campaign row.
   is_prepared        Boolean                  @default(false)

@@ -179,7 +179,7 @@ const MESSAGE_ICON: Record<string, string> = {
             <div class="min-w-0 flex-1">
               <div class="flex flex-wrap items-baseline justify-between gap-2">
                 <span class="text-sm font-semibold text-text-primary">
-                  @if (item.type === 'message') {
+                  @if (item.type === 'message' && item.channel !== 'loyalty_card') {
                     <a class="hover:underline" routerLink="/admin/customers/inbox" [queryParams]="{ c: item.ref.id }">{{ item.title }}</a>
                   } @else {
                     {{ item.title }}

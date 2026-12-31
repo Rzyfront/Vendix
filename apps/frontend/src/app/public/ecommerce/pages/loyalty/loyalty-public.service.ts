@@ -68,6 +68,16 @@ export interface LoyaltyOrderRef {
   order_id?: number;
 }
 
+/** Lo que una campaña dejó en la tarjeta y sigue vigente. */
+export interface LoyaltyCardBenefit {
+  kind: 'double_stamp' | 'coupon';
+  message: string | null;
+  ends_at: string | null;
+  coupon_code: string | null;
+  store_name: string;
+  timezone: string | null;
+}
+
 export interface LoyaltyCardView extends LoyaltyProgramView {
   /** Solo si el enlace cambió por uno propio del dueño: el que se abrió ya no sirve. */
   card_token?: string;
@@ -80,6 +90,7 @@ export interface LoyaltyCardView extends LoyaltyProgramView {
   stamps: number;
   can_redeem: boolean;
   rewards: LoyaltyOnlineReward[];
+  benefits: LoyaltyCardBenefit[];
   movements: Array<{ kind: string; stamps: number; at: string; store_name: string; timezone: string | null }>;
   /** Dónde se puede guardar hoy, además del enlace. */
   wallets: { google: boolean };

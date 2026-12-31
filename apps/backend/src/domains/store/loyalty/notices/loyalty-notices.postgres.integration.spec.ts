@@ -96,6 +96,7 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
     // Dos veces: se puede repetir.
     await db.query(migration('20270705090000_loyalty_notice_delivery'));
     await db.query(migration('20270705090000_loyalty_notice_delivery'));
+    await db.query(migration('20270706100000_crm_channel_loyalty_card'));
     await db.end();
     await google.start();
   });
@@ -693,6 +694,48 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
     await planner.announceBenefit(current.id, null, now);
     await job.handle();
     expect(rang(c)).toMatchObject([{ body: 'Hoy tus sellos valen doble' }]);
+  });
+
+  it('los resultados de la campaña dicen si el aviso sonó, no sonó o falló', async () => {
+    const w = await world();
+    const campaign = await prisma.crm_campaigns.create({
+      data: { store_id: w.store_id, name: 'Doble sello', channel: 'loyalty_card', status: 'sent' },
+    });
+    const cards_ = [await card(w), await card(w, { link: 'unconfirmed' }), await card(w)];
+    const benefit = await prisma.loyalty_benefits.create({
+      data: {
+        program_id: w.program_id, store_id: w.store_id, campaign_id: campaign.id, kind: 'double_stamp', multiplier: 2,
+        message: 'Doble sello', starts_at: at(WEDNESDAY, '00:00'), ends_at: at(MONDAY, '00:00'),
+        accounts: { create: cards_.map(({ account_id }) => ({ account_id })) },
+      },
+    });
+    const messages_: number[] = [];
+    for (const { account_id } of cards_) {
+      const address = `loyalty:${account_id}`;
+      const chat = await prisma.crm_conversations.create({
+        data: { store_id: w.store_id, channel: 'loyalty_card', contact_address: address },
+      });
+      const { id } = await prisma.crm_messages.create({
+        data: {
+          store_id: w.store_id, conversation_id: chat.id, campaign_id: campaign.id, direction: 'outbound',
+          channel: 'loyalty_card', status: 'sent', provider: 'loyalty_card', sent_at: now,
+        },
+      });
+      messages_.push(id);
+    }
+    google.onRequest = ({ path }) =>
+      path.endsWith('/addMessage') && path.includes(cards_[2].object_ref!) ? { status: 400 } : undefined;
+    expect(await planner.announceBenefit(benefit.id, null, now)).toBe(3);
+    for (let i = 0; i < 5; i++) {
+      await job.handle();
+      now = new Date(now.getTime() + 15 * 60_000);
+    }
+    const seen = await prisma.crm_messages.findMany({ where: { id: { in: messages_ } }, orderBy: { id: 'asc' } });
+    expect(seen).toMatchObject([
+      { status: 'delivered', status_reason_code: null },
+      { status: 'sent', status_reason_code: expect.stringMatching(/^notice_/) },
+      { status: 'failed', error_code: 'NOTICE_FAILED' },
+    ]);
   });
 
   it('Vendix silencia cada aviso sin publicar', async () => {

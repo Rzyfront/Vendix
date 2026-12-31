@@ -26,6 +26,7 @@ import {
   waTemplateSendBlocker,
 } from '../templates/whatsapp-templates';
 import {
+  CAMPAIGN_CHANNEL_TRAITS,
   CAMPAIGN_TOKENS,
   CampaignChannel,
   CampaignRecipient,
@@ -46,14 +47,10 @@ import {
   CRM_CAMPAIGN_RETRY_EVENT,
   type CampaignRetryEvent,
 } from './crm-campaign-history.service';
+import { CAMPAIGN_COST_DRIFT, prizesGrew } from './campaign-cost';
 import { campaignSenders } from './campaign-senders';
 import { campaignFailureText, RETRY_FAILURES } from './campaign-failure-text';
 
-/**
- * A scheduled campaign is re-estimated when it starts; it only goes out if
- * the new cost stays within this margin of the cost the owner confirmed.
- */
-export const CAMPAIGN_COST_DRIFT = 0.1;
 const LOCK_TTL_SECONDS = 15 * 60;
 /**
  * QUI-1482: the queue finishes a campaign (pacing and retries included) long
@@ -62,6 +59,13 @@ const LOCK_TTL_SECONDS = 15 * 60;
  */
 export const CAMPAIGN_STUCK_MS = 6 * 60 * 60 * 1000;
 const BATCH = 20;
+/** What a «Tarjeta de fidelidad» campaign gives (QUI-1492). */
+const WITH_BENEFIT = {
+  loyalty_benefit: { select: { kind: true, starts_at: true, ends_at: true, coupon_id: true } },
+} as const;
+/** Whether a channel only leaves in the legal hours of advertising. */
+const inAdvertisingHours = (channel: string) =>
+  CAMPAIGN_CHANNEL_TRAITS[channel as CampaignChannel]?.advertising_hours !== false;
 /** The queue sends within minutes; a week covers retries and backoff. */
 const MEDIA_URL_TTL_SECONDS = 7 * 24 * 60 * 60;
 
@@ -200,15 +204,15 @@ export class CrmCampaignDispatcher {
 
     const active = await this.prisma.crm_campaigns.findMany({
       where: { status: 'sending', recipients_total: { gt: 0 } },
-      select: { id: true, started_at: true, finished_at: true },
+      select: { id: true, channel: true, started_at: true, finished_at: true },
       orderBy: { updated_at: 'asc' },
       take: BATCH * 5,
     });
-    for (const { id, started_at, finished_at } of active) {
+    for (const { id, channel, started_at, finished_at } of active) {
       // A send reopened by a retry keeps in `finished_at` when it was reopened.
       const since = finished_at ?? started_at;
       // What waits for the legal hours is not lost: only time inside them counts.
-      const openedAt = advertisingOpenedAt(now);
+      const openedAt = inAdvertisingHours(channel) ? advertisingOpenedAt(now) : (since ?? null);
       if (
         since &&
         openedAt &&
@@ -228,9 +232,10 @@ export class CrmCampaignDispatcher {
   private async moveToLegalHours(now: Date): Promise<void> {
     const scheduled = await this.prisma.crm_campaigns.findMany({
       where: { status: 'scheduled', scheduled_at: { not: null } },
-      select: { id: true, store_id: true, scheduled_at: true, created_by_user_id: true },
+      select: { id: true, store_id: true, channel: true, scheduled_at: true, created_by_user_id: true },
     });
     for (const campaign of scheduled) {
+      if (!inAdvertisingHours(campaign.channel)) continue;
       const from = campaign.scheduled_at as Date;
       const wanted = from > now ? from : now;
       const target = nextAdvertisingTime(wanted);
@@ -386,6 +391,7 @@ export class CrmCampaignDispatcher {
   private async requeue(event: CampaignRetryEvent, now: Date): Promise<void> {
     const campaign = await this.prisma.crm_campaigns.findUnique({
       where: { id: event.campaign_id },
+      include: WITH_BENEFIT,
     });
     if (!campaign || campaign.status !== 'sending') return;
     const content = this.campaigns.contentFromCampaign({
@@ -403,7 +409,7 @@ export class CrmCampaignDispatcher {
       },
     });
     let parts: CampaignTemplateParts | null = null;
-    if (content.channel === 'whatsapp') {
+    if (CAMPAIGN_CHANNEL_TRAITS[content.channel].meta_template) {
       const optedOut = await applyPendingOptOuts(
         this.prisma,
         campaign.store_id,
@@ -436,7 +442,7 @@ export class CrmCampaignDispatcher {
       }
     }
     const rate = this.ratePerStore();
-    const wait = this.legalWaitMs(now);
+    const wait = inAdvertisingHours(content.channel) ? this.legalWaitMs(now) : 0;
     for (const [index, message] of messages.entries()) {
       const variables = withFreshFiles(message.template_variables, parts);
       if (variables) {
@@ -474,6 +480,7 @@ export class CrmCampaignDispatcher {
   private async materialize(campaignId: number, now: Date): Promise<number> {
     const campaign = await this.prisma.crm_campaigns.findUnique({
       where: { id: campaignId },
+      include: WITH_BENEFIT,
     });
     if (!campaign || campaign.status !== 'sending' || campaign.recipients_total > 0) {
       return 0;
@@ -510,7 +517,20 @@ export class CrmCampaignDispatcher {
       });
       return 0;
     }
-    if (content.channel === 'whatsapp') {
+    if (estimate.prize_cost) {
+      // Sending costs nothing: what must not grow by itself are the rewards (QUI-1492).
+      const { confirmed_recipients, confirmed_prize_cost } = campaign;
+      const promised = {
+        recipients: confirmed_recipients ?? 0,
+        prize_cost: confirmed_prize_cost === null ? null : Number(confirmed_prize_cost),
+      };
+      const current = { recipients: estimate.recipients, prize_cost: estimate.prize_cost.amount };
+      if (prizesGrew(promised, current)) {
+        await this.fail(campaign, 'crm_campaign_prize_drift', undefined, { confirmed: promised, ...current });
+        return 0;
+      }
+    }
+    if (CAMPAIGN_CHANNEL_TRAITS[content.channel].keyword_opt_out) {
       // A «BAJA» that only lives in the messages of an already linked chat:
       // `unknown` counts as a «sí» (decision 7C), so it is applied here.
       const optedOut = await applyPendingOptOuts(
@@ -533,7 +553,8 @@ export class CrmCampaignDispatcher {
     }
 
     const channel = content.channel;
-    if (channel === 'email') {
+    const { meta_template, mail } = CAMPAIGN_CHANNEL_TRAITS[channel];
+    if (mail) {
       try {
         // Without CRM_UNSUBSCRIBE_SECRET in production no email may leave.
         this.unsubscribe.token({ store_id: campaign.store_id, customer_id: 1, channel: 'email' });
@@ -544,7 +565,7 @@ export class CrmCampaignDispatcher {
     }
     const storeTokens = await this.storeTokens(campaign.store_id, campaign.coupon_id);
     let parts: CampaignTemplateParts | null = null;
-    if (channel === 'whatsapp' && content.template_name) {
+    if (meta_template && content.template_name) {
       const loaded = await this.templateParts(campaign, content);
       if (typeof loaded === 'string') {
         await this.fail(campaign, TEMPLATE_PART_FAILURES[loaded]);
@@ -557,7 +578,7 @@ export class CrmCampaignDispatcher {
     // template that is gone fails the campaign instead of sending its name.
     // QUI-1198 r4 H10: the library template is recorded on each inbox row.
     let emailTemplate: { id: number; name: string | null } | null = null;
-    if (channel === 'email') {
+    if (mail) {
       const assignment = await this.prisma.template_assignments.findFirst({
         where: {
           store_id: campaign.store_id,
@@ -585,10 +606,16 @@ export class CrmCampaignDispatcher {
         emailTemplate = usable;
       }
     }
-    const recipientTokens =
-      channel === 'whatsapp'
-        ? await this.recipientTokens(campaign, audience.eligible)
-        : new Map<number, Record<string, string>>();
+    // Before its messages exist, so they already count for the limits of the week.
+    if (evaluated.loyalty_program_id) {
+      await this.prisma.crm_campaigns.updateMany({
+        where: { id: campaignId },
+        data: { loyalty_program_id: evaluated.loyalty_program_id },
+      });
+    }
+    const recipientTokens = meta_template
+      ? await this.recipientTokens(campaign, audience.eligible)
+      : new Map<number, Record<string, string>>();
     for (const recipient of audience.eligible) {
       const own = recipientTokens.get(recipient.customer_id);
       await this.messageFor(campaign, content, channel, recipient, store_name, now, {
@@ -616,7 +643,7 @@ export class CrmCampaignDispatcher {
     }
 
     const rate = this.ratePerStore();
-    const wait = this.legalWaitMs(now);
+    const wait = inAdvertisingHours(content.channel) ? this.legalWaitMs(now) : 0;
     for (const [index, { id }] of queued.entries()) {
       await this.outbound.enqueue(id, {
         delayMs: wait + Math.floor(index / rate) * 1000,
@@ -734,14 +761,14 @@ export class CrmCampaignDispatcher {
     // too: the worker replaces body and HTML when it renders the template,
     // and if the template can no longer be rendered as such the plain message
     // still never leaves without its unsubscribe link.
-    const body =
-      channel === 'email'
-        ? this.unsubscribe.appendFooter(render(content.body) ?? '', {
-            store_id: campaign.store_id,
-            customer_id: recipient.customer_id,
-            channel: 'email',
-          })
-        : render(content.body);
+    const { mail } = CAMPAIGN_CHANNEL_TRAITS[channel];
+    const body = mail
+      ? this.unsubscribe.appendFooter(render(content.body) ?? '', {
+          store_id: campaign.store_id,
+          customer_id: recipient.customer_id,
+          channel: 'email',
+        })
+      : render(content.body);
 
     const message = await this.prisma.crm_messages.create({
       data: {
@@ -756,11 +783,11 @@ export class CrmCampaignDispatcher {
         template_variables: content.template_name
           ? this.templateVariables(content, recipient, storeName, storeTokens, extra.parts ?? null)
           : Prisma.DbNull,
-        subject: channel === 'email' ? render(content.subject) : null,
+        subject: mail ? render(content.subject) : null,
         provider: PROVIDER_BY_CAMPAIGN_CHANNEL[channel],
         sent_by_user_id: campaign.created_by_user_id,
         campaign_id: campaign.id,
-        ...(channel === 'email' && extra.emailTemplate
+        ...(mail && extra.emailTemplate
           ? {
               email_template_id: extra.emailTemplate.id,
               template_key: extra.emailTemplate.name?.slice(0, 120) ?? null,

@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { OPT_OUT_KEYWORDS, OPT_OUT_MAX_LENGTH } from '../../../../../messaging/utils/opt-out-keywords.util';
 import { OPT_OUT_ORIGIN_KEYS } from '../contact-link/link-conversation';
 import { EMAIL_AUTO_REPLY_ORIGIN_KEY } from '../inbound/crm-email-reply.types';
+import { CAMPAIGN_CHANNEL_TRAITS, type CampaignChannel } from './crm-campaign-audience';
 
 /** Days after receiving a campaign in which a message of the customer answers it. */
 export const CAMPAIGN_REPLY_DAYS = 7;
@@ -36,10 +37,11 @@ export interface RecipientResultRow {
 }
 
 const LEFT = Prisma.sql`('sent', 'delivered', 'read')`;
-const CONSENT_COLUMN: Record<string, Prisma.Sql> = {
+const CONSENT_COLUMN: Record<CampaignChannel, Prisma.Sql> = {
   whatsapp: Prisma.sql`su."whatsapp_consent"`,
   sms: Prisma.sql`su."sms_consent"`,
   email: Prisma.sql`su."email_consent"`,
+  loyalty_card: Prisma.sql`NULL`,
 };
 
 /** When a message reached the customer; the state may be told before the send is. */
@@ -61,6 +63,28 @@ const asksToStop = (alias: Prisma.Sql) => Prisma.sql`(
 const isAnswer = (alias: Prisma.Sql) => Prisma.sql`(
   COALESCE(${alias}."origin_key", '') <> ${EMAIL_AUTO_REPLY_ORIGIN_KEY}::text AND NOT ${asksToStop(alias)})`;
 
+/** The first message of the customer after getting the campaign. */
+const firstAnswer = Prisma.sql`SELECT i."id", COALESCE(i."sent_at", i."created_at") AS "at"
+      FROM "crm_messages" i
+      WHERE w."status" IN ${LEFT}
+        AND i."conversation_id" = w."conversation_id" AND i."direction"::text = 'inbound'
+        AND ${isAnswer(Prisma.sql`i`)}
+        AND COALESCE(i."sent_at", i."created_at") > w."since"
+        AND COALESCE(i."sent_at", i."created_at") <= w."until"`;
+
+/**
+ * On the card nobody answers: what counts is the first purchase after getting
+ * the benefit, «Volvió» (QUI-1492). A sale that was undone is not one.
+ */
+const cameBack = (storeId: number) => Prisma.sql`SELECT e."id", (e."paid_at" AT TIME ZONE 'UTC') AS "at"
+      FROM "loyalty_evaluations" e
+      WHERE w."status" IN ${LEFT}
+        AND e."account_id" = NULLIF(substring(w."contact_address" from '^loyalty:([0-9]+)$'), '')::int
+        AND e."store_id" = ${storeId}
+        AND COALESCE(e."reason_code", '') NOT IN ('sale_void', 'not_paid')
+        AND (e."paid_at" AT TIME ZONE 'UTC') > w."since"
+        AND (e."paid_at" AT TIME ZONE 'UTC') <= w."until"`;
+
 /**
  * Recipients of a send with their first answer and their opt-out, both read
  * from what happened and not from a saved mark, so old sends are right too.
@@ -76,9 +100,9 @@ const isAnswer = (alias: Prisma.Sql) => Prisma.sql`(
  * Raw SQL: the store is filtered here, the scope of Prisma does not apply.
  */
 function recipientsCte(storeId: number, campaignId: number, channel: string): Prisma.Sql {
-  const consent = CONSENT_COLUMN[channel] ?? CONSENT_COLUMN.whatsapp;
+  const consent = CONSENT_COLUMN[channel as CampaignChannel] ?? CONSENT_COLUMN.whatsapp;
   return Prisma.sql`WITH mine AS (
-    SELECT m."id", m."conversation_id", m."status"::text AS "status", c."customer_id",
+    SELECT m."id", m."conversation_id", m."status"::text AS "status", c."customer_id", c."contact_address",
       ${arrival(Prisma.sql`m`)} AS "since"
     FROM "crm_messages" m
     JOIN "crm_conversations" c ON c."id" = m."conversation_id"
@@ -107,13 +131,7 @@ function recipientsCte(storeId: number, campaignId: number, channel: string): Pr
         THEN su."consent_updated_at" END) AS "opted_out_at"
     FROM windowed w
     LEFT JOIN LATERAL (
-      SELECT i."id", COALESCE(i."sent_at", i."created_at") AS "at"
-      FROM "crm_messages" i
-      WHERE w."status" IN ${LEFT}
-        AND i."conversation_id" = w."conversation_id" AND i."direction"::text = 'inbound'
-        AND ${isAnswer(Prisma.sql`i`)}
-        AND COALESCE(i."sent_at", i."created_at") > w."since"
-        AND COALESCE(i."sent_at", i."created_at") <= w."until"
+      ${channel === 'loyalty_card' ? cameBack(storeId) : firstAnswer}
       ORDER BY 2, 1 LIMIT 1
     ) reply ON TRUE
     LEFT JOIN LATERAL (
@@ -128,7 +146,7 @@ function recipientsCte(storeId: number, campaignId: number, channel: string): Pr
     LEFT JOIN LATERAL (
       SELECT MIN(COALESCE(i."sent_at", i."created_at")) AS "at"
       FROM "crm_messages" i
-      WHERE ${channel === 'whatsapp' ? Prisma.sql`TRUE` : Prisma.sql`FALSE`}
+      WHERE ${CAMPAIGN_CHANNEL_TRAITS[channel as CampaignChannel]?.keyword_opt_out ? Prisma.sql`TRUE` : Prisma.sql`FALSE`}
         AND w."status" IN ${LEFT}
         AND i."conversation_id" = w."conversation_id" AND i."direction"::text = 'inbound'
         AND ${asksToStop(Prisma.sql`i`)}

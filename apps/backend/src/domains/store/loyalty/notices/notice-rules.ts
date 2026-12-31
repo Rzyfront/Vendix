@@ -70,7 +70,8 @@ export function momentTurn({ kind, created_at, ends_at, timezone, now }: NoticeM
 }
 
 export interface CommercialMoment extends NoticeMoment {
-  channel: NoticeChannel;
+  /** El de la tarjeta, o el de una campaña a quienes la tienen (también SMS). */
+  channel: string;
   /** Avisos comerciales que ya le sonaron a la persona, en cualquier sede. */
   prior: PriorContact[];
   per_week: number;

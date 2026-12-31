@@ -534,6 +534,18 @@ describe('CrmConversationsService', () => {
       expect(await ids({ status: 'closed' })).toEqual([4]);
     });
 
+    it('QUI-1492: los envíos a la tarjeta de fidelidad no están en la Bandeja', async () => {
+      const { service, prisma } = setup();
+      as('ownerA');
+      const before = [await service.list({}), await service.stats()];
+      prisma.crm_conversations.rows.push(
+        conversation({ id: 90, store_id: STORE_A, channel: 'loyalty_card', contact_address: 'loyalty:7', unread_count: 1 }),
+      );
+      expect([await service.list({}), await service.stats()]).toEqual(before);
+      expect((await service.list({ q: 'loyalty' })).data).toEqual([]);
+      await expect(service.findOne(90)).rejects.toBeInstanceOf(VendixHttpException);
+    });
+
     it('r10 H1: «Sin asignar» lista exactamente lo que cuenta su contador', async () => {
       const { service } = setup();
       as('ownerA');
