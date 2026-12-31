@@ -94,7 +94,11 @@ const STATE_LABELS: Record<string, string> = {
           </div>
           @if (subscription() && !canReward()) {
             <p class="text-xs text-text-secondary">
-              Las recompensas son solo para tiendas con suscripción activa.
+              {{
+                isDisabledStore()
+                  ? 'Esta tienda está desactivada: no se le pueden dar recompensas.'
+                  : 'Las recompensas son solo para tiendas con suscripción activa.'
+              }}
             </p>
           }
 
@@ -173,9 +177,13 @@ export class TenantSubscriptionComponent {
     const sub = this.subscription();
     return sub?.state === 'active' && sub.plan !== null;
   });
-  /** El servidor exige lo mismo: activa y con un plan ya pagado. */
+  protected readonly isDisabledStore = computed(
+    () => this.context.profile()?.header.is_active === false,
+  );
+  /** El servidor exige lo mismo: tienda encendida, activa y con un plan ya pagado. */
   protected readonly canReward = computed(
-    () => this.isActive() && !!this.subscription()?.paid_plan_id,
+    () =>
+      this.isActive() && !!this.subscription()?.paid_plan_id && !this.isDisabledStore(),
   );
   protected readonly stateLabel = computed(() => {
     const state = this.subscription()?.state ?? '';

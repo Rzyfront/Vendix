@@ -51,7 +51,11 @@ describe('TenantSubscriptionComponent (QUI-1531)', () => {
   let fixture: ComponentFixture<TenantSubscriptionComponent>;
   let reload: jasmine.Spy;
 
-  function create(subscription: TenantSubscription | null, isOrganization = false) {
+  function create(
+    subscription: TenantSubscription | null,
+    isOrganization = false,
+    isStoreOn = true,
+  ) {
     reload = jasmine.createSpy('reload');
     TestBed.configureTestingModule({
       imports: [TenantSubscriptionComponent],
@@ -64,6 +68,7 @@ describe('TenantSubscriptionComponent (QUI-1531)', () => {
             tenantName: signal('Tienda Prueba'),
             isOrganization: signal(isOrganization),
             subscription: signal(subscription),
+            profile: signal({ header: { is_active: isStoreOn } }),
             reload,
           },
         },
@@ -107,6 +112,12 @@ describe('TenantSubscriptionComponent (QUI-1531)', () => {
     TestBed.resetTestingModule();
     create({ ...active, paid_plan_id: null });
     expect(button('Dar recompensa')?.disabled).toBeTrue();
+  });
+
+  it('does not let a disabled store be rewarded, and says why', () => {
+    create(active, false, false);
+    expect(button('Dar recompensa')?.disabled).toBeTrue();
+    expect(text()).toContain('Esta tienda está desactivada');
   });
 
   it('sells to a store that has none, and offers nothing in an organization', () => {
