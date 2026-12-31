@@ -98,6 +98,8 @@ export interface InvoicePdfData {
   // Factura
   invoice_number: string;
   invoice_type: string;
+  /** QUI-1536 — «Orden POS: #…»; ausente si no nace de una orden. */
+  order_reference?: string;
   issue_date: string;
   due_date?: string;
   payment_date?: string;
@@ -1077,6 +1079,10 @@ export class InvoicePdfBuilder {
       .font('Helvetica')
       .fontSize(this.fs(L, 9))
       .text(date_parts.join(L.roll ? '\n' : '  |  '), L.margin, doc.y + 4, center);
+
+    if (data.order_reference) {
+      doc.text(data.order_reference, L.margin, doc.y + 2, center);
+    }
 
     if (data.currency_note) {
       doc.text(data.currency_note, L.margin, doc.y + 2, center);

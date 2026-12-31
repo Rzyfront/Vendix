@@ -1,3 +1,4 @@
+import { ORDER_REFERENCE_SELECT, invoiceXmlNote } from '../../print-formats/lib/order-reference';
 import {
   adjustPayable,
   PracticedRow,
@@ -628,6 +629,7 @@ const ONE_CENT = '0.01';
  */
 
 const INVOICE_INCLUDE = {
+  order: { select: ORDER_REFERENCE_SELECT },
   invoice_items: true,
   invoice_taxes: true,
   // `accounting_entity_id`: quién es HOY el dueño de la numeración (QUI-1451).
@@ -5856,7 +5858,8 @@ export class InvoiceFlowService {
       // en apariencia, "Valor del CUFE no está calculado correctamente" de
       // vuelta, y el consecutivo autorizado ya gastado.
       technical_key: resolution_technical_key || undefined,
-      notes: invoice.notes || undefined,
+      // QUI-1536 — la nota (texto libre, fuera del CUFE) lleva el código de la orden.
+      notes: invoiceXmlNote(invoice),
       order_reference: invoice.related_invoice?.invoice_number,
       original_invoice_number: invoice.related_invoice?.invoice_number,
       original_invoice_cufe: invoice.related_invoice?.cufe || undefined,

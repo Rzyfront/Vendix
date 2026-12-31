@@ -1,6 +1,8 @@
 export interface InvoiceEmailData {
   invoice_number: string;
   invoice_type: string;
+  /** QUI-1536 — orden de origen; ausente si la factura no nace de una orden. */
+  order_reference?: { label: string; code: string };
   customer_name: string;
   /** Razón social del EMISOR (encabezado y frase de saludo). Cae a `store_name`. */
   issuer_name?: string;
@@ -123,6 +125,7 @@ export function generateInvoiceEmailHtml(data: InvoiceEmailData): string {
                   <td style="padding: 16px 40px 8px;">
                     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-top: 2px solid #111827;">
                       ${summaryRow('Número de comprobante', esc(data.invoice_number))}
+                      ${data.order_reference ? summaryRow(esc(data.order_reference.label), esc(data.order_reference.code)) : ''}
                       ${summaryRow('A nombre de', customer)}
                       ${summaryRow('Fecha', esc(data.issue_date))}
                       ${data.due_date ? summaryRow('Fecha de vencimiento', esc(data.due_date)) : ''}
@@ -220,6 +223,8 @@ export function generateInvoiceEmailText(data: InvoiceEmailData): string {
   text += `¡Hola, ${data.customer_name}!\n\n`;
   text += `${issuer} te informa que se generó el siguiente comprobante:\n\n`;
   text += `Número de comprobante: ${data.invoice_number}\n`;
+  if (data.order_reference)
+    text += `${data.order_reference.label}: ${data.order_reference.code}\n`;
   text += `A nombre de: ${data.customer_name}\n`;
   text += `Fecha: ${data.issue_date}\n`;
   if (data.due_date) text += `Fecha de vencimiento: ${data.due_date}\n`;

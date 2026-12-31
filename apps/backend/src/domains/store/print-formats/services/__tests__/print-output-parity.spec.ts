@@ -30,6 +30,9 @@
  * sale invoices, whose sample data now carries an order with delivery. Every other
  * byte is the same, and a document without delivery does not print the block.
  *
+ * QUI-1536 added on purpose the «Orden POS: #…» line to the electronic invoices that
+ * come from an order. Every other byte is the same.
+ *
  * Regenerate ONLY on purpose (never to hide a difference):
  *   PRINT_PARITY_UPDATE=1 npm run test:path -w apps/backend -- src/domains/store/print-formats/services/__tests__/print-output-parity.spec.ts
  */
