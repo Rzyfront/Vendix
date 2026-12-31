@@ -23,10 +23,16 @@ const UPRIGHT = [[360, 640], [390, 664]] as const;
 const LYING = [[740, 300], [844, 340]] as const;
 const IMAGE = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
 
-const clip = (source: Source): LearningVideo => ({
+/** Dos segundos de color plano, de 64×36 y de 36×64. */
+const FILES: Record<Shape, string> = {
+  wide: 'data:video/webm;base64,GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAT4EU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEyTbuMU6uEHFO7a1OsggQ67AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjMuMS4xMDFXQYxMYXZmNjMuMS4xMDFEiYhAn0AAAAAAABZUrmvXrgEAAAAAAABO14EBc8WI7/gvAFrEkxecgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QL68IA4JCwgUC6gSSagQJVsIRVuYEBVe6BAOwBAAAAAAAAAgAAElTDZ/pzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYzLjEuMTAxc3PVY8CLY8WI7/gvAFrEkxdnyKBFo4dFTkNPREVSRIeTTGF2YzYzLjEuMTAxIGxpYnZweGfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDIuMDAwMDAwMDAwAB9DtnVCg+eBAKO+gQAAgBADAJ0BKkAAJAAARwiFhYiFhIgCAgJ1qgIG5jzCCmNnhYD+/43k//20D/9tA//bQP/toH+N5vNasQCjvoEAyIAQAwCdASpAACQAAEcIhYWIhYSIAgICdaoCBuY8wgpjZ4WA/v+N5P/9tA//bQP/20D/7aB/jebzWrEAo76BAZCAEAMAnQEqQAAkAABHCIWFiIWEiAICAnWqAgbmPMIKY2eFgP7/jeT//bQP/20D/9tA/+2gf43m81qxAKO+gQJYgBADAJ0BKkAAJAAARwiFhYiFhIgCAgJ1qgIG5jzCCmNnhYD+/43k//20D/9tA//bQP/toH+N5vNasQCjvoEDIIAQAwCdASpAACQAAEcIhYWIhYSIAgICdaoCBuY8wgpjZ4WA/v+N5P/9tA//bQP/20D/7aB/jebzWrEAo76BA+iAEAMAnQEqQAAkAABHCIWFiIWEiAICAnWqAgbmPMIKY2eFgP7/jeT//bQP/20D/9tA/+2gf43m81qxAKO+gQSwgBADAJ0BKkAAJAAARwiFhYiFhIgCAgJ1qgIG5jzCCmNnhYD+/43k//20D/9tA//bQP/toH+N5vNasQCjvoEFeIAQAwCdASpAACQAAEcIhYWIhYSIAgICdaoCBuY8wgpjZ4WA/v+N5P/9tA//bQP/20D/7aB/jebzWrEAo76BBkCAEAMAnQEqQAAkAABHCIWFiIWEiAICAnWqAgbmPMIKY2eFgP7/jeT//bQP/20D/9tA/+2gf43m81qxAKO+gQcIgBADAJ0BKkAAJAAARwiFhYiFhIgCAgJ1qgIG5jzCCmNnhYD+/43k//20D/9tA//bQP/toH+N5vNasQAcU7trQLi7j7OBALeK94EB8YIBsfCBA7uPs4HIt4r3gQHxggGx8IFDu5CzggGQt4r3gQHxggGx8IGDu5CzggJYt4r3gQHxggGx8IHDu5GzggMgt4v3gQHxggGx8IIBA7uRs4ID6LeL94EB8YIBsfCCAUO7kbOCBLC3i/eBAfGCAbHwggGDu5GzggV4t4v3gQHxggGx8IIBw7uRs4IGQLeL94EB8YIBsfCCAgO7kbOCBwi3i/eBAfGCAbHwggJD',
+  tall: 'data:video/webm;base64,GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAT4EU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEyTbuMU6uEHFO7a1OsggQ67AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjMuMS4xMDFXQYxMYXZmNjMuMS4xMDFEiYhAn0AAAAAAABZUrmvXrgEAAAAAAABO14EBc8WI2Nu6JjhbTyOcgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QL68IA4JCwgSS6gUCagQJVsIRVuYEBVe6BAOwBAAAAAAAAAgAAElTDZ/pzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYzLjEuMTAxc3PVY8CLY8WI2Nu6JjhbTyNnyKBFo4dFTkNPREVSRIeTTGF2YzYzLjEuMTAxIGxpYnZweGfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDIuMDAwMDAwMDAwAB9DtnVCg+eBAKO+gQAAgBADAJ0BKiQAQAAARwiFhYiFhIgCAgJ1qgIG5jzCCmNnhYD+/43k//20D/9tA//bQP/toH+N5vNasQCjvoEAyIAQAwCdASokAEAAAEcIhYWIhYSIAgICdaoCBuY8wgpjZ4WA/v+N5P/9tA//bQP/20D/7aB/jebzWrEAo76BAZCAEAMAnQEqJABAAABHCIWFiIWEiAICAnWqAgbmPMIKY2eFgP7/jeT//bQP/20D/9tA/+2gf43m81qxAKO+gQJYgBADAJ0BKiQAQAAARwiFhYiFhIgCAgJ1qgIG5jzCCmNnhYD+/43k//20D/9tA//bQP/toH+N5vNasQCjvoEDIIAQAwCdASokAEAAAEcIhYWIhYSIAgICdaoCBuY8wgpjZ4WA/v+N5P/9tA//bQP/20D/7aB/jebzWrEAo76BA+iAEAMAnQEqJABAAABHCIWFiIWEiAICAnWqAgbmPMIKY2eFgP7/jeT//bQP/20D/9tA/+2gf43m81qxAKO+gQSwgBADAJ0BKiQAQAAARwiFhYiFhIgCAgJ1qgIG5jzCCmNnhYD+/43k//20D/9tA//bQP/toH+N5vNasQCjvoEFeIAQAwCdASokAEAAAEcIhYWIhYSIAgICdaoCBuY8wgpjZ4WA/v+N5P/9tA//bQP/20D/7aB/jebzWrEAo76BBkCAEAMAnQEqJABAAABHCIWFiIWEiAICAnWqAgbmPMIKY2eFgP7/jeT//bQP/20D/9tA/+2gf43m81qxAKO+gQcIgBADAJ0BKiQAQAAARwiFhYiFhIgCAgJ1qgIG5jzCCmNnhYD+/43k//20D/9tA//bQP/toH+N5vNasQAcU7trQLi7j7OBALeK94EB8YIBsfCBA7uPs4HIt4r3gQHxggGx8IFDu5CzggGQt4r3gQHxggGx8IGDu5CzggJYt4r3gQHxggGx8IHDu5GzggMgt4v3gQHxggGx8IIBA7uRs4ID6LeL94EB8YIBsfCCAUO7kbOCBLC3i/eBAfGCAbHwggGDu5GzggV4t4v3gQHxggGx8IIBw7uRs4IGQLeL94EB8YIBsfCCAgO7kbOCBwi3i/eBAfGCAbHwggJD',
+};
+
+const clip = (source: Source, shape: Shape): LearningVideo => ({
   id: 4,
   title: 'Video',
-  video_url: source === 'YOUTUBE' ? 'https://youtu.be/abcdefghijk' : 'data:video/mp4;base64,',
+  video_url: source === 'YOUTUBE' ? 'https://youtu.be/abcdefghijk' : FILES[shape],
   video_source: source,
   external_id: source === 'YOUTUBE' ? 'abcdefghijk' : null,
   duration_seconds: 60,
@@ -39,7 +45,7 @@ const TEXT: LearningBlock[] = [
 ];
 
 /** `inline`: el video va entre el texto; si no, es el de la diapositiva. */
-function slide(source: Source, layout: Layout, inline: boolean): LearningSlideView {
+function slide(source: Source, layout: Layout, inline: boolean, shape: Shape): LearningSlideView {
   return {
     key: 'a',
     position: 1,
@@ -49,7 +55,7 @@ function slide(source: Source, layout: Layout, inline: boolean): LearningSlideVi
       version: 1,
       theme: 'surface',
       blocks: inline
-        ? [...TEXT, { id: 'v', type: 'video', video_id: 4, video: clip(source) }]
+        ? [...TEXT, { id: 'v', type: 'video', video_id: 4, video: clip(source, shape) }]
         : TEXT,
     },
     layout,
@@ -57,7 +63,7 @@ function slide(source: Source, layout: Layout, inline: boolean): LearningSlideVi
     advance: 'manual',
     image_url: inline ? IMAGE : null,
     image_alt: '',
-    video: inline ? null : clip(source),
+    video: inline ? null : clip(source, shape),
     script: 'Hola.',
     audio_url: null,
     audio_seconds: null,
@@ -148,11 +154,8 @@ describe('LearningViewerPage: el video usa todo el espacio en el celular (QUI-15
     find('[data-testid="viewer-start"]')!.click();
     await settle();
     const element = find<HTMLVideoElement>('video');
-    if (element) {
-      Object.defineProperty(element, 'videoWidth', { value: shape === 'tall' ? 720 : 1280 });
-      Object.defineProperty(element, 'videoHeight', { value: shape === 'tall' ? 1280 : 720 });
-      element.dispatchEvent(new Event('loadedmetadata'));
-    }
+    if (element && element.readyState < element.HAVE_METADATA)
+      await new Promise((done) => element.addEventListener('loadedmetadata', done, { once: true }));
     // Un bloque empieza por el tiempo de lectura: tocarlo pasa al video.
     if (item.kind === 'text')
       (fixture.componentInstance as unknown as { player: { videoRequested(id: number): void } })
@@ -199,7 +202,7 @@ describe('LearningViewerPage: el video usa todo el espacio en el celular (QUI-15
           for (shape of ['wide', 'tall'] as Shape[]) {
             const ratio = shape === 'tall' ? 9 / 16 : 16 / 9;
             for (const [index, upright] of UPRIGHT.entries()) {
-              await play(slide(source, layout, inline), upright);
+              await play(slide(source, layout, inline, shape), upright);
               for (const size of [upright, LYING[index]]) {
                 await resize(size);
                 const context = `${layout} ${shape} ${size.join('×')}`;
@@ -221,20 +224,31 @@ describe('LearningViewerPage: el video usa todo el espacio en el celular (QUI-15
   it('al girar es el mismo reproductor: no se vuelve a cargar', async () => {
     shape = 'wide';
     for (const source of ['DIRECT_S3', 'YOUTUBE'] as Source[]) {
-      await play(slide(source, 'image_right', false), UPRIGHT[1]);
+      await play(slide(source, 'image_right', false, shape), UPRIGHT[1]);
       const player = find('video, .lv iframe')!;
-      const reloaded = jasmine.createSpy('reloaded');
-      player.addEventListener(source === 'YOUTUBE' ? 'load' : 'emptied', reloaded);
+      if (player instanceof HTMLVideoElement) {
+        const placed = new Promise((done) => player.addEventListener('seeked', done, { once: true }));
+        player.currentTime = 1;
+        await placed;
+      }
+      // Quitar o mover su nodo es lo que lo haría empezar de nuevo.
+      const moved: Node[] = [];
+      const watcher = new MutationObserver((changes) =>
+        moved.push(...changes.flatMap(({ removedNodes }) => [...removedNodes])),
+      );
+      watcher.observe(document.body, { childList: true, subtree: true });
       await resize(LYING[1]);
       await resize(UPRIGHT[1]);
+      watcher.disconnect();
+      expect(moved.some((node) => node.contains(player))).toBeFalse();
       expect(find('video, .lv iframe')).toBe(player);
-      expect(reloaded).not.toHaveBeenCalled();
+      if (player instanceof HTMLVideoElement) expect(player.currentTime).toBeCloseTo(1, 1);
     }
   });
 
   it('acostado, «Ver el texto» lo pone al lado y vuelve al video en grande', async () => {
     shape = 'wide';
-    await play(slide('DIRECT_S3', 'image_top', false), LYING[1]);
+    await play(slide('DIRECT_S3', 'image_top', false, shape), LYING[1]);
     const big = video().width;
     expect(getComputedStyle(find('.ls-title')!).visibility).toBe('hidden');
     find('[data-testid="viewer-text"]')!.click();
@@ -249,14 +263,14 @@ describe('LearningViewerPage: el video usa todo el espacio en el celular (QUI-15
 
   it('parado, el video horizontal deja leer el texto debajo, sin botón de más', async () => {
     shape = 'wide';
-    await play(slide('DIRECT_S3', 'image_right', false), UPRIGHT[0]);
+    await play(slide('DIRECT_S3', 'image_right', false, shape), UPRIGHT[0]);
     expect(box('.ls-title').top).toBeGreaterThan(video().bottom - 1);
     expect(box('[data-testid="viewer-text"]').width).toBe(0);
   });
 
   it('en computador el texto sigue al lado y el video vertical se ve más grande que antes', async () => {
     shape = 'tall';
-    await play(slide('DIRECT_S3', 'image_right', false), [1366, 768]);
+    await play(slide('DIRECT_S3', 'image_right', false, shape), [1366, 768]);
     expect(getComputedStyle(find('.ls-title')!).visibility).toBe('visible');
     expect(box('.ls-title').right).toBeLessThan(video().left + 1);
     expect(video().height).toBeCloseTo(box('.lv-stage').height, 0);
@@ -265,12 +279,12 @@ describe('LearningViewerPage: el video usa todo el espacio en el celular (QUI-15
 
   it('el botón de pantalla completa sale donde el navegador la permite', async () => {
     shape = 'tall';
-    await play(slide('DIRECT_S3', 'image_top', false), UPRIGHT[0]);
+    await play(slide('DIRECT_S3', 'image_top', false, shape), UPRIGHT[0]);
     find('[data-testid="viewer-fullscreen"]')!.click();
     expect(toggle).toHaveBeenCalledTimes(1);
 
     supported = false;
-    await play(slide('YOUTUBE', 'image_top', false), UPRIGHT[0]);
+    await play(slide('YOUTUBE', 'image_top', false, shape), UPRIGHT[0]);
     expect(find('[data-testid="viewer-fullscreen"]')).toBeNull();
   });
 });
