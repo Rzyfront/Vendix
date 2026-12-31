@@ -131,6 +131,35 @@ describe('Archivos grandes (u6-12, §18.2)', () => {
     expect(panel().querySelector('[data-testid="periods-open"]')!.getAttribute('href')).toBe('/admin/settings/imports/imp_2');
   });
 
+  it('una parte deshecha deja esperando las que faltan: «Continuar» sigue sin ella', async () => {
+    const view = importRunViewFixture({ public_id: 'imp_1', status: 'completed', split: split(1, ['completed', 'reverted', 'uploaded'], { stopped_at: 2 }) });
+    await open(view);
+    expect(flat(panel())).toContain('Nos detuvimos en la parte 2 de 3');
+    expect(button('Continuar', panel())).toBeDefined();
+    button('Ver los periodos', panel()).click();
+    await render();
+    expect(cells(panel().querySelectorAll('[data-part]')[1])).toBe('2. ene. 2024 Te espera');
+  });
+
+  it('la parte 1 que falló se vuelve a abrir para revisarla y confirmarla', async () => {
+    const view = importRunViewFixture({ public_id: 'imp_1', status: 'failed', split: split(1, ['failed', 'uploaded', 'uploaded'], { stopped_at: 1 }) });
+    await open(view);
+    button('Continuar', panel()).click();
+    (await next('POST', `${BASE}/imp_1/periods/continue`)).flush(ok({ public_id: 'imp_1b', part: 1 }));
+    (await next('GET', `${BASE}/imp_1`)).flush(ok(view));
+    (await next('GET', `${BASE}/imp_1b`)).flush(ok({ ...view, public_id: 'imp_1b', status: 'analyzing' }));
+    await render();
+    expect(store().view()?.public_id).toBe('imp_1b');
+  });
+
+  it('una parte a medias se puede dejar así solo cuando ya no se puede continuar', async () => {
+    const half = split(2, ['completed', 'partial', 'uploaded'], { stopped_at: 2 });
+    await open(importRunViewFixture({ public_id: 'imp_2', status: 'partial', can_continue_until: new Date(Date.now() + 3_600_000).toISOString(), split: half }));
+    expect(button('Continuar', panel())).toBeUndefined();
+    await open(importRunViewFixture({ public_id: 'imp_2b', status: 'partial', can_continue_until: new Date(Date.now() - 1).toISOString(), split: half }));
+    expect(button('Continuar', panel())).toBeDefined();
+  });
+
   it('«Dividir en 2» sigue sin este avance', async () => {
     const { periods: _periods, ...two } = split(1, ['applying', 'uploaded', 'uploaded']);
     await open(importRunViewFixture({ public_id: 'imp_1', status: 'applying', split: { ...two, total: 2 } }));

@@ -16,7 +16,7 @@ import { isForeignImport } from '../../state/import-run-screen';
 export const IMPORT_PERIODS_REFRESH_MS = 10_000;
 const LOADED: readonly ImportRunStatus[] = ['completed', 'reverted', 'partially_reverted'];
 /** Nothing to open in them: «Continuar» makes them again or goes past them. */
-const RESUMED: readonly ImportRunStatus[] = ['uploaded', 'failed', 'expired', 'cancelled'];
+const RESUMED: readonly ImportRunStatus[] = ['uploaded', 'failed', 'expired', 'cancelled', 'reverted', 'partially_reverted'];
 
 /**
  * One progress for all the parts of a book of several years (ODD §18.2,
@@ -125,14 +125,16 @@ export class ImportPeriodsProgressComponent {
     const total = periods.total.rows;
     const rows = periods.parts.reduce((sum, part) => sum + (loaded(part.part) ? part.rows : 0), 0);
     const waiting = stopped === null ? undefined : byPart.get(stopped);
+    // Loaded by half and past its time: on its own page nothing else is left to do with it.
+    const past = view.status === 'partial' && !(view.can_continue_until && Date.parse(view.can_continue_until) > Date.now());
     const parts = periods.parts.map((part) => {
       const status = this.copy.status;
-      const state = loaded(part.part)
-        ? status.done
-        : !periods.started
-          ? status.waiting
-          : part.part === stopped
-            ? status.stopped
+      const state = part.part === stopped
+        ? status.stopped
+        : loaded(part.part)
+          ? status.done
+          : !periods.started
+            ? status.waiting
             : byPart.get(part.part)?.status === 'cancelled'
               ? status.out
               : part.part === next?.part && stopped === null
@@ -149,7 +151,7 @@ export class ImportPeriodsProgressComponent {
       text,
       percent: total ? (rows / total) * 100 : 0,
       rows: this.copy.rows(importThousands(rows), importThousands(total)),
-      waits: waiting ? { ...waiting, resumes: waiting.part > 1 && RESUMED.includes(waiting.status) } : null,
+      waits: waiting ? { ...waiting, resumes: RESUMED.includes(waiting.status) || (past && waiting.public_id === view.public_id) } : null,
       parts,
       years: periods.years.map((year) => ({
         year: year.year ?? this.copy.noDate,

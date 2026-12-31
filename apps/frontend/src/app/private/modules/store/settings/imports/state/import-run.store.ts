@@ -1,6 +1,6 @@
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
-import { type Observable, Subscription, firstValueFrom } from 'rxjs';
+import { type Observable, Subscription, firstValueFrom, tap } from 'rxjs';
 
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import {
@@ -532,7 +532,11 @@ export class ImportRunStore {
   async resumePeriods(): Promise<void> {
     const view = this.viewSig();
     if (!view?.split?.periods) return;
-    await this.sendLarge('resume', this.api.resumePeriods(view.public_id), IMPORT_LARGE_COPY.resumeError);
+    const visit = this.visit;
+    let part: { public_id: string; part: number } | undefined;
+    await this.sendLarge('resume', this.api.resumePeriods(view.public_id).pipe(tap((made) => (part = made))), IMPORT_LARGE_COPY.resumeError);
+    // The first part made again is reviewed and confirmed again: it opens there.
+    if (visit === this.visit && part?.part === 1 && part.public_id !== view.public_id) await this.router.navigate([IMPORTS_BASE_ROUTE, part.public_id]);
   }
 
   private async sendLarge(busy: ImportLargeMode | 'resume', request: Observable<unknown>, failed: string): Promise<void> {
