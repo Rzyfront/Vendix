@@ -1,8 +1,10 @@
-import { Injectable, inject, signal } from '@angular/core';
+import { Injectable, Injector, inject, signal } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, map, tap } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import type { CreateCustomerRequest } from '../../models/customer.model';
+import { printChargeTicket } from '../../../../../../core/utils/charge-ticket.util';
+import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
 import {
   CrmAgentPendingAction,
   CrmAgentStateView,
@@ -49,6 +51,7 @@ interface PaginationMeta {
 @Injectable({ providedIn: 'root' })
 export class CrmInboxService {
   private readonly http = inject(HttpClient);
+  private readonly injector = inject(Injector);
   readonly baseUrl = `${environment.apiUrl}/store/customers/crm/conversations`;
 
   private toParams(query: CrmConversationsQuery): HttpParams {
@@ -264,7 +267,12 @@ export class CrmInboxService {
         `${this.baseUrl}/${id}/agent/pending-actions/${instanceId}/${encodeURIComponent(callKey)}/confirm`,
         {},
       )
-      .pipe(map((response) => response.data));
+      .pipe(
+        map((response) => response.data),
+        // Si la acción aprobada cobró, sale el ticket aunque se cierre el chat.
+        tap((data) => void printChargeTicket(this.injector, data)),
+        finishInBackground(),
+      );
   }
 
   rejectPendingAction(

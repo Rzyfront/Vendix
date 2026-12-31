@@ -304,6 +304,17 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
       expect(receivables.registerPayment).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['credit_sale', { ticket_cobro: { order_id: 71 } }],
+      ['order', { ticket_cobro: { order_id: 71 } }],
+      ['manual', {}],
+    ])('a %s receivable says which order it charged only when it is a sale', async (source_type, ticket) => {
+      receivables.registerPayment.mockResolvedValueOnce({ payment: { id: 901 }, ar: { id: 40, source_type, source_id: 71 } });
+      await expect(
+        run('vendix.receivable.register_payment', { receivable_id: '40', amount: '1000', payment_method: 'cash' }),
+      ).resolves.toEqual({ record_id: 901, ...ticket });
+    });
+
     it('fails with the domain message when the store requires an open cash session', async () => {
       const noSession = new Error('Debes abrir una sesión de caja');
       receivables.registerPayment.mockRejectedValueOnce(noSession);

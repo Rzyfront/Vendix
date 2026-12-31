@@ -3,6 +3,7 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { firstValueFrom } from 'rxjs';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { CrmInboxService } from './crm-inbox.service';
 
 describe('CrmInboxService · nota interna (QUI-1254 r1 H2)', () => {
@@ -121,6 +122,32 @@ describe('CrmInboxService · orden desde el chat (QUI-1312)', () => {
     expect(create.request.body).toEqual(body);
     create.flush({ success: true, data: { order_id: 90, order_number: 'ORD90', replayed: false } });
     expect((await made).order_id).toBe(90);
+    http.verify();
+  });
+});
+
+describe('CrmInboxService · ticket al aprobar un cobro de la IA', () => {
+  it('pide el ticket aunque se salga antes de la respuesta', async () => {
+    let done!: () => void;
+    const printed = new Promise<void>((resolve) => (done = resolve));
+    const afterCharge = jasmine.createSpy('afterCharge').and.callFake(async () => done());
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge } },
+      ],
+    });
+    const service = TestBed.inject(CrmInboxService);
+    const http = TestBed.inject(HttpTestingController);
+
+    service.confirmPendingAction(2, 8, 'ai_tool:8:3:abc').subscribe().unsubscribe();
+    http
+      .expectOne(`${service.baseUrl}/2/agent/pending-actions/8/ai_tool%3A8%3A3%3Aabc/confirm`)
+      .flush({ success: true, data: { status: 'done', ticket_cobro: { order_id: 7 } } });
+    await printed;
+    expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: undefined });
     http.verify();
   });
 });

@@ -301,6 +301,7 @@ describe('WorkflowOperationsActions', () => {
       const b = build();
       await expect(run(b, 'vendix.order.register_payment', map)).resolves.toEqual({
         record_id: 40,
+        ticket_cobro: { order_id: 40 },
       });
       expect(b.orderFlow.payOrder).toHaveBeenCalledWith(40, {
         store_payment_method_id: 6,
