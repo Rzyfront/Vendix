@@ -25,6 +25,7 @@ import {
 import { isActiveStoreStaff } from '../shared/crm-access';
 import { CRM_CAPTIONLESS_TYPES, CRM_CAPTION_MAX_LENGTH, resolveOutboundMedia } from './crm-message-attachments';
 import { resolveInboxTemplate } from './crm-inbox-template-send';
+import { attendingPeople, chatsWithOrderInWindow } from './crm-inbox-row-marks';
 import { whatsappFailureText } from './whatsapp-failure-text';
 import {
   emailStatusWhere,
@@ -191,15 +192,24 @@ export class CrmConversationsService {
       rows.map((row) => this.lastMessage(row.id)),
     );
     const ids = rows.map((row) => row.id);
-    const [agents, pending] = await Promise.all([
+    const openWindows = rows.flatMap(({ id, channel, last_inbound_at }) =>
+      channel === 'whatsapp' && last_inbound_at && this.messaging.isWindowOpen(last_inbound_at)
+        ? [{ id, last_inbound_at }]
+        : [],
+    );
+    const [agents, pending, attending, ordered] = await Promise.all([
       this.agentStates(viewer.store_id, rows),
       this.pendingActions(viewer.store_id, ids),
+      attendingPeople(this.prisma, ids),
+      chatsWithOrderInWindow(this.prisma, openWindows),
     ]);
     const data = rows.map((row, index) => ({
       ...this.toConversation(row),
       agent_state: agents.get(row.id) ?? null,
       pending_actions: pending.get(row.id) ?? 0,
       last_message_preview: previews[index],
+      attending_user: attending.get(row.id) ?? null,
+      order_in_window: ordered.has(row.id),
     }));
     return { data, total, page, limit };
   }

@@ -839,7 +839,12 @@ export class InboxComponent {
     this.conversations.update((list) =>
       list.map((c) =>
         c.id === conversation.id
-          ? { ...conversation, last_message_preview: c.last_message_preview }
+          ? {
+              ...conversation,
+              last_message_preview: c.last_message_preview,
+              attending_user: c.attending_user,
+              order_in_window: c.order_in_window,
+            }
           : c,
       ),
     );

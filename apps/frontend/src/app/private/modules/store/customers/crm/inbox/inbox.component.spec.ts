@@ -427,11 +427,15 @@ describe('InboxComponent customer of the conversation', () => {
     window_open: true,
     window_expires_at: null,
     last_message_preview: { text: 'Hola', direction: 'inbound' } as CrmConversation['last_message_preview'],
+    attending_user: { id: 5, first_name: 'Rafael', last_name: 'Martínez' },
+    order_in_window: true,
   };
   const other: CrmConversation = { ...unknown, id: 9, contact_address: '+573009998877' };
   const linked: CrmConversation = {
     ...unknown,
     last_message_preview: undefined,
+    attending_user: undefined,
+    order_in_window: undefined,
     customer: { id: 90, first_name: 'Laura', last_name: 'Gómez' },
   };
 
@@ -540,6 +544,9 @@ describe('InboxComponent customer of the conversation', () => {
     const rows = component['conversations']();
     expect(rows.find((row) => row.id === 2)?.customer?.id).toBe(90);
     expect(rows.find((row) => row.id === 2)?.last_message_preview?.text).toBe('Hola');
+    // QUI-1545: the detail does not bring them; the row keeps its own.
+    expect(rows.find((row) => row.id === 2)?.attending_user?.id).toBe(5);
+    expect(rows.find((row) => row.id === 2)?.order_in_window).toBeTrue();
     expect(rows.find((row) => row.id === 9)?.customer).toBeNull();
   });
 

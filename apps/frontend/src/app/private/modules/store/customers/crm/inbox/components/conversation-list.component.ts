@@ -1,4 +1,4 @@
-import { Component, computed, input, model, output } from '@angular/core';
+import { Component, computed, effect, input, linkedSignal, model, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   BadgeComponent,
@@ -7,6 +7,7 @@ import {
   InputsearchComponent,
   OptionsDropdownComponent,
   ScrollableTabsComponent,
+  TooltipComponent,
 } from '../../../../../../../shared/components';
 import type { ScrollableTab } from '../../../../../../../shared/components';
 import type {
@@ -98,6 +99,9 @@ const ADVANCED_FILTERS: FilterConfig[] = [
   },
 ];
 
+/** setTimeout keeps delays up to 2^31-1 ms; the clock is re-checked every hour. */
+const MAX_TIMER_MS = 3_600_000;
+
 /** Left pane of the inbox: filters, search and the conversation rows. */
 @Component({
   selector: 'app-crm-conversation-list',
@@ -110,6 +114,7 @@ const ADVANCED_FILTERS: FilterConfig[] = [
     InputsearchComponent,
     OptionsDropdownComponent,
     ScrollableTabsComponent,
+    TooltipComponent,
     AgentStatusChipComponent,
   ],
   template: `
@@ -267,7 +272,8 @@ const ADVANCED_FILTERS: FilterConfig[] = [
                   </div>
                   <div
                     class="mt-2 flex flex-wrap items-center gap-2"
-                    [class.pr-9]="conversation.unread_count > 0"
+                    [class.pr-9]="conversation.unread_count > 0 !== hasOrder(conversation)"
+                    [class.pr-16]="conversation.unread_count > 0 && hasOrder(conversation)"
                   >
                     @if (conversation.status === 'closed') {
                       <app-badge variant="neutral" size="xsm">
@@ -277,6 +283,14 @@ const ADVANCED_FILTERS: FilterConfig[] = [
                     <span class="truncate text-xs text-[var(--color-text-secondary)]">
                       {{ assigneeLabel(conversation) }}
                     </span>
+                    @if (attendingLabel(conversation); as attending) {
+                      <span
+                        class="min-w-0 max-w-full truncate text-xs text-[var(--color-text-secondary)]"
+                        data-testid="row-attending"
+                      >
+                        {{ attending }}
+                      </span>
+                    }
                     @if (conversation.agent_state) {
                       <app-crm-agent-status-chip [state]="conversation.agent_state"></app-crm-agent-status-chip>
                     }
@@ -305,6 +319,25 @@ const ADVANCED_FILTERS: FilterConfig[] = [
                   </div>
                 </div>
               </button>
+              @if (hasOrder(conversation)) {
+                <!-- Outside the row button: a tap shows the text, it does not open the chat. -->
+                <div
+                  class="absolute bottom-0"
+                  [class.right-1]="conversation.unread_count === 0"
+                  [class.right-10]="conversation.unread_count > 0"
+                >
+                  <app-tooltip content="Orden creada" size="sm" color="default" [openOnTap]="true">
+                    <button
+                      type="button"
+                      class="flex h-9 w-9 items-center justify-center rounded-full text-[var(--vx-success-text)] hover:bg-primary/10 focus-visible:bg-primary/10"
+                      [attr.aria-label]="'Orden creada: ' + title(conversation)"
+                      data-testid="row-order-created"
+                    >
+                      <app-icon name="shopping-bag" [size]="16"></app-icon>
+                    </button>
+                  </app-tooltip>
+                </div>
+              }
               @if (conversation.unread_count > 0) {
                 <button
                   type="button"
@@ -454,6 +487,39 @@ export class ConversationListComponent {
           ? 'Cuando un cliente te escriba por WhatsApp, SMS o correo, la conversación aparecerá aquí.'
           : 'Aquí verás las conversaciones que te asignen.',
   );
+
+  /** QUI-1545 · Clock of «Orden creada»: re-read with the list and when a window closes. */
+  private readonly now = linkedSignal({
+    source: this.conversations,
+    computation: () => Date.now(),
+  });
+
+  constructor() {
+    effect((onCleanup) => {
+      const now = this.now();
+      const closings = this.conversations()
+        .filter((c) => this.hasOrder(c))
+        .map((c) => Date.parse(c.window_expires_at!));
+      if (closings.length === 0) return;
+      const wait = Math.min(Math.min(...closings) - now, MAX_TIMER_MS);
+      const timer = setTimeout(() => this.now.set(Date.now()), wait);
+      onCleanup(() => clearTimeout(timer));
+    });
+  }
+
+  /** The order mark lasts what the 24 h window lasts, also without news from the server. */
+  protected hasOrder(conversation: CrmConversation): boolean {
+    return (
+      !!conversation.order_in_window &&
+      !!conversation.window_expires_at &&
+      Date.parse(conversation.window_expires_at) > this.now()
+    );
+  }
+
+  protected attendingLabel(conversation: CrmConversation): string {
+    const name = personName(conversation.attending_user);
+    return name ? `Atendiendo: ${name}` : '';
+  }
 
   protected adName(ad: CrmAdRef): string {
     return adLabel(ad);
