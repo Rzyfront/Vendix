@@ -716,6 +716,7 @@
 **/restaurant-ops/tables/pages/tables-manage-page/tables-manage-page.positions.spec.ts
 **/restaurant-ops/tables/services/admin-tables-sse.service.spec.ts
 **/restaurant-ops/tables/services/split-account-ticket.service.spec.ts
+**/restaurant-ops/tables/services/tables-confirm-payment.service.spec.ts
 **/restaurant-ops/tables/services/tables-floor-read.service.spec.ts
 **/restaurant-ops/tables/services/tables-informal-notes.service.spec.ts
 **/restaurant-ops/tables/utils/auto-delivery-ui.util.spec.ts

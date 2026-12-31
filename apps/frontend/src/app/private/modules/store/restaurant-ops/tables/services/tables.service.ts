@@ -11,6 +11,7 @@ import {
   DEFAULT_ERROR_MESSAGE,
   ERROR_MESSAGES,
 } from '../../../../../../../app/core/utils/error-messages';
+import { isUnknownOutcome } from '../../../../../../core/utils/request-outcome.util';
 import {
   Table,
   BulkCreateTablesDto,
@@ -911,10 +912,24 @@ export class TablesService {
         body,
       )
       .pipe(
-        map((res) => res.data),
+        // El reintento de una confirmación propia cuya respuesta se perdió cuenta como hecha
+        // aquí: nadie más sacó su ticket. Un rechazo no confirmó nada.
+        tap({
+          error: (error: unknown) => {
+            if (isUnknownOutcome(error)) this.unknownConfirmations.add(paymentId);
+          },
+        }),
+        map((res) =>
+          this.unknownConfirmations.delete(paymentId)
+            ? { ...res.data, payment_confirmation_applied: true }
+            : res.data,
+        ),
         catchError(this.handleError),
       );
   }
+
+  /** Pagos cuya confirmación falló en este equipo sin saberse si entró. */
+  private readonly unknownConfirmations = new Set<number>();
 
   // ─── Table checkout (POS payment against an open table) ──────────────
 

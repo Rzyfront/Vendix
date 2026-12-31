@@ -731,8 +731,9 @@ export class StoreOrdersService {
   /**
    * POST /store/orders/:id/flow/fast-track
    * Executes pay (optional) + ship + deliver + finish in a single call.
+   * `payment_applied: false`: this call collected nothing (the order was already paid).
    */
-  flowFastTrack(orderId: string, dto: FastTrackOrderDto): Observable<Order> {
+  flowFastTrack(orderId: string, dto: FastTrackOrderDto): Observable<Order & { payment_applied?: boolean }> {
     const url = `${this.apiUrl}/store/orders/${orderId}/flow/fast-track`;
     return this.http.post<any>(url, dto).pipe(
       map((r) => r.data || r),

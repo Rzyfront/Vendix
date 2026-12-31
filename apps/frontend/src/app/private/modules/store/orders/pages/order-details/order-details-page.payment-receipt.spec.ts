@@ -102,18 +102,12 @@ describe('OrderDetailsPageComponent — comprobante de pago (QUI-1197)', () => {
       expect(self.tablesService.confirmPayment).toHaveBeenCalledTimes(1);
     });
 
-    it('un pago que otro equipo ya confirmó no repite el ticket; el reintento propio sí lo saca', () => {
+    it('un pago que otro equipo ya confirmó no repite el ticket', () => {
       const self = table();
       const repeated = of({ state: 'succeeded', payment_confirmation_applied: false });
       self.tablesService.confirmPayment.and.returnValue(repeated);
       self.confirmTablePayment(55);
       expect(self.saleTicket.afterCharge).not.toHaveBeenCalled();
-
-      self.tablesService.confirmPayment.and.returnValue(throwError(() => 'Sin conexión'));
-      self.confirmTablePayment(55);
-      self.tablesService.confirmPayment.and.returnValue(repeated);
-      self.confirmTablePayment(55);
-      expect(self.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5', { invoice: false });
     });
 
     it('QUI-1488: si la transferencia queda esperando al banco no dice «Pago confirmado» ni se ofrece otra vez', () => {

@@ -122,6 +122,7 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  HttpException,
   InternalServerErrorException,
   Logger,
   Optional,
@@ -17973,8 +17974,34 @@ export class OrderFlowService {
    * last successful state. Callers should treat the exception as "partially
    * applied — resume manually from the current state" and the order remains
    * recoverable because every intermediate state is valid in the state machine.
+   *
+   * `payment_applied` tells whether THIS call collected the money, so the screen
+   * only prints the ticket of its own charge. When a later step fails after the
+   * charge, the error carries it in `details`.
    */
   async fastTrackOrder(orderId: number, dto: FastTrackOrderDto) {
+    const stepsExecuted: string[] = [];
+    try {
+      const order = await this.runFastTrack(orderId, dto, stepsExecuted);
+      return order && { ...order, payment_applied: stepsExecuted.includes('pay') };
+    } catch (error) {
+      if (stepsExecuted.includes('pay') && error instanceof HttpException) {
+        const body = error.getResponse();
+        if (body && typeof body === 'object') {
+          const { details } = body as { details?: Record<string, unknown> };
+          Object.assign(body, { details: { ...details, payment_applied: true } });
+        }
+      }
+      throw error;
+    }
+  }
+
+  /** Steps of {@link fastTrackOrder}; `stepsExecuted` keeps what was done even if one throws. */
+  private async runFastTrack(
+    orderId: number,
+    dto: FastTrackOrderDto,
+    stepsExecuted: string[],
+  ) {
     const order = await this.getOrderForPayment(orderId);
 
     const terminalStates: OrderState[] = ['finished', 'cancelled', 'refunded'];
@@ -18000,8 +18027,6 @@ export class OrderFlowService {
     ) {
       throw new VendixHttpException(ErrorCodes.ORD_SHIP_REQUIRED_FOR_FLOW_001);
     }
-
-    const stepsExecuted: string[] = [];
 
     const hasSuccessfulPayment = (order.payments || []).some(
       (p) => p.state === 'succeeded',

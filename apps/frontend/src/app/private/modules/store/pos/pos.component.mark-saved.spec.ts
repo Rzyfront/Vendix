@@ -193,13 +193,18 @@ describe('POS «Cobrar saldo» con varios métodos', () => {
     expect(component.saleTicket.afterCharge).toHaveBeenCalledOnceWith(777);
   });
 
-  it('un cobro fallido no pide el ticket', () => {
+  it('un cobro rechazado no pide el ticket; si se perdió la respuesta, se revisa la orden', () => {
     const { component, flowPayOrder } = setup();
-    flowPayOrder.and.returnValue(throwError(() => new Error('red')));
+    const fail = (status: number) =>
+      flowPayOrder.and.returnValue(throwError(() => Object.assign(new Error('x'), { cause: { status } })));
     component.ordersService.extractApiError = () => ({ message: 'x' });
     component.releaseCollectedOrder = () => undefined;
+    fail(409);
     component.onPaymentSubmitted(submit);
     expect(component.saleTicket.afterCharge).not.toHaveBeenCalled();
+    fail(0);
+    component.onPaymentSubmitted(submit);
+    expect(component.saleTicket.afterCharge).toHaveBeenCalledOnceWith(777, { uncertain: true });
   });
 
   it('mientras un cobro está en curso no envía otro', () => {

@@ -1,8 +1,27 @@
+interface HttpErrorLike {
+  status?: unknown;
+  error?: { details?: { payment_applied?: unknown } } | null;
+}
+
+/** El error HTTP, aunque el servicio lo haya envuelto con el original en `cause`. */
+function httpErrorOf(error: unknown): HttpErrorLike | null | undefined {
+  const wrapped = error as (HttpErrorLike & { cause?: HttpErrorLike }) | null | undefined;
+  return typeof wrapped?.status === 'number' ? wrapped : (wrapped?.cause ?? wrapped);
+}
+
 /**
  * La petición falló sin saberse si el servidor la aplicó: sin respuesta o con un
  * error 5xx. Un rechazo (4xx) dice que no se hizo.
  */
 export function isUnknownOutcome(error: unknown): boolean {
-  const status = (error as { status?: unknown } | null | undefined)?.status;
+  const status = httpErrorOf(error)?.status;
   return typeof status !== 'number' || status < 400 || status >= 500;
+}
+
+/**
+ * Falló, pero el cobro pudo quedar hecho: el servidor dice que cobró antes de fallar
+ * (`details.payment_applied`), o no se sabe. Un rechazo sin esa marca no cobró nada.
+ */
+export function mayHaveCharged(error: unknown): boolean {
+  return httpErrorOf(error)?.error?.details?.payment_applied === true || isUnknownOutcome(error);
 }

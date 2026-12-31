@@ -107,7 +107,7 @@ describe('DispatchNoteDetailPageComponent ticket al cobrar y cerrar', () => {
   beforeEach(() => {
     tickets = jasmine.createSpyObj<SaleTicketAutoPrintService>('SaleTicketAutoPrintService', ['afterCharge']);
     service = jasmine.createSpyObj<DispatchNotesService>('DispatchNotesService', ['invoice', 'getDispatchNote']);
-    service.invoice.and.returnValue(of({} as DispatchNote));
+    service.invoice.and.returnValue(of({ collects_balance: true } as DispatchNote & { collects_balance: boolean }));
     service.getDispatchNote.and.returnValue(of({} as DispatchNote));
     TestBed.configureTestingModule({
       imports: [DispatchNoteDetailPageComponent],
@@ -140,6 +140,12 @@ describe('DispatchNoteDetailPageComponent ticket al cobrar y cerrar', () => {
   it('«Cobrar y cerrar» pide el ticket de la orden, esperando el pago', () => {
     invoice({});
     expect(tickets.afterCharge).toHaveBeenCalledOnceWith(5, { dispatch: false, awaitPayment: true });
+  });
+
+  it('si otro equipo ya la había cobrado, no pide ticket', () => {
+    service.invoice.and.returnValue(of({ collects_balance: false } as DispatchNote & { collects_balance: boolean }));
+    invoice({});
+    expect(tickets.afterCharge).not.toHaveBeenCalled();
   });
 
   it('«Cerrar» (sin cobro) no pide ticket', () => {

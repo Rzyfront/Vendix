@@ -2818,6 +2818,17 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
 
     const dto = { request_id: 'settle-1' } as any;
 
+    it.each([[true], [false]])('dice si el anticipo aplicado lo pagó el cliente en línea (%s): ese no saca ticket', async (online) => {
+      const { order } = buildOrderTx([{ name: 'Cerveza', gross: 250000 }]);
+      wireLedger(order, 400000);
+      (prisma as any).payments = {
+        ...(prisma as any).payments,
+        findFirst: jest.fn().mockResolvedValue({ gateway_response: { service_deposit: online ? { collected_online: true } : {} } }),
+      };
+      const result: any = await service.settle(30, dto);
+      expect(result.collected_online).toBe(online ? true : undefined);
+    });
+
     it('consumo de 250.000 con anticipo de 400.000 (consumo mínimo): suma "Gastos de reserva" por 150.000 y la factura queda en 400.000', async () => {
       const { tx, items, order } = buildOrderTx([{ name: 'Cerveza', gross: 250000 }]);
       wireLedger(order, 400000);

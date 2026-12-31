@@ -1,5 +1,51 @@
 import { PaymentType } from './dto';
 import { OrderFlowService } from './order-flow.service';
+import { ErrorCodes, VendixHttpException } from 'src/common/errors';
+
+describe('OrderFlowService.fastTrackOrder — quién cobró (ticket de venta)', () => {
+  const build = (paid: boolean) => {
+    let state = paid ? 'processing' : 'created';
+    const service = new OrderFlowService(
+      { orders: { findFirst: jest.fn(async () => ({ id: 1, state })) }, refunds: { findMany: jest.fn().mockResolvedValue([]) } } as any,
+      { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) } as any,
+      {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
+    );
+    jest.spyOn(service as any, 'getOrder').mockImplementation(async () => ({
+      id: 1, store_id: 3, order_number: 'O-1', state, delivery_type: 'direct_delivery', shipping_method_id: null,
+      grand_total: 100, remaining_balance: paid ? 0 : 100, total_paid: paid ? 100 : 0, payment_form: '1',
+      payments: paid ? [{ id: 1, state: 'succeeded', amount: 100 }] : [], order_items: [],
+    }));
+    const pay = jest.spyOn(service, 'payOrder').mockImplementation(async () => {
+      state = 'processing';
+      return {} as any;
+    });
+    const ship = jest.spyOn(service, 'shipOrder').mockImplementation(async () => {
+      state = 'shipped';
+      return {} as any;
+    });
+    jest.spyOn(service as any, 'fastTrackIncludes').mockReturnValue({});
+    return { service, pay, ship };
+  };
+  const dto = { payment: { store_payment_method_id: 1 }, confirm_delivery: false } as any;
+
+  it('dice si esta llamada cobró o si la orden ya venía pagada', async () => {
+    await expect(build(false).service.fastTrackOrder(1, dto)).resolves.toMatchObject({ payment_applied: true });
+    const paid = build(true);
+    await expect(paid.service.fastTrackOrder(1, dto)).resolves.toMatchObject({ payment_applied: false });
+    expect(paid.pay).not.toHaveBeenCalled();
+  });
+
+  it('si falla el envío, el error dice que alcanzó a cobrar; sin cobro no lo dice', async () => {
+    const detailsOf = async (paid: boolean) => {
+      const { service, ship } = build(paid);
+      ship.mockRejectedValue(new VendixHttpException(ErrorCodes.ORD_SHIP_REQUIRED_FOR_FLOW_001, undefined, { a: 1 }));
+      const error: any = await service.fastTrackOrder(1, dto).catch((e) => e);
+      return error.getResponse().details;
+    };
+    expect(await detailsOf(false)).toMatchObject({ a: 1, payment_applied: true });
+    expect(await detailsOf(true)).not.toHaveProperty('payment_applied');
+  });
+});
 
 describe('OrderFlowService.fastTrackOrder — confirmación opcional de entrega', () => {
   it('cobra y despacha sin marcar entregada ni finalizar cuando confirm_delivery es false', async () => {

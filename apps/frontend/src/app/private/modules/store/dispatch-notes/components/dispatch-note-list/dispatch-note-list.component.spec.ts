@@ -217,7 +217,7 @@ describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
       'getDispatchNotes',
       'getDispatchNote',
     ]);
-    service.invoice.and.returnValue(of(withBalance));
+    service.invoice.and.returnValue(of({ ...withBalance, collects_balance: true }));
     service.getDispatchNote.and.returnValue(of(withBalance));
     service.getDispatchNotes.and.returnValue(of({ data: [] } as any));
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm', 'prompt']);
@@ -281,6 +281,13 @@ describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
     expect(cmp.showCollectModal()).toBeFalse();
     expect(toast.success).toHaveBeenCalledWith('Saldo cobrado y remisión cerrada');
     expect(tickets.afterCharge).toHaveBeenCalledOnceWith(5, { dispatch: false, awaitPayment: true });
+
+    // Otro equipo la cobró mientras el modal estaba abierto: su ticket ya salió.
+    tickets.afterCharge.calls.reset();
+    service.invoice.and.returnValue(of({ ...withBalance, collects_balance: false }));
+    await cmp.invoiceDispatchNote(withBalance);
+    cmp.onCollectConfirmed();
+    expect(tickets.afterCharge).not.toHaveBeenCalled();
   });
 
   it('si al abrir ya no hay saldo (cobrada o cuenta dividida), no abre el modal ni cobra', async () => {

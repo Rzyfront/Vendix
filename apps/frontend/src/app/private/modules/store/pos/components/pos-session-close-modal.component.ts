@@ -59,6 +59,7 @@ import { StoreSettingsService } from '../../settings/general/services/store-sett
 // `differsByAtLeastCents(a, b, 2)`, no el umbral por defecto (1).
 import { differsByAtLeastCents } from '@money-kernel/money-compare';
 import { finishInBackground } from '../../../../../core/utils/finish-in-background.util';
+import { mayHaveCharged } from '../../../../../core/utils/request-outcome.util';
 
 /** Intervalo de refresco del resumen mientras el modal está abierto (QUI-572). */
 const SUMMARY_POLL_MS = 10_000;
@@ -1530,13 +1531,14 @@ export class PosSessionCloseModalComponent {
     this.cashRegisterService.processCashSessionOrder(session.id, order.id, order.version, submission.flow, submission.shipping)
       .pipe(
         tap({
-          next: () => void ticket?.afterCharge(order.id),
-          // El cobro pudo quedar hecho aunque fallara el envío o la entrega. Si la
-          // orden cambió antes, el servidor la rechazó sin cobrar.
+          // `payment_applied: false`: otro equipo ya la había cobrado, con su ticket.
+          next: (result) => {
+            if ((result as { payment_applied?: boolean } | null)?.payment_applied === false) return;
+            void ticket?.afterCharge(order.id);
+          },
+          // El cobro pudo quedar hecho aunque fallara el envío o la entrega.
           error: (err) => {
-            const { code } = extractApiError(err);
-            if (code === STALE_ORDER_CODE || code === EXPECTED_STALE_CODE) return;
-            void ticket?.afterCharge(order.id, { uncertain: true });
+            if (mayHaveCharged(err)) void ticket?.afterCharge(order.id, { uncertain: true });
           },
         }),
         finishInBackground(),

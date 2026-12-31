@@ -185,6 +185,17 @@ describe('cobros del puente: qué ticket sale de cada respuesta', () => {
     ]);
   });
 
+  it('procesar una orden que ya estaba cobrada, o cerrar con un anticipo en línea, no saca ticket', () => {
+    const body = { payment: {} };
+    const path = 'store/orders/7/flow/fast-track';
+    expect(tickets(FAST, { id: 7, payment_applied: true }, body, path)).toEqual([{ order_id: 7 }]);
+    expect(tickets(FAST, { id: 7, payment_applied: false }, body, path)).toEqual([]);
+    expect(tickets(CASH, { id: 7, payment_applied: false }, { order_id: 7, flow: body })).toEqual([]);
+    const settle = 'POST store/service-sessions/:id/settle';
+    expect(tickets(settle, { order_id: 7, applied: 5000 })).toEqual([{ order_id: 7 }]);
+    expect(tickets(settle, { order_id: 7, applied: 5000, collected_online: true })).toEqual([]);
+  });
+
   it('confirmar un pago que no aplicó nada no saca ticket', () => {
     const route = 'POST store/orders/:orderId/flow/confirm-payment';
     const path = 'store/orders/7/flow/confirm-payment';

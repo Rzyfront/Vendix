@@ -811,10 +811,14 @@ export class ServiceStationsService {
       );
   }
 
-  /** Solo si el anticipo aplicó dinero: devolver el sobrante no es un cobro. */
+  /** Solo si aplicó un anticipo que recibió el personal: ni devolver el sobrante ni lo pagado en línea. */
   private printDepositTicket(result: unknown): void {
-    const { order_id, applied } = (result ?? {}) as { order_id?: number; applied?: number | string };
-    if (Number(applied) > 0) void this.injector.get(SaleTicketAutoPrintService).afterCharge(order_id);
+    const { order_id, applied, collected_online } = (result ?? {}) as {
+      order_id?: number;
+      applied?: number | string;
+      collected_online?: boolean;
+    };
+    if (Number(applied) > 0 && !collected_online) void this.injector.get(SaleTicketAutoPrintService).afterCharge(order_id);
   }
 
   pauseResumeSession(sessionId: number, action: 'pause' | 'resume'): Observable<unknown> {

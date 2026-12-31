@@ -1612,9 +1612,6 @@ export class TableSessionPageComponent extends TableAccountActions implements On
     this.isConfirmOpen.set(true);
   }
 
-  /** Falló una confirmación en esta pantalla: el reintento sí pide el ticket. */
-  private confirmPaymentFailed = false;
-
   /**
    * Staff confirms a pending payment. Transitions the row to `succeeded`
    * on the backend, refreshes the pending list, and refreshes the session
@@ -1634,13 +1631,11 @@ export class TableSessionPageComponent extends TableAccountActions implements On
       })
       .pipe(
         tap((result) => {
-          // Si otro equipo ya lo había confirmado, él imprimió el ticket; tras un
-          // error aquí, el pago pudo quedar registrado sin ticket.
-          const repeated =
-            result?.payment_confirmation_applied === false && !this.confirmPaymentFailed;
-          this.confirmPaymentFailed = false;
+          // Si otro equipo ya lo había confirmado, él imprimió el ticket.
           // Confirmar el pago del comensal no emite la factura: no se espera.
-          if (!repeated) void this.saleTicket.afterCharge(orderId, { invoice: false });
+          if (result?.payment_confirmation_applied !== false) {
+            void this.saleTicket.afterCharge(orderId, { invoice: false });
+          }
         }),
         finishInBackground(),
         takeUntilDestroyed(this.destroyRef),
@@ -1663,7 +1658,6 @@ export class TableSessionPageComponent extends TableAccountActions implements On
           this.loadSession(sessionId, { silent: true });
         },
         error: (err: unknown) => {
-          this.confirmPaymentFailed = true;
           this.isConfirmingPayment.set(false);
           this.toastService.error(
             typeof err === 'string' ? err : 'Error al confirmar el pago',

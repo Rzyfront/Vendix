@@ -51,7 +51,7 @@ describe('PaymentActionsService (QUI-1197)', () => {
   });
 
   it('verificar o enlazar la transferencia de una orden pide su ticket una vez', async () => {
-    const ok = of({ payment_ref: item.ref, status: 'validated' as const, notice_id: 4, score: 90, explanation: 'x', warning: null });
+    const ok = of({ payment_ref: item.ref, status: 'validated' as const, notice_id: 4, score: 90, explanation: 'x', warning: null, order_id: 7, payment_id: 10 });
     dialog.confirm.and.resolveTo(true);
     api.validate.and.returnValue(ok);
     await service.validate({ ...item, origin });
@@ -63,7 +63,7 @@ describe('PaymentActionsService (QUI-1197)', () => {
     expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: 10 });
   });
 
-  it('no pide ticket si no se verificó o si ya estaba cobrado', async () => {
+  it('no pide ticket si no se verificó o si ya estaba cobrado, aunque la fila esté vieja', async () => {
     dialog.confirm.and.resolveTo(false);
     await service.validate({ ...item, origin });
     dialog.confirm.and.resolveTo(true);
@@ -71,6 +71,8 @@ describe('PaymentActionsService (QUI-1197)', () => {
     await service.validate({ ...item, origin });
     api.validate.and.returnValue(of({ payment_ref: item.ref, status: 'validated', notice_id: null, score: null, explanation: null, warning: null }));
     await service.validate({ ...item, origin, collected: true });
+    // Otro equipo la cobró después de cargar la lista: el servidor responde sin orden.
+    await service.validate({ ...item, origin, collected: false });
     expect(afterCharge).not.toHaveBeenCalled();
   });
 

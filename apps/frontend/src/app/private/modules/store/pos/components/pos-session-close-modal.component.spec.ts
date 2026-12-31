@@ -101,6 +101,17 @@ describe('PosSessionCloseModalComponent — órdenes pendientes (QUI-920)', () =
     expect(afterCharge).toHaveBeenCalledOnceWith(order('processing').id);
   });
 
+  it('si otro equipo ya la había cobrado, no pide el ticket', () => {
+    Object.assign(component, { session: signal({ id: 7 }) });
+    Object.assign(TestBed.inject(PosCashRegisterService), {
+      processCashSessionOrder: () => of({ state: 'delivered', payment_applied: false }),
+    });
+    component.finishWorkflowOrders.set([order('processing')]);
+    component.finishWorkflowIndex.set(0);
+    component.processCurrentFinishOrder({ flow: { payment: {} as never } });
+    expect(afterCharge).not.toHaveBeenCalled();
+  });
+
   it('cobró y falló el envío: pide el ticket; si la orden había cambiado, no cobró nada', () => {
     const process = (error: unknown) => {
       afterCharge.calls.reset();
@@ -115,7 +126,10 @@ describe('PosSessionCloseModalComponent — órdenes pendientes (QUI-920)', () =
       component.processCurrentFinishOrder({ flow: { payment: {} as never } });
       return afterCharge;
     };
-    expect(process(new Error('Sin existencias'))).toHaveBeenCalledOnceWith(1, { uncertain: true });
+    expect(process({ status: 0 })).toHaveBeenCalledOnceWith(1, { uncertain: true });
+    expect(process({ status: 409, error: { error_code: 'X', details: { payment_applied: true } } })).toHaveBeenCalledOnceWith(1, { uncertain: true });
+    // Rechazada sin cobrar: ya estaba finalizada por otro equipo.
+    expect(process({ status: 400, error: { error_code: 'ORD_FAST_TRACK_INVALID_STATE_001' } })).not.toHaveBeenCalled();
     expect(process({ status: 409, error: { error_code: 'ORD_CASH_SESSION_ORDER_STALE_001' } })).not.toHaveBeenCalled();
   });
 });

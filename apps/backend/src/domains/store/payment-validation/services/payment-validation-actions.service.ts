@@ -194,7 +194,12 @@ export class PaymentValidationActionsService {
         this.logger.warn(`[validate] ${ref} cobrado; efecto posterior falló: ${(error as Error).message}`);
         postCommitWarning = (error as { errorCode?: string }).errorCode ?? 'POST_COMMIT_EFFECT_FAILED';
         if (payment.source_type === 'order_payment') {
-          charged = { order_id: payment.order_id as number, payment_id: payment.source_id };
+          charged = {
+            order_id: payment.order_id as number,
+            payment_id: payment.source_id,
+            // La cuenta de la mesa sigue abierta: este pago no factura.
+            ...(payment.at_table && { invoice: false as const }),
+          };
         }
       } else if (confirmed === false) {
         if (claim) await this.releaseClaim(ctx.storeId, input.notice_id as number, claim);

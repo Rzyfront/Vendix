@@ -52,14 +52,23 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     return self;
   }
 
+  /** Como los lanza `StoreOrdersService`: el original va en `cause`. */
+  const apiError = (status: number, details?: object) =>
+    throwError(() => Object.assign(new Error('Error'), { cause: { status, error: { details } } }));
+
   it('un cobro que respondió bien pide el ticket de la orden una sola vez; uno rechazado no', () => {
     const paid = page(of({ payment: {}, payment_recorded: true }));
     paid.onPaymentSubmitted(combined);
-    expect(paid.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5');
+    expect(paid.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5', { invoice: false });
 
-    const rejected = page(throwError(() => new Error('red')));
+    const rejected = page(apiError(409));
     rejected.onPaymentSubmitted(combined);
     expect(rejected.saleTicket.afterCharge).not.toHaveBeenCalled();
+
+    // Sin respuesta, el cobro pudo quedar registrado.
+    const lost = page(apiError(0), false);
+    lost.onPaymentSubmitted(combined);
+    expect(lost.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5', { uncertain: true });
   });
 
   it('un abono en línea por confirmar queda en seguimiento; uno aprobado o rechazado no', () => {
@@ -117,22 +126,27 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     expect(self.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5', { dispatch: false });
     expect(calls).toEqual(['ticket', 'despacho']);
 
-    // Otra caja ya lo había confirmado: sin ticket repetido, el despacho sigue igual.
+    // Otra caja ya lo había confirmado, y sacó los dos: aquí no se repite ninguno.
     calls.length = 0;
     self.ordersService.flowConfirmPayment = () => of({ payment_confirmation_applied: false });
     self.confirmPayment();
     await new Promise((resolve) => setTimeout(resolve));
-    expect(calls).toEqual(['despacho']);
+    expect(calls).toEqual([]);
 
-    // Tras un error aquí, el pago pudo quedar registrado sin su ticket.
-    calls.length = 0;
-    self.ordersService.flowConfirmPayment = () => throwError(() => new Error('red'));
-    self.confirmPayment();
-    await new Promise((resolve) => setTimeout(resolve));
-    self.ordersService.flowConfirmPayment = () => of({ payment_confirmation_applied: false });
-    self.confirmPayment();
-    await new Promise((resolve) => setTimeout(resolve));
-    expect(calls).toEqual(['ticket', 'despacho']);
+    const retryAfter = async (status: number) => {
+      calls.length = 0;
+      self.ordersService.flowConfirmPayment = () => apiError(status);
+      self.confirmPayment();
+      await new Promise((resolve) => setTimeout(resolve));
+      self.ordersService.flowConfirmPayment = () => of({ payment_confirmation_applied: false });
+      self.confirmPayment();
+      await new Promise((resolve) => setTimeout(resolve));
+      return calls;
+    };
+    // Un rechazo no confirmó nada: lo confirmó otra caja.
+    expect(await retryAfter(409)).toEqual([]);
+    // Sin respuesta, el pago pudo quedar registrado aquí sin su ticket.
+    expect(await retryAfter(0)).toEqual(['ticket', 'despacho']);
   });
 
   it('procesar la orden pide el ticket solo si llevaba cobro', () => {
@@ -146,9 +160,14 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     expect(run({ payment: {} })).toHaveBeenCalledOnceWith('5');
     expect(run({})).not.toHaveBeenCalled();
 
-    // Cobró y falló el envío: el ticket se pide igual y sale si la orden quedó pagada.
-    const failed$ = throwError(() => new Error('Sin existencias'));
+    // Otro equipo ya la había cobrado: esta petición no cobró nada.
+    expect(run({ payment: {} }, of({ state: 'finished', payment_applied: false }))).not.toHaveBeenCalled();
+    expect(run({ payment: {} }, apiError(400))).not.toHaveBeenCalled();
+
+    // Cobró y falló el envío, o se perdió la respuesta: sale si la orden quedó pagada.
+    const failed$ = apiError(409, { payment_applied: true });
     expect(run({ payment: {} }, failed$)).toHaveBeenCalledOnceWith('5', { uncertain: true });
+    expect(run({ payment: {} }, apiError(0))).toHaveBeenCalledOnceWith('5', { uncertain: true });
     expect(run({}, failed$)).not.toHaveBeenCalled();
   });
 

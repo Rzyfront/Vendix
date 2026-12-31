@@ -1625,7 +1625,7 @@ export class ServiceSessionsService {
     const { storeId, userId } = this.requireContext();
     let balancePending = 0;
     /** El cierre aplicó un anticipo a la cuenta: la pantalla saca el ticket de esa orden. */
-    let depositCollected: { order_id: number; applied: number } | null = null;
+    let depositCollected: { order_id: number; applied: number; collected_online?: true } | null = null;
     let existing = await this.findOne(id);
     const terminal = ['close', 'cancel', 'no_show'].includes(dto.action);
     const nextStatus = dto.action === 'pause' ? 'paused' : dto.action === 'resume' ? 'open' : dto.action === 'close' ? 'closed' : dto.action === 'cancel' ? 'cancelled' : 'no_show';
@@ -1648,7 +1648,11 @@ export class ServiceSessionsService {
           }
           const settled = await this.settle(id, { request_id: `close-${id}` } as SettleServiceSessionDto);
           if ('applied' in settled && Number(settled.applied) > 0 && existing.order_id) {
-            depositCollected = { order_id: existing.order_id, applied: Number(settled.applied) };
+            depositCollected = {
+              order_id: existing.order_id,
+              applied: Number(settled.applied),
+              ...('collected_online' in settled && { collected_online: true as const }),
+            };
           }
           existing = await this.findOne(id);
         }
@@ -3804,7 +3808,32 @@ export class ServiceSessionsService {
     }
     this.emit(storeId, sessionId, 'deposit_settled', { order_id: orderId });
     const { currency: _currency, covered: _covered, ...result } = outcome;
-    return { session_id: sessionId, order_id: orderId, already_settled: false, ...result, deposit: (await this.findOne(sessionId)).deposit };
+    // The customer paid it online: nobody collected at the desk, so the screen prints no ticket.
+    const online = toCents(result.applied) > 0 && (await this.lastPaidOnline(storeId, orderId));
+    return {
+      session_id: sessionId,
+      order_id: orderId,
+      already_settled: false,
+      ...result,
+      ...(online && { collected_online: true as const }),
+      deposit: (await this.findOne(sessionId)).deposit,
+    };
+  }
+
+  /** The deposit just applied was paid online by the customer. Never throws: the settlement is already done. */
+  private async lastPaidOnline(storeId: number, orderId: number): Promise<boolean> {
+    try {
+      const last = await this.prisma.payments.findFirst({
+        where: { order_id: orderId, state: { in: ['succeeded', 'captured'] }, orders: { store_id: storeId } },
+        orderBy: { id: 'desc' },
+        select: { gateway_response: true },
+      });
+      const response = last?.gateway_response as { service_deposit?: { collected_online?: boolean } } | null | undefined;
+      return response?.service_deposit?.collected_online === true;
+    } catch (error) {
+      this.logger.warn(`Ticket of order ${orderId} not resolved: ${(error as Error).message}`);
+      return false;
+    }
   }
 
   /**

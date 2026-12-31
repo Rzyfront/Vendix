@@ -114,20 +114,22 @@ export class PaymentActionsService {
     return !!done;
   }
 
-  /** Verificar la transferencia de una orden la puede dejar pagada: sale su ticket. */
+  /**
+   * Verificar la transferencia de una orden la puede dejar pagada: sale su ticket. Manda
+   * lo que respondió el servidor: solo trae la orden si esta verificación la cobró. La
+   * fila puede estar vieja y otro equipo haberla cobrado ya, con su ticket.
+   */
   ticketAfterValidate(
-    item: Partial<Pick<PaymentCenterItem, 'ref' | 'collected' | 'origin'>>,
+    item: Partial<Pick<PaymentCenterItem, 'ref'>>,
     result?: ValidateResult | null,
   ): void {
-    // Lo ya cobrado no registra dinero al verificarlo: su ticket salió al cobrar.
-    if (item.collected) return;
+    if (!result?.order_id) return;
     const paymentId =
-      Number(/^order_payment:(\d+)$/.exec(item.ref ?? '')?.[1]) || result?.payment_id;
-    // Un «cobro para reservar» no trae orden en la fila: la devuelve el servidor.
-    void this.saleTicket.afterCharge(item.origin?.order_id ?? result?.order_id, {
+      Number(/^order_payment:(\d+)$/.exec(item.ref ?? '')?.[1]) || result.payment_id;
+    void this.saleTicket.afterCharge(result.order_id, {
       paymentId,
-      ...(result?.await_payment && { awaitPayment: true }),
-      ...(result?.invoice === false && { invoice: false }),
+      ...(result.await_payment && { awaitPayment: true }),
+      ...(result.invoice === false && { invoice: false }),
     });
   }
 

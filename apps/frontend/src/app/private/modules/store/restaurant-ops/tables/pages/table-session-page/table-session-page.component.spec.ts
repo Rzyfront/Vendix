@@ -1870,7 +1870,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(30, { invoice: false });
     });
 
-    it('un pago que otro equipo ya confirmó no repite el ticket; el reintento tras un error sí lo pide', () => {
+    it('un pago que otro equipo ya confirmó no repite el ticket', () => {
       component.session.set(account(false, 20000));
       api.getSession.and.returnValue(new Subject<TableSession>());
       const repeated = of({ state: 'succeeded', payment_id: 9, payment_confirmation_applied: false });
@@ -1878,12 +1878,6 @@ describe('TableSessionPageComponent waiter delivery', () => {
       Object.assign(api, { confirmPayment, listPayments: () => of([]) });
       component.onConfirmPayment({ payment_id: 9 } as any);
       expect(saleTicket.afterCharge).not.toHaveBeenCalled();
-
-      confirmPayment.and.returnValue(throwError(() => 'Error del servidor'));
-      component.onConfirmPayment({ payment_id: 9 } as any);
-      confirmPayment.and.returnValue(repeated);
-      component.onConfirmPayment({ payment_id: 9 } as any);
-      expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(30, { invoice: false });
     });
 
     it('envía el monto que vio el cajero', () => {

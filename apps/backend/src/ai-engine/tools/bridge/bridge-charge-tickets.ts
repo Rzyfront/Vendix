@@ -16,10 +16,11 @@ const pathOrder = (path: string): string | undefined =>
 const orderInPath: OrdersOf = ({ path }) => [{ order_id: pathOrder(path) }];
 const confirmedOrder: OrdersOf = (charge) =>
   charge.data.payment_confirmation_applied === false ? [] : orderInPath(charge);
-/** Sin `payment` en la petición no se cobró nada: la orden ya venía pagada. */
-const fastTrack: OrdersOf = (charge) => (charge.body.payment ? orderInPath(charge) : []);
-const cashSessionOrder: OrdersOf = ({ body }) =>
-  obj(body.flow).payment ? [{ order_id: body.order_id }] : [];
+/** Sin `payment` en la petición, o si otro equipo ya había cobrado, no se cobró nada. */
+const fastTrack: OrdersOf = (charge) =>
+  charge.body.payment && charge.data.payment_applied !== false ? orderInPath(charge) : [];
+const cashSessionOrder: OrdersOf = ({ data, body }) =>
+  obj(body.flow).payment && data.payment_applied !== false ? [{ order_id: body.order_id }] : [];
 /** Cobro de una orden existente: la respuesta trae el resultado de la pasarela. */
 const storePayment: OrdersOf = ({ data, body }) =>
   received(obj(data.data).status) ? [{ order_id: body.orderId }] : [];
@@ -71,9 +72,9 @@ const routeOrders =
 const validated: OrdersOf = ({ data }) => [
   { order_id: data.order_id, payment_id: data.payment_id, await_payment: data.await_payment === true, ...noInvoice(data) },
 ];
-/** Cerrar o liquidar la atención solo cobra cuando aplicó un anticipo a la cuenta. */
+/** Cerrar o liquidar la atención solo cobra si aplicó un anticipo que recibió el personal. */
 const appliedDeposit: OrdersOf = ({ data }) =>
-  Number(data.applied) > 0 ? [{ order_id: data.order_id }] : [];
+  Number(data.applied) > 0 && data.collected_online !== true ? [{ order_id: data.order_id }] : [];
 const prepaid: OrdersOf = ({ data }) => [{ order_id: data.order_id, ...noInvoice(data) }];
 /** Completar una reserva solo cobra cuando su anticipo pagó la orden. */
 const completedBooking: OrdersOf = ({ data }) => [{ order_id: data.deposit_order_id }];
