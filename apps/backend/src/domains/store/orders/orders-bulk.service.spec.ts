@@ -763,6 +763,26 @@ describe('OrdersBulkService', () => {
       expect(items[3].message).not.toContain('Ya va en ruta');
     });
 
+    it('lo reembolsado no queda por remitir', async () => {
+      prisma.dispatch_notes.findMany.mockResolvedValue([
+        { order_id: 1, dispatch_note_items: [{ sales_order_item_id: 1, dispatched_quantity: 1 }] },
+      ]);
+      const row = order(1, [line({ refunded_qty: 1 })]);
+      // Como la base: solo devuelve los campos pedidos.
+      prisma.orders.findMany.mockImplementation(async ({ select }: any) => [
+        {
+          ...row,
+          order_items: row.order_items.map((item) =>
+            Object.fromEntries(
+              Object.entries(item).filter(([field]) => select.order_items.select[field]),
+            ),
+          ),
+        },
+      ]);
+      const { items } = await service.previewAssignRoute({ ids: [1], route_id: 0 });
+      expect(items[0]).toMatchObject({ status: 'skipped', code: 'ORD_BULK_ALREADY_DISPATCHED' });
+    });
+
     it('pregunta existencias solo por lo pendiente sin descontar', async () => {
       prisma.dispatch_notes.findMany.mockResolvedValue([
         {

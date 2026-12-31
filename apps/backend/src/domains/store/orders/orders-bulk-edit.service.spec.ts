@@ -624,6 +624,7 @@ describe('compareNotesWithOrder: lo que falta y lo que sobra', () => {
   const line = (id: number, quantity: number, extra: object = {}) => ({
     id,
     quantity,
+    refunded_qty: 0,
     cancelled_at: null,
     product_id: 100 + id,
     product_variant_id: null,

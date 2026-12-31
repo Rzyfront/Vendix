@@ -15,6 +15,7 @@ const ORDER_ID = 590;
 interface Line {
   id: number;
   product_id: number;
+  product_variant_id: null;
   product_name: string;
   quantity: number;
   refunded_qty: number;
@@ -45,6 +46,7 @@ interface Db {
 const line = (id: number, product_name: string, product_type = 'prepared'): Line => ({
   id,
   product_id: 300 + id,
+  product_variant_id: null,
   product_name,
   quantity: 1,
   refunded_qty: 0,

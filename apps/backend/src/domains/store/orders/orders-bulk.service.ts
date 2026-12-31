@@ -131,6 +131,7 @@ interface PreviewDispatchOrderRow extends PreviewOrderRow {
     KitchenHandoffLine & {
       id: number;
       quantity: unknown;
+      refunded_qty: unknown;
       product_id: number | null;
       product_variant_id: number | null;
       inventory_committed: boolean;
@@ -733,6 +734,7 @@ export class OrdersBulkService {
           select: {
             id: true,
             quantity: true,
+            refunded_qty: true,
             product_id: true,
             product_variant_id: true,
             product_name: true,
