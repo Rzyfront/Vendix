@@ -207,15 +207,43 @@ export async function deliverDraftNoteDishesInTx(
 ): Promise<number[]> {
   const { order_id, store_id } = note;
   if (order_id == null) return [];
-  const items = await tx.dispatch_note_items.findMany({
-    where: {
-      dispatch_note_id: note.id,
-      sales_order_item_id: { not: null },
-      dispatch_note: { direction: 'outbound' },
-    },
-    select: { sales_order_item_id: true, dispatched_quantity: true },
-  });
-  const units = unitsByLine(items);
+  return deliverOrderNoteDishesInTx(
+    tx,
+    { order_id, store_id, note_ids: [note.id] },
+    actor,
+    history,
+  );
+}
+
+/**
+ * Lo mismo para varios borradores que salen juntos, más `units`: lo que lleva la
+ * remisión que nace con ellos. Se cuentan a la vez: un plato repartido entre
+ * ellos sale completo.
+ */
+export async function deliverOrderNoteDishesInTx(
+  tx: Prisma.TransactionClient,
+  scope: {
+    order_id: number;
+    store_id: number;
+    note_ids: ReadonlyArray<number>;
+    units?: ReadonlyMap<number, number>;
+  },
+  actor: { organization_id: number | null; user_id: number | null },
+  history?: Pick<OrderHistoryService, 'recordMany'>,
+): Promise<number[]> {
+  const { order_id, store_id } = scope;
+  const units = new Map(scope.units);
+  for (const dispatch_note_id of scope.note_ids) {
+    const items = await tx.dispatch_note_items.findMany({
+      where: {
+        dispatch_note_id,
+        sales_order_item_id: { not: null },
+        dispatch_note: { direction: 'outbound' },
+      },
+      select: { sales_order_item_id: true, dispatched_quantity: true },
+    });
+    for (const [id, sent] of unitsByLine(items)) units.set(id, (units.get(id) ?? 0) + sent);
+  }
   if (units.size === 0) return [];
   const dishes = await tx.order_items.count({
     where: {

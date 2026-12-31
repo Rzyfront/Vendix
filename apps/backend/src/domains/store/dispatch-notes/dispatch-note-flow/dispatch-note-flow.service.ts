@@ -2,7 +2,12 @@ import {
   NOT_ANNEXED_REPLACEMENT_WHERE,
   isAnnexedReplacementNote,
 } from '../utils/return-replacement.util';
-import { deliverDraftNoteDishesInTx } from '../utils/deliver-dishes.util';
+import {
+  deliverDraftNoteDishesInTx,
+  deliverOrderNoteDishesInTx,
+} from '../utils/deliver-dishes.util';
+import { findMissingSerialLines } from '../../dispatch-routes/utils/route-missing-serials.util';
+import { STOP_NOTE_ITEMS_SELECT } from '../../dispatch-routes/utils/route-stop-includes';
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import { OrderHistoryService } from '../../orders/order-history/order-history.service';
 import {
@@ -181,6 +186,87 @@ export class DispatchNoteFlowService {
       },
       this.orderHistory,
     );
+  }
+
+  /**
+   * Confirma los borradores de una orden en la transacción de quien la despacha,
+   * con la orden ya bloqueada. Entrega sus platos junto con los de `units`, lo que
+   * lleva la remisión que nace con ellos. Los que esperan seriales siguen en
+   * borrador: se piden cuando salga la ruta.
+   *
+   * `confirmed` son los avisos `dispatch_note.confirmed` por emitir tras el commit.
+   */
+  async confirmOrderDraftsInTx(
+    tx: Prisma.TransactionClient,
+    scope: { order_id: number; store_id: number; draft_ids: number[] },
+    units?: ReadonlyMap<number, number>,
+  ) {
+    const { order_id, store_id, draft_ids } = scope;
+    const context = RequestContextService.getContext();
+    const drafts =
+      draft_ids.length > 0
+        ? await tx.dispatch_notes.findMany({
+            where: { id: { in: draft_ids }, order_id, store_id },
+            select: {
+              id: true,
+              dispatch_number: true,
+              status: true,
+              order_id: true,
+              sales_order_id: true,
+              dispatch_location_id: true,
+              dispatch_note_items: STOP_NOTE_ITEMS_SELECT,
+            },
+            orderBy: { id: 'asc' },
+          })
+        : [];
+    // Otra persona lo confirmó, lo anuló o lo borró mientras tanto.
+    if (
+      drafts.length !== draft_ids.length ||
+      drafts.some((draft) => draft.status !== 'draft')
+    ) {
+      throw new VendixHttpException(ErrorCodes.DSP_ORDER_CONCURRENT_001);
+    }
+    const waiting = new Set(
+      (
+        await findMissingSerialLines(
+          tx,
+          drafts.map((dispatch_note) => ({ status: 'pending', dispatch_note })),
+          'leaving',
+        )
+      ).map((line) => line.dispatch_note_id),
+    );
+    const leaving = drafts.filter((draft) => !waiting.has(draft.id));
+    const kitchen_ticket_ids = await deliverOrderNoteDishesInTx(
+      tx,
+      { order_id, store_id, note_ids: leaving.map((draft) => draft.id), units },
+      {
+        organization_id: context?.organization_id ?? null,
+        user_id: context?.user_id ?? null,
+      },
+      this.orderHistory,
+    );
+    for (const draft of leaving) {
+      const { count } = await tx.dispatch_notes.updateMany({
+        where: { id: draft.id, status: 'draft' },
+        data: {
+          status: 'confirmed',
+          confirmed_by_user_id: context?.user_id,
+          confirmed_at: new Date(),
+          updated_at: new Date(),
+        },
+      });
+      if (count === 0) throw new VendixHttpException(ErrorCodes.DSP_ORDER_CONCURRENT_001);
+    }
+    return {
+      kitchen_ticket_ids,
+      confirmed: leaving.map((draft) => ({
+        dispatch_note_id: draft.id,
+        dispatch_number: draft.dispatch_number,
+        store_id,
+        sales_order_id: draft.sales_order_id,
+        order_id,
+      })),
+    };
   }
 
   /** Tras el commit: pone al día los tableros abiertos. Nunca lanza. */

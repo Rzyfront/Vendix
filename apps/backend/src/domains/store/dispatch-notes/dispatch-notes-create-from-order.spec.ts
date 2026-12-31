@@ -735,7 +735,7 @@ describe('DispatchNotesService — createFromOrder prorratea el impuesto de lín
         stops: [],
       };
       txRoutesUpdate = jest.fn().mockImplementation(async () => {
-        const { stops: _stops, status: _status, ...row } = routeRow as any;
+        const { stops: _stops, ...row } = routeRow as any;
         return row;
       });
       const txMock = {
@@ -773,6 +773,26 @@ describe('DispatchNotesService — createFromOrder prorratea el impuesto de lín
         .mockImplementation((cb: any) => cb(txMock));
       prismaMock.orders.findFirst.mockResolvedValue(orderWith([orderItem()]));
       emit = (service as any).eventEmitter.emit;
+    });
+
+    it.each([
+      ['dispatched', 1],
+      ['in_transit', 1],
+      ['draft', 0],
+    ])('ruta %s: la orden que toma un repartidor se pone al día %i vez', async (status, times) => {
+      Object.assign(routeRow, { status, is_carrier_route: true });
+      const noteFlow = { shipOrderSentInFull: jest.fn() };
+      Object.assign(service, { noteFlow });
+      await service.createFromOrder(
+        ORDER_ID,
+        {
+          target_status: 'confirmed',
+          items: [{ order_item_id: ORDER_ITEM_ID, dispatched_quantity: 5, location_id: LOCATION_ID }],
+          route_assignment: { mode: 'existing', route_id: ROUTE_ID },
+        } as any,
+        { awaiting_carrier: true },
+      );
+      expect(noteFlow.shipOrderSentInFull).toHaveBeenCalledTimes(times);
     });
 
     it('planilla asignada a un repartidor → un aviso stops_added con route_id, store_id y driver_user_id', async () => {

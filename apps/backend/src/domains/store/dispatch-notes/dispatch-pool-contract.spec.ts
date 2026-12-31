@@ -1,5 +1,6 @@
 import { DispatchNotesService } from './dispatch-notes.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import {
   poolMembershipWhere,
   POOL_VISIBLE_ORDER_STATES,
@@ -95,7 +96,13 @@ describe('DispatchNotesService.sendToDispatchPool — idempotencia', () => {
     Object.assign(service, { noteFlow });
   };
 
-  const noteFlow = { confirm: jest.fn().mockResolvedValue({}) };
+  const noteFlow = { confirmOrderDraftsInTx: jest.fn(), announceKitchen: jest.fn() };
+  /** `createFromOrder` real corre `with_order_locked` dentro de su transacción. */
+  const createReturns = (id: number) =>
+    jest.spyOn(service, 'createFromOrder').mockImplementation(async (_order, _dto, options) => {
+      await options!.with_order_locked!(prismaMock, new Map());
+      return { id } as any;
+    });
   const publishable = (quantity = 10) => ({
     id: ORDER_ID,
     state: 'processing',
@@ -125,10 +132,18 @@ describe('DispatchNotesService.sendToDispatchPool — idempotencia', () => {
 
     prismaMock = {
       orders: { findFirst: jest.fn(), updateMany: jest.fn() },
-      dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
+      dispatch_notes: {
+        findMany: jest.fn().mockResolvedValue([]),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      $queryRaw: jest.fn().mockResolvedValue([{ state: 'processing' }]),
     };
+    prismaMock.$transaction = jest.fn((run: any) => run(prismaMock));
     eventEmitterMock = { emit: jest.fn() };
-    noteFlow.confirm.mockClear();
+    noteFlow.confirmOrderDraftsInTx.mockReset().mockImplementation(async (_tx, { draft_ids }: any) => ({
+      kitchen_ticket_ids: [],
+      confirmed: draft_ids.map((dispatch_note_id: number) => ({ dispatch_note_id })),
+    }));
     buildService();
   });
 
@@ -195,7 +210,7 @@ describe('DispatchNotesService.sendToDispatchPool — idempotencia', () => {
   it('sin remisiones crea una con todo y la devuelve, para imprimir su tiquete', async () => {
     prismaMock.orders.findFirst.mockResolvedValue(publishable());
     prismaMock.orders.updateMany.mockResolvedValue({ count: 1 });
-    const create = jest.spyOn(service, 'createFromOrder').mockResolvedValue({ id: 77 } as any);
+    const create = createReturns(77);
 
     await expect(service.sendToDispatchPool(ORDER_ID)).resolves.toMatchObject({
       confirmed_dispatch_notes: [{ id: 77, order_id: ORDER_ID }],
@@ -204,7 +219,7 @@ describe('DispatchNotesService.sendToDispatchPool — idempotencia', () => {
     expect(create).toHaveBeenCalledWith(
       ORDER_ID,
       { target_status: 'confirmed', route_assignment: { mode: 'none' }, items: [] },
-      { deliver_dishes: true, awaiting_carrier: true },
+      expect.objectContaining({ deliver_dishes: true, awaiting_carrier: true }),
     );
   });
 
@@ -212,7 +227,7 @@ describe('DispatchNotesService.sendToDispatchPool — idempotencia', () => {
     prismaMock.orders.findFirst.mockResolvedValue(publishable());
     prismaMock.dispatch_notes.findMany.mockResolvedValue([noteOf(5, 'delivered', 6)]);
     prismaMock.orders.updateMany.mockResolvedValue({ count: 1 });
-    const create = jest.spyOn(service, 'createFromOrder').mockResolvedValue({ id: 78 } as any);
+    const create = createReturns(78);
 
     const res = await service.sendToDispatchPool(ORDER_ID);
 
@@ -232,18 +247,22 @@ describe('DispatchNotesService.sendToDispatchPool — idempotencia', () => {
     const res = await service.sendToDispatchPool(ORDER_ID);
 
     expect(create).not.toHaveBeenCalled();
-    expect(noteFlow.confirm).toHaveBeenCalledTimes(1);
-    expect(noteFlow.confirm).toHaveBeenCalledWith(5, undefined, { awaiting_carrier: true });
+    expect(noteFlow.confirmOrderDraftsInTx).toHaveBeenCalledTimes(1);
+    expect(noteFlow.confirmOrderDraftsInTx.mock.calls[0][1]).toMatchObject({ draft_ids: [5] });
     expect(res).toMatchObject({ confirmed_dispatch_notes: [{ id: 5, order_id: ORDER_ID }] });
   });
 
   it('si el borrador no se puede confirmar, la orden no se publica', async () => {
     prismaMock.orders.findFirst.mockResolvedValue(publishable());
     prismaMock.dispatch_notes.findMany.mockResolvedValue([noteOf(5, 'draft', 10)]);
-    noteFlow.confirm.mockRejectedValueOnce(new Error('Falta que la cocina marque listo: Sopa.'));
+    prismaMock.orders.updateMany.mockResolvedValue({ count: 1 });
+    noteFlow.confirmOrderDraftsInTx.mockRejectedValueOnce(
+      new VendixHttpException(ErrorCodes.ORDER_HAS_PENDING_KITCHEN_ITEMS, 'Falta que la cocina marque listo: Sopa.'),
+    );
 
     await expect(service.sendToDispatchPool(ORDER_ID)).rejects.toThrow('Sopa');
-    expect(prismaMock.orders.updateMany).not.toHaveBeenCalled();
+    // La reversa se prueba en dispatch-notes.deliver-from-order.spec.ts.
+    expect(eventEmitterMock.emit).not.toHaveBeenCalled();
   });
 
   it('remitida completa y sin nada que el repartidor pueda tomar: se rechaza', async () => {
