@@ -19,6 +19,7 @@ type Granted = readonly string[] | 'all';
 
 const STORE_ACCOUNTING = 'store:accounting:';
 export const VOID_ENTRIES = `${STORE_ACCOUNTING}journal_entries:void`;
+export const READ_ENTRIES = `${STORE_ACCOUNTING}journal_entries:read`;
 
 /** The pairs of the accounting permissions of `permissions`; the others have none. */
 export const organizationPairs = (permissions: readonly string[]): string[] => [
@@ -29,6 +30,46 @@ export const organizationPairs = (permissions: readonly string[]): string[] => [
 export function mayInBooks(granted: Granted, permission: string, shared_stores: number | null): boolean {
   if (granted === 'all') return true;
   return [permission, ...(shared_stores === null ? [] : organizationPairs([permission]))].every((p) => granted.includes(p));
+}
+
+/**
+ * Whether somebody may see figures of the books a question is about
+ * (PERLA-ASIENTOS 8): reading the entries of the store and, when those books
+ * are of the organization or of another store (`null`: the central warehouse),
+ * its pair too. A permission of one store never shows the books of another.
+ */
+export const mayReadBooks = (granted: Granted, shared: boolean, store_id: number, stores: readonly (number | null)[] = []): boolean =>
+  mayInBooks(granted, READ_ENTRIES, shared || stores.some((id) => id !== store_id) ? 1 : null);
+
+/** The same for whoever is asking, with the scope there is now. Without knowing it, the pair is asked for. */
+export async function viewerReadsBooks(
+  viewer: { permissions?: readonly string[]; is_super_admin?: boolean },
+  tenant: { organization_id: number; store_id: number },
+  fiscalScope: Pick<FiscalScopeService, 'getFiscalScope'> | undefined,
+  stores?: readonly (number | null)[],
+): Promise<boolean> {
+  const granted = viewer.is_super_admin ? 'all' : (viewer.permissions ?? []);
+  // What it answers does not need the scope: most viewers read no entries, and a super admin reads them all.
+  if (mayReadBooks(granted, true, tenant.store_id, stores)) return true;
+  if (!mayReadBooks(granted, false, tenant.store_id, stores) || !fiscalScope) return false;
+  return (await fiscalScope.getFiscalScope(tenant.organization_id)) !== 'ORGANIZATION';
+}
+
+/**
+ * {@link viewerReadsBooks} of the errors of a table, asked once each: a sheet
+ * of the organization may speak of the books of any store.
+ */
+export function booksReader(
+  viewer: { permissions?: readonly string[]; is_super_admin?: boolean; organization_id?: number; store_id?: number },
+  fiscalScope: Pick<FiscalScopeService, 'getFiscalScope'> | undefined,
+): (target_key: string | null) => Promise<boolean> {
+  const known = new Map<boolean, Promise<boolean>>();
+  const tenant = { organization_id: Number(viewer.organization_id), store_id: Number(viewer.store_id) };
+  return (target_key) => {
+    const any_store = target_key === 'org_inventory_adjustments';
+    if (!known.has(any_store)) known.set(any_store, viewerReadsBooks(viewer, tenant, fiscalScope, any_store ? [null] : undefined));
+    return known.get(any_store)!;
+  };
 }
 
 /** Open stores that keep these books, or `null` when they are only of this one: a closed store has nothing to be told. Before the entity exists too. */

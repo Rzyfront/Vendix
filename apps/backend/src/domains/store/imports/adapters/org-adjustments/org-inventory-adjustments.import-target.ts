@@ -289,11 +289,6 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     return (await this.productStores(db, organizationId, [productId])).get(productId) ?? runStoreId;
   }
 
-  /** Its products are not of the import: the next try asks again. */
-  protected override get openingRetry(): string {
-    return 'Vuelve a intentar esta fila y responde otra vez';
-  }
-
   protected override stockStoreId(): number | null {
     return RequestContextService.getStoreId() ?? null;
   }

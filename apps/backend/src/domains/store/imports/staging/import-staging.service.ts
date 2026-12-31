@@ -47,6 +47,7 @@ import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportRunViewService, failedPagesOf, type StagingRowView, type StagingSourceRecord } from './import-run-view.service';
+import { ASK_WHO_READS_BOOKS, isSubledgersYes } from '../adapters/import-subledgers-answer';
 import { IMPORT_SUBLEDGERS_KIND, ImportStagingDecisionsService, OPENING_EXPENSES_KIND, decisionColumn, isDecisionAnswer, type StagingDecisionRecord } from './import-staging-decisions.service';
 import { ImportStagingValidationService, type StagingEditBatch } from './import-staging-validation.service';
 import { ImportStagingRepository } from './import-staging.repository';
@@ -1210,6 +1211,17 @@ export class ImportStagingService {
         ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
         'Esta tarjeta se resuelve con su acción (subir una versión reducida o reintentar el análisis).',
       );
+    }
+    // «Sí» leaves something without its entry because of figures of the books: only who may see them says it (PERLA-ASIENTOS 8).
+    // First of all: refusing a wrong figure would tell the right one. And the «Sí» of who saw them is not changed for a blind «No».
+    if (card.kind === IMPORT_SUBLEDGERS_KIND) {
+      const answered = isSubledgersYes(record(card.chosen).value as string | undefined);
+      if ((answered || isSubledgersYes(body.value)) && !(await this.view.readsBooksOf(run, card))) {
+        throw new VendixHttpException(
+          ErrorCodes.AUTH_PERM_001,
+          `${answered ? 'Ya se respondió viendo los asientos y no tienes permiso para verlos: no puedes cambiar esa respuesta' : 'No tienes permiso para ver los asientos de esa contabilidad'}. ${ASK_WHO_READS_BOOKS}.`,
+        );
+      }
     }
     const options = Array.isArray(card.options) ? (card.options as { value: string }[]) : [];
     if (!isDecisionAnswer(card.kind, options, record(card.suggested).details, body.value)) throw invalid('Esa opción no está en la tarjeta.');

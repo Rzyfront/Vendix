@@ -29,8 +29,8 @@ import {
   type PortfolioHistory,
 } from '../../accounting/portfolio-overlap';
 import { keptInBalance } from '../../accounting/included-in-balance';
-import { SUBLEDGERS_KIND, SUBLEDGERS_NO, isSubledgersYes, newlyBrought, subledgersBalances, subledgersSeenOf } from '../import-subledgers-answer';
-import { sharedBooksNotice, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
+import { SUBLEDGERS_KIND, SUBLEDGERS_NO, isSubledgersYes, newlyBrought, subledgersBalances, subledgersSeenOf, withoutBookFigures } from '../import-subledgers-answer';
+import { mayReadBooks, sharedBooksNotice, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
 import { ImportTableError, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowEffect, type ImportApplyRowResult, type ImportPrepareControl } from '../../apply/import-apply.types';
 import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import { isChangingChoice, shownChanges } from '../../match/import-existing-choice';
@@ -621,7 +621,7 @@ export function portfolioOverlapCard(
   const same = difference.isZero();
   const other_accounts = otherAccountsText(accounts, [account]);
   const gap = same
-    ? `Coinciden${others.gt(0) ? ' entre todas las hojas' : ''}.`
+    ? `Coinciden en total${others.gt(0) ? ' entre todas las hojas' : ''}.`
     : difference.gt(0)
       ? `A tus asientos les faltan $${formatAmount(difference)}: al cobrar o pagar esos documentos, la cuenta quedaría en contra por ese valor.`
       : `De tus asientos quedan $${formatAmount(difference.abs())} sin documentos: pueden ser de otra parte de tu cartera que todavía no cargas.`;
@@ -734,19 +734,19 @@ const BALANCE_ALREADY_RECORDED =
 const HISTORY_NOT_POSTED =
   'Dijiste que tus asientos históricos ya incluyen esta cartera, pero esos asientos no quedaron en tu contabilidad. No la cargamos para no contabilizarla sin preguntarte: corrige lo que dice la hoja de asientos y usa «Corregir ahora» para cargar las dos. Si vas a cargar la cartera sola, responde otra vez cómo contabilizarla';
 /** The entries are there, but the figures of «Sí» are others: a sheet that did not load, or another import that used them. */
-const historyChanged = ({ left, total }: HistoryShare): string =>
+export const historyChanged = ({ left, total }: HistoryShare): string =>
   `Dijiste que tus asientos históricos ya incluyen esta cartera, pero las cifras ya no son las que revisaste: ${left.gt(0) ? `tus asientos dejan $${formatAmount(left)}` : 'a tus asientos ya no les queda saldo libre'} y la cartera que esta importación carga sin asiento suma $${formatAmount(total)}. Puede que otra hoja no se haya cargado o que otra importación usara ese saldo. No la cargamos para no contabilizarla sin preguntarte: vuelve a cargar esta tabla y responde otra vez`;
 /** «No» was the only answer: the balance of the review brought nothing of it. */
-const balanceBrings = (now: Prisma.Decimal): string =>
+export const balanceBrings = (now: Prisma.Decimal): string =>
   `Cuando revisaste, tus saldos iniciales no traían esta cartera y ahora traen $${formatAmount(now)}. No se cargó para no contarla dos veces: vuelve a cargar esta tabla y responde si ya la incluyen`;
 /** The balance the person compared is not the one in the books now (PERLA-CARTERA N1). */
-const balanceChanged = (seen: string, now: Prisma.Decimal): string =>
+export const balanceChanged = (seen: string, now: Prisma.Decimal): string =>
   `Dijiste que tus saldos contables ya incluyen esta cartera, pero ${now.gt(0) ? `ahora traen $${formatAmount(now)} para ella y no los $${formatAmount(D(seen))} que revisaste` : 'el balance que quedó en tu contabilidad no trae ese saldo'}. No se cargó para que no quede por fuera de tus libros: vuelve a cargar esta tabla y responde otra vez`;
 const DISCOUNTED_NOTICE =
   'Tus saldos iniciales se cargaron descontando esta cartera: si la deshaces, contabilidad quedará con menos de lo que trae tu balance. Ajústalo con un asiento o reemplaza los saldos iniciales.';
 
 /** What the historical entries leave for this import, and what it takes from them. */
-interface HistoryShare {
+export interface HistoryShare {
   left: Prisma.Decimal;
   total: Prisma.Decimal;
 }
@@ -1271,8 +1271,16 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
       return await this.write(rows, ctx as ImportApplyPageCtx);
     } catch (error) {
       if (isEntryNumberConflict(error)) throw numberConflict();
-      throw refusal(error) ?? error;
+      throw refusal(error) ?? (error instanceof ImportTableError ? await this.sayableTo(ctx as ImportApplyPageCtx, error) : error);
     }
+  }
+
+  /** An error with figures of the books, for whoever loads without permission to see them (PERLA-ASIENTOS 8). */
+  private async sayableTo({ snapshot, options }: ImportApplyPageCtx, error: ImportTableError): Promise<ImportTableError> {
+    const message = withoutBookFigures(error.message);
+    if (message === error.message) return error;
+    const shared = (await this.deps.fiscalScope.getFiscalScope(snapshot.organization_id)) === 'ORGANIZATION';
+    return mayReadBooks(options.granted ?? [], shared, snapshot.store_id) ? error : new ImportTableError(error.code, message);
   }
 
   private async write(rows: ImportStagingRow[], ctx: ImportApplyPageCtx): Promise<ImportApplyRowResult[]> {

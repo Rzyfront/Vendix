@@ -37,6 +37,10 @@ import {
   subledgersSeenOf,
   subledgersSpeakFor,
   subledgersStoresOf,
+  subledgersSubject,
+  withoutBookFigures,
+  hideBookFigures,
+  ANSWER_AGAIN,
   type SubledgerColumn,
   type SubledgersNow,
   newlyBrought,
@@ -68,6 +72,7 @@ import {
 } from './products-measure';
 import { quantityDecimals } from '../staging/quantity-decimals';
 import { columnRef, compileLayout, entryRef, layoutRow, readColumnMap, readLayoutOps, readRaw, writtenTexts } from '../staging/staging-layout';
+import { importRetriedRuns, leftWithoutStock } from '../common/import-retried-runs';
 import { importSplitOtherParts } from '../common/import-split-runs';
 import type { UomRef } from '@common/money-kernel/uom-conversion';
 import {
@@ -230,14 +235,32 @@ const STOCK_DISCOUNTED_NOTICE =
   'Tus saldos iniciales se cargaron descontando este inventario: si lo deshaces, contabilidad quedará con menos de lo que trae tu balance. Ajústalo con un asiento o reemplaza los saldos iniciales.';
 /** An opening balance appeared after the review and D17 has no answer. */
 export const INVENTORY_OPENING_UNANSWERED = 'opening_unanswered';
-/** Why the answer does not hold. What to do about it depends on the target (`openingRetry`). */
+/** Why the answer does not hold. What to do about it: {@link OPENING_RETRIES}. */
 const OPENING_CHANGED_MESSAGE = 'Los saldos iniciales ya no son los que revisaste y falta decir si los nuevos incluyen el inventario';
 const OPENING_UNANSWERED_MESSAGE = 'Se publicaron saldos iniciales después de revisar esta carga y falta decir si ya incluyen el inventario';
 const OPENING_GONE_MESSAGE = 'Dijiste que tus saldos contables ya incluyen este inventario, pero esos saldos ya no están en tu contabilidad';
-const openingLeftMessage = (seen: Prisma.Decimal, now: Prisma.Decimal): string =>
+export const openingLeftMessage = (seen: Prisma.Decimal, now: Prisma.Decimal): string =>
   `Dijiste que tus saldos contables ya incluyen este inventario, pero ${now.gt(0) ? `ahora traen $${formatAmount(now)} para él y no los $${formatAmount(seen)} que revisaste` : 'ya no les queda saldo de inventario'}`;
 const OPENING_BRINGS_MESSAGE = 'Cuando revisaste, tus saldos iniciales no traían inventario y ahora sí lo traen: falta decir si ya incluyen este';
-type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'balanceNow' | 'takeTurns'>;
+/** «Sí» with no balance in the books: like the portfolio, the row does not load (PERLA-ASIENTOS 4). */
+const OPENING_NOT_POSTED_MESSAGE = 'Dijiste que tus saldos contables ya incluyen este inventario, pero no hay ningún balance publicado: sin él, este inventario no quedaría en tus libros';
+/** The balance of this same import loaded without an entry (all recorded, or its rows were left out): trying it again would bring nothing else. */
+const OPENING_RECORDED_MESSAGE = 'Dijiste que tus saldos contables ya incluyen este inventario, pero tu balance no publicó ningún asiento: lo que traía ya estaba registrado o quedó por fuera de la carga. Sin asiento, este inventario no quedaría en tus libros';
+const OPENING_RECORDED_RETRY = 'Si es inventario nuevo, usa «Corregir ahora» y responde «No» para cargarlo con su asiento; si ya está en tu inventario, no lo cargues otra vez';
+/** The balance that was in the books is gone: without another one, the next try loads it with its entry. */
+const OPENING_GONE_RETRY = 'Vuelve a cargar tu balance y usa «Corregir ahora» para responder otra vez; sin balance, «Corregir ahora» lo carga con su asiento';
+const OPENING_NOT_POSTED_RETRY = 'Corrige el balance y usa «Corregir ahora» para cargar las dos hojas, o responde «No» para cargarlo con su asiento';
+/**
+ * What to do about the ones that are not just answered again. «Corregir ahora»
+ * reads them all again (`IMPORT_MISSED_TURN_CODES`), and they are still the
+ * initial stock of their products ({@link leftWithoutStock}).
+ */
+const OPENING_RETRIES: ReadonlyMap<string, string> = new Map([
+  [OPENING_GONE_MESSAGE, OPENING_GONE_RETRY],
+  [OPENING_NOT_POSTED_MESSAGE, OPENING_NOT_POSTED_RETRY],
+  [OPENING_RECORDED_MESSAGE, OPENING_RECORDED_RETRY],
+]);
+type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'balanceNow' | 'loadedWithoutEntry' | 'takeTurns' | 'readsBooks'>;
 
 /**
  * Preview card of a governed store (§5.3.2 «Vista previa»): `request` asks
@@ -398,7 +421,6 @@ const STOCK_REPEATED_MESSAGE =
 // ─── Internal shapes ────────────────────────────────────────────────────────
 
 export type Db = Prisma.TransactionClient;
-type RawDb = Pick<Db, '$queryRaw' | '$executeRaw'>;
 
 export interface ParsedRow {
   sku: string;
@@ -883,13 +905,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     return runStoreId;
   }
 
-  /**
-   * What to do with a row the answer about the balance stopped. In a store the
-   * product already exists on the next try, so its initial stock would be left
-   * out: the same way as `opening_unanswered` in the result of the products.
-   */
-  protected get openingRetry(): string {
-    return STOCK_BY_HAND;
+  /** Why the row does not load and what to do about it, for whoever loads. */
+  private openingRefusal(question: string, derived: boolean, reads_books: boolean): string {
+    // Created by the row itself, the product is already there and its sheet has nothing to retry: only by hand.
+    if (derived) return `${reads_books ? question : hideBookFigures(question)}. ${STOCK_BY_HAND}`;
+    const message = `${question}. ${OPENING_RETRIES.get(question) ?? ANSWER_AGAIN}`;
+    return reads_books ? message : withoutBookFigures(message);
   }
 
   /** The balance that may include the stock of those stores, and what it leaves for it; `null` = none. */
@@ -1132,15 +1153,18 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     if (keys.length > 0) {
       // The parts of «Dividir» are one file: the products go in part 1 and
       // their stock may come in part 2 (§12.1).
-      const runIds = runId === null ? [] : [runId, ...(await importSplitOtherParts(db, storeId, runId)).map((part) => part.id)];
-      const createdByRun = (entity: string, id: Prisma.Sql): Prisma.Sql =>
+      const parts = runId === null ? [] : await importSplitOtherParts(db, storeId, runId);
+      const runIds = runId === null ? [] : [runId, ...parts.map((part) => part.id)];
+      const own = runId === null ? { retried: [], marks: [] } : await importRetriedRuns(db, storeId, runId);
+      const family = { ...own, marks: [...own.marks, ...parts.map((part) => importSourceModule(part.public_id))] };
+      const createdByRun = (entity: 'products' | 'product_variants', id: Prisma.Sql): Prisma.Sql =>
         runId === null
           ? Prisma.sql`false`
-          : Prisma.sql`EXISTS (SELECT 1 FROM "import_run_items" own
+          : Prisma.sql`(${leftWithoutStock(storeId, family, entity, id)} OR EXISTS (SELECT 1 FROM "import_run_items" own
               WHERE own."run_id" = ANY(${runIds}::int[]) AND ${tenantSql(store, 'own')}
                 AND ((own."entity" = ${entity} AND own."entity_id" = ${id} AND own."action" = 'created')
                   OR (own."entity" = 'products' AND own."entity_id" = p."id" AND own."action" = 'updated'
-                    AND own."before" ->> 'state' = 'archived')))`;
+                    AND own."before" ->> 'state' = 'archived'))))`;
       const found = await rows<{
         id: number;
         sku: string;
@@ -2800,7 +2824,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
 
   async applyPage(
     stagingRows: ImportStagingRow[],
-    ctx: ApplyCtx & { options?: { movement?: MovementKind | null } },
+    ctx: ApplyCtx & { options?: { movement?: MovementKind | null; granted?: readonly string[] | 'all' } },
   ): Promise<InventoryApplyRowResult[]> {
     const { tx, snapshot } = ctx;
     const storeId = snapshot.store_id;
@@ -2878,25 +2902,31 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     let objection: Promise<string | null> | undefined;
     const readAnswer = async (): Promise<string | null> => {
       // «No» to a balance that did bring it is about that stock: it posts.
-      if (included !== null && (!reviewed || (!included_yes && reviewed.left.gt(0)))) return null;
+      if (included !== null && !included_yes && (!reviewed || reviewed.left.gt(0))) return null;
       const now = await this.balanceNow(tx, { store_id: storeId, organization_id: organizationId }, toId(run.id), reviewed?.stores ?? [stockStore]);
-      if (!reviewed) return now && OPENING_UNANSWERED_MESSAGE;
+      // Neither the balance of this import nor another one: without an entry it would be in no books (PERLA-ASIENTOS 4).
+      if (included_yes && !now) {
+        if (reviewed && reviewed.subject !== subledgersSubject([], true)) return OPENING_GONE_MESSAGE;
+        return (await this.opening()?.loadedWithoutEntry(tx, { store_id: storeId, organization_id: organizationId }, toId(run.id))) ? OPENING_RECORDED_MESSAGE : OPENING_NOT_POSTED_MESSAGE;
+      }
+      if (!reviewed) return included === null ? now && OPENING_UNANSWERED_MESSAGE : null;
       // «No» was the only answer, because it brought nothing.
       if (!included_yes) return now && newlyBrought(reviewed, now) ? OPENING_BRINGS_MESSAGE : null;
-      // The balance of this import loads after its stock: if it fails, the result says so (`opening_missing`).
+      if (!now) return null;
       if (reviewed.subject !== null && countsOnRun(reviewed.subject)) {
-        if (!now) return countsOnBoth(reviewed.subject) ? OPENING_GONE_MESSAGE : null;
         if (now.subject !== reviewed.subject) return OPENING_CHANGED_MESSAGE;
         if (!countsOnBoth(reviewed.subject)) return null;
         // The one that was already there is compared by itself: another import may have used part of it.
         if (!now.live || !reviewed.live) return OPENING_CHANGED_MESSAGE;
         return now.live.eq(reviewed.live) ? null : openingLeftMessage(reviewed.live, now.live);
       }
-      if (!now) return OPENING_GONE_MESSAGE;
       if (now.subject !== reviewed.subject || !now.left) return OPENING_CHANGED_MESSAGE;
       return now.left.gt(0) && now.left.eq(reviewed.left) ? null : openingLeftMessage(reviewed.left, now.left);
     };
     const unanswered = (): Promise<string | null> => (objection ??= readAnswer());
+    let may_see: Promise<boolean> | undefined;
+    const maySeeBooks = (): Promise<boolean> =>
+      (may_see ??= Promise.resolve(this.opening()?.readsBooks({ store_id: storeId, organization_id: organizationId }, ctx.options?.granted ?? [], reviewed?.stores ?? [stockStore]) ?? false));
     // Whoever loads against the same balance takes turns: the turn goes before any row, or two pages could wait for each other.
     const waits = parsedRows.some(({ row, parsed }) =>
       parsed && row.status !== 'excluded' && row.status !== 'error' && tableMovement.get(String(row.table_id)) === 'initial_stock' && !this.leftOut(row, 'initial_stock'));
@@ -2996,8 +3026,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       // nothing about the balance, and «Revisar» does not ask about it.
       const question = plan.movement === 'initial_stock' ? await unanswered() : null;
       // Without a value it changes no books, and «Revisar» did not ask about it either.
-      if (question && (included !== null || (await this.costsSomething(tx, organizationId, storeId, at, loc.id, parsed.unit_cost)))) {
-        fail(INVENTORY_OPENING_UNANSWERED, `${question}. ${this.openingRetry}`);
+      if (question && (await this.costsSomething(tx, organizationId, storeId, at, loc.id, parsed.unit_cost))) {
+        fail(
+          // The balance failed with it: the same error as the portfolio, and correcting it reads this sheet again.
+          question === OPENING_NOT_POSTED_MESSAGE && !derivedTables.has(tableId) ? 'IMPORT_ROW_INVALID' : INVENTORY_OPENING_UNANSWERED,
+          this.openingRefusal(question, derivedTables.has(tableId), await maySeeBooks()),
+        );
         continue;
       }
       // SP21: the gate is resolved BEFORE writing and never thrown inside the

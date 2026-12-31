@@ -13,6 +13,7 @@ import { GlobalPrismaService } from '../../../../../prisma/services/global-prism
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../../testing/destructive-e2e.guard';
 import { AccountMappingService } from '../../../accounting/account-mappings/account-mapping.service';
+import { canonicalMappingKey } from '@common/services/data/default-account-mappings.data';
 import * as entryPeriods from '../../accounting/entry-periods';
 import { ImportEntryReversalAdapter, REVERSAL_LINES_IN_MEMORY, withEntryReversalRetry } from '../../accounting/import-entry-reversal.adapter';
 import { voidEntryWithReversal } from '../../../accounting/journal-entries/journal-entry-flow.service';
@@ -75,6 +76,7 @@ import { ImportStagingRepository } from '../../staging/import-staging.repository
 import { ImportStagingService } from '../../staging/import-staging.service';
 import { ImportStagingValidationService } from '../../staging/import-staging-validation.service';
 import { importDecisionKey } from '../../staging/staging.types';
+import { ImportRunControlService } from '../../runs/import-run-control.service';
 import { ImportRunTransitionHooks } from '../../runs/import-run-hooks';
 import { ChartOfAccountsImportTargetsRegistrar } from './chart-of-accounts.import-target';
 import { JournalEntriesImportTargetsRegistrar } from './journal-entries-import-targets.registrar';
@@ -2160,16 +2162,16 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     const access = new ImportRunAccessService(prisma);
     const decisions = new ImportStagingDecisionsService(prisma);
     const validation = new ImportStagingValidationService(prisma, repo, registry, decisions);
-    const view = new ImportRunViewService(prisma, repo, registry, decisions, access, { forStore: async () => ({}) } as any, undefined, undefined, undefined, undefined, undefined, validation);
+    const view = new ImportRunViewService(prisma, repo, registry, decisions, access, { forStore: async () => ({}) } as any, undefined, undefined, undefined, undefined, undefined, validation, module.get(FiscalScopeService));
     const staging = new ImportStagingService(prisma, repo, registry, access, view, validation, decisions);
-    return { access, decisions, validation, staging };
+    return { access, decisions, validation, staging, view };
   }
   /** As the analysis leaves a sheet: the cells and the field of each column. */
   async function asAnalyzed(id: bigint): Promise<void> {
     const rows = await db().import_staging_rows.findMany({ where: { table_id: id } });
     const fields = Object.keys(rows[0].data);
     await db().import_tables.update({ where: { id }, data: { column_map: fields.map((f, i) => ({ column_index: i, header: f, field: f, decided_by: 'user' })) } });
-    for (const row of rows) await db().import_staging_rows.update({ where: { id: row.id }, data: { raw: { cells: fields.map((f) => String(row.data[f])) } } });
+    for (const row of rows) await db().import_staging_rows.update({ where: { id: row.id }, data: { raw: { cells: fields.map((f) => String(row.data[f] ?? '')) } } });
   }
 
   /** Balance, stock of a product the run created, and portfolio, in one import. */
@@ -3406,7 +3408,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
           expect(card.options[0].value).toBe('included:100.00:200.00');
         }
         const split = await saySo(store, await createRun(store, [other(documents_(), 'A-2', 60), other(documents_(), 'B-2', 40)]), target_key);
-        for (const card of split) expect(card.options[0]).toMatchObject({ value: 'included:100.00:100.00', description: expect.stringContaining('Coinciden entre todas las hojas') });
+        for (const card of split) expect(card.options[0]).toMatchObject({ value: 'included:100.00:100.00', description: expect.stringContaining('Coinciden en total entre todas las hojas') });
         expect([await booked(store, prefix), await loaded()]).toEqual([100 * sign, 2]);
       });
 
@@ -3452,6 +3454,415 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
         await execute(store, job);
         expect(await failedOf(job)).toEqual([expect.objectContaining({ code: 'opening_unanswered', message: expect.stringContaining('ya no están en tu contabilidad') })]);
         expect([await units(), await entriesOf(store)]).toEqual([0, before]);
+      });
+
+      // ── u5-61 · lo que Perla pide antes de encender los asientos ──
+
+      const sheetOf = (job: { run_id: number }, target_key: string) => db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key } });
+      const READ = 'store:accounting:journal_entries:read';
+      const ORG_READ = 'organization:accounting:journal_entries:read';
+      const LOAD_STOCK = 'store:inventory:adjustments:create';
+
+      it('u5-61 · inventario · «Sí» y el balance de la importación falló: no entra y dice cómo seguir; corregido el balance, al reintentar sí', async () => {
+        const { store } = await ready();
+        const { job, units } = await stockRun(store, [{ quantity: 6, unit_cost: 10 }], [holding(60)]);
+        await answerSubledgers(store, job, 'yes');
+        await db().import_tables.update({ where: { id: (await sheetOf(job, 'opening_balances')).id }, data: { status: 'failed' } });
+        postStockEntries();
+        await execute(store, job);
+        const [error, ...others] = await failedOf(job);
+        expect([error.code, others]).toEqual(['IMPORT_ROW_INVALID', []]);
+        expect(error.message).toMatch(/no hay ningún balance publicado.*Corrige el balance y usa «Corregir ahora» para cargar las dos hojas, o responde «No»/);
+        expect([await units(), await entriesOf(store)]).toEqual([0, []]);
+
+        const { data } = await db().import_staging_rows.findFirstOrThrow({ where: { run_id: job.run_id, table_id: (await sheetOf(job, 'inventory_adjustments')).id } });
+        const child = await createRun(store, [holding(60), stock([data])]);
+        await db().import_runs.update({ where: { id: child.run_id }, data: { parent_run_id: job.run_id } });
+        ownersOf.set(child.run_id, ownersOf.get(job.run_id)!);
+        expect((await answerSubledgers(store, child, 'yes')).map((c) => c.suggested)).toEqual(['yes:60.00:60.00']);
+        await done(store, child);
+        expect([await units(), await booked(store, '1435'), (await entriesOf(store)).map((e) => e.source_type)]).toEqual([6, 60, ['import_opening']]);
+
+        // What already has its stock is not loaded again, whoever retries it.
+        const again = await createRun(store, [stock([data])]);
+        await db().import_runs.update({ where: { id: again.run_id }, data: { parent_run_id: child.run_id } });
+        await execute(store, again);
+        expect([await units(), await booked(store, '1435')]).toEqual([6, 60]);
+      });
+
+      it.each([['en la primera carga', false], ['al reintentar con «Sí» lo que se cargó con «No»', true]] as const)('u5-61 · inventario · «Sí» y el balance falla en la misma carga, %s: el inventario va después y no entra', async (_name, retried) => {
+        const { store } = await ready();
+        const { job, units } = await stockRun(store, [{ quantity: 6, unit_cost: 10 }], [holding(60)]);
+        await answerSubledgers(store, job, 'yes');
+        // «Corregir ahora» copies the order of the original, where the stock went first.
+        if (retried) for (const [target_key, apply_order] of [['inventory_adjustments', 1], ['opening_balances', 2]] as const) await db().import_tables.update({ where: { id: (await sheetOf(job, target_key)).id }, data: { apply_order } });
+        // The month closes between «Revisar» and the load.
+        await db().fiscal_periods.updateMany({ where: { accounting_entity_id: store.entity }, data: { status: 'closed' } });
+        postStockEntries();
+        await execute(store, job);
+        expect((await sheetOf(job, 'opening_balances')).status).toBe('failed');
+        expect((await failedOf(job)).map((e) => e.message)).toContainEqual(expect.stringMatching(/no hay ningún balance publicado.*«Corregir ahora»/));
+        expect([await units(), await entriesOf(store)]).toEqual([0, []]);
+      });
+
+      it('u5-61 · inventario · el balance va primero solo con «Sí»', async () => {
+        const { store } = await ready();
+        const orderOf = async (say: 'yes' | 'no') => {
+          const { job } = await stockRun(store, [{ quantity: 6, unit_cost: 10 }], [holding(60)]);
+          await answerSubledgers(store, job, say);
+          await inStore(store, async () => runner.plan(db(), await new ImportApplyRepository().loadRun(db(), store.store_id, job.run_id) as any, 'all'));
+          return (await db().import_tables.findMany({ where: { run_id: job.run_id }, orderBy: { apply_order: 'asc' } })).map((t: any) => t.target_key);
+        };
+        expect(await orderOf('yes')).toEqual(['opening_balances', 'inventory_adjustments']);
+        expect(await orderOf('no')).toEqual(['inventory_adjustments', 'opening_balances']);
+      });
+
+      // ── u5-61 · «Corregir ahora» de verdad: sin simular lo que «Revisar» sabe de los productos ──
+
+      /** The button of the result: the child with the rows that failed, read again as its route does. */
+      async function fixNow(store: SpecStore, job: ImportApplyJobData): Promise<ImportApplyJobData> {
+        const none = {} as any;
+        const control = new ImportRunControlService(none, new PrismaImportApplyTransactions(prisma), new ImportApplyRepository(), none, none, none, { log: async () => undefined } as any, none, none, none);
+        const extra = { is_super_admin: true };
+        await db().import_runs.update({ where: { id: job.run_id }, data: { status: 'partial' } });
+        const { public_id } = await inStore(store, () => control.retryErrors(job.public_id), extra);
+        await inStore(store, () => stagingServices().staging.reviewRetried(public_id), extra);
+        const { id: run_id } = await db().import_runs.findUniqueOrThrow({ where: { public_id } });
+        return { ...job, public_id, run_id };
+      }
+      /** «Cargar» on it, as `createRun` leaves the others. */
+      const confirmed = async (job: ImportApplyJobData): Promise<ImportApplyJobData> => {
+        const { revision } = await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } });
+        await db().import_runs.update({ where: { id: job.run_id }, data: { status: 'queued', apply_job_id: JOB, confirmed_revision: revision, confirmed_at: new Date() } });
+        return job;
+      };
+      /** An import that created its products (their sheet loaded well) and whose sheets are `sheets_`, all read by the real preview. */
+      async function createdWith(store: SpecStore, sheets_: (sku: string) => Sheet[]) {
+        const { sku, product, created } = await stockable(store);
+        const job = await createRun(store, sheets_(sku));
+        await created(job);
+        for (const { id, target_key } of await db().import_tables.findMany({ where: { run_id: job.run_id } })) {
+          await asAnalyzed(id);
+          // The date the person chose goes with the retry; the header of the file does not.
+          if (target_key !== 'opening_balances') continue;
+          await db().import_tables.update({ where: { id }, data: { document_header: Prisma.DbNull } });
+          await answer({ id: job.run_id, ...store }, id, 'period', '2026-12-31');
+        }
+        const units = async () => (await db().stock_levels.findMany({ where: { product_id: product.id }, orderBy: { id: 'asc' } })).map((l: any) => Number(l.quantity_on_hand));
+        return { sku, product, job, units };
+      }
+      /** The rows of a sheet that the load left with an error. */
+      const failSheet = async (job: { run_id: number }, target_key: string, code = 'IMPORT_ROW_INVALID') => {
+        const { id } = await sheetOf(job, target_key);
+        await db().import_tables.update({ where: { id }, data: { status: 'failed' } });
+        await db().import_staging_rows.updateMany({ where: { table_id: id }, data: { status: 'error', errors: [{ code, message: 'No cargó', severity: 'error', stage: 'apply' }] } });
+      };
+      const cardsOf = async (job: { run_id: number }): Promise<any[]> =>
+        db().import_decisions.findMany({ where: { run_id: job.run_id, kind: D17, status: { in: ['open', 'resolved'] } }, orderBy: { id: 'asc' } });
+      const announced = (store: SpecStore, job: { run_id: number }) =>
+        inStore(store, async () => {
+          const check = new ImportStockEntryCheck(prisma, registry, module.get(AccountMappingService), module.get(FiscalScopeService), { isSubflowEnabled: async () => true } as never);
+          return check.preview((await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } })) as any);
+        });
+
+      it('u5-61 · «Corregir ahora» tras fallar el balance: la tarjeta compara $60 con $60 y el «Sí» entra sin asiento propio', async () => {
+        const { store } = await ready();
+        const { job, units } = await createdWith(store, (sku) => [holding(60), stock([{ sku, quantity: 6, unit_cost: 10 }])]);
+        await failSheet(job, 'opening_balances');
+        await failSheet(job, 'inventory_adjustments');
+        const child = await fixNow(store, job);
+        const [card, ...others] = await cardsOf(child);
+        expect(others).toEqual([]);
+        expect(card.suggested).toMatchObject({ value: 'yes:60.00:60.00', details: { books: [{ balance: '60.00', coming: '60.00', difference: '0.00' }] } });
+        expect(JSON.stringify(card.options)).toContain('Coinciden en total');
+        expect(JSON.stringify([card.options, card.suggested])).not.toMatch(/\$0\b/);
+
+        postStockEntries();
+        await answerSubledgers(store, child, 'yes');
+        await done(store, await confirmed(child));
+        expect([await units(), await booked(store, '1435'), (await entriesOf(store)).map((e) => e.source_type)]).toEqual([[6], 60, ['import_opening']]);
+      });
+
+      it('u5-61 · «Corregir ahora» y «No»: el resumen anuncia su asiento y revisa las cuentas antes de cargar', async () => {
+        const { store } = await ready();
+        const { job, units } = await createdWith(store, (sku) => [file([['110505', 500]]), stock([{ sku, quantity: 6, unit_cost: 10 }])]);
+        await failSheet(job, 'opening_balances');
+        await failSheet(job, 'inventory_adjustments');
+        const child = await fixNow(store, job);
+        await answerSubledgers(store, child, 'no');
+        expect(await announced(store, child)).toMatchObject({ applies: true, entries_count: 1, total: '60.00', block: null });
+        postStockEntries();
+        await done(store, await confirmed(child));
+        expect([await units(), await booked(store, '1435')]).toEqual([[6], 60]);
+      });
+
+      it('u5-61 · «Corregir ahora» sin ningún balance: también anuncia el asiento, y una cuenta que no sirve lo frena', async () => {
+        const { store } = await ready();
+        const { job } = await createdWith(store, (sku) => [stock([{ sku, quantity: 6, unit_cost: 10 }])]);
+        await failSheet(job, 'inventory_adjustments', 'record_busy');
+        const child = await fixNow(store, job);
+        expect([await cardsOf(child), await announced(store, child)]).toEqual([[], expect.objectContaining({ applies: true, entries_count: 1, total: '60.00', block: null })]);
+        // The merchant sends the inventory to an account of income: it does not mean it.
+        const income = await db().chart_of_accounts.findFirstOrThrow({ where: { accounting_entity_id: store.entity, account_type: 'revenue', accepts_entries: true, is_active: true } });
+        const mapping_key = canonicalMappingKey('inventory.adjusted.inventory');
+        await db().accounting_account_mappings.deleteMany({ where: { organization_id: store.organization_id, store_id: store.store_id, mapping_key } });
+        await db().accounting_account_mappings.create({
+          data: { organization_id: store.organization_id, store_id: store.store_id, accounting_entity_id: store.entity, mapping_key, account_id: income.id, origin: 'user' },
+        });
+        expect((await announced(store, child))?.block).not.toBeNull();
+      });
+
+      it('u5-61 · «Sí» y el balance se deshizo: el error manda a «Corregir ahora», y sin balance entra con su asiento', async () => {
+        const { store } = await ready();
+        const books = await load(store, [holding(60)]);
+        const { job, units } = await createdWith(store, (sku) => [stock([{ sku, quantity: 6, unit_cost: 10 }])]);
+        await answerSubledgers(store, job, 'yes');
+        await undo(store, books);
+        postStockEntries();
+        await execute(store, job);
+        const [error] = await failedOf(job);
+        expect(error).toMatchObject({ code: 'opening_unanswered', message: expect.stringMatching(/ya no están en tu contabilidad\. Vuelve a cargar tu balance y usa «Corregir ahora».*sin balance, «Corregir ahora» lo carga con su asiento$/) });
+
+        const child = await fixNow(store, job);
+        expect(await cardsOf(child)).toEqual([]);
+        expect((await db().import_staging_rows.findMany({ where: { run_id: child.run_id } })).map((r: any) => r.status)).toEqual(['valid']);
+        expect(await announced(store, child)).toMatchObject({ entries_count: 1, total: '60.00' });
+        await done(store, await confirmed(child));
+        expect([await units(), (await entriesOf(store, { source_type: 'inventory.adjusted' })).length]).toEqual([[6], 1]);
+      });
+
+      it('u5-61 · «Corregir ahora» con una bodega que ya entró y otra que falló: carga y anuncia solo la que falta', async () => {
+        const { store } = await ready();
+        const { sku, job, units } = await createdWith(store, (code) => [stock([{ sku: code, quantity: 6, unit_cost: 10, location: 'Bodega' }])]);
+        const [other] = await warehouses(store, 1);
+        postStockEntries();
+        await done(store, job);
+        expect(await units()).toEqual([6]);
+        const { table_id, id: _id, ...first } = await db().import_staging_rows.findFirstOrThrow({ where: { run_id: job.run_id } });
+        const data = { sku, quantity: 4, unit_cost: 10, location: other };
+        await db().import_staging_rows.create({
+          data: { ...first, table_id, row_ref: `${first.row_ref}-2`, row_number: 2, data, raw: { cells: Object.keys(first.data as object).map((f) => String((data as any)[f])) }, status: 'error', errors: [{ code: 'record_busy', message: 'Otra operación', severity: 'error' }] } as any,
+        });
+        const child = await fixNow(store, job);
+        expect(await announced(store, child)).toMatchObject({ entries_count: 1, total: '40.00' });
+        await done(store, await confirmed(child));
+        expect([await units(), await booked(store, '1435')]).toEqual([[6, 4], 100]);
+        // Retried whole, what is already in its warehouse does not come in twice.
+        const again = await createRun(store, [stock([{ sku, quantity: 6, unit_cost: 10, location: 'Bodega' }, data])]);
+        await db().import_runs.update({ where: { id: again.run_id }, data: { parent_run_id: child.run_id } });
+        await execute(store, again);
+        expect([await units(), await booked(store, '1435')]).toEqual([[6, 4], 100]);
+      });
+
+      it('u5-61 · lo que el reintento sabe de lo que creó la importación anterior: variantes, costo de la tienda, y nada de lo que otro movió', async () => {
+        const { store } = await ready();
+        const { sku, product, job } = await createdWith(store, (code) => [stock([{ sku: code, quantity: 1, unit_cost: 10 }])]);
+        await db().products.update({ where: { id: product.id }, data: { cost_price: 7 } });
+        const { id: variant } = await db().product_variants.create({ data: { product_id: product.id, sku: `${sku}-M`, name: 'M', cost_price: 9 } });
+        const { table_id } = await sheetOf(job, 'inventory_adjustments').then((t: any) => ({ table_id: t.id }));
+        await db().import_run_items.create({ data: { run_id: job.run_id, store_id: store.store_id, organization_id: store.organization_id, table_id, entity: 'product_variants', entity_id: variant, action: 'created' } });
+        const child = await createRun(store, [stock([{ sku: ` ${sku.toLowerCase()} `, quantity: 1 }, { sku: `${sku}-M`, quantity: 1 }])]);
+        const read = async (of: { run_id: number }) => (await inStore(store, () => new ImportRunStockPreview(prisma, registry).read(store.store_id, of.run_id))).owners;
+        // Another import, without the link, knows nothing of it.
+        expect((await read(child)).size).toBe(0);
+        await db().import_runs.update({ where: { id: child.run_id }, data: { parent_run_id: job.run_id } });
+        expect([...(await read(child)).values()]).toEqual([
+          { sku, name: 'Café', tracks: true, cost: 7, product_cost: 0, variant_skus: [`${sku}-M`] },
+          { sku: `${sku}-M`, product_sku: sku, name: 'M', tracks: true, cost: 9, product_cost: 7, variant_skus: null },
+        ]);
+        const { id: location_id } = await db().inventory_locations.findFirstOrThrow({ where: { store_id: store.store_id } });
+        await db().stock_levels.create({ data: { product_id: product.id, product_variant_id: variant, location_id, quantity_on_hand: 3, quantity_available: 3, quantity_reserved: 0 } });
+        expect((await read(child)).size).toBe(0);
+      });
+
+      /** An import whose balance failed, so none of its stock came in, and its retry with `sheets_`. */
+      async function retryOf(store: SpecStore, sheets_: (sku: string) => Sheet[], amount: number, variants: string[] = []) {
+        const { sku, product, created } = await stockable(store);
+        const job = await createRun(store, [stock([{ sku, quantity: 1, unit_cost: 10 }])]);
+        await created(job);
+        for (const variant of variants) {
+          const { id } = await db().product_variants.create({ data: { product_id: product.id, sku: variant, name: variant } });
+          const { table_id } = await db().import_run_items.findFirstOrThrow({ where: { run_id: job.run_id } });
+          await db().import_run_items.create({ data: { run_id: job.run_id, store_id: store.store_id, organization_id: store.organization_id, table_id, entity: 'product_variants', entity_id: id, action: 'created' } });
+        }
+        await db().import_runs.update({ where: { id: job.run_id }, data: { status: 'partial' } });
+        const child = await createRun(store, [holding(amount), ...sheets_(sku)]);
+        await db().import_runs.update({ where: { id: child.run_id }, data: { parent_run_id: job.run_id } });
+        ownersOf.set(child.run_id, new Map((variants.length ? variants : [sku]).map((own) => [textKey(own)!, { sku: own, name: 'Café', tracks: true, cost: 0, product_cost: 0, variant_skus: null }])));
+        jest.spyOn(ImportRunStockPreview.prototype, 'read').mockImplementation(async (_store, run_id) => ({ owners: ownersOf.get(run_id) ?? new Map(), column: [] }));
+        const levels = async () => (await db().stock_levels.findMany({ where: { product_id: product.id }, orderBy: { id: 'asc' } })).map((l: any) => Number(l.quantity_on_hand));
+        return { sku, product, child, levels };
+      }
+      const warehouses = async (store: SpecStore, n: number): Promise<string[]> => {
+        const names = Array.from({ length: n }, (_, i) => `Local ${i + 1}`);
+        for (const name of names) await db().inventory_locations.create({ data: { organization_id: store.organization_id, store_id: store.store_id, name, code: `L-${tag}-${++sequence}`, type: 'store', is_active: true } });
+        return names;
+      };
+
+      it('u5-61 · reintento · un producto en dos bodegas, cada una en su hoja: entran las dos, con el total del balance', async () => {
+        const { store } = await ready();
+        const [north, south] = await warehouses(store, 2);
+        const { child, levels } = await retryOf(store, (sku) => [north, south].map((location) => stock([{ sku, quantity: 6, unit_cost: 10, location }])), 120);
+        await answerSubledgers(store, child, 'yes');
+        await done(store, child);
+        expect([await levels(), await booked(store, '1435')]).toEqual([[6, 6], 120]);
+      });
+
+      it('u5-61 · reintento · un producto en 120 bodegas de una sola hoja, en dos páginas: entran todas', async () => {
+        const { store } = await ready();
+        const names = await warehouses(store, 120);
+        const { child, levels } = await retryOf(store, (sku) => [stock(names.map((location) => ({ sku, quantity: 1, unit_cost: 10, location })))], 1_200);
+        await answerSubledgers(store, child, 'yes');
+        await done(store, child);
+        expect((await levels()).filter((n: number) => n === 1)).toHaveLength(120);
+      });
+
+      it('u5-61 · reintento · dos variantes del mismo producto, cada una en su hoja: entran las dos', async () => {
+        const { store } = await ready();
+        const [north] = await warehouses(store, 1);
+        const skus = ['S', 'M'].map((size) => `T-${tag}-${++sequence}-${size}`);
+        const { child, levels } = await retryOf(store, () => skus.map((sku) => stock([{ sku, quantity: 6, unit_cost: 10, location: north }])), 120, skus);
+        await answerSubledgers(store, child, 'yes');
+        await done(store, child);
+        expect((await levels()).filter((n: number) => n > 0)).toEqual([6, 6]);
+      });
+
+      it.each([['con movimiento', true], ['sin movimiento', false]] as const)('u5-61 · reintento · lo que otro ya movió (%s) sigue sin tocarse, aunque el reintento cargue otra bodega', async (_name, moved) => {
+        const { store } = await ready();
+        const [north, south] = await warehouses(store, 2);
+        const { product, child, levels } = await retryOf(store, (sku) => [stock([{ sku, quantity: 6, unit_cost: 10, location: north }])], 60);
+        const { id: location_id } = await db().inventory_locations.findFirstOrThrow({ where: { store_id: store.store_id, name: south } });
+        await db().stock_levels.create({ data: { product_id: product.id, location_id, quantity_on_hand: 3, quantity_available: 3 } });
+        if (moved) await db().inventory_movements.create({ data: { organization_id: store.organization_id, product_id: product.id, to_location_id: location_id, quantity: 3, movement_type: 'adjustment' } });
+        await answerSubledgers(store, child, 'yes');
+        await execute(store, child);
+        expect(await levels()).toEqual([3]);
+      });
+
+      it('u5-61 · inventario · el balance falló y dijo que no: entra con su asiento', async () => {
+        const { store } = await ready();
+        const { job, units } = await stockRun(store, [{ quantity: 6, unit_cost: 10 }], [holding(60)]);
+        await answerSubledgers(store, job, 'no');
+        await db().import_tables.update({ where: { id: (await sheetOf(job, 'opening_balances')).id }, data: { status: 'failed' } });
+        postStockEntries();
+        await execute(store, job);
+        expect([await failedOf(job), await units(), await booked(store, '1435')]).toEqual([[], 6, 60]);
+      });
+
+      it('u5-61 · inventario · «Sí» con un balance vivo en los libros: entra sin asiento', async () => {
+        const { store } = await ready();
+        await load(store, [holding(60)]);
+        const { job, units } = await stockRun(store, [{ quantity: 6, unit_cost: 10 }]);
+        await answerSubledgers(store, job, 'yes');
+        postStockEntries();
+        await done(store, job);
+        expect([await units(), await booked(store, '1435')]).toEqual([6, 60]);
+      });
+
+      it('u5-61 · inventario · el balance cargó sin publicar nada: «Sí» tampoco entra', async () => {
+        const { store } = await ready();
+        const { job, units } = await stockRun(store, [{ quantity: 6, unit_cost: 10 }], [holding(60)]);
+        await answerSubledgers(store, job, 'yes');
+        await db().import_tables.update({ where: { id: (await sheetOf(job, 'opening_balances')).id }, data: { status: 'applied' } });
+        postStockEntries();
+        await execute(store, job);
+        expect([(await failedOf(job)).map((e) => e.code), await units()]).toEqual([['opening_unanswered'], 0]);
+      });
+
+      /** The card as `permissions` see it, by the service of its route. */
+      const cardFor = async (store: SpecStore, job: { run_id: number }, permissions: string[]) => {
+        const run = await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } });
+        const { decisions } = await inStore(store, () => stagingServices().view.decisionsOf(run), { permissions });
+        return decisions.find((d) => d.kind === D17 && d.status !== 'obsolete')!;
+      };
+      const saying = async (store: SpecStore, job: ImportApplyJobData, value: string, permissions: string[], as: Partial<RequestContext> = {}) => {
+        const { revision } = await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } });
+        const { id } = await db().import_decisions.findFirstOrThrow({ where: { run_id: job.run_id, kind: D17, status: { in: ['open', 'resolved'] } } });
+        return inStore(store, () => stagingServices().staging.decide(job.public_id, id, { revision, value, typed_confirmation: 'CARGAR' }), { permissions, ...as });
+      };
+
+      it('u5-61 · tarjeta sin permiso de ver los asientos: ni montos ni «Sí»; con él, los montos y «Coinciden en total»', async () => {
+        const { store } = await ready();
+        await load(store, [holding(100)]);
+        const [equal, other] = [await stockRun(store, [{ quantity: 10, unit_cost: 10 }]), await stockRun(store, [{ quantity: 4, unit_cost: 10 }])];
+        for (const { job } of [equal, other]) await reviewAgain(store, job, 'inventory_adjustments');
+        const full = await cardFor(store, equal.job, [READ]);
+        expect(full.options.map((o) => o.value)).toEqual(['yes:100.00:100.00', 'no']);
+        expect([full.details!.message, full.options[0].description]).toEqual([expect.stringMatching(/\$100 .*Coinciden en total\./), expect.stringContaining('Coinciden en total')]);
+        expect(full.details).not.toHaveProperty('general');
+        for (const { job } of [equal, other]) {
+          const blind = await cardFor(store, job, []);
+          expect(JSON.stringify(blind)).not.toMatch(/\$|yes:|\d+[.,]\d\d/);
+          expect(blind).toMatchObject({ options: [{ value: 'no' }], suggested: null, requires_typed_confirmation: false, details: { message: expect.stringContaining('Lo tiene que responder quien pueda ver los asientos de tu contabilidad') } });
+          expect((blind.details!.message as string).includes('no coincide')).toBe(job === other.job);
+        }
+        // The value is not a secret to guess: without the permission nobody says «Sí».
+        for (const guess of ['yes:100.00:100.00', 'yes:90.00:100.00']) await expect(saying(store, equal.job, guess, [])).rejects.toMatchObject({ message: expect.stringContaining('No tienes permiso para ver los asientos') });
+        await saying(store, equal.job, 'yes:100.00:100.00', [READ]);
+        expect(await cardFor(store, equal.job, [READ])).toMatchObject({ status: 'resolved', chosen: 'yes:100.00:100.00' });
+        const told = await cardFor(store, equal.job, []);
+        expect(told).toMatchObject({ status: 'resolved', chosen: null, details: { message: expect.stringContaining('Ya se respondió que sí los incluyen') } });
+        expect(JSON.stringify(told)).not.toMatch(/\$|yes:/);
+        // Nor changes for a blind «No» the «Sí» of who saw the figures.
+        await expect(saying(store, equal.job, 'no', [])).rejects.toMatchObject({ message: expect.stringContaining('no puedes cambiar esa respuesta') });
+        expect(await cardFor(store, equal.job, [READ])).toMatchObject({ status: 'resolved', chosen: 'yes:100.00:100.00' });
+        await saying(store, equal.job, 'no', [READ]);
+        await saying(store, other.job, 'no', []);
+        expect(await cardFor(store, other.job, [])).toMatchObject({ status: 'resolved', chosen: 'no' });
+      });
+
+      it('u5-61 · dos personas: quien ve los libros no puede responder la importación de otra, y la tarjeta dice la salida que sí existe', async () => {
+        const { store } = await ready();
+        await load(store, [holding(100)]);
+        const { job } = await stockRun(store, [{ quantity: 10, unit_cost: 10 }]);
+        await reviewAgain(store, job, 'inventory_adjustments');
+        const slug = `cont-${tag}-${++sequence}`;
+        const { id: accountant } = await db().users.create({ data: { organization_id: store.organization_id, username: slug, email: `${slug}@harness.test`, first_name: 'Contador', last_name: 'B', password: 'not-a-real-hash' } });
+        // §11.1: only the author answers.
+        await expect(saying(store, job, 'yes:100.00:100.00', [READ, 'store:imports:read'], { user_id: accountant })).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_AUTHOR_ONLY' });
+        const way_out = 'pide ese permiso al administrador, o pide a quien lo tenga que haga esta importación';
+        expect((await cardFor(store, job, [])).details!.message).toContain(way_out);
+        await expect(saying(store, job, 'yes:100.00:100.00', [])).rejects.toMatchObject({ message: expect.stringContaining(way_out) });
+        // With the permission, the author answers.
+        await saying(store, job, 'yes:100.00:100.00', [READ]);
+        expect(await cardFor(store, job, [READ])).toMatchObject({ status: 'resolved', chosen: 'yes:100.00:100.00' });
+      });
+
+      it('u5-61 · contabilidad compartida: con permiso solo en la tienda no se ven los libros de las otras', async () => {
+        const { store } = await ready();
+        await load(store, [holding(100)]);
+        const { job } = await stockRun(store, [{ quantity: 10, unit_cost: 10 }]);
+        await reviewAgain(store, job, 'inventory_adjustments');
+        const scope = module.get(FiscalScopeService);
+        jest.spyOn(scope, 'getFiscalScope').mockResolvedValue('ORGANIZATION');
+        expect(JSON.stringify(await cardFor(store, job, [READ]))).not.toMatch(/\$|yes:/);
+        await expect(saying(store, job, 'yes:100.00:100.00', [READ])).rejects.toMatchObject({ message: expect.stringContaining('No tienes permiso') });
+        expect(JSON.stringify(await cardFor(store, job, [READ, ORG_READ]))).toContain('yes:100.00:100.00');
+      });
+
+      it.each([['sin', [], false], ['con', [READ], true]] as const)('u5-61 · errores al cargar %s permiso de ver los asientos', async (_name, extra, sees) => {
+        const { store, customer } = await ready();
+        await load(store, [file([['143505', 60], ['130505', 60]])]);
+        const late = await stockRun(store, [{ quantity: 6, unit_cost: 10 }]);
+        const owed_ = await createRun(store, [receivables([doc('FV-1', customer.document_number, 60)])]);
+        for (const job of [late.job, owed_]) await answerSubledgers(store, job, 'yes');
+        const before = [await stockRun(store, [{ quantity: 2, unit_cost: 10 }]), { job: await createRun(store, [receivables([doc('FV-2', customer.document_number, 20)])]) }];
+        postStockEntries();
+        for (const { job } of before) {
+          await answerSubledgers(store, job, 'yes');
+          await done(store, job);
+        }
+        for (const job of [late.job, owed_]) {
+          await execute(store, job, [...PERMISSIONS, LOAD_STOCK, ...extra]);
+          const [{ message }] = await failedOf(job);
+          expect(message).toMatch(sees ? /ahora traen \$40 para (él|ella) y no los \$60 que revisaste/ : /no coincide con lo que revisaste.*Lo tiene que responder quien pueda ver los asientos/);
+          expect(message.includes('$')).toBe(sees);
+          // Whoever opens the import later sees it with their own permission.
+          const run = await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } });
+          const { id } = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id } });
+          const page = await inStore(store, () => stagingServices().view.rowsPage(run, id, { action: undefined } as any), { permissions: [] });
+          expect(JSON.stringify(page.rows.map((r: any) => r.issues ?? r.errors))).not.toContain('$');
+        }
       });
 
       /** «Revisar» goes through a sheet again, with the services of its routes: the open questions about the balance. */

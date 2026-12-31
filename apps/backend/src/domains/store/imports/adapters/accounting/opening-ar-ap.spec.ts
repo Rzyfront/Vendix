@@ -488,7 +488,7 @@ describe('u3-12 · cartera de apertura: qué se carga y qué se pregunta (§5.3.
     const spent = ask(100, 100);
     expect(spent.options.map((o) => [o.value, isTypedPortfolioChoice(o.value)])).toEqual([['post:0.00', false]]);
     expect(spent.options[0].description).toContain('queda en $200');
-    expect(ask(40, 60).options[0]).toMatchObject({ value: 'included:40.00:40.00', description: expect.stringContaining('Recomendada. Coinciden.') });
+    expect(ask(40, 60).options[0]).toMatchObject({ value: 'included:40.00:40.00', description: expect.stringContaining('Recomendada. Coinciden en total.') });
     expect(ask(60, 0, 40).options[0].value).toBe('included:100.00:100.00');
     expect(ask(100, 0, 100).options[0].description).toContain('les faltan $100');
     // What the other sheets answer changes the total of «Sí», never the subject: a «No» stays (revisión 1b).
@@ -502,7 +502,7 @@ describe('u3-12 · cartera de apertura: qué se carga y qué se pregunta (§5.3.
     it('coinciden: recomienda «Sí»; difieren: lo dice y pide CARGAR; sin saldo: no ofrece «Sí»', () => {
       const same = subledgersCardOf('receivables', [book(100, 100)], null);
       expect([same.suggested, isTypedSubledgersYes(same.options[0].value)]).toEqual(['yes:100.00:100.00', false]);
-      expect(same.details.message).toBe('¿Tus saldos contables ya incluyen la cartera de clientes? El balance trae $100 en Cuentas por cobrar (130505), y vas a cargar $100. Coinciden.');
+      expect(same.details.message).toBe('¿Tus saldos contables ya incluyen la cartera de clientes? El balance trae $100 en Cuentas por cobrar (130505), y vas a cargar $100. Coinciden en total.');
       const short = subledgersCardOf('receivables', [book(80, 100)], null);
       expect([short.suggested, isTypedSubledgersYes(short.options[0].value)]).toEqual([null, true]);
       expect(short.details.message).toContain('Al balance le faltan $20');

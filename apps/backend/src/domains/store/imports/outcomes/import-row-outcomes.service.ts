@@ -2,6 +2,7 @@ import { Injectable, Optional } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
   IMPORT_DEFERRED_LABELS,
@@ -9,6 +10,8 @@ import {
   IMPORT_UNSUPPORTED_LABELS,
 } from '../classify/cascade/target-labels';
 import type { FieldSpec, ImportReplacedBy, ImportRetryLink, ImportRowOutcome, ImportRunCountView, ImportTargetKey } from '../contracts/imports-contract';
+import { booksReader } from '../accounting/shared-books';
+import { withoutBookFigures } from '../adapters/import-subledgers-answer';
 import { isReceivedXmlRegistered } from '../extract/xml-ubl-derive/received-xml-delivery';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { importCanReadTarget } from '../reports/import-report-permissions';
@@ -84,6 +87,8 @@ export class ImportRowOutcomesService {
   constructor(
     private readonly prisma: StorePrismaService,
     @Optional() private readonly registry?: ImportTargetRegistry,
+    /** Whether the books are of the organization (absent in unit specs: the reader needs its permission). */
+    @Optional() private readonly fiscalScope?: FiscalScopeService,
   ) {}
 
   async count(run: Pick<StagingRunRecord, 'id' | 'tally' | 'parent_run_id' | 'row_count'> & { status?: string }): Promise<ImportRunCountView> {
@@ -247,13 +252,14 @@ export class ImportRowOutcomesService {
     ]);
     const layouts = new Map<bigint, TableOfReason>(tables.map((table) => [table.id, table]));
     const rowOf = new Map<string, StagedRowOfReason>(staged.map((row) => [`${row.table_id}:${row.row_number}`, row]));
+    const readsBooks = booksReader(viewer!, this.fiscalScope);
     for (const { table, row_number, outcome, code } of readable) {
       const key = `${table.id}:${row_number}`;
       const row = rowOf.get(key);
       const layout = layouts.get(table.id);
       const fields = (this.registry?.get(table.target_key as ImportTargetKey)?.fields ?? []) as readonly FieldSpec[];
       const reason = row && layout ? importRowReason(row, layout, fields, { outcome, code }) : null;
-      if (reason) out.set(key, reason);
+      if (reason) out.set(key, (await readsBooks(table.target_key)) ? reason : withoutBookFigures(reason));
     }
     return out;
   }

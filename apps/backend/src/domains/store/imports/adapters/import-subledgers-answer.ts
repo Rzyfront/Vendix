@@ -44,6 +44,44 @@ export const subledgerColumnOf = (suggested: unknown): string | null => {
   return typeof column === 'string' ? column : null;
 };
 
+/**
+ * Who answers what the reader may not see, and how: only the author of an
+ * import answers its questions (§11.1), so somebody else has to make it or the
+ * author gets the permission.
+ */
+export const ASK_WHO_READS_BOOKS =
+  'Lo tiene que responder quien pueda ver los asientos de tu contabilidad: pide ese permiso al administrador, o pide a quien lo tenga que haga esta importación';
+
+const MONEY = String.raw`-?\$[\d.,]*\d`;
+/** Parts of the errors of a load that say what a balance or the entries bring, and the same without the figures. */
+const BOOK_FIGURES: readonly (readonly [RegExp, string])[] = [
+  [new RegExp(`ahora traen ${MONEY} para (?:él|ella) y no los ${MONEY} que revisaste`), 'lo que traen ahora no coincide con lo que revisaste'],
+  [new RegExp(`no traían esta cartera y ahora traen ${MONEY}`), 'no traían esta cartera y ahora sí la traen'],
+  [new RegExp(`dejan ${MONEY}.* esta tabla trae ${MONEY}(?:; con las otras hojas de esta importación, ${MONEY})?`), 'dejan saldo ahí'],
+  [new RegExp(`las cifras ya no son las que revisaste: .* suma ${MONEY}`), 'lo que traen no coincide con lo que revisaste'],
+];
+
+/** What to do about an answer that no longer holds, when the row is loaded again from here. */
+export const ANSWER_AGAIN = 'Usa «Corregir ahora» y responde otra vez';
+/** That instruction, at the end of the errors of a load: whoever may not see the books cannot answer. */
+const ANSWER_YOURSELF = new RegExp(String.raw`(?:: vuelve a cargar esta tabla y responde (?:otra vez|si ya la incluyen)|\. ${ANSWER_AGAIN})\.?$`);
+
+/** The error of a load without the figures of the books. */
+export const hideBookFigures = (message: string): string => BOOK_FIGURES.reduce((text, [figures, said]) => text.replace(figures, said), message);
+
+/**
+ * The error of a load for somebody who may not read the entries
+ * (PERLA-ASIENTOS 8): it says that it does not match and who has to answer,
+ * instead of asking them to.
+ * One without figures of the books stays as it is.
+ */
+export function withoutBookFigures(message: string): string {
+  const plain = hideBookFigures(message);
+  if (plain === message) return message;
+  const said = plain.replace(ANSWER_YOURSELF, '').replace(/\.$/, '');
+  return `${said}${said.endsWith('?') ? '' : '.'} ${ASK_WHO_READS_BOOKS}`;
+}
+
 /** What the card saves of each accounting (`suggested.details.books`). */
 export interface SubledgersBook {
   /** Its stores (`null`: the central warehouse). */
@@ -58,7 +96,7 @@ export const subledgersSubject = (entry_ids: readonly number[], with_run: boolea
 /** The entries in the books a subject names. */
 export const subledgersEntries = (subject: string): number[] =>
   subject.startsWith('live:') ? subject.slice('live:'.length).split('+')[0].split(',').map(Number) : [];
-/** The balance of this same import is part of it: at the load its stock goes first, so there is nothing to compare yet. */
+/** The balance of this same import is part of it: what it brings was already compared in Revisar, from the same file. */
 export const countsOnRun = (subject: string): boolean => subject === RUN_SUBJECT || subject.endsWith(`+${RUN_SUBJECT}`);
 /** The balance of the import and the ones the books already had, together. */
 export const countsOnBoth = (subject: string): boolean => countsOnRun(subject) && subject !== RUN_SUBJECT;
@@ -67,6 +105,12 @@ const detailsOf = (suggested: unknown): Record<string, unknown> =>
   ((suggested as { details?: unknown } | null)?.details ?? {}) as Record<string, unknown>;
 const storeIds = (value: unknown): (number | null)[] | null =>
   Array.isArray(value) ? value.map((store: { id: number | null }) => (store.id === null ? null : Number(store.id))) : null;
+
+/** Every store whose books a card shows (`null`: the central warehouse); none when it does not say. */
+export const subledgersCardStores = (suggested: unknown): (number | null)[] => {
+  const { books, without } = detailsOf(suggested);
+  return [...(Array.isArray(books) ? (books as SubledgersBook[]).flatMap((b) => b.stores) : []), ...(storeIds(without) ?? [])];
+};
 
 /** Stores (`null`: the central warehouse) an answer speaks for. */
 export type SubledgersStores = ReadonlySet<number | null>;

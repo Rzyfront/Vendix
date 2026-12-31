@@ -80,7 +80,7 @@ describe('condiciones de Perla antes de encender (u5-33)', () => {
   const notice = (p: JournalPlan, key: string) => p.notices.filter((n) => n.key === `imports.notice.${key}`).map((n) => n.params?.message);
 
   it('Q2: lo que falta por cargar pregunta con su valor; la hoja completa no pregunta', () => {
-    const gaps = [{ prefix: '1435', missing: D(300), run_number: 12, siblings: D(0) }];
+    const gaps = [{ prefix: '1435', expected: D(300), since: null, run_number: 12 }];
     const short = plan(pair('FC-1', 200, '15/10/2026', PURCHASE), { gaps });
     expect(short.pending).toMatchObject({ kind: 'stock_difference', details: { missing: '100.00', run_number: 12 }, message: expect.stringContaining('$100 menos') });
     expect(short.pending!.options.map((o) => o.value)).toEqual(['accept:100.00']);
@@ -92,8 +92,8 @@ describe('condiciones de Perla antes de encender (u5-33)', () => {
 
   it('dos cuentas pendientes por un cambio de mapeo (u5-51): cada una con su diferencia, y la respuesta vale por cuenta', () => {
     const gaps = [
-      { prefix: '1435', missing: D(300), run_number: 12, siblings: D(0) },
-      { prefix: '1105', missing: D(100), run_number: 12, siblings: D(0) },
+      { prefix: '1435', expected: D(300), since: null, run_number: 12 },
+      { prefix: '1105', expected: D(100), since: null, run_number: 12 },
     ];
     const short = plan(pair('FC-1', 200, '15/10/2026', PURCHASE), { gaps });
     expect(short.pending).toMatchObject({ kind: 'stock_difference', message: expect.stringMatching(/\$100 menos en la cuenta 1435 y \$100 menos en la cuenta 1105/) });
@@ -105,7 +105,7 @@ describe('condiciones de Perla antes de encender (u5-33)', () => {
   });
 
   describe('u5-57 · de qué cuenta es la diferencia', () => {
-    const gap = (prefix: string, missing: number, run_number = 12) => ({ prefix, missing: D(missing), run_number, siblings: D(0) });
+    const gap = (prefix: string, missing: number, run_number = 12) => ({ prefix, expected: D(missing), since: null, run_number });
     const short = (gaps: ReturnType<typeof gap>[], said?: string, difference_account: string | null = null) =>
       plan(pair('FC-1', 200, '15/10/2026', PURCHASE), {
         gaps, ...(said ? { decisions: { stock_difference: said }, answered: { cutoff_date: null, new_periods: [], periods: [], groups: [], difference_account } } : {}),

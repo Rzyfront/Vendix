@@ -21,7 +21,7 @@ import {
 import { readEntryChains } from '../../accounting/entry-reversal-chain';
 import { holdEntryPeriods } from '../../accounting/entry-periods';
 import { ImportEntryReversalAdapter, withEntryReversalRetry } from '../../accounting/import-entry-reversal.adapter';
-import { VOID_ENTRIES, mayInBooks, sharedBooksNotice, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
+import { VOID_ENTRIES, mayInBooks, mayReadBooks, sharedBooksNotice, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
 import { ImportTableError, stockColumnMovement, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowResult, type ImportPrepareControl } from '../../apply/import-apply.types';
 import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import type {
@@ -602,8 +602,24 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     }
     if (!book) return null;
     const { subject } = book;
+    // Alone and without an entry: it is in no books.
+    if (subject === subledgersSubject([], true) && (await this.loadedWithoutEntry(tx, tenant, run_id))) return null;
     if (countsOnRun(subject)) return { subject, left: null, ...(countsOnBoth(subject) ? { live: await this.leftIn(tx, tenant, run_id, column, book) } : {}) };
     return { subject, left: await this.leftIn(tx, tenant, run_id, column, book) };
+  }
+
+  /** The balance of the run already loaded and left no entry: all it brought was recorded. */
+  async loadedWithoutEntry(db: Db, tenant: Tenant, run_id: number): Promise<boolean> {
+    if ((await balanceOfRun(db, this.reader, tenant.store_id, run_id))?.status !== 'applied') return false;
+    const entity_id = await this.fiscalScope.findFiscalAccountingEntityId(tenant);
+    if (entity_id === null) return true;
+    const live = await findExistingOpenings(db, { organization_id: tenant.organization_id, accounting_entity_id: entity_id });
+    return !live.some((o) => o.status === 'posted' && o.kind === 'import' && o.source_id === run_id);
+  }
+
+  /** Whether whoever loads may see the figures of the books of `stores` (PERLA-ASIENTOS 8). */
+  async readsBooks({ organization_id, store_id }: Tenant, granted: Granted, stores: readonly (number | null)[] = []): Promise<boolean> {
+    return mayReadBooks(granted, (await this.fiscalScope.getFiscalScope(organization_id)) === 'ORGANIZATION', store_id, stores);
   }
 
   /** What the entries of a balance already in the books leave there, whoever loads another one beside it. */

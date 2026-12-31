@@ -100,6 +100,10 @@ import { receivedXmlView, type ReceivedXmlView } from '../extract/xml-ubl-derive
 import { ImportDuplicateFileCheck, type ImportDuplicateOf } from '../ingest/duplicate-file.check';
 import { ImportRowOutcomesService } from '../outcomes/import-row-outcomes.service';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
+import { FiscalScopeService } from '../../../../common/services/fiscal-scope.service';
+import { booksReader, viewerReadsBooks } from '../accounting/shared-books';
+import { subledgersCardWithFigures, subledgersCardWithoutFigures } from '../adapters/accounting/subledgers-card';
+import { ASK_WHO_READS_BOOKS, SUBLEDGERS_KIND, subledgersCardStores, withoutBookFigures } from '../adapters/import-subledgers-answer';
 import { importCanReadTarget } from '../reports/import-report-permissions';
 import type { ImportRevertHandler } from '../revert/import-revert.service';
 import type { ImportApplyDb } from '../apply/import-apply.repository';
@@ -159,6 +163,9 @@ function noticeFor({ key, params }: ImportTableNotice, readsEntries: boolean): I
   const { general = ASK_FOR_DETAIL, ...full } = params ?? {};
   return { key, params: readsEntries ? full : { message: general } };
 }
+
+/** The errors of a load about the balances, without their figures for who may not read them. */
+const booksIssueFor = <T extends { message: string }>(issue: T, readsBooks: boolean): T => (readsBooks ? issue : { ...issue, message: withoutBookFigures(issue.message) });
 
 /** Column of a table in the run view: its field and its own movement (`column_movement`). */
 export interface StagingTableColumnSummary {
@@ -508,6 +515,8 @@ export class ImportRunViewService {
     @Optional() private readonly aiPause?: AiPauseService,
     /** u5-31: which rows repeat inside the file (absent in unit specs that do not ask). */
     @Optional() private readonly validation?: ImportStagingValidationService,
+    /** u5-61: whether the books are of the organization (absent in unit specs: the reader needs its permission). */
+    @Optional() private readonly fiscalScope?: FiscalScopeService,
   ) {}
 
   // ─── Run view ───────────────────────────────────────────────────────────
@@ -649,7 +658,7 @@ export class ImportRunViewService {
       decisions_open: openDecisions.length,
       // §14.12: the cards themselves (id, options…), so the UI can answer them
       // with `PATCH …/decisions/:id`. Obsolete ones are history, not cards.
-      decisions: decisions.filter((d) => d.status !== 'obsolete').map((d) => this.decisionView(d, tables)),
+      decisions: await this.decisionViews(run, decisions.filter((d) => d.status !== 'obsolete'), tables),
       sources: this.sourceViews(run, sources, tables, this.loadRowLimit(tables, countsByTable), duplicates),
       tables: tableViews,
       relations: await this.relations(run, tenant, tables, decisions),
@@ -830,7 +839,7 @@ export class ImportRunViewService {
   async decisionsOf(run: StagingRunRecord): Promise<{ revision: number; decisions: ImportDecisionView[] }> {
     const rows = await this.decisions.list(run.id);
     const tables = rows.some((d) => d.kind === 'document_total') ? await this.tables(run.id) : [];
-    return { revision: run.revision, decisions: rows.map((d) => this.decisionView(d, tables)) };
+    return { revision: run.revision, decisions: await this.decisionViews(run, rows, tables) };
   }
 
   // ─── Rows of a table (200 per page) ────────────────────────────────────
@@ -842,6 +851,7 @@ export class ImportRunViewService {
       IMPORT_LIMITS.stagingPageSize,
     );
     const page = Math.max(1, Math.floor(query.page ?? 1));
+    const readsBooks = await booksReader(this.access.context(), this.fiscalScope)(table.target_key);
     const where: Record<string, unknown> = { run_id: run.id, table_id: tableId };
     if (query.status === 'excluded') where.excluded = true;
     else if (query.status) Object.assign(where, { status: query.status, excluded: false });
@@ -852,7 +862,8 @@ export class ImportRunViewService {
           {
             code: query.error_code,
             ...(query.error_field ? { field: query.error_field } : {}),
-            ...(query.error_message ? { message: query.error_message } : {}),
+            // The reader got it without its figures: the code alone finds it.
+            ...(query.error_message && !(!readsBooks && query.error_message.endsWith(ASK_WHO_READS_BOOKS)) ? { message: query.error_message } : {}),
           },
         ],
       };
@@ -875,8 +886,8 @@ export class ImportRunViewService {
       page,
       page_size: pageSize,
       total,
-      rows: rows.map((row) => this.rowView(row, table, columns, matches)),
-      ...(query.action === 'error' ? await this.errorGroups(run, table, columns) : {}),
+      rows: rows.map((row) => this.rowView(row, table, columns, matches, readsBooks)),
+      ...(query.action === 'error' ? await this.errorGroups(run, table, columns, readsBooks) : {}),
     };
   }
 
@@ -921,6 +932,7 @@ export class ImportRunViewService {
     run: StagingRunRecord,
     table: StagingTableRecord,
     columns: StagingColumn[],
+    readsBooks: boolean,
   ): Promise<Pick<StagingRowsPageView, 'error_groups' | 'error_groups_left'>> {
     const { reasons, total } = await this.repo.errorReasons(this.access.tenantOf(run), run.id, table.id, REASONS_APART, MAX_ERROR_GROUPS);
     const first = reasons.filter((reason) => REASONS_APART.includes(reason.code)).map((reason) => reason.row_id);
@@ -928,10 +940,10 @@ export class ImportRunViewService {
       ? ((await this.prisma.import_staging_rows.findMany({ where: { run_id: run.id, table_id: table.id, id: { in: first } } })) as StagingRowRecord[])
       : [];
     const none: StagingRowMatches = { labels: new Map(), before: new Map(), existing: new Map() };
-    const cells = new Map(rows.map((row) => [row.id.toString(), this.rowView(row, table, columns, none).cells]));
+    const cells = new Map(rows.map((row) => [row.id.toString(), this.rowView(row, table, columns, none, readsBooks).cells]));
     const error_groups = reasons.map(({ row_id, ...reason }) => {
       const own = cells.get(row_id.toString());
-      return { ...taxIssueForReader(reason), ...(own ? { cells: own } : {}) };
+      return { ...booksIssueFor(taxIssueForReader(reason), readsBooks), ...(own ? { cells: own } : {}) };
     });
     return { error_groups, ...(total > reasons.length ? { error_groups_left: total - reasons.length } : {}) };
   }
@@ -1491,6 +1503,22 @@ export class ImportRunViewService {
     const format = source?.format_class ?? '';
     if (format.startsWith('pdf') || format === 'text') return 'pdf_text';
     return 'sheet';
+  }
+
+  private decisionViews(run: StagingRunRecord, decisions: readonly StagingDecisionRecord[], tables: readonly StagingTableRecord[]): Promise<ImportDecisionView[]> {
+    return Promise.all(
+      decisions.map(async (d) => {
+        const view = this.decisionView(d, tables);
+        if (view.kind !== SUBLEDGERS_KIND) return view;
+        if (await this.readsBooksOf(run, d)) return subledgersCardWithFigures(view);
+        return subledgersCardWithoutFigures(view);
+      }),
+    );
+  }
+
+  /** Whether whoever asks may see the figures of the balances of this card, of every store it names (PERLA-ASIENTOS 8). */
+  readsBooksOf(run: StagingRunRecord, card: StagingDecisionRecord): Promise<boolean> {
+    return viewerReadsBooks(this.access.context(), this.access.tenantOf(run), this.fiscalScope, subledgersCardStores(card.suggested));
   }
 
   /**
@@ -2090,6 +2118,7 @@ export class ImportRunViewService {
     table: StagingTableRecord,
     columns: StagingColumn[],
     matches: StagingRowMatches,
+    readsBooks: boolean,
   ): StagingRowView {
     const layout = compileLayout(readLayoutOps(table.layout_ops));
     const raw = readRaw(row.raw);
@@ -2097,7 +2126,7 @@ export class ImportRunViewService {
     const written = writtenTexts(raw, layout);
     const readings = fieldReadings(this.fieldsOf(table));
     const stored = Array.isArray(row.errors) ? (row.errors as ImportMatchIssue[]) : [];
-    const issues: ImportRowIssue[] = stored.map(({ match: _match, late: _late, ...issue }: ImportMatchIssue & { late?: unknown }) => withNewReference(taxIssueForReader(issue)));
+    const issues: ImportRowIssue[] = stored.map(({ match: _match, late: _late, ...issue }: ImportMatchIssue & { late?: unknown }) => withNewReference(booksIssueFor(taxIssueForReader(issue), readsBooks)));
     const data = record(row.data);
     const derivedFields = new Set(stored.filter((i) => i.code === IMPORT_EXISTING_CODES.derived).map((i) => i.field));
     // The doubts of the reading (AI page still cut, value not recovered, a

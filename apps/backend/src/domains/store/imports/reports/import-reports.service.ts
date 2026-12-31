@@ -1,8 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { buildReportFilename } from '@common/reports/report-response.util';
 import { resolveStoreTimezone } from '@common/utils/store-timezone.util';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { booksReader } from '../accounting/shared-books';
+import { withoutBookFigures } from '../adapters/import-subledgers-answer';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import type { FieldSpec, ImportRowOutcome, ImportTargetKey } from '../contracts/imports-contract';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
@@ -137,6 +140,8 @@ export class ImportReportsService {
     private readonly prisma: StorePrismaService,
     private readonly access: ImportRunAccessService,
     private readonly registry: ImportTargetRegistry,
+    /** Whether the books are of the organization (absent in unit specs: the reader needs its permission). */
+    @Optional() private readonly fiscalScope?: FiscalScopeService,
   ) {}
 
   /** Declared fields of a target by key (`type` and Spanish `label`); empty for an unknown or missing target. */
@@ -243,6 +248,7 @@ export class ImportReportsService {
     const tableById = new Map(scope.allowed.map((t) => [String(t.id), t]));
     const specsByTable = new Map(scope.allowed.map((t) => [String(t.id), this.fieldSpecs(t.target_key)]));
 
+    const readsBooks = booksReader(this.access.context(), this.fiscalScope);
     const rows: ImportReportCell[][] = [];
     if (scope.allowed.length > 0) {
       let lastId: bigint | null = null;
@@ -296,7 +302,7 @@ export class ImportReportsService {
               field ? toImportReportCell(data[field], spec?.type) : { kind: 'empty' },
               textCell(importRowErrorCode(issue.code)),
               textCell(detail),
-              textCell(typeof issue.message === 'string' ? issue.message : null),
+              textCell(typeof issue.message === 'string' ? ((await readsBooks(table.target_key)) ? issue.message : withoutBookFigures(issue.message)) : null),
               // What to do, as the result on screen says it (u5-54).
               textCell(typeof issue.suggestion === 'string' ? issue.suggestion : staged.status === 'error' || leftOut ? importRowFixText(String(issue.code ?? ''), !!field) || null : null),
               textCell(

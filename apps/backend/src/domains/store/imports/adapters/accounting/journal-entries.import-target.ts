@@ -31,7 +31,8 @@ import {
   type InitialStockSheet,
 } from '../../accounting/initial-stock-entries';
 import { EntryPeriodClosedError, holdEntryPeriods } from '../../accounting/entry-periods';
-import { INITIAL_STOCK_WAY_OUT, initialStockGap, initialStockWayOut, undoPlaces } from '../../accounting/initial-stock-period';
+import { initialStockGaps, initialStockWayOutText, undoPlaces, type InitialStockGap } from '../../accounting/initial-stock-period';
+import { newStockDebt, type StockLine } from '../../accounting/stock-debts';
 import { readAutoEntriesChoice } from '../../accounting/auto-entries-choice';
 import { ImportEntryReversalAdapter, withEntryReversalRetry, type EntryReversalAttempt } from '../../accounting/import-entry-reversal.adapter';
 import { readEntryChains } from '../../accounting/entry-reversal-chain';
@@ -103,6 +104,7 @@ import {
   journalCandidates,
   journalGroupKey,
   planJournalEntries,
+  stockLinesOf,
   type DatedAmount,
   type ImportedEntry,
   type InitialStockGroup,
@@ -428,10 +430,10 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
    * What the other sheets of entries of this import leave in inventory
    * (§6.5.1 point 1.1 compares the file, not one sheet): the ones already
    * loaded, from the books, also with the import this one retries (N2); the
-   * rest, as they would load now.
+   * rest, as they would load now, with their lines by account.
    */
   private async siblingsOf(db: Db, tenant: Tenant, entity_id: number | null, info: TableInfo, table_id: string, prefix: string, base: JournalPlanInput, loading: boolean) {
-    const out = { loaded: [] as DatedAmount[], coming: [] as DatedAmount[], last: null as string | null };
+    const out = { loaded: [] as DatedAmount[], coming: [] as DatedAmount[], lines: [] as StockLine[], last: null as string | null };
     const live = await this.stock.historical(db, { id: info.run_id, organization_id: tenant.organization_id }, prefix);
     const posted = live.filter((e) => e.table_id !== table_id).map((e) => e.entry_id);
     if (posted.length > 0) out.loaded = await this.netOf(db, tenant, prefix, posted);
@@ -452,6 +454,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       });
       dates.push(...plan.entries.map((e) => e.date));
       out.coming.push(...plan.entries.filter((e) => e.moves_inventory).map((e) => ({ date: e.date, net: e.inventory })));
+      out.lines.push(...stockLinesOf(plan.entries));
     }
     out.last = dates.sort().at(-1) ?? null;
     return out;
@@ -496,6 +499,8 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     let stock: InitialStockInput = { prefix, groups: [], books: [], opening: [] };
     let elsewhere: StockElsewhere | null = null;
     const gaps: StockGapInput[] = [];
+    let debts: InitialStockGap[] = [];
+    let gap_lines: StockLine[] = [];
     let counts_stock = false;
     let counted: InitialStockRegister[] = [];
     let siblings: Awaited<ReturnType<JournalEntriesImportTarget['siblingsOf']>> | null = null;
@@ -516,19 +521,13 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       counts_stock = found.length + coming_stock.length > 0;
       const groups = moves_inventory ? [...this.describeGroups(this.groupsOf(loads), tenant.store_id, info.run_id), ...coming_stock] : [];
       const last_sheet = info.siblings.every((s) => s.status === 'applied' || BigInt(s.id) < BigInt(table_id));
-      const siblingsAt = (of: string) => this.siblingsOf(db, tenant, entity_id, info, table_id, of, base, loading);
-      if (groups.length > 0) siblings = await siblingsAt(prefix);
+      if (groups.length > 0 || owing.length > 0) siblings = await this.siblingsOf(db, tenant, entity_id, info, table_id, prefix, base, loading);
       // Every account it took them out of: the mapping may have changed since (u5-51).
-      for (const pending of last_sheet ? new Set(owing.map((r) => r.prefix)) : []) {
-        const owed = await initialStockGap(db, run, pending);
-        if (!owed) continue;
-        const others = pending === prefix ? (siblings ??= await siblingsAt(prefix)) : await siblingsAt(pending);
-        gaps.push({
-          prefix: pending,
-          missing: owed.missing,
-          run_number: await this.numberOfRegister(db, tenant, owing, pending),
-          siblings: others.coming.reduce((total, a) => total.plus(a.net), new Prisma.Decimal(0)),
-        });
+      if (owing.length > 0 && siblings) {
+        const owed = await initialStockGaps(db, run);
+        debts = [...owed.gaps.values()];
+        gap_lines = [...owed.lines, ...siblings.lines];
+        for (const debt of last_sheet ? debts : []) gaps.push({ ...debt, run_number: await this.numberOfRegister(db, tenant, owing, debt.prefix) });
       }
       if (groups.length > 0 && siblings) {
         const opened = opening.entry_ids.length > 0 ? await this.booksOf(db, tenant, entity_id, prefix, opening.entry_ids) : [];
@@ -559,6 +558,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       counted_prefix: counts_stock ? prefix : null,
       repeated: await this.repeatedOf(db, tenant, entity_id, info.run_id, base),
       gaps,
+      gap_lines,
       ...(loading
         ? { answered: await this.answeredOf(db, tenant.store_id, info.run_id, table_id), kept_out: await this.reader.leftOutRows(db, tenant.store_id, table_id) }
         : {
@@ -572,6 +572,10 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       if (not_ready.length > 0) plan = planJournalEntries({ ...input, not_ready });
     }
     const chosen = new Set(plan.revert_groups);
+    const total = [...plan.entries.map((e) => e.inventory), ...(siblings ? [...siblings.loaded, ...siblings.coming] : []).map((a) => a.net)].reduce(
+      (sum, net) => sum.plus(net),
+      new Prisma.Decimal(0),
+    );
     return {
       plan,
       entity_id,
@@ -579,10 +583,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       to_take_out: loads.filter((l) => !l.out && chosen.has(this.groupKey(l))),
       may_void,
       elsewhere,
-      brings: [...plan.entries.map((e) => e.inventory), ...(siblings ? [...siblings.loaded, ...siblings.coming] : []).map((a) => a.net)].reduce(
-        (total, net) => total.plus(net),
-        new Prisma.Decimal(0),
-      ),
+      brings: newStockDebt(prefix, total, debts, [...gap_lines, ...stockLinesOf(plan.entries)]),
       counted,
     };
   }
@@ -1193,28 +1194,30 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     const key = IMPORT_TARGET_NOTICES.initialStockMissing;
     const family = await this.stock.family(db, run);
     const registers = await this.stock.holding(db, run);
-    const gaps: { prefix: string; missing: Prisma.Decimal }[] = [];
-    for (const prefix of new Set(registers.map((r) => r.prefix))) {
-      const gap = await initialStockGap(db, run, prefix);
-      if (!gap?.open || (await this.stock.historical(db, run, prefix, { any: true })).length === 0) continue;
-      gaps.push({ prefix, missing: gap.missing });
+    const gaps: InitialStockGap[] = [];
+    const owed = registers.length > 0 ? (await initialStockGaps(db, run)).gaps : new Map<string, InitialStockGap>();
+    for (const [prefix, gap] of owed) {
+      if (!gap.open || (await this.stock.historical(db, run, prefix, { any: true })).length === 0) continue;
+      gaps.push(gap);
     }
     // One account needs no name while it is the one the store uses.
     const named = gaps.length > 1 || (gaps.length === 1 && gaps[0].prefix !== (await this.inventoryPrefix(run, await this.fiscalScope.findFiscalAccountingEntityId({ organization_id: run.organization_id, store_id: run.store_id }))));
-    const way_out = gaps.length > 0 ? INITIAL_STOCK_WAY_OUT[await initialStockWayOut(db, run)] : '';
-    const notices = gaps.map(({ prefix, missing }): ImportTableNotice => {
+    const notices: ImportTableNotice[] = [];
+    for (const gap of gaps) {
+      const { prefix, missing } = gap;
+      const way_out = await initialStockWayOutText(db, run, gap);
       const less = !missing.isNegative();
       const account = named ? ` en la cuenta ${prefix}` : '';
-      const why = `la carga inicial se revirtió y los asientos que la reemplazan no ${less ? 'entraron todos' : 'coinciden con lo que revisaste'}. No podrás cerrar ese mes. ${way_out}`;
-      return {
+      const why = `la carga inicial se revirtió y los asientos que la reemplazan no ${less ? 'entraron todos' : 'coinciden con lo que revisaste'}. No podrás cerrar ese mes. `;
+      notices.push({
         key,
         params: {
           amount: missing.toFixed(2),
-          message: `${less ? 'Faltan' : 'Sobran'} $${formatAmount(missing.abs())} de inventario${account}: ${why}`,
-          general: `${less ? 'Falta' : 'Sobra'} inventario en tu contabilidad: ${why}`,
+          message: `${less ? 'Faltan' : 'Sobran'} $${formatAmount(missing.abs())} de inventario${account}: ${why}${way_out.message}`,
+          general: `${less ? 'Falta' : 'Sobra'} inventario en tu contabilidad: ${why}${way_out.general}`,
         },
-      };
-    });
+      });
+    }
     const sheets = await query<{ id: bigint; run_id: number; status: string; told: boolean }>(
       db,
       importScopedSql`SELECT t."id", t."run_id", t."status", (t."decided_by" -> 'notices') @> ${JSON.stringify([{ key }])}::jsonb AS told FROM "import_tables" t

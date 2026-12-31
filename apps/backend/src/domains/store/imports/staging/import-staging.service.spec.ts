@@ -49,6 +49,8 @@ const LOAD_PERMISSIONS = [
   ),
 ];
 const AUTHOR = { ...STORE_A, user_id: 100, permissions: ['store:imports:use', ...LOAD_PERMISSIONS] };
+/** «Sí» to a question about the balances takes seeing the entries (u5-61). */
+const BOOKS_READER = { ...AUTHOR, permissions: [...AUTHOR.permissions, 'store:accounting:journal_entries:read', 'organization:accounting:journal_entries:read'] };
 const COLLEAGUE = { ...STORE_A, user_id: 200, permissions: ['store:imports:use', 'store:imports:read'] };
 const AUTHOR_B = { ...STORE_B, user_id: 300 };
 
@@ -1010,7 +1012,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
           await w.decisions.settle(await w.access.reload(run));
         });
         const cards = (kind: string) => w.db.rows('import_decisions', { run_id: run.id }).filter((c: any) => c.kind === kind && c.status !== 'obsolete');
-        const decide = (card: any, value: string, typed_confirmation?: string) => asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value, typed_confirmation } as any));
+        const decide = (card: any, value: string, typed_confirmation?: string) => asUser(BOOKS_READER, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value, typed_confirmation } as any));
         const seen = () => (portfolio.validateRows.mock.calls as any[]).at(-1)?.[1].decisions;
         await again();
         return { w, run, tableId, portfolioId, question, subledgersCards, decisionCards, again, cards, decide, seen };
@@ -1247,7 +1249,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
         expect(subledgersCards).toHaveBeenLastCalledWith(expect.anything(), run.id, [7], expect.any(Function));
         const card = w.db.rows('import_decisions', { run_id: run.id }).find((c: any) => c.kind === D17 && c.status === 'open')!;
         stock.validateRows.mockClear();
-        await asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value: YES } as any));
+        await asUser(BOOKS_READER, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value: YES } as any));
         expect(stock.validateRows).toHaveBeenCalledTimes(1);
         expect((stock.validateRows.mock.calls as any[])[0][1].decisions).toMatchObject({ [`${D17}:stock`]: YES });
       });

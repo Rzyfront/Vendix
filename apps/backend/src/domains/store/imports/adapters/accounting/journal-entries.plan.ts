@@ -9,6 +9,7 @@ import {
   writeAutoEntriesChoice,
   type AutoEntriesChoice,
 } from '../../accounting/auto-entries-choice';
+import { shareStockLines, type StockDebt, type StockLine } from '../../accounting/stock-debts';
 import { PORTFOLIO_OVERLAP_KIND, otherAccountsText, portfolioOwnName, portfolioLoadValue, type LivePortfolio } from '../../accounting/portfolio-overlap';
 import { sharedBooksNotice, sharedBooksText } from '../../accounting/shared-books';
 import type {
@@ -183,14 +184,14 @@ export function acceptedStockDifference(value: string | null | undefined, prefix
 
 // ─── Input ──────────────────────────────────────────────────────────────────
 
-/** Of one inventory account: what is missing in the books, and what the other sheets still bring. */
-export interface StockGapInput {
-  /** Code that starts the account the import took it out of. */
-  prefix: string;
-  missing: Decimal;
+/** What the import owes to one inventory account it took its initial stock out of. */
+export interface StockGapInput extends StockDebt {
   run_number: number;
-  siblings: Decimal;
 }
+
+/** The lines of some entries, as {@link shareStockLines} reads them. */
+export const stockLinesOf = (entries: readonly { lines: readonly { account_code: string; debit: Decimal; credit: Decimal }[] }[]): StockLine[] =>
+  entries.flatMap((e) => e.lines).map((l) => ({ account_code: l.account_code, net: l.debit.minus(l.credit) }));
 
 export interface DatedAmount {
   /** AAAA-MM-DD. */
@@ -275,6 +276,8 @@ export interface JournalPlanInput {
   portfolio?: readonly LivePortfolio[];
   /** What the import took out and nothing it loaded replaces yet, in the last sheet that can bring it (Q2). */
   gaps?: readonly StockGapInput[];
+  /** Lines of the import already in the books, and the ones its other sheets still bring. */
+  gap_lines?: readonly StockLine[];
   /** Groups the person asked to compare, although the card does not propose them. */
   picked?: readonly string[];
   /** Load only: rows the preview left out. They stay out although the reason is gone. */
@@ -1096,13 +1099,9 @@ const lessOrMore = (difference: Decimal): string => `$${formatAmount(difference.
  */
 function differenceCard(drafts: readonly Draft[], input: JournalPlanInput): Omit<JournalCard, 'impact'> | null {
   const pending = input.gaps ?? [];
-  const lines = drafts.flatMap((d) => d.lines);
+  const left_in = shareStockLines(pending, [...(input.gap_lines ?? []), ...stockLinesOf(drafts)]);
   const open = pending
-    .map(({ prefix, missing, run_number, siblings }) => ({
-      prefix,
-      run_number,
-      left: lines.filter((l) => l.account_code.startsWith(prefix)).reduce((rest, l) => rest.minus(l.debit).plus(l.credit), missing.minus(siblings)),
-    }))
+    .map(({ prefix, run_number }) => ({ prefix, run_number, left: left_in.get(prefix)! }))
     .filter((g) => !g.left.isZero());
   if (open.length === 0) return null;
   const [{ prefix, run_number, left }] = open;
