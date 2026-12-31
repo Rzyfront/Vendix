@@ -783,8 +783,10 @@ export class AIToolRegistry {
     const wanted = new Set(name.split('_').filter(Boolean));
     if (!wanted.size) return [];
 
-    return [...this.tools.keys()]
-      .map((candidate) => {
+    return [...this.tools.values()]
+      // A name the store does not have would tell it that the feature exists.
+      .filter((tool) => !this.isDomainHidden(tool.domain))
+      .map(({ name: candidate }) => {
         const parts = candidate.split('_').filter(Boolean);
         const shared = parts.filter((part) => wanted.has(part)).length;
         return { candidate, shared };

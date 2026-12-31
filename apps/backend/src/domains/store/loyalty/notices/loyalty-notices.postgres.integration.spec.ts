@@ -1009,6 +1009,16 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
       errorCode: 'LOYALTY_NOTICE_TEMPLATE_INVALID',
     });
     const good = await template('aviso_tarjeta');
+    const elsewhere = await world();
+    const other_social = await prisma.social_channels.create({ data: { store_id: elsewhere.store_id } });
+    await template('de_otra_tienda', { store_id: elsewhere.store_id, social_channel_id: other_social.id });
+    await template('de_servicio', { category: 'UTILITY' });
+    // La pantalla ofrece las propias, la que sirve primero, y dice qué les falta a las demás.
+    await expect(service.templates(w.store_id)).resolves.toEqual([
+      { id: good.id, name: 'aviso_tarjeta', language: 'es', problem: null },
+      { id: wrong.id, name: 'corta', language: 'es', problem: expect.stringContaining('dos datos') },
+      { id: silent.id, name: 'sin_salida', language: 'es', problem: expect.stringContaining('Responde BAJA') },
+    ]);
     await expect(
       service.update(owner, { channel: 'whatsapp', template_id: good.id, per_week: 1, away_days: null }),
     ).resolves.toEqual({ channel: 'whatsapp', template_id: good.id, per_week: 1, away_days: null });
@@ -1041,6 +1051,7 @@ describeDestructiveE2E('Avisos de la tarjeta contra Postgres real (QUI-1492)', (
 
     await settings.updatePlatform({ enabled: false }, null);
     await expect(service.read(w.store_id)).rejects.toMatchObject({ errorCode: 'LOYALTY_NOT_AVAILABLE' });
+    await expect(service.templates(w.store_id)).rejects.toMatchObject({ errorCode: 'LOYALTY_NOT_AVAILABLE' });
   });
 
   it('un mensaje terminado se quita y los que siguen no vuelven a sonar', async () => {

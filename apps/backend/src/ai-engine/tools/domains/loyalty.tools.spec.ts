@@ -420,6 +420,8 @@ describe('proponer cambios', () => {
     const first = { ...ADJUST, [APPROVED_STATE_ARG]: (await preview('adjust_loyalty_stamps', ADJUST)).approvedState };
     const second = { ...ADJUST, [APPROVED_STATE_ARG]: (await preview('adjust_loyalty_stamps', ADJUST)).approvedState };
     for (const args of [first, first, second]) await run('adjust_loyalty_stamps', args);
+    // El libro vuelve a compararla con la tarjeta bloqueada.
+    expect(deps.customers.adjust.mock.lastCall![2].expected).toEqual({ cycle_no: card().cycle_no, stamps: card().stamps });
     const [a, again, b] = deps.customers.adjust.mock.calls.map(([, , dto]) => dto.idempotency_key);
     expect(again).toBe(a);
     expect(b).not.toBe(a);

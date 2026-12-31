@@ -304,6 +304,7 @@ describe('Vex: 2+ escrituras → una propuesta en lote', () => {
         canonicalName: (n: string) => n,
         resolveProviderCall: <T>(call: T) => call,
         get: (n: string) => byName.get(n),
+        isDomainHidden: () => false,
         isIrreversible: (n: string) => byName.get(n)?.irreversible === true,
         getToolVersion: () => '1',
         // Same gate as the real registry: an error preview mints nothing.

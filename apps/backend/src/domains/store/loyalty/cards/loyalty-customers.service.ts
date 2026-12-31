@@ -5,7 +5,7 @@ import { escapeLike } from '@common/utils/search-text.util';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import type { LOYALTY_CARD_FILTERS } from '../dto/loyalty-program.dto';
-import { LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
+import { type LoyaltyAdjustment, LoyaltyLedgerService } from '../ledger/loyalty-ledger.service';
 import { storeCurrency } from '../programs/loyalty-catalog.service';
 import { LoyaltyProgramsService } from '../programs/loyalty-programs.service';
 import { type LoyaltyProgramRules, rewardLabel } from '../programs/program-rules';
@@ -252,7 +252,7 @@ export class LoyaltyCustomersService {
   async adjust(
     actor: LoyaltyActor,
     card_id: number,
-    input: { stamps: number; reason: string; idempotency_key: string },
+    input: Pick<LoyaltyAdjustment, 'stamps' | 'reason' | 'idempotency_key' | 'expected'>,
     now = new Date(),
   ) {
     const { current, past } = await this.programIds(actor);
