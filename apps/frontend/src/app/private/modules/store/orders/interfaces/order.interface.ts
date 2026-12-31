@@ -954,6 +954,8 @@ export interface Payment {
     reported_payment?: { source: 'staff' | 'diner'; by_name?: string | null; at: string };
   };
   gateway_reference?: string | null;
+  /** Cuándo se recibió el dinero. */
+  paid_at?: string | null;
   created_at: string;
   updated_at: string;
   /** Cuenta de la división financiera a la que pertenece el pago. */

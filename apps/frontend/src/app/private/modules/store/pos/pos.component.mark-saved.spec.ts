@@ -204,7 +204,7 @@ describe('POS «Cobrar saldo» con varios métodos', () => {
     expect(component.saleTicket.afterCharge).not.toHaveBeenCalled();
     fail(0);
     component.onPaymentSubmitted(submit);
-    expect(component.saleTicket.afterCharge).toHaveBeenCalledOnceWith(777, { uncertain: true });
+    expect(component.saleTicket.afterCharge).toHaveBeenCalledOnceWith(777, { uncertain: true, since: jasmine.any(Number) });
   });
 
   it('mientras un cobro está en curso no envía otro', () => {

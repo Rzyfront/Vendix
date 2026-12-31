@@ -3603,6 +3603,7 @@ export class PosComponent {
       }));
     }
     this.isCharging.set(true);
+    const since = Date.now();
     const charge = () => this.ordersService.flowPayOrder(String(order.id), dto);
     // Si el carrito es de esta misma orden, pasa por la puerta común (QUI-1435).
     const cart = this.cartService.getCurrentState();
@@ -3616,7 +3617,7 @@ export class PosComponent {
           next: () => void this.saleTicket.afterCharge(order.id),
           // Se perdió la respuesta: el cobro pudo quedar registrado.
           error: (error: unknown) => {
-            if (chargeMayBeLost(error)) void this.saleTicket.afterCharge(order.id, { uncertain: true });
+            if (chargeMayBeLost(error)) void this.saleTicket.afterCharge(order.id, { uncertain: true, since });
           },
         }),
         finishInBackground(),

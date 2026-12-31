@@ -1879,12 +1879,12 @@ describe('TableSessionPageComponent waiter delivery', () => {
       };
       api.payTableSession.and.callFake(lost);
       component.onPay({ store_payment_method_id: 3 } as TablePaymentSubmit);
-      expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(30, { uncertain: true });
+      expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(30, { uncertain: true, since: jasmine.any(Number) });
 
       saleTicket.afterCharge.calls.reset();
       Object.assign(api, { confirmPayment: lost, listPayments: () => of([]) });
       component.onConfirmPayment({ payment_id: 9 } as any);
-      expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(30, { invoice: false, uncertain: true });
+      expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(30, { invoice: false, uncertain: true, since: jasmine.any(Number) });
     });
 
     it('un pago que otro equipo ya confirmó no repite el ticket', () => {

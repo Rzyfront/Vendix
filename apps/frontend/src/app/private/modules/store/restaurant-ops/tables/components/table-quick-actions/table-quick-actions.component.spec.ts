@@ -462,7 +462,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
       return throwError(() => 'Error del servidor');
     });
     host.onPay(PAYMENT);
-    expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(session().order_id, { uncertain: true });
+    expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(session().order_id, { uncertain: true, since: jasmine.any(Number) });
   });
 
   it('mientras se decide si cerrar tras cobrar, está ocupado; «No cerrar» termina en el plano', async () => {

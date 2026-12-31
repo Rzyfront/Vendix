@@ -68,7 +68,7 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     // Sin respuesta, el cobro pudo quedar registrado.
     const lost = page(apiError(0), false);
     lost.onPaymentSubmitted(combined);
-    expect(lost.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5', { uncertain: true });
+    expect(lost.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5', { uncertain: true, since: jasmine.any(Number) });
   });
 
   it('un abono en línea por confirmar queda en seguimiento; uno aprobado o rechazado no', () => {
@@ -94,6 +94,27 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     const discarded = page(of({ state: 'failed' }));
     await discarded.discardOnlineAbono({ id: 8, amount: 50000 });
     expect(discarded.saleTicket.afterCharge).not.toHaveBeenCalled();
+  });
+
+  it('abono en línea o Addi con respuesta perdida: revisa la orden; un rechazo o «la canceló», no', async () => {
+    const late = { id: 8, amount: 50000 };
+    const run = async (response$: unknown, action: (self: any) => unknown) => {
+      const self = page(response$, false);
+      self.toastService.error.and.stub();
+      await action(self);
+      return self.saleTicket.afterCharge;
+    };
+    const abono = { invoice: false, uncertain: true, since: jasmine.any(Number) };
+    const verify = (self: any) => self.verifyOnlineAbono(8);
+    const discard = (self: any) => self.discardOnlineAbono(late);
+    const addi = (answer: string) => (self: any) => self.answerAddi(late, answer);
+    expect(await run(apiError(504), verify)).toHaveBeenCalledOnceWith('5', abono);
+    expect(await run(apiError(504), discard)).toHaveBeenCalledOnceWith('5', abono);
+    expect(await run(apiError(504), addi('paid'))).toHaveBeenCalledOnceWith('5', { uncertain: true, since: jasmine.any(Number) });
+    expect(await run(apiError(504), addi('returned'))).not.toHaveBeenCalled();
+    for (const action of [verify, discard, addi('paid')]) {
+      expect(await run(apiError(409), action)).not.toHaveBeenCalled();
+    }
   });
 
   it('solo «Addi me la pagó» pide el ticket', async () => {
@@ -170,8 +191,8 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
 
     // Cobró y falló el envío, o se perdió la respuesta: sale si la orden quedó pagada.
     const failed$ = apiError(409, { payment_applied: true });
-    expect(run({ payment: {} }, failed$)).toHaveBeenCalledOnceWith('5', { uncertain: true });
-    expect(run({ payment: {} }, apiError(0))).toHaveBeenCalledOnceWith('5', { uncertain: true });
+    expect(run({ payment: {} }, failed$)).toHaveBeenCalledOnceWith('5', { uncertain: true, since: jasmine.any(Number) });
+    expect(run({ payment: {} }, apiError(0))).toHaveBeenCalledOnceWith('5', { uncertain: true, since: jasmine.any(Number) });
     expect(run({}, failed$)).not.toHaveBeenCalled();
   });
 

@@ -1528,6 +1528,7 @@ export class PosSessionCloseModalComponent {
     this.finishWorkflowError.set('');
     // Con `payment` se cobra el saldo de una orden guardada.
     const ticket = submission.flow.payment ? this.injector.get(SaleTicketAutoPrintService) : null;
+    const since = Date.now();
     this.cashRegisterService.processCashSessionOrder(session.id, order.id, order.version, submission.flow, submission.shipping)
       .pipe(
         tap({
@@ -1538,7 +1539,7 @@ export class PosSessionCloseModalComponent {
           },
           // El cobro pudo quedar hecho aunque fallara el envío o la entrega.
           error: (err) => {
-            if (mayHaveCharged(err)) void ticket?.afterCharge(order.id, { uncertain: true });
+            if (mayHaveCharged(err)) void ticket?.afterCharge(order.id, { uncertain: true, since });
           },
         }),
         finishInBackground(),

@@ -142,11 +142,14 @@ export class PaymentActionsService {
    * Falló la verificación, pero el pago pudo quedar cobrado: si la orden quedó pagada
    * sale su ticket. Lo que ya estaba cobrado sacó el suyo al venderse.
    */
-  recoverLostValidation(item: LostValidation, error: unknown): void {
+  recoverLostValidation(item: LostValidation, error: unknown, since?: number): void {
     if (item.collected) return;
     const [, source, id] = /^(order_payment|payment_request):(\d+)$/.exec(item.ref) ?? [];
     if (source === 'order_payment') {
-      void this.saleTicket.recoverCharge(error, item.origin?.order_id, { paymentId: Number(id) });
+      void this.saleTicket.recoverCharge(error, item.origin?.order_id, {
+        paymentId: Number(id),
+        ...(since !== undefined && { since }),
+      });
     } else if (source) {
       this.injector.get(PaymentRequestsService).recoverTicket(Number(id), error);
     }
@@ -253,6 +256,7 @@ export class PaymentActionsService {
     // The backend lists every pending risk at once; a second round only covers
     // a risk that appeared in between (e.g. the notice changed meanwhile).
     for (let round = 0; round < 3; round++) {
+      const since = Date.now();
       try {
         const result = await firstValueFrom(acks ? acknowledged(acks) : first());
         this.notifyValidated(result);
@@ -261,7 +265,7 @@ export class PaymentActionsService {
         const parsed = parseApiError(error);
         const prompt = round < 2 ? acknowledgementPrompt(parsed.errorCode, parsed.details) : null;
         if (!prompt) {
-          this.recoverLostValidation(item, error);
+          this.recoverLostValidation(item, error, since);
           this.toast.error(extractApiErrorMessage(error) || 'No fue posible verificar el pago.');
           return false;
         }

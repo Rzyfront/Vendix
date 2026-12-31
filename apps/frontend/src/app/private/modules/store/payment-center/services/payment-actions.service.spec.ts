@@ -90,8 +90,8 @@ describe('PaymentActionsService (QUI-1197)', () => {
     await service.validate({ ...item, origin });
     await service.linkNotice({ id: 4, amount: 50000 } as never, { ...item, origin });
     expect(recoverCharge.calls.allArgs()).toEqual([
-      [lost, 7, { paymentId: 10 }],
-      [lost, 7, { paymentId: 10 }],
+      [lost, 7, { paymentId: 10, since: jasmine.any(Number) }],
+      [lost, 7, { paymentId: 10, since: jasmine.any(Number) }],
     ]);
 
     await service.validate({ ...item, ref: 'payment_request:3' });

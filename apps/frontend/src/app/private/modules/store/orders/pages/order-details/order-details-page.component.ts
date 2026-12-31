@@ -4894,11 +4894,11 @@ export class OrderDetailsPageComponent {
   verifyOnlineAbono(paymentId: number): void {
     if (this.verifyingPaymentId() !== null || this.discardingPaymentId() !== null) return;
     this.verifyingPaymentId.set(paymentId);
-    const orderId = this.orderId;
+    const ticket = this.abonoTicket(this.orderId);
     this.ordersService
       .verifyOnlineAbono(paymentId)
       .pipe(
-        tap((status) => this.printAbonoTicket(orderId, status)),
+        tap(ticket),
         finishInBackground(),
         takeUntilDestroyed(this.destroyRef),
       )
@@ -4928,11 +4928,11 @@ export class OrderDetailsPageComponent {
     if (!confirmed) return;
     const paymentId = Number(payment.id);
     this.discardingPaymentId.set(paymentId);
-    const orderId = this.orderId;
+    const ticket = this.abonoTicket(this.orderId);
     this.ordersService
       .discardOnlineAbono(paymentId)
       .pipe(
-        tap((status) => this.printAbonoTicket(orderId, status)),
+        tap(ticket),
         finishInBackground(),
         takeUntilDestroyed(this.destroyRef),
       )
@@ -4982,11 +4982,18 @@ export class OrderDetailsPageComponent {
     const paymentId = Number(payment.id);
     this.answeringAddi.set({ paymentId, answer });
     const orderId = this.orderId;
+    const since = Date.now();
     this.ordersService
       .answerAddiLatePayment(paymentId, answer)
       .pipe(
-        tap(() => {
-          if (paid) void this.saleTicket.afterCharge(orderId);
+        tap({
+          next: () => {
+            if (paid) void this.saleTicket.afterCharge(orderId);
+          },
+          // Se perdió la respuesta: pudo quedar pagada.
+          error: (error: unknown) => {
+            if (paid && mayHaveCharged(error)) void this.saleTicket.afterCharge(orderId, { uncertain: true, since });
+          },
         }),
         finishInBackground(),
         takeUntilDestroyed(this.destroyRef),
@@ -5009,9 +5016,20 @@ export class OrderDetailsPageComponent {
   private confirmPaymentFailed = false;
 
   /** El abono en línea ya se resolvió: pide el ticket aunque se salga de la orden. */
-  private printAbonoTicket(orderId: string | null, status: OnlineAbonoStatus): void {
-    if (status.state !== 'succeeded' && status.state !== 'captured') return;
-    void this.saleTicket.afterCharge(orderId, { invoice: false });
+  private abonoTicket(orderId: string | null) {
+    const since = Date.now();
+    return {
+      next: (status: OnlineAbonoStatus) => {
+        if (status.state !== 'succeeded' && status.state !== 'captured') return;
+        void this.saleTicket.afterCharge(orderId, { invoice: false });
+      },
+      // Se perdió la respuesta: el pago pudo quedar aplicado.
+      error: (error: unknown) => {
+        if (mayHaveCharged(error)) {
+          void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true, since });
+        }
+      },
+    };
   }
 
   /** Muestra lo que de verdad pasó con el pago y refresca la orden si cambió. */
@@ -5304,6 +5322,7 @@ export class OrderDetailsPageComponent {
       : this.ordersService.flowPayOrder(this.orderId, dto);
 
     const orderId = this.orderId;
+    const since = Date.now();
     request$.pipe(
       tap({
         next: (res) => {
@@ -5317,7 +5336,7 @@ export class OrderDetailsPageComponent {
         // Se perdió la respuesta: el cobro pudo quedar registrado.
         error: (error: unknown) => {
           if (mayHaveCharged(error)) {
-            void this.saleTicket.afterCharge(orderId, { uncertain: true, ...(isCredit && { invoice: false }) });
+            void this.saleTicket.afterCharge(orderId, { uncertain: true, since, ...(isCredit && { invoice: false }) });
           }
         },
       }),
@@ -6818,6 +6837,7 @@ export class OrderDetailsPageComponent {
           )
       : this.ordersService.flowFastTrack(this.orderId, submission.flow);
     const orderId = this.orderId;
+    const since = Date.now();
     process$.pipe(
       tap({
         next: (result) => {
@@ -6829,7 +6849,7 @@ export class OrderDetailsPageComponent {
         // El cobro pudo quedar hecho aunque fallara el envío o la entrega.
         error: (error: unknown) => {
           if (submission.flow.payment && mayHaveCharged(error)) {
-            void this.saleTicket.afterCharge(orderId, { uncertain: true });
+            void this.saleTicket.afterCharge(orderId, { uncertain: true, since });
           }
         },
       }),
@@ -7116,9 +7136,10 @@ export class OrderDetailsPageComponent {
     if (!session || this.isConfirmingTablePayment()) return;
     this.isConfirmingTablePayment.set(true);
     const orderId = this.orderId;
+    const since = Date.now();
     this.tablesService
       .confirmPayment(session.id, paymentId, {}, () =>
-        void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true }))
+        void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true, since }))
       .pipe(
         tap((result) => {
           // Otro equipo ya confirmó este pago y sacó su ticket.

@@ -1525,6 +1525,7 @@ export class ServiceSessionPageComponent {
     }
 
     this.paying.set(true);
+    const since = Date.now();
     this.ordersApi
       .flowPayOrder(String(order.id), dto)
       .pipe(
@@ -1532,7 +1533,7 @@ export class ServiceSessionPageComponent {
           next: () => void this.saleTicket.afterCharge(order.id),
           // Se perdió la respuesta: el cobro pudo quedar registrado.
           error: (error: unknown) => {
-            if (mayHaveCharged(error)) void this.saleTicket.afterCharge(order.id, { uncertain: true });
+            if (mayHaveCharged(error)) void this.saleTicket.afterCharge(order.id, { uncertain: true, since });
           },
         }),
         finishInBackground(),

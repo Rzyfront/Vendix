@@ -126,8 +126,8 @@ describe('PosSessionCloseModalComponent — órdenes pendientes (QUI-920)', () =
       component.processCurrentFinishOrder({ flow: { payment: {} as never } });
       return afterCharge;
     };
-    expect(process({ status: 0 })).toHaveBeenCalledOnceWith(1, { uncertain: true });
-    expect(process({ status: 409, error: { error_code: 'X', details: { payment_applied: true } } })).toHaveBeenCalledOnceWith(1, { uncertain: true });
+    expect(process({ status: 0 })).toHaveBeenCalledOnceWith(1, { uncertain: true, since: jasmine.any(Number) });
+    expect(process({ status: 409, error: { error_code: 'X', details: { payment_applied: true } } })).toHaveBeenCalledOnceWith(1, { uncertain: true, since: jasmine.any(Number) });
     // Rechazada sin cobrar: ya estaba finalizada por otro equipo.
     expect(process({ status: 400, error: { error_code: 'ORD_FAST_TRACK_INVALID_STATE_001' } })).not.toHaveBeenCalled();
     expect(process({ status: 409, error: { error_code: 'ORD_CASH_SESSION_ORDER_STALE_001' } })).not.toHaveBeenCalled();

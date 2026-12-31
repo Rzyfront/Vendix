@@ -19,7 +19,7 @@ import {
 
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
-import { chargeMayBeLost } from '../../../../../core/utils/request-outcome.util';
+import { chargeMayBeLost, happenedSince } from '../../../../../core/utils/request-outcome.util';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { DocumentPrintService } from '../../../../../shared/services/print/document-print.service';
 import { PrintGatewayClientService } from '../../../../../shared/services/print/print-gateway-client.service';
@@ -65,6 +65,11 @@ export interface AfterChargeOptions {
   invoicesNow?: boolean;
   /** La petición falló y no se sabe si alcanzó a cobrar: se imprime solo si la orden quedó pagada. */
   uncertain?: boolean;
+  /**
+   * Con `uncertain`: hora del equipo al pedir el cobro. Si la orden ya estaba pagada
+   * antes, otro equipo la cobró con su ticket: se avisa en vez de repetirlo.
+   */
+  since?: number;
   /** Solo si el último pago es un anticipo que recibió el personal: uno en línea no imprime. */
   deskDeposit?: boolean;
 }
@@ -74,6 +79,11 @@ export interface LostCharge {
   orderIds: ReadonlyArray<number | null | undefined>;
   /** `false`: ese cobro no emite la factura. */
   invoice?: boolean;
+}
+
+/** Cobro sin respuesta; `since`: cuándo se pidió el primer intento. */
+interface LostAttempt {
+  since?: number;
 }
 
 /** Orden ya atendida en este equipo. */
@@ -103,6 +113,8 @@ const PRINT_QUEUE_TIMEOUT_MS = 30_000;
 
 const UNCERTAIN_MESSAGE =
   'No se pudo revisar si la orden quedó cobrada. Revísala antes de cobrar otra vez.';
+const PAID_BEFORE_MESSAGE =
+  'La orden ya estaba pagada antes de este cobro. Si falta su ticket, reimprímelo.';
 const NOT_PRINTED_MESSAGE = 'El cobro quedó registrado, pero el ticket no se imprimió.';
 
 /** Una orden en estos estados ya salió (o se anuló): su tiquete de despacho no aplica. */
@@ -136,8 +148,11 @@ export class SaleTicketAutoPrintService {
   /** Pago en línea por confirmar iniciado por el personal en este equipo → su orden. */
   private readonly pending = new Map<number, number>();
 
-  /** Cobro sin respuesta que se está releyendo → su turno; uno nuevo de esa orden lo reemplaza. */
-  private readonly watching = new Map<number, symbol>();
+  /** Orden con un cobro sin respuesta que se está releyendo; uno nuevo lo reemplaza. */
+  private readonly watching = new Map<number, LostAttempt>();
+
+  /** Orden con un aviso en pantalla de que no se pudo revisar su cobro. */
+  private readonly notices = new Map<number, LostAttempt & { toastId: string }>();
 
   /** Verificar pagos en lote o cerrar una planilla pide varios tickets: salen de a uno. */
   private printing: Promise<unknown> = Promise.resolve();
@@ -155,21 +170,24 @@ export class SaleTicketAutoPrintService {
     const id = Number(orderId);
     if (!Number.isInteger(id) || id <= 0) return;
 
-    const watch = options.uncertain ? Symbol('cobro sin respuesta') : null;
+    const notice = this.closeNotice(id);
+    const watch: LostAttempt | null = options.uncertain
+      ? { since: (this.watching.get(id) ?? notice)?.since ?? options.since }
+      : null;
     const watched = () => !watch || this.watching.get(id) === watch;
     if (watch) this.watching.set(id, watch);
 
     let order: Order;
     try {
       const delays = awaitPayment ? AWAIT_PAYMENT_DELAYS_MS : watch ? UNCERTAIN_DELAYS_MS : [];
-      order = await this.readOrder(id, delays, watched);
+      order = await this.readOrder(id, delays, watched, !!watch);
       if (!watched()) return;
     } catch (error) {
       if (!watched()) return;
       console.warn('[Ticket al cobrar] No se pudo leer la orden:', error);
       // Sin red tampoco se lee el ajuste: solo se calla si se sabe que no imprime sola.
       if (await this.documentPrint.readAutoPrint('pos_sale_ticket').catch(() => true)) {
-        this.offerRetry(id, options, error);
+        this.offerRetry(id, watch ? { ...options, since: watch.since } : options, error);
       }
       return;
     } finally {
@@ -183,6 +201,12 @@ export class SaleTicketAutoPrintService {
     if (!isOrderPaidInFull(order) || (options.deskDeposit && !paidByDeskDeposit(order))) return;
     const payments = settledPaymentsKey(order);
     if (this.handled.get(id)?.payments === payments) return;
+    if (watch?.since !== undefined && paidBefore(order, watch.since)) {
+      if (await this.documentPrint.readAutoPrint('pos_sale_ticket').catch(() => true)) {
+        this.offerExplicit(id, PAID_BEFORE_MESSAGE);
+      }
+      return;
+    }
     const charge: HandledCharge = { payments, dispatched: Promise.resolve(false) };
     this.handled.set(id, charge);
     charge.dispatched = this.printCharge(id, order, options);
@@ -287,12 +311,16 @@ export class SaleTicketAutoPrintService {
   recoverLostCharge<T>(orderId: number, options: AfterChargeOptions = {}): MonoTypeOperatorFunction<T> {
     return (charge$) =>
       defer(() => {
-        const pending = this.watching.delete(orderId);
+        // Un aviso del intento anterior tampoco se queda: tocarlo sacaría otro ticket.
+        const notice = this.closeNotice(orderId);
+        const earlier = this.watching.get(orderId) ?? notice;
+        this.watching.delete(orderId);
+        const since = earlier?.since ?? Date.now();
         return charge$.pipe(
           tap({
             error: (error: unknown) => {
-              if (pending || chargeMayBeLost(error)) {
-                void this.afterCharge(orderId, { ...options, uncertain: true });
+              if (earlier || chargeMayBeLost(error)) {
+                void this.afterCharge(orderId, { ...options, uncertain: true, since });
               }
             },
           }),
@@ -338,16 +366,29 @@ export class SaleTicketAutoPrintService {
     }
   }
 
-  /** Lee la orden y la relee tras cada pausa hasta verla pagada o dejar de hacer falta. */
-  private async readOrder(id: number, delays: readonly number[], needed: () => boolean): Promise<Order> {
-    let order = await firstValueFrom(this.orders.getOrderById(String(id)));
-    for (const delay of delays) {
-      if (order.active_financial_split_id || isOrderPaidInFull(order)) break;
-      await firstValueFrom(timer(delay));
-      if (!needed()) break;
-      order = await firstValueFrom(this.orders.getOrderById(String(id)));
+  /**
+   * Lee la orden y la relee tras cada pausa hasta verla pagada o dejar de hacer falta.
+   * `patient`: la red que cortó el cobro puede seguir caída; una lectura fallida gasta
+   * su pausa y solo la última lanza.
+   */
+  private async readOrder(
+    id: number,
+    delays: readonly number[],
+    needed: () => boolean,
+    patient: boolean,
+  ): Promise<Order> {
+    const read = () => firstValueFrom(this.orders.getOrderById(String(id)));
+    const left = [...delays];
+    for (;;) {
+      try {
+        const order = await read();
+        if (!left.length || order.active_financial_split_id || isOrderPaidInFull(order)) return order;
+      } catch (error) {
+        if (!patient || !left.length) throw error;
+      }
+      await firstValueFrom(timer(left.shift() as number));
+      if (!needed()) throw new Error('Otro intento de cobro reemplazó esta espera');
     }
-    return order;
   }
 
   /**
@@ -482,25 +523,36 @@ export class SaleTicketAutoPrintService {
   /** No se supo si el ticket debía salir: reintentar vuelve a aplicar toda la regla. */
   private offerRetry(id: number, options: AfterChargeOptions, error: unknown): void {
     const message = options.uncertain ? UNCERTAIN_MESSAGE : printFailureMessage(error, NOT_PRINTED_MESSAGE);
-    this.offer('Ticket de venta', message, () => this.afterCharge(id, options));
+    const toastId = this.offer('Ticket de venta', message, () => this.afterCharge(id, options));
+    if (options.uncertain) this.notices.set(id, { toastId, since: options.since });
+  }
+
+  /** Quita el aviso de un cobro sin revisar de esta orden y lo devuelve. */
+  private closeNotice(id: number): LostAttempt | undefined {
+    const notice = this.notices.get(id);
+    if (!notice) return undefined;
+    this.notices.delete(id);
+    this.toast.dismiss(notice.toastId);
+    return notice;
   }
 
   private offerReprint(id: number, error: unknown): void {
-    this.offer(
-      'Ticket de venta',
-      printFailureMessage(error, NOT_PRINTED_MESSAGE),
-      () =>
-        this.documentPrint.resolveAndPrint({
-          documentType: 'pos_order',
-          documentId: id,
-          trigger: 'explicit',
-          markPreBill: true,
-        }),
+    this.offerExplicit(id, printFailureMessage(error, NOT_PRINTED_MESSAGE));
+  }
+
+  private offerExplicit(id: number, message: string): void {
+    this.offer('Ticket de venta', message, () =>
+      this.documentPrint.resolveAndPrint({
+        documentType: 'pos_order',
+        documentId: id,
+        trigger: 'explicit',
+        markPreBill: true,
+      }),
     );
   }
 
   /** Aviso que no se cierra solo, con «Reimprimir»; si vuelve a fallar, se ofrece otra vez. */
-  offer(title: string, description: string, reprint: () => Promise<unknown>): void {
+  offer(title: string, description: string, reprint: () => Promise<unknown>): string {
     const toastId = this.toast.show({
       title,
       description,
@@ -516,7 +568,17 @@ export class SaleTicketAutoPrintService {
         },
       },
     });
+    return toastId;
   }
+}
+
+/** El último pago recibido es de antes de `since`. Sin fecha no se sabe: `false`. */
+function paidBefore(order: Order, since: number): boolean {
+  const dates = (order.payments ?? [])
+    .filter((payment) => payment.state === 'succeeded' || payment.state === 'captured')
+    .map((payment) => payment.paid_at ?? payment.created_at)
+    .filter((at) => !!at);
+  return dates.length > 0 && !dates.some((at) => happenedSince(at, since));
 }
 
 /** Espejo de `lastPaidByDeskDeposit` del servidor. */

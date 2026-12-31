@@ -1504,6 +1504,7 @@ export abstract class TableAccountActions {
     }
     this.isPaying.set(true);
     const orderId = this.session()?.order_id;
+    const since = Date.now();
     // Sin `takeUntilDestroyed`: salir de la pantalla no corta el cobro ni su
     // ticket, solo lo que tocaría la pantalla.
     let destroyed = false;
@@ -1534,7 +1535,7 @@ export abstract class TableAccountActions {
         // `payTableSession` lo prefiere sobre el contrato escalar.
         payments: payload.payments,
         // Se perdió la respuesta: la mesa puede quedar pagada y no se cobra otra vez.
-      }, () => void this.saleTicket.afterCharge(orderId, { uncertain: true }))
+      }, () => void this.saleTicket.afterCharge(orderId, { uncertain: true, since }))
       .subscribe({
         next: (result) => {
           void this.saleTicket.afterCharge(orderId);

@@ -1623,13 +1623,14 @@ export class TableSessionPageComponent extends TableAccountActions implements On
     if (!sessionId || this.isConfirmingPayment()) return;
     this.isConfirmingPayment.set(true);
     const orderId = this.session()?.order_id;
+    const since = Date.now();
     this.tablesService
       .confirmPayment(sessionId, payload.payment_id, {
         ...(payload.tip_amount != null && payload.tip_amount > 0
           ? { tip_amount: payload.tip_amount }
           : {}),
         // Se perdió la respuesta: si quedó confirmado, aquí no se puede reintentar.
-      }, () => void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true }))
+      }, () => void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true, since }))
       .pipe(
         tap((result) => {
           // Si otro equipo ya lo había confirmado, él imprimió el ticket.

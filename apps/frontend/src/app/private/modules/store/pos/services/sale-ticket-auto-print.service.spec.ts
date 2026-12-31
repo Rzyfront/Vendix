@@ -437,6 +437,8 @@ describe('SaleTicketAutoPrintService', () => {
 
     getOrderById.and.returnValue(throwError(() => new Error('sin red')));
     await charge({ uncertain: true });
+    expect(toast.show).not.toHaveBeenCalled();
+    for (const pause of [2000, 4000, 8000]) await tick(pause);
     expect(toast.show.calls.mostRecent().args[0].description).toContain('No se pudo revisar');
 
     load();
@@ -455,6 +457,48 @@ describe('SaleTicketAutoPrintService', () => {
     expect(resolveAndPrint).toHaveBeenCalledTimes(1);
     await tick(15_000);
     expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+  });
+
+  it('la red sigue caída al releer: no se rinde y el ticket sale cuando vuelve', async () => {
+    getOrderById.and.returnValue(throwError(() => new Error('sin red')));
+    await charge({ uncertain: true });
+    await tick(2000);
+    load();
+    await tick(4000);
+    expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+    expect(toast.show).not.toHaveBeenCalled();
+  });
+
+  describe('la orden ya estaba pagada antes de este cobro (la cobró otro equipo)', () => {
+    const paidAt = (minutesAgo: number) =>
+      load({
+        payments: [{ id: 1, amount: '100', state: 'succeeded', paid_at: new Date(Date.now() - minutesAgo * 60_000).toISOString() }],
+      });
+
+    it('no repite el ticket: avisa y deja reimprimirlo', async () => {
+      paidAt(10);
+      await charge({ uncertain: true, since: Date.now() });
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+      const { description, action } = toast.show.calls.mostRecent().args[0];
+      expect(description).toContain('ya estaba pagada');
+      action.onClick();
+      await settle();
+      expect(resolveAndPrint.calls.mostRecent().args[0].trigger).toBe('explicit');
+    });
+
+    it('con el ajuste apagado tampoco avisa', async () => {
+      readAutoPrint.and.resolveTo(false);
+      paidAt(10);
+      await charge({ uncertain: true, since: Date.now() });
+      expect(toast.show).not.toHaveBeenCalled();
+    });
+
+    it('si el pago es de este intento, imprime', async () => {
+      paidAt(0);
+      await charge({ uncertain: true, since: Date.now() });
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+      expect(toast.show).not.toHaveBeenCalled();
+    });
   });
 
   describe('recoverLostCharge — cobro que imprime la confirmación del POS', () => {
@@ -487,6 +531,34 @@ describe('SaleTicketAutoPrintService', () => {
       retry$.next({ success: true });
       await tick(15_000);
       expect(resolveAndPrint).not.toHaveBeenCalled();
+    });
+
+    /** El primer intento se pierde y la red no vuelve: queda el aviso. */
+    const lostWithNotice = async () => {
+      getOrderById.and.returnValue(throwError(() => new Error('sin red')));
+      attempt().error({ status: 0 });
+      await settle();
+      for (const pause of [2000, 4000, 8000]) await tick(pause);
+      expect(toast.show).toHaveBeenCalledTimes(1);
+    };
+
+    it('el reintento quita el aviso del intento anterior: tocarlo sacaría otro ticket', async () => {
+      await lostWithNotice();
+      const retry$ = attempt();
+      expect(toast.dismiss).toHaveBeenCalledOnceWith('t1');
+      load();
+      retry$.next({ success: true });
+      await tick(15_000);
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+    });
+
+    it('con el aviso en pantalla, un reintento rechazado porque ya estaba cobrada saca el ticket', async () => {
+      await lostWithNotice();
+      const retry$ = attempt();
+      load();
+      retry$.error({ status: 409 });
+      await settle();
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
     });
 
     it('si el reintento se rechaza porque ya estaba cobrada, sale el ticket', async () => {
