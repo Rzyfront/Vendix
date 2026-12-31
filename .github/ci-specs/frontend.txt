@@ -3,6 +3,7 @@
 **/accounting/components/accounting-flows/accounting-flows.component.spec.ts
 **/accounting/components/budgets/budget-links.spec.ts
 **/accounting/components/collection-activities/ar-collection-panel.component.spec.ts
+**/accounting/components/receivables/receivable-payment-modal.component.spec.ts
 **/address-form-fields/address-form-fields.component.spec.ts
 **/address-map-picker/address-map-picker.component.spec.ts
 **/adjustment-list/adjustment-list.component.spec.ts
@@ -625,6 +626,7 @@
 **/reports/services/reports-data.service.spec.ts
 **/reports/state/reports.effects.spec.ts
 **/reservation-form-modal/reservation-form-modal.price-edit.spec.ts
+**/reservations/components/booking-detail-modal/register-prepay-dialog/register-prepay-dialog.component.spec.ts
 **/reservations/components/calendar/quick-book-from-slot-modal/quick-book-from-slot-modal.component.spec.ts
 **/reservations/components/check-out-modal/check-out-modal.component.spec.ts
 **/reservations/utils/plan-pricing.util.spec.ts
@@ -699,6 +701,7 @@
 **/restaurant-ops/tables/pages/tables-manage-page/tables-manage-page.floor.spec.ts
 **/restaurant-ops/tables/pages/tables-manage-page/tables-manage-page.positions.spec.ts
 **/restaurant-ops/tables/services/admin-tables-sse.service.spec.ts
+**/restaurant-ops/tables/services/split-account-ticket.service.spec.ts
 **/restaurant-ops/tables/services/tables-floor-read.service.spec.ts
 **/restaurant-ops/tables/services/tables-informal-notes.service.spec.ts
 **/restaurant-ops/tables/utils/auto-delivery-ui.util.spec.ts

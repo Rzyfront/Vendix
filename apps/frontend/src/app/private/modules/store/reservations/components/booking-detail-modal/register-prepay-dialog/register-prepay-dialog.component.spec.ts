@@ -1,7 +1,10 @@
+import { HttpClient } from '@angular/common/http';
+import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 import { RegisterPrepayDialogComponent } from './register-prepay-dialog.component';
 import { ReservationsService } from '../../../services/reservations.service';
+import { SaleTicketAutoPrintService } from '../../../../pos/services/sale-ticket-auto-print.service';
 import { PaymentMethodsService } from '../../../../settings/payments/services/payment-methods.service';
 import { ToastService } from '../../../../../../../shared/components';
 import { BookingPrepay } from '../../../interfaces/reservation.interface';
@@ -93,5 +96,26 @@ describe('RegisterPrepayDialogComponent — rango del anticipo (QUI-1166)', () =
       request_id: 'req-1',
     });
     expect(prepayPayment).not.toHaveBeenCalled();
+  });
+});
+
+describe('ReservationsService — ticket al registrar el pago de una reserva', () => {
+  it('«Registrar pago» pide el ticket de la orden de la reserva; el anticipo no', () => {
+    const ticket = jasmine.createSpy('afterCharge');
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: HttpClient,
+          useValue: { get: () => of({ data: { id: 77, order_id: 88 } }), post: () => of({ data: {} }) },
+        },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: ticket } },
+      ],
+    });
+    const service = TestBed.inject(ReservationsService);
+    service.registerBookingDeposit(77, {} as never).subscribe();
+    expect(ticket).not.toHaveBeenCalled();
+    service.registerPrepayPayment(77, { store_payment_method_id: 4 } as never).subscribe();
+    expect(ticket).toHaveBeenCalledOnceWith(88);
   });
 });

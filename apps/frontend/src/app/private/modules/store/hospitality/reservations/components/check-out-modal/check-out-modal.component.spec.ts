@@ -1,10 +1,12 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { HttpClient } from '@angular/common/http';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 
 import { CheckOutModalComponent } from './check-out-modal.component';
 import { LodgingReservationsService } from '../../services/lodging-reservations.service';
+import { SaleTicketAutoPrintService } from '../../../../pos/services/sale-ticket-auto-print.service';
 import { PaymentMethodsCatalogService } from '../../../../../../../shared/services/payment-methods-catalog.service';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
@@ -134,5 +136,25 @@ describe('CheckOutModalComponent — limpieza sugerida al cerrar', () => {
     owner.set(false);
     permissions.set(['store:lodging:housekeeping:assign']);
     expect(component.canAssignClean()).toBeTrue();
+  });
+});
+
+describe('LodgingReservationsService — ticket al cobrar en el check-out', () => {
+  it('el check-out que cobra pide el ticket; leer el folio o salir sin cobrar no', () => {
+    const ticket = jasmine.createSpy('afterCharge');
+    const result = of({ data: { folio: { order_id: 61 } } });
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: HttpClient, useValue: { get: () => result, post: () => result } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: ticket } },
+      ],
+    });
+    const service = TestBed.inject(LodgingReservationsService);
+    service.getFolio(9).subscribe();
+    service.checkOut(9, { request_id: 'r-1' }).subscribe();
+    expect(ticket).not.toHaveBeenCalled();
+    service.checkOut(9, { request_id: 'r-2', store_payment_method_id: 4 }).subscribe();
+    expect(ticket).toHaveBeenCalledOnceWith(61);
   });
 });

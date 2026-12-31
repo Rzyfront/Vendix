@@ -1,7 +1,8 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, Injector, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { map, Observable } from 'rxjs';
+import { map, Observable, tap } from 'rxjs';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { environment } from '../../../../../../../environments/environment';
 
 export interface PaginatedApiResponse<T> {
@@ -239,6 +240,7 @@ export type SessionSettlementPreview = SessionSettlementOpen | SessionSettlement
 /** POST /store/service-sessions/:id/settle (the settled snapshot on a replay). */
 export type SettleSessionResult =
   | {
+      order_id?: number;
       settled_at: string;
       invoice_total: number | string;
       fee: number | string;
@@ -476,6 +478,7 @@ export interface StationProviderOption {
 export class ServiceStationsService {
   private readonly http = inject(HttpClient);
   private readonly currencyService = inject(CurrencyFormatService);
+  private readonly injector = inject(Injector);
   private readonly base = `${environment.apiUrl}/store/service-stations`;
 
   private unwrap<T>(response: { data?: T } | T): T {
@@ -825,7 +828,11 @@ export class ServiceStationsService {
   settleDeposit(sessionId: number, body: SettleSessionInput): Observable<SettleSessionResult> {
     return this.http
       .post<{ data?: SettleSessionResult } | SettleSessionResult>(`${environment.apiUrl}/store/service-sessions/${sessionId}/settle`, body)
-      .pipe(map((r) => this.unwrap(r)));
+      .pipe(
+        map((r) => this.unwrap(r)),
+        // El anticipo puede dejar pagada la cuenta.
+        tap((result) => void this.injector.get(SaleTicketAutoPrintService).afterCharge(result.order_id)),
+      );
   }
 
   /** S5: cancels an open session; the deposit decision is required when a balance is held. */

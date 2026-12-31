@@ -1,4 +1,4 @@
-import { Injectable, effect, signal } from '@angular/core';
+import { Injectable, Injector, effect, inject, signal } from '@angular/core';
 import { HttpClient, HttpParams, HttpResponse } from '@angular/common/http';
 import { Observable, map, tap, catchError, of } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
@@ -27,6 +27,7 @@ import {
   CreateRescheduleRequestDto,
   DecideRescheduleRequestDto,
 } from '../interfaces/reservation.interface';
+import { SaleTicketAutoPrintService } from '../../pos/services/sale-ticket-auto-print.service';
 import { AvailableProviderUser, BulkProviderServicesResult, FreeProvidersAtTime, ProviderConflictsAtTime, RescheduleRequest } from '../interfaces/reservation.interface';
 
 // Re-export so consumers (reschedule-requests-page, reschedule-requests-panel)
@@ -86,6 +87,7 @@ export interface PaginatedResponse<T> {
 })
 export class ReservationsService {
   private apiUrl = `${environment.apiUrl}/store/reservations`;
+  private readonly injector = inject(Injector);
 
   /**
    * Booking IDs that have been auto-archived by the today panel
@@ -340,7 +342,18 @@ export class ReservationsService {
   registerPrepayPayment(id: number, body: RegisterPrepayPaymentInput): Observable<{ paid_amount: number; fully_paid: boolean }> {
     return this.http
       .post<any>(`${this.apiUrl}/${id}/prepay-payment`, body)
-      .pipe(map((response) => response.data || response));
+      .pipe(
+        map((response) => response.data || response),
+        tap(() => this.printPrepaidOrderTicket(id)),
+      );
+  }
+
+  /** El cobro responde sin la orden (puede haberla creado él): se relee la reserva. */
+  private printPrepaidOrderTicket(bookingId: number): void {
+    this.getReservation(bookingId).subscribe({
+      next: (booking) => void this.injector.get(SaleTicketAutoPrintService).afterCharge(booking.order_id),
+      error: (error: unknown) => console.warn('[Ticket al cobrar] No se pudo leer la reserva:', error),
+    });
   }
 
   /** QUI-1166 «Registrar anticipo»: the consumable deposit ($0 rental) received in person; answers the `deposit` block. */

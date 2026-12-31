@@ -39,6 +39,7 @@ import { isTipPolicyActive } from '../../../../../../../core/utils/tip-policy.ut
 import { environment } from '../../../../../../../../environments/environment';
 import { OrderPaymentModalComponent, type OrderPaymentPaidLine } from '../../../../orders/components/order-payment-modal/order-payment-modal.component';
 import { PosPreCuentaPrintService } from '../../../../pos/services/pos-pre-cuenta-print.service';
+import { SaleTicketAutoPrintService } from '../../../../pos/services/sale-ticket-auto-print.service';
 import { buildSessionPreBill, heldDepositApplicable, sessionPaidLines } from './utils/session-pre-bill.util';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 import type { Order, PayOrderDto } from '../../../../orders/interfaces/order.interface';
@@ -240,6 +241,7 @@ export class ServiceSessionPageComponent {
   private readonly api = inject(ServiceStationsService);
   private readonly ordersApi = inject(StoreOrdersService);
   private readonly paymentMethodsApi = inject(PaymentMethodsService);
+  private readonly saleTicket = inject(SaleTicketAutoPrintService);
   private readonly registryApi = inject(ServiceRegistryService);
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
@@ -1526,6 +1528,7 @@ export class ServiceSessionPageComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
+          void this.saleTicket.afterCharge(order.id);
           this.paying.set(false);
           this.closePayModal();
           const change = res.payment?.change ? ` — Cambio: ${this.currencyService.format(res.payment.change)}` : '';

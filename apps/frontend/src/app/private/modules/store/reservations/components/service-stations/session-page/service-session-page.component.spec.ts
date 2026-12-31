@@ -12,10 +12,14 @@ import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 import { PaymentMethodsService } from '../../../../settings/payments/services/payment-methods.service';
+import { SaleTicketAutoPrintService } from '../../../../pos/services/sale-ticket-auto-print.service';
 import { ServiceRegistryService } from '../../service-reminders-page/service-registry.service';
 import { ServiceStationsService } from '../service-stations.service';
 import { ServiceSessionPageComponent } from './service-session-page.component';
 import { AddItemsModalComponent } from '../../../../restaurant-ops/tables/components/add-items-modal/add-items-modal.component';
+
+/** Shared by every TestBed of the page: each charging test resets it. */
+const afterCharge = jasmine.createSpy('afterCharge');
 
 describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
   let fixture: ComponentFixture<ServiceSessionPageComponent>;
@@ -40,6 +44,7 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
         { provide: ServiceStationsService, useValue: api },
         { provide: StoreOrdersService, useValue: {} },
         { provide: PaymentMethodsService, useValue: {} },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: (id: number) => afterCharge(id) } },
         { provide: ServiceRegistryService, useValue: {} },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: {} },
@@ -345,6 +350,7 @@ describe('ServiceSessionPageComponent — QUI-1170 layout (real template)', () =
         { provide: ServiceStationsService, useValue: {} },
         { provide: StoreOrdersService, useValue: {} },
         { provide: PaymentMethodsService, useValue: {} },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: (id: number) => afterCharge(id) } },
         { provide: ServiceRegistryService, useValue: {} },
         { provide: ToastService, useValue: {} },
         { provide: DialogService, useValue: {} },
@@ -416,6 +422,7 @@ describe('ServiceSessionPageComponent — QUI-1169 r2 charge with a held anticip
         { provide: ServiceStationsService, useValue: jasmine.createSpyObj('ServiceStationsService', ['getSession']) },
         { provide: StoreOrdersService, useValue: ordersApi },
         { provide: PaymentMethodsService, useValue: {} },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: (id: number) => afterCharge(id) } },
         { provide: ServiceRegistryService, useValue: {} },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: {} },
@@ -481,6 +488,23 @@ describe('ServiceSessionPageComponent — QUI-1169 r2 charge with a held anticip
     expect(dto.amount).toBeUndefined();
   });
 
+  it('cobrar la cuenta pide el ticket de venta una vez, con la orden', () => {
+    afterCharge.calls.reset();
+    const c = setup(0);
+    spyOn(c, 'refreshSession');
+    ordersApi.flowPayOrder.and.returnValue(of({ payment: {} }) as never);
+    c.onPaymentSubmitted(submit(500000));
+    expect(afterCharge).toHaveBeenCalledOnceWith(9);
+  });
+
+  it('un cobro rechazado no pide el ticket', () => {
+    afterCharge.calls.reset();
+    const c = setup(0);
+    ordersApi.flowPayOrder.and.returnValue(throwError(() => new Error('Caja cerrada')));
+    c.onPaymentSubmitted(submit(500000));
+    expect(afterCharge).not.toHaveBeenCalled();
+  });
+
   // QUI-1362 — la cuenta de $100.000 vuelve con la propina de $10.000 del cobro anulado.
   describe('propina de un cobro anulado', () => {
     const charge = (extra: Record<string, unknown>) => {
@@ -504,5 +528,27 @@ describe('ServiceSessionPageComponent — QUI-1169 r2 charge with a held anticip
     it('si no se toca, no envía propina y se cobra la que ya trae la cuenta', () => {
       expect('tip_amount' in charge({})).toBeFalse();
     });
+  });
+});
+
+describe('ServiceStationsService — ticket al liquidar el anticipo', () => {
+  it('liquidar pide el ticket de la cuenta; consultar la liquidación no', () => {
+    const ticket = jasmine.createSpy('afterCharge');
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: HttpClient,
+          useValue: { get: () => of({ data: { order_id: 9 } }), post: () => of({ data: { order_id: 9 } }) },
+        },
+        { provide: CurrencyFormatService, useValue: {} },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: ticket } },
+      ],
+    });
+    const service = TestBed.inject(ServiceStationsService);
+    service.getSettlement(30).subscribe();
+    expect(ticket).not.toHaveBeenCalled();
+    service.settleDeposit(30, { request_id: 'r-1' }).subscribe();
+    expect(ticket).toHaveBeenCalledOnceWith(9);
   });
 });

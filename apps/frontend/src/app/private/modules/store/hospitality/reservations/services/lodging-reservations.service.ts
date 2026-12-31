@@ -1,10 +1,11 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, Injector, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, of, throwError } from 'rxjs';
-import { catchError, map } from 'rxjs/operators';
+import { catchError, map, tap } from 'rxjs/operators';
 import { environment } from '../../../../../../../environments/environment';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { hospitalityErrorMessage } from '../../shared/hospitality-errors';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import {
   CancellationQuote,
   CheckInRequest,
@@ -59,6 +60,7 @@ interface ApiResponse<T> {
 @Injectable({ providedIn: 'root' })
 export class LodgingReservationsService {
   private readonly http = inject(HttpClient);
+  private readonly injector = inject(Injector);
   private readonly baseUrl = `${environment.apiUrl}/store/hospitality/reservations`;
   private readonly roomChargesUrl = `${environment.apiUrl}/store/hospitality/room-charges`;
   private readonly nightAuditUrl = `${environment.apiUrl}/store/hospitality/night-audit`;
@@ -545,7 +547,16 @@ export class LodgingReservationsService {
   checkOut(reservationId: number, body: CheckOutRequest): Observable<CheckOutResult> {
     return this.http
       .post<ApiResponse<CheckOutResult>>(`${this.baseUrl}/${reservationId}/check-out`, body)
-      .pipe(map((res) => res.data), catchError(this.handleError));
+      .pipe(
+        map((res) => res.data),
+        // Sin medio de pago no se cobró nada al salir.
+        tap((result) => {
+          if (body.store_payment_method_id) {
+            void this.injector.get(SaleTicketAutoPrintService).afterCharge(result.folio.order_id);
+          }
+        }),
+        catchError(this.handleError),
+      );
   }
 
   /** H3.7 — signed URL of the folio invoice PDF (H3.8: of one account when split). */
