@@ -15,6 +15,7 @@ import { maskClassifierCell } from '../classify/masker';
 import {
   IMPORT_ALL_OR_NOTHING_TARGETS,
   IMPORT_LIMITS,
+  IMPORT_ORIGINAL_MAX_AGE_HOURS,
   importCanContinueUntil,
   importRunCanExtend,
 } from '../contracts/import-decisions';
@@ -98,7 +99,9 @@ import {
 import { onlyReceivedXmlLeft } from '../extract/xml-ubl-derive/received-xml-close';
 import { receivedXmlView, type ReceivedXmlView } from '../extract/xml-ubl-derive/received-xml-delivery';
 import { ImportDuplicateFileCheck, type ImportDuplicateOf } from '../ingest/duplicate-file.check';
+import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
 import { ImportRowOutcomesService } from '../outcomes/import-row-outcomes.service';
+import type { ImportRunTally } from '../outcomes/import-row-outcomes.types';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { importCanReadTarget } from '../reports/import-report-permissions';
 import type { ImportRevertHandler } from '../revert/import-revert.service';
@@ -398,6 +401,8 @@ interface SplitSibling {
   context?: unknown;
   confirmed_at?: Date | null;
   revision: number;
+  id: number;
+  tally?: unknown;
 }
 
 interface StagingRowMatches {
@@ -1848,7 +1853,7 @@ export class ImportRunViewService {
   private async splitOf(run: StagingRunRecord): Promise<ImportRunView['split']> {
     const siblings = (await this.prisma.import_runs.findMany({
       where: { split_group_id: run.split_group_id, id: { not: run.id } },
-      select: { public_id: true, number: true, split_part: true, status: true, needs_input_reason: true, context: true, confirmed_at: true, revision: true },
+      select: { public_id: true, number: true, split_part: true, status: true, needs_input_reason: true, context: true, confirmed_at: true, revision: true, id: true, tally: true },
       orderBy: { id: 'asc' },
     })) as SplitSibling[];
     if (importPeriodsOf(run.context)) return this.periodsOf(run, siblings);
@@ -1874,7 +1879,7 @@ export class ImportRunViewService {
   }
 
   /** The parts of a file of entries by year and month, with one progress for all (§18.2, u6-12). */
-  private periodsOf(run: StagingRunRecord, siblings: readonly SplitSibling[]): ImportRunView['split'] {
+  private async periodsOf(run: StagingRunRecord, siblings: readonly SplitSibling[]): Promise<ImportRunView['split']> {
     const all = [...siblings, run as SplitSibling]
       .filter((p) => p === run || !importPeriodsOf(p.context)?.made_again)
       .sort((a, b) => (a.split_part ?? 0) - (b.split_part ?? 0));
@@ -1892,6 +1897,12 @@ export class ImportRunViewService {
       return p.status === 'ready' && p.split_part !== 1 && p.revision !== periods?.auto_revision;
     };
     const stopped = turn && waits(turn) ? turn : undefined;
+    const out = started ? await this.periodRowsLeftOut(run, all) : new Map<number, number>();
+    const parts = plan?.parts.map((p) => {
+      const rows = out.get(all.find((run) => run.split_part === p.part)?.id ?? 0);
+      return rows ? { ...p, left_out_rows: rows } : p;
+    });
+    const until = stopped ? await this.periodFilesUntil(run) : null;
     const leftOut = (p: SplitSibling) => (importPeriodsOf(p.context)?.left_out ? { left_out: true as const } : {});
     return {
       group_id: run.split_group_id as string,
@@ -1910,8 +1921,40 @@ export class ImportRunViewService {
           ...(p.status === 'needs_input' && p.needs_input_reason === 'approval' ? { waits_approval: true as const } : {}),
           ...leftOut(p),
         })),
-      ...(plan ? { periods: { ...plan, started, ...(stopped ? { stopped_at: stopped.split_part ?? 1 } : {}) } } : {}),
+      ...(plan ? { periods: { ...plan, parts: parts ?? [], started, ...(stopped ? { stopped_at: stopped.split_part ?? 1 } : {}), ...(until ? { files_until: until.toISOString() } : {}) } } : {}),
     };
+  }
+
+  /** Lines of each part that loaded without them, by its run. A total or a line in zero had nothing to load. */
+  private async periodRowsLeftOut(run: StagingRunRecord, parts: readonly SplitSibling[]): Promise<Map<number, number>> {
+    // The count of the load says which ones are worth asking about.
+    const some = parts.filter((p) => {
+      const outcomes = (p.tally as ImportRunTally | null | undefined)?.total?.outcomes;
+      return p.status === 'completed' && !!outcomes && outcomes.error + outcomes.pending + outcomes.excluded > 0;
+    });
+    if (!some.length) return new Map();
+    const rows = await importScopedQueryRaw<{ run_id: number; n: number }[]>(
+      this.prisma.withoutScope(),
+      importScopedSql`SELECT o."run_id", COUNT(*)::int AS n FROM "import_row_outcomes" o
+        WHERE ${tenantSql({ store_id: run.store_id }, 'o')} AND o."run_id" = ANY(${some.map((p) => p.id)}::int[])
+          AND o."outcome" IN ('error', 'pending', 'excluded') AND COALESCE(o."failure_code", '') NOT IN ('total_row', 'zero_balance')
+        GROUP BY o."run_id"`,
+    );
+    return new Map(rows.map(({ run_id, n }) => [run_id, n]));
+  }
+
+  /** The files of a group go together when the oldest one still kept reaches its cap (D5). */
+  private async periodFilesUntil(run: StagingRunRecord): Promise<Date | null> {
+    const oldest = async (where: { deleted_at?: null }): Promise<Date | null> =>
+      (
+        await this.prisma.import_sources.findFirst({
+          where: { split_group_id: run.split_group_id, ...where },
+          select: { created_at: true },
+          orderBy: { created_at: 'asc' },
+        })
+      )?.created_at ?? null;
+    const from = (await oldest({ deleted_at: null })) ?? (await oldest({}));
+    return from && new Date(from.getTime() + IMPORT_ORIGINAL_MAX_AGE_HOURS * 3_600_000);
   }
 
   private classifierEstimate(value: unknown): ImportRunView['classifier_estimate'] {

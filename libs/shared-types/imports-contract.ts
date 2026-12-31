@@ -2327,6 +2327,8 @@ export interface ImportPeriodPart extends ImportPeriodTotals {
   /** `null`: lines without a date. */
   from: string | null;
   to: string | null;
+  /** Of a part that loaded: lines that did not load and are not a total nor a line in zero. Missing: none. */
+  left_out_rows?: number;
 }
 
 /** A file of entries shared out by year and month: one confirmation and one progress for all of it. */
@@ -2338,6 +2340,8 @@ export interface ImportPeriodsView {
   started: boolean;
   /** The part that waits for the person; the ones after it wait too. */
   stopped_at?: number;
+  /** Only while it waits: until when the files of the parts left are kept (ISO). */
+  files_until?: string;
 }
 
 /** The parts of a divided import: 2 of «Dividir», N of a file shared out by periods (u6-12). */

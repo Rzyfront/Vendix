@@ -283,6 +283,15 @@ export interface ImportEnabledScope {
   /**
    * Files over the reading cap: kept whole to be consulted, or entries shared
    * out by year and month (§18.2, u6-12). Switched on with O6.
+   *
+   * Not before these are measured in staging, on the machine of production
+   * (`apps/backend/scripts/imports-e2e/b1/MEDICION-CARGA.md`):
+   * - two big files at once, one of them a workbook near its cap: memory of
+   *   the worker, and how long a small import of another store waits;
+   * - a workbook near 200 MB alone: the same two figures;
+   * - a book of 1.000.000 entry lines shared out by periods: memory and time;
+   * - the big cases of `archive/import-archive-large.postgres.spec.ts`, which
+   *   do not run in CI (`IMPORTS_LARGE_MEASURE`, `IMPORTS_LARGE_CASES`).
    */
   large_files: boolean;
 }
