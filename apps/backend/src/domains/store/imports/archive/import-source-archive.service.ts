@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import type { Readable } from 'node:stream';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import type Redis from 'ioredis';
@@ -38,6 +39,8 @@ export const IMPORT_INHERITED_COPY_GONE_TEXT =
   'Pide al dueño de la tienda que entre a la importación de origen y elimine su archivo original; después podrás cargar estas filas, sin copia.';
 /** One alert per import and lost copy, however many times it is tried. */
 const GONE_ALERT_TTL_SECONDS = 30 * 24 * 60 * 60;
+/** Said when another «Importar» of the group is still copying, or was cut short and its lock has not ended. */
+export const IMPORT_ORIGINAL_COPYING = 'copying';
 const COPYING_TEXT = 'Ya estamos guardando tu archivo para cargarlo. Espera un momento.';
 
 const DELETED_TEXT = 'El archivo original ya se eliminó.';
@@ -170,7 +173,7 @@ export class ImportSourceArchiveService {
     let locked = false;
     try {
       locked = (await this.redis.set(lockKey, token, 'EX', LOCK_TTL_SECONDS, 'NX')) === 'OK';
-      if (!locked) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, COPYING_TEXT);
+      if (!locked) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, COPYING_TEXT, { reason: IMPORT_ORIGINAL_COPYING });
       return await this.secureSources(run);
     } catch (error) {
       throw await this.refusal(run, error);
@@ -201,13 +204,18 @@ export class ImportSourceArchiveService {
    * or payroll also asks for the read permission of that module, whichever
    * import of the file its tables were read for.
    */
-  async download(publicId: string, sourceId: string): Promise<{ file_name: string; body: Buffer }> {
+  async download(publicId: string, sourceId: string): Promise<{ file_name: string; body: Readable; size: number }> {
     const run = await this.access.visible(publicId);
     const source = await this.keptSource(run, sourceId);
     await this.assertPayroll(run, source);
-    const body = await this.keptBody(run, source);
-    await this.record(run, source, IMPORT_ORIGINAL_AUDIT_ACTIONS.downloaded);
-    return { file_name: source.file_name, body };
+    const file = await this.keptStream(run, source);
+    try {
+      await this.record(run, source, IMPORT_ORIGINAL_AUDIT_ACTIONS.downloaded);
+    } catch (error) {
+      file.body.destroy();
+      throw error;
+    }
+    return { file_name: source.file_name, ...file };
   }
 
   /**
@@ -345,6 +353,23 @@ export class ImportSourceArchiveService {
     return [...new Set(holders.flatMap((h) => h.archive_rows_key ?? []))];
   }
 
+  /**
+   * The copy in chunks, for whoever downloads it: an original may be of
+   * 500 MB and never fits whole in the API. It is read twice, so that a copy
+   * that is not the file says so before the first byte leaves.
+   */
+  private keptStream(run: StagingRunRecord, source: KeptSource): Promise<{ body: Readable; size: number }> {
+    return this.readable(run, async () => {
+      const kept = await this.s3.hashObject(source.archive_key);
+      if (kept.sha256 !== source.sha256.toLowerCase()) {
+        throw new Error(`kept copy ${source.archive_key} does not match its sha256`);
+      }
+      const { body } = await this.s3.downloadStream(source.archive_key);
+      return { body, size: kept.size };
+    });
+  }
+
+  /** Whole in memory: only for the steps of the server that read a file of the analysis. */
   private keptBody(run: StagingRunRecord, source: KeptSource): Promise<Buffer> {
     return this.readable(run, async () => {
       const body = await this.s3.downloadFile(source.archive_key);

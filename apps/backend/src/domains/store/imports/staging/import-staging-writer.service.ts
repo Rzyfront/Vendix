@@ -413,7 +413,7 @@ export class ImportStagingWriterService {
   private async splitPending(runId: number): Promise<boolean> {
     const run = await this.prisma.import_runs.findFirst({
       where: { id: runId },
-      select: { split_group_id: true, split_part: true },
+      select: { split_group_id: true, split_part: true, context: true },
     });
     if (!run || !importSplitAsked(run)) return false;
     return (await this.prisma.import_runs.count({ where: { split_group_id: run.split_group_id, id: { not: runId } } })) === 0;

@@ -5,12 +5,14 @@ import { Observable, filter, from, map, switchMap } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import { IMPORT_LIMITS } from '../../../../../../shared/constants/import-decisions';
 import type {
+  ImportLargeMode,
   ImportRunStatus,
   ImportRunView,
   ImportTargetKey,
   MovementKind,
 } from '../../../../../../shared/constants/imports-contract';
 import type { ImportTemplateEntry } from '../constants/import-templates';
+import { sha256ByPieces } from './import-sha256';
 
 /** `{ success, message, data }` of `ResponseService`. */
 interface ApiEnvelope<T> {
@@ -75,8 +77,12 @@ export const importFileExtension = (name: string): string => {
 export const importFileMime = (file: File): string =>
   file.type || MIME_BY_EXTENSION[importFileExtension(file.name)] || 'application/octet-stream';
 
+/** Over this, a file is read by pieces to work out its sha256: 500 MB at once closes the tab of a small computer. */
+const WHOLE_SHA256_MAX_BYTES = 25 * 1024 * 1024;
+
 /** Lowercase hex sha256 of the file (the server checks it, §11.2). */
 export async function importFileSha256(file: Blob): Promise<string> {
+  if (file.size > WHOLE_SHA256_MAX_BYTES) return sha256ByPieces(file);
   const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
@@ -133,6 +139,20 @@ export class ImportRunApi {
   split(publicId: string): Observable<{ public_id: string }> {
     return this.http
       .post<ApiEnvelope<{ public_id: string }>>(`${this.base}/${encodeURIComponent(publicId)}/split`, {})
+      .pipe(map((res) => res.data));
+  }
+
+  /** What to do with a file over the reading cap: its analysis goes on with the answer (u6-12). */
+  chooseLarge(publicId: string, mode: ImportLargeMode, revision: number): Observable<{ public_id: string; status: ImportRunStatus }> {
+    return this.http
+      .post<ApiEnvelope<{ public_id: string; status: ImportRunStatus }>>(`${this.base}/${encodeURIComponent(publicId)}/large`, { mode, revision })
+      .pipe(map((res) => res.data));
+  }
+
+  /** «Continuar» with the parts of a file shared out by periods; the loaded ones are never read again (u6-12). */
+  resumePeriods(publicId: string): Observable<{ public_id: string; part: number }> {
+    return this.http
+      .post<ApiEnvelope<{ public_id: string; part: number }>>(`${this.base}/${encodeURIComponent(publicId)}/periods/continue`, {})
       .pipe(map((res) => res.data));
   }
 

@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { Readable } from 'node:stream';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import * as request from 'supertest';
@@ -132,6 +133,39 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
         metadata: expect.objectContaining({ public_id: run.public_id, source_id: source.id }),
       }),
     ]);
+  });
+
+  it('un original de cientos de MB sale por trozos: nunca entero en la memoria de la API (u6-12)', async () => {
+    const { run, source } = await loaded([{ target_key: 'products' }]);
+    const whole = jest.spyOn(w.s3, 'downloadFile');
+    const res = await get(run, source);
+    expect(res.status).toBe(200);
+    expect(sha(res.body)).toBe(sha(FILE));
+    expect(res.headers['content-length']).toBe(String(FILE.length));
+    expect(whole).not.toHaveBeenCalled();
+  });
+
+  it('una copia que ya no es el archivo que se subió no se entrega ni queda como descargada', async () => {
+    const { run, source, key } = await loaded([{ target_key: 'products' }]);
+    w.bucket.seed(key, Buffer.from('otro contenido'));
+    expect((await get(run, source)).status).toBe(503);
+    expect(w.audit.log).not.toHaveBeenCalled();
+  });
+
+  it('si el almacenamiento se corta a mitad de la descarga, se corta también para la persona y la API sigue (u6-12)', async () => {
+    const { run, source } = await loaded([{ target_key: 'products' }]);
+    jest.spyOn(w.s3, 'downloadStream').mockImplementationOnce(async () => ({
+      size: FILE.length,
+      body: Readable.from(
+        (async function* () {
+          yield FILE.subarray(0, 4);
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          throw new Error('S3 cut');
+        })(),
+      ),
+    }));
+    await expect(get(run, source)).rejects.toThrow(/aborted|hang up|ECONNRESET/);
+    expect((await get(run, source)).status).toBe(200);
   });
 
   it('el nombre del archivo no puede agregar cabeceras ni quedar vacío', () => {

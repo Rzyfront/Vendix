@@ -430,6 +430,25 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       expect(store.discardOpen()).toBeTrue();
       store.discardOpen.set(false);
     });
+
+    it('un archivo muy grande dice qué se puede hacer con él y envía la opción elegida (u6-12)', async () => {
+      const reason = 'Este archivo es muy grande para cargarlo en una sola importación.';
+      const source = { ...limited, row_limit: { ...limited.row_limit!, can_split: false, reason, large_options: ['archive' as const, 'periods' as const] } };
+      await open({
+        status: 'needs_input',
+        can_confirm: false,
+        tables: [],
+        sources: [source],
+        decisions: [importDecisionFixture({ kind: 'row_limit', table_id: null, options: [], details: { reason, large_options: ['archive', 'periods'] } })],
+      });
+      const card = strip('decision:90')!;
+      expect(flat(card)).toContain(reason);
+      expect(flat(card)).not.toContain('No pudimos dividir');
+      expect(flat(card)).toContain('Guardar todo para consulta');
+      const choose = spyOn(store, 'chooseLarge').and.resolveTo();
+      await press(byText('Cargar los asientos por periodos', card));
+      expect(choose).toHaveBeenCalledOnceWith('periods');
+    });
   });
 
   describe('errores agrupados', () => {

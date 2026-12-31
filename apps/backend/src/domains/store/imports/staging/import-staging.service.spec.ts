@@ -2711,6 +2711,40 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(await rowsToLoad(w.prisma as never, run.id)).toBe(0);
   });
 
+  it('los archivos de una importación no pasan juntos de 150 MB; el que se corrige no cuenta', async () => {
+    const w = build();
+    const MB = 1024 * 1024;
+    const { run, source } = await analyzed(w, AUTHOR, [productRow(1)]);
+    w.db.rows('import_sources', { id: source.id })[0].size_bytes = BigInt(100 * MB);
+    const upload = (megabytes: number, replaces_source_id?: number) => {
+      (w.ingest.storeSmallSource as jest.Mock).mockResolvedValue({ s3_key: 'k/c.csv', s3_version_id: null, sha256: 'b'.repeat(64), size_bytes: megabytes * MB });
+      return asUser(AUTHOR, () => w.lifecycle.uploadSmall(run.public_id, { buffer: Buffer.from('x'), mimetype: 'text/csv', originalname: 'c.csv' }, { replaces_source_id }));
+    };
+    await expect(upload(51)).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_STATE_CONFLICT', message: expect.stringContaining('150 MB') });
+    const corrected = await upload(120, source.id);
+    await expect(upload(31)).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_STATE_CONFLICT' });
+    expect((await upload(30)).source_id).toBeGreaterThan(corrected.source_id);
+  });
+
+  it('lo elegido para un archivo grande se olvida solo cuando ese archivo ya no está (u6-12)', async () => {
+    const w = build();
+    const { run, source } = await analyzed(w, AUTHOR, [productRow(1)]);
+    const row = w.db.rows('import_runs', { id: run.id })[0];
+    row.context = { ...row.context, large_mode: 'archive' };
+    const add = async (replaces_source_id?: number) => {
+      (w.ingest.storeSmallSource as jest.Mock).mockResolvedValue({ s3_key: 'k/c.csv', s3_version_id: null, sha256: 'b'.repeat(64), size_bytes: 10 });
+      await asUser(AUTHOR, () => w.lifecycle.uploadSmall(run.public_id, { buffer: Buffer.from('x'), mimetype: 'text/csv', originalname: 'c.csv' }, { replaces_source_id }));
+      await asUser(AUTHOR, () => w.lifecycle.analyze(run.public_id, { revision: fresh(w, run).revision }));
+      const mode = fresh(w, run).context.large_mode;
+      w.db.rows('import_runs', { id: run.id })[0].status = 'ready';
+      return mode;
+    };
+    expect(await add()).toBe('archive');
+    // The other one is still there, and it was not said of it.
+    w.db.rows('import_sources', { run_id: run.id }).filter((s: any) => s.id !== source.id).forEach((s: any) => (s.storage_status = 'deleted'));
+    expect(await add(source.id)).toBeUndefined();
+  });
+
   it('si Redis falla al encolar «Analizar», el run vuelve a «Listo» con su archivo pendiente (nunca failed)', async () => {
     const w = build();
     const { run, source } = await analyzed(w, AUTHOR, [productRow(1)]);

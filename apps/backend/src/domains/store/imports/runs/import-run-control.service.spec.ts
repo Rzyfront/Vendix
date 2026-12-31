@@ -921,7 +921,7 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
       // The original, from the import and from its retry; never from store B.
       for (const [publicId, sourceId] of [[run.public_id, source], [child.public_id, inherited.id]] as const) {
         const file = await asAuthor(h.a, () => w.archive.download(publicId, String(sourceId)));
-        expect(sha(file.body)).toBe(sha(ARCHIVE_FILE));
+        expect(sha(Buffer.concat(await file.body.toArray()))).toBe(sha(ARCHIVE_FILE));
         await expect(asAuthor(h.b, () => w.archive.download(publicId, String(sourceId)))).rejects.toMatchObject({
           errorCode: 'IMPORT_RUN_NOT_FOUND',
         });

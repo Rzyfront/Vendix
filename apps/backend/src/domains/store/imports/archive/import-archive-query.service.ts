@@ -40,6 +40,7 @@ const ROW_NOT_FOUND_TEXT = 'No encontramos esa fila.';
 const ROWS_LOST_TEXT = 'No encontramos el contenido de estas filas. Ya avisamos a soporte.';
 const ROWS_UNREADABLE_TEXT = 'No pudimos leer estas filas. Intenta de nuevo en un momento.';
 const PAYROLL_TEXT = 'Estos datos son de empleados o de nómina. Para verlos necesitas permiso para ver Nómina.';
+const PAGES_OFF_TEXT = 'El archivo histórico no se puede recorrer por páginas en este momento. Avísale a soporte.';
 const SEARCH_OFF_TEXT = 'La búsqueda por documento o por nombre no está disponible en este momento. Ya avisamos a soporte.';
 const NAME_NOT_FOUND_TEXT = 'No encontramos ese nombre. Se busca por palabras completas: revisa cómo está escrito, o busca por número, documento, fecha o total.';
 const NAME_PART_IGNORED_TEXT = 'Del nombre solo se buscan palabras completas: las letras y cifras sueltas y los números de documento no cuentan.';
@@ -899,7 +900,10 @@ export class ImportArchiveQueryService {
    */
   private cursorTo(list: string, archiveId: number, row: number, filter: ImportArchiveFilter): string {
     const { store_id, user_id } = this.access.context();
-    const signature = createHmac('sha256', importArchiveSecret() ?? '')
+    const secret = importArchiveSecret();
+    // Never signed with an empty key: anybody could write that cursor.
+    if (!secret) throw new VendixHttpException(ErrorCodes.IMPORT_INFRA_UNAVAILABLE, PAGES_OFF_TEXT);
+    const signature = createHmac('sha256', secret)
       .update(`cursor:${JSON.stringify([store_id, user_id, list, archiveId, row, filter])}`)
       .digest('hex')
       .slice(0, 32);
@@ -908,7 +912,7 @@ export class ImportArchiveQueryService {
 
   private cursorFrom(list: string, filter: ImportArchiveFilter, cursor: string): { archive_id: number; row_number: number } {
     const [, archive, row] = /^(\d{1,10}):(\d{1,10}):[a-f0-9]{32}$/.exec(Buffer.from(cursor, 'base64url').toString('utf8')) ?? [];
-    if (!archive || this.cursorTo(list, Number(archive), Number(row), filter) !== cursor) throw invalid(CURSOR_TEXT);
+    if (!archive || !importArchiveSecret() || this.cursorTo(list, Number(archive), Number(row), filter) !== cursor) throw invalid(CURSOR_TEXT);
     return { archive_id: Number(archive), row_number: Number(row) };
   }
 

@@ -62,6 +62,12 @@ export interface CascadeTableInput {
    */
   corrects?: bigint;
   /**
+   * `corrects` is not a file taken out but the same entries before they were
+   * shared out by periods (u6-12), maybe in the import of the first part:
+   * only how its columns are read comes along, never an accounting answer.
+   */
+  corrects_period?: { run_id: number };
+  /**
    * `table.rows` are not all of its rows. `ended`: the others were read and
    * all are plans or bookings that are over; `current`: some is not, or
    * nobody read them.

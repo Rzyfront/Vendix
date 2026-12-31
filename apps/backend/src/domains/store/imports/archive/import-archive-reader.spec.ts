@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+import { Readable } from 'node:stream';
 import * as XLSX from 'xlsx';
 import { detectImportFile } from '@common/ai-ingest/ingest-file.detector';
 import { buildDocx, buildHandZip, buildWideXlsx, buildXlsx, collect } from '../extract/tabular/tabular.fixtures-spec';
@@ -14,6 +16,7 @@ import {
   maskArchiveLabel,
   readImportName,
 } from './import-archive-index';
+import { importArchivePayrollPermissions } from './import-archive-payroll';
 import { ImportArchiveReader, type ArchiveFilePart } from './import-archive-reader';
 
 /**
@@ -73,6 +76,32 @@ describe('ImportArchiveReader (u6-02)', () => {
     const line = Array.from({ length: 210 }, (_, c) => `v${c}`).join(';');
     const parts = await readAll('b1.zip', buildHandZip([{ name: 'b1.csv', data: Buffer.from(`${line}\n${line}\n`) }]), 'application/zip');
     expect(parts.flatMap((p) => p.rows).map((r) => r.c.length)).toEqual([210, 210]);
+  });
+
+  describe('un archivo de más de 25 MB que no es texto ni Excel (u6-12)', () => {
+    const MB = 1024 * 1024;
+    const original = async (file_name: string, buffer: Buffer, mime: string) => {
+      const s3 = {
+        downloadFile: async () => buffer,
+        downloadHead: async (_key: string, length: number) => ({ body: buffer.subarray(0, length), size: buffer.length }),
+        downloadStream: async () => ({ body: Readable.from([buffer]), size: buffer.length }),
+      };
+      return new ImportArchiveReader(s3 as never).original('k', { file_name, mime, size_bytes: buffer.length }, 4);
+    };
+    const zip = buildHandZip([
+      { name: 'ventas.csv', data: Buffer.from('sku;precio\nA-1;5\nA-2;6\n') },
+      { name: 'fotos.bin', data: randomBytes(31 * MB) },
+    ]);
+    const pdf = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(31 * MB, 0x20), Buffer.from('\n%%EOF')]);
+
+    it.each(['todo.zip', 'todo.xlsx', 'todo.csv'])('el ZIP «%s» se guarda con sus tablas', async (file_name) => {
+      const parts = await original(file_name, zip, 'application/zip');
+      expect((await collect(parts!)).flatMap((p) => p.rows).map((r) => r.c)).toEqual([['sku', 'precio'], ['A-1', '5'], ['A-2', '6']]);
+    });
+
+    it.each(['facturas.pdf', 'facturas.csv'])('el PDF «%s» no tiene columnas propias: se guarda por la copia de sus filas', async (file_name) => {
+      expect(await original(file_name, pdf, 'application/pdf')).toBeNull();
+    });
   });
 
   it('una hoja oculta se lee con sus filas', async () => {
@@ -606,11 +635,162 @@ describe('Índice de una fila archivada (u6-02)', () => {
   });
 
   it('un archivo sin encabezado, cuya primera fila tomó su lugar, no deja su nombre en claro en las columnas (u6-37)', () => {
-    expect(maskArchiveColumns(['FV-1', '52123456', 'Laura Gómez', 'Santa Marta'])).toEqual(['••••', '••••', '••••', '••••']);
+    expect(maskArchiveColumns(['FV-1', '52123456', 'Laura Gómez', 'Santa Marta'])).toEqual(['Columna 1', 'Columna 2', 'Columna 3', 'Columna 4']);
     expect(maskArchiveColumns(['900.123.456-7', 'Laura Gómez']).join()).not.toMatch(/laura|\d{3}/i);
     for (const headers of [['Factura', 'Cliente', 'U_Zona'], ['Producto', '31/01/2024', '2024-02'], ['Campo 1', 'Lote 2024']]) expect(maskArchiveColumns(headers)).toEqual(headers);
     // A real header with a NIT in one of its names.
     expect(maskArchiveColumns(['Zona', 'Saldo 900123456'])).toEqual(['Zona', 'Saldo ••••']);
+  });
+
+  it.each<[string[], string[][]]>([
+    [['FV-1', 'Laura Gómez', '100'], []],
+    [['FV-1', 'Señora Laura Gómez', '100'], []],
+    [['31/01/2024', 'Laura Gómez', 'Contado'], []],
+    [['Laura Gómez', '$ 1.250.000'], []],
+    // Nothing but words, and one of them is again in the rows.
+    [['Laura Gómez', 'Norte'], [['Ana Ruiz', 'Sur'], ['Luis Paz', 'Norte']]],
+    // A known word is also what a row has in its column of kinds.
+    ...['Factura', 'CC', 'NIT', 'Nota crédito', 'Cuenta por cobrar', 'Factura de venta', 'Abono saldo', 'Pago total', 'Recibo de caja', 'Cliente ocasional'].flatMap(
+      (kind): [string[], string[][]][] => [
+        [['FV-1', 'Laura Gómez', kind, '100'], []],
+        [['FV-1', 'Laura Gómez', kind, '100'], [['FV-2', 'Ana Ruiz', kind, '200']]],
+        [['Laura Gómez', kind], [['Ana Ruiz', kind]]],
+        [['31/01/2024', 'Laura Gómez', kind], [['31/01/2024', 'Ana Ruiz', 'Otro']]],
+      ],
+    ),
+    [['2024-01-02', 'FV-1', 'Laura Gómez', 'Producto', '100'], []],
+    [['Laura Gómez', 'CC', 'Cali', 'Contado'], [['Ana Ruiz', 'CC', 'Cali', 'Crédito']]],
+    [['31/01/2024', 'Laura Gómez', 'Recibo de caja', '100'], []],
+    [['31/01/2024', 'Laura Gómez', 'Recibo de caja'], []],
+    [['Factura', 'FV-1', 'Laura Gómez', '100'], [['Factura', 'FV-2', 'Ana Ruiz', '200']]],
+    [['2024-01-31', 'Laura Gómez', 'Saldo inicial', '100'], []],
+    [['Laura Gómez', 'Cliente frecuente', '100'], []],
+    [['2024-01', 'Laura Gómez', 'Recibo'], [['2024-02', 'Ana Ruiz', 'Factura']]],
+    // A code numbered like the ones below it, with or without a known word in the row.
+    [['C001', 'Laura Gómez', 'Cali'], [['C002', 'Ana Ruiz', 'Bogotá']]],
+    [['CL-1', 'Laura Gómez', 'Cali'], [['CL-2', 'Ana Ruiz', 'Bogotá']]],
+    [['P-0001', 'Laura Gómez', 'Barrio Norte'], [['P-0002', 'Ana Ruiz', 'Barrio Sur']]],
+    [['12A', 'laura gómez', 'cali'], [['13B', 'ana ruiz', 'bogotá']]],
+    [['CL-1', 'laura gómez', 'cali'], [['PR-2', 'ana ruiz', 'bogotá']]],
+    [['Socio 12', 'laura gómez'], [['Socio 13', 'ana ruiz']]],
+    [['C001', 'Cliente Laura Gómez'], [['C002', 'Cliente Ana Ruiz']]],
+    [['C001', 'Laura Gómez', 'CC'], [['C002', 'Ana Ruiz', 'NIT']]],
+    [['C001', 'Laura Gómez', 'Cali'], []],
+    // How to reach somebody, also with nothing below or a known word next to it.
+    [['Laura Gómez', 'Calle 10 # 5-20', 'Bogotá'], [['Ana Ruiz', 'Carrera 7 # 12-30', 'Cali']]],
+    [['Laura Gómez', 'laura@x.co', 'Cra 5 # 12-30', 'Cali'], [['Ana Ruiz', 'ana@x.co', 'Cl 8 # 1-2', 'Pasto']]],
+    [['laura gómez', 'laura@x.co'], []],
+    [['Cliente Laura Gómez', 'laura@x.co'], []],
+    ...['Calle 10 # 5-20', 'CL 10 5 20', 'Cra. 5 No. 12-30', 'KR 7A # 12-30', 'Av. 3N 25-10', 'Carrera 15 Bis Sur # 4-10', 'Dg 40 N° 8-15', 'Mz 4 casa 5', 'Transversal 9 # 3 – 21', 'Calle 5'].map(
+      (address): [string[], string[][]] => [['laura gómez', 'medellín', address], [['ana ruiz', 'cali', 'sin dato']]],
+    ),
+    // Only words, written as names over names, with none of a header.
+    [['Laura Gómez', 'Cali'], [['Ana Ruiz', 'Bogotá'], ['Luis de la Paz', 'Pasto']]],
+    [['LAURA GÓMEZ', 'CALI'], [['ANA RUIZ', 'BOGOTÁ']]],
+    [['Laura Gómez', 'Zona Norte'], [['Ana Ruiz', 'Zona Sur']]],
+    // Not every row below is written as a name, nor every word of the row is unknown.
+    [['Laura Gómez', 'Cali'], [['Pedro Pérez', 'Bogotá'], ['Juan', 'Pasto']]],
+    [['Laura Gómez', 'Cali'], [['Pedro Pérez', 'Bogotá'], ['CONSUMIDOR final', 'Pasto']]],
+    [['Laura Gómez', '(601) 2345678'], [['Juan', '(601) 2345679'], ['Ana Ruiz', '(604) 2345670']]],
+    [['Laura Gómez', '(601) 2345678'], []],
+    [['Factura', 'Laura Gómez', 'Efectivo'], [['Recibo', 'Ana Ruiz', 'Tarjeta']]],
+    [['Laura Gómez', 'Contado'], [['Tienda La 14', 'Crédito']]],
+    [['laura gómez', 'bogotá'], [['ana ruiz', 'cali']]],
+  ])('la primera fila %j son datos: ningún pedazo queda en las columnas (u6-12)', (first, below) => {
+    expect(maskArchiveColumns(first, below)).toEqual(first.map((_, at) => `Columna ${at + 1}`));
+  });
+
+  it('un encabezado real conserva sus nombres, también con meses, años o números en ellos (u6-12)', () => {
+    for (const headers of [
+      ['Factura', 'Cliente', 'Total'],
+      ['Producto', '2024-01', '2024-02'],
+      ['Zona', '2023', '2024'],
+      ['Rubro', 'Detalle interno', 'Columna 3'],
+      ['Factura', 'Nota rara', '31/01/2024'],
+      // Every one is known, also when the report writes its header again.
+      ['Factura', 'Cliente', 'Forma de pago', '30', '60', '90'],
+      ['Rubro', 'Q1', 'Q2'],
+      ['Zona', 'Precio 1', 'Dirección 1'],
+    ]) {
+      expect(maskArchiveColumns(headers, [['a', 'b', 'c']])).toEqual(headers);
+    }
+    expect(maskArchiveColumns(['Factura', 'Cliente', 'Total'], [['FV-1', 'Ana', '100'], ['Factura', 'Cliente', 'Total']])).toEqual(['Factura', 'Cliente', 'Total']);
+  });
+
+  it.each<[string[], string[][]]>([
+    [['Código', 'Nombre', 'Ciudad'], [['C001', 'Laura Gómez', 'Cali'], ['C002', 'Ana Ruiz', 'Pasto']]],
+    [['Producto', 'Precio 1', 'Precio 2'], [['Camisa', '1000', '2000']]],
+    [['Nombre', 'Dirección 1', 'Dirección 2'], [['Laura Gómez', 'Calle 10 # 5-20', 'Cra 7 # 1-2']]],
+    [['Rubro', 'Campo 1', 'Campo 2'], [['Aseo', 'C001', 'C002']]],
+    [['Producto', 'REF1', 'REF2'], [['Camisa', 'B22', 'C33']]],
+    [['Zona', 'Q1', 'Q2'], [['Norte', '100', '200']]],
+    [['Cliente', 'Correo', 'Calle 1'], [['Laura Gómez', 'laura@x.co', 'Norte']]],
+    [['Asesor Comercial', 'Punto Venta'], [['Laura Gómez', 'Sala Norte']]],
+    [['Nombre Comercial', 'Grupo Principal'], [['Laura Gómez', 'Aseo Hogar']]],
+    [['Barrio', 'Dueño Actual'], [['Granada', 'Laura Gómez']]],
+    [['Rubro', 'Encargado'], [['Aseo Hogar', 'Laura Gómez']]],
+    [['DUEÑO ACTUAL', 'RUBRO'], [['Laura Gómez', 'Aseo'], ['Ana Ruiz', 'Hogar']]],
+    [['Factura', 'Dueño Actual'], [['FV-1', 'Laura Gómez'], ['FV-2', 'Ana Ruiz']]],
+    [['Turno', 'Efectivo', 'Tarjeta'], [['Mañana', '100', '200']]],
+    [['Factura', 'Cliente', 'Contado', 'Crédito'], [['FV-1', 'Laura Gómez', 'X', '']]],
+    [['Cliente', 'Teléfono (601)'], [['Laura Gómez', '(601) 2345678']]],
+  ])('el encabezado real %j se conserva encima de datos (u6-12)', (headers, below) => {
+    expect(maskArchiveColumns(headers, below)).toEqual(headers);
+  });
+
+  it('tapar un encabezado no hace perder los permisos de nómina (u6-12)', () => {
+    const asks = (headers: string[]) =>
+      importArchivePayrollPermissions([{ target_key: null, deferred_kind: null, unsupported_kind: null, column_map: headers.map((header) => ({ header })) }]).sort();
+    for (const headers of [
+      ['Salario', 'NIT 900123456'],
+      ['Salario', '900123456'],
+      ['52123456', 'Devengado', 'Deducciones', 'Neto a pagar'],
+      ['Empleado', '52123456', 'Anticipo de nómina'],
+      // Data, with what they were paid for: only the words that ask for it stay.
+      ['FV-1', 'Laura Gómez', 'Anticipo de nómina', '100'],
+      ['FV-1', 'Salario Laura Gómez', '100'],
+      ['31/01/2024', 'Laura Gómez', 'Préstamo empleado', '100'],
+    ]) {
+      expect(asks(headers).length).toBeGreaterThan(0);
+      const masked = maskArchiveColumns(headers);
+      expect([headers, asks(masked.map(String))]).toEqual([headers, asks(headers)]);
+      expect(masked.join()).not.toMatch(/\d{5}|laura|g[oó]mez/i);
+    }
+    expect(maskArchiveColumns(['FV-1', 'Laura Gómez', 'Pago nómina', '100']).join()).not.toMatch(/laura|g[oó]mez/i);
+  });
+
+  it.each<[string[], string[], string | null]>([
+    ...[
+      'Cuenta por pagar 12',
+      'Cuentas por cobrar 12',
+      'Traslado entre bodegas 12',
+      'Tiquete de máquina registradora 12',
+      'Factura por computador 12',
+      'Compra mercancía nacional 12',
+      'Amortización diferidos 12',
+      'Mesa Terraza 5',
+    ].map((value): [string[], string[], string] => [['Comprobante', 'Total'], [value, '100'], value]),
+    [['Sucursal', 'Factura'], ['Cali Norte', 'CALI-NORTE-1000'], 'CALI-NORTE-1000'],
+    [['Empresa', 'Factura'], ['Comercial Andina SAS', 'COMERCIAL-ANDINA-12'], 'COMERCIAL-ANDINA-12'],
+    // The same words with nobody saying that they are a place.
+    [['Factura', 'Total'], ['CALI-NORTE-1000', '100'], null],
+    // In doubt, masked: who writes the document may be a person.
+    [['Empresa', 'Factura'], ['Laura Gómez', 'FV-120 Laura Gómez'], null],
+    [['Sucursal', 'Cliente', 'Factura'], ['Laura Gómez', 'Laura Gómez', 'FV-120 Laura Gómez'], null],
+    [['Responsable sucursal', 'Factura'], ['Laura Gómez', 'FV-120 Laura Gómez'], null],
+    ...['Laura 52123456', 'ANA-52123456', '52123456-ANA', 'Laura 52.123.456', 'Laura 1012345678', 'FV-120 Laura Gómez', 'Laura-Gómez-12', 'Laura Mesa 12',
+      'Cuenta por pagar Laura 12', 'Cuentas por cobrar Carolina 12', 'Cuenta por cobrar a Laura 12', 'Mercancia Laura 12', 'Remesa Carolina 12', 'Traslado entre bodegas Ana 12', 'Laura Terraza 5', 'Mesa Laura Terraza 5',
+      'Ana 5212345', 'Luz 5212345', 'Laura 521234', 'ANA-1234567', '5212345 Ana', 'Ana 521234', 'Luz-521234',
+      // Names of two letters.
+      'Cuenta por pagar Li 12', 'Cuenta por cobrar a Jo 12', 'Pagar a Li 12', 'Remesa Li 12', 'Li entre bodegas 12', 'Li-4 por cobrar', 'Li Wu-4 por cobrar',
+      'Li 52123456', 'LI-52123456', '52123456 Jo', 'Li 5212345', 'Li 521234', 'Li 1012345678', 'Li 52.123.456'].map(
+      (value): [string[], string[], null] => [['Factura', 'Total'], [value, '100'], null],
+    ),
+    [['Factura', 'Total'], ['SETP990000001', '100'], 'SETP990000001'],
+    ...['PAGO 100234', 'Cuenta por pagar 12', 'Cuenta por pagar al 12', 'Cuenta por pagar de la sede 12', 'Remesa a la bodega 12', 'Cuenta por pagar FV-12', 'TIQ-123456', 'CCF-1234567', 'PEPA-123456', 'TIQ-0001234', 'FV-12345678', 'OC-52123456', 'BG-52123456', 'EA-00123456', 'FA01-10000234'].map((value): [string[], string[], string] => [['Factura', 'Total'], [value, '100'], value]),
+  ])('%j = %j deja el número %j (u6-12)', (columns, cells, number) => {
+    const indexer = new ImportArchiveIndexer(columns, [cells], false, { secret: 's', store_id: 4 });
+    expect(indexer.read(cells).document_number).toBe(number);
   });
 
   it('sin IMPORT_ARCHIVE_SECRET solo hay secreto en desarrollo y pruebas', () => {

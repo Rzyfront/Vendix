@@ -1311,13 +1311,31 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
           return revert(items, effects, ctx);
         }),
       ];
-      const serializable = jest.spyOn((engine as any).tx as PrismaImportRevertTransactions, 'serializable');
+      const transactions = (engine as any).tx as PrismaImportRevertTransactions;
+      const inTx = transactions.serializable.bind(transactions);
+      let headers = 0;
+      const serializable = jest.spyOn(transactions, 'serializable').mockImplementation((body, options) =>
+        inTx((tx) => {
+          const counted = new Proxy(tx, {
+            get: (target, key) => {
+              const value: unknown = Reflect.get(target, key, target);
+              if (typeof value !== 'function') return value;
+              return (...args: unknown[]): unknown => {
+                if (key === '$queryRaw' && (args[0] as { strings?: string[] }).strings?.join('').includes('r."split_group_id"::text AS split_group_id')) headers += 1;
+                return (value as (...a: unknown[]) => unknown).apply(target, args);
+              };
+            },
+          });
+          return body(counted);
+        }, options),
+      );
       const status = await undo(who, job);
       const calls = serializable.mock.calls.length;
       [...spies, serializable].forEach((spy) => spy.mockRestore());
       const entries = await entriesOf();
       return {
         calls,
+        headers,
         left: {
           status,
           items: (await itemsOf(job)).map((i) => [i.entity, i.entity === 'products' ? ids.indexOf(i.entity_id) : null, i.revert_status, i.revert_reason, i.revert_message]),
@@ -1329,8 +1347,10 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
       };
     };
     const clean = await run(true, false, false);
-    // Ten products (twenty records) at most in each one.
-    expect(clean.calls).toBe(2);
+    // Five records at most in each one: two products with their stock (u6-12).
+    expect(clean.calls).toBe(6);
+    // The run is read once in each one, not once per handler and per record.
+    expect(clean.headers).toBe(6);
     expect(clean.left.status).toBe('reverted');
     expect(clean.left.adjustments).toHaveLength(12);
     expect(clean.left).toEqual((await run(false, false, false)).left);

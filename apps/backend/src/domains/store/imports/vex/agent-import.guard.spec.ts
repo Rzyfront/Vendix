@@ -24,6 +24,7 @@ import { ImportRunControlService } from '../runs/import-run-control.service';
 import { ImportRunsService } from '../runs/import-runs.service';
 import { ImportSplitController } from '../split/import-split.controller';
 import { ImportSplitService } from '../split/import-split.service';
+import { ImportYearSplitService } from '../runs/import-year-split.service';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportRunViewService } from '../staging/import-run-view.service';
@@ -74,6 +75,7 @@ describe('Rutas del Importador pedidas por un asistente', () => {
     pages: { reread: jest.fn(async () => ({ estimate: 1 })) },
     reverts: { start: jest.fn(async () => ({ status: 'queued' })), preview: jest.fn(async () => ({ preview: {}, summary: 'x' })), requestApproval: jest.fn() },
     splitter: { requestSplit: jest.fn(async () => ({ status: 'analyzing' })), assertConfirmOrder: jest.fn(async () => undefined), assertFilesEditable: jest.fn() },
+    periods: { choose: jest.fn(async () => ({ status: 'analyzing' })), resume: jest.fn(async () => ({ part: 3 })) },
     lifecycle: { continuePartial: jest.fn(async () => ({ status: 'queued' })), confirm: jest.fn(async () => ({ status: 'queued' })) },
     eligibility: { confirm: jest.fn(async () => ({ status: 'queued' })), assertAnswer: jest.fn() },
   };
@@ -90,6 +92,7 @@ describe('Rutas del Importador pedidas por un asistente', () => {
         use(PageRereadService, spies.pages),
         use(ImportRevertService, spies.reverts),
         use(ImportSplitService, spies.splitter),
+        use(ImportYearSplitService, spies.periods),
         use(ImportRunLifecycleService, spies.lifecycle),
         use(ImportVexEligibility, spies.eligibility),
         use(ImportRunAccessService, { authored: jest.fn(async () => ({ id: 1 })), assertNoEditInFlight: jest.fn() }),
@@ -110,6 +113,8 @@ describe('Rutas del Importador pedidas por un asistente', () => {
     ['ai-resume', 'ai-resume', { revision: 1 }, () => spies.pauses.resumeNow],
     ['reread', 'pages/reread', { revision: 1, confirm_replace: true, selector: 'failed_ai' }, () => spies.pages.reread],
     ['split', 'split', {}, () => spies.splitter.requestSplit],
+    ['large', 'large', { mode: 'periods', revision: 1 }, () => spies.periods.choose],
+    ['periods/continue', 'periods/continue', {}, () => spies.periods.resume],
     ['deshacer', 'revert', { scope: 'all' }, () => spies.reverts.start],
     ['Continuar', 'continue', {}, () => spies.lifecycle.continuePartial],
   ];

@@ -6,15 +6,22 @@ import { S3Service, isS3NotFoundError } from '@common/services/s3.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { detectedFormatRefusal } from '../common/import-scope';
 import { importFormatOffMessage } from '../contracts/import-decisions';
-import type { StageProgress } from '../contracts/imports-contract';
+import type { ImportLargeMode, StageProgress } from '../contracts/imports-contract';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { writeNativePageTexts } from '../extract/document/page-range.preparer';
 import { pdfTextLaneOutcome } from '../extract/document/pdf-text-table.extractor';
+import { isReadByParts, openLargeSource, type LargeSource } from '../extract/tabular/large-source';
 import {
+  IMPORT_LARGE_MODE_KEY,
+  importLargeModeOf,
+  importLargeOn,
+  importLargeRowLimit,
+  importPeriodsOf,
   importRowLimitOptions,
   importSplitAsked,
   ImportExtractError,
   importRunRowLimit,
+  type ImportExtractReason,
   type ImportRowLimit,
 } from '../extract/tabular/tabular-limits';
 import {
@@ -28,6 +35,7 @@ import {
   type ImportAnalysisStageKey,
 } from '../runs/import-run-state';
 import { waitsForUnsolvedPages } from '../split/import-split-notice';
+import { ImportPeriodsStage } from '../split/import-periods.rules';
 import { ImportSplitStage } from '../split/import-split.rules';
 import { STAGING_IGNORED_TABLE_STATUSES, type StagingRunRecord } from '../staging/staging.types';
 import type { ImportAiWork } from './ai-estimate.port';
@@ -50,7 +58,13 @@ import {
   type ImportAnalysisResult,
 } from './import-analysis-pipeline';
 import { ImportDecisionCardsPort, ImportStoredSourcePort } from './import-analysis.ports';
-import { ImportTableAnalysisService, type AnalysisStages, type SourceProblem } from './import-table-analysis.service';
+import {
+  ImportTableAnalysisService,
+  type AnalysisStages,
+  type SourceProblem,
+  type TabularSource,
+  type WholeReading,
+} from './import-table-analysis.service';
 
 /** What E0–E2 learned of one source (persisted on `import_sources`). */
 interface SourceOutcome {
@@ -60,7 +74,22 @@ interface SourceOutcome {
   /** Mandatory L work of the source, if any. */
   ai_work: ImportAiWork | null;
   problem: { code: string; message: string } | null;
+  /** Too big for the analysis: it is only read whole, by parts (u6-12). */
+  whole?: LargeSource;
 }
+
+/** A file the analysis cannot hold, and the reading by parts can. */
+const READ_WHOLE_REASONS: readonly ImportExtractReason[] = [
+  'too_many_sheets',
+  'uncompressed_too_large',
+  'file_too_large',
+  'parse_out_of_memory',
+  'parse_timeout',
+];
+const LARGE_WITH_OTHERS_MESSAGE =
+  'Un archivo de este tamaño va solo en su importación. Quita los demás archivos, o quita este y súbelo en otra importación.';
+const LARGE_TO_LOAD_MESSAGE =
+  'Este archivo es muy grande para cargarlo en una sola importación. Puedes guardarlo todo para consultarlo, o quitarlo y subirlo por partes.';
 
 const ALL_UNREADABLE_MESSAGE =
   'No pudimos leer ninguno de los archivos. Revisa que no estén dañados y súbelos en Excel, CSV o texto con columnas.';
@@ -145,6 +174,8 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     private readonly uploads: ImportStoredSourcePort,
     /** u2-10: «Dividir en 2» (§12.1); absent in unit specs. */
     @Optional() private readonly split?: ImportSplitStage,
+    /** u6-12: entries of several years, by year and month; absent in unit specs. */
+    @Optional() private readonly periods?: ImportPeriodsStage,
   ) {
     super();
   }
@@ -172,6 +203,7 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       return this.cutOrReview(run, progress, (await this.sourcesOf(run)).all, []);
     }
     const { selected, kept, all, unreadable, isStaged } = await this.sourcesOf(run);
+    const large = importLargeOn() && !importSplitAsked(run) && !importPeriodsOf(run.context);
 
     // `reading` counts bytes (its unit in `initialImportStageProgress`).
     await stage.start(
@@ -196,7 +228,7 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       const queue = [...files];
       for (let source = queue.shift(); source; source = queue.shift()) {
         await stage.checkpoint();
-        const outcome = await this.readSource(ctx.run, source, ctx.signal);
+        const outcome = await this.readSource(ctx.run, source, ctx.signal, large);
         unreadable.delete(source.id);
         if (outcome.problem) {
           problems.push({ source_id: source.id, ...outcome.problem });
@@ -251,6 +283,15 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
         ),
         ...kept.filter((s) => !unreadable.has(s.id)).map((s) => s.row_count_estimate),
       ]);
+      if (large && (rowLimit || outcomes.some((o) => o.whole) || importLargeModeOf(run.context))) {
+        const read = await this.readLarge(ctx, run, { outcomes, kept, problems, rowLimit }, stage);
+        if (read === 'divided') return this.analyze(ctx);
+        // Only what the analysis always reads: the choice has nothing to say.
+        if (read !== 'small') {
+          if (!read.good) await assertReadable();
+          return read.row_limit ? finish(read.row_limit) : finish();
+        }
+      }
       // Asked to divide and it fits in two parts: everything is read, then cut.
       if (rowLimit && !(importSplitAsked(run) && rowLimit.can_split === null)) {
         for (const key of ['classifying', 'relating', 'validating'] as const) await stage.skip(key);
@@ -299,6 +340,107 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       stage_progress: progress,
       ...this.errorDetail(run, kept, problems),
     };
+  }
+
+  /**
+   * A file over the reading cap (§18.2, u6-12). It is read whole, by parts and
+   * without the staging. With no table a module would load it only is kept,
+   * and the run goes on by itself. Otherwise the person says: keep it all, or
+   * take it out; entries of several years can also load by periods.
+   */
+  private async readLarge(
+    ctx: ImportAnalysisContext,
+    run: StagingRunRecord,
+    files: { outcomes: SourceOutcome[]; kept: readonly FastLaneSourceRow[]; problems: SourceProblem[]; rowLimit?: ImportRowLimit },
+    stage: StageWalker,
+  ): Promise<{ good: boolean; row_limit?: ImportRowLimit } | 'divided' | 'small'> {
+    const { outcomes, kept, problems, rowLimit } = files;
+    const tabular = outcomes.filter((o) => !o.ai_work && !NOT_TABULAR.includes(o.verification.format ?? ''));
+    const over = !!rowLimit || outcomes.some((o) => o.whole);
+    if (!tabular.length || (!over && (tabular.length < outcomes.length || kept.length > 0))) return 'small';
+    const skip = async (keys: readonly ImportAnalysisStageKey[]) => {
+      for (const key of keys) if (!stage.running(key)) await stage.skip(key);
+    };
+    if (tabular.length < outcomes.length || kept.length > 0) {
+      // Nothing of what the others already have is touched.
+      await skip(['classifying', 'relating', 'validating']);
+      const rows = rowLimit?.rows ?? 0;
+      return { good: true, row_limit: importLargeRowLimit(rows, LARGE_WITH_OTHERS_MESSAGE, []) };
+    }
+    const sources: TabularSource[] = [];
+    for (const o of tabular) {
+      const whole = o.whole ?? (await this.openWhole(o.row, ctx.signal));
+      sources.push({ row: o.row, verification: { ...o.verification, detected: whole.detected }, replaces: [], semantics: new Map(), whole });
+    }
+    const reading = await this.tables.readWhole(run, sources, stage, ctx.signal);
+    problems.push(...reading.problems);
+    const good = reading.problems.length < sources.length;
+    const mode = importLargeModeOf(run.context);
+    if (!good || !reading.loadable.length || mode === 'archive') {
+      await this.tables.leaveOut(run, reading.loadable);
+      // From here on the count of its rows is no cap (`importFilesRowLimit`).
+      if (good && mode !== 'archive') await this.keepMode(run, 'archive');
+      await skip(['relating', 'validating']);
+      return { good };
+    }
+    const why = await this.periodsRefusal(run, sources, reading);
+    let refused: string | null = null;
+    if (mode === 'periods' && !why) {
+      await stage.start('relating', 0);
+      refused = (await this.periods?.divide(run, {
+        reading,
+        rows: () => this.tables.wholeRows(run, reading.loadable, ctx.signal),
+        checkpoint: () => stage.checkpoint(),
+      })) ?? null;
+      if (!refused) return 'divided';
+      await stage.done();
+    } else {
+      await skip(['relating']);
+    }
+    await skip(['validating']);
+    const options: ImportLargeMode[] = why || refused ? ['archive'] : ['archive', 'periods'];
+    return { good, row_limit: importLargeRowLimit(reading.rows, refused ?? (mode === 'periods' && why ? why : LARGE_TO_LOAD_MESSAGE), options) };
+  }
+
+  /** Why the tables that load cannot go by periods; `null` when they can. */
+  private async periodsRefusal(run: StagingRunRecord, sources: readonly TabularSource[], reading: WholeReading): Promise<string | null> {
+    if (!this.periods || sources.length > 1 || reading.problems.length) return LARGE_TO_LOAD_MESSAGE;
+    return this.periods.refusal(run, reading.loadable);
+  }
+
+  private async openWhole(source: FastLaneSourceRow, signal: AbortSignal): Promise<LargeSource> {
+    try {
+      const whole = await this.storedWhole(source, signal);
+      if (whole) return whole;
+    } catch (error) {
+      if (!(error instanceof ImportExtractError) || error.reason === 'cancelled') throw error;
+      throw new ImportAnalysisUnreadableError(error.message);
+    }
+    throw new ImportAnalysisUnreadableError(ALL_UNREADABLE_MESSAGE);
+  }
+
+  /** S3 not answering is tried again later; what is wrong with the file is of the file. */
+  private async storedWhole(source: FastLaneSourceRow, signal: AbortSignal): Promise<LargeSource | null> {
+    let refused: ImportExtractError | null = null;
+    const whole = await readingStorage(async () => {
+      try {
+        return await openLargeSource(this.s3, source.s3_key as string, source, signal);
+      } catch (error) {
+        if (isS3NotFoundError(error)) refused = new ImportExtractError('unreadable', UPLOAD_GONE_MESSAGE);
+        else if (error instanceof ImportExtractError) refused = error;
+        else throw error;
+        return null;
+      }
+    });
+    if (refused) throw refused as ImportExtractError;
+    return whole;
+  }
+
+  private async keepMode(run: StagingRunRecord, mode: ImportLargeMode): Promise<void> {
+    await this.prisma.import_runs.updateMany({
+      where: { id: run.id, revision: run.revision, status: 'analyzing' },
+      data: { context: { ...((run.context ?? {}) as Prisma.InputJsonObject), [IMPORT_LARGE_MODE_KEY]: mode } },
+    });
   }
 
   /**
@@ -545,6 +687,7 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     run: ImportAnalysisContext['run'],
     source: FastLaneSourceRow,
     signal: AbortSignal,
+    large = false,
   ): Promise<SourceOutcome> {
     if (!source.s3_key) {
       return this.unreadable(source, 'file_unreadable', ALL_UNREADABLE_MESSAGE);
@@ -553,6 +696,7 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       const refusal = await this.confirmUpload(run, source, source.s3_key);
       if (refusal) return this.unreadable(source, 'file_unreadable', refusal);
     }
+    if (large && isReadByParts(source.file_name, Number(source.size_bytes))) return this.readWholeSource(run, source, signal);
     let buffer: Buffer;
     try {
       buffer = await downloadSource(this.s3, source);
@@ -564,6 +708,9 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       { buffer, file_name: source.file_name, mime: source.mime },
       { signal, run_id: run.id },
     );
+    if (large && verification.detected?.sheetFormat === 'xlsx' && verification.error && READ_WHOLE_REASONS.includes(verification.error.reason)) {
+      return this.readWholeSource(run, source, signal);
+    }
     const data: Prisma.import_sourcesUncheckedUpdateManyInput = {
       format_class: verification.format,
       row_count_estimate: verification.row_count_estimate,
@@ -630,6 +777,31 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       data,
     });
     return { source_id: source.id, row: source, verification, ai_work: aiWork, problem };
+  }
+
+  /** E0 of a file the analysis cannot hold: its class, by its bytes; its rows are counted when it is read. */
+  private async readWholeSource(
+    run: ImportAnalysisContext['run'],
+    source: FastLaneSourceRow,
+    signal: AbortSignal,
+  ): Promise<SourceOutcome> {
+    let whole: LargeSource | null;
+    try {
+      whole = await this.storedWhole(source, signal);
+    } catch (error) {
+      if (error instanceof ImportExtractError && error.reason !== 'cancelled') return this.unreadable(source, error.code, error.message);
+      throw error;
+    }
+    const refusal = whole ? detectedFormatRefusal(whole.detected, whole.input.buffer ?? Buffer.alloc(0)) : null;
+    if (!whole || refusal || whole.detected.detected_class !== 'sheet') {
+      return this.unreadable(source, 'format_unsupported', refusal?.message ?? importFormatOffMessage(''));
+    }
+    await this.prisma.import_sources.updateMany({
+      where: { id: source.id, run: { is: { status: 'analyzing', revision: run.revision } } },
+      data: { format_class: 'sheet', row_count_estimate: null, content_fingerprint: null, lane: 'fast' },
+    });
+    const known = this.unreadable(source, '', '');
+    return { ...known, verification: { ...known.verification, detected: whole.detected, format: 'sheet' }, problem: null, whole };
   }
 
   private unreadable(

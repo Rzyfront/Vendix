@@ -274,6 +274,8 @@ Mismo contenedor y mismos límites (2.560 MiB, heap de 2.048, 4 cargas a la vez,
 | Clientes: 3.000 | 578 s | — | 606,2 s, de los que 538 son cifrar; deshacer, 34,7 s | **10.000, 34 min; 50.000, 168: calculado, no cumple** |
 | Dos cargas de saldos a la vez, misma contabilidad | 2,4 s por la apertura | — | **3,3, 0,4 y 0,7 s**. Ver abajo | 5 s: cumple |
 
+- **De qué commit es cada cifra de la columna «u5-38».** Carga, deshacer, vista previa y apertura de 50.000, tarjetas, y segmentos: `1a0a71b1ac`. Los 10.000 productos: `998a5fbb1f`. Factura de 50 páginas y clientes: `d1f25b8a78`. «Poner un valor»: `90349b81ef`. Dos cargas a la vez: `38d575a8e4`, el final. La base es siempre `29c951d8a8`.
+- **Factura de 50 páginas: por qué no se recortó la revisión por página.** Editar una celda pasó de 1,9 a 2,5 s. Desde u4-09 una sola respuesta vale para todas las páginas de la factura y se validan juntas, porque el total del documento depende de todas. Revisar solo la página editada dejaría un total viejo. Con un límite de 60 s, sobra margen.
 - **Las cifras de 50.000 de la base no existen:** no se repitieron porque con 10.000 la diferencia ya estaba clara. La comparación directa es la de 10.000.
 - **Con estadísticas viejas, varias consultas leían la importación entera por cada página.** Justo después de subir un archivo grande, Postgres todavía no sabe cuántas filas tiene. Comparar inventario y contabilidad de una carga de 400 productos llegó a tardar 104 s. Ahora buscan cada fila por su clave.
 - **El límite de esa solución:** con 50.000 filas en una sola llamada (los saldos iniciales), la primera versión comparaba todas con todas. Lo mostró la medición de dos tiendas a la vez y se corrigió antes de entregar. Ver «Dos cargas de saldos a la vez».
@@ -292,14 +294,14 @@ Mismo contenedor y mismos límites (2.560 MiB, heap de 2.048, 4 cargas a la vez,
 - **La espera depende de cuánto se cruzan las dos.** Lo que baja el código es el tiempo que la primera retiene la apertura: de 14,8 a **3,6 s**, medidos con el registro completo de consultas encendido. Dos cargas que llegaran en el mismo instante esperarían eso: menos de 5 s.
 - La corrida de 11,4 s y la última también se hicieron con ese registro.
 
-**Retomar el inventario después de un corte** (`retomar-inventario`). Al continuar, la carga vuelve a intentar primero las filas que esperaban, desde la primera. Con 500 filas:
+**Retomar el inventario después de un corte** (`retomar-inventario`). Al continuar, la carga vuelve a intentar primero las filas que esperaban, desde la primera:
 
-| Situación al continuar | Tiempo antes del primer producto nuevo |
-|---|---|
-| Los productos siguen ocupados | 520,9 s: unos 17 min por cada 1.000 filas |
-| Ya están libres (550 filas) | 14,6 s: 27 s por cada 1.000, y quedan cargadas |
+| Filas esperando | Siguen ocupadas (antes del primer producto nuevo) | Ya libres (quedan cargadas) | Commit |
+|---|---|---|---|
+| 500 (550 libres) | 520,9 s (**1.042 s** por cada 1.000) | 14,6 s (**27 s** por cada 1.000) | `d1f25b8a78` (u5-38) |
+| 2.000 (2.050 libres) | 2.081,8 s (**1.041 s** por cada 1.000; 34,7 min) | 55,7 s (**27 s** por cada 1.000; 0 sin inventario) | `8bf2270f3c` (u6-12) |
 
-Solo se midió. La propuesta está en el informe de u5-38: guardar hasta dónde llegó cambia código que cubre el visto bueno contable.
+Con dos puntos medidos, el tiempo crece en proporción a las filas. Solo se midió; la propuesta está en el informe de u5-38 (guardar hasta dónde llegó cambia código cubierto por el visto bueno contable).
 
 ## Qué hacer con los límites (los integra el padre en `IMPORT_LIMITS`)
 
@@ -328,3 +330,95 @@ Solo se midió. La propuesta está en el informe de u5-38: guardar hasta dónde 
 Con una carga sobra margen; con cuatro se agota. Antes de los 15 s ya hay otro corte: a los 13 s (`STOCK_BUDGET_MS`) la página deja de escribir existencias, y eso explica que falte inventario también en la corrida sin transacciones vencidas (deducido del código, no aislado). Subir el plazo no es la salida: retendría más tiempo los candados que las otras cargas esperan. La salida es bajar las cargas a la vez y reintentar las filas sin inventario (u5-37). Con u5-18, la más larga llegó a 14,9 s con 4 cargas sin vencer ninguna. Con 2 llegó a 17,3 s en una corrida con la máquina muy cargada: vencieron dos y se reintentaron. Los 15 s alcanzan sin margen. En las seis de u5-48 vencieron ocho y se reintentaron.
 
 No hace falta pasar a segundo plano la vista previa del deshacer ni la respuesta de las tarjetas de «Cantidad» y bodega: con 50.000 filas responden en menos de 20 s (u5-38).
+
+## Archivos grandes y verificación final (u6-12)
+
+> Como persona dueña o contadora de una tienda que migra desde otro sistema, quiero subir de una vez varios años de ventas y de asientos sin partir los archivos a mano ni agotar la memoria del servidor.
+
+Las medidas de archivos grandes corren el código real del importador sobre Postgres 15 en contenedor y almacenamiento S3 en disco/memoria, en un proceso Node con el heap de producción (2.048 MiB) sin Jest, y se repitieron en un contenedor Linux de **2.560 MiB** (tope de memoria del worker: **2.253 MiB**). En la evidencia llevan `"unidad": "u6-12"`. Las ejecuta `imports/archive/import-archive-large.postgres.spec.ts` con `IMPORTS_LARGE_CASES=<caso>` y `IMPORTS_LARGE_MEASURE=<archivo>`.
+
+| Archivo | Leer | Resultado | Pico RSS (Mac) | Pico cgroup en contenedor de 2.560 MiB (RSS) | Commit |
+|---|---|---|---|---|---|
+| CSV, 900.000 ventas (53,5 MB) | 6,8 s (8,3 s en caja) | 900.000 filas en el archivo histórico en 2 min 57 s (2 min 24 s en caja) | 2.128 MiB | **1.985 MiB** (1.938 MiB), 0 OOM | `3f38641d30` |
+| CSV, 1.000.000 ventas (460 MB, tope) | 34,6 s | 1.000.000 filas en el archivo histórico en 3 min 27 s | — | **1.967 MiB** (1.912 MiB), 0 OOM | `8bf2270f3c` |
+| Excel, 1.000.000 ventas (188,9 MB, tope) | 3 min 10 s (189,6 s) | 1.000.000 filas en el archivo histórico en 5 min 43 s (342,7 s) | — | **1.831 MiB** (1.795 MiB), 0 OOM | `8bf2270f3c`, con el Excel de prueba de `3439b10347` |
+| CSV, 300.000 líneas de asientos de 4 años (15,5 MB) | 3,1 s (4,4 s en caja); repartir y analizar parte 1: 21,5 s (23,7 s en caja) | 8 partes completas en orden en 9 min 20 s (9 min 10 s en caja) | 1.652 MiB | **1.947 MiB** (1.824 MiB), 0 OOM | `3f38641d30` |
+| Excel, las mismas 300.000 líneas (9,6 MB) | 13,2 s (12,9 s en caja); repartir y analizar parte 1: 46 s (53,2 s en caja) | 8 partes completas en orden en 16 min 57 s (8 min 29 s en caja) | 1.650 MiB | **1.750 MiB** (1.733 MiB), 0 OOM | `3f38641d30` |
+
+**Calibración de topes de solo archivo (§18.2):** 1.000.000 de filas (`IMPORT_ARCHIVE_MAX_ROWS`), 500 MB en CSV/TSV/TXT (`IMPORT_ARCHIVE_MAX_BYTES`, streaming directo desde S3) y 200 MB en Excel `.xlsx`/`.xlsm` (`IMPORT_ARCHIVE_MAX_WORKBOOK_BYTES`, porque el ZIP se mantiene comprimido una vez en `SharedArrayBuffer` mientras se lee por partes; un Excel de 203 MB se rechaza pidiendo guardarlo como CSV o dividirlo). Los demás formatos (`xls`, `ods`, Word, JSON) conservan su tope de análisis.
+
+**Sumas de los asientos de 4 años, iguales al archivo en CSV y en Excel:**
+
+| Año | Líneas | Débitos | Créditos |
+|---|---|---|---|
+| 2022 | 74.949 | 398.580.837,75 | 398.580.837,75 |
+| 2023 | 74.949 | 398.753.977,50 | 398.753.977,50 |
+| 2024 | 75.155 | 400.632.566,25 | 400.632.566,25 |
+| 2025 | 74.947 | 399.011.683,75 | 399.011.683,75 |
+| Total | 300.000 | 1.596.979.065,25 | 1.596.979.065,25 |
+
+**Estadísticas de Postgres en el archivo histórico (u6-36).** 20.000 filas × 35 columnas con datos confirmados por tramos y autovacuum encendido:
+
+| Corrida | Estadísticas tomadas con tablas casi vacías | Estadísticas recientes | Descartes del avance (`xmin`) |
+|---|---|---|---|
+| 1 | 4,3 s | 3,8 s | 0 |
+| 2 | 3,6 s | 3,2 s | 0 |
+| 3, con `EXPLAIN (ANALYZE, BUFFERS)` | 3,4 s | 3,3 s | 0 |
+
+El mismo volumen llegó a tardar 126 s y a vencer el tope de 120 s antes de que otra unidad corrigiera `writeStates`; u6-12 no cambió esa consulta, solo la volvió a medir (`3f38641d30`). La línea `estadisticas-planes` de la evidencia trae un plan de cada consulta lenta. En los planes medidos, cada tramo de 5.000 filas tarda 0,15–0,22 s y cada nodo corre con `loops=1` (uniones por hash, sin bucle por fila). Los descartes por cambio de `xmin` en la fila de la importación fueron `0` en las tres corridas de 20.000, en la de 300.000, en la de 900.000 y en los dos topes de 1.000.000.
+
+**Memoria del reparto por periodos con 1.000.000 de líneas.** Solo `PeriodPlanner` (`split/import-periods.rules.ts`), fuera de Postgres y del lector, en un proceso Node en la Mac con `--max-old-space-size=2253` y líneas sintéticas de tres años. Al final se volvió a preguntar la parte de cada línea y los conteos coincidieron con el plan:
+
+| Líneas por comprobante | Partes | Heap retenido | Pico de RSS del proceso | Tiempo |
+|---|---|---|---|---|
+| 10 | 108 | 68 MiB | 265 MiB | 1,1 s |
+| 2 | 108 | 331 MiB | 581 MiB | 2,0 s |
+| 1 (no cuadra; peor caso de la estructura) | 108 | 663 MiB | 1.025 MiB | 2,8 s |
+
+La memoria crece con el número de comprobantes, no con el de líneas. Falta sumarle el lector y la escritura de las porciones: la división completa solo se midió con 300.000 líneas.
+
+**Lo que falta medir antes de encender `large_files`.** Es condición para encenderlo, en staging y con la máquina de producción; está escrita también junto a la llave (`contracts/import-decisions.ts`):
+
+1. Dos archivos grandes a la vez, uno de ellos un Excel cercano al tope: memoria del worker y espera de otra tienda. El turno de lectura se presta entre trozos, así que pueden convivir dos, y uno solo ya llega a 1.985 MiB de 2.253. Si no cabe, hay que dejar uno en vuelo.
+2. Un Excel cercano a 200 MB: cuánto espera otra tienda (se midió con uno de 300.000 filas).
+3. Un libro de 1.000.000 de líneas de asientos repartido por periodos de punta a punta: memoria y tiempo.
+4. Los casos grandes de `archive/import-archive-large.postgres.spec.ts`. No corren en CI, por su tamaño: se repiten a mano con `IMPORTS_LARGE_MEASURE` (archivo de salida) e `IMPORTS_LARGE_CASES` (casos).
+
+**Turno de lectura compartido entre tiendas (u6-02).** Archivar un Excel de 300.000 filas tomó 64 s. Mientras tanto, otra tienda analizó 19 veces un Excel pequeño: **0,7 a 3,4 s** por análisis frente a 3,0 s sola (objetivo: < 60 s). No se midió con el Excel del tope (188,9 MB); la espera depende de un trozo, no del archivo entero. El lector suelta el turno entre trozos también durante la escritura a S3 e indexación.
+
+**`updateRows` con filas anchas de 60 columnas (u5-38 punto u).** 50.000 filas en páginas de 500:
+
+| Columnas | Total | Mediana por página | Más lenta |
+|---|---|---|---|
+| 8 | 0,8 s | 8 ms | 11 ms |
+| 60 | 3,5 s | 28 ms | 144 ms |
+
+**Repetición de 50.000 productos con el código final (u5-38 puntos t y w).** Mismo contenedor de 2.560 MiB y `imports-load-test.ts` (4 cargas a la vez, páginas de 50):
+
+| Corrida | Commit | Carga 50.000 (tope 30 min) | Deshacer 50.000 (tope 30 min) | Numeración retenida al deshacer (tope 5 s) | Pico de memoria |
+|---|---|---|---|---|---|
+| 1 (`TOGETHER_ITEMS = 20`, 10 prod/tx, base acumulada) | `3f38641d30` (+ cambios) | **26,6 min** (1.595,8 s), 0 descuadrados | 57,3 min (3.435,2 s); vista previa 36,3 s | 126,4 s (no cumple) | 1.762 / 1.954 MiB |
+| 2 (`TOGETHER_ITEMS = 10`, 5 prod/tx, `afterCommit` por clave, base fresca) | `8bf2270f3c` (`src` limpio) | **29,3 min** (1.758,3 s), 0 descuadrados | 44,2 min (2.654,9 s; vista previa 54,5 s), 100.012 revertidos sin error | **6,35 s** (1 tx de 10.000 superó 5 s; no cumple) | 1.752 / 1.910 MiB |
+| 3 (`TOGETHER_ITEMS = 5`, 2 prod/tx, `byKey`) | `83dfb4d5b3` (`src` limpio) | 23,7 min (1.424,3 s), 0 descuadrados | 31,1 min (1.864 s; vista previa 30,3 s; no cumple) | 0,84 s | 1.751 / 1.975 MiB |
+| 4 (la importación se lee una vez por transacción) | `08b1e72be8` (`src` limpio) | 23,8 min (1.429,1 s), 0 descuadrados | 32 min (1.917,8 s; vista previa 34,8 s; no cumple) | 0,71 s | 1.754 / 1.945 MiB |
+| 5, **descartada** (mismo código que la 6) | `3b3411d8f0` (`src` limpio) | 35 min (2.099,2 s; no cumple), 0 descuadrados | 30,1 min (1.804,4 s; vista previa 35,8 s; no cumple) | 1,53 s | 1.764 / 1.924 MiB |
+| **6, la definitiva** | `3b3411d8f0` (`src` limpio) | **20,6 min** (1.235 s; 24,7 ms por fila), 50.000 asientos, 0 descuadrados | **23,4 min** (1.401,5 s; vista previa 24,5 s), 100.012 de 100.012 revertidos, 0 fallos | **0,98 s** | 1.756 / 1.926 MiB |
+
+- **Dónde está cada una.** Las seis están completas en `EVIDENCIA-CARGA.jsonl`, con su commit en `codigo`. En el campo `corrida`, la 1 es `r0`, la 3 es `r2`, la 4 es `r3`, la 5 es `r4` y la 6 es `r5`; la 2 no lleva ese campo y se reconoce por `8bf2270f3c`.
+- **Qué dice cada corrida.** La 6 cumple los tres topes: carga, deshacer y numeración, con 0 OOM y ninguna transacción con error. Los commits posteriores a `3b3411d8f0` no tocan la carga ni el deshacer de productos.
+- **Por qué se descarta la 5.** Corre el mismo código que la 6, y todo fue más lento en ella, también lo que no escribe (el análisis tardó 28,5 s frente a 17,2). Hacia las 06:35 UTC la base dejó de dar transacciones durante unos 30 s: una de 30,9 s, un `P2028` y dos tareas programadas que tampoco consiguieron la suya (`SplitEffectsSweepJob` y `ServiceAllocationExpiryJob`). Lo más probable es que fuera la carga de la máquina, compartida con otras pruebas; no se midió aparte. Aun así cargó y deshizo todo, sin descuadres. Sirve de aviso: con la base así de lenta, 50.000 productos pasan de 30 minutos.
+- **Hallazgo real corregido durante esta medición:** `InventoryAdjustmentsImportTarget.afterCommit` hacía un Nested Loop entre `inventory_adjustments` e `import_run_effects` (10–25 s por página cuando Postgres aún no tenía estadísticas de la tienda nueva). Se cambió a `CROSS JOIN LATERAL ... OFFSET 0` (commit `d900ac2631`, con prueba RED→GREEN en `inventory-adjustments.import-target.spec.ts`).
+- **Grupo al deshacer (punto w):** `TOGETHER_ITEMS` cuenta registros, no productos: cada producto simple lleva dos (el producto y su inventario). Bajó de 20 a 10 (`d900ac2631`) y luego a **5** (`9bab724199`), es decir, dos productos por transacción.
+- **Por qué el deshacer se volvió más lento con más productos.** Antes de deshacer se comprueba de quién es cada producto y si algo lo usó después. Esas dos consultas pedían `id = ANY(...) AND store_id = ...`. `products` nunca tiene estadísticas: el autoanalyze falla siempre con `text search dictionary "unaccent" does not exist`, por los índices que usan `immutable_unaccent`. Sin ellas, Postgres entra al índice `(store_id, id)` solo por la tienda y lee todos sus productos en cada búsqueda:
+
+  ```
+  Index Only Scan using products_store_id_id_key on products e
+    Index Cond: (store_id = 101)
+    Filter: (id = ANY ('{10300,10301}'::integer[]))
+    Rows Removed by Filter: 10000
+  ```
+
+  Con 10.000 productos eran las dos consultas más caras de toda la corrida: 20.440 consultas, 20,3 s y 13,8 millones de bloques. Como ocurren dentro de la transacción, también alargaban el tiempo con la numeración tomada. Ahora cada producto se busca por su clave (`byKey` en `posterior-activity.probe.ts`, `dd38671e20`).
+- **No medir cruzando las 22:00 de Bogotá (03:00 UTC).** A esa hora `FiscalObligationDetectorJob` recalcula el estado fiscal y apaga la contabilidad de la tienda de prueba, que no pasó por la activación. Una corrida del 30-dic quedó con 9.350 asientos de 50.000 y se descartó: sin asientos, deshacer sale más barato de lo real.
+- **La función `immutable_unaccent` sigue igual.** Arreglarla exige una migración, y esta unidad no trae ninguna. Mientras tanto, cualquier consulta sobre `products` puede caer en lo mismo.
+- **Otra consulta que conviene mirar:** al analizar los 10.000, 8 de las 84 páginas de `updateRows` tardaron cerca de 1 s cada una, porque compararon sus 500 filas con las 10.000 de la importación antes de que Postgres tuviera estadísticas. El análisis completo quedó dentro de su tope y no se cambió.

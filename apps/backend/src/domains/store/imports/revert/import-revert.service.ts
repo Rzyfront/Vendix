@@ -415,7 +415,7 @@ export function isRevertCapableHandler(handler: unknown): handler is ImportRever
 }
 
 /** Context of an item's transaction: the frozen `RevertCtx` plus the retry proof of u3-02. */
-export type ImportRevertTxCtx = RevertCtx & { attempt?: EntryReversalAttempt };
+export type ImportRevertTxCtx = RevertCtx & { attempt?: EntryReversalAttempt } & Pick<PosteriorProbeCtx, 'shared'>;
 
 /** Context of the probes in read mode: a preview says which blocked records are NOT tried again. */
 export type ImportRevertProbeCtx = RevertCtx & Pick<PosteriorProbeCtx, 'kept_item_ids' | 'shared' | 'going_item_ids'>;
@@ -518,7 +518,8 @@ export class ImportRevertBlocks {
     this.rule = revertBlockRule(items, effects, references);
     this.byId = new Map(items.map((i) => [i.id, i]));
     const links = importRevertLinks(effects, references);
-    const created = new Set(createdProducts);
+    // Never a copy of `createdProducts`: one of these is made per transaction, and it has every product of the run (u6-12).
+    const created = new Set<number>();
     const createdGroups = new Set<string>();
     for (const item of items) {
       if (item.entity !== 'products' || item.action !== 'created') continue;
@@ -539,7 +540,7 @@ export class ImportRevertBlocks {
       if (isVariant(item) && item.action === 'created' && !(item.group_key && createdGroups.has(item.group_key))) {
         const parents = (links.get(item.id) ?? []).filter(([entity, id]) => entity === 'products' && id > 0);
         // Without a known parent it counts as one of a new product: nothing is left at 0 units by guessing.
-        if (parents.length > 0 && !parents.some(([, id]) => created.has(id))) this.addedSizes.add(item.id);
+        if (parents.length > 0 && !parents.some(([, id]) => created.has(id) || createdProducts.has(id))) this.addedSizes.add(item.id);
       }
     }
     for (const chain of costChains(effects)) {
@@ -997,8 +998,12 @@ export function importRevertTxOptions(unit: Pick<ImportRevertUnit, 'items' | 'ki
   };
 }
 
-/** Records undone in one transaction when they are several products (u5-38). */
-const TOGETHER_ITEMS = 20;
+/**
+ * Records, not products, undone in one transaction when they are of several
+ * products: a product and its stock are two, so two simple products go
+ * together and one with variants goes alone (u5-38, u6-12).
+ */
+const TOGETHER_ITEMS = 5;
 
 /**
  * The units of a page as they are undone: consecutive products, each with its
@@ -1690,9 +1695,12 @@ export interface ImportRevertDecided {
 
 type ImportRevertApprovalTotals = Record<'requested' | 'approved' | 'rejected' | 'pending' | 'unrequested', number>;
 
-const PREPASS_CHUNK = 100;
-/** A preview only reads and the person waits for it: fewer, larger reads. */
-const PREVIEW_CHUNK = 500;
+/**
+ * Items of one read of the probes, in a preview and before an undo: both only
+ * read, and each page costs the same few queries with 100 items or with 500.
+ * With 100, an undo of 50,000 products spent minutes before its first one (u6-12).
+ */
+const PROBE_CHUNK = 500;
 /** Pages of a preview read at once, each on its own connection. */
 const PREVIEW_LANES = 2;
 
@@ -1999,7 +2007,7 @@ export class ImportRevertEngine {
 
   /**
    * §9.3 in read mode: every handler's `laterActivity` over `items`, in
-   * read transactions of ~100 items, ~500 in a preview (whole units). Never writes.
+   * read transactions of ~500 items (whole units). Never writes.
    * `strict` (preview) propagates a database error; the job's pre-pass logs
    * it and leaves those items to their own transaction's probe. `db` = an
    * open transaction that already holds the adopted records of a cut page.
@@ -2033,7 +2041,7 @@ export class ImportRevertEngine {
       }
       return signals;
     };
-    const pages = importRevertPages(this.units(items), strict ? PREVIEW_CHUNK : PREPASS_CHUNK);
+    const pages = importRevertPages(this.units(items), PROBE_CHUNK);
     // An open transaction is one connection: its pages go one after the other.
     const lanes = strict && !db ? PREVIEW_LANES : 1;
     const signals: LaterActivity[] = [];
@@ -2183,6 +2191,8 @@ export class ImportRevertEngine {
       ...(c.store_ids ? { store_ids: c.store_ids } : {}),
       ...(c.central_location_ids ? { central_location_ids: c.central_location_ids } : {}),
       ...(c.attempt ? { attempt: c.attempt } : {}),
+      // Of this transaction only: each handler, and each item of stock, asks again for the same run (u6-12).
+      shared: new PosteriorProbeShared(),
     };
     const effects = await this.store.effects(tx, c.run, described.map((i) => i.id));
     const references = await this.references(tx, c.run, described);

@@ -9,6 +9,7 @@ import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { importDraftExpiresAfterEdit } from '../contracts/import-decisions';
 import { IMPORT_PERMISSIONS } from '../contracts/imports-contract';
+import { IMPORT_PERIODS_KEY, importPeriodsOf } from '../extract/tabular/tabular-limits';
 import {
   STAGING_EDITABLE_REASONS,
   type StagingRunRecord,
@@ -49,6 +50,8 @@ export type StagingRequestContext = RequestContext & {
   store_id: number;
   organization_id: number;
   user_id: number;
+  /** A step the parts of a file by periods take by themselves (u6-12), never something the person does. */
+  periods_step?: true;
 };
 
 /**
@@ -169,7 +172,13 @@ export class ImportRunAccessService {
       revision: run.revision + 1,
       until: new Date(now.getTime() + STAGING_EDIT_LEASE_MS).toISOString(),
     };
-    const context = { ...contextOf(run.context), [STAGING_EDIT_LEASE_KEY]: lease };
+    const context: Record<string, unknown> = { ...contextOf(run.context), [STAGING_EDIT_LEASE_KEY]: lease };
+    const periods = importPeriodsOf(context);
+    if (periods && (RequestContextService.getContext() as StagingRequestContext | undefined)?.periods_step) {
+      // In the same write as the revision: apart, a failure or a deploy between
+      // both would leave the part as if the person had touched it (u6-12).
+      context[IMPORT_PERIODS_KEY] = { ...periods, auto_revision: lease.revision };
+    }
     const moved = await this.prisma.import_runs.updateMany({
       where: { id: run.id, revision: run.revision, status: run.status },
       data: { revision: run.revision + 1, expires_at, context: context as unknown as Prisma.InputJsonValue },

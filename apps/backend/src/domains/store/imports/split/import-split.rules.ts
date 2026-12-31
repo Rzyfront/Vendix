@@ -1,7 +1,7 @@
 import { IMPORT_MAX_ROWS } from '../contracts/import-decisions';
 import type { ImportRunStatus } from '../contracts/imports-contract';
 import { selectAnalysisSources, type FastLaneSourceRow } from '../analysis/analysis-sources';
-import { importRowLimitMessage, importRunRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
+import { importLargeModeOf, importRowLimitMessage, importRunRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
 import type { ImportRowLedger } from '../normalize/row-ledger';
 import { importPendingAnalysis, type StagingRunRecord } from '../staging/staging.types';
 
@@ -27,7 +27,7 @@ export const IMPORT_DIVIDED_MESSAGE = 'Esta importación ya se dividió en 2.';
 export const IMPORT_DIVIDED_FILES_MESSAGE = `${IMPORT_DIVIDED_MESSAGE} Para cambiar sus archivos, descarta las dos partes y crea otra importación.`;
 
 /** Copy of 409 `IMPORT_SPLIT_ORDER` (§14.9). */
-export const IMPORT_SPLIT_ORDER_MESSAGE = 'Carga primero la parte 1';
+export const importSplitOrderMessage = (part: number): string => `Carga primero la parte ${part}`;
 
 /**
  * What changed for the person when the relations of part 2 were resolved
@@ -91,7 +91,8 @@ export function importFilesRowLimit(
   const live = [...selected, ...kept].filter((s) => !failed.has(s.id)).sort((a, b) => a.id - b.id);
   const rows = (s: { row_count_estimate?: number | null }): number => s.row_count_estimate ?? 0;
   const biggest = live.reduce<FastLaneSourceRow | null>((top, s) => (!top || rows(s) > rows(top) ? s : top), null);
-  const limit = importRunRowLimit(live.map((s) => s.row_count_estimate));
+  // Only kept to be looked up: how many rows it has is no cap (u6-12).
+  const limit = importLargeModeOf(run.context) === 'archive' ? undefined : importRunRowLimit(live.map((s) => s.row_count_estimate));
   return {
     files: counted.length,
     live_ids: live.map((s) => s.id),

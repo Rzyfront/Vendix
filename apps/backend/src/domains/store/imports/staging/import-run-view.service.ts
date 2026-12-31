@@ -15,6 +15,7 @@ import { maskClassifierCell } from '../classify/masker';
 import {
   IMPORT_ALL_OR_NOTHING_TARGETS,
   IMPORT_LIMITS,
+  IMPORT_ORIGINAL_MAX_AGE_HOURS,
   importCanContinueUntil,
   importRunCanExtend,
 } from '../contracts/import-decisions';
@@ -67,7 +68,7 @@ import {
 } from '../contracts/imports-contract';
 import type { ApplyCtx, ImportTargetHandler } from '../contracts/import-target-handler.types';
 import { importAiReadOn, importTableScopeRejection, type ImportScopedTable } from '../common/import-scope';
-import { importLoadRowLimit, importRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
+import { importLargeOn, importLoadRowLimit, importPeriodsOf, importRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
 import { isDocumentTable, printedAmount } from '../extract/document/document-extraction.validator';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { failedAiPages, fixedPages, handwrittenPages, improvablePages, rereadFailedPages, type HandwrittenTable } from '../extract/document/reread-pages';
@@ -98,7 +99,9 @@ import {
 import { onlyReceivedXmlLeft } from '../extract/xml-ubl-derive/received-xml-close';
 import { receivedXmlView, type ReceivedXmlView } from '../extract/xml-ubl-derive/received-xml-delivery';
 import { ImportDuplicateFileCheck, type ImportDuplicateOf } from '../ingest/duplicate-file.check';
+import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
 import { ImportRowOutcomesService } from '../outcomes/import-row-outcomes.service';
+import type { ImportRunTally } from '../outcomes/import-row-outcomes.types';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { FiscalScopeService } from '../../../../common/services/fiscal-scope.service';
 import { booksReader, viewerReadsBooks } from '../accounting/shared-books';
@@ -108,6 +111,7 @@ import { importCanReadTarget } from '../reports/import-report-permissions';
 import type { ImportRevertHandler } from '../revert/import-revert.service';
 import type { ImportApplyDb } from '../apply/import-apply.repository';
 import { toImportRunStatus } from '../runs/import-run.view';
+import { UNDONE_PERIOD, currentPeriodPart } from '../split/import-periods.rules';
 import { IMPORT_SPLIT_PREVIOUS_DONE, importFilesRowLimit } from '../split/import-split.rules';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportStagingDecisionsService, type StagingDecisionRecord } from './import-staging-decisions.service';
@@ -392,6 +396,20 @@ export interface StagingFieldView {
   type: FieldSpecType;
   enum_values?: string[];
   description?: string;
+}
+
+/** Another part of a divided import, as `splitOf` reads it. */
+interface SplitSibling {
+  public_id: string;
+  number: number;
+  split_part: number | null;
+  status: string;
+  needs_input_reason: string | null;
+  context?: unknown;
+  confirmed_at?: Date | null;
+  revision: number;
+  id: number;
+  tally?: unknown;
 }
 
 interface StagingRowMatches {
@@ -1707,7 +1725,8 @@ export class ImportRunViewService {
     const failures = sourceFailuresOf(run.error_detail);
     const pending = new Set(importPendingAnalysis(run));
     const stored = record(run.error_detail).row_limit as ImportRowLimit | undefined;
-    const unread = run.status === 'uploaded' || (run.status === 'analyzing' && !stored) ? importFilesRowLimit(run, sources) : null;
+    // With the big migrations on, only the tables of a file say whether it is too much (u6-12).
+    const unread = !importLargeOn() && (run.status === 'uploaded' || (run.status === 'analyzing' && !stored)) ? importFilesRowLimit(run, sources) : null;
     const limitOf = (s: StagingSourceRecord): ImportRowLimit | undefined =>
       unread ? (s.id === unread.source_id ? unread.limit : undefined) : this.readLimitOf(s, stored);
     const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id), limitOf(s), duplicates?.get(s.id), tables, aiReadingEnded(run)));
@@ -1727,6 +1746,9 @@ export class ImportRunViewService {
    */
   private readLimitOf(s: StagingSourceRecord, stored?: ImportRowLimit): ImportRowLimit | undefined {
     const limit = importRowLimit(s.row_count_estimate ?? 0);
+    // Read whole and only kept, or its entries already shared out (u6-12). With
+    // ways out for a big file, the biggest one says them for the run.
+    if (importLargeOn() && (!stored || stored.large_options)) return undefined;
     if (!limit || limit.can_split === false) return limit;
     if (!stored) return undefined;
     if (stored.can_split === null) return limit;
@@ -1859,8 +1881,10 @@ export class ImportRunViewService {
   private async splitOf(run: StagingRunRecord): Promise<ImportRunView['split']> {
     const siblings = (await this.prisma.import_runs.findMany({
       where: { split_group_id: run.split_group_id, id: { not: run.id } },
-      select: { public_id: true, number: true, split_part: true, status: true, needs_input_reason: true },
-    })) as { public_id: string; number: number; split_part: number | null; status: string; needs_input_reason: string | null }[];
+      select: { public_id: true, number: true, split_part: true, status: true, needs_input_reason: true, context: true, confirmed_at: true, revision: true, id: true, tally: true },
+      orderBy: { id: 'asc' },
+    })) as SplitSibling[];
+    if (importPeriodsOf(run.context)) return this.periodsOf(run, siblings);
     const part = run.split_part === 2 ? 2 : 1;
     const previous = part === 2 ? siblings.find((s) => s.split_part === 1) : undefined;
     return {
@@ -1880,6 +1904,85 @@ export class ImportRunViewService {
         ...(s.status === 'needs_input' && s.needs_input_reason === 'approval' ? { waits_approval: true as const } : {}),
       })),
     };
+  }
+
+  /** The parts of a file of entries by year and month, with one progress for all (§18.2, u6-12). */
+  private async periodsOf(run: StagingRunRecord, siblings: readonly SplitSibling[]): Promise<ImportRunView['split']> {
+    const all = [...siblings, run as SplitSibling]
+      .filter((p) => p === run || !importPeriodsOf(p.context)?.made_again)
+      .sort((a, b) => (a.split_part ?? 0) - (b.split_part ?? 0));
+    const part = run.split_part ?? 1;
+    const first = all.find((p) => p.split_part === 1);
+    const plan = importPeriodsOf(first?.context)?.plan;
+    const previous = all.find((p) => p.split_part === part - 1);
+    const started = !!first?.confirmed_at;
+    /** Only the part whose turn it is may wait for somebody: the ones before it already loaded. */
+    const turn = started ? currentPeriodPart(all) : undefined;
+    const waits = (p: SplitSibling): boolean => {
+      if (['partial', 'failed', 'cancelled', 'expired', 'needs_input', ...UNDONE_PERIOD].includes(p.status)) return true;
+      const periods = importPeriodsOf(p.context);
+      if (['uploaded', 'ready'].includes(p.status) && periods?.stopped) return true;
+      return p.status === 'ready' && p.split_part !== 1 && p.revision !== periods?.auto_revision;
+    };
+    const stopped = turn && waits(turn) ? turn : undefined;
+    const out = started ? await this.periodRowsLeftOut(run, all) : new Map<number, number>();
+    const parts = plan?.parts.map((p) => {
+      const rows = out.get(all.find((run) => run.split_part === p.part)?.id ?? 0);
+      return rows ? { ...p, left_out_rows: rows } : p;
+    });
+    const until = stopped ? await this.periodFilesUntil(run) : null;
+    const leftOut = (p: SplitSibling) => (importPeriodsOf(p.context)?.left_out ? { left_out: true as const } : {});
+    return {
+      group_id: run.split_group_id as string,
+      part,
+      total: plan?.parts.length ?? all.length,
+      requested: true,
+      ...(previous && !IMPORT_SPLIT_PREVIOUS_DONE.includes(previous.status as ImportRunStatus) ? { blocked_by_part: part - 1 } : {}),
+      ...leftOut(run as SplitSibling),
+      siblings: all
+        .filter((p) => p !== run)
+        .map((p) => ({
+          public_id: p.public_id,
+          number: p.number,
+          part: p.split_part ?? 1,
+          status: toImportRunStatus(p.status),
+          ...(p.status === 'needs_input' && p.needs_input_reason === 'approval' ? { waits_approval: true as const } : {}),
+          ...leftOut(p),
+        })),
+      ...(plan ? { periods: { ...plan, parts: parts ?? [], started, ...(stopped ? { stopped_at: stopped.split_part ?? 1 } : {}), ...(until ? { files_until: until.toISOString() } : {}) } } : {}),
+    };
+  }
+
+  /** Lines of each part that loaded without them, by its run. A total or a line in zero had nothing to load. */
+  private async periodRowsLeftOut(run: StagingRunRecord, parts: readonly SplitSibling[]): Promise<Map<number, number>> {
+    // The count of the load says which ones are worth asking about.
+    const some = parts.filter((p) => {
+      const outcomes = (p.tally as ImportRunTally | null | undefined)?.total?.outcomes;
+      return p.status === 'completed' && !!outcomes && outcomes.error + outcomes.pending + outcomes.excluded > 0;
+    });
+    if (!some.length) return new Map();
+    const rows = await importScopedQueryRaw<{ run_id: number; n: number }[]>(
+      this.prisma.withoutScope(),
+      importScopedSql`SELECT o."run_id", COUNT(*)::int AS n FROM "import_row_outcomes" o
+        WHERE ${tenantSql({ store_id: run.store_id }, 'o')} AND o."run_id" = ANY(${some.map((p) => p.id)}::int[])
+          AND o."outcome" IN ('error', 'pending', 'excluded') AND COALESCE(o."failure_code", '') NOT IN ('total_row', 'zero_balance')
+        GROUP BY o."run_id"`,
+    );
+    return new Map(rows.map(({ run_id, n }) => [run_id, n]));
+  }
+
+  /** The files of a group go together when the oldest one still kept reaches its cap (D5). */
+  private async periodFilesUntil(run: StagingRunRecord): Promise<Date | null> {
+    const oldest = async (where: { deleted_at?: null }): Promise<Date | null> =>
+      (
+        await this.prisma.import_sources.findFirst({
+          where: { split_group_id: run.split_group_id, ...where },
+          select: { created_at: true },
+          orderBy: { created_at: 'asc' },
+        })
+      )?.created_at ?? null;
+    const from = (await oldest({ deleted_at: null })) ?? (await oldest({}));
+    return from && new Date(from.getTime() + IMPORT_ORIGINAL_MAX_AGE_HOURS * 3_600_000);
   }
 
   private classifierEstimate(value: unknown): ImportRunView['classifier_estimate'] {

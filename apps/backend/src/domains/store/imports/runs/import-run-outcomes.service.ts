@@ -15,8 +15,10 @@ import { IMPORT_EXISTING_CODES } from '../match/import-existing.types';
 import { countTaxesNotChanged } from '../outcomes/import-row-outcomes.store';
 import type { ImportOutcomeCounts, ImportRunTally } from '../outcomes/import-row-outcomes.types';
 import {
+  IMPORT_PERIOD_MOVED_EVENT,
   IMPORT_RUN_FINISHED_EVENT,
   parseImportVexRowReservation,
+  type ImportPeriodMovedEvent,
   type ImportRunFinishedEvent,
 } from './import-run-events';
 import {
@@ -25,6 +27,7 @@ import {
   importScopedSql,
   tenantSql,
 } from '../common/import-tenant-sql';
+import { importPeriodsOf } from '../extract/tabular/tabular-limits';
 import { clearImportCancel } from '../common/import-cancel-signal';
 import { renewImportDraftLife } from './import-run-draft-life';
 import { ImportArchiveQueue, importArchiveGuardKey, importArchiveTriesKey } from '../apply/import-archive-job';
@@ -169,6 +172,8 @@ interface RunFacts {
   organization_id: number;
   /** u6-02: `pending` = its historical archive is due. */
   archive_status: string | null;
+  split_group_id?: string | null;
+  split_part?: number | null;
 }
 
 const isSaveOnly = (context: unknown): boolean =>
@@ -270,10 +275,16 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         (move.to.status === 'ready' || move.to.status === 'needs_input')) ||
       entersAiQuota
     ) {
-      await this.step(move, 'needs-review', () => this.notifyNeedsReview(facts, move));
+      // A part that goes on by itself has nothing to review (u6-12).
+      const periods = importPeriodsOf(facts.context);
+      if (periods?.auto_revision === undefined || periods.auto_revision !== facts.revision || periods.stopped) {
+        await this.step(move, 'needs-review', () => this.notifyNeedsReview(facts, move));
+      }
     }
     if (move.from.status === 'applying' && IMPORT_RUN_LOAD_END_STATUSES.includes(move.to.status)) {
-      await this.step(move, 'completed', () => this.notifyCompleted(facts, move.to.status));
+      // Of a file by periods, one notice when the last part ends, or where it stops.
+      const goesOn = move.to.status === 'completed' && !!importPeriodsOf(facts.context) && (await this.hasNextPart(facts));
+      if (!goesOn) await this.step(move, 'completed', () => this.notifyCompleted(facts, move.to.status));
     }
     if (facts.archive_status === 'pending') {
       // If the queue does not answer, the reconciler asks again.
@@ -283,9 +294,21 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         await this.archives?.enqueue(facts);
       });
     }
+    if (facts.split_group_id && importPeriodsOf(facts.context)) {
+      await this.step(move, 'periods', async () => {
+        this.events.emit(IMPORT_PERIOD_MOVED_EVENT, { store_id: facts.store_id, split_group_id: facts.split_group_id } as ImportPeriodMovedEvent);
+      });
+    }
     if (importRunMoveFinishes(move)) {
       await this.step(move, 'finished', () => this.emitFinished(facts, move.to.status));
     }
+  }
+
+  private async hasNextPart(run: RunFacts): Promise<boolean> {
+    const next = await this.prisma.withoutScope().import_runs
+      .count({ where: { store_id: run.store_id, split_group_id: run.split_group_id, split_part: { gt: run.split_part ?? 1 }, status: 'uploaded' } })
+      .catch(() => 0);
+    return next > 0;
   }
 
   private async step(move: ImportRunMove, name: string, fn: () => Promise<unknown>): Promise<void> {
@@ -322,6 +345,8 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         tally: true,
         organization_id: true,
         archive_status: true,
+        split_group_id: true,
+        split_part: true,
       },
     })) as RunFacts | null;
   }

@@ -1,7 +1,9 @@
 import { createHmac } from 'node:crypto';
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { NORMALIZER_DEFAULT_LOCALE, headerSemantic, inferColumnSemantics } from '../normalize';
+import { positionalHeader } from '../normalize/layout-detection';
 import { parseDateCell, parseNumberCell, parseRenderedNumber } from '../normalize/value-parsers';
+import { importArchivePayrollPermissions } from './import-archive-payroll';
 
 /**
  * What Postgres knows of an archived row (§18.2, u6-02): its date, its
@@ -124,14 +126,144 @@ export function maskArchiveLabel(text: string): string {
 const MASK = '••••';
 
 /**
- * Names of the columns, for Postgres. A cell that is nothing but a document
- * is no header: the first row of the data took its place, and what is next to
- * it may be a name («52123456 · Laura Gómez»), so only known headers stay.
+ * Names of the columns, for Postgres. When the first row of the data took the
+ * place of the header ({@link isDataRow}) nothing of it is written, only
+ * «Columna 1…N». A cell that is nothing but a document is no header either,
+ * and what is next to it may be a name: only known headers stay.
+ *
+ * What decides who may open the archive is never masked: without «Salario»
+ * next to «NIT 900123456» nobody would ask for the payroll permission.
  */
-export function maskArchiveColumns(names: readonly string[]): string[] {
+export function maskArchiveColumns(names: readonly string[], below: readonly (readonly string[])[] = []): string[] {
+  const needed = needsPermission(names);
+  if (isDataRow(names, below)) return needed ? onlyWhatIsNeeded(names, needed) : names.map(columnAt);
   const labels = names.map(maskArchiveLabel);
-  const isData = names.some((name, at) => labels[at] !== name && LIKE_A_PERSON.test(plainText(name).trim()));
-  return isData ? labels.map((label) => (/\p{L}/u.test(label) && headerSemantic(label) === null ? MASK : label)) : labels;
+  if (!names.some((name, at) => labels[at] !== name && LIKE_A_PERSON.test(plainText(name).trim()))) return labels;
+  return labels.reduce<string[]>((kept, label, at) => {
+    if (!/\p{L}/u.test(label) || headerSemantic(label) !== null) return kept;
+    const masked = kept.map((name, i) => (i === at ? MASK : name));
+    return needsPermission(masked) === needed ? masked : kept;
+  }, labels);
+}
+const columnAt = (_: unknown, at: number): string => `Columna ${at + 1}`;
+
+/**
+ * Whether these «headers» are the first row of the data. A known word alone
+ * proves nothing: «Factura», «CC» or «Recibo de caja» are also what a row has
+ * in its column of kinds. So a voucher is always data; an amount, or a word
+ * that comes again right below, unless every word is a known header; and a
+ * date, by what its column has below («31/01/2024» may head a column of sales).
+ * An e-mail or an address is data too, and so is a code numbered like the ones
+ * below it («C001» over «C002»), a kind over kinds («Contado» over «Crédito»),
+ * or a name over names when no word of the row is of a header. In doubt it is data: the names as they came are in S3.
+ */
+function isDataRow(names: readonly string[], below: readonly (readonly string[])[]): boolean {
+  const written = names
+    .map((name, at) => ({ name: name.trim(), at, kind: valueKind(name) }))
+    .filter(({ name, at }) => name !== '' && name !== positionalHeader(at));
+  const all = written.filter(({ name }) => !/\d/.test(name));
+  const known = all.filter(({ name }) => isKnownHeader(name));
+  const everyKnown = all.length > 0 && known.length === all.length;
+  const mostKnown = known.length > 0 && known.length * 2 >= all.length;
+  const under = (at: number): string[] => below.map((row) => (row[at] ?? '').trim()).filter((value) => value !== '');
+  // «Factura» over «Recibo» is a kind, not the name of the column of the numbers.
+  const kinds = all.filter(({ name, at }) => isKind(name) && under(at).length > 0 && !under(at).some((value) => /\d/.test(value)));
+  if (kinds.some(({ at }) => under(at).some(isKind))) return true;
+  if (known.every((cell) => kinds.includes(cell)) && !all.some(({ name }) => startsAHeader(name)) && written.some(({ name, at }) => isNameOverNames(name, under(at)))) return true;
+  return written.some(({ name, at, kind }) => {
+    if (kind === 'voucher' || kind === 'contact') return true;
+    if (kind === 'street') return !mostKnown;
+    if (kind === 'amount') return !everyKnown;
+    const values = under(at);
+    if (kind === null) {
+      if (!/\p{L}/u.test(name)) return false;
+      return values.includes(name) ? !everyKnown : isCodeOfTheRows(name, values, mostKnown, known.length === 0);
+    }
+    const sameBelow = values.length > 0 && values.every((value) => valueKind(value) === kind);
+    if (kind === 'month') return sameBelow && !everyKnown;
+    return sameBelow || !(values.length ? mostKnown : everyKnown);
+  });
+}
+const isKnownHeader = (name: string): boolean => headerSemantic(name) !== null || needsPermission([name]) !== '' || HEADER_WORDS.some((words) => has(name, words));
+
+/** Words a column starts with that {@link isKnownHeader} does not know: with one of them the row is not taken for names. */
+const HEADER_START =
+  /^ (codigo|cod|nombre|referencia|ref|marca|categoria|subcategoria|grupo|subgrupo|linea|sublinea|familia|unidad|bodega|centro|detalle|concepto|observacion(es)?|tipo|clase|estado|forma|medio|metodo|numero|num|no|nro|id|lista|precio|costo|cantidad|existencias?|stock|modelo|serie|serial|lote|color|talla|pais|departamento|usuario|plan|canal|motivo|origen|destino) /;
+/** The place alone names a column; «Zona Norte» and «Barrio Norte» are in a row. */
+const PLACE_ALONE = /^ (zona|barrio|sector|region|sede|sucursal|vereda|corregimiento|ruta) $/;
+const startsAHeader = (name: string): boolean => has(name, HEADER_START) || has(name, PLACE_ALONE);
+/** «Laura Gómez», «Ana de la Cruz», «LAURA GÓMEZ», «laura gómez»: words written the way a name is. */
+const WRITTEN_LIKE_NAMES = [/^\p{Ll}[\p{Ll}']+(\s+[\p{Ll}']+\.?){1,6}$/u, /^\p{Lu}[\p{Ll}']+(\s+(de|del|la|las|los|y))*(\s+\p{Lu}[\p{Ll}']+\.?){1,5}$/u, /^\p{Lu}{2,}(\s+\p{Lu}[\p{Lu}']*\.?){1,6}$/u];
+function isNameOverNames(name: string, values: readonly string[]): boolean {
+  const written = (like: RegExp, text: string): boolean => like.test(text.normalize('NFC'));
+  // Half of them is enough: «Juan» or «CONSUMIDOR final» come among the others.
+  return values.length > 0 && WRITTEN_LIKE_NAMES.some((like) => written(like, name) && values.filter((value) => written(like, value)).length * 2 >= values.length);
+}
+/** What a row has in its column of kinds: how it was paid, which document it is. */
+const KIND =
+  /^ (efectivo|(de )?contado|(a )?credito|tarjeta( (de )?(credito|debito))?|debito|transferencia( bancaria)?|consignacion|cheque|datafono|nequi|daviplata|pse|factura( de venta)?|recibo( de caja)?|nota (credito|debito)|remision|cotizacion|cuenta de cobro|cc|nit|ce|ti|pasaporte) $/;
+const isKind = (name: string): boolean => has(name, KIND);
+
+/** «C001», «CL-1», «12A»: letters and figures in one short word. */
+const isCode = (text: string): boolean => /^[a-z\d]+([-_./#][a-z\d]+)*$/.test(text) && /[a-z]/.test(text) && /\d/.test(text) && text.replace(/[^a-z]/g, '').length <= 6;
+/**
+ * A code and not the name of a column: its letters come again below with other
+ * figures («C001» over «C002», «Socio 12» over «Socio 13»), or the column has
+ * codes. With nothing below, or zeros in front, only when no word of the row is
+ * a known header: «Q1» may be one.
+ */
+function isCodeOfTheRows(name: string, values: readonly string[], mostKnown: boolean, noneKnown: boolean): boolean {
+  const text = plainText(name).trim();
+  if (!/\d/.test(text)) return false;
+  const below = values.map((value) => plainText(value).trim());
+  const lettersOf = (written: string) => written.replace(/[^a-z]+/g, ' ').trim();
+  const sameLetters = below.some((value) => value !== text && /\d/.test(value) && lettersOf(value) === lettersOf(text));
+  if (!isCode(text)) return sameLetters && !mostKnown;
+  return sameLetters || (!mostKnown && below.some(isCode)) || (noneKnown && (!below.length || /^[a-z]+[-_./#]?0\d+$/.test(text)));
+}
+
+/** Out of a row of data, the words without which nobody would ask for the payroll permission. */
+function onlyWhatIsNeeded(names: readonly string[], needed: string): string[] {
+  const kept = [...names];
+  const drop = (at: number, text: string): boolean => {
+    const before = kept[at];
+    kept[at] = text;
+    if (needsPermission(kept) === needed) return true;
+    kept[at] = before;
+    return false;
+  };
+  names.forEach((name, at) => {
+    if (drop(at, columnAt(name, at))) return;
+    for (const word of name.split(/\s+/)) drop(at, kept[at].split(/\s+/).filter((other) => other !== word).join(' '));
+  });
+  return kept.map(maskArchiveLabel);
+}
+/** The permissions these headers ask for, as one text. */
+const needsPermission = (headers: readonly string[]): string =>
+  importArchivePayrollPermissions([{ target_key: null, deferred_kind: null, unsupported_kind: null, column_map: headers.map((header) => ({ header })) }])
+    .sort()
+    .join();
+const EMAIL_OR_SITE = /[^\s@]@[^\s@]+\.[a-z]{2,}|^(https?:\/\/|www\.)\S/;
+const STREET = '(calle|cll?|carrera|cra|kra|cr|kr|avenida|avda?|av|transversal|transv|tv|diagonal|diag|dg|circular|circunvalar|autopista|manzana|mz|kilometro|km)';
+/** «Calle 10 # 5-20», «Cra 5 No. 12-30», «Av. 3N 25-10»: a street and the number of the door. */
+const ADDRESS = new RegExp(`(^|[^a-z])${STREET}[.\\s]*\\d+\\s*[a-z]{0,4}(\\s+(bis|sur|norte|este|oeste))*[\\s,.]*(#|n[°o]?\\.?|num(ero)?|nro\\.?|-|casa|lote|lt)?[\\s.]*\\d+`);
+/** «(601) 2345678», «+57 (300) 123-4567». */
+const PHONE_WITH_AREA = /^(\+?\d{1,3}\s*)?\(\+?\d{1,4}\)\s*\d[\d\s.-]{4,}\d$/;
+/** «Calle 5»: also what a column of streets could be called. */
+const STREET_ALONE = new RegExp(`^${STREET}[.\\s]*\\d+\\s*[a-z]{0,2}(?![a-z])`);
+/**
+ * What a row has and a column is not called: the number of a voucher, an
+ * amount or a figure, a date, how to reach somebody. «2024-02» and «2024» may
+ * head a column.
+ */
+function valueKind(name: string): 'voucher' | 'contact' | 'street' | 'amount' | 'date' | 'month' | null {
+  const text = plainText(name).trim();
+  if (EMAIL_OR_SITE.test(text) || ADDRESS.test(text) || PHONE_WITH_AREA.test(text)) return 'contact';
+  if (STREET_ALONE.test(text)) return 'street';
+  if (VOUCHER.test(text) || VOUCHER_IN_PARTS.test(text)) return 'voucher';
+  if (/^(19|20)\d{2}(\D?\d{2})?$/.test(text)) return 'month';
+  if (isDateLike(text)) return 'date';
+  return /^[^a-z\d]*\d[\d.,\s'%-]*([^a-z\d]*|cop|usd)$/.test(text) ? 'amount' : null;
 }
 
 /** The dashes, dots and apostrophes a spreadsheet writes by itself, as the keyboard has them. */
@@ -173,6 +305,8 @@ const INSTITUTION = 'empresa|compania|emisor|empleador|sucursal';
 const SOMEBODY_ELSE = new RegExp(` (${INSTITUTION}|${OTHER_PERSON}) `);
 const SELLER = new RegExp(` (${OTHER_PERSON}) `);
 const COMPANY_OF_THE_BOOKS = new RegExp(` (${INSTITUTION.replace('|sucursal', '')}) `);
+/** The branch by its name, not «Responsable sucursal». */
+const BRANCH = /^ ((nombre )?(de )?(la )?)?(sucursal|sede|punto de venta|tienda|almacen) $/;
 /** «Sucursal», «Ciudad cliente», «Tipo de cliente»: where or of what kind, not who. «BOG» in «BOG-1000» says nobody's name. */
 const NOT_WHO = / (sucursal|sede|ciudad|municipio|departamento|pais|zona|barrio|canal|tipo|clase|categoria|segmento|estado) /;
 /** A header that names a person never holds the number of an invoice. */
@@ -201,6 +335,8 @@ const OTHER_DATE = / (vence|vencimiento|vto|due|nacimiento|cumpleanos|ingreso|re
 const TOTAL = / (total|neto|doctotal) /;
 const PART_OF_TOTAL = / (tax|sub|subtotal|iva|impuesto|impuestos|descuento|descuentos|retencion|retenciones|unidades|cantidad|items|costo unitario|dias) /;
 const AMOUNT = / (valor|monto|importe|saldo|precio total|amount) /;
+/** What the index itself takes for a header ({@link maskArchiveColumns}). */
+const HEADER_WORDS = [COMMERCIAL, DATE, TOTAL, AMOUNT, IDENTITY];
 const NOT_AN_AMOUNT = / (unitario|unidad|iva|impuesto|descuento|fecha|minimo|maximo) /;
 
 const VOUCHER_PREFIX = 'fv|fe|fve|fev|fc|fac|fact|factura|nc|nce|ncv|ncvs|nd|nde|ndv|ndvs|rm|rem|oc|op|ov|nv|ped|cot|tk|tq|pos|ds|dse|setp|sett';
@@ -261,25 +397,58 @@ const VOUCHER_WORD =
 /** The other ones, apart from the figures: in «52123456 Ana Pérez», a name. */
 const otherWords = (text: string): number =>
   text.split(/[\s,;:()]+/).filter((word) => /^[a-z]{2,}\.?$/.test(word) && !VOUCHER_WORD.test(word)).length;
-/** Words of a movement, that are nobody's name either. */
-const MOVEMENT_WORD = /^(cuenta|cobro|consignacion|bancari[ao]|asiento|contable|letra|cambio|giro|cheque|pagare|planilla|parcial|web|gastos?|bancarios|seguridad|social|cierre|anual|mensual|apertura|provision|depreciacion|impuestos?|parafiscales|prestaciones|sociales|intereses|comision(es)?|arriendo|causacion|anticipos?|sales|order|invoice|credit|debit|memo|receipt|payment|shop|pagos?|abonos?|cuotas?|cartera|nomina|menor|mayor|inicial|entrada|salida|traslado|ajuste|transferencia|manual|domicilio|mostrador|sede|sucursal|bodega|local)$/;
+/** Words of a movement, that are nobody's name either. «Mesa» is a surname: «Laura Mesa 12». */
+const AROUND_A_NAME = 'pagar|cobrar|cuentas|por|entre|bodegas|maquina|registradora|computador|mercancia|nacional|amortizacion|diferidos|terraza|remesa';
+const MOVEMENT_WORD = new RegExp(`^(cuenta|cobro|consignacion|bancari[ao]|asiento|contable|letra|cambio|giro|cheque|pagare|planilla|parcial|web|gastos?|bancarios|seguridad|social|cierre|anual|mensual|apertura|provision|depreciacion|impuestos?|parafiscales|prestaciones|sociales|intereses|comision(es)?|arriendo|causacion|anticipos?|sales|order|invoice|credit|debit|memo|receipt|payment|shop|pagos?|abonos?|cuotas?|cartera|nomina|menor|mayor|inicial|entrada|salida|traslado|ajuste|transferencia|manual|domicilio|mostrador|sede|sucursal|bodega|local|${AROUND_A_NAME})$`);
+/** The ones that go before a name as much as before a number: with a word nobody knows next to them, it is one («Cuenta por pagar Laura 12»). */
+const MAY_BRING_A_NAME = new RegExp(`(?<![a-z])(${AROUND_A_NAME})(?![a-z])`);
+/** Of two letters, and no name: «Cuenta por pagar al 12». «Li», «Jo» and «Wu» are. */
+const JOINS_WORDS = /^(al|su|un|se|si)$/;
+/** A table of the restaurant, not a surname. */
+const TABLE_OUTSIDE = /^mesa(?= terraza(?![a-z]))/;
 const PREFIX = new RegExp(`^(${VOUCHER_PREFIX})$`);
 /**
  * «FV-120 - Laura Gómez», «Laura-Gómez-12»: two words that are not of a
  * voucher read as a name; also short ones after the number («FV-120-Ana-Ruiz»)
  * or written like a name («Ana.Ruiz.12»), one with an initial («Laura G. 12»)
- * and the one that follows a document («52123456 Ana»). «BOG-MED-100» does not.
+ * the one next to a figure as long as a cédula ({@link mayBeTheirDocument})
+ * and the one next to {@link MAY_BRING_A_NAME}, there also of two letters («Remesa Li 12»).
+ * «BOG-MED-100» does not. `places`: the words of the branch or the company of
+ * the row, nobody's name either («CALI-NORTE-1000»).
  */
-function readsAsAName(number: string): boolean {
-  const text = plainText(number);
-  const strange = (word: string, from: number) => word.length >= from && !VOUCHER_WORD.test(word) && !MOVEMENT_WORD.test(word) && !PREFIX.test(word);
+function readsAsAName(number: string, places: ReadonlySet<string>): boolean {
+  const text = plainText(number).trim().replace(TABLE_OUTSIDE, '');
+  const strange = (word: string, from: number) =>
+    word.length >= from && !VOUCHER_WORD.test(word) && !MOVEMENT_WORD.test(word) && !PREFIX.test(word) && !places.has(word);
   const count = (separator: RegExp, from: number) => text.split(separator).filter((part) => /^[a-z]+\.?$/.test(part) && strange(part.replace('.', ''), from)).length;
   if (count(/[\s,;:()"']+/, 2) > 1 || count(/[^a-z]+/, 4) > 1) return true;
+  const loose = (from: number) => text.split(/[^a-z]+/).filter((word) => strange(word, from));
+  if (MAY_BRING_A_NAME.test(text) && loose(2).some((word) => !JOINS_WORDS.test(word))) return true;
+  const likeAName = new Set((number.normalize('NFC').match(/(?<!\p{L})\p{Lu}\p{Ll}{2,}(?!\p{L})/gu) ?? []).map(plainText));
+  // Of two letters, only by itself: in «FA01-10000234» they are of the prefix.
+  const short = (number.normalize('NFC').match(/(?<![\p{L}\d])\p{L}{2}(?![\p{L}\d])/gu) ?? []).filter((word) => strange(plainText(word), 2) && !JOINS_WORDS.test(plainText(word)));
+  if (figuresOf(text).some((figure) => short.some((word) => mayBeOfAShortName(word, figure)))) return true;
+  if (figuresOf(text).some((figure) => loose(3).some((word) => mayBeTheirDocument(word, figure, likeAName.has(word))))) return true;
   const some = (words: Iterable<string>) => [...words].filter((word) => strange(plainText(word), 3)).length;
   if (some(text.replace(/^\D*\d+/, '').match(/(?<![a-z\d])[a-z]+(?![a-z\d])/g) ?? []) > 1) return true;
   if (some(number.normalize('NFC').match(/(?<!\p{L})\p{Lu}\p{Ll}{2,}(?!\p{L})/gu) ?? []) > 1) return true;
   return some([/(?<![a-z\d])([a-z]{4,}) [a-z]\.(?![a-z])/.exec(text)?.[1], /^\d{7,}\W+([a-z]+)/.exec(text)?.[1]].filter((word): word is string => word !== undefined)) > 0;
 }
+/**
+ * A word next to a figure as long as a cédula: «Laura 521234», «Ana 5212345»,
+ * «ANA-52123456». «PEPA-123456», «CCF-1234567» and «TIQ-0001234» are a prefix
+ * and its consecutive: short, impossible to say or with zeros in front.
+ * `likeAName`: «Ana 521234», which no prefix is written like.
+ */
+function mayBeTheirDocument(word: string, figure: string, likeAName: boolean): boolean {
+  if (!/^\d{6,10}$/.test(figure)) return false;
+  if (figure.length > 7) return true;
+  if (figure.length === 7 && word.length > 3) return true;
+  return !figure.startsWith('0') && (figure.length === 7 ? /[aeiouy]/.test(word) : likeAName || word.length > 4);
+}
+/** «Li 52123456», «JO-5212345», «Li 521234». «AB 52123456» can be said by nobody, and zeros in front are of a consecutive. */
+const mayBeOfAShortName = (word: string, figure: string): boolean =>
+  /[aeiouy]/.test(plainText(word)) && /^[1-9]\d{5,9}$/.test(figure) && (figure.length > 6 || /^\p{Lu}\p{Ll}$/u.test(word));
 /** «SOL-120», «EPM 123456»: one prefix and its number, which a company may take from its own name. */
 const PREFIX_AND_NUMBER = /^[a-z]+[\d\s./#_-]*\d$/;
 /** «Vendedor: Web», «Usuario: admin»: a channel or a job, nobody's name. */
@@ -359,6 +528,9 @@ export class ImportArchiveIndexer {
   /** «Documento» with nobody's name: of an invoice only when its value says so. */
   private readonly ambiguous: number[];
   private readonly party: ImportArchiveParty;
+  /** «Sucursal» and the company of the books: where the document is from. */
+  private readonly places: number[];
+  private readonly branch: number | null;
 
   constructor(
     columns: readonly string[],
@@ -417,6 +589,9 @@ export class ImportArchiveIndexer {
     const who = this.people.filter((at) => !has(headers[at], NOT_WHO) && (ofAPerson(at) || !has(headers[at], COMPANY_OF_THE_BOOKS) || has(headers[at], SELLER)));
     this.sellers = who.filter((at) => has(headers[at], SELLER) && !ofAPerson(at));
     this.named = who.filter((at) => !this.sellers.includes(at));
+    const nobody = (at: number) => !ofAPerson(at) && !has(headers[at], SELLER) && !named.includes(at);
+    this.branch = all.find((at) => nobody(at) && BRANCH.test(words(headers[at]))) ?? null;
+    this.places = all.filter((at) => at === this.branch || (nobody(at) && has(headers[at], COMPANY_OF_THE_BOOKS)));
     const kinds = new Set(headers.map(kindOfPerson).filter((kind) => kind !== null));
     const alone = kinds.size <= 1 && !headers.some((h) => has(h, COMPANY_OF_THE_BOOKS));
     this.documentsOfParty = documents.filter((at) => {
@@ -451,11 +626,17 @@ export class ImportArchiveIndexer {
     };
   }
 
+  /** The words of the branch of the row and of the company that writes it, when it is one: a store may be called like its owner. */
+  private placesOf(cell: (at: number) => string): ReadonlySet<string> {
+    const said = this.places.map(cell).filter((name, i) => isCompany(name) || this.places[i] === this.branch);
+    return new Set(said.flatMap(importNameWords));
+  }
+
   /** Without a figure it is no number, and no name is written in clear in Postgres. */
   private namesSomebody(number: string, cells: readonly string[], party: string | null): boolean {
     const cell = (at: number): string => archiveText(cells[at] ?? '').trim();
     const text = plainText(number);
-    if (!/\d/.test(text) || readsAsAName(number)) return true;
+    if (!/\d/.test(text) || readsAsAName(number, this.placesOf(cell))) return true;
     if (sharesAWord(text, this.sellers.map(cell).filter((seller) => !isCompany(seller)), CHANNEL_WORD)) return true;
     const own = new Set(importNameWords(party ?? ''));
     const partyIsCompany = party !== null && (isCompany(party) || this.documentsOfParty.some((at) => COMPANY_NIT.test(canonicalImportDocument(cell(at)) ?? '')));

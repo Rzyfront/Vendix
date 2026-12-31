@@ -72,7 +72,9 @@ import { InventoryAdjustmentsImportTargetsRegistrar } from './adapters/inventory
 import { ImportCleanupModule } from './cleanup/import-cleanup.module';
 import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
 import { ImportSplitController } from './split/import-split.controller';
+import { ImportPeriodsStage } from './split/import-periods.rules';
 import { ImportSplitStage } from './split/import-split.rules';
+import { ImportYearSplitService } from './runs/import-year-split.service';
 import { ImportSplitService } from './split/import-split.service';
 import { ImportIngestModule } from './ingest/import-ingest.module';
 import { ImportDuplicateFileCheck } from './ingest/duplicate-file.check';
@@ -304,6 +306,8 @@ import { ImportVexEligibility } from './vex/import-vex-eligibility';
     ImportToolsRegistrar,
     ImportSplitService,
     { provide: ImportSplitStage, useExisting: ImportSplitService },
+    ImportYearSplitService,
+    { provide: ImportPeriodsStage, useExisting: ImportYearSplitService },
   ],
   exports: [
     ImportTargetRegistry,

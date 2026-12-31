@@ -861,6 +861,47 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
         expect(seen.reads).toBe(1);
       });
     });
+
+    it('en una tienda de 3.000 productos sin estadísticas, mirar dos no recorre los demás (u6-12)', async () => {
+      await withTwoStores(async (h) => {
+        const ctx = await context(h);
+        const items = [
+          await ctx.item({ entity: 'products', entity_id: await ctx.product(), after_hash: 'x' }),
+          await ctx.item({ entity: 'products', entity_id: await ctx.product(), after_hash: 'x' }),
+        ];
+        const ids = items.map((item) => item.entity_id as number);
+        await h.tx.$executeRaw(Prisma.sql`
+          INSERT INTO products (store_id, name, slug, base_price, updated_at)
+          SELECT ${h.a.store_id}, 'P' || n, ${uid()} || n, 10, now() FROM generate_series(1, 3000) n`);
+        // As in production: autoanalyze never ends with this table, and autovacuum does. It all goes back with the transaction.
+        await h.tx.$executeRaw(Prisma.sql`DELETE FROM pg_statistic WHERE starelid = 'products'::regclass`);
+        await h.tx.$executeRaw(Prisma.sql`
+          UPDATE pg_class SET reltuples = 3000, relpages = pg_relation_size(oid) / 8192, relallvisible = pg_relation_size(oid) / 8192
+          WHERE oid = 'products'::regclass`);
+        const asked: Prisma.Sql[] = [];
+        const tx = new Proxy(h.tx, {
+          get: (target, key) => {
+            const value = Reflect.get(target, key) as unknown;
+            if (typeof value !== 'function') return value;
+            return (...args: unknown[]): unknown => {
+              if (key === '$queryRaw') asked.push(args[0] as Prisma.Sql);
+              return (value as (...a: unknown[]) => unknown).apply(target, args);
+            };
+          },
+        });
+        const probe = new PosteriorActivityProbe(tx, (await ctx.probe()).run, NOW);
+        expect([...(await probe.ownedIds(PRODUCTS, ids))].sort((a, b) => a - b)).toEqual(ids);
+        await probe.createdDependents(items, PRODUCT_DEPENDENTS);
+        expect(asked).toHaveLength(2);
+        const rowsRead = (node: any): number =>
+          (node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0) + (node['Rows Removed by Join Filter'] ?? 0)) * node['Actual Loops'] +
+          (node.Plans ?? []).reduce((sum: number, child: any) => sum + rowsRead(child), 0);
+        for (const sql of asked) {
+          const [row] = await h.tx.$queryRaw<any[]>(Prisma.sql`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`);
+          expect(rowsRead(row['QUERY PLAN'][0].Plan)).toBeLessThan(50);
+        }
+      });
+    });
   });
 
   describe('created (catalog) — dependents', () => {

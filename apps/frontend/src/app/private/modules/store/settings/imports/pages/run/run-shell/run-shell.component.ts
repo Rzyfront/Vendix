@@ -36,6 +36,7 @@ import {
   isForeignImport,
 } from '../../../state/import-run-screen';
 import { NewImportComponent } from '../../new-import/new-import.component';
+import { ImportPeriodsProgressComponent } from '../../new-import/periods-progress.component';
 import { AnalyzeStepComponent } from '../analyze/analyze-step.component';
 import { ApplyStepComponent } from '../apply/apply-step.component';
 import { ReviewStepComponent } from '../review/review-step.component';
@@ -72,6 +73,7 @@ const UPLOAD_SCREEN: ImportScreenInfo = importScreenFor({ status: 'uploaded', ne
     ImportOriginalFileComponent,
     ImportVexBannerComponent,
     ImportVexComponent,
+    ImportPeriodsProgressComponent,
     NewImportComponent,
     AnalyzeStepComponent,
     ReviewStepComponent,
@@ -131,6 +133,8 @@ const UPLOAD_SCREEN: ImportScreenInfo = importScreenFor({ status: 'uploaded', ne
             {{ copy.connectionLost }}
           </app-alert-banner>
         }
+
+        <app-import-periods-progress class="mb-3 empty:hidden" />
 
         @if (closure(); as end) {
           <h1 tabindex="-1" class="sr-only">{{ end.title }}</h1>

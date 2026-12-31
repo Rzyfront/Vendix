@@ -229,10 +229,22 @@ export const IMPORT_SPLIT_MAX_ROWS = IMPORT_SPLIT_MAX_PARTS * IMPORT_MAX_ROWS;
 
 /**
  * D21, §18.2 · Caps of what is only kept to be consulted, apart from the ones
- * of what loads into modules (assumptions, calibrated by u6-12).
+ * of what loads into modules (calibrated by u6-12: MEDICION-CARGA.md).
  */
 export const IMPORT_ARCHIVE_MAX_ROWS = 1_000_000;
+/** A text (CSV): it goes by as it arrives, so its size costs no memory. */
 export const IMPORT_ARCHIVE_MAX_BYTES = 500 * MB;
+/** An Excel is held compressed while it is read by parts. */
+export const IMPORT_ARCHIVE_MAX_WORKBOOK_BYTES = 200 * MB;
+/** XML of an Excel read by parts, and of its shared texts: the only part held whole. */
+export const IMPORT_ARCHIVE_MAX_UNCOMPRESSED_BYTES = 4_096 * MB;
+export const IMPORT_ARCHIVE_MAX_STRINGS_BYTES = 256 * MB;
+
+/**
+ * §18.2 · Imports a file of entries may be shared out in, by year and month
+ * (u6-12). «Dividir en 2» keeps its own cap (`IMPORT_SPLIT_MAX_PARTS`).
+ */
+export const IMPORT_PERIOD_MAX_PARTS = 120;
 
 // ─── D21 · What each delivery switches on (§16.1, §18.4) ────────────────────
 
@@ -268,6 +280,20 @@ export interface ImportEnabledScope {
   /** Text without columns, read by L. */
   free_text: boolean;
   undo: boolean;
+  /**
+   * Files over the reading cap: kept whole to be consulted, or entries shared
+   * out by year and month (§18.2, u6-12). Switched on with O6.
+   *
+   * Not before these are measured in staging, on the machine of production
+   * (`apps/backend/scripts/imports-e2e/b1/MEDICION-CARGA.md`):
+   * - two big files at once, one of them a workbook near its cap: memory of
+   *   the worker, and how long a small import of another store waits;
+   * - a workbook near 200 MB alone: the same two figures;
+   * - a book of 1.000.000 entry lines shared out by periods: memory and time;
+   * - the big cases of `archive/import-archive-large.postgres.spec.ts`, which
+   *   do not run in CI (`IMPORTS_LARGE_MEASURE`, `IMPORTS_LARGE_CASES`).
+   */
+  large_files: boolean;
 }
 
 /**
@@ -285,6 +311,7 @@ export const IMPORT_ENABLED_SCOPE: ImportEnabledScope = {
   classifier: false,
   free_text: false,
   undo: true,
+  large_files: false,
 };
 
 /**

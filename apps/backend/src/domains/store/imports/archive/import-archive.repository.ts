@@ -40,6 +40,7 @@ export interface ArchiveSource {
   sha256: string;
   file_name: string;
   mime: string | null;
+  size_bytes: bigint;
   archive_key: string | null;
   archive_deleted_at: Date | null;
   archive_rows_key: string | null;
@@ -188,6 +189,7 @@ export class ImportArchiveRepository {
         sha256: true,
         file_name: true,
         mime: true,
+        size_bytes: true,
         archive_key: true,
         archive_deleted_at: true,
         archive_rows_key: true,

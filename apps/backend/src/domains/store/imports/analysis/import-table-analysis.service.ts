@@ -8,7 +8,7 @@ import { sourceProfileColumnSemantics } from '../classify/catalog/source-profile
 import type { CascadeTableInput } from '../classify/cascade/cascade.types';
 import { RowsBeyondSample, tableNameOf } from '../classify/cascade/signatures';
 import { ImportSourceProfileRegistry } from '../classify/cascade/source-profiles';
-import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS, IMPORT_SPLIT_MAX_ROWS } from '../contracts/import-decisions';
+import { IMPORT_ARCHIVE_MAX_ROWS, IMPORT_ENABLED_SCOPE, IMPORT_LIMITS, IMPORT_SPLIT_MAX_ROWS } from '../contracts/import-decisions';
 import {
   IMPORT_FREE_TEXT_HEADER,
   ImportExtractError,
@@ -17,11 +17,13 @@ import {
   importSplitAsked,
   type ImportRowLimit,
 } from '../extract/tabular/tabular-limits';
+import { assertWholeRows, type LargeSource } from '../extract/tabular/large-source';
 import { TabularExtractorRegistry } from '../extract/tabular/tabular-extractors';
 import type { TabularChunk, TabularExtractWarning } from '../extract/tabular/tabular-extract.types';
 import type { ImportSourceVerification } from '../extract/tabular/tabular-source-verifier';
 import { sharedBytes } from '../extract/tabular/tabular-worker';
 import type {
+  ImportDateOrder,
   NormalizeDeclaredColumn,
   NormalizedColumn,
   NormalizedRow,
@@ -35,6 +37,7 @@ import {
   TableNormalizer,
   type TableNormalizerSession,
 } from '../normalize/table-normalizer';
+import { periodOrigin } from '../split/import-periods.rules';
 import { toImportRunContext } from '../runs/import-run.view';
 import type { ImportAnalysisStageKey } from '../runs/import-run-state';
 import type { StagingExtractedRow } from '../staging/import-staging-writer.service';
@@ -73,6 +76,27 @@ export interface TabularSource {
   replaces: number[];
   /** Column types its source-system profile declares, by table of the file. */
   semantics: Map<string, Semantics>;
+  /** Read whole, by parts and without the caps of the staging (u6-12). */
+  whole?: LargeSource;
+}
+
+/** A table of a file read whole that some module would load. */
+export interface WholeTable {
+  id: bigint;
+  source: TabularSource;
+  /** Key of the normalizer: with it its rows are found again. */
+  normalized_key: string;
+  locator: string;
+  target_key: string | null;
+  columns: NormalizedColumn[];
+}
+
+export interface WholeReading {
+  problems: SourceProblem[];
+  /** Rows of the files, loaded or not. */
+  rows: number;
+  /** Tables of a module, or that nobody knows what they are; the rest is only kept. */
+  loadable: WholeTable[];
 }
 
 export interface SourceProblem {
@@ -89,6 +113,8 @@ export interface TableAnalysisResult {
   /** More rows than a run reads or loads; no row was written. */
   row_limit?: ImportRowLimit;
 }
+
+type SourceBytes = LargeSource['input'] & { size_bytes: number };
 
 /** What the first reading keeps of a table: its columns and a sample, never the rows. */
 interface TableLayout {
@@ -183,7 +209,7 @@ const HEAD_TEXT_FORMATS: readonly string[] = ['xml', 'text', 'bank'];
  */
 @Injectable()
 export class ImportTableAnalysisService {
-  private readonly extractors = new TabularExtractorRegistry();
+  private readonly extractors: TabularExtractorRegistry;
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -193,7 +219,9 @@ export class ImportTableAnalysisService {
     private readonly staging: ImportStagingWriterPort,
     private readonly cards: ImportDecisionCardsPort,
     private readonly alerts: ImportAnalysisAlertPort,
-  ) {}
+  ) {
+    this.extractors = new TabularExtractorRegistry({ openSource: async (key) => (await this.s3.downloadStream(key)).body });
+  }
 
   async analyze(
     run: StagingRunRecord,
@@ -268,12 +296,76 @@ export class ImportTableAnalysisService {
     return { problems, fits: true };
   }
 
+  /**
+   * Only what a file over the reading cap has (§18.2, u6-12): its tables, with
+   * their columns and the count of their rows, are registered as always, and
+   * not a row goes to the staging. Every sheet and every column, by parts.
+   */
+  async readWhole(
+    run: StagingRunRecord,
+    sources: readonly TabularSource[],
+    stages: AnalysisStages,
+    signal: AbortSignal,
+  ): Promise<WholeReading> {
+    const problems: SourceProblem[] = [];
+    const layouts: TableLayout[] = [];
+    await stages.start('classifying', sources.length);
+    for (const source of sources) {
+      await stages.checkpoint();
+      try {
+        const { tables } = await this.readLayouts(run, source, stages, signal);
+        if (!tables.length) problems.push({ source_id: source.row.id, code: 'file_unreadable', message: EMPTY_FILE_MESSAGE });
+        layouts.push(...tables);
+      } catch (error) {
+        if (!(error instanceof ImportExtractError) || error.reason === 'cancelled') throw error;
+        problems.push({ source_id: source.row.id, code: error.code, message: error.message });
+      }
+      await stages.advance(1);
+    }
+    await stages.checkpoint();
+    const live = layouts.length ? await this.classify(run, layouts, new Map(), await this.pairReplaced(run, sources, layouts)) : [];
+    await stages.done();
+    const rowsOf = (source: TabularSource) => layouts.filter((t) => t.source === source).reduce((sum, t) => sum + t.row_ledger.received, 0);
+    for (const source of sources) {
+      await this.prisma.import_sources.updateMany({ where: { id: source.row.id, run_id: run.id }, data: { row_count_estimate: rowsOf(source) } });
+    }
+    return {
+      problems,
+      rows: sources.reduce((sum, source) => sum + rowsOf(source), 0),
+      loadable: live.map(({ id, source, normalized_key, locator, target_key, columns }) => ({ id, source, normalized_key, locator, target_key, columns })),
+    };
+  }
+
+  /** The rows of `tables` again, as the staging would write them, in the order of the file. */
+  async *wholeRows(
+    run: StagingRunRecord,
+    tables: readonly WholeTable[],
+    signal: AbortSignal,
+  ): AsyncGenerator<{ table: WholeTable; rows: NormalizedRow[] }> {
+    for (const source of new Set(tables.map((t) => t.source))) {
+      const mine = new Map(tables.filter((t) => t.source === source).map((t) => [t.normalized_key, t]));
+      for await (const part of this.normalized(run, source, await this.download(source), signal, true)) {
+        for (const batch of part.batches) {
+          const table = mine.get(batch.table_key);
+          if (table) yield { table, rows: batch.rows };
+        }
+      }
+    }
+  }
+
   // ─── Reading ──────────────────────────────────────────────────────────────
 
-  /** The bytes of a source; those of an xlsx are held once, not here and in its thread. */
-  private async download(source: TabularSource): Promise<Buffer> {
+  /**
+   * What a source is read from. The bytes of an xlsx are held once, not here
+   * and in its thread; a big text goes by as it arrives.
+   */
+  private async download(source: TabularSource): Promise<SourceBytes> {
+    if (source.whole) return { ...source.whole.input, size_bytes: source.whole.size_bytes };
     const buffer = await downloadSource(this.s3, source.row);
-    return source.verification.detected?.sheetFormat === 'xlsx' ? sharedBytes(buffer) : buffer;
+    return {
+      buffer: source.verification.detected?.sheetFormat === 'xlsx' ? sharedBytes(buffer) : buffer,
+      size_bytes: buffer.length,
+    };
   }
 
   private async readLayouts(
@@ -282,13 +374,13 @@ export class ImportTableAnalysisService {
     stages: AnalysisStages,
     signal: AbortSignal,
   ): Promise<{ tables: TableLayout[]; head: string | null }> {
-    const buffer = await this.download(source);
-    let read = await this.collectLayouts(run, source, buffer, stages, signal);
+    const file = await this.download(source);
+    let read = await this.collectLayouts(run, source, file, stages, signal);
     // The declared types of a profile come from the headers of the first
     // chunk; a table that starts later is read once more with its own.
-    if (read.redeclared) read = await this.collectLayouts(run, source, buffer, stages, signal);
-    const head = HEAD_TEXT_FORMATS.includes(source.verification.format ?? '')
-      ? buffer
+    if (read.redeclared) read = await this.collectLayouts(run, source, file, stages, signal);
+    const head = file.buffer && HEAD_TEXT_FORMATS.includes(source.verification.format ?? '')
+      ? file.buffer
           .subarray(0, HEAD_TEXT_CHARS * 4)
           .toString('utf8')
           .slice(0, HEAD_TEXT_CHARS)
@@ -299,7 +391,7 @@ export class ImportTableAnalysisService {
   private async collectLayouts(
     run: StagingRunRecord,
     source: TabularSource,
-    buffer: Buffer,
+    file: SourceBytes,
     stages: AnalysisStages,
     signal: AbortSignal,
   ): Promise<{ tables: TableLayout[]; redeclared: boolean }> {
@@ -307,11 +399,14 @@ export class ImportTableAnalysisService {
     const tables: TableLayout[] = [];
     let redeclared = false;
     const today = await this.todayOf(run);
-    for await (const part of this.normalized(run, source, buffer, signal)) {
+    let counted = 0;
+    for await (const part of this.normalized(run, source, file, signal)) {
       await stages.checkpoint();
+      if (source.whole) assertWholeRows((counted += part.batches.reduce((sum, b) => sum + b.rows.length, 0)), IMPORT_ARCHIVE_MAX_ROWS);
       for (const batch of part.batches) {
         const entry = found.get(batch.table_key) ?? noRows();
         found.set(batch.table_key, entry);
+        if (source.whole && !part.hidden) (entry.dates ??= new DateOrders()).add(batch.columns, batch.rows);
         for (const row of batch.rows) {
           if (!entry.count++) entry.first = row.row_number;
           entry.last = row.row_number;
@@ -345,6 +440,16 @@ export class ImportTableAnalysisService {
           part.native,
         );
         if (this.declare(source, part.raw_key, semantics)) redeclared = true;
+        for (const table of part.tables) {
+          for (const [i, date_order] of found.get(table.table_key)?.dates?.settled() ?? []) {
+            const column = table.columns[i];
+            this.declare(source, part.raw_key, { [column.header_key]: { semantic: 'date', date_order } });
+            // Read the other way round until here: once more from the start.
+            if (date_order !== column.date_order) redeclared = true;
+            const { date_ambiguous: _settled, ...read } = column;
+            table.columns[i] = { ...read, date_order };
+          }
+        }
       }
       const read = part.tables.map((table) => {
         const entry = found.get(table.table_key) ?? noRows();
@@ -394,7 +499,7 @@ export class ImportTableAnalysisService {
   private async *normalized(
     run: StagingRunRecord,
     source: TabularSource,
-    buffer: Buffer,
+    file: SourceBytes,
     signal: AbortSignal,
     skipHidden = false,
   ): AsyncGenerator<NormalizedPart> {
@@ -405,7 +510,7 @@ export class ImportTableAnalysisService {
       file_name: source.row.file_name,
       mime: detected.mime,
       format: detected.format,
-      size_bytes: buffer.length,
+      size_bytes: file.size_bytes,
     };
     const extractor = this.extractors.pick(meta);
     if (!extractor) return;
@@ -421,8 +526,8 @@ export class ImportTableAnalysisService {
     };
     const sessions = new Map<string, { session: TableNormalizerSession; locator: string; native?: number[]; hidden?: true }>();
     for await (const chunk of extractor.extract(
-      { ...meta, buffer },
-      { store_id: run.store_id, run_id: run.id, locale: NORMALIZER_DEFAULT_LOCALE, signal, skipHidden, onWarning, ...(importSplitAsked(run) ? { maxRows: IMPORT_SPLIT_MAX_ROWS } : {}) },
+      { ...meta, ...(file.buffer ? { buffer: file.buffer } : { s3_key: file.s3_key }) },
+      { store_id: run.store_id, run_id: run.id, locale: NORMALIZER_DEFAULT_LOCALE, signal, skipHidden, onWarning, ...(source.whole ? { whole: true } : {}), ...(importSplitAsked(run) ? { maxRows: IMPORT_SPLIT_MAX_ROWS } : {}) },
     )) {
       // Free text inside a Word or a ZIP: only the AI lane reads it.
       if (chunk.headers?.[0] === IMPORT_FREE_TEXT_HEADER) continue;
@@ -538,6 +643,7 @@ export class ImportTableAnalysisService {
     heads: ReadonlyMap<number, string>,
     replaced: ReplacedTables,
   ): Promise<StagedTable[]> {
+    const periods = await this.periodTwins(run, layouts.map((t) => t.source));
     const tables: CascadeTableInput[] = layouts.map((t) => ({
       table_id: refOf(t),
       source_id: t.source.row.id,
@@ -556,7 +662,7 @@ export class ImportTableAnalysisService {
       ...(t.titles ? { titles: t.titles } : {}),
       file_names: fileNamesOf(t.source, t.locator),
       ...(heads.has(t.source.row.id) ? { head_text: heads.get(t.source.row.id) } : {}),
-      ...correctsOf(t, replaced.twins.get(refOf(t))),
+      ...(periods.get(t.source.row.id) ?? correctsOf(t, replaced.twins.get(refOf(t)))),
     }));
     const result = await this.cascade.run({
       run_id: run.id,
@@ -584,6 +690,46 @@ export class ImportTableAnalysisService {
       const target = id === undefined ? undefined : live.get(id.toString());
       return id !== undefined && target !== undefined ? [{ ...layout, id, target_key: target }] : [];
     });
+  }
+
+  /**
+   * A slice of a file shared out by periods is read as the table it comes from
+   * (u6-12); after the first part, as that part was, with what the person
+   * changed there.
+   */
+  private async periodTwins(
+    run: StagingRunRecord,
+    sources: readonly TabularSource[],
+  ): Promise<Map<number, Pick<CascadeTableInput, 'corrects' | 'corrects_period'>>> {
+    const out = new Map<number, Pick<CascadeTableInput, 'corrects' | 'corrects_period'>>();
+    for (const { row } of new Set(sources)) {
+      const origin = periodOrigin(row.origin_ref);
+      if (!origin) continue;
+      const first = origin.run_id === run.id
+        ? null
+        : ((await this.prisma.import_tables.findFirst({
+            where: { run_id: origin.run_id, is_manual: false, source: { is: { origin_ref: row.origin_ref } } },
+            select: { id: true },
+            orderBy: { id: 'asc' },
+          })) as { id: bigint } | null);
+      out.set(row.id, { corrects: first?.id ?? origin.table_id, corrects_period: { run_id: origin.run_id } });
+    }
+    return out;
+  }
+
+  /** «Guardar todo para consulta»: these tables stay in the file, and nothing of them loads (u6-12). */
+  async leaveOut(run: StagingRunRecord, tables: readonly { id: bigint }[]): Promise<void> {
+    for (const { id } of tables) {
+      const table = await this.prisma.import_tables.findFirst({ where: { id, run_id: run.id }, select: { decided_by: true } });
+      await this.prisma.import_tables.updateMany({
+        where: { id, run_id: run.id },
+        data: {
+          status: 'skipped',
+          decided_by: { ...((table?.decided_by ?? {}) as object), target: { key: null, decided_by: 'user', kept_whole: true } } as Prisma.InputJsonValue,
+        },
+      });
+      await this.cards.obsoleteTable(run.id, id);
+    }
   }
 
   /** Today in the store: a booking for today is not over. */
@@ -695,8 +841,8 @@ export class ImportTableAnalysisService {
       entry.before = 0;
       entry.buffer = [];
     };
-    const buffer = await this.download(source);
-    for await (const part of this.normalized(run, source, buffer, signal, true)) {
+    const file = await this.download(source);
+    for await (const part of this.normalized(run, source, file, signal, true)) {
       for (const batch of part.batches) {
         const entry = open.get(batch.table_key);
         if (!entry) continue;
@@ -814,6 +960,37 @@ interface FoundRows {
   seen: Set<number>;
   /** The rows that are not in the sample. */
   beyond?: RowsBeyondSample;
+  /** Only of a file read whole. */
+  dates?: DateOrders;
+}
+
+const DAY_AND_MONTH = /^\s*(\d{1,2})[/.-](\d{1,2})[/.-]\d{2,4}\b/;
+
+/**
+ * Whether the day or the month goes first in the date columns whose first rows
+ * did not say (u6-12). A book in order may bring thousands of lines before its
+ * first 13th; read whole, there is nobody to ask while the rest says it.
+ */
+class DateOrders {
+  private readonly said = new Map<number, Set<ImportDateOrder>>();
+
+  add(columns: readonly NormalizedColumn[], rows: readonly NormalizedRow[]): void {
+    for (const { index, date_ambiguous } of columns) {
+      if (!date_ambiguous) continue;
+      const said = this.said.get(index) ?? new Set();
+      this.said.set(index, said);
+      for (const row of rows) {
+        const [, a, b] = DAY_AND_MONTH.exec(row.cells[index]?.raw ?? '') ?? [];
+        if (Number(a) > 12 && Number(b) <= 12) said.add('dmy');
+        else if (Number(b) > 12 && Number(a) <= 12) said.add('mdy');
+      }
+    }
+  }
+
+  /** The columns whose dates all say the same; with both, it stays unknown. */
+  settled(): [number, ImportDateOrder][] {
+    return [...this.said].flatMap(([index, said]) => (said.size === 1 ? [[index, [...said][0]] as [number, ImportDateOrder]] : []));
+  }
 }
 
 const noRows = (): FoundRows => ({ count: 0, first: 0, last: 0, sample: [], seen: new Set() });
