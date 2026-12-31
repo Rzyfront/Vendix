@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   DestroyRef,
+  Injector,
   computed,
   effect,
   inject,
@@ -51,6 +52,8 @@ import {
 } from '../../../../../ecommerce/services/geocoding.service';
 
 import { PosPaymentService } from '../../../services/pos-payment.service';
+import { SaleTicketAutoPrintService } from '../../../services/sale-ticket-auto-print.service';
+import { finishInBackground } from '../../../../../../../core/utils/finish-in-background.util';
 import { PosShippingService, type AddressScope } from '../../../services/pos-shipping.service';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import {
@@ -413,6 +416,7 @@ export class PosShippingStepComponent {
 
   private readonly router = inject(Router);
   private readonly paymentService = inject(PosPaymentService);
+  private readonly injector = inject(Injector);
   private readonly shippingService = inject(PosShippingService);
   private readonly customersService = inject(CustomersService);
   private readonly toastService = inject(ToastService);
@@ -2403,7 +2407,8 @@ export class PosShippingStepComponent {
     addressId: number | null,
     creditConfig?: ShippingCreditConfig,
   ): void {
-    this.paymentService
+    const savedOrderId = this.editingOrderId() ?? this.cartState()!.linkedOrderId;
+    const sale$ = this.paymentService
       .processShippingSale(
         this.cartState()!,
         {
@@ -2422,7 +2427,19 @@ export class PosShippingStepComponent {
         'current_user',
         creditConfig,
         this.editingOrderId(),
-      )
+      );
+    // Una orden guardada queda cobrada aunque se salga antes de la respuesta.
+    const charge$ = savedOrderId == null
+      ? sale$
+      : sale$.pipe(
+          tap((response) => {
+            if (!this.destroyRef.destroyed || !response.success) return;
+            // Nadie abre la confirmación, que es la que imprime: el ticket sale desde aquí.
+            void this.injector.get(SaleTicketAutoPrintService).afterCharge(savedOrderId);
+          }),
+          finishInBackground(),
+        );
+    charge$
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => {

@@ -1,7 +1,7 @@
 import { HttpClient } from '@angular/common/http';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { RegisterPrepayDialogComponent } from './register-prepay-dialog.component';
 import { ReservationsService } from '../../../services/reservations.service';
 import { SaleTicketAutoPrintService } from '../../../../pos/services/sale-ticket-auto-print.service';
@@ -100,22 +100,44 @@ describe('RegisterPrepayDialogComponent — rango del anticipo (QUI-1166)', () =
 });
 
 describe('ReservationsService — ticket al registrar el pago de una reserva', () => {
-  it('«Registrar pago» pide el ticket de la orden de la reserva; el anticipo no', () => {
-    const ticket = jasmine.createSpy('afterCharge');
+  const setup = (posted: object, booking$ = of({ data: { id: 77, order_id: 88 } })) => {
+    const ticket = jasmine.createSpyObj('ticket', { afterCharge: Promise.resolve(), offer: undefined });
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
         {
           provide: HttpClient,
-          useValue: { get: () => of({ data: { id: 77, order_id: 88 } }), post: () => of({ data: {} }) },
+          useValue: { get: () => booking$, post: () => of({ data: posted }) },
         },
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: ticket } },
+        { provide: SaleTicketAutoPrintService, useValue: ticket },
       ],
     });
-    const service = TestBed.inject(ReservationsService);
+    return { service: TestBed.inject(ReservationsService), ticket };
+  };
+  const pay = { store_payment_method_id: 4 } as never;
+  const settle = () => new Promise((resolve) => setTimeout(resolve));
+
+  it('«Registrar pago» pide el ticket de la orden cobrada; el anticipo no', () => {
+    const { service, ticket } = setup({ order_id: 88 }, throwError(() => new Error('no se relee')));
     service.registerBookingDeposit(77, {} as never).subscribe();
-    expect(ticket).not.toHaveBeenCalled();
-    service.registerPrepayPayment(77, { store_payment_method_id: 4 } as never).subscribe();
-    expect(ticket).toHaveBeenCalledOnceWith(88);
+    expect(ticket.afterCharge).not.toHaveBeenCalled();
+    service.registerPrepayPayment(77, pay).subscribe();
+    expect(ticket.afterCharge).toHaveBeenCalledOnceWith(88);
+  });
+
+  it('un cobro repetido responde sin la orden: se relee la reserva', async () => {
+    const { service, ticket } = setup({});
+    service.registerPrepayPayment(77, pay).subscribe();
+    await settle();
+    expect(ticket.afterCharge).toHaveBeenCalledOnceWith(88);
+    expect(ticket.offer).not.toHaveBeenCalled();
+  });
+
+  it('si tampoco se puede releer la reserva, avisa con opción de reimprimir', async () => {
+    const { service, ticket } = setup({}, throwError(() => new Error('sin red')));
+    service.registerPrepayPayment(77, pay).subscribe();
+    await settle();
+    expect(ticket.afterCharge).not.toHaveBeenCalled();
+    expect(ticket.offer).toHaveBeenCalledTimes(1);
   });
 });

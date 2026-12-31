@@ -1,6 +1,6 @@
 import { Injectable, Injector, effect, inject, signal } from '@angular/core';
 import { HttpClient, HttpParams, HttpResponse } from '@angular/common/http';
-import { Observable, map, tap, catchError, of } from 'rxjs';
+import { Observable, firstValueFrom, map, tap, catchError, of } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import { finishInBackground } from '../../../../../core/utils/finish-in-background.util';
 import {
@@ -345,17 +345,19 @@ export class ReservationsService {
       .post<any>(`${this.apiUrl}/${id}/prepay-payment`, body)
       .pipe(
         map((response) => response.data || response),
-        tap(() => this.printPrepaidOrderTicket(id)),
+        tap((result) => this.printPrepaidOrderTicket(id, result?.order_id)),
         finishInBackground(),
       );
   }
 
-  /** El cobro responde sin la orden (puede haberla creado él): se relee la reserva. */
-  private printPrepaidOrderTicket(bookingId: number): void {
-    this.getReservation(bookingId).subscribe({
-      next: (booking) => void this.injector.get(SaleTicketAutoPrintService).afterCharge(booking.order_id),
-      error: (error: unknown) => console.warn('[Ticket al cobrar] No se pudo leer la reserva:', error),
-    });
+  /** Un cobro repetido responde sin la orden: se relee la reserva y, si falla, se avisa. */
+  private printPrepaidOrderTicket(bookingId: number, orderId?: number): void {
+    const ticket = this.injector.get(SaleTicketAutoPrintService);
+    if (orderId) return void ticket.afterCharge(orderId);
+    const reread = async () => ticket.afterCharge((await firstValueFrom(this.getReservation(bookingId))).order_id);
+    reread().catch(() =>
+      ticket.offer('Ticket de venta', 'El cobro quedó registrado, pero el ticket no se imprimió.', reread),
+    );
   }
 
   /** QUI-1166 «Registrar anticipo»: the consumable deposit ($0 rental) received in person; answers the `deposit` block. */
