@@ -160,78 +160,20 @@ describe('CartBarComponent', () => {
     expect(text(fixture.nativeElement.querySelector('.cart-bar__cta'))).toContain('Iniciar sesión');
   });
 
-  it('«Pedir» emite checkout y WhatsApp solo aparece si la tienda lo usa', async () => {
-    const fixture = await render({ cart: cart([item()]), whatsappEnabled: true });
+  it('«Pedir» emite checkout y no hay otro camino: ni la barra ni el detalle ofrecen WhatsApp', async () => {
+    const fixture = await render({ cart: cart([item()]) });
     const emitted: string[] = [];
     fixture.componentInstance.checkout.subscribe(() => emitted.push('checkout'));
     (fixture.nativeElement.querySelector('.cart-bar__cta') as HTMLButtonElement).click();
     expect(emitted).toEqual(['checkout']);
     fixture.componentInstance.openDetail();
     await fixture.whenStable();
-    expect(text(fixture.nativeElement)).toContain('Finalizar por WhatsApp');
-  });
-
-  it('con WhatsApp activo el botón está en la barra plegada, sin abrir el detalle', async () => {
-    const fixture = await render({ cart: cart([item()]), whatsappEnabled: true });
-    const emitted: string[] = [];
-    fixture.componentInstance.whatsapp.subscribe(() => emitted.push('whatsapp'));
-    fixture.componentInstance.checkout.subscribe(() => emitted.push('checkout'));
-    const wa = fixture.nativeElement.querySelector(
-      '.cart-bar [data-testid="cart-bar-whatsapp"]',
-    ) as HTMLButtonElement | null;
-    expect(wa).not.toBeNull();
-    expect(wa!.getAttribute('aria-label')).toBe('Finalizar por WhatsApp');
-    expect(fixture.nativeElement.querySelector('.cart-bar__cta')).not.toBeNull();
-    wa!.click();
-    expect(emitted).toEqual(['whatsapp']);
-    expect(fixture.componentInstance.detailOpen()).toBeFalse();
-  });
-
-  it('los botones de WhatsApp (barra y detalle) muestran el logo de marca', async () => {
-    const fixture = await render({ cart: cart([item()]), whatsappEnabled: true });
-    fixture.componentInstance.openDetail();
-    await fixture.whenStable();
-    const el = fixture.nativeElement as HTMLElement;
-    const buttons = [
-      el.querySelector('[data-testid="cart-bar-whatsapp"]'),
-      el.querySelector('[data-testid="cart-bar-sheet-whatsapp"]'),
-    ];
-    for (const button of buttons) {
-      expect(button).not.toBeNull();
-      const logo = button!.querySelector('app-whatsapp-logo svg');
-      expect(logo).not.toBeNull();
-      expect(logo!.getAttribute('aria-hidden')).toBe('true');
-      expect(button!.querySelector('svg.lucide')).toBeNull();
-    }
-    expect(buttons[0]!.getAttribute('aria-label')).toBe('Finalizar por WhatsApp');
-  });
-
-  it('r4 n1: con un pedido por WhatsApp en curso el botón de la barra se ve cargando y no emite otro', async () => {
-    const fixture = await render({ cart: cart([item()]), whatsappEnabled: true, whatsappBusy: true });
-    const emitted: string[] = [];
-    fixture.componentInstance.whatsapp.subscribe(() => emitted.push('whatsapp'));
-    const button = fixture.nativeElement.querySelector(
-      '[data-testid="cart-bar-whatsapp"]',
-    ) as HTMLButtonElement;
-
-    expect(button.disabled).toBeTrue();
-    expect(button.getAttribute('aria-busy')).toBe('true');
-    expect(button.querySelector('.wa-bar-button__spinner')).not.toBeNull();
-    button.click();
-    expect(emitted).toEqual([]);
-  });
-
-  it('sin WhatsApp activo no hay botón de WhatsApp ni en la barra ni en el detalle', async () => {
-    const fixture = await render({ cart: cart([item()]), whatsappEnabled: false });
-    expect(fixture.nativeElement.querySelector('[data-testid="cart-bar-whatsapp"]')).toBeNull();
-    fixture.componentInstance.openDetail();
-    await fixture.whenStable();
     expect(text(fixture.nativeElement)).not.toContain('WhatsApp');
   });
 
-  // Corrección 1 PR #2009: en 360-390 px, «Iniciar sesión» + WhatsApp cortaba el
+  // Corrección 1 PR #2009: en 360-390 px, «Iniciar sesión» cortaba el
   // total. Bajo 480 px el botón dice «Entrar» y el total se lee completo.
-  describe('celular angosto con registro obligatorio y WhatsApp', () => {
+  describe('celular angosto con registro obligatorio', () => {
     const frame = window.frameElement as HTMLElement | null;
     const frameWidth = frame?.style.width ?? '';
     afterEach(() => {
@@ -242,7 +184,6 @@ describe('CartBarComponent', () => {
       const fixture = await render({
         cart: cart([item()]),
         requiresRegistration: true,
-        whatsappEnabled: true,
       });
       const cta = fixture.nativeElement.querySelector('.cart-bar__cta') as HTMLElement;
       expect(text(cta.querySelector('.cart-bar__cta-short'))).toContain('Entrar');
@@ -251,7 +192,7 @@ describe('CartBarComponent', () => {
     });
 
     it('con sesión o sin registro obligatorio no hay rótulo corto («Pedir»)', async () => {
-      const fixture = await render({ cart: cart([item()]), whatsappEnabled: true });
+      const fixture = await render({ cart: cart([item()]) });
       const cta = fixture.nativeElement.querySelector('.cart-bar__cta') as HTMLElement;
       expect(cta.querySelector('.cart-bar__cta-short')).toBeNull();
       expect(cta.getAttribute('aria-label')).toBeNull();
@@ -274,7 +215,6 @@ describe('CartBarComponent', () => {
           const fixture = await render({
             cart: cart([big]),
             requiresRegistration,
-            whatsappEnabled: true,
           });
           await new Promise<void>((r) => requestAnimationFrame(() => r()));
           const el = fixture.nativeElement as HTMLElement;
@@ -282,7 +222,6 @@ describe('CartBarComponent', () => {
           const cta = el.querySelector('.cart-bar__cta') as HTMLElement;
           const bar = el.querySelector('.cart-bar') as HTMLElement;
           expect(window.innerWidth).toBe(width);
-          expect(el.querySelector('[data-testid="cart-bar-whatsapp"]')).not.toBeNull();
           expect(text(cta)).toContain(mode);
           expect(total.scrollWidth).toBeLessThanOrEqual(total.clientWidth);
           expect(cta.scrollWidth).toBeLessThanOrEqual(cta.clientWidth);

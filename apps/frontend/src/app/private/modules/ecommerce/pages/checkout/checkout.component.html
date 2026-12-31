@@ -1,4 +1,4 @@
-<div class="checkout-page">
+<div class="checkout-page" appKeyboardDismiss (fieldDone)="settleOnNext()">
   <!-- Header con relleno verde según el progreso del checkout -->
   <div
     class="checkout-header"
@@ -111,7 +111,7 @@
              Primero el modo (domicilio/recoger según lo que la tienda
              expone); la dirección solo se pide para domicilio (C.2). -->
         @if (step() === 1 && !cartHasOnlyServices) {
-          <div class="checkout-section">
+          <div class="checkout-section" data-step-section tabindex="-1" role="group" aria-label="Entrega">
             @if (
               selected_delivery() !== null &&
               !loading_delivery_options() &&
@@ -187,7 +187,7 @@
                 </p>
               </div>
             } @else if (selected_delivery() === null || deliveryPickerOpen()) {
-              <div class="delivery-cards">
+              <div class="delivery-cards" role="radiogroup" aria-label="¿Cómo quieres recibirlo?">
                 @if (offersHomeDelivery()) {
                   <div
                     class="payment-card"
@@ -221,10 +221,10 @@
                   <div
                     class="payment-card"
                     [class.selected]="selected_delivery() === 'pickup'"
-                    (click)="selectDelivery('pickup')"
-                    (keydown.enter)="selectDelivery('pickup')"
+                    (click)="choosePickup()"
+                    (keydown.enter)="choosePickup()"
                     (keydown.space)="
-                      $event.preventDefault(); selectDelivery('pickup')
+                      $event.preventDefault(); choosePickup()
                     "
                     tabindex="0"
                     role="radio"
@@ -580,6 +580,16 @@
                     La tienda todavía no despacha a la ciudad que elegiste.
                     Prueba con otra dirección o elige "Recoger en tienda".
                   </p>
+                  @if (canUseWhatsappFallback()) {
+                    <app-button
+                      variant="outline"
+                      size="sm"
+                      data-testid="checkout-coverage-fallback"
+                      (clicked)="offerCoverageFallback()"
+                    >
+                      Pedir y acordar el envío con la tienda
+                    </app-button>
+                  }
                 </div>
               </div>
             }
@@ -653,7 +663,7 @@
 
         <!-- Booking Step: shown only when cart has bookable services -->
         @if (bookingStep !== null && step() === bookingStep) {
-          <div class="checkout-section">
+          <div class="checkout-section" data-step-section tabindex="-1" role="group" aria-label="Reserva">
             <h2 data-guide="booking">Reserva de Horario</h2>
 
             <!-- Inline address picker — replica el step "Dirección" del
@@ -968,7 +978,7 @@
 
         <!-- Payment Step -->
         @if (step() === paymentStep) {
-          <div class="checkout-section">
+          <div class="checkout-section" data-step-section tabindex="-1" role="group" aria-label="Pago">
             <!-- Pedido programado: no se pinta si la tienda no lo usa -->
             @if (!cartHasOnlyServices) {
               <app-fulfillment-slot-picker
@@ -1025,21 +1035,18 @@
               @if (
                 selected_delivery() === 'home' && shippableOptions().length > 1
               ) {
-                <h2 class="delivery-subhead" data-guide="shipping">Elige el envío</h2>
-                <div class="payment-list">
+                <h2 class="delivery-subhead" id="checkout-shipping-title">Elige el envío</h2>
+                <div class="payment-list" data-guide="shipping" role="radiogroup" aria-labelledby="checkout-shipping-title">
                   @for (option of shippableOptions(); track option.id) {
                     <div
                       class="payment-card"
                       [class.selected]="
                         selected_shipping_option_id === option.id
                       "
-                      (click)="selectShippingMethod(option, option.cost)"
-                      (keydown.enter)="
-                        selectShippingMethod(option, option.cost)
-                      "
+                      (click)="chooseShipping(option)"
+                      (keydown.enter)="chooseShipping(option)"
                       (keydown.space)="
-                        $event.preventDefault();
-                        selectShippingMethod(option, option.cost)
+                        $event.preventDefault(); chooseShipping(option)
                       "
                       tabindex="0"
                       role="radio"
@@ -1133,36 +1140,28 @@
               }
             }
 
-            <h2 data-guide="payment">Método de Pago</h2>
+            <h2 id="checkout-payment-title">Método de Pago</h2>
 
-            <!-- Canal WhatsApp: Wompi no confirma por WhatsApp (aviso fijo). -->
-            @if (wompiBlockedByWhatsapp()) {
-              <p
-                class="payment-wa-notice"
-                role="note"
-                data-testid="checkout-wompi-wa-notice"
-              >
-                <app-whatsapp-logo [size]="16" />
-                <span>{{ wompiWhatsappNotice }}</span>
-              </p>
-            } @else if (wompiOnlyInWhatsapp()) {
-              <p
-                class="payment-wa-notice"
-                role="note"
-                data-testid="checkout-wompi-only-wa-notice"
-              >
-                <span>{{ wompiOnlyWhatsappNotice }}</span>
+            @if (!loading_payment_methods && payment_methods().length === 0) {
+              <p class="shipping-coverage-empty" role="status" data-testid="checkout-no-payment-methods">
+                La tienda no tiene formas de pago disponibles para esta entrega.
+                Comunícate con la tienda para completar tu pedido.
               </p>
             }
 
-            <div class="payment-list">
+            <div class="payment-list" data-guide="payment" role="radiogroup" aria-labelledby="checkout-payment-title">
               @for (method of payment_methods(); track method.id) {
                 <div
                   class="payment-card"
                   [class.selected]="selected_payment_method_id() === method.id"
                   [class.payment-card--disabled]="isPaymentMethodDisabled(method)"
                   [attr.aria-disabled]="isPaymentMethodDisabled(method) || null"
-                  (click)="selectPaymentMethod(method.id)"
+                  (click)="choosePaymentMethod(method.id)"
+                  (keydown.enter)="onPaymentCardKey($event, method.id)"
+                  (keydown.space)="onPaymentCardKey($event, method.id)"
+                  tabindex="0"
+                  role="radio"
+                  [attr.aria-checked]="selected_payment_method_id() === method.id"
                 >
                   <div class="payment-radio">
                     <span
@@ -1255,10 +1254,26 @@
 
         <!-- Confirm Step -->
         @if (step() === confirmStep) {
-          <div class="checkout-section">
+          <div class="checkout-section" data-step-section tabindex="-1" role="group" aria-label="Confirmar">
             <h2>{{ cartHasOnlyServices && cartHasBookableServices ? 'Confirmar Reserva' : 'Confirmar Pedido' }}</h2>
 
             <div class="confirm-details">
+              <!-- QUI-1543: en celular el resumen lateral queda al final de la
+                   página; productos y total se revisan aquí mismo. -->
+              @if (cart()) {
+                <div class="confirm-block confirm-block--order" data-testid="confirm-order">
+                  <h3>Tu pedido</h3>
+                  @for (line of summary_lines(); track line.key) {
+                    <app-order-line-item [item]="line.view" mode="readonly" [compact]="true" />
+                  }
+                  <ng-container [ngTemplateOutlet]="summaryRowsTpl" />
+                  <ng-container
+                    [ngTemplateOutlet]="summaryTotalTpl"
+                    [ngTemplateOutletContext]="{ scope: 'confirm' }"
+                  />
+                </div>
+              }
+
               @if (!cartHasOnlyServices) {
                 <div class="confirm-block">
                   @if (selected_delivery() === 'pickup') {
@@ -1372,7 +1387,7 @@
         }
 
         @if (error_message()) {
-          <div class="error-message">
+          <div class="error-message" role="alert">
             <i class="pi pi-exclamation-circle"></i>
             {{ error_message() }}
           </div>
@@ -1547,40 +1562,17 @@
               "
             >
               @if (!is_submitting() && !wompiWidgetLoading()) {
-                @if (primaryAction().whatsappLogo) {
-                  <app-whatsapp-logo slot="icon" [size]="16" />
-                } @else {
-                  <app-icon
-                    slot="icon"
-                    [name]="primaryAction().icon"
-                    [size]="16"
-                  ></app-icon>
-                }
+                <app-icon
+                  slot="icon"
+                  [name]="primaryAction().icon"
+                  [size]="16"
+                ></app-icon>
               }
               {{ primaryAction().label }}
             </app-button>
           }
           </div>
 
-          <!-- «Continuar por WhatsApp»: mismo flujo que entrar con
-               ?channel=whatsapp, conservando lo ya llenado. -->
-          @if (canSwitchToWhatsapp()) {
-            <div class="checkout-actions__whatsapp">
-              <app-button
-                variant="success"
-                size="lg"
-                [fullWidth]="true"
-                data-testid="checkout-whatsapp"
-                customClasses="!bg-[var(--wa-green)] hover:!bg-[var(--wa-green-hover)] !border-[var(--wa-green)] !text-white"
-                [disabled]="primaryAction().loading || is_submitting()"
-                [loading]="whatsappSubmitting()"
-                (clicked)="continueViaWhatsapp()"
-              >
-                <app-whatsapp-logo slot="icon" [size]="18" />
-                Continuar por WhatsApp
-              </app-button>
-            </div>
-          }
         </div>
       </div>
     </div>
@@ -1668,7 +1660,6 @@
       [ctaLabel]="primaryAction().label"
       [ctaShortLabel]="primaryAction().shortLabel"
       [ctaIcon]="primaryAction().icon"
-      [ctaWhatsappLogo]="primaryAction().whatsappLogo"
       [ctaLoading]="primaryAction().loading"
       [ctaDisabled]="primaryAction().disabled"
       [backLabel]="step() > 1 ? 'Anterior' : 'Volver al carrito'"
@@ -1689,16 +1680,6 @@
           <app-icon name="alert-circle" [size]="13"></app-icon>
           {{ blockReason }}
         </p>
-      }
-      @if (canSwitchToWhatsapp()) {
-        <app-whatsapp-bar-button
-          barAction
-          label="Continuar por WhatsApp"
-          testId="checkout-bar-whatsapp"
-          [disabled]="primaryAction().loading || is_submitting()"
-          [loading]="whatsappSubmitting()"
-          (pressed)="continueViaWhatsapp()"
-        />
       }
     </app-store-bottom-bar>
 
@@ -1782,6 +1763,7 @@
 
   <app-whatsapp-fallback-modal
     [(isOpen)]="show_whatsapp_fallback_modal"
+    [reason]="whatsapp_fallback_reason()"
     [loading]="whatsapp_fallback_submitting()"
     (confirm)="onWhatsappFallbackConfirm()"
     (decline)="onWhatsappFallbackDecline()"

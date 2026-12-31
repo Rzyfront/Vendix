@@ -8,15 +8,12 @@ import {
   signal,
 } from '@angular/core';
 
-import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { CartPromotionsComponent } from '../cart-promotions/cart-promotions.component';
 import {
   OrderLineItemComponent,
   cartItemToLineView,
 } from '../order-line-item/order-line-item.component';
 import { StoreBottomBarComponent } from '../store-bottom-bar/store-bottom-bar.component';
-import { WhatsappBarButtonComponent } from '../whatsapp-bar-button/whatsapp-bar-button.component';
-import { WhatsappLogoComponent } from '../whatsapp-logo/whatsapp-logo.component';
 import { CurrencyPipe } from '../../../../../shared/pipes/currency';
 import { Cart, CartItem } from '../../services/cart.service';
 import { CartLineEditService } from '../../services/cart-line-edit.service';
@@ -45,12 +42,9 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
   selector: 'app-cart-bar',
   standalone: true,
   imports: [
-    ButtonComponent,
     CartPromotionsComponent,
     OrderLineItemComponent,
     StoreBottomBarComponent,
-    WhatsappBarButtonComponent,
-    WhatsappLogoComponent,
     CurrencyPipe,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -65,22 +59,8 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
       [(detailOpen)]="detailOpen"
       [linesTemplate]="linesTpl"
       [breakdownTemplate]="breakdownTpl"
-      [footerTemplate]="footerTpl"
       (cta)="onCheckout()"
-    >
-      <!-- Visible sin abrir el detalle: «Finalizar por WhatsApp» junto a
-           «Pedir» (como el pie fijo del carrito antes de la barra única). -->
-      @if (whatsappEnabled()) {
-        <app-whatsapp-bar-button
-          barAction
-          label="Finalizar por WhatsApp"
-          testId="cart-bar-whatsapp"
-          [disabled]="itemCount() === 0"
-          [loading]="whatsappBusy()"
-          (pressed)="onWhatsapp()"
-        />
-      }
-    </app-store-bottom-bar>
+    />
 
     <ng-template #linesTpl>
       @for (line of lines(); track line.key) {
@@ -123,31 +103,11 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
         <span class="sheet-total-value">{{ total() | currency }}</span>
       </div>
     </ng-template>
-
-    <ng-template #footerTpl>
-      @if (whatsappEnabled()) {
-        <app-button
-          variant="success"
-          [fullWidth]="true"
-          [disabled]="itemCount() === 0 || whatsappBusy()"
-          [loading]="whatsappBusy()"
-          data-testid="cart-bar-sheet-whatsapp"
-          customClasses="!bg-[var(--wa-green)] hover:!bg-[var(--wa-green-hover)] !border-[var(--wa-green)] !text-white"
-          (clicked)="closeDetail(); onWhatsapp()"
-        >
-          <app-whatsapp-logo slot="icon" [size]="18" />
-          Finalizar por WhatsApp
-        </app-button>
-      }
-    </ng-template>
   `,
   styles: [
     `
-      /* Verde de marca de WhatsApp (tercero, no es token del tema). */
       :host {
         display: block;
-        --wa-green: #25d366;
-        --wa-green-hover: #1da851;
       }
 
       .sheet-row {
@@ -203,10 +163,6 @@ export class CartBarComponent {
   readonly isAuthenticated = input<boolean>(false);
   /** La tienda exige registro para comprar (junto con `!isAuthenticated`). */
   readonly requiresRegistration = input<boolean>(false);
-  /** La tienda permite terminar el pedido por WhatsApp. */
-  readonly whatsappEnabled = input<boolean>(false);
-  /** Pedido por WhatsApp en curso: carga visible y sin repetir (r4 n1). */
-  readonly whatsappBusy = input<boolean>(false);
   /** Ajuste `ecommerce.checkout.show_tax_breakdown` (oculto por defecto). */
   readonly showTaxes = input<boolean>(false);
   /** Tope por producto de la tienda (`null` = sin tope). */
@@ -216,8 +172,6 @@ export class CartBarComponent {
 
   /** Botón principal («Pedir»). */
   readonly checkout = output<void>();
-  /** Botón «Finalizar por WhatsApp» (barra y cajón). */
-  readonly whatsapp = output<void>();
 
   readonly detailOpen = signal(false);
   /** Línea con una edición en curso (por `line_key`). */
@@ -238,8 +192,7 @@ export class CartBarComponent {
 
   /**
    * Bajo 480 px «Iniciar sesión» pasa a «Entrar» (`aria-label` conserva el
-   * rótulo completo): con el botón de WhatsApp al lado, el total no se corta
-   * en celulares de 360-390 px.
+   * rótulo completo): el total no se corta en celulares de 360-390 px.
    */
   readonly ctaShortLabel = computed<string | null>(() =>
     this.needsLogin() ? 'Entrar' : null,
@@ -264,10 +217,6 @@ export class CartBarComponent {
 
   onCheckout(): void {
     this.checkout.emit();
-  }
-
-  onWhatsapp(): void {
-    this.whatsapp.emit();
   }
 
   /** Misma regla que la página del carrito (`CartLineEditService`). */

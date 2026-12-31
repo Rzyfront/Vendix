@@ -23,9 +23,9 @@
           />
         </svg>
       </div>
-      <h3 id="whatsapp-fallback-title" class="wa-hero-title">¡Ups! No logramos ubicarte 📍</h3>
+      <h3 id="whatsapp-fallback-title" class="wa-hero-title">{{ reason() === 'coverage' ? 'Acuerda el envío con la tienda' : '¡Ups! No logramos ubicarte 📍' }}</h3>
       <p class="wa-hero-subtitle">
-        Como queremos que tu pedido llegue pronto, lo enviaremos a nuestro chat de WhatsApp y allí coordinamos el envío contigo.
+        Registramos tu pedido ahora y, al terminar, pasas al WhatsApp de la tienda para acordar el envío y el pago.
       </p>
     </div>
   </div>
@@ -40,7 +40,7 @@
       (clicked)="onConfirm()"
     >
       <app-icon slot="icon" name="send" [size]="16" />
-      Enviar mi pedido por WhatsApp
+      Hacer mi pedido
     </app-button>
     <app-button
       variant="ghost"
@@ -50,7 +50,7 @@
       (clicked)="onDecline()"
     >
       <app-icon slot="icon" name="map-pin" [size]="16" />
-      Prefiero marcar en el mapa
+      {{ reason() === 'coverage' ? 'Prefiero cambiar la dirección' : 'Prefiero marcar en el mapa' }}
     </app-button>
   </div>
 </app-modal>
