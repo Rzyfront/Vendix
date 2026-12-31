@@ -385,7 +385,7 @@ describe('Acceso a Configuración por rol', () => {
     // Destino de «Cambiar en Industria → Despachos».
     expect(entryIds(restaurant)).toContain('tiquete-despacho');
     const industria = restaurant.sections.find((section) => section.id === 'industria')!;
-    expect(settingsTabRoute('industria', settingsTabOf(industria.groups.find((g) => g.id === 'despachos')!)))
+    expect(settingsTabRoute('industria', settingsTabOf(industria.groups.find((g) => g.id === 'despachos')!).id))
       .toContain('despachos');
 
     const retail = groupIds(await open('retail'));
