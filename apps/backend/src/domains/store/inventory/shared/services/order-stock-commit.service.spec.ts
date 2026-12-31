@@ -1600,8 +1600,11 @@ describe('línea repartida en varias remisiones', () => {
     };
     const notes: any[] = [];
     const exits: any[] = [];
+    const refund_items: any[] = [];
+    let clock = 0;
     const exitOf = (order_item_id: number, reason: string, product: number, units: number) => ({
       order_item_id, notes: reason, product, units, product_id: product, quantity_change: units,
+      transaction_date: new Date(++clock),
     });
     const tx: any = {
       orders: { findUnique: jest.fn(async () => order), findFirst: jest.fn(async () => order) },
@@ -1629,6 +1632,7 @@ describe('línea repartida en varias remisiones', () => {
         ),
       },
       inventory_transactions: { findMany: jest.fn(async () => exits) },
+      refund_items: { findMany: jest.fn(async () => refund_items) },
     };
     const stock: any = {
       getDefaultLocationForProduct: jest.fn().mockResolvedValue(3),
@@ -1655,7 +1659,7 @@ describe('línea repartida en varias remisiones', () => {
     );
     const note = (id: number, order_item_id: number, units: number) => ({
       id, store_id: 7, order_id: 1, sales_order_id: null, dispatch_location_id: 3,
-      status: 'delivered', direction: 'outbound',
+      status: 'delivered', direction: 'outbound', delivered_at: null as Date | null,
       dispatch_note_items: [
         {
           product_id: order.order_items.find((item) => item.id === order_item_id)!.product_id,
@@ -1666,6 +1670,7 @@ describe('línea repartida en varias remisiones', () => {
     });
     const deliver = async (row: ReturnType<typeof note>) => {
       if (!notes.some((other) => other.id === row.id)) notes.push(row);
+      row.delivered_at = new Date();
       return service.commitDispatchDelivery(
         row,
         { movementType: 'stock_out', blockOnInsufficient: false, consumeSerials: false, reason: `Despacho remisión #${row.id}` },
@@ -1691,7 +1696,13 @@ describe('línea repartida en varias remisiones', () => {
         order.order_items.find((item) => item.id === line_id)!.inventory_committed = false;
       }
     };
-    return { deliver, finish, voidNote, note, notes, out, stock, exits, exitOf, order };
+    /** Reembolso parcial de la línea 10: lo devuelto deja de deberse. */
+    const refund = (units: number) => {
+      refund_items.push({ order_item_id: 10, quantity: units, created_at: new Date(++clock) });
+      const item = order.order_items[0];
+      item.refunded_qty = Number(item.refunded_qty ?? 0) + units;
+    };
+    return { deliver, finish, voidNote, refund, note, notes, out, stock, exits, exitOf, order };
   };
 
   it('6 y luego 4: salen 10 con su costo, y repetir la entrega no descuenta más', async () => {
@@ -1810,14 +1821,65 @@ describe('línea repartida en varias remisiones', () => {
     expect(t.out(SODA)).toEqual([10, 20, 10]);
   });
 
-  it('anular una remisión que no movió nada no libera la línea que ya salió completa', async () => {
+  it('anular una remisión que no movió nada repone lo suyo: vuelve a salir solo eso', async () => {
     const t = setup();
     await t.deliver(t.note(1, 10, 4));
     await t.finish();
     const extra = t.note(2, 10, 6);
     await t.deliver(extra);
-    await t.voidNote(extra);
-    await t.finish();
     expect(t.out(SODA)).toEqual([4, 6]);
+    await t.voidNote(extra); // Anular repone 6 aunque ella no descontó.
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 6, 6]); // Neto: 10.
+  });
+
+  it('cerrar, reembolsar 6 y anular la parcial: remitir las 4 que quedan las descuenta', async () => {
+    const t = setup();
+    const first = t.note(1, 10, 4);
+    await t.deliver(first);
+    await t.finish();
+    t.refund(6);
+    await t.voidNote(first);
+    await t.deliver(t.note(2, 10, 4));
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+  });
+
+  it('un reembolso anterior al cierre no se resta de lo que sacó el cierre', async () => {
+    const t = setup();
+    const first = t.note(1, 10, 4);
+    await t.deliver(first);
+    t.refund(2);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 4]);
+    await t.voidNote(first);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 4, 4]); // Neto: las 8 que conserva el cliente.
+  });
+
+  it('una remisión anulada sin entregar no repuso nada: no cambia lo que falta', async () => {
+    const t = setup();
+    const first = t.note(1, 10, 4);
+    await t.deliver(first);
+    await t.finish();
+    t.notes.push({ ...t.note(9, 10, 6), status: 'voided' });
+    await t.voidNote(first);
+    await t.finish();
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+  });
+
+  it('anular dos veces tras cerrar: la siguiente entrega descuenta la línea completa', async () => {
+    const t = setup();
+    const first = t.note(1, 10, 4);
+    await t.deliver(first);
+    await t.finish();
+    await t.voidNote(first); // +4
+    const second = t.note(2, 10, 10);
+    await t.deliver(second);
+    expect(t.out(SODA)).toEqual([4, 6, 4]);
+    await t.voidNote(second); // +10: ya no queda nada afuera.
+    await t.deliver(t.note(3, 10, 10));
+    expect(t.out(SODA)).toEqual([4, 6, 4, 10]);
   });
 });

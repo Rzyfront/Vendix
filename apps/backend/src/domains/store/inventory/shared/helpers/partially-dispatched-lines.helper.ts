@@ -1,6 +1,7 @@
 import { NOT_ANNEXED_REPLACEMENT_WHERE } from '../../../dispatch-notes/utils/return-replacement.util';
 import { dispatchedUnitsByLine } from '../../../dispatch-notes/utils/pending-order-lines.util';
 import { dispatchOfNote } from '../../../orders/shared/booked-sale-cost.util';
+import { REFUND_LEDGER_STATES } from '../../../orders/order-flow/services/refund-calculation.service';
 
 export interface PartlyOut {
   out: number;
@@ -18,7 +19,8 @@ export interface PartlyOut {
  *
  * Una salida que no es de una remisión (el cierre, la entrega a mano) lleva lo que
  * faltaba en ese momento. Si después se anula una remisión, lo suyo volvió a la
- * bodega y la línea queda otra vez a medias: fuera sigue solo lo de esa salida.
+ * bodega y la línea queda otra vez a medias: fuera sigue solo lo de esa salida,
+ * menos lo que se reembolsó después de ella.
  *
  * `out` es lo que ya se descontó. `sent` suma además las entregadas que aún no
  * descuentan (su evento corre aparte). `voided_note_id` es la que se está anulando:
@@ -41,6 +43,7 @@ export async function partiallyDispatchedLines(
     select: {
       id: true,
       status: true,
+      delivered_at: true,
       dispatch_note_items: {
         where: { sales_order_item_id: { in: p.line_ids } },
         select: { sales_order_item_id: true, dispatched_quantity: true },
@@ -51,26 +54,41 @@ export async function partiallyDispatchedLines(
 
   const exits: LineExit[] = await db.inventory_transactions.findMany({
     where: { order_item_id: { in: p.line_ids }, quantity_change: { lt: 0 } },
-    select: { order_item_id: true, product_id: true, quantity_change: true, notes: true },
+    select: {
+      order_item_id: true,
+      product_id: true,
+      quantity_change: true,
+      notes: true,
+      transaction_date: true,
+    },
   });
+  // La merma de un reembolso no es una salida de la venta: esas unidades ya no se deben.
+  const sold = exits.filter((exit) => !exit.notes?.startsWith(REFUND_WRITE_OFF));
   const live = notes.filter(
     (note) =>
       note.status !== 'voided' && note.id !== p.note_id && note.id !== p.voided_note_id,
   );
+  // Solo repone al anularse la que se había entregado.
+  const undone = notes.filter(
+    (note) =>
+      note.id === p.voided_note_id || (note.status === 'voided' && note.delivered_at != null),
+  );
+  const refunded = await refundedAfterExit(db, sold);
   const partial = new Map<number, PartlyOut>();
   /** Con una salida que no es de remisión: solo está a medias si no suma la línea. */
   const with_other_exit: number[] = [];
   for (const line_id of p.line_ids) {
-    const own = exits.filter((exit) => exit.order_item_id === line_id);
+    const own = sold.filter((exit) => exit.order_item_id === line_id);
     const sources = own.map((exit) => dispatchOfNote(exit.notes ?? ''));
     if (p.note_id != null && sources.includes(p.note_id)) continue;
     const moved = live.filter((note) => sources.includes(note.id));
     let out = dispatchedUnitsByLine(moved).get(line_id) ?? 0;
     let sent = dispatchedUnitsByLine(live).get(line_id) ?? 0;
     if (sources.includes(null)) {
-      const other = unitsOutWithoutNote(line_id, own, notes);
+      const left = unitsOutWithoutNote(line_id, own, notes, undone);
       // Ninguna remisión movió la línea: salió completa por el otro camino.
-      if (other == null) continue;
+      if (left == null) continue;
+      const other = Math.max(0, left - (refunded.get(line_id) ?? 0));
       out += other;
       sent += other;
       with_other_exit.push(line_id);
@@ -97,6 +115,7 @@ export async function partiallyDispatchedLines(
 type NoteUnits = Parameters<typeof dispatchedUnitsByLine>[0][number] & {
   id: number;
   status: string;
+  delivered_at: Date | null;
 };
 
 interface LineExit {
@@ -104,42 +123,78 @@ interface LineExit {
   product_id: number;
   quantity_change: number;
   notes: string | null;
+  transaction_date: Date | null;
+}
+
+const REFUND_WRITE_OFF = 'Refund write-off #';
+const noteOf = (exit: LineExit) => dispatchOfNote(exit.notes ?? '');
+
+/** Unidades de cada línea reembolsadas después de su primera salida que no es de remisión. */
+async function refundedAfterExit(
+  db: any,
+  exits: ReadonlyArray<LineExit>,
+): Promise<Map<number, number>> {
+  const since = new Map<number, number>();
+  for (const exit of exits) {
+    if (noteOf(exit) != null) continue;
+    const at = exit.transaction_date?.getTime() ?? 0;
+    since.set(exit.order_item_id, Math.min(since.get(exit.order_item_id) ?? at, at));
+  }
+  const units = new Map<number, number>();
+  if (since.size === 0) return units;
+  const rows: Array<{ order_item_id: number; quantity: number; created_at: Date | null }> =
+    await db.refund_items.findMany({
+      where: {
+        order_item_id: { in: [...since.keys()] },
+        refunds: { state: { in: [...REFUND_LEDGER_STATES] } },
+      },
+      select: { order_item_id: true, quantity: true, created_at: true },
+    });
+  for (const row of rows) {
+    if ((row.created_at?.getTime() ?? 0) < since.get(row.order_item_id)!) continue;
+    units.set(row.order_item_id, (units.get(row.order_item_id) ?? 0) + Number(row.quantity));
+  }
+  return units;
 }
 
 /**
- * Unidades de la orden que sacaron los movimientos que no son de una remisión. La
- * equivalencia sale de lo que movieron las remisiones de la misma línea, así vale
- * igual para empaques y combos. `null` si ninguna movió la línea.
+ * Unidades de la orden que siguen afuera por movimientos que no son de una
+ * remisión. La equivalencia sale de lo que movieron las remisiones de la misma
+ * línea, así vale igual para empaques y combos. `null` si ninguna movió la línea.
+ *
+ * Anular una remisión repone todo lo que ella llevaba, aunque haya descontado
+ * menos porque el resto ya había salido por aquí: esa diferencia se resta.
  */
 function unitsOutWithoutNote(
   line_id: number,
   exits: ReadonlyArray<LineExit>,
   notes: ReadonlyArray<NoteUnits>,
+  undone: ReadonlyArray<NoteUnits>,
 ): number | null {
-  const stockByProduct = (rows: ReadonlyArray<LineExit>): Map<number, number> => {
-    const stock = new Map<number, number>();
-    for (const row of rows) {
-      stock.set(
-        row.product_id,
-        (stock.get(row.product_id) ?? 0) + Math.abs(Number(row.quantity_change)),
-      );
-    }
-    return stock;
-  };
-  const sourceOf = (exit: LineExit) => dispatchOfNote(exit.notes ?? '');
-  const by_note = exits.filter((exit) => sourceOf(exit) != null);
-  const note_ids = new Set(by_note.map(sourceOf));
-  const note_units =
-    dispatchedUnitsByLine(notes.filter((note) => note_ids.has(note.id))).get(line_id) ?? 0;
-  if (note_units <= 0) return null;
+  const carried = (note: NoteUnits) => dispatchedUnitsByLine([note]).get(line_id) ?? 0;
+  const stockOf = (note_id: number | null, product_id: number) =>
+    exits
+      .filter((exit) => noteOf(exit) === note_id && exit.product_id === product_id)
+      .reduce((sum, exit) => sum + Math.abs(Number(exit.quantity_change)), 0);
+  /** Mayor inventario por unidad: la que descontó solo una parte da de menos. */
+  const perUnit = (product_id: number) =>
+    Math.max(
+      0,
+      ...notes
+        .filter((note) => carried(note) > 0)
+        .map((note) => stockOf(note.id, product_id) / carried(note)),
+    );
 
-  const note_stock = stockByProduct(by_note);
-  let units = 0;
-  for (const [product_id, stock] of stockByProduct(
-    exits.filter((exit) => sourceOf(exit) == null),
-  )) {
-    const reference = note_stock.get(product_id);
-    if (reference) units = Math.max(units, Math.round((stock * note_units) / reference));
+  let units: number | null = null;
+  for (const product_id of new Set(exits.map((exit) => exit.product_id))) {
+    const rate = perUnit(product_id);
+    if (rate <= 0) continue;
+    const excess = undone.reduce(
+      (sum, note) => sum + Math.max(0, carried(note) - stockOf(note.id, product_id) / rate),
+      0,
+    );
+    const left = Math.round(stockOf(null, product_id) / rate - excess);
+    units = Math.max(units ?? 0, left);
   }
   return units;
 }
