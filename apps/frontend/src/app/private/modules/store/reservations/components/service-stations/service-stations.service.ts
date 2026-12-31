@@ -811,14 +811,14 @@ export class ServiceStationsService {
       );
   }
 
-  /** Solo si aplicó un anticipo que recibió el personal: ni devolver el sobrante ni lo pagado en línea. */
+  /** Solo si aplicó un anticipo; `no_ticket`: se pagó en línea o su ticket ya salió al cobrar. */
   private printDepositTicket(result: unknown): void {
-    const { order_id, applied, collected_online } = (result ?? {}) as {
+    const { order_id, applied, no_ticket } = (result ?? {}) as {
       order_id?: number;
       applied?: number | string;
-      collected_online?: boolean;
+      no_ticket?: boolean;
     };
-    if (Number(applied) > 0 && !collected_online) void this.injector.get(SaleTicketAutoPrintService).afterCharge(order_id);
+    if (Number(applied) > 0 && !no_ticket) void this.injector.get(SaleTicketAutoPrintService).afterCharge(order_id);
   }
 
   pauseResumeSession(sessionId: number, action: 'pause' | 'resume'): Observable<unknown> {

@@ -2818,15 +2818,20 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
 
     const dto = { request_id: 'settle-1' } as any;
 
-    it.each([[true], [false]])('dice si el anticipo aplicado lo pagó el cliente en línea (%s): ese no saca ticket', async (online) => {
+    it.each([
+      ['un anticipo recibido por el personal', { service_deposit: {} }, undefined],
+      ['un anticipo en línea', { service_deposit: { collected_online: true } }, true],
+      ['un cobro de caja posterior, que ya sacó su ticket', { change: 0 }, true],
+      ['un pago en línea posterior al anticipo', { transaction: { status: 'APPROVED' } }, true],
+    ])('el último pago es %s: dice si no lleva ticket', async (_name, gateway_response, no_ticket) => {
       const { order } = buildOrderTx([{ name: 'Cerveza', gross: 250000 }]);
       wireLedger(order, 400000);
       (prisma as any).payments = {
         ...(prisma as any).payments,
-        findFirst: jest.fn().mockResolvedValue({ gateway_response: { service_deposit: online ? { collected_online: true } : {} } }),
+        findFirst: jest.fn().mockResolvedValue({ gateway_response }),
       };
       const result: any = await service.settle(30, dto);
-      expect(result.collected_online).toBe(online ? true : undefined);
+      expect(result.no_ticket).toBe(no_ticket);
     });
 
     it('consumo de 250.000 con anticipo de 400.000 (consumo mínimo): suma "Gastos de reserva" por 150.000 y la factura queda en 400.000', async () => {

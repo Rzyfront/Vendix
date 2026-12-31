@@ -72,9 +72,9 @@ const routeOrders =
 const validated: OrdersOf = ({ data }) => [
   { order_id: data.order_id, payment_id: data.payment_id, await_payment: data.await_payment === true, ...noInvoice(data) },
 ];
-/** Cerrar o liquidar la atención solo cobra si aplicó un anticipo que recibió el personal. */
+/** Cerrar o liquidar la atención: `no_ticket` si se pagó en línea o su ticket ya salió al cobrar. */
 const appliedDeposit: OrdersOf = ({ data }) =>
-  Number(data.applied) > 0 && data.collected_online !== true ? [{ order_id: data.order_id }] : [];
+  Number(data.applied) > 0 && data.no_ticket !== true ? [{ order_id: data.order_id }] : [];
 const prepaid: OrdersOf = ({ data }) => [{ order_id: data.order_id, ...noInvoice(data) }];
 /** Completar una reserva solo cobra cuando su anticipo pagó la orden. */
 const completedBooking: OrdersOf = ({ data }) => [{ order_id: data.deposit_order_id }];

@@ -7,6 +7,7 @@ import { ErrorCodes, VendixHttpException } from '../../../common/errors';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { ServiceDepositsService } from '../service-deposits/service-deposits.service';
 import type { ServiceDepositPaymentReceived } from '../service-deposits/service-deposits.service';
+import { lastPaidByDeskDeposit } from '../service-deposits/utils/desk-deposit-ticket.util';
 import { toCents } from '../service-deposits/utils/service-deposit-math';
 import { publicPaymentUrl, resolveStorePublicOrigin } from '../../../common/utils/store-public-origin.util';
 import { PaymentRequestsService, gatewayOfLink } from '../payment-requests/payment-requests.service';
@@ -1435,21 +1436,10 @@ export class ReservationDepositsService {
     }
   }
 
-  /**
-   * The last payment of the order is a deposit staff received: no charge printed its ticket yet. A later desk
-   * payment already printed it, and a deposit the customer paid online prints none. Never throws: the deposit is
-   * already recognized.
-   */
+  /** Whether the screen prints the ticket of the deposit. Never throws: the deposit is already recognized. */
   private async lastPaidByDeskDeposit(storeId: number, orderId: number): Promise<boolean> {
     try {
-      const last = await this.prisma.payments.findFirst({
-        where: { order_id: orderId, state: { in: ['succeeded', 'captured'] }, orders: { store_id: storeId } },
-        orderBy: { id: 'desc' },
-        select: { gateway_response: true },
-      });
-      const deposit = (last?.gateway_response as { service_deposit?: { collected_online?: boolean } } | null)
-        ?.service_deposit;
-      return !!deposit && deposit.collected_online !== true;
+      return await lastPaidByDeskDeposit(this.prisma, storeId, orderId);
     } catch (error) {
       this.logger.warn(`[booking completed] ticket of order=${orderId} not resolved: ${(error as Error).message}`);
       return false;

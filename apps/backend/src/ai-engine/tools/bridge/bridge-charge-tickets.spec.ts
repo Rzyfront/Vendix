@@ -193,7 +193,7 @@ describe('cobros del puente: qué ticket sale de cada respuesta', () => {
     expect(tickets(CASH, { id: 7, payment_applied: false }, { order_id: 7, flow: body })).toEqual([]);
     const settle = 'POST store/service-sessions/:id/settle';
     expect(tickets(settle, { order_id: 7, applied: 5000 })).toEqual([{ order_id: 7 }]);
-    expect(tickets(settle, { order_id: 7, applied: 5000, collected_online: true })).toEqual([]);
+    expect(tickets(settle, { order_id: 7, applied: 5000, no_ticket: true })).toEqual([]);
   });
 
   it('confirmar un pago que no aplicó nada no saca ticket', () => {

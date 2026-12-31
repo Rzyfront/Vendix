@@ -42,6 +42,7 @@ import { CustomerFlowSenderService } from '../template-flows/customer-flow-sende
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { ServiceDepositsService, isDepositAdvancePayment } from '../service-deposits/service-deposits.service';
 import type { ServiceDepositPaymentReceived, ServiceDepositReceivedEvent, ServiceDepositRefundedEvent } from '../service-deposits/service-deposits.service';
+import { lastPaidByDeskDeposit } from '../service-deposits/utils/desk-deposit-ticket.util';
 import { applicableCents, centsToAmount, toCents } from '../service-deposits/utils/service-deposit-math';
 import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
 import { BOOKING_ORDER_MONEY, BOOKING_ORDER_PAID_SELECT, bookingOrderPaid, paymentsKept } from '../reservations/booking-order-paid.util';
@@ -1625,7 +1626,7 @@ export class ServiceSessionsService {
     const { storeId, userId } = this.requireContext();
     let balancePending = 0;
     /** El cierre aplicó un anticipo a la cuenta: la pantalla saca el ticket de esa orden. */
-    let depositCollected: { order_id: number; applied: number; collected_online?: true } | null = null;
+    let depositCollected: { order_id: number; applied: number; no_ticket?: true } | null = null;
     let existing = await this.findOne(id);
     const terminal = ['close', 'cancel', 'no_show'].includes(dto.action);
     const nextStatus = dto.action === 'pause' ? 'paused' : dto.action === 'resume' ? 'open' : dto.action === 'close' ? 'closed' : dto.action === 'cancel' ? 'cancelled' : 'no_show';
@@ -1651,7 +1652,7 @@ export class ServiceSessionsService {
             depositCollected = {
               order_id: existing.order_id,
               applied: Number(settled.applied),
-              ...('collected_online' in settled && { collected_online: true as const }),
+              ...('no_ticket' in settled && { no_ticket: true as const }),
             };
           }
           existing = await this.findOne(id);
@@ -3808,28 +3809,22 @@ export class ServiceSessionsService {
     }
     this.emit(storeId, sessionId, 'deposit_settled', { order_id: orderId });
     const { currency: _currency, covered: _covered, ...result } = outcome;
-    // The customer paid it online: nobody collected at the desk, so the screen prints no ticket.
-    const online = toCents(result.applied) > 0 && (await this.lastPaidOnline(storeId, orderId));
+    // Paid online, or a later charge already printed it: the screen prints no ticket.
+    const noTicket = toCents(result.applied) > 0 && !(await this.lastPaidByDeskDeposit(storeId, orderId));
     return {
       session_id: sessionId,
       order_id: orderId,
       already_settled: false,
       ...result,
-      ...(online && { collected_online: true as const }),
+      ...(noTicket && { no_ticket: true as const }),
       deposit: (await this.findOne(sessionId)).deposit,
     };
   }
 
-  /** The deposit just applied was paid online by the customer. Never throws: the settlement is already done. */
-  private async lastPaidOnline(storeId: number, orderId: number): Promise<boolean> {
+  /** The deposit just applied is what paid the order and staff received it. Never throws: the settlement is already done. */
+  private async lastPaidByDeskDeposit(storeId: number, orderId: number): Promise<boolean> {
     try {
-      const last = await this.prisma.payments.findFirst({
-        where: { order_id: orderId, state: { in: ['succeeded', 'captured'] }, orders: { store_id: storeId } },
-        orderBy: { id: 'desc' },
-        select: { gateway_response: true },
-      });
-      const response = last?.gateway_response as { service_deposit?: { collected_online?: boolean } } | null | undefined;
-      return response?.service_deposit?.collected_online === true;
+      return await lastPaidByDeskDeposit(this.prisma, storeId, orderId);
     } catch (error) {
       this.logger.warn(`Ticket of order ${orderId} not resolved: ${(error as Error).message}`);
       return false;
