@@ -32,12 +32,35 @@ export class DispatchTicketQueueService {
 
   /**
    * Un tiquete por cada remisión recién confirmada. Solo envíos, y solo si la
-   * tienda lo pide al despachar.
+   * tienda lo pide al despachar. `waiting_order_ids`: órdenes que ya van en la
+   * calle con la remisión sin confirmar; su tiquete se reporta como faltante.
    */
   async printConfirmed(
     notes: ReadonlyArray<{ id: number; order_id: number }> | null | undefined,
+    waiting_order_ids: readonly number[] = [],
   ): Promise<DispatchTicketsResult> {
-    if (!notes?.length) return {};
+    return this.queue([
+      ...(notes ?? []).map(({ id, order_id }) => ({
+        order_id,
+        document_id: `${order_id}:note:${id}`,
+      })),
+      ...waiting_order_ids.map((order_id) => ({ order_id, document_id: null })),
+    ]);
+  }
+
+  /**
+   * Orden enviada sin remisión: el tiquete de la orden, con las mismas reglas.
+   * Su clave de una sola vez es la orden.
+   */
+  async printShipped(order_id: number): Promise<DispatchTicketsResult> {
+    return this.queue([{ order_id, document_id: String(order_id) }]);
+  }
+
+  /** `document_id: null` = no hay qué encolar todavía, solo avisar. */
+  private async queue(
+    tickets: ReadonlyArray<{ order_id: number; document_id: string | null }>,
+  ): Promise<DispatchTicketsResult> {
+    if (tickets.length === 0) return {};
     const unprinted: string[] = [];
     try {
       const store_id = this.requireStoreId();
@@ -45,7 +68,7 @@ export class DispatchTicketQueueService {
       const orders: Array<{ id: number; order_number: string }> =
         await this.prisma.orders.findMany({
           where: {
-            id: { in: notes.map((note) => note.order_id) },
+            id: { in: tickets.map((ticket) => ticket.order_id) },
             store_id,
             delivery_type: 'home_delivery',
           },
@@ -54,10 +77,12 @@ export class DispatchTicketQueueService {
       const numbers = new Map<number, string>(
         orders.map((order) => [order.id, order.order_number]),
       );
-      for (const note of notes) {
-        const order_number = numbers.get(note.order_id);
+      for (const { order_id, document_id } of tickets) {
+        const order_number = numbers.get(order_id);
         if (order_number === undefined) continue;
-        if (!(await this.enqueue(note))) unprinted.push(order_number);
+        if (document_id === null || !(await this.enqueue(document_id))) {
+          unprinted.push(order_number);
+        }
       }
     } catch (error) {
       return this.failed(error);
@@ -104,17 +129,17 @@ export class DispatchTicketQueueService {
   }
 
   /** `true`: quedó en cola. Sin impresora de Vendix Print no hay por dónde sacarlo. */
-  private async enqueue(note: { id: number; order_id: number }): Promise<boolean> {
+  private async enqueue(document_id: string): Promise<boolean> {
     try {
       const { browser_documents } = await this.printJobs.enqueue({
         format_type: 'dispatch_ticket',
-        document_id: `${note.order_id}:note:${note.id}`,
+        document_id,
         trigger: 'auto',
       });
       return browser_documents.length === 0;
     } catch (error) {
       this.logger.warn(
-        `Tiquete de la remisión #${note.id} sin imprimir: ${(error as Error).message}`,
+        `Tiquete ${document_id} sin imprimir: ${(error as Error).message}`,
       );
       return false;
     }

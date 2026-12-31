@@ -164,6 +164,7 @@ export class OrdersModule implements OnModuleInit {
         dispatchNotesService: this.dispatchNotesService,
         sessionsService: this.sessionsService,
         orderFlowService: this.orderFlowService,
+        dispatchTickets: this.dispatchTickets,
         refundFlowService: this.refundFlowService,
         stockValidatorService: this.stockValidatorService,
         ordersBulkService: this.ordersBulkService,

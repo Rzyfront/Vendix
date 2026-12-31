@@ -52,6 +52,29 @@ describe('DispatchTicketQueueService — remisiones recién creadas', () => {
     expect(await service.printCreated([91])).toEqual({ unprinted_ticket_orders: [] });
   });
 
+  it('una orden enviada sin remisión encola el tiquete de la orden, o dice que falta', async () => {
+    const { service, prisma, jobs } = setup([]);
+    expect(await service.printShipped(55)).toEqual({});
+    expect(jobs.enqueue.mock.calls).toEqual([
+      [{ format_type: 'dispatch_ticket', document_id: '55', trigger: 'auto' }],
+    ]);
+    expect(prisma.orders.findMany.mock.calls[0][0].where).toMatchObject({
+      store_id: 10,
+      delivery_type: 'home_delivery',
+    });
+    jobs.enqueue.mockResolvedValueOnce({ jobs: [], browser_documents: ['55'] });
+    expect(await service.printShipped(55)).toEqual({ unprinted_ticket_orders: ['ORD-55'] });
+  });
+
+  it('una orden enviada con «Al vender» no saca tiquete al despachar', async () => {
+    const { service, prisma, jobs } = setup([]);
+    prisma.store_settings.findFirst.mockResolvedValue({
+      settings: { dispatch: { ticket_print: 'on_sale' } },
+    });
+    expect(await service.printShipped(55)).toEqual({});
+    expect(jobs.enqueue).not.toHaveBeenCalled();
+  });
+
   it('el aviso nombra las órdenes, y calla si no falta nada', () => {
     expect(unprintedTicketsNotice({})).toEqual({});
     expect(unprintedTicketsNotice({ unprinted_ticket_orders: ['ORD-55'] }).tiquete_despacho).toContain(

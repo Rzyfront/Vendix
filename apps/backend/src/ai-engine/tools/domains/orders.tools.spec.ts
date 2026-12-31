@@ -64,6 +64,9 @@ describe('orders.tools · contrato T4', () => {
         deliverOrderItem: jest.fn(),
         confirmDelivery: jest.fn(),
       } as any,
+      dispatchTickets: {
+        printShipped: jest.fn().mockResolvedValue({}),
+      } as any,
       refundFlowService: {
         previewRefund: jest.fn(),
         createRefund: jest.fn(),
@@ -1668,6 +1671,22 @@ describe('orders.tools · contrato T4', () => {
       expect(deps.orderFlowService.shipOrder).toHaveBeenCalledWith(
         301,
         expect.objectContaining({ tracking_number: 'GUIA-1' }),
+      );
+    });
+
+    it('encola el tiquete de la orden y avisa si no salió', async () => {
+      const { deps, tools } = buildTools();
+      deps.ordersService.findOne.mockResolvedValue({ ...PROCESSING, state: 'processing' });
+      deps.orderFlowService.shipOrder.mockResolvedValue({});
+      deps.dispatchTickets.printShipped.mockResolvedValue({
+        unprinted_ticket_orders: ['ORD260800301'],
+      });
+
+      const answer = await run(tools, 'ship_order', { order_id: 301 });
+
+      expect(deps.dispatchTickets.printShipped).toHaveBeenCalledWith(301);
+      expect(answer.tiquete_despacho).toContain(
+        'La orden quedó despachada, pero falta imprimir el tiquete de despacho de ORD260800301.',
       );
     });
 

@@ -907,6 +907,8 @@ export class CarrierDeliveryService {
     let dispatchNoteId: number;
     // Las que ya venían confirmadas imprimieron su tiquete en la tienda.
     let confirmedNow: Array<{ id: number; order_id: number }>;
+    // Borradores que salen sin confirmar (faltan seriales): van sin tiquete.
+    let waitingTicket: number[] = [];
     try {
       const existingNotes = await this.prisma.dispatch_notes.findMany({
         where: {
@@ -916,7 +918,7 @@ export class CarrierDeliveryService {
           dispatch_route_stops: { none: activeStopWhere() },
           ...NOT_ANNEXED_REPLACEMENT_WHERE,
         },
-        select: { id: true },
+        select: { id: true, status: true },
         orderBy: { id: 'asc' },
       });
       if (existingNotes.length > 0) {
@@ -924,6 +926,13 @@ export class CarrierDeliveryService {
           stops: existingNotes.map((note) => ({ dispatch_note_id: note.id })),
         });
         confirmedNow = added.confirmed_dispatch_notes;
+        // En una ruta sin salir, los seriales se piden al iniciarla.
+        const left_in_draft = existingNotes.some(
+          (note) =>
+            note.status === 'draft' &&
+            !confirmedNow?.some((confirmed) => confirmed.id === note.id),
+        );
+        if (added.status !== 'draft' && left_in_draft) waitingTicket = [order_id];
         dispatchNoteId = existingNotes[0].id;
       } else {
         const dto: CreateFromOrderDto = {
@@ -935,7 +944,8 @@ export class CarrierDeliveryService {
         const note = await this.dispatchNotesService.createFromOrder(
           order_id,
           dto,
-          { awaiting_carrier: true },
+          // Misma regla de cocina que «Despachar».
+          { deliver_dishes: true, awaiting_carrier: true },
         );
         dispatchNoteId = note.id;
         confirmedNow = [{ id: note.id, order_id }];
@@ -961,7 +971,7 @@ export class CarrierDeliveryService {
       route_id,
       stop_id: stop?.id ?? 0,
       order_id,
-      ...(await this.dispatchTickets.printConfirmed(confirmedNow)),
+      ...(await this.dispatchTickets.printConfirmed(confirmedNow, waitingTicket)),
     };
   }
 

@@ -431,7 +431,7 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
           items: [],
           route_assignment: { mode: 'existing', route_id: 400 },
         },
-        { awaiting_carrier: true },
+        { deliver_dishes: true, awaiting_carrier: true },
       );
     });
 
@@ -543,6 +543,27 @@ describe('CarrierDeliveryService — planillas asignadas (QUI-660)', () => {
       Object.assign(service, { dispatchRoutesService: { addStops } });
       await service.claim(55);
       expect(printJobs.enqueue.mock.calls.map(([job]) => job.document_id)).toEqual(['55:note:91']);
+    });
+
+    it.each([
+      ['in_transit', { unprinted_ticket_orders: ['ORD-55'] }],
+      ['draft', {}],
+    ])('tomar un borrador con seriales pendientes en una ruta %s', async (status, notice) => {
+      settings('on_dispatch');
+      prisma.orders.updateMany.mockResolvedValue({ count: 1 });
+      prisma.dispatch_notes = {
+        findMany: jest.fn().mockResolvedValue([{ id: 91, status: 'draft' }]),
+      };
+      prisma.dispatch_route_stops.findFirst.mockResolvedValue({ id: 9 });
+      const addStops = jest.fn().mockResolvedValue({ status, confirmed_dispatch_notes: [] });
+      Object.assign(service, { dispatchRoutesService: { addStops } });
+      await expect(service.claim(55)).resolves.toEqual({
+        route_id: 300,
+        stop_id: 9,
+        order_id: 55,
+        ...notice,
+      });
+      expect(printJobs.enqueue).not.toHaveBeenCalled();
     });
   });
 });
