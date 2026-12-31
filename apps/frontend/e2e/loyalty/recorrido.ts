@@ -412,7 +412,8 @@ test.describe.serial('Tarjeta de fidelidad', () => {
     await guest.getByTestId('movements').scrollIntoViewIfNeeded();
     await shots(guest, '30-sello-quitado', { forced: true });
     await owner.goto(`${PANEL}/admin/marketing/loyalty`);
-    await owner.getByRole('tab', { name: 'Clientes' }).or(owner.getByRole('button', { name: 'Clientes', exact: true })).filter({ visible: true }).first().click();
+    // La pestaña de Fidelidad: el menú lateral también tiene un botón «Clientes».
+    await owner.getByRole('tab', { name: 'Clientes', exact: true }).filter({ visible: true }).first().click();
     await owner.getByTestId('loyalty-card').first().click();
     await settle(owner);
     await shots(owner, '31-ficha-del-cliente');
@@ -424,7 +425,8 @@ test.describe.serial('Tarjeta de fidelidad', () => {
     const last = token.slice(-1) === 'A' ? 'B' : 'A';
     await other.goto(`${SHOP}/fidelidad/${token.slice(0, -4)}${last.repeat(4)}`);
     await expect(other.getByText('Esta tarjeta no está disponible')).toBeVisible({ timeout: 60_000 });
-    await expect(other.getByText('Ana')).toHaveCount(0);
+    // Como palabra: «semana» o «mañana» no son su nombre.
+    await expect(other.getByText(/\bAna\b/)).toHaveCount(0);
     await settle(other);
     await shots(other, '40-tarjeta-ajena', { forced: true });
     await other.context().close();
