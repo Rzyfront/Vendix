@@ -270,8 +270,11 @@ test.describe.serial('Tarjeta de fidelidad', () => {
     const perWeek = () => one('select max(notices_per_week) from store_loyalty_settings').then(Number);
     await expect.poll(perWeek).toBe(1);
     await notices.getByLabel('Enviar también por').selectOption({ label: 'WhatsApp' });
-    await notices.scrollIntoViewIfNeeded();
-    await shots(owner, '02-avisos');
+    for (const size of ['celular', 'escritorio']) {
+      await owner.setViewportSize(size === 'celular' ? PHONE : DESKTOP);
+      await notices.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+      await shots(owner, '02-avisos', { sizes: [size] });
+    }
     await notices.getByLabel('Enviar también por').selectOption({ label: 'Ninguno' });
     await notices.getByLabel('Máximo por cliente').selectOption({ label: '2 por semana' });
     await expect.poll(perWeek).toBe(2);
@@ -294,8 +297,8 @@ test.describe.serial('Tarjeta de fidelidad', () => {
     await guest.setViewportSize(PHONE);
     await guest.getByTestId('loyalty-banner').getByRole('link').click();
     await expect(guest.getByRole('button', { name: 'Aceptar y activar mi tarjeta' })).toBeVisible();
-    await guest.locator('input[name="name"]').fill('Ana Prueba');
-    await guest.locator('input[name="phone"]').fill('3005550101');
+    await guest.getByRole('textbox', { name: /^Nombre/ }).fill('Ana Prueba');
+    await guest.getByRole('textbox', { name: /^Celular/ }).fill('3005550101');
     await expect(guest.getByTestId('promotions')).not.toBeChecked();
     await shots(guest, '11-activar', { forced: true });
     await guest.setViewportSize(PHONE);
