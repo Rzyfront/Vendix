@@ -119,6 +119,14 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
     expect(component.completedOrder().cart_discount_rows).toEqual({ promotions: { 5: 5000 }, coupon: null });
   });
 
+  it('la confirmación sabe si el crédito fue de una orden guardada', () => {
+    for (const isSavedOrder of [true, false]) {
+      const { component } = createCallbackHarness();
+      component.onPaymentCompleted({ success: true, order: settledOrder(), isCreditSale: true, isSavedOrder });
+      expect(component.completedOrder()).toEqual(jasmine.objectContaining({ isCreditSale: true, isSavedOrder }));
+    }
+  });
+
   it('QUI-1436: la confirmación usa los montos guardados, con propina, también tras pagar con Wompi', () => {
     const totals = { grand_total: '19900', tax_amount: '1900', tip_amount: '2000' };
     const saved = createCallbackHarness().component;

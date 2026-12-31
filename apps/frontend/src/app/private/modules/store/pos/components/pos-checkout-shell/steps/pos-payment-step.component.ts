@@ -1833,6 +1833,8 @@ export class PosPaymentStepComponent implements OnInit {
     if (this.gateStationDeposit(submit)) return;
 
     this.processing.set(true);
+    // Se mira antes de cobrar: al responder, el carrito ya puede haber cambiado.
+    const isSavedOrder = isAdoptedOrEditedOrder(this.editingOrderId(), this.cartState()!.linkedOrderId);
 
     // QUI-1159 — libre y cuotas viajan por el mismo endpoint con su
     // `credit_type`: el abono inicial (y la cuenta de destino si fue
@@ -1865,6 +1867,7 @@ export class PosPaymentStepComponent implements OnInit {
             order: response.order,
             message: response.message,
             isCreditSale: true,
+            isSavedOrder,
             fulfillment: this.fulfillment(),
             tableId: this.tableId(),
           });

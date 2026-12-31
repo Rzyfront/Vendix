@@ -1780,13 +1780,16 @@ private authFacade = inject(AuthFacade);
 
   /**
    * El ticket sale al cobrar, no al guardar: ni un abono con saldo ni un envío que se
-   * cobra después lo imprimen aquí. Lo imprime el cobro que completa la orden.
+   * cobra después ni una orden guardada que quedó a crédito lo imprimen aquí. Lo
+   * imprime el cobro que completa la orden. La venta directa a crédito sí imprime.
    */
   private owesMoney(): boolean {
     if (this.isPartialOrder()) return true;
-    if (!this.derivedIsShippingSale()) return false;
     const order = this.orderData();
-    if (Number(order?.remaining_balance ?? 0) > 0.01) return true;
+    const hasBalance = Number(order?.remaining_balance ?? 0) > 0.01;
+    if (order?.isCreditSale && order.isSavedOrder && hasBalance) return true;
+    if (!this.derivedIsShippingSale()) return false;
+    if (hasBalance) return true;
     // Un contra entrega nace con saldo 0: lo delata que no haya pago recibido.
     if (order?.payment_status) return !['succeeded', 'captured', 'paid'].includes(order.payment_status);
     return !order?.payment && !order?.payments?.length;

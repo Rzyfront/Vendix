@@ -1511,6 +1511,9 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       ['un abono', { ...sampleOrder, is_partial: true, amount_paid: 20000, remaining_balance: 30000 }, false],
       ['un envío contra entrega', { ...shipping, payment: null, payment_status: 'pending', remaining_balance: '0' }, false],
       ['un envío con saldo', { ...shipping, payment_status: 'succeeded', remaining_balance: '10000' }, false],
+      ['una orden guardada que queda a crédito', { ...sampleOrder, isCreditSale: true, isSavedOrder: true, remaining_balance: '30000' }, false],
+      ['una orden guardada a crédito ya saldada', { ...sampleOrder, isCreditSale: true, isSavedOrder: true, remaining_balance: '0' }, true],
+      ['una venta directa a crédito', { ...sampleOrder, isCreditSale: true, isSavedOrder: false, remaining_balance: '30000' }, true],
       ['un envío pagado', { ...shipping, payment_status: 'succeeded', remaining_balance: '0' }, true],
       ['una venta pagada', sampleOrder, true],
     ];

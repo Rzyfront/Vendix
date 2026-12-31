@@ -3811,6 +3811,7 @@ export class PosComponent {
         // QUI-1358 — el servidor envía los platos a cocina dentro del cobro.
         kitchenExpected: this.hasUnfiredPreparedItems(),
         isCreditSale: !!paymentData.isCreditSale,
+        isSavedOrder: !!paymentData.isSavedOrder,
         isAnonymousSale: !!paymentData.isAnonymousSale,
         items:
           paymentData.order?.items ||
