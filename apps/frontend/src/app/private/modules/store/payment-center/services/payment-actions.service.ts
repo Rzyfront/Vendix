@@ -7,6 +7,7 @@ import { extractApiErrorMessage } from '../../../../../core/utils/api-error-hand
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { Acknowledgements, BankNotice, PaymentCenterDetail, PaymentCenterItem, ValidateResult } from '../interfaces/payment-center.interface';
 import { PaymentCenterService } from './payment-center.service';
+import { SaleTicketAutoPrintService } from '../../pos/services/sale-ticket-auto-print.service';
 
 const REASON_MIN = 3;
 const REASON_MAX = 500;
@@ -71,13 +72,14 @@ export class PaymentActionsService {
   private readonly dialog = inject(DialogService);
   private readonly toast = inject(ToastService);
   private readonly currency = inject(CurrencyFormatService);
+  private readonly saleTicket = inject(SaleTicketAutoPrintService);
 
   /**
    * @param noticeLabel band and score of the suggested notice (e.g. «Verificado · 85»),
    *   shown in the confirmation so nobody consumes a notice blindly.
    */
   async validate(
-    item: Pick<PaymentCenterItem, 'ref' | 'amount' | 'collected'>,
+    item: Pick<PaymentCenterItem, 'ref' | 'amount' | 'collected'> & Partial<Pick<PaymentCenterItem, 'origin'>>,
     noticeId?: number,
     noticeLabel?: string,
   ): Promise<boolean> {
@@ -90,19 +92,34 @@ export class PaymentActionsService {
       confirmText: 'Verificar pago',
     });
     if (!ok) return false;
-    return this.runValidate(() => this.api.validate(item.ref, noticeId ? { notice_id: noticeId } : {}),
+    const done = await this.runValidate(() => this.api.validate(item.ref, noticeId ? { notice_id: noticeId } : {}),
       (acks) => this.api.validate(item.ref, { notice_id: noticeId, ...acks }));
+    if (done) this.ticketAfterValidate(item);
+    return done;
   }
 
-  async linkNotice(notice: BankNotice, payment: Pick<PaymentCenterItem, 'ref' | 'amount'>): Promise<boolean> {
+  async linkNotice(
+    notice: BankNotice,
+    payment: Pick<PaymentCenterItem, 'ref' | 'amount'> & Partial<Pick<PaymentCenterItem, 'collected' | 'origin'>>,
+  ): Promise<boolean> {
     const ok = await this.dialog.confirm({
       title: 'Enlazar aviso y verificar',
       message: `El aviso de ${this.money(notice.amount ?? 0)} quedará usado por este pago de ${this.money(payment.amount)} y el pago queda verificado. Un aviso solo se puede usar una vez.`,
       confirmText: 'Enlazar y verificar',
     });
     if (!ok) return false;
-    return this.runValidate(() => this.api.linkNotice(notice.id, payment.ref),
+    const done = await this.runValidate(() => this.api.linkNotice(notice.id, payment.ref),
       (acks) => this.api.linkNotice(notice.id, payment.ref, acks));
+    if (done) this.ticketAfterValidate(payment);
+    return done;
+  }
+
+  /** Verificar la transferencia de una orden la puede dejar pagada: sale su ticket. */
+  ticketAfterValidate(item: Partial<Pick<PaymentCenterItem, 'ref' | 'collected' | 'origin'>>): void {
+    // Lo ya cobrado no registra dinero al verificarlo: su ticket salió al cobrar.
+    if (item.collected) return;
+    const paymentId = Number(/^order_payment:(\d+)$/.exec(item.ref ?? '')?.[1]) || undefined;
+    void this.saleTicket.afterCharge(item.origin?.order_id, { paymentId });
   }
 
   async reject(item: Pick<PaymentCenterItem, 'ref' | 'amount' | 'source_type' | 'collected'>): Promise<boolean> {

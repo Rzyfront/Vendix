@@ -37,6 +37,7 @@ import {
 import { PaymentReceiptUploadComponent } from '../../../payment-center/components/payment-receipt-upload/payment-receipt-upload.component';
 import { OrderAutoFinishNoteComponent } from '../../../payment-center/components/order-auto-finish-note/order-auto-finish-note.component';
 import { TransferMarkComponent } from '../../../payment-center/components/transfer-mark/transfer-mark.component';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { NgClass, NgTemplateOutlet, DatePipe } from '@angular/common';
 import {
   CdkConnectedOverlay,
@@ -4179,6 +4180,7 @@ export class OrderDetailsPageComponent {
   // desde acá sólo lanzamos el manual al pulsar el botón del header o de
   // la card "Gestión de Envío".
   private readonly dispatchTicketPrint = inject(DispatchTicketPrintService);
+  private readonly saleTicket = inject(SaleTicketAutoPrintService);
   private readonly countryService = inject(CountryService);
   // CP-DTLP Phase E.3 — guard del disparador manual (default true ADR-7).
   readonly settingsFacade = inject(StoreSettingsFacade);
@@ -4919,6 +4921,7 @@ export class OrderDetailsPageComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: ({ message }) => {
+          if (paid) void this.saleTicket.afterCharge(this.orderId);
           this.answeringAddi.set(null);
           this.toastService.success(message);
           this.loadData();
@@ -4949,6 +4952,7 @@ export class OrderDetailsPageComponent {
       );
       return;
     }
+    void this.saleTicket.afterCharge(this.orderId);
     const unapplied = status.unapplied_amount ?? 0;
     if (status.state !== 'succeeded' && status.state !== 'captured') {
       this.toastService.error('El pago en línea no se aprobó. El saldo no cambió.');
@@ -5222,6 +5226,7 @@ export class OrderDetailsPageComponent {
 
     request$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (res) => {
+        void this.saleTicket.afterCharge(this.orderId);
         this.showPayModal.set(false);
         this.isProcessingAction.set(false);
         const changeMsg = res.payment?.change
@@ -5926,9 +5931,10 @@ export class OrderDetailsPageComponent {
       .then((confirmed: boolean) => {
         if (!confirmed || !this.orderId) return;
 
+        const id = this.orderId;
         this.isProcessingAction.set(true);
         this.ordersService
-          .flowConfirmPayment(this.orderId)
+          .flowConfirmPayment(id)
           .pipe(takeUntilDestroyed(this.destroyRef))
           .subscribe({
             next: () => {
@@ -5941,7 +5947,10 @@ export class OrderDetailsPageComponent {
               // el resto de acciones mientras el print (hasta 18 s) corre; la
               // cola FIFO de `DispatchTicketPrintService` serializa y el toast
               // de éxito/error informa al operador del resultado de cada una.
-              if (order) void this.autoPrintDispatchTicket(order);
+              // El ticket de venta sale primero; el de despacho, detrás.
+              void this.saleTicket.afterCharge(id, { dispatch: false }).then(() => {
+                if (order) void this.autoPrintDispatchTicket(order);
+              });
             },
             error: (err) => {
               this.isProcessingAction.set(false);
@@ -6675,6 +6684,8 @@ export class OrderDetailsPageComponent {
       : this.ordersService.flowFastTrack(this.orderId, submission.flow);
     process$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (result) => {
+        // Sin `payment` no se cobró nada: la orden ya venía pagada.
+        if (submission.flow.payment) void this.saleTicket.afterCharge(this.orderId);
         this.isProcessingAction.set(false);
         this.showFastTrackModal.set(false);
         this.fastTrackEnabled.set(false);
@@ -6958,6 +6969,7 @@ export class OrderDetailsPageComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
+          void this.saleTicket.afterCharge(this.orderId);
           this.isConfirmingTablePayment.set(false);
           this.closeTablePaymentConfirm();
           if (result?.awaiting_transfer) {

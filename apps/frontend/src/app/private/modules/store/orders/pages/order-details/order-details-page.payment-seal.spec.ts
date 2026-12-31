@@ -17,6 +17,7 @@ import { IconComponent } from '../../../../../../shared/components/icon/icon.com
 import { TooltipComponent } from '../../../../../../shared/components/tooltip/tooltip.component';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { ProviderNamePipe } from '../../../../../../shared/pipes/provider-name/provider-name.pipe';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { OrderPaymentSealComponent, OrderPaymentSealsReader } from '../../../payment-center/components/order-payment-seal/order-payment-seal.component';
 import type { OrderPaymentSeal } from '../../../payment-center/interfaces/payment-center.interface';
@@ -90,6 +91,7 @@ describe('OrderDetailsPageComponent — sello de pago y orden de las secciones',
             tipPolicy: () => null,
           },
         },
+        { provide: SaleTicketAutoPrintService, useValue: {} },
         { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, canPrintTickets: () => false } },
         {
           provide: OrderDetailSseService,

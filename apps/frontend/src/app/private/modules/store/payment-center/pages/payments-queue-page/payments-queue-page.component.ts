@@ -257,6 +257,7 @@ export class PaymentsQueuePageComponent implements OnInit {
     for (const item of items) {
       try {
         const result = await firstValueFrom(this.api.validate(item.ref, { notice_id: item.match!.notice_id }));
+        this.paymentActions.ticketAfterValidate(item);
         validated += 1;
         if (result?.warning) withWarning += 1;
       } catch (error) {

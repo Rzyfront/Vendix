@@ -14,6 +14,7 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { CreditSurplusOptions, CreditSurplusResult } from '../../interfaces/order.interface';
 import { StoreOrdersService } from '../../services/store-orders.service';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 
 const RECEIVABLE = 'ar:';
 
@@ -87,6 +88,7 @@ const RECEIVABLE = 'ar:';
 })
 export class CreditSurplusModalComponent {
   private readonly ordersService = inject(StoreOrdersService);
+  private readonly saleTicket = inject(SaleTicketAutoPrintService);
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly toastService = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
@@ -200,6 +202,7 @@ export class CreditSurplusModalComponent {
         });
     request$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (result: CreditSurplusResult) => {
+        if (target) void this.saleTicket.afterCharge(target.order_id);
         this.saving.set(false);
         const money = this.currencyService.format(result.resolution.amount);
         this.toastService.success(

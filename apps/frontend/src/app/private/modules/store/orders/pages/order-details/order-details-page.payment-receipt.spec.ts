@@ -71,6 +71,8 @@ describe('OrderDetailsPageComponent — comprobante de pago (QUI-1197)', () => {
         isConfirmingTablePayment: signal(false),
         confirmingPaymentId: signal<number | null>(55),
         destroyRef: { onDestroy: () => () => undefined },
+        orderId: '5',
+        saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo() },
         tablesService: { confirmPayment: jasmine.createSpy('confirmPayment').and.returnValue(of({ state: 'succeeded' })) },
       });
       return self;
@@ -91,6 +93,7 @@ describe('OrderDetailsPageComponent — comprobante de pago (QUI-1197)', () => {
       const self = table();
       self.confirmTablePayment(55);
       expect(self.tablesService.confirmPayment).toHaveBeenCalledOnceWith(77, 55);
+      expect(self.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5');
       expect(self.refreshOrder).toHaveBeenCalled();
       expect(self.confirmingPaymentId()).toBeNull();
 
@@ -118,6 +121,7 @@ describe('OrderDetailsPageComponent — comprobante de pago (QUI-1197)', () => {
       self.tablesService.confirmPayment.and.returnValue(throwError(() => 'Solo quien maneja la caja puede confirmar este pago.'));
       self.confirmTablePayment(55);
       expect(self.toastService.error).toHaveBeenCalledWith('Solo quien maneja la caja puede confirmar este pago.');
+      expect(self.saleTicket.afterCharge).not.toHaveBeenCalled();
       expect(self.refreshOrder).toHaveBeenCalled();
     });
   });
