@@ -92,8 +92,9 @@ import {
       .stage[data-moment='thinking'] {
         --tone: var(--color-gaming-rgb);
       }
+      /* Not the brand color: with a green brand it would match «received». */
       .stage[data-moment='speaking'] {
-        --tone: var(--color-primary-rgb);
+        --tone: var(--color-royal-rgb);
       }
 
       /* Mixed with the text color: readable on light and on dark screens. */
