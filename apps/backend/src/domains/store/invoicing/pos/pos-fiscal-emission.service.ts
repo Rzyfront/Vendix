@@ -969,8 +969,20 @@ export class PosFiscalEmissionService {
         channel: true,
         created_by_user_id: true,
         delivery_type: true,
+        payments: {
+          where: { state: { in: ['succeeded', 'captured', 'partially_refunded'] } },
+          select: { gateway_response: true },
+        },
       },
     });
+    // Lo cobrado en planilla sin factura previa no se emite solo
+    // (`emitDeliveredOrderInvoiceIfReady`): no hay nada que esperar.
+    const paid_on_route = order?.payments?.some(
+      (payment) =>
+        (payment.gateway_response as { payment_type?: string } | null)?.payment_type ===
+        'dispatch_route',
+    );
+    if (paid_on_route) return false;
     const settings =
       !order || isPresentialPosSale(order)
         ? await this.invoicing.getPosInvoicingSettings()

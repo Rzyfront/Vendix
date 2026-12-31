@@ -1137,6 +1137,21 @@ describe('PosFiscalEmissionService', () => {
       expect((await service.getStatusForOrder(1)).state).toBe(state);
     });
 
+    it.each([
+      ['en planilla', 'dispatch_route', 'not_applicable'],
+      ['en el mostrador', 'direct', 'pending'],
+    ])('sin documento y cobrada %s: el estado es %s → %s', async (_name, payment_type, state) => {
+      const { service, prisma, invoicing } = createService();
+      prisma.invoices.findFirst.mockResolvedValue(null);
+      invoicing.getPosInvoicingSettings.mockResolvedValue({ auto_emit: true, on_failure: 'block' });
+      prisma.orders.findFirst.mockResolvedValue({
+        id: 1, channel: 'pos', delivery_type: 'home_delivery', created_at: new Date(), updated_at: new Date(),
+        payments: [{ gateway_response: { payment_type } }],
+      });
+
+      expect((await service.getStatusForOrder(1)).state).toBe(state);
+    });
+
     it('consultar el estado admite a quien lee órdenes; emitir sigue siendo de la caja', () => {
       const permissions = (method: 'getFiscalStatus' | 'emit') =>
         Reflect.getMetadata(PERMISSIONS_KEY, PosFiscalController.prototype[method]);
