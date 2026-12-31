@@ -940,15 +940,26 @@ describe('AddItemsModalComponent — «+» con variantes o adiciones abre su sel
     expect(c.rowAriaLabel(burger as RowOption)).toBe('Elegir variante de Hamburguesa');
   });
 
+  it('QUI-1535: sin elegir, la fila muestra «desde» la variante más barata', () => {
+    const c = fixture.componentInstance;
+    const row = { ...burger, variants_price: { price: 20000, regular_price: 20000, from: true } } as RowOption;
+    expect(c.rowListPrice(row)).toBe(20000);
+    expect(c.rowPriceIsFrom(row)).toBeTrue();
+    c.setQty(burger, 1);
+    pickVariant(2, 1);
+    expect(c.rowListPrice(row)).toBe(28000);
+    expect(c.rowPriceIsFrom(row)).toBeFalse();
+  });
+
   it('dos variantes distintas: precio de la fila «desde» la menor; los totales no cambian (FIX2)', () => {
     const c = fixture.componentInstance;
     c.setQty(burger, 1);
     pickVariant(2, 1);
-    expect(c.rowHasMixedVariants(burger)).toBeFalse();
+    expect(c.rowPriceIsFrom(burger)).toBeFalse();
     expect(c.rowListPrice(burger)).toBe(28000);
     c.setQty(burger, 2);
     pickVariant(1, 1);
-    expect(c.rowHasMixedVariants(burger)).toBeTrue();
+    expect(c.rowPriceIsFrom(burger)).toBeTrue();
     expect(c.rowListPrice(burger)).toBe(20000);
     expect(c.totalPreview()).toBe(48000);
   });
@@ -1798,6 +1809,16 @@ describe('AddItemsModalComponent — búsqueda por categorías (QUI-1321)', () =
     expect(productRows(host).length).toBe(2);
   });
 
+  it('QUI-1535: la lista general y la búsqueda se piden de menor a mayor precio', async () => {
+    await open(false);
+    expect(getProducts.calls.mostRecent().args[0].sort_by).toBe('price_asc');
+    expect(getProducts.calls.mostRecent().args[0].featured_first).toBeUndefined();
+    fixture.componentInstance.onSearchChange('pizza');
+    expect(getProducts.calls.mostRecent().args[0]).toEqual(
+      jasmine.objectContaining({ search: 'pizza', sort_by: 'price_asc' }),
+    );
+  });
+
   it('con el flag encendido abre en la lista de categorías (solo las que tienen productos)', async () => {
     const host = await open(true);
     expect(getAllCategories).toHaveBeenCalledTimes(1);
@@ -1818,6 +1839,7 @@ describe('AddItemsModalComponent — búsqueda por categorías (QUI-1321)', () =
 
     expect(getProducts).toHaveBeenCalled();
     expect(getProducts.calls.mostRecent().args[0].category_id).toBe(1);
+    expect(getProducts.calls.mostRecent().args[0].sort_by).toBe('price_asc');
     expect(categoriesList(host)).toBeNull();
     expect(productRows(host).length).toBe(2);
     expect(backButton(host)).not.toBeNull();

@@ -134,9 +134,8 @@ export const UNKNOWN_OUTCOME_MESSAGE =
 export const RELOAD_FAILED_MESSAGE =
   'No pudimos recargar la orden. Cierra esta ventana y vuelve a abrir el detalle antes de reintentar.';
 
-const MAX_RESULTS = 20;
-/** Productos precargados en el buscador al abrir el modal, sin término. */
-const SUGGESTED_RESULTS = 5;
+/** Productos por lote, con o sin texto; «Ver más» trae el siguiente. */
+const RESULTS_PAGE_SIZE = 20;
 const SEARCH_DEBOUNCE_MS = 300;
 
 const round2 = (value: number): number => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
@@ -210,6 +209,12 @@ export class OrderItemsEditModalComponent {
   readonly searchTerm = signal('');
   readonly searching = signal(false);
   readonly searchResults = signal<Product[]>([]);
+  readonly loadingMore = signal(false);
+  /** Lo último que llegó: de ahí sigue «Ver más». */
+  private readonly loadedPage = signal({ term: '', page: 1, hasMore: false });
+  readonly hasMoreResults = computed(
+    () => this.loadedPage().hasMore && this.loadedPage().term === this.searchTerm().trim(),
+  );
   readonly expandedProductId = signal<number | null>(null);
   readonly reason = signal('');
   readonly itemNoteMaxLength = 200;
@@ -237,7 +242,7 @@ export class OrderItemsEditModalComponent {
     error: string | null;
   } | null>(null);
 
-  private readonly search$ = new Subject<string>();
+  private readonly search$ = new Subject<{ term: string; page: number }>();
   private readonly refreshPreview$ = new Subject<void>();
   private newKeySeq = 0;
 
@@ -426,31 +431,52 @@ export class OrderItemsEditModalComponent {
       }
     });
 
-    // Mismo motor y filtros que el POS (`buildProductFilters`): con término
-    // manda el rank de la búsqueda inteligente; sin término se precargan los
-    // primeros SUGGESTED_RESULTS en el orden de la grilla del POS
-    // (destacados → más vendidos). Solo vendibles: nunca insumos puros.
+    // Mismo motor y filtros que el POS (`buildProductFilters`), con o sin
+    // texto de menor a mayor precio (QUI-1535). Solo vendibles: nunca insumos
+    // puros.
     this.search$
       .pipe(
         debounceTime(SEARCH_DEBOUNCE_MS),
-        tap(() => this.searching.set(true)),
-        switchMap((term) =>
+        tap(({ page }) => {
+          this.searching.set(page === 1);
+          this.loadingMore.set(page > 1);
+        }),
+        switchMap(({ term, page }) =>
           this.productsService
             .getProducts({
               state: ProductState.ACTIVE,
               include_variants: true,
               is_sellable: true,
-              ...(term
-                ? { search: term, limit: MAX_RESULTS }
-                : { limit: SUGGESTED_RESULTS, featured_first: true, best_selling_first: true }),
+              sort_by: 'price_asc',
+              page,
+              limit: RESULTS_PAGE_SIZE,
+              ...(term ? { search: term } : {}),
             })
-            .pipe(catchError(() => of(null))),
+            .pipe(
+              map((response) => ({ term, page, response })),
+              catchError(() => of({ term, page, response: null })),
+            ),
         ),
         takeUntilDestroyed(),
       )
-      .subscribe((response) => {
+      .subscribe(({ term, page, response }) => {
         this.searching.set(false);
-        if (response) this.searchResults.set(response.data ?? []);
+        this.loadingMore.set(false);
+        if (!response) {
+          if (page > 1) this.toastService.error('No se pudieron cargar más productos. Intenta de nuevo.');
+          return;
+        }
+        const found = response.data ?? [];
+        this.searchResults.update((shown) => {
+          if (page === 1) return found;
+          const ids = new Set(shown.map((product) => product.id));
+          return [...shown, ...found.filter((product) => !ids.has(product.id))];
+        });
+        this.loadedPage.set({
+          term,
+          page,
+          hasMore: page < (response.pagination?.totalPages ?? 1),
+        });
       });
 
     // Preview dinámico: debounce ante cambios, switchMap cancela el request anterior.
@@ -500,7 +526,8 @@ export class OrderItemsEditModalComponent {
     this.searchResults.set([]);
     this.expandedProductId.set(null);
     this.saving.set(false);
-    this.search$.next('');
+    this.loadedPage.set({ term: '', page: 1, hasMore: false });
+    this.search$.next({ term: '', page: 1 });
   }
 
   private fromExisting(item: OrderItem): OrderItemDraftLine {
@@ -651,7 +678,13 @@ export class OrderItemsEditModalComponent {
   onSearchInput(term: string): void {
     this.searchTerm.set(term);
     this.expandedProductId.set(null);
-    this.search$.next((term ?? '').trim());
+    this.search$.next({ term: (term ?? '').trim(), page: 1 });
+  }
+
+  loadMoreResults(): void {
+    if (!this.hasMoreResults() || this.loadingMore()) return;
+    const { term, page } = this.loadedPage();
+    this.search$.next({ term, page: page + 1 });
   }
 
   hasVariants(product: Product): boolean {
@@ -671,9 +704,37 @@ export class OrderItemsEditModalComponent {
     this.addProduct(product, null);
   }
 
-  /** Precio base mostrado en el resultado (variante o producto). */
-  priceOf(product: Product, variant?: ProductVariant | null): number {
-    return resolveBaseUnitPrice(product, variant);
+  /**
+   * Precio de venta del resultado, con impuesto y promoción vigente: el mismo
+   * por el que viene ordenada la lista (QUI-1535). Con variantes, la fila del
+   * producto lleva el de la más barata.
+   */
+  priceOf(product: Product, variant: ProductVariant | null = null): number {
+    if (!variant && product.variants_price) return product.variants_price.price;
+    const price = this.finalUnitPrice(product, variant, resolveBaseUnitPrice(product, variant));
+    const promo = product.active_promotion;
+    if (!promo || promo.is_quantity_tiered) return price;
+    if (!variant) return Math.min(price, Number(promo.promotional_price));
+    const off =
+      promo.type === 'percentage'
+        ? (price * (Number(promo.discount_percentage) || 0)) / 100
+        : Number(promo.discount_amount) || 0;
+    const cap = Number(promo.max_discount_amount) || Infinity;
+    return round2(Math.max(0, price - Math.min(off, cap)));
+  }
+
+  /**
+   * Precio de la línea nueva: con promoción solo si es un porcentaje simple,
+   * que vale igual con cualquier cantidad. Un monto fijo, un tope o una compra
+   * mínima dependen del total, y ese lo calcula el servidor.
+   */
+  private linePrice(product: Product, variant: ProductVariant | null, basePrice: number): number {
+    const promo = product.active_promotion;
+    const plainPercentage =
+      promo?.type === 'percentage' && !promo.max_discount_amount && !promo.min_purchase_amount;
+    return plainPercentage
+      ? this.priceOf(product, variant)
+      : this.finalUnitPrice(product, variant, basePrice);
   }
 
   variantName(variant: ProductVariant): string {
@@ -716,7 +777,7 @@ export class OrderItemsEditModalComponent {
       variant_sku: variant?.sku ?? null,
       variant_label: variant ? this.variantName(variant) : '',
       image_url: variant?.image_url || product.image_url || null,
-      display_price: this.finalUnitPrice(product, variant, price),
+      display_price: this.linePrice(product, variant, price),
       base_price: price,
       quantity: 1,
       original_quantity: 0,

@@ -34,7 +34,7 @@ import {
 import { CurrencyPipe } from '../../../../../../../shared/pipes/index';
 import { ProductsService } from '../../../../products/services/products.service';
 import { CategoriesService } from '../../../../products/services/categories.service';
-import { ProductState } from '../../../../products/interfaces/product.interface';
+import { ProductState, VariantsPrice } from '../../../../products/interfaces/product.interface';
 import { TablesService } from '../../services/tables.service';
 import { PosOptionSelectorComponent } from '../../../../pos/components/pos-option-selector/pos-option-selector.component';
 import {
@@ -110,6 +110,8 @@ export interface AddItemsActivePromotion {
 interface AddItemsProductOption extends SellableProductOption {
   product_variants?: AddItemsVariant[];
   active_promotion?: AddItemsActivePromotion | null;
+  /** QUI-1535 — precio de la variante más barata; `from`: las hay más caras. */
+  variants_price?: VariantsPrice | null;
 }
 
 /**
@@ -1376,17 +1378,20 @@ export class AddItemsModalComponent {
   /**
    * Precio que muestra la fila del listado (solo display, no entra en totales):
    * con varias variantes distintas en la selección es el menor de ellas y la
-   * fila lo presenta como «desde».
+   * fila lo presenta como «desde». Sin elegir, el de la variante más barata,
+   * por el que viene ordenada la lista (QUI-1535).
    */
   rowListPrice(row: AddItemsProductOption): number {
     const ids = this.selectedVariantIds(row.id);
+    if (!ids.length && row.variants_price) return row.variants_price.regular_price;
     if (ids.length < 2) return this.rowDisplayPrice(row);
     return Math.min(...ids.map((id) => this.unitPriceOf(row, id)));
   }
 
-  /** ¿La selección lleva dos o más variantes distintas del producto? */
-  rowHasMixedVariants(row: AddItemsProductOption): boolean {
-    return this.selectedVariantIds(row.id).length > 1;
+  /** ¿El precio de la fila es el menor de varios? */
+  rowPriceIsFrom(row: AddItemsProductOption): boolean {
+    const selected = this.selectedVariantIds(row.id).length;
+    return selected ? selected > 1 : !!row.variants_price?.from;
   }
 
   /** `rowListPrice` con la promo del producto; `null` sin promo. */
@@ -1959,10 +1964,9 @@ export class AddItemsModalComponent {
         ...(this.categorySearchActive() && this.selectedCategory()
           ? { category_id: this.selectedCategory()!.id }
           : {}),
-        // Dueño: mostrar primero los destacados. El backend desempata por
-        // `created_at desc` (agente hermano, en paralelo sobre el mismo
-        // endpoint).
-        featured_first: true,
+        // QUI-1535 — de menor a mayor precio, también al buscar o dentro de
+        // una categoría.
+        sort_by: 'price_asc',
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({

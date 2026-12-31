@@ -1561,15 +1561,35 @@ describe('ChatOrderModalComponent (QUI-1312)', () => {
       expect(register.fetchActiveSession).not.toHaveBeenCalled();
     });
 
-    describe('store that sells from the warehouse of the register', () => {
-      const type = async (value: string) => {
-        const input = document.querySelector<HTMLInputElement>('app-inputsearch input')!;
-        input.value = value;
-        input.dispatchEvent(new Event('input'));
-        await new Promise((resolve) => setTimeout(resolve, 400));
-        await settle();
-      };
+    const type = async (value: string) => {
+      const input = document.querySelector<HTMLInputElement>('app-inputsearch input')!;
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await settle();
+    };
 
+    it('QUI-1535: the search lists from the cheapest, and «Ver más» brings the next page', async () => {
+      searchProducts.and.returnValue(of({ products: [] }));
+      await open();
+      const found = (id: number) => ({ ...catalog[0], id: String(id), name: `Encontrado ${id}` });
+      searchProducts.and.returnValue(of({ products: [found(901), found(902)], totalPages: 2 }));
+      await type('coca');
+      expect(searchProducts.calls.mostRecent().args.slice(0, 2)).toEqual([
+        jasmine.objectContaining({ query: 'coca', sort_by: 'price_asc' }),
+        1,
+      ]);
+      expect(all('line-found').length).toBe(2);
+
+      searchProducts.and.returnValue(of({ products: [found(902), found(903)], totalPages: 2 }));
+      document.querySelector<HTMLButtonElement>('[data-testid="line-more"] button')!.click();
+      await settle();
+      expect(searchProducts.calls.mostRecent().args[1]).toBe(2);
+      expect(all('line-found').length).toBe(3);
+      expect(all('line-more').length).toBe(0);
+    });
+
+    describe('store that sells from the warehouse of the register', () => {
       beforeEach(() => {
         stockScope = 'register_location';
         searchProducts.and.returnValue(of({ products: [] }));
