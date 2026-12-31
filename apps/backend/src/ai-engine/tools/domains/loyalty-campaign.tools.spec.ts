@@ -29,7 +29,7 @@ function setup(estimate: Record<string, unknown> = {}) {
     tool,
     others,
     preview: (over: object = {}) => tool.preview!({ ...ARGS, ...over }, CONTEXT as never),
-    run: async (over: object = {}) => JSON.parse(await tool.handler({ ...ARGS, ...over }, CONTEXT as never)),
+    run: async (over: object = {}) => JSON.parse(await tool.handler!({ ...ARGS, ...over }, CONTEXT as never)),
   };
 }
 

@@ -103,7 +103,7 @@ function setup(current: unknown = program()) {
     deps,
     tools,
     run: async (name: string, args: Record<string, unknown> = {}, context: object = CONTEXT) =>
-      JSON.parse(await tools.get(name)!.handler(args, context as never)),
+      JSON.parse(await tools.get(name)!.handler!(args, context as never)),
     preview: (name: string, args: Record<string, unknown> = {}) =>
       tools.get(name)!.preview!(args, CONTEXT as never),
     writes: () => [
