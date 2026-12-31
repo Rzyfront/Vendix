@@ -918,6 +918,7 @@
 **/store/payment-requests/interfaces/payment-request.interface.spec.ts
 **/store/payroll/pages/payroll-runs-page.component.spec.ts
 **/store/platform-crm/*.spec.ts
+**/store/pos/components/pos-mobile-list-end.spec.ts
 **/store/pos/components/pos-session-detail-modal.component.spec.ts
 **/store/products/components/bulk-image-upload-modal/bulk-image-upload-modal.component.spec.ts
 **/store/products/components/fiscal-category-picker.component.spec.ts
