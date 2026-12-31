@@ -5,6 +5,8 @@ type Charge = { data: Data; path: string; body: Data };
 /** Ids sin validar: se filtran al final. */
 type Ref = Omit<ChargeTicketRef, 'order_id' | 'payment_id'> & { order_id: unknown; payment_id?: unknown };
 type OrdersOf = (charge: Charge) => Ref[];
+/** El servidor dice que este cobro no factura. */
+const noInvoice = (data: Data) => (data.invoice === false ? { invoice: false as const } : {});
 
 const obj = (value: unknown): Data => (value && typeof value === 'object' ? (value as Data) : {});
 const received = (state: unknown): boolean => state === 'succeeded' || state === 'captured';
@@ -29,9 +31,10 @@ const posPayment: OrdersOf = ({ data, body }) => {
 };
 const tablePayment: OrdersOf = ({ data }) =>
   data.payment_confirmation_applied !== false && data.state === 'succeeded'
-    ? [{ order_id: data.order_id, payment_id: data.payment_id }]
+    ? [{ order_id: data.order_id, payment_id: data.payment_id, invoice: false }]
     : [];
 const splitAccount: OrdersOf = ({ data }) => {
+  if (data.payment_confirmation_applied === false) return [];
   const payment = obj(data.payment);
   return received(payment.state)
     ? [{ order_id: obj(data.split).source_order_id, payment_id: payment.id }]
@@ -66,12 +69,14 @@ const routeOrders =
     ).map((order_id) => ({ order_id, await_payment: true, route }));
 /** Verificar, enlazar un aviso o confirmar una solicitud. */
 const validated: OrdersOf = ({ data }) => [
-  { order_id: data.order_id, payment_id: data.payment_id, await_payment: data.await_payment === true },
+  { order_id: data.order_id, payment_id: data.payment_id, await_payment: data.await_payment === true, ...noInvoice(data) },
 ];
 /** Cerrar o liquidar la atención solo cobra cuando aplicó un anticipo a la cuenta. */
 const appliedDeposit: OrdersOf = ({ data }) =>
   Number(data.applied) > 0 ? [{ order_id: data.order_id }] : [];
-const prepaid: OrdersOf = ({ data }) => [{ order_id: data.order_id }];
+const prepaid: OrdersOf = ({ data }) => [{ order_id: data.order_id, ...noInvoice(data) }];
+/** Completar una reserva solo cobra cuando su anticipo pagó la orden. */
+const completedBooking: OrdersOf = ({ data }) => [{ order_id: data.deposit_order_id }];
 /** Solo una cartera de venta apunta a una orden. */
 const receivable: OrdersOf = ({ data }) => {
   const ar = obj(data.ar);
@@ -79,9 +84,9 @@ const receivable: OrdersOf = ({ data }) => {
   return from_sale ? [{ order_id: ar.source_id }] : [];
 };
 const appliedSurplus: OrdersOf = ({ data }) => [{ order_id: obj(data.resolution).order_id }];
-/** Contra entrega: se cobra al facturar; con pedido de venta solo se cierra. */
+/** Contra entrega: se cobra al facturar solo si la orden tenía saldo. */
 const invoicedNote: OrdersOf = ({ data }) =>
-  data.sales_order_id == null
+  data.collects_balance === true
     ? [{ order_id: data.order_id, await_payment: true, dispatch: false }]
     : [];
 
@@ -115,6 +120,8 @@ export const CHARGE_ROUTES: Record<string, OrdersOf> = {
   'POST store/service-sessions/:id/close-pending': appliedDeposit,
   'POST store/service-sessions/:id/settle': appliedDeposit,
   'POST store/reservations/:id/prepay-payment': prepaid,
+  'PATCH store/reservations/:id/complete': completedBooking,
+  'PATCH store/consultations/:bookingId/complete': completedBooking,
 };
 
 const positive = (value: unknown): number | undefined => {
@@ -152,6 +159,7 @@ export function bridgeChargeTickets(
       ...(ref.await_payment && { await_payment: true }),
       ...(ref.route && { route: ref.route }),
       ...(ref.dispatch === false && { dispatch: false }),
+      ...(ref.invoice === false && { invoice: false }),
     });
   }
   return [...tickets.values()];

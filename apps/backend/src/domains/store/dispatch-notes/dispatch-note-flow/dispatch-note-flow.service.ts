@@ -955,20 +955,29 @@ export class DispatchNoteFlowService {
     const user_id = RequestContextService.getUserId() ?? undefined;
     // QUI-1127 fase 2 — a $0 replacement annexed to the original order
     // collects nothing: no drawer is required for it.
-    const cod_cash_collection =
+    const settles_order =
       dispatch_note.order_id != null &&
       dispatch_note.sales_order_id == null &&
       !(
         dispatch_note.reason === 'replacement_shipment' &&
         dispatch_note.related_dispatch_id != null &&
         (await isAnnexedReplacementNote(this.prisma, id))
-      )
-        ? ((await this.orderFlowService?.assertStandaloneCodInvoiceCashSession({
-            storeId: dispatch_note.store_id,
-            dispatchNoteId: id,
-            userId: user_id,
-          })) ?? false)
-        : false;
+      );
+    const cod_cash_collection = settles_order
+      ? ((await this.orderFlowService?.assertStandaloneCodInvoiceCashSession({
+          storeId: dispatch_note.store_id,
+          dispatchNoteId: id,
+          userId: user_id,
+        })) ?? false)
+      : false;
+    // Con saldo, facturar la remisión cobra la orden: solo entonces hay ticket.
+    const order = settles_order
+      ? await this.prisma.orders.findFirst({
+          where: { id: dispatch_note.order_id!, store_id: dispatch_note.store_id },
+          select: { remaining_balance: true },
+        })
+      : null;
+    const collects_balance = Number(order?.remaining_balance ?? 0) > 0;
 
     const updated = await this.prisma.dispatch_notes.update({
       where: { id },
@@ -991,7 +1000,7 @@ export class DispatchNoteFlowService {
     });
 
     this.logger.log(`Dispatch note #${id} invoiced`);
-    return updated;
+    return { ...updated, collects_balance };
   }
 
   /**

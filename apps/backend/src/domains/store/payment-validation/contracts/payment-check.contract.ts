@@ -51,6 +51,8 @@ export interface ChargeTicketRef {
   route?: 'settle' | 'close';
   /** `false`: sin tiquete de despacho (la remisión ya lo es). */
   dispatch?: false;
+  /** `false`: este cobro no emite la factura; el ticket no la espera. */
+  invoice?: false;
 }
 
 export interface PaymentCheckAnswer {

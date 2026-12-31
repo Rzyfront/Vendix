@@ -98,6 +98,7 @@ describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
         { order_id: 7, payment_id: 10 },
         { order_id: 8, await_payment: true, dispatch: false },
         { order_id: 9, await_payment: true, route: 'close' },
+        { order_id: 10, invoice: false },
       ],
     });
     expect(afterCharge.calls.allArgs()).toEqual([
@@ -105,6 +106,7 @@ describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
       [7, { paymentId: 11 }],
       [8, { paymentId: undefined, awaitPayment: true, dispatch: false }],
       [9, { paymentId: undefined, awaitPayment: true, route: 'close' }],
+      [10, { paymentId: undefined, invoice: false }],
     ]);
   });
 

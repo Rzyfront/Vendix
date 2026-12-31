@@ -127,6 +127,7 @@ export class PaymentActionsService {
     void this.saleTicket.afterCharge(item.origin?.order_id ?? result?.order_id, {
       paymentId,
       ...(result?.await_payment && { awaitPayment: true }),
+      ...(result?.invoice === false && { invoice: false }),
     });
   }
 

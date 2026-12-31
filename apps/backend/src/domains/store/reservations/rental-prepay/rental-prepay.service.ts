@@ -474,7 +474,7 @@ export class RentalPrepayService {
   async registerInPerson(
     bookingId: number,
     dto: { store_payment_method_id: number; bank_account_id?: number; amount?: number; reference?: string; request_id?: string },
-  ): Promise<{ paid_amount: number; fully_paid: boolean; order_id?: number }> {
+  ): Promise<{ paid_amount: number; fully_paid: boolean; order_id?: number; invoice?: false }> {
     const storeId = this.requireStoreId();
     const userId = RequestContextService.getUserId() ?? null;
     const booking = await this.loadBookingForPayment(storeId, bookingId);
@@ -586,7 +586,14 @@ export class RentalPrepayService {
     if (!result.registered) throw new VendixHttpException(ErrorCodes.STATION_BOOKING_015);
     const after = await this.summary(bookingId);
     // `order_id`: con él la pantalla que aprobó el cobro saca el ticket.
-    return { paid_amount: after?.paid_amount ?? Number(amount), fully_paid: result.fullyPaid, order_id: orderId };
+    // `invoice: false`: se factura con la visita, así que el ticket no espera la factura.
+    const awaitsVisit = orderId != null && (await this.awaitsStationVisit(orderId).catch(() => false));
+    return {
+      paid_amount: after?.paid_amount ?? Number(amount),
+      fully_paid: result.fullyPaid,
+      order_id: orderId,
+      ...(awaitsVisit && { invoice: false as const }),
+    };
   }
 
   /** Response of an in-person payment already registered (idempotent retry). */

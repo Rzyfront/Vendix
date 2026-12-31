@@ -136,6 +136,7 @@ export class PaymentRequestDetailModalComponent {
         // Sin orden (anticipo, hotel en línea) no hace nada.
         void this.saleTicket.afterCharge(res?.data?.order_id, {
           ...(res?.data?.await_payment && { awaitPayment: true }),
+          ...(res?.data?.invoice === false && { invoice: false }),
         });
       }),
       finishInBackground(),

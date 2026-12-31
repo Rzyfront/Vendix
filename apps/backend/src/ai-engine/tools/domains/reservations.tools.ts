@@ -1462,6 +1462,8 @@ export function createReservationsTools(
                   }
                 : {}),
             },
+            // Al completar, el anticipo pagó la orden: el panel saca su ticket.
+            ...(after?.deposit_order_id && { ticket_cobro: { order_id: after.deposit_order_id } }),
             ...(await readSavedBooking(bookingId)),
           });
         } catch (error: any) {

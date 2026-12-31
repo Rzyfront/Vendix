@@ -266,6 +266,7 @@ src/domains/store/data-collection/ai-draft/template-ai-draft.builder.spec.ts
 src/domains/store/data-collection/ai-draft/template-ai-draft.service.spec.ts
 src/domains/store/dispatch-couriers/dispatch-couriers.service.spec.ts
 src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.deliver.spec.ts
+src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.invoice.spec.ts
 src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.receive.spec.ts
 src/domains/store/dispatch-notes/dispatch-note-flow/dispatch-note-flow.void.spec.ts
 src/domains/store/dispatch-notes/dispatch-notes-create-from-order.spec.ts
@@ -682,6 +683,7 @@ src/domains/store/subscriptions/types/reward-plan.spec.ts
 src/domains/store/tables/dto/bulk-create-tables.dto.spec.ts
 src/domains/store/tables/dto/update-table-positions.dto.spec.ts
 src/domains/store/tables/order-table-assignment.spec.ts
+src/domains/store/tables/split-account-payment.service.spec.ts
 src/domains/store/tables/table-sessions.controller.spec.ts
 src/domains/store/tables/table-sessions.service.spec.ts
 src/domains/store/tables/tables.service.spec.ts

@@ -25,6 +25,7 @@ describe('DispatchNoteFlowService.invoice — cash gate of an off-route contra e
         findFirst: jest.fn().mockResolvedValue(current),
         update: jest.fn().mockResolvedValue({ ...current, status: 'invoiced' }),
       },
+      orders: { findFirst: jest.fn().mockResolvedValue({ remaining_balance: 50000 }) },
     };
     const eventEmitter = { emit: jest.fn() };
     const orderFlow = {
@@ -87,6 +88,18 @@ describe('DispatchNoteFlowService.invoice — cash gate of an off-route contra e
         cod_cash_collection: true,
       }),
     );
+  });
+
+  it('la respuesta dice si había saldo por cobrar: sin saldo no hay ticket', async () => {
+    const due = build();
+    expect(await due.service.invoice(900)).toMatchObject({ collects_balance: true });
+
+    const paid = build();
+    paid.prisma.orders.findFirst.mockResolvedValue({ remaining_balance: 0 });
+    expect(await paid.service.invoice(900)).toMatchObject({ collects_balance: false });
+
+    const sales_order = build({ sales_order_id: 55 });
+    expect(await sales_order.service.invoice(900)).toMatchObject({ collects_balance: false });
   });
 
   it('route or non-collectable remisión: invoiced as before, flag false', async () => {

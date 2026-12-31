@@ -278,6 +278,8 @@ export interface ValidateResult {
   payment_id?: number;
   /** El pago de la orden se registra después de responder. */
   await_payment?: boolean;
+  /** `false`: este cobro no emite la factura. */
+  invoice?: boolean;
 }
 
 export interface StoreBankAccount {

@@ -13,7 +13,7 @@ type Envelope<T> = { data?: T } | T;
 
 /** La orden que paga la solicitud, cuando paga una: su pago se registra después de responder. */
 export interface PaymentRequestConfirmation {
-  data?: { order_id?: number; await_payment?: boolean };
+  data?: { order_id?: number; await_payment?: boolean; invoice?: boolean };
 }
 
 /**

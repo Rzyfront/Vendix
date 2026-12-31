@@ -908,11 +908,15 @@ export class PaymentValidationActionsService {
       if (result?.payment_confirmation_applied === false) {
         throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
       }
-      return { order_id: payment.order_id as number, payment_id: payment.source_id };
+      return {
+        order_id: payment.order_id as number,
+        payment_id: payment.source_id,
+        ...(result?.invoice === false && { invoice: false as const }),
+      };
     }
     const confirmed: any = await this.paymentRequestsService.confirm(payment.source_id, { bankVerified: true });
-    const { order_id, await_payment } = confirmed?.data ?? {};
-    return order_id ? { order_id, await_payment } : {};
+    const { order_id, await_payment, invoice } = confirmed?.data ?? {};
+    return order_id ? { order_id, await_payment, ...(invoice === false && { invoice }) } : {};
   }
 
   private async lockNotice(tx: any, storeId: number, noticeId: number): Promise<LockedNotice> {

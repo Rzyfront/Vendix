@@ -398,10 +398,10 @@ export class PaymentCheckService {
   ): Promise<{ warning: boolean; ticket?: ChargeTicketRef }> {
     try {
       const result = await this.actions.validate(paymentRef, { notice_id: noticeId, check });
-      const { order_id, payment_id, await_payment } = result as Partial<ChargeTicketRef>;
+      const { order_id, payment_id, await_payment, invoice } = result as Partial<ChargeTicketRef>;
       return {
         warning: !!result.warning,
-        ...(order_id ? { ticket: { order_id, payment_id, await_payment } } : {}),
+        ...(order_id ? { ticket: { order_id, payment_id, await_payment, ...(invoice === false && { invoice }) } } : {}),
       };
     } catch (error) {
       if (!(error instanceof VendixHttpException)) throw error;

@@ -37,9 +37,9 @@ describe('PaymentRequestDetailModalComponent: ticket al confirmar', () => {
   }
 
   it('confirmar una reserva pide una vez el ticket de la orden que devuelve el servidor', () => {
-    api.confirm.and.returnValue(of({ data: { order_id: 7, await_payment: true } }));
+    api.confirm.and.returnValue(of({ data: { order_id: 7, await_payment: true, invoice: false } }));
     create().confirmPayment();
-    expect(afterCharge).toHaveBeenCalledOnceWith(7, { awaitPayment: true });
+    expect(afterCharge).toHaveBeenCalledOnceWith(7, { awaitPayment: true, invoice: false });
   });
 
   it('sin orden en la respuesta no hay a qué sacarle ticket', () => {

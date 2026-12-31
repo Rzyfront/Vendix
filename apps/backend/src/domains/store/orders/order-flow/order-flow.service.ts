@@ -5661,7 +5661,8 @@ export class OrderFlowService {
         automatic: opts?.automatic,
         onConfirmed: opts?.onConfirmed,
       });
-      return { ...(await this.getOrder(orderId)), payment_confirmation_applied: true };
+      // La cuenta de la mesa sigue abierta: confirmar este pago no factura.
+      return { ...(await this.getOrder(orderId)), payment_confirmation_applied: true, invoice: false as const };
     }
     // QUI-1197: validar una transferencia desde Pagos es cobrar como en
     // «Registrar pago»: mismo gate único de caja (con el switch activo, quien

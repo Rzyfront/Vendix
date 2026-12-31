@@ -1383,21 +1383,27 @@ export class ReservationDepositsService {
    * deferred `payment.received`); what exceeds the order goes to the customer's credit. Without this the order
    * would be invoiced with a deposit still held and refundable. Returns false when it could not run: the caller
    * must not invoice then. No-op (true) for a wallet deposit, no deposit held or an order taken by a session.
+   * `deposit_order_id`: the order this deposit paid, when staff received the money: the screen prints its ticket.
    */
-  async recognizeOnCompletion(storeId: number, bookingId: number): Promise<boolean> {
+  async recognizeOnCompletion(
+    storeId: number,
+    bookingId: number,
+  ): Promise<{ recognized: boolean; deposit_order_id?: number }> {
     const userId = RequestContextService.getUserId() ?? null;
     try {
       const booking = await this.prisma.bookings.findFirst({
         where: { id: bookingId, store_id: storeId },
         select: { id: true, order_id: true, customer_id: true },
       });
-      if (!booking?.order_id) return true;
+      if (!booking?.order_id) return { recognized: true };
       const orderId = booking.order_id;
       const order = await this.prisma.orders.findFirst({
         where: { id: orderId, store_id: storeId },
         select: { service_session_id: true, state: true, currency: true },
       });
-      if (!order || order.service_session_id != null || ['cancelled', 'finished', 'refunded'].includes(order.state)) return true;
+      if (!order || order.service_session_id != null || ['cancelled', 'finished', 'refunded'].includes(order.state)) {
+        return { recognized: true };
+      }
       const received = await this.prisma.$transaction(async (tx) => {
         const held = await this.deposits.balanceOfInTx(tx, { store_id: storeId, bookingId });
         if (held.balance <= 0 || !(await this.deposits.onOrderModeOf(tx, storeId, { booking_id: bookingId }))) return [];
@@ -1421,9 +1427,31 @@ export class ReservationDepositsService {
         return applied.payments_received;
       });
       await this.emitPaymentReceived(orderId, received, order.currency ?? 'COP', userId);
-      return true;
+      const printable = received.length > 0 && (await this.lastPaidByDeskDeposit(storeId, orderId));
+      return { recognized: true, ...(printable && { deposit_order_id: orderId }) };
     } catch (error) {
       this.logger.error(`[booking completed] deposit of booking=${bookingId} not recognized: ${(error as Error).message}`);
+      return { recognized: false };
+    }
+  }
+
+  /**
+   * The last payment of the order is a deposit staff received: no charge printed its ticket yet. A later desk
+   * payment already printed it, and a deposit the customer paid online prints none. Never throws: the deposit is
+   * already recognized.
+   */
+  private async lastPaidByDeskDeposit(storeId: number, orderId: number): Promise<boolean> {
+    try {
+      const last = await this.prisma.payments.findFirst({
+        where: { order_id: orderId, state: { in: ['succeeded', 'captured'] }, orders: { store_id: storeId } },
+        orderBy: { id: 'desc' },
+        select: { gateway_response: true },
+      });
+      const deposit = (last?.gateway_response as { service_deposit?: { collected_online?: boolean } } | null)
+        ?.service_deposit;
+      return !!deposit && deposit.collected_online !== true;
+    } catch (error) {
+      this.logger.warn(`[booking completed] ticket of order=${orderId} not resolved: ${(error as Error).message}`);
       return false;
     }
   }

@@ -887,6 +887,8 @@ describe('RentalPrepayService', () => {
       expect(paymentLinks.deactivate).toHaveBeenCalledWith(812);
       expect(movements.recordSaleMovement).not.toHaveBeenCalled();
       expect(result.fully_paid).toBe(false);
+      // Se factura con la visita: el ticket no espera la factura.
+      expect(result).toMatchObject({ order_id: 555, invoice: false });
     });
 
     it('caja obligatoria y sin sesión abierta: rechaza con CASH_SESSION_REQUIRED_001 y no registra nada', async () => {

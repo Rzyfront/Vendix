@@ -12,6 +12,8 @@ export interface ChargeTicketRef {
   route?: 'settle' | 'close';
   /** `false`: sin tiquete de despacho (la remisión ya lo es). */
   dispatch?: boolean;
+  /** `false`: este cobro no emite la factura; el ticket no la espera. */
+  invoice?: boolean;
 }
 
 /**
@@ -60,6 +62,7 @@ export async function printChargeTicket(injector: Injector, output: unknown): Pr
           ...(ticket.await_payment && { awaitPayment: true }),
           ...(ticket.route && { route: ticket.route }),
           ...(ticket.dispatch === false && { dispatch: false }),
+          ...(ticket.invoice === false && { invoice: false }),
         }),
       ),
     );

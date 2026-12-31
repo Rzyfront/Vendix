@@ -340,20 +340,21 @@ export class ReservationsService {
   }
 
   /** "Registrar pago": the prepay collected in person (cash, card, transfer); errors are STATION_BOOKING_015/016 and the cash gate. */
-  registerPrepayPayment(id: number, body: RegisterPrepayPaymentInput): Observable<{ paid_amount: number; fully_paid: boolean }> {
+  registerPrepayPayment(id: number, body: RegisterPrepayPaymentInput): Observable<{ paid_amount: number; fully_paid: boolean; order_id?: number; invoice?: boolean }> {
     return this.http
       .post<any>(`${this.apiUrl}/${id}/prepay-payment`, body)
       .pipe(
         map((response) => response.data || response),
-        tap((result) => this.printPrepaidOrderTicket(id, result?.order_id)),
+        tap((result) => this.printPrepaidOrderTicket(id, result?.order_id, result?.invoice)),
         finishInBackground(),
       );
   }
 
   /** Un cobro repetido responde sin la orden: se relee la reserva y, si falla, se avisa. */
-  private printPrepaidOrderTicket(bookingId: number, orderId?: number): void {
+  private printPrepaidOrderTicket(bookingId: number, orderId?: number, invoice?: boolean): void {
     const ticket = this.injector.get(SaleTicketAutoPrintService);
-    if (orderId) return void ticket.afterCharge(orderId);
+    // Antes de la visita este cobro no factura: no se espera la factura.
+    if (orderId) return void ticket.afterCharge(orderId, invoice === false ? { invoice } : {});
     const reread = async () => ticket.afterCharge((await firstValueFrom(this.getReservation(bookingId))).order_id);
     reread().catch(() =>
       ticket.offer('Ticket de venta', 'El cobro quedó registrado, pero el ticket no se imprimió.', reread),
@@ -377,6 +378,13 @@ export class ReservationsService {
   completeReservation(id: number): Observable<Booking> {
     return this.http.patch<any>(`${this.apiUrl}/${id}/complete`, {}).pipe(
       map((response) => response.data || response),
+      // Solo viene si el anticipo recibido en caja pagó la orden.
+      tap((booking) => {
+        if (booking?.deposit_order_id) {
+          void this.injector.get(SaleTicketAutoPrintService).afterCharge(booking.deposit_order_id);
+        }
+      }),
+      finishInBackground(),
     );
   }
 
