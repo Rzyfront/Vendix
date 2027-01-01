@@ -2630,7 +2630,10 @@
             @if (paymentSeal(); as seal) {
               <div class="mb-3 space-y-1.5" data-testid="payment-status-seal">
                 <span class="block text-xs font-bold text-text-secondary uppercase">Estado del Pago</span>
-                <app-order-payment-seal [seal]="seal" />
+                <app-order-payment-seal
+                  [seal]="seal"
+                  [appearance]="seal.status === 'possible_fraud' ? 'danger' : 'default'"
+                />
                 @if (seal.status === 'validated' && seal.validated_at) {
                   <p class="text-xs text-text-secondary">Validado automáticamente el {{ formatDate(seal.validated_at) }}</p>
                 }
@@ -3176,7 +3179,7 @@
                   Historial de Pagos
                 </h3>
                 @for (payment of orderData.payments; track payment.id) {
-                  @let rowStatus = paymentRow(payment);
+                  @if (paymentRowsById().get(+payment.id); as rowStatus) {
                   <div
                     class="p-3 rounded-lg border"
                     [ngClass]="rowStatus.tint"
@@ -3187,7 +3190,7 @@
                         payment.amount | currency
                       }}</span>
                       <app-badge [variant]="rowStatus.variant" size="sm" data-testid="payment-row-status">
-                        <span class="whitespace-nowrap"><span class="font-semibold">{{ rowStatus.label }}</span>@if (rowStatus.note; as note) {&ngsp;<span class="text-[10px]">· {{ paymentNoteView[note].label }}</span>}</span>
+                        <span class="whitespace-nowrap"><span class="font-semibold">{{ rowStatus.label }}</span>@if (rowStatus.detail; as detail) {&ngsp;<span class="font-bold tabular-nums">· {{ detail }}</span>} @else if (rowStatus.note; as note) {&ngsp;<span class="font-normal">· {{ paymentNoteView[note].label }}</span>}</span>
                       </app-badge>
                     </div>
                     @if (reportedBy(payment); as who) {
@@ -3411,6 +3414,7 @@
                       </div>
                     }
                   </div>
+                  }
                 }
               </div>
             } @else if (paymentStatus() && !paymentSeal()) {

@@ -22,7 +22,7 @@ const ACTIVATE_HINT = 'Activa la validación automática (requiere el plan AI Bu
   template: `
     <ng-template #pill>
       <app-badge [variant]="view().variant" size="sm">
-        <span class="whitespace-nowrap"><span class="font-semibold">{{ view().label }}</span>@if (note(); as n) {&ngsp;<span class="text-[10px]">· {{ n.label }}</span>}</span>
+        <span class="whitespace-nowrap"><span class="font-semibold">{{ view().label }}</span>@if (note(); as n) {&ngsp;<span class="font-normal">· {{ n.label }}</span>}</span>
       </app-badge>
     </ng-template>
     @if (!note()) {

@@ -1814,14 +1814,19 @@ export class OrderDetailsPageComponent {
     return status ? orderPaymentStatusView(status).tint : ORDER_PAYMENT_STATUS_VIEW.unpaid.tint;
   });
   protected readonly paymentNoteView = PAYMENT_NOTE_VIEW;
-  protected paymentRow(payment: Payment): PaymentRowStatus {
-    return paymentRowStatus(payment, this.transferMarks());
-  }
+  readonly paymentRowsById = computed<ReadonlyMap<number, PaymentRowStatus>>(() => {
+    const payments = this.order()?.payments ?? [];
+    const marks = this.transferMarks();
+    const seal = this.paymentSeal();
+    return new Map(payments.map((payment) => [Number(payment.id), paymentRowStatus(payment, marks, seal)]));
+  });
   /** Tinte del sello en la tarjeta de pago, por encima del fondo propio de `app-card` (clases literales para Tailwind). */
   readonly paymentSealCardTint = computed(() => {
     const seal = this.paymentSeal();
     if (!seal) return '';
-    return seal.status === 'validated' ? '!bg-success/10 !border-success/25' : '!bg-warning/10 !border-warning/25';
+    return seal.status === 'validated'
+      ? '!bg-success/10 !border-success/25'
+      : '!bg-error/15 !border-error/40';
   });
   readonly progressOpen = signal(false);
 
@@ -3167,9 +3172,9 @@ export class OrderDetailsPageComponent {
     const channel = this.channelConfig();
     const delivery = this.deliveryConfig();
     const items: OrderSummaryItem[] = [
-      { id: 'channel', icon: channel.icon, label: 'Canal', value: channel.label },
+      { id: 'channel', icon: channel.icon, label: 'Canal', shortLabel: 'Canal', value: channel.label },
       {
-        id: 'delivery', icon: delivery.icon, label: 'Entrega', value: delivery.label,
+        id: 'delivery', icon: delivery.icon, label: 'Entrega', shortLabel: 'Entrega', value: delivery.label,
         // Consumo en mesa no requiere envío: no hay nada que editar.
         editable: this.order()?.delivery_type !== 'dine_in',
       },
@@ -3179,7 +3184,7 @@ export class OrderDetailsPageComponent {
       const variant = this.orderProductionVariant();
       items.push({
         id: 'production', icon: this.order()?.production_status === 'completed' ? 'check-circle' : 'flame',
-        label: 'Producción', value: production, tone: variant, badges: [{ text: production, variant }],
+        label: 'Producción', shortLabel: 'Prod.', value: production, tone: variant, badges: [{ text: production, variant }],
         hint: `Producción de la orden: ${production}`,
       });
     }
@@ -3188,7 +3193,7 @@ export class OrderDetailsPageComponent {
     if (table) {
       const zone = this.tableSession()?.table?.zone;
       items.push({
-        id: 'table', icon: 'utensils', label: 'Mesa', value: zone ? `${table} (${zone})` : table, tone: 'warning',
+        id: 'table', icon: 'utensils', label: 'Mesa', shortLabel: 'Mesa', value: zone ? `${table} (${zone})` : table, tone: 'warning',
         count: table.match(/(?:^|\D)(\d{1,3})\s*$/)?.[1],
       });
     }
@@ -3197,7 +3202,7 @@ export class OrderDetailsPageComponent {
       const overdue = this.overdueCount();
       const overdueText = `${overdue} vencida${overdue > 1 ? 's' : ''}`;
       items.push({
-        id: 'credit', icon: 'credit-card', label: 'Crédito', value: overdue ? `${type} · ${overdueText}` : type,
+        id: 'credit', icon: 'credit-card', label: 'Crédito', shortLabel: 'Créd.', value: overdue ? `${type} · ${overdueText}` : type,
         tone: overdue ? 'error' : 'primary',
         badges: [
           { text: `Crédito · ${type}`, variant: 'primary' },
@@ -3209,7 +3214,7 @@ export class OrderDetailsPageComponent {
     const forced = this.forcedTransitionHint();
     if (forced) {
       items.push({
-        id: 'forced', icon: 'triangle-alert', label: 'Estado forzado', value: forced, tone: 'warning',
+        id: 'forced', icon: 'triangle-alert', label: 'Estado forzado', shortLabel: 'Forz.', value: forced, tone: 'warning',
         badges: [{ text: 'Estado forzado', variant: 'warning' }], hint: forced,
       });
     }

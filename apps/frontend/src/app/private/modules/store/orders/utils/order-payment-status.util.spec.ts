@@ -1,6 +1,13 @@
-import type { TransferMark } from '../../payment-center/interfaces/payment-center.interface';
+import type { OrderPaymentSeal, TransferMark } from '../../payment-center/interfaces/payment-center.interface';
 import type { Order, Payment } from '../interfaces/order.interface';
-import { isAddiUnderReview, orderPaymentStatus, orderPaymentStatusView, paymentRowStatus } from './order-payment-status.util';
+import {
+  fraudSealDetail,
+  fraudSealExplanation,
+  isAddiUnderReview,
+  orderPaymentStatus,
+  orderPaymentStatusView,
+  paymentRowStatus,
+} from './order-payment-status.util';
 
 /** QUI-1551 — como dueño quiero ver de un vistazo si debo cobrar, esperar o validar. */
 describe('order-payment-status.util', () => {
@@ -87,5 +94,31 @@ describe('order-payment-status.util', () => {
     expect(paymentRowStatus(late('rejected')).label).toBe('Por revisar con Addi');
     expect(paymentRowStatus(late('returned')).label).toBe('Cancelado');
     expect(paymentRowStatus(payment({ state: 'pending' }, 'addi')).label).toBe('Esperando a Addi');
+  });
+
+  it('sello de posible estafa: pinta en rojo solo el pago sospechoso con su puntaje o motivo', () => {
+    const fraudSeal = (over: Partial<OrderPaymentSeal> = {}): OrderPaymentSeal => ({
+      order_id: 1, status: 'possible_fraud', payment_ref: 'order_payment:5', score: 45, alert: 'altered', validated_at: null, ...over,
+    });
+    const suspicious = payment({ id: 5 }, 'bank_transfer');
+    const cash = payment({ id: 4 }, 'cash');
+
+    expect(paymentRowStatus(suspicious, [mark('pending', 5)], fraudSeal({ payment_ref: 'p-5' }))).toEqual(
+      jasmine.objectContaining({ label: 'Posible estafa', note: null, detail: '45/100', variant: 'error', tint: 'bg-error/15 border-error/40' }),
+    );
+    expect(paymentRowStatus(suspicious, [], fraudSeal())).toEqual(
+      jasmine.objectContaining({ label: 'Posible estafa', detail: '45/100', variant: 'error', tint: 'bg-error/15 border-error/40' }),
+    );
+    expect(paymentRowStatus(cash, [], fraudSeal())).toEqual(
+      jasmine.objectContaining({ label: 'Pagado', detail: null, variant: 'info', tint: 'bg-info/10 border-info/25' }),
+    );
+    expect(fraudSealDetail(fraudSeal({ score: 0 }))).toBe('0/100');
+    expect(fraudSealDetail(fraudSeal({ score: 100, alert: 'reused' }))).toBe('Repetido');
+    expect(fraudSealDetail(fraudSeal({ score: null, alert: 'scheduled' }))).toBe('Programado');
+    expect(fraudSealDetail(fraudSeal({ score: null, alert: 'altered' }))).toBe('Sospechoso');
+    expect(fraudSealDetail(fraudSeal({ status: 'validated' }))).toBeNull();
+    expect(fraudSealExplanation(fraudSeal({ alert: 'reused' }))).toContain('ya fue usado');
+    expect(fraudSealExplanation(fraudSeal({ alert: 'scheduled' }))).toContain('programada');
+    expect(fraudSealExplanation(fraudSeal({ alert: 'altered' }))).toContain('no coincide con la cuenta bancaria');
   });
 });

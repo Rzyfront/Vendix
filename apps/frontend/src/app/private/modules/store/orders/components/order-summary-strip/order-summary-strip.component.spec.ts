@@ -6,18 +6,18 @@ import type { OrderPaymentSeal } from '../../../payment-center/interfaces/paymen
 import type { OrderPaymentStatus } from '../../utils/order-payment-status.util';
 import { OrderSummaryItem, OrderSummaryStripComponent } from './order-summary-strip.component';
 
-/** QUI-1551 — como tendero en celular, quiero el resumen en una fila y abrir el detalle al tocarlo. */
+/** QUI-1551 — como tendero en celular, quiero el resumen en una fila (Opción A) y abrir el detalle al tocarlo. */
 describe('OrderSummaryStripComponent', () => {
   const items: OrderSummaryItem[] = [
-    { id: 'channel', icon: 'message-circle', label: 'Canal', value: 'WhatsApp' },
-    { id: 'delivery', icon: 'truck', label: 'Entrega', value: 'Domicilio', editable: true },
-    { id: 'production', icon: 'flame', label: 'Producción', value: 'En producción', tone: 'warning', badges: [{ text: 'En producción', variant: 'warning' }] },
-    { id: 'table', icon: 'utensils', label: 'Mesa', value: 'Mesa 4 (Salón)', tone: 'warning', count: '4' },
-    { id: 'credit', icon: 'credit-card', label: 'Crédito', value: 'Cuotas · 1 vencida', tone: 'error', badges: [{ text: 'Crédito · Cuotas', variant: 'primary' }, { text: '1 vencida', variant: 'error' }] },
-    { id: 'forced', icon: 'triangle-alert', label: 'Estado forzado', value: 'Completada a mano', tone: 'warning', badges: [{ text: 'Estado forzado', variant: 'warning' }], hint: 'Completada a mano' },
+    { id: 'channel', icon: 'message-circle', label: 'Canal', shortLabel: 'Canal', value: 'WhatsApp' },
+    { id: 'delivery', icon: 'truck', label: 'Entrega', shortLabel: 'Entrega', value: 'Domicilio', editable: true },
+    { id: 'production', icon: 'flame', label: 'Producción', shortLabel: 'Prod.', value: 'En producción', tone: 'warning', badges: [{ text: 'En producción', variant: 'warning' }] },
+    { id: 'table', icon: 'utensils', label: 'Mesa', shortLabel: 'Mesa', value: 'Mesa 4 (Salón)', tone: 'warning', count: '4' },
+    { id: 'credit', icon: 'credit-card', label: 'Crédito', shortLabel: 'Créd.', value: 'Cuotas · 1 vencida', tone: 'error', badges: [{ text: 'Crédito · Cuotas', variant: 'primary' }, { text: '1 vencida', variant: 'error' }] },
+    { id: 'forced', icon: 'triangle-alert', label: 'Estado forzado', shortLabel: 'Forz.', value: 'Completada a mano', tone: 'warning', badges: [{ text: 'Estado forzado', variant: 'warning' }], hint: 'Completada a mano' },
   ];
   const fraud: OrderPaymentSeal = {
-    order_id: 1, status: 'possible_fraud', payment_ref: 'p-5', score: 45, alert: null, validated_at: null,
+    order_id: 1, status: 'possible_fraud', payment_ref: 'order_payment:5', score: 45, alert: null, validated_at: null,
   };
   const unvalidated: OrderPaymentStatus = { kind: 'paid', note: 'unvalidated' };
 
@@ -44,10 +44,12 @@ describe('OrderSummaryStripComponent', () => {
     return { fixture, el, get, text };
   }
 
-  it('celular: todos los iconos y el estado en la barra; al tocarla se abre y se cierra el detalle', async () => {
+  it('celular Opción A: fichas con icono y etiqueta corta + estado; al tocar abre y cierra el detalle', async () => {
     const { fixture, el, get, text } = await render();
     const bar = get<HTMLButtonElement>('order-strip-compact')!;
     expect(bar.querySelectorAll('[data-icon]').length).toBe(items.length);
+    const tileLabels = [...bar.querySelectorAll('[data-testid="order-strip-tile-label"]')].map((node) => node.textContent?.trim());
+    expect(tileLabels).toEqual(['Canal', 'Entrega', 'Prod.', 'Mesa', 'Créd.', 'Forz.']);
     expect(text('order-strip-compact-status')).toBe('Pagado · No validado');
     expect(bar.getAttribute('aria-label')).toContain('Entrega: Domicilio');
     expect(bar.getAttribute('aria-label')).toContain('Pago: Pagado, No validado');
@@ -66,13 +68,39 @@ describe('OrderSummaryStripComponent', () => {
     expect(el.querySelector('[data-testid="order-strip-detail"]')).toBeNull();
   });
 
-  it('celular: la posible estafa se ve sin abrir el detalle, y la barra conserva el color del pago', async () => {
+  it('posible estafa: barra en rojo fuerte, puntaje en móvil y escritorio, sello rojo y CTA al análisis (nunca AI Business)', async () => {
     const { fixture, get, text } = await render({ seal: fraud });
-    expect(text('order-strip-compact-status')).toBe('Pagado · Posible estafa');
-    expect(get('order-summary-strip')!.className).toContain('bg-info/10');
+    expect(get('order-summary-strip')!.className).toContain('border-red-700');
+    expect(get('order-strip-fraud-bar')!.className).toContain('bg-red-600');
+    expect(text('order-strip-compact-status')).toBe('Posible estafa 45/100');
+    expect(text('order-payment-status')).toBe('Posible estafa 45/100');
+    expect(get('order-strip-compact')!.getAttribute('aria-label')).toContain('Posible estafa, 45/100');
+    expect(get('order-strip-seal')!.querySelector('[data-testid="order-payment-seal"]')!.className).toContain('text-red-700');
+
     get('order-strip-compact')!.click();
     await fixture.whenStable();
     expect(text('order-strip-detail')).toContain('Puntaje 45/100');
+    expect(text('order-strip-fraud-help')).toContain('no coincide con la cuenta bancaria');
+    expect(text('order-strip-fraud-cta')).toContain('Ver el análisis del pago');
+    expect(text('order-strip-fraud-cta')).toContain('Validador de pagos');
+    expect(get('order-strip-fraud-cta')!.getAttribute('href')).toBe('/admin/payments/detail/order_payment:5');
+    expect(get('order-strip-help')).toBeNull();
+    expect(get('order-strip-activate')).toBeNull();
+  });
+
+  it('posible estafa sin puntaje o comprobante repetido: muestra el motivo y respeta permiso de Pagos', async () => {
+    const { fixture, get, text } = await render({
+      seal: { ...fraud, score: 100, alert: 'reused' },
+      canView: false,
+    });
+    expect(text('order-strip-compact-status')).toBe('Posible estafa Repetido');
+    expect(text('order-payment-status')).toBe('Posible estafa Repetido');
+
+    get('order-strip-compact')!.click();
+    await fixture.whenStable();
+    expect(text('order-strip-fraud-help')).toContain('ya fue usado');
+    expect(get('order-strip-fraud-cta')).toBeNull();
+    expect(get('order-strip-activate')).toBeNull();
   });
 
   it('sin acceso a Pagos explica, pero no ofrece activar; anulada no dice estado', async () => {

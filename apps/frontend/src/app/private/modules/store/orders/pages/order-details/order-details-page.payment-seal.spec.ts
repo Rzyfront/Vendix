@@ -155,15 +155,53 @@ describe('OrderDetailsPageComponent — sello de pago y orden de las secciones',
     expect(link(el, status)).toBe('/admin/payments/detail/p-5');
   });
 
-  it('posible estafa: sello ámbar con puntaje sobre el color del pago, nunca verde', async () => {
-    const { page, el, text } = await render(order(), seal({ status: 'possible_fraud', score: 12, alert: 'altered', validated_at: null }));
+  it('posible estafa: barra rojo fuerte con puntaje, sello y sección de pago en rojo y sin ofrecer AI Business', async () => {
+    const fraudSeal = seal({ status: 'possible_fraud', score: 12, alert: 'altered', validated_at: null });
+    const pendingMark: TransferMark = {
+      payment_id: 5, ref: 'p-5', validation_state: 'pending', collected: true, bank_connected: true,
+    };
+    const { fixture, page, el, text } = await render(order(), fraudSeal, { marks: [pendingMark] });
     for (const place of [strip, status]) {
       expect(text(place)).toContain('Posible estafa · Validar pago');
       expect(text(place)).toContain('Puntaje 12/100');
       expect(text(place)).not.toContain('Pagado y validado');
     }
-    expect(el.querySelector(strip)!.className).toContain('bg-info/10');
-    expect(page.paymentSealCardTint()).toContain('!bg-warning/10');
+    expect(el.querySelector(strip)!.className).toContain('border-red-700');
+    expect(el.querySelector('[data-testid="order-strip-fraud-bar"]')!.className).toContain('bg-red-600');
+    expect(text(`${strip} [data-testid="order-payment-status"]`)).toBe('Posible estafa 12/100');
+    expect(text(`${strip} [data-testid="order-strip-compact-status"]`)).toBe('Posible estafa 12/100');
+    expect(el.querySelector(`${strip} [data-testid="order-payment-status"]`)!.getAttribute('href')).toBeNull();
+    expect(el.querySelector(`${strip} [data-testid="order-payment-seal"]`)!.className).toContain('text-red-700');
+    expect(el.querySelector(`${status} [data-testid="order-payment-seal"]`)!.className).toContain('bg-error/15');
+    expect(page.paymentSealCardTint()).toContain('!bg-error/15');
+    expect(page.paymentSealCardTint()).toContain('!border-error/40');
+    expect(el.querySelector('[data-testid="payment-row"]')!.className).toContain('bg-error/15');
+    expect(text('[data-testid="payment-row-status"]')).toBe('Posible estafa · 12/100');
+
+    el.querySelector<HTMLButtonElement>('[data-testid="order-strip-compact"]')!.click();
+    await fixture.whenStable();
+    expect(el.querySelector('[data-testid="order-strip-activate"]')).toBeNull();
+    expect(el.querySelector('[data-testid="order-strip-fraud-cta"]')!.getAttribute('href')).toBe('/admin/payments/detail/p-5');
+  });
+
+  it('posible estafa con múltiples pagos: solo el pago sospechoso se pinta en rojo', async () => {
+    const cashPayment = {
+      id: 4, amount: 10000, state: 'succeeded', created_at: '2026-12-29T15:39:00.000Z',
+      store_payment_method: { system_payment_method: { type: 'cash' } },
+    };
+    const transferPayment = {
+      id: 5, amount: 10000, state: 'succeeded', created_at: '2026-12-29T15:40:00.000Z',
+      store_payment_method: { system_payment_method: { type: 'bank_transfer' } },
+    };
+    const fraudSeal = seal({ status: 'possible_fraud', payment_ref: 'order_payment:5', score: 45, alert: 'altered', validated_at: null });
+    const { el } = await render(order({ payments: [cashPayment, transferPayment] }), fraudSeal);
+    const rows = [...el.querySelectorAll<HTMLElement>('[data-testid="payment-row"]')];
+    const chips = [...el.querySelectorAll<HTMLElement>('[data-testid="payment-row-status"]')].map((n) => (n.textContent ?? '').replace(/\s+/g, ' ').trim());
+    expect(rows.length).toBe(2);
+    expect(rows[0].className).toContain('bg-info/10');
+    expect(chips[0]).toBe('Pagado');
+    expect(rows[1].className).toContain('bg-error/15');
+    expect(chips[1]).toBe('Posible estafa · 45/100');
   });
 
   it('sin sello se ve como siempre; el de otra orden no se muestra', async () => {
