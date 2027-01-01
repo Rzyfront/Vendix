@@ -1,0 +1,110 @@
+import { RequestContextService } from '@common/context/request-context.service';
+import { CustomersBulkImportHandler } from '../../bulk-import/handlers/customers-bulk-import.handler';
+import { EmployeesBulkImportHandler } from '../../bulk-import/handlers/employees-bulk-import.handler';
+import { BulkColumnMapperService } from '../../bulk-import/services/bulk-column-mapper.service';
+import { ODD_NAME_CODE, oddNameWarning, splitSurnamesFirst } from '../../bulk-import/services/surnames-first';
+import { DianPayrollProvider } from '../../payroll/providers/dian-payroll/dian-payroll.provider';
+import { EmployeesImportTarget } from '../adapters/employees.import-target';
+import { withPersonRead } from './staged-person';
+
+/**
+ * QUI-1471 · «Apellidos y nombres» y «Cédula de ciudadanía».
+ *
+ * Como dueño que trae su nómina de otro sistema, quiero que «PEREZ GOMEZ JUAN
+ * CARLOS» quede con nombres «JUAN CARLOS» y apellidos «PEREZ GOMEZ», para que
+ * la nómina electrónica lleve a cada persona con su primer apellido.
+ *
+ * Pasos en pantalla: Importador → subir «Empleados» con la columna «Apellidos
+ * y nombres» → Revisar: «PEREZ GOMEZ JUAN» avisa cómo se guardará → Cargar →
+ * Nómina → Empleados: los apellidos salen en su campo.
+ */
+const column = (header: string, field = 'full_name') => [{ header, field }];
+const namesIn = (title: string, full_name: string, extra: Record<string, unknown> = {}) => {
+  const { first_name, last_name } = withPersonRead({ full_name, ...extra }, column(title));
+  return [first_name, last_name];
+};
+
+describe('nombre completo en una sola columna', () => {
+  it.each(['Apellidos y nombres', 'Apellido y nombre', 'APELLIDOS Y NOMBRES', 'Apellidos, Nombres', 'Apellido(s) y Nombre(s)', 'Apellidos y nombres del empleado', 'Empleado (apellidos y nombres)'])('«%s»: la primera mitad son los apellidos', (title) => {
+    expect(namesIn(title, 'PEREZ GOMEZ JUAN CARLOS')).toEqual(['JUAN CARLOS', 'PEREZ GOMEZ']);
+  });
+
+  it.each(['Nombres y apellidos', 'Nombre y apellido', 'Nombre completo', 'Empleado'])('«%s» respeta el orden del archivo', (title) => {
+    expect(withPersonRead({ full_name: 'JUAN CARLOS PEREZ GOMEZ' }, column(title))).toEqual({ full_name: 'JUAN CARLOS PEREZ GOMEZ' });
+  });
+
+  it.each([
+    ['PEREZ JUAN', { first_name: 'JUAN', last_name: 'PEREZ' }],
+    ['PEREZ GOMEZ JUAN', { first_name: 'JUAN', last_name: 'PEREZ GOMEZ' }],
+    ['PEREZ, JUAN CARLOS', { first_name: 'JUAN CARLOS', last_name: 'PEREZ' }],
+    ['DE LA CRUZ PEREZ MARIA DEL CARMEN', { first_name: 'MARIA DEL CARMEN', last_name: 'DE LA CRUZ PEREZ' }],
+    ['PEREZ', null],
+    ['', null],
+  ])('«%s»', (name, parts) => expect(splitSurnamesFirst(name)).toEqual(parts));
+
+  it('solo avisa con una cantidad impar de palabras y sin coma', () => {
+    const warned = (full_name: string) => oddNameWarning(withPersonRead({ full_name }, column('Apellidos y nombres')));
+    expect(warned('PEREZ GOMEZ JUAN')).toContain('nombres «JUAN» y apellidos «PEREZ GOMEZ»');
+    expect([warned('PEREZ GOMEZ JUAN CARLOS'), warned('PEREZ, JUAN CARLOS'), warned('PEREZ')]).toEqual([null, null, null]);
+  });
+
+  it('una empresa conserva su nombre entero', () => {
+    for (const extra of [{ document_type: 'NIT' }, { document_number: '900.123.456-8' }, { document_number: '9001234568' }, { person_type: 'Persona jurídica' }]) {
+      expect(namesIn('Apellidos y nombres', 'GRANOS ANDINOS DEL VALLE', extra)).toEqual([undefined, undefined]);
+    }
+    expect(namesIn('Apellidos y nombres', 'FERRETERIA ANDINA SAS')).toEqual([undefined, undefined]);
+  });
+
+  it('no toca los nombres que ya vienen aparte', () => {
+    expect(namesIn('Apellidos y nombres', 'PEREZ GOMEZ JUAN CARLOS', { first_name: 'Juan' })).toEqual(['Juan', undefined]);
+  });
+});
+
+describe('de la columna a la nómina', () => {
+  const inStore = <T>(fn: () => Promise<T>) =>
+    RequestContextService.runIsolated({ user_id: 5, organization_id: 11, store_id: 22, is_super_admin: false, is_owner: true, permissions: [] }, fn);
+
+  it('Revisar avisa el nombre dudoso de un empleado, y solo ese', async () => {
+    const prisma = { employees: { findMany: jest.fn().mockResolvedValue([]) }, import_staging_rows: { findMany: jest.fn().mockResolvedValue([]) }, stores: { findFirst: jest.fn().mockResolvedValue(null) } };
+    const target = new EmployeesImportTarget({ ...prisma, withoutScope: () => prisma } as never, {} as never);
+    const read = (full_name: string) =>
+      (target as unknown as { parse(data: unknown, existing: null, today: string): { dto: Record<string, unknown>; issues: { code: string; severity?: string }[] } }).parse(
+        withPersonRead({ full_name, document_number: '1090000900', base_salary: '2000000', hire_date: '2026-01-02' }, column('Apellidos y nombres')),
+        null,
+        '2026-12-31',
+      );
+    const [sure, odd] = await inStore(async () => [read('PEREZ GOMEZ JUAN CARLOS'), read('PEREZ GOMEZ JUAN')]);
+    expect(sure.dto).toMatchObject({ first_name: 'JUAN CARLOS', last_name: 'PEREZ GOMEZ' });
+    expect(sure.issues).toEqual([]);
+    expect(odd.dto).toMatchObject({ first_name: 'JUAN', last_name: 'PEREZ GOMEZ' });
+    expect(odd.issues).toEqual([expect.objectContaining({ field: 'full_name', code: ODD_NAME_CODE, severity: 'warning' })]);
+  });
+
+  it('la nómina electrónica toma «PEREZ» como primer apellido', () => {
+    const [first_name, last_name] = namesIn('Apellidos y nombres', 'PEREZ GOMEZ JUAN CARLOS');
+    const worker = (DianPayrollProvider.prototype as unknown as { mapWorkerData(item: unknown, employer: unknown): { last_name: string; second_last_name?: string; first_name: string } }).mapWorkerData.call(
+      DianPayrollProvider.prototype,
+      { first_name, last_name, earnings: {}, document_type: 'CC', document_number: '1090000900', base_salary: 2000000, contract_type: 'indefinite', hire_date: new Date('2026-01-02') },
+      {},
+    );
+    expect(worker).toMatchObject({ last_name: 'PEREZ', second_last_name: 'GOMEZ', first_name: 'JUAN' });
+  });
+
+  it.each([
+    ['employees', EmployeesBulkImportHandler],
+    ['customers', CustomersBulkImportHandler],
+  ] as const)('la carga masiva de %s los reparte igual', (entity, handler) => {
+    const mapper = new BulkColumnMapperService();
+    const raw = { 'Apellidos y nombres': 'PEREZ GOMEZ JUAN CARLOS', 'Cédula': '1090000900' };
+    const { headerToField } = mapper.mapHeaders(entity, Object.keys(raw), [raw]);
+    const row = mapper.applyMappingToRow(raw, headerToField);
+    const split = (handler.prototype as unknown as { splitName(first?: string, last?: string, full?: string): unknown }).splitName(row.first_name, row.last_name, row.full_name);
+    expect(split).toEqual({ firstName: 'JUAN CARLOS', lastName: 'PEREZ GOMEZ' });
+  });
+});
+
+describe('tipo de documento escrito en palabras', () => {
+  it.each([['Cédula de ciudadanía', 'CC'], ['C.C.', 'CC'], ['Cédula', 'CC'], ['Pasaporte', 'PA'], ['nit', 'NIT'], ['Carné', 'Carné']])('«%s» → %s', (written, code) => {
+    expect(withPersonRead({ document_type: written }, [])).toEqual({ document_type: code });
+  });
+});

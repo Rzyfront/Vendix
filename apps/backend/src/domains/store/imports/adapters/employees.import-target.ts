@@ -48,6 +48,7 @@ import {
   parsePhoneCell,
 } from '../normalize/value-parsers';
 import { WHOLE_NAME_TITLES } from '../../bulk-import/services/bulk-column-mapper.service';
+import { ODD_NAME_CODE, oddNameWarning } from '../../bulk-import/services/surnames-first';
 import { documentTypeFromText } from '../../customers/ai-import/customer-ingest.profile';
 import {
   PosteriorActivityProbe,
@@ -583,6 +584,8 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
       first = parts.length === 1 ? parts[0] : parts.slice(0, cut).join(' ');
       last = parts.length === 1 ? null : parts.slice(cut).join(' ');
     }
+    const oddName = oddNameWarning(data);
+    if (oddName) issues.push(issue('full_name', ODD_NAME_CODE, oddName, 'warning'));
     if (first) set('first_name', first, 'first_name');
     else if (existing) set('first_name', existing.first_name);
     else issues.push(issue('first_name', 'required', 'Falta el nombre del empleado'));

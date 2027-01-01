@@ -13,7 +13,7 @@ import { customerLabel } from '../../match/import-existing.reader';
 import { IMPORT_MATCHED_OTHER_STORE, type ImportExistingChange } from '../../match/import-existing.types';
 import { computeImportAfterHash } from '../bulk-import-target.adapter';
 import { COLLATERAL_EFFECT_KIND, collateralEffect } from '../import-adapter.helpers';
-import { canonicalPartyDocument, isEmptyValue, partyPersonType, type PartyDocumentFields } from './import-party-document';
+import { canonicalPartyDocument, documentTypeCode, isEmptyValue, partyPersonType, type PartyDocumentFields } from './import-party-document';
 import { ADDRESS_TABLE, CUSTOMER_ADDRESS, hasIncompleteAddress, incompleteAddressIssue } from './party-existing-address';
 
 /**
@@ -100,9 +100,6 @@ export interface CustomersExistingDeps {
 }
 
 const text = (value: unknown): string | null => (isEmptyValue(value) ? null : String(value).trim());
-
-const upper = (value: unknown): string | null =>
-  text(value)?.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '') ?? null;
 
 /** «Ana María Ruiz Soto» in one cell, split like the writer of new customers does. */
 function splitName(value: unknown): { first_name: string; last_name: string } {
@@ -345,7 +342,7 @@ export class CustomersExistingWriter {
   ): void {
     const { data } = row;
     const { type, number, dv } = this.deps.document;
-    const written = upper(data[type]);
+    const written = documentTypeCode(data[type]);
     const cell = chosenValue(row, number, scope, { required: legal });
     if (cell === null) {
       const kind = written ?? (chosenValue(row, type, scope) === null ? null : record.document_type);

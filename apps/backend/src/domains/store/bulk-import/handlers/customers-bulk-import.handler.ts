@@ -18,6 +18,7 @@ import {
 } from '../bulk-import.types';
 import { failedApplyResults } from '../services/bulk-import-apply-failure';
 import { BulkColumnMapperService } from '../services/bulk-column-mapper.service';
+import { ODD_NAME_CODE, oddNameWarning } from '../services/surnames-first';
 
 const VALID_DOC_TYPES = new Set<string>(DOCUMENT_TYPE_CODES);
 
@@ -96,6 +97,8 @@ export class CustomersBulkImportHandler implements BulkImportEntityHandler {
         m['full_name'],
         m['legal_name'],
       );
+      const oddName = oddNameWarning(m);
+      if (oddName) allIssues.push({ row: row.row_number, field: 'full_name', code: ODD_NAME_CODE, severity: 'warning', message: oddName });
       const rawDocType = (m['document_type'] || '').trim().toUpperCase();
       const rawPersonType = (m['person_type'] || '').trim().toUpperCase();
       const personType =

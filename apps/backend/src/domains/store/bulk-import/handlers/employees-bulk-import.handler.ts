@@ -14,6 +14,7 @@ import {
 } from '../bulk-import.types';
 import { failedApplyResults } from '../services/bulk-import-apply-failure';
 import { BulkColumnMapperService } from '../services/bulk-column-mapper.service';
+import { ODD_NAME_CODE, oddNameWarning } from '../services/surnames-first';
 
 const CONTRACT_TYPE_MAP: Record<string, string> = {
   indefinido: 'indefinite',
@@ -90,6 +91,8 @@ export class EmployeesBulkImportHandler implements BulkImportEntityHandler {
         m['last_name'],
         m['full_name'],
       );
+      const oddName = oddNameWarning(m);
+      if (oddName) allIssues.push({ row: row.row_number, field: 'full_name', code: ODD_NAME_CODE, severity: 'warning', message: oddName });
       const docType = (m['document_type'] || 'CC').trim().toUpperCase();
       const docNum = (m['document_number'] || '').trim();
       const hireDate =

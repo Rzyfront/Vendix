@@ -19,6 +19,7 @@ import {
   BulkPreparedRow,
 } from '../bulk-import.types';
 import { BulkColumnMapperService } from '../services/bulk-column-mapper.service';
+import { ODD_NAME_CODE, oddNameWarning } from '../services/surnames-first';
 
 /**
  * Row result of `applyPage`. Additive over the legacy shape (the legacy path
@@ -89,6 +90,8 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
       const [firstName, lastName] = rawFirst
         ? [rawFirst, rawLast]
         : splitFullName(fullName || '');
+      const oddName = oddNameWarning(m);
+      if (oddName) allIssues.push({ row: row.row_number, field: 'full_name', code: ODD_NAME_CODE, severity: 'warning', message: oddName });
       const planName = (m['plan_name'] || '').trim();
       const price = this.mapper.parseMoney(m['price']);
 

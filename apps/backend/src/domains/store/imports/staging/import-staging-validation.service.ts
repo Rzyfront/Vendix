@@ -54,6 +54,7 @@ import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adj
 import type { ProductsImportTargetAdapter } from '../adapters/products-import-target.adapter';
 import { asksMeasure, countsWithoutUnit, MEASURE_DECISION, needsColumn, readMeasureAnswer, saysAnswered, withStatedUnits, type ColumnDecimal, type MeasureAnswer } from '../adapters/products-measure';
 import { quantityDecimals } from './quantity-decimals';
+import { withPersonRead } from './staged-person';
 import { comingSubledgers, subledgersPlaces } from '../accounting/subledgers-coming';
 import { saysDataKept } from '../adapters/products-tax-change';
 import { stockColumnMovement } from '../apply/import-apply.types';
@@ -200,7 +201,7 @@ interface TableValidationContext {
   tenant: StagingTenant;
   table: StagingTableRecord;
   layout: CompiledLayout;
-  columns: { ref: string; field: string }[];
+  columns: { ref: string; field: string; header?: string }[];
   /** What each field of the target expects of its cell (`rowData`). */
   fields: ReadonlyMap<string, FieldReading>;
   /** Columns that go to a field of figures (`figureRefs`). */
@@ -1569,8 +1570,8 @@ export class ImportStagingValidationService {
     const decidesInactive = this.isTargetCard(table, 'reactivate_inactive');
     const mapped = readColumnMap(table.column_map)
       .filter((e) => !!e.field)
-      .map((e) => ({ ref: entryRef(e), field: e.field as string }))
-      .filter((c): c is { ref: string; field: string } => !!c.ref);
+      .map((e) => ({ ref: entryRef(e), field: e.field as string, ...(e.header ? { header: String(e.header) } : {}) }))
+      .filter((c): c is { ref: string; field: string; header?: string } => !!c.ref);
     const columns = [...mapped, ...virtualColumns(existing?.derivedFields ?? [], mapped)];
     const fields = fieldReadings(handler?.fields ?? []);
     return {
@@ -1693,7 +1694,7 @@ export class ImportStagingValidationService {
     const nextRaw: StagingRaw | undefined = wasDropped ? { ...raw, layout_dropped: undefined } : undefined;
     if (nextRaw) delete nextRaw.layout_dropped;
     const written = writtenTexts(raw, ctx.layout);
-    const read = rowData(values, ctx.columns, ctx.fields, written);
+    const read = withPersonRead(rowData(values, ctx.columns, ctx.fields, written), ctx.columns);
     // A missing SKU or supplier code comes from another cell of the row
     // before anything compares it (R21-4).
     const { data: keyed, issue: derived } = ctx.existing ? ctx.existing.deriveKeys(read) : { data: read, issue: undefined };

@@ -5,6 +5,7 @@ import {
   missingRequiredGroups,
   unmappedHeadersWithData,
 } from '@common/ai-ingest/sheets/column-mapper';
+import { SURNAMES_FIRST_TITLES, surnamesFirst, withSplitName } from './surnames-first';
 import {
   BulkImportDuplicateGroup,
   BulkImportDuplicateResolution,
@@ -46,9 +47,9 @@ export const WHOLE_NAME_TITLES: readonly string[] = [
   'nombre y apellidos',
   'nombres apellidos',
   'nombre apellido',
-  'apellidos y nombres',
-  'apellido y nombre',
-  'apellidos nombres',
+  // «Nombre(s) y apellido(s)».
+  'nombre s y apellido s',
+  ...SURNAMES_FIRST_TITLES,
 ];
 
 /**
@@ -1058,7 +1059,8 @@ export class BulkColumnMapperService {
         }
       }
     }
-    return out;
+    const title = [...headerToField].find(([, field]) => field === 'full_name')?.[0];
+    return title !== undefined && surnamesFirst(title) ? withSplitName(out) : out;
   }
 
   /**

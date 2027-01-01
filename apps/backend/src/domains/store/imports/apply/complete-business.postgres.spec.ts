@@ -356,6 +356,27 @@ describeDestructiveE2E('QUI-1471 · un negocio completo, del libro al informe (P
     ]);
   });
 
+  it('«Apellidos y nombres», «Cédula de ciudadanía» y una empresa con tipo «NIT» quedan cada uno en su campo', async () => {
+    await analyze({
+      Clientes: [
+        ['Apellidos y nombres', 'Tipo de documento', 'Documento', 'Celular'],
+        ['PRUEBA RIOS CARLA MARIA', 'Cédula de ciudadanía', '52100201', '3005550301'],
+        ['PRUEBA RIOS DORA', 'C.C.', '52100202', '3005550302'],
+      ],
+    });
+    const rows = await w.db().import_staging_rows.findMany({ where: { run_id: run.id }, orderBy: { row_number: 'asc' } });
+    expect(rows.map((r: Row) => r.errors.map((i: Row) => [i.code, i.severity]))).toEqual([[], [['name_split_doubtful', 'warning']]]);
+    await load();
+    await analyze({ Clientes: [['Nombre', 'Tipo de documento', 'Documento', 'Celular'], ['Ferretería Andina SAS', 'NIT', '900123458-2', '3005550303']] });
+    await load();
+    const people = await w.db().users.findMany({ where: { organization_id: store.organization_id, document_number: { in: ['52100201', '52100202', '900123458'] } }, orderBy: { document_number: 'asc' } });
+    expect(people.map((p: Row) => [p.document_type, p.person_type === 'JURIDICA' ? p.legal_name : [p.first_name, p.last_name]])).toEqual([
+      ['CC', ['Carla Maria', 'Prueba Rios']],
+      ['CC', ['Dora', 'Prueba Rios']],
+      ['NIT', 'Ferretería Andina SAS'],
+    ]);
+  });
+
   it('el mismo producto contado en dos archivos CSV: la fila que se carga después nombra el otro archivo', async () => {
     const count = (units: number) => Buffer.from(`SKU,Cantidad\nNEG-1,${units}\n`);
     await analyzeFiles({ 'conteo-bodega.csv': count(10), 'conteo-mostrador.csv': count(5) });

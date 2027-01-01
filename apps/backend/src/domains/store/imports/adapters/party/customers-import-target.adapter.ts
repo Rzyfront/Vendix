@@ -68,6 +68,7 @@ import type {
 import { COLLATERAL_EFFECT_KIND } from '../import-adapter.helpers';
 import { CONSENT_TABLE, withdrawConsents } from './customers-existing.writer';
 import {
+  documentTypeCode,
   canonicalPartyDocument,
   isEmptyValue,
   deducedPerson,
@@ -75,6 +76,7 @@ import {
   partyPersonType,
   type PartyDocumentFields,
 } from './import-party-document';
+import { ODD_NAME_CODE, oddNameWarning } from '../../../bulk-import/services/surnames-first';
 import { ADDRESS_TABLE, CUSTOMER_ADDRESS, capitalized, hasIncompleteAddress, incompleteAddressIssue, listed, unknownCountryIssue, withdrawAddresses, withoutIncompleteAddress } from './party-existing-address';
 import {
   PartyImportTargetAdapter,
@@ -445,8 +447,14 @@ export function rowDocument(data: Record<string, unknown>): TypedDocument {
  * without it. Its preview and its load read it from here, so both agree.
  */
 function customerPersonType(data: Record<string, unknown>): 'JURIDICA' | 'NATURAL' | null {
-  const nit = String(data.document_type ?? '').trim().toUpperCase() === 'NIT';
+  const nit = documentTypeCode(data.document_type) === 'NIT';
   return partyPersonType(data.person_type) ?? (nit ? 'JURIDICA' : null);
+}
+
+/** The name of a row that brings a single one: «Nombre completo», or «Nombre» without last names. */
+function onlyName(data: Record<string, unknown>): string | null {
+  if (!isEmptyValue(data.full_name)) return String(data.full_name).trim();
+  return isEmptyValue(data.first_name) || !isEmptyValue(data.last_name) ? null : String(data.first_name).trim();
 }
 
 /**
@@ -458,8 +466,8 @@ export function withCustomerPerson<R extends { data: Record<string, unknown> }>(
   const data = { ...row.data, ...deducedPerson(row.data, CUSTOMER_DOCUMENT) };
   const person_type = customerPersonType(data);
   if (person_type === null) return row;
-  const named = person_type === 'JURIDICA' && isEmptyValue(data.legal_name) && !isEmptyValue(data.full_name);
-  return { ...row, data: { ...data, person_type, ...(named ? { legal_name: data.full_name } : {}) } };
+  const name = person_type === 'JURIDICA' && isEmptyValue(data.legal_name) ? onlyName(data) : null;
+  return { ...row, data: { ...data, person_type, ...(name ? { legal_name: name } : {}) } };
 }
 
 /** Street and city, what tells an address from another; `null` when the row does not bring both. */
@@ -988,7 +996,7 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
           ...changeOf(
             'document_type',
             record.document_type,
-            isEmptyValue(data.document_type) ? null : String(data.document_type).trim().toUpperCase(),
+            documentTypeCode(data.document_type),
           ),
           ...(sameDocument(rowDocument(data), document)
             ? []
@@ -1430,8 +1438,10 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
         severity: 'warning',
       });
     }
+    const oddName = oddNameWarning(data);
+    if (oddName) issues.push({ field: 'full_name', code: ODD_NAME_CODE, message: oddName, severity: 'warning' });
     // A company with a single name column takes it as its legal name (`withCustomerPerson`).
-    if (customerPersonType(data) === 'JURIDICA' && isEmptyValue(data.legal_name) && isEmptyValue(data.full_name)) {
+    if (customerPersonType(data) === 'JURIDICA' && isEmptyValue(data.legal_name) && onlyName(data) === null) {
       issues.push({
         field: 'legal_name',
         code: 'missing_legal_name',

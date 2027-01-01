@@ -1,4 +1,5 @@
 import { computeNitDv, normalizeNit } from '@common/utils/nit.util';
+import { documentTypeFromText } from '../../../customers/ai-import/customer-ingest.profile';
 import type {
   ImportRowIssue,
   ImportStagingRow,
@@ -59,6 +60,10 @@ export interface CanonicalPartyDocument {
 const text = (value: unknown): string =>
   value === null || value === undefined ? '' : String(value).trim();
 
+/** Code of a document type however it is written: «Cédula de ciudadanía», «C.C.» → `CC`. What is not one stays, in capitals, to be told. */
+export const documentTypeCode = (value: unknown): string | null =>
+  documentTypeFromText(text(value)) ?? (text(value).toUpperCase() || null);
+
 /** Person type as the file writes it: «JURIDICA», «Jurídica» or «Persona jurídica» (Alegra, Siigo). */
 export const partyPersonType = (value: unknown): 'JURIDICA' | 'NATURAL' | null => {
   const normalized = text(value)
@@ -114,7 +119,7 @@ export function canonicalPartyDocument(
 ): CanonicalPartyDocument {
   let rawNumber = text(data[fields.number]);
   const rawDv = text(data[fields.dv]);
-  let type = text(data[fields.type]).toUpperCase() || null;
+  let type = documentTypeCode(data[fields.type]);
   if (!type && rawNumber) {
     if (untyped === 'by_person_type') {
       const nit = writtenNit(rawNumber);
@@ -183,7 +188,8 @@ export function withCanonicalDocument(
   const doc = canonicalPartyDocument(row.data, fields, untyped);
   const data: Record<string, unknown> = { ...row.data, ...(untyped === 'by_person_type' ? deducedPerson(row.data, fields) : {}) };
   if (doc.number !== null) data[fields.number] = doc.number;
-  if (doc.type !== null && doc.number !== null) data[fields.type] = doc.type;
+  // Without a number only a type the file wrote is there to be read.
+  if (doc.type !== null && (doc.number !== null || text(data[fields.type]))) data[fields.type] = doc.type;
   if (doc.dv !== null) data[fields.dv] = doc.dv;
   return { ...row, data };
 }

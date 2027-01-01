@@ -388,3 +388,35 @@ describe('CustomersImportTargetAdapter — before the load', () => {
     expect(users.findMany).not.toHaveBeenCalled();
   });
 });
+
+describe('archivos corrientes de clientes (QUI-1471)', () => {
+  const check = (...data: Record<string, unknown>[]) => inStore(() => setup().adapter.validateRows(data.map((d, i) => row(i + 1, d)), { table_id: '1', movement: 'create' }));
+
+  it.each(['Cédula de ciudadanía', 'C.C.', 'Cédula', 'Pasaporte', 'cc'])('«%s» vale como tipo de documento', async (document_type) => {
+    const [out] = await check({ first_name: 'Ana', last_name: 'Prueba', document_type, document_number: '1090000900' });
+    expect([out.status, out.issues]).toEqual(['valid', []]);
+  });
+
+  it('lo que no es un tipo de documento se sigue diciendo, también sin número', async () => {
+    const out = await check({ first_name: 'Ana', document_type: 'Carné', document_number: '1090000900' }, { first_name: 'Ana', document_type: 'Carné' }, { first_name: 'Ana', document_type: 'C.C.' });
+    expect(out.map((v) => v.issues.map((i) => i.code))).toEqual([['invalid_enum'], ['invalid_enum'], []]);
+  });
+
+  it('el mismo documento, con el tipo escrito de dos formas, está repetido', async () => {
+    const data = { first_name: 'Ana', document_number: '1090000900' };
+    const out = await check({ ...data, document_type: 'C.C.' }, { ...data, document_type: 'CC' });
+    expect(out.every((v) => v.issues.some((i) => i.code === 'duplicate_in_file'))).toBe(true);
+  });
+
+  it('una empresa con tipo «NIT» y una sola columna «Nombre» la toma como razón social', async () => {
+    const data = { first_name: 'Ferretería Andina SAS', document_type: 'NIT', document_number: '900123456-8' };
+    const [out] = await check(data);
+    expect([out.status, out.issues]).toEqual(['valid', []]);
+    expect(withCustomerPerson(row(1, data)).data).toMatchObject({ person_type: 'JURIDICA', legal_name: 'Ferretería Andina SAS' });
+  });
+
+  it('con nombres y apellidos aparte, la razón social se sigue pidiendo', async () => {
+    const [out] = await check({ first_name: 'Ana', last_name: 'Prueba', document_type: 'NIT', document_number: '900123456-8' });
+    expect(out.issues.map((i) => i.code)).toContain('missing_legal_name');
+  });
+});
