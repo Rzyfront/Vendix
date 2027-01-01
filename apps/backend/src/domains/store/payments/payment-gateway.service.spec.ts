@@ -189,6 +189,8 @@ describe('PaymentGatewayService', () => {
 
       expect(result.success).toBe(true);
       expect(result.transactionId).toBe('txn_1234567890_abc123');
+      // Con este id se sigue un pago en línea que queda por confirmar.
+      expect(result.paymentId).toBe(1);
     });
 
     it('registra state_changed con source webhook cuando la confirmación de la pasarela pone la orden al día', async () => {

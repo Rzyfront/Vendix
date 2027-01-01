@@ -257,6 +257,7 @@ export class PaymentGatewayService {
 
       return {
         ...result,
+        paymentId: payment.id,
         transactionId: result.transactionId || payment.transaction_id,
       };
     } catch (error) {

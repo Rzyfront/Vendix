@@ -14,6 +14,11 @@ const pathOrder = (path: string): string | undefined =>
   /^store\/orders\/(\d+)\/(?:flow|split)\//.exec(path)?.[1];
 /** Pago que todavía confirma la pasarela. */
 const unconfirmed = (state: unknown): boolean => state === 'pending' || state === 'authorized';
+/** Solo la pasarela pide un paso siguiente; un pago manual pendiente no se sigue. */
+const asksNextStep = (payment: Data): boolean => {
+  const next = obj(payment.nextAction).type;
+  return unconfirmed(payment.status) && !!next && next !== 'none';
+};
 const pendingRef = (order_id: unknown, payment_id: unknown): Ref => ({ order_id, payment_id, pending: true });
 
 const orderInPath: OrdersOf = ({ path }) => [{ order_id: pathOrder(path) }];
@@ -50,8 +55,11 @@ const cashSessionOrder: OrdersOf = ({ data, body }) =>
     ? [{ order_id: body.order_id, ...shippedNow(data) }]
     : [];
 /** Cobro de una orden existente: la respuesta trae el resultado de la pasarela. */
-const storePayment: OrdersOf = ({ data, body }) =>
-  received(obj(data.data).status) ? [{ order_id: body.orderId }] : [];
+const storePayment: OrdersOf = ({ data, body }) => {
+  const result = obj(data.data);
+  if (received(result.status)) return [{ order_id: body.orderId }];
+  return asksNextStep(result) && result.paymentId ? [pendingRef(body.orderId, result.paymentId)] : [];
+};
 /** Solo una orden guardada: la venta directa nueva la imprime su propia confirmación. */
 const posPayment: OrdersOf = ({ data, body }) => {
   const saved = body.order_id ?? body.table_session_id ?? body.replaces_order_id;
@@ -59,9 +67,7 @@ const posPayment: OrdersOf = ({ data, body }) => {
   if (saved == null || !charged) return [];
   const order_id = obj(data.order).id;
   const payment = obj(data.payment);
-  // Solo la pasarela pide un paso siguiente; lo manual no se sigue.
-  const next = obj(payment.nextAction).type;
-  return unconfirmed(payment.status) && next && next !== 'none' && payment.id
+  return asksNextStep(payment) && payment.id
     ? [pendingRef(order_id, payment.id)]
     : [{ order_id, invoices_now: true }];
 };
