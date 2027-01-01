@@ -42,7 +42,7 @@ Exceptions only: embedded child rows of an already paginated parent (dispatch-no
 ## Rules
 
 - `cardConfig` is required on `ResponsiveDataView`; `actions` are shared by table and cards (override mobile with `mobileActions`).
-- Mobile cards render `mobileDirectActionsCount` (default 2) actions directly; the rest go into a `more-horizontal` dropdown.
+- Row actions always live in ONE `⋯` button with a menu (`app-row-actions-menu`, default `actionsDisplay: 'dropdown'`): bold label, small description (`tooltip`), `disabledReason` when disabled, `danger` last. Cards with a single visible action keep a direct button. Tables with their own cells use `<app-row-actions-menu [actions] [item]>`; never loose row buttons.
 - Use `priority` on columns to control mobile/tablet hiding.
 - Money transforms via `vendix-currency-formatting`; dates via `vendix-date-timezone`; icons must be registered (`vendix-frontend-icons`).
 - Row multi-selection: prefer the built-in `selectable` + `[(selectedIds)]` over a custom checkbox column.

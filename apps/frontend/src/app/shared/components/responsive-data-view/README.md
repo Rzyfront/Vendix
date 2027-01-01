@@ -43,7 +43,8 @@ Wrapper responsivo que muestra `app-table` en desktop (>=768px) y `app-item-list
 | -------------- | --------------- | ---------------------------- | ----------------- |
 | `actions`      | `TableAction[]` | -                            | Acciones por fila para tabla y, por defecto, tarjetas |
 | `mobileActions` | `TableAction[]` | `actions`                    | Acciones opcionales exclusivas de tarjetas móviles; la tabla conserva `actions` |
-| `mobileDirectActionsCount` | `number` | `2`                     | Cantidad de acciones directas antes del menú de desbordamiento en tarjetas móviles |
+| `actionsDisplay` | `'buttons' \| 'dropdown'` | `'dropdown'` | Un solo boton «⋯» con menu por fila; en tarjetas, si solo hay una accion, boton directo |
+| `mobileDirectActionsCount` | `number` | `2`                     | Solo con `actionsDisplay="buttons"`: acciones directas antes del menú «⋯» en tarjetas móviles |
 | `loading`      | `boolean`       | `false`                      | Estado de carga   |
 | `emptyMessage` | `string`        | `'No hay datos disponibles'` | Mensaje vacio     |
 | `rowLabelKey`  | `string \| null` | `null`                       | Clave que nombra la fila/tarjeta en el `aria-label` de los botones de accion (a11y). Se pasa igual a `app-table` y a `app-item-list` |
@@ -73,7 +74,7 @@ Wrapper responsivo que muestra `app-table` en desktop (>=768px) y `app-item-list
 
 ## Action Variants
 
-Las acciones (`TableAction[]`) se renderizan en tabla (desktop) y cards (mobile) con estilos glassmorphism pastel. Todos los variants usan tokens CSS del tema.
+Las acciones (`TableAction[]`) se renderizan en un menu «⋯» por fila (ver README de `table`). En el menu solo `danger` cambia el color; los demas variants aplican al boton directo de la tarjeta y al modo `buttons`. Todos usan tokens CSS del tema.
 
 | Variant     | Token CSS               | Color          |
 | ----------- | ----------------------- | -------------- |
@@ -102,7 +103,7 @@ actions: TableAction[] = [
 ];
 ```
 
-> En desktop: botones rectangulares con gradiente pastel. En mobile: botones circulares con color solido pastel.
+> En desktop: un boton «⋯» por fila. En mobile: boton circular si la tarjeta tiene una sola accion; si no, «⋯».
 
 ## Importante
 
