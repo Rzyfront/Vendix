@@ -361,7 +361,7 @@ const BARE =
   /^(?:(?:ya|todo|listo|lista|perfecto|excelente)\s+)*(?:(?:queda|quedo|esta|fue)\s+(?:todo\s+|ya\s+)?)?(?:confirmad|agendad|registrad|cread|reservad)[oa]s?(?:\s+(?:con exito|correctamente|exitosamente|para\s.*))?$/;
 
 /** «¿Algo más?», «¿Te ayudo con otra cosa?»: they ask nothing about the sale. */
-const COURTESY = /\b(?:algo mas|alguna otra cosa|otra cosa|algo adicional|ayud\p{L}*|duda|dudas)\b/u;
+export const COURTESY = /\b(?:algo mas|alguna otra cosa|otra cosa|algo adicional|ayud\p{L}*|duda|dudas)\b/u;
 
 export const withoutQuestions = (sentence: string): string =>
   sentence.replace(/¿[^?]*(?:\?|$)/g, ' ').replace(/[^,;]*\?/g, ' ');

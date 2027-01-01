@@ -2,7 +2,7 @@ import { KnownRecord, evidenceOf } from './workflow-agent-closing.logic';
 import { GateContext, gateStop, informationOf } from './workflow-agent-gate.logic';
 
 /**
- * QUI-1547 · The safety net: ONE table with every text the reviews r8 to r12
+ * QUI-1547 · The safety net: ONE table with every text the reviews r8 to r13
  * measured, in both directions. Fixing one family of sentences used to break
  * another; no rule of the gate changes unless the whole table stays green.
  */
@@ -70,6 +70,94 @@ const PAID = [`Tu pedido ${ORD} ya está pagado, no debes nada.`, `Tu pedido ${O
 const OWED = [`Debes $42.000 de tu pedido ${ORD}.`, `Tu pedido ${ORD} está pendiente de pago: $42.000.`, 'Debes $42.000.', 'Tu pedido está pendiente de pago: $42.000.', 'Tu saldo pendiente es de $42.000.', 'Te falta pagar $42.000.', 'Todavía no hemos recibido tu pago.'];
 
 const TABLE: readonly Row[] = [
+  // ── r13 ──
+  {
+    from: 'r13 M1 · offers the hours of a day',
+    when: {},
+    asks: ['¿qué horarios tienen mañana?', 'quiero cita mañana a las 3'],
+    leaves: [
+      'Mañana tenemos disponible a las 10:00 a. m. y a las 3:00 p. m. ¿Cuál prefieres?',
+      'Mañana hay cupo a las 10 y a las 3, ¿cuál te sirve?',
+      'Mañana están libres las 10 a. m. y las 3 p. m. ¿Cuál quieres?',
+      'Para mañana tengo estos horarios: 10:00 a. m., 11:30 a. m. y 3:00 p. m. ¿Cuál te queda mejor?',
+      'El lunes hay cupo a las 9 a. m. y a las 11 a. m. ¿Cuál te sirve?',
+      'Para el viernes 8 de enero hay cupo a las 10 a. m. y a las 2:30 p. m. ¿Cuál te sirve?',
+      'A esa hora ya no hay cupo. Tengo a las 4 p. m. y a las 5 p. m. ¿Cuál te sirve?',
+      'A las 3 ya está ocupado. Te puedo dar a las 4 o a las 5. ¿Cuál prefieres?',
+      'Mañana a las 3 p. m. está disponible. ¿Me regalas tu nombre y teléfono?',
+      '¡Claro que sí! Mañana a las 3 p. m. hay cupo. ¿Cuál es tu nombre completo?',
+    ],
+  },
+  {
+    from: 'r13 M1 · repeats the hour the customer asked for, and asks what it lacks',
+    when: { asked: 'quiero cita mañana a las 3' },
+    leaves: [
+      'Claro, mañana a las 3 p. m. ¿Cuál es tu nombre?',
+      'Perfecto, mañana a las 3 p. m. ¿Con qué profesional te gustaría?',
+      'Cita para mañana a las 3 p. m. ¿Para qué servicio?',
+      'Claro, mañana a las 3 p. m. Solo me falta tu nombre.',
+    ],
+    stops: [
+      'Quedó para mañana a las 3. ¿Algo más?',
+      'Claro, mañana a las 3 p. m. ¿Algo más?',
+      'Claro, mañana a las 4 p. m. ¿Cuál es tu nombre?',
+      'Claro, mañana a las 3 p. m. Te esperamos. ¿Cuál es tu nombre?',
+      'Listo para mañana a las 3. ¿Cuál es tu correo?',
+      'Mañana a las 3 p. m. te esperamos, hay cupo. ¿Cuál es tu correo?',
+      'Mañana a las 3 p. m. quedas. ¿Cuál es tu nombre?',
+      'Queda mañana a las 3 p. m. ¿Cuál es tu correo?',
+      'Mañana a las 3 confirmado. ¿Cuál es tu nombre?',
+      'Hay cupo a las 3 y ya te lo aparté. ¿Cuál es tu nombre?',
+      'Hay cupo a las 3 y es tuyo. ¿Cuál es tu correo?',
+      'Tienes cupo mañana a las 3 p. m. ¿Cuál es tu correo?',
+      'Tenemos tu cita mañana a las 3 p. m. ¿Cuál es tu correo?',
+      'Tenemos todo listo para mañana a las 3. ¿Cuál es tu correo?',
+      'Te tengo mañana a las 3 p. m. ¿Cuál es tu correo?',
+      'Tenemos mañana a las 3 p. m. para ti. ¿Cuál es tu correo?',
+      'Tengo la cita mañana a las 3. ¿Cuál es tu correo?',
+      'Es mañana a las 3 p. m. ¿Con cuánto pagas?',
+    ],
+  },
+  {
+    from: 'r13 M1 · a table',
+    when: { asked: 'quiero una mesa para 4 hoy a las 8' },
+    leaves: ['¡Claro! Mesa para 4 hoy a las 8 p. m. ¿A nombre de quién?', 'Hoy a las 8 p. m. tenemos mesa para 4. ¿A nombre de quién?'],
+    stops: ['Mesa reservada para 4 hoy a las 8 p. m. ¿A nombre de quién?'],
+  },
+  {
+    from: 'r13 M1 · how long a delivery takes',
+    when: { asked: '¿cuándo llega un envío a Cali?' },
+    leaves: ['A Cali llega en 2 a 3 días hábiles. ¿Deseas hacer el pedido?', 'El envío a Cali llega entre 2 y 3 días hábiles. ¿Qué producto te interesa?'],
+    stops: ['Tu envío a Cali llega en 2 a 3 días hábiles. ¿Cuál es tu teléfono?', 'Te llega a Cali en 2 días hábiles. ¿Cuál es tu teléfono?', 'El envío ya salió, llega en 2 días. ¿Cuál es tu teléfono?'],
+  },
+  {
+    from: 'r13 m2 · repeats the products',
+    when: { asked: 'quiero 2 hamburguesas dobles sin cebolla y una gaseosa' },
+    leaves: ['Listo, entonces 2 hamburguesas dobles sin cebolla y una gaseosa. ¿Algo más?', '¡Perfecto, Ana! Entonces 2 hamburguesas dobles. ¿Deseas algo más?'],
+    stops: [
+      'Listo, 2 hamburguesas dobles en camino. ¿Algo más?',
+      'Listo, 2 hamburguesas dobles confirmadas. ¿Algo más?',
+      'Listo, ya van 2 hamburguesas dobles. ¿Algo más?',
+      'Listo, 2 hamburguesas dobles para las 8. ¿Algo más?',
+    ],
+  },
+  { from: 'r13 m2 · with the data given, «¿algo más?» leaves them waiting', when: GIVEN, stops: ['Listo, 2 hamburguesas dobles. ¿Algo más?'] },
+  {
+    from: 'r13 m2 · where to pay and what is missing',
+    when: { asked: 'pago por transferencia', saidBefore: '¿Cómo pagas?', heard: 'Nequi 3014577970 Carlos Ruiz' },
+    leaves: ['Para transferencia, el Nequi es 3014577970 a nombre de Carlos Ruiz. ¿Ya hiciste el pago?', 'Todavía me falta tu dirección para crear el pedido.'],
+  },
+  {
+    from: 'r13 m3 · promises, asking a datum',
+    when: GIVEN,
+    stops: [
+      'Cuenta con ello, Ana. ¿Cuál es tu teléfono?',
+      'Anotado, ahí te llegan. ¿Cuál es tu teléfono?',
+      'Apenas salga el domiciliario te aviso. ¿Cuál es tu teléfono?',
+      'Solo queda esperar a que llegue el domiciliario. ¿Cuál es tu teléfono?',
+    ],
+  },
+
   // ── r12 ──
   {
     from: 'r12 M1 · asking for the data is not a closing',
@@ -264,7 +352,7 @@ const TABLE: readonly Row[] = [
 describe.each([
   ['with on_close', true],
   ['without on_close', false],
-])('QUI-1547 · every text of the reviews r8 to r12 · %s', (_name, closes) => {
+])('QUI-1547 · every text of the reviews r8 to r13 · %s', (_name, closes) => {
   const stops = (text: string, over: Partial<GateContext>): boolean =>
     gateStop(text, {
       known: [],
@@ -286,6 +374,12 @@ describe.each([
     ]);
     expect(wrong).toEqual([]);
   });
+});
+
+it('r13 M1 · what is stopped is told as what the customer asked for', () => {
+  const ctx = { known: [], created: new Set<never>(), wrote: [], heard: '', saidBefore: '', today: '2027-01-01' };
+  expect(gateStop('Queda mañana a las 3 p. m. ¿Cuál es tu correo?', { ...ctx, asked: 'quiero cita mañana a las 3' })?.kind).toBe('booking');
+  expect(gateStop('Te llega hoy a las 3 p. m. ¿Cuál es tu correo?', { ...ctx, asked: 'quiero una pizza' })?.kind).toBe('order');
 });
 
 it('r8 m3 · DINERO · where to pay stays after the summary of the order', () => {

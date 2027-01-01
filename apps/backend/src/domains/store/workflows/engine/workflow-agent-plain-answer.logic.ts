@@ -211,7 +211,9 @@ export function saysItIsGoing(text: string): boolean {
 /** «Te avisamos cuando salga»: of an order that is already being made. */
 const TELLS_WHEN_IT_LEAVES =
   /\bte (?:l[oa] )?avis\p{L}*\b[^.!?\n]*\b(?:cuando|apenas|en cuanto|tan pronto|si)\b[^.!?\n]*\b(?:salga|vaya|domiciliari[oa]|repartidor\p{L}*|mensajer[oa]|en (?:camino|la puerta)|este (?:list[oa]|afuera|en)|llegue (?:tu|el|la) (?:pedido|orden|domicilio))\b/u;
-const promisesNotice = (sentence: string): boolean => TELLS_WHEN_IT_LEAVES.test(sentence) && !/\bno\b|\bdisponib/.test(sentence);
+/** «Apenas salga el domiciliario te aviso» */
+const WHEN_IT_LEAVES_TELLS = /\b(?:cuando|apenas|en cuanto|tan pronto)\b[^.!?\n]*\b(?:domiciliari[oa]|repartidor\p{L}*|mensajer[oa])\b[^.!?\n]*\bte (?:l[oa] )?avis/u;
+const promisesNotice = (sentence: string): boolean => (TELLS_WHEN_IT_LEAVES.test(sentence) || WHEN_IT_LEAVES_TELLS.test(sentence)) && !/\bno\b|\bdisponib/.test(sentence);
 
 /** Information the store sends, or checks it made: nothing is closed by them. */
 export const INFORMATION = 'menu|carta|catalogo|link|enlace|fotos?|imagen(?:es)?|lista|informacion|precios?|ubicacion|disponibilidad|inventario|mensaje';

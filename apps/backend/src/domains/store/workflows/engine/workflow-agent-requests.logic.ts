@@ -95,7 +95,7 @@ const ALL_THE_DATA = /\b(?:datos?|informacion|siguientes?|esto)\b/;
 const AROUND_IT = /^(?:por favor|porfa\p{L}*|gracias|en|para|con|sin|cuando|asi|tambien|ademas|solo|todo|junto|exact[oa]|complet[oa]|si)\b/u;
 /** «Para tomar tu pedido», before what is asked. */
 const PURPOSE = /^(?:(?:entonces|y|ahora|listo|perfecto|claro) )*(?:para|antes de) (?:poder )?\p{L}+[aei]r(?:te|l[oa]s?)?\b/u;
-const POLITE = /\b(?:por favor|porfa\p{L}*|solo|solamente|ademas|tambien|entonces|ahora|y)\b/gu;
+const POLITE = /\b(?:por favor|porfa\p{L}*|aun|todavia|solo|solamente|ademas|tambien|entonces|ahora|y)\b/gu;
 const CONDITION = /^(?:y )?(?:si|cuando|apenas|una vez)\b/;
 /** «Ya tenemos tu nombre, teléfono y dirección»: it lists what it has. */
 const HAS_THEM =

@@ -1,5 +1,6 @@
-import { ClosingKind, DATUM, DEPENDS, HOW_TO_BUY, NOT_MADE_YET, plain, promisesPerson } from './workflow-agent-closing.logic';
+import { ClosingKind, DATUM, DEPENDS, HOW_TO_BUY, NOT_MADE_YET, plain, promisesPerson, withoutQuestions } from './workflow-agent-closing.logic';
 import { ANY_MONEY, sameWord, words } from './workflow-agent-facts.logic';
+import { onlyOffers, stillLacks } from './workflow-agent-offers.logic';
 import { INFORMATION, flatOf, plainAnswer, withoutAgreement } from './workflow-agent-plain-answer.logic';
 
 /**
@@ -58,6 +59,14 @@ const FACTS: readonly Fact[] = [
   { now: true, pattern: new RegExp(`(?<!\\p{L})(?:${YOURS} (?:${ORDER}|comida)(?!\\p{L})[^,;:]{0,40}? |(?:te|l[oa]s?) )(?:llegan?|llegaran?|sale|saldra|recibes|recibiras|estara alla) ${SOON}`, 'gu') },
   { now: true, pattern: new RegExp(`(?<!\\p{L})(?:te esperamos|nos vemos)(?!\\p{L})(?!.*\\b(?:de|desde|hasta)\\b.*\\d)[^,;]{0,30}? ${DAY}`, 'gu') },
   { pattern: /\bgracias por (?:tu|su|la) (?:compra|reserva)\b/gu },
+  // Review r13 (m3): «Cuenta con ello», «ahí te llegan», «solo queda esperar a que llegue el domiciliario»
+  { pattern: new RegExp(`(?<!\\p{L})cuenta con (?:(?:ello|eso)(?!\\p{L})|(?:tu|la|el) ${SALE}(?! (?:gratis|incluid)))`, 'gu') },
+  { pattern: new RegExp(`(?<!\\p{L})(?:ahi|alla) te (?:llegan?|va|van)(?!\\p{L})(?! (?:el|la|los|las|un|una) (?:${INFORMATION})\\b)`, 'gu') },
+  { pattern: /\besperar (?:a )?(?:que )?(?:llegue |salga )?(?:a?l |el |tu )(?:domiciliari[oa]|repartidor|mensajer[oa]|pedido)(?!\p{L})/gu },
+  // «Mañana a las 3 te esperamos»
+  { now: true, pattern: /\ba las? \d{1,2}(?::\d\d)?(?: [ap]m)?,? (?:te esper(?:o|amos)|nos vemos)(?!\p{L})/gu },
+  // «Tenemos tu cita mañana», «te tengo a las 3», «todo listo para mañana»
+  { pattern: new RegExp(`(?<!\\p{L})(?:tenemos|tengo) (?:tu|su) ${BOOKING}(?!\\p{L})|(?<!\\p{L})te (?:tenemos|tengo) (?:para )?${DAY}|(?<!\\p{L})(?:tenemos|tengo) (?:la|el) ${BOOKING} (?:para (?:ti|usted)(?!\\p{L})|(?:para )?${DAY})|(?<!\\p{L})(?:tenemos|tengo) (?:el |la )?${DAY}[^,;]{0,30}? para (?:ti|usted)(?!\\p{L})|(?<!\\p{L})list[oa]s? para ${DAY}|(?<!\\p{L})hay (?:una )?${BOOKING} (?:confirmad|agendad)[oa]`, 'gu') },
 ];
 
 /** «Hice tu pedido», «se montó la orden»: whoever did it, it is told as done. */
@@ -126,9 +135,13 @@ export function putsTogether(verb: string, sentence: string): boolean {
   ).test(flat);
 }
 
-/** What the text talks about, for the note of who follows it. */
-export const saleKindOf = (text: string): ClosingKind =>
-  new RegExp(`\\b${BOOKING}\\b`).test(plain(text)) && !new RegExp(`\\b${ORDER}\\b`).test(plain(text)) ? 'booking' : 'order';
+/** What the text talks about, for the note of who follows it; when it does not say it, what the customer asked for. */
+export function saleKindOf(text: string, asked = ''): ClosingKind {
+  const talksOf = (noun: string) => [text, asked].map((said) => new RegExp(`\\b${noun}\\b`).test(plain(said)));
+  const [booking, askedBooking] = talksOf(BOOKING);
+  const [order, askedOrder] = talksOf(ORDER);
+  return booking || order ? (booking && !order ? 'booking' : 'order') : askedBooking && !askedOrder ? 'booking' : 'order';
+}
 
 // ── With a question: the same rule as without it ───────────────────────────
 
@@ -154,7 +167,7 @@ const ITS_CONTENT: readonly RegExp[] = [
   /\b(?:hasta|por) (?:ahora|el momento)\b|^(?:ya )?tengo (?:esto|lo siguiente)\b/,
   // «Pagas en efectivo», «Para Nequi el número es 301…»
   /^(?:pagas|pago|pagarias|el pago es) (?:en|con|por) \p{L}+/u,
-  /^(?:para|el|la) (?:el |la )?(?:nequi|daviplata|bancolombia|llave|cuenta)\b.*\d/,
+  /^(?:para (?:la |hacer la |pagar por )?(?:transferencia|transferir|nequi|daviplata)\b[ ,:]*)?(?:(?:para|el|la) )?(?:el |la )?(?:nequi|daviplata|bancolombia|llave|cuenta)\b.*\d/,
   // «Tengo tu pedido: …», «Ya tengo tu dirección»
   new RegExp(`^(?:ya )?(?:tengo|tenemos) (?:tus?|su|sus|el|la|los) (?:${DATUM}|${ORDER}|datos)\\b`, 'u'),
 ];
@@ -221,6 +234,16 @@ function assembles(clause: string, heard: string, proposed: boolean): boolean {
   return (ITS_CONTENT.some((pattern) => pattern.test(clause)) && !A_STATE.test(withoutNames(clause, heard))) || repeatsTheChat(clause, heard);
 }
 
+/** «¿Algo más?», while the order is being put together. */
+export const asksForMoreItems = (questions: readonly string[]): boolean => questions.some((question) => /\b(?:algo mas|algo adicional|(?:alguna )?otra cosa)\b/.test(question));
+
+/** Besides its question and its «listo», the text only has the products and quantities of `asked`. */
+export function repeatsItems(text: string, asked: string, customerName?: string | null): boolean {
+  const flat = trimmed(withoutAgreement(flatOf(withoutQuestions(text.replace(/\n+/g, ' ')))).replace(nameOf(customerName), ' '));
+  return /\d|\b(?:una?|dos|tres|cuatro|cinco|seis)\b/.test(flat) && !WHEN.test(flat.replace(ANY_MONEY, ' ')) && repeatsTheChat(flat, asked);
+}
+
+const nameOf = (customerName?: string | null): RegExp => new RegExp(`(?<!\\p{L})(?:${words(customerName ?? '').join('|') || '-'})(?!\\p{L})`, 'gu');
 const trimmed = (flat: string): string => flat.replace(/^[^\p{L}\d$]+|[^\p{L}\d]+$/gu, '').replace(/\s+/g, ' ');
 
 export interface Draft {
@@ -229,6 +252,14 @@ export interface Draft {
   customerName?: string | null;
   /** The questions of the whole text, already `plain`. */
   questions: readonly string[];
+  /** The last thing the customer wrote. */
+  asked?: string;
+  /** Without a question mark it also asks for data («envíame tu nombre»). */
+  requests?: boolean;
+  /** The text also says «te esperamos»: an hour next to it is not an offer. */
+  awaits?: boolean;
+  /** The customer already gave the data of the sale. */
+  gave?: boolean;
   /** A person follows: it repeats what that person confirms. */
   promised?: boolean;
 }
@@ -239,11 +270,12 @@ export interface Draft {
  * informs, is polite, or puts the sale together. Anything else, known or not,
  * is given for made. `sentence` comes without its questions.
  */
-export function givesForMade(sentence: string, { heard, customerName, questions, promised = false }: Draft): boolean {
+export function givesForMade(sentence: string, { heard, customerName, questions, promised = false, asked = '', requests = false, awaits = false, gave = false }: Draft): boolean {
   if (saysItIsMade(sentence, questions)) return true;
   const proposed = promised || asksIfRight(questions);
-  const name = new RegExp(`(?<!\\p{L})(?:${words(customerName ?? '').join('|') || '-'})(?!\\p{L})`, 'gu');
+  const name = nameOf(customerName);
   const bare = (text: string): string => trimmed(withoutAgreement(flatOf(text)).replace(name, ' ').replace(/[*_]/g, ''));
+  if (!awaits && onlyOffers(bare(sentence), plain(sentence), { heard, asked, lacks: requests || stillLacks(questions), gave })) return false;
   const fine = (text: string): boolean => {
     const flat = bare(text);
     if (THANKS_FOR.test(plain(text))) return true;

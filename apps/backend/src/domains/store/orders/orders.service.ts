@@ -5178,6 +5178,30 @@ export class OrdersService {
     }
   }
 
+  /**
+   * QUI-1547 — la remisión y la ruta cobran lo que diga `remaining_balance`: un
+   * pedido por cobrar (contra entrega) debe el total nuevo al editarlo, igual
+   * que en `assignShipping`. Sin saldo (en línea, POS), con pagos o a crédito no
+   * se toca; la condición va en la consulta por si un pago entró mientras tanto.
+   */
+  private async followUnpaidTotal(
+    tx: Pick<Prisma.TransactionClient, 'orders'>,
+    orderId: number,
+    storeId: number,
+    grandTotal: Prisma.Decimal | number,
+  ): Promise<void> {
+    await tx.orders.updateMany({
+      where: {
+        id: orderId,
+        store_id: storeId,
+        total_paid: 0,
+        remaining_balance: { gt: 0 },
+        OR: [{ payment_form: null }, { payment_form: { not: '2' } }],
+      },
+      data: { remaining_balance: grandTotal },
+    });
+  }
+
   async updateOrderItems(
     id: number,
     dto: UpdateOrderItemsDto,
@@ -5798,6 +5822,7 @@ export class OrdersService {
         }
       }
 
+      await this.followUnpaidTotal(tx, id, order.store_id, grandTotal);
       // Update order totals
       await tx.orders.update({
         where: { id },
@@ -7972,6 +7997,7 @@ export class OrdersService {
         });
       }
 
+      await this.followUnpaidTotal(tx, orderId, storeId, grandTotal);
       // 13g) Update orden: metadata, totales, shipping, cupón snapshot.
       await tx.orders.update({
         where: { id: orderId },

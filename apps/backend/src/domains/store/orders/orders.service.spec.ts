@@ -4815,6 +4815,30 @@ describe('OrdersService', () => {
       }
     });
 
+    it('QUI-1547 · DINERO: un pedido por cobrar debe el total nuevo (solo sin pagos ni crédito)', async () => {
+      setupContext();
+      const contextSpy = spyContext();
+      try {
+        arrangeEditableDraft();
+        mockPrismaService.products.findUnique.mockResolvedValue({
+          id: 1, name: 'Test product', product_type: 'simple', product_variants: [],
+        } as any);
+        mockPrismaService.orders.updateMany.mockClear();
+        await service.updateOrderFromEditor(500, fullDto);
+        const owed = mockPrismaService.orders.updateMany.mock.calls
+          .map(([arg]: any[]) => arg)
+          .filter((arg) => arg.data.remaining_balance != null);
+        expect(owed).toHaveLength(1);
+        expect(Number(owed[0].data.remaining_balance)).toBe(129);
+        expect(owed[0].where).toEqual({
+          id: 500, store_id: 1, total_paid: 0, remaining_balance: { gt: 0 },
+          OR: [{ payment_form: null }, { payment_form: { not: '2' } }],
+        });
+      } finally {
+        contextSpy.mockRestore();
+      }
+    });
+
     it('actualiza un draft con items + cliente + envío y devuelve la orden completa', async () => {
       setupContext();
       const contextSpy = spyContext();
@@ -7683,6 +7707,19 @@ describe('OrdersService', () => {
         arrangeWithNote(`Sin cebolla ${MARKER}`);
         await service.updateOrderItems(700, line({ notes: '' }));
         expect(savedNotes()).toEqual([MARKER]);
+      });
+
+      it('QUI-1547 · DINERO: el saldo por cobrar sigue al total nuevo', async () => {
+        arrangeWithNote('Sin cebolla');
+        mockPrismaService.orders.updateMany.mockClear();
+        mockPrismaService.orders.update.mockClear();
+        await service.updateOrderItems(700, line());
+        const total = mockPrismaService.orders.update.mock.calls.map(([arg]: any[]) => arg.data.grand_total).find((value) => value != null);
+        expect(Number(total)).toBeGreaterThan(0);
+        expect(mockPrismaService.orders.updateMany).toHaveBeenCalledWith({
+          where: expect.objectContaining({ id: 700, total_paid: 0, remaining_balance: { gt: 0 } }),
+          data: { remaining_balance: total },
+        });
       });
 
       it('una nota nueva reemplaza la anterior', async () => {

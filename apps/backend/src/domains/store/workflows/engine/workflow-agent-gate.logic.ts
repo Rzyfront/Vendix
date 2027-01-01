@@ -37,8 +37,8 @@ import {
   wrongQuantity,
 } from './workflow-agent-facts.logic';
 import { SAVED, flatOf, givesFacts, onlyThanks, plainAnswer, unbackedAnswer, withoutCourtesy } from './workflow-agent-plain-answer.logic';
-import { listsData, withBullets, withoutRequests } from './workflow-agent-requests.logic';
-import { asksIfRight, givesForMade, putsTogether, saleKindOf } from './workflow-agent-nothing-made.logic';
+import { listsData, requestsData, withBullets, withoutRequests } from './workflow-agent-requests.logic';
+import { asksForMoreItems, asksIfRight, givesForMade, putsTogether, repeatsItems, saleKindOf } from './workflow-agent-nothing-made.logic';
 import { gaveEverything, gaveSaleData, nothingMore, refuses, saysItCannot } from './workflow-agent-sale-data.logic';
 
 /**
@@ -80,9 +80,12 @@ export interface GateStop {
 }
 
 const SENTENCES = /(?<=[.!?…])\s+|\n+/;
-/** «3 p. m.» is not the end of a sentence. */
+/** «3 p. m.» is not the end of a sentence, unless another one starts: «a las 9 a. m. y a las 11 a. m. ¿Cuál?». */
 const tidy = (text: string): string =>
-  text.normalize('NFC').replace(/(\d\s*)([ap])\.?\s?m\b(\.?)/giu, (_all, hour: string, half: string, dot: string) => `${hour.trim()} ${half}m${dot}`);
+  text.normalize('NFC').replace(/(\d\s*)([ap])\.?\s?m\b(\.?)/giu, (all: string, hour: string, half: string, dot: string, at: number, whole: string) => {
+    const goesOn = /^[ \t]*[\p{Ll},;]/u.test(whole.slice(at + all.length));
+    return `${hour.trim()} ${half}m${goesOn ? '' : dot}`;
+  });
 
 // ── What the customer wants ────────────────────────────────────────────────
 
@@ -564,6 +567,9 @@ function amountTold(sentence: string, ctx: GateContext): 'agrees' | 'contradicts
   return words(rest).every((word) => name.has(word)) ? 'agrees' : null;
 }
 
+/** «Te esperamos», «nos vemos»: next to an hour it is a yes. */
+const AWAITS = /\bte esper(?:o|amos)\b|\bnos vemos\b/;
+
 // ── The gate ───────────────────────────────────────────────────────────────
 
 const ACK = /\b(?:ok|okay|list[oa]|dale|vale|perfecto|bueno|super|genial|excelente|ya|gracias|muchas|muy amable)\b/g;
@@ -609,6 +615,8 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   // Review r10 (m4): «👍» alone reads as a yes.
   const whole = /[\p{L}\d]/u.test(text) || !text.trim() ? withBullets(tidy(text)) : '¡Listo!';
   const listed = listsData(whole);
+  const requests = requestsData(whole);
+  const gave = !!ctx.gaveBefore || gaveSaleData(ctx.asked, ctx.saidBefore);
   const existing = ctx.known.some((record) => record.live);
   const heard = [ctx.heard, ...ctx.known.map((record) => record.number)].join('\n');
   const [invented] = unprovenClosings(whole, { created: ALL_KINDS, known: [], heard });
@@ -688,8 +696,8 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
     });
     if (pending.length > 0) return { kind: about, reason: 'claims' };
     // Review r10 (M1): a question does not change the rule; the sentence is read without it.
-    if (!existing && ctx.created.size === 0 && open && !tellsOfClosed(said, ctx) && givesForMade(said, { ...ctx, questions, promised })) {
-      return { kind: saleKindOf(said), reason: 'claims' };
+    if (!existing && ctx.created.size === 0 && open && !tellsOfClosed(said, ctx) && givesForMade(said, { ...ctx, questions, promised, requests, awaits: AWAITS.test(plain(whole)), gave })) {
+      return { kind: saleKindOf(said, `${ctx.saidBefore}\n${ctx.asked}`), reason: 'claims' };
     }
     if (existing && (contradicts(said, ctx) || (!open && anotherTime(said, ctx)))) return { kind: about, reason: 'claims' };
     if (existing && open && !promisesPerson(said)) {
@@ -712,6 +720,8 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   // «Ok gracias» → «¡Perfecto! Cualquier cosa me escribes»
   const settled = nothingElse || (acknowledges(ctx.asked) && !asksCustomer(ctx.saidBefore));
   const thanked = onlyThanks(ctx.asked) || (settled && ['agrees', 'courtesy'].includes(plainAnswer(rest)));
+  // «Listo, entonces 2 hamburguesas y una gaseosa. ¿Algo más?»: it repeats what was just asked for.
+  if (!existing && !open && !gave && asksForMoreItems(questions) && repeatsItems(rest, ctx.asked, ctx.customerName)) return null;
   const answer = unbackedAnswer(rest, thanked, existing);
   if (answer === 'claims') return { kind: about, reason: 'claims' };
   if (answer === 'unclear' && existing && HOW_LONG.test(plain(ctx.asked)) && ONLY_TIME.test(plain(rest)) && !wants) return null;
@@ -733,7 +743,7 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   const saysBye = onlyThanks(ctx.asked) || acknowledges(ctx.asked) || (nothingElse && nothingMore(ctx.asked, ctx.saidBefore));
   const toldAsMade = ctx.saidBefore.split(SENTENCES).some((sentence) => /\p{L}{2}/u.test(withoutQuestions(sentence)) && givesForMade(withoutQuestions(sentence), { ...ctx, questions: [] }));
   if (ctx.gaveBefore && saysBye && !ctx.known.length && (!open || onlyExtra) && (ctx.closes || toldAsMade) && !refuses(rest)) {
-    return { kind: saleKindOf(ctx.saidBefore), reason: 'unclear' };
+    return { kind: saleKindOf(ctx.saidBefore, ctx.heard), reason: 'unclear' };
   }
   return null;
 }
