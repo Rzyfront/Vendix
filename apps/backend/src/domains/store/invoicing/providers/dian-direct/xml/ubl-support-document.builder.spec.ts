@@ -491,4 +491,58 @@ describe('UblSupportDocumentBuilder', () => {
       );
     });
   });
+
+  /** Caso real de QUI-1549: persona natural residente, rechazada con 4 reglas. */
+  it('QUI-1549: cumple DSAZ13, DSAD03 y DSAJ08a para una persona natural', () => {
+    const xml = UblSupportDocumentBuilder.buildDocument({
+      support_document_data: {
+        ...baseDocument,
+        support_seller: { resident: true },
+      },
+      buyer,
+      seller: {
+        ...seller,
+        document_type: '31',
+        document_number: '1006582204',
+        verification_digit: '5',
+        address_line: 'Carrera 36 # 14 f - 16',
+        city_code: '44001',
+        city_name: 'Riohacha',
+        department_code: '44',
+        department_name: 'La Guajira',
+        postal_code: '440001',
+      },
+      software_security,
+      cuds: 'cuds',
+      environment: 'test',
+    });
+
+    expect(xml).toContain(
+      '<cbc:ProfileID>DIAN 2.1: documento soporte en adquisiciones efectuadas a no obligados a facturar.</cbc:ProfileID>',
+    );
+    expect(xml).toContain(
+      '<cbc:ID schemeID="999" schemeName="Estándar de adopción del contribuyente">1</cbc:ID>',
+    );
+    const party = xml.slice(
+      xml.indexOf('<cac:AccountingSupplierParty>'),
+      xml.indexOf('</cac:AccountingSupplierParty>'),
+    );
+    const address = party.slice(
+      party.indexOf('<cac:PhysicalLocation>'),
+      party.indexOf('</cac:PhysicalLocation>'),
+    );
+    for (const element of [
+      '<cbc:ID>44001</cbc:ID>',
+      '<cbc:CityName>',
+      '<cbc:PostalZone>440001</cbc:PostalZone>',
+      '<cbc:CountrySubentity>',
+      '<cbc:CountrySubentityCode>44</cbc:CountrySubentityCode>',
+      '<cbc:Line>Carrera 36 # 14 f - 16</cbc:Line>',
+      '<cbc:IdentificationCode>CO</cbc:IdentificationCode>',
+    ]) {
+      expect(address).toContain(element);
+    }
+    expect(party).toContain('<cbc:AdditionalAccountID>2</cbc:AdditionalAccountID>');
+    expect(party).toContain('schemeID="5" schemeName="31">1006582204<');
+  });
 });

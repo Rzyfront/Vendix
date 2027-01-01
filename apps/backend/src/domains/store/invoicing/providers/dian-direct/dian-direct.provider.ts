@@ -53,6 +53,12 @@ import {
   resolveMissingAcquirerDocumentType,
 } from '../../utils/acquirer-identity.resolver';
 import { resolveIssuerFiscalIdentity } from '../../utils/fiscal-issuer.util';
+import {
+  describeNumberingMismatch,
+  hasColombianPostalCode,
+  isResidentSupportSeller,
+} from '../../utils/support-document-precheck.util';
+import { parseNumberingRangeResponse } from './dian-numbering-range.parser';
 import { DianSoapClient, WsSecurityCredentials } from './dian-soap.client';
 import { DianXmlSignerService } from './dian-xml-signer.service';
 import {
@@ -132,6 +138,9 @@ type DianConfigurationType =
   | 'support_document'
   | 'payroll'
   | 'equivalent_document';
+
+/** Lo que se espera la consulta de numeración antes de enviar sin ella. */
+const SUPPORT_NUMBERING_LOOKUP_MS = 15_000;
 
 /**
  * `NumAdq` del consumidor final (Anexo Técnico 1.9 §11.2).
@@ -870,6 +879,80 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
     }
   }
 
+  /**
+   * Procedencia del vendedor y los datos que la DIAN exige con ella. A un
+   * residente le pide la dirección completa, código postal incluido (DSAJ08a):
+   * si falta se corta aquí, antes de firmar. No se completa con el nuestro,
+   * porque declararía una zona que el proveedor nunca informó. Quien ya trae la
+   * procedencia (Super Admin) validó estos datos al guardar.
+   */
+  private resolveSupportSeller(
+    data: ProviderInvoiceData,
+    seller: DianCustomerData,
+  ): { resident: boolean } {
+    if (data.support_seller) return data.support_seller;
+    const resident = isResidentSupportSeller(seller);
+    if (resident && !hasColombianPostalCode(seller.postal_code)) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_VALIDATE_001,
+        `Falta el código postal de ${seller.legal_name} (6 dígitos). La DIAN lo exige en la dirección de un proveedor residente en Colombia. Agrégalo y vuelve a enviar.`,
+        { field: 'postal_code' },
+      );
+    }
+    return { resident };
+  }
+
+  /**
+   * Contrasta la resolución con la que la DIAN tiene autorizada antes de firmar:
+   * un rango distinto es un rechazo seguro (DSAB11b, DSAB12b). Si la consulta no
+   * responde, el envío sigue: no poder comprobar no es una diferencia.
+   */
+  private async assertSupportNumberingAuthorized(
+    control: NonNullable<ProviderInvoiceData['control']>,
+    nit: string,
+    config: DianConfigDecrypted,
+    credentials: WsSecurityCredentials | undefined,
+  ): Promise<void> {
+    const account = dianPartyId(nit, DIAN_ID_TYPES.NIT);
+    let mismatch: string | null = null;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const response = await Promise.race([
+        this.soap_client.getNumberingRange(
+          account,
+          account,
+          config.software_id,
+          config.environment,
+          credentials,
+        ),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('sin respuesta a tiempo')),
+            SUPPORT_NUMBERING_LOOKUP_MS,
+          );
+        }),
+      ]);
+      mismatch = describeNumberingMismatch(
+        control,
+        parseNumberingRangeResponse(response.raw_response).ranges,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `[DIAN] No se pudo comprobar la numeración del documento soporte (configuración ${config.id}): ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!mismatch) return;
+    throw new VendixHttpException(
+      ErrorCodes.INVOICING_RESOLUTION_009,
+      `La resolución del documento soporte (prefijo ${control.prefix}) no coincide con la autorizada por la DIAN: ${mismatch}. Corrígela en Resoluciones y vuelve a enviar.`,
+      { resolution_number: control.invoice_authorization, prefix: control.prefix },
+    );
+  }
+
   async sendSupportDocument(
     support_document_data: ProviderInvoiceData,
   ): Promise<ProviderResponse> {
@@ -894,6 +977,10 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
       // soporte es un TERCERO, y `buyer` es NUESTRA propia empresa. Ver el
       // JSDoc de `buildCustomerData`.
       const seller = await this.buildCustomerData(support_document_data);
+      const support_seller = this.resolveSupportSeller(
+        support_document_data,
+        seller,
+      );
       const software_security = this.buildSoftwareSecurity(
         config,
         support_document_data.invoice_number,
@@ -904,6 +991,7 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
       const xml_support_document_data: ProviderInvoiceData = {
         ...support_document_data,
         issue_time,
+        support_seller,
       };
 
       // `NitFE` del documento soporte es el ADQUIRIENTE —quien lo expide— y
@@ -953,6 +1041,14 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
         hashed: key_inputs,
       });
 
+      const ws_credentials = await this.loadWsCredentials(config);
+      await this.assertSupportNumberingAuthorized(
+        support_document_data.control,
+        buyer.nit,
+        config,
+        ws_credentials,
+      );
+
       const signed_xml = await this.signXml(xml, config);
       const file_names = this.dianFileNames(
         'support_document',
@@ -964,7 +1060,6 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
         signed_xml,
         file_names.xml,
       );
-      const ws_credentials = await this.loadWsCredentials(config);
       const dian_response = await this.soap_client.sendBillSync(
         zip_base64,
         file_names.zip,
@@ -1053,6 +1148,10 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
       const buyer = await this.loadIssuerData(config);
       // SIN respaldo de dirección — misma razón que en `sendSupportDocument`.
       const seller = await this.buildCustomerData(support_adjustment_data);
+      const support_seller = this.resolveSupportSeller(
+        support_adjustment_data,
+        seller,
+      );
       const software_security = this.buildSoftwareSecurity(
         config,
         support_adjustment_data.invoice_number,
@@ -1063,6 +1162,7 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
       const xml_support_adjustment_data: ProviderInvoiceData = {
         ...support_adjustment_data,
         issue_time,
+        support_seller,
       };
 
       // Mismos papeles invertidos que el documento soporte que ajusta.
