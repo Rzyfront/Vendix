@@ -73,6 +73,8 @@ const CONTROLLERS: Record<string, string> = {
   InvoiceDraftScanController:
     '../../domains/store/invoicing/invoice-draft-scan/invoice-draft-scan.controller',
   InvoicingController: '../../domains/store/invoicing/invoicing.controller',
+  SupportDocumentScanController:
+    '../../domains/store/invoicing/support-document-scan/support-document-scan.controller',
   PayrollRunsController:
     '../../domains/store/payroll/payroll-runs/payroll-runs.controller',
   WithholdingTaxController:

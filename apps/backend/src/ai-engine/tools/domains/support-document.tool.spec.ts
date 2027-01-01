@@ -1,0 +1,79 @@
+import { createSupportDocumentTool } from './support-document.tool';
+
+const CONTEXT = { store_id: 1, organization_id: 1, user_id: 1 } as any;
+const ARGS = {
+  supplier_id: 12,
+  issue_date: new Date(Date.now() - 86_400_000).toISOString().slice(0, 10),
+  items: [{ description: 'Aseo', unit_price: 300000, tax_rate: 19 }],
+};
+
+function build(readiness = { ready: true, missing: [] as { label: string }[] }) {
+  const invoicingService = {
+    createIdempotently: jest
+      .fn()
+      .mockResolvedValue({ invoice: { id: 5, status: 'draft' } }),
+    findOne: jest.fn().mockResolvedValue({
+      invoice_number: null,
+      status: 'draft',
+      total_amount: 357000,
+    }),
+  };
+  const supportDocuments = {
+    supplierReadiness: jest.fn().mockResolvedValue(readiness),
+    formOptions: jest
+      .fn()
+      .mockResolvedValue({ accounts: [{ code: '513595', name: 'Otros' }] }),
+  };
+  const tool = createSupportDocumentTool({ invoicingService, supportDocuments } as any);
+  return { tool, invoicingService };
+}
+
+describe('create_support_document', () => {
+  it('pide de una vez todo lo que falta', async () => {
+    const { tool, invoicingService } = build();
+    const preview = await tool.preview!({ payment_form: 'credito' }, CONTEXT);
+    expect(preview.status).toBe('error');
+    for (const part of ['proveedor', 'fecha de la compra', 'qué se compró', 'vencimiento']) {
+      expect(preview.message).toContain(part);
+    }
+    expect(invoicingService.createIdempotently).not.toHaveBeenCalled();
+  });
+
+  it('la propuesta muestra el total con IVA y que queda en borrador', async () => {
+    const preview = await build().tool.preview!(ARGS, CONTEXT);
+    expect(preview.status).toBe('ok');
+    expect(preview.changes.find(({ field }) => field === 'total')?.to).toBe(357000);
+    expect(preview.message).toContain('borrador');
+  });
+
+  it('crea el borrador y nunca pide enviarlo a la DIAN', async () => {
+    const { tool, invoicingService } = build();
+    const result = JSON.parse(String(await tool.handler(ARGS, CONTEXT)));
+    const dto = invoicingService.createIdempotently.mock.calls[0][0];
+    expect(dto).toMatchObject({ invoice_type: 'support_document', supplier_id: 12, payment_form: '1' });
+    expect(dto.emit_immediately).toBeUndefined();
+    expect(dto.items[0].taxes).toEqual([
+      { tax_name: 'IVA', tax_rate: 19, tax_type: 'iva', is_inclusive: false },
+    ]);
+    expect(result).toMatchObject({ invoice_id: 5, applied: true });
+  });
+
+  it('dice qué le falta a la ficha del proveedor y no crea', async () => {
+    const { tool, invoicingService } = build({
+      ready: false,
+      missing: [{ label: 'El proveedor no tiene dirección' }],
+    });
+    const result = JSON.parse(String(await tool.handler(ARGS, CONTEXT)));
+    expect(result.error).toContain('no tiene dirección');
+    expect(invoicingService.createIdempotently).not.toHaveBeenCalled();
+  });
+
+  it('rechaza una cuenta que no sirve', async () => {
+    const preview = await build().tool.preview!(
+      { ...ARGS, expense_account_code: '110505' },
+      CONTEXT,
+    );
+    expect(preview.status).toBe('error');
+    expect(preview.message).toContain('110505');
+  });
+});

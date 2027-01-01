@@ -3,10 +3,11 @@ import { AiScanHandlerRegistry } from '@common/ai-scan-jobs/ai-scan-handler.regi
 import { DianHabilitationScannerService } from './dian-config/dian-habilitation-scanner.service';
 import { ResolutionScannerService } from './resolutions/resolution-scanner.service';
 import { InvoiceDraftScannerService } from './invoice-draft-scan/invoice-draft-scanner.service';
+import { SupportDocumentScannerService } from './support-document-scan/support-document-scanner.service';
 
 /**
- * Registra UNA sola vez los handlers `dian_habilitation`, `dian_resolution` e
- * `invoice_draft` de la cola `ai-scan`. Los scanners se proveen también en otros módulos
+ * Registra UNA sola vez los handlers `dian_habilitation`, `dian_resolution`,
+ * `invoice_draft` y `support_document_draft` de la cola `ai-scan`. Los scanners se proveen también en otros módulos
  * (org, superadmin); este registrar se declara solo en `InvoicingModule`.
  */
 @Injectable()
@@ -16,6 +17,7 @@ export class FiscalScanHandlersRegistrar implements OnModuleInit {
     private readonly habilitationScanner: DianHabilitationScannerService,
     private readonly resolutionScanner: ResolutionScannerService,
     private readonly invoiceDraftScanner: InvoiceDraftScannerService,
+    private readonly supportDocumentScanner: SupportDocumentScannerService,
   ) {}
 
   onModuleInit(): void {
@@ -35,6 +37,17 @@ export class FiscalScanHandlersRegistrar implements OnModuleInit {
         job_context: context ?? null,
         reportProgress,
       }),
+    );
+    // QUI-1548: el texto pegado viaja en `params.text`.
+    this.registry.register(
+      'support_document_draft',
+      ({ files, params, context, reportProgress }) =>
+        this.supportDocumentScanner.scan(files, {
+          text: typeof params?.text === 'string' ? params.text : null,
+          context: params?.context === 'platform' ? 'platform' : 'store',
+          job_context: context ?? null,
+          reportProgress,
+        }),
     );
   }
 }

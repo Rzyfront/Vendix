@@ -213,6 +213,7 @@ const INVENTORY: Record<string, 'standard' | 'strict'> = {
   send_invoice_dian: 'strict',
   accept_invoice: 'strict',
   create_invoice_from_order: 'strict',
+  create_support_document: 'strict',
   promote_dian_to_production: 'strict',
   upload_dian_certificate: 'strict',
   // Retenciones y exógena

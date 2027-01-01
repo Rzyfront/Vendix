@@ -15,6 +15,7 @@ export type AiScanKind =
   | 'product_image_enhance'
   | 'product_image_generate'
   | 'invoice_draft'
+  | 'support_document_draft'
   | 'data_collection_template'
   | 'bank_statement';
 
