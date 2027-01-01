@@ -432,6 +432,8 @@ describe('aprobar cambios desde el chat', () => {
     );
     expect(outcome.status).toBe('applied');
     expect(apply).toHaveBeenCalledWith(9, 'order_payment:10', { unattended: true });
+    // Si la caja recargó la página, ya no lo saca sola: la respuesta dice dónde imprimirlo.
+    expect(outcome.text).toMatch(/el ticket no salió en la caja, imprímelo desde la orden/);
   });
 
   describe('cobrar por WhatsApp avisa que el ticket no sale solo', () => {

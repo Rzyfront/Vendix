@@ -41,6 +41,8 @@ export const CONFIRM_TRANSFER_PERMISSION = 'store:payment_requests:manage';
 export const APPLY_CHECKED_PAYMENT = 'apply_payment_check';
 /** Nadie está en pantalla y ningún equipo de la tienda inició el cobro. */
 const TICKET_NOTICE = '🧾 El ticket no sale solo desde WhatsApp. Si lo necesitas, imprímelo desde la orden.';
+/** El pago ya se había cobrado en la tienda: el ticket sale allá si ese equipo lo sigue esperando. */
+const CHECKED_TICKET_NOTICE = '🧾 Si la venta quedó pagada y el ticket no salió en la caja, imprímelo desde la orden.';
 const ONLY_ONE = '⚠ Pediste varios cambios y aquí va uno solo. Pide los demás aparte.';
 /** Meta quita los botones si el texto pasa de 1024; se deja lugar para `ONLY_ONE`. */
 const MAX_BODY = 940;
@@ -572,7 +574,7 @@ export class VendixWhatsappApprovalsService {
     try {
       const { applied_to, warning } = await this.checks.apply(check_id, payment_ref, { unattended: true });
       const money = (await this.queries.exactMoney())(checked.amount);
-      return { status: 'applied', text: `✅ Pago de ${money} aplicado ${toSale(applied_to?.order_label ?? 'la venta')}.${warning ? `\n⚠️ ${APPLIED_WARNING}` : ''}` };
+      return { status: 'applied', text: `✅ Pago de ${money} aplicado ${toSale(applied_to?.order_label ?? 'la venta')}.${warning ? `\n⚠️ ${APPLIED_WARNING}` : ''}\n${CHECKED_TICKET_NOTICE}` };
     } catch (error) {
       if (error instanceof VendixHttpException && error.getStatus() < 500) {
         return { status: 'failed', text: `No se aplicó el pago. ${this.plain(error.message)}` };

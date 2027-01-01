@@ -1269,7 +1269,9 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
         expect(asked.body).toContain('Valor: *$45.000*');
         await tap(button(asked, 'Aprobar'));
         expect(checked.apply).not.toHaveBeenCalled();
-        expect((await say('45000')).body).toBe('✅ Pago de $45.000 aplicado a la Mesa 12.');
+        const applied = (await say('45000')).body;
+        expect(applied).toContain('✅ Pago de $45.000 aplicado a la Mesa 12.');
+        expect(applied).toContain('imprímelo desde la orden');
         // Sin pantalla: el ticket lo saca el equipo que cobró la transferencia.
         expect(checked.apply.mock.calls).toEqual([[9, ref, { unattended: true }]]);
         expect((await tap(button(asked, 'Aprobar'))).body).toBe('Ese cambio ya se aplicó.');
