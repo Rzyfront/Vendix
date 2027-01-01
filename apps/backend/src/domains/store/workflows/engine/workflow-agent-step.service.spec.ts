@@ -1132,10 +1132,31 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
       const t = setup({
         stage: stage(),
         aiResults: [calls('order__create', ITEMS), says(text)],
-        toolOutcome: { status: 'done', record_id: 801, noted: true },
+        toolOutcome: { status: 'done', record_id: 801, noted: true, receipt: { kind: 'order', number: 'ORD-801', total: 20000 } },
       });
       await t.service.execute(row);
       expect(sentText(t)).toBe(text);
+    });
+
+    it('r3: an order that was created is never told with another number', async () => {
+      const t = setup({
+        stage: stage(),
+        aiResults: [calls('order__create', ITEMS), says('Tu pedido ORD-999 quedó creado.')],
+        toolOutcome: { status: 'done', record_id: 801, noted: true, receipt: { kind: 'order', number: 'ORD-801', total: 20000 } },
+      });
+      await t.service.execute(row);
+      expect(sentText(t)).toContain('Tu pedido ORD-801 quedó creado.');
+      expect(t.settled[0].outcome).toBe('replied');
+    });
+
+    it('r3: a number the customer wrote may be repeated, one made up may not', async () => {
+      const t = setup({
+        messages: [inbound('¿Qué pasó con mi orden POS-2026-0042?')],
+        aiResults: [says('Tu número de orden es POS-2026-0099.'), says('¿Tu orden POS-2026-0042 era para domicilio? Reviso la orden POS-2026-0042.')],
+      });
+      await t.service.execute(row);
+      expect(sentText(t)).toContain('POS-2026-0042');
+      expect(t.ai.run).toHaveBeenCalledTimes(2);
     });
 
     it('M3: the one that already existed is not told as a new one', async () => {

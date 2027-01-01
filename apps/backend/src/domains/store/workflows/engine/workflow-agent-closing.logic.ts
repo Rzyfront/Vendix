@@ -39,6 +39,8 @@ export interface ClosingProof {
   created: ReadonlySet<ClosingKind>;
   /** Already existed: each one only proves a text that gives its number. */
   known: readonly KnownRecord[];
+  /** What the chat and the tools already said: a number in it was not made up. */
+  heard?: string;
 }
 
 /** Every `vendix.order|booking|quotation.*` that leaves the record standing. */
@@ -123,6 +125,8 @@ const SUBJECTS: readonly ClaimSubject[] = [
 ];
 
 const PAST = '(?:quedo|quedaron|fue|ha sido|ha quedado|acaba de ser|se ha)';
+/** «Ya quedó en el sistema». */
+const IN_PLACE = 'en\\s+(?:el\\s+|la\\s+|nuestro\\s+|nuestra\\s+)?(?:sistema|agenda)';
 const PRESENT = '(?:queda|esta|sigue|se encuentra|va|ya)';
 const FILL = '(?:\\s+(?:ya|todo|muy|bien|casi|siendo|oficialmente|correctamente|exitosamente|debidamente))*';
 const UNDERWAY =
@@ -149,6 +153,9 @@ const I_TOOK =
 const I_SENT = '(?:envié|mandé|pasé|(?:he|hemos) (?:enviado|mandado|pasado))';
 const WE_SEND = '(?:enviamos|mandamos|pasamos|envío|mando|paso)';
 const TO_KITCHEN = '\\s+a\\s+(?:la\\s+)?(?:cocina|preparación)';
+/** «Ya dejé tu pedido montado». */
+const I_LEFT = '(?:dejé|(?:he|hemos) dejado)';
+const WE_LEAVE = '(?:dejamos|dejo)';
 const I_CONFIRM = '(?:confirmo|confirmamos)';
 const WE_ARE = '(?:estoy|estamos|están|sigo|seguimos)\\s+(?:ya\\s+)?';
 const WE_STARTED =
@@ -219,7 +226,7 @@ function claimsOf(sentence: string, { soft, asks }: ClaimTone): Claim[] {
       : '';
     // «Tu pedido para Ana quedó confirmado»
     const nounFirst = new RegExp(
-      `\\b${noun}\\b(?<gap>.{0,80}?)(?<![\\p{L}])(?:(?<past>${PAST}${FILL}\\s+${done}|quedo${FILL}\\s+para\\s+${WHEN})|(?<present>${PRESENT}${FILL}\\s+${done}|queda${FILL}\\s+para\\s+${WHEN})${state})(?![\\p{L}])`,
+      `\\b${noun}\\b(?<gap>.{0,80}?)(?<![\\p{L}])(?:(?<past>${PAST}${FILL}\\s+${done}|quedo${FILL}\\s+(?:para\\s+${WHEN}|${IN_PLACE}))|(?<present>${PRESENT}${FILL}\\s+${done}|queda${FILL}\\s+para\\s+${WHEN}|(?:queda|esta)${FILL}\\s+${IN_PLACE})${state})(?![\\p{L}])`,
       'u',
     );
     for (const match of matchesOf(nounFirst, flat)) {
@@ -259,6 +266,7 @@ function claimsOf(sentence: string, { soft, asks }: ClaimTone): Claim[] {
         }
       }
     }
+    const left = `\\s+(?:ya\\s+)?(?:${DONE}|reservad|montad|list${soft ? '' : `|${SOFT_DONE}`})[oa]s?(?![\\p{L}])`;
     // In the first person the accents count, so it reads the sentence as written.
     const mine: Array<{ verbs: string; after?: string; now?: boolean; underway?: boolean; when?: boolean }> = [
       { verbs: I_DID },
@@ -266,6 +274,9 @@ function claimsOf(sentence: string, { soft, asks }: ClaimTone): Claim[] {
       { verbs: I_SENT, after: TO_KITCHEN },
       { verbs: WE_SEND, after: TO_KITCHEN, now: true },
       { verbs: I_TOOK, when: !soft },
+      { verbs: 'ya\\s+(?:tengo|tenemos)(?=\\s+(?:tu|su)\\s)', when: !soft },
+      { verbs: I_LEFT, after: left },
+      { verbs: WE_LEAVE, after: left, now: true },
       // «Te confirmo tu pedido: 2 hamburguesas» repeats the order when it asks if it is right.
       { verbs: `${I_CONFIRM}(?!\\s+el\\s+domicilio)`, now: true, when: !asks },
       { verbs: `${WE_ARE}${MAKING}`, now: true, underway: true },
@@ -295,6 +306,11 @@ function claimsOf(sentence: string, { soft, asks }: ClaimTone): Claim[] {
     /(?<!\p{L})te (?:(?:he|hemos) (?:agendado|reservado|programado)|agendé|reservé|programé)(?!\p{L})/u.exec(sentence) ??
     /\b(?:quedas|quedaste|estas)\s+(?:ya\s+)?(?:agendad|reservad|programad)[oa]\b/.exec(flat) ??
     new RegExp(`\\b(?:quedas|quedaste)\\s+(?:ya\\s+)?para\\s+${WHEN}\\b`).exec(flat);
+  // «Te esperamos mañana a las 3 para tu cita»
+  const awaited = asks ? null : /\bte esperamos\b[^;]{0,60}?\bpara (?:tu|su) (?:cita|reserva|turno)\b/.exec(flat);
+  if (awaited && happens(flat, awaited.index, awaited.index + awaited[0].length, true)) {
+    return [{ kind: 'booking', creation: true }];
+  }
   if (booked && happens(flat, booked.index, booked.index + booked[0].length, false)) {
     return [{ kind: 'booking', creation: true }];
   }
@@ -310,7 +326,7 @@ const ARRIVES: readonly RegExp[] = [
   /\b(?:tu|su) (?:pedido|orden|domicilio)\b[^,;]{0,40}?\b(?:(?:llega|llegara|esta llegando|estara llegando) (?:en|a las|hoy|pronto|aprox|como|mas o menos)|sale para|sale en \d+ min|estara list[oa] (?:en|a las))/,
   /\bya (?:lo|la) (?:estoy|estamos|estan) (?:preparando|alistando|empacando|cocinando|despachando|enviando)\b/,
   /\b(?:llega|llegara|sale|saldra) (?:tu|su) (?:pedido|orden|domicilio)\b/,
-  /^(?!.*\b(?:normalmente|generalmente|suele|promedio|domicilios?|envios?)\b).*?\b(?:te llega(?:ra)? en (?:unos )?\d+|en (?:unos )?\d+ (?:min\w*|horas?) (?:te llega|llegara|lo tienes))\b/,
+  /^(?!.*\b(?:normalmente|generalmente|suele|promedio|domicilios?|envios?)\b).*?\b(?:te llega(?:ra)? en (?:unos )?\d+|en (?:unos )?\d+ (?:min\w*|horas?) (?:te llega|llegara|lo tienes|(?:estamos|estaremos) (?:alla|alli|ahi)))\b/,
 ];
 
 const BARE =
@@ -326,7 +342,11 @@ function claimsIn(text: string): Claim[] {
   const lower = text.normalize('NFC').toLowerCase();
   const flat = plain(lower);
   const questions = flat.match(/[^.!?\n]*\?/g) ?? [];
-  const soft = questions.some((question) => ASKS.test(question)) || PERSON_FINISHES.test(flat) || /\bfaltan?\b/.test(flat);
+  const soft =
+    questions.some((question) => ASKS.test(question)) ||
+    PERSON_FINISHES.test(flat) ||
+    /\bfaltan?\b/.test(flat) ||
+    TELL_ME.test(flat);
   const asks = questions.some((question) => !COURTESY.test(question));
   return lower
     .split(/(?<=[.!?…])\s+|\n+/)
@@ -347,7 +367,43 @@ function names(text: string, number: string): boolean {
   return new RegExp(`(?<![\\p{L}\\d])${escaped}(?![\\p{L}\\d]|-\\d)`, 'iu').test(text);
 }
 
-/** What the text gives for done and nothing proves. */
+const A_NUMBER = '(?<number>(?:[a-z]{1,5}-?)?\\d[\\w-]*)';
+const ITS_NUMBER = '(?:#|n(?:umero|ro|o)?\\s?[.°º]?|codigo)';
+/** A number said to be of an order, booking or quotation, or written like one. */
+const NUMBERED: ReadonlyArray<readonly [kind: ClosingKind, pattern: RegExp]> = [
+  ...SUBJECTS.filter(({ underway }) => underway).flatMap(({ kind, noun }) => [
+    // «Tu número de orden es ORD-123»
+    [kind, new RegExp(`\\b(?:numero|codigo)\\s+(?:de|del)\\s+(?:(?:tu|su|la|el)\\s+)?${noun}\\s*(?:es)?\\s*:?\\s*(?:el\\s+)?#?\\s*${A_NUMBER}`, 'u')] as const,
+    // «Pedido #123», «orden número 45»
+    [kind, new RegExp(`\\b${noun}\\s+${ITS_NUMBER}\\s*(?:es)?\\s*:?\\s*${A_NUMBER}`, 'u')] as const,
+    // «Tu pedido ORD-9»
+    [kind, new RegExp(`\\b${noun}\\s+(?<number>[a-z]{2,5}-?\\d[\\d-]*)(?![\\p{L}\\d])`, 'u')] as const,
+  ]),
+  // Alone it must be as long as a real one: «COT-100» may be the code of a product.
+  ['order', /(?<![\p{L}\d-])(?<number>(?:ord|pos)-?\d[\d-]{3,})/u],
+  ['booking', /(?<![\p{L}\d-])(?<number>bkg-?\d[\d-]{3,})/u],
+  ['quotation', /(?<![\p{L}\d-])(?<number>cot-?\d[\d-]{3,})/u],
+];
+/** «No encuentro el pedido ORD-5» gives nothing for real. */
+const NOT_FOUND =
+  /\bno\s+(?:(?:me|se|te|lo|la|hay|he|hemos)\s+)*(?:encuentr|encontr|aparec|exist|veo|vemos|ubic|hall|tengo|tenemos|pud|pued|corresponde|registr)/;
+
+/** Kinds the text gives a number for that is not of any record of the chat. */
+function inventedNumbers(text: string, { known, heard = '' }: ClosingProof): ClosingKind[] {
+  const real = [...known.map((record) => record.number), heard].map(plain).join('\n');
+  return withoutQuestionsOf(plain(text))
+    .filter((sentence) => !NOT_FOUND.test(sentence))
+    .flatMap((sentence) =>
+      NUMBERED.filter(([, pattern]) =>
+        [...sentence.matchAll(new RegExp(pattern.source, 'gu'))].some((match) => {
+          const number = (match.groups?.number ?? '').replace(/-+$/, '');
+          return number !== '' && !names(real, number);
+        }),
+      ).map(([kind]) => kind),
+    );
+}
+
+/** What the text gives for done and nothing proves, or with a number that does not exist. */
 export function unprovenClosings(text: string, proof: ClosingProof): ClosingKind[] {
   const named = proof.known.filter((record) => names(text, record.number));
   const unproven = claimsIn(text).filter(({ kind, creation }) =>
@@ -355,7 +411,7 @@ export function unprovenClosings(text: string, proof: ClosingProof): ClosingKind
       ? !proof.created.has(kind) && !named.some((record) => record.kind === kind && (record.live || !creation))
       : !proof.created.size && !named.some((record) => record.live),
   );
-  return [...new Set(unproven.map(({ kind }) => kind ?? 'order'))];
+  return [...new Set([...unproven.map(({ kind }) => kind ?? 'order'), ...inventedNumbers(text, proof)])];
 }
 
 /** «¿Está bien?», «¿Listo?»: after «una persona te confirma» the customer has nothing left to give. */
@@ -391,7 +447,7 @@ const FINISH =
   '(?:(?:confirm|revis|valid|verific|complet|contact|llam|ayud|avis|termin|finaliz|gestion|coordin|comunic|tom|continu)(?:a|an|ara|aran|e|en|ar|ando)|(?:escrib|respond|atiend|atend)(?:e|en|a|an|era|eran|ira|iran|er|ir|iendo))';
 const PROMISES: readonly RegExp[] = [
   // «Una persona te lo confirma», «Una persona va a confirmarte», «Un asesor revisa tu pedido»
-  new RegExp(`\\b${PERSON}\\b[^.!?\\n]{0,80}?\\b(?:te|le|lo|la|se)\\s+(?:(?:lo|la|va a|estara|puede)\\s+)*${FINISH}\\b`),
+  new RegExp(`\\b${PERSON}\\b[^.!?\\n]{0,80}?\\b(?:te|le|lo|la|se)\\s+(?:(?:lo|la|va a|estara)\\s+)*${FINISH}\\b`),
   new RegExp(`\\b${PERSON}\\b[^.!?\\n]{0,80}?\\b${FINISH}(?:te|le|lo|la|telo|tela)\\b`),
   new RegExp(`\\b${PERSON}\\b[^.!?\\n]{0,80}?\\b${FINISH}\\s+${OF_THE_SALE}\\b`),
   new RegExp(`\\b${PERSON}\\b[^.!?\\n]{0,80}?\\bse (?:pondra|pondran|pone|ponen) en contacto\\b`),
@@ -413,6 +469,14 @@ const PROMISES: readonly RegExp[] = [
 const NOT_PROMISED =
   /\b(?:si|en caso de(?: que)?|cuando (?:quieras|necesites|prefieras|pagues)|siempre que|puedo|podemos|podria|escribe(?:me|nos)? para que)\b[^,;]*$|\b(?:no|nunca)\s*$/;
 
+/** «Un asesor puede ayudarte en la tienda»: possible, nobody said it will happen. */
+const ONLY_POSSIBLE = /\bpued(?:e|en)\b/;
+/** «Te atienden de lunes a viernes», «te ayuda con garantía»: how the store works. */
+const ATTENDS = /\b(?:atiend|atend|ayud|respond)\p{L}*$/u;
+const HOW_IT_WORKS =
+  /\b(?:de (?:lunes|martes|miercoles|jueves|viernes|sabado|domingo) a|todos los dias|de \d{1,2}(?::\d\d)?\s*(?:am|pm|a\. ?m\.?|p\. ?m\.?)? a|horarios?|24 horas|garantias?|siempre)\b/;
+const SOON = /(?<!\bla )\bmanana\b|\b(?:hoy|pronto|enseguida|ahora|ya mismo|en (?:un|unos|breve))\b/;
+
 /** The customer reads that a person of the store will finish or write to them. */
 export function promisesPerson(text: string): boolean {
   return withoutQuestionsOf(plain(text)).some((sentence) =>
@@ -420,6 +484,8 @@ export function promisesPerson(text: string): boolean {
       for (const match of matchesOf(pattern, sentence)) {
         // «Si prefieres, una persona te ayuda»: the condition may come before the comma.
         const before = sentence.slice(0, match.index);
+        if (ONLY_POSSIBLE.test(match[0])) continue;
+        if (ATTENDS.test(match[0]) && HOW_IT_WORKS.test(sentence) && !SOON.test(sentence)) continue;
         const offered = /^[^\p{L}]*(?:si|en caso|cuando (?:quieras|necesites|prefieras|pagues))\b/u.test(before);
         if (!offered && !NOT_PROMISED.test(before)) return true;
       }
@@ -441,7 +507,7 @@ const KIND_TEXT: Readonly<Record<ClosingKind, { noun: string; article: string; c
 export function falseClaimNote(kinds: readonly ClosingKind[], canClose: boolean, canHandOff = false): string {
   const what = kinds.map((kind) => KIND_TEXT[kind].article).join(' ni ');
   return (
-    `Tu mensaje NO se envió: da por hecho ${what}, y ninguna herramienta lo ha creado en esta conversación. ` +
+    `Tu mensaje NO se envió: da por hecho ${what} o escribe un número que no existe, y ninguna herramienta lo respalda en esta conversación. ` +
     (canClose
       ? 'Si ya tienes los datos, créalo ahora con la herramienta. Si no, escribe otra respuesta sin decir que quedó creado o confirmado. '
       : 'Escribe otra respuesta sin decir que quedó creado o confirmado. ') +
@@ -473,7 +539,7 @@ export function receiptText(receipt: Record<string, unknown>): string {
   const kind = (['order', 'booking', 'quotation'] as const).find((k) => k === receipt.kind) ?? 'order';
   const { noun, created } = KIND_TEXT[kind];
   if (receipt.already_created) {
-    return `Tu ${noun}${receipt.number ? ` ${String(receipt.number)}` : ''} ya estaba ${created}. Total: ${money(receipt.total)}`;
+    return `Tu ${noun}${receipt.number ? ` ${String(receipt.number)}` : ''} ya estaba ${created}.${receipt.total === undefined ? '' : ` Total: ${money(receipt.total)}`}`;
   }
   const number = receipt.number ? ` ${String(receipt.number)}` : '';
   const lines = Array.isArray(receipt.lines) ? (receipt.lines as ReceiptLine[]) : [];
@@ -548,6 +614,10 @@ const CLOSE_ONE_MESSAGE =
 const CLOSE_TRUTH =
   'Solo di que algo quedó creado, registrado o confirmado si la herramienta respondió "done", y confirma con el número, los productos y el total que devolvió. Si hablas de un pedido, reserva o cotización que ya existía, escribe siempre su número exacto. Si la herramienta falla o no la tienes, di que una persona de la tienda lo confirma y pasa el chat.';
 
+/** Nothing the AI has can edit what it created. */
+const CLOSE_CHANGE =
+  'Si después de creado el cliente cambia una cantidad, agrega, quita o cambia un producto, o corrige sus datos, no crees otro: pasa el chat a una persona y dile que una persona le confirma el cambio.';
+
 const CLOSE_TEXT: Readonly<Record<WorkflowAgentClose, string>> = {
   order:
     'Cierre: cuando el cliente ya dijo qué quiere y dio los datos que piden las reglas, crea el pedido con la herramienta en ese mismo turno, sin más preguntas, y confírmaselo. Escribe en notes de cada producto todo lo que pidió para él, también las adiciones.',
@@ -561,7 +631,9 @@ const CLOSE_TEXT: Readonly<Record<WorkflowAgentClose, string>> = {
 
 /** What the AI is told about closing (`on_close` absent = only the truth rule). */
 export function closingInstructions(close: WorkflowAgentClose | undefined): string[] {
-  return close ? [CLOSE_ONE_MESSAGE, CLOSE_TEXT[close], CLOSE_TRUTH] : [CLOSE_TRUTH];
+  if (!close) return [CLOSE_TRUTH];
+  const edits = close === 'order' || close === 'quotation' ? [CLOSE_CHANGE] : [];
+  return [CLOSE_ONE_MESSAGE, CLOSE_TEXT[close], ...edits, CLOSE_TRUTH];
 }
 
 /** An order, booking or quotation already made in this chat. */
@@ -576,8 +648,9 @@ export function recordsInstructions(records: readonly ChatRecord[]): string[] {
   if (!records.length) return [];
   return [
     '',
-    'YA CREADO EN ESTE CHAT (no lo crees otra vez, salvo que el cliente pida otro distinto):',
+    'YA CREADO EN ESTE CHAT (no lo crees otra vez; solo crea otro si el cliente dice que es uno aparte):',
     ...records.map((record) => `- ${record.text}`),
+    ...(records.some((record) => record.kind !== 'booking') ? [CLOSE_CHANGE] : []),
   ];
 }
 

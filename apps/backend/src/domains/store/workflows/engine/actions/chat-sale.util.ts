@@ -28,7 +28,7 @@ export interface ChatLine {
 const MAX_NOTES = 500;
 /** Separates the name and the phone in the «Contacto» of the notes. */
 const CONTACT_SEPARATOR = ' · ';
-/** An identical order of the same chat this recent is the same order. */
+/** A sale of the same chat this recent is the same one, or the one being corrected. */
 const REPEATED_WITHIN_MS = 30 * 60_000;
 const PHONE = /^\+?\d{8,15}$/;
 
@@ -305,6 +305,11 @@ const linesKey = (
  * customer that answers «sí, gracias» must not get a second one. With the same
  * products but another address, note or contact it is neither that one nor
  * surely a new one: a person decides, so nothing the customer said is lost.
+ *
+ * «Mejor que sean 3», «agrégame una gaseosa» or «cámbiala por una pizza» right
+ * after the order was created change that order, and nothing here can edit it:
+ * a second one would charge and reserve twice. Any other order goes to a
+ * person. A quotation charges nothing, so only one that repeats a product does.
  */
 export async function recentSameSale(
   prisma: StorePrismaService,
@@ -364,10 +369,20 @@ export async function recentSameSale(
   const alike = recent
     .filter((sale) => linesKey(sale.items, false) === wanted)
     .map((sale) => ({ sale, changed: changedIn(sale, lines, said) }));
-  if (!alike.length) return null;
   const same = alike.find(({ changed }) => !changed.length);
   if (same) return same.sale;
   const what = kind === 'order' ? 'el pedido' : 'la cotización';
+  if (!alike.length) {
+    const asked = new Set(lines.map((line) => line.item.product_id));
+    const before = recent.find(
+      (sale) => kind === 'order' || sale.items.some((item) => item.product_id !== null && asked.has(item.product_id)),
+    );
+    if (!before) return null;
+    throw new WorkflowNeedsPersonError(
+      `en este chat se acaba de crear ${what} ${before.number} y ahora cambian los productos o las cantidades. ` +
+        `No se creó otro registro: una persona de la tienda debe corregir el que ya existe o confirmar que es aparte.`,
+    );
+  }
   throw new WorkflowNeedsPersonError(
     `en este chat ya existe ${what} ${alike[0].sale.number} con los mismos productos, pero ahora cambia: ${alike[0].changed.join(', ')}. ` +
       `Una persona de la tienda debe revisar si es otro o si se corrige el que ya existe.`,

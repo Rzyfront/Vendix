@@ -104,13 +104,9 @@ export function chatCatalogEntry(row: {
   };
 }
 
-/** Every product that matches, best first. */
-export function matchChatCatalog(
-  query: string,
-  entries: readonly ChatCatalogEntry[],
-): ChatCatalogEntry[] {
+/** How much each product looks like the query, and the order they are shown in. */
+function matcherOf(query: string) {
   const said = matchText(query);
-  if (!said.tokens.length) return [];
   const code = normalizeSearchText(query);
   const matchers = queryAlternatives(query).map((text, i) => ({
     score: createMatcher(text),
@@ -132,12 +128,41 @@ export function matchChatCatalog(
     if (inCategory) return CATEGORY_SCORE;
     return matchers.some((m) => named(m.said.tokens, entry.text)) ? ONE_WORD_SCORE : 0;
   };
-  const ranked = rankCandidates(entries, scoreOf, {
-    min: ONE_WORD_SCORE,
-    max: Number.MAX_SAFE_INTEGER,
-    leading: { said, textOf: (entry) => entry.text },
-  });
-  // A single common word is only worth it when nothing looks like the whole.
-  const good = ranked.filter((r) => r.score >= MIN_CANDIDATE_SCORE);
-  return (good.length ? good : ranked).map((r) => r.item);
+  const rank = (entries: readonly ChatCatalogEntry[], score: (entry: ChatCatalogEntry) => number) => {
+    const ranked = rankCandidates(entries, score, {
+      min: ONE_WORD_SCORE,
+      max: Number.MAX_SAFE_INTEGER,
+      leading: { said, textOf: (entry) => entry.text },
+    });
+    // A single common word is only worth it when nothing looks like the whole.
+    const good = ranked.filter((r) => r.score >= MIN_CANDIDATE_SCORE);
+    return (good.length ? good : ranked).map((r) => r.item);
+  };
+  return { empty: !said.tokens.length, scoreOf, rank };
+}
+
+/** Every product that matches, best first. */
+export function matchChatCatalog(query: string, entries: readonly ChatCatalogEntry[]): ChatCatalogEntry[] {
+  const { empty, scoreOf, rank } = matcherOf(query);
+  return empty ? [] : rank(entries, scoreOf);
+}
+
+const COMPARED_AT_ONCE = 250;
+
+/** The same, letting the other requests of the server run while it compares. */
+export async function matchBigChatCatalog(
+  query: string,
+  entries: readonly ChatCatalogEntry[],
+): Promise<ChatCatalogEntry[]> {
+  const { empty, scoreOf, rank } = matcherOf(query);
+  if (empty) return [];
+  const scores = new Map<ChatCatalogEntry, number>();
+  for (let from = 0; from < entries.length; from += COMPARED_AT_ONCE) {
+    if (from > 0) await new Promise<void>((resolve) => setImmediate(resolve));
+    for (const entry of entries.slice(from, from + COMPARED_AT_ONCE)) {
+      const score = scoreOf(entry);
+      if (score >= ONE_WORD_SCORE) scores.set(entry, score);
+    }
+  }
+  return rank([...scores.keys()], (entry) => scores.get(entry) ?? 0);
 }

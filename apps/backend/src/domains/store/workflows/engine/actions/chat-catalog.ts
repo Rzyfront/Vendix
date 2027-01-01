@@ -8,7 +8,7 @@ import {
   calculateVariantFinalPrice,
   resolveVariantEffectivePrice,
 } from '../../../taxes/utils/final-price.util';
-import { ChatCatalogEntry, chatCatalogEntry, matchChatCatalog } from './chat-catalog-match.util';
+import { ChatCatalogEntry, chatCatalogEntry, matchBigChatCatalog } from './chat-catalog-match.util';
 
 /** Shelf-price fields of a product or variant (same ladder as the POS). */
 export const PRICE_SELECT = {
@@ -160,7 +160,7 @@ export async function searchChatCatalog(
   query: string,
   limit: number,
 ): Promise<ChatCatalogResult> {
-  const matches = matchChatCatalog(query, await catalogEntries(prisma));
+  const matches = await matchBigChatCatalog(query, await catalogEntries(prisma));
   const ids = matches.slice(0, limit).map((m) => m.id);
   if (!ids.length) return { products: [], total: 0, more: 0 };
   const [byId, anyStock] = await Promise.all([

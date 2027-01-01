@@ -246,9 +246,47 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
         receipt: { number: 'ORD-700', already_created: true },
       });
       expect(orders.create).not.toHaveBeenCalled();
-      // Another quantity is another order.
-      await run('vendix.order.create', { items: [{ product_id: 7, quantity: 5 }] });
-      expect(orders.create).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['more units', [{ product_id: 7, quantity: 3, notes: 'sin cebolla' }, ITEMS[1]]],
+      ['fewer units', [{ product_id: 7, quantity: 1, notes: 'sin cebolla' }, ITEMS[1]]],
+      ['one product more', [...ITEMS, { product_id: 11, product_variant_id: 70, quantity: 1 }]],
+      ['one product less', [ITEMS[0]]],
+      ['only the product to add', [{ product_id: 11, product_variant_id: 70, quantity: 1 }]],
+    ])('%s right after the order was created: a person corrects it, never a second order (review r3 M1)', async (_name, items) => {
+      marks = [{ business_ref_id: 700 }];
+      const failed = run('vendix.order.create', { items });
+      await expect(failed).rejects.toBeInstanceOf(WorkflowNeedsPersonError);
+      await expect(failed).rejects.toThrow('ORD-700');
+      expect(orders.create).not.toHaveBeenCalled();
+    });
+
+    it('with the first order cancelled the new one is created', async () => {
+      marks = [{ business_ref_id: 700 }];
+      prisma.orders.findMany.mockResolvedValue([]);
+      await expect(run('vendix.order.create', { items: [ITEMS[1]] })).resolves.toMatchObject({ record_id: 801 });
+    });
+
+    it('a quotation that corrects the last one goes to a person; one of other products is created (review r3 M1)', async () => {
+      marks = [{ business_ref_id: 600 }];
+      prisma.quotations = {
+        findMany: jest.fn(async () => [
+          {
+            id: 600,
+            quotation_number: 'COT-600',
+            grand_total: '20000',
+            notes: null,
+            internal_notes: null,
+            quotation_items: [{ product_id: 7, product_variant_id: null, quantity: 2, notes: null }],
+          },
+        ]),
+      };
+      for (const items of [[{ product_id: 7, quantity: 3 }], [{ product_id: 7, quantity: 1 }], ITEMS]) {
+        await expect(run('vendix.quotation.create', { items })).rejects.toBeInstanceOf(WorkflowNeedsPersonError);
+      }
+      expect(quotations.create).not.toHaveBeenCalled();
+      await expect(run('vendix.quotation.create', { items: [ITEMS[1]] })).resolves.toMatchObject({ record_id: 601 });
     });
 
     it('the same data written another way is still the same order', async () => {

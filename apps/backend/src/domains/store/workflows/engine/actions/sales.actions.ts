@@ -240,7 +240,8 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
    * QUI-1547 · The order of a WhatsApp chat: every product the customer asked
    * for, at the catalog price, with the contact, delivery and payment they
    * agreed in its notes. Without a linked customer it carries their name. The
-   * same order a moment later returns the one already created.
+   * same order a moment later returns the one already created; a different one
+   * goes to a person, who knows if it corrects the first.
    */
   private async createChatOrder(
     ctx: WorkflowActionContext,

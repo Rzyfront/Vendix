@@ -154,6 +154,10 @@ const isFlowTrigger = (key: string, record: Record<string, unknown>) =>
   record.kind === 'event' &&
   record.event === 'whatsapp.message_received';
 
+/** Lo que escribió un cliente en su chat: ahí van su nombre y su barrio sin formato. */
+const isCustomerMessage = (key: string, record: Record<string, unknown>) =>
+  key === 'excerpt' && 'message_id' in record && 'conversation_id' in record;
+
 /** Retención de un empleado: su base es el salario, aunque no traiga nombre. */
 const isEmployeePay = (key: string, record: Record<string, unknown>) =>
   record.counterparty_type === 'employee' &&
@@ -186,7 +190,7 @@ export function cleanMcpData(value: unknown, personalData: boolean): unknown {
     const name = cleanText(key, personalData);
     out[name] =
       !personalData &&
-      (isPersonalKey(key) || isEmployeePay(key, record)) &&
+      (isPersonalKey(key) || isEmployeePay(key, record) || isCustomerMessage(key, record)) &&
       !businessDocument &&
       !isFlowTrigger(key, record) &&
       !isEmpty(item)

@@ -194,6 +194,8 @@ interface TurnState {
   /** One that waits for a person to approve it. */
   pending: ClosingKind | null;
   receipt: Record<string, unknown> | null;
+  /** What the chat and the tools said: a number that is there was not made up. */
+  heard: string[];
 }
 
 const argsOf = (rawArgs: string): Record<string, unknown> => {
@@ -381,6 +383,7 @@ export class WorkflowAgentStepService {
       attempt: null,
       pending: null,
       receipt: null,
+      heard: history.map((m) => String(m.content ?? '')),
     };
     const messages: WorkflowAiRunInput['messages'] = [
       {
@@ -421,7 +424,10 @@ export class WorkflowAgentStepService {
       );
       messages.push({ role: 'user', content: AGENT_RESUME_NOTE });
       calls = Math.min(prior.length, toolCap);
-      for (const p of prior) this.trackClosing(turn, agent.on_close, p.capability, p.args, p.outcome);
+      for (const p of prior) {
+        this.trackClosing(turn, agent.on_close, p.capability, p.args, p.outcome);
+        turn.heard.push(chatToolResult(workflowCapability(p.capability), p.outcome));
+      }
     }
     let round = 0;
     let refreshes = 0;
@@ -479,7 +485,9 @@ export class WorkflowAgentStepService {
           refreshes += 1;
           maxRounds += 1;
           seenInbound = lastInboundId(newer);
-          messages.push(...historyMessages(newer));
+          const read = historyMessages(newer);
+          messages.push(...read);
+          turn.heard.push(...read.map((m) => String(m.content ?? '')));
           continue;
         }
         if (turn.failed) {
@@ -491,11 +499,14 @@ export class WorkflowAgentStepService {
         const untrue = this.untrueClosings(turn, text);
         if (untrue.length > 0 && turn.pending) {
           text = personConfirmsText(turn.pending);
+        } else if (untrue.length > 0 && turn.receipt && untrue.every((kind) => turn.created.has(kind) && turn.receipt?.kind === kind)) {
+          // It exists, but the AI wrote another number: the customer reads the real one.
+          text = receiptText(turn.receipt);
         } else if (untrue.length > 0 && !corrected) {
           corrected = true;
           maxRounds += 1;
           const canClose = calls < toolCap && untrue.some((kind) => this.canClose(offered, kind));
-          turn.attempt ??= { kind: untrue[0], args: {}, error: NEVER_CREATED };
+          if (!turn.created.has(untrue[0])) turn.attempt ??= { kind: untrue[0], args: {}, error: NEVER_CREATED };
           messages.push(
             { role: 'assistant', content: text },
             { role: 'user', content: falseClaimNote(untrue, canClose, offered.some((o) => this.isHandoff(o))) },
@@ -647,13 +658,17 @@ export class WorkflowAgentStepService {
         if (outcome.status === 'done' && tool?.capability.key === END_TURN_CAPABILITY) {
           return { outcome: 'ended', reason: 'tool_end_turn', tokens, tool_calls: calls, model };
         }
-        messages.push({ role: 'tool', tool_call_id: call.id, content: chatToolResult(tool?.capability ?? null, outcome) });
+        const toolResult = chatToolResult(tool?.capability ?? null, outcome);
+        turn.heard.push(toolResult);
+        messages.push({ role: 'tool', tool_call_id: call.id, content: toolResult });
       }
       if (unread.length > 0) {
         refreshes += 1;
         maxRounds += 1;
         seenInbound = lastInboundId(unread);
-        messages.push(...historyMessages(unread));
+        const read = historyMessages(unread);
+        messages.push(...read);
+        turn.heard.push(...read.map((m) => String(m.content ?? '')));
       }
     }
   }
@@ -721,6 +736,7 @@ export class WorkflowAgentStepService {
     return unprovenClosings(text, {
       created: turn.created,
       known: [...turn.seen, ...turn.records.map(({ kind, number }) => ({ kind, number, live: true }))],
+      heard: turn.heard.join('\n'),
     });
   }
 

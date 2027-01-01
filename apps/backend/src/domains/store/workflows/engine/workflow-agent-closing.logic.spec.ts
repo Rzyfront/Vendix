@@ -9,6 +9,7 @@ import {
   personConfirmsText,
   promisesPerson,
   receiptText,
+  recordsInstructions,
   unprovenClosings,
 } from './workflow-agent-closing.logic';
 
@@ -68,6 +69,12 @@ describe('QUI-1547 · claimedClosings', () => {
     ['Tu cita quedó para mañana a las 3', 'booking'],
     ['Quedaste para el lunes a las 3.', 'booking'],
     ['Estamos agendando tu cita.', 'booking'],
+    // Review r3 of the PR (MINOR 1).
+    ['Listo Ana, tu pedido ya quedó en el sistema.', 'order'],
+    ['Ya dejé tu pedido montado.', 'order'],
+    ['Ya tenemos tu pedido, en 30 minutos estamos allá.', 'order'],
+    ['En 30 minutos estamos allá.', 'order'],
+    ['Te esperamos mañana a las 3 para tu cita.', 'booking'],
   ])('«%s» gives an %s for done', (text, kind) => {
     expect(claimedClosings(text)).toEqual([kind]);
   });
@@ -107,6 +114,18 @@ describe('QUI-1547 · claimedClosings', () => {
     'Recibimos tu pedido de información.',
     'Normalmente te llega en 40 minutos.',
     'Tu pedido quedó pendiente.',
+    // Review r3 of the PR (MINOR 1): the same words without confirming.
+    'Ya tenemos tu pedido y una persona de la tienda te lo confirma.',
+    'Ya tengo tu pedido. Envíame tu dirección.',
+    'Tu pedido aún no está en el sistema.',
+    'Ya tenemos turnos para mañana.',
+    '¿Te esperamos mañana a las 3 para tu cita?',
+    'Si confirmas, te esperamos mañana a las 3 para tu cita.',
+    'No encuentro el pedido ORD-5.',
+    '¿Tu número de orden es ORD-5?',
+    'Para tu pedido necesito tu número de teléfono.',
+    'El pedido mínimo es de $20.000.',
+    'Tenemos la camiseta COT-100 en azul.',
     personConfirmsText('order'),
     personConfirmsText(null),
   ])('«%s» does not', (text) => {
@@ -119,6 +138,30 @@ describe('QUI-1547 · claimedClosings', () => {
     expect(unprovenClosings('¡Confirmado!', proof(['order']))).toEqual([]);
     expect(unprovenClosings('Tu pedido quedó creado.', proof(['order']))).toEqual([]);
     expect(unprovenClosings('Tu pedido quedó creado.', proof(['booking']))).toEqual(['order']);
+  });
+});
+
+/** Review r3 of the PR (MINOR 1): a number nobody gave is made up. */
+describe('QUI-1547 · a number that does not exist', () => {
+  it.each([
+    ['Tu número de orden es ORD-123.', 'order'],
+    ['El número de tu pedido es: 4521', 'order'],
+    ['Gracias Ana. Pedido #123.', 'order'],
+    ['Anota: POS-2026-0042', 'order'],
+    ['Código de reserva: BKG-20270105-0001', 'booking'],
+    ['Cotización N° 77', 'quotation'],
+  ])('«%s» is not sent', (text, kind) => {
+    expect(unprovenClosings(text, proof())).toEqual([kind]);
+  });
+
+  it('the one of a record, or one the chat already said, may be written', () => {
+    const known = proof([], [{ kind: 'order', number: 'ORD-123', live: true }]);
+    expect(unprovenClosings('Tu número de orden es ORD-123.', known)).toEqual([]);
+    expect(unprovenClosings('Tu número de orden es ORD-124.', known)).toEqual(['order']);
+    const heard = { ...proof(), heard: 'Hola, pregunto por la orden ord-5' };
+    expect(unprovenClosings('Una persona revisa tu pedido ORD-5.', heard)).toEqual([]);
+    // What was created does not prove another number.
+    expect(unprovenClosings('Tu pedido ORD-9 quedó creado.', proof(['order']))).toEqual(['order']);
   });
 });
 
@@ -139,6 +182,8 @@ describe('QUI-1547 · a person is promised, or the customer is asked', () => {
     'Te confirmaremos tu cita por este chat.',
     'Tu pedido será confirmado por una persona.',
     'Tu pedido queda pendiente de confirmación.',
+    'Una persona te confirma tu pedido de lunes a viernes.',
+    'Un asesor te atiende mañana de 8 a 10.',
     personConfirmsText('order'),
   ])('«%s» promises a person', (text) => expect(promisesPerson(text)).toBe(true));
 
@@ -146,6 +191,11 @@ describe('QUI-1547 · a person is promised, or the customer is asked', () => {
     '¿Quieres que una persona te confirme?',
     'Si prefieres, una persona te ayuda.',
     'Nuestro equipo valida los pagos de lunes a viernes.',
+    // Review r3 of the PR (MINOR 2): how the store works.
+    'Nuestros asesores te atienden de lunes a viernes de 8 a 5.',
+    'Un asesor te puede ayudar en la tienda de 8 a 5.',
+    'Un asesor puede ayudarte en la tienda.',
+    'La tienda te ayuda con garantía de 30 días.',
     'Te confirmamos que sí tenemos domicilio.',
     'La camisa cuesta $50.000.',
     'Tu pedido ORD-9 va en camino.',
@@ -223,6 +273,20 @@ describe('QUI-1547 · fixed texts', () => {
     expect(receiptText({ kind: 'order', number: 'ORD-15', total: 42000, already_created: true })).toBe(
       'Tu pedido ORD-15 ya estaba creado. Total: $42.000',
     );
+  });
+
+  it('a booking that already existed has no total to tell', () => {
+    expect(receiptText({ kind: 'booking', number: 'BKG-1', already_created: true })).toBe('Tu reserva BKG-1 ya estaba creada.');
+  });
+
+  it('a change to what was already created goes to a person (review r3 M1)', () => {
+    const record = (kind: ClosingKind) => [{ kind, number: 'X-1', text: 'X-1', created_at: new Date(0) }];
+    const change = 'no crees otro: pasa el chat a una persona';
+    expect(closingInstructions('order').join(' ')).toContain(change);
+    expect(closingInstructions('quotation').join(' ')).toContain(change);
+    expect(closingInstructions('booking').join(' ')).not.toContain(change);
+    expect(recordsInstructions(record('order')).join(' ')).toContain(change);
+    expect(recordsInstructions(record('booking')).join(' ')).not.toContain(change);
   });
 
   it('the note of the hand-off carries the reason and what the customer gave', () => {

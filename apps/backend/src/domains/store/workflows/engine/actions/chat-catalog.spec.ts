@@ -1,5 +1,6 @@
 import { CHAT_SELLABLE_WHERE } from '../../../customers/crm/chat-orders/sellable-catalog.util';
 import { searchChatCatalog } from './chat-catalog';
+import { chatCatalogEntry, matchBigChatCatalog, matchChatCatalog } from './chat-catalog-match.util';
 
 /** QUI-1547 · Which products the AI of a chat sees, with their price and availability. */
 const product = (id: number, name: string, over: Record<string, unknown> = {}) => ({
@@ -66,6 +67,22 @@ describe('QUI-1547 · searchChatCatalog', () => {
       Object.fromEntries((await t.search('plato')).products.map((p) => [p.id, p.available]));
     await expect(byId(setup(rows))).resolves.toEqual({ 1: true, 2: false });
     await expect(byId(setup(rows, { inventory: { allow_negative_stock: true } }))).resolves.toEqual({ 1: true, 2: true });
+  });
+
+  it('a big catalog lets the other requests run and finds the same (review r3)', async () => {
+    const rows = Array.from({ length: 1200 }, (_, i) => product(i + 1, i === 1100 ? 'Hamburguesa' : `Hamburguesa ${i + 1}`));
+    const entries = rows.map((r) => chatCatalogEntry({ id: r.id, name: r.name, variants: [], categories: [] }));
+    let turns = 0;
+    const tick = () => {
+      turns += 1;
+      timer = setImmediate(tick);
+    };
+    let timer = setImmediate(tick);
+    const found = await matchBigChatCatalog('hamburguesa', entries);
+    clearImmediate(timer);
+    expect(turns).toBeGreaterThan(2);
+    expect(found.map((e) => e.id)).toEqual(matchChatCatalog('hamburguesa', entries).map((e) => e.id));
+    expect(found[0].id).toBe(1101);
   });
 
   it('says how many more matched than the ones it returns', async () => {

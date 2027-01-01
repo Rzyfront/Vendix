@@ -50,6 +50,13 @@ describe('lo que recibe una IA externa', () => {
     expect(cleanMcpData({ whatsapp: '3001234567' }, false)).toEqual({ whatsapp: HIDDEN });
   });
 
+  it('el mensaje de un cliente solo sale con permiso de datos personales', () => {
+    const message = { message_id: 1, conversation_id: 2, excerpt: 'Soy Ana Pérez, barrio Centro' };
+    expect(hide(message)).toEqual({ ...message, excerpt: HIDDEN });
+    expect(show(message)).toEqual(message);
+    expect(hide({ excerpt: 'Columna A' })).toEqual({ excerpt: 'Columna A' });
+  });
+
   it('limpia contacto y documentos dentro de textos', () => {
     expect(
       hide('Ana · CC 1.020.345.678, cel 300 123 4567, ana@x.co, NIT 900123456-7'),
