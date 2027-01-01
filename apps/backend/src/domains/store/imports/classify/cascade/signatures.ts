@@ -43,36 +43,44 @@ export function formatSignature(
 /** «N° factura», «Nro. factura», «Núm. factura» and «Número factura» are the same header. */
 const wordsOf = (value: string): string => headerKey(value).replace(/\b(n|nro|num|numero)\b/g, 'no');
 
+/** The same word in singular and in plural: «clientes» and «cliente», «proveedores» and «proveedor». */
+const stemsOf = (value: string): string =>
+  wordsOf(value).split(' ').map((word) => (word.length > 3 ? word.replace(/(es|s|e)$/, '') : word)).join(' ');
+
 /** Header keys of a table with whole-word lookups (same idea as the mapper). */
 class HeaderSet {
   private readonly padded: string[];
 
-  constructor(headers: readonly string[]) {
-    this.padded = headers.map((h) => wordsOf(h)).filter(Boolean).map((k) => ` ${k} `);
+  /** `read`: how a header and a phrase are written to compare them; with {@link stemsOf}, in singular or plural. */
+  constructor(
+    headers: readonly string[],
+    private readonly read: (value: string) => string = wordsOf,
+  ) {
+    this.padded = headers.map((h) => read(h)).filter(Boolean).map((k) => ` ${k} `);
   }
 
   /** Some header contains one of the phrases as whole words. */
   has(...phrases: string[]): boolean {
     return phrases.some((phrase) => {
-      const key = wordsOf(phrase);
+      const key = this.read(phrase);
       return !!key && this.padded.some((h) => h.includes(` ${key} `));
     });
   }
 
   /** Some header IS one of the phrases («Fecha», not «Fecha de vencimiento»). */
   is(...phrases: string[]): boolean {
-    return phrases.some((phrase) => this.padded.includes(` ${wordsOf(phrase)} `));
+    return phrases.some((phrase) => this.padded.includes(` ${this.read(phrase)} `));
   }
 
   /** Some header has one word of each list, in any order and distance. */
   both(first: readonly string[], second: readonly string[]): boolean {
-    const word = (h: string, list: readonly string[]) => list.some((w) => h.includes(` ${w} `));
+    const word = (h: string, list: readonly string[]) => list.some((w) => h.includes(` ${this.read(w)} `));
     return this.padded.some((h) => word(h, first) && word(h, second));
   }
 
   /** Some header has a word of the first list and none of the second. */
   only(first: readonly string[], second: readonly string[]): boolean {
-    const word = (h: string, list: readonly string[]) => list.some((w) => h.includes(` ${w} `));
+    const word = (h: string, list: readonly string[]) => list.some((w) => h.includes(` ${this.read(w)} `));
     return this.padded.some((h) => word(h, first) && !word(h, second));
   }
 
@@ -964,6 +972,343 @@ const STAFF_SHEET = [
 ];
 /** «CC», «C.C.» and «Doc.» too. Only read in hidden sheets: a visible list of customers has them as well. */
 const PERSON_DOCUMENT = ['cedula', 'cc', 'c c', 'documento', 'doc', 'identificacion', 'document number', 'id number'];
+
+/** The people of a store: an employee, by any of its names. */
+const STAFF = [
+  ...['empleado', 'empleados', 'empleada', 'trabajador', 'trabajadores', 'colaborador', 'colaboradores', 'employee', 'employees'],
+  ...['funcionario', 'funcionarios', 'funcionaria', 'funcionarias'],
+];
+/** What a list of employees has and one of customers never does. */
+const STAFF_DATA = ['cargo', 'puesto', 'nomina', 'sueldo', 'salario', 'eps', 'arl', 'devengado', 'devengados'];
+/** Jobs of the people of a store, besides {@link STAFF}. */
+const STAFF_JOBS = [
+  ...['vendedor', 'vendedores', 'vendedora', 'vendedoras', 'asesor', 'asesores', 'asesora', 'asesoras', 'mesero', 'meseros', 'mesera', 'meseras'],
+  ...['cajero', 'cajeros', 'cajera', 'cajeras', 'conductor', 'conductores', 'conductora', 'conductoras', 'personal'],
+];
+/** A code only a product has. */
+const PRODUCT_CODE = ['sku', 'plu', 'ean', 'ean13', 'ean 13', 'upc', 'gtin', 'isbn', 'barras', 'barcode'];
+/** What there is of a product today. «Cantidad», «Saldo» or «Conteo» alone may be of anything. */
+const ON_HAND = ['existencia', 'exist', 'stock', 'stk', 'inventario'];
+/** What one of them costs; a cost alone may be of anything. */
+const UNIT_COST = ['costo unitario', 'costo unit', 'cto unitario', 'cto unit', 'costo por unidad', 'costo und', 'unit cost'];
+/** A way to reach somebody, also shortened. */
+const LIST_CONTACT = ['telefono', 'celular', 'correo', 'email', 'tel', 'cel', 'movil', 'whatsapp', 'e mail', 'mail'];
+/** What a list of products or people is called. */
+const LISTED_GOODS = [...PRODUCT_ONLY, 'catalogo'];
+const LISTED_PARTIES = ['cliente', 'proveedor', 'tercero', 'customer', 'supplier'];
+
+/** How a person is named in a list. */
+const PERSON_NAME = ['nombre', 'apellido'];
+/**
+ * Every word a column of a list of customers may be written with. Closed on
+ * purpose, and the other way around it never is: a column nobody expects
+ * («Oficio», «Horario», «Producto que vende») may be of an employee or of a
+ * supplier, so it is a doubt and the person is asked.
+ */
+const CUSTOMER_COLUMN_WORDS: ReadonlySet<string> = new Set(
+  [
+    ...['nombre', 'apellido', 'primer', 'primero', 'segundo', 'completo', 'cliente', 'persona', 'dato', 'tipo'],
+    ...['cedula', 'cc', 'documento', 'doc', 'identificacion', 'identidad', 'ciudadania', 'id', 'expedicion', 'lugar'],
+    ...['telefono', 'tel', 'celular', 'cel', 'movil', 'fijo', 'whatsapp', 'correo', 'electronico', 'email', 'e', 'mail', 'indicativo'],
+    ...['direccion', 'domicilio', 'residencia', 'casa', 'calle', 'barrio', 'ciudad', 'municipio', 'provincia', 'pais', 'localidad', 'complemento', 'dane', 'dir'],
+    ...['fecha', 'nacimiento', 'nac', 'cumpleano', 'edad', 'sexo', 'genero', 'civil', 'registro', 'creacion', 'estado', 'activo'],
+    ...['nota', 'observacion', 'comentario', 'principal', 'secundario', 'alterno', 'alternativo', 'adicional', 'otro', 'otra'],
+    ...['habeas', 'data', 'acepta', 'autoriza', 'tratamiento', 'permiso', 'comunicacion', 'marketing'],
+    ...['de', 'del', 'la', 'el', 'los', 'las', 'y', 'o', 'no', 'para', 'por'],
+  ].map(stemsOf),
+);
+/** Words of a longer header that count next to the ones of the right only: «Teléfono de contacto», «Correo personal», «Código postal». */
+const CUSTOMER_COLUMN_PAIRS: readonly (readonly [word: string, next: readonly string[]])[] = [
+  ['contacto', LIST_CONTACT],
+  ['personal', ['dato', ...LIST_CONTACT]],
+  ['codigo', ['postal', 'municipio', 'dane']],
+  ['postal', ['codigo']],
+];
+
+/** What is written freely in a column of a customer: who they are, how to reach them, when, or a note. */
+const FREE_COLUMN_WORDS: ReadonlySet<string> = new Set(
+  [
+    ...['nombre', 'apellido', 'primer', 'segundo', 'cedula', 'cc', 'documento', 'doc', 'identificacion', 'identidad', 'ciudadania', 'id', 'expedicion'],
+    ...['telefono', 'tel', 'celular', 'cel', 'movil', 'whatsapp', 'correo', 'email', 'mail'],
+    ...['direccion', 'domicilio', 'residencia', 'casa', 'calle', 'barrio', 'ciudad', 'municipio', 'departamento', 'provincia', 'pais', 'localidad', 'complemento', 'dir'],
+    ...['fecha', 'nacimiento', 'nac', 'cumpleano', 'nota', 'observacion', 'comentario'],
+  ].map(stemsOf),
+);
+/**
+ * What the other columns («Tipo», «Estado», «Registro», «Otro dato») may say
+ * of a customer. Closed like the columns: «Proveedor», «Cajero», «Retirado»,
+ * «Jurídica», «NIT» or a value nobody knows is a doubt.
+ */
+const CUSTOMER_VALUES: ReadonlySet<string> = new Set(
+  [
+    ...['cliente', 'cliente activo', 'cliente inactivo', 'cliente nuevo', 'cliente antiguo', 'cliente frecuente', 'cliente ocasional', 'cliente final', 'cliente vip', 'cliente particular'],
+    ...['consumidor', 'consumidor final', 'comprador', 'particular', 'natural', 'persona', 'persona natural', 'fisica', 'persona fisica', 'n', 'pn'],
+    ...['activo', 'activa', 'inactivo', 'inactiva', 'habilitado', 'habilitada', 'deshabilitado', 'deshabilitada', 'vigente', 'bloqueado', 'bloqueada'],
+    ...['nuevo', 'nueva', 'antiguo', 'antigua', 'frecuente', 'ocasional', 'regular', 'vip', 'registrado', 'registrada'],
+    ...['cc', 'ce', 'ti', 'rc', 'pa', 'pas', 'pep', 'ppt', 'pt', 'dni', 'nuip', 'cedula', 'cedula ciudadania', 'cedula de ciudadania', 'cedula extranjeria', 'cedula de extranjeria'],
+    ...['tarjeta identidad', 'tarjeta de identidad', 'registro civil', 'pasaporte', 'permiso especial de permanencia', 'permiso por proteccion temporal'],
+    ...['soltero', 'soltera', 'casado', 'casada', 'union libre', 'viudo', 'viuda', 'divorciado', 'divorciada', 'separado', 'separada'],
+    ...['m', 'f', 'h', 'masculino', 'femenino', 'femenina', 'hombre', 'mujer', 'otro', 'otra', 'no binario'],
+    ...['si', 's', 'no', 'x', 'true', 'false', 'verdadero', 'falso', 'acepta', 'no acepta', 'autoriza', 'no autoriza', 'autorizado', 'aceptado'],
+    ...['casa', 'residencia', 'principal', 'secundario', 'secundaria', 'fijo', 'celular', 'movil', 'ninguno', 'ninguna', 'no aplica', 'na'],
+  ].map(stemsOf),
+);
+/** Who a name or a note says the person is, when it is not a customer («Proveedor de quesos», «Cajera»). */
+const SAYS_OTHER = [
+  ...[...SUPPLIER, 'proveedora', 'distribuidor', 'distribuidora', 'contratista'],
+  ...STAFF,
+  ...STAFF_JOBS.filter((job) => job !== 'personal'),
+  ...['operario', 'operaria', 'cocinero', 'cocinera', 'domiciliario', 'domiciliaria', 'mensajero', 'mensajera', 'barbero', 'estilista'],
+];
+/** The same in a note, where it is not the surname of anybody. */
+const NOTE_SAYS_OTHER = [
+  ...SAYS_OTHER,
+  ...['barbera', 'mecanico', 'mecanica', 'bodeguero', 'bodeguera', 'secretaria', 'secretario', 'tecnico', 'tecnica', 'auxiliar', 'jefe', 'administrador', 'administradora', 'nos vende'],
+];
+
+const isNumber = (word: string): boolean => /^\d*$/.test(word);
+
+/** All its words are of a customer; `table`, to tell the «Departamento» of an address from the one of a company. */
+function isCustomerColumn(header: string, table: HeaderSet): boolean {
+  const column = new HeaderSet([header], stemsOf);
+  return stemsOf(header).split(' ').every((word) => {
+    if (isNumber(word) || CUSTOMER_COLUMN_WORDS.has(word)) return true;
+    if (word === stemsOf('departamento')) return table.has('ciudad', 'municipio');
+    return CUSTOMER_COLUMN_PAIRS.some(([own, next]) => word === stemsOf(own) && column.has(...next));
+  });
+}
+
+/** Lists of people who are not the customers of the store. Only in plural: «Distribuidora El Socio» is the name of a business. */
+const LISTS_OF_OTHERS: ReadonlySet<string> = new Set(
+  [
+    ...['operario', 'administrativo', 'administrador', 'auxiliar', 'ayudante', 'domiciliario', 'mensajero', 'cocinero', 'barbero', 'estilista', 'instructor', 'tecnico'],
+    ...['socio', 'miembro', 'afiliado', 'contacto', 'turno', 'contratista', 'proveedora'],
+    ...['distribuidor', 'fabricante', 'mayorista', 'transportador', 'productor', 'artesano', 'accionista', 'inversionista', 'arrendatario', 'inquilino'],
+  ].map(stemsOf),
+);
+/** Names of a sheet or a title that do not say who is in the list: «Hoja2», «Base 2026», «Listado general», «Diciembre de 2026». */
+const NEUTRAL_NAME_WORDS: ReadonlySet<string> = new Set(
+  [
+    ...['hoja', 'sheet', 'base', 'dato', 'data', 'tabla', 'lista', 'listado', 'relacion', 'todo', 'junto', 'general', 'completo', 'total', 'libro', 'archivo', 'copia', 'pagina', 'pag', 'csv', 'texto'],
+    ...['nuevo', 'nueva', 'actual', 'actualizado', 'actualizada', 'final', 'version', 'reporte', 'informe', 'exportacion', 'export', 'informacion', 'registro', 'negocio'],
+    ...['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre', 'ano', 'mes'],
+    ...['de', 'del', 'la', 'el', 'los', 'las', 'y', 'a', 'en', 'mi', 'para', 'importar', 'vendix', 'no'],
+    // Of something that is not a person: the columns already say that it is.
+    // «Referencias» may be the ones somebody gave of a person.
+    ...LISTED_GOODS.filter((word) => word !== 'referencia'), ...ON_HAND, ...PRICE,
+  ].map(stemsOf),
+);
+
+/** «Granos Andinos S.A.S.», «Lácteos LTDA». */
+const COMPANY_NAME = /\b(s\.?\s?a\.?\s?s|s\.?\s?a|ltda|limitada|e\.?\s?u|e\.?\s?s\.?\s?p|y c[ií]a|inc|llc|corp)\.?$/i;
+/** A NIT of a company: nine digits that start with 8 or 9, with or without its check digit. */
+const COMPANY_NIT = /^[89]\d{8}\d?$/;
+
+/**
+ * A table called «Empleados», «Socios» or «Distribuidores»: whoever is in it,
+ * its name does not say they are customers, also when nothing else explains it
+ * (a list without documents, that suppliers cannot take).
+ */
+export function isListOfOthers(text: string): boolean {
+  // «Datos personales» are of whoever they are; «Personal» is the staff.
+  const name = headerKey(text).replace(/\b(datos?|informacion) personal(es)?\b/g, ' ');
+  if (new HeaderSet([name], stemsOf).has(...STAFF, ...STAFF_JOBS, ...STAFF_SHEET, 'equipo de trabajo', 'recurso humano', 'talento humano', 'rrhh')) return true;
+  return name.split(' ').some((word) => word.endsWith('s') && LISTS_OF_OTHERS.has(stemsOf(word)));
+}
+
+/**
+ * The name does not say who is in the list. Any other one («Domiciliarios»,
+ * «Cocina», «Aliados», also the one of the business) may be saying that they
+ * are not customers.
+ */
+const isNeutralName = (name: string): boolean =>
+  stemsOf(name).split(' ').every((word) => isNumber(word) || NEUTRAL_NAME_WORDS.has(word.replace(/\d+$/, '')));
+
+/** «equipo.xlsx», «cuadrilla 2.xlsx»: people of the store, when the file is called only that. */
+export const isCrewFile = (name: string): boolean => /^(mi )?(equipo|cuadrilla|aliados|cocina|prov)( \d+)*$/.test(headerKey(name));
+
+const isDocumentColumn = (set: HeaderSet): boolean => set.only(PERSON_DOCUMENT, ['tipo', 'type', 'nit', ...SUPPLIER]);
+
+/** The column says which kind of person each one is («Tipo», «Estado»): only a closed list of values is of a customer. */
+const isKindColumn = (header: string): boolean => {
+  const words = stemsOf(header).split(' ');
+  return words.includes('tipo') || !words.some((word) => FREE_COLUMN_WORDS.has(word));
+};
+/** A value, a figure or a date that a customer may have there. */
+const isCustomerValue = (cell: string): boolean => /^[\d\s.,:/+()-]*( años?)?$/i.test(cell) || CUSTOMER_VALUES.has(stemsOf(cell));
+
+/**
+ * Whether a row of the table is, or may be, of somebody who is not a customer:
+ * a company, by its NIT or its name; what a column like «Tipo» says of it; or
+ * a supplier or an employee named in its name or its notes.
+ */
+function otherIn(headers: readonly string[]): (cells: readonly string[]) => boolean {
+  const checks = headers.map((header): ((cell: string) => boolean) => {
+    if (isKindColumn(header)) return (cell) => !isCustomerValue(cell);
+    const column = new HeaderSet([header], stemsOf);
+    if (isDocumentColumn(column)) return (cell) => /nit/i.test(cell) || COMPANY_NIT.test(cell.replace(/[\s.-]/g, ''));
+    const saysOther = (cell: string, words = SAYS_OTHER) => new HeaderSet([cell], stemsOf).has(...words);
+    if (column.has(...PERSON_NAME)) return (cell) => COMPANY_NAME.test(cell) || saysOther(cell);
+    return column.has('nota', 'observacion', 'comentario') ? (cell) => saysOther(cell, NOTE_SAYS_OTHER) : () => false;
+  });
+  return (cells) => cells.some((raw, i) => {
+    const cell = (raw ?? '').trim();
+    return cell !== '' && !!checks[i]?.(cell);
+  });
+}
+
+/** «Ventas y Servicios del Caribe SAS»: the name of a business, whatever its words are. */
+export const isBusinessName = (name: string): boolean => COMPANY_NAME.test(name.trim());
+
+/**
+ * All the name says is who is in the list («LISTADO DE PROVEEDORES 2026»). One
+ * more word («Clientes Felices», «Taller Los Socios») makes it a name of its own.
+ */
+export function onlyNamesPeople(name: string): boolean {
+  const words = stemsOf(name).split(' ').filter((word) => !isNumber(word));
+  const who = new Set([...LISTED_PARTIES, ...STAFF, ...STAFF_JOBS, ...STAFF_SHEET].map(stemsOf));
+  const names = words.filter((word) => who.has(word) || LISTS_OF_OTHERS.has(word));
+  return names.length > 0 && words.every((word) => names.includes(word) || isNeutralName(word)) && !namesGoods(name);
+}
+
+/** «Equipo de trabajo», «RRHH»: the staff, in words that alone say something else. */
+const STAFF_PHRASE = /\b(equipo de (trabajo|servicio|atencion|ventas)|recursos? humanos?|talento humano|rrhh)\b/g;
+/** Words of the staff as a whole, which have no plural of their own. */
+const COLLECTIVE: ReadonlySet<string> = new Set(['personal', 'staff', 'payroll', 'nomina']);
+/** What a title may add to a list of persons and it is still only its name («CLIENTES ACTIVOS»). */
+const LIST_QUALIFIERS: ReadonlySet<string> = new Set(['activo', 'inactivo', 'registrado', 'frecuente', 'vigente', 'vip'].map(stemsOf));
+const PEOPLE_WORDS: ReadonlyMap<string, 'customers' | 'suppliers' | 'staff' | 'jobs' | 'others'> = new Map([
+  ...[...LISTS_OF_OTHERS].map((word) => [word, 'others'] as const),
+  ...STAFF_JOBS.map((word) => [stemsOf(word), 'jobs'] as const),
+  ...[...STAFF, ...STAFF_SHEET].map((word) => [stemsOf(word), 'staff'] as const),
+  ...['cliente', 'customer'].map((word) => [stemsOf(word), 'customers'] as const),
+  ...['proveedor', 'supplier'].map((word) => [stemsOf(word), 'suppliers'] as const),
+]);
+
+/**
+ * Whose list a title says the table is. `customers` / `suppliers`: it is the
+ * name of that list and names nobody else. `doubt`: it names the staff, another
+ * list of persons or two groups («Vendedores y sus clientes»), so it is not
+ * only of customers; `both`: customers are one of them; `clear`: it opens with
+ * them, not one word of a longer name. `null`: it says nothing of whose list it
+ * is, whatever words it has: «Servicio al cliente», «Nota: no incluir
+ * proveedores», «Proveedor: Granos Andinos», «Clientes Felices».
+ */
+export function peopleInTitle(title: string): { who: 'customers' | 'suppliers' } | { who: 'doubt'; both: boolean; clear: boolean } | null {
+  const plain = (text: string) =>
+    headerKey(text).replace(/\b(datos?|informacion) personal(es)?\b/g, 'datos').replace(STAFF_PHRASE, 'personal').split(' ').filter(Boolean);
+  if (/^(notas?|observacion(es)?|aviso|importante)$/.test(plain(title)[0] ?? '')) return null;
+  const kindOf = (word: string) => {
+    const kind = PEOPLE_WORDS.get(stemsOf(word));
+    return kind === 'others' && !word.endsWith('s') ? undefined : kind;
+  };
+  const isMany = (word: string) => word.endsWith('s') || COLLECTIVE.has(word);
+  const says = (word: string) => !isNumber(word) && !isNeutralName(word) && !/^(mis?|nuestr[oa]s?|directorio)$/.test(word);
+  const groups = new Set<string>();
+  let whole = !namesGoods(title);
+  let many = false;
+  let listed = false;
+  for (const part of title.split(/\s[-–—|·/]\s|[:(]/)) {
+    const words = plain(part);
+    const from = words.findIndex(says);
+    if (from < 0) continue;
+    // «Precios para distribuidores», «PRODUCTOS PROVEEDOR ACME»: of goods.
+    if (namesGoods(words.slice(0, from).join(' '))) return null;
+    const rest = words.slice(from);
+    const end = rest.findIndex((word) => says(word) && !kindOf(word) && !/^(sus?|e|o|u)$/.test(word) && !LIST_QUALIFIERS.has(stemsOf(word)));
+    const run = (end < 0 ? rest : rest.slice(0, end)).filter(kindOf);
+    if (end >= 0 || run.length === 0) whole = false;
+    // «Cajero: Juan», «Proveedor: Granos Andinos»: one of them, a fact of the report.
+    if (end >= 0 && !run.some(isMany)) continue;
+    listed ||= from > 0 && run.length > 0;
+    many ||= run.some(isMany);
+    for (const word of run) groups.add(kindOf(word)!);
+  }
+  // «Clientes mayoristas», «Contactos de clientes»: which customers, not somebody else.
+  const party = groups.has('customers') || groups.has('suppliers');
+  if (party && !/[,/&+]|\b(y|e|o|u|sus?|con)\b/i.test(title)) groups.delete('others');
+  const both = groups.has('customers') && groups.size > 1;
+  const staff = plain(title).some((word) => kindOf(word) === 'staff' && isMany(word));
+  if (groups.size === 0) return staff && !isBusinessName(title) ? { who: 'doubt', both: false, clear: false } : null;
+  if (groups.size === 1 && !staff) {
+    if (groups.has('customers')) return whole && many ? { who: 'customers' } : null;
+    if (groups.has('suppliers') && whole) return many ? { who: 'suppliers' } : null;
+  }
+  // «Proveedores Unidos SAS» is a business; «Empleados Acme SAS» or «Listado de proveedores de Acme SAS», its list.
+  if (isBusinessName(title) && !groups.has('staff') && !listed) return null;
+  return { who: 'doubt', both, clear: whole || (groups.has('staff') && !isBusinessName(title)) };
+}
+
+/** The name is of products, prices or stock («Lista de precios clientes mayoristas»). */
+export const namesGoods = (name: string): boolean => new HeaderSet([name], stemsOf).has(...LISTED_GOODS, ...ON_HAND, ...PRICE);
+
+/** A code, a cost or what there is: no past sale is written with them, a list of products is. */
+export const hasOwnGoods = (headers: readonly string[]): boolean => {
+  const h = new HeaderSet(headers, stemsOf);
+  return h.has(...PRODUCT_CODE, ...ON_HAND, ...UNIT_COST) || h.only(COST, ['centro']);
+};
+
+/** A column of what the staff has («Cargo», «EPS»), which a customer never does. */
+export const hasStaffColumn = (headers: readonly string[]): boolean => new HeaderSet(headers, stemsOf).has(...STAFF, ...STAFF_DATA);
+
+/**
+ * How a title that names a kind of record opens, past the words that say
+ * nothing («Reporte de ventas de enero» → «ventas de enero»); `null` when it is
+ * the name of a business or has nothing else.
+ */
+export function openingOf(title: string): string | null {
+  if (isBusinessName(title)) return null;
+  const words = headerKey(title).split(' ');
+  const from = words.findIndex((word) => !isNumber(word) && !isNeutralName(word));
+  return from < 0 ? null : (/^\S+( del? (la )?\S+| \S+)?/.exec(words.slice(from).join(' '))?.[0] ?? null);
+}
+
+/**
+ * A list of persons with their document and how to reach them («Nombre,
+ * Cédula, Celular»): customers, when all it says is of a customer (QUI-1469).
+ * `names`: the sheet and the titles above the table. One column nobody
+ * expects, one name that says something else or one row that is not of a
+ * customer (`othersBeyond`: past the sample) is already a doubt, and in doubt
+ * the person is asked.
+ */
+export function isCustomerList(
+  headers: readonly string[],
+  names: readonly string[],
+  rows: readonly (readonly string[])[],
+  othersBeyond = false,
+): boolean {
+  const h = new HeaderSet(headers, stemsOf);
+  if (!h.has(...PERSON_NAME) || !isDocumentColumn(h) || !h.has(...LIST_CONTACT, 'direccion', 'domicilio')) return false;
+  if (othersBeyond || !names.every(isNeutralName)) return false;
+  // A column without a name and without data is only the width of the sheet.
+  const blank = (header: string, i: number) => /^columna \d+$/.test(headerKey(header)) && rows.every((row) => !(row[i] ?? '').trim());
+  // «#», «N°», «Ítem» with 1, 2, 3…: the number of the row.
+  const counts = (header: string, i: number) =>
+    /^(|n|no|nro|num|item|columna \d+)$/.test(headerKey(header)) && rows.length > 1 && rows.every((row, at) => /^\d+$/.test(row[i] ?? '') && Number(row[i]) === Number(rows[0][i]) + at);
+  return headers.every((header, i) => isCustomerColumn(header, h) || blank(header, i) || counts(header, i)) && !rows.some(otherIn(headers));
+}
+
+/** The rows of a table past the sample, one by one as they are read: whether one is not of a customer ({@link isCustomerList}). */
+export class RowsBeyondSample {
+  private width = -1;
+  private isOther: (cells: readonly string[]) => boolean = () => false;
+  private seen = false;
+
+  /** `headers` may grow: a column that was empty until this row. */
+  add(headers: readonly { header: string }[], cells: readonly { raw: string }[]): void {
+    if (this.seen) return;
+    if (headers.length !== this.width) {
+      this.width = headers.length;
+      this.isOther = otherIn(headers.map((c) => c.header));
+    }
+    this.seen = this.isOther(cells.map((cell) => cell.raw));
+  }
+
+  /** Some of them is of a company, a supplier or an employee. */
+  get others(): boolean {
+    return this.seen;
+  }
+}
 
 /**
  * {@link hasPayrollHeaders} for a hidden sheet, which nobody sees: its name

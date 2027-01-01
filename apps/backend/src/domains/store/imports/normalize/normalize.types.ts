@@ -229,6 +229,12 @@ export interface NormalizedTable {
   header_row_number: number | null;
   /** Row of the group titles joined to the header; `null` without one. */
   header_band_row_number: number | null;
+  /**
+   * What is written above the header, top down, when it reads as a name
+   * («Ferretería Prueba», «CLIENTES»). Only a hint to classify it: never
+   * stored nor sent to the classifier.
+   */
+  titles?: string[];
   columns: NormalizedColumn[];
   rows: NormalizedRow[];
   skipped: NormalizeSkippedRow[];

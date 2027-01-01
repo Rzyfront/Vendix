@@ -44,6 +44,15 @@ export interface CascadeTableInput {
   table: Pick<NormalizedTable, 'columns' | 'rows'> | null;
   /** Sheet name, used by source profiles only (never sent to K). */
   sheet_name?: string;
+  /** Its file, and the one inside a ZIP: they only make a list of persons doubtful, never decide (never stored nor sent to K). */
+  file_names?: readonly string[];
+  /** What is written above its header («CLIENTES»), top down: a hint, like the name of the sheet (never sent to K). */
+  titles?: readonly string[];
+  /**
+   * `table.rows` are not all of its rows, and one of the others is of a
+   * company, a supplier or an employee: the list may not be of customers only.
+   */
+  others_beyond_sample?: true;
   /**
    * First characters of the source as text (OFX, MT940, UBL XML…): read by
    * the format signatures of R only. Never stored nor sent to K.
