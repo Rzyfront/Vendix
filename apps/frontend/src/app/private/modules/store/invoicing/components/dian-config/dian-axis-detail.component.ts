@@ -487,7 +487,9 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
                       >
                         Va por {{ resolution.current_number }} · vigente hasta
                         {{ validTo(resolution) }}
-                        @if (resolution.resolution_number) {
+                        @if (isInternalSeries(resolution)) {
+                          · serie interna
+                        } @else if (resolution.resolution_number) {
                           · resolución {{ resolution.resolution_number }}
                         }
                       </p>
@@ -902,6 +904,11 @@ export class DianAxisDetailComponent {
 
   documentLabel(resolution: FiscalReadinessResolution): string {
     return documentLabelOf(resolution);
+  }
+
+  /** Serie de notas: la DIAN no la autoriza, así que no tiene número que mostrar. */
+  isInternalSeries(resolution: FiscalReadinessResolution): boolean {
+    return requirementsFor(resolution.document_type).internal_series_prefix !== null;
   }
 
   validTo(resolution: FiscalReadinessResolution): string {
