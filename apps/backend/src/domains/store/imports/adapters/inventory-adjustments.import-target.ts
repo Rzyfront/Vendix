@@ -74,7 +74,7 @@ import {
   type MeasureColumn,
 } from './products-measure';
 import { quantityDecimals } from '../staging/quantity-decimals';
-import { columnRef, compileLayout, entryRef, layoutRow, matchKeyOf, readColumnMap, readLayoutOps, readRaw, writtenTexts } from '../staging/staging-layout';
+import { columnRef, compileLayout, entryRef, layoutRow, readColumnMap, readLayoutOps, readRaw, writtenTexts } from '../staging/staging-layout';
 import { importRetriedRuns, leftWithoutStock } from '../common/import-retried-runs';
 import { importSplitOtherParts } from '../common/import-split-runs';
 import type { UomRef } from '@common/money-kernel/uom-conversion';
@@ -1075,10 +1075,11 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    * Without a warehouse every row goes to the same one, so the SKU alone is
    * what repeats: of two counts only one may stay, and the card of the whole
    * table asks which. Two adjustments of a product are two facts and both load.
+   * As it is written: a store may have «ab-1» and «AB-1» as two products.
    */
   matchKeyOf(data: Record<string, unknown>, movement: MovementKind | null): string | null {
     if (this.key !== STOCK_KEY || movement === 'stock_adjustment' || text(data.location) !== null) return null;
-    return matchKeyOf(data, [['sku']]);
+    return text(data.sku)?.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 200) ?? null;
   }
 
   // ── Parsing and catalog ────────────────────────────────────────────────────
