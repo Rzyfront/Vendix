@@ -1,4 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+// It reads the whole column with SQL, which the memory double does not speak: `products-measure.postgres.spec.ts` covers it.
+jest.mock('./quantity-decimals', () => ({ ...jest.requireActual('./quantity-decimals'), quantityDecimals: async () => null }));
+
 import { randomUUID } from 'crypto';
 import { VendixHttpException } from '@common/errors';
 import { IMPORT_TARGET_PERMISSIONS, type FieldSpec } from '../contracts/imports-contract';

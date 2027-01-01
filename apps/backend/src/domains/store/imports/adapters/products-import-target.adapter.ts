@@ -772,6 +772,9 @@ const VALIDATOR_CONFIG: BulkImportTargetAdapterConfig = {
   dependents: [],
 };
 
+/** Ids of rows in one query of `loadAnchor`. */
+const ANCHOR_IDS = 10_000;
+
 /** Store and run of the validated rows, from a scoped read. */
 interface StagingAnchor {
   storeId: number;
@@ -1528,15 +1531,19 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
   /** Store and run of the rows, read with the store scope. */
   async loadAnchor(rowIds: number[], scope: ImportValidateScope): Promise<StagingAnchor | null> {
     if (rowIds.length === 0) return null;
-    const [anchor] = (await this.prisma.import_staging_rows.findMany({
-      where: {
-        id: { in: rowIds.map((id) => BigInt(id)) },
-        table_id: BigInt(scope.table_id),
-        ...(scope.run_id !== undefined ? { run_id: scope.run_id } : {}),
-      },
-      select: { run_id: true, store_id: true },
-      take: 1,
-    })) as { run_id: number | bigint; store_id: number | bigint }[];
+    let anchor: { run_id: number | bigint; store_id: number | bigint } | undefined;
+    // In parts: a whole table is more ids than a query takes.
+    for (let i = 0; i < rowIds.length && !anchor; i += ANCHOR_IDS) {
+      [anchor] = (await this.prisma.import_staging_rows.findMany({
+        where: {
+          id: { in: rowIds.slice(i, i + ANCHOR_IDS).map((id) => BigInt(id)) },
+          table_id: BigInt(scope.table_id),
+          ...(scope.run_id !== undefined ? { run_id: scope.run_id } : {}),
+        },
+        select: { run_id: true, store_id: true },
+        take: 1,
+      })) as { run_id: number | bigint; store_id: number | bigint }[];
+    }
     return anchor ? { storeId: Number(anchor.store_id), runId: Number(anchor.run_id) } : null;
   }
 

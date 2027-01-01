@@ -602,7 +602,7 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
     const split = app.get(ImportSplitService, { strict: false });
     const split_group_id = randomUUID();
     await db().import_runs.update({ where: { id: p.run.id }, data: { status: 'analyzing', split_group_id, split_part: 1 } });
-    for (const count of ['stagedRows', 'loadRows']) jest.spyOn(split as any, count).mockResolvedValue(50_001);
+    jest.spyOn(split as any, 'stagedRows').mockResolvedValue(50_001);
     expect(await inStore(store, () => split.closeStructure({ id: p.run.id }))).toMatchObject({ kind: 'split' });
     await db().import_runs.updateMany({ where: { split_group_id }, data: { status: 'ready' } });
     const part = async (split_part: number) => previewOf(await db().import_runs.findFirstOrThrow({ where: { split_group_id, split_part } }));
