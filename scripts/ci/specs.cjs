@@ -216,29 +216,29 @@ function validate() {
 // ── partir ──────────────────────────────────────────────────────────────────
 
 /**
- * Segundos que tardaron en GitHub (1-ene-2027) las pruebas más largas contra
+ * Segundos (el peor de dos corridas en GitHub, 1-ene-2027) de las pruebas más largas contra
  * Postgres. Solo sirve para repartirlas: una que falte cuenta como corta.
  */
 const SLOW_POSTGRES = {
-  'src/domains/store/imports/adapters/accounting/opening-balances.runner.postgres.spec.ts': 1557,
+  'src/domains/store/imports/adapters/accounting/opening-balances.runner.postgres.spec.ts': 1614,
   'src/domains/store/imports/adapters/accounting/journal-entries.runner.postgres.spec.ts': 1006,
-  'src/domains/store/imports/runs/import-year-split.service.spec.ts': 800,
+  'src/domains/store/imports/runs/import-year-split.service.spec.ts': 532,
   'src/domains/store/imports/match/import-existing-choice.postgres.spec.ts': 631,
-  'src/domains/store/imports/accounting/import-stock-entry.check.spec.ts': 283,
-  'src/domains/store/imports/split/import-split.service.spec.ts': 267,
+  'src/domains/store/imports/accounting/import-stock-entry.check.spec.ts': 328,
+  'src/domains/store/imports/split/import-split.service.spec.ts': 535,
   'src/domains/store/imports/apply/import-apply.interrupted.postgres.spec.ts': 252,
-  'src/domains/store/imports/adapters/wallets/wallets-opening.runner.postgres.spec.ts': 245,
+  'src/domains/store/imports/adapters/wallets/wallets-opening.runner.postgres.spec.ts': 338,
   'src/domains/store/imports/adapters/layaway/layaway-opening.runner.postgres.spec.ts': 237,
-  'src/domains/store/imports/reports/migration-reconciliation/reconciliation.postgres.spec.ts': 198,
-  'src/domains/store/imports/adapters/inventory-batches/inventory-batches.postgres.spec.ts': 195,
+  'src/domains/store/imports/reports/migration-reconciliation/reconciliation.postgres.spec.ts': 257,
+  'src/domains/store/imports/adapters/inventory-batches/inventory-batches.postgres.spec.ts': 233,
   'src/domains/store/imports/archive/import-archive-writer.service.spec.ts': 184,
   'src/domains/store/imports/revert/import-revert.postgres.spec.ts': 178,
   'src/domains/store/imports/apply/import-apply.products.postgres.spec.ts': 161,
   'src/domains/store/imports/outcomes/import-row-outcomes.postgres.spec.ts': 152,
-  'src/domains/store/imports/analysis/import-table-analysis.postgres.spec.ts': 150,
+  'src/domains/store/imports/analysis/import-table-analysis.postgres.spec.ts': 152,
   'src/domains/store/accounting/auto-entries/fiscal-scope-previous-book.postgres.integration.spec.ts': 123,
   'src/domains/store/imports/match/import-existing.postgres.spec.ts': 119,
-  'src/domains/store/imports/apply/import-apply.exclude-adjustments.postgres.spec.ts': 118,
+  'src/domains/store/imports/apply/import-apply.exclude-adjustments.postgres.spec.ts': 149,
   'src/testing/query-budget/query-budget.postgres.integration.spec.ts': 117,
   'src/domains/store/imports/adapters/party/party-import-targets.runner.postgres.spec.ts': 107,
   'src/domains/store/imports/adapters/layaway/layaway-opening.staging.postgres.spec.ts': 99,
