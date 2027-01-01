@@ -57,7 +57,7 @@ export function acknowledgementPrompt(code: string | null | undefined, details: 
 }
 
 /** El pago que se intentó verificar. */
-type LostValidation = Pick<PaymentCenterItem, 'ref'> & Partial<Pick<PaymentCenterItem, 'collected' | 'origin'>>;
+type LostValidation = Pick<PaymentCenterItem, 'ref'> & Partial<Pick<PaymentCenterItem, 'collected' | 'origin' | 'at_table'>>;
 
 /** Lo cobrado ya está en la caja, la factura y la contabilidad. */
 const COLLECTED_TEXT = 'La venta, la caja y la factura no cambian.';
@@ -84,7 +84,7 @@ export class PaymentActionsService {
    *   shown in the confirmation so nobody consumes a notice blindly.
    */
   async validate(
-    item: Pick<PaymentCenterItem, 'ref' | 'amount' | 'collected'> & Partial<Pick<PaymentCenterItem, 'origin'>>,
+    item: Pick<PaymentCenterItem, 'ref' | 'amount' | 'collected'> & Partial<Pick<PaymentCenterItem, 'origin' | 'at_table'>>,
     noticeId?: number,
     noticeLabel?: string,
   ): Promise<boolean> {
@@ -105,7 +105,7 @@ export class PaymentActionsService {
 
   async linkNotice(
     notice: BankNotice,
-    payment: Pick<PaymentCenterItem, 'ref' | 'amount'> & Partial<Pick<PaymentCenterItem, 'collected' | 'origin'>>,
+    payment: Pick<PaymentCenterItem, 'ref' | 'amount'> & Partial<Pick<PaymentCenterItem, 'collected' | 'origin' | 'at_table'>>,
   ): Promise<boolean> {
     const ok = await this.dialog.confirm({
       title: 'Enlazar aviso y verificar',
@@ -148,6 +148,7 @@ export class PaymentActionsService {
     if (source === 'order_payment') {
       void this.saleTicket.recoverCharge(error, item.origin?.order_id, {
         paymentId: Number(id),
+        ...(item.at_table && { invoice: false }),
         ...(since !== undefined && { since }),
       });
     } else if (source) {

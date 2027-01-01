@@ -97,6 +97,10 @@ describe('PaymentActionsService (QUI-1197)', () => {
     await service.validate({ ...item, ref: 'payment_request:3' });
     expect(recoverTicket).toHaveBeenCalledOnceWith(3, lost, jasmine.any(Number));
 
+    // Verificar el pago de una mesa no emite la factura: el ticket no la espera.
+    await service.validate({ ...item, origin, at_table: true });
+    expect(recoverCharge.calls.mostRecent().args[2]).toEqual({ paymentId: 10, invoice: false, since: jasmine.any(Number) });
+
     // Lo ya cobrado sacó su ticket al venderse.
     recoverCharge.calls.reset();
     await service.validate({ ...item, origin, collected: true });
