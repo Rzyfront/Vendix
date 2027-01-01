@@ -11,7 +11,9 @@ const pad = (value: string): string => value.padStart(2, '0');
 function dayOf(text: string): string | null {
   const local = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(text);
   const iso = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/.exec(text);
-  const [year, month, day] = local ? [local[3], local[2], local[1]] : iso ? [iso[1], iso[2], iso[3]] : [];
+  // «15/03/24»: only with slashes, «15-03-24» may be a number. The same century as the server reads in a sheet.
+  const short = /^(\d{1,2})\/(\d{1,2})\/(\d{2})$/.exec(text);
+  const [year, month, day] = local ? [local[3], local[2], local[1]] : short ? [`${Number(short[3]) < 30 ? '20' : '19'}${short[3]}`, short[2], short[1]] : iso ? [iso[1], iso[2], iso[3]] : [];
   if (!year || !month || !day) return null;
   const date = `${year}-${pad(month)}-${pad(day)}`;
   const real = new Date(`${date}T00:00:00Z`);

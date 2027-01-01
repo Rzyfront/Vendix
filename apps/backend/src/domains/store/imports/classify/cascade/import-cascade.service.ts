@@ -51,6 +51,7 @@ import {
   forcedTargetRule,
   isProductTarget,
   ruleLevel,
+  type RuleCandidate,
   type RuleLevelOptions,
   type RuleOutcome,
   stockHistoryKind,
@@ -591,7 +592,7 @@ export class ImportCascadeService {
           field: field === IMPORT_IGNORE_COLUMN ? null : field,
           decided_by: 'rule',
           confidence: rule.exact.has(index) ? 1 : RULE_SYNONYM_CONFIDENCE,
-          ...(rule.exact.has(index) || rule.profile ? {} : this.askPrice(w, index, field, rule.target, specs)),
+          ...(rule.profile ? {} : this.askPrice(w, index, field, rule.target, specs, rule)),
         });
       }
     }
@@ -602,7 +603,9 @@ export class ImportCascadeService {
   }
 
   /** The doubt of the title of a column R takes for a price or a cost, if any. */
-  private askPrice(w: WorkTable, index: number, field: string, target: ImportTargetKey, specs: readonly CascadeTargetSpec[]): { ask?: PriceTitleDoubt } {
+  private askPrice(w: WorkTable, index: number, field: string, target: ImportTargetKey, specs: readonly CascadeTargetSpec[], by: Pick<RuleCandidate, 'exact' | 'rivals'>): { ask?: PriceTitleDoubt } {
+    if (by.rivals?.has(index)) return { ask: 'rival' };
+    if (by.exact.has(index)) return {};
     const spec = specs.find((s) => s.key === target)?.fields.find((f) => f.key === field);
     const ask = priceTitleDoubt(w.columns.find((c) => c.index === index)?.header ?? '', spec, target);
     return ask ? { ask } : {};
@@ -953,7 +956,7 @@ export class ImportCascadeService {
             field,
             decided_by: 'rule',
             confidence: candidate!.exact.has(index) ? 1 : RULE_SYNONYM_CONFIDENCE,
-            ...(candidate!.exact.has(index) ? {} : this.askPrice(w, index, field, suggestion.key, specs)),
+            ...this.askPrice(w, index, field, suggestion.key, specs, candidate!),
           });
         }
       } else {

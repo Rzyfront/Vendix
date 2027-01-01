@@ -13,6 +13,7 @@ describe('Lo que se escribe en el buscador (u6-05, §18.5)', () => {
     ['Tienda 24', [{ number: 'Tienda 24' }, { name: 'Tienda 24' }]],
     ['15/04/2023', [{ date_from: '2023-04-15', date_to: '2023-04-15' }]],
     ['5-4-2023', [{ date_from: '2023-04-05', date_to: '2023-04-05' }]],
+    ['15/04/23', [{ date_from: '2023-04-15', date_to: '2023-04-15' }]],
     ['2023-04-15', [{ date_from: '2023-04-15', date_to: '2023-04-15' }]],
     ['2023', [{ number: '2023' }, { date_from: '2023-01-01', date_to: '2023-12-31' }]],
   ];

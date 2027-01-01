@@ -12,8 +12,17 @@ import { IMPORT_STOCK_FIELDS } from './target-labels';
  * - `tax`: «Precio con IVA», «Precio s/IVA»: whether the tax goes inside is of the store's tax, not of the file.
  *   Also «Costo con IVA»: a cost is kept without it.
  * - `other`: «Precio mayorista», «Precio anterior» are not what the store sells at today.
+ * - `system`: «Cantidad sistema» is what the other system said, not what was counted.
+ * - `rival`: «Precio 1» and «Precio 2» say the same of the field: nobody but the person knows which one is it.
  */
-export type PriceTitleDoubt = 'total' | 'tax' | 'salary' | 'other';
+export type PriceTitleDoubt = 'total' | 'tax' | 'salary' | 'other' | 'system' | 'rival';
+
+/** Fields with the quantity of a row. */
+const COUNT_FIELDS: ReadonlySet<string> = new Set([...IMPORT_STOCK_FIELDS, 'quantity']);
+/** «Cantidad sistema», «Stock teórico»: what should be there. */
+const OF_THE_SYSTEM = /\b(sistema|teoric[oa]s?|esperad[oa]s?|libros?|kardex)\b/;
+/** Where taking one of two alike columns loads another amount: prices, costs, salaries and quantities. */
+export const isRivalField = (field: Pick<FieldSpec, 'key' | 'type'> | undefined): boolean => field?.type === 'money' || COUNT_FIELDS.has(field?.key ?? '');
 
 /** Targets with a price or a cost per unit. */
 const STOCK_TARGETS: ReadonlySet<ImportTargetKey> = new Set(['inventory_adjustments', 'org_inventory_adjustments', 'inventory_batches']);
@@ -33,6 +42,7 @@ const BEFORE = /\b(anterior(es)?|antigu[oa]|previ[oa]|viej[oa])\b/;
 
 /** Why a column R took for `field` of `target` is asked; `null` = it is not. */
 export function priceTitleDoubt(header: string, field: Pick<FieldSpec, 'key' | 'type'> | undefined, target: ImportTargetKey): PriceTitleDoubt | null {
+  if (field && COUNT_FIELDS.has(field.key)) return OF_THE_SYSTEM.test(headerKey(header)) ? 'system' : null;
   if (target === 'employees') return field?.key === 'base_salary' && isOtherSalary(header) ? 'salary' : null;
   if (field?.type !== 'money' || !(isProductTarget(target) || STOCK_TARGETS.has(target))) return null;
   const title = headerKey(header);

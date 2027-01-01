@@ -18,7 +18,7 @@ import {
   type MovementKind,
 } from '../../contracts/imports-contract';
 import { UBL_DERIVED_TARGET, UBL_HEADERS } from '../../extract/tabular/xml.extractor';
-import { isMoneyNotStock, priceTitleDoubt } from './price-titles';
+import { isMoneyNotStock, isRivalField, priceTitleDoubt } from './price-titles';
 import { WHOLE_NAME_TITLES } from '../../../bulk-import/services/bulk-column-mapper.service';
 import { importDefaultMovement } from '../../match/import-existing-choice';
 import { isLongTitle } from '../../normalize/layout-detection';
@@ -97,6 +97,8 @@ export interface RuleCandidate {
   columns: Map<number, string>;
   /** Column indexes matched by an exact label / synonym (not a word inside). */
   exact: Set<number>;
+  /** Of two columns that name one amount equally well («Precio 1», «Precio 2»), the one that came first. */
+  rivals?: ReadonlySet<number>;
   /** Set when a specialized target explains nothing its general target does not, or gives way to it ({@link IMPORT_TARGET_YIELDS_TO}). */
   dominated_by?: ImportTargetKey;
   /**
@@ -138,6 +140,8 @@ export type RuleOutcome =
       columns: Map<number, string>;
       /** Columns matched exactly (confidence 1). */
       exact: Set<number>;
+      /** {@link RuleCandidate.rivals} of `target`. */
+      rivals?: ReadonlySet<number>;
       format_ops: CascadeFormatOp[];
       /** Every target scored, best first (K reads the top ones). */
       candidates: RuleCandidate[];
@@ -229,21 +233,28 @@ function score(
   const titles = columns.map((c) => c.header);
   // «Unidad de medida» is no size: the table is as known with it as without it.
   const units = new Set<string>();
-  const mapping = mapColumnsBySynonyms(headers, synonyms, (header, field) => {
+  const takes = (header: string, field: string): boolean | 'last' => {
     // «Nombres y apellidos, Firma» is not a list of customers: it takes a document or a way to reach them.
     if (field === 'full_name' && WHOLE_NAMES.has(headerKey(header)) && !titles.some((title) => REACHES_SOMEBODY.test(headerKey(title)))) return false;
+    // «Tipo de IVA» is not «Tipo».
+    if (field === 'product_type' && !synonyms.product_type.some((s) => headerKey(s) === headerKey(header))) return false;
     const cells = columnCells(byHeader.get(header), rows);
     if (isUnitNotField(header, field, cells)) units.add(header);
     if (isMoneyNotStock(header, field) || !takesColumn(header, field, titles, cells)) return false;
     // «Precio mayorista» is the sale price only when no other column is, and then it is asked.
     return priceTitleDoubt(header, spec.fields.find((f) => f.key === field), spec.key) ? 'last' : true;
-  });
+  };
+  const mapping = mapColumnsBySynonyms(headers, synonyms, takes);
+  // The same titles the other way round: where another column wins, only the order was deciding.
+  const backwards = new Map([...mapColumnsBySynonyms([...headers].reverse(), synonyms, takes)].map(([header, field]) => [field, header]));
+  const rivals = new Set<number>();
   const mapped = new Map<number, string>();
   const exact = new Set<number>();
   for (const [header, field] of mapping) {
     const index = byHeader.get(header);
     if (index === undefined) continue;
     mapped.set(index, field);
+    if (isRivalField(spec.fields.find((f) => f.key === field)) && backwards.get(field) !== header) rivals.add(index);
     const label = headerKey(header);
     if (synonyms[field].some((s) => headerKey(s) === label)) exact.add(index);
   }
@@ -252,7 +263,7 @@ function score(
   const read = [...units].filter((header) => !mapping.has(header)).length;
   const coverage = withData.length ? (mapped.size + read) / withData.length : 0;
   const scoreValue = coverage + (required_ok && mapped.size > 0 ? 0.25 : 0) + exact.size * 0.001;
-  return { key: spec.key, score: scoreValue, coverage, required_ok, columns: mapped, exact };
+  return { key: spec.key, score: scoreValue, coverage, required_ok, columns: mapped, exact, rivals };
 }
 
 /** A candidate R never picks alone: dominated or without its signal column. */
@@ -778,6 +789,7 @@ function ruleByColumns(input: CascadeTableInput, options: RuleLevelOptions): Rul
         movement: defaultMovement(spec),
         columns: mapped?.columns ?? new Map(),
         exact: mapped?.exact ?? new Set(),
+        rivals: mapped?.rivals,
         format_ops: [],
         candidates: [],
       };
@@ -1027,6 +1039,7 @@ function ruleByColumns(input: CascadeTableInput, options: RuleLevelOptions): Rul
     movement: defaultMovement(spec),
     columns: winner.columns,
     exact: winner.exact,
+    rivals: winner.rivals,
     format_ops: [],
     candidates,
     ...(listed && winner === listed ? { deduced: true as const } : {}),
@@ -1051,6 +1064,7 @@ export function forcedTargetRule(
     confidence: null,
     columns: candidate?.columns ?? new Map(),
     exact: candidate?.exact ?? new Set(),
+    rivals: candidate?.rivals,
     format_ops: [],
     candidates: candidate ? [candidate] : [],
   };

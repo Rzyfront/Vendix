@@ -629,6 +629,36 @@ export const isOtherSalary = (header: string): boolean => {
 };
 const TRADE_NAME = /\bnombre (comercial|(del? )?(establecimiento|negocio))\b/;
 const PERSON_NAME = /\b(nombres?|cliente|razon social)\b/;
+/** «Nombre», «Nombres», «Primer nombre», «Nombre(s)», «First name»: the first name, whoever the row is of. */
+const GIVEN_NAME = /^(primer )?nombres?( s)?$|^((first|given) )?names?$/;
+const ROW_PERSON = '(client[ea]|emplead[oa]|trabajador[a]?|colaborador[a]?|persona|tercero|soci[oa]|miembro|afiliad[oa]|asociad[oa]|paciente|estudiante|alumn[oa]|titular)';
+/** «Nombres del cliente», «Nombre titular»: the first name too, unless another column has the whole one. */
+const GIVEN_NAME_OF_ROW = new RegExp(`^(primer )?nombres?( s)? (del? )?(la )?${ROW_PERSON}$`);
+const WHOLE_NAME = new RegExp(`\\bnombres?\\b.*\\bapellidos?\\b|\\bapellidos?\\b.*\\bnombres?\\b|\\bnombres? completos?\\b|\\bfull name\\b|^${ROW_PERSON}$`);
+/** Somebody else of the row, whose name is never the one of the row. */
+const SOMEBODY_ELSE_NAME =
+  /\b(jefe|jefa|supervisor[a]?|vendedor[a]?|asesor[a]?|contacto|emergencia|referencia|referid[oa]|conyuge|espos[oa]|acudiente|codeudor[a]?|fiador[a]?|madre|padre|hij[oa]s?|responsable|gerente|cajer[oa]|meser[oa]|representante)\b/;
+const NAME_TITLE = /\b(nombres?|apellidos?|name)\b/;
+const PERSON_NAME_FIELDS: ReadonlySet<string> = new Set(['first_name', 'last_name', 'full_name']);
+/** «Nombre contacto» is nobody's phone. */
+const NOT_A_NAME_FIELDS: ReadonlySet<string> = new Set(['phone', 'email', 'document_number']);
+
+/** Whether a title with a name in it may take a field of a person: «Nombre del cargo», «Nombre vendedor» are not the name of the row. */
+function takesPersonName(header: string, field: string, headers: readonly string[]): boolean {
+  const key = headerKey(header);
+  if (NOT_A_NAME_FIELDS.has(field)) return !/^(nombres?|apellidos?)\b/.test(key);
+  if (!PERSON_NAME_FIELDS.has(field)) return true;
+  if (NAME_TITLE.test(key) && SOMEBODY_ELSE_NAME.test(key)) return false;
+  if (field !== 'first_name' || GIVEN_NAME.test(key)) return true;
+  const others = headers.filter((h) => h !== header).map(headerKey);
+  // «Nombre comercial» next to «Nombre cliente»: the other one is it.
+  if (TRADE_NAME.test(key)) return !others.some((other) => PERSON_NAME.test(other) && !TRADE_NAME.test(other));
+  return GIVEN_NAME_OF_ROW.test(key) && !others.some((other) => WHOLE_NAME.test(other));
+}
+
+/** «Stock mínimo», «Cantidad máxima», «Punto de reorden»: a limit, never how many there are. */
+const STOCK_LIMIT = /\b(minim[oa]s?|maxim[oa]s?|min|max|reorden|reposicion|seguridad)\b/;
+const COUNT_FIELDS: ReadonlySet<string> = new Set(['stock_quantity', 'quantity']);
 
 /**
  * Whether a column may be the rate of a purchase. One of the consumption tax is
@@ -640,9 +670,10 @@ const PERSON_NAME = /\b(nombres?|cliente|razon social)\b/;
  */
 export function takesColumn(header: string, field: string, headers: readonly string[], cells: readonly string[] = []): boolean {
   if (isUnitNotField(header, field, cells)) return false;
-  // «Salario anterior» next to «Salario actual», «Nombre comercial» next to «Nombre cliente»: the other one is it.
+  if (!takesPersonName(header, field, headers)) return false;
+  if (COUNT_FIELDS.has(field) && STOCK_LIMIT.test(headerKey(header))) return false;
+  // «Salario anterior» next to «Salario actual»: the other one is it.
   if (field === 'base_salary' && isOtherSalary(header)) return !headers.some((h) => SALARY_TITLE.test(headerKey(h)) && !isOtherSalary(h));
-  if (field === 'first_name' && TRADE_NAME.test(headerKey(header))) return !headers.some((h) => h !== header && PERSON_NAME.test(headerKey(h)) && !TRADE_NAME.test(headerKey(h)));
   if (field !== 'tax_rate') return true;
   const key = headerKey(header);
   if (/\biva\b/.test(key) || !/\b(inc|impo ?consumo|consumo)\b/.test(key)) return true;

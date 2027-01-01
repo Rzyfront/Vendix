@@ -47,6 +47,7 @@ const NAME_PART_IGNORED_TEXT = 'Del nombre solo se buscan palabras completas: la
 const NAME_INVALID_TEXT = 'Escribe al menos una palabra completa del nombre. Un documento se busca en su propio filtro.';
 const PARTY_UNREAD_TEXT = 'No pudimos leer el cliente ni el estado de esta fila. Intenta de nuevo en un momento.';
 const PARTY_LOST_TEXT = 'No encontramos el cliente ni el estado de esta fila. Ya avisamos a soporte.';
+const UNDATED_TEXT = 'Hay filas sin fecha o con una fecha que no pudimos leer: no salen al filtrar por fecha. Búscalas por número, documento o nombre.';
 const CURSOR_TEXT = 'La página que pides no es de estos datos. Vuelve a buscar.';
 
 /** Clear text of what a row did; the state says where it is now. */
@@ -518,7 +519,7 @@ export class ImportArchiveQueryService {
       // By row of the file, which never changes: a page never repeats nor skips one, whatever is archived meanwhile.
       next_cursor: rows.length > limit ? this.cursorTo('', set.id, shown[shown.length - 1].row_number, filter) : null,
       ...(total === undefined ? {} : { total }),
-      ...noticeOf(filter, total, standing, query.name),
+      ...noticeOf(filter, total, standing, query.name, after === null && (await this.hasUndated([set], filter))),
     };
   }
 
@@ -602,7 +603,7 @@ export class ImportArchiveQueryService {
       // By a row of the file, whose set, number and date never change: a page never repeats nor skips one.
       next_cursor: rows.length > limit ? this.cursorTo(kind, last.archive_id, last.row_number, filter) : null,
       ...(total === undefined ? {} : { total }),
-      ...noticeOf(filter, total, worst, query.name),
+      ...noticeOf(filter, total, worst, query.name, after === null && (await this.hasUndated(open, filter))),
       ...locked,
     };
   }
@@ -818,6 +819,17 @@ export class ImportArchiveQueryService {
       orderBy: { row_number: 'asc' },
       take,
     })) as ImportArchiveEntryRow[];
+  }
+
+  /** A filter by date leaves out the rows nobody could date. */
+  private async hasUndated(sets: readonly ImportArchiveSet[], { date_from, date_to }: ImportArchiveFilter): Promise<boolean> {
+    if (sets.length === 0 || !(date_from || date_to)) return false;
+    const { store_id } = this.access.context();
+    const row = await this.prisma.import_archive_entries.findFirst({
+      where: { store_id, archive_id: { in: sets.map((set) => set.id) }, entry_date: null, chunk: { not: null }, state: { not: 'erased' } },
+      select: { id: true },
+    });
+    return row !== null;
   }
 
   async count(set: ImportArchiveSet, filter: ImportArchiveFilter): Promise<number> {
@@ -1282,11 +1294,12 @@ function unlocked(
 }
 
 /** What the person has to know of the whole list. */
-function noticeOf(filter: ImportArchiveFilter, total: number | undefined, standing: ImportArchiveStanding, name?: string): { notice?: string } {
+function noticeOf(filter: ImportArchiveFilter, total: number | undefined, standing: ImportArchiveStanding, name?: string, undated = false): { notice?: string } {
   const notices = [
     ...(standing !== 'settled' && (filter.state || filter.reason) ? [UNSETTLED_FILTER_TEXTS[standing]] : []),
     ...(filter.name_hmacs && total === 0 ? [NAME_NOT_FOUND_TEXT] : []),
     ...(filter.name_hmacs && name && readImportName(name).ignored ? [NAME_PART_IGNORED_TEXT] : []),
+    ...(undated ? [UNDATED_TEXT] : []),
   ];
   return notices.length ? { notice: notices.join(' ') } : {};
 }

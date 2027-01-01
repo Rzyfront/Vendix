@@ -207,6 +207,19 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
     });
   });
 
+  it('al filtrar por fecha se avisa que hay filas sin una fecha que se pueda leer, y solo entonces', async () => {
+    await within(async (w, h) => {
+      const { sets } = await w.keep(h.a, [FOUR]);
+      const noticeOf = async (query: Record<string, unknown>) => (await search(w, `/${sets[0]}/entries`, query).expect(200)).body.meta.notice;
+      expect(await noticeOf({ date_from: '2025-04-15' })).toBeUndefined();
+      await h.tx.import_archive_entries.updateMany({ where: { archive_id: sets[0], store_id: h.a.store_id, row_number: 2 }, data: { entry_date: null } });
+      expect(await noticeOf({ date_from: '2025-04-15' })).toMatch(/filas sin fecha/);
+      expect(await noticeOf({ number: 'FV-1032' })).toBeUndefined();
+      const all = await search(w, '/kinds/historical_sales/entries', { date_from: '2025-04-15' }).expect(200);
+      expect(all.body.meta.notice).toMatch(/filas sin fecha/);
+    });
+  });
+
   it('un filtro que no es válido se dice y no busca nada', async () => {
     await within(async (w, h) => {
       const { sets } = await w.keep(h.a, [FOUR]);

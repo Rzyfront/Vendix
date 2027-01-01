@@ -4,6 +4,7 @@ import { NORMALIZER_DEFAULT_LOCALE, headerSemantic, inferColumnSemantics } from 
 import { positionalHeader } from '../normalize/layout-detection';
 import type { ImportDateOrder } from '../normalize/normalize.types';
 import { inferDateOrder, isDateText, isExcelSerialText, parseDateCell, parseNumberCell, parseRenderedNumber } from '../normalize/value-parsers';
+import { computeNitDv } from '@common/utils/nit.util';
 import { importArchivePayrollPermissions } from './import-archive-payroll';
 
 /**
@@ -36,7 +37,8 @@ export function importArchiveSecret(env: NodeJS.ProcessEnv = process.env): strin
 
 /**
  * The same document however it is written: «900.123.456-7», «900123456-7»,
- * «NIT 900 123 456» and «0900123456» are one. `null` when it is not one.
+ * «NIT 900 123 456», «0900123456» and «9001234567», with its check digit
+ * stuck, are one. `null` when it is not one.
  */
 export function canonicalImportDocument(value: string): string | null {
   const text = value
@@ -45,9 +47,11 @@ export function canonicalImportDocument(value: string): string | null {
     .replace(/^\s*(N\.?I\.?T\.?|C\.?C\.?|C\.?E\.?|T\.?I\.?|RUT|PAS(APORTE)?)[\s.:#-]*(?=[A-Z]*\d)/, '')
     .trim();
   const withoutCheckDigit = /^\d[\d.,\s]{4,}\s*-\s*\d$/.test(text) ? text.replace(/\s*-\s*\d$/, '') : text;
-  // A numeric cell may come as «900123456.0».
-  const key = withoutCheckDigit.replace(/^(\d+)[.,]0+$/, '$1').replace(/[^A-Z0-9]/g, '');
-  const canonical = /^\d+$/.test(key) ? key.replace(/^0+/, '') : key;
+  // A numeric cell may come as «900123456.0», or «1,012,345,678.00».
+  const key = withoutCheckDigit.replace(/^(\d{1,3}(?:,\d{3})+)\.0+$|^(\d{1,3}(?:\.\d{3})+),0+$/, '$1$2').replace(/^(\d+)[.,]0+$/, '$1').replace(/[^A-Z0-9]/g, '');
+  const figures = /^\d+$/.test(key) ? key.replace(/^0+/, '') : key;
+  // Only the NIT of a company: no cédula has nine figures after an 8 or a 9 and its check digit.
+  const canonical = /^[89]\d{9}$/.test(figures) && computeNitDv(figures.slice(0, 9)) === figures.slice(9) ? figures.slice(0, 9) : figures;
   return /\d/.test(canonical) && canonical.length >= 3 && canonical.length <= 32 ? canonical : null;
 }
 
@@ -380,11 +384,35 @@ const OTHER_DATE = / (vence|vencimiento|vto|due|nacimiento|cumpleanos|ingreso|re
 /** «Emisión», «Elaboración», «F. factura»: the date of the document without the word. Only when its values are dates. */
 const DATE_BY_ITS_NAME =
   /^ ((dia|f|fch) (de )?(la )?)?(emision|elaboracion|expedicion|facturacion|emitid[oa]|elaborad[oa]|expedid[oa]|registro|generacion)( (de )?(la |el |del )?(factura|venta|compra|documento|comprobante|recibo|nota))? $|^ (f|fch) (de )?(la )?(factura|venta|compra|documento|comprobante|recibo|nota) $|^ dia $/;
+/** «Creación», «Fecha de creación»: the date of the document when no other column says it. */
+const CREATED = / (creacion|cread[oa]) /;
+const CREATED_BY_ITS_NAME = /^ (creacion|cread[oa]( (en|el))?) $/;
+/** «Fecha factura», before «Fecha entrega» wherever they come. */
+const DATE_OF_DOCUMENT = / (emision|elaboracion|expedicion|facturacion|factura|venta|compra|documento|comprobante|recibo|cotizacion) /;
+const DATE_ALONE = /^ (fecha|date|fec|docdate) $/;
+const DATE_OF_NOTE = / (nota|devolucion) /;
+const DATE_OF_PAYMENT = / (pago|abono|recaudo|recibo|consignacion) /;
+/** When it has to be paid, never when it was. */
+const DUE = / (vence|vencimiento|vto|due|limite|proxim[oa]|caducidad) /;
+const CHANGED = / (actualizacion|modificacion|ultima|ultimo) /;
 const TOTAL = / (total|neto|doctotal) /;
+/** «Saldo», «Total pendiente»: what is owed, never what the document was worth. */
+const OWED = / (saldos?|pendientes?|adeudad[oa]|deuda|cartera) /;
+/** «Abono», «Valor pagado»: what was paid of it. */
+const PAID = / (abonos?|abonad[oa]s?|pagos?|pagad[oa]s?|recaudos?|recaudad[oa]s?|recibid[oa]s?|cobrad[oa]s?|consignad[oa]s?) /;
+/** «Abono», «Valor pagado», «Monto del abono», «Valor recibo»: what a payment was worth. */
+const PAID_AMOUNT =
+  /^ ((abono|abonado|pagado|recaudado|recaudo|recibido|cobrado|consignado)|(valor|vr|vlr|monto|importe) (del? )?(abono|abonado|pago|pagado|recaudo|recaudado|recibo|recibido|cobrado|consignado)|abono a (la )?(capital|cuenta|cartera|deuda|factura))( (cop|pesos))? $/;
+const PAID_TOTAL = /^ total (del? )?(abono|abonos|abonado|pago|pagos|pagado|recaudo|recaudado|recibo|recibido|cobrado|consignado)( (cop|pesos))? $/;
+/** «Pago»: next to a «Valor» it may be the number of the payment. */
+const PAID_ALONE = /^ (pagos?|abonos) $/;
+const AMOUNT_ALONE = /^ (valor|vr|vlr|monto|importe|neto|total)( (neto|total))?( (cop|pesos))? $/;
+/** «Valor factura», «Total venta» in a list of payments: of the invoice, not of what was paid. */
+const OF_THE_INVOICE = / (facturas?|facturado|ventas?|compras?) /;
 const PART_OF_TOTAL = / (tax|sub|subtotal|iva|impuesto|impuestos|descuento|descuentos|retencion|retenciones|unidades|cantidad|items|costo unitario|dias) /;
 /** What the document is worth, said whole: «Total», «Total venta», «Valor total factura», «Total con IVA». */
 const DOCUMENT_TOTAL =
-  /^ (((valor|vr|vlr|monto|importe) )?(gran )?total( (general|final))?( (de )?(la )?(venta|compra|factura|documento|comprobante|recibo|nota|cotizacion))?( (con|mas) (iva|impuestos?)| (iva|impuestos?) incluidos?)?( (cop|pesos))?|doctotal|total facturado|(valor|vr|vlr|neto) (de )?(la )?factura) $/;
+  /^ (((valor|vr|vlr|monto|importe) )?(gran )?total( (general|final))?( (de )?(la )?(venta|compra|factura|documento|comprobante|recibo|nota|cotizacion))?( (con|mas) (iva|impuestos?)| (iva|impuestos?) incluidos?)?( (cop|pesos))?|doctotal|total facturado|(valor|vr|vlr|neto) (de )?(la )?(factura|venta|compra)) $/;
 /** «Costo total», «Total bruto», «Utilidad total»: they say «total», and are not what the document is worth. */
 const NOT_THE_TOTAL = / (costos?|coste|bruto|bruta|base|utilidad|ganancia|margen) /;
 const AMOUNT = / (valor|monto|importe|saldo|precio total|amount) /;
@@ -626,19 +654,38 @@ export class ImportArchiveIndexer {
     const prefixes = headers.flatMap((h, at) => (isPrefixColumn(h) ? [at] : []));
     prefixes.forEach(take);
 
+    const ofPayment = kind === 'payments_history';
+    const isOwnDate = (h: string) => has(h, DATE) && !has(h, OTHER_DATE);
+    const isSomeDate = (h: string) => has(h, DATE) && !has(h, / (nacimiento|cumpleanos) /);
     const date = take(
       first(
-        (h) => has(h, DATE) && !has(h, OTHER_DATE),
+        (h) => ofPayment && isSomeDate(h) && has(h, DATE_OF_PAYMENT) && !has(h, DUE) && !has(h, CHANGED),
+        (h) => kind === 'credit_notes' && isOwnDate(h) && has(h, DATE_OF_NOTE),
+        (h) => DATE_ALONE.test(words(h)),
+        (h) => isOwnDate(h) && has(h, DATE_OF_DOCUMENT) && !(ofPayment && has(h, OF_THE_INVOICE)),
+        isOwnDate,
         (h, at) => has(h, DATE_BY_ITS_NAME) && mostlyDates(valuesOf(at)),
-        (h) => has(h, DATE) && !has(h, / (nacimiento|cumpleanos) /),
+        (h, at) => (isSomeDate(h) && has(h, CREATED) && !has(h, DUE)) || (has(h, CREATED_BY_ITS_NAME) && mostlyDates(valuesOf(at))),
+        (h) => isSomeDate(h) && !has(h, DUE) && !has(h, CHANGED),
+        (h) => isSomeDate(h) && !has(h, DUE),
+        isSomeDate,
       ),
     );
     this.date = date === null ? null : { at: date, orders: dateOrders(valuesOf(date), rendered) };
 
+    const isWorth = (h: string) => !has(h, OWED) && !has(h, NOT_THE_TOTAL) && !(ofPayment && has(h, OF_THE_INVOICE));
+    const isTotal = (h: string) => has(h, TOTAL) && !has(h, PART_OF_TOTAL) && !has(h, DATE) && isWorth(h);
+    const isAmount = (h: string) => has(h, AMOUNT) && !has(h, NOT_AN_AMOUNT) && isWorth(h);
     const total = take(first(
-      (h) => DOCUMENT_TOTAL.test(words(h)),
-      (h) => has(h, TOTAL) && !has(h, PART_OF_TOTAL) && !has(h, DATE) && !has(h, NOT_THE_TOTAL),
-      (h) => has(h, AMOUNT) && !has(h, NOT_AN_AMOUNT) && !has(h, NOT_THE_TOTAL),
+      (h) => ofPayment && PAID_AMOUNT.test(words(h)),
+      (h) => ofPayment && PAID_TOTAL.test(words(h)),
+      (h) => ofPayment && AMOUNT_ALONE.test(words(h)),
+      (h, at) => ofPayment && PAID_ALONE.test(words(h)) && mostlyAmounts(valuesOf(at)),
+      (h) => DOCUMENT_TOTAL.test(words(h)) && isWorth(h),
+      (h) => isTotal(h) && !has(h, PAID),
+      (h) => AMOUNT_ALONE.test(words(h)),
+      (h) => isAmount(h) && !has(h, PAID),
+      (h) => isTotal(h) || isAmount(h),
       // What a purchase cost is what it was worth.
       (h) => kind === 'purchases_history' && / (costo|coste) /.test(words(h)) && has(h, TOTAL) && !has(h, PART_OF_TOTAL),
     ));
@@ -661,7 +708,8 @@ export class ImportArchiveIndexer {
         ? first((h) => NOTE.test(words(h)) && ![NOT_A_NUMBER, PERSON].some((other) => has(h, other)), (h) => isNumber(h) && !has(h, INVOICE_FIRST)) ?? (headers.some(isBare) ? null : first(isNumber))
         : kind === 'historical_sales' || kind === 'purchases_history'
           ? first((h) => isNumber(h) && has(h, INVOICE_FIRST), isNumber)
-          : first(isNumber);
+          : // «Recibo» is the payment; «Factura», what it pays.
+            first((h) => ofPayment && isNumber(h) && has(h, / (recibos?|comprobante|egreso) /), isNumber);
     const ofMovement = commercial === null && history
       ? first((h) => MOVEMENT_NUMBER.test(` ${numberOf(h)} `), (h) => total !== null && MOVEMENT_ALONE.test(words(h)))
       : null;
@@ -953,7 +1001,16 @@ function prefixOf(headers: readonly string[], prefixes: readonly number[], numbe
  */
 type DateShape = 'cell' | 'short' | 'long';
 type DateOrders = Readonly<Record<DateShape, ImportDateOrder>> & { readonly rendered: boolean };
-const dayOf = (text: string): string => text.replace(/[ T]\d{1,2}:\d{2}.*$/, '');
+/** «Viernes, 15 de marzo de 2024  10:35» → «15 de marzo de 2024»; «marzo 15 de 2024» → «15 marzo 2024»; «20240315» → «2024-03-15». */
+const dayOf = (text: string): string =>
+  text
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/,?[ T]\d{1,2}:\d{2}.*$/, '')
+    .replace(/^(lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\b,? /i, '')
+    .replace(/^(\p{L}{3,})\.? (\d{1,2})(?:,| del?)? (\d{4})$/u, '$2 $1 $3')
+    .replace(/ del (?=\d{4}$)/i, ' de ')
+    .replace(/^((?:19|20)\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/, '$1-$2-$3');
 function dateShape(day: string, rendered: boolean): DateShape {
   if (!rendered || !/^\d{1,2}[-/.]\d{1,2}[-/.]\d{2}$/.test(day)) return 'long';
   return /^[1-9]\d?\/[1-9]\d?\/\d{2}$/.test(day) ? 'cell' : 'short';
@@ -979,7 +1036,12 @@ function dateOf(text: string, orders: DateOrders): string | null {
   return iso !== null && iso >= '1900-01-01' && iso < '2200-01-01' ? iso : null;
 }
 
-function totalOf(text: string, rendered: boolean): string | null {
+/** Half of what the column says are figures. */
+const mostlyAmounts = (values: readonly string[]): boolean => values.filter((value) => totalOf(value, false) !== null).length * 2 >= values.length;
+
+function totalOf(written: string, rendered: boolean): string | null {
+  // «$ -5.000» and «5.000-» are «-5.000».
+  const text = written.trim().replace(/^(us\$|cop|usd|eur|€|\$)\s*-\s*/i, '-').replace(/^(?![-(])(.*\d)\s*-$/, '-$1');
   const value = (rendered ? parseRenderedNumber(text) : null) ?? parseNumberCell(text);
   // DECIMAL(20,4)
   return value !== null && Number.isFinite(value) && Math.abs(value) < 1e15 ? value.toFixed(4) : null;

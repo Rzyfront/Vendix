@@ -1,10 +1,10 @@
 import { mapColumnsBySynonyms } from '@common/ai-ingest/sheets/column-mapper';
-import { ImportArchiveIndexer } from '../../archive/import-archive-index';
+import { canonicalImportDocument, ImportArchiveIndexer } from '../../archive/import-archive-index';
 import type { ImportTargetKey } from '../../contracts/imports-contract';
 import { classifySheet } from './testing/everyday-cascade';
 
 /**
- * QUI-1471 · todos los títulos de columna vistos en las revisiones r1 a r6.
+ * QUI-1471 · todos los títulos de columna vistos en las revisiones r1 a r7.
  *
  * Como dueño que trae su negocio desde otro sistema, quiero que cada columna
  * quede en el mismo campo sin importar en qué orden vengan, para que un
@@ -47,6 +47,26 @@ const SHEETS: [sheet: string, target: ImportTargetKey, columns: Column[]][] = [
   ['Clientes', 'customers', [['Nombre cliente', 'Ana Prueba', 'full_name'], ['Nombre comercial', 'Tienda Ana', null], ['Cédula', '1090000900', 'document_number'], ['Celular', '3005550090', 'phone']]],
   ['Empleados', 'employees', [['Nombres', 'Ana', 'first_name'], ['Apellidos', 'Prueba', 'last_name'], ['Cédula', '1090000900', 'document_number'], ['Cargo', 'Cajera', 'position'], ['Salario actual', '2000000', 'base_salary'], ['Salario anterior', '1800000', null]]],
   ['Empleados', 'employees', [['Nombres', 'Ana', 'first_name'], ['Apellidos', 'Prueba', 'last_name'], ['Cédula', '1090000900', 'document_number'], ['Cargo', 'Cajera', 'position'], ['Salario neto', '1800000', null]]],
+  // Nombre + otra palabra: nunca es el nombre de la persona si otra columna ya lo es (r7)
+  ...([['Nombre completo', 'Nombre del cargo', 'position'], ['Nombres y apellidos', 'Nombre banco', 'bank_name'], ['Apellidos y nombres', 'Nombre del jefe', null], ['Nombre completo', 'Nombre EPS', 'health_provider'], ['Nombre completo', 'Nombre contacto de emergencia', null], ['Nombre completo', 'Nombre mascota', null], ['Nombre completo', 'Nombre sucursal', null]] as const).map(
+    ([name, other, field]): [string, ImportTargetKey, Column[]] => ['Empleados', 'employees', [[name, 'Ana Ruiz', 'full_name'], ['Cédula', '1090000900', 'document_number'], [other, 'Algo', field], ['Salario', '2000000', 'base_salary'], ['Fecha de ingreso', '2024-01-15', 'hire_date']]],
+  ),
+  ...([['Nombre vendedor', null], ['Nombre ciudad', 'city'], ['Nombre contacto', null], ['Nombre mascota', null], ['Nombre sucursal', 'location_name']] as const).map(
+    ([other, field]): [string, ImportTargetKey, Column[]] => ['Clientes', 'customers', [['Cliente', 'Ana Ruiz', 'full_name'], ['Cédula', '1090000900', 'document_number'], [other, 'Luis Paz', field], ['Teléfono', '3005550090', 'phone']]],
+  ),
+  ['Clientes', 'customers', [['Nombre vendedor', 'Luis Paz', null], ['Cédula', '1090000900', 'document_number'], ['Teléfono', '3005550090', 'phone']]],
+  ['Clientes', 'customers', [['Primer nombre', 'Ana', 'first_name'], ['Apellidos', 'Ruiz', 'last_name'], ['Cédula', '1090000900', 'document_number'], ['Teléfono', '3005550090', 'phone']]],
+  // Dos columnas que dicen lo mismo de un valor: se pregunta por las dos (r7)
+  ...([['Precio x caja', 'Precio x unidad'], ['Precio 1', 'Precio 2'], ['Precio neto', 'Precio bruto']] as const).map(
+    ([a, b]): [string, ImportTargetKey, Column[]] => ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], [a, '50000', null], [b, '5000', null]]],
+  ),
+  ['Empleados', 'employees', [['Nombres', 'Ana', 'first_name'], ['Apellidos', 'Ruiz', 'last_name'], ['Cédula', '1090000900', 'document_number'], ['Cargo', 'Cajera', 'position'], ['Salario 2025', '1800000', null], ['Salario 2026', '2000000', null]]],
+  // Cuánto hay (r7)
+  ['Conteo', 'inventory_adjustments', [['SKU', 'A-1', 'sku'], ['Cantidad sistema', '10', null], ['Cantidad física', '8', 'quantity']]],
+  ['Conteo', 'inventory_adjustments', [['SKU', 'A-1', 'sku'], ['Cantidad teórica', '10', null], ['Cantidad contada', '8', 'quantity']]],
+  ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio', '5000', 'base_price'], ['Stock mínimo', '2', null], ['Stock actual', '10', 'stock_quantity']]],
+  ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio', '5000', 'base_price'], ['Stock mínimo', '2', null]]],
+  ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio', '5000', 'base_price'], ['Tipo de IVA', '19%', 'tax_category_names']]],
 ];
 
 const said = (columns: Column[]) => columns.map(([title]) => title).join(' | ');
@@ -90,6 +110,31 @@ describe('título de columna → número, prefijo, fecha y total de lo anterior,
       (title): [string, [string, string][], Read] => ['historical_sales', [[title, '15/03/2026'], ['Factura', 'FV-120']], { document_number: 'FV-120', entry_date: '2026-03-15' }],
     ),
     ['historical_sales', [['Emisión', '15/03/2026'], ['Fecha vencimiento', '15/04/2026']], { entry_date: '2026-03-15' }],
+    // La fecha es la del documento, nunca la del vencimiento si hay otra (r7)
+    ['historical_sales', [['Creación', '31/01/2024'], ['Vencimiento', '15/02/2024']], { entry_date: '2024-01-31' }],
+    ['historical_sales', [['Fecha de vencimiento', '15/02/2024'], ['Fecha de creación', '31/01/2024']], { entry_date: '2024-01-31' }],
+    ['historical_sales', [['Fecha de creación', '02/02/2024'], ['Fecha factura', '31/01/2024']], { entry_date: '2024-01-31' }],
+    ['historical_sales', [['Creación', '02/02/2024'], ['Emisión', '31/01/2024']], { entry_date: '2024-01-31' }],
+    ['historical_sales', [['Fecha de vencimiento', '15/02/2024'], ['Factura', 'FV-120']], { entry_date: '2024-02-15' }],
+    ['payments_history', [['Fecha factura', '31/01/2024'], ['Fecha de pago', '15/02/2024']], { entry_date: '2024-02-15' }],
+    ...(['20240315', 'marzo 15 de 2024', 'Viernes, 15 de marzo de 2024', '15/03/2024  10:35', '15 de marzo del 2024', 'mar 15, 2024'] as const).map(
+      (day): [string, [string, string][], Read] => ['historical_sales', [['Fecha', day], ['Factura', 'FV-120']], { entry_date: '2024-03-15' }],
+    ),
+    // En un pago, lo que se pagó; el saldo nunca es el total (r7)
+    ['payments_history', [['Recibo', 'RC-1'], ['Abono', '50.000'], ['Saldo', '10.000']], { total: '50000.0000' }],
+    ['payments_history', [['Recibo', 'RC-1'], ['Pago', '50.000'], ['Saldo pendiente', '10.000']], { total: '50000.0000' }],
+    ['payments_history', [['Recibo', 'RC-1'], ['Valor factura', '100.000'], ['Valor pagado', '20.000']], { total: '20000.0000' }],
+    ['payments_history', [['Recibo', 'RC-1'], ['Monto pagado', '50.000'], ['Total factura', '100.000']], { total: '50000.0000' }],
+    ['payments_history', [['Pago', '881'], ['Valor', '50.000']], { total: '50000.0000' }],
+    ['payments_history', [['Recibo', 'RC-1'], ['Saldo', '10.000']], { total: null }],
+    ['payments_history', [['Recibo', 'RC-1'], ['Abono a capital', '50.000'], ['Total deuda', '90.000']], { total: '50000.0000' }],
+    ['payments_history', [['No. recibo', '12'], ['Factura', 'FV-1'], ['Total recibido', '50.000']], { document_number: '12', total: '50000.0000' }],
+    ['historical_sales', [['Factura', 'FV-120'], ['Saldo pendiente', '0'], ['Valor', '20.000']], { total: '20000.0000' }],
+    ['historical_sales', [['Factura', 'FV-120'], ['Total pagado', '5.000'], ['Valor', '20.000']], { total: '20000.0000' }],
+    ['historical_sales', [['Factura', 'FV-120'], ['Saldo', '10.000']], { total: null }],
+    ...(['$ -5.000', '5.000-', '-$5.000', '(5.000)', '$5.000-'] as const).map(
+      (value): [string, [string, string][], Read] => ['historical_sales', [['Factura', 'FV-120'], ['Total', value]], { total: '-5000.0000' }],
+    ),
     ['historical_sales', [['Costo total', '600'], ['Total venta', '1000']], { total: '1000.0000' }],
     ['historical_sales', [['Total bruto', '840'], ['IVA', '160'], ['Total', '1000']], { total: '1000.0000' }],
   ];
@@ -107,6 +152,17 @@ describe('título de columna → número, prefijo, fecha y total de lo anterior,
     expect(read([['FV-1', '2034'], ['FV-1', '2035']])).toEqual([['FV-1', '2034'], ['FV-1', '2035']]);
     expect(read([['FV-120', '1'], ['FV-121', '2']])).toEqual([[null, 'FV-120'], [null, 'FV-121']]);
   });
+});
+
+describe('el mismo documento, como venga escrito', () => {
+  it.each([
+    ['1,012,345,678.00', '1012345678'],
+    ['1.012.345.678,00', '1012345678'],
+    ['9001234568', '900123456'],
+    ['900.123.456-8', '900123456'],
+    ['9001234567', '9001234567'],
+    ['8012345678', '8012345678'],
+  ])('%s → %s', (written, key) => expect(canonicalImportDocument(written)).toBe(key));
 });
 
 describe('mapColumnsBySynonyms: prioridad y exclusión', () => {
