@@ -151,7 +151,7 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     await open({ tables: [table] });
     expect(el().textContent).toContain('Detectado: exportación de Siigo · Productos');
     expect(primary().textContent).toContain('Cargar 1 registro');
-    expect(text('[data-testid="counters"]')).toBe('1 error · 0 decisiones');
+    expect(text('[data-testid="counters"]')).toBe('1 fila con error quedará por fuera');
 
     const cell = el().querySelector<HTMLElement>('[data-r="2"][data-c="3"]')!;
     expect(cell.getAttribute('aria-invalid')).toBe('true');
@@ -169,7 +169,7 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     });
     expect(edit.request.body).toEqual({ revision: 5, row_version: 1, cells: { '2': '48000' } });
     expect(primary().textContent).toContain('Cargar 2 registros');
-    expect(text('[data-testid="counters"]')).toBe('0 errores · 0 decisiones');
+    expect(text('[data-testid="counters"]')).toBe('Sin pendientes');
 
     el().querySelector<HTMLButtonElement>('button[aria-label="Excluir Producto 2"]')!.click();
     server.rows['10'] = [importRowFixture(2, { excluded: true, status: 'excluded' }), importRowFixture(3)];
