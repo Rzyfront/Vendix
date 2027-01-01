@@ -14,12 +14,16 @@ import {
 } from './workflow-agent-closing.logic';
 import {
   ANY_MONEY,
+  BEING_MADE,
   CLOCK,
   IN_A_WHILE,
   KIND_WORDS,
   MONEY,
+  NOT_STARTED,
   READY,
   ToldRecord,
+  WAITS_ITS_TURN,
+  aheadOfTheOrder,
   amountsIn,
   anotherWhen,
   numberOf,
@@ -32,7 +36,7 @@ import {
   words,
   wrongQuantity,
 } from './workflow-agent-facts.logic';
-import { SAVED, givesFacts, onlyThanks, plainAnswer, unbackedAnswer, withoutCourtesy } from './workflow-agent-plain-answer.logic';
+import { SAVED, flatOf, givesFacts, onlyThanks, plainAnswer, unbackedAnswer, withoutCourtesy } from './workflow-agent-plain-answer.logic';
 import { asksIfRight, givesForMade, putsTogether, saleKindOf } from './workflow-agent-nothing-made.logic';
 import { gaveEverything, gaveSaleData, nothingMore, refuses, saysItCannot } from './workflow-agent-sale-data.logic';
 
@@ -123,10 +127,44 @@ function asksAboutProducts(ctx: GateContext, text: string, existing: boolean): b
   return (
     ASKS_ABOUT.test(flat) &&
     !OF_A_SALE.test(flat) &&
-    !(existing && (ABOUT_STATUS.test(flat) || /\b(?:ya|ahora)\b/.test(plain(text)))) &&
+    // «Sí, 100 % de res»: `plain` would read that «sí» as «ya». How this order is paid is saved, not a product.
+    !(existing && (ABOUT_STATUS.test(flat) || /\bpag(?:o|a|ar|as|an|ue)\b/.test(`${flat} ${flatOf(text)}`) || ONE_MORE.test(flatOf(text)) || /\b(?:ya|ahora)\b/.test(flatOf(text)))) &&
     !wantsSomething(ctx.asked, ctx.saidBefore) &&
     !/^[^\p{L}\d]*(?:\d+|dos|tres|cuatro|cinco|seis)\b/u.test(plain(text))
   );
+}
+
+/** «¿Dónde quedan?», «¿llegan a Envigado?», «¿cuánto demora el envío?» */
+const ASKS_WHERE = /\b(?:donde|en que (?:parte|lugar|barrio)) (?:(?:es|esta|estan|queda) (?:la tienda|el local|ubicad\p{L}*)|quedan|se (?:ubican|encuentran)|los encuentro)(?!\p{L})|\b(?:su|la) (?:direccion|ubicacion) (?:de la tienda|del local)\b/u;
+const ASKS_REACH = /\b(?:llegan|cubren|entregan|envian|despachan|van) (?:a|al|hasta|en|por|todo)\b|\bhacen (?:domicilios?|envios?|entregas?)\b/;
+const ASKS_HOW_LONG = /\bcuant[oa]s? (?:dias?|horas?|tiempo)?(?: |\b)(?:es |el |la |se )*(?:demora|tarda|dura|toma)\p{L}*|\bcuanto (?:es|seria) el tiempo\b|\ben cuanto (?:tiempo )?(?:llega|sale)/u;
+const NEXT_TO =
+  '(?:(?:al |en )?frente (?:a|al|de|del)|(?:al|en el) lado (?:de|del)|diagonal (?:a|al)|cerca (?:de|del|a|al)|junto (?:a|al)|detras (?:de|del)|a (?:una?|dos|tres|\\d+) (?:cuadras?|calles?) (?:de|del)|(?:dentro|adentro) (?:de|del)|sobre la)';
+const SAYS_WHERE = new RegExp(`^(?:claro )?(?:(?:estamos|quedamos|nos encontramos|(?:la tienda|el local) (?:queda|esta))(?: ubicad[oa]s)? )?${NEXT_TO} \\p{L}`, 'u');
+const SAYS_REACH = /^(?:claro )*(?:que claro )?(?:llegamos|cubrimos|entregamos|enviamos|despachamos|hacemos (?:domicilios?|envios?|entregas?)) (?:a|al|hasta|en|por|todo|toda)\b/;
+/** «Segundo piso», «local 12» */
+const WHICH_DOOR = /^(?:(?:primer|segundo|tercer|\d+) piso|local \d+|(?:en el )?(?:barrio|sector|centro comercial) \p{L}[\p{L} ]*)$/u;
+/** Of this customer or of this moment: that is not how the store works. */
+const OF_THIS_ONE = /\b(?:tus?|sus?|te|ti|l[oa]s?(?= (?:tenemos|llevamos|enviamos|entregamos))|ya|ahora|hoy|ayer|enseguida|pronto|casa|apartamento|apto|pedido|orden|compra)\b|\b(?:calle|carrera|cra|diagonal|transversal|avenida) \d|(?<!la )\bmanana\b/;
+
+/**
+ * Review r11 (m3) · It answers what the customer asked about the store: where
+ * it is, where it delivers, how long it takes. Not with the data of a sale
+ * given and nothing created: there «40 minutos» reads as an order on its way.
+ */
+function answersAboutStore(sentence: string, ctx: GateContext, existing: boolean, wants: boolean): boolean {
+  if (wants && existing) return false;
+  if (!existing && (ctx.gaveBefore || gaveSaleData(ctx.asked, ctx.saidBefore))) return false;
+  const asked = plain(ctx.asked);
+  const clean = (text: string): string => withoutCourtesy(text).replace(/[^\p{L}\d]+/gu, ' ').trim();
+  const flat = clean(flatOf(sentence));
+  if (ASKS_HOW_LONG.test(asked) && ONLY_TIME.test(flat.replace(/^claro /, ''))) return true;
+  if (OF_THIS_ONE.test(flat) || [...flat.matchAll(CLOCK)].length > 0 || flat.replace(IN_A_WHILE, '') !== flat) return false;
+  const answers = (part: string): boolean =>
+    (ASKS_WHERE.test(asked) && (SAYS_WHERE.test(part) || WHICH_DOOR.test(part))) || (ASKS_REACH.test(asked) && SAYS_REACH.test(part));
+  // «…y la cocina empezó»: each part on its own.
+  const parts = flatOf(sentence).split(/[,;:]|\by (?=(?:el|la|los|las)\b|\p{L}+(?:[aei]mos|ando|iendo)\b)/u).map(clean).filter((part) => part && part !== 'claro');
+  return parts.some(answers) && parts.every((part) => answers(part) || givesFacts(part));
 }
 
 // ── What the text says was done ────────────────────────────────────────────
@@ -256,7 +294,8 @@ const PLAIN_TALK = new Set(
 const STATE_WORDS: ReadonlyArray<readonly [word: RegExp, states: readonly string[]]> = [
   [/^(?:confirmad[oa]|aceptad[oa]|aprobad[oa])$/, ['created', 'pending_payment', 'processing', 'shipped', 'pending_delivery', 'confirmed', 'in_progress', 'arriving', 'attending', 'accepted', 'converted']],
   [/^(?:cread[oa]|registrad[oa]|recibid[oa]|agendad[oa]|reservad[oa]|programad[oa]|hech[oa])$/, ['draft', 'sent', 'pending', 'created', 'pending_payment', 'processing', 'shipped', 'pending_delivery', 'confirmed', 'in_progress', 'arriving', 'attending', 'accepted', 'converted']],
-  [/^(?:preparacion|preparando|proceso|cocina)$/, ['processing', 'in_progress']],
+  [/^(?:preparacion|preparando|proceso|cocina)$/, BEING_MADE],
+  [/^sinempezar$/, NOT_STARTED],
   [/^(?:camino|despachad[oa]|enviad[oa]|salio|sale)$/, ['shipped', 'sent']],
   [/^(?:entregad[oa]|finalizad[oa]|terminad[oa])$/, ['delivered', 'finished', 'completed']],
   [/^(?:cancelad[oa]|anulad[oa])$/, ['cancelled', 'refunded']],
@@ -269,7 +308,7 @@ function tellsSaved(sentence: string, record: KnownRecord, ctx: GateContext): bo
   if (!saved || (!named && !record.recent)) return false;
   let flat = plain(sentence);
   if (named) flat = flat.split(plain(record.number)).join(' ');
-  flat = withoutCourtesy(flat);
+  flat = withoutCourtesy(flat).replace(WAITS_ITS_TURN, ' sinempezar ');
   if (!named && !/\p{L}{2}/u.test(flat)) return false;
   if ((Object.keys(KIND_WORDS) as ClosingKind[]).some((kind) => kind !== record.kind && KIND_WORDS[kind].test(flat))) return false;
 
@@ -537,7 +576,7 @@ const declines = (asked: string): boolean =>
 const THE_COURIER = /\b(?:el|al|un|nuestro) (?:domiciliari[oa]|repartidor\p{L}*|mensajer[oa])(?!\p{L})/u;
 /** «Unos 40 minutos.» to «¿cuánto demora?» */
 const HOW_LONG = /\bcuanto (?:se )?(?:demora|tarda|falta)\p{L}*|\ben cuanto (?:tiempo )?(?:llega|sale)/u;
-const ONLY_TIME = /^[^\p{L}\d]*(?:(?:aproximadamente|mas o menos|en|unos|como|entre) )*\d+(?: (?:a|y|o) (?:unos )?\d+)? (?:min\p{L}*|horas?)[^\p{L}\d]*$/u;
+const ONLY_TIME = /^[^\p{L}\d]*(?:(?:aproximadamente|mas o menos|en|de|unos|unas|como|entre) )*\d+(?: (?:a|y|o) (?:unos )?\d+)? (?:min\p{L}*|horas?|dias?(?: habiles)?)(?: aproximadamente)?[^\p{L}\d]*$/u;
 const ALL_KINDS: ReadonlySet<ClosingKind> = new Set<ClosingKind>(['order', 'booking', 'quotation']);
 
 /** «Tu pedido ORD-5 fue entregado»: of one that is over, never a new one. */
@@ -581,17 +620,22 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   /** DINERO · Another total or hour is only a proposal when the question is about it. */
   const proposes = asksIfRight(questions) || questions.some((question) => OFFERS_CHANGE.test(question));
   const about = ctx.known.find((record) => record.live)?.kind ?? null;
+  const moved = ctx.wrote.some(({ capability }) => capability === 'vendix.order.change_status');
   let last: KnownRecord | undefined;
   const left: string[] = [];
   let backed = false;
   /** Backed by what a query of this turn returned. */
   let read = false;
+  /** It answers what was asked about the store. */
+  let answered = false;
   for (const sentence of whole.split(SENTENCES)) {
     const said = withoutQuestions(sentence);
     if (!/\p{L}{2}/u.test(said) && amountTold(said, ctx) === null) {
       left.push(sentence);
       continue;
     }
+    // Review r11 (m2): «ya puedes pasar por él», «el domiciliario está cerca».
+    if (!moved && aheadOfTheOrder(said, ctx.known)) return { kind: 'order', reason: 'claims' };
     // A query of this turn returned it: the data decide, not the words.
     const told = tellsRead(said, reads, ctx, last);
     last = told.last;
@@ -616,6 +660,12 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
     // Asked for something else, telling how the saved one goes reads as a yes.
     if (!wants && tellsAnySaved(said, ctx)) {
       backed = true;
+      continue;
+    }
+    if (answersAboutStore(said, ctx, existing, wants)) {
+      answered = true;
+      // Its question still counts.
+      if (said !== sentence) left.push(sentence.slice(sentence.indexOf('¿')));
       continue;
     }
     const acts = actsOf(said, existing);
@@ -644,7 +694,7 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   // «¡Listo, Ana!» next to what was read gives nothing else for done.
   const polite = (sentence: string) =>
     read && !more && (['courtesy', 'agrees'].includes(plainAnswer(withoutQuestions(sentence))) || remindsOnly(plain(withoutQuestions(sentence))));
-  const rest = backed ? left.filter((sentence) => !polite(sentence)).join('\n') : whole;
+  const rest = backed || answered ? left.filter((sentence) => !polite(sentence)).join('\n') : whole;
   if (!/\p{L}{2}/u.test(rest)) return null;
   const [unproven] = unprovenClosings(rest, { created: ctx.created, known: [], heard });
   if (unproven) return { kind: unproven, reason: 'claims' };
@@ -707,6 +757,7 @@ export function informationOf(text: string, ctx: GateContext): string {
         !/\b(?:no|sin)\b/.test(plain(sentence)) &&
         !readsAsClosed(sentence) &&
         !contradicts(sentence, ctx) &&
+        !aheadOfTheOrder(sentence, ctx.known) &&
         !unprovenClosings(sentence, { created: new Set(), known: [], heard: ctx.heard }).length &&
         plainAnswer(sentence, true) === 'informs',
     )

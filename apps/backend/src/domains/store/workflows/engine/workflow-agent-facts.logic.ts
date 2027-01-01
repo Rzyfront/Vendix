@@ -1,5 +1,5 @@
 import { ClosingKind, DEPENDS, KnownRecord, SavedRecord, names, plain } from './workflow-agent-closing.logic';
-import { withoutCourtesy } from './workflow-agent-plain-answer.logic';
+import { flatOf, withoutCourtesy } from './workflow-agent-plain-answer.logic';
 
 /**
  * Review r8 of QUI-1547 (M1) · What a sentence says of a saved record, datum by
@@ -15,7 +15,12 @@ export const sameWord = (a: string, b: string): boolean =>
 const NUMBERS: Readonly<Record<string, number>> = { un: 1, una: 1, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10, media: 0.5 };
 export const numberOf = (word: string): number | null => (/^\d+$/.test(word) ? Number(word) : (NUMBERS[word] ?? null));
 
-export const READY = ['pending_delivery', 'shipped', 'delivered', 'finished', 'completed'];
+export const READY = ['shipped', 'delivered', 'finished', 'completed'];
+/** Review r11 (m1): a delivery with a dish is born in `pending_delivery`, before the kitchen starts. */
+export const BEING_MADE = ['processing', 'in_progress', 'pending_delivery'];
+/** «En espera de preparación»: nobody started it. */
+export const NOT_STARTED = ['created', 'pending_payment', 'pending_delivery', 'pending', 'confirmed'];
+export const WAITS_ITS_TURN = /\b(?:en|a la) espera de (?:(?:la|su) )?(?:preparacion|ser preparad[oa])\b/g;
 export const KIND_WORDS: Readonly<Record<ClosingKind, RegExp>> = {
   order: /\b(?:pedido|orden|compra|domicilio|encargo|entrega|envio)\b/,
   booking: /\b(?:cita|reserva|reservacion|turno)\b/,
@@ -121,8 +126,9 @@ const STATE_CLAIMS: ReadonlyArray<{ says: RegExp; holds: (saved: SavedRecord, st
   },
   {
     says: /\b(?:en (?:plena |la )?(?:preparacion|produccion|cocina)|en proceso(?! de (?:entrega|envio|despacho))|(?:preparando|procesando|alistando|cocinando|empacando)\p{L}*|siendo (?:preparad|procesad)[oa])\b/u,
-    holds: (_s, state) => ['processing', 'in_progress'].includes(state),
+    holds: (_s, state) => BEING_MADE.includes(state),
   },
+  { says: WAITS_ITS_TURN, holds: (_s, state) => NOT_STARTED.includes(state) },
   {
     says: /\b(?:en (?:camino|ruta|reparto|transito|marcha)|para alla|(?:por|a punto de) llegar|casi llega|cerca|llegando\p{L}*|despachando\p{L}*|(?:va|van|viene|vienen) por (?!importe\b)|en proceso de (?:entrega|envio))(?!\p{L})/u,
     holds: (_s, state) => ['shipped', 'arriving'].includes(state),
@@ -153,13 +159,58 @@ const STATE_CLAIMS: ReadonlyArray<{ says: RegExp; holds: (saved: SavedRecord, st
     says: /\bpagad[oa]s?\b|\bpago (?:\p{L}+ ){0,2}(?:completo|confirmado|recibido|aprobado|registrado)\b|\b(?:recibimos|se recibio) (?:tu|el) pago\b/u,
     holds: (saved, state) => saved.pending === 0 && !NEVER_HAPPENED.includes(state) && state !== 'pending_payment',
   },
-  { says: /(?<!\b(?:saldo|valor|monto|pago) )\bpendientes?\b(?! (?:de|por|el) )(?! importe)/, holds: (_s, state) => WAITS.includes(state) && state !== 'processing' },
+  { says: /(?<!\b(?:saldo|valor|monto|pago) )\bpendientes?\b(?! (?:de|por|el) )(?! importe)(?! del (?:domiciliari|repartidor|mensajer))/, holds: (_s, state) => WAITS.includes(state) && state !== 'processing' },
   {
     says: /\b(?:llega|llegan|llegara|llegaran|recibes|recibiras|entregaremos|entregamos|sale|saldra|te esperamos|nos vemos|te avis(?:o|amos|are|aremos))\b/,
     holds: (_s, state) => !OVER.includes(state),
     later: true,
   },
 ];
+// ── Who brings it, and when to come for it ─────────────────────────────────
+
+const COURIER = '(?:domiciliari[oa]|repartidora?|mensajer[oa])';
+const THE_COURIER = `(?:el|la|un|una|tu|su|nuestr[oa]) ${COURIER}`;
+const ALREADY = '(?:(?:ya|casi|muy|bien) )*';
+const ON_ITS_WAY =
+  '(?:cerca|llegando|afuera|abajo|en (?:camino|ruta|marcha|la (?:puerta|porteria|entrada|esquina))|(?:en|para|hacia) tu \\p{L}+|para alla|' +
+  'a (?:una?|dos|tres|pocas|pocos|\\d+) (?:cuadras?|calles?|minutos?)|(?:por|a punto de) llegar|con tu (?:pedido|orden))';
+/** «El domiciliario está cerca», «ya salió el repartidor»: it left the store. */
+const COURIER_LEFT = new RegExp(
+  `\\b${THE_COURIER} (?:${ALREADY}(?:se encuentra|esta|anda|va|viene|sigue) ${ALREADY}${ON_ITS_WAY}|${ALREADY}(?:salio|llego)|ya (?:va|viene))(?!\\p{L})|` +
+    `\\bya (?:salio|llego|va|viene|esta) ${THE_COURIER}(?!\\p{L})`,
+  'gu',
+);
+const WATCH_FOR_THEM = `(?:pendientes?|atent[oa]s?) (?:del|de la|al|a la|de tu|a tu) ${COURIER}`;
+/** «Ya puedes estar pendiente del domiciliario» */
+const WATCH_NOW = new RegExp(`\\bya (?:\\p{L}+ ){0,2}${WATCH_FOR_THEM}`, 'gu');
+const WATCH = new RegExp(`\\b${WATCH_FOR_THEM}`, 'gu');
+const COME = '(?:pasar|venir|ir|acercarte|pasarte)(?: (?:ya|a la tienda|al local))?';
+/** «Por él» ends there; «por el centro» is a place. */
+const FOR_IT = '(?:por|a por) (?:(?:tu|el|la) (?:pedido|orden|compra|encargo)\\b|(?:el|ella|ellos|ellas)(?= *(?:[.,;:!)]|$)| (?:ya|ahora|cuando)\\b))';
+/** «Ya puedes pasar por él», «puedes venir por tu pedido cuando quieras» */
+const COME_FOR_IT = new RegExp(
+  `\\b(?:ya|ahora(?: mismo)?) pued\\p{L}* ${COME} ${FOR_IT}|\\bpued\\p{L}* ${COME} ${FOR_IT} ?(?:ya|ahora|cuando (?:quieras|gustes|puedas))(?!\\p{L})`,
+  'gu',
+);
+
+/**
+ * Review r11 (m2) · It sends the customer to the door or to the store before
+ * the saved order is there. Without any order it is the same: nobody is coming.
+ */
+export function aheadOfTheOrder(sentence: string, known: readonly KnownRecord[]): boolean {
+  const flat = flatOf(sentence).normalize('NFC');
+  const open = known.filter(({ kind, live }) => kind === 'order' && live);
+  // `shipped`: on the road, or ready on the counter when they pick it up.
+  const isOut = open.some(({ saved }) => saved?.state === 'shipped');
+  const told = (pattern: RegExp): boolean =>
+    [...flat.matchAll(pattern)].some(({ index }) => !DENIES.test(clauseBefore(flat, index)) && !DEPENDS.test(flat.slice(0, index)));
+  return (
+    (!isOut && [COURIER_LEFT, WATCH_NOW, COME_FOR_IT].some(told)) ||
+    // «Por favor está pendiente del domiciliario»: a reminder, once there is an order.
+    (!open.length && told(WATCH))
+  );
+}
+
 /** «Recibimos tu pago», «tu pago del pedido fue recibido»: only with nothing owed. */
 const PAID =
   /\b(?:recib|confirm|aprob|registr|verific)\p{L}* (?:el|tu|su) (?:pago|abono|transferencia|comprobante)\b|\b(?:tu|el|su) (?:pago|abono|transferencia|comprobante)\b[^,;.]{0,50}?\b(?:recibid|confirmad|aprobad|registrad|verificad|acreditad)[oa]\b/gu;

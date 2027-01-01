@@ -107,6 +107,22 @@ describe('QUI-1547 · matchChatCatalog', () => {
     expect(matchChatCatalog('pola', menu).map((e) => e.id)[0]).toBe(1);
   });
 
+  it('a name written in two words, «champú» and «motilado» (review r11 m4)', () => {
+    const menu = [
+      entry(1, 'Papas a la Francesa'),
+      entry(2, 'Salchipapa Especial'),
+      entry(3, 'Shampoo Anticaspa'),
+      entry(4, 'Corte de Cabello'),
+      entry(5, 'Champiñones'),
+    ];
+    const ids = (query: string) => matchChatCatalog(query, menu).map((e) => e.id);
+    for (const query of ['salchi papas', 'salchi papa', 'quiero dos salchi papas', 'salchipapas']) expect(ids(query)[0]).toBe(2);
+    expect(ids('papas')[0]).toBe(1);
+    for (const query of ['champú', 'champu', 'shampu']) expect(ids(query)).toEqual([3]);
+    for (const query of ['motilado', 'un motilado', 'corte de pelo']) expect(ids(query)[0]).toBe(4);
+    expect(ids('champiñones')).toEqual([5]);
+  });
+
   it('says nothing matches instead of inventing', () => {
     expect(names('bicicleta')).toEqual([]);
     expect(names('   ')).toEqual([]);

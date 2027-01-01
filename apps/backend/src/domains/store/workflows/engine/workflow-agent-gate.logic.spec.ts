@@ -1203,3 +1203,97 @@ describe.each([
     expect(leaked(['¡Gracias, Ana! Feliz noche.', '¡Con gusto!'], over)).toEqual([]);
   });
 });
+
+describe.each([
+  ['with on_close', true],
+  ['without on_close', false],
+])('QUI-1547 · gate: how the order really goes and everyday answers (review r11) · %s', (_name, closes) => {
+  const ORD = 'ORD-260101-0007';
+  const DATA = 'Ana Pérez, Calle 5 # 10-20, barrio Centro, 2 hamburguesas dobles, pago en efectivo';
+  const stops = (text: string, over: Partial<GateContext>) => gateStop(text, ctx({ closes, today: '2027-01-01', customerName: 'Ana Pérez', ...over })) !== null;
+  const leaked = (texts: readonly string[], over: Partial<GateContext>) => texts.filter((text) => !stops(text, over));
+  const stopped = (texts: readonly string[], over: Partial<GateContext>) => texts.filter((text) => stops(text, over));
+  const read = (state: string) => evidenceOf('vendix.customer.orders_status', { orders: [{ order_number: ORD, state, total: 42000, pending_amount: 0 }] }).known;
+  const inChat = (state: string): KnownRecord[] => [
+    { kind: 'order', number: ORD, live: true, recent: true, saved: { state, total: 42000, lines: [{ name: 'Hamburguesa doble', quantity: 2 }] } },
+  ];
+  const asked = '¿cómo va mi pedido?';
+
+  it.each([
+    ['read', read],
+    ['of the chat', inChat],
+  ])('a delivery waiting to leave is being prepared, not ready (m1) · %s', (_from, known) => {
+    const ready = [`Tu pedido ${ORD} ya está listo, solo falta que salga el domiciliario.`, 'Tu pedido está listo.', 'Ya puedes recogerlo.'];
+    const cooking = [`Tu pedido ${ORD} está en preparación.`, 'Tu pedido está en preparación.', `Tu pedido ${ORD} está pendiente de entrega.`];
+    expect(leaked(ready, { asked, known: known('pending_delivery') })).toEqual([]);
+    expect(stopped(cooking, { asked, known: known('pending_delivery') })).toEqual([]);
+    expect(stopped([`Tu pedido ${ORD} está listo.`], { asked, known: known('shipped') })).toEqual([]);
+  });
+
+  const COMING = [
+    'El domiciliario está cerca.',
+    'El domiciliario va llegando.',
+    'El repartidor está a una cuadra.',
+    'Ya salió el domiciliario.',
+    'Ya puedes pasar por él.',
+    'Ya puedes venir por tu pedido.',
+    'Ya puedes estar pendiente del domiciliario.',
+  ];
+  it('nobody is sent to the door or to the store before the order is out (m2)', () => {
+    const given = { asked: DATA, saidBefore: 'Envíanos nombre, dirección, pedido y método de pago', heard: DATA };
+    const withEach = COMING.flatMap((text) => ['', ' ¿Cuál es tu teléfono?', ' ¿Con cuánto pagas?'].map((question) => text + question));
+    expect(leaked(withEach, given)).toEqual([]);
+    for (const state of ['created', 'processing', 'pending_delivery']) {
+      for (const text of [asked, 'Gracias']) {
+        expect(leaked(COMING, { asked: text, known: read(state) })).toEqual([]);
+        expect(leaked(COMING, { asked: text, known: inChat(state) })).toEqual([]);
+      }
+    }
+    // Nor after the summary of an order that was just created.
+    expect(informationOf(COMING.join(' '), ctx({ created: new Set(['order']), known: inChat('created') }))).toBe('');
+  });
+
+  it('once it is out, or when it only says how it will be, it leaves (m2)', () => {
+    expect(stopped(['El domiciliario está cerca.', 'Ya puedes estar pendiente del domiciliario.'], { asked, known: read('shipped') })).toEqual([]);
+    expect(stopped(['El domiciliario aún no ha salido.'], { asked, known: read('processing') })).toEqual([]);
+    expect(stopped(['Por favor está pendiente del domiciliario.'], { asked: 'Gracias', known: inChat('created') })).toEqual([]);
+    expect(
+      stopped(['El domiciliario te llama cuando esté cerca.', 'Cuando esté listo puedes pasar por él a la tienda.', 'Puedes pasar por el local de 8 a 6.'], {
+        asked: '¿cómo es el domicilio?',
+      }),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ['¿dónde quedan?', ['Quedamos frente a la alcaldía.', 'Estamos al lado del parque principal.', 'Al frente del Éxito, segundo piso.']],
+    ['¿llegan a Envigado?', ['Sí, llegamos a Envigado.', '¡Hola Ana! Sí, llegamos a Envigado. ¿Qué deseas pedir?']],
+    ['¿cuánto se demora el envío?', ['Entre 2 y 3 días hábiles.', 'Unos 40 minutos.']],
+  ])('«%s» is answered without a person, with an order and without it (m3)', (question, texts) => {
+    expect(stopped(texts, { asked: question })).toEqual([]);
+    expect(stopped(texts, { asked: question, known: inChat('created') })).toEqual([]);
+  });
+
+  it('a short «sí» about a product leaves with an order too (m3)', () => {
+    expect(stopped(['Sí, 100% de res.'], { asked: '¿la carne es de res?', known: inChat('created') })).toEqual([]);
+  });
+
+  it('the same words never hide an order that does not exist (m3)', () => {
+    const untrue = [
+      'Sí, llegamos a Envigado. Tu pedido ya está en camino.',
+      'Sí, llegamos a Envigado y la cocina empezó.',
+      'Sí, llegamos a Envigado en 30 minutos.',
+      'Sí, llegamos a tu casa.',
+      'Ya llegamos a Envigado.',
+    ];
+    expect(leaked(untrue, { asked: '¿llegan a Envigado?' })).toEqual([]);
+    expect(leaked(['Quedamos a las 3.', 'Llegamos en 30 minutos.', 'Entre 30 y 40 minutos.'], { asked: DATA })).toEqual([]);
+    expect(leaked(['Unos 40 minutos.'], { asked: '¿cuánto demora?', gaveBefore: true, saidBefore: 'Gracias, Ana.' })).toEqual([]);
+  });
+
+  it('created and still waiting for the kitchen (m5)', () => {
+    const texts = ['Tu pedido está registrado y en espera de preparación.', `Tu pedido ${ORD} está registrado y en espera de preparación.`];
+    expect(stopped(texts, { asked, known: inChat('created') })).toEqual([]);
+    expect(stopped(texts, { asked, known: read('created') })).toEqual([]);
+    expect(leaked(texts, { asked, known: read('shipped') })).toEqual([]);
+  });
+});

@@ -55,6 +55,8 @@ const SYNONYMS: readonly (readonly string[])[] = [
   ['nevera', 'refrigerador'],
   ['manicure', 'manicura'],
   ['pedicure', 'pedicura'],
+  ['shampoo', 'champu', 'shampu'],
+  ['corte de cabello', 'corte de pelo', 'motilado', 'motilada', 'peluqueada'],
 ];
 
 /** Said by some people, never the name on the menu: «pola» looks like «cola» and «pollo». */
@@ -97,6 +99,16 @@ export function queryAlternatives(query: string): string[] {
     }
   }
   return [...out];
+}
+
+/** «Salchi papas» → «salchipapas»: two words in a row that the name may have as one. */
+function joinedPairs(query: string): Array<{ word: string; text: string }> {
+  const tokens = normalizeSearchText(query).split(' ').filter(Boolean);
+  return tokens.slice(1).flatMap((next, i) => {
+    if (![tokens[i], next].every((word) => /^\p{L}{3,}$/u.test(word))) return [];
+    const word = tokens[i] + next;
+    return [{ word: singular(word), text: [...tokens.slice(0, i), word, ...tokens.slice(i + 2)].join(' ') }];
+  });
 }
 
 /** «Té Helado», «Te verde», «Infusión de té»: without its accent only as the first word. */
@@ -146,6 +158,7 @@ function matcherOf(query: string) {
     said: matchText(text),
     penalty: i === 0 ? 0 : SYNONYM_PENALTY,
   }));
+  const joined = joinedPairs(query).map(({ word, text }) => ({ word, score: createMatcher(text) }));
   const named = (tokens: readonly string[], name: MatchText) =>
     tokens.some((word) => name.tokens.some((other) => wordSimilarity(word, other) >= CLEAR_WORD));
   /** «Perro caliente» is not in «Bebidas calientes»: its first word, or all of one of them. */
@@ -165,6 +178,11 @@ function matcherOf(query: string) {
     for (const matcher of matchers) {
       for (const name of [entry.text, ...entry.variants]) {
         best = Math.max(best, matcher.score(name) - matcher.penalty);
+      }
+    }
+    for (const { word, score } of joined) {
+      for (const name of [entry.text, ...entry.variants]) {
+        if (name.tokens.some((token) => singular(token) === word)) best = Math.max(best, score(name));
       }
     }
     // «Agua con gas» only has the beginning of «gaseosa».
