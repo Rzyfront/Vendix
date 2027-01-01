@@ -261,8 +261,8 @@ src/domains/store/coupons/coupons.service.spec.ts
 src/domains/store/customers/customer-bulk-filters.spec.ts
 src/domains/store/customers/customers-bulk-edit.controller.spec.ts
 src/domains/store/customers/customers-bulk-edit.service.spec.ts
-src/domains/store/customers/customers.service.guest-checkout-name.spec.ts
 src/domains/store/customers/customers.filters.spec.ts
+src/domains/store/customers/customers.service.guest-checkout-name.spec.ts
 src/domains/store/customers/customers.service.open-balance.spec.ts
 src/domains/store/customers/dto/bulk-edit-customers.coverage.spec.ts
 src/domains/store/data-collection/ai-draft/template-ai-draft.builder.spec.ts

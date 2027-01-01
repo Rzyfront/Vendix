@@ -165,8 +165,8 @@
 **/customers/crm/tasks/tasks.component.spec.ts
 **/customers/customers.component.spec.ts
 **/customers/details/customer-details.component.spec.ts
-**/customers/details/profile/center/profile-campaigns.component.spec.ts
 **/customers/details/customer-previous-purchases.component.spec.ts
+**/customers/details/profile/center/profile-campaigns.component.spec.ts
 **/customers/details/profile/center/profile-summary.component.spec.ts
 **/customers/details/profile/customer-profile.store.spec.ts
 **/customers/details/profile/header/profile-actions-bar.component.spec.ts
@@ -836,8 +836,8 @@
 **/shared/components/update-notice/update-notice.component.spec.ts
 **/shared/components/user-dropdown/user-dropdown.component.spec.ts
 **/shared/components/vex-floating-avatar/vex-floating-avatar.component.spec.ts
-**/shared/components/voice-mode-selector/voice-mode-selector.component.spec.ts
 **/shared/components/vexi-dock/vexi-panel.component.spec.ts
+**/shared/components/voice-mode-selector/voice-mode-selector.component.spec.ts
 **/shared/components/weekly-hours-editor/weekly-hours-editor.component.spec.ts
 **/shared/components/weekly-hours-editor/weekly-hours.util.spec.ts
 **/shared/constants/module-industries.spec.ts

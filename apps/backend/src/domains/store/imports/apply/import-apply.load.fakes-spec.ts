@@ -113,12 +113,13 @@ export class ImportWorld {
   inStore = <T>(store: WorldStore, fn: () => Promise<T>, reads: readonly string[] = []): Promise<T> =>
     RequestContextService.runIsolated({ ...store, is_super_admin: false, is_owner: true, roles: ['owner'], permissions: [...PERMISSIONS, ...reads] } as any, fn);
 
-  /** `outer`: global modules of the application the spec needs for real. */
-  async start(outer: Type<unknown>[] = []): Promise<void> {
+  /** `outer`: global modules of the application the spec needs for real. `every: false`: only the targets the application mounts today. */
+  async start(outer: Type<unknown>[] = [], { every = true }: { every?: boolean } = {}): Promise<void> {
     ({ app: this.app } = await bulkImportApp(outer));
     this.prisma = this.app.get(StorePrismaService, { strict: false });
     // Also the targets a later delivery mounts.
-    this.registry = registerEveryTarget(this.app, this.app.get(ImportTargetRegistry, { strict: false }));
+    const mounted = this.app.get(ImportTargetRegistry, { strict: false });
+    this.registry = every ? registerEveryTarget(this.app, mounted) : mounted;
     this.validation = this.app.get(ImportStagingValidationService, { strict: false });
     const migration = fs.readFileSync(path.resolve(__dirname, '../../../../../prisma/migrations/20270315090000_import_gateway_tables_v2/migration.sql'), 'utf8');
     for (const sql of migration.match(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS "import_[^"]+"[^;]*WHERE[^;]*;/g) ?? []) await this.db().$executeRawUnsafe(sql);

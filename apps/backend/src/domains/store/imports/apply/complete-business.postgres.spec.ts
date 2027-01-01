@@ -2,15 +2,18 @@
 jest.mock('bullmq', () => jest.requireActual('./import-apply.fakes-spec').bullmqDouble());
 
 import { createHash } from 'node:crypto';
+import { Global, Logger, Module } from '@nestjs/common';
 import * as XLSX from 'xlsx';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
+import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { S3Service } from '@common/services/s3.service';
+import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
 import { ImportAnalyzeProcessor } from '../analysis/import-analyze.processor';
 import { ImportArchiveQueryService } from '../archive/import-archive-query.service';
 import { ImportArchiveWriterService } from '../archive/import-archive-writer.service';
 import { ReconciliationService } from '../reports/migration-reconciliation/reconciliation.service';
-import type { ReconciliationView } from '../reports/migration-reconciliation/reconciliation.types';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportRunViewService } from '../staging/import-run-view.service';
 import { ImportStagingService } from '../staging/import-staging.service';
@@ -59,6 +62,10 @@ const memoryS3 = {
   hashObject: async (key: string) => ({ sha256: sha(found(key)), size: found(key).length }),
 };
 
+@Global()
+@Module({ providers: [{ provide: S3Service, useValue: memoryS3 }], exports: [S3Service] })
+class MemoryS3Module {}
+
 const READS = [
   'store:imports:read', 'store:imports:archive:read', 'store:payroll:employees:read', 'store:payroll:runs:read', 'store:products:read',
   'store:customers:read', 'store:suppliers:read', 'store:inventory:adjustments:read', 'store:accounts_receivable:read', 'store:accounts_payable:read',
@@ -67,7 +74,7 @@ const READS = [
 ];
 
 /** What loads today. */
-const WORKS = ['Clientes', 'Proveedores', 'Productos', 'Empleados'];
+const WORKS: Record<string, string> = { Clientes: 'customers', Proveedores: 'suppliers', Productos: 'products', Empleados: 'employees' };
 /** What already happened: only kept (D18, D21). */
 const HISTORY: Record<string, string> = {
   Ventas: 'historical_sales',
@@ -133,7 +140,6 @@ describeDestructiveE2E('QUI-1471 · un negocio completo, del libro al informe (P
   let store: WorldStore;
   let run: Row;
   let view: Row;
-  let reconciliation: ReconciliationView;
   const book = business();
   const secret = process.env.IMPORT_ARCHIVE_SECRET;
 
@@ -170,29 +176,117 @@ describeDestructiveE2E('QUI-1471 · un negocio completo, del libro al informe (P
     await review();
   }
 
-  const tableOf = (sheet: string) => view.tables.find((t: Row) => t.locator === sheet || t.sheet_name === sheet || t.name === sheet);
-
   beforeAll(async () => {
+    jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
     assertDisposableDatabase();
     process.env.IMPORT_ARCHIVE_SECRET = 'specs-only-secret-of-the-archive-0123456789';
-    await w.start();
-    Object.assign(get<Row>(S3Service), memoryS3);
+    await w.start([MemoryS3Module], { every: false });
     // Slots and progress of the analysis: always free. The load has its own double.
     Object.assign(get<Row>(REDIS_CLIENT), { eval: async () => 1, zrem: async () => 1 });
     store = await w.createStore('Negocio', ['retail']);
     mine.store_id = store.store_id;
+    // The chart of accounts every store is born with: the initial stock needs its accounts.
+    const chart = new DefaultChartOfAccountsSeederService(get(GlobalPrismaService), get(FiscalScopeService));
+    await as(() => chart.seed({ organization_id: store.organization_id, store_id: store.store_id }));
     await analyze(book);
   });
   afterAll(async () => {
     if (secret === undefined) delete process.env.IMPORT_ARCHIVE_SECRET;
     else process.env.IMPORT_ARCHIVE_SECRET = secret;
     await w.stop();
+    jest.restoreAllMocks();
   });
 
-  it('reconoce cada hoja y nada se ha guardado todavía', async () => {
-    console.log(JSON.stringify(view.tables.map((t: Row) => ({ l: t.locator, t: t.target, s: t.status, d: t.deferred_kind, u: t.unsupported_kind, c: t.counts })), null, 1));
-    console.log(JSON.stringify(view.decisions, null, 1), view.status, view.can_confirm, JSON.stringify(view.missing_permissions), JSON.stringify(view.stock_entry));
-    expect(Object.keys(view)).toEqual([]);
+  it('reconoce cada hoja, y nada se ha guardado todavía', async () => {
+    const said = Object.fromEntries(view.tables.map((t: Row) => [t.locator, t.target ?? t.deferred_kind ?? t.unsupported_kind]));
+    expect(said).toEqual({ ...WORKS, ...HISTORY, 'Saldos iniciales': 'opening_balances', Mascotas: 'other' });
+    expect(view.can_confirm).toBe(false);
+    expect(await w.db().products.count({ where: mine })).toBe(0);
+  });
+
+  it('pregunta qué es la columna «Cantidad» y, con la respuesta, se puede cargar', async () => {
+    const open = view.decisions.filter((d: Row) => d.status === 'open');
+    expect(open.map((d: Row) => d.kind)).toEqual(['column_movement']);
+    await as(() => get<ImportStagingService>(ImportStagingService).decide(run.public_id, BigInt(open[0].id), { revision: view.revision, value: 'initial_stock' }));
+    await review();
+    expect(view.can_confirm).toBe(true);
+  });
+
+  it('clientes, proveedores, productos con sus existencias y empleados quedan funcionando', async () => {
+    await load();
+    expect(run).toMatchObject({ status: 'completed', counters: { created: 12, updated: 0, skipped: 0, errors: 0 } });
+
+    const people = await w.db().users.findMany({ where: { organization_id: store.organization_id, document_number: { startsWith: '5210000' } } });
+    expect(people.map((p: Row) => `${p.first_name} ${p.last_name}`).sort()).toEqual(['Hugo Peña', 'Lina Mora', 'Marta Gil', 'Pedro Sáenz']);
+    const suppliers = await w.db().suppliers.findMany({ where: { organization_id: store.organization_id } });
+    expect(suppliers.map((s: Row) => s.name).sort()).toEqual(['Granos La Loma', 'Lácteos del Valle']);
+    const employees = await w.db().employees.findMany({ where: { organization_id: store.organization_id } });
+    expect(employees.map((e: Row) => [e.first_name, Number(e.base_salary)]).sort()).toEqual([['Ana', 1_900_000], ['Luis', 2_000_000]]);
+    // A list of employees gives nobody a way in.
+    expect(employees.map((e: Row) => e.user_id)).toEqual([null, null]);
+
+    const products = await w.db().products.findMany({ where: mine, include: { stock_levels: true }, orderBy: { sku: 'asc' } });
+    const onHand = (p: Row) => p.stock_levels.reduce((sum: number, level: Row) => sum + level.quantity_on_hand, 0);
+    expect(products.map((p: Row) => [p.name, p.sku, Number(p.base_price), Number(p.cost_price), onHand(p)])).toEqual(book.Productos.slice(1));
+  });
+
+  it('lo que ya pasó no se vuelve venta, factura, pago, compra ni gasto', async () => {
+    const own = { organization_id: store.organization_id };
+    expect({
+      orders: await w.db().orders.count({ where: mine }),
+      invoices: await w.db().invoices.count({ where: own }),
+      payments: await w.db().payments.count({ where: { orders: mine } }),
+      purchase_orders: await w.db().purchase_orders.count({ where: own }),
+      expenses: await w.db().expenses.count({ where: own }),
+      receivable: await w.db().accounts_receivable.count({ where: own }),
+      payable: await w.db().accounts_payable.count({ where: own }),
+    }).toEqual({ orders: 0, invoices: 0, payments: 0, purchase_orders: 0, expenses: 0, receivable: 0, payable: 0 });
+    // The books only get the stock the person loaded.
+    const entries = await w.db().accounting_entries.findMany({ where: { ...own, NOT: { source_type: 'inventory.adjusted' } } });
+    expect(entries).toEqual([]);
+  });
+
+  it('nada se descarta en silencio: cada fila tiene su resultado y se lee completa en «Datos del sistema anterior»', async () => {
+    const archive = get<ImportArchiveQueryService>(ImportArchiveQueryService);
+    const { data: sets } = await as(() => archive.sets({ limit: 100 }));
+    expect(sets.map((set) => set.name).sort()).toEqual(Object.keys(book).sort());
+    for (const [sheet, [headers, ...rows]] of Object.entries(book)) {
+      const set = sets.find(({ name }) => name === sheet)!;
+      expect([sheet, set.status, set.row_count, set.columns]).toEqual([sheet, 'complete', rows.length, headers]);
+      for (const [i, cells] of rows.entries()) {
+        const kept = await as(() => archive.row(String(set.id), String(i + 2)));
+        expect(kept.columns).toEqual(headers.map((name, at) => ({ name, value: String(cells[at]) })));
+        expect([sheet, kept.result?.outcome]).toEqual([sheet, sheet in WORKS ? 'created' : 'out_of_scope']);
+      }
+    }
+  });
+
+  it('se busca lo anterior por cliente, por número y por fecha', async () => {
+    const archive = get<ImportArchiveQueryService>(ImportArchiveQueryService);
+    const sales = async (query: Row) => (await as(() => archive.kindEntries('historical_sales', query))).data.map((sale) => sale.document_number).sort();
+    expect(await sales({ name: 'marta gil' })).toEqual(['FV-2', 'FV-4', 'FV-6']);
+    expect(await sales({ document: '52100002' })).toEqual(['FV-1', 'FV-3', 'FV-5']);
+    expect(await sales({ number: 'FV-3' })).toEqual(['FV-3']);
+    expect(await sales({ date_from: '2025-11-02', date_to: '2025-11-03' })).toEqual(['FV-2', 'FV-3']);
+  });
+
+  it('el informe compara con los totales del sistema anterior y dice qué falta', async () => {
+    const report = get<ReconciliationService>(ReconciliationService);
+    let view = await as(() => report.view(run.public_id));
+    expect(Object.fromEntries(view.lines.map((line) => [line.key, Number(line.vendix)]))).toEqual({ products: 4, inventory_units: 39, inventory_value: 255_000, customers: 4 });
+    expect(view.imports[0]).toMatchObject({ received: 27, outcomes: { created: 12, out_of_scope: 15, error: 0, pending: 0 } });
+    expect(Object.fromEntries(view.consult.map(({ label, rows }) => [label, rows]))).toEqual({
+      'Ventas históricas': 6, 'Compras anteriores': 2, 'Recibos y pagos anteriores': 2, Cotizaciones: 1, 'Saldos iniciales': 2, 'Otro tipo de dato': 2,
+    });
+
+    for (const [line, amount] of [['products', '4'], ['inventory_units', '39'], ['inventory_value', '255000'], ['customers', '4']]) {
+      view = await as(() => report.saveTotal(run.public_id, line, amount));
+    }
+    expect([view.status, ...view.lines.map((line) => line.status_text)]).toEqual(['match', 'Cuadra', 'Cuadra', 'Cuadra', 'Cuadra']);
+
+    // The previous system had one more customer: the report says so.
+    view = await as(() => report.saveTotal(run.public_id, 'customers', '5'));
+    expect(view.status).toBe('review');
+    expect(view.lines.find(({ key }) => key === 'customers')).toMatchObject({ status: 'review', difference: '-1' });
   });
 });
-void ImportArchiveQueryService; void ReconciliationService; void ImportStagingService; void WORKS; void HISTORY; void (null as unknown as ReconciliationView);

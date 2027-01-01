@@ -33,6 +33,7 @@ src/domains/store/imports/analysis/ai-pause.postgres.spec.ts
 src/domains/store/imports/analysis/import-ai-tables.postgres.spec.ts
 src/domains/store/imports/analysis/import-reread.postgres.spec.ts
 src/domains/store/imports/analysis/import-table-analysis.postgres.spec.ts
+src/domains/store/imports/apply/complete-business.postgres.spec.ts
 src/domains/store/imports/apply/import-apply.exclude-adjustments.postgres.spec.ts
 src/domains/store/imports/apply/import-apply.interrupted.postgres.spec.ts
 src/domains/store/imports/apply/import-apply.products.postgres.spec.ts
