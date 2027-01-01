@@ -908,6 +908,7 @@ export interface Payment {
   id: number;
   /** QUI-1284 — quién cobró este pago. */
   collector?: PaymentCollector | null;
+  collected_by_user_id?: number | null;
   order_id: number;
   customer_id?: number;
   /** Lo recaudado (neto). */
@@ -1443,6 +1444,7 @@ export interface RefundOrderDto {
 export interface PayOrderResponse {
   order: Order;
   payment: {
+    id?: number;
     transaction_id: string;
     change?: number;
     amount?: number;

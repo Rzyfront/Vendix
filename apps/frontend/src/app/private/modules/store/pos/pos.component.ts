@@ -3618,6 +3618,7 @@ export class PosComponent {
             const cashOnDelivery =
               response?.payment_recorded === false && !response.awaiting_transfer;
             void this.saleTicket.afterCharge(order.id, ...(cashOnDelivery ? [{ cashOnDelivery }] : []));
+            if (response?.awaiting_transfer) this.saleTicket.trackTransfer(order.id, response);
           },
           // Se perdió la respuesta: el cobro pudo quedar registrado.
           error: (error: unknown) => {

@@ -243,7 +243,7 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
           return () => undefined;
         },
       };
-      const saleTicket = jasmine.createSpyObj('saleTicket', ['afterCharge', 'trackPending', 'recoverLostCharge']);
+      const saleTicket = jasmine.createSpyObj('saleTicket', ['afterCharge', 'trackPending', 'trackTransfer', 'recoverLostCharge']);
       saleTicket.recoverLostCharge.and.returnValue(<T>(charge$: T) => charge$);
       const { step, completed } = makeStep({
         destroyRef, saleTicket, editingOrderId: () => editingId,
@@ -271,6 +271,8 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
     const online = leave(5, { success: true, payment: { id: 8 }, nextAction: { type: 'await' } });
     expect(online.trackPending).toHaveBeenCalledOnceWith(5, 8);
     expect(online.afterCharge).not.toHaveBeenCalled();
+    const transfer = { success: true, payment: { id: 9 }, awaiting_transfer: true };
+    expect(leave(5, transfer).trackTransfer).toHaveBeenCalledOnceWith(5, transfer);
     expect(leave(5, { success: false }).afterCharge).not.toHaveBeenCalled();
     // Orden adoptada: el carrito solo conserva `linkedOrderId`.
     const adopted = leave(null, { success: true }, 6);

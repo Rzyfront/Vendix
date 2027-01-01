@@ -1534,9 +1534,11 @@ export class PosSessionCloseModalComponent {
         tap({
           // `payment_applied: false`: otro equipo ya la había cobrado, con su ticket.
           next: (result) => {
-            const done = result as { payment_applied?: boolean; shipped_now?: boolean } | null;
+            const done = result as { payment_applied?: boolean; shipped_now?: boolean; state?: string } | null;
             if (done?.payment_applied === false) return;
             void ticket?.afterCharge(order.id, { shippedNow: done?.shipped_now === true });
+            // Cobrada por transferencia, queda esperando al banco.
+            if (done?.state === 'pending_payment') ticket?.trackTransfer(order.id);
           },
           // El cobro pudo quedar hecho aunque fallara el envío o la entrega.
           error: (err) => {

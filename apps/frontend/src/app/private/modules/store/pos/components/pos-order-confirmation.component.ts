@@ -1814,7 +1814,9 @@ private authFacade = inject(AuthFacade);
     // `Guardar`.
     // Borrador o transferencia por verificar: no hay ticket que esperar; ya impreso, tampoco.
     if (!this.derivedIsPaid() || this.autoPrintedOrderId === this.orderId) {
-      if (this.awaitsTransfer() && this.orderId) this.saleTicket.trackTransfer(this.orderId);
+      if (this.awaitsTransfer() && this.orderId) {
+        this.saleTicket.trackTransfer(this.orderId, this.orderData()?.transfer_charge ?? this.orderData());
+      }
       this.releaseWithoutReceipt(this.orderId);
       return;
     }
@@ -1958,8 +1960,9 @@ private authFacade = inject(AuthFacade);
     if (!this.awaitingFiscalPrint() && this.autoPrintPreflightOrderId !== orderId) return;
     this.autoPrintedOrderId = orderId;
     this.handedOverOrderId = orderId;
-    // Esta venta factura al cobrarse, también con domicilio: el ticket espera igual que aquí.
-    void this.saleTicket.afterCharge(orderId, { dispatch: false, invoicesNow: true }).finally(() => {
+    // Una venta del POS factura al cobrarse, también con domicilio. De una orden adoptada lo dice la orden.
+    const invoicesNow = this.orderData()?.invoices_now !== false;
+    void this.saleTicket.afterCharge(orderId, { dispatch: false, invoicesNow }).finally(() => {
       if (this.handedOverOrderId === orderId) this.handedOverOrderId = null;
       void this.dispatchTicketPrint.releaseSale(orderId, { afterReceipt: true });
     });

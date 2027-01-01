@@ -15,6 +15,7 @@ import { printChargeTicket } from './charge-ticket.util';
 describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
   let afterCharge: jasmine.Spy;
   let trackPending: jasmine.Spy;
+  let trackTransfer: jasmine.Spy;
   let warnLostApproval: jasmine.Spy;
   let http: HttpTestingController;
   const output = JSON.stringify({ ok: true, ticket_cobro: { order_id: 7, payment_id: 10 } });
@@ -26,13 +27,14 @@ describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
   beforeEach(() => {
     afterCharge = jasmine.createSpy('afterCharge').and.resolveTo();
     trackPending = jasmine.createSpy('trackPending');
+    trackTransfer = jasmine.createSpy('trackTransfer');
     warnLostApproval = jasmine.createSpy('warnLostApproval').and.resolveTo();
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
         provideHttpClient(),
         provideHttpClientTesting(),
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge, trackPending, warnLostApproval } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge, trackPending, trackTransfer, warnLostApproval } },
         { provide: StreamTicketService, useValue: {} },
         { provide: VexiVoiceSafetyService, useValue: {} },
         { provide: VexiVoicePipelineService, useValue: {} },
@@ -53,6 +55,14 @@ describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
       [7, { paymentId: 10 }],
       [8, { paymentId: undefined, awaitPayment: true }],
     ]);
+  });
+
+  it('una transferencia que espera al banco queda en seguimiento en este equipo', async () => {
+    const ticket = { order_id: 7, payment_id: 10, awaiting_transfer: true };
+    await printChargeTicket(TestBed.inject(Injector), { ticket_cobro: ticket });
+    expect(trackTransfer).toHaveBeenCalledOnceWith(7, ticket);
+    await printChargeTicket(TestBed.inject(Injector), output);
+    expect(trackTransfer).toHaveBeenCalledTimes(1);
   });
 
   it('un cobro como venta del POS espera su factura aunque lleve domicilio', async () => {

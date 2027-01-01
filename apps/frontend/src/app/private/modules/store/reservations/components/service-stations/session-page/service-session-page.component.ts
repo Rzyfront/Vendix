@@ -1530,7 +1530,10 @@ export class ServiceSessionPageComponent {
       .flowPayOrder(String(order.id), dto)
       .pipe(
         tap({
-          next: () => void this.saleTicket.afterCharge(order.id),
+          next: (res) => {
+            void this.saleTicket.afterCharge(order.id);
+            if (res?.awaiting_transfer) this.saleTicket.trackTransfer(order.id, res);
+          },
           // Se perdió la respuesta: el cobro pudo quedar registrado.
           error: (error: unknown) => {
             if (mayHaveCharged(error)) void this.saleTicket.afterCharge(order.id, { uncertain: true, since });

@@ -36,7 +36,7 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
       answeringAddi: signal<unknown>(null),
       dialogService: { confirm: jasmine.createSpy('confirm').and.resolveTo(true) },
       abonoAttempt: null,
-      saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo(), trackPending: jasmine.createSpy('trackPending'), recoverLostCharge: jasmine.createSpy('recoverLostCharge').and.returnValue((charge$: unknown) => charge$), attended: jasmine.createSpy('attended').and.returnValue(false) },
+      saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo(), trackPending: jasmine.createSpy('trackPending'), trackTransfer: jasmine.createSpy('trackTransfer'), recoverLostCharge: jasmine.createSpy('recoverLostCharge').and.returnValue((charge$: unknown) => charge$), attended: jasmine.createSpy('attended').and.returnValue(false) },
       settingsFacade: { tipPolicy: signal({ manualEnabled: false }) },
       currencyService: { format: (n: number) => `$${n}` },
       toastService: jasmine.createSpyObj('toast', ['success', 'error', 'info', 'warning']),
@@ -60,6 +60,12 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     const paid = page(of({ payment: {}, payment_recorded: true }));
     paid.onPaymentSubmitted(combined);
     expect(paid.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5', { invoice: false });
+
+    expect(paid.saleTicket.trackTransfer).not.toHaveBeenCalled();
+
+    const waiting = page(of({ payment: { id: 9 }, awaiting_transfer: true }), false);
+    waiting.onPaymentSubmitted(combined);
+    expect(waiting.saleTicket.trackTransfer).toHaveBeenCalledOnceWith('5', jasmine.objectContaining({ payment: { id: 9 } }));
 
     const rejected = page(apiError(409));
     rejected.onPaymentSubmitted(combined);
@@ -534,7 +540,7 @@ describe('OrderDetailsPageComponent — «Registrar Pago» con un solo método',
       toastService: jasmine.createSpyObj('toast', ['success', 'error']),
       loadData: jasmine.createSpy('loadData'),
       maybeOfferCloseTableAfterPayment: jasmine.createSpy('cerrarMesa'),
-      saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo(), trackPending: jasmine.createSpy('trackPending'), recoverLostCharge: jasmine.createSpy('recoverLostCharge').and.returnValue((charge$: unknown) => charge$), attended: jasmine.createSpy('attended').and.returnValue(false) },
+      saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo(), trackPending: jasmine.createSpy('trackPending'), trackTransfer: jasmine.createSpy('trackTransfer'), recoverLostCharge: jasmine.createSpy('recoverLostCharge').and.returnValue((charge$: unknown) => charge$), attended: jasmine.createSpy('attended').and.returnValue(false) },
       ordersService: { flowPayOrder: jasmine.createSpy('flowPayOrder').and.returnValue(response$) },
     });
     self.onPaymentSubmitted({

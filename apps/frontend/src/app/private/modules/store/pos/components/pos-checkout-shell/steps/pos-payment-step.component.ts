@@ -1699,6 +1699,12 @@ export class PosPaymentStepComponent implements OnInit {
                 ...(ticketPayments ? { payments: ticketPayments } : {}),
                 // Al cobrar una orden guardada la señal viene fuera de la orden (QUI-1488).
                 ...((response as { awaiting_transfer?: boolean }).awaiting_transfer ? { awaiting_transfer: true } : {}),
+                // El desglose del tiquete no lleva los ids: la confirmación sigue esta transferencia.
+                ...(response.awaiting_transfer || response.order?.awaiting_transfer
+                  ? { transfer_charge: { payment: response.payment, payments: response.payments } }
+                  : {}),
+                // Una orden adoptada no factura al cobrar: al cerrar la ventana no se espera su factura.
+                ...(posSale ? {} : { invoices_now: false }),
               },
               payment: response.payment,
               // QUI-576 — retención sufrida: explica Total vs lo cobrado.
@@ -1759,6 +1765,7 @@ export class PosPaymentStepComponent implements OnInit {
       return;
     }
     void this.saleTicket.afterCharge(orderId, { invoicesNow: posSale });
+    if (response.awaiting_transfer || response.order?.awaiting_transfer) this.saleTicket.trackTransfer(orderId, response);
   }
 
   /**

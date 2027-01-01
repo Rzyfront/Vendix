@@ -2436,7 +2436,9 @@ export class PosShippingStepComponent {
           tap((response) => {
             if (!this.destroyRef.destroyed || !response.success) return;
             // Nadie abre la confirmación, que es la que imprime: el ticket sale desde aquí.
-            void this.injector.get(SaleTicketAutoPrintService).afterCharge(savedOrderId, { invoicesNow: true });
+            const ticket = this.injector.get(SaleTicketAutoPrintService);
+            void ticket.afterCharge(savedOrderId, { invoicesNow: true });
+            if (response.order?.awaiting_transfer) ticket.trackTransfer(savedOrderId, response);
           }),
           finishInBackground(),
         );

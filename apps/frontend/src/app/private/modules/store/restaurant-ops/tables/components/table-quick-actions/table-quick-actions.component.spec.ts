@@ -90,7 +90,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
     dialog = jasmine.createSpyObj('DialogService', ['confirm', 'confirmChoice']);
     router = { navigate: jasmine.createSpy('navigate').and.resolveTo(true), url: '/admin/restaurant-ops/tables' };
     finishScreen = jasmine.createSpy('finish');
-    saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['afterCharge']);
+    saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['afterCharge', 'trackTransfer']);
     permissions = signal([
       'store:table_sessions:read', 'store:table_sessions:update', 'store:pos:access', 'store:orders:read',
       'store:tables:update', 'store:kitchen_fire:read', 'store:kitchen_fire:create',

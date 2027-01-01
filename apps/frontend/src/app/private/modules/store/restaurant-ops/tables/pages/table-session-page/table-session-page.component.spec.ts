@@ -101,7 +101,7 @@ describe('TableSessionPageComponent waiter delivery', () => {
     kdsSse = { tickets: signal([]), refreshSnapshot: jasmine.createSpy().and.resolveTo([]) };
     router = jasmine.createSpyObj('Router', ['navigate']);
     orders = jasmine.createSpyObj('StoreOrdersService', ['flowConfirmDelivery']);
-    saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['afterCharge']);
+    saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['afterCharge', 'trackTransfer']);
     await TestBed.configureTestingModule({
       imports: [TableSessionPageComponent],
       providers: [
@@ -1868,6 +1868,20 @@ describe('TableSessionPageComponent waiter delivery', () => {
       });
       component.onConfirmPayment({ payment_id: 9 } as any);
       expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(30, { invoice: false });
+    });
+
+    it('si la transferencia espera al banco, sigue ese pago; confirmar otro no sigue ninguno', () => {
+      component.session.set(account(false, 20000));
+      api.getSession.and.returnValue(new Subject<TableSession>());
+      const confirm = (answer: object) => {
+        Object.assign(api, { confirmPayment: () => of(answer), listPayments: () => of([]) });
+        component.onConfirmPayment({ payment_id: 9 } as any);
+      };
+      confirm({ state: 'succeeded', payment_id: 8 });
+      expect(saleTicket.trackTransfer).not.toHaveBeenCalled();
+      const waiting = { state: 'pending' as const, payment_id: 9, awaiting_transfer: true };
+      confirm(waiting);
+      expect(saleTicket.trackTransfer).toHaveBeenCalledOnceWith(30, waiting);
     });
 
     it('si se pierde la respuesta al cobrar o al confirmar, el ticket se pide igual', () => {

@@ -1210,6 +1210,14 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     component.onModalClosed();
     expect(mockSaleTicket.afterCharge).toHaveBeenCalledOnceWith('1001', { dispatch: false, invoicesNow: true });
 
+    // Una orden adoptada a domicilio factura al entregar: no se espera esa factura.
+    fixture.componentRef.setInput('orderData', { ...sampleOrder, id: 1004, invoices_now: false });
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    component.onModalClosed();
+    expect(mockSaleTicket.afterCharge.calls.mostRecent().args).toEqual(['1004', { dispatch: false, invoicesNow: false }]);
+
     await open(1003);
     expect(component.awaitingFiscalPrint()).toBe(true);
     component.goToOrderDetail();
@@ -1218,7 +1226,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     await open(1002);
     expect(component.awaitingFiscalPrint()).toBe(true);
     fixture.destroy();
-    expect(mockSaleTicket.afterCharge.calls.allArgs().map((args) => args[0])).toEqual(['1001', '1003', '1002']);
+    expect(mockSaleTicket.afterCharge.calls.allArgs().map((args) => args[0])).toEqual(['1001', '1004', '1003', '1002']);
   });
 
   it('si el ticket del intento sin respuesta ya salió, la confirmación del reintento no lo repite', async () => {
@@ -1878,11 +1886,12 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     });
 
     it('transferencia por verificar: no hay ticket que esperar y sale el tiquete', async () => {
-      sell('on_sale', { ...unpaid, awaiting_transfer: true });
+      const transfer_charge = { payment: { id: 9 } };
+      sell('on_sale', { ...unpaid, awaiting_transfer: true, transfer_charge });
       await settle();
       expect(sent).toEqual(['tiquete']);
       // Si el asistente la valida después, el ticket sale en este equipo.
-      expect(mockSaleTicket.trackTransfer).toHaveBeenCalled();
+      expect(mockSaleTicket.trackTransfer.calls.mostRecent().args[1]).toEqual(transfer_charge);
     });
 
     it('si el ticket falla, el tiquete sale igual', async () => {

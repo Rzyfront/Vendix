@@ -744,7 +744,10 @@ export interface PayTableSessionResult {
     id: number;
     amount: number;
     change?: number;
+    status?: string;
   };
+  /** Varios medios: un elemento por tramo. */
+  payments?: Array<{ id?: number; status?: string }>;
 }
 
 /**

@@ -82,6 +82,8 @@ export interface AfterChargeOptions {
    * «Al vender» todavía no ha salido.
    */
   shippedNow?: boolean;
+  /** Solo si `paymentId` fue el último en entrar: si otro completó la orden después, el ticket es suyo. */
+  ifLast?: boolean;
   /** Quedó contra entrega: la venta está confirmada, aunque falte cobrarla. */
   cashOnDelivery?: boolean;
 }
@@ -93,6 +95,20 @@ export interface LostCharge {
   invoice?: boolean;
   /** Cuándo se hizo, si la fecha del pago no lo dice. */
   doneAt?: string | null;
+}
+
+/** Respuesta de un cobro que dejó una transferencia esperando al banco. */
+export interface AwaitedTransferCharge {
+  payment_id?: number;
+  payment?: TransferLeg | null;
+  /** Varios medios: un elemento por tramo. */
+  payments?: ReadonlyArray<TransferLeg> | null;
+}
+
+interface TransferLeg {
+  id?: number | string;
+  status?: string;
+  state?: string;
 }
 
 /** Cobro sin respuesta; `since`: cuándo se pidió el primer intento. */
@@ -179,7 +195,7 @@ export class SaleTicketAutoPrintService {
   /** Pago en línea por confirmar iniciado por el personal en este equipo → su orden. */
   private readonly pending = new Map<number, PendingCharge>();
 
-  /** Órdenes cobradas por transferencia en este equipo que esperan al banco. */
+  /** Pagos por transferencia cobrados en este equipo que esperan al banco. */
   private readonly transfers = new Set<number>();
 
   /** Orden con un cobro sin respuesta que se está releyendo; uno nuevo lo reemplaza. */
@@ -196,10 +212,11 @@ export class SaleTicketAutoPrintService {
     inject(AutoValidatedChargeService)
       .charges$.pipe(takeUntilDestroyed())
       .subscribe(({ order_id, payment_id, invoice }) => {
-        if (!this.transfers.delete(Number(order_id))) return;
+        if (!this.transfers.delete(Number(payment_id))) return;
         void this.afterCharge(order_id, {
           paymentId: payment_id,
           awaitPayment: true,
+          ifLast: true,
           ...(invoice === false && { invoice }),
         });
       });
@@ -257,10 +274,11 @@ export class SaleTicketAutoPrintService {
       }
       // El cobro sin respuesta dejó un pago en línea por aprobar: su ticket sale al aprobarse.
       if (watch?.since !== undefined) this.trackLostOnline(id, order, watch.since, options);
-      if (awaitsOwnTransfer(order)) this.trackTransfer(id);
+      // También pudo dejar una transferencia esperando al banco.
+      if (watch) this.followOwnTransfers(order, watch.since);
       return;
     }
-    this.transfers.delete(id);
+    if (options.ifLast && !enteredLast(order, paymentId)) return;
     const payments = settledPaymentsKey(order);
     const attended = this.handled.get(id);
     if (attended?.payments === payments) {
@@ -429,9 +447,35 @@ export class SaleTicketAutoPrintService {
       .subscribe(() => void this.checkPending(id));
   }
 
-  /** Se cobró aquí por transferencia y falta el banco: si el asistente la valida, sale el ticket. */
-  trackTransfer(orderId: number | string): void {
-    this.transfers.add(Number(orderId));
+  /**
+   * Se cobró aquí por transferencia y falta el banco: si el asistente la valida, sale el
+   * ticket. Se sigue ese pago y no la orden: otro equipo puede cobrar el resto. Si la
+   * respuesta no dice cuál es, se busca entre los que cobró esta persona.
+   */
+  trackTransfer(orderId: number | string | null | undefined, charge?: AwaitedTransferCharge | null): void {
+    const leg = [...(charge?.payments ?? []), charge?.payment].find(
+      (payment) => !!payment?.id && (payment.status ?? payment.state ?? 'pending') === 'pending',
+    );
+    const paymentId = Number(charge?.payment_id ?? leg?.id);
+    if (paymentId > 0) {
+      this.transfers.add(paymentId);
+      return;
+    }
+    if (!orderId) return;
+    const since = Date.now();
+    firstValueFrom(this.orders.getOrderById(String(orderId))).then(
+      (order) => this.followOwnTransfers(order, since),
+      (error: unknown) => console.warn('[Ticket al cobrar] No se pudo buscar la transferencia:', error),
+    );
+  }
+
+  private followOwnTransfers(order: Order, since = Date.now()): void {
+    const userId = this.auth.userId();
+    for (const payment of order.payments ?? []) {
+      if (userId && payment.collected_by_user_id === userId && awaitsBank(payment, since)) {
+        this.transfers.add(Number(payment.id));
+      }
+    }
   }
 
   private trackLostOnline(id: number, order: Order, since: number, { invoice }: AfterChargeOptions): void {
@@ -686,14 +730,21 @@ function paidButOpen(order: Order): boolean {
   return order.state === 'draft' && isOrderPaidInFull({ ...order, state: 'processing' });
 }
 
-/** Acaba de quedar una transferencia que caja cobró y el banco aún no confirma. */
-function awaitsOwnTransfer(order: Order): boolean {
-  return (order.payments ?? []).some(
-    (payment) =>
-      payment.state === 'pending' &&
-      payment.gateway_response?.metadata?.awaiting_bank === true &&
-      happenedSince(payment.updated_at ?? payment.created_at, Date.now()),
+/** Transferencia cobrada desde `since` que el banco aún no confirma. */
+function awaitsBank(payment: Payment, since: number): boolean {
+  return (
+    payment.state === 'pending' &&
+    (payment.gateway_response?.metadata?.awaiting_bank === true ||
+      payment.store_payment_method?.system_payment_method?.type === 'bank_transfer') &&
+    happenedSince(payment.updated_at ?? payment.created_at, since)
   );
+}
+
+/** Ningún otro pago recibido entró después de este. Sin fechas no se sabe: `true`. */
+function enteredLast(order: Order, paymentId: number | undefined): boolean {
+  const received = (order.payments ?? []).filter(({ state }) => state === 'succeeded' || state === 'captured');
+  const at = received.find(({ id }) => Number(id) === Number(paymentId))?.paid_at;
+  return !at || !received.some(({ paid_at }) => !!paid_at && new Date(paid_at).getTime() > new Date(at).getTime());
 }
 
 /** Cuándo contó el pago. El de «Addi me la pagó», al responderlo: Addi lo aprobó antes. */

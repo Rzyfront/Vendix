@@ -2,6 +2,7 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import { readBack } from './read-back';
+import type { ChargeTicketRef } from '../../../domains/store/payment-validation/contracts/payment-check.contract';
 import { PaymentsService } from '../../../domains/store/payments/payments.service';
 import { StorePaymentMethodsService } from '../../../domains/store/payments/services/store-payment-methods.service';
 import {
@@ -144,6 +145,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
     result: any,
     context: Record<string, any>,
     text: { done: string; pending: string; onFailure: string },
+    orderId?: number,
   ): Promise<{ error: string } | Record<string, unknown>> {
     const charge = result?.data ?? result;
     const status = charge?.status;
@@ -156,7 +158,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
       };
     }
     // Para que el panel saque el ticket: solo con el pago releído.
-    let ticket: { order_id: number; payment_id: number; pending?: true } | undefined;
+    let ticket: ChargeTicketRef | undefined;
     const waiting = status === 'pending' || status === 'authorized';
     const check = await readBack(
       async () =>
@@ -167,7 +169,13 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
         // Solo se sigue lo que aprueba la pasarela. Una transferencia o un contra entrega
         // también quedan pendientes, pero su ticket lo saca quien los verifica.
         const online = waiting && (saved.method_type === 'wompi' || saved.method_type === 'wallet');
-        ticket = { order_id: saved.order_id, payment_id: saved.id, ...(online && { pending: true as const }) };
+        const transfer = waiting && saved.method_type === 'bank_transfer';
+        ticket = {
+          order_id: saved.order_id,
+          payment_id: saved.id,
+          ...(online && { pending: true as const }),
+          ...(transfer && { awaiting_transfer: true as const }),
+        };
         return {
           estado: saved.state,
           monto: saved.amount,
@@ -177,6 +185,14 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
       },
       'get_order',
     );
+    // No se pudo releer: el panel revisa la orden y solo imprime si quedó pagada.
+    if (!ticket && orderId) {
+      ticket = {
+        order_id: orderId,
+        ...(charge?.paymentId && { payment_id: Number(charge.paymentId) }),
+        ...(waiting && { awaiting_transfer: true as const }),
+      };
+    }
     return {
       resumen: waiting ? text.pending : text.done,
       resultado: withoutGatewayData(charge),
@@ -529,7 +545,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
               done: `Cobro de $${args.amount} aplicado a la orden #${orderId} vía ${methodName}`,
               pending: `Cobro de $${args.amount} registrado en la orden #${orderId} vía ${methodName}, PENDIENTE: el dinero todavía no está confirmado`,
               onFailure: 'La orden sigue sin ese cobro. Revisa el medio de pago antes de reintentar.',
-            });
+            }, orderId);
             if (typeof answer.error === 'string') return answer.error;
             return JSON.stringify({ order_id: orderId, medio: methodName, ...answer });
           }

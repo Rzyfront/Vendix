@@ -22,6 +22,8 @@ export interface ChargeTicketRef {
   shipped_now?: boolean;
   /** Cobro como venta del POS: factura al cobrar, aunque la orden lleve domicilio. */
   invoices_now?: boolean;
+  /** Quedó una transferencia esperando al banco; `payment_id` dice cuál, si se sabe. */
+  awaiting_transfer?: boolean;
 }
 
 /**
@@ -114,6 +116,7 @@ export async function printChargeTicket(injector: Injector, output: unknown, los
           }
           return;
         }
+        if (ticket.awaiting_transfer) printer.trackTransfer(ticket.order_id, ticket);
         await printer.afterCharge(ticket.order_id, {
           paymentId: ticket.payment_id,
           ...(ticket.await_payment && { awaitPayment: true }),

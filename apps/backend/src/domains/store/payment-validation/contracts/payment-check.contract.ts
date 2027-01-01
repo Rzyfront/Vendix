@@ -60,6 +60,8 @@ export interface ChargeTicketRef {
   shipped_now?: true;
   /** Cobro como venta del POS: factura al cobrar, aunque la orden lleve domicilio. */
   invoices_now?: true;
+  /** Quedó una transferencia esperando al banco; `payment_id` dice cuál, si se sabe. */
+  awaiting_transfer?: true;
 }
 
 export interface PaymentCheckAnswer {

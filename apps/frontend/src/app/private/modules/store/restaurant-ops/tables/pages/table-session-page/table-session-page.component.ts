@@ -1637,6 +1637,7 @@ export class TableSessionPageComponent extends TableAccountActions implements On
           // Confirmar el pago del comensal no emite la factura: no se espera.
           if (result?.payment_confirmation_applied !== false) {
             void this.saleTicket.afterCharge(orderId, { invoice: false });
+            if (orderId && result?.awaiting_transfer) this.saleTicket.trackTransfer(orderId, result);
           } else if (result.lost_since !== undefined) {
             void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true, since: result.lost_since });
           }

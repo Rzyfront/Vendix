@@ -5335,6 +5335,7 @@ export class OrderDetailsPageComponent {
             !isCredit && res.payment_recorded === false && !res.awaiting_transfer && !online;
           // Un abono a crédito no emite la factura: el ticket no la espera.
           void this.saleTicket.afterCharge(orderId, { invoice: !isCredit, ...(cashOnDelivery && { cashOnDelivery }) });
+          if (res.awaiting_transfer) this.saleTicket.trackTransfer(orderId, res);
           if (online?.state === 'pending' || online?.state === 'authorized') {
             this.saleTicket.trackPending(orderId, online.payment_id, { invoice: !isCredit });
           }
@@ -6875,6 +6876,8 @@ export class OrderDetailsPageComponent {
           // Sin `payment` no se cobró nada; con él, otro equipo pudo cobrar antes y sacar su ticket.
           const charged = !!submission.flow.payment && result?.payment_applied !== false;
           const receipt = charged ? this.saleTicket.afterCharge(orderId, { shippedNow }) : Promise.resolve();
+          // Cobrada por transferencia, queda esperando al banco.
+          if (charged && orderId && result?.state === 'pending_payment') this.saleTicket.trackTransfer(orderId);
           if (shippedNow) void receipt.then(() => this.printFastTrackDispatch(orderId));
         },
         // El cobro pudo quedar hecho aunque fallara el envío o la entrega.
@@ -7192,6 +7195,7 @@ export class OrderDetailsPageComponent {
           // Otro equipo ya confirmó este pago y sacó su ticket.
           if (result?.payment_confirmation_applied !== false) {
             void this.saleTicket.afterCharge(orderId, { invoice: false });
+            if (result?.awaiting_transfer) this.saleTicket.trackTransfer(orderId, result);
           } else if (result.lost_since !== undefined) {
             void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true, since: result.lost_since });
           }

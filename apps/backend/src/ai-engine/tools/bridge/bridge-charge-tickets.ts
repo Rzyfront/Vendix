@@ -21,13 +21,21 @@ const asksNextStep = (payment: Data): boolean => {
 };
 const pendingRef = (order_id: unknown, payment_id: unknown): Ref => ({ order_id, payment_id, pending: true });
 
+/** El pago que espera al banco: el panel sigue ese y no otro de la misma orden. */
+const awaitedTransfer = (data: Data) => {
+  if (data.awaiting_transfer !== true && obj(data.order).awaiting_transfer !== true) return {};
+  const legs = [...(Array.isArray(data.payments) ? data.payments : []), data.payment].map(obj);
+  const leg = legs.find(({ id, status, state }) => id && unconfirmed(status ?? state ?? 'pending'));
+  return { awaiting_transfer: true as const, payment_id: data.payment_id ?? leg?.id };
+};
+
 const orderInPath: OrdersOf = ({ path }) => [{ order_id: pathOrder(path) }];
 /** Wompi o billetera desde el detalle: solo esa reserva en línea trae el id del pago. */
 const flowPay: OrdersOf = (charge) => {
   const { id } = obj(charge.data.payment);
   return charge.body.payment_type === 'online' && id
     ? [pendingRef(pathOrder(charge.path), id)]
-    : orderInPath(charge);
+    : orderInPath(charge).map((ref) => ({ ...ref, ...awaitedTransfer(charge.data) }));
 };
 /** Abono a crédito: no factura, y su tramo en línea puede quedar por confirmar. */
 const creditPayment: OrdersOf = ({ data, path }) => {
@@ -45,14 +53,16 @@ const confirmedOrder: OrdersOf = (charge) =>
     : orderInPath(charge);
 /** La misma petición cobró y despachó: su tiquete de despacho «Al vender» también sale. */
 const shippedNow = (data: Data) => (data.shipped_now === true ? { shipped_now: true as const } : {});
+/** Cobrada por transferencia, la orden queda por pagar y su respuesta no dice cuál es el pago. */
+const stillUnpaid = (data: Data) => (data.state === 'pending_payment' ? { awaiting_transfer: true as const } : {});
 /** Sin `payment` en la petición, o si otro equipo ya había cobrado, no se cobró nada. */
 const fastTrack: OrdersOf = (charge) =>
   charge.body.payment && charge.data.payment_applied !== false
-    ? [{ order_id: pathOrder(charge.path), ...shippedNow(charge.data) }]
+    ? [{ order_id: pathOrder(charge.path), ...shippedNow(charge.data), ...stillUnpaid(charge.data) }]
     : [];
 const cashSessionOrder: OrdersOf = ({ data, body }) =>
   obj(body.flow).payment && data.payment_applied !== false
-    ? [{ order_id: body.order_id, ...shippedNow(data) }]
+    ? [{ order_id: body.order_id, ...shippedNow(data), ...stillUnpaid(data) }]
     : [];
 /** Cobro de una orden existente: la respuesta trae el resultado de la pasarela. */
 const storePayment: OrdersOf = ({ data, body }) => {
@@ -69,15 +79,16 @@ const posPayment: OrdersOf = ({ data, body }) => {
   const payment = obj(data.payment);
   return asksNextStep(payment) && payment.id
     ? [pendingRef(order_id, payment.id)]
-    : [{ order_id, invoices_now: true }];
+    : [{ order_id, invoices_now: true, ...awaitedTransfer(data) }];
 };
-/** Si espera al banco va sin el pago: la pantalla relee la orden y sigue la transferencia. */
 const tablePayment: OrdersOf = ({ data }) => {
   if (data.payment_confirmation_applied === false) return [];
   if (data.state === 'succeeded') {
     return [{ order_id: data.order_id, payment_id: data.payment_id, invoice: false }];
   }
-  return data.awaiting_transfer === true ? [{ order_id: data.order_id, invoice: false }] : [];
+  return data.awaiting_transfer === true
+    ? [{ order_id: data.order_id, invoice: false, ...awaitedTransfer(data) }]
+    : [];
 };
 const splitAccount: OrdersOf = ({ data }) => {
   if (data.payment_confirmation_applied === false) return [];
@@ -213,6 +224,7 @@ export function bridgeChargeTickets(
       ...(ref.pending && { pending: true }),
       ...(ref.shipped_now && { shipped_now: true }),
       ...(ref.invoices_now && { invoices_now: true }),
+      ...(ref.awaiting_transfer && { awaiting_transfer: true }),
     });
   }
   return [...tickets.values()];

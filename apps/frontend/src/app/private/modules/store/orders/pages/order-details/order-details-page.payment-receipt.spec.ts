@@ -72,7 +72,7 @@ describe('OrderDetailsPageComponent — comprobante de pago (QUI-1197)', () => {
         confirmingPaymentId: signal<number | null>(55),
         destroyRef: { onDestroy: () => () => undefined },
         orderId: '5',
-        saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo() },
+        saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo(), trackTransfer: jasmine.createSpy('trackTransfer') },
         tablesService: { confirmPayment: jasmine.createSpy('confirmPayment').and.returnValue(of({ state: 'succeeded' })) },
       });
       return self;
@@ -121,6 +121,7 @@ describe('OrderDetailsPageComponent — comprobante de pago (QUI-1197)', () => {
       const self = table();
       self.tablesService.confirmPayment.and.returnValue(of({ state: 'pending', payment_id: 55, awaiting_transfer: true }));
       self.confirmTablePayment(55);
+      expect(self.saleTicket.trackTransfer).toHaveBeenCalledOnceWith('5', jasmine.objectContaining({ payment_id: 55 }));
       expect(self.toastService.success).not.toHaveBeenCalled();
       expect(self.toastService.info).toHaveBeenCalledOnceWith(jasmine.stringContaining('por verificar en Pagos'));
       expect(self.refreshOrder).toHaveBeenCalled();

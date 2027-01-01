@@ -100,7 +100,7 @@ describe('SaleTicketAutoPrintService', () => {
         { provide: DispatchTicketPrintService, useValue: { printFromPos, reprintSaleTicket, saleTicketPrinted, saleDecision } },
         { provide: PosFiscalService, useValue: { getFiscalStatus } },
         { provide: LoyaltyCounterService, useValue: { open: loyaltyOpen, saleReady } },
-        { provide: AuthFacade, useValue: { activeFiscalAreas: areas } },
+        { provide: AuthFacade, useValue: { activeFiscalAreas: areas, userId: signal(11) } },
         {
           provide: StoreSettingsFacade,
           useValue: {
@@ -188,45 +188,102 @@ describe('SaleTicketAutoPrintService', () => {
   });
 
   describe('transferencia cobrada aquí que espera al banco', () => {
-    const waiting = (minutesAgo = 0, awaiting_bank = true) => {
-      const at = new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    const waiting = (over: Record<string, unknown> = {}) => {
+      const at = new Date().toISOString();
       load({
         state: 'pending_payment',
         total_paid: '0',
         remaining_balance: '100',
-        payments: [{ id: 9, amount: '100', state: 'pending', created_at: at, updated_at: at, gateway_response: { metadata: { awaiting_bank } } }],
+        payments: [{
+          id: 9, amount: '100', state: 'pending', created_at: at, updated_at: at, collected_by_user_id: 11,
+          gateway_response: { metadata: { awaiting_bank: true } }, ...over,
+        }],
       });
     };
-    const validated = async (order_id = 7) => {
-      load({ payments: [{ id: 9, amount: '100', state: 'succeeded' }] });
-      TestBed.inject(AutoValidatedChargeService).receive({ type: 'payment.auto_validated', ticket: { order_id, payment_id: 9 } });
+    const signal9 = async (payment_id = 9) => {
+      TestBed.inject(AutoValidatedChargeService).receive({ type: 'payment.auto_validated', ticket: { order_id: 7, payment_id } });
       await settle();
+    };
+    const validated = async () => {
+      load({ payments: [{ id: 9, amount: '100', state: 'succeeded' }] });
+      await signal9();
     };
 
     it('no imprime al cobrar; cuando el asistente la valida sale el ticket, una vez', async () => {
       waiting();
       await charge();
+      service.trackTransfer(7, { payment: { id: 9 } });
       expect(resolveAndPrint).not.toHaveBeenCalled();
       await validated();
       await validated();
       expect(resolveAndPrint).toHaveBeenCalledTimes(1);
     });
 
-    it('la venta que muestra la confirmación del POS también', async () => {
-      service.trackTransfer(7);
+    it('dos equipos cobran partes de la misma mesa: solo imprime el de la transferencia', async () => {
+      // Este equipo cobró la otra parte, aunque sea con el mismo usuario.
+      waiting();
+      await charge({ invoice: false });
+      await validated();
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+
+      // Y si cobró otra transferencia de esa orden, espera la suya.
+      service.trackTransfer(7, { payment_id: 10 });
+      await signal9();
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+    });
+
+    it('dos transferencias validadas seguidas: imprime el equipo de la última', async () => {
+      const both = (last: number) =>
+        load({
+          payments: [9, 10].map((id) => ({
+            id, amount: '50', state: 'succeeded', paid_at: new Date(Date.now() + (id === last ? 1000 : 0)).toISOString(),
+          })),
+        });
+      service.trackTransfer(7, { payment_id: 9 });
+      both(10);
+      await signal9();
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+      service.trackTransfer(7, { payment_id: 9 });
+      both(9);
+      await signal9();
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+    });
+
+    it('con varios medios sigue el tramo pendiente, no el efectivo', async () => {
+      service.trackTransfer(7, {
+        payment: { id: 8, status: 'succeeded' },
+        payments: [{ id: 8, status: 'succeeded' }, { id: 9, status: 'pending' }],
+      });
       await validated();
       expect(resolveAndPrint).toHaveBeenCalledTimes(1);
     });
 
-    it('la que cobró otro equipo, o la que envió el cliente, no sale aquí', async () => {
-      await validated();
-      waiting(30);
-      await charge();
-      await validated();
-      waiting(0, false);
-      await charge();
-      await validated();
+    it('sin el id, o con la respuesta perdida, solo sigue la que cobró esta persona', async () => {
+      const lost = async () => {
+        void service.afterCharge(7, { uncertain: true, since: Date.now() });
+        await settle();
+        for (const ms of [2000, 4000, 8000]) await tick(ms);
+      };
+      const unknownId = async () => {
+        service.trackTransfer(7);
+        await settle();
+      };
+      for (const track of [lost, unknownId]) {
+        for (const over of [
+          { collected_by_user_id: 12 },
+          { collected_by_user_id: null },
+          { updated_at: new Date(Date.now() - 30 * 60_000).toISOString() },
+        ]) {
+          waiting(over);
+          await track();
+          await validated();
+        }
+      }
       expect(resolveAndPrint).not.toHaveBeenCalled();
+      waiting();
+      await lost();
+      await validated();
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -1539,6 +1539,7 @@ export abstract class TableAccountActions {
       .subscribe({
         next: (result) => {
           void this.saleTicket.afterCharge(orderId);
+          if (orderId && result?.order?.awaiting_transfer) this.saleTicket.trackTransfer(orderId, result);
           if (destroyed) return;
           unregister();
           this.isPaying.set(false);
