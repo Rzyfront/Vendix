@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
@@ -6,11 +7,14 @@ import {
   IMPORT_TARGET_LABELS,
   IMPORT_UNSUPPORTED_LABELS,
 } from '../classify/cascade/target-labels';
-import type { ImportReplacedBy, ImportRetryLink, ImportRowOutcome, ImportRunCountView } from '../contracts/imports-contract';
+import type { FieldSpec, ImportReplacedBy, ImportRetryLink, ImportRowOutcome, ImportRunCountView, ImportTargetKey } from '../contracts/imports-contract';
+import { ImportTargetRegistry } from '../registry/import-target-registry';
+import { importCanReadTarget } from '../reports/import-report-permissions';
 import type { StagingRunRecord } from '../staging/staging.types';
 import type { QueryImportOutcomesDto } from './dto/query-import-outcomes.dto';
-import { IMPORT_TALLY_NEEDS_ANALYSIS, importOutcomeReasonText, importStockReasonText } from './import-row-outcomes.labels';
+import { IMPORT_TALLY_NEEDS_ANALYSIS, importNotLoadedText, importOutcomeReasonText, importStockReasonText } from './import-row-outcomes.labels';
 import type { ImportRunTally } from './import-row-outcomes.types';
+import { importRowReason, type StagedRowOfReason, type TableOfReason } from './import-row-reason';
 
 export interface ImportRowOutcomeView {
   table_id: string | null;
@@ -64,7 +68,10 @@ function tableLabel(table: TableNames | undefined): string {
  */
 @Injectable()
 export class ImportRowOutcomesService {
-  constructor(private readonly prisma: StorePrismaService) {}
+  constructor(
+    private readonly prisma: StorePrismaService,
+    @Optional() private readonly registry?: ImportTargetRegistry,
+  ) {}
 
   async count(run: Pick<StagingRunRecord, 'id' | 'tally' | 'parent_run_id' | 'row_count'> & { status?: string }): Promise<ImportRunCountView> {
     const tally = this.stored(run.tally);
@@ -124,6 +131,13 @@ export class ImportRowOutcomesService {
       }),
       this.prisma.import_row_outcomes.count({ where }),
     ]);
+    const reasons = await this.reasonsOf(
+      run.id,
+      rows.flatMap((row) => {
+        const table = byKey.get(keyOf(row));
+        return table && row.outcome === 'error' ? [{ table, row_number: row.row_number, code: row.failure_code }] : [];
+      }),
+    );
     return {
       data: rows.map((row) => {
         const table = byKey.get(keyOf(row));
@@ -136,7 +150,10 @@ export class ImportRowOutcomesService {
           row_number: row.row_number,
           outcome,
           failure_code: row.failure_code,
-          reason: importOutcomeReasonText(outcome, row.failure_code),
+          reason:
+            outcome === 'error'
+              ? reasons.get(`${table?.id}:${row.row_number}`) ?? importNotLoadedText(row.failure_code)
+              : importOutcomeReasonText(outcome, row.failure_code),
           matched_by: row.matched_by,
           entity: row.entity,
           entity_id: row.entity_id,
@@ -146,6 +163,44 @@ export class ImportRowOutcomesService {
       page,
       limit,
     };
+  }
+
+  /**
+   * Why each of those rows did not load, by `table:row`: its column, what the
+   * file says there and what to do (QUI-1469). Read from the staging, never
+   * stored, and only for whoever may read the module of the table, as in the
+   * download. Empty once the staging is purged (D15): the code is left.
+   */
+  private async reasonsOf(
+    runId: number,
+    rows: readonly { table: TableNames; row_number: number; code: string | null }[],
+  ): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const viewer = RequestContextService.getContext();
+    const readable = rows.filter(({ table }) => viewer && importCanReadTarget(table.target_key, viewer.permissions ?? [], !!viewer.is_super_admin));
+    if (readable.length === 0) return out;
+    const ids = [...new Set(readable.map(({ table }) => table.id))];
+    const [tables, staged] = await Promise.all([
+      this.prisma.import_tables.findMany({ where: { run_id: runId, id: { in: ids } }, select: { id: true, column_map: true, layout_ops: true } }),
+      this.prisma.import_staging_rows.findMany({
+        where: {
+          run_id: runId,
+          OR: ids.map((id) => ({ table_id: id, row_number: { in: readable.filter(({ table }) => table.id === id).map((row) => row.row_number) } })),
+        },
+        select: { table_id: true, row_number: true, row_ref: true, raw: true, data: true, errors: true },
+      }),
+    ]);
+    const layouts = new Map<bigint, TableOfReason>(tables.map((table) => [table.id, table]));
+    const rowOf = new Map<string, StagedRowOfReason>(staged.map((row) => [`${row.table_id}:${row.row_number}`, row]));
+    for (const { table, row_number, code } of readable) {
+      const key = `${table.id}:${row_number}`;
+      const row = rowOf.get(key);
+      const layout = layouts.get(table.id);
+      const fields = (this.registry?.get(table.target_key as ImportTargetKey)?.fields ?? []) as readonly FieldSpec[];
+      const reason = row && layout ? importRowReason(row, layout, fields, code) : null;
+      if (reason) out.set(key, reason);
+    }
+    return out;
   }
 
   private stored(value: unknown): ImportRunTally | null {

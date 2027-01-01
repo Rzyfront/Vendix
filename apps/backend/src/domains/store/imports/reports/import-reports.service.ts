@@ -9,7 +9,7 @@ import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { StagingRunRecord } from '../staging/staging.types';
 import { IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
-import { importRowIssueText, importStockReasonText } from '../outcomes/import-row-outcomes.labels';
+import { importRowFixText, importRowIssueText, importStockReasonText } from '../outcomes/import-row-outcomes.labels';
 import {
   importRowErrorCode,
   importRowLocation,
@@ -276,7 +276,8 @@ export class ImportReportsService {
               textCell(importRowErrorCode(issue.code)),
               textCell(detail),
               textCell(typeof issue.message === 'string' ? issue.message : null),
-              textCell(typeof issue.suggestion === 'string' ? issue.suggestion : null),
+              // What to do, as the result on screen says it (QUI-1469).
+              textCell(typeof issue.suggestion === 'string' ? issue.suggestion : withoutStock || staged.excluded ? null : importRowFixText(String(issue.code ?? ''), !!field) || null),
               textCell(withoutStock ? 'Creado sin inventario' : staged.excluded ? 'Excluida' : 'Con error'),
             ]);
           }
