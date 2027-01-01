@@ -768,6 +768,7 @@ src/domains/store/workflows/engine/workflow-action-registry.spec.ts
 src/domains/store/workflows/engine/workflow-actions.spec.ts
 src/domains/store/workflows/engine/workflow-advanced-engine.spec.ts
 src/domains/store/workflows/engine/workflow-agent-closing.logic.spec.ts
+src/domains/store/workflows/engine/workflow-agent-plain-answer.logic.spec.ts
 src/domains/store/workflows/engine/workflow-agent-step.service.spec.ts
 src/domains/store/workflows/engine/workflow-agent-templates.service.spec.ts
 src/domains/store/workflows/engine/workflow-ai-media.spec.ts

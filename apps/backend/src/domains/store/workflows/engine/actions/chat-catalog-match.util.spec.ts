@@ -45,6 +45,32 @@ describe('QUI-1547 · matchChatCatalog', () => {
     expect(names('bebidas')).toEqual(expect.arrayContaining(['Jugo de Maracuyá', 'Limonada de Coco']));
   });
 
+  it('«gaseosa» is not «agua con gas» (review r5 m4)', () => {
+    const drinks = [
+      entry(1, 'Agua con gas', { categories: ['Bebidas'] }),
+      entry(2, 'Agua sin gas', { categories: ['Bebidas'] }),
+      entry(3, 'Jugo de Mora', { categories: ['Bebidas'] }),
+      entry(4, 'Coca-Cola 400 ml', { categories: ['Bebidas'] }),
+      entry(5, 'Coca-Cola Zero', { categories: ['Bebidas'] }),
+    ];
+    const found = matchChatCatalog('gaseosa', drinks).map((e) => e.id);
+    expect(found.slice(0, 2).sort()).toEqual([4, 5]);
+    expect(matchChatCatalog('agua con gas', drinks)[0].id).toBe(1);
+  });
+
+  it('several products in one search bring something of each (review r5 m5)', () => {
+    const menu = [
+      entry(1, 'Hamburguesa Clásica'),
+      entry(2, 'Pan para hamburguesa'),
+      entry(3, 'Coca-Cola 400 ml'),
+      entry(4, 'Arepa de pollo y queso'),
+      entry(5, 'Queso costeño'),
+    ];
+    const ids = (query: string) => matchChatCatalog(query, menu).map((e) => e.id);
+    expect(ids('quiero dos hamburguesas y una coca cola').slice(0, 2)).toEqual([1, 3]);
+    expect(ids('arepa de pollo y queso')[0]).toBe(4);
+  });
+
   it('says nothing matches instead of inventing', () => {
     expect(names('bicicleta')).toEqual([]);
     expect(names('   ')).toEqual([]);

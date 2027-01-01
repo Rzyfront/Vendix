@@ -12,6 +12,7 @@ import {
   receiptText,
   recordsInstructions,
   unprovenClosings,
+  wrongTotal,
 } from './workflow-agent-closing.logic';
 
 const proof = (created: ClosingKind[] = [], known: ClosingProof['known'] = []): ClosingProof => ({
@@ -209,6 +210,8 @@ describe('QUI-1547 · a person is promised, or the customer is asked', () => {
     'Me falta tu dirección de entrega.',
     'Esa hora ya está ocupada. Tengo libre a las 4 o a las 5.',
     '¿Está bien?',
+    'Para tu cita tengo libre a las 4 o a las 5.',
+    'Perfecto, hay cupo a las 4 pm.',
   ])('«%s» asks the customer', (text) => expect(asksCustomer(text)).toBe(true));
 
   it.each(['¡Gracias por escribirnos!', 'No lo pude registrar. ¿Algo más?', 'Necesito que una persona lo revise.', ''])(
@@ -244,6 +247,10 @@ describe('QUI-1547 · readsAsClosed', () => {
     ['Gracias por tu pedido y si necesitas algo nos escribes.', 'order'],
     ['Tu mesa es para 4 personas hoy a las 8.', 'booking'],
     ['Aquí está tu cotización. Total $90.000.', 'quotation'],
+    // Review r5 (M1): a time that is told is not offered.
+    ['Listo Ana, tu cita queda el martes a las 3 pm. ¡Te esperamos!', 'booking'],
+    ['Perfecto, queda tu reserva el sábado a las 8 pm.', 'booking'],
+    ['Tu pedido va en camino.', 'order'],
   ])('«%s» is not sent without an %s', (text, kind) => expect(readsAsClosed(text, [])).toBe(kind));
 
   it.each([
@@ -256,6 +263,9 @@ describe('QUI-1547 · readsAsClosed', () => {
     'El domicilio cuesta $5.000.',
     'Tu domicilio cuesta $5.000.',
     'Tu pedido va en $42.000.',
+    // Review r5 (m2).
+    'Tu pedido lo puedes hacer en https://tienda.vendix.com',
+    'Sí, tu domicilio a Laureles cuesta $5.000.',
     'El pedido mínimo es de $20.000.',
     'Hacemos entregas en toda la ciudad.',
     'Recibimos efectivo, Nequi y tarjeta.',
@@ -320,6 +330,25 @@ describe('QUI-1547 · what proves a closing', () => {
     // One that ended may be talked about, never given as just created.
     expect(unproven('Tu pedido ORD-9 quedó creado.', 'finished')).toEqual(['order']);
     expect(unproven('Tu pedido ORD-9 ya está listo.', 'finished')).toEqual([]);
+  });
+});
+
+describe('QUI-1547 · the total the customer reads (review r5 m1)', () => {
+  const receipt = { kind: 'order', number: 'ORD-801', total: 42000 };
+  it.each([
+    ['Tu pedido ORD-801 quedó creado. Total: $24.000', true],
+    ['Total a pagar 24 mil', true],
+    ['Total: $42.000', false],
+    ['Total: 42000', false],
+    ['El total es de $42.000,00', false],
+    ['Total de 2 productos: $42.000', false],
+    ['Total con domicilio: $47.000', false],
+    ['2 hamburguesas de $21.000. Total $42.000.', false],
+    ['¡Gracias por tu compra!', false],
+  ])('«%s» → %s', (text, wrong) => expect(wrongTotal(text, receipt)).toBe(wrong));
+  it('without a total saved there is nothing to compare', () => {
+    expect(wrongTotal('Total: $1.000', { kind: 'booking' })).toBe(false);
+    expect(wrongTotal('Total: $1.000', null)).toBe(false);
   });
 });
 

@@ -86,7 +86,9 @@ import {
   readsAsClosed,
   receiptText,
   unprovenClosings,
+  wrongTotal,
 } from './workflow-agent-closing.logic';
+import { onlyThanks, plainAnswer, unbackedAnswer } from './workflow-agent-plain-answer.logic';
 import {
   AgentTemplate,
   WorkflowAgentTemplatesService,
@@ -176,6 +178,8 @@ interface FailedClosing {
   kind: ClosingKind;
   args: Record<string, unknown>;
   error: string;
+  /** The text was not understood, nothing says a sale was lost. */
+  unclear?: boolean;
 }
 
 /** Longest text the hand-off sends to the customer. */
@@ -201,7 +205,12 @@ interface TurnState {
   receipt: Record<string, unknown> | null;
   /** What the chat and the tools said: a number that is there was not made up. */
   heard: string[];
+  /** The last thing the customer wrote. */
+  asked: string;
 }
+
+const lastSaid = (messages: ReadonlyArray<{ role: string; content?: unknown }>): string =>
+  String(messages.filter((m) => m.role === 'user').at(-1)?.content ?? '');
 
 const argsOf = (rawArgs: string): Record<string, unknown> => {
   try {
@@ -389,6 +398,7 @@ export class WorkflowAgentStepService {
       pending: null,
       receipt: null,
       heard: history.map((m) => String(m.content ?? '')),
+      asked: lastSaid(history),
     };
     const messages: WorkflowAiRunInput['messages'] = [
       {
@@ -492,7 +502,7 @@ export class WorkflowAgentStepService {
           seenInbound = lastInboundId(newer);
           const read = historyMessages(newer);
           messages.push(...read);
-          turn.heard.push(...read.map((m) => String(m.content ?? '')));
+          this.hear(turn, read);
           continue;
         }
         if (turn.failed) {
@@ -528,7 +538,8 @@ export class WorkflowAgentStepService {
             spent(),
           );
         }
-        const closed = this.closedWithNothing(turn, agent.on_close, text);
+        if (wrongTotal(text, turn.receipt)) text = receiptText(turn.receipt!);
+        const closed = this.unbacked(turn, agent.on_close, text);
         if (closed && turn.receipt) {
           // It asked for one that already existed: the customer reads which one.
           text = receiptText(turn.receipt);
@@ -536,15 +547,14 @@ export class WorkflowAgentStepService {
           corrected = true;
           maxRounds += 1;
           const canClose = calls < toolCap && offered.some((o) => closingKindOf(o.capability.key));
-          turn.attempt ??= { kind: closed, args: {}, error: NEVER_CREATED };
+          turn.attempt ??= closed;
           messages.push(
             { role: 'assistant', content: text },
             { role: 'user', content: nothingClosedNote(canClose, offered.some((o) => this.isHandoff(o))) },
           );
           continue;
         } else if (closed) {
-          const failed = turn.attempt ?? { kind: closed, args: {}, error: NEVER_CREATED };
-          return this.handOffClosing(loaded, chat, offered, cap, seenMessage, failed, spent());
+          return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn.attempt ?? closed, spent());
         }
         const lost = this.lostClosing(turn, text);
         if (lost) return this.handOffClosing(loaded, chat, offered, cap, seenMessage, lost, spent(), text);
@@ -691,9 +701,14 @@ export class WorkflowAgentStepService {
         seenInbound = lastInboundId(unread);
         const read = historyMessages(unread);
         messages.push(...read);
-        turn.heard.push(...read.map((m) => String(m.content ?? '')));
+        this.hear(turn, read);
       }
     }
+  }
+
+  private hear(turn: TurnState, read: ReturnType<typeof historyMessages>): void {
+    turn.heard.push(...read.map((m) => String(m.content ?? '')));
+    turn.asked = lastSaid(read) || turn.asked;
   }
 
   /** QUI-1547 · What a call says about the order, booking or quotation of the turn. */
@@ -747,7 +762,9 @@ export class WorkflowAgentStepService {
     if (asksCustomer(text, promised)) return null;
     // After the correction it talked about one that does exist, by its number.
     const named = turn.attempt?.error === NEVER_CREATED && (claimedClosings(text).length > 0 || namesKnown(text, this.knownRecords(turn)));
-    if (turn.attempt && (promised || !named)) return turn.attempt;
+    // Corrected only because it was not understood, and now it just informs.
+    const cleared = turn.attempt?.unclear && !promised && !!text && plainAnswer(text) === 'informs';
+    if (turn.attempt && !cleared && (promised || !named)) return turn.attempt;
     return promised && turn.created.size === 0 ? 'promised' : null;
   }
 
@@ -773,8 +790,25 @@ export class WorkflowAgentStepService {
    */
   private closedWithNothing(turn: TurnState, close: WorkflowAgentClose | undefined, text: string): ClosingKind | null {
     if (!close || turn.created.size > 0 || turn.pending) return null;
-    const recent = turn.records.some((record) => Date.now() - record.created_at.getTime() < JUST_MADE_MS);
-    return readsAsClosed(text, this.knownRecords(turn), recent);
+    return readsAsClosed(text, this.knownRecords(turn), this.justMade(turn));
+  }
+
+  /**
+   * Review r5 (M1) · The same by the state of the turn: with nothing created,
+   * an answer that is neither a question, a person nor information is not sent.
+   * Right after a real one it may be about that one.
+   */
+  private unbacked(turn: TurnState, close: WorkflowAgentClose | undefined, text: string): FailedClosing | null {
+    const closed = this.closedWithNothing(turn, close, text);
+    if (closed) return { kind: closed, args: {}, error: NEVER_CREATED };
+    if (!close || turn.created.size > 0 || turn.pending || this.justMade(turn) || namesKnown(text, this.knownRecords(turn))) return null;
+    const answer = unbackedAnswer(text, onlyThanks(turn.asked));
+    const kind = close === 'handoff' ? 'order' : close;
+    return answer && { kind, args: {}, error: NEVER_CREATED, unclear: answer === 'unclear' };
+  }
+
+  private justMade(turn: TurnState): boolean {
+    return turn.records.some((record) => Date.now() - record.created_at.getTime() < JUST_MADE_MS);
   }
 
   private canClose(offered: readonly OfferedCapabilityTool[], kind: ClosingKind): boolean {
@@ -804,6 +838,7 @@ export class WorkflowAgentStepService {
     const text = filledTemplateText(template, parameters);
     const untrue = this.untrueClosings(turn, text);
     if (untrue.length > 0) return { error: falseClaimNote(untrue, false) };
+    if (wrongTotal(text, turn.receipt)) return { error: `El total no es el que se guardó. ${receiptText(turn.receipt!)}` };
     if (this.closedWithNothing(turn, close, text)) return { error: nothingClosedNote(false, close === 'handoff') };
     return {
       text,
@@ -827,9 +862,11 @@ export class WorkflowAgentStepService {
     const untrue = said ? this.untrueClosings(turn, said) : [];
     const closed = this.closedWithNothing(turn, loaded.stage.agent?.on_close, said);
     if (closed && untrue.length === 0) untrue.push(closed);
+    // Nothing tells what it is about: the customer reads the plain notice.
+    const vague = !closed && untrue.length === 0 && !!said && !!this.unbacked(turn, loaded.stage.agent?.on_close, said);
     const silent = !said && (!!lost || !!loaded.stage.agent?.on_close);
-    if (untrue.length === 0 && !silent && !lost) return rawArgs;
-    if (untrue.length > 0 || silent) args.customer_message = personConfirmsText(kind ?? untrue[0] ?? null);
+    if (untrue.length === 0 && !silent && !vague && !lost) return rawArgs;
+    if (untrue.length > 0 || silent || vague) args.customer_message = personConfirmsText(kind ?? untrue[0] ?? null);
     if (lost) {
       const detail = await this.closingSummary(lost);
       args.summary = [typeof args.summary === 'string' ? args.summary.trim() : '', detail].filter(Boolean).join('\n\n');

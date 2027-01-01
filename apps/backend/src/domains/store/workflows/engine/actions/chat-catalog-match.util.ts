@@ -2,7 +2,9 @@ import { normalizeSearchText } from '../../../../../common/utils/search-text.uti
 import {
   MIN_CANDIDATE_SCORE,
   MatchText,
+  SURE_SCORE,
   createMatcher,
+  matchScore,
   matchText,
   rankCandidates,
   wordSimilarity,
@@ -53,6 +55,10 @@ const SYNONYMS: readonly (readonly string[])[] = [
   ['pedicure', 'pedicura'],
 ];
 
+/** «Una gaseosa» is also any of these; who asks for one of them wants that one. */
+const GASEOSAS = ['gaseosa', 'refresco', 'soda'];
+const GASEOSA_BRANDS = ['coca cola', 'pepsi', 'sprite', 'postobon'];
+
 const MAX_ALTERNATIVES = 6;
 /** A synonym goes right after the word the customer wrote. */
 const SYNONYM_PENALTY = 1;
@@ -81,6 +87,9 @@ export function queryAlternatives(query: string): string[] {
       out.add(padded.replace(` ${wordsKey(found)} `, ` ${other} `).trim());
       if (out.size > MAX_ALTERNATIVES) return [...out];
     }
+    if (GASEOSAS.includes(found)) {
+      GASEOSA_BRANDS.forEach((brand) => out.add(padded.replace(` ${wordsKey(found)} `, ` ${brand} `).trim()));
+    }
   }
   return [...out];
 }
@@ -104,6 +113,15 @@ export function chatCatalogEntry(row: {
   };
 }
 
+/** The name only has the first letters of a longer word the customer wrote. */
+function onlyBeginnings(said: readonly MatchText[], entry: ChatCatalogEntry): boolean {
+  const names = [entry.text, ...entry.variants].flatMap((name) => name.tokens);
+  const alike = said.flatMap(({ tokens }) =>
+    tokens.flatMap((word) => names.filter((other) => wordSimilarity(word, other) > 0).map((other) => [word, other])),
+  );
+  return alike.length > 0 && alike.every(([word, other]) => other.length <= 3 && word.length > other.length + 1 && word.startsWith(other));
+}
+
 /** How much each product looks like the query, and the order they are shown in. */
 function matcherOf(query: string) {
   const said = matchText(query);
@@ -123,7 +141,10 @@ function matcherOf(query: string) {
         best = Math.max(best, matcher.score(name) - matcher.penalty);
       }
     }
-    if (best >= MIN_CANDIDATE_SCORE) return best;
+    // «Agua con gas» only has the beginning of «gaseosa».
+    const byChance = best < SURE_SCORE && onlyBeginnings(matchers.map((m) => m.said), entry);
+    if (best >= MIN_CANDIDATE_SCORE && !byChance) return best;
+    if (byChance) return ONE_WORD_SCORE;
     const inCategory = entry.categories.some((name) => matchers.some((m) => named(m.said.tokens, name)));
     if (inCategory) return CATEGORY_SCORE;
     return matchers.some((m) => named(m.said.tokens, entry.text)) ? ONE_WORD_SCORE : 0;
@@ -141,8 +162,42 @@ function matcherOf(query: string) {
   return { empty: !said.tokens.length, scoreOf, rank };
 }
 
+const MAX_PARTS = 5;
+/** How people ask, never the name of a product. */
+const ASKING =
+  /^(?:(?:hola|quiero|quisiera|deseo|dame|deme|me das|me regalas|regalame|enviame|para pedir|por favor|un|una|unos|unas|dos|tres|cuatro|cinco|seis|\d{1,2}|de)\s+)+(?=\S)/;
+
+/** «Dos hamburguesas y una coca cola»: each product by itself. */
+export function queryParts(query: string): string[] {
+  const parts = query
+    .split(/[,;+\n]|\s+(?:y|e|m[aá]s)\s+/i)
+    .map((part) => normalizeSearchText(part).trim().replace(ASKING, ''))
+    .filter((part) => /\p{L}{3}/u.test(part));
+  const unique = [...new Set(parts)].slice(0, MAX_PARTS);
+  return unique.length > 1 ? unique : [];
+}
+
+/** One of each in turns, so the first results have something of every product. */
+function inTurns(lists: readonly ChatCatalogEntry[][]): ChatCatalogEntry[] {
+  const out = new Set<ChatCatalogEntry>();
+  const longest = Math.max(0, ...lists.map((list) => list.length));
+  for (let i = 0; i < longest; i += 1) lists.forEach((list) => list[i] && out.add(list[i]));
+  return [...out];
+}
+
+/** One product has the whole name («Pan y queso»): the query is not split. */
+const hasWhole = (query: string, [first]: readonly ChatCatalogEntry[]): boolean =>
+  !!first && matchScore(query, first.name) >= SURE_SCORE;
+
 /** Every product that matches, best first. */
 export function matchChatCatalog(query: string, entries: readonly ChatCatalogEntry[]): ChatCatalogEntry[] {
+  const whole = matchOne(query, entries);
+  const parts = queryParts(query);
+  if (!parts.length || hasWhole(query, whole)) return whole;
+  return inTurns(parts.map((part) => matchOne(part, entries)));
+}
+
+function matchOne(query: string, entries: readonly ChatCatalogEntry[]): ChatCatalogEntry[] {
   const { empty, scoreOf, rank } = matcherOf(query);
   return empty ? [] : rank(entries, scoreOf);
 }
@@ -154,6 +209,15 @@ export async function matchBigChatCatalog(
   query: string,
   entries: readonly ChatCatalogEntry[],
 ): Promise<ChatCatalogEntry[]> {
+  const whole = await matchBigOne(query, entries);
+  const parts = queryParts(query);
+  if (!parts.length || hasWhole(query, whole)) return whole;
+  const lists: ChatCatalogEntry[][] = [];
+  for (const part of parts) lists.push(await matchBigOne(part, entries));
+  return inTurns(lists);
+}
+
+async function matchBigOne(query: string, entries: readonly ChatCatalogEntry[]): Promise<ChatCatalogEntry[]> {
   const { empty, scoreOf, rank } = matcherOf(query);
   if (empty) return [];
   const scores = new Map<ChatCatalogEntry, number>();

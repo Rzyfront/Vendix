@@ -40,6 +40,7 @@ describe('WorkflowPeopleActions', () => {
   const employees = { create: svc(31), update: svc(32) };
   const crmTasks = { create: svc(77) };
   const reservations = { confirm: svc(41), create: svc(42), cancel: svc(43), reschedule: svc(44) };
+  const conversations = { addSystemNote: jest.fn().mockResolvedValue(900) };
   let actions: WorkflowPeopleActions;
 
   const run = (
@@ -88,6 +89,7 @@ describe('WorkflowPeopleActions', () => {
       employees as never,
       crmTasks as never,
       reservations as never,
+      conversations as never,
     );
   });
 
@@ -325,6 +327,24 @@ describe('WorkflowPeopleActions', () => {
       prisma.workflow_instance_events.findFirst.mockResolvedValueOnce({ payload: { conversation_id: 31 } });
       await run('vendix.booking.create', { product_id: '8', date: '2026-12-20', start_time: '09:30', end_time: '10:30' });
       expect(reservations.create.mock.calls[0][0]).toMatchObject({ channel: 'whatsapp' });
+    });
+
+    it('QUI-1547 (revisión r5 m3): la reserva creada en un chat queda marcada en él', async () => {
+      const inChat = { payload: { conversation_id: 31 } };
+      const map = { product_id: '8', date: '2026-12-20', start_time: '09:30', end_time: '10:30' };
+      prisma.crm_messages = { findMany: jest.fn().mockResolvedValue([]) };
+      prisma.workflow_instance_events.findFirst.mockResolvedValueOnce(inChat).mockResolvedValueOnce(inChat);
+      await expect(run('vendix.booking.create', map)).resolves.toMatchObject({ record_id: 42, noted: true });
+      expect(conversations.addSystemNote).toHaveBeenCalledWith(31, expect.stringContaining('#42'), {
+        business_ref_type: 'booking',
+        business_ref_id: 42,
+      });
+      // The note never undoes the booking.
+      conversations.addSystemNote.mockRejectedValueOnce(new Error('x'));
+      prisma.workflow_instance_events.findFirst.mockResolvedValueOnce(inChat).mockResolvedValueOnce(inChat);
+      const unnoted = await run('vendix.booking.create', map);
+      expect(unnoted.record_id).toBe(42);
+      expect(unnoted.noted).toBeUndefined();
     });
 
     describe('QUI-1547: la misma reserva repetida en el chat (revisión r3)', () => {

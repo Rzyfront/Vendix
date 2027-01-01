@@ -1,10 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { WorkflowAssigneeDef } from '@common/workflows/contract';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { CustomersService } from '../../../customers/customers.service';
 import { CreateCustomerDto } from '../../../customers/dto/create-customer.dto';
 import { UpdateCustomerDto } from '../../../customers/dto/update-customer.dto';
 import { CustomerCrmService } from '../../../customers/crm/profile/customer-crm.service';
+import { CrmConversationsService } from '../../../customers/crm/conversations/crm-conversations.service';
 import { CrmTasksService } from '../../../customers/crm/tasks/crm-tasks.service';
 import { CreateCrmTaskDto } from '../../../customers/crm/tasks/dto/crm-tasks.dto';
 import { SuppliersService } from '../../../inventory/suppliers/suppliers.service';
@@ -53,6 +54,8 @@ function supplierCode(): string {
 /** Vendix actions of the registry (P1.2): clientes, proveedores, empleados, etiquetas, tareas CRM y reservas. */
 @Injectable()
 export class WorkflowPeopleActions implements WorkflowActionGroup {
+  private readonly logger = new Logger(WorkflowPeopleActions.name);
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly assignment: WorkflowAssignmentService,
@@ -62,6 +65,8 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
     private readonly employees: EmployeesService,
     private readonly crmTasks: CrmTasksService,
     private readonly reservations: ReservationsService,
+    // QUI-1547: note of the booking made in the chat.
+    @Optional() private readonly conversations?: CrmConversationsService,
   ) {}
 
   readonly handlers: WorkflowActionHandlerMap = {
@@ -249,14 +254,22 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
       ...(variantId !== undefined && { product_variant_id: variantId }),
       notes: notes ?? `Agendada por el flujo ${ctx.instance.reference}`,
     });
-    if (fromWhatsapp) {
-      const repeated = await ctx.asPublisher(() => this.repeatedBooking(ctx, dto));
+    const conversationId = fromWhatsapp
+      ? await conversationOfInstance(this.prisma.withoutScope() as never, ctx.instance.store_id, ctx.instance.id)
+      : null;
+    if (conversationId) {
+      const repeated = await ctx.asPublisher(() => this.repeatedBooking(ctx, conversationId, dto));
       if (repeated) return repeated;
     }
     const created = await ctx.asPublisher(() => this.reservations.create(dto));
+    const recordId = returnedId(created, 'Booking service');
     const booking = created as { booking_number?: unknown } | null;
+    // Review r5 (m3): also when a person approved it, so the AI knows it exists.
+    const noted = conversationId
+      ? await ctx.asPublisher(() => this.noteBooking(conversationId, recordId, booking?.booking_number))
+      : false;
     return {
-      record_id: returnedId(created, 'Booking service'),
+      record_id: recordId,
       // QUI-1547: what the AI of a chat confirms to the customer.
       receipt: {
         kind: 'booking',
@@ -264,17 +277,29 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
         date: dto.date,
         start_time: startTime,
       },
+      ...(noted && { noted }),
     };
+  }
+
+  /** Best effort: the booking already exists, a note never undoes it. */
+  private async noteBooking(conversationId: number, bookingId: number, number: unknown): Promise<boolean> {
+    if (!this.conversations) return false;
+    try {
+      const body = `Se creó la reserva ${typeof number === 'string' && number ? number : `#${bookingId}`} con lo acordado en este chat.`;
+      const ref = { business_ref_type: 'booking' as const, business_ref_id: bookingId };
+      return (await this.conversations.addSystemNote(conversationId, body, ref)) !== null;
+    } catch (e) {
+      this.logger.warn(`Note of booking ${bookingId} failed: ${(e as Error)?.message}`);
+      return false;
+    }
   }
 
   /**
    * QUI-1547 · The same service, day and time already booked in this chat: a
    * customer that answers «sí, gracias» must not get a second booking.
    */
-  private async repeatedBooking(ctx: WorkflowActionContext, dto: CreateBookingDto): Promise<WorkflowActionResult | null> {
+  private async repeatedBooking(ctx: WorkflowActionContext, conversationId: number, dto: CreateBookingDto): Promise<WorkflowActionResult | null> {
     const storeId = ctx.instance.store_id;
-    const conversationId = await conversationOfInstance(this.prisma.withoutScope() as never, storeId, ctx.instance.id);
-    if (!conversationId) return null;
     const marks = (await this.prisma.crm_messages.findMany({
       where: {
         store_id: storeId,

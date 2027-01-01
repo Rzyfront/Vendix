@@ -1202,6 +1202,60 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
       expect(t.settled[0]).toMatchObject({ outcome: 'handoff', reason: 'closing_failed' });
     });
 
+    // Review r5 (M1): the seven answers that still left.
+    it.each([
+      ['order', 'Listo, ya lo pasé a cocina.'],
+      ['order', 'Perfecto Ana, ya está en cocina.'],
+      ['order', 'Listo Ana, te lo enviamos ahora mismo a la Calle 5.'],
+      ['order', 'Listo, tus hamburguesas llegan en 40 minutos.'],
+      ['order', 'Listo, ya quedaron pedidas tus hamburguesas.'],
+      ['booking', 'Listo Ana, tu cita queda el martes a las 3 pm. ¡Te esperamos!'],
+      ['booking', 'Perfecto, queda tu reserva el sábado a las 8 pm.'],
+    ] as const)('r5 · «Al terminar» %s · «%s» goes to a person', async (way, text) => {
+      const t = setup({
+        stage: stageOf(way),
+        messages,
+        aiResults: [says(text), says(text)],
+        toolOutcome: { status: 'done', record_id: 31 },
+      });
+      await t.service.execute(row);
+      expect(t.ai.run).toHaveBeenCalledTimes(2);
+      expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+      expect(JSON.parse(t.tools.call.mock.calls[0][0].rawArgs).customer_message).toContain('te confirma por este chat');
+      expect(t.settled[0]).toMatchObject({ outcome: 'handoff', reason: 'closing_failed' });
+    });
+
+    it('r5 · what was not understood leaves once it just informs', async () => {
+      const t = setup({
+        stage: stageOf('order'),
+        aiResults: [says('Hamburguesa con papas.'), says('La hamburguesa viene con papas y cuesta $18.000.')],
+      });
+      await t.service.execute(row);
+      expect(sentText(t)).toBe('La hamburguesa viene con papas y cuesta $18.000.');
+      expect(t.settled[0].outcome).toBe('replied');
+    });
+
+    it('r5 · a goodbye after «gracias» leaves at once', async () => {
+      const t = setup({ stage: stageOf('order'), messages: [inbound('Muchas gracias')], aiResults: [says('¡Listo Ana, feliz noche!')] });
+      await t.service.execute(row);
+      expect(sentText(t)).toBe('¡Listo Ana, feliz noche!');
+    });
+
+    it('r5 · an order really created may go to the kitchen, never with another total', async () => {
+      const turn = async (text: string) => {
+        const t = setup({
+          stage: stageOf('order'),
+          messages,
+          aiResults: [calls('order__create', ITEMS), says(text)],
+          toolOutcome: { status: 'done', record_id: 801, noted: true, receipt: { kind: 'order', number: 'ORD-801', total: 42000 } },
+        });
+        await t.service.execute(row);
+        return sentText(t);
+      };
+      expect(await turn('Listo, ya lo pasé a cocina.')).toBe('Listo, ya lo pasé a cocina.');
+      expect(await turn('Tu pedido ORD-801 quedó creado. Total: $24.000')).toBe('Tu pedido ORD-801 quedó creado.\nTotal: $42.000');
+    });
+
     it('told once, the AI creates it and the customer reads the real one', async () => {
       const t = setup({
         stage: stageOf('order'),

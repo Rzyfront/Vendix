@@ -170,7 +170,7 @@ const OTHER_BEFORE = new RegExp(`\\b${OTHER}\\s+(?:de|del|por)\\s+(?:(?:tu|su|el
 /** The verb does not happen: denied, in the future, or «para que quede…». */
 const DENIED =
   /\b(?:(?:no|nunca|tampoco)(?:\s+\p{L}+){0,2}|sera|seria|estara|estaria|quedara|quedaria|este|quede|sea|ser|estar|quedar)\s*$/u;
-const DEPENDS =
+export const DEPENDS =
   /\b(?:si|cuando|una vez|apenas|en cuanto|tan pronto|hasta que|antes de que|despues de que|luego de que|mientras|siempre que|para (?:que|confirmar|crear|registrar|generar|agendar|reservar|programar|dejar|tener|poder|completar|enviar|procesar|hacer|terminar|finalizar|continuar)(?:l[oa]|te|le)?)\b/;
 const DEPENDS_AFTER =
   /^[^,;]*?\b(?:si|cuando|una vez|apenas|en cuanto|tan pronto|hasta que|al (?:confirmar|pagar|recibir)\p{L}*|(?:despues|luego) de(?! las?\b| el\b)|con el pago)\b/u;
@@ -180,7 +180,7 @@ const PERSON_FINISHES =
   /\b(?:persona|asesora?|equipo|alguien|encargad[oa])\b[^.!?\n]*\b(?:confirm|revis|valid|complet|contact|escrib)/;
 
 /** Lower case without accents, same length; «sí» is not the «si» of a condition. */
-const plain = (text: string): string =>
+export const plain = (text: string): string =>
   text
     .normalize('NFC')
     .toLowerCase()
@@ -335,7 +335,7 @@ const BARE =
 /** «¿Algo más?», «¿Te ayudo con otra cosa?»: they ask nothing about the sale. */
 const COURTESY = /\b(?:algo mas|alguna otra cosa|otra cosa|algo adicional|ayud\p{L}*|duda|dudas)\b/u;
 
-const withoutQuestions = (sentence: string): string =>
+export const withoutQuestions = (sentence: string): string =>
   sentence.replace(/¿[^?]*(?:\?|$)/g, ' ').replace(/[^,;]*\?/g, ' ');
 
 function claimsIn(text: string): Claim[] {
@@ -417,7 +417,7 @@ export function unprovenClosings(text: string, proof: ClosingProof): ClosingKind
 /** «¿Está bien?», «¿Listo?»: after «una persona te confirma» the customer has nothing left to give. */
 const ASSENT =
   /^[^\p{L}]*(?:(?:te parece|esta|todo)(?: bien)?|vale|listo|ok|okay|de acuerdo|si|bueno|correcto)[^\p{L}]*$/u;
-const DATUM =
+export const DATUM =
   '(?:nombre|apellido|direccion|barrio|telefono|celular|numero|correo|cedula|documento|talla|color|sabor|tamano|cantidad|hora|horario|fecha|dia|pago|comprobante|opcion|variante|servicio|producto|cual|cuales|cuantos?|cuantas?|donde|como)';
 const TELL_ME = new RegExp(
   `\\b(?:(?:envia|escribe|manda|indica|confirma|cuenta|comparte|regala|da|pasa)(?:me|nos)|dime|dinos|dame|danos|elige|escoge|necesito|necesitamos|falta|faltan|faltaria)\\b(?:[\\s:,]+\\p{L}+){0,4}?[\\s:,]+${DATUM}\\b`,
@@ -428,6 +428,17 @@ const TELL_ME_WHAT =
 /** «Tengo libre a las 4 o a las 5»: the customer chooses. */
 const OFFERS = /\b(?:tengo|tenemos|hay|queda|quedan)\b[^.!?\n]*(?:\ba las? \d|\b\d{1,2}(?::\d\d)?\s*(?:am|pm|a\. ?m|p\. ?m))/;
 
+/** «Libre a las 4 o a las 5»: there is something to choose. */
+const TO_CHOOSE = /\b(?:libres?|disponibles?)\b|\bo (?:a )?(?:las? )?\d/;
+/** Review r5 (M1): «tu cita queda el martes a las 3» tells it, it does not offer it. */
+const TOLD_TIME =
+  /\b(?:tu|su) (?:cita|reserva|reservacion|turno|mesa|cupo)\b|\bte esperamos\b|^[^\p{L}]*(?:listo|perfecto|hecho|excelente)\b[^.!?\n]*\bqueda\b/u;
+
+const offersTime = (flat: string): boolean =>
+  flat
+    .split(/(?<=[.!?…])\s+|\n+/)
+    .some((sentence) => OFFERS.test(sentence) && (TO_CHOOSE.test(sentence) || !TOLD_TIME.test(sentence)));
+
 /**
  * The text leaves the customer something to answer. `promised`: it also says
  * that a person finishes, so «¿está bien?» is not a question any more.
@@ -436,7 +447,7 @@ export function asksCustomer(text: string, promised = false): boolean {
   const flat = plain(text);
   const questions = (flat.match(/[^.!?\n]*\?/g) ?? []).map((question) => question.slice(question.lastIndexOf('¿') + 1));
   if (questions.some((question) => !COURTESY.test(question) && !(promised && ASSENT.test(question)))) return true;
-  return TELL_ME.test(flat) || TELL_ME_WHAT.test(flat) || (!promised && OFFERS.test(flat));
+  return TELL_ME.test(flat) || TELL_ME_WHAT.test(flat) || (!promised && offersTime(flat));
 }
 
 const PERSON =
@@ -503,7 +514,7 @@ const SALE =
 const PLACE_IT =
   '(?:hacer|realizar|pedir|tomar|armar|crear|registrar|confirmar|completar|continuar|seguir|procesar|consultar|revisar|ver|rastrear|cambiar|modificar|cancelar|pagar|agendar|reservar|programar|separar|cotizar)(?:te|me|lo|la)?';
 /** «Puedes hacer tu pedido», «te ayudo con tu cita», «esperamos tu pedido»: it has not been made. */
-const NOT_MADE_YET = new RegExp(
+export const NOT_MADE_YET = new RegExp(
   `(?:\\b(?:pued\\p{L}*|podemos|podrias?|quier\\p{L}*|dese\\p{L}*|gustaria|para|listos? para|a)\\s+${PLACE_IT}(?:\\s+(?:con|en|de))?|` +
     '\\b(?:ayud\\p{L}*|esper(?:o|amos)|atent[oa]s?)(?:\\s+(?:con|en|a|de))?|' +
     '\\b(?:haz|haga|envia|escribe|cuenta|manda|indica|di|confirma)(?:me|nos|le)?)\\s+$',
@@ -563,7 +574,7 @@ export function readsAsClosed(text: string, known: readonly KnownRecord[], recen
         const clause = before.slice(Math.max(before.lastIndexOf(';'), before.lastIndexOf(':')) + 1);
         if (DEPENDS.test(clause) || DENIED.test(before) || AFTER_CUSTOMER.test(after)) return false;
         if (!mention) return true;
-        return !NOT_MADE_YET.test(before) && !OTHER_BEFORE.test(before) && !NOT_DONE_AFTER.test(after) && !ONLY_COST.test(after);
+        return !NOT_MADE_YET.test(before) && !OTHER_BEFORE.test(before) && !NOT_DONE_AFTER.test(after) && !ONLY_COST.test(after) && !HOW_TO_ORDER.test(after);
       });
     if (!BALANCE.test(sentence) && !/\b(?:seria|quedaria)\b/.test(sentence) && holds(TOTAL, false)) return true;
     return SETTLED.some((pattern) => holds(pattern, false)) || (!recent && MENTIONS.some((pattern) => holds(pattern, true)));
@@ -574,7 +585,10 @@ export function readsAsClosed(text: string, known: readonly KnownRecord[], recen
 }
 
 /** «Tu domicilio cuesta $5.000», «tu pedido va en $42.000»: a price, not a closing. */
-const ONLY_COST = /^\s+(?:cuesta|vale|tiene (?:un )?(?:costo|valor)|va en|seria|saldria)\b/;
+const ONLY_COST =
+  /^\s+(?:(?:a|hasta|para|en)\s+[^,;.]{1,40}?\s+)?(?:(?:cuesta|vale|tiene (?:un )?(?:costo|valor)|seria|saldria)\b|va en \$?\s?\d[\d.,]*(?!\d| min| hora))/;
+/** «Tu pedido lo puedes hacer en https://…» */
+const HOW_TO_ORDER = /^\s+(?:tambien\s+)?(?:l[oa]\s+)?(?:pued\p{L}*|podrias?)\s+(?:hacer|realizar|pedir|armar|crear|completar)(?:l[oa])?\b/u;
 
 /** The text gives the number of one that exists. */
 export function namesKnown(text: string, known: readonly KnownRecord[]): boolean {
@@ -651,6 +665,27 @@ export function receiptText(receipt: Record<string, unknown>): string {
     ...(receipt.total !== undefined ? [`Total: ${money(receipt.total)}`] : []),
     ...(receipt.delivery_type === 'home_delivery' ? ['El costo del envío no está incluido.'] : []),
   ].join('\n');
+}
+
+/** The total of the sale, never the one of the products «con domicilio». */
+const SAID_TOTAL = /\b(?:total|(?:valor|monto) a pagar|a pagar|pagas|pagarias|quedo en|por un valor de)\b[^!?\n]{0,60}/g;
+const WITH_SHIPPING = /\b(?:domicilio|envio|flete|entrega)\b/;
+
+/**
+ * Review r5 (m1) · DINERO: the AI writes a total that is not the one saved, so
+ * the customer would read another price.
+ */
+export function wrongTotal(text: string, receipt: Record<string, unknown> | null): boolean {
+  if (!receipt || receipt.total === undefined || receipt.total === null) return false;
+  const saved = Math.round(Number(receipt.total) || 0);
+  return [...plain(text).matchAll(SAID_TOTAL)].some(([said]) => {
+    if (WITH_SHIPPING.test(said)) return false;
+    const amounts = [...said.matchAll(/(\$\s?)?(\d{1,3}(?:[.,']\d{3})+|\d+)(?:[.,]\d{1,2}(?!\d))?(\s*mil\b)?/g)]
+      // «Total de 2 productos»: a count is not money.
+      .filter(([, sign, digits, thousands]) => sign || thousands || digits.length >= 4)
+      .map(([, , digits, thousands]) => Number(digits.replace(/\D/g, '')) * (thousands ? 1000 : 1));
+    return amounts.length > 0 && !amounts.some((amount) => Math.abs(amount - saved) <= 1);
+  });
 }
 
 const ARG_LABEL: ReadonlyArray<readonly [key: string, label: string]> = [

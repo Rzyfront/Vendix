@@ -1,0 +1,195 @@
+import { DATUM, DEPENDS, NOT_MADE_YET, asksCustomer, plain, promisesPerson, withoutQuestions } from './workflow-agent-closing.logic';
+
+/**
+ * Review r5 (M1) · A flow that must close the sale and created nothing decides
+ * by the state of the turn, not by a list of forbidden words: an answer leaves
+ * only when it asks something, promises a person (both checked before) or is
+ * recognised here as information or courtesy. Anything else is corrected once
+ * and then goes to a person. Pure: nothing here reads the database.
+ */
+export type PlainAnswer =
+  /** Prices, hours, what the store sells, how to order, what it could not do. */
+  | 'informs'
+  /** Greetings and goodbyes, or nothing besides a question. */
+  | 'courtesy'
+  /** «¡Listo Ana!»: after the customer gave their data it reads as done. */
+  | 'agrees'
+  /** Nothing tells what it is. */
+  | 'unclear'
+  /** Says that something of this customer is done or on its way. */
+  | 'claims';
+
+/** «Tu dirección», «tu pregunta»: not what the customer buys. */
+const NOT_BOUGHT = `(?:${DATUM}|datos|mensaje|pregunta|duda|interes|preferencia|paciencia|comprension|confianza|casa|zona|ciudad|factura|cuenta|saldo|deuda|puntos|gusto|dia|noche|compras?|pedidos?|orden|ordenes|domicilio|encargo|entrega|envio|citas?|reservas?|reservacion|turno|mesa|cupo|cotizacion|presupuesto|solicitud)`;
+/** The kitchen and the road: said even next to a question, it is already going. */
+const GOING: readonly RegExp[] = [
+  /\b(?:en|a) (?:la )?cocina\b/,
+  /\ben (?:camino|marcha|ruta)\b/,
+  /\b(?:marchando|para alla)\b/,
+  /\bya (?:te )?(?:l[oa]s? )?(?:enviamos|despachamos|preparamos|alistamos|mandamos|pasamos|pedimos)\b/,
+  /\bya (?:va|van|sale|salen|salio|salieron)\b/,
+];
+const DONE_FOR_YOU: readonly RegExp[] = [
+  ...GOING,
+  /\b(?:ya|te|se) l[oa]s? (?!pued|pod|quier|recomiend|recomend|cuent|explic|muestr|describ|ofrec)\p{L}+/u,
+  /\bl[oa]s? (?!podemos|tenemos|vendemos|hacemos|manejamos|ofrecemos|sabemos|lamentamos|sentimos|recomendamos)(?:\p{L}+(?:amos|emos|imos)|envio|mando|paso|preparo|llevo|aparto|separo|alisto)\b/u,
+  /\bl[oa]s? tenemos (?:ya )?(?:list|separad|apartad|en preparacion)/,
+  new RegExp(`\\btus?\\s+(?!${NOT_BOUGHT}\\b)\\p{L}+`, 'u'),
+  /\bqued(?:o|aron|aste)\s+(?!agotad|sin\b|pendient|cancelad)/,
+  /\bqued(?:a|an|as)\s+(?:(?:ya|todo|muy|bien)\s+)*(?:list|pedid|confirmad|anotad|apuntad|registrad|agendad|reservad|separad|apartad|para\b|hecho|(?:el|este|hoy|manana)\b|a las? \d)/,
+  new RegExp(`\\b(?:he|hemos|acabo de|acabamos de)\\s+\\p{L}{4,}(?!\\s+(?:tus?|el|la|los)\\s+${NOT_BOUGHT}\\b)(?!\\p{L})`, 'u'),
+  /\b(?:enviamos|preparamos|alistamos|despachamos|llevamos|registramos|anotamos|apartamos|separamos)\s+(?:ya\s+)?(?:\d|una?\b|dos\b|tres\b|todo\b)/,
+  /\bpued\p{L}* (?:pasar a )?(?:recoger|reclamar)l[oa]s?\b/u,
+];
+/** In the first person the accent tells «pasé» from «para que pase». */
+const I_DID_IT = new RegExp(
+  '(?<!\\p{L})(?:pasé|anoté|apunté|registré|envié|mandé|pedí|hice|dejé|monté|aparté|separé|agendé|reservé|programé|confirmé|creé|tomé|despaché|encargué|ordené|solicité|procesé|ingresé|agregué|añadí|puse)' +
+    `(?!\\s+(?:tus?|el|la|los)\\s+(?:${NOT_BOUGHT}|dirección|teléfono|número|cédula)(?!\\p{L}))(?!\\p{L})`,
+  'u',
+);
+/** «En 40 minutos», «para la Calle 5»: of this delivery, unless it talks about all of them. */
+const THIS_DELIVERY: readonly RegExp[] = [
+  /\ben (?:(?:unos|aproximadamente|menos de|como|maximo) )*\d+ (?:min|hora)/,
+  /\b(?:para|a|hacia) (?:la |el )?(?:calle|carrera|cra|cll?|avenida|av|diagonal|transversal)\b/,
+];
+const PRICED = /\b(?:cuesta|cuestan|vale|valen|precios?|costo|valor|tarifa|gratis|promocion|descuento)\b|\b(?:esta|estan|va|sale|salen|queda|quedan|desde|son) (?:en |a )?\$\s?\d/;
+const IN_GENERAL =
+  /\b(?:domicilios|envios|entregas|pedidos|normalmente|generalmente|usualmente|promedio|suelen?|tardan?|demoran?|tiempo)\b/;
+/** «No te preocupes»: denies nothing. */
+const REASSURES = /\bno (?:te preocupes|se preocupe|hay (?:problema|de que|lio))\b|\bsin problema\b/g;
+
+const COURTESIES = new RegExp(
+  [
+    'hola',
+    'buen[oa]s? (?:dias?|tardes?|noches?)|buenas',
+    '(?:muchas |mil )?gracias(?: a (?:ti|usted))?(?: por (?:escribir|contactar|preferir|avisar|esperar|comunicar|visitar|tu (?:mensaje|interes|paciencia|comprension|confianza))\\p{L}*)?',
+    '(?:con|es un|un) (?:mucho )?(?:gusto|placer)|encantad[oa]|que (?:bueno|gusto|alegria)[^,;:]*',
+    'a la orden|de nada|para servirte|bienvenid[oa]s?(?: a .*)?',
+    '(?:feliz|lindo|linda|excelente) (?:dia|tarde|noche|semana|fin de semana|ano)|(?:que )?(?:tengas|pases|estes)(?: un| una)?(?: muy)? (?:buen|feliz|lind|excelent|bien)\\p{L}*(?: (?:dia|tarde|noche|semana))?',
+    'hasta (?:luego|pronto)|chao|adios|saludos',
+    '(?:quedo|quedamos|estoy|estamos|aqui estoy|aqui estamos) (?:muy )?(?:atent[oa]s?|aqui|pendientes?|a la orden|para (?:ayudar|servir|atender)\\p{L}*).*',
+    'te esperamos(?: pronto)?(?=[^\\p{L}\\d]*$)',
+    '(?:lo )?(?:siento|sentimos|lamento|lamentamos)(?: mucho)?|disculpa\\p{L}*|perdon\\p{L}*',
+    'claro(?: que claro)?|por supuesto|entiendo',
+    '(?:y )?(?:si (?:necesitas|tienes|quieres|deseas)|cualquier) (?:algo|alguna?|cosa|duda|inquietud|ayuda|pregunta|otra)[^,;:]*(?:, ?(?:me|nos|aqui|con gusto)[^,;:]*)?',
+  ]
+    .map((phrase) => `(?:${phrase})`)
+    .join('|')
+    .replace(/^/, '(?<!\\p{L})(?:')
+    .replace(/$/, ')(?!\\p{L})'),
+  'gu',
+);
+const AGREES = /(?<!\p{L})(?:todo )?(?:list[oa]|hecho|perfecto|excelente|genial|super|de una|vale|ok|okay|de acuerdo|entendido|bueno)(?!\p{L})/gu;
+/** A name may stay after them: «¡Hola, Ana María!». */
+const NAME_WORDS = 2;
+
+const SAYS_NO = /\b(?:no|nunca|tampoco|ningun\p{L}*|lamentablemente|agotad[oa]s?|cancelad[oa]s?)\b/u;
+const OF_THE_STORE =
+  /\b(?:tenemos|tengo|manejamos|ofrecemos|vendemos|hay|aceptamos|contamos con|abrimos|abre|cerramos|cierra|atendemos|trabajamos|hacemos|somos|soy|ubicad[oa]s?|nos encuentras|horarios?|incluyen?|contienen?|traen?|vienen?|miden?|pesan?|disponibles?|garantia|https?:|www\.|hasta las \d)|\brecib(?:imos|o) .*\b(?:pagos?|efectivo|tarjetas?|transferencias?|nequi|daviplata)\b/;
+const YOU_CAN = /\b(?:pued\p{L}*|podrias?|podemos)\b/u;
+const WRITE_US = /^[^\p{L}]*(?:escribe|envia|cuenta|dime|dinos|manda|haz|visita|entra|elige|escoge|avisa|llama|mira|consulta)/u;
+const I_TELL_YOU = /\b(?:te (?:ayud|cuent|explic|recomiend|recomend|compart)\p{L}*|ayudarte|te dejo (?:el|la|los|las|nuestr\p{L}*))\b/u;
+const SAVED = new RegExp(
+  `(?:registr|anot|guard|actualiz|recib|tom)\\p{L}*\\s+(?:tus?|el|la|los)\\s+(?:${DATUM}|datos|mensaje|pregunta|solicitud)\\b`,
+  'u',
+);
+const ACCOUNT = /\btu (?:saldo|deuda|factura|cuenta)\b|\btus puntos\b|\bla factura\b|\b(?:debes|debe)\b/;
+/** «La talla M queda ajustada», «Se lava a mano»: about the product, not about this customer. */
+const IN_ITSELF = /^[^\p{L}]*(?:el|la|los|las|es[eao]s?|est[eao]s?|nuestr[oa]s?|cada|tod[oa]s|se|es|son|tambien|ademas)\b/u;
+const OF_THIS_MOMENT = /\b(?:ya|ahora|te|contigo|hoy|manana|a las? \d|list[oa]s?|\p{L}{2,}(?:ad|id)[oa]s para)\b/u;
+
+/** `plain` reads «sí» as «ya»; here «sí los tenemos» must not be «ya los tenemos». */
+const flatOf = (text: string): string => plain(text.normalize('NFC').toLowerCase().replace(/(?<!\p{L})sí(?!\p{L})/gu, 'claro'));
+
+/** Is the match only possible, denied or waiting for the customer? */
+function notYet(before: string, after: string): boolean {
+  return (
+    DEPENDS.test(before) ||
+    NOT_MADE_YET.test(before) ||
+    /\bno\b|\b(?:pued|podr|podem|quier|dese)\p{L}*[^,;]*$|\bpara \p{L}+[aei]r(?:te|l[oa]s?)?\b|\b(?:me|nos) (?:confirm|env|d)\p{L}*/u.test(before) ||
+    /^[^,;]*?\b(?:si|cuando|una vez|apenas|en cuanto|tan pronto|hasta que|al (?:confirmar|pagar|recibir))\b/.test(after)
+  );
+}
+
+const says = (pattern: RegExp, sentence: string): boolean => {
+  const match = pattern.exec(sentence);
+  return !!match && !notYet(sentence.slice(0, match.index), sentence.slice(match.index + match[0].length));
+};
+
+function sentenceSays(lower: string, item: boolean): PlainAnswer | 'item' | null {
+  const flat = flatOf(lower).replace(REASSURES, ' ');
+  if (!/\p{L}{3}/u.test(flat)) return null;
+  if (DONE_FOR_YOU.some((pattern) => says(pattern, flat)) || says(I_DID_IT, lower)) return 'claims';
+  if (!PRICED.test(flat) && !IN_GENERAL.test(flat) && THIS_DELIVERY.some((pattern) => says(pattern, flat))) return 'claims';
+  const polite = flat.replace(COURTESIES, ' ');
+  const rest = polite.replace(AGREES, ' ');
+  const words = rest.match(/\p{L}+|\d+/gu) ?? [];
+  const agrees = rest !== polite;
+  if (words.length <= NAME_WORDS && rest !== flat && !/\d|(?:ad|id)[oa]s?\b/.test(rest)) return agrees ? 'agrees' : 'courtesy';
+  if (
+    [PRICED, SAYS_NO, OF_THE_STORE, YOU_CAN, WRITE_US, I_TELL_YOU, SAVED, ACCOUNT, DEPENDS].some((pattern) => pattern.test(rest)) ||
+    IN_GENERAL.test(rest) ||
+    (IN_ITSELF.test(rest) && !agrees && !OF_THIS_MOMENT.test(rest))
+  ) {
+    return 'informs';
+  }
+  // «Hamburguesa doble: $24.000» of a list; «Listo, 2 hamburguesas, $42.000» is not one.
+  if (!agrees && /\$\s?\d/.test(rest)) return 'item';
+  if (item) return 'item';
+  return agrees ? 'claims' : 'unclear';
+}
+
+/** What a text is when it neither asks the customer nor promises a person. */
+export function plainAnswer(text: string): PlainAnswer {
+  const found = new Set<PlainAnswer | 'item'>();
+  let listed = false;
+  for (const line of text.normalize('NFC').toLowerCase().split(/\n+/)) {
+    const bullet = /^\s*(?:[-*•·▪✔✅]|\d+[.)])\s+\S/u.test(line);
+    for (const sentence of line.split(/(?<=[.!?…])\s+/)) {
+      const said = sentenceSays(withoutQuestions(sentence), bullet || listed);
+      if (said) found.add(said);
+      // «Tenemos:» and the lines under it.
+      listed = said === 'informs' ? /:\s*$/.test(sentence) : listed && said === 'item';
+    }
+  }
+  if (found.has('claims')) return 'claims';
+  // «¡Perfecto! 2 hamburguesas $42.000»: agreed and priced, with nothing to answer.
+  const agreed = found.has('agrees');
+  if (found.has('unclear')) return agreed ? 'claims' : 'unclear';
+  if (found.has('informs')) return 'informs';
+  if (found.has('item')) return agreed ? 'claims' : 'informs';
+  return agreed ? 'agrees' : 'courtesy';
+}
+
+/** «Listo, ya está en cocina. ¿Algo de tomar?»: the question does not undo what it says. */
+export function saysItIsGoing(text: string): boolean {
+  return flatOf(text)
+    .split(/(?<=[.!?…])\s+|\n+/)
+    .map((sentence) => withoutQuestions(sentence))
+    .some((sentence) => GOING.some((pattern) => says(pattern, sentence)));
+}
+
+/** The customer only says thanks or goodbye: «¡Listo Ana, feliz noche!» closes nothing. */
+export function onlyThanks(text: string): boolean {
+  const flat = plain(text);
+  return (
+    /\b(?:gracias|chao|adios|hasta luego)\b/.test(flat) &&
+    !flat
+      .replace(COURTESIES, ' ')
+      .replace(/\b(?:muy amable|igualmente|bendiciones)\b/g, ' ')
+      .match(/\p{L}{2}|\d/u)
+  );
+}
+
+/**
+ * With nothing created nor waiting: may `text` leave? `thanked`: the customer
+ * had only said thanks, so agreeing with them gives nothing for done.
+ */
+export function unbackedAnswer(text: string, thanked = false): 'claims' | 'unclear' | null {
+  if (!text) return null;
+  if (asksCustomer(text) || promisesPerson(text)) return saysItIsGoing(text) ? 'claims' : null;
+  const answer = plainAnswer(text);
+  if (answer === 'claims') return 'claims';
+  if (thanked || answer === 'informs' || answer === 'courtesy') return null;
+  return answer === 'agrees' ? 'claims' : 'unclear';
+}
