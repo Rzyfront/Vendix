@@ -135,7 +135,7 @@ export class OrderSummaryStripComponent {
       read: () => {
         this.items();
         this.rowWidth();
-        const cells = [...this.row().nativeElement.children] as HTMLElement[];
+        const cells = Array.from(this.row().nativeElement.children) as HTMLElement[];
         const top = cells[0]?.offsetTop ?? 0;
         this.folded.set(new Set(cells.filter((cell) => cell.offsetTop > top).map((cell) => cell.dataset['item']!)));
       },
