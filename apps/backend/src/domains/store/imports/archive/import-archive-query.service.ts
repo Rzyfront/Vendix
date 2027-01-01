@@ -18,7 +18,7 @@ import { ImportArchiveParty, importArchiveSecret, importDocumentHmac, importName
 import { importArchivePayrollPermissions, type ImportArchiveTable, type ImportArchiveTargetCard } from './import-archive-payroll';
 import { importArchiveChunkKey } from './import-archive-writer.service';
 import { IMPORT_ARCHIVE_ORIGINAL_DELETED } from './backfill/import-archive-backfill.repository';
-import { IMPORT_ARCHIVE_NOT_FULLY_READ, IMPORT_ARCHIVE_ORIGINAL_KEY } from './import-archive.repository';
+import { IMPORT_ARCHIVE_MAX_UNREADABLE, IMPORT_ARCHIVE_NOT_FULLY_READ, IMPORT_ARCHIVE_ORIGINAL_KEY } from './import-archive.repository';
 
 /** `audit_logs` of the historical archive (§18.2): the same resource as the original of an import. */
 export const IMPORT_ARCHIVE_AUDIT_RESOURCE = 'import_run';
@@ -112,16 +112,29 @@ const idOf = (text: string): number => (/^\d{1,10}$/.test(text) && Number(text) 
 
 /** An import whose rows are not in the archive yet. */
 export interface ImportArchiveUnsaved {
-  state: 'saving' | 'failed';
+  /** `failed`: it is tried again. `lost`: nobody could read its file and it is not tried any more. */
+  state: 'saving' | 'failed' | 'lost';
   import_number: number;
 }
 
-/** A number as another system may have written it: «FV-120», «fv120» and «FV 120» are one. */
-function numberForms(number: string): string[] {
-  const parts = /^([a-z]{1,6}|[a-z]{1,6}\d{1,3}(?=[\s-]))[\s-]*(\d+)$/i.exec(number);
-  const written = parts ? [number, ...['-', '', ' '].map((between) => `${parts[1]}${between}${parts[2]}`)] : [number];
-  return [...new Set(written.flatMap((form) => [form, form.toUpperCase(), form.toLowerCase(), capitalized(form)]))];
+/** A number that is looked for. */
+interface NumberSearch {
+  /** All the ways it may be written in one column: «FV-120», «fv120» and «FV 120» are one. */
+  forms: string[];
+  /** The same number in two columns: «FV» and «120». */
+  apart: { prefixes: string[]; number: string } | null;
 }
+
+const cased = (text: string): string[] => [text, text.toUpperCase(), text.toLowerCase(), capitalized(text)];
+
+function numberSearch(number: string): NumberSearch {
+  const [, prefix, figure] = /^([a-z]{1,6}|[a-z]{1,6}\d{1,3}(?=[\s-]))[\s-]*(\d+)$/i.exec(number) ?? [];
+  const written = prefix ? [number, ...['-', '', ' '].map((between) => `${prefix}${between}${figure}`)] : [number];
+  return { forms: [...new Set(written.flatMap(cased))], apart: prefix ? { prefixes: [...new Set(cased(prefix))], number: figure } : null };
+}
+
+/** What the index of numbers has of them: {@link NumberSearch.apart} also brings the «120» of other prefixes. */
+const indexedNumbers = ({ forms, apart }: NumberSearch): string[] => (apart ? [...forms, apart.number] : forms);
 
 export const IMPORT_ARCHIVE_SET_SELECT = {
   id: true,
@@ -156,7 +169,7 @@ export type ImportArchiveSet = Prisma.import_archivesGetPayload<{ select: typeof
 export interface ImportArchiveFilter {
   date_from?: string;
   date_to?: string;
-  numbers?: string[];
+  number?: NumberSearch;
   document_hmac?: string;
   name_hmacs?: string[];
   total_min?: number;
@@ -170,6 +183,7 @@ const ENTRY_SELECT = {
   chunk: true,
   entry_date: true,
   document_number: true,
+  document_prefix: true,
   total: true,
   state: true,
   reason: true,
@@ -509,20 +523,31 @@ export class ImportArchiveQueryService {
 
   /**
    * The last import of the person whose rows are not kept yet, so an empty
-   * page never reads as «there was nothing»; one that failed goes first.
+   * page never reads as «there was nothing»; one that failed goes first. One
+   * whose file nobody can read is said until a later import keeps its rows.
    */
   async unsaved(): Promise<ImportArchiveUnsaved | null> {
     const { store_id, organization_id, user_id } = this.access.context();
-    const last = (statuses: string[]) =>
+    // The mark of the reconciler, which stops there (`requeueArchive`).
+    const unreadable = { table_key: IMPORT_ARCHIVE_ORIGINAL_KEY, status: 'failed', row_count: { gt: 0 } };
+    const stopped = {
+      AND: [
+        { archives: { some: unreadable } },
+        { archives: { none: { ...unreadable, OR: [{ row_count: { lt: IMPORT_ARCHIVE_MAX_UNREADABLE } }, { source: { archive_deleted_at: { not: null } } }] } } },
+      ],
+    };
+    const last = (statuses: string[], where: Prisma.import_runsWhereInput = {}) =>
       this.prisma.import_runs.findFirst({
-        where: { store_id, organization_id, archive_status: { in: statuses }, ...(this.access.canOpen({ user_id: 0 }) ? {} : { user_id }) },
-        select: { number: true },
+        where: { store_id, organization_id, archive_status: { in: statuses }, ...(this.access.canOpen({ user_id: 0 }) ? {} : { user_id }), ...where },
+        select: { id: true, number: true },
         orderBy: { id: 'desc' },
       });
-    const failed = await last(['failed']);
+    const failed = await last(['failed'], { NOT: stopped });
     if (failed) return { state: 'failed', import_number: failed.number };
     const saving = await last(['pending', 'writing']);
-    return saving && { state: 'saving', import_number: saving.number };
+    if (saving) return { state: 'saving', import_number: saving.number };
+    const lost = await last(['failed'], stopped);
+    return lost && !(await last(['complete'], { id: { gt: lost.id } })) ? { state: 'lost', import_number: lost.number } : null;
   }
 
   /** Every type the store keeps, with its rows. */
@@ -639,7 +664,7 @@ export class ImportArchiveQueryService {
     const store = { store_id: this.access.context().store_id };
     const ids = sets.map((set) => set.id);
     const conditions = conditionsOf(filter);
-    const columns = Prisma.sql`e."archive_id", e."row_number", e."chunk", e."entry_date", e."document_number", e."total", e."state", e."reason", e."entity", e."entity_id"`;
+    const columns = Prisma.sql`e."archive_id", e."row_number", e."chunk", e."entry_date", e."document_number", e."document_prefix", e."total", e."state", e."reason", e."entity", e."entity_id"`;
     const past = after && Prisma.sql`(e."archive_id", e."row_number") > (${after.archive_id}::int, ${after.row_number}::int)`;
     const found = indexedBy(filter, store);
     if (found) {
@@ -845,7 +870,7 @@ export class ImportArchiveQueryService {
       ...(date_from ? { date_from } : {}),
       ...(date_to ? { date_to } : {}),
       // Exact, so it goes by the index: as it was typed, FV-1, fv-1 and Fv-1, and also FV1 and FV 1.
-      ...(number ? { numbers: numberForms(number) } : {}),
+      ...(number ? { number: numberSearch(number) } : {}),
       ...(document ? { document_hmac: this.hmacOf(set, document) } : {}),
       ...(name ? { name_hmacs: this.nameHmacsOf(set, name) } : {}),
       ...(total_min !== undefined ? { total_min } : {}),
@@ -899,7 +924,7 @@ export class ImportArchiveQueryService {
   }
 
   private async whereOf(set: ImportArchiveSet, filter: ImportArchiveFilter): Promise<Prisma.import_archive_entriesWhereInput> {
-    const { date_from, date_to, numbers, document_hmac, name_hmacs, total_min, total_max, state, reason } = filter;
+    const { date_from, date_to, number, document_hmac, name_hmacs, total_min, total_max, state, reason } = filter;
     const day = (text: string) => new Date(`${text}T00:00:00.000Z`);
     return {
       archive_id: set.id,
@@ -907,7 +932,12 @@ export class ImportArchiveQueryService {
       ...(date_from || date_to
         ? { entry_date: { ...(date_from ? { gte: day(date_from) } : {}), ...(date_to ? { lte: day(date_to) } : {}) } }
         : {}),
-      ...(numbers ? { document_number: { in: numbers }, row_number: await this.rowsWithNumber(set, numbers) } : {}),
+      ...(number
+        ? {
+            OR: [{ document_number: { in: number.forms } }, ...(number.apart ? [{ document_number: number.apart.number, document_prefix: { in: number.apart.prefixes } }] : [])],
+            row_number: await this.rowsWithNumber(set, indexedNumbers(number)),
+          }
+        : {}),
       ...(document_hmac ? { document_hmac } : {}),
       ...(name_hmacs ? { name_hmacs: { hasEvery: name_hmacs } } : {}),
       ...(total_min !== undefined || total_max !== undefined
@@ -1009,7 +1039,7 @@ export class ImportArchiveQueryService {
         row_number: entry.row_number,
         ...(entry.state === 'erased'
           ? { entry_date: null, document_number: null, total: null }
-          : { entry_date: dayOf(entry.entry_date), document_number: entry.document_number, total: entry.total?.toString() ?? null }),
+          : { entry_date: dayOf(entry.entry_date), document_number: numberOf(entry), total: entry.total?.toString() ?? null }),
         state: entry.state,
         provisional: unsettled !== null,
         state_text: unsettled ? UNSETTLED_STATE_TEXTS[unsettled] : (STATE_TEXTS[entry.state as ImportArchiveState] ?? entry.state),
@@ -1232,6 +1262,10 @@ export class ImportArchiveQueryService {
 /** «fact-120» → «Fact-120». */
 const capitalized = (number: string): string => number.toLowerCase().replace(/\p{L}+/gu, (word) => word[0].toUpperCase() + word.slice(1));
 
+/** With the prefix its file had in another column. */
+const numberOf = ({ document_number, document_prefix }: Pick<ImportArchiveEntryRow, 'document_number' | 'document_prefix'>): string | null =>
+  document_number !== null && document_prefix ? `${document_prefix}-${document_number}` : document_number;
+
 const invalid = (message: string): VendixHttpException => new VendixHttpException(ErrorCodes.SYS_VALIDATION_001, message);
 
 /** The sets the person may open, and what the others ask for. */
@@ -1260,10 +1294,10 @@ function noticeOf(filter: ImportArchiveFilter, total: number | undefined, standi
  * nothing else is tried. A HMAC is already of one store.
  */
 function indexedBy(filter: ImportArchiveFilter, store: { store_id: number }): Prisma.Sql | null {
-  const { document_hmac, numbers, name_hmacs } = filter;
+  const { document_hmac, number, name_hmacs } = filter;
   if (document_hmac) return Prisma.sql`(SELECT * FROM "import_archive_entries" x WHERE ${tenantSql(store, 'x')} AND x."document_hmac" = ${document_hmac} OFFSET 0)`;
-  if (numbers) {
-    return Prisma.sql`(SELECT f.* FROM unnest(${numbers}::text[]) AS n(number) CROSS JOIN LATERAL (
+  if (number) {
+    return Prisma.sql`(SELECT f.* FROM unnest(${indexedNumbers(number)}::text[]) AS n(number) CROSS JOIN LATERAL (
       SELECT * FROM "import_archive_entries" x WHERE ${tenantSql(store, 'x')} AND x."document_number" = n.number OFFSET 0
     ) f)`;
   }
@@ -1271,13 +1305,18 @@ function indexedBy(filter: ImportArchiveFilter, store: { store_id: number }): Pr
   return null;
 }
 
+const numberCondition = ({ forms, apart }: NumberSearch): Prisma.Sql => {
+  const written = Prisma.sql`e."document_number" = ANY(${forms}::text[])`;
+  return apart ? Prisma.sql`(${written} OR (e."document_number" = ${apart.number} AND e."document_prefix" = ANY(${apart.prefixes}::text[])))` : written;
+};
+
 /** Every filter over the row `e`: ` AND …`. */
 function conditionsOf(filter: ImportArchiveFilter): Prisma.Sql {
-  const { date_from, date_to, numbers, document_hmac, name_hmacs, total_min, total_max, state, reason } = filter;
+  const { date_from, date_to, number, document_hmac, name_hmacs, total_min, total_max, state, reason } = filter;
   const all = [
     ...(date_from ? [Prisma.sql`e."entry_date" >= ${date_from}::date`] : []),
     ...(date_to ? [Prisma.sql`e."entry_date" <= ${date_to}::date`] : []),
-    ...(numbers ? [Prisma.sql`e."document_number" = ANY(${numbers}::text[])`] : []),
+    ...(number ? [numberCondition(number)] : []),
     ...(document_hmac ? [Prisma.sql`e."document_hmac" = ${document_hmac}`] : []),
     ...(name_hmacs ? [Prisma.sql`e."name_hmacs" @> ${name_hmacs}::varchar[]`] : []),
     ...(total_min !== undefined ? [Prisma.sql`e."total" >= ${total_min}::numeric`] : []),

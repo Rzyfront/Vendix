@@ -127,10 +127,10 @@ const IMPORTABLE_SHOWN = 3;
         <span class="sr-only">{{ copy.loading }}</span>
       </div>
     } @else if (kinds()!.length === 0 && unsaved(); as pending) {
-      <app-import-vex [pose]="pending.state === 'failed' ? 'sorry' : 'hello'" class="mx-auto mt-4 flex h-40 justify-center" />
+      <app-import-vex [pose]="pending.state === 'saving' ? 'hello' : 'sorry'" class="mx-auto mt-4 flex h-40 justify-center" />
       <app-empty-state
         icon="archive"
-        [title]="pending.state === 'failed' ? copy.failedTitle : copy.savingTitle"
+        [title]="copy.unsavedTitles[pending.state]"
         [description]="unsavedText()"
         [showActionButton]="false"
         [secondaryActionText]="copy.checkAgain"
@@ -149,7 +149,7 @@ const IMPORTABLE_SHOWN = 3;
     } @else {
       @if (unsaved(); as pending) {
         <div class="mb-3" data-testid="archive-unsaved">
-          <app-alert-banner [variant]="pending.state === 'failed' ? 'warning' : 'info'" icon="info" tone="token">{{ unsavedText() }}</app-alert-banner>
+          <app-alert-banner [variant]="pending.state === 'saving' ? 'info' : 'warning'" icon="info" tone="token">{{ unsavedText() }}</app-alert-banner>
         </div>
       }
       <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:gap-5">
@@ -400,7 +400,7 @@ export class ImportArchivePageComponent {
   readonly unsaved = signal<ImportArchiveUnsaved | null>(null);
   readonly unsavedText = computed(() => {
     const unsaved = this.unsaved();
-    return unsaved ? (unsaved.state === 'failed' ? this.copy.failed : this.copy.saving)(unsaved.import_number) : '';
+    return unsaved ? this.copy[unsaved.state](unsaved.import_number) : '';
   });
   readonly kind = signal('');
   readonly kindOptions = computed(() => {

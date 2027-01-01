@@ -229,7 +229,7 @@ export class ImportArchiveErasureRepository {
       await importScopedExecuteRaw(
         tx,
         importScopedSql`UPDATE "import_archive_entries" e
-          SET "state" = 'erased', "reason" = NULL, "entity" = NULL, "entity_id" = NULL, "entry_date" = NULL, "document_number" = NULL,
+          SET "state" = 'erased', "reason" = NULL, "entity" = NULL, "entity_id" = NULL, "entry_date" = NULL, "document_number" = NULL, "document_prefix" = NULL,
             "document_hmac" = NULL, "name_hmacs" = NULL, "total" = NULL, "updated_at" = now()
           WHERE e."archive_id" = ${set.id} AND ${tenantSql(store, 'e')} AND e."row_number" = ANY(${[...rows]}::int[])`,
       );
@@ -241,6 +241,7 @@ export class ImportArchiveErasureRepository {
           importScopedSql`UPDATE "import_archive_entries" e
             SET "document_hmac" = CASE WHEN e."document_hmac" = ANY(${[...hmacs]}::text[]) THEN NULL ELSE e."document_hmac" END,
               "document_number" = CASE WHEN e."row_number" = ANY(${[...unnumbered]}::int[]) THEN NULL ELSE e."document_number" END,
+              "document_prefix" = CASE WHEN e."row_number" = ANY(${[...unnumbered]}::int[]) THEN NULL ELSE e."document_prefix" END,
               "name_hmacs" = CASE WHEN e."row_number" = ANY(${[...unnamed]}::int[]) THEN NULL ELSE e."name_hmacs" END, "updated_at" = now()
             WHERE e."archive_id" = ${set.id} AND ${tenantSql(store, 'e')} AND e."row_number" = ANY(${[...mentions]}::int[])`,
         );

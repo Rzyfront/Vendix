@@ -168,6 +168,7 @@ describe('Índice de una fila archivada (u6-02)', () => {
     expect(read).toEqual({
       entry_date: '2024-01-31',
       document_number: 'FV-120',
+      document_prefix: null,
       document_hmac: importDocumentHmac(owner.secret, 4, '900123456'),
       name_hmacs: importNameHmacs(owner.secret, 4, ['acme']),
       total: '1190.5000',
@@ -584,7 +585,7 @@ describe('Índice de una fila archivada (u6-02)', () => {
   it('las columnas de SAP Business One dan fecha, número, total y tercero', () => {
     const row = ['31/01/2024', '1045', '900123456-7', '1190'];
     expect(indexer(['DocDate', 'DocNum', 'LicTradNum', 'DocTotal'], [row]).read(row)).toEqual({
-      entry_date: '2024-01-31', document_number: '1045', document_hmac: hmac('900123456'), name_hmacs: null, total: '1190.0000',
+      entry_date: '2024-01-31', document_number: '1045', document_prefix: null, document_hmac: hmac('900123456'), name_hmacs: null, total: '1190.0000',
     });
   });
 
@@ -625,10 +626,15 @@ describe('Índice de una fila archivada (u6-02)', () => {
       expect(numberIn(headers, row, 'historical_sales')).toBeNull();
     });
 
-    it('el prefijo en su propia columna va con el número', () => {
-      for (const header of ['Número', 'Consecutivo', 'Número de venta']) expect(numberIn(['Prefijo', header, 'Total'], ['FV', '120', '100'], 'historical_sales')).toBe('FV-120');
-      expect(numberIn(['Prefijo', 'Número', 'Total'], ['', '120', '100'], 'historical_sales')).toBe('120');
-      expect(numberIn(['Prefijo', 'Número', 'Total'], ['FV', 'FV-120', '100'], 'historical_sales')).toBe('FV-120');
+    it('el prefijo en su propia columna se guarda aparte del número', () => {
+      const read = (headers: string[], row: string[]) => new ImportArchiveIndexer(headers, [row], false, owner, 'historical_sales').read(row);
+      for (const header of ['Número', 'Consecutivo', 'Número de venta']) {
+        expect(read(['Prefijo', header, 'Total'], ['FV', '120', '100'])).toMatchObject({ document_number: '120', document_prefix: 'FV' });
+      }
+      expect(read(['Prefijo', 'Número', 'Total'], ['', '120', '100'])).toMatchObject({ document_number: '120', document_prefix: null });
+      expect(read(['Prefijo', 'Número', 'Total'], ['FV', 'FV-120', '100'])).toMatchObject({ document_number: 'FV-120', document_prefix: null });
+      // Without a number that may be shown, its prefix says nothing either.
+      expect(read(['Prefijo', 'Número', 'Total'], ['CC', '52123456', '100'])).toMatchObject({ document_number: null, document_prefix: null });
     });
   });
 

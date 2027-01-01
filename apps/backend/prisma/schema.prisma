@@ -3609,6 +3609,8 @@ model import_archive_entries {
   entry_date      DateTime?       @db.Date
   // Número de factura, recibo o comprobante; nunca el documento de una persona.
   document_number String?         @db.VarChar(64)
+  // Su prefijo, cuando el archivo lo trae en otra columna («FV» | «120»).
+  document_prefix String?         @db.VarChar(16)
   document_hmac   String?         @db.VarChar(64)
   // HMAC por tienda de cada palabra del nombre del tercero (u6-37); NULL = ninguna columna lo nombra.
   name_hmacs      String[]        @db.VarChar(32)

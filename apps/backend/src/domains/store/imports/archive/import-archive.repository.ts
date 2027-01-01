@@ -287,10 +287,10 @@ export class ImportArchiveRepository {
     return importScopedExecuteRaw(
       this.db,
       importScopedSql`INSERT INTO "import_archive_entries"
-          ("archive_id", "store_id", "organization_id", "row_number", "chunk", "entry_date", "document_number", "document_hmac", "name_hmacs", "total", "reason")
-        SELECT a."id", a."store_id", a."organization_id", v.row_number, v.chunk, v.entry_date, v.document_number, v.document_hmac, v.name_hmacs, v.total, v.reason
+          ("archive_id", "store_id", "organization_id", "row_number", "chunk", "entry_date", "document_number", "document_prefix", "document_hmac", "name_hmacs", "total", "reason")
+        SELECT a."id", a."store_id", a."organization_id", v.row_number, v.chunk, v.entry_date, v.document_number, v.document_prefix, v.document_hmac, v.name_hmacs, v.total, v.reason
         FROM jsonb_to_recordset(${JSON.stringify(entries)}::jsonb) AS v(row_number int, chunk int, entry_date date,
-          document_number text, document_hmac text, name_hmacs varchar[], total numeric(20,4), reason text)
+          document_number text, document_prefix text, document_hmac text, name_hmacs varchar[], total numeric(20,4), reason text)
         JOIN "import_archives" a ON a."id" = ${archiveId}::int AND a."run_id" = ${run.id}::int AND ${tenantSql({ store_id: run.store_id }, 'a')}
         ON CONFLICT ("archive_id", "row_number") DO NOTHING`,
     );

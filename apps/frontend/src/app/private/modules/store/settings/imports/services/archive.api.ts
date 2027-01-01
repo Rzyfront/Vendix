@@ -15,9 +15,9 @@ export interface ImportArchiveKind {
   missing_permissions: string[];
 }
 
-/** An import whose rows are not kept yet: still being saved, or they could not be. */
+/** An import whose rows are not kept: still being saved, tried again after a failure, or `lost` because nobody could read its file. */
 export interface ImportArchiveUnsaved {
-  state: 'saving' | 'failed';
+  state: 'saving' | 'failed' | 'lost';
   import_number: number;
 }
 

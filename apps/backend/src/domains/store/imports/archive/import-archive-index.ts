@@ -513,7 +513,10 @@ const SAMPLE_ROWS = 200;
 export interface ArchiveRowIndex {
   /** `YYYY-MM-DD`. */
   entry_date: string | null;
+  /** As its column has it: «120» when «FV» comes in another one. */
   document_number: string | null;
+  /** «Prefijo», when it comes apart from the number. */
+  document_prefix: string | null;
   document_hmac: string | null;
   /** One HMAC per word of the name of the third party; `null` = no column that names them for sure. */
   name_hmacs: string[] | null;
@@ -645,10 +648,13 @@ export class ImportArchiveIndexer {
     const name = this.party.nameOf(cells);
     const names = importNameWords(name ?? '');
     const people = this.people.map(cell);
+    const isShown = number !== undefined && isCommercialNumber(number, documents, people, this.doubtful && !prefixed && number === own) && !this.namesSomebody(number, cells, name);
+    const isApart = isShown && prefixed && number === own;
     return {
       entry_date: this.date ? dateOf(cell(this.date.at), this.date.order) : null,
-      document_number:
-        number !== undefined && isCommercialNumber(number, documents, people, this.doubtful && !prefixed && number === own) && !this.namesSomebody(number, cells, name) ? number : null,
+      // Apart, as the file has them: another sheet may say only «120», and FV-120 and POS-120 are two sales.
+      document_number: isApart ? alone : isShown ? number : null,
+      document_prefix: isApart ? prefix : null,
       document_hmac: document ? importDocumentHmac(this.owner.secret, this.owner.store_id, document.value) : null,
       name_hmacs: names.length ? importNameHmacs(this.owner.secret, this.owner.store_id, names) : null,
       total: this.total ? totalOf(cell(this.total.at), this.total.rendered) : null,

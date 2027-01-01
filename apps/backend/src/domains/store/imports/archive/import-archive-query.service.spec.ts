@@ -17,6 +17,7 @@ import { SETTLED_PAYROLL } from '../classify/cascade/signatures';
 import { importArchiveSecret, importDocumentHmac, importNameHmacs } from './import-archive-index';
 import { OWNER, PAYROLL, READ, SALES, SALES_TABLE, archiveQueryWorld, type KeptSheet } from './import-archive-query.world-spec';
 import { importArchiveChunkKey } from './import-archive-writer.service';
+import { IMPORT_ARCHIVE_MAX_UNREADABLE } from './import-archive.repository';
 
 /**
  * u6-04 · consultar el archivo histórico (odd/tasks/importador-universal.md
@@ -698,9 +699,32 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
       });
     });
 
+    it('con el prefijo en otra columna, la venta se encuentra con su número, con prefijo o sin él (QUI-1471)', async () => {
+      await within(async (w, h) => {
+        const row = (prefix: string, number: string, total: string) => [prefix, number, '2025-03-01', '52123456', 'Laura Gómez', total];
+        const { sets } = await w.keep(h.a, [
+          { ...YEAR_2025, lines: [['Prefijo', 'Factura', 'Fecha', 'NIT', 'Cliente', 'Total'], row('FV', '120', '100'), row('POS', '120', '700'), row('FV', '121', '300')] },
+        ]);
+        const cases: [string, string[]][] = [
+          ['120', ['FV-120', 'POS-120']],
+          ...['FV-120', 'FV120', 'fv 120'].map((typed): [string, string[]] => [typed, ['FV-120']]),
+          ['POS-120', ['POS-120']],
+          ['FC-120', []],
+          ['FV-12', []],
+        ];
+        for (const [number, found] of cases) {
+          for (const path of [`/${sets[0]}/entries`, '/kinds/historical_sales/entries']) {
+            const { body } = await search(w, path, { number }).expect(200);
+            expect([number, path, body.data.map((e: any) => e.document_number).sort()]).toEqual([number, path, found]);
+            expect(body.meta.total).toBe(found.length);
+          }
+        }
+      });
+    });
+
     it('mientras una importación no guarda sus filas, o no pudo, la página lo sabe; nadie más que quien puede verla (QUI-1471)', async () => {
       await within(async (w, h) => {
-        const { run } = await w.keep(h.a, [YEAR_2025]);
+        const { run, sources } = await w.keep(h.a, [YEAR_2025]);
         const { number: import_number } = await h.tx.import_runs.findFirstOrThrow({ where: { id: run.id, store_id: run.store_id } });
         const unsaved = async () => (await get(w, '/kinds').expect(200)).body.meta.unsaved;
         const leave = (archive_status: string) => h.tx.import_runs.updateMany({ where: { id: run.id, store_id: run.store_id }, data: { archive_status } });
@@ -710,6 +734,18 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
           await leave(status);
           expect(await unsaved()).toEqual({ state, import_number });
         }
+        // Nobody can read its file: it is said as final once it is not tried any more, and until another import is kept.
+        const mark = { run_id: run.id, store_id: run.store_id, organization_id: h.a.organization_id, source_id: sources[0], table_key: 'original', kind: 'document', name: 'x', status: 'failed' };
+        await h.insert('import_archives', { ...mark, row_count: IMPORT_ARCHIVE_MAX_UNREADABLE - 1 });
+        expect(await unsaved()).toEqual({ state: 'failed', import_number });
+        await h.tx.import_archives.updateMany({ where: { run_id: run.id, store_id: run.store_id, table_key: 'original' }, data: { row_count: IMPORT_ARCHIVE_MAX_UNREADABLE } });
+        expect(await unsaved()).toEqual({ state: 'lost', import_number });
+        const { run: later } = await w.keep(h.a, [YEAR_2026]);
+        const leaveLater = (archive_status: string) => h.tx.import_runs.updateMany({ where: { id: later.id, store_id: later.store_id }, data: { archive_status } });
+        await leaveLater('complete');
+        expect(await unsaved()).toBeNull();
+        await leaveLater('failed');
+        expect(await unsaved()).toMatchObject({ state: 'failed' });
         const colleague = (await h.insert('users', { organization_id: h.a.organization_id, username: 'otra', email: 'otra@harness.test', first_name: 'Otra', last_name: 'P', password: 'x' })) as number;
         w.as(h.a, [READ], colleague);
         expect(await unsaved()).toBeNull();

@@ -422,6 +422,14 @@ describe('Datos del sistema anterior (u6-05, §18.5)', () => {
     expect(byId('archive-count')).not.toBeNull();
   });
 
+  it('si nadie pudo leer el archivo, no promete que llegará: pide subirlo de nuevo (QUI-1471)', async () => {
+    await harness.navigateByUrl('/admin/settings/imports/archive');
+    await flush(http.expectOne(`${BASE}/kinds`), [], { unsaved: { state: 'lost', import_number: 12 } });
+    expect(text()).toContain('No pudimos leer uno de tus archivos');
+    expect(text()).toContain('Sube el archivo de nuevo');
+    expect(text()).not.toContain('todavía');
+  });
+
   it('sin permiso se lee el motivo del servidor', async () => {
     await harness.navigateByUrl('/admin/settings/imports/archive');
     await refuse(http.expectOne(`${BASE}/kinds`), 403, 'No tienes permiso para consultar estos datos.');
@@ -818,7 +826,8 @@ describe('Datos del sistema anterior (u6-05, §18.5)', () => {
         expect(note.width).toBeGreaterThan(0);
         expect(note.right).toBeLessThanOrEqual(tabs.left);
         const shown = () => Array.from(root().querySelectorAll<HTMLButtonElement>('button[aria-label="Ver FV-10482"]')).find((b) => b.offsetParent);
-        // The table draws its rows once the browser sees it (`@defer (on viewport)`): on a busy machine, some frames later.
+        // The table draws its rows once they are seen (`@defer (on viewport)`), and the window of the tests may be shorter than this screen.
+        root().querySelector(width < 768 ? 'app-item-list' : 'app-table tbody')!.scrollIntoView({ block: 'center' });
         for (let tries = 0; !shown() && tries < 40; tries++) {
           await new Promise((resolve) => setTimeout(resolve, 50));
           await painted();

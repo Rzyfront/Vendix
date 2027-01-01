@@ -665,6 +665,7 @@ class SourceArchive {
         reason: IMPORT_ARCHIVE_NOT_FULLY_READ,
         entry_date: null,
         document_number: null,
+        document_prefix: null,
         document_hmac: null,
         name_hmacs: null,
         total: null,
