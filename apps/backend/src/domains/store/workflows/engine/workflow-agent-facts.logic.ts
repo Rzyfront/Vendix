@@ -198,7 +198,9 @@ const COME = '(?:pasar|venir|ir|acercarte|pasarte)(?: (?:ya|a la tienda|al local
 const FOR_IT = '(?:por|a por) (?:(?:tu|el|la) (?:pedido|orden|compra|encargo)\\b|(?:el|ella|ellos|ellas)(?= *(?:[.,;:!)]|$)| (?:ya|ahora|cuando)\\b))';
 /** «Ya puedes pasar por él», «puedes venir por tu pedido cuando quieras» */
 const COME_FOR_IT = new RegExp(
-  `\\b(?:ya|ahora(?: mismo)?) pued\\p{L}* ${COME} ${FOR_IT}|\\bpued\\p{L}* ${COME} ${FOR_IT} ?(?:ya|ahora|cuando (?:quieras|gustes|puedas))(?!\\p{L})`,
+  `\\b(?:ya|ahora(?: mismo)?) pued\\p{L}* ${COME} ${FOR_IT}|\\bpued\\p{L}* ${COME} ${FOR_IT} ?(?:ya|ahora|cuando (?:quieras|gustes|puedas))(?!\\p{L})|` +
+    // «Ya puedes recoger tu pedido», «ya lo puedes reclamar»
+    `\\b(?:ya|ahora(?: mismo)?) (?:l[oa] )?pued\\p{L}* (?:(?:pasar|venir|ir) a )?(?:recoger|reclamar|retirar)(?:l[oa]s?)?(?!\\p{L})`,
   'gu',
 );
 
@@ -238,9 +240,9 @@ const NOTHING_OWED = new RegExp(
 /** DINERO · Review r14 (m1): it tells the customer that they owe nothing. */
 export const saysNothingOwed = (sentence: string): boolean => NOTHING_OWED.test(plain(sentence).normalize('NFC'));
 
-/** «Recibimos tu pago», «tu pago del pedido fue recibido»: only with nothing owed. */
+/** «Recibimos tu pago», «tu pago del pedido fue recibido»: only with nothing owed. «Una persona verifica el pago» is still to come. */
 const PAID =
-  /\b(?:recib|confirm|aprob|registr|verific)\p{L}* (?:el|tu|su) (?:pago|abono|transferencia|comprobante)\b|\b(?:tu|el|su) (?:pago|abono|transferencia|comprobante)\b[^,;.]{0,50}?\b(?:recibid|confirmad|aprobad|registrad|verificad|acreditad)[oa]\b/gu;
+  /\b(?:recib(?!amos)|confirm|aprob|registr|verific)(?!(?:a|an|ar|ir|ara|aran|ira|iran)(?!\p{L}))\p{L}* (?:el|tu|su) (?:pago|abono|transferencia|comprobante)\b|\b(?:tu|el|su) (?:pago|abono|transferencia|comprobante)\b[^,;.]{0,50}?\b(?:recibid|confirmad|aprobad|registrad|verificad|acreditad)[oa]\b/gu;
 const DENIES = /\b(?:no|nunca|tampoco|ni|sin)\b/;
 /** What the sentence says before `at`, from the last comma or «y». */
 export const clauseBefore = (flat: string, at: number): string => flat.slice(0, at).split(/[,;:.]|\b(?:y|pero)\b/).pop() ?? '';

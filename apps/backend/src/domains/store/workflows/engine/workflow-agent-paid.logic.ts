@@ -9,18 +9,24 @@ import { flatOf } from './workflow-agent-plain-answer.logic';
  * turn and also before any order exists. Pure: nothing here reads the database.
  */
 const MONEY_IN = '(?:pago|abono|transferencia|consignacion|dinero|plata)';
-const PROOF = '(?:comprobante|soporte)';
+const PROOF = '(?:comprobante|soporte|pantallazo|captura)';
 const THE = '(?:tus?|sus?|el|la|est[ea]|es[ea])';
 const THEIRS = `(?:${THE} (?:\\p{L}+ )?${MONEY_IN}|(?:(?:tus|sus|los|el total de) )?importe)(?!\\p{L})`;
 const SOFTLY = '(?:(?:ya|bien|aqui|correctamente|exitosamente|con exito|claro|nos|se|me) )*';
 const CHECKED = '(?:confirmad|aprobad|verificad|validad|acreditad)[oa]';
 const IS_IN = `(?:${CHECKED}|(?:recibid|registrad|procesad|aplicad|reflejad)[oa]|exitos[oa]|list[oa])`;
 const ENDS = '(?= *(?:[.,;!]|$))';
+/** «Está correcto», «coincide con el total»: reviewing it is not seeing the money. */
+const RIGHT = '(?:correct[oa]s?|perfect[oa]s?|bien|en (?:orden|regla)|conforme|valid[oa]|ok|okay|complet[oa])';
+const IS_RIGHT = `(?:(?:esta|estan|es|quedo|luce|se ve) (?:(?:todo|muy|ya|tambien) )*|todo (?:(?:esta|quedo|muy|ya) )*)${RIGHT}`;
+const MATCHES = '(?:coinciden?|coincidio|cuadran?|cuadro|concuerdan?)';
 
 interface Says {
   /** `all`: nothing is owed any more. `some`: a payment arrived. */
   paid: 'all' | 'some';
   pattern: RegExp;
+  /** What is between may join two parts: «recibimos el comprobante y todo está correcto». */
+  joins?: boolean;
   /** In the present it may tell how the store works, or what comes next. */
   now?: boolean;
 }
@@ -37,6 +43,13 @@ const SAYS: readonly Says[] = [
   // «Pago recibido», «tu pago ya quedó registrado», «tu transferencia ya llegó»
   { paid: 'some', pattern: new RegExp(`\\b${MONEY_IN}(?!\\p{L})(?<between>[^,;.!]{0,50}?) ${IS_IN}(?!\\p{L})`, 'gu') },
   { paid: 'some', pattern: new RegExp(`\\b${PROOF}(?!\\p{L})(?<between>[^,;.!]{0,40}?) ${CHECKED}(?!\\p{L})`, 'gu') },
+  // Review r16 (m1): «El comprobante está correcto», «…coincide con el total»
+  { paid: 'some', joins: true, pattern: new RegExp(`\\b(?:${PROOF}|${MONEY_IN})(?!\\p{L})(?<between>[^;.!]{0,60}?) (?:${IS_RIGHT}|${MATCHES}|(?<=(?:${PROOF}|${MONEY_IN}) )(?:${RIGHT}|corresponde))(?!\\p{L})`, 'gu') },
+  { paid: 'some', joins: true, pattern: new RegExp(`\\b(?:valor|monto|total|importe|cifra|cuenta)(?!\\p{L})(?<between>[^;.!]{0,40}?) ${MATCHES}(?!\\p{L})`, 'gu') },
+  { paid: 'some', joins: true, pattern: new RegExp(`\\b${MATCHES}(?!\\p{L})(?<between>[^;.!]{0,30}?) (?:${PROOF}|${MONEY_IN}|valor|monto|total|importe)(?!\\p{L})`, 'gu') },
+  // «Está bien el comprobante», «todo perfecto con tu pago», «ya vimos tu pago»
+  { paid: 'some', pattern: new RegExp(`\\b(?:${IS_RIGHT}|${RIGHT}) (?:con )?${THE} (?:${PROOF}|${MONEY_IN}(?! (?:en|con|por|contra) ))(?!\\p{L})`, 'gu') },
+  { paid: 'some', pattern: new RegExp(`\\b(?:aparece|figura|veo|vemos|vi|vimos) ${SOFTLY}${THE} ${MONEY_IN}(?!\\p{L})`, 'gu') },
   { paid: 'some', pattern: new RegExp(`\\b${MONEY_IN} ${SOFTLY}(?:(?:llego|entro|ingreso|cayo|acredito|reflejo|registro|confirmo|aprobo)(?!\\p{L})|esta${ENDS})`, 'gu') },
   // «Gracias por tu pago»; «gracias por la transferencia» only answers that they sent it
   { paid: 'some', pattern: new RegExp(`\\bgracias por ${THE} (?:pago|abono)(?!\\p{L})`, 'gu') },
@@ -52,7 +65,23 @@ const SAYS: readonly Says[] = [
 /** «¿Les llegó el pago?», «ya te transferí» → «Sí, ya llegó» */
 const ARRIVES = '(?:lleg|entr|recib|cay|confirm|verific)\\p{L}*';
 const ASKS_IF_IT_ARRIVED = new RegExp(`\\b${ARRIVES} (?:(?:ya|el|la|mi|les|bien) )*(?:${MONEY_IN}|${PROOF})|\\b(?:${MONEY_IN}|${PROOF})\\b[^.!]*\\b${ARRIVES}|\\b(?:transferi|consigne|pague)\\b`, 'u');
-const IT_DID = /^(?:(?:claro|ya|si|nos|l[oa]|todo|list[oa]|perfecto|bien|aqui) )*(?:llego|entro|cayo|recibi|recibimos|recibid[oa]|confirmad[oa]|verificad[oa])$/;
+/** «Mira el comprobante», «ya hice la transferencia», «listo el pago» */
+const SENT_PROOF = new RegExp(`\\b${PROOF}\\b|\\b(?:transferi|consigne|pague|gire|abone)\\b|\\b(?:hice|hecha?|list[oa]|realice|realizad[oa]|envie|mande) (?:(?:ya|el|la) )*${MONEY_IN}\\b|\\b${MONEY_IN} (?:ya )?(?:hech[oa]|list[oa]|realizad[oa]|enviad[oa])\\b`);
+/** A file says nothing by itself: it is a receipt when the store was talking of the payment. */
+const A_FILE = /\barchivo adjunto\b/;
+const OF_PAYING = new RegExp(`\\b(?:${PROOF}|${MONEY_IN}|nequi|daviplata|bancolombia|pagar|pagas|transfier\\p{L}*|consigna\\p{L}*)\\b`, 'u');
+/** The customer says that they paid, or asks if it arrived: a short yes is about the money. */
+export const toldOfPaying = (asked: string, saidBefore = ''): boolean => {
+  const flat = flatOf(asked);
+  return ASKS_IF_IT_ARRIVED.test(flat) || SENT_PROOF.test(flat) || (A_FILE.test(flat) && OF_PAYING.test(flatOf(saidBefore)));
+};
+/** «Me llegó, gracias», «gracias, ya quedó», «todo en orden»: only these words, and one that says it. */
+const SHORT_YES = /^(?:claro|ya|si|nos|me|te|l[oa]s?|se|todo|list[oa]|perfect[oa]|excelente|genial|super|bien|muy|muchas|mil|gracias|aqui|ok|okay|esta|quedo|queda|en|orden|regla|correct[oa]|correctamente|con|exito|conforme|valid[oa]|de|una|hoy|sin|problema|senora?|llego|entro|cayo|recibi|recibimos|recibid[oa]|confirmad[oa]|verificad[oa]|aprobad[oa]|validad[oa]|coincide|cuadra|vi|vimos|revise|revisamos|validamos|verificamos|confirmamos|aprobamos|y)$/;
+const IT_DID = /(?<!\bte (?:l[oa] )?)\b(?:validamos|verificamos|confirmamos|aprobamos)\b|\b(?:llego|entro|cayo|recibi|recibimos|recibid[oa]|confirmad[oa]|verificad[oa]|aprobad[oa]|validad[oa]|quedo|correct[oa]|conforme|valid[oa]|coincide|cuadra|en (?:orden|regla)|(?:todo|esta) (?:(?:esta|muy|ya) )*(?:bien|ok|perfecto))\b/;
+const shortYes = (sentence: string, name: readonly string[]): boolean => {
+  const said = words(flatOf(pastOf(sentence))).filter((word) => !name.includes(word));
+  return said.length > 0 && said.every((word) => SHORT_YES.test(word)) && IT_DID.test(said.join(' '));
+};
 
 /** «Recibimos tu comprobante», «gracias por la transferencia»: what they sent, not that the money arrived. */
 const WHAT_THEY_SENT = new RegExp(
@@ -71,6 +100,8 @@ export function thanksForProof(sentence: string, customerName?: string | null): 
 const DENIES = /\b(?:no|nunca|tampoco|ni|sin|falta|faltan|pendiente)\b/;
 /** «Tu pago será confirmado», «el pago debe ser aprobado»: still to come. */
 const NOT_YET = /\b(?:no|ni|sin|ser|sera|seran|sea|pendiente|falta|debe|cuando|una vez|hasta|para|y|o)\b/;
+/** «Si el comprobante es para otro pedido y está bien…» */
+const NOT_SO = /\b(?:no|ni|sin|ser|sera|sea|si|debe|cuando|una vez|hasta|para que|a ver)\b/;
 /** «Comprobante de pago recibido», «con tu pago confirmado despachamos» */
 const ANOTHER = /\b(?:metodos?|medios?|formas?|tipos?|comprobante|soporte|link|enlace|datos) (?:de|del) (?:(?:tu|el|la) )?$|\bcon (?:(?:tu|el|la) )?$/;
 /** «Pago en efectivo confirmado»: how it will be paid. */
@@ -88,21 +119,21 @@ const pastOf = (text: string): string =>
     .replace(/(?<!\p{L})(confirm|registr|aprob|valid|acredit)[éó](?!\p{L})/gu, '$1ado')
     .replace(/(?<!\p{L})verifi(?:qué|có)(?!\p{L})/gu, 'verificado');
 
-/** What `sentence` (without its questions) gives for paid, or null. `asked`: the last thing the customer wrote. */
-export function paidTold(sentence: string, asked = ''): 'all' | 'some' | null {
-  if (asked && ASKS_IF_IT_ARRIVED.test(flatOf(asked)) && IT_DID.test(words(flatOf(pastOf(sentence))).join(' '))) return 'some';
+/** What `sentence` (without its questions) gives for paid, or null. `paying`: the customer was talking of their payment. */
+export function paidTold(sentence: string, paying = false, customerName?: string | null): 'all' | 'some' | null {
+  if (paying && shortYes(sentence, words(customerName ?? ''))) return 'some';
   const flat = flatOf(pastOf(sentence))
     .replace(ANY_MONEY, ' importe ')
     .replace(/[*_"«»]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   let found: 'all' | 'some' | null = null;
-  for (const { paid, pattern, now } of SAYS) {
+  for (const { paid, pattern, now, joins } of SAYS) {
     for (const match of flat.matchAll(pattern)) {
       const clause = clauseBefore(flat, match.index);
       const after = flat.slice(match.index + match[0].length);
       const between = match.groups?.between ?? '';
-      if (DENIES.test(clause) || DEPENDS.test(clause) || NOT_YET.test(between) || ANOTHER.test(clause) || /\b(?:ser|sera|sea)\s*$/.test(clause)) continue;
+      if (DENIES.test(clause) || DEPENDS.test(clause) || (joins ? NOT_SO : NOT_YET).test(between) || ANOTHER.test(clause) || /\b(?:ser|sera|sea)\s*$/.test(clause)) continue;
       if (ON_DELIVERY.test(`${between} ${match[0]}`) && !/\brecibid/.test(match[0])) continue;
       if (now) {
         const already = /\bya\b/.test(`${clause} ${match[0]}`);

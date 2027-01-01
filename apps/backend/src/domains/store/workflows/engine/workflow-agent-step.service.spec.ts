@@ -1614,7 +1614,7 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
       },
     );
 
-    // Review r12 (M1): the store approved the fixed text, only what the AI fills in is judged.
+    // Review r16 (M1): it is judged as the customer reads it, whoever wrote each word.
     describe('a template', () => {
       const send = async (text: string, values: Record<string, string>, over: Parameters<typeof setup>[0] = {}) => {
         const template: AgentTemplate = {
@@ -1648,9 +1648,48 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
         }
       });
 
-      it('its fixed text is not judged, whatever it says', async () => {
-        const t = await send('¡Hola {{1}}! Estamos preparando todo para ti.', { 'body.0': 'Ana' });
-        expect(t.settled[0].reason).toBe('template_sent');
+      const CONFIRMED = '¡Gracias, {{1}}! Tu pedido quedó confirmado. Te avisamos cuando salga.';
+      const ON_ITS_WAY = 'Hola {{1}}, tu pedido va en camino.';
+      const PAYMENT = 'Hola {{1}}, recibimos tu pago. ¡Gracias!';
+      const ANA = { 'body.0': 'Ana' };
+      const gave = [inbound('Ana Pérez, Calle 5 # 10-20, 2 hamburguesas dobles, pago en efectivo')];
+      const sending = calls('whatsapp__reply_template', { template: 'aviso', language: 'es_CO', values: ANA });
+
+      it.each([CONFIRMED, ON_ITS_WAY, PAYMENT])('whose fixed text gives for done what nobody made does not leave, and a person follows · «%s»', async (text) => {
+        const t = await send(text, ANA, { messages: gave, aiResults: [sending, sending] });
+        const called = t.tools.call.mock.calls.map(([call]: any[]) => call.tool.capability.key);
+        expect(called).toEqual(['vendix.whatsapp.handoff']);
+        expect(JSON.parse(t.tools.call.mock.calls[0][0].rawArgs).customer_message).toContain('Una persona de la tienda');
+        expect(t.settled[0]).toMatchObject({ outcome: 'handoff' });
+      });
+
+      it('…nor is the sale lost when the AI then says nothing', async () => {
+        const t = await send(CONFIRMED, ANA, { messages: gave, aiResults: [sending, says('')] });
+        expect(t.settled[0]).toMatchObject({ outcome: 'handoff', reason: 'closing_failed' });
+      });
+
+      it('…and the AI is told to create the order first: then the confirmation leaves', async () => {
+        const t = await send(CONFIRMED, ANA, {
+          messages: gave,
+          aiResults: [sending, calls('order__create', ITEMS), sending],
+          toolOutcomes: [
+            { status: 'done', record_id: 9, data: {}, receipt: { kind: 'order', number: 'ORD-2026-0009', total: 36000, lines: [{ name: 'Hamburguesa', quantity: 2 }] } },
+            { status: 'done', record_id: 950 },
+          ],
+        });
+        expect(t.tools.recordRefused).toHaveBeenCalledWith(expect.objectContaining({ error: expect.stringContaining('créalo ahora con la herramienta') }));
+        expect(t.settled[0]).toMatchObject({ outcome: 'replied', reason: 'template_sent', message_id: 950 });
+      });
+
+      it('an order of an earlier turn proves it, with what is saved', async () => {
+        const asks = { messages: [inbound('¿cómo va mi pedido?')] };
+        const reasonOf = async (text: string, order: Record<string, unknown>) => (await send(text, ANA, { ...asks, orders: [{ ...SAVED_ORDER, ...order }] })).settled[0].reason;
+        const paid = { remaining_balance: 0, payments: [{ id: 1, state: 'succeeded', amount: 36000 }] };
+        expect(await reasonOf(CONFIRMED, {})).toBe('template_sent');
+        expect(await reasonOf(ON_ITS_WAY, { state: 'shipped' })).toBe('template_sent');
+        expect(await reasonOf(ON_ITS_WAY, {})).not.toBe('template_sent');
+        expect(await reasonOf(PAYMENT, {})).not.toBe('template_sent');
+        expect(await reasonOf(PAYMENT, paid)).toBe('template_sent');
       });
 
       it.each(['Tu pedido ya está pagado', 'Tu pedido quedó confirmado', 'Ya estás en la lista de entregas', 'en camino'])(

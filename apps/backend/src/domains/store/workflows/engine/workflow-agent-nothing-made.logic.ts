@@ -1,5 +1,5 @@
 import { ClosingKind, DATUM, DEPENDS, HOW_TO_BUY, NOT_MADE_YET, plain, promisesPerson, withoutQuestions } from './workflow-agent-closing.logic';
-import { ANY_MONEY, sameWord, words } from './workflow-agent-facts.logic';
+import { ANY_MONEY, numberOf, sameWord, words } from './workflow-agent-facts.logic';
 import { onlyOffers, stillLacks } from './workflow-agent-offers.logic';
 import { INFORMATION, flatOf, plainAnswer, withoutAgreement } from './workflow-agent-plain-answer.logic';
 
@@ -66,7 +66,7 @@ const FACTS: readonly Fact[] = [
   // «Mañana a las 3 te esperamos»
   { now: true, pattern: /\ba las? \d{1,2}(?::\d\d)?(?: [ap]m)?,? (?:te esper(?:o|amos)|nos vemos)(?!\p{L})/gu },
   // «Tenemos tu cita mañana», «te tengo a las 3», «todo listo para mañana»
-  { pattern: new RegExp(`(?<!\\p{L})(?:tenemos|tengo) (?:tu|su) ${BOOKING}(?!\\p{L})|(?<!\\p{L})te (?:tenemos|tengo) (?:para )?${DAY}|(?<!\\p{L})(?:tenemos|tengo) (?:la|el) ${BOOKING} (?:para (?:ti|usted)(?!\\p{L})|(?:para )?${DAY})|(?<!\\p{L})(?:tenemos|tengo) (?:el |la )?${DAY}[^,;]{0,30}? para (?:ti|usted)(?!\\p{L})|(?<!\\p{L})list[oa]s? para ${DAY}|(?<!\\p{L})hay (?:una )?${BOOKING} (?:confirmad|agendad)[oa]`, 'gu') },
+  { pattern: new RegExp(`(?<!\\p{L})(?:tenemos|tengo) (?:tu|su) ${BOOKING}(?!\\p{L})|(?<!\\p{L})te (?:tenemos|tengo) (?:para )?${DAY}|(?<!\\p{L})(?:tenemos|tengo) (?:la|el) ${BOOKING} (?:para (?:ti|usted)(?!\\p{L})|(?:para )?${DAY})|(?<!\\p{L})(?:tenemos|tengo) (?:el |la )?${DAY}[^,;]{0,30}? para (?:ti|usted)(?!\\p{L})|(?<!\\p{L})list[oa]s? para ${DAY}|(?<!\\p{L})todo list[oa] para ${YOURS} ${BOOKING}(?!\\p{L})|(?<!\\p{L})hay (?:una )?${BOOKING} (?:confirmad|agendad)[oa]`, 'gu') },
 ];
 
 /** «Hice tu pedido», «se montó la orden»: whoever did it, it is told as done. */
@@ -171,6 +171,8 @@ const ITS_CONTENT: readonly RegExp[] = [
   // «Tengo tu pedido: …», «Ya tengo tu dirección»
   new RegExp(`^(?:ya )?(?:tengo|tenemos) (?:tus?|su|sus|el|la|los) (?:${DATUM}|${ORDER}|datos)\\b`, 'u'),
 ];
+/** «Antes de crear tu pedido»: it says itself that nothing was created yet. */
+export const BEFORE_MAKING_IT = new RegExp(`^[^\\p{L}]*(?:(?:list[oa]|perfecto|claro|ok|gracias|\\p{L}+),? )*antes de (?:crear|registrar|confirmar|enviar|montar|pasar|hacer|terminar|finalizar|cerrar|agendar|reservar|completar|procesar) ${THE} ${SALE}[^\\p{L}]*$`, 'u');
 /** What the AI does to put it together, and what it still needs. */
 const ITS_MAKING: readonly RegExp[] = [
   new RegExp(`^(?:(?:ya|te|l[oa]s?|se|estoy|vamos a|voy a) )*${DRAFT_VERB}(?!\\p{L})`, 'u'),
@@ -215,7 +217,8 @@ export function repeatsTheChat(flat: string, heard: string): boolean {
   const said = words(flat.replace(ANY_MONEY, ' '));
   const known = words(heard);
   const isKnown = (word: string) => known.some((other) => sameWord(other, word));
-  return said.length > 0 && said.every((word) => /^\d+$/.test(word) || GLUE.test(word) || isKnown(word)) && !A_STATE.test(withoutNames(flat, heard));
+  // «Dos» is the same quantity as «2».
+  return said.length > 0 && said.every((word) => numberOf(word) !== null || GLUE.test(word) || isKnown(word)) && !A_STATE.test(withoutNames(flat, heard));
 }
 
 /** «Pechuga apanada», as the chat or the catalogue call it: part of the name, not a state. */
@@ -276,6 +279,7 @@ export function givesForMade(sentence: string, { heard, customerName, questions,
   const name = nameOf(customerName);
   const bare = (text: string): string => trimmed(withoutAgreement(flatOf(text)).replace(name, ' ').replace(/[*_]/g, ''));
   if (!awaits && onlyOffers(bare(sentence), plain(sentence), { heard, asked, lacks: requests || stillLacks(questions), gave })) return false;
+  if (BEFORE_MAKING_IT.test(bare(sentence))) return false;
   const fine = (text: string): boolean => {
     const flat = bare(text);
     if (THANKS_FOR.test(plain(text))) return true;

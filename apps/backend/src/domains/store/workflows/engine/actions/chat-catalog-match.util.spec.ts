@@ -123,6 +123,15 @@ describe('QUI-1547 · matchChatCatalog', () => {
     expect(ids('champiñones')).toEqual([5]);
   });
 
+  it('keeps what has the first word they asked for, after a better match (review r16 m2)', () => {
+    const found = (query: string, ...menu: string[]) => matchChatCatalog(query, menu.map((name, i) => entry(i + 1, name))).map((e) => e.name);
+    for (const query of ['papas fritas', 'quiero unas papas fritas', 'papitas fritas']) expect(found(query, 'Yuca Frita', 'Papas a la Francesa', 'Arroz')[0]).toBe('Papas a la Francesa');
+    expect(found('papas a la francesa', 'Papas Fritas', 'Yuca Frita')[0]).toBe('Papas Fritas');
+    expect(found('pollo apanado', 'Pescado Apanado', 'Pollo Asado', 'Chuzo de Pollo', 'Carne')).toEqual(['Pescado Apanado', 'Pollo Asado', 'Chuzo de Pollo']);
+    expect(found('quiero un pollo apanado', 'Pescado Apanado', 'Pollo Asado')).toContain('Pollo Asado');
+    expect(found('pollo apanado', 'Pollo Apanado', 'Pollo Asado')[0]).toBe('Pollo Apanado');
+  });
+
   it('says nothing matches instead of inventing', () => {
     expect(names('bicicleta')).toEqual([]);
     expect(names('   ')).toEqual([]);

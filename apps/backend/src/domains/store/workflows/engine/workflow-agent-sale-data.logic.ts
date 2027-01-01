@@ -107,13 +107,22 @@ export const saysItCannot = (sentence: string): boolean => {
   return SAYS_IT_CANNOT.test(flat) && !BUT_YES.test(flat);
 };
 
+/** «…pero puedes recoger en la tienda»: another way, that the customer has to choose. */
+const INSTEAD = /^ *(?:si (?:quieres|deseas|prefieres|gustas),? *)?(?:tambien )?(?:(?:l[oa]s? |te )?(?:puedes|podrias|podemos|puedo|ofrecemos|ofrezco)|tenemos|manejamos|hay)\b/;
+const ALREADY = /\b(?:ya|list[oa]s?|quedo|queda|te (?:esperamos|atendemos|lleg\p{L}*|l[oa]s?)|pagas|camino|cocina|a las? \d|en (?:unos )?\d+)\b/u;
+function offersInstead(sentence: string): boolean {
+  const [cannot, instead, ...rest] = plain(sentence).split(/,? *\bpero\b/);
+  return !!instead && !rest.length && saysItCannot(cannot) && INSTEAD.test(instead) && !ALREADY.test(instead);
+}
+
 /** The text refuses what was asked, and at most offers something else instead. */
 export function refuses(text: string): boolean {
   const told = text
     .split(SENTENCES)
     .filter((sentence) => (plain(sentence).match(/\p{L}+/gu) ?? []).length > 3);
+  const cannot = (sentence: string): boolean => saysItCannot(sentence) || offersInstead(sentence);
   return (
-    told.some(saysItCannot) &&
-    told.every((sentence) => saysItCannot(sentence) || /\b(?:tenemos|manejamos|ofrecemos|abrimos|atendemos|lo sentimos|lamentamos)\b/.test(plain(sentence)))
+    told.some(cannot) &&
+    told.every((sentence) => cannot(sentence) || /\b(?:tenemos|manejamos|ofrecemos|abrimos|atendemos|lo sentimos|lamentamos)\b/.test(plain(sentence)))
   );
 }

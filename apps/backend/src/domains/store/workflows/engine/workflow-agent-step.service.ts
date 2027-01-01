@@ -664,12 +664,27 @@ export class WorkflowAgentStepService {
           };
         } else if (isReply) {
           calls += 1;
-          const ready = this.templateArgs(turn, templates, rawArgs, agent.on_close);
-          if ('error' in ready) {
+          const ready = this.templateArgs(turn, templates, rawArgs);
+          if ('stop' in ready) {
+            // Review r16 (M1): like a text that is not true, it is told once; then a person follows.
+            const made = turn.receipts.length > 0 || turn.created.size > 0;
+            if (!made) turn.attempt ??= this.unbacked(turn, agent.on_close, ready.stop);
+            if (corrected && turn.attempt) {
+              return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, turn.attempt, spent());
+            }
+            corrected = true;
+            const canClose = calls < toolCap && offered.some((o) => closingKindOf(o.capability.key));
+            outcome = {
+              status: 'failed',
+              error: this.correction(turn, ready.stop, canClose, offered.some((o) => this.isHandoff(o))),
+              refused: 'invalid_args',
+            };
+          } else if ('error' in ready) {
             outcome = { status: 'failed', error: ready.error, refused: 'invalid_args' };
           } else {
             templateSaid = ready.text;
-            if (turn.attempt && !asksCustomer(templateSaid, promisesPerson(templateSaid))) {
+            const lost = turn.pending ? !asksCustomer(templateSaid, promisesPerson(templateSaid)) : !!this.lostClosing(turn, templateSaid);
+            if (turn.attempt && lost) {
               return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, turn.attempt, spent());
             }
             unread = refreshes < AGENT_MAX_REFRESHES ? await this.newerInbound(storeId, conversationId, seenInbound) : [];
@@ -951,8 +966,7 @@ export class WorkflowAgentStepService {
     turn: TurnState,
     templates: readonly AgentTemplate[],
     rawArgs: string,
-    close: WorkflowAgentClose | undefined,
-  ): { args: Record<string, unknown>; text: string } | { error: string } {
+  ): { args: Record<string, unknown>; text: string } | { error: string } | { stop: GateStop } {
     const args = argsOf(rawArgs);
     const name = String(args.template ?? '').trim();
     const language = String(args.language ?? '').trim();
@@ -972,13 +986,14 @@ export class WorkflowAgentStepService {
     }
     const receipt = turn.receipts.at(-1);
     if (receipt && wrongTotal(text, receipt)) return { error: `El total no es el que se guardó. ${receiptText(receipt)}` };
-    // The store approved the fixed text: only what the AI wrote is judged.
+    // Review r16 (M1): the customer reads the filled text, not only what the AI wrote.
     const known = new Map(template.fields.map(({ key, value }) => [key, value]));
     const values = parameters
       .filter(({ key, value }) => value !== known.get(key))
       .map(({ value }) => ({ value, lines: text.split(/(?<=[.!?…])\s+|\n+/).filter((line) => line.includes(value)) }));
-    const stop = templateStop(values, this.gateContext(turn));
-    if (stop) return { error: this.correction(turn, stop, false, close === 'handoff') };
+    const read = filledTemplateText({ ...template, design: { ...template.design, buttons: [] } }, parameters);
+    const stop = templateStop(values, read, this.gateContext(turn));
+    if (stop) return { stop };
     return {
       text,
       args: {

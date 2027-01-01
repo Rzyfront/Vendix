@@ -37,6 +37,7 @@ const SYNONYMS: readonly (readonly string[])[] = [
   ['gaseosa', 'refresco', 'soda', 'bebida'],
   ['hamburguesa', 'burger', 'hamburgesa'],
   ['perro caliente', 'hot dog', 'hotdog', 'perro'],
+  ['papas fritas', 'papas a la francesa', 'papas francesas', 'papitas fritas'],
   ['papas', 'papitas', 'patatas'],
   ['jugo', 'zumo'],
   ['torta', 'ponque', 'pastel', 'bizcocho'],
@@ -193,15 +194,21 @@ function matcherOf(query: string) {
     if (byChance) return ONE_WORD_SCORE;
     return matchers.some((m) => named(m.said.tokens, entry.text)) ? ONE_WORD_SCORE : 0;
   };
+  /**
+   * Review r16 (m2) · «Pollo apanado» → «Pollo Asado», after «Pescado Apanado»:
+   * the first word says what they want, the rest how.
+   */
+  const wanted = [matchText(normalizeSearchText(query).replace(ASKING, '')), ...matchers.map((m) => m.said)].flatMap(({ tokens }) => tokens.slice(0, 1));
+  const sameThing = (entry: ChatCatalogEntry): boolean => named(wanted, entry.text);
   const rank = (entries: readonly ChatCatalogEntry[], score: (entry: ChatCatalogEntry) => number) => {
     const ranked = rankCandidates(entries, score, {
       min: ONE_WORD_SCORE,
       max: Number.MAX_SAFE_INTEGER,
       leading: { said, textOf: (entry) => entry.text },
     });
-    // A single common word is only worth it when nothing looks like the whole.
+    // Another single common word is only worth it when nothing looks like the whole.
     const good = ranked.filter((r) => r.score >= MIN_CANDIDATE_SCORE);
-    return (good.length ? good : ranked).map((r) => r.item);
+    return (good.length ? ranked.filter((r) => r.score >= MIN_CANDIDATE_SCORE || sameThing(r.item)) : ranked).map((r) => r.item);
   };
   return { empty: !said.tokens.length, scoreOf, rank };
 }

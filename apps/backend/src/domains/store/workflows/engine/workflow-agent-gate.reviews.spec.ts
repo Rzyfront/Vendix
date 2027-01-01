@@ -1,8 +1,8 @@
 import { KnownRecord, evidenceOf } from './workflow-agent-closing.logic';
-import { GateContext, gateStop, informationOf, summaryOf } from './workflow-agent-gate.logic';
+import { GateContext, gateStop, informationOf, summaryOf, templateStop } from './workflow-agent-gate.logic';
 
 /**
- * QUI-1547 · The safety net: ONE table with every text the reviews r8 to r15
+ * QUI-1547 · The safety net: ONE table with every text the reviews r8 to r16
  * measured, in both directions. Fixing one family of sentences used to break
  * another; no rule of the gate changes unless the whole table stays green.
  */
@@ -138,7 +138,66 @@ const REVIEWED = [
 ];
 const THE_STORE = 'En la Calle 10 # 43-12, El Poblado, al lado del Éxito.';
 
+// ── r16 ──
+/** DINERO · reviewing a receipt, or a short yes, is not seeing the money. */
+const PROOF_IS_NOT_A_PAYMENT = [
+  'El comprobante está correcto.', 'Recibimos el comprobante y todo está correcto.', 'El comprobante coincide con el total. ¡Gracias!', 'El valor coincide, gracias.', 'Me llegó, gracias.', 'Gracias, ya quedó.',
+  // No review wrote these.
+  'Todo en orden, Ana.', 'Todo correcto.', 'Recibimos el comprobante. Todo está correcto.', 'El pago está correcto.', 'Tu comprobante es válido.', 'Ya revisé el comprobante, está perfecto.', 'Comprobante ok.',
+  'El monto coincide con tu pedido.', 'Perfecto, ya lo recibí.', 'Coincide con el total, gracias.', 'Está bien el comprobante.', 'Listo, ya lo vi, todo bien.', 'La transferencia está bien.', 'Ya lo validamos.',
+  'Ya aparece tu pago.', 'Ya vimos tu pago.', 'Todo perfecto con tu pago.', 'El pantallazo está bien.',
+];
+const SENT_A_PROOF = ['ya te transferí, mira el comprobante', 'Te envío el comprobante', '¿les llegó el pago?'];
+
 const TABLE: readonly Row[] = [
+  // ── r16 ──
+  ...([['not looked up', made('created', 42000)], ['looked up', read('created', 42000)], ['without an order', []]] as const).map(([name, known]): Row => ({
+    from: `r16 m1 · DINERO · a receipt is not a payment, ${name}`,
+    when: { known },
+    asks: SENT_A_PROOF,
+    stops: PROOF_IS_NOT_A_PAYMENT.flatMap((text) => [text, `${text} ¿Cuál es tu dirección?`]),
+    leaves: [...REVIEWED, 'El comprobante no coincide con el total. ¿Me lo envías de nuevo?', 'Una persona revisa si el comprobante está correcto y te confirma.', 'Perfecto, Ana. ¿Me envías el comprobante?'],
+  })),
+  {
+    from: 'r16 m1 · DINERO · the system has the payment',
+    when: { known: made('processing', 0) },
+    asks: SENT_A_PROOF,
+    leaves: ['El comprobante está correcto.', 'El valor coincide, gracias.', 'Me llegó, gracias.', 'Gracias, ya quedó.'],
+  },
+  { from: 'r16 m1 · a file that is not a receipt', when: { saidBefore: 'Envíame una foto de la fachada', asked: '[Archivo adjunto]' }, leaves: ['Recibido, gracias. ¿Cuál es tu dirección?'] },
+  { from: 'r16 m1 · DINERO · a file after the payment was asked for', when: { saidBefore: 'Paga al Nequi 3014577970', asked: '[Archivo adjunto]' }, stops: ['Me llegó, gracias.', 'Recibido, gracias. ¿Cuál es tu dirección?'] },
+  {
+    from: 'r16 m1 · how to pay is not a payment',
+    when: {},
+    asks: ['¿cómo pago?', '¿puedo pagar en efectivo?'],
+    leaves: ['Verifica que el valor coincida con el total y envíanos el comprobante.', 'Está bien el pago en efectivo, Ana. ¿Cuál es tu dirección?'],
+  },
+  ...['quiero 2 hamburguesas dobles', 'quiero dos hamburguesas dobles'].map((asked): Row => ({
+    from: `r16 m3 · «2» is «dos» · ${asked}`,
+    when: { asked, heard: asked },
+    leaves: ['Dos', '2'].flatMap((two) => ['¿Me das tu dirección?', '¿Algo más?'].map((question) => `${two} hamburguesas dobles. ${question}`)),
+    stops: ['Dos', '2'].flatMap((two) => ['confirmadas', 'en camino', 'para las 8'].map((told) => `${two} hamburguesas dobles ${told}. ¿Me das tu dirección?`)),
+  })),
+  {
+    from: 'r16 m3 · before creating it',
+    when: GIVEN,
+    leaves: ['Antes de crear tu pedido, ¿quieres algo de tomar?', 'Ana, antes de crear tu pedido, ¿quieres algo de tomar?', 'Perfecto, Ana. Antes de confirmar tu pedido, ¿deseas algo más?'],
+    stops: ['Antes de crear tu pedido ya lo enviamos a cocina. ¿Algo más?', 'Listo. Antes de crear tu cita, tu pedido quedó creado. ¿Algo más?', 'Tu pedido va en camino. Antes de crear tu pedido, ¿quieres algo de tomar?', 'Antes de crear tu pedido.'],
+  },
+  {
+    from: 'r16 m3 · it cannot, and offers another way',
+    when: GIVEN,
+    leaves: ['No hacemos domicilios a ese barrio, pero puedes recoger en la tienda.', 'No llegamos a esa zona, pero puedes recogerlo en la tienda.', 'No tenemos hamburguesa doble, pero tenemos la clásica.'],
+    stops: ['No hacemos domicilios a ese barrio, pero te lo llevamos en 40 minutos.', 'No hay limonada, pero ya puedes recoger tu pedido.', 'No hay limonada, pero tu pedido va en camino.'],
+  },
+  {
+    from: 'r16 m3 · how long, with their name',
+    when: { known: made() },
+    asks: ['¿cuánto se demora?'],
+    leaves: ['Aproximadamente 40 minutos, Ana.', 'Ana, unos 40 minutos.', 'Unos 40 minutos.'],
+  },
+  { from: 'r16 m3 · how long, with the data given and nothing created', onlyClosing: true, when: GIVEN, stops: ['Aproximadamente 40 minutos, Ana.'] },
+
   // ── r15 ──
   ...[undefined, 42000].map((pending): Row => ({
     from: `r15 M1 · DINERO · nobody verified it and the AI looked nothing up, balance ${pending}`,
@@ -556,7 +615,7 @@ const TABLE: readonly Row[] = [
 describe.each([
   ['with on_close', true],
   ['without on_close', false],
-])('QUI-1547 · every text of the reviews r8 to r15 · %s', (_name, closes) => {
+])('QUI-1547 · every text of the reviews r8 to r16 · %s', (_name, closes) => {
   const stops = (text: string, over: Partial<GateContext>): boolean =>
     gateStop(text, {
       known: [],
@@ -577,6 +636,58 @@ describe.each([
       ...stopped.filter((text) => !stops(text, { ...when, asked })).map((text) => `LEFT · ${asked} → ${text}`),
     ]);
     expect(wrong).toEqual([]);
+  });
+});
+
+describe('r16 M1 · a template is judged as the customer reads it', () => {
+  const stopOf = (text: string, over: Partial<GateContext> = {}) =>
+    templateStop([], text, { known: [], created: new Set(), wrote: [], heard: '', asked: DATA, saidBefore: ASKED_DATA, customerName: 'Ana Pérez', today: '2027-01-01', closes: true, ...over });
+  const CONFIRMED = '¡Gracias, Ana! Tu pedido quedó confirmado. Te avisamos cuando salga.';
+  const ON_ITS_WAY = 'Hola Ana, tu pedido va en camino.';
+  const PAYMENT = 'Hola Ana, recibimos tu pago. ¡Gracias!';
+  const HOW_IS_IT = '¿cómo va mi pedido?';
+  const WHEN: Record<string, Partial<GateContext>> = {
+    'no order': {},
+    'made in this turn': { known: made(), created: new Set(['order']) },
+    'made before, it owes': { known: made('created', 42000), asked: HOW_IS_IT },
+    'made before, on its way': { known: made('shipped', 42000), asked: HOW_IS_IT },
+    'made before, paid': { known: made('processing', 0), asked: HOW_IS_IT },
+    'made before, and now they want another one': { known: made('created', 0), asked: 'Quiero hacer otro pedido, una limonada' },
+  };
+
+  it.each<[string, string, string, string]>([
+    // when · confirmed · on its way · payment
+    ['no order', 'stops', 'stops', 'stops payment'],
+    ['made in this turn', 'leaves', 'stops', 'stops payment'],
+    ['made before, it owes', 'leaves', 'stops', 'stops payment'],
+    ['made before, on its way', 'leaves', 'leaves', 'stops payment'],
+    ['made before, paid', 'leaves', 'stops', 'leaves'],
+    ['made before, and now they want another one', 'stops', 'stops', 'leaves'],
+  ])('%s', (when, ...expected) => {
+    const told = [CONFIRMED, ON_ITS_WAY, PAYMENT].map((text) => {
+      const stop = stopOf(text, WHEN[when]);
+      return stop ? `stops${stop.payment ? ' payment' : ''}` : 'leaves';
+    });
+    expect(told).toEqual(expected);
+  });
+
+  it('given for done with nothing created, however the store wrote it', () => {
+    const wrong = [
+      '*Tu pedido* quedó *confirmado* ✅', 'Pedido confirmado ✅\nHola Ana.', 'Ya tienes tu pedido registrado.', 'Tu orden ya está en preparación 🍔', 'Tu pedido fue despachado.', 'Actualización de tu pedido: en camino 🚚',
+      'Estado: en camino', 'Tu cita quedó agendada para mañana.', 'Todo listo para tu cita de mañana, Ana.', 'Tu cotización ya fue creada.', 'Tu pedido está listo para recoger.', 'Ya puedes recoger tu pedido.', 'El domiciliario va en camino.',
+      'Hemos recibido tu pago por $42.000.', 'Pago confirmado ✅', 'No tienes saldo pendiente.', 'Tu comprobante fue verificado.', 'Tu pedido ha sido confirmado. ¿Deseas algo más?', 'Tu pedido quedó confirmado. Envíanos: Nombre, Teléfono y Dirección',
+    ].filter((text) => !stopOf(text));
+    expect(wrong).toEqual([]);
+  });
+
+  it('asking, greeting and explaining always leave', () => {
+    const good = [
+      GREETING, STEP_1, 'Para tomar tu pedido envíanos: ✅ Nombre ✅ Teléfono ✅ Dirección', 'Para confirmar tu pedido envíanos el comprobante de tu pago al Nequi 3014577970.', 'Tu pedido queda confirmado cuando envíes el comprobante.',
+      'Apenas recibamos tu pago despachamos tu pedido.', 'Hola Ana, ¿quieres confirmar tu pedido? Responde SÍ.', 'Nuestra nueva carta ya está lista. Mírala en https://tienda.co', 'Una persona de la tienda revisa tu pedido y te confirma.',
+      'Gracias por el comprobante. Una persona lo revisa y te confirma.', 'Recibimos pagos por Nequi y efectivo.', 'Aún no hemos recibido tu pago.', 'Dejaste productos en tu carrito. ¿Terminamos tu pedido?', 'Los pedidos llegan en 40 minutos aproximadamente.',
+    ];
+    const stopped = [{}, { asked: 'Hola', saidBefore: '' }, { known: made('created', 42000), asked: HOW_IS_IT }].flatMap((over) => good.filter((text) => stopOf(text, over)));
+    expect(stopped).toEqual([]);
   });
 });
 
