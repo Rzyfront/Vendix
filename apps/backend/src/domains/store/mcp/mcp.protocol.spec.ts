@@ -25,6 +25,7 @@ import { ApiKeyAuthService } from '../integrations/api-keys/api-key-auth.service
 import { SubscriptionGateConfig } from '../subscriptions/config/subscription-gate.config';
 import { SubscriptionAccessService } from '../subscriptions/services/subscription-access.service';
 import { McpActivityService } from './activity/mcp-activity.service';
+import { McpConfigService } from './config/mcp-config.service';
 import { McpChangesService } from './changes/mcp-changes.service';
 import { McpPrincipalService } from './auth/mcp-principal.service';
 import { McpLimitsService } from './limits/mcp-limits.service';
@@ -157,6 +158,10 @@ describe('conexión de una IA externa', () => {
         McpActivityService,
         ApiKeyAuthService,
         { provide: McpChangesService, useValue: {} },
+        {
+          provide: McpConfigService,
+          useValue: { registry: new AIToolRegistry({} as never) },
+        },
         {
           provide: McpOauthStore,
           useValue: new McpOauthStore(world.prisma as never, { log: jest.fn() } as never),

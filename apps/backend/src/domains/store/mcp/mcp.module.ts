@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { DiscoveryModule } from '@nestjs/core';
 import { ResponseModule } from '@common/responses/response.module';
 import { EmailModule } from '../../../email/email.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
@@ -14,6 +15,8 @@ import { McpPrincipalService } from './auth/mcp-principal.service';
 import { McpChangeNoticesService } from './changes/mcp-change-notices.service';
 import { McpChangesController } from './changes/mcp-changes.controller';
 import { McpChangesService } from './changes/mcp-changes.service';
+import { McpConfigService } from './config/mcp-config.service';
+import { McpPanelService } from './config/mcp-panel.service';
 import { McpConnectionsController } from './connections/mcp-connections.controller';
 import { McpConnectionsService } from './connections/mcp-connections.service';
 import { McpLimitsService } from './limits/mcp-limits.service';
@@ -33,6 +36,7 @@ import { McpSettingsService } from './settings/mcp-settings.service';
  */
 @Module({
   imports: [
+    DiscoveryModule,
     PrismaModule,
     ResponseModule,
     EmailModule,
@@ -54,6 +58,8 @@ import { McpSettingsService } from './settings/mcp-settings.service';
   providers: [
     McpPrincipalService,
     McpToolsService,
+    McpPanelService,
+    McpConfigService,
     McpLimitsService,
     McpActivityService,
     McpSettingsService,

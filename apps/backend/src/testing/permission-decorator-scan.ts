@@ -57,6 +57,8 @@ const METADATA_FILES = new Set([
   'testing/controller-permissions.ts',
   // Vexi/Vex API catalog: reads the same metadata to advertise each endpoint.
   'ai-engine/tools/bridge/api-catalog.service.ts',
+  // Store settings over MCP: reads each panel route's permissions to check them.
+  'domains/store/mcp/config/mcp-panel.service.ts',
 ]);
 
 class Unresolved extends Error {}

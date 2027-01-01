@@ -38,6 +38,7 @@ import * as transport from '../../workflows/webhooks/webhook-transport';
 import { McpActivityService } from '../activity/mcp-activity.service';
 import { McpPrincipalService } from '../auth/mcp-principal.service';
 import { McpChangeNoticesService } from '../changes/mcp-change-notices.service';
+import { McpConfigService } from '../config/mcp-config.service';
 import { McpChangesService } from '../changes/mcp-changes.service';
 import { McpConnectionsService } from '../connections/mcp-connections.service';
 import { McpLimitsService } from '../limits/mcp-limits.service';
@@ -147,6 +148,10 @@ describe('conectar una IA iniciando sesión', () => {
         { provide: VexiConfirmationService, useValue: confirmations },
         { provide: McpChangeNoticesService, useValue: { pending: jest.fn() } },
         { provide: StorePrismaService, useValue: {} },
+        {
+          provide: McpConfigService,
+          useValue: { registry: new AIToolRegistry({} as never) },
+        },
         { provide: OrdersService, useValue: {} },
         { provide: LateWithholdingService, useValue: {} },
         { provide: SettingsService, useValue: { getStoreCurrency: async () => 'COP' } },

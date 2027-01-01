@@ -45,4 +45,18 @@ describe('PayrollRulesService.getPublishedLegalValues', () => {
       build(records).service.getPublishedLegalValues(2028),
     ).resolves.toBeNull();
   });
+
+  /** Menos que esto no rige: `getRulesForYear` lo sube. */
+  it('dice el mínimo legal del año: el del decreto, el publicado o el último que hay', async () => {
+    const { service } = build([
+      record(2026, 1_750_905, 249_095),
+      record(2027, 1_900_000, 270_000),
+    ]);
+    const of = (year: number) => service.getLegalMinimums(year);
+    await expect(of(2025)).resolves.toEqual({ minimum_wage: 1_423_500, transport_subsidy: 200_000 });
+    await expect(of(2026)).resolves.toEqual({ minimum_wage: 1_750_905, transport_subsidy: 249_095 });
+    await expect(of(2027)).resolves.toEqual({ minimum_wage: 1_900_000, transport_subsidy: 270_000 });
+    await expect(of(2028)).resolves.toEqual({ minimum_wage: 1_750_905, transport_subsidy: 249_095 });
+    await expect(of(2020)).resolves.toEqual({ minimum_wage: 0, transport_subsidy: 0 });
+  });
 });
