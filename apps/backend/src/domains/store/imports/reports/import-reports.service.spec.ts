@@ -360,6 +360,17 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
     }
   });
 
+  it('«Sugerencia» dice qué hacer con cada fila con error; la del módulo va primero (QUI-1469)', async () => {
+    const failed = (id: bigint, errors: Row[], over: Row = {}): Row => ({
+      id, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: `90:s1:${id}`, row_number: Number(id), status: 'error', excluded: false, data: {}, errors, ...over,
+    });
+    const issue = { field: 'quantity', code: 'negative_stock', message: 'x', severity: 'error' };
+    const { service } = setup({ staging: [failed(2n, [issue]), failed(3n, [{ ...issue, suggestion: 'Escribe 5' }]), failed(4n, [issue], { status: 'excluded', excluded: true })] });
+    const file = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.errors(PUBLIC_ID, NOW));
+    const rows = rowsOf(await sheetsOf(file.buffer), 'Filas con error').slice(1);
+    expect(rows.map((r) => r[8] || null)).toEqual(['Escribe 0 o un número mayor.', 'Escribe 5', null]);
+  });
+
   it('un producto creado sin su inventario también va, con su motivo (u6-21)', async () => {
     const created = (id: bigint, row_number: number, errors: Row[]): Row => ({
       id, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: `90:s1:${row_number}`, row_number, status: 'applied', excluded: false, data: { sku: `A-${row_number}` }, errors,

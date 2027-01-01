@@ -5,6 +5,7 @@ import { S3Service } from '@common/services/s3.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { sourceProfileColumnSemantics } from '../classify/catalog/source-profile-catalog';
 import type { CascadeTableInput } from '../classify/cascade/cascade.types';
+import { RowsBeyondSample } from '../classify/cascade/signatures';
 import { ImportSourceProfileRegistry } from '../classify/cascade/source-profiles';
 import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS, IMPORT_SPLIT_MAX_ROWS } from '../contracts/import-decisions';
 import {
@@ -96,8 +97,11 @@ interface TableLayout {
   table_key: string;
   locator: string;
   sheet_name?: string;
+  titles?: string[];
   columns: NormalizedColumn[];
   sample: NormalizedRow[];
+  /** A row out of the sample is not of a customer. */
+  others_beyond_sample?: true;
   rows: number;
   last_row_number: number;
   row_ledger: ImportRowLedger;
@@ -315,6 +319,7 @@ export class ImportTableAnalysisService {
           // Past the sample, only the first row with data of a column that
           // looked empty: the cascade must not take it for an empty one.
           if (first || entry.sample.length < NORMALIZER_SAMPLE_ROWS) entry.sample.push(row);
+          else (entry.beyond ??= new RowsBeyondSample()).add(batch.columns, row.cells);
         }
       }
       if (!part.tables) continue;
@@ -350,8 +355,10 @@ export class ImportTableAnalysisService {
           table_key: table.table_key.replace(/\./g, '-'),
           locator: table.locator,
           ...(isWorkbook(source, part.locator) ? { sheet_name: sheetNameOf(part.locator) } : {}),
+          ...(table.titles?.length ? { titles: table.titles } : {}),
           columns: table.columns,
           sample: part.hidden && table.header_source !== 'positional' ? [] : entry.sample,
+          ...(entry.beyond?.others ? { others_beyond_sample: true as const } : {}),
           rows: entry.count,
           last_row_number: entry.last,
           row_ledger,
@@ -525,9 +532,12 @@ export class ImportTableAnalysisService {
         ? 'sheet'
         : t.source.verification.format,
       table: { columns: t.columns, rows: t.sample },
+      ...(t.others_beyond_sample ? { others_beyond_sample: t.others_beyond_sample } : {}),
       row_ledger: t.row_ledger,
       ...(t.set_aside ? { set_aside: t.set_aside } : {}),
       ...(t.sheet_name ? { sheet_name: t.sheet_name } : {}),
+      ...(t.titles ? { titles: t.titles } : {}),
+      file_names: fileNamesOf(t.source, t.locator),
       ...(heads.has(t.source.row.id) ? { head_text: heads.get(t.source.row.id) } : {}),
       ...correctsOf(t, replaced.twins.get(refOf(t))),
     }));
@@ -779,6 +789,8 @@ interface FoundRows {
   sample: NormalizedRow[];
   /** Columns that already showed a value. */
   seen: Set<number>;
+  /** What the rows out of the sample say of whose list it is. */
+  beyond?: RowsBeyondSample;
 }
 
 const noRows = (): FoundRows => ({ count: 0, first: 0, last: 0, sample: [], seen: new Set() });
@@ -872,6 +884,12 @@ function isWorkbook(source: TabularSource, locator: string): boolean {
 /** Name of the sheet: a ZIP prefixes it with its file («libro.xlsx · Hoja1»). */
 function sheetNameOf(locator: string): string {
   return locator.replace(/^.*?\.(?:xlsx|xlsm|xls|ods) · /i, '');
+}
+
+/** The file of a table, and the one inside a ZIP it was read from. */
+function fileNamesOf(source: TabularSource, locator: string): string[] {
+  const inner = source.verification.detected?.detected_class === 'zip' ? [locator.split(' · ')[0]] : [];
+  return [source.row.file_name, ...inner];
 }
 
 function sessionMeta(source: TabularSource, chunk: TabularChunk, semantics?: Semantics) {
