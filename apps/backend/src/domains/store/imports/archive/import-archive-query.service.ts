@@ -128,12 +128,17 @@ interface NumberSearch {
 
 const cased = (text: string): string[] => [text, text.toUpperCase(), text.toLowerCase(), capitalized(text)];
 
+/** What goes before the number of a document most of the times: «120» is also the «FV-120» written in one column. */
+const USUAL_PREFIXES = ['FV', 'FE', 'FVE', 'FC', 'POS', 'SETT', 'RC', 'CE', 'OC', 'NC', 'ND'];
+const BETWEEN = ['-', '', ' '];
+
 function numberSearch(number: string): NumberSearch {
+  if (/^\d+$/.test(number)) return { forms: [number, ...USUAL_PREFIXES.flatMap((prefix) => BETWEEN.map((between) => `${prefix}${between}${number}`))], apart: null };
   const [, prefix, figure] = /^([a-z]{1,6}|[a-z]{1,6}\d{1,3}(?=[\s-]))[\s-]*(\d+)$/i.exec(number) ?? [];
   // «FV-1-2034» may be «FV-1» and «2034»; stuck together it would be another one.
   const [, series, consecutive] = /^([a-z]{1,6}-\d{1,3})-(\d+)$/i.exec(number) ?? [];
   if (series) return { forms: [...new Set(cased(number))], apart: { prefixes: [...new Set(cased(series))], number: consecutive } };
-  const written = prefix ? [number, ...['-', '', ' '].map((between) => `${prefix}${between}${figure}`)] : [number];
+  const written = prefix ? [number, ...BETWEEN.map((between) => `${prefix}${between}${figure}`)] : [number];
   return { forms: [...new Set(written.flatMap(cased))], apart: prefix ? { prefixes: [...new Set(cased(prefix))], number: figure } : null };
 }
 

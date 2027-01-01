@@ -625,8 +625,8 @@ function namesVat(header: string): boolean {
 }
 
 const SALARY_TITLE = /\b(salario|sueldo)\b/;
-const OTHER_SALARY = /\b(neto|liquido|anterior|previo|pagad[oa]|pagar|devengad[oa]|total|promedio|dia|diario|quincena(l)?|semana(l)?|hora)\b/;
-/** A salary that is not the base one of a month: what was paid, the one before, the one of a day. */
+const OTHER_SALARY = /\b(neto|liquido|anterior|previo|pagad[oa]|pagar|devengad[oa]|total|promedio|dia|diario|quincena(l)?|semana(l)?|hora|anual(es)?|auxilios?|subsidios?|bonificacion(es)?|comision(es)?|prestaciones)\b/;
+/** A salary that is not the base one of a month: what was paid, the one before, the one of a day or a year, or with something else added. */
 export const isOtherSalary = (header: string): boolean => {
   const key = headerKey(header);
   return SALARY_TITLE.test(key) && OTHER_SALARY.test(key);
@@ -678,6 +678,8 @@ export function takesColumn(header: string, field: string, headers: readonly str
   if (COUNT_FIELDS.has(field) && STOCK_LIMIT.test(headerKey(header))) return false;
   // «Salario anterior» next to «Salario actual»: the other one is it.
   if (field === 'base_salary' && isOtherSalary(header)) return !headers.some((h) => SALARY_TITLE.test(headerKey(h)) && !isOtherSalary(h));
+  // «Fecha contrato» is a day, not a kind of contract.
+  if (field === 'contract_type' && /\bfecha\b/.test(headerKey(header))) return false;
   if (field !== 'tax_rate') return true;
   const key = headerKey(header);
   if (/\biva\b/.test(key) || !/\b(inc|impo ?consumo|consumo)\b/.test(key)) return true;

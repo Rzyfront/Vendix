@@ -71,10 +71,15 @@ describe('nombres de personas', () => {
 
 describe('salarios que no son el salario base', () => {
   const ROW = 'Ana, Prueba, 1090000900, Cajera, 4500000';
-  it.each(['Salario neto', 'Sueldo neto', 'Salario anterior'])('«%s» se pregunta', async (title) => {
+  it.each(['Salario neto', 'Sueldo neto', 'Salario anterior', 'Salario anual', 'Salario + auxilio', 'Salario con auxilio de transporte'])('«%s» se pregunta', async (title) => {
     const table = await classify('Empleados', `Nombres, Apellidos, Cédula, Cargo, ${title}`, ROW);
     expect([table.target.key, fieldOf(table, title)]).toEqual(['employees', null]);
     expect(openOf(table, 'column')).toEqual([expect.objectContaining({ column: title, suggested: null })]);
+  });
+
+  it('«Fecha contrato» no es el tipo de contrato', async () => {
+    const table = await classify('Empleados', 'Nombres, Apellidos, Cédula, Cargo, Salario, Fecha contrato', `${ROW}, 2024-01-15`);
+    expect(fieldOf(table, 'Fecha contrato')).not.toBe('contract_type');
   });
 
   it('con «Salario anterior» y «Salario actual», el base es el actual', async () => {
@@ -121,6 +126,19 @@ describe('títulos de precio y costo que pueden ser otra cosa', () => {
     expect(fieldOf(table, column)).toBeNull();
     expect(openOf(table, 'column')).toEqual([expect.objectContaining({ column, suggested: null })]);
     expect(noticesOf(table)).toEqual([notice]);
+  });
+
+  it.each([
+    ['Precio', 'Costo flete'],
+    ['Precio', 'Costo envío'],
+    ['Costo', 'Precio en dólares'],
+    ['Costo', 'Precio por caja'],
+    ['Costo', 'Precio docena'],
+    ['Costo', 'Precio empleado'],
+  ])('con «%s», pregunta qué es «%s»', async (known, column) => {
+    const table = await classify('Productos', `Código, Producto, ${known}, ${column}`, 'A-1, Martillo, 5000, 3000');
+    expect([table.target.key, fieldOf(table, column)]).toEqual(['products', null]);
+    expect(openOf(table, 'column')).toEqual([expect.objectContaining({ column, suggested: null })]);
   });
 
   it('un precio y un costo de una unidad se toman sin preguntar', async () => {

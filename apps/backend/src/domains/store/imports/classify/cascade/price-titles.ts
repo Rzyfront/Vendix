@@ -11,11 +11,13 @@ import { IMPORT_STOCK_FIELDS } from './target-labels';
  * - `salary`: «Salario neto», «Salario anterior» are not the base salary of today.
  * - `tax`: «Precio con IVA», «Precio s/IVA»: whether the tax goes inside is of the store's tax, not of the file.
  *   Also «Costo con IVA»: a cost is kept without it.
- * - `other`: «Precio mayorista», «Precio anterior» are not what the store sells at today.
+ * - `other`: «Precio mayorista», «Precio anterior», «Precio en dólares», «Costo flete» are not what the store
+ *   sells at or pays today.
+ * - `pack`: «Precio por caja» is of many units, unless the store sells by the box.
  * - `system`: «Cantidad sistema» is what the other system said, not what was counted.
  * - `rival`: «Precio 1» and «Precio 2» say the same of the field: nobody but the person knows which one is it.
  */
-export type PriceTitleDoubt = 'total' | 'tax' | 'salary' | 'other' | 'system' | 'rival';
+export type PriceTitleDoubt = 'total' | 'tax' | 'salary' | 'other' | 'pack' | 'system' | 'rival';
 
 /** Fields with the quantity of a row. */
 const COUNT_FIELDS: ReadonlySet<string> = new Set([...IMPORT_STOCK_FIELDS, 'quantity']);
@@ -37,7 +39,10 @@ const PLUS_TAX = /\+\s*(iva|i\.v\.a|imp|inc)/i;
 /** «Costo sin IVA», «Costo antes de IVA», «Costo s/IVA»: as a cost is kept. */
 const WITHOUT_TAX = new RegExp(`\\b(sin|antes( de)?|(cu)?s) (el )?${TAX}\\b|\\bsiva\\b`);
 /** The price for somebody else, or of another time. */
-const OTHER_PRICE = /\b(mayoristas?|mayoreo|(por|x) mayor|distribuidor(es)?|minim[oa]|maxim[oa]|competencia)\b/;
+const OTHER_PRICE = /\b(mayoristas?|mayoreo|(por|x) mayor|distribuidor(es)?|minim[oa]|maxim[oa]|competencia|emplead[oa]s?)\b/;
+/** In another currency, or of taking it somewhere. */
+const OTHER_AMOUNT = /\b(dolar(es)?|usd|euros?|eur|fletes?|envios?|transporte|domicilios?)\b/;
+const OF_A_PACK = /\b(cajas?|docenas?|paquetes?|bultos?|pacas?)\b/;
 const BEFORE = /\b(anterior(es)?|antigu[oa]|previ[oa]|viej[oa])\b/;
 
 /** Why a column R took for `field` of `target` is asked; `null` = it is not. */
@@ -48,7 +53,8 @@ export function priceTitleDoubt(header: string, field: Pick<FieldSpec, 'key' | '
   const title = headerKey(header);
   if (OF_THE_ROW.test(title) && !OF_ONE.test(title)) return 'total';
   const cost = /cost/.test(field.key);
-  if (BEFORE.test(title) || (!cost && OTHER_PRICE.test(title))) return 'other';
+  if (BEFORE.test(title) || OTHER_AMOUNT.test(title) || (!cost && OTHER_PRICE.test(title))) return 'other';
+  if (OF_A_PACK.test(title)) return 'pack';
   // A cost is kept without its tax: only the one that says it has it is asked.
   return (SAYS_TAX.test(title) || PLUS_TAX.test(header)) && !(cost && WITHOUT_TAX.test(title)) ? 'tax' : null;
 }

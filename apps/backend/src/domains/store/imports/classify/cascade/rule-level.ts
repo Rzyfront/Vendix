@@ -247,7 +247,9 @@ function score(
     if (isUnitNotField(header, field, cells)) units.add(header);
     if (isMoneyNotStock(header, field) || !takesColumn(header, field, titles, cells)) return false;
     // «Precio mayorista» is the sale price only when no other column is, and then it is asked.
-    return priceTitleDoubt(header, spec.fields.find((f) => f.key === field), spec.key) ? 'last' : true;
+    // «Precio por caja» does not give way: next to «Precio por unidad», the person says which one the store sells at.
+    const doubt = priceTitleDoubt(header, spec.fields.find((f) => f.key === field), spec.key);
+    return doubt && doubt !== 'pack' ? 'last' : true;
   };
   const mapping = mapColumnsBySynonyms(headers, synonyms, takes);
   // The same titles the other way round: where another column wins, only the order was deciding.

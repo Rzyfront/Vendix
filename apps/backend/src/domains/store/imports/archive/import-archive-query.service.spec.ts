@@ -735,6 +735,20 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
       });
     });
 
+    it('con el prefijo pegado en una sola columna, «120» también encuentra «FV-120» (QUI-1471)', async () => {
+      await within(async (w, h) => {
+        const row = (number: string) => [number, '2025-03-01', '52123456', 'Laura Gómez', '100'];
+        const { sets } = await w.keep(h.a, [
+          { ...YEAR_2025, lines: [['Factura', 'Fecha', 'NIT', 'Cliente', 'Total'], row('FV-120'), row('POS120'), row('FV-1200'), row('FV-121')] },
+        ]);
+        for (const path of [`/${sets[0]}/entries`, '/kinds/historical_sales/entries']) {
+          const { body } = await search(w, path, { number: '120' }).expect(200);
+          expect([path, body.data.map((e: any) => e.document_number).sort()]).toEqual([path, ['FV-120', 'POS120']]);
+          expect(body.meta.total).toBe(2);
+        }
+      });
+    });
+
     it('mientras una importación no guarda sus filas, o no pudo, la página lo sabe; nadie más que quien puede verla (QUI-1471)', async () => {
       await within(async (w, h) => {
         const { run, sources } = await w.keep(h.a, [YEAR_2025]);
