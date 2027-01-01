@@ -36,7 +36,7 @@ import {
 } from '../../../../../../core/utils/payment-confirm-permission.util';
 import { PaymentReceiptUploadComponent } from '../../../payment-center/components/payment-receipt-upload/payment-receipt-upload.component';
 import { OrderAutoFinishNoteComponent } from '../../../payment-center/components/order-auto-finish-note/order-auto-finish-note.component';
-import { TransferMarkComponent } from '../../../payment-center/components/transfer-mark/transfer-mark.component';
+import { TransferMarkComponent, TransferMarksStore } from '../../../payment-center/components/transfer-mark/transfer-mark.component';
 import { SaleTicketAutoPrintService, notShippedYet } from '../../../pos/services/sale-ticket-auto-print.service';
 import { NgClass, NgTemplateOutlet, DatePipe } from '@angular/common';
 import {
@@ -92,7 +92,21 @@ import {
   OrderPaymentSealComponent,
   OrderPaymentSealsReader,
 } from '../../../payment-center/components/order-payment-seal/order-payment-seal.component';
-import type { OrderPaymentSeal } from '../../../payment-center/interfaces/payment-center.interface';
+import {
+  PAYMENTS_VIEW_PERMISSION,
+  type OrderPaymentSeal,
+  type TransferMark,
+} from '../../../payment-center/interfaces/payment-center.interface';
+import { type OrderSummaryItem, OrderSummaryStripComponent } from '../../components/order-summary-strip/order-summary-strip.component';
+import { OrderPaymentStatusBadgeComponent } from '../../components/order-payment-status-badge/order-payment-status-badge.component';
+import {
+  ORDER_PAYMENT_STATUS_VIEW,
+  orderPaymentStatus,
+  orderPaymentStatusView,
+  PAYMENT_NOTE_VIEW,
+  paymentRowStatus,
+  type PaymentRowStatus,
+} from '../../utils/order-payment-status.util';
 import { agreedPaymentLabel, orderChatOrigin } from './order-chat-origin.util';
 import {
   canCorrectOrderSeller,
@@ -1722,6 +1736,8 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     ReportPaymentLauncherComponent,
     OrderCouponSectionComponent,
     OrderPaymentSealComponent,
+    OrderPaymentStatusBadgeComponent,
+    OrderSummaryStripComponent,
     CreditInvoiceModalComponent,
     CustomerHolderCompletionModalComponent,
     OrderItemsEditModalComponent,
@@ -1774,22 +1790,46 @@ export class OrderDetailsPageComponent {
 
   // QUI-1520 — sello de Vendix de esta orden; se vuelve a leer con cada relectura.
   private readonly sealsReader = inject(OrderPaymentSealsReader);
+  private readonly transferMarksStore = inject(TransferMarksStore);
   private readonly paymentSeals = toSignal(
     toObservable(this.order).pipe(switchMap((order) => this.sealsReader.read(order ? [order] : []))),
     { initialValue: new Map<number, OrderPaymentSeal>() as ReadonlyMap<number, OrderPaymentSeal> },
   );
   readonly paymentSeal = computed(() => this.paymentSeals().get(Number(this.order()?.id)) ?? null);
-  /** Fondo y borde de la franja y del «Resumen de pago»; vacío sin sello. */
-  readonly paymentSealTint = computed(() => {
-    const seal = this.paymentSeal();
-    if (!seal) return '';
-    return seal.status === 'validated' ? 'bg-success/10 border-success/25' : 'bg-warning/10 border-warning/25';
+
+  // QUI-1551 — estado de pago de la barra y de cada pago. Las marcas son las mismas que pinta
+  // `app-transfer-mark`: una sola petición por orden, y solo si hay transferencias.
+  private readonly transferMarks = toSignal(
+    toObservable(this.order).pipe(
+      switchMap((order) =>
+        order?.payments?.some((p) => p.store_payment_method?.system_payment_method?.type === 'bank_transfer') &&
+        this.authFacade.hasPermission(PAYMENTS_VIEW_PERMISSION)
+          ? this.transferMarksStore.of(order)
+          : of<TransferMark[]>([]),
+      ),
+    ),
+    { initialValue: [] as TransferMark[] },
+  );
+  readonly paymentStatus = computed(() => orderPaymentStatus(this.order(), this.transferMarks()));
+  /** Color del pago, igual al de la barra; el sello se ve aparte y no lo cambia. */
+  readonly paymentStripTint = computed(() => {
+    const status = this.paymentStatus();
+    return status ? orderPaymentStatusView(status).tint : ORDER_PAYMENT_STATUS_VIEW.unpaid.tint;
   });
-  /** El mismo tinte por encima del fondo propio de `app-card` (clases literales para Tailwind). */
+  protected readonly paymentNoteView = PAYMENT_NOTE_VIEW;
+  readonly paymentRowsById = computed<ReadonlyMap<number, PaymentRowStatus>>(() => {
+    const payments = this.order()?.payments ?? [];
+    const marks = this.transferMarks();
+    const seal = this.paymentSeal();
+    return new Map(payments.map((payment) => [Number(payment.id), paymentRowStatus(payment, marks, seal)]));
+  });
+  /** Tinte del sello en la tarjeta de pago, por encima del fondo propio de `app-card` (clases literales para Tailwind). */
   readonly paymentSealCardTint = computed(() => {
     const seal = this.paymentSeal();
     if (!seal) return '';
-    return seal.status === 'validated' ? '!bg-success/10 !border-success/25' : '!bg-warning/10 !border-warning/25';
+    return seal.status === 'validated'
+      ? '!bg-success/10 !border-success/25'
+      : '!bg-error/15 !border-error/40';
   });
   readonly progressOpen = signal(false);
 
@@ -3130,6 +3170,60 @@ export class OrderDetailsPageComponent {
     );
   });
 
+  /** QUI-1551 — datos de «Resumen de compra», del más al menos usado. */
+  readonly summaryItems = computed<OrderSummaryItem[]>(() => {
+    const channel = this.channelConfig();
+    const delivery = this.deliveryConfig();
+    const items: OrderSummaryItem[] = [
+      { id: 'channel', icon: channel.icon, label: 'Canal', shortLabel: 'Canal', value: channel.label },
+      {
+        id: 'delivery', icon: delivery.icon, label: 'Entrega', shortLabel: 'Entrega', value: delivery.label,
+        // Consumo en mesa no requiere envío: no hay nada que editar.
+        editable: this.order()?.delivery_type !== 'dine_in',
+      },
+    ];
+    const production = this.productionStatusLabel();
+    if (production) {
+      const variant = this.orderProductionVariant();
+      items.push({
+        id: 'production', icon: this.order()?.production_status === 'completed' ? 'check-circle' : 'flame',
+        label: 'Producción', shortLabel: 'Prod.', value: production, tone: variant, badges: [{ text: production, variant }],
+        hint: `Producción de la orden: ${production}`,
+      });
+    }
+    // T10 B2 — la mesa solo tiene sentido en un restaurante y con sesión.
+    const table = this.isRestaurant() ? this.tableName()?.replace(/^mesa\s+(?=\S)/i, '') : null;
+    if (table) {
+      const zone = this.tableSession()?.table?.zone;
+      items.push({
+        id: 'table', icon: 'utensils', label: 'Mesa', shortLabel: 'Mesa', value: zone ? `${table} (${zone})` : table, tone: 'warning',
+        count: table.match(/(?:^|\D)(\d{1,3})\s*$/)?.[1],
+      });
+    }
+    if (this.isCreditOrder()) {
+      const type = this.isInstallmentCredit() ? 'Cuotas' : 'Libre';
+      const overdue = this.overdueCount();
+      const overdueText = `${overdue} vencida${overdue > 1 ? 's' : ''}`;
+      items.push({
+        id: 'credit', icon: 'credit-card', label: 'Crédito', shortLabel: 'Créd.', value: overdue ? `${type} · ${overdueText}` : type,
+        tone: overdue ? 'error' : 'primary',
+        badges: [
+          { text: `Crédito · ${type}`, variant: 'primary' },
+          ...(overdue ? [{ text: overdueText, variant: 'error' as const }] : []),
+        ],
+      });
+    }
+    // QUI-578: la orden saltó el flujo normal; el detalle dice de qué a qué, quién y por qué.
+    const forced = this.forcedTransitionHint();
+    if (forced) {
+      items.push({
+        id: 'forced', icon: 'triangle-alert', label: 'Estado forzado', shortLabel: 'Forz.', value: forced, tone: 'warning',
+        badges: [{ text: 'Estado forzado', variant: 'warning' }], hint: forced,
+      });
+    }
+    return items;
+  });
+
   readonly showShippingAssignment = computed(() => {
     const order = this.order();
     if (!order) return false;
@@ -4043,14 +4137,6 @@ export class OrderDetailsPageComponent {
     const date = this.formatDate(order.created_at);
     const store = order.stores?.name || order.store_id;
     return `${date} • Tienda: ${store}`;
-  });
-
-  /** Celular (ronda 3): «fecha · tienda» bajo la barra fija. */
-  readonly mobileHeaderMeta = computed(() => {
-    const order = this.order();
-    if (!order) return '';
-    const store = order.stores?.name || order.store_id;
-    return `${this.formatDate(order.created_at)} · ${store}`;
   });
 
   readonly headerBadgeText = computed(() => {
@@ -7851,34 +7937,6 @@ export class OrderDetailsPageComponent {
     return map[type] || 'bg-gray-100 text-gray-700';
   }
 
-  getPaymentStateClass(state: string): string {
-    const classes: Record<string, string> = {
-      pending: 'bg-yellow-500/20 text-yellow-400',
-      succeeded: 'bg-green-500/20 text-green-400',
-      failed: 'bg-red-500/20 text-red-400',
-      cancelled: 'bg-gray-500/20 text-gray-400',
-      refunded: 'bg-orange-500/20 text-orange-400',
-      authorized: 'bg-blue-500/20 text-blue-400',
-      captured: 'bg-green-500/20 text-green-400',
-      partially_refunded: 'bg-orange-500/20 text-orange-400',
-    };
-    return classes[state] || 'bg-gray-500/20 text-gray-400';
-  }
-
-  getPaymentStateLabel(state: string): string {
-    const labels: Record<string, string> = {
-      pending: 'Pendiente',
-      succeeded: 'Exitoso',
-      failed: 'Fallido',
-      cancelled: 'Cancelado',
-      refunded: 'Reembolsado',
-      authorized: 'Autorizado',
-      captured: 'Capturado',
-      partially_refunded: 'Reembolso Parcial',
-    };
-    return labels[state] || state;
-  }
-
   /** QUI-1406 — lo que hay que saber de un pago con Addi: aprobó otro valor o llegó tarde. */
   addiPaymentNote(payment: Payment): string | null {
     const saved = payment.gateway_response;
@@ -7888,12 +7946,6 @@ export class OrderDetailsPageComponent {
     return ['pending', 'cancelled', 'failed'].includes(payment.state) && saved?.addi?.review
       ? `${saved.addi.message ?? 'Addi aprobó otro valor.'} No se dio por pagado: revísalo con Addi.`
       : null;
-  }
-
-  /** QUI-1406 — Addi lo aprobó tarde y todavía no se sabe si lo paga: no es dinero recibido. */
-  isAddiUnderReview(payment: Payment): boolean {
-    const status = payment.gateway_response?.late_return?.status;
-    return !!status && !['kept', 'returned'].includes(status);
   }
 
   /** QUI-1406 — Addi no confirmó que lo canceló: la tienda dice cómo quedó. */
@@ -8827,6 +8879,9 @@ export class OrderDetailsPageComponent {
 
   // ── QUI-1284 — Vendedor y «Cobrado por» ─────────────────────────────
   readonly sellerName = computed(() => this.order()?.seller?.name?.trim() || null);
+  readonly showSellerCard = computed(
+    () => !!this.sellerName() || this.collectorNames().length > 0 || this.canCorrectSeller(),
+  );
   readonly registeredByName = computed(
     () => this.order()?.registered_by?.name?.trim() || null,
   );
