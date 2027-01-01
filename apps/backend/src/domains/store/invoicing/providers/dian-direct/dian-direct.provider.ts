@@ -55,10 +55,13 @@ import {
 import { resolveIssuerFiscalIdentity } from '../../utils/fiscal-issuer.util';
 import {
   describeNumberingMismatch,
-  hasColombianPostalCode,
   isResidentSupportSeller,
+  lacksSupportPostalCode,
 } from '../../utils/support-document-precheck.util';
-import { parseNumberingRangeResponse } from './dian-numbering-range.parser';
+import {
+  parseNumberingRangeResponse,
+  type DianNumberingRange,
+} from './dian-numbering-range.parser';
 import { DianSoapClient, WsSecurityCredentials } from './dian-soap.client';
 import { DianXmlSignerService } from './dian-xml-signer.service';
 import {
@@ -141,6 +144,10 @@ type DianConfigurationType =
 
 /** Lo que se espera la consulta de numeración antes de enviar sin ella. */
 const SUPPORT_NUMBERING_LOOKUP_MS = 15_000;
+
+/** Cuánto se reutiliza la numeración consultada; menos si no hubo respuesta. */
+const SUPPORT_NUMBERING_TTL_MS = 5 * 60_000;
+const SUPPORT_NUMBERING_EMPTY_TTL_MS = 60_000;
 
 /**
  * `NumAdq` del consumidor final (Anexo Técnico 1.9 §11.2).
@@ -267,6 +274,10 @@ interface DocumentKeyDivergence {
 @Injectable()
 export class DianDirectProvider implements InvoiceProviderAdapter {
   private readonly logger = new Logger(DianDirectProvider.name);
+  private readonly support_numbering = new Map<
+    string,
+    { ranges: DianNumberingRange[]; expires_at: number }
+  >();
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -891,15 +902,14 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
     seller: DianCustomerData,
   ): { resident: boolean } {
     if (data.support_seller) return data.support_seller;
-    const resident = isResidentSupportSeller(seller);
-    if (resident && !hasColombianPostalCode(seller.postal_code)) {
+    if (lacksSupportPostalCode(seller, seller.postal_code)) {
       throw new VendixHttpException(
         ErrorCodes.INVOICING_VALIDATE_001,
         `Falta el código postal de ${seller.legal_name} (6 dígitos). La DIAN lo exige en la dirección de un proveedor residente en Colombia. Agrégalo y vuelve a enviar.`,
         { field: 'postal_code' },
       );
     }
-    return { resident };
+    return { resident: isResidentSupportSeller(seller) };
   }
 
   /**
@@ -914,7 +924,37 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
     credentials: WsSecurityCredentials | undefined,
   ): Promise<void> {
     const account = dianPartyId(nit, DIAN_ID_TYPES.NIT);
-    let mismatch: string | null = null;
+    const key = [config.id, config.environment, config.software_id, account].join(':');
+    const known = this.support_numbering.get(key);
+    const fresh = known && known.expires_at > Date.now() ? known.ranges : null;
+    let mismatch = fresh && describeNumberingMismatch(control, fresh);
+    // Una diferencia se confirma con la DIAN: pudo corregirse en su portal.
+    if (!fresh || mismatch) {
+      const ranges = await this.fetchSupportNumbering(account, config, credentials);
+      this.support_numbering.set(key, {
+        ranges,
+        expires_at:
+          Date.now() +
+          (ranges.length
+            ? SUPPORT_NUMBERING_TTL_MS
+            : SUPPORT_NUMBERING_EMPTY_TTL_MS),
+      });
+      mismatch = describeNumberingMismatch(control, ranges);
+    }
+    if (!mismatch) return;
+    throw new VendixHttpException(
+      ErrorCodes.INVOICING_RESOLUTION_009,
+      `La resolución del documento soporte (prefijo ${control.prefix}) no coincide con la autorizada por la DIAN: ${mismatch}. Corrígela en Resoluciones y vuelve a enviar.`,
+      { resolution_number: control.invoice_authorization, prefix: control.prefix },
+    );
+  }
+
+  /** Numeración que la DIAN reporta, o vacío si no respondió a tiempo. */
+  private async fetchSupportNumbering(
+    account: string,
+    config: DianConfigDecrypted,
+    credentials: WsSecurityCredentials | undefined,
+  ): Promise<DianNumberingRange[]> {
     let timer: NodeJS.Timeout | undefined;
     try {
       const response = await Promise.race([
@@ -932,24 +972,35 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
           );
         }),
       ]);
-      mismatch = describeNumberingMismatch(
-        control,
-        parseNumberingRangeResponse(response.raw_response).ranges,
-      );
+      return parseNumberingRangeResponse(response.raw_response).ranges;
     } catch (error) {
       this.logger.warn(
         `[DIAN] No se pudo comprobar la numeración del documento soporte (configuración ${config.id}): ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
+      return [];
     } finally {
       clearTimeout(timer);
     }
-    if (!mismatch) return;
-    throw new VendixHttpException(
-      ErrorCodes.INVOICING_RESOLUTION_009,
-      `La resolución del documento soporte (prefijo ${control.prefix}) no coincide con la autorizada por la DIAN: ${mismatch}. Corrígela en Resoluciones y vuelve a enviar.`,
-      { resolution_number: control.invoice_authorization, prefix: control.prefix },
+  }
+
+  /**
+   * Las mismas comprobaciones del envío, antes de que quien llama lo registre:
+   * lo que aquí se detiene se corrige y se envía sin chocar con un intento
+   * anterior. La nota de ajuste no lleva numeración autorizada.
+   */
+  async precheckSupportDocument(data: ProviderInvoiceData): Promise<void> {
+    const config = await this.loadConfig('support_document');
+    this.validateCertificateExpiry(config);
+    this.resolveSupportSeller(data, await this.buildCustomerData(data));
+    if (!data.control?.invoice_authorization) return;
+    const buyer = await this.loadIssuerData(config);
+    await this.assertSupportNumberingAuthorized(
+      data.control,
+      buyer.nit,
+      config,
+      await this.loadWsCredentials(config),
     );
   }
 

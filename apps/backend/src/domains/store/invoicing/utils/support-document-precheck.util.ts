@@ -22,6 +22,13 @@ export function isResidentSupportSeller(
   return !NON_RESIDENT_ID_CODES.has(DIAN_ID_TYPES[type] ?? type);
 }
 
+/** DSAJ08a: a un vendedor residente la DIAN le exige el código postal. */
+export const lacksSupportPostalCode = (
+  seller: Pick<DianCustomerData, 'document_type'>,
+  postal_code?: string | null,
+): boolean =>
+  isResidentSupportSeller(seller) && !hasColombianPostalCode(postal_code);
+
 const same = (a?: string | null, b?: string | null): boolean =>
   (a ?? '').trim().toUpperCase() === (b ?? '').trim().toUpperCase();
 
@@ -29,8 +36,9 @@ const same = (a?: string | null, b?: string | null): boolean =>
  * Compara la numeración que se va a declarar con la que la DIAN dice tener
  * autorizada (DSAB05b, DSAB07b, DSAB08b, DSAB11b, DSAB12b: todas rechazo).
  *
- * Devuelve qué corregir, o `null` si coincide o si la DIAN no reportó nada con
- * ese prefijo: sin un dato suyo que contradiga el nuestro no se bloquea.
+ * Devuelve qué corregir, o `null` si coincide o si la DIAN no reportó ni ese
+ * prefijo ni esa resolución: sin un dato suyo que contradiga el nuestro no se
+ * bloquea.
  */
 export function describeNumberingMismatch(
   control: DianInvoiceControl,
@@ -39,7 +47,18 @@ export function describeNumberingMismatch(
   const with_prefix = ranges.filter((range) =>
     same(range.prefix, control.prefix),
   );
-  if (with_prefix.length === 0) return null;
+  if (with_prefix.length === 0) {
+    // DSAB10b: la misma resolución, autorizada con otro prefijo.
+    const prefixes = ranges
+      .filter(
+        (range) =>
+          range.prefix &&
+          same(range.resolution_number, control.invoice_authorization),
+      )
+      .map((range) => range.prefix);
+    if (prefixes.length === 0) return null;
+    return `el prefijo guardado es ${control.prefix} y la DIAN tiene ${[...new Set(prefixes)].join(', ')}`;
+  }
 
   const same_resolution = with_prefix.filter((range) =>
     same(range.resolution_number, control.invoice_authorization),

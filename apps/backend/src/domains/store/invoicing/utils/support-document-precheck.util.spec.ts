@@ -47,10 +47,18 @@ describe('comprobaciones previas del documento soporte (QUI-1549)', () => {
     ).toContain('la DIAN tiene 999');
   });
 
+  it('la misma resolución con otro prefijo es una diferencia (DSAB10b)', () => {
+    expect(describeNumberingMismatch(control, [range({ prefix: 'DSE' })])).toBe(
+      'el prefijo guardado es DS y la DIAN tiene DSE',
+    );
+  });
+
   it('sin datos de la DIAN que lo contradigan no bloquea', () => {
     expect(describeNumberingMismatch(control, [])).toBeNull();
     expect(
-      describeNumberingMismatch(control, [range({ prefix: 'FE' })]),
+      describeNumberingMismatch(control, [
+        range({ prefix: 'FE', resolution_number: '999' }),
+      ]),
     ).toBeNull();
     expect(
       describeNumberingMismatch(control, [range({ range_to: null })]),

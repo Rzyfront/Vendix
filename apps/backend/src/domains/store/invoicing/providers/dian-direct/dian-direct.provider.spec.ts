@@ -614,6 +614,46 @@ describe('DianDirectProvider.sendSupportAdjustmentNote — tipo 95 y CUDS del or
       expect(soap.sendBillSync).toHaveBeenCalledTimes(1);
     });
 
+    it('la comprobación previa detiene lo mismo, sin enviar', async () => {
+      const { provider, soap } = makeSendProvider();
+      soap.getNumberingRange.mockResolvedValue({ raw_response: ranges('1000') });
+      await expect(provider.precheckSupportDocument(document())).rejects.toThrow(
+        /el número final guardado es 5000/,
+      );
+      (provider as any).buildCustomerData.mockResolvedValue({
+        ...seller,
+        postal_code: null,
+      });
+      await expect(provider.precheckSupportDocument(adjustment())).rejects.toThrow(
+        /código postal/,
+      );
+      expect(soap.sendBillSync).not.toHaveBeenCalled();
+    });
+
+    it('consulta la numeración una vez, responda o no, y confirma una diferencia', async () => {
+      const ok = makeSendProvider();
+      ok.soap.getNumberingRange.mockResolvedValue({ raw_response: ranges('5000') });
+      await ok.provider.precheckSupportDocument(document());
+      await ok.provider.sendSupportDocument(document());
+      expect(ok.soap.getNumberingRange).toHaveBeenCalledTimes(1);
+
+      const down = makeSendProvider();
+      down.soap.getNumberingRange.mockRejectedValue(new Error('red caída'));
+      await down.provider.precheckSupportDocument(document());
+      await down.provider.sendSupportDocument(document());
+      expect(down.soap.getNumberingRange).toHaveBeenCalledTimes(1);
+
+      // La DIAN corrigió el rango en su portal: lo guardado no bloquea.
+      const fixed = makeSendProvider();
+      fixed.soap.getNumberingRange
+        .mockResolvedValueOnce({ raw_response: ranges('1000') })
+        .mockResolvedValue({ raw_response: ranges('5000') });
+      await expect(
+        fixed.provider.precheckSupportDocument(document()),
+      ).rejects.toThrow(/5000/);
+      await fixed.provider.precheckSupportDocument(document());
+    });
+
     it('sin código postal del vendedor residente no usa el nuestro: se detiene', async () => {
       const { provider, signXml } = makeSendProvider();
       (provider as any).buildCustomerData.mockResolvedValue({

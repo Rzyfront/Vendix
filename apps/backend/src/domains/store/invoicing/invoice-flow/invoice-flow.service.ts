@@ -20,6 +20,7 @@ import {
   StoredTechnicalKey,
   TechnicalKeyVaultService,
 } from '../../../../common/services/technical-key-vault.service';
+import { hasColombianPostalCode } from '../utils/support-document-precheck.util';
 import { RESOLUTION_PUBLIC_SELECT } from '../utils/technical-key.util';
 import {
   VendixHttpException,
@@ -28,6 +29,7 @@ import {
 } from 'src/common/errors';
 import { buildTaxBreakdown } from 'src/common/interfaces/tax-breakdown.interface';
 import {
+  InvoiceProviderAdapter,
   ProviderInvoiceData,
   ProviderInvoiceTax,
   ProviderResponse,
@@ -5517,6 +5519,12 @@ export class InvoiceFlowService {
       supplier_snapshot = this.currentSupplierSnapshot(settled);
       invoice = { ...settled, ...supplier_snapshot };
     }
+    const supplier_address = is_support_document
+      ? await this.completedSupplierAddress(invoice)
+      : null;
+    if (supplier_address) {
+      invoice = { ...invoice, customer_address: supplier_address };
+    }
     if (invoice.status === 'rejected') {
       await this.assertResendWindowOpen(invoice);
       await this.assertFiscalDocumentEmittable(invoice, {
@@ -5935,6 +5943,16 @@ export class InvoiceFlowService {
       );
     }
     const dian_configuration_id = await pending.dian_configuration_id;
+    if (is_support_document) {
+      const settled = await this.precheckSupport(provider, provider_data, invoice);
+      if (settled) return settled;
+    }
+    if (supplier_address) {
+      await this.prisma.invoices.updateMany({
+        where: { id, status: 'validated' },
+        data: { customer_address: supplier_address as Prisma.InputJsonValue },
+      });
+    }
     if (invoice.invoice_type === 'credit_note' || invoice.invoice_type === 'debit_note') {
       // Keep the parent lock/transaction wholly before fiscal-ledger writes and
       // provider I/O; timeout/retry evidence must retain the durable reservation.
@@ -6735,12 +6753,12 @@ export class InvoiceFlowService {
     attempt: UnconfirmedSupportAttempt,
     status: StatusResponse,
   ) {
-    // Un reenvío sin respuesta seguía como «rechazado»: pasa a «en proceso» con
-    // los datos de ese envío. Así nadie lo corrige mientras se contabiliza y, si
-    // el proceso se corta, se puede volver a confirmar.
-    if (invoice.status === 'rejected') {
+    // Un envío sin respuesta seguía como «validado» o «rechazado»: pasa a «en
+    // proceso» con los datos de ese envío. Así nadie lo corrige mientras se
+    // contabiliza y, si el proceso se corta, se puede volver a confirmar.
+    if (invoice.status === 'rejected' || invoice.status === 'validated') {
       const moved = await this.prisma.invoices.updateMany({
-        where: { id: invoice.id, status: 'rejected' },
+        where: { id: invoice.id, status: invoice.status },
         data: {
           status: 'sent',
           send_status: 'sending',
@@ -6822,7 +6840,7 @@ export class InvoiceFlowService {
     invoice: any,
   ): Promise<UnconfirmedSupportAttempt | null> {
     if (!this.isSupportDocumentType(invoice.invoice_type)) return null;
-    if (invoice.status === 'rejected') {
+    if (invoice.status === 'rejected' || invoice.status === 'validated') {
       const transmission =
         await this.fiscal_ledger.findInvoiceTransmission(invoice);
       const cuds = transmission?.cuds || invoice.cufe;
@@ -6941,6 +6959,66 @@ export class InvoiceFlowService {
       'El documento cambió mientras se enviaba. Recárgalo y vuelve a enviarlo.',
       { invoice_id: invoice.id },
     );
+  }
+
+  /**
+   * Comprueba el documento antes de registrar el envío, para que corregir lo que
+   * falle no choque con un intento anterior. Si ya hubo uno sin respuesta se
+   * pregunta por él: aceptado, se devuelve; no recibido, queda para corregir.
+   */
+  private async precheckSupport(
+    provider: InvoiceProviderAdapter,
+    provider_data: DianProviderInvoiceData,
+    invoice: any,
+  ): Promise<any | null> {
+    try {
+      await provider.precheckSupportDocument?.(provider_data);
+      return null;
+    } catch (error) {
+      if (!(error instanceof VendixHttpException)) {
+        // Un fallo técnico lo repite y lo clasifica el envío.
+        this.logger.warn(
+          `Precheck of support document #${invoice.id} failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        return null;
+      }
+      if (
+        invoice.status === 'validated' &&
+        (await this.unconfirmedSupportAttempt(invoice))
+      ) {
+        const confirmed = await this.confirmSupportDocument(invoice.id).catch(
+          (cause: Error) => {
+            this.logger.warn(
+              `Support document #${invoice.id} not confirmed: ${cause?.message}`,
+            );
+            return null;
+          },
+        );
+        if (confirmed?.outcome === 'accepted') return confirmed.invoice;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * La dirección de la ficha para un documento que nunca se envió y guardó una
+   * copia sin código postal; `null` si no hace falta o la ficha tampoco lo tiene.
+   */
+  private async completedSupplierAddress(
+    invoice: any,
+  ): Promise<Record<string, unknown> | null> {
+    const current = invoice.supplier?.addresses;
+    if (
+      invoice.status !== 'validated' ||
+      !hasColombianPostalCode(current?.postal_code) ||
+      hasColombianPostalCode(invoice.customer_address?.postal_code) ||
+      (await this.fiscal_ledger.findInvoiceTransmission(invoice))
+    ) {
+      return null;
+    }
+    return current;
   }
 
   /** El reenvío lleva los datos que el proveedor tiene hoy en su ficha. */
