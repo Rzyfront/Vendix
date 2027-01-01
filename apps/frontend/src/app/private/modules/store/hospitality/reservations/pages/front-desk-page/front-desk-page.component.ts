@@ -67,7 +67,7 @@ export function toFrontDeskTab(value: string | null | undefined): FrontDeskTab {
     ? (value as FrontDeskTab)
     : DEFAULT_FRONT_DESK_TAB;
 }
-type DetailStep = 'check_in' | 'check_out' | 'account' | null;
+type DetailStep = 'check_in' | 'register_holder' | 'check_out' | 'account' | null;
 
 /** R-LIST-08 — "Pérez" matches "perez": lower case without accents. */
 function normalize(text: string): string {
@@ -654,8 +654,8 @@ export class HospitalityFrontDeskPageComponent implements OnInit {
 
   /**
    * R-CONF-05 — one-click check-in only when every room is assigned. A room
-   * still to pick opens the detail on its room picker; a missing holder or a
-   * dirty room open the detail too, where H3.2 resolves them.
+   * still to pick opens the detail on its room picker; a missing holder opens
+   * it on "Registrar titular" (QUI-1544) and a dirty room on its confirmation.
    */
   private checkIn(id: number, reservationNumber: string, unassignedRooms: number): void {
     if (unassignedRooms > 0) {
@@ -668,8 +668,14 @@ export class HospitalityFrontDeskPageComponent implements OnInit {
       .checkIn(id, {})
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: ({ reservation, dirtyWarning }) => {
+        next: ({ reservation, dirtyWarning, holderMissing }) => {
           this.checkingIn.set(null);
+          if (holderMissing) {
+            // A walk-in was just created: the board must list it.
+            this.load();
+            this.openDetail({ id }, 'register_holder');
+            return;
+          }
           if (!reservation) {
             // The detail asks to confirm checking in to a dirty room.
             this.toastService.error(dirtyWarning);

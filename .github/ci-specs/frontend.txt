@@ -280,6 +280,7 @@
 **/guides/sector-guide.component.spec.ts
 **/home-panel-settings-form/home-panel-settings-form.component.spec.ts
 **/hospitality/reservations/components/folio-panel/folio-panel.component.spec.ts
+**/hospitality/reservations/components/reservation-detail-modal/reservation-detail-modal.component.spec.ts
 **/hospitality/reservations/pages/front-desk-page/front-desk-page.component.spec.ts
 **/housekeeping/components/checkout-clean-suggestion/checkout-clean-suggestion.component.spec.ts
 **/integrations-page/integrations-page.component.spec.ts
