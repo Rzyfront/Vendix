@@ -90,7 +90,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
     dialog = jasmine.createSpyObj('DialogService', ['confirm', 'confirmChoice']);
     router = { navigate: jasmine.createSpy('navigate').and.resolveTo(true), url: '/admin/restaurant-ops/tables' };
     finishScreen = jasmine.createSpy('finish');
-    saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['afterCharge']);
+    saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['afterCharge', 'trackTransfer']);
     permissions = signal([
       'store:table_sessions:read', 'store:table_sessions:update', 'store:pos:access', 'store:orders:read',
       'store:tables:update', 'store:kitchen_fire:read', 'store:kitchen_fire:create',
@@ -431,6 +431,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
       jasmine.objectContaining({
         table_session_id: 7, store_payment_method_id: 3, total_amount: 20000, expected_amount_due: 20000,
       }),
+      jasmine.any(Function),
     );
     expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(session().order_id);
     expect(api.closeSession).toHaveBeenCalledOnceWith(7);
@@ -451,6 +452,17 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
     expect(saleTicket.afterCharge).not.toHaveBeenCalled();
     expect(api.closeSession).not.toHaveBeenCalled();
     expect(host.busy()).toBeFalse();
+  });
+
+  it('si se pierde la respuesta del cobro, el ticket se pide igual', async () => {
+    await open();
+    host.choose('pay');
+    api.payTableSession.and.callFake((_payload, lost) => {
+      lost?.();
+      return throwError(() => 'Error del servidor');
+    });
+    host.onPay(PAYMENT);
+    expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(session().order_id, { uncertain: true, since: jasmine.any(Number) });
   });
 
   it('mientras se decide si cerrar tras cobrar, está ocupado; «No cerrar» termina en el plano', async () => {

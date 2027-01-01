@@ -5403,6 +5403,97 @@ describe('OrderFlowService.payOrder — finish-falla restaura estado (1060 paso 
     });
   });
 
+  it.each(['created', 'shipped'])(
+    'cupón agotado al cobrar en %s: rechaza, anula el pago y la orden vuelve a su estado',
+    async (from) => {
+      const { service, prismaMock, emitter } = buildService();
+      prismaMock.orders.findFirst.mockResolvedValue({
+        state: from,
+        coupon_id: 5,
+        store_id: 4,
+      });
+      prismaMock.coupons.findFirst.mockResolvedValue({
+        id: 5,
+        is_active: true,
+        current_uses: 1,
+        max_uses: 1,
+      });
+      prismaMock.order_events = { findMany: jest.fn().mockResolvedValue([]) };
+      jest.spyOn(service as any, 'getOrder').mockResolvedValue({
+        id: 1,
+        state: from,
+        delivery_type: 'direct_delivery',
+        grand_total: 4000,
+        currency: 'COP',
+        store_id: 4,
+        payments: [],
+        remaining_balance: 4000,
+      });
+      const update = jest.spyOn(service as any, 'updateOrderState');
+
+      await expect(service.payOrder(1, DTO)).rejects.toMatchObject({
+        errorCode: 'ORD_EDIT_COUPON_COMMIT_001',
+      });
+
+      expect(prismaMock.payments.update).toHaveBeenCalledWith({
+        where: { id: 999 },
+        data: expect.objectContaining({
+          state: 'cancelled',
+          gateway_response: expect.objectContaining({
+            cancellation_reason: 'coupon_commit_blocked',
+          }),
+        }),
+      });
+      expect(prismaMock.orders.updateMany).toHaveBeenCalledWith({
+        where: { id: 1, state: 'processing' },
+        data: expect.objectContaining({ state: from }),
+      });
+      // Una sola vez: la segunda se la quitaría a otra caja que ya la tomó.
+      expect(
+        prismaMock.orders.updateMany.mock.calls.filter(([call]: any) => call.data.state === from),
+      ).toHaveLength(1);
+      expect(update).not.toHaveBeenCalled();
+      expect(
+        emitter.emitAsync.mock.calls.filter((c: any[]) => c[0] === 'payment.received'),
+      ).toHaveLength(0);
+    },
+  );
+
+  it('cupón agotado con propina y otra transferencia en espera: el total vuelve antes de reabrir la orden', async () => {
+    const { service, prismaMock } = buildService();
+    prismaMock.orders.findFirst.mockResolvedValue({ state: 'pending_payment', coupon_id: 5, store_id: 4 });
+    prismaMock.orders.update = jest.fn().mockResolvedValue({});
+    (service as any).settingsService = {
+      getSettings: jest.fn().mockResolvedValue({ pos: { tips: { enabled: true } } }),
+    };
+    // El cobro confirma en su sitio la transferencia que esperaba.
+    prismaMock.payments.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    prismaMock.payments.findFirst = jest.fn().mockResolvedValue({ ...CREATED_PAYMENT, id: 7 });
+    prismaMock.coupons.findFirst.mockResolvedValue({ id: 5, is_active: true, current_uses: 1, max_uses: 1 });
+    prismaMock.order_events = { findMany: jest.fn().mockResolvedValue([]) };
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue({
+      id: 1,
+      state: 'processing',
+      delivery_type: 'direct_delivery',
+      grand_total: 4000,
+      tip_amount: 0,
+      currency: 'COP',
+      store_id: 4,
+      payments: [{ id: 7, state: 'pending', amount: 4000, gateway_response: { metadata: { awaiting_bank: true } } }],
+      remaining_balance: 4000,
+    });
+
+    await expect(
+      service.payOrder(1, { ...DTO, tip_amount: 500, tip_type: 'fixed', tip_value: 500 }),
+    ).rejects.toMatchObject({ errorCode: 'ORD_EDIT_COUPON_COMMIT_001' });
+
+    const writes = prismaMock.orders.updateMany.mock.calls.map(([call]: any) => call.data);
+    const totals = writes.findIndex((data: any) => data.grand_total === 4000 && data.tip_amount === 0);
+    const reopened = writes.findIndex((data: any) => data.state === 'pending_payment');
+    expect(totals).toBeGreaterThanOrEqual(0);
+    expect(reopened).toBeGreaterThan(totals);
+  });
+
   it('finish OK: NO restaura (el claim es el único updateMany)', async () => {
     const { service, prismaMock } = buildService();
     jest
@@ -10854,7 +10945,7 @@ describe('OrderFlowService.confirmPayment — rechaza al personal sobre pago man
       expect(order).toMatchObject({ state: 'processing', total_paid: 100000, remaining_balance: 0 });
       expect(result.payment_confirmation_applied).toBe(true);
       // La mesa se da por pagada con el pago de Wompi; ahí se anulan los pedidos.
-      expect(project).toHaveBeenCalledWith(ORDER_ID, 5011);
+      expect(project).toHaveBeenCalledWith(ORDER_ID, 5011, true);
     });
 
     it('a crédito: el pago en línea que otro comensal dejó abierto no la detiene', async () => {
@@ -10921,7 +11012,8 @@ describe('OrderFlowService.confirmPayment — rechaza al personal sobre pago man
 
     const result: any = await service.confirmPayment(ORDER_ID);
 
-    expect(result.payment_confirmation_applied).toBe(true);
+    // Avanza la orden, pero no recibió dinero: el ticket ya salió al cobrarla («Addi me la pagó»).
+    expect(result).toMatchObject({ payment_confirmation_applied: true, payment_collected: false });
     const claim = prismaMock.orders.updateMany.mock.calls.find(
       (call: any[]) => call[0]?.data?.state === 'processing',
     );
@@ -11614,6 +11706,30 @@ describe('OrderFlowService.commitCouponUseForOrder — cupón desactivado (QUI-6
     expect(tx.coupon_uses.create).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['ya estaba agotado', { max_uses: 1, current_uses: 1 }, 1, 0],
+    ['se agotó en otra caja al mismo tiempo', { max_uses: 1, current_uses: 0 }, 0, 1],
+  ])('si el cupón %s, el premio de fidelidad no queda usado por su cuenta', async (_case, coupon, count, transactions) => {
+    const { tx, service } = buildCommit(coupon);
+    const order: string[] = [];
+    const inner = {
+      ...tx,
+      coupons: {
+        ...tx.coupons,
+        // Lo primero que lee el reclamo del premio.
+        findFirst: jest.fn(async () => { order.push('premio'); return { loyalty_reward_id: null, store_id: 4 }; }),
+        updateMany: jest.fn(async () => { order.push('cupón'); return { count }; }),
+      },
+    };
+    tx.$transaction = jest.fn((run: any) => run(inner));
+    await expect((service as any).commitCouponUseForOrder(70)).rejects.toMatchObject({
+      errorCode: 'ORD_EDIT_COUPON_COMMIT_001',
+    });
+    // Nunca en una transacción propia: la que falla deshace las dos cosas.
+    expect(tx.$transaction).toHaveBeenCalledTimes(transactions);
+    expect(order).toEqual(transactions ? ['premio', 'cupón'] : []);
+  });
+
   it('persiste customer_id, descuenta promociones apiladas en BRUTO (sin restar bruto de base) y es idempotente', async () => {
     const { tx, service } = buildCommit({ max_uses: 1, current_uses: 0 });
     // Ítem base 1000 + IVA 19% (190, bruto 1190): promo 50% (595 bruto) +
@@ -11758,7 +11874,7 @@ describe('OrderFlowService.resumeFinishPendingAfterPayment (B07/B11)', () => {
       { historyFromState: 'created' },
     );
     expect(spies.voidMarkers).toHaveBeenCalledWith([54]);
-    expect(spies.project).toHaveBeenCalledWith(7, 55);
+    expect(spies.project).toHaveBeenCalledWith(7, 55, false);
     expect(movements.deliverDeferredSaleCashMovement).toHaveBeenCalledWith(81);
     expect(spies.append).toHaveBeenCalledWith(
       7,

@@ -915,6 +915,19 @@ describe('LodgingFolioService (H3.4)', () => {
     });
   });
   describe('applying the online reservation payment (H6.6)', () => {
+    it.each([
+      ['wompi_link', true],
+      ['addi', true],
+      ['bank_transfer', false],
+      ['manual', false],
+    ])('reserva web pagada con %s: collected_online = %s', async (method, expected) => {
+      const { service, online, readFolioPayments } = build({ online: 225000 });
+      online[0].method = method;
+      await service.postNights(1);
+      await service.applyOnlinePayments(1);
+      expect((await readFolioPayments())[0].collected_online).toBe(expected);
+    });
+
     it('the web payment pays the folio as a direct payment: no wallet, no new entry', async () => {
       const { service, payments, order, online, walletBalance, eventEmitter, cashMovements, readFolioPayments } = build({
         online: 225000,

@@ -61,7 +61,7 @@ describeDestructiveE2E('Consultar y aplicar un pago contra Postgres real (QUI-14
       prisma, matching, new VexiAttachmentsService(prisma, s3 as any),
       new ReceiptReadService(prisma, matching, { check: async () => ({ allowed: hasBalance }) } as any, vision as any),
       source, new PaymentReceiptReuseService(prisma, source), uploads as any,
-      new PaymentValidationActionsService(prisma, orderFlow, {} as any, matching, audit as any, blocked),
+      new PaymentValidationActionsService(prisma, orderFlow, {} as any, matching, audit as any, blocked, events as any),
       blocked, queue as any, audit as any, new PaymentNoticeHoldsService(prisma, matching, audit as any),
     );
   };
@@ -271,6 +271,23 @@ describeDestructiveE2E('Consultar y aplicar un pago contra Postgres real (QUI-14
     await expect(as(beto, () => server().pick(check_id as number, matches[0].notice_id))).rejects.toMatchObject({ errorCode: 'PAYVAL_CHECK_NOT_FOUND' });
   });
 
+  it('aplicado por WhatsApp avisa la orden al equipo que cobró; aplicado en pantalla, no', async () => {
+    const announced = async (options?: { unattended?: boolean }) => {
+      const amount = nextAmount();
+      await notice(amount);
+      const { ref, paymentId } = await sale(amount);
+      const { check_id } = await byAmount(ana, amount);
+      events.emit.mockClear();
+      await as(ana, () => server().apply(check_id, ref, options));
+      const sent = events.emit.mock.calls.find(([name]) => name === 'payment_validation.confirmed')?.[1];
+      expect(sent).toMatchObject({ payment_ref: ref });
+      return { ticket: sent.ticket, paymentId };
+    };
+    const whatsapp = await announced({ unattended: true });
+    expect(whatsapp.ticket).toMatchObject({ order_id: expect.any(Number), payment_id: whatsapp.paymentId });
+    expect((await announced()).ticket).toBeUndefined();
+  });
+
   it('dos pagos iguales: el comprobante del elegido queda en su venta y no cobra otra', async () => {
     const amount = nextAmount();
     const at = Date.now() - 4 * 60_000;
@@ -287,7 +304,20 @@ describeDestructiveE2E('Consultar y aplicar un pago contra Postgres real (QUI-14
     expect(answered(await as(ana, () => server().pick(id, deAna.id)))).toMatchObject({
       check_id: id, status: 'confirmed', bank_notice: { payer_name: 'Ana Cliente' },
     });
-    expect(await as(ana, () => server().apply(id, first.ref))).toMatchObject({ applied_to: { payment_ref: first.ref } });
+    const applied = await as(ana, () => server().apply(id, first.ref));
+    expect(applied).toMatchObject({ applied_to: { payment_ref: first.ref }, ticket_cobro: { payment_id: first.paymentId } });
+    // Se perdió la respuesta: releer la consulta todavía dice qué ticket sacar.
+    expect(await as(ana, () => server().get(id))).toMatchObject({ ticket_cobro: applied.ticket_cobro });
+    // Aplicarla otra vez desde otra pestaña no cobra, así que no trae ticket ni borra el guardado.
+    const repeated = await as(ana, () => server().apply(id, first.ref));
+    expect(repeated).toMatchObject({ applied_to: { payment_ref: first.ref } });
+    expect(repeated).not.toHaveProperty('ticket_cobro');
+    expect(await as(ana, () => server().get(id))).toMatchObject({ ticket_cobro: applied.ticket_cobro });
+
+    // Otra pestaña que leyó la consulta antes de guardarse tampoco borra el ticket.
+    const stale = { ...(await db.payment_checks.findUniqueOrThrow({ where: { id } })), applied_payment_ref: null, applied_at: null };
+    await as(ana, () => (server() as any).applyRow(stale, first.ref, false));
+    expect(await as(ana, () => server().get(id))).toMatchObject({ ticket_cobro: applied.ticket_cobro });
 
     // La misma foto otra vez, de otra persona: ya se usó, aunque el pago de Beto siga libre.
     const again = answered(await as(beto, async () => server().check({ channel: 'vex', attachment_id: await photo(beto, content) })));
@@ -384,7 +414,7 @@ describeDestructiveE2E('Consultar y aplicar un pago contra Postgres real (QUI-14
     const failing = async () => {
       throw new Error('Sin conexión');
     };
-    (service as any).prisma = broken(prisma, 'payment_checks', broken(prisma.payment_checks, 'update', failing));
+    (service as any).prisma = broken(prisma, 'payment_checks', broken(prisma.payment_checks, 'updateMany', failing));
     expect(await as(ana, () => service.apply(check_id, ref))).toMatchObject({ applied_to: { payment_ref: ref } });
     const sha = createHash('sha256').update(content).digest('hex');
     expect(await db.payment_receipt_fingerprints.count({ where: { store_id: store, receipt_sha256: sha } })).toBe(1);

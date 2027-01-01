@@ -1612,9 +1612,6 @@ export class TableSessionPageComponent extends TableAccountActions implements On
     this.isConfirmOpen.set(true);
   }
 
-  /** Falló una confirmación en esta pantalla: el reintento sí pide el ticket. */
-  private confirmPaymentFailed = false;
-
   /**
    * Staff confirms a pending payment. Transitions the row to `succeeded`
    * on the backend, refreshes the pending list, and refreshes the session
@@ -1626,21 +1623,24 @@ export class TableSessionPageComponent extends TableAccountActions implements On
     if (!sessionId || this.isConfirmingPayment()) return;
     this.isConfirmingPayment.set(true);
     const orderId = this.session()?.order_id;
+    const since = Date.now();
     this.tablesService
       .confirmPayment(sessionId, payload.payment_id, {
         ...(payload.tip_amount != null && payload.tip_amount > 0
           ? { tip_amount: payload.tip_amount }
           : {}),
-      })
+        // Se perdió la respuesta: si quedó confirmado, aquí no se puede reintentar.
+      }, () => void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true, since }))
       .pipe(
         tap((result) => {
-          // Si otro equipo ya lo había confirmado, él imprimió el ticket; tras un
-          // error aquí, el pago pudo quedar registrado sin ticket.
-          const repeated =
-            result?.payment_confirmation_applied === false && !this.confirmPaymentFailed;
-          this.confirmPaymentFailed = false;
+          // Si otro equipo ya lo había confirmado, él imprimió el ticket.
           // Confirmar el pago del comensal no emite la factura: no se espera.
-          if (!repeated) void this.saleTicket.afterCharge(orderId, { invoice: false });
+          if (result?.payment_confirmation_applied !== false) {
+            void this.saleTicket.afterCharge(orderId, { invoice: false });
+            if (orderId && result?.awaiting_transfer) this.saleTicket.trackTransfer(orderId, result);
+          } else if (result.lost_since !== undefined) {
+            void this.saleTicket.afterCharge(orderId, { invoice: false, uncertain: true, since: result.lost_since });
+          }
         }),
         finishInBackground(),
         takeUntilDestroyed(this.destroyRef),
@@ -1663,7 +1663,6 @@ export class TableSessionPageComponent extends TableAccountActions implements On
           this.loadSession(sessionId, { silent: true });
         },
         error: (err: unknown) => {
-          this.confirmPaymentFailed = true;
           this.isConfirmingPayment.set(false);
           this.toastService.error(
             typeof err === 'string' ? err : 'Error al confirmar el pago',

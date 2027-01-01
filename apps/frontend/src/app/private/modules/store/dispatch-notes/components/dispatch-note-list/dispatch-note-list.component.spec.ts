@@ -217,14 +217,14 @@ describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
       'getDispatchNotes',
       'getDispatchNote',
     ]);
-    service.invoice.and.returnValue(of(withBalance));
+    service.invoice.and.returnValue(of({ ...withBalance, collects_balance: true }));
     service.getDispatchNote.and.returnValue(of(withBalance));
     service.getDispatchNotes.and.returnValue(of({ data: [] } as any));
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm', 'prompt']);
     dialog.confirm.and.resolveTo(true);
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning']);
 
-    tickets = jasmine.createSpyObj<SaleTicketAutoPrintService>('SaleTicketAutoPrintService', ['afterCharge']);
+    tickets = jasmine.createSpyObj<SaleTicketAutoPrintService>('SaleTicketAutoPrintService', ['afterCharge', 'recoverCharge']);
 
     TestBed.configureTestingModule({
       imports: [DispatchNoteListComponent],
@@ -281,6 +281,13 @@ describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
     expect(cmp.showCollectModal()).toBeFalse();
     expect(toast.success).toHaveBeenCalledWith('Saldo cobrado y remisión cerrada');
     expect(tickets.afterCharge).toHaveBeenCalledOnceWith(5, { dispatch: false, awaitPayment: true });
+
+    // Otro equipo la cobró mientras el modal estaba abierto: su ticket ya salió.
+    tickets.afterCharge.calls.reset();
+    service.invoice.and.returnValue(of({ ...withBalance, collects_balance: false }));
+    await cmp.invoiceDispatchNote(withBalance);
+    cmp.onCollectConfirmed();
+    expect(tickets.afterCharge).not.toHaveBeenCalled();
   });
 
   it('si al abrir ya no hay saldo (cobrada o cuenta dividida), no abre el modal ni cobra', async () => {
@@ -292,6 +299,19 @@ describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
     expect(cmp.showCollectModal()).toBeFalse();
     expect(service.invoice).not.toHaveBeenCalled();
     expect(toast.warning).toHaveBeenCalledWith('La remisión ya no tiene saldo por cobrar.');
+  });
+
+  it('si se pierde la respuesta del cobro, revisa si la orden quedó pagada', async () => {
+    const lost = { status: 504 };
+    service.invoice.and.returnValue(throwError(() => lost));
+    const cmp = list();
+    await cmp.invoiceDispatchNote(withBalance);
+    cmp.onCollectConfirmed();
+    expect(tickets.recoverCharge).toHaveBeenCalledOnceWith(lost, 5, {
+      dispatch: false,
+      awaitPayment: true,
+      since: jasmine.any(Number),
+    });
   });
 
   it('si el cobro falla, muestra el error del servidor en español y no avisa éxito', async () => {

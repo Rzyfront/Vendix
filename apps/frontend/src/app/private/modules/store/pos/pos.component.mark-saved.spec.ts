@@ -50,7 +50,7 @@ describe('POS «Guardar» marca el carrito como guardado (QUI-1324)', () => {
       // La copia de la pantalla todavía trae el precio anterior.
       cartState: signal<any>({ items: [{ id: 'line-1', finalPrice: 1000 }], summary: { total: 1000 } }),
       destroyRef: { onDestroy: () => () => undefined },
-      saleTicket: { afterCharge: jasmine.createSpy('afterCharge') },
+      saleTicket: { afterCharge: jasmine.createSpy('afterCharge'), trackTransfer: jasmine.createSpy('trackTransfer') },
       buildEditorRequest: (state: any) => ({ items: state.items.map((item: any) => item.finalPrice) }),
       fetchPaymentMethodsCatalog: jasmine.createSpy('fetchPaymentMethodsCatalog'),
     });
@@ -112,7 +112,7 @@ describe('POS «Cobrar saldo» y la propina que la orden ya traía (QUI-1362)', 
       toastService: { success: () => undefined, error: () => undefined, warning: () => undefined },
       readyToPayOrder: signal<any>({ id: 777, grand_total: 110000, tip_amount: 10000 }),
       isCharging: signal(false),
-      saleTicket: { afterCharge: jasmine.createSpy('afterCharge') },
+      saleTicket: { afterCharge: jasmine.createSpy('afterCharge'), trackTransfer: jasmine.createSpy('trackTransfer') },
       chargeModalOpen: signal(true),
       destroyRef: { onDestroy: () => () => undefined },
       focusSearchSoon: () => undefined,
@@ -145,7 +145,7 @@ describe('POS «Cobrar saldo» con varios métodos', () => {
       toastService: { success: () => undefined, error: () => undefined, warning: () => undefined },
       readyToPayOrder: signal<any>({ id: 777, grand_total: 11933.33 }),
       isCharging: signal(charging),
-      saleTicket: { afterCharge: jasmine.createSpy('afterCharge') },
+      saleTicket: { afterCharge: jasmine.createSpy('afterCharge'), trackTransfer: jasmine.createSpy('trackTransfer') },
       chargeModalOpen: signal(true),
       destroyRef: { onDestroy: () => () => undefined },
       focusSearchSoon: () => undefined,
@@ -193,13 +193,33 @@ describe('POS «Cobrar saldo» con varios métodos', () => {
     expect(component.saleTicket.afterCharge).toHaveBeenCalledOnceWith(777);
   });
 
-  it('un cobro fallido no pide el ticket', () => {
+  it('si quedó contra entrega lo avisa; una transferencia por verificar no lo es', () => {
     const { component, flowPayOrder } = setup();
-    flowPayOrder.and.returnValue(throwError(() => new Error('red')));
+    const charge = (response: object) => {
+      flowPayOrder.and.returnValue(of({ payment: {}, payment_recorded: false, ...response }));
+      component.isCharging.set(false);
+      component.readyToPayOrder.set({ id: 777, grand_total: 50000 });
+      component.onPaymentSubmitted(submit);
+      return component.saleTicket.afterCharge.calls.mostRecent().args;
+    };
+    expect(charge({})).toEqual([777, { cashOnDelivery: true }]);
+    expect(component.saleTicket.trackTransfer).not.toHaveBeenCalled();
+    expect(charge({ awaiting_transfer: true, payment: { id: 9 } })).toEqual([777]);
+    expect(component.saleTicket.trackTransfer).toHaveBeenCalledOnceWith(777, jasmine.objectContaining({ payment: { id: 9 } }));
+  });
+
+  it('un cobro rechazado no pide el ticket; si se perdió la respuesta, se revisa la orden', () => {
+    const { component, flowPayOrder } = setup();
+    const fail = (status: number) =>
+      flowPayOrder.and.returnValue(throwError(() => Object.assign(new Error('x'), { cause: { status } })));
     component.ordersService.extractApiError = () => ({ message: 'x' });
     component.releaseCollectedOrder = () => undefined;
+    fail(409);
     component.onPaymentSubmitted(submit);
     expect(component.saleTicket.afterCharge).not.toHaveBeenCalled();
+    fail(0);
+    component.onPaymentSubmitted(submit);
+    expect(component.saleTicket.afterCharge).toHaveBeenCalledOnceWith(777, { uncertain: true, since: jasmine.any(Number) });
   });
 
   it('mientras un cobro está en curso no envía otro', () => {

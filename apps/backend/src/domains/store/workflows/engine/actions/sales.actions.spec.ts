@@ -305,8 +305,8 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
     });
 
     it.each([
-      ['credit_sale', { ticket_cobro: { order_id: 71 } }],
-      ['order', { ticket_cobro: { order_id: 71 } }],
+      ['credit_sale', { ticket_cobro: { order_id: 71, invoice: false } }],
+      ['order', { ticket_cobro: { order_id: 71, invoice: false } }],
       ['manual', {}],
     ])('a %s receivable says which order it charged only when it is a sale', async (source_type, ticket) => {
       receivables.registerPayment.mockResolvedValueOnce({ payment: { id: 901 }, ar: { id: 40, source_type, source_id: 71 } });

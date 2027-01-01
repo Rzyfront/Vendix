@@ -700,6 +700,22 @@ describe('SplitAccountsPanelComponent', () => {
       expect(autoTicket).toHaveBeenCalledOnceWith(41, fresh);
     });
 
+    it('si otro equipo ya confirmó el pago no repite el ticket; tras un error propio sí', async () => {
+      await create({ allowCreate: false });
+      const repeated = of({ ...okResult(), split: groupOf(paid()), payment_confirmation_applied: false });
+      api.confirmFinancialAccountPayment.and.returnValue(repeated);
+      await component.confirmPayment(account(), 81);
+      expect(autoTicket).not.toHaveBeenCalled();
+
+      api.confirmFinancialAccountPayment.and.returnValue(throwError(() => new Error('sin red')));
+      await component.confirmPayment(account(), 81);
+      api.confirmFinancialAccountPayment.and.returnValue(repeated);
+      await component.confirmPayment(account(), 81);
+      // Con la hora del intento perdido: si se pagó antes, fue otro equipo.
+      expect(autoTicket).toHaveBeenCalledTimes(1);
+      expect(autoTicket.calls.mostRecent().args[2]).toEqual(jasmine.any(Number));
+    });
+
     it('charges a partial scalar amount with one POST', async () => {
       await create({ allowCreate: false });
       api.payFinancialAccount.and.returnValue(of(okResult()));
@@ -867,7 +883,7 @@ describe('SplitAccountsPanelComponent', () => {
       api.getFinancialSplit.and.returnValue(of(groupOf(approved)));
       await component.reload(true);
       await component.reload(true);
-      expect(autoTicket).toHaveBeenCalledOnceWith(41, approved);
+      expect(autoTicket).toHaveBeenCalledOnceWith(41, approved, undefined, true);
     });
 
     it('dos tramos iguales del mismo cobro llevan claves distintas', async () => {

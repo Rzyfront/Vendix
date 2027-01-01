@@ -334,7 +334,7 @@ describe('PaymentRequestsService', () => {
 
     it('confirm de un cobro para reservar devuelve la orden que se paga', async () => {
       const data = await confirmPurpose('service_rental:9', { order_id: 412, status: 'pending' });
-      expect(data).toMatchObject({ order_id: 412, await_payment: true });
+      expect(data).toMatchObject({ order_id: 412, await_payment: true, invoice: false });
       expect(prisma.bookings.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 9 } }));
     });
 

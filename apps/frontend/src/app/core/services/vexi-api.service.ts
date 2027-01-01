@@ -9,7 +9,7 @@ import { Injectable, Injector, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable, map, tap, throwError } from 'rxjs';
 import { voiceClickRequest } from './vexi-voice-consent.model';
-import { printChargeTicket } from '../utils/charge-ticket.util';
+import { printChargeTicket, recoverChargeTicket } from '../utils/charge-ticket.util';
 import { finishInBackground } from '../utils/finish-in-background.util';
 import {
   VexiReplayCursor,
@@ -587,7 +587,10 @@ export class VexiApiService {
       .pipe(
         map((res) => res.data),
         tap((data) => this.relayVoiceNotice(data.voice_notice)),
-        tap((data) => void printChargeTicket(this.injector, data.output)),
+        tap({
+          next: (data) => void printChargeTicket(this.injector, data.output),
+          error: (error: unknown) => void recoverChargeTicket(this.injector, error),
+        }),
         finishInBackground(),
       );
   }
@@ -625,7 +628,10 @@ export class VexiApiService {
       .pipe(
         map((response) => response.data),
         tap((data) => this.relayVoiceNotice(data.voice_notice)),
-        tap((data) => void printChargeTicket(this.injector, data.output)),
+        tap({
+          next: (data) => void printChargeTicket(this.injector, data.output),
+          error: (error: unknown) => void recoverChargeTicket(this.injector, error),
+        }),
         finishInBackground(),
       );
   }
