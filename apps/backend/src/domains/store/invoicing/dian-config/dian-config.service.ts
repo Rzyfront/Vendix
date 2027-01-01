@@ -1657,6 +1657,7 @@ export class DianConfigService {
         from_dian_configuration_id: source.id,
         source_enablement_status: source_status,
         source_environment: source.environment,
+        source_proof: source.proof,
         issuer_nit,
         software_id,
         configuration_type: target.configuration_type,
