@@ -1,0 +1,173 @@
+import { ChangeDetectionStrategy, Component, ElementRef, computed, inject, input, output } from '@angular/core';
+import { RouterLink } from '@angular/router';
+
+import { BadgeComponent } from '../../../../../../../shared/components/badge/badge.component';
+import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
+import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
+import type { StickyHeaderTab } from '../../../../../../../shared/components/sticky-header/sticky-header.component';
+import { IMPORT_COMMON_COPY } from '../../constants/copy/common';
+import type { ImportScreenInfo } from '../../state/import-run-screen';
+import type { importStatusBadge } from '../import-status-badge/import-status-badge';
+
+/**
+ * The only header of the importer: back, where the person is («Subir · Revisar
+ * · Cargar · Listo»), the status and the two sections, in one row. The panel
+ * bar right above already shows the name of the module, so it is not repeated
+ * here. On a phone the steps are «Paso 2 de 4» and a thin line.
+ */
+@Component({
+  selector: 'app-imports-header',
+  standalone: true,
+  imports: [BadgeComponent, ButtonComponent, IconComponent, RouterLink],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <div class="relative border-b border-border bg-surface">
+      <div class="flex h-14 items-center gap-2 px-2 md:gap-4 md:px-4">
+        <app-button variant="ghost" size="sm" ariaLabel="Volver" customClasses="!px-2" (clicked)="back.emit()">
+          <app-icon slot="icon" name="arrow-left" [size]="18" />
+        </app-button>
+
+        <div class="flex min-w-0 flex-1 flex-col justify-center gap-1 md:flex-row md:items-center md:justify-start md:gap-4">
+          @if (step() !== null) {
+            <p class="truncate text-sm font-bold leading-none text-text-primary lg:hidden" data-testid="step-now">
+              {{ copy.stepOf(step()! + 1, steps().length) }} · {{ steps()[step()!].label }}
+            </p>
+            <ol class="hidden items-center gap-2 lg:flex" [attr.aria-label]="copy.stepsAriaLabel">
+              @for (item of steps(); track item.label; let i = $index) {
+                <li
+                  class="flex items-center gap-2 text-xs font-semibold"
+                  [class]="item.state === 'now' ? 'text-text-primary' : 'text-text-secondary'"
+                  [attr.aria-current]="item.state === 'now' ? 'step' : null"
+                  [attr.data-step]="item.state"
+                >
+                  @if (i > 0) {
+                    <span
+                      class="h-0.5 w-6 rounded-full xl:w-10"
+                      [class]="item.state === 'next' ? 'bg-border' : 'bg-primary'"
+                      aria-hidden="true"
+                    ></span>
+                  }
+                  <span
+                    class="inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold"
+                    [class]="circle(item.state)"
+                    aria-hidden="true"
+                  >
+                    @if (item.state === 'done') {
+                      <app-icon name="check" [size]="14" />
+                    } @else {
+                      {{ i + 1 }}
+                    }
+                  </span>
+                  <span>{{ item.label }}</span>
+                  @if (item.state === 'done') {
+                    <span class="sr-only">{{ copy.stepDone }}</span>
+                  }
+                  @if (item.pending) {
+                    <span class="text-warning" data-testid="step-pending">{{ copy.stepPending }}</span>
+                  }
+                </li>
+              }
+            </ol>
+          }
+          @if (badge(); as status) {
+            <app-badge class="min-w-0" [variant]="status.variant" size="sm" data-testid="run-status">
+              <span class="inline-flex min-w-0 items-center gap-1 whitespace-nowrap font-semibold">
+                <app-icon [name]="status.icon" [size]="12" aria-hidden="true" />
+                <span class="truncate">{{ status.label }}</span>
+              </span>
+            </app-badge>
+          }
+        </div>
+
+        <nav
+          role="tablist"
+          class="flex shrink-0 items-center gap-1 rounded-xl bg-text-secondary/5 p-1"
+          [attr.aria-label]="copy.tabsAriaLabel"
+          (keydown)="onKeydown($event)"
+        >
+          @for (tab of tabs(); track tab.id) {
+            <a
+              role="tab"
+              class="inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 md:px-3"
+              [class]="
+                activeTab() === tab.id
+                  ? 'bg-surface text-text-primary shadow-2xs'
+                  : 'text-text-secondary hover:bg-primary/10 hover:text-text-primary'
+              "
+              [routerLink]="tab.route"
+              [attr.data-tab-id]="tab.id"
+              [attr.aria-selected]="activeTab() === tab.id"
+              [attr.aria-current]="activeTab() === tab.id ? 'page' : null"
+              [attr.aria-label]="tab.label"
+              [attr.tabindex]="activeTab() === tab.id ? 0 : -1"
+            >
+              @if (tab.icon) {
+                <app-icon [name]="tab.icon" [size]="14" aria-hidden="true" />
+              }
+              <span class="hidden xl:inline">{{ tab.label }}</span>
+              <span class="xl:hidden" [class.sr-only]="step() !== null && activeTab() !== tab.id">{{
+                tab.shortLabel ?? tab.label
+              }}</span>
+            </a>
+          }
+        </nav>
+      </div>
+
+      @if (step() !== null) {
+        <div class="absolute inset-x-0 bottom-0 h-0.5 bg-border lg:hidden" aria-hidden="true">
+          <div
+            class="h-full origin-left bg-primary motion-safe:transition-transform motion-safe:duration-300"
+            [style.transform]="'scaleX(' + (step()! + 1) / steps().length + ')'"
+          ></div>
+        </div>
+      }
+    </div>
+  `,
+  styles: `
+    :host {
+      display: block;
+      position: sticky;
+      top: 0;
+      z-index: var(--z-fixed);
+    }
+  `,
+})
+export class ImportsHeaderComponent {
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+
+  /** Screen of the import; `null` or without a step (history, closures) = no steps. */
+  readonly screen = input<ImportScreenInfo | null>(null);
+  readonly badge = input<ReturnType<typeof importStatusBadge> | null>(null);
+  readonly tabs = input.required<readonly StickyHeaderTab[]>();
+  readonly activeTab = input.required<string>();
+  readonly back = output<void>();
+
+  readonly copy = IMPORT_COMMON_COPY;
+  readonly step = computed(() => this.screen()?.step ?? null);
+  readonly steps = computed(() => {
+    const now = this.step() ?? -1;
+    const pending = this.screen()?.pending ?? false;
+    // «Listo» is the end, not one more thing to do: once there without pendings it is done too.
+    const last = this.copy.steps.length - 1;
+    return this.copy.steps.map((label, i) => ({
+      label,
+      pending: pending && i === now,
+      state: i < now || (i === last && now === last && !pending) ? 'done' : i === now ? 'now' : 'next',
+    }));
+  });
+
+  circle(state: string): string {
+    if (state === 'done') return 'bg-primary/15 text-primary-on-tint';
+    return state === 'now' ? 'bg-primary text-on-primary' : 'bg-text-secondary/10 text-text-secondary';
+  }
+
+  /** Arrows, Home and End walk the tabs, as in every header of the panel. */
+  onKeydown(event: KeyboardEvent): void {
+    const tabs = Array.from(this.host.nativeElement.querySelectorAll<HTMLElement>('[role="tab"]'));
+    const at = tabs.indexOf(document.activeElement as HTMLElement);
+    const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[event.key];
+    if (at < 0 || to === undefined) return;
+    event.preventDefault();
+    tabs[(to + tabs.length) % tabs.length].focus();
+  }
+}

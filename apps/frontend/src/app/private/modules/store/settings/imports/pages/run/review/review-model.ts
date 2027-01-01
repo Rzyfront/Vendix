@@ -1,4 +1,5 @@
 import { IMPORT_TARGET_LABELS } from '../../../constants/copy/common';
+import { IMPORT_TARGET_ICONS } from '../../../constants/import-target-icons';
 import { IMPORT_REVIEW_COPY, type ImportDecisionText, importDecisionText, importIsMeasureDecision } from '../../../constants/copy/review';
 import type {
   ImportExistingChoiceCounts,
@@ -10,7 +11,7 @@ import type {
   ImportReviewView,
   ImportRowsQuery,
 } from '../../../services/review.api';
-import type { ImportDecisionView, ImportSourceView } from '../../../../../../../../shared/constants/imports-contract';
+import type { ImportDecisionView, ImportSourceView, ImportTargetKey } from '../../../../../../../../shared/constants/imports-contract';
 
 /** What the screen derives from the server view (ODD §14.4, §18.4). No state and no requests. */
 
@@ -156,6 +157,71 @@ export function importReviewSummary(
     sum.skipped += Math.max(0, counts.skip - repeatedBy(table, 'keep'));
   }
   return sum;
+}
+
+/** What a module needs from the person, the most urgent first when there is more than one thing. */
+export type ImportModuleState = 'undecided' | 'blocked' | 'column' | 'errors' | 'question' | 'nothing_new' | 'ready';
+
+/** One module of the file in the overview; a sheet nobody said what it is has its own card. */
+export interface ImportModuleCard {
+  key: string;
+  label: string;
+  icon: string;
+  tables: string[];
+  rows: number;
+  create: number;
+  update: number;
+  /** Repeated rows that stay as they are. */
+  kept: number;
+  errors: number;
+  state: ImportModuleState;
+}
+
+/** The tables that load, by module and in the order of the file. */
+export function importModuleCards(
+  tables: readonly ImportReviewTable[],
+  context: {
+    sources: readonly ImportSourceView[];
+    /** Tables with a required column still to choose. */
+    missing: ReadonlySet<string>;
+    /** Tables with a question still open. */
+    asking: ReadonlySet<string>;
+    missing_permissions: readonly ImportMissingPermission[];
+  },
+): ImportModuleCard[] {
+  const blocked = importBlockedTables(context.missing_permissions);
+  const groups = new Map<string, { target: ImportTargetKey | null; tables: ImportReviewTable[] }>();
+  for (const table of tables) {
+    const key = table.target ?? `table:${table.table_id}`;
+    const group = groups.get(key) ?? { target: table.target, tables: [] };
+    group.tables.push(table);
+    groups.set(key, group);
+  }
+  return [...groups].map(([key, { target, tables: mine }]) => {
+    const sum = importReviewSummary({ tables: mine });
+    const has = (ids: ReadonlySet<string>): boolean => mine.some((table) => ids.has(table.table_id));
+    const update = sum.update + sum.replace;
+    const state = ((): ImportModuleState => {
+      if (!target) return 'undecided';
+      if (mine.every((table) => blocked.has(table.table_id))) return 'blocked';
+      if (has(context.missing)) return 'column';
+      if (sum.errors > 0) return 'errors';
+      if (has(context.asking)) return 'question';
+      return sum.create + update === 0 ? 'nothing_new' : 'ready';
+    })();
+    return {
+      key,
+      label: target ? IMPORT_TARGET_LABELS[target] : importTableName(mine[0], context.sources),
+      icon: target ? IMPORT_TARGET_ICONS[target] : 'help-circle',
+      tables: mine.map((table) => table.table_id),
+      rows: mine.reduce((total, table) => total + table.counts.total, 0),
+      create: sum.create,
+      update,
+      kept: sum.existing + sum.possible + sum.other_store,
+      errors: sum.errors,
+      state,
+    };
+  });
 }
 
 /** Files waiting for «Analizar» (one was removed because it did not fit). */

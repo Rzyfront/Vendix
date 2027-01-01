@@ -49,7 +49,7 @@ let nextId = 0;
   host: { class: 'block' },
   template: `
     <section
-      class="flex flex-col gap-3 rounded-2xl border bg-surface p-3 md:p-4"
+      class="flex flex-col gap-3 rounded-2xl border bg-surface p-4"
       [class]="high() ? 'border-warning/25' : 'border-border'"
       [attr.aria-labelledby]="titleId"
       [attr.data-kind]="decision().kind"
@@ -101,10 +101,17 @@ let nextId = 0;
           [attr.aria-invalid]="missing() ? 'true' : null"
         >
           @for (option of options(); track option.value) {
-            <label class="flex min-h-8 cursor-pointer items-start gap-2 text-sm text-text-primary">
+            <label
+              class="flex cursor-pointer items-start gap-3 rounded-xl border px-3 py-2.5 text-sm text-text-primary transition-colors focus-within:ring-2 focus-within:ring-primary/20"
+              [class]="
+                selected() === option.value
+                  ? 'border-primary/25 bg-primary/10'
+                  : 'border-border hover:bg-primary/5'
+              "
+            >
               <input
                 type="radio"
-                class="mt-1 accent-primary"
+                class="mt-0.5 h-4 w-4 shrink-0 accent-primary"
                 [name]="groupName"
                 [value]="option.value"
                 [checked]="selected() === option.value"

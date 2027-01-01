@@ -59,7 +59,7 @@ describe('ImportsShell (u5-01, §14.2)', () => {
   });
 
   const el = (): HTMLElement => harness.routeNativeElement!.closest('app-imports-shell') ?? harness.fixture.nativeElement;
-  const header = (): HTMLElement => harness.fixture.nativeElement.querySelector('app-sticky-header');
+  const header = (): HTMLElement => harness.fixture.nativeElement.querySelector('app-imports-header');
   const activeTab = (): string | null =>
     header().querySelector('[aria-selected="true"]')?.getAttribute('data-tab-id') ?? null;
   // QUI-1374: the real button inside `app-button`, the one that emits `clicked`.
@@ -73,13 +73,34 @@ describe('ImportsShell (u5-01, §14.2)', () => {
     harness.detectChanges();
   };
 
-  it('título «Importación inteligente» con icono upload-cloud y pestaña «Nueva importación» en new', async () => {
+  /** Estado de cada paso del encabezado, en orden. */
+  const steps = (): (string | null)[] =>
+    Array.from(header().querySelectorAll('[data-step]')).map((step) => step.getAttribute('data-step'));
+
+  it('un solo encabezado: los cuatro pasos, «Subir» como el actual y la pestaña «Nueva importación»', async () => {
     await harness.navigateByUrl('/admin/settings/imports/new');
     harness.detectChanges();
-    expect(header().textContent).toContain('Importación inteligente');
-    expect(header().querySelector('app-icon[name="upload-cloud"], app-icon')).not.toBeNull();
+    for (const step of ['Subir', 'Revisar', 'Cargar', 'Listo']) expect(header().querySelector('ol')!.textContent).toContain(step);
+    expect(steps()).toEqual(['now', 'next', 'next', 'next']);
+    expect(header().querySelector('[data-testid="step-now"]')!.textContent).toContain('Paso 1 de 4 · Subir');
+    expect(harness.fixture.nativeElement.querySelector('app-sticky-header, app-steps-line')).toBeNull();
     expect(activeTab()).toBe('new');
     expect(el()).toBeTruthy();
+  });
+
+  it('los pasos siguen a la importación; en Historial no hay pasos', async () => {
+    await openRun(importRunViewFixture({ public_id: 'imp_a', status: 'ready' }));
+    expect(steps()).toEqual(['done', 'now', 'next', 'next']);
+    expect(header().querySelector('[aria-current="step"]')!.textContent).toContain('Revisar');
+    await openRun(importRunViewFixture({ public_id: 'imp_b', status: 'completed' }));
+    expect(steps()).toEqual(['done', 'done', 'done', 'done']);
+    await openRun(importRunViewFixture({ public_id: 'imp_c', status: 'partial' }));
+    expect(steps()).toEqual(['done', 'done', 'done', 'now']);
+    expect(header().querySelector('[data-testid="step-pending"]')).not.toBeNull();
+    await harness.navigateByUrl('/admin/settings/imports/history');
+    await settle();
+    harness.detectChanges();
+    expect(steps()).toEqual([]);
   });
 
   it('return=/admin/products?status=draft: la flecha atrás lleva a /admin/products con status=draft', async () => {
