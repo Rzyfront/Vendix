@@ -72,10 +72,23 @@ describe('store/imports/:public_id/reconciliation', () => {
     expect((await put({ line: 'journal_debit:2025', amount: null })).status).toBe(200);
     expect(service.saveTotal).toHaveBeenLastCalledWith(RUN, 'journal_debit:2025', null);
     expect((await put({ line: 'inventory_units', amount: '12.375' })).status).toBe(200);
-    for (const body of [{ line: 'receivables' }, { line: 'inventory_units', amount: '1.0000005' }, { line: 'receivables', amount: '1.234,50' }, { line: 'receivables', amount: '1.005' }, { line: 'otra', amount: '1' }, { line: 'receivables', amount: '1', store_id: 2 }]) {
+    expect((await put({ line: 'products', amount: '42' })).status).toBe(200);
+    for (const body of [
+      { line: 'receivables' },
+      { line: 'inventory_units', amount: '1.0000005' },
+      { line: 'inventory_units', amount: '-1' },
+      { line: 'products', amount: '-3' },
+      { line: 'products', amount: '3.5' },
+      { line: 'customers', amount: '-1' },
+      { line: 'customers', amount: '2.5' },
+      { line: 'receivables', amount: '1.234,50' },
+      { line: 'receivables', amount: '1.005' },
+      { line: 'otra', amount: '1' },
+      { line: 'receivables', amount: '1', store_id: 2 },
+    ]) {
       expect((await put(body)).status).toBe(400);
     }
-    expect(service.saveTotal).toHaveBeenCalledTimes(3);
+    expect(service.saveTotal).toHaveBeenCalledTimes(4);
   });
 
   it('las filas van en páginas y las importaciones se nombran por su identificador', async () => {

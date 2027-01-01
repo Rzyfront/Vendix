@@ -259,5 +259,29 @@ describe('InventoryAdjustmentsService — importer hooks (u3-05)', () => {
       tx.stock_levels.findFirst.mockResolvedValue(null);
       await expect(service.adjustmentGateInput(dto(), tx)).resolves.toBeNull();
     });
+
+    it('with db and batch_id: scopes inventory_batches by location_id and organization (not product store_id)', async () => {
+      (operationIsGoverned as jest.Mock).mockResolvedValue(true);
+      tx.stock_levels.findFirst.mockResolvedValue({ quantity_on_hand: 20 });
+      tx.inventory_batches = {
+        findFirst: jest.fn().mockResolvedValue({ quantity: 10, quantity_used: 3 }),
+      };
+      tx.products.findFirst.mockResolvedValue({ name: 'Cafe' });
+      const input = await service.adjustmentGateInput(
+        dto({ type: 'damage', batch_id: 99, quantity_after: 2 }),
+        tx,
+      );
+      expect(tx.inventory_batches.findFirst).toHaveBeenCalledWith({
+        where: {
+          id: 99,
+          product_id: 1,
+          location_id: 2,
+          inventory_locations: { organization_id: 1 },
+        },
+        select: { quantity: true, quantity_used: true },
+      });
+      expect(input?.amount).toBe(5);
+      expect(input?.context.quantity_change).toBe(-5);
+    });
   });
 });

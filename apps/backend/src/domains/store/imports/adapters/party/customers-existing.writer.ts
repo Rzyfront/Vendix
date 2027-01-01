@@ -300,8 +300,20 @@ export class CustomersExistingWriter {
       }
       if (!isEmptyValue(data.last_name)) put(changeOf('last_name', stored, text(data.last_name)), { last_name: text(data.last_name) });
     }
-    if (legal && isEmptyValue(data.legal_name) && !(isEmptyValue(data.first_name) && isEmptyValue(data.last_name))) {
-      issues.push({ field: 'first_name', code: 'names_not_used', message: 'Es una persona jurídica: su nombre es la razón social. Los nombres y apellidos de la fila no se cargan.', severity: 'warning' });
+    const contactParts = [data.first_name, data.last_name].filter((name) => !isEmptyValue(name)).map((name) => String(name).trim()).join(' ');
+    const contactName = contactParts || (!isEmptyValue(data.full_name) ? String(data.full_name).trim() : '');
+    const targetLegalName = !isEmptyValue(data.legal_name) ? String(data.legal_name).trim() : (record.legal_name ?? '');
+    if (
+      legal &&
+      contactName &&
+      (isEmptyValue(data.legal_name) ? contactParts !== '' || nameKey(contactName) !== nameKey(targetLegalName) : nameKey(contactName) !== nameKey(targetLegalName))
+    ) {
+      issues.push({
+        field: contactParts ? (isEmptyValue(data.first_name) ? 'last_name' : 'first_name') : 'full_name',
+        code: 'names_not_used',
+        message: 'Es una persona jurídica: su nombre es la razón social. Los nombres y apellidos de la fila no se cargan.',
+        severity: 'warning',
+      });
     }
     if (legal && becomes) {
       changes.push(...changeOf('first_name', record.first_name, null, 'text', true), ...changeOf('last_name', record.last_name, null, 'text', true));

@@ -32,8 +32,8 @@ const STOCK_TARGETS: ReadonlySet<ImportTargetKey> = new Set(['inventory_adjustme
 const OF_THE_ROW = /\b(total(es)?|inventario|existencias?|stock)\b/;
 const OF_ONE = /\b(unit(ari[oa])?|unidad|und|cu|c u)\b/;
 const TAX = '(iva|imp(uestos?)?|inc|impoconsumo)';
-/** «c/IVA» reads «c iva», and «c/u s/IVA», «cus iva»: `headerKey` glues the loose letters. */
-const SAYS_TAX = new RegExp(`\\b(con|sin|mas|antes( de)?|incl\\w*|(cu)?[cs]) (el )?${TAX}\\b|\\b[cs]iva\\b|\\b${TAX} (incl\\w*|inc)\\b`);
+/** «c/IVA» reads «c iva», «c/u s/IVA» reads «cus iva», and «Precio IVA 19%» / «Precio (19% IVA)» include a tax rate. */
+const SAYS_TAX = new RegExp(`\\b(con|sin|mas|antes( de)?|incl\\w*|(cu)?[cs]) (el )?${TAX}\\b|\\b[cs]iva\\b|\\b${TAX} (incl\\w*|inc)\\b|\\b${TAX}\\s*\\d+\\b|\\b\\d+\\s*${TAX}\\b`);
 /** «Precio + IVA»: the sign is lost in the key. */
 const PLUS_TAX = /\+\s*(iva|i\.v\.a|imp|inc)/i;
 /** «Costo sin IVA», «Costo antes de IVA», «Costo s/IVA»: as a cost is kept. */
@@ -49,7 +49,7 @@ const BEFORE = /\b(anterior(es)?|antigu[oa]|previ[oa]|viej[oa])\b/;
 export function priceTitleDoubt(header: string, field: Pick<FieldSpec, 'key' | 'type'> | undefined, target: ImportTargetKey): PriceTitleDoubt | null {
   if (field && COUNT_FIELDS.has(field.key)) return OF_THE_SYSTEM.test(headerKey(header)) ? 'system' : null;
   if (target === 'employees') return field?.key === 'base_salary' && isOtherSalary(header) ? 'salary' : null;
-  if (field?.type !== 'money' || !(isProductTarget(target) || STOCK_TARGETS.has(target))) return null;
+  if (field?.type !== 'money' || !(isProductTarget(target) || STOCK_TARGETS.has(target) || target === 'memberships')) return null;
   const title = headerKey(header);
   if (OF_THE_ROW.test(title) && !OF_ONE.test(title)) return 'total';
   const cost = /cost/.test(field.key);

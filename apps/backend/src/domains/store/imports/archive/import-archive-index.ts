@@ -1008,7 +1008,7 @@ const dayOf = (text: string): string =>
     .trim()
     .replace(/,?[ T]\d{1,2}:\d{2}.*$/, '')
     .replace(/^(lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\b,? /i, '')
-    .replace(/^(\p{L}{3,})\.? (\d{1,2})(?:,| del?)? (\d{4})$/u, '$2 $1 $3')
+    .replace(/^(\p{L}{3,})\.? (\d{1,2})(?:,| del?)? (\d{4})$/iu, '$2 $1 $3')
     .replace(/ del (?=\d{4}$)/i, ' de ')
     .replace(/^((?:19|20)\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/, '$1-$2-$3');
 function dateShape(day: string, rendered: boolean): DateShape {

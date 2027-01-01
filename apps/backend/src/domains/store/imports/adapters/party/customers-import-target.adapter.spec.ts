@@ -8,6 +8,7 @@ import {
   type ImportStagingRow,
 } from '../../contracts/imports-contract';
 import { CustomersImportTargetAdapter, withCustomerPerson } from './customers-import-target.adapter';
+import { CustomersExistingWriter } from './customers-existing.writer';
 
 /**
  * T0.4 · f0-08 (odd/tasks/importador-universal.md, S4 · S7 · §4.2, §9.2).
@@ -418,5 +419,64 @@ describe('archivos corrientes de clientes (QUI-1471)', () => {
   it('con nombres y apellidos aparte, la razón social se sigue pidiendo', async () => {
     const [out] = await check({ first_name: 'Ana', last_name: 'Prueba', document_type: 'NIT', document_number: '900123456-8' });
     expect(out.issues.map((i) => i.code)).toContain('missing_legal_name');
+  });
+
+  it('empresa con razón social y contacto en full_name avisa contact_name_dropped y activa repeatsAcrossFiles', async () => {
+    const { adapter } = setup();
+    expect(adapter.repeatsAcrossFiles).toBe(true);
+    const [out] = await check({
+      document_type: 'NIT',
+      document_number: '900123456-8',
+      legal_name: 'Ferretería Andina SAS',
+      full_name: 'Carlos Gómez',
+    });
+    expect(out.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ field: 'full_name', code: 'contact_name_dropped', severity: 'warning' }),
+      ]),
+    );
+  });
+
+  it('CustomersExistingWriter emite names_not_used aunque la fila traiga legal_name (M11)', () => {
+    const writer = new CustomersExistingWriter({
+      document: { type: 'document_type', number: 'document_number' },
+      tracked: [],
+      rowDocument: () => ({ type: 'NIT', number: '900123456', dv: '8' }),
+      withPerson: (r) => r,
+      otherStoreCustomer: async () => null,
+    } as never);
+    const record = {
+      id: 12,
+      person_type: 'JURIDICA',
+      first_name: null,
+      last_name: null,
+      legal_name: 'Ferretería Andina SAS',
+      document_type: 'NIT',
+      document_number: '900123456-8',
+      email: null,
+      phone: null,
+      state: 'active',
+      addresses: [],
+      store_users: [],
+    };
+    const patch = (writer as any).patchOf(
+      {
+        id: 1,
+        row_ref: '1:s1:2',
+        row_number: 2,
+        existing_id: 12,
+        existing_choice: 'update',
+        data: { legal_name: 'Ferretería Andina SAS', full_name: 'Carlos Gómez' },
+        raw: {},
+      },
+      record,
+      { mapped: new Set(['legal_name', 'full_name']) },
+      { snapshot: { store_id: 10, organization_id: 1 } },
+    );
+    expect(patch.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ field: 'full_name', code: 'names_not_used', severity: 'warning' }),
+      ]),
+    );
   });
 });

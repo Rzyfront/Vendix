@@ -920,4 +920,59 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     expect(line(seen, 'inventory_value')).toMatchObject({ origin_text: '$420.000', missing_rows: 5_000 });
     expect(ms).toBeLessThan(15_000);
   });
+
+  it('M4: filas omitidas por possible_duplicate no cuentan en Vendix y quedan en faltantes (Revisar)', async () => {
+    const store = await createStore();
+    const job = await createRun(store, [
+      { target: 'customers', movement: 'create', rows: [{ name: 'Ana' }, { name: 'Ana Duplicada' }] },
+    ]);
+    const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id } });
+    await db().import_row_outcomes.createMany({
+      data: [
+        { run_id: job.run_id, store_id: store.store_id, organization_id: store.organization_id, source_id: table.source_id, table_key: 's1', row_number: 1, outcome: 'created', entity: 'customers', entity_id: 101 },
+        { run_id: job.run_id, store_id: store.store_id, organization_id: store.organization_id, source_id: table.source_id, table_key: 's1', row_number: 2, outcome: 'existing', failure_code: 'possible_duplicate' },
+      ],
+    });
+    await db().$transaction((tx: any) => settleRowOutcomes(tx, { id: job.run_id, store_id: store.store_id }));
+    await db().import_runs.updateMany({ where: { id: job.run_id }, data: { status: 'completed' } });
+
+    const seen = await view(store, job);
+    expect(line(seen, 'customers')).toMatchObject({ origin: '2', vendix: '1', missing_rows: 1, status: 'review' });
+    expect(seen.status).toBe('review');
+  });
+
+  it('M5: status global no devuelve match si hay línea oculta en review, fallo en proveedores o corrida sin snapshot', async () => {
+    const store = await createStore();
+    const job = await settle(
+      store,
+      [
+        { target: 'products', movement: 'create', rows: [{ name: 'A' }] },
+        { target: 'customers', movement: 'create', rows: [{ name: 'Ana' }, { name: 'Luis' }] },
+        { target: 'suppliers', movement: 'create', rows: [{ name: 'Prov' }] },
+      ],
+      { 's1:1': 'applied', 's2:1': 'applied', 's2:2': 'error', 's3:1': 'applied' },
+    );
+    await as(store, () => report.saveTotal(job.public_id, 'products', '1'));
+    // Without customers:read permission, products matches visibly, but hidden customers is in review.
+    const hiddenReview = await view(store, job, {
+      permissions: PERMISSIONS.filter((p) => p !== 'store:customers:read'),
+    });
+    expect(line(hiddenReview, 'products').status).toBe('match');
+    expect(hiddenReview.status).toBe('review');
+
+    // Clean products + suppliers with an error row -> status must be review, not match.
+    const store2 = await createStore();
+    const job2 = await settle(
+      store2,
+      [
+        { target: 'products', movement: 'create', rows: [{ name: 'A' }] },
+        { target: 'suppliers', movement: 'create', rows: [{ name: 'Prov Malo' }] },
+      ],
+      { 's1:1': 'applied', 's2:1': 'error' },
+    );
+    await as(store2, () => report.saveTotal(job2.public_id, 'products', '1'));
+    const supplierErr = await view(store2, job2);
+    expect(line(supplierErr, 'products').status).toBe('match');
+    expect(supplierErr.status).toBe('review');
+  });
 });

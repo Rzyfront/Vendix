@@ -1,5 +1,7 @@
 import * as XLSX from 'xlsx';
 import * as bcrypt from 'bcryptjs';
+import { BulkColumnMapperService } from '../../bulk-import/services/bulk-column-mapper.service';
+import { EmployeesBulkImportHandler } from '../../bulk-import/handlers/employees-bulk-import.handler';
 import { EmployeesBulkService } from './employees-bulk.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '@common/errors/vendix-http.exception';
@@ -694,6 +696,57 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
       expect(createOrAssociate).not.toHaveBeenCalled();
       expect(result.results[0]).toMatchObject({ status: 'error', message: 'Correo ya en uso' });
       expect(result).toMatchObject({ failed: 1, users_created: 0 });
+    });
+
+    it('EmployeesBulkImportHandler reconoce VERDADERO/FALSO en is_user (M8) y cédula con puntos contra existentes (m6)', async () => {
+      const mockPrisma = {
+        withoutScope: () => ({
+          employees: {
+            findMany: jest.fn().mockResolvedValue([
+              { id: 91, document_type: 'CC', document_number: '1.020.304.050' },
+            ]),
+          },
+        }),
+      };
+      const handler = new EmployeesBulkImportHandler(
+        mockPrisma as never,
+        {} as never,
+        new BulkColumnMapperService(),
+      );
+      const out = await handler.dryRun({
+        organization_id: 1,
+        raw_rows: [
+          {
+            row_number: 2,
+            mapped: {
+              first_name: 'Ana',
+              last_name: 'Ruiz',
+              document_type: 'CC',
+              document_number: '1020304050',
+              base_salary: '2000000',
+              is_user: 'VERDADERO',
+              email: 'ana@empresa.co',
+            },
+          },
+          {
+            row_number: 3,
+            mapped: {
+              first_name: 'Luis',
+              last_name: 'Pérez',
+              document_type: 'CC',
+              document_number: '2030405060',
+              base_salary: '1800000',
+              is_user: 'FALSO',
+            },
+          },
+        ],
+        missing_required: [],
+        input: { mode: 'upsert', uniqueness_rule: 'reject' },
+      } as never);
+      expect(out.rows[0].action).toBe('update');
+      expect(out.rows[0].data.is_user).toBe(true);
+      expect(out.rows[1].action).toBe('create');
+      expect(out.rows[1].data.is_user).toBe(false);
     });
   });
 });

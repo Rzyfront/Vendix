@@ -3452,17 +3452,17 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler, Im
       });
     }
 
-    const costAmount = Number(result.cost_amount || 0);
+    const costAmount = new Prisma.Decimal(result.cost_amount ?? 0);
     effects.push({
       ...base,
       kind: 'accounting_entry',
       ref_table: 'inventory_adjustments',
       ref_id: adjustmentId,
       qty: String(quantityChange),
-      amount: String(costAmount),
+      amount: costAmount.toFixed(),
       ref_status: !input.emit
         ? 'skipped_by_decision'
-        : input.posts && Math.abs(costAmount) > 0
+        : input.posts && !costAmount.isZero()
           ? 'emit_pending'
           : 'none',
     });

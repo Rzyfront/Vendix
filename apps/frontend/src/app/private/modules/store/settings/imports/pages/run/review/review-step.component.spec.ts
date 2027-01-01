@@ -1310,4 +1310,29 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
       expect(el().querySelector('table [data-choice-value]:not([tabindex="-1"])')).toBeNull();
     });
   });
+
+  it('cuando hay hojas contables diferidas, muestra en Revisión que quedan en solo consulta para la siguiente entrega (B1)', async () => {
+    await open({
+      tables: [
+        importTableFixture(),
+        importTableFixture({
+          table_id: '20',
+          locator: 'Saldos iniciales',
+          target: null,
+          deferred_kind: 'opening_balances',
+        }),
+        importTableFixture({
+          table_id: '21',
+          locator: 'Gastos',
+          target: null,
+          deferred_kind: 'expenses',
+        }),
+      ],
+    });
+    const notice = el().querySelector<HTMLElement>('[data-testid="accounting-deferred-notice"]');
+    expect(notice).not.toBeNull();
+    expect(notice!.textContent).toContain('solo consulta para la siguiente entrega');
+    expect(notice!.textContent).toContain('Saldos iniciales');
+    expect(notice!.textContent).toContain('Gastos');
+  });
 });

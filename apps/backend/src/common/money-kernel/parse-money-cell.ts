@@ -31,10 +31,13 @@ export function parseMoneyCell(raw: unknown): number | null {
   let text = String(raw).trim();
   if (text === '') return null;
 
-  // «$ (5.000)»: la moneda por fuera del paréntesis no le quita el signo.
+  text = text.replace(/\u2212/g, '-');
+
+  // Moneda exterior antes de paréntesis o signo, o al final: «$ (5.000)», «$ -5.000», «COP -5.000», «5.000- COP».
   text = text
-    .replace(/^(?:us\$|cop|usd|eur|€|\$)\s*(?=\()/i, '')
-    .replace(/(?<=\))\s*(?:us\$|cop|usd|eur|€|\$)$/i, '');
+    .replace(/^(?:us\$|cop|usd|eur|€|\$)\s*(?=[(\-+])/i, '')
+    .replace(/(?<=\))\s*(?:us\$|cop|usd|eur|€|\$)$/i, '')
+    .replace(/\s*(?:us\$|cop|usd|eur|€|\$)$/i, '');
 
   let negative = false;
   if (text.startsWith('(') && text.endsWith(')')) {
@@ -43,9 +46,12 @@ export function parseMoneyCell(raw: unknown): number | null {
   }
   if (text.startsWith('-')) {
     negative = true;
-    text = text.slice(1);
+    text = text.slice(1).trim();
   } else if (text.startsWith('+')) {
-    text = text.slice(1);
+    text = text.slice(1).trim();
+  } else if (text.endsWith('-') && /\d/.test(text)) {
+    negative = true;
+    text = text.slice(0, -1).trim();
   }
 
   text = text.replace(/[^\d.,]/g, '');
@@ -86,5 +92,5 @@ export function parseMoneyCell(raw: unknown): number | null {
 
   const value = Number(normalized);
   if (!Number.isFinite(value)) return null;
-  return negative ? -value : value;
+  return negative && value !== 0 ? -value : value;
 }

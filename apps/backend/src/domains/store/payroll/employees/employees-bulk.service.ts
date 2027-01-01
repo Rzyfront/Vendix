@@ -495,7 +495,10 @@ export class EmployeesBulkService {
     for (const u of existingUsers) {
       if (u.document_type && u.document_number) {
         const key = `${u.document_type}-${u.document_number}`;
-        userDocMap.set(key, { id: u.id, email: u.email });
+        const near = this.documentKey(u.document_type, u.document_number);
+        const known = { id: u.id, email: u.email };
+        userDocMap.set(key, known);
+        if (!userDocMap.has(near)) userDocMap.set(near, known);
       }
     }
 
@@ -593,8 +596,8 @@ export class EmployeesBulkService {
         }
 
         // Check if user exists for this document (for is_user warning)
-        if (item.is_user && userDocMap.has(docKey)) {
-          const existingUser = userDocMap.get(docKey)!;
+        const existingUser = userDocMap.get(docKey) ?? userDocMap.get(nearKey);
+        if (item.is_user && existingUser) {
           item.warnings.push(
             `Se vinculara al usuario existente (${existingUser.email})`,
           );
@@ -967,14 +970,12 @@ export class EmployeesBulkService {
             );
           }
 
-          // Search for existing user by document
-          const existingUser = await this.prisma.users.findFirst({
-            where: {
-              organization_id: organizationId,
-              document_type: docType as any,
-              document_number: docNumber,
-            },
-          });
+          // Search for existing user by document (normalized for dots/spaces)
+          const existingUser = await this.findUserByDocument(
+            organizationId,
+            docType,
+            docNumber,
+          );
 
           // A1 (hard check): a staff/owner account must have a globally-unique
           // email. For an EXISTING user (matched by document) we exclude its own
@@ -1577,6 +1578,34 @@ export class EmployeesBulkService {
         AND regexp_replace(lower(e."document_number"), ${EMPLOYEE_DOCUMENT_SEPARATORS}, '', 'g') = ${employeeDocumentNumber(docNumber)}
       ORDER BY e."id" LIMIT 1`;
     return near?.document_number ?? null;
+  }
+
+  /** Finds a user by document ignoring dots/spaces in `document_number` (same rule as `savedDocumentNumber`). */
+  private async findUserByDocument(
+    organizationId: number,
+    docType: string,
+    docNumber: string,
+  ) {
+    const exact = await this.prisma.users.findFirst({
+      where: {
+        organization_id: organizationId,
+        document_type: docType as any,
+        document_number: docNumber,
+      },
+    });
+    if (exact) return exact;
+    const normalized = employeeDocumentNumber(docNumber);
+    if (!normalized) return null;
+    const [near] = await this.prisma.withoutScope().$queryRaw<{ id: number }[]>`
+      SELECT u."id" FROM "users" u
+      WHERE u."organization_id" = ${organizationId}
+        AND upper(coalesce(u."document_type", '')) = ${docType}
+        AND regexp_replace(lower(coalesce(u."document_number", '')), ${EMPLOYEE_DOCUMENT_SEPARATORS}, '', 'g') = ${normalized}
+      ORDER BY u."id" LIMIT 1`;
+    if (!near?.id) return null;
+    return this.prisma.users.findFirst({
+      where: { id: near.id, organization_id: organizationId },
+    });
   }
 
   validateBulkEmployees(employees: BulkEmployeeItemDto[]): {

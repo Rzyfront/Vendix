@@ -39,6 +39,7 @@ const CURRENCY_TOKEN = /(us\$|cop|usd|eur|€|\$)/i;
  */
 export function zeroLedSeparator(text: string): '.' | ',' | null {
   const core = text
+    .replace(/\u2212/g, '-')
     .replace(/(us\$|cop|usd|eur|€|\$)/gi, '')
     .replace(/[\s%()+-]/g, '');
   return (/^0*([.,])\d+$/.exec(core)?.[1] as '.' | ',' | undefined) ?? null;
@@ -56,20 +57,17 @@ function parseFigure(text: string): number | null {
  */
 export function isNumericText(text: string): boolean {
   const core = text
+    .replace(/\u2212/g, '-')
     .replace(/(us\$|cop|usd|eur|€|\$)/gi, '')
     .replace(/[\s%]/g, '');
-  return /^[-+]?\(?[-+]?\d[\d.,]*\)?$/.test(core);
+  return /^[-+]?\(?[-+]?\d[\d.,]*-?\)?$/.test(core) && !(core.startsWith('-') && core.endsWith('-'));
 }
 
 /**
- * `parseMoneyCell` on a numeric cell; `null` for anything else. A sign
- * written after the currency symbol («$ -5.000») would be dropped by
- * `parseMoneyCell` (→ 5000), so the cell is not read (`invalid_number`)
- * instead of flipping its sign in silence.
+ * `parseMoneyCell` on a numeric cell; `null` for anything else.
  */
 export function parseNumberCell(text: string): number | null {
   if (!isNumericText(text)) return null;
-  if (/^\(?\s*(us\$|cop|usd|eur|€|\$)\s*-/i.test(text)) return null;
   return parseFigure(text.replace(/%/g, ''));
 }
 

@@ -1,6 +1,7 @@
 import { mapColumnsBySynonyms } from '@common/ai-ingest/sheets/column-mapper';
 import { canonicalImportDocument, ImportArchiveIndexer } from '../../archive/import-archive-index';
 import type { ImportTargetKey } from '../../contracts/imports-contract';
+import { priceTitleDoubt } from './price-titles';
 import { classifySheet } from './testing/everyday-cascade';
 
 /**
@@ -28,6 +29,11 @@ const SHEETS: [sheet: string, target: ImportTargetKey, columns: Column[]][] = [
   ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Costo', '3000', 'cost_price'], ['Precio venta c/IVA', '4000', null]]],
   ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Costo', '3000', 'cost_price'], ['Precio venta s/IVA', '4000', null]]],
   ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Costo', '3000', 'cost_price'], ['Precio + IVA', '4000', null]]],
+  ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Costo', '3000', 'cost_price'], ['Precio IVA 19%', '4000', null]]],
+  ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Costo', '3000', 'cost_price'], ['Precio (19% IVA)', '4000', null]]],
+  ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio', '5000', 'base_price'], ['Costo IVA 19%', '3570', null]]],
+  ['Empleados', 'employees', [['Nombre', 'Ana Prueba', 'first_name'], ['Cédula', '1090000900', 'document_number'], ['Cargo', 'Gerente', 'position'], ['Salario integral', '18000000', null]]],
+  ['Empleados', 'employees', [['Nombre', 'Ana Prueba', 'first_name'], ['Cédula', '1090000900', 'document_number'], ['Cargo', 'Auxiliar', 'position'], ['Salario + transporte', '1600000', null]]],
   ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio detal', '5000', 'base_price'], ['Precio venta c/IVA', '5950', null]]],
   ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio', '5000', 'base_price'], ['Costo con IVA', '4000', null]]],
   ['Productos', 'products', [['Código', 'A-1', 'sku'], ['Producto', 'Martillo', 'name'], ['Precio', '5000', 'base_price'], ['Precio compra con IVA', '4000', null]]],
@@ -117,9 +123,10 @@ describe('título de columna → número, prefijo, fecha y total de lo anterior,
     ['historical_sales', [['Creación', '02/02/2024'], ['Emisión', '31/01/2024']], { entry_date: '2024-01-31' }],
     ['historical_sales', [['Fecha de vencimiento', '15/02/2024'], ['Factura', 'FV-120']], { entry_date: '2024-02-15' }],
     ['payments_history', [['Fecha factura', '31/01/2024'], ['Fecha de pago', '15/02/2024']], { entry_date: '2024-02-15' }],
-    ...(['20240315', 'marzo 15 de 2024', 'Viernes, 15 de marzo de 2024', '15/03/2024  10:35', '15 de marzo del 2024', 'mar 15, 2024'] as const).map(
+    ...(['20240315', 'marzo 15 de 2024', 'MARZO 15 DE 2024', 'Viernes, 15 de marzo de 2024', '15/03/2024  10:35', '15 de marzo del 2024', 'mar 15, 2024'] as const).map(
       (day): [string, [string, string][], Read] => ['historical_sales', [['Fecha', day], ['Factura', 'FV-120']], { entry_date: '2024-03-15' }],
     ),
+    ['historical_sales', [['Fecha', 'ENERO 5 DEL 2025'], ['Factura', 'FV-121']], { entry_date: '2025-01-05' }],
     // En un pago, lo que se pagó; el saldo nunca es el total (r7)
     ['payments_history', [['Recibo', 'RC-1'], ['Abono', '50.000'], ['Saldo', '10.000']], { total: '50000.0000' }],
     ['payments_history', [['Recibo', 'RC-1'], ['Pago', '50.000'], ['Saldo pendiente', '10.000']], { total: '50000.0000' }],
@@ -178,5 +185,10 @@ describe('mapColumnsBySynonyms: prioridad y exclusión', () => {
     const last = (header: string) => (/mayorista/.test(header) ? ('last' as const) : true);
     for (const headers of [['Precio mayorista', 'Precio detal'], ['Precio detal', 'Precio mayorista']]) expect(map(headers, last)).toEqual({ 'Precio detal': 'price' });
     expect(map(['Precio mayorista'], last)).toEqual({ 'Precio mayorista': 'price' });
+  });
+
+  it('priceTitleDoubt también pregunta en membresías (M7)', () => {
+    expect(priceTitleDoubt('Precio IVA 19%', { key: 'price', type: 'money' }, 'memberships')).toBe('tax');
+    expect(priceTitleDoubt('Valor total', { key: 'price', type: 'money' }, 'memberships')).toBe('total');
   });
 });

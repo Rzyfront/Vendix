@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { AuditService } from '@common/audit/audit.service';
@@ -920,8 +920,11 @@ export class CustomerSalesHistoryService {
    */
   private cursorTo(customerId: number, { entry_date, archive_id, row_number }: Cursor): string {
     const { store_id, user_id } = this.access.context();
+    const secret = importArchiveSecret();
+    // Never signed with an empty key: anybody could fabricate a cursor to skip first-page auditing.
+    if (!secret) throw new VendixHttpException(ErrorCodes.IMPORT_INFRA_UNAVAILABLE, 'El archivo histórico no se puede recorrer por páginas en este momento. Avísale a soporte.');
     const place = `${entry_date ?? ''}:${archive_id}:${row_number}`;
-    const signature = createHmac('sha256', importArchiveSecret() ?? '')
+    const signature = createHmac('sha256', secret)
       .update(`cursor:${JSON.stringify([store_id, user_id, 'customer-purchases', customerId, place])}`)
       .digest('hex')
       .slice(0, 32);
@@ -930,8 +933,13 @@ export class CustomerSalesHistoryService {
 
   private cursorFrom(customerId: number, cursor: string): Cursor {
     const [, date, archive, row] = /^(\d{4}-\d{2}-\d{2})?:(\d{1,10}):(\d{1,10}):[a-f0-9]{32}$/.exec(Buffer.from(cursor, 'base64url').toString('utf8')) ?? [];
+    if (!archive) throw new VendixHttpException(ErrorCodes.SYS_VALIDATION_001, CURSOR_TEXT);
     const place = { entry_date: date ?? null, archive_id: Number(archive), row_number: Number(row) };
-    if (!archive || this.cursorTo(customerId, place) !== cursor) throw new VendixHttpException(ErrorCodes.SYS_VALIDATION_001, CURSOR_TEXT);
+    const expected = Buffer.from(this.cursorTo(customerId, place), 'utf8');
+    const actual = Buffer.from(cursor, 'utf8');
+    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) {
+      throw new VendixHttpException(ErrorCodes.SYS_VALIDATION_001, CURSOR_TEXT);
+    }
     return place;
   }
 }

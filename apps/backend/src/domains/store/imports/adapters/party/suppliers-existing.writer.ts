@@ -12,6 +12,7 @@ import type { ImportExistingChange } from '../../match/import-existing.types';
 import { computeImportAfterHash } from '../bulk-import-target.adapter';
 import { collateralEffect } from '../import-adapter.helpers';
 import { canonicalPartyDocument, isEmptyValue, type PartyDocumentFields } from './import-party-document';
+import { parseSupplierState } from '../../../bulk-import/handlers/suppliers-bulk-import.handler';
 import { ADDRESS_TABLE, incompleteAddressIssue, SUPPLIER_ADDRESS } from './party-existing-address';
 
 /**
@@ -216,6 +217,15 @@ export class SuppliersExistingWriter {
       let next = isEmptyValue(row.data[field]) ? undefined : values[field];
       // A code taken from the NIT identifies the row: it does not rename the supplier.
       if (field === 'code' && next !== undefined && documentForms(document).includes(textKey(next) ?? '')) next = undefined;
+      if (field === 'state' && !isEmptyValue(row.data.state) && parseSupplierState(row.data.state) === null) {
+        next = undefined;
+        patch.issues.push({
+          field: 'state',
+          code: 'unknown_supplier_state',
+          message: `Estado «${String(row.data.state).trim()}» no reconocido: se dejó el estado actual del proveedor. Usa «Activo» o «Inactivo».`,
+          severity: 'warning',
+        });
+      }
       if (field === 'state' && next === undefined && patch.reactivates) next = 'active';
       if (next !== undefined) put(changeOf(field, label(record[field]), label(next)), { [field]: next });
     }

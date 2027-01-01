@@ -536,6 +536,7 @@ interface EmailOwner {
 export class CustomersImportTargetAdapter extends PartyImportTargetAdapter implements ImportExistingHooks, ImportFileRepeatHooks {
   readonly derivedFields: readonly string[] = [];
   readonly fileRepeatCodes = ['document_repeated_in_file'] as const;
+  readonly repeatsAcrossFiles = true;
 
   constructor(inner: BulkImportEntityHandler, prisma: StorePrismaService) {
     super(inner, withScopedUsers(prisma), {
@@ -1450,10 +1451,11 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
       });
     }
     // A company is saved with its legal name only: the person of contact has no place of its own.
-    const contact = [data.first_name, data.last_name].filter((name) => !isEmptyValue(name)).map((name) => String(name).trim()).join(' ');
+    const contactParts = [data.first_name, data.last_name].filter((name) => !isEmptyValue(name)).map((name) => String(name).trim()).join(' ');
+    const contact = contactParts || (!isEmptyValue(data.full_name) ? String(data.full_name).trim() : '');
     if (contact && !isEmptyValue(data.legal_name) && customerPersonType(data) === 'JURIDICA' && nameKey(contact) !== nameKey(data.legal_name)) {
       issues.push({
-        field: isEmptyValue(data.first_name) ? 'last_name' : 'first_name',
+        field: contactParts ? (isEmptyValue(data.first_name) ? 'last_name' : 'first_name') : 'full_name',
         code: 'contact_name_dropped',
         message: `«${contact}» no se guarda: de una empresa solo se guarda la razón social.`,
         severity: 'warning',

@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -133,7 +133,10 @@ const USUAL_PREFIXES = ['FV', 'FE', 'FVE', 'FC', 'POS', 'SETT', 'RC', 'CE', 'OC'
 const BETWEEN = ['-', '', ' '];
 
 function numberSearch(number: string): NumberSearch {
-  if (/^\d+$/.test(number)) return { forms: [number, ...USUAL_PREFIXES.flatMap((prefix) => BETWEEN.map((between) => `${prefix}${between}${number}`))], apart: null };
+  if (/^\d+$/.test(number)) {
+    const prefixed = USUAL_PREFIXES.flatMap((prefix) => BETWEEN.map((between) => `${prefix}${between}${number}`)).flatMap(cased);
+    return { forms: [...new Set([number, ...prefixed])], apart: null };
+  }
   const [, prefix, figure] = /^([a-z]{1,6}|[a-z]{1,6}\d{1,3}(?=[\s-]))[\s-]*(\d+)$/i.exec(number) ?? [];
   // «FV-1-2034» may be «FV-1» and «2034»; stuck together it would be another one.
   const [, series, consecutive] = /^([a-z]{1,6}-\d{1,3})-(\d+)$/i.exec(number) ?? [];
@@ -993,7 +996,10 @@ export class ImportArchiveQueryService {
 
   private cursorFrom(list: string, filter: ImportArchiveFilter, cursor: string): { archive_id: number; row_number: number } {
     const [, archive, row] = /^(\d{1,10}):(\d{1,10}):[a-f0-9]{32}$/.exec(Buffer.from(cursor, 'base64url').toString('utf8')) ?? [];
-    if (!archive || !importArchiveSecret() || this.cursorTo(list, Number(archive), Number(row), filter) !== cursor) throw invalid(CURSOR_TEXT);
+    if (!archive || !importArchiveSecret()) throw invalid(CURSOR_TEXT);
+    const expected = Buffer.from(this.cursorTo(list, Number(archive), Number(row), filter), 'utf8');
+    const actual = Buffer.from(cursor, 'utf8');
+    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) throw invalid(CURSOR_TEXT);
     return { archive_id: Number(archive), row_number: Number(row) };
   }
 

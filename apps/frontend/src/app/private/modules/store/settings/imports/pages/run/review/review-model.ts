@@ -59,6 +59,19 @@ export const importFilterQuery = (filter: ImportRowFilter, table?: ImportReviewT
 
 const importDoubtfulRows = (table?: ImportReviewTable | null): number => table?.document_check?.doubtful_rows ?? 0;
 
+/** Accounting sheets that stay in consultation-only until the next delivery (QUI-1471 B1). */
+const ACCOUNTING_DEFERRED_KINDS: ReadonlySet<string> = new Set([
+  'expenses',
+  'receivables_opening',
+  'payables_opening',
+  'chart_of_accounts',
+  'opening_balances',
+  'journal_entries',
+]);
+
+export const isAccountingDeferredTable = (table: Pick<ImportReviewTable, 'deferred_kind'>): boolean =>
+  !!table.deferred_kind && ACCOUNTING_DEFERRED_KINDS.has(table.deferred_kind);
+
 /** Recognized, but it does not load: totals, hidden, deferred, unsupported or left out by the person. */
 export const importTableStaysOut = (table: ImportReviewTable): boolean =>
   !!table.left_out || !!table.ignored_reason || !!table.deferred_kind || !!table.unsupported_kind;
@@ -94,7 +107,11 @@ export function importTableFate(table: ImportReviewTable): string {
     return copy.archived(table.unsupported_kind === 'other' ? null : IMPORT_UNSUPPORTED_LABELS[table.unsupported_kind]);
   }
   if (table.ignored_reason) return copy.ignored[table.ignored_reason];
-  if (table.deferred_kind) return copy.deferred(IMPORT_TARGET_LABELS[table.deferred_kind]);
+  if (table.deferred_kind) {
+    return isAccountingDeferredTable(table)
+      ? copy.deferredAccounting(IMPORT_TARGET_LABELS[table.deferred_kind])
+      : copy.deferred(IMPORT_TARGET_LABELS[table.deferred_kind]);
+  }
   if (table.left_out) return copy.leftOutTable;
   return table.target ? copy.tableGoesTo(IMPORT_TARGET_LABELS[table.target]) : copy.tableUndecided;
 }

@@ -625,7 +625,7 @@ function namesVat(header: string): boolean {
 }
 
 const SALARY_TITLE = /\b(salario|sueldo)\b/;
-const OTHER_SALARY = /\b(neto|liquido|anterior|previo|pagad[oa]|pagar|devengad[oa]|total|promedio|dia|diario|quincena(l)?|semana(l)?|hora|anual(es)?|auxilios?|subsidios?|bonificacion(es)?|comision(es)?|prestaciones)\b/;
+const OTHER_SALARY = /\b(neto|liquido|anterior|previo|pagad[oa]|pagar|devengad[oa]|total|promedio|dia|diario|quincena(l)?|semana(l)?|hora|anual(es)?|integral(es)?|transporte|auxilios?|subsidios?|bonificacion(es)?|comision(es)?|prestaciones)\b/;
 /** A salary that is not the base one of a month: what was paid, the one before, the one of a day or a year, or with something else added. */
 export const isOtherSalary = (header: string): boolean => {
   const key = headerKey(header);

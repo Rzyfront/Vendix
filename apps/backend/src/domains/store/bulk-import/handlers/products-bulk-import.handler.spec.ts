@@ -1,5 +1,6 @@
 import { ProductsBulkImportHandler } from './products-bulk-import.handler';
 import { BulkColumnMapperService } from '../services/bulk-column-mapper.service';
+import { ProductsExistingWriter } from '../../imports/adapters/products-existing.writer';
 import {
   BulkImportApplyOptions,
   BulkImportDryRunContext,
@@ -93,6 +94,104 @@ describe('u0-06 characterization — ProductsBulkImportHandler (Vex / bulk-impor
       expect(out.rows[0].action).toBe('create');
       expect(out.rows[0].data).toMatchObject({ stock_quantity: 5 });
       expect(out.initial_load_requires_ack).toBe(true);
+    });
+
+    it('recognizes Spanish Excel booleans VERDADERO / FALSO for is_on_sale and track_inventory (M8)', async () => {
+      const out = await handler.dryRun(
+        dryCtx([
+          {
+            name: 'Camisa Oferta',
+            sku: 'CAM-OF',
+            base_price: '50000',
+            sale_price: '40000',
+            is_on_sale: 'VERDADERO',
+            track_inventory: 'FALSO',
+          },
+        ]),
+      );
+
+      expect(out.rows[0].action).toBe('create');
+      expect(out.rows[0].data).toMatchObject({
+        is_on_sale: true,
+        sale_price: 40000,
+        track_inventory: false,
+      });
+    });
+
+    it('ProductsExistingWriter preserves VERDADERO/FALSO on existing products instead of turning off offers (M8)', async () => {
+      const writer = new ProductsExistingWriter({
+        parsers: new BulkColumnMapperService(),
+        readProducts: jest.fn(),
+        returnedUnits: jest.fn(),
+        saveUnits: jest.fn(),
+        readVariants: jest.fn(),
+        undoArchived: jest.fn().mockResolvedValue({ categories: new Set(), brands: new Set() }),
+        taxIds: jest.fn().mockResolvedValue(new Map()),
+      });
+      const record = {
+        id: 77,
+        name: 'Camisa',
+        sku: 'CAM-1',
+        slug: 'camisa',
+        barcode: null,
+        base_price: 50000,
+        cost_price: 20000,
+        sale_price: null,
+        is_on_sale: false,
+        description: null,
+        weight: null,
+        product_type: 'physical',
+        track_inventory: true,
+        state: 'active',
+        usage_nature: null,
+        is_ingredient: false,
+        is_sellable: true,
+        brand_id: null,
+        iva_excluded: false,
+        stock_uom_id: null,
+        stock_uom: null,
+        price_unit_quantity: null,
+        pricing_type: 'unit',
+        brands: null,
+        product_categories: [],
+        product_tax_assignments: [],
+        product_variants: [],
+      };
+      const row = {
+        id: 1,
+        row_ref: '1:s1:2',
+        row_number: 2,
+        existing_id: 77,
+        existing_choice: 'update',
+        data: { sku: 'CAM-1', sale_price: '40000', is_on_sale: 'VERDADERO', track_inventory: 'FALSO' },
+        raw: {},
+      };
+      const ctx = {
+        tx: {
+          products: { findMany: jest.fn().mockResolvedValue([record]) },
+          brands: { findMany: jest.fn().mockResolvedValue([]) },
+          categories: { findMany: jest.fn().mockResolvedValue([]) },
+          stock_levels: {
+            findMany: jest.fn().mockResolvedValue([]),
+            aggregate: jest.fn().mockResolvedValue({ _sum: { quantity_on_hand: 0 } }),
+          },
+          stock_reservations: { count: jest.fn().mockResolvedValue(0) },
+          product_variants: { findMany: jest.fn().mockResolvedValue([]) },
+        },
+        snapshot: { store_id: 10, organization_id: 1, permissions: ['store:products:update'] },
+      };
+      const plans = await writer.plan(
+        [{ rows: [row as any], head: row as any, variants: [] }],
+        { mapped: new Set(['sku', 'sale_price', 'is_on_sale', 'track_inventory']) } as any,
+        ctx as any,
+      );
+      const changes = plans.get(1)?.changes ?? [];
+      expect(changes).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ field: 'is_on_sale', before: 'No', after: 'Sí' }),
+          expect.objectContaining({ field: 'track_inventory', before: 'Sí', after: 'No' }),
+        ]),
+      );
     });
 
     it('invalid row: missing name and non-numeric price give exact issues with the row number and action "error"', async () => {

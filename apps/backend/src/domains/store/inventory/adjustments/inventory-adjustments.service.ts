@@ -734,7 +734,8 @@ export class InventoryAdjustmentsService {
         where: {
           id: Number(data.batch_id),
           product_id: data.product_id,
-          ...(db ? { products: this.contextStoreWhere() } : {}),
+          location_id: data.location_id,
+          ...(db ? { inventory_locations: this.contextOrganizationWhere() } : {}),
         },
         select: { quantity: true, quantity_used: true },
       });

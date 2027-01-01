@@ -7,7 +7,7 @@ import { isPastStock, isSupplierDataHeader } from '../classify/cascade/signature
 import { IMPORT_CASCADE_NOTICES, IMPORT_IGNORE_COLUMN, IMPORT_IGNORE_COLUMN_LABEL, IMPORT_MOVEMENT_LABELS, IMPORT_STOCK_FIELDS } from '../classify/cascade/target-labels';
 import { aiTableGroups, aiTablePeers, isAiTable, isUndecided } from '../analysis/ai-table-groups';
 import { dropUnfinishedPages, isEmptiedTable, withUnsolvedPages } from '../analysis/import-half-read';
-import { keepEmployeesPermission } from '../archive/import-archive-payroll';
+import { isPayrollArchiveKind, keepEmployeesPermission } from '../archive/import-archive-payroll';
 import { assertImportMovementOn, assertImportTargetOn } from '../common/import-scope';
 import { importScopedTx } from '../common/import-tenant-sql';
 import { IMPORT_ALL_OR_NOTHING_TARGETS, IMPORT_ENABLED_SCOPE, IMPORT_LIMITS, importMovementEnabled } from '../contracts/import-decisions';
@@ -1784,7 +1784,7 @@ export class ImportStagingService {
     }
     // §18.3: history tells what already happened; it goes to no module, not even by hand.
     // Only the purchases already made, to «Compras», if the person says so (D18).
-    const history = isPastStock(table.unsupported_kind) || (await this.view.isStockHistory(run, table));
+    const history = isPastStock(table.unsupported_kind) || isPayrollArchiveKind(table.unsupported_kind) || (await this.view.isStockHistory(run, table));
     if (history && !(await this.view.historyMayGoTo(run, table, targetKey))) {
       throw invalid(await this.view.stockHistoryMessage(run, table));
     }

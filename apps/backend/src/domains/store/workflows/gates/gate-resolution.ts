@@ -127,9 +127,9 @@ export async function withdrawGate(
     });
     if (now?.status !== 'pending') return false;
     // Not left by this call: whoever cancels it, now or later, the requester is told.
-    const unmark = () => db.$executeRaw`UPDATE "workflow_approval_gates" SET "request" = "request" - 'withdrawn'
+    const unmark = () => db.$executeRaw`UPDATE "workflow_approval_gates" SET "request" = COALESCE("request", '{}'::jsonb) - 'withdrawn'
       WHERE "id" = ${gate.id} AND "store_id" = ${gate.store_id}`;
-    await db.$executeRaw`UPDATE "workflow_approval_gates" SET "request" = "request" || '{"withdrawn":true}'::jsonb
+    await db.$executeRaw`UPDATE "workflow_approval_gates" SET "request" = COALESCE("request", '{}'::jsonb) || '{"withdrawn":true}'::jsonb
       WHERE "id" = ${gate.id} AND "store_id" = ${gate.store_id} AND "status" = 'pending'`;
     try {
       if (now.instance_id === null) {

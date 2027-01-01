@@ -1421,18 +1421,21 @@ export class ImportStagingValidationService {
   }
 
   /**
-   * Homonyms of the file of `table`, after that table changed as a whole or
-   * left the load: its rows and the ones of the sheets after it, which are
-   * compared with it. A previous sheet never depends on a later one.
+   * Homonyms of the file of `table` (or across every file when `repeatsAcrossFiles`),
+   * after that table changed as a whole or left the load: its rows and the ones of
+   * the sheets after it, which are compared with it. Without `table`, every remaining
+   * cross-file homonym table is checked (a file was taken out).
    */
   async revalidateHomonyms(
     run: StagingRunRecord,
-    table: Pick<StagingTableRecord, 'id' | 'source_id'>,
+    table?: Pick<StagingTableRecord, 'id' | 'source_id'>,
     checkpoint?: () => Promise<void>,
   ): Promise<void> {
-    const tables = await this.homonymTables(run, table.source_id);
-    if (!tables.some((t) => t.id >= table.id)) return;
-    for (const next of tables.filter((t) => t.id > table.id)) {
+    const tables = await this.homonymTables(run, table?.source_id);
+    if (tables.length === 0) return;
+    if (table && !tables.some((t) => t.id >= table.id)) return;
+    const toRelease = table ? tables.filter((t) => t.id > table.id) : tables;
+    for (const next of toRelease) {
       const kept = await this.homonymRows(run.id, { table_id: next.id, ...KEPT_HOMONYM }, checkpoint);
       await this.releaseHomonyms(run, next.id, kept.map((row) => row.id));
     }
@@ -1946,14 +1949,20 @@ export class ImportStagingValidationService {
     return { existing_choice: choice === 'create_separate' ? choice : 'keep', ...(chosen_for === undefined ? {} : { raw: rest }) };
   }
 
-  /** Tables of a file whose rows are compared by name, in the order the person sees them. */
-  private async homonymTables(run: StagingRunRecord, source_id: number): Promise<StagingTableRecord[]> {
+  /** Tables whose rows are compared by name, in the order the person sees them (across files when `repeatsAcrossFiles`). */
+  private async homonymTables(run: StagingRunRecord, source_id?: number): Promise<StagingTableRecord[]> {
     const tables = (await this.prisma.import_tables.findMany({
-      where: { run_id: run.id, source_id },
+      where: { run_id: run.id },
       omit: { row_ledger: true },
       orderBy: { id: 'asc' },
     })) as StagingTableRecord[];
-    return tables.filter((table) => !isStagingTableReplaced(table) && !!this.existingOf(table)?.homonymOf);
+    return tables.filter((table) => {
+      if (isStagingTableReplaced(table)) return false;
+      const hooks = this.existingOf(table);
+      if (!hooks?.homonymOf) return false;
+      const across = hasFileRepeats(hooks) && hooks.repeatsAcrossFiles;
+      return across || (source_id !== undefined && table.source_id === source_id);
+    });
   }
 
   /** Rows of the run in `where` without what the file says in their cells (`raw`). */
@@ -2022,13 +2031,27 @@ export class ImportStagingValidationService {
     tables: readonly StagingTableRecord[],
     rows: readonly HomonymRecord[],
   ): Promise<void> {
-    const byId = new Map(tables.map((table) => [table.id, { sheet: table.locator, hooks: this.existingOf(table) }]));
+    const sourceIds = [...new Set(tables.map((t) => t.source_id))];
+    const sources =
+      sourceIds.length > 1
+        ? await this.prisma.import_sources.findMany({
+            where: { run_id: run.id, id: { in: sourceIds } },
+            select: { id: true, file_name: true },
+          })
+        : [];
+    const fileNames = new Map(sources.map((s) => [s.id, s.file_name]));
+    const byId = new Map(
+      tables.map((table) => [
+        table.id,
+        { sheet: table.locator, file: fileNames.get(table.source_id) ?? null, hooks: this.existingOf(table) },
+      ]),
+    );
     const verdicts = decideHomonyms(
       rows.flatMap((row): HomonymRow[] => {
         const table = byId.get(row.table_id);
         if (!table?.hooks?.homonymOf) return [];
         const { row_ref, row_number, table_id } = row;
-        return [{ id: Number(row.id), row_ref, row_number, table_id, sheet: table.sheet, ...table.hooks.homonymOf(dataOf(row.data)) }];
+        return [{ id: Number(row.id), row_ref, row_number, table_id, sheet: table.sheet, file: table.file, ...table.hooks.homonymOf(dataOf(row.data)) }];
       }),
     );
     const updates: StagingRowUpdate[] = [];

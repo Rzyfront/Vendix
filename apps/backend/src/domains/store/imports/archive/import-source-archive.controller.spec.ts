@@ -428,6 +428,25 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
     });
 
     it.each([
+      ['nómina liquidada', SETTLED_PAYROLL.kind],
+      ['anticipos de empleados', 'employee_advances'],
+    ])('keepEmployeesPermission conserva el permiso de nómina para %s incluso con target_key null y encabezados genéricos', (_label, kind) => {
+      const generic = {
+        target_key: null,
+        deferred_kind: null,
+        unsupported_kind: kind,
+        is_payroll: false,
+        column_map: [{ header: 'Nombre' }, { header: 'Documento' }, { header: 'Valor' }],
+        decided_by: {},
+      };
+      const kept = keepEmployeesPermission(generic);
+      expect(kept).toEqual({
+        is_payroll: true,
+        decided_by: { archive_permissions: [PAYROLL] },
+      });
+    });
+
+    it.each([
       ['Empleados ya encendido (O5)', { target_key: 'employees' }, EMPLOYEES],
       ['nómina liquidada', { unsupported_kind: SETTLED_PAYROLL.kind }, PAYROLL],
       // u6-03 · how much an employee owes is as private as what they earn.

@@ -1223,8 +1223,14 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     const { organization_id, store_id } = ctx.snapshot;
     const asked = pending.filter(({ row, dto }) => dto.is_user && row.action === 'create');
     if (asked.length === 0) return { first: {}, doubtful: new Set() };
+    const matchedUserIds = await this.userIdsByDocuments(
+      organization_id,
+      asked.map(({ dto }) => dto.document_number),
+      ctx.tx,
+    );
+    if (matchedUserIds.length === 0) return { first: {}, doubtful: new Set() };
     const found = await ctx.tx.users.findMany({
-      where: { organization_id, document_number: { in: asked.map(({ dto }) => dto.document_number.trim()) } },
+      where: { organization_id, id: { in: matchedUserIds } },
       select: {
         id: true,
         main_store_id: true,
@@ -1295,8 +1301,14 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     const asked = pending.filter(({ dto }) => dto.is_user);
     if (asked.length === 0 || attempts.length < 2) return new Map();
     const { store_id, organization_id } = ctx.snapshot;
+    const matchedUserIds = await this.userIdsByDocuments(
+      organization_id,
+      asked.map(({ dto }) => dto.document_number),
+      ctx.tx,
+    );
+    if (matchedUserIds.length === 0) return new Map();
     const found = await ctx.tx.users.findMany({
-      where: { organization_id, document_number: { in: asked.map(({ dto }) => dto.document_number) }, employees_link: { none: {} } },
+      where: { organization_id, id: { in: matchedUserIds }, employees_link: { none: {} } },
       select: { id: true, state: true, store_users: { where: { store_id }, select: { id: true } } },
     });
     const made = (entity: 'users' | 'store_users', ids: number[]) =>
@@ -1308,6 +1320,21 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     if (left.length === 0) return new Map();
     const roles = await this.storeRoles(left.map((user) => user.id), ctx);
     return new Map(left.map((user) => [user.id, { user_created: own(user), in_use: accounts.has(user.id) && !own(user), role_ids: roles.get(user.id) ?? [] }]));
+  }
+
+  /** User IDs in `organizationId` whose `document_number` matches `docs` ignoring dots/spaces. */
+  private async userIdsByDocuments(
+    organizationId: number,
+    docs: readonly string[],
+    tx: ApplyCtx['tx'],
+  ): Promise<number[]> {
+    const unique = [...new Set(docs.map(employeeDocumentNumber))].filter(Boolean);
+    if (unique.length === 0) return [];
+    const rows = await tx.$queryRaw<{ id: number }[]>`
+      SELECT u."id" FROM "users" u
+      WHERE u."organization_id" = ${organizationId}
+        AND regexp_replace(lower(coalesce(u."document_number", '')), ${EMPLOYEE_DOCUMENT_SEPARATORS}, '', 'g') = ANY(${unique}::text[])`;
+    return rows.map((r) => r.id);
   }
 
   /** Tracked columns of `ids` before the write, in `ctx.tx` with the organization explicit. */

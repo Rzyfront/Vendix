@@ -154,6 +154,7 @@ import {
   importTablePage,
   importTableStaysOut,
   importTruncatedText,
+  isAccountingDeferredTable,
 } from './review-model';
 import { ACCOUNT_MISSING, type ImportErrorGroup, ReviewStore } from './review.store';
 
@@ -338,6 +339,13 @@ interface RereadAsk {
       }
 
       <!-- 2 · One strip per reason -->
+      @if (accountingDeferredNotice(); as accountingNotice) {
+        <div role="status" data-testid="accounting-deferred-notice">
+          <app-alert-banner tone="token" variant="info" icon="info" [heading]="copy.accountingScopeHeading">
+            {{ accountingNotice }}
+          </app-alert-banner>
+        </div>
+      }
       @if (review.view()?.load_interrupted) {
         <div role="status" data-testid="load-interrupted">
           <app-alert-banner tone="token" variant="warning" icon="alert-triangle">{{ copy.loadInterrupted }}</app-alert-banner>
@@ -1404,6 +1412,19 @@ export class ReviewStepComponent {
   readonly leftTables = computed(() => {
     const loads = new Set(this.review.tables().map((table) => table.table_id));
     return (this.review.view()?.tables ?? []).filter((table) => !loads.has(table.table_id));
+  });
+  /** Accounting sheets kept in consultation-only for the next delivery (QUI-1471 B1). */
+  readonly accountingDeferredNotice = computed(() => {
+    const kinds = [
+      ...new Set(
+        (this.review.view()?.tables ?? [])
+          .filter(isAccountingDeferredTable)
+          .map((table) => IMPORT_TARGET_LABELS[table.deferred_kind!]),
+      ),
+    ];
+    if (kinds.length === 0) return null;
+    const names = kinds.length < 2 ? kinds[0] : `${kinds.slice(0, -1).join(', ')} y ${kinds[kinds.length - 1]}`;
+    return this.copy.accountingScopeNotice(names);
   });
   /** Modules with something that keeps them from loading: the same list that stops «Cargar». */
   readonly waitingTables = computed<ReadonlySet<string>>(

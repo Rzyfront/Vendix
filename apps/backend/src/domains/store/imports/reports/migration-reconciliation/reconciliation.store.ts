@@ -252,7 +252,7 @@ function fileLines(tx: Db, run: Run): Promise<FileLineRow[]> {
           -- The load skips it: its quantity is the one another sheet of the import already put.
           (COALESCE(r.repeated, false) OR (r.target IN ('inventory_adjustments', 'org_inventory_adjustments') AND r.movement = 'initial_stock' AND r.outcome = 'unchanged'))
             AND NOT COALESCE(r.moved, false) AS twice,
-          BOOL_OR(r.outcome = ANY(${[...LOADED, 'existing']}::text[]) AND r.code IS DISTINCT FROM ${IMPORT_EXISTING_CODES.otherStore}) OVER product AS product_in
+          BOOL_OR(r.outcome = ANY(${[...LOADED, 'existing']}::text[]) AND COALESCE(r.code, '') <> ALL(${[IMPORT_EXISTING_CODES.otherStore, IMPORT_EXISTING_CODES.possible]}::text[])) OVER product AS product_in
         FROM named r WINDOW product AS (PARTITION BY r.table_id, COALESCE(r.one, '#' || r."row_number"))
       ), lined AS MATERIALIZED (
         SELECT r.id, r.table_id, f.key AS line, CASE WHEN jsonb_typeof(f.value) = 'number' THEN (f.value #>> '{}')::numeric END AS amount,
@@ -260,8 +260,8 @@ function fileLines(tx: Db, run: Run): Promise<FileLineRow[]> {
           CASE WHEN f.key IN ('products', 'customers') THEN r.product_in
             WHEN f.key LIKE 'inventory%' THEN r.outcome = ANY(${LOADED}::text[]) AND r.code IS DISTINCT FROM ${IMPORT_STOCK_NOT_LOADED}
             ELSE r.outcome = ANY(${LOADED}::text[]) END AS loaded,
-          -- A count that found what the file says moves nothing, and it is in Vendix.
-          f.key LIKE 'inventory%' AND r.outcome IN ('unchanged', 'updated') AND NOT COALESCE(r.moved, false) AS same_stock,
+          -- A count (or product stock row) that found what the file says moves nothing, and it is in Vendix.
+          f.key LIKE 'inventory%' AND r.outcome IN ('unchanged', 'updated') AND r.code IS DISTINCT FROM ${IMPORT_STOCK_NOT_LOADED} AND NOT COALESCE(r.moved, false) AND (r.movement = 'stock_count' OR r.target = 'products') AS same_stock,
           f.key LIKE 'inventory%' AND r.twice AS twice
         FROM graded r CROSS JOIN LATERAL jsonb_each(r.figures) AS f(key, value)
         WHERE COALESCE(r.code, '') <> ALL(${NOT_ITS_OWN}::text[]) AND (f.key NOT IN ('products', 'customers') OR r.first_row)
@@ -520,7 +520,7 @@ export function readResults<T>(db: Parameters<typeof importScopedTx>[0], store_i
  * figure, another one of them loaded it. A customer, by the record its rows share.
  */
 const inVendix = (line: Prisma.Sql): Prisma.Sql => Prisma.sql`(y."outcome" = ANY(${LOADED}::text[])
-    OR (y."outcome" = 'existing' AND ${line} IN ('products', 'customers') AND y."failure_code" IS DISTINCT FROM ${IMPORT_EXISTING_CODES.otherStore})
+    OR (y."outcome" = 'existing' AND ${line} IN ('products', 'customers') AND COALESCE(y."failure_code", '') <> ALL(${[IMPORT_EXISTING_CODES.otherStore, IMPORT_EXISTING_CODES.possible]}::text[]))
     OR (y."outcome" IN ('error', 'pending') AND (${line} = 'products' OR (${line} = 'customers' AND jsonb_exists(COALESCE(y."record", '{}'::jsonb), 'entity')))))
   AND NOT jsonb_exists(COALESCE(y."figures", '{}'::jsonb), ${line})`;
 

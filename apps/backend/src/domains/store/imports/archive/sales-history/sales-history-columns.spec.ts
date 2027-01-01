@@ -1,4 +1,5 @@
 import { ImportArchiveIndexer } from '../import-archive-index';
+import { CustomerSalesHistoryService } from './customer-sales-history.service';
 import { SalesHistoryColumns, isOfReturns, mentionsReturns, saleKey, saleTotalOf, settledLines, type SaleLineCells } from './sales-history-columns';
 
 /**
@@ -254,6 +255,26 @@ describe('Ventas anteriores · columnas (u6-06)', () => {
       expect(saleTotalOf([line({ total: 250 }), line({ total: 250 })]).total).toBeNull();
       // One line without its total.
       expect(saleTotalOf([line({ quantity: 1, unit_price: 50, total: 50 }), line({ quantity: 1, unit_price: 30, total: 30 }), line({})]).total).toBeNull();
+    });
+  });
+
+  describe('CustomerSalesHistoryService cursor fail-closed (M2)', () => {
+    it('rechaza firmar o validar cursores cuando falta IMPORT_ARCHIVE_SECRET fuera de dev/test', () => {
+      const prevEnv = process.env.NODE_ENV;
+      const prevSecret = process.env.IMPORT_ARCHIVE_SECRET;
+      process.env.NODE_ENV = 'production';
+      delete process.env.IMPORT_ARCHIVE_SECRET;
+      try {
+        const access = { context: () => ({ store_id: 1, user_id: 2 }) };
+        const service = new CustomerSalesHistoryService({} as never, access as never, {} as never, {} as never);
+        expect(() => (service as any).cursorTo(10, { entry_date: '2025-01-01', archive_id: 1, row_number: 2 })).toThrow();
+        const forged = Buffer.from(`2025-01-01:1:2:${'a'.repeat(32)}`, 'utf8').toString('base64url');
+        expect(() => (service as any).cursorFrom(10, forged)).toThrow();
+      } finally {
+        process.env.NODE_ENV = prevEnv;
+        if (prevSecret === undefined) delete process.env.IMPORT_ARCHIVE_SECRET;
+        else process.env.IMPORT_ARCHIVE_SECRET = prevSecret;
+      }
     });
   });
 });

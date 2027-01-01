@@ -4,6 +4,7 @@ import { generateSlug, slugLookupCandidates } from '@common/utils/slug.util';
 import { localDateString, resolveStoreTimezoneOrDefault } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { parseBooleanCell } from '../../products/services/product-type-cell.util';
+import { isPayrollArchiveKind } from '../archive/import-archive-payroll';
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
 import { importWaitingTable } from '../apply/import-apply-approvals';
 import { importLoadModules, importPagesDone, readApplyCursor, type ImportPagesDb } from '../apply/import-apply-pages';
@@ -1145,7 +1146,7 @@ export class ImportRunViewService {
   async isStockHistory(run: StagingRunRecord, table: StagingTableRecord): Promise<boolean> {
     const known = record(table.decided_by)[STOCK_HISTORY_KEY];
     if (typeof known === 'boolean') return known;
-    return isPastStock(table.unsupported_kind) || this.readsAsHistory(run, table);
+    return isPastStock(table.unsupported_kind) || isPayrollArchiveKind(table.unsupported_kind) || this.readsAsHistory(run, table);
   }
 
   /**
@@ -1566,7 +1567,7 @@ export class ImportRunViewService {
     const mark = record(table.decided_by)[STOCK_HISTORY_KEY];
     // A voucher that does not say what it was; only the mark tells it from a sheet nobody knows.
     if (kind === 'other' && mark !== false) return [];
-    const history = isPastStock(kind) || mark === true;
+    const history = isPastStock(kind) || isPayrollArchiveKind(kind) || mark === true;
     return IMPORT_TARGET_KEYS.filter(
       (key) =>
         this.registry.has(key) &&

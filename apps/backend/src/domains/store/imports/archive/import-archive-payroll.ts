@@ -10,6 +10,10 @@ const EMPLOYEES = 'employees';
 /** What they were paid and what was given to them in advance (§18.3): both say how much an employee gets. */
 const PAYROLL_KINDS: ReadonlySet<string | null> = new Set<ImportUnsupportedKind>([SETTLED_PAYROLL.kind, 'employee_advances']);
 
+/** Payroll history or staff advances kept only for consultation, never moved to a master module. */
+export const isPayrollArchiveKind = (kind: string | null | undefined): boolean =>
+  kind !== null && kind !== undefined && PAYROLL_KINDS.has(kind);
+
 /** A table of the file, whichever import it was read for. */
 export interface ImportArchiveTable {
   target_key: string | null;
@@ -37,15 +41,18 @@ function keptPermissions({ decided_by }: ImportArchiveTable): string[] | null {
 }
 
 /**
- * A table recognized as Empleados leaves no `target` card behind, so the
- * person who moves it to another module would also take away what its download
- * asks for. This keeps it on the table; `{}` when there is nothing to keep, or
- * when `is_payroll` already asks for both permissions.
+ * A table recognized as Empleados, Nómina liquidada or Anticipos de empleados
+ * may leave no `target` card behind, so moving it to another module would erase
+ * what its download asks for. This preserves every detected payroll/employees
+ * permission on the table; `{}` when there is nothing to keep, or when
+ * `is_payroll` already asks for both permissions.
  */
 export function keepEmployeesPermission(table: ImportArchiveTable): { is_payroll?: true; decided_by?: Record<string, string[]> } {
   const kept = keptPermissions(table);
-  if (table.target_key !== EMPLOYEES || (table.is_payroll && !kept)) return {};
-  return { is_payroll: true, decided_by: { [IMPORT_ARCHIVE_PERMISSIONS_KEY]: [...new Set([...(kept ?? []), EMPLOYEES_READ])] } };
+  if (table.is_payroll && !kept) return {};
+  const needed = importArchivePayrollPermissions([table]);
+  if (needed.length === 0) return {};
+  return { is_payroll: true, decided_by: { [IMPORT_ARCHIVE_PERMISSIONS_KEY]: needed } };
 }
 
 /** A `target` card of those tables, obsolete ones too: what each analysis recognized and what the person chose. */

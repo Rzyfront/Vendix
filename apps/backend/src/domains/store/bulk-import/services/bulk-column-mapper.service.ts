@@ -1263,10 +1263,10 @@ export class BulkColumnMapperService {
     if (typeof raw === 'boolean') return raw;
     if (raw === null || raw === undefined) return null;
     const norm = headerKey(String(raw));
-    if (['si', 'yes', 'true', '1', 'activo', 'activa', 's', 'y'].includes(norm)) {
+    if (['si', 'yes', 'true', 'verdadero', '1', 'activo', 'activa', 's', 'y'].includes(norm)) {
       return true;
     }
-    if (['no', 'false', '0', 'inactivo', 'inactiva', 'n'].includes(norm)) {
+    if (['no', 'false', 'falso', '0', 'inactivo', 'inactiva', 'n'].includes(norm)) {
       return false;
     }
     return null;

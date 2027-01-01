@@ -649,6 +649,7 @@ abstract class MatchedPartyImportTarget<
 > extends PartyImportTarget<A> implements ImportExistingHooks, ImportAdoptionHook, ImportUpdateAdoptionHook, ImportChoiceHooks, ImportFileRepeatHooks {
   readonly derivedFields: readonly string[] = this.adapter.derivedFields;
   readonly fileRepeatCodes: readonly string[] = this.adapter.fileRepeatCodes;
+  readonly repeatsAcrossFiles?: boolean = this.adapter.repeatsAcrossFiles;
 
   deriveKeys(data: Record<string, unknown>) {
     return this.adapter.deriveKeys(data);

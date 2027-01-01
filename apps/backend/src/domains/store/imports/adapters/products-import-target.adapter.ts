@@ -2158,6 +2158,7 @@ export class ProductsImportTargetAdapter
 {
   readonly derivedFields = ['sku'] as const;
   readonly fileRepeatCodes = [SKU_REPEATED_IN_FILE] as const;
+  readonly repeatsAcrossFiles = true;
 
   private readonly existing: ProductsExistingWriter;
   /** Repeated products each run changed, until their page commits. */

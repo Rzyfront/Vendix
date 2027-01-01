@@ -24,12 +24,48 @@ describe('SuppliersBulkImportHandler · lo que escribe la persona', () => {
 
   it.each([
     ['Activo', 'active'],
+    ['Sí', 'active'],
+    ['VERDADERO', 'active'],
+    ['1', 'active'],
     ['Inactivo', 'inactive'],
+    ['No', 'inactive'],
+    ['0', 'inactive'],
+    ['FALSE', 'inactive'],
+    ['FALSO', 'inactive'],
+    ['N', 'inactive'],
+    ['Archivado', 'inactive'],
+    ['Cancelado', 'inactive'],
+    ['Vetado', 'inactive'],
     ['Bloqueado', 'inactive'],
+    ['Bloqueado por cartera', 'inactive'],
     ['Retirado', 'inactive'],
     ['Suspendido', 'inactive'],
     ['', undefined],
   ])('estado «%s» → %s', async (state, saved) => expect((await read({ name: 'Granos', code: 'G1', state })).state).toBe(saved));
+
+  it('estado no reconocido emite aviso en revisión y no lo marca activo por silencio', async () => {
+    const none = { findMany: jest.fn().mockResolvedValue([]) };
+    const handler = new SuppliersBulkImportHandler({ suppliers: none } as never, {} as never, new BulkColumnMapperService());
+    const out = await handler.dryRun({
+      raw_rows: [{ row_number: 2, mapped: { name: 'Granos', code: 'G1', state: 'En revisión' } }],
+      missing_required: [],
+      input: { mode: 'create', uniqueness_rule: 'reject' },
+    } as never);
+    expect((out as unknown as { rows: { data: Record<string, any> }[] }).rows[0].data.state).toBeUndefined();
+    expect(out.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ field: 'state', code: 'INVALID_SUPPLIER_STATE', severity: 'warning' }),
+      ]),
+    );
+  });
+
+  it('parseBoolean reconoce VERDADERO y FALSO en español', () => {
+    const mapper = new BulkColumnMapperService();
+    expect(mapper.parseBoolean('VERDADERO')).toBe(true);
+    expect(mapper.parseBoolean('verdadero')).toBe(true);
+    expect(mapper.parseBoolean('FALSO')).toBe(false);
+    expect(mapper.parseBoolean('falso')).toBe(false);
+  });
 
   it('guarda el código del país escrito por su nombre', async () => {
     const data = await read({ name: 'Granos', code: 'G1', address_line1: 'Calle 1', city: 'Quito', country_code: 'Ecuador' });

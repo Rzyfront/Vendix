@@ -273,7 +273,7 @@ export class ImportArchivePersonModalComponent {
       .pipe(
         // Another name marked meanwhile: only the last answer counts.
         switchMap(() => {
-          if (this.confirmed().length + this.confirmedSets().length === 0) {
+          if (!this.alsoSame() && this.confirmed().length + this.confirmedSets().length === 0) {
             this.planned.set(null);
             this.looking.set(false);
             return EMPTY;
@@ -282,6 +282,7 @@ export class ImportArchivePersonModalComponent {
           return this.api.previewPerson(this.document().trim(), this.said()).pipe(
             catchError((error: unknown) => {
               // Not counted, so not confirmed.
+              this.alsoSame.set(false);
               this.confirmed.set([]);
               this.confirmedSets.set([]);
               this.planned.set(null);

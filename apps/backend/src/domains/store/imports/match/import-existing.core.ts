@@ -380,13 +380,20 @@ export interface HomonymRow extends ImportHomonym {
   table_id: bigint;
   /** Name of its sheet, to point at a row of another one. */
   sheet: string | null;
+  /** Name of its file, to point at a row of another file. */
+  file?: string | null;
 }
 
-/** «fila 5», and the sheet when it is another one. */
-const rowOf = (other: HomonymRow, row: HomonymRow): string =>
-  other.table_id === row.table_id
-    ? `fila ${other.row_number}`
-    : `fila ${other.row_number} de ${other.sheet ? `«${other.sheet}»` : 'otra hoja'}`;
+/** «fila 5», its sheet when it is another one, and its file when it is another file. */
+const rowOf = (other: HomonymRow, row: HomonymRow): string => {
+  const at = `fila ${other.row_number}`;
+  if (other.table_id === row.table_id) return at;
+  if (other.file && other.file !== row.file) {
+    const sheet = other.sheet && !/\.(csv|tsv|txt)$/i.test(other.file) && !other.sheet.includes(other.file) ? `, hoja «${other.sheet}»` : '';
+    return `${at} del archivo «${other.file}»${sheet}`;
+  }
+  return `${at} de ${other.sheet ? `«${other.sheet}»` : 'otra hoja'}`;
+};
 
 /**
  * Rows of one file with the same name, in the order of its sheets and rows,
@@ -427,7 +434,11 @@ export function decideHomonyms(rows: readonly HomonymRow[]): ImportExistingVerdi
         },
       });
     }
-    for (const name of row.names) created.set(name, [...(created.get(name) ?? []), row]);
+    for (const name of row.names) {
+      const list = created.get(name);
+      if (list) list.push(row);
+      else created.set(name, [row]);
+    }
   }
   return out;
 }

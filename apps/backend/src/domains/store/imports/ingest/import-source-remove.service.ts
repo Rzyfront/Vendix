@@ -218,7 +218,9 @@ export class ImportSourceRemoveService {
   private async forgetRepeats(run: StagingRunRecord): Promise<void> {
     if (!this.moduleRef || run.status === 'uploaded') return;
     try {
-      await this.moduleRef.get(ImportStagingValidationService, { strict: false }).syncFileRepeats(run);
+      const validation = this.moduleRef.get(ImportStagingValidationService, { strict: false });
+      await validation.syncFileRepeats(run);
+      await validation.revalidateHomonyms(run);
     } catch (error) {
       this.logger.warn(`Import run ${run.public_id} may still name a removed file in its counts: ${(error as Error)?.message}`);
     }

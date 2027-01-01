@@ -33,6 +33,7 @@ import {
   type ReconciliationImport,
   type ReconciliationMissing,
   type ReconciliationMissingRow,
+  type ReconciliationStatus,
   type ReconciliationView,
   type StoredReconciliation,
   type StoredReconciliationTable,
@@ -423,7 +424,21 @@ export class ReconciliationService {
         })),
       };
     });
-    const status = overallStatus(lines);
+    const uncomparedFailed = counted.some((r) => {
+      const tally = r.tally as unknown as ImportRunTally | null;
+      return (tally?.tables ?? []).some((table) => {
+        const target = byId.get(table.table_id)?.target_key;
+        return !!target && UNCOMPARED_TARGETS.includes(target as ImportTargetKey) && ((table.outcomes.error ?? 0) > 0 || (table.outcomes.pending ?? 0) > 0);
+      });
+    });
+    const baseStatus = overallStatus(all);
+    const hasUnreadableRuns = found.length > open.length;
+    const status: ReconciliationStatus =
+      baseStatus === 'review' || uncomparedFailed
+        ? 'review'
+        : baseStatus === 'match' && (rest.length > 0 || hasUnreadableRuns || lines.length === 0)
+          ? 'no_data'
+          : baseStatus;
     return {
       ...scope,
       solved: repeated.solved,

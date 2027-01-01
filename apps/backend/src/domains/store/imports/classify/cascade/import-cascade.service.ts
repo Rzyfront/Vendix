@@ -1052,7 +1052,7 @@ export class ImportCascadeService {
     ];
     const columnMap: CascadeColumnDecision[] = [];
     const usedFields = new Set<string>();
-    for (const s of w.state.values()) if (s.field) usedFields.add(s.field);
+    for (const s of w.state.values()) if (s.field && (!s.ask || s.ask === 'rival')) usedFields.add(s.field);
     for (const column of w.columns) {
       const at = { column: column.header, column_index: column.index };
       const current = w.state.get(column.index);

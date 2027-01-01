@@ -58,6 +58,7 @@ import {
   profileSynonyms,
   recomputeValidation,
 } from './party-import-target.adapter';
+import { parseSupplierState } from '../../../bulk-import/handlers/suppliers-bulk-import.handler';
 import { changedAddresses, supplierAddressOf } from './party-written-address';
 
 const syn = profileSynonyms('suppliers');
@@ -234,6 +235,7 @@ const alphanumeric = (value: string): string =>
 export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter implements ImportExistingHooks, ImportFileRepeatHooks {
   readonly derivedFields = ['code'] as const;
   readonly fileRepeatCodes = ['tax_id_repeated_in_file'] as const;
+  readonly repeatsAcrossFiles = true;
 
   constructor(inner: BulkImportEntityHandler, prisma: StorePrismaService) {
     super(inner, prisma, {
@@ -429,22 +431,29 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
     const rows = await fileRowsWith(this.prisma.withoutScope() as unknown as ExistingRawClient, scope, 'tax_id', { chosen: true });
     const pairs = sameDocumentRows(rows, supplierDocument, (row, other) => {
       if (row.existing_id !== null && other.existing_id !== null) return row.existing_id !== other.existing_id;
+      if (row.table_id !== other.table_id) return true;
       const [code, theirs] = [textKey(row.data.code), textKey(other.data.code)];
       return !!code && !!theirs && code !== theirs;
     });
     return new Map(
-      [...pairs].map(([id, { row, other }]) => [
-        id,
-        {
-          field: 'tax_id',
-          code: this.fileRepeatCodes[0],
-          message:
-            row.existing_id !== null && other.existing_id !== null
-              ? `La ${fileRowOf(other, row)} deja el mismo NIT en otro proveedor que ya tienes: los dos quedan con ese NIT. Corrige el que no sea.`
-              : `La ${fileRowOf(other, row)} trae el mismo NIT con otro código: son dos proveedores distintos para Vendix. Si es el mismo, excluye una de las dos.`,
-          severity: 'warning' as const,
-        },
-      ]),
+      [...pairs].map(([id, { row, other }]) => {
+        const [code, theirs] = [textKey(row.data.code), textKey(other.data.code)];
+        const differentCode = !!code && !!theirs && code !== theirs;
+        return [
+          id,
+          {
+            field: 'tax_id',
+            code: this.fileRepeatCodes[0],
+            message:
+              row.existing_id !== null && other.existing_id !== null
+                ? `La ${fileRowOf(other, row)} deja el mismo NIT en otro proveedor que ya tienes: los dos quedan con ese NIT. Corrige el que no sea.`
+                : differentCode
+                  ? `La ${fileRowOf(other, row)} trae el mismo NIT con otro código: son dos proveedores distintos para Vendix. Si es el mismo, excluye una de las dos.`
+                  : `La ${fileRowOf(other, row)} ya trae este mismo proveedor (NIT y código) y se carga primero: excluye una de las dos si es el mismo.`,
+            severity: 'warning' as const,
+          },
+        ];
+      }),
     );
   }
 
@@ -579,6 +588,14 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
     scope: ImportValidateScope,
   ): ImportRowIssue[] {
     const issues = super.validateRowData(row, scope);
+    if (!isEmptyValue(row.data.state) && parseSupplierState(row.data.state) === null) {
+      issues.push({
+        field: 'state',
+        code: 'unknown_supplier_state',
+        message: `Estado «${String(row.data.state).trim()}» no reconocido: usa «Activo» o «Inactivo» (sin corregirlo, un proveedor nuevo queda activo).`,
+        severity: 'warning',
+      });
+    }
     // The supplier goes in without an address, never with half of one (D21).
     if (hasIncompleteAddress(row.data, SUPPLIER_ADDRESS)) issues.push(incompleteAddressIssue(row.data, SUPPLIER_ADDRESS));
     else {

@@ -168,7 +168,8 @@ describe('Cuadre contra el sistema anterior (u6-13, §18.2, S26b)', () => {
 
   it('muestra −$50.000 y la factura que no entró; el que no tiene total no dice que cuadra', async () => {
     await open();
-    expect(text(root().querySelector('h1'))).toBe('Tu negocio ya está en Vendix');
+    expect(text(root().querySelector('h1'))).toBe('Revisa las diferencias con tu sistema anterior');
+    expect(root().querySelector('app-import-vex img')?.getAttribute('src')).toContain('error.webp');
     expect(['origin', 'vendix', 'difference'].map((id) => figure('receivables', id))).toEqual(['$12.400.000', '$12.350.000', '−$50.000']);
     expect(text(row('receivables'))).toContain('Revisar');
     expect(text(row('receivables').querySelector('[data-testid="headline"]'))).toBe('Falta 1 factura de $50.000: no trae cliente');
@@ -325,12 +326,19 @@ describe('Cuadre contra el sistema anterior (u6-13, §18.2, S26b)', () => {
     const [only] = report().imports;
     await open(
       report({
+        status: 'no_data',
         lines: [receivables({ missing_rows: 2, reasons: [{ outcome: 'existing', code: null, rows: 2, amount_text: '$50.000', text: 'Ya existe en la tienda.' }] })],
         imports: [{ ...only, outcomes: { excluded: 2, error: 1 } }],
       }),
     );
     expect(text(byId('solve'))).toBe('Ver lo que falta');
     expect(text(root().querySelector('h1'))).toBe('Compara con tu sistema anterior');
+  });
+
+  it('solo muestra «Tu negocio ya está en Vendix» y la mascota celebrando cuando el informe cuadra', async () => {
+    await open(report({ status: 'match', lines: [line('products', { label: 'Productos', money: false })] }));
+    expect(text(root().querySelector('h1'))).toBe('Tu negocio ya está en Vendix');
+    expect(root().querySelector('app-import-vex img')?.getAttribute('src')).toContain('listo.webp');
   });
 
   it('si no se puede leer lo dice y se intenta de nuevo; apagado, la dirección no existe', async () => {

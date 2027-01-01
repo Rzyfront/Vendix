@@ -4942,4 +4942,27 @@ describe('«Continuar» una factura sin su encabezado (u5-19)', () => {
     await go();
     expect(fresh(w, run).status).toBe('queued');
   });
+
+  it.each(['payroll_history', 'employee_advances'] as const)(
+    'bloquea mover %s a otro módulo en Revisar (M1 seguridad)',
+    async (kind) => {
+      const w = build();
+      const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)], {
+        target_key: null,
+        movement: null,
+      });
+      const t = w.db.rows('import_tables', { id: tableId })[0];
+      t.status = 'unsupported';
+      t.unsupported_kind = kind;
+      await asUser(AUTHOR, async () => {
+        await expectHttp(
+          w.staging.moveTable(run.public_id, tableId, {
+            revision: fresh(w, run).revision,
+            target_key: 'customers',
+          }),
+          422,
+        );
+      });
+    },
+  );
 });

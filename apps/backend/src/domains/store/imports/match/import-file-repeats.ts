@@ -90,7 +90,13 @@ export function sameDocumentRows(
 ): Map<number, { row: ImportFileRow; other: ImportFileRow }> {
   const own = rows.map((row) => ({ row, document: documentOf(row.data) }));
   const byForm = new Map<string, typeof own>();
-  for (const entry of own) for (const form of documentForms(entry.document)) byForm.set(form, [...(byForm.get(form) ?? []), entry]);
+  for (const entry of own) {
+    for (const form of documentForms(entry.document)) {
+      const bucket = byForm.get(form);
+      if (bucket) bucket.push(entry);
+      else byForm.set(form, [entry]);
+    }
+  }
   const out = new Map<number, { row: ImportFileRow; other: ImportFileRow }>();
   for (const { row, document } of own) {
     const near = documentForms(document).flatMap((form) => byForm.get(form) ?? []);

@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { EmployeesBulkService } from '../../payroll/employees/employees-bulk.service';
+import { employeeDocumentNumber } from '../../payroll/employees/employee-document.util';
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import {
   BulkImportApplyOptions,
@@ -75,7 +76,7 @@ export class EmployeesBulkImportHandler implements BulkImportEntityHandler {
     const existingByDoc = new Map<string, number>();
     for (const e of existingEmployees) {
       existingByDoc.set(
-        `${(e.document_type || 'CC').toUpperCase()}:${e.document_number.trim().toLowerCase()}`,
+        `${(e.document_type || 'CC').toUpperCase()}:${employeeDocumentNumber(e.document_number)}`,
         e.id,
       );
     }
@@ -143,7 +144,7 @@ export class EmployeesBulkImportHandler implements BulkImportEntityHandler {
       if (m['phone']) dto.phone = m['phone'].trim();
 
       if (docNum) {
-        docItems.push({ row_number: row.row_number, value: `${docType}:${docNum}` });
+        docItems.push({ row_number: row.row_number, value: `${docType}:${employeeDocumentNumber(docNum)}` });
       }
       parsedRows.push({ row_number: row.row_number, dto });
     }
@@ -227,7 +228,7 @@ export class EmployeesBulkImportHandler implements BulkImportEntityHandler {
         });
       }
 
-      const key = `${item.dto.document_type}:${String(item.dto.document_number).toLowerCase()}`;
+      const key = `${item.dto.document_type}:${employeeDocumentNumber(item.dto.document_number)}`;
       const existingId = existingByDoc.get(key);
       if (existingId && action !== 'skip') {
         action = 'update';

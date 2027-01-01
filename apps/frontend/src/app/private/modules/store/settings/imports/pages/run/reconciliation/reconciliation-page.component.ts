@@ -24,7 +24,7 @@ import { IconComponent } from '../../../../../../../../shared/components/icon/ic
 import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
 import { IMPORT_PERMISSIONS, IMPORT_ROW_OUTCOMES, type ImportRowOutcome } from '../../../../../../../../shared/constants/imports-contract';
 import { downloadBlob } from '../../../../../../../../shared/utils/download-blob.util';
-import { ImportVexComponent } from '../../../components/import-vex/import-vex.component';
+import { ImportVexComponent, type ImportVexPose } from '../../../components/import-vex/import-vex.component';
 import { IMPORT_APPLY_COPY } from '../../../constants/copy/apply';
 import { IMPORTS_ARCHIVE_ROUTE, IMPORTS_BASE_ROUTE } from '../../../constants/import-return';
 import {
@@ -239,7 +239,7 @@ const IN_VENDIX: readonly ImportRowOutcome[] = ['created', 'updated', 'unchanged
 
         <aside class="flex min-w-0 flex-col gap-3 md:gap-4">
           <div class="hidden items-center justify-center rounded-2xl bg-primary/10 py-6 xl:flex">
-            <app-import-vex pose="done" class="h-56" />
+            <app-import-vex [pose]="vexPose()" class="h-56" />
           </div>
           @if (pending().length > 0) {
             <app-button variant="primary" data-testid="solve" [fullWidth]="true" (clicked)="rowsOf.set(pending()[0].key)">{{ solveText() }}</app-button>
@@ -328,9 +328,22 @@ export class ReconciliationPageComponent {
     if (solves) return one ? this.copy.solveOne : this.copy.solveMany;
     return one ? this.copy.seeOne : this.copy.seeMany;
   });
-  readonly title = computed(() =>
-    this.report()?.imports.some(({ outcomes }) => IN_VENDIX.some((outcome) => (outcomes[outcome] ?? 0) > 0)) ? this.copy.title : this.copy.titleEmpty,
+  readonly hasLoadedRows = computed(() =>
+    this.report()?.imports.some(({ outcomes }) => IN_VENDIX.some((outcome) => (outcomes[outcome] ?? 0) > 0)) ?? false,
   );
+  readonly title = computed(() => {
+    const shown = this.report();
+    if (!shown) return this.copy.titleEmpty;
+    if (shown.status === 'review') return this.copy.titleReview;
+    if (shown.status === 'match' && this.hasLoadedRows()) return this.copy.title;
+    return this.copy.titleEmpty;
+  });
+  readonly vexPose = computed<ImportVexPose>(() => {
+    const shown = this.report();
+    if (shown?.status === 'match' && this.hasLoadedRows()) return 'done';
+    if (shown?.status === 'review') return 'sorry';
+    return 'hello';
+  });
   /** First total that only the person can say. */
   readonly unwritten = computed(() => {
     const report = this.report();

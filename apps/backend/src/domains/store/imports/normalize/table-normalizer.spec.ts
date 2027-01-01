@@ -877,10 +877,17 @@ describe('TableNormalizer · review 2 fixes', () => {
     expect(values(table, 'Fecha')).toEqual(['2023-03-15', '2023-03-16']);
   });
 
-  it('does not read «$ -5.000» as 5000 (sign after the symbol)', () => {
-    expect(parseNumberCell('$ -5.000')).toBeNull();
+  it('reads negative accounting forms («$ -5.000», «COP -5.000», «5.000-», «−5.000») without flipping sign', () => {
+    expect(parseNumberCell('$ -5.000')).toBe(-5000);
+    expect(parseNumberCell('COP -5.000')).toBe(-5000);
+    expect(parseNumberCell('5.000-')).toBe(-5000);
+    expect(parseNumberCell('−5.000')).toBe(-5000);
     expect(parseNumberCell('-$ 5.000')).toBe(-5000);
     expect(parseNumberCell('$ 5.000')).toBe(5000);
+    expect(parseMoneyCell('$ -5.000')).toBe(-5000);
+    expect(parseMoneyCell('COP -5.000')).toBe(-5000);
+    expect(parseMoneyCell('5.000-')).toBe(-5000);
+    expect(parseMoneyCell('−5.000')).toBe(-5000);
   });
 
   it('does not take catalog words that are also names for people', () => {

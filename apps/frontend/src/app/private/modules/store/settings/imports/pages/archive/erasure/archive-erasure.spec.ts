@@ -331,5 +331,27 @@ describe('Adjuntos y borrado del archivo (u6-14, §18.2)', () => {
       await give(erasure(), impact({ rows: 1 }));
       expect(text()).toContain('Borramos 1 fila de esta persona');
     });
+
+    it('al marcar «mismo nombre» recalcula el impacto y si falla lo vuelve a desmarcar (M9)', async () => {
+      const component = await look(
+        impact({ rows: 1, by_index: 1, names: ['Laura Gómez'] }),
+        impact({ rows: 3, same_name: 2 }),
+      );
+      component.onAlsoSame(true);
+      const req = preview();
+      expect(req.request.body).toEqual({ document: '52.123.456', names: ['Laura Gómez'] });
+      await give(req, impact({ rows: 3, by_index: 1, same_name: 2 }));
+      expect(component.planned()?.rows).toBe(3);
+
+      component.onAlsoSame(false);
+      await painted();
+      expect(component.planned()).toBeNull();
+
+      component.onAlsoSame(true);
+      preview().flush(null, { status: 500, statusText: 'x' });
+      await painted();
+      expect(component.alsoSame()).toBeFalse();
+      expect(component.planned()).toBeNull();
+    });
   });
 });

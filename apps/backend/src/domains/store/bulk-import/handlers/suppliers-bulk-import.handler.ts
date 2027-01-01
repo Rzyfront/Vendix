@@ -38,8 +38,23 @@ export function supplierBankType(value: string): 'savings' | 'checking' | null {
   return savings === checking ? null : savings ? 'savings' : 'checking';
 }
 
-/** «Inactivo», «Bloqueado», «Retirado»: a nadie se le compra ahí. Lo demás queda activo. */
-const INACTIVE_STATE = /^(inactiv[oa]|inactive|no activ[oa]|bloquead[oa]|retirad[oa]|suspendid[oa]|deshabilitad[oa]|desactivad[oa])$/;
+/** «Activo», «Sí», «1», «VERDADERO», «Vigente». */
+const ACTIVE_STATE = /^(activ[oa]|active|habilitad[oa]|vigente|si|yes|true|verdadero|1|s|y)$/;
+/** «Inactivo», «No», «0», «FALSO»: a nadie se le compra ahí. */
+const INACTIVE_EXACT = /^(inactiv[oa]|inactive|no activ[oa]|no|false|falso|0|n)$/;
+/** Estados descriptivos de inactividad («Bloqueado por cartera», «Archivado», «Cancelado», «Vetado»). */
+const INACTIVE_PREFIX = /^(inactiv[oa]|bloquead[oa]|retirad[oa]|suspendid[oa]|deshabilitad[oa]|desactivad[oa]|archivad[oa]|cancelad[oa]|vetad[oa])\b/;
+
+/** Interpreta el estado del proveedor; `null` si el valor no se reconoce como activo ni inactivo. */
+export function parseSupplierState(value: unknown): 'active' | 'inactive' | null {
+  if (typeof value === 'boolean') return value ? 'active' : 'inactive';
+  if (value === null || value === undefined) return null;
+  const key = headerKey(String(value));
+  if (!key) return null;
+  if (INACTIVE_EXACT.test(key) || INACTIVE_PREFIX.test(key)) return 'inactive';
+  if (ACTIVE_STATE.test(key)) return 'active';
+  return null;
+}
 
 /**
  * Suppliers bulk import handler (F2).
@@ -131,7 +146,18 @@ export class SuppliersBulkImportHandler implements BulkImportEntityHandler {
       }
       if (m['notes']) dto.notes = m['notes'].trim();
       if (m['state']) {
-        dto.state = INACTIVE_STATE.test(headerKey(m['state'])) ? 'inactive' : 'active';
+        const parsedState = parseSupplierState(m['state']);
+        if (parsedState) {
+          dto.state = parsedState;
+        } else {
+          allIssues.push({
+            row: row.row_number,
+            field: 'state',
+            code: 'INVALID_SUPPLIER_STATE',
+            severity: 'warning',
+            message: `Estado «${m['state'].trim()}» no reconocido: usa «Activo» o «Inactivo» (sin corregirlo, un proveedor nuevo queda activo).`,
+          });
+        }
       }
       if (m['supplier_category']) {
         const cat = CATEGORY_MAP[headerKey(m['supplier_category'])];
