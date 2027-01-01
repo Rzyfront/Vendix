@@ -13,6 +13,7 @@ import {
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
   DEFAULT_STORE_TIMEZONE,
+  localDateString,
   resolveStoreTimezone,
 } from '../../../../common/utils/store-timezone.util';
 import { MessagingService } from '../../../../messaging/messaging.service';
@@ -72,6 +73,8 @@ import {
   ClosingKind,
   KnownRecord,
   REPLY_TEMPLATE_CAPABILITY,
+  NOT_TOLD_NOTE,
+  SavedRecord,
   asksCustomer,
   claimedClosings,
   closingKindOf,
@@ -79,16 +82,18 @@ import {
   failedClosingSummary,
   falseClaimNote,
   namesKnown,
+  notDoneSummary,
+  nothingChangedNote,
   nothingClosedNote,
   personConfirmsText,
   promisedSummary,
   promisesPerson,
-  readsAsClosed,
   receiptText,
-  unprovenClosings,
   wrongTotal,
 } from './workflow-agent-closing.logic';
-import { onlyThanks, plainAnswer, unbackedAnswer } from './workflow-agent-plain-answer.logic';
+import { plainAnswer } from './workflow-agent-plain-answer.logic';
+import { GateContext, GateStop, gateStop, informationOf, talksOfSaved } from './workflow-agent-gate.logic';
+import { savedNote } from './actions/chat-sale.util';
 import {
   AgentTemplate,
   WorkflowAgentTemplatesService,
@@ -180,8 +185,16 @@ interface FailedClosing {
   error: string;
   /** The text was not understood, nothing says a sale was lost. */
   unclear?: boolean;
+  /** No sale was lost: the customer asked for a change, or for something nobody did. */
+  notDone?: boolean;
 }
 
+const CONVERT_TO_ORDER = 'vendix.quotation.convert_to_order';
+/** Writes on a sale: while one waits for approval nothing is told as done. */
+const ON_A_SALE = /^vendix\.(?:(order|booking|quotation)|receivable|payment_link|invoice)\./;
+
+/** Longest WhatsApp message. */
+const MAX_TEXT = 4096;
 /** Longest text the hand-off sends to the customer. */
 const MAX_HANDOFF_MESSAGE = 1000;
 const NEVER_CREATED = 'no llegó a crearse en este chat. Revisa la conversación.';
@@ -200,17 +213,26 @@ interface TurnState {
    * done: it is lost unless the answer asks the customer for what is missing.
    */
   attempt: FailedClosing | null;
-  /** One that waits for a person to approve it. */
-  pending: ClosingKind | null;
-  receipt: Record<string, unknown> | null;
+  /** Something of the sale that waits for a person to approve it. */
+  pending: { kind: ClosingKind | null } | null;
+  /** What the tools of this turn created, moved or cancelled, as it was saved. */
+  receipts: Array<Record<string, unknown>>;
+  /** Every other write that went well in this turn. */
+  wrote: Array<{ capability: string; args: Record<string, unknown> }>;
   /** What the chat and the tools said: a number that is there was not made up. */
   heard: string[];
-  /** The last thing the customer wrote. */
+  /** The last thing the customer wrote, and what the store had said before. */
   asked: string;
+  saidBefore: string;
+  customerName: string | null;
+  today: string;
 }
 
 const lastSaid = (messages: ReadonlyArray<{ role: string; content?: unknown }>): string =>
   String(messages.filter((m) => m.role === 'user').at(-1)?.content ?? '');
+
+const lastAnswer = (messages: ReadonlyArray<{ role: string; content?: unknown }>): string =>
+  String(messages.filter((m) => m.role === 'assistant').at(-1)?.content ?? '');
 
 const argsOf = (rawArgs: string): Record<string, unknown> => {
   try {
@@ -222,6 +244,32 @@ const argsOf = (rawArgs: string): Record<string, unknown> => {
     return {};
   }
 };
+
+type SavedItem = { product_name: string | null; quantity: unknown };
+const savedLines = (items: readonly SavedItem[] | undefined): NonNullable<SavedRecord['lines']> =>
+  (items ?? []).map((item) => ({ name: item.product_name ?? '', quantity: Number(item.quantity) }));
+const linesText = (items: readonly SavedItem[] | undefined): string =>
+  items?.length ? `: ${savedLines(items).map((line) => `${line.quantity} x ${line.name}`).join(', ')}` : '';
+
+/** What a tool of this turn saved, to compare a template with it. */
+function receiptRecord(receipt: Record<string, unknown>): KnownRecord {
+  const kind = (['order', 'booking', 'quotation'] as const).find((k) => k === receipt.kind) ?? 'order';
+  const lines = Array.isArray(receipt.lines) ? (receipt.lines as Array<{ name?: unknown; quantity?: unknown }>) : [];
+  return {
+    kind,
+    number: String(receipt.number),
+    live: true,
+    recent: true,
+    saved: {
+      state: kind === 'booking' ? 'pending' : 'created',
+      ...(receipt.total !== undefined && { total: Number(receipt.total) }),
+      lines: lines.map((line) => ({ name: String(line.name ?? ''), quantity: Number(line.quantity) || 1 })),
+      ...(typeof receipt.delivery_address === 'string' && { address: receipt.delivery_address }),
+      ...(typeof receipt.date === 'string' && { date: receipt.date }),
+      ...(typeof receipt.start_time === 'string' && { start_time: receipt.start_time }),
+    },
+  };
+}
 
 /** Thrown when another turn holds the chat: the outbox retries later. */
 export class AgentChatBusyError extends WorkflowBusyError {
@@ -389,6 +437,7 @@ export class WorkflowAgentStepService {
       if (!windowOpen) return { outcome: 'window_closed', reason: 'window_closed' };
       offered = offered.filter((o) => o.capability.key !== REPLY_TEMPLATE_CAPABILITY);
     }
+    const timeZone = await this.storeTimezone(storeId);
     const turn: TurnState = {
       records: await this.chatRecords(storeId, conversationId),
       created: new Set(),
@@ -396,9 +445,13 @@ export class WorkflowAgentStepService {
       failed: null,
       attempt: null,
       pending: null,
-      receipt: null,
+      receipts: [],
+      wrote: [],
       heard: history.map((m) => String(m.content ?? '')),
       asked: lastSaid(history),
+      saidBefore: lastAnswer(history),
+      customerName,
+      today: localDateString(new Date(), timeZone),
     };
     const messages: WorkflowAiRunInput['messages'] = [
       {
@@ -407,7 +460,7 @@ export class WorkflowAgentStepService {
           storeName: store?.name ?? null,
           customerName,
           customerIdentified: !!chat.customer_id,
-          now: agentNowText(new Date(), await this.storeTimezone(storeId)),
+          now: agentNowText(new Date(), timeZone),
           records: turn.records,
           templates,
           windowOpen,
@@ -476,11 +529,11 @@ export class WorkflowAgentStepService {
       // any «la usa sola» write or the reply, never with an expired lock.
       await lock.renew();
       // QUI-1547: what was created (or failed) before the AI stopped is still told.
-      if (result.status !== 'success' && (turn.failed || turn.attempt || turn.receipt) && !(result.status !== 'skipped_quota' && result.retryable)) {
+      if (result.status !== 'success' && (turn.failed || turn.attempt || turn.pending || turn.receipts.length > 0) && !(result.status !== 'skipped_quota' && result.retryable)) {
         const lost = turn.failed ?? turn.attempt;
         return lost
-          ? this.handOffClosing(loaded, chat, offered, cap, seenMessage, lost, spent())
-          : this.reply(loaded, chat, cap, seenMessage, receiptText(turn.receipt!), spent());
+          ? this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, lost, spent())
+          : this.reply(loaded, chat, cap, seenMessage, this.systemText(turn, ''), spent());
       }
       if (result.status === 'skipped_quota') {
         return { outcome: 'limit', reason: 'no_tokens', tokens, tool_calls: calls };
@@ -506,58 +559,32 @@ export class WorkflowAgentStepService {
           continue;
         }
         if (turn.failed) {
-          return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn.failed, spent());
+          return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, turn.failed, spent());
         }
-        let text = replyText(result.content);
-        if (!text && turn.receipt) text = receiptText(turn.receipt);
-        if (!text && turn.pending) text = personConfirmsText(turn.pending);
-        const untrue = this.untrueClosings(turn, text);
-        if (untrue.length > 0 && turn.pending) {
-          text = personConfirmsText(turn.pending);
-        } else if (untrue.length > 0 && turn.receipt && untrue.every((kind) => turn.created.has(kind) && turn.receipt?.kind === kind)) {
-          // It exists, but the AI wrote another number: the customer reads the real one.
-          text = receiptText(turn.receipt);
-        } else if (untrue.length > 0 && !corrected) {
-          corrected = true;
-          maxRounds += 1;
-          const canClose = calls < toolCap && untrue.some((kind) => this.canClose(offered, kind));
-          if (!turn.created.has(untrue[0])) turn.attempt ??= { kind: untrue[0], args: {}, error: NEVER_CREATED };
-          messages.push(
-            { role: 'assistant', content: text },
-            { role: 'user', content: falseClaimNote(untrue, canClose, offered.some((o) => this.isHandoff(o))) },
-          );
-          continue;
-        } else if (untrue.length > 0) {
-          return this.handOffClosing(
-            loaded,
-            chat,
-            offered,
-            cap,
-            seenMessage,
-            turn.attempt ?? { kind: untrue[0], args: {}, error: NEVER_CREATED },
-            spent(),
-          );
+        const said = replyText(result.content);
+        // Created, moved, cancelled or waiting for approval: the system writes it,
+        // so no quantity, total, date or «ya quedó» of the AI reaches the customer.
+        if (turn.pending || turn.receipts.length > 0) {
+          return turn.attempt && !turn.pending
+            ? this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, turn.attempt, spent())
+            : this.reply(loaded, chat, cap, seenMessage, this.systemText(turn, said), spent());
         }
-        if (wrongTotal(text, turn.receipt)) text = receiptText(turn.receipt!);
-        const closed = this.unbacked(turn, agent.on_close, text);
-        if (closed && turn.receipt) {
-          // It asked for one that already existed: the customer reads which one.
-          text = receiptText(turn.receipt);
-        } else if (closed && !corrected) {
+        const text = said;
+        const stop = gateStop(text, this.gateContext(turn));
+        if (stop) {
+          turn.attempt ??= this.unbacked(turn, agent.on_close, stop);
+          if (corrected) return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, turn.attempt, spent());
           corrected = true;
           maxRounds += 1;
           const canClose = calls < toolCap && offered.some((o) => closingKindOf(o.capability.key));
-          turn.attempt ??= closed;
           messages.push(
             { role: 'assistant', content: text },
-            { role: 'user', content: nothingClosedNote(canClose, offered.some((o) => this.isHandoff(o))) },
+            { role: 'user', content: this.correction(turn, stop, canClose, offered.some((o) => this.isHandoff(o))) },
           );
           continue;
-        } else if (closed) {
-          return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn.attempt ?? closed, spent());
         }
         const lost = this.lostClosing(turn, text);
-        if (lost) return this.handOffClosing(loaded, chat, offered, cap, seenMessage, lost, spent(), text);
+        if (lost) return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, lost, spent(), text);
         return this.reply(loaded, chat, cap, seenMessage, text, spent());
       }
       messages.push({ role: 'assistant', content: result.content ?? '', tool_calls: requested });
@@ -576,11 +603,11 @@ export class WorkflowAgentStepService {
         const isReply = tool?.capability.key === REPLY_TEMPLATE_CAPABILITY;
         const ends = isReply || tool?.capability.key === END_TURN_CAPABILITY;
         if (ends && turn.failed) {
-          return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn.failed, spent());
+          return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, turn.failed, spent());
         }
         // Ending the turn in silence would lose what could not be created.
         if (!isReply && ends && turn.attempt) {
-          return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn.attempt, spent());
+          return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, turn.attempt, spent());
         }
         if (tool?.capability.key === HANDOFF_CAPABILITY) {
           rawArgs = await this.truthfulHandoff(loaded, turn, rawArgs);
@@ -610,7 +637,7 @@ export class WorkflowAgentStepService {
           } else {
             templateSaid = ready.text;
             if (turn.attempt && !asksCustomer(templateSaid, promisesPerson(templateSaid))) {
-              return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn.attempt, spent());
+              return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, turn.attempt, spent());
             }
             unread = refreshes < AGENT_MAX_REFRESHES ? await this.newerInbound(storeId, conversationId, seenInbound) : [];
             if (unread.length > 0) {
@@ -725,9 +752,17 @@ export class WorkflowAgentStepService {
       // The one that already existed proves itself by its number, never a new one.
       const existed = kind && outcome.receipt?.already_created ? String(outcome.receipt.number ?? '') : null;
       if (kind && existed) turn.seen.push({ kind, number: existed, live: true });
-      else proof.created.forEach((proved) => turn.created.add(proved));
+      else if (kind || capability === CONVERT_TO_ORDER) proof.created.forEach((proved) => turn.created.add(proved));
+      else if (workflowCapability(capability)?.kind === 'write') turn.wrote.push({ capability, args });
       turn.seen.push(...proof.known);
-      if (outcome.receipt) turn.receipt = outcome.receipt;
+      const receipt = outcome.receipt ?? this.bookingChange(turn, capability, args, outcome);
+      const told = (r: Record<string, unknown>) =>
+        receiptText(r) === receiptText(receipt!) || (!receipt!.moved && !receipt!.cancelled && !!r.number && r.kind === receipt!.kind && r.number === receipt!.number);
+      if (receipt && !turn.receipts.some(told)) {
+        turn.receipts.push(receipt);
+      }
+      // What was told as done is done now.
+      if (turn.attempt?.notDone && workflowCapability(capability)?.kind === 'write') turn.attempt = null;
       if (kind && turn.failed?.kind === kind) turn.failed = null;
       if (kind && turn.attempt?.kind === kind) turn.attempt = null;
       if (capability === CUSTOMER_CREATE_CAPABILITY && turn.attempt?.kind === 'booking') turn.attempt = null;
@@ -737,9 +772,15 @@ export class WorkflowAgentStepService {
     if (capability === CUSTOMER_CREATE_CAPABILITY && close === 'booking' && outcome.status === 'failed') {
       turn.attempt = { kind: 'booking', args: {}, error: `no se pudo registrar al cliente. ${outcome.error}` };
     }
+    if (outcome.status === 'pending_approval') {
+      const sale = ON_A_SALE.exec(capability);
+      if (sale && workflowCapability(capability)?.kind === 'write') {
+        turn.pending = { kind: kind ?? (sale[1] as ClosingKind | undefined) ?? null };
+        if (turn.attempt?.notDone) turn.attempt = null;
+      }
+    }
     if (!kind) return;
     if (outcome.status === 'pending_approval') {
-      turn.pending = kind;
       if (turn.attempt?.kind === kind) turn.attempt = null;
     } else if (outcome.status === 'rejected') {
       turn.failed = { kind, args, error: 'una persona del equipo la rechazó.' };
@@ -761,7 +802,10 @@ export class WorkflowAgentStepService {
     const promised = promisesPerson(text);
     if (asksCustomer(text, promised)) return null;
     // After the correction it talked about one that does exist, by its number.
-    const named = turn.attempt?.error === NEVER_CREATED && (claimedClosings(text).length > 0 || namesKnown(text, this.knownRecords(turn)));
+    const context = this.gateContext(turn);
+    const named =
+      turn.attempt?.error === NEVER_CREATED &&
+      (claimedClosings(text).length > 0 || namesKnown(text, context.known) || talksOfSaved(text, context));
     // Corrected only because it was not understood, and now it just informs.
     const cleared = turn.attempt?.unclear && !promised && !!text && plainAnswer(text) === 'informs';
     if (turn.attempt && !cleared && (promised || !named)) return turn.attempt;
@@ -772,47 +816,77 @@ export class WorkflowAgentStepService {
     return tool.capability.key === HANDOFF_CAPABILITY && tool.mode === 'auto';
   }
 
-  private untrueClosings(turn: TurnState, text: string): ClosingKind[] {
-    return unprovenClosings(text, {
+  /** What the gate compares a text with: what is saved and what this turn did. */
+  private gateContext(turn: TurnState): GateContext {
+    const known: KnownRecord[] = [
+      ...turn.seen,
+      ...turn.records.map(({ kind, number, live, saved, created_at }) => ({
+        kind,
+        number,
+        live: live !== false,
+        recent: Date.now() - created_at.getTime() < JUST_MADE_MS,
+        saved,
+      })),
+      ...turn.receipts.filter((receipt) => receipt.number && !receipt.cancelled).map(receiptRecord),
+    ];
+    return {
+      known,
       created: turn.created,
-      known: this.knownRecords(turn),
+      wrote: turn.wrote,
       heard: turn.heard.join('\n'),
-    });
+      asked: turn.asked,
+      saidBefore: turn.saidBefore,
+      customerName: turn.customerName,
+      today: turn.today,
+    };
   }
 
-  private knownRecords(turn: TurnState): KnownRecord[] {
-    return [...turn.seen, ...turn.records.map(({ kind, number }) => ({ kind, number, live: true }))];
+  /** What the system tells when something was done or waits, with what else the AI informs. */
+  private systemText(turn: TurnState, said: string): string {
+    const done = turn.receipts.map(receiptText);
+    if (turn.pending) return [...done, personConfirmsText(turn.pending.kind)].join('\n\n');
+    const more = informationOf(said, this.gateContext(turn));
+    return [...done, ...(more ? [more] : [])].join('\n\n').slice(0, MAX_TEXT);
   }
 
-  /**
-   * Review r4 (M1) · With «Al terminar» chosen and nothing created nor waiting
-   * for approval, what `text` makes the customer believe is closed (or null).
-   */
-  private closedWithNothing(turn: TurnState, close: WorkflowAgentClose | undefined, text: string): ClosingKind | null {
-    if (!close || turn.created.size > 0 || turn.pending) return null;
-    return readsAsClosed(text, this.knownRecords(turn), this.justMade(turn));
+  /** What a stopped text leaves for a person if the AI insists. */
+  private unbacked(turn: TurnState, close: WorkflowAgentClose | undefined, stop: GateStop): FailedClosing {
+    const existing = this.liveRecords(turn).length > 0;
+    return {
+      kind: stop.kind ?? (close && close !== 'handoff' ? close : 'order'),
+      args: {},
+      error: NEVER_CREATED,
+      unclear: stop.reason === 'unclear',
+      notDone: existing || (!close && !stop.kind),
+    };
   }
 
-  /**
-   * Review r5 (M1) · The same by the state of the turn: with nothing created,
-   * an answer that is neither a question, a person nor information is not sent.
-   * Right after a real one it may be about that one.
-   */
-  private unbacked(turn: TurnState, close: WorkflowAgentClose | undefined, text: string): FailedClosing | null {
-    const closed = this.closedWithNothing(turn, close, text);
-    if (closed) return { kind: closed, args: {}, error: NEVER_CREATED };
-    if (!close || turn.created.size > 0 || turn.pending || this.justMade(turn) || namesKnown(text, this.knownRecords(turn))) return null;
-    const answer = unbackedAnswer(text, onlyThanks(turn.asked));
-    const kind = close === 'handoff' ? 'order' : close;
-    return answer && { kind, args: {}, error: NEVER_CREATED, unclear: answer === 'unclear' };
+  private liveRecords(turn: TurnState): ChatRecord[] {
+    return turn.records.filter((record) => record.live !== false);
   }
 
-  private justMade(turn: TurnState): boolean {
-    return turn.records.some((record) => Date.now() - record.created_at.getTime() < JUST_MADE_MS);
+  /** Told to the AI, once, about the text that did not leave. */
+  private correction(turn: TurnState, stop: GateStop, canClose: boolean, canHandOff: boolean): string {
+    const records = this.liveRecords(turn);
+    if (records.length > 0) return nothingChangedNote(records, canHandOff);
+    return stop.reason === 'claims' && stop.kind ? falseClaimNote([stop.kind], canClose, canHandOff) : nothingClosedNote(canClose, canHandOff);
   }
 
-  private canClose(offered: readonly OfferedCapabilityTool[], kind: ClosingKind): boolean {
-    return offered.some((o) => closingKindOf(o.capability.key) === kind);
+  /** A booking really moved or cancelled in this turn, as the customer reads it. */
+  private bookingChange(
+    turn: TurnState,
+    capability: string,
+    args: Record<string, unknown>,
+    outcome: Extract<AiToolCallOutcome, { status: 'done' }>,
+  ): Record<string, unknown> | null {
+    const number = turn.records.find((record) => record.kind === 'booking' && record.id === Number(args.booking_id))?.number;
+    const booking = { kind: 'booking', ...(number && { number }) };
+    if (capability === 'vendix.booking.cancel') return { ...booking, cancelled: true };
+    if (capability !== 'vendix.booking.reschedule') return null;
+    const moved = (outcome.data as { rescheduled?: unknown } | null | undefined)?.rescheduled;
+    // The store approves the changes of time: a request waits, nothing moved.
+    if (moved === false) turn.pending = { kind: 'booking' };
+    return moved === true ? { ...booking, moved: true, date: args.date, start_time: args.start_time } : null;
   }
 
   /** The template and every value it needs, or what the AI must correct. */
@@ -836,10 +910,13 @@ export class WorkflowAgentStepService {
       return { error: `Falta el texto de: ${missing.map((f) => `${f.key} (${f.label})`).join(', ')}.` };
     }
     const text = filledTemplateText(template, parameters);
-    const untrue = this.untrueClosings(turn, text);
-    if (untrue.length > 0) return { error: falseClaimNote(untrue, false) };
-    if (wrongTotal(text, turn.receipt)) return { error: `El total no es el que se guardó. ${receiptText(turn.receipt!)}` };
-    if (this.closedWithNothing(turn, close, text)) return { error: nothingClosedNote(false, close === 'handoff') };
+    if (turn.pending && !promisesPerson(text)) {
+      return { error: 'No se envió: hay algo pendiente de que una persona lo apruebe. No envíes más mensajes: el cliente ya va a leer que una persona le confirma.' };
+    }
+    const receipt = turn.receipts.at(-1);
+    if (receipt && wrongTotal(text, receipt)) return { error: `El total no es el que se guardó. ${receiptText(receipt)}` };
+    const stop = gateStop(text, this.gateContext(turn));
+    if (stop) return { error: this.correction(turn, stop, false, close === 'handoff') };
     return {
       text,
       args: {
@@ -858,17 +935,25 @@ export class WorkflowAgentStepService {
     const args = argsOf(rawArgs);
     const said = typeof args.customer_message === 'string' ? args.customer_message.trim() : '';
     const lost = turn.failed ?? turn.attempt;
-    const kind = lost?.kind ?? turn.pending;
-    const untrue = said ? this.untrueClosings(turn, said) : [];
-    const closed = this.closedWithNothing(turn, loaded.stage.agent?.on_close, said);
-    if (closed && untrue.length === 0) untrue.push(closed);
-    // Nothing tells what it is about: the customer reads the plain notice.
-    const vague = !closed && untrue.length === 0 && !!said && !!this.unbacked(turn, loaded.stage.agent?.on_close, said);
+    const records = this.liveRecords(turn);
+    const stop = said ? gateStop(said, this.gateContext(turn)) : null;
     const silent = !said && (!!lost || !!loaded.stage.agent?.on_close);
-    if (untrue.length === 0 && !silent && !vague && !lost) return rawArgs;
-    if (untrue.length > 0 || silent || vague) args.customer_message = personConfirmsText(kind ?? untrue[0] ?? null);
+    const done = !!turn.pending || turn.receipts.length > 0;
+    if (!stop && !silent && !lost && !done && !records.length) return rawArgs;
+    if (stop || silent || done) {
+      const kind = lost && !lost.notDone ? lost.kind : turn.pending ? turn.pending.kind : records.length ? null : (stop?.kind ?? null);
+      args.customer_message = this.personText(turn, kind);
+    }
+    // Who receives the chat reads which order or booking already exists.
+    if (records.length > 0 && !lost?.notDone) {
+      const exists = ['Ya creado en este chat:', ...records.map((record) => `• ${record.text}`)].join('\n');
+      const summary = typeof args.summary === 'string' ? args.summary.trim() : '';
+      // Without a summary the hand-off writes its own: this goes in its own note.
+      if (summary) args.summary = `${summary}\n\n${exists}`;
+      else if (!lost && loaded.conversationId) await this.leaveNote(loaded.conversationId, exists);
+    }
     if (lost) {
-      const detail = await this.closingSummary(lost);
+      const detail = await this.closingSummary(turn, lost);
       args.summary = [typeof args.summary === 'string' ? args.summary.trim() : '', detail].filter(Boolean).join('\n\n');
     }
     return JSON.stringify(args);
@@ -887,14 +972,15 @@ export class WorkflowAgentStepService {
     offered: readonly OfferedCapabilityTool[],
     cap: number,
     seenMessage: number,
+    turn: TurnState,
     failed: FailedClosing | 'promised',
     spent: Pick<AgentResolution, 'tokens' | 'tool_calls' | 'model'>,
     said = '',
   ): Promise<AgentResolution> {
-    const summary = failed === 'promised' ? promisedSummary(said) : await this.closingSummary(failed);
+    const summary = failed === 'promised' ? promisedSummary(said) : await this.closingSummary(turn, failed);
     const tool = offered.find((o) => this.isHandoff(o));
     const keeps = promisesPerson(said) && (!tool || said.length <= MAX_HANDOFF_MESSAGE);
-    const notice = keeps ? said : personConfirmsText(failed === 'promised' ? null : failed.kind);
+    const notice = keeps ? said : this.personText(turn, failed === 'promised' || failed.notDone ? null : failed.kind);
     const blocked = await this.blockedReason(loaded, chat.id);
     if (blocked) {
       await this.leaveNote(chat.id, summary);
@@ -915,10 +1001,21 @@ export class WorkflowAgentStepService {
       }
     }
     await this.leaveNote(chat.id, summary);
-    return this.reply(loaded, chat, cap, seenMessage, notice, spent);
+    const answer = await this.reply(loaded, chat, cap, seenMessage, notice, spent);
+    if (answer.outcome !== 'replied') await this.leaveNote(chat.id, NOT_TOLD_NOTE);
+    return answer;
   }
 
-  private async closingSummary(failed: FailedClosing): Promise<string> {
+  /** «Una persona te confirma», after what this turn did create. */
+  private personText(turn: TurnState, kind: ClosingKind | null): string {
+    const person = personConfirmsText(kind);
+    const text = [...turn.receipts.map(receiptText), person].join('\n\n');
+    if (text.length <= MAX_HANDOFF_MESSAGE) return text;
+    return [...turn.receipts.map((receipt) => receiptText({ ...receipt, lines: [] })), person].join('\n\n').slice(-MAX_HANDOFF_MESSAGE);
+  }
+
+  private async closingSummary(turn: TurnState, failed: FailedClosing): Promise<string> {
+    if (failed.notDone) return notDoneSummary(turn.asked, this.liveRecords(turn));
     const items = Array.isArray(failed.args.items) ? (failed.args.items as Array<Record<string, unknown>>) : [failed.args];
     const ids = [...new Set(items.map((item) => Number(item?.product_id)).filter((id) => Number.isInteger(id) && id > 0))];
     let names = new Map<number, string>();
@@ -992,35 +1089,73 @@ export class WorkflowAgentStepService {
     if (orders.length > 0) {
       const rows = await this.prisma.orders.findMany({
         where: { ...where(orders), state: { notIn: ['cancelled', 'refunded'] } },
-        select: { order_number: true, grand_total: true, created_at: true },
+        select: {
+          order_number: true,
+          grand_total: true,
+          created_at: true,
+          state: true,
+          notes: true,
+          internal_notes: true,
+          order_items: { select: { product_name: true, quantity: true, notes: true } },
+        },
       });
       for (const row of rows) {
         records.push({
           kind: 'order',
           number: row.order_number,
-          text: `Pedido ${row.order_number}, total $${Number(row.grand_total).toLocaleString('es-CO')}`,
+          text: `Pedido ${row.order_number}, total $${Number(row.grand_total).toLocaleString('es-CO')}${linesText(row.order_items)}`,
           created_at: row.created_at ?? new Date(0),
+          live: !['delivered', 'finished'].includes(row.state),
+          saved: {
+            state: row.state,
+            total: Number(row.grand_total),
+            lines: savedLines(row.order_items),
+            address: savedNote(row, 'Dirección') || undefined,
+            notes: [row.notes, ...(row.order_items ?? []).map((item) => item.notes)].filter(Boolean).join('\n'),
+          },
         });
       }
     }
     if (bookings.length > 0) {
       const rows = await this.prisma.bookings.findMany({
         where: { ...where(bookings), status: { notIn: ['cancelled', 'no_show'] } },
-        select: { booking_number: true, date: true, start_time: true, created_at: true },
+        select: {
+          id: true,
+          booking_number: true,
+          date: true,
+          start_time: true,
+          created_at: true,
+          status: true,
+          product: { select: { name: true } },
+        },
       });
       for (const row of rows) {
         records.push({
           kind: 'booking',
+          id: row.id,
           number: row.booking_number,
           text: `Reserva ${row.booking_number}, ${row.date.toISOString().slice(0, 10)} ${row.start_time}`,
           created_at: row.created_at ?? new Date(0),
+          live: row.status !== 'completed',
+          saved: {
+            state: row.status,
+            date: row.date.toISOString().slice(0, 10),
+            start_time: row.start_time,
+            lines: row.product ? [{ name: row.product.name, quantity: 1 }] : [],
+          },
         });
       }
     }
     if (quotations.length > 0) {
       const rows = await this.prisma.quotations.findMany({
         where: where(quotations),
-        select: { quotation_number: true, grand_total: true, created_at: true },
+        select: {
+          quotation_number: true,
+          grand_total: true,
+          created_at: true,
+          status: true,
+          quotation_items: { select: { product_name: true, quantity: true } },
+        },
       });
       for (const row of rows) {
         records.push({
@@ -1028,6 +1163,8 @@ export class WorkflowAgentStepService {
           number: row.quotation_number,
           text: `Cotización ${row.quotation_number}, total $${Number(row.grand_total).toLocaleString('es-CO')}`,
           created_at: row.created_at ?? new Date(0),
+          live: !['rejected', 'expired', 'cancelled', 'converted'].includes(row.status),
+          saved: { state: row.status, total: Number(row.grand_total), lines: savedLines(row.quotation_items) },
         });
       }
     }

@@ -2,7 +2,7 @@ import { onlyThanks, unbackedAnswer } from './workflow-agent-plain-answer.logic'
 import { readsAsClosed } from './workflow-agent-closing.logic';
 
 /** Review r5 of QUI-1547 (M1): with nothing created, only questions, information and courtesy leave. */
-const stopped = (text: string) => readsAsClosed(text, []) ?? unbackedAnswer(text);
+const stopped = (text: string) => readsAsClosed(text) ?? unbackedAnswer(text);
 
 describe('QUI-1547 · an answer nothing backs is not sent', () => {
   it.each([

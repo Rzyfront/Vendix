@@ -31,6 +31,22 @@ export interface KnownRecord {
   number: string;
   /** Still open: one delivered last year never proves that one «quedó creado». */
   live: boolean;
+  /** Made a moment ago: «gracias por tu compra» is about it, also without its number. */
+  recent?: boolean;
+  /** What the database has: a text about it may not say anything else. */
+  saved?: SavedRecord;
+}
+
+export interface SavedRecord {
+  state?: string;
+  total?: number;
+  lines?: ReadonlyArray<{ name: string; quantity: number }>;
+  address?: string;
+  /** Notes of the sale, with the contact and the payment agreed. */
+  notes?: string;
+  /** YYYY-MM-DD and HH:mm of a booking. */
+  date?: string;
+  start_time?: string;
 }
 
 /** What lets the AI talk about something as done. */
@@ -71,7 +87,19 @@ function recordsIn(data: unknown): KnownRecord[] {
       for (const kind of Object.keys(NUMBER_KEY) as ClosingKind[]) {
         const number = row?.[NUMBER_KEY[kind]];
         if (typeof number !== 'string' || !number) continue;
-        out.push({ kind, number, live: list !== 'past' && !ENDED.includes(String(row?.state ?? row?.status ?? '')) });
+        const state = String(row?.state ?? row?.status ?? '');
+        out.push({
+          kind,
+          number,
+          live: list !== 'past' && !ENDED.includes(state),
+          saved: {
+            state,
+            ...(typeof row?.total === 'number' && { total: row.total }),
+            ...(typeof row?.date === 'string' && { date: row.date }),
+            ...(typeof row?.start_time === 'string' && { start_time: row.start_time }),
+            ...(typeof row?.service === 'string' && { lines: [{ name: row.service, quantity: 1 }] }),
+          },
+        });
       }
     }
   }
@@ -362,7 +390,7 @@ export function claimedClosings(text: string): ClosingKind[] {
 }
 
 /** The text gives the number of the record («ORD-1» is not «ORD-15»). */
-function names(text: string, number: string): boolean {
+export function names(text: string, number: string): boolean {
   const escaped = number.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(?<![\\p{L}\\d])${escaped}(?![\\p{L}\\d]|-\\d)`, 'iu').test(text);
 }
@@ -432,7 +460,7 @@ const OFFERS = /\b(?:tengo|tenemos|hay|queda|quedan)\b[^.!?\n]*(?:\ba las? \d|\b
 const TO_CHOOSE = /\b(?:libres?|disponibles?)\b|\bo (?:a )?(?:las? )?\d/;
 /** Review r5 (M1): «tu cita queda el martes a las 3» tells it, it does not offer it. */
 const TOLD_TIME =
-  /\b(?:tu|su) (?:cita|reserva|reservacion|turno|mesa|cupo)\b|\bte esperamos\b|^[^\p{L}]*(?:listo|perfecto|hecho|excelente)\b[^.!?\n]*\bqueda\b/u;
+  /\b(?:tu|su) (?:cita|reserva|reservacion|turno|mesa|cupo)\b|\bte esper(?:o|amos)\b|\bnos vemos\b|\bno hay (?:problema|lio)\b|^[^\p{L}]*(?:listo|perfecto|hecho|excelente)\b[^.!?\n]*\bqueda\b/u;
 
 const offersTime = (flat: string): boolean =>
   flat
@@ -526,6 +554,9 @@ const AFTER_CUSTOMER =
 const NOT_DONE_AFTER = /^\s+(?:aun\s+|todavia\s+)?no\s+(?:ha|se|esta|fue|quedo|pud|exist|aparec|tiene)/;
 const A_TIME = `(?:en\\s+(?:unos\\s+|aproximadamente\\s+)?\\d|a\\s+las?\\s+\\d|hoy|manana|pronto|enseguida|ya\\s+mismo|en\\s+(?:un|unos|breve))`;
 
+/** «Eliges, pagas y tu pedido entra a cocina»: how buying works. */
+export const HOW_TO_BUY = /\b(?:eliges|pagas|(?:pide|compra|ordena) en linea)\b/;
+
 /** It only mentions the sale: also true right after a real one («gracias por tu compra»). */
 const MENTIONS: readonly RegExp[] = [
   // «Gracias por tu pedido», «todo listo para tu cita»
@@ -559,10 +590,9 @@ const BLANK_FIELD = new RegExp(`\\b${DATUM}\\b[^:\\n]{0,40}:[\\s*_]*(?:\\n|$)`);
  * a text that talks about the purchase or the appointment of the customer and
  * leaves them nothing to answer reads as a closed one, whatever its words.
  * Prices, opening hours and how to order do not count. Null: it may be sent.
- * `recent`: the chat really has one just made, so only mentioning it is fine.
  */
-export function readsAsClosed(text: string, known: readonly KnownRecord[], recent = false): ClosingKind | null {
-  if (!text || namesKnown(text, known) || asksCustomer(text) || promisesPerson(text)) return null;
+export function readsAsClosed(text: string): ClosingKind | null {
+  if (!text || asksCustomer(text) || promisesPerson(text)) return null;
   const flat = plain(text);
   if (BLANK_FIELD.test(flat)) return null;
   const closed = withoutQuestionsOf(flat).some((sentence) => {
@@ -572,12 +602,12 @@ export function readsAsClosed(text: string, known: readonly KnownRecord[], recen
         const before = sentence.slice(0, match.index);
         const after = sentence.slice(match.index + match[0].length);
         const clause = before.slice(Math.max(before.lastIndexOf(';'), before.lastIndexOf(':')) + 1);
-        if (DEPENDS.test(clause) || DENIED.test(before) || AFTER_CUSTOMER.test(after)) return false;
+        if (DEPENDS.test(clause) || HOW_TO_BUY.test(before) || DENIED.test(before) || AFTER_CUSTOMER.test(after)) return false;
         if (!mention) return true;
         return !NOT_MADE_YET.test(before) && !OTHER_BEFORE.test(before) && !NOT_DONE_AFTER.test(after) && !ONLY_COST.test(after) && !HOW_TO_ORDER.test(after);
       });
     if (!BALANCE.test(sentence) && !/\b(?:seria|quedaria)\b/.test(sentence) && holds(TOTAL, false)) return true;
-    return SETTLED.some((pattern) => holds(pattern, false)) || (!recent && MENTIONS.some((pattern) => holds(pattern, true)));
+    return SETTLED.some((pattern) => holds(pattern, false)) || MENTIONS.some((pattern) => holds(pattern, true));
   });
   if (!closed) return null;
   if (/\b(?:cita|reserva|reservacion|turno|mesa|cupo)\b/.test(flat)) return 'booking';
@@ -605,6 +635,17 @@ export function nothingClosedNote(canClose: boolean, canHandOff: boolean): strin
       : 'Si no la puedes crear, di que una persona de la tienda lo confirma. ') +
     'Si falta algo o solo le estás informando, termina con la pregunta que el cliente debe responder. ' +
     'Si hablas de una que ya existía, escribe su número exacto.'
+  );
+}
+
+/** Told to the AI, once, when its text gives for done a change that no tool made. */
+export function nothingChangedNote(records: readonly ChatRecord[], canHandOff: boolean): string {
+  return (
+    'Tu mensaje NO se envió: da por hecho algo que ninguna herramienta hizo en este turno, o no coincide con lo que está guardado. ' +
+    (records.length ? `Lo guardado es: ${records.map((record) => record.text).join('; ')}. ` : '') +
+    'Si el cliente pide un cambio, una cancelación, algo más u otro pedido, hazlo con la herramienta que corresponda; si no la tienes, ' +
+    (canHandOff ? 'pasa el chat a una persona con la herramienta. ' : 'di que una persona de la tienda lo confirma. ') +
+    'Si solo pregunta por lo que ya existe, responde con su número y los datos exactos.'
   );
 }
 
@@ -653,11 +694,13 @@ export function receiptText(receipt: Record<string, unknown>): string {
     return `Tu ${noun}${receipt.number ? ` ${String(receipt.number)}` : ''} ya estaba ${created}.${receipt.total === undefined ? '' : ` Total: ${money(receipt.total)}`}`;
   }
   const number = receipt.number ? ` ${String(receipt.number)}` : '';
+  const when = [receipt.date, receipt.start_time].filter(Boolean).join(' ');
+  if (receipt.cancelled) return `Tu ${noun}${number} quedó cancelad${created.slice(-1)}.`;
+  if (receipt.moved) return `Tu ${noun}${number} quedó para el ${when}.`;
   const lines = Array.isArray(receipt.lines) ? (receipt.lines as ReceiptLine[]) : [];
   const detail = lines.map(
     (line) => `• ${Number(line.quantity) || 1} x ${String(line.name ?? '')}${line.notes ? ` (${String(line.notes)})` : ''}`,
   );
-  const when = [receipt.date, receipt.start_time].filter(Boolean).join(' ');
   return [
     `Tu ${noun}${number} quedó ${created}.`,
     ...detail,
@@ -729,22 +772,37 @@ export function failedClosingSummary(
     `La IA no pudo crear ${KIND_TEXT[kind].article}: ${error}`,
     ...(lines.length ? ['Lo que pidió:', ...lines] : []),
     ...data,
-    'El cliente ya sabe que una persona le confirma.',
   ].join('\n');
 }
 
 /** Note for the team when the AI told the customer that a person follows. */
 export function promisedSummary(text: string): string {
   return [
-    'La IA le dijo al cliente que una persona le confirma y no creó nada. Revisa la conversación y respóndele.',
-    `Último mensaje de la IA: «${text}»`,
+    'La IA respondió que una persona confirma y no creó nada. Revisa la conversación y respóndele al cliente.',
+    `Mensaje de la IA: «${text}»`,
   ].join('\n');
 }
+
+/** Note when the customer asked for something about what already exists and no tool did it. */
+export function notDoneSummary(asked: string, records: readonly ChatRecord[]): string {
+  return [
+    'La IA no hizo lo que pidió el cliente: nada cambió. Revisa si es un cambio o algo aparte y respóndele.',
+    ...(asked ? [`El cliente escribió: «${asked.slice(0, 500)}»`] : []),
+    ...(records.length ? ['Ya creado en este chat:', ...records.map((record) => `• ${record.text}`)] : []),
+  ].join('\n');
+}
+
+/** Review r6 (m5): the notice did not leave, so the person must write first. */
+export const NOT_TOLD_NOTE = 'El aviso al cliente no se pudo enviar: todavía no sabe que una persona le va a responder. Escríbele tú.';
 
 const CLOSE_ONE_MESSAGE =
   'Lee toda la conversación antes de responder y no vuelvas a pedir un dato que el cliente ya dio. Si faltan datos, pídelos todos juntos en un solo mensaje, nunca uno por uno.';
 const CLOSE_TRUTH =
   'Solo di que algo quedó creado, registrado o confirmado si la herramienta respondió "done", y confirma con el número, los productos y el total que devolvió. Si hablas de un pedido, reserva o cotización que ya existía, escribe siempre su número exacto. Si la herramienta falla o no la tienes, di que una persona de la tienda lo confirma y pasa el chat.';
+
+/** A booking can be moved only with its own tool; another one would charge twice. */
+const CLOSE_MOVE =
+  'Si después de creada la reserva el cliente cambia el día, la hora o el servicio, o la cancela, no crees otra: si tienes la herramienta de reprogramar o cancelar, úsala con la reserva que ya existe; si no, pasa el chat a una persona y dile que una persona le confirma el cambio.';
 
 /** Nothing the AI has can edit what it created. */
 const CLOSE_CHANGE =
@@ -764,16 +822,20 @@ const CLOSE_TEXT: Readonly<Record<WorkflowAgentClose, string>> = {
 /** What the AI is told about closing (`on_close` absent = only the truth rule). */
 export function closingInstructions(close: WorkflowAgentClose | undefined): string[] {
   if (!close) return [CLOSE_TRUTH];
-  const edits = close === 'order' || close === 'quotation' ? [CLOSE_CHANGE] : [];
+  const edits = close === 'booking' ? [CLOSE_MOVE] : close === 'handoff' ? [] : [CLOSE_CHANGE];
   return [CLOSE_ONE_MESSAGE, CLOSE_TEXT[close], ...edits, CLOSE_TRUTH];
 }
 
 /** An order, booking or quotation already made in this chat. */
 export interface ChatRecord {
+  /** Of a booking: what moves or cancels it asks for it. */
+  id?: number;
   kind: ClosingKind;
   number: string;
   text: string;
   created_at: Date;
+  live?: boolean;
+  saved?: SavedRecord;
 }
 
 export function recordsInstructions(records: readonly ChatRecord[]): string[] {
@@ -781,8 +843,9 @@ export function recordsInstructions(records: readonly ChatRecord[]): string[] {
   return [
     '',
     'YA CREADO EN ESTE CHAT (no lo crees otra vez; solo crea otro si el cliente dice que es uno aparte):',
-    ...records.map((record) => `- ${record.text}`),
+    ...records.map((record) => `- ${record.text}${record.id ? ` (booking_id ${record.id})` : ''}`),
     ...(records.some((record) => record.kind !== 'booking') ? [CLOSE_CHANGE] : []),
+    ...(records.some((record) => record.kind === 'booking') ? [CLOSE_MOVE] : []),
   ];
 }
 

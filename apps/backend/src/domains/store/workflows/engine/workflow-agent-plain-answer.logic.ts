@@ -1,4 +1,4 @@
-import { DATUM, DEPENDS, NOT_MADE_YET, asksCustomer, plain, promisesPerson, withoutQuestions } from './workflow-agent-closing.logic';
+import { DATUM, DEPENDS, HOW_TO_BUY, NOT_MADE_YET, asksCustomer, plain, promisesPerson, withoutQuestions } from './workflow-agent-closing.logic';
 
 /**
  * Review r5 (M1) · A flow that must close the sale and created nothing decides
@@ -85,11 +85,11 @@ const NAME_WORDS = 2;
 
 const SAYS_NO = /\b(?:no|nunca|tampoco|ningun\p{L}*|lamentablemente|agotad[oa]s?|cancelad[oa]s?)\b/u;
 const OF_THE_STORE =
-  /\b(?:tenemos|tengo|manejamos|ofrecemos|vendemos|hay|aceptamos|contamos con|abrimos|abre|cerramos|cierra|atendemos|trabajamos|hacemos|somos|soy|ubicad[oa]s?|nos encuentras|horarios?|incluyen?|contienen?|traen?|vienen?|miden?|pesan?|disponibles?|garantia|https?:|www\.|hasta las \d)|\brecib(?:imos|o) .*\b(?:pagos?|efectivo|tarjetas?|transferencias?|nequi|daviplata)\b/;
+  /\b(?:tenemos|tengo|manejamos|ofrecemos|vendemos|hay|aceptamos|contamos con|abrimos|abre|cerramos|cierra|atendemos|trabajamos|hacemos|somos|soy|ubicad[oa]s?|nos encuentras|(?:estamos|quedamos|nos encontramos) en (?:(?:la|el|todo el) )?(?:calle|carrera|cra|cr|cll?|avenida|av|diagonal|transversal|barrio|centro|local|sector|plaza|parque|autopista|via|vereda|km|kilometro)|horarios?|incluyen?|contienen?|traen?|vienen?|miden?|pesan?|disponibles?|garantia|https?:|www\.|hasta las \d)|\brecib(?:imos|o) .*\b(?:pagos?|efectivo|tarjetas?|transferencias?|nequi|daviplata)\b/;
 const YOU_CAN = /\b(?:pued\p{L}*|podrias?|podemos)\b/u;
 const WRITE_US = /^[^\p{L}]*(?:escribe|envia|cuenta|dime|dinos|manda|haz|visita|entra|elige|escoge|avisa|llama|mira|consulta)/u;
 const I_TELL_YOU = /\b(?:te (?:ayud|cuent|explic|recomiend|recomend|compart)\p{L}*|ayudarte|te dejo (?:el|la|los|las|nuestr\p{L}*))\b/u;
-const SAVED = new RegExp(
+export const SAVED = new RegExp(
   `(?:registr|anot|guard|actualiz|recib|tom)\\p{L}*\\s+(?:tus?|el|la|los)\\s+(?:${DATUM}|datos|mensaje|pregunta|solicitud)\\b`,
   'u',
 );
@@ -101,10 +101,14 @@ const OF_THIS_MOMENT = /\b(?:ya|ahora|te|contigo|hoy|manana|a las? \d|list[oa]s?
 /** `plain` reads «sí» as «ya»; here «sí los tenemos» must not be «ya los tenemos». */
 const flatOf = (text: string): string => plain(text.normalize('NFC').toLowerCase().replace(/(?<!\p{L})sí(?!\p{L})/gu, 'claro'));
 
+/** What is left of a sentence (already `plain`) without its greetings and thanks. */
+export const withoutCourtesy = (flat: string): string => flat.replace(COURTESIES, ' ');
+
 /** Is the match only possible, denied or waiting for the customer? */
 function notYet(before: string, after: string): boolean {
   return (
     DEPENDS.test(before) ||
+    HOW_TO_BUY.test(before) ||
     NOT_MADE_YET.test(before) ||
     /\bno\b|\b(?:pued|podr|podem|quier|dese)\p{L}*[^,;]*$|\bpara \p{L}+[aei]r(?:te|l[oa]s?)?\b|\b(?:me|nos) (?:confirm|env|d)\p{L}*/u.test(before) ||
     /^[^,;]*?\b(?:si|cuando|una vez|apenas|en cuanto|tan pronto|hasta que|al (?:confirmar|pagar|recibir))\b/.test(after)
@@ -116,7 +120,7 @@ const says = (pattern: RegExp, sentence: string): boolean => {
   return !!match && !notYet(sentence.slice(0, match.index), sentence.slice(match.index + match[0].length));
 };
 
-function sentenceSays(lower: string, item: boolean): PlainAnswer | 'item' | null {
+function sentenceSays(lower: string, item: boolean, existing: boolean): PlainAnswer | 'item' | null {
   const flat = flatOf(lower).replace(REASSURES, ' ');
   if (!/\p{L}{3}/u.test(flat)) return null;
   if (DONE_FOR_YOU.some((pattern) => says(pattern, flat)) || says(I_DID_IT, lower)) return 'claims';
@@ -126,10 +130,14 @@ function sentenceSays(lower: string, item: boolean): PlainAnswer | 'item' | null
   const words = rest.match(/\p{L}+|\d+/gu) ?? [];
   const agrees = rest !== polite;
   if (words.length <= NAME_WORDS && rest !== flat && !/\d|(?:ad|id)[oa]s?\b/.test(rest)) return agrees ? 'agrees' : 'courtesy';
+  // With something already created, «ya no lleva gaseosa» or «son 3» talk about it.
+  const itself = existing ? /^[^\p{L}]*(?:el|la|los|las|nuestr[oa]s?|cada)\b(?!.*\b(?:ya|ahora)\b)/u : IN_ITSELF;
+  const denies = SAYS_NO.test(rest) && !(existing && /\bya no\b|\bcancelad|\b(?:sin|no lleva|no va)\b/.test(rest));
   if (
-    [PRICED, SAYS_NO, OF_THE_STORE, YOU_CAN, WRITE_US, I_TELL_YOU, SAVED, ACCOUNT, DEPENDS].some((pattern) => pattern.test(rest)) ||
+    denies ||
+    [PRICED, OF_THE_STORE, YOU_CAN, WRITE_US, I_TELL_YOU, SAVED, ACCOUNT, DEPENDS].some((pattern) => pattern.test(rest)) ||
     IN_GENERAL.test(rest) ||
-    (IN_ITSELF.test(rest) && !agrees && !OF_THIS_MOMENT.test(rest))
+    (itself.test(rest) && !agrees && !OF_THIS_MOMENT.test(rest))
   ) {
     return 'informs';
   }
@@ -139,14 +147,17 @@ function sentenceSays(lower: string, item: boolean): PlainAnswer | 'item' | null
   return agrees ? 'claims' : 'unclear';
 }
 
-/** What a text is when it neither asks the customer nor promises a person. */
-export function plainAnswer(text: string): PlainAnswer {
+/**
+ * What a text is when it neither asks the customer nor promises a person.
+ * `existing`: the chat already has an order, booking or quotation.
+ */
+export function plainAnswer(text: string, existing = false): PlainAnswer {
   const found = new Set<PlainAnswer | 'item'>();
   let listed = false;
   for (const line of text.normalize('NFC').toLowerCase().split(/\n+/)) {
     const bullet = /^\s*(?:[-*•·▪✔✅]|\d+[.)])\s+\S/u.test(line);
     for (const sentence of line.split(/(?<=[.!?…])\s+/)) {
-      const said = sentenceSays(withoutQuestions(sentence), bullet || listed);
+      const said = sentenceSays(withoutQuestions(sentence), bullet || listed, existing);
       if (said) found.add(said);
       // «Tenemos:» and the lines under it.
       listed = said === 'informs' ? /:\s*$/.test(sentence) : listed && said === 'item';
@@ -169,6 +180,15 @@ export function saysItIsGoing(text: string): boolean {
     .some((sentence) => GOING.some((pattern) => says(pattern, sentence)));
 }
 
+/** Every sentence, besides greetings, is a price or how the store works. */
+export function givesFacts(text: string): boolean {
+  const told = text
+    .split(/(?<=[.!?…])\s+|\n+/)
+    .map((sentence) => withoutCourtesy(flatOf(withoutQuestions(sentence)).replace(REASSURES, ' ')))
+    .filter((flat) => (flat.match(/\p{L}+/gu) ?? []).length > NAME_WORDS);
+  return told.length > 0 && told.every((flat) => PRICED.test(flat) || OF_THE_STORE.test(flat));
+}
+
 /** The customer only says thanks or goodbye: «¡Listo Ana, feliz noche!» closes nothing. */
 export function onlyThanks(text: string): boolean {
   const flat = plain(text);
@@ -185,10 +205,10 @@ export function onlyThanks(text: string): boolean {
  * With nothing created nor waiting: may `text` leave? `thanked`: the customer
  * had only said thanks, so agreeing with them gives nothing for done.
  */
-export function unbackedAnswer(text: string, thanked = false): 'claims' | 'unclear' | null {
+export function unbackedAnswer(text: string, thanked = false, existing = false): 'claims' | 'unclear' | null {
   if (!text) return null;
   if (asksCustomer(text) || promisesPerson(text)) return saysItIsGoing(text) ? 'claims' : null;
-  const answer = plainAnswer(text);
+  const answer = plainAnswer(text, existing);
   if (answer === 'claims') return 'claims';
   if (thanked || answer === 'informs' || answer === 'courtesy') return null;
   return answer === 'agrees' ? 'claims' : 'unclear';

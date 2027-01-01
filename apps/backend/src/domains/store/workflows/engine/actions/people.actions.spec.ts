@@ -349,13 +349,23 @@ describe('WorkflowPeopleActions', () => {
 
     describe('QUI-1547: la misma reserva repetida en el chat (revisión r3)', () => {
       const map = { product_id: '8', date: '2026-12-20', start_time: '09:30', end_time: '10:30', provider_id: '3' };
-      const existing = (over: Record<string, unknown> | null) => {
+      const existing = (...rows: Array<Record<string, unknown>>) => {
         prisma.workflow_instance_events.findFirst
           .mockResolvedValueOnce({ payload: { conversation_id: 31 } })
           .mockResolvedValueOnce({ payload: { conversation_id: 31 } });
         prisma.crm_messages = { findMany: jest.fn().mockResolvedValue([{ business_ref_id: 50 }]) };
         prisma.bookings = {
-          findFirst: jest.fn().mockResolvedValue(over && { id: 50, booking_number: 'BKG-50', provider_id: 3, ...over }),
+          findMany: jest.fn().mockResolvedValue(
+            rows.map((over) => ({
+              id: 50,
+              booking_number: 'BKG-50',
+              provider_id: 3,
+              product_variant_id: null,
+              date: new Date('2026-12-20'),
+              start_time: '09:30',
+              ...over,
+            })),
+          ),
         };
       };
 
@@ -366,14 +376,25 @@ describe('WorkflowPeopleActions', () => {
           noted: true,
           receipt: { kind: 'booking', number: 'BKG-50', already_created: true },
         });
-        expect(prisma.bookings.findFirst.mock.calls[0][0].where).toMatchObject({
+        expect(prisma.bookings.findMany.mock.calls[0][0].where).toMatchObject({
           store_id: 1,
           id: { in: [50] },
           product_id: 8,
-          product_variant_id: null,
-          start_time: '09:30',
-          status: { notIn: ['cancelled', 'no_show'] },
+          status: { notIn: ['cancelled', 'no_show', 'completed'] },
         });
+        expect(reservations.create).not.toHaveBeenCalled();
+      });
+
+      // Revisión r6 (M2): las horas no se cruzan, así que la agenda no lo evita.
+      it.each([
+        ['otra hora que no se cruza', { start_time: '15:00' }],
+        ['otro día', { date: new Date('2026-12-22') }],
+        ['otra variante', { product_variant_id: 4 }],
+      ])('mover la cita (%s) no crea una segunda reserva: decide una persona', async (_name, over) => {
+        existing(over);
+        const moved = run('vendix.booking.create', map);
+        await expect(moved).rejects.toBeInstanceOf(WorkflowNeedsPersonError);
+        await expect(moved).rejects.toThrow('BKG-50');
         expect(reservations.create).not.toHaveBeenCalled();
       });
 
@@ -383,8 +404,8 @@ describe('WorkflowPeopleActions', () => {
         expect(reservations.create).not.toHaveBeenCalled();
       });
 
-      it('otro servicio, día u hora sí se reserva', async () => {
-        existing(null);
+      it('sin una reserva viva de ese servicio sí se reserva', async () => {
+        existing();
         await expect(run('vendix.booking.create', map)).resolves.toMatchObject({ record_id: 42 });
       });
     });

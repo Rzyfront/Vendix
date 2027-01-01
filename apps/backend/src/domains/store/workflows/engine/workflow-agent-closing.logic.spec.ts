@@ -251,7 +251,7 @@ describe('QUI-1547 · readsAsClosed', () => {
     ['Listo Ana, tu cita queda el martes a las 3 pm. ¡Te esperamos!', 'booking'],
     ['Perfecto, queda tu reserva el sábado a las 8 pm.', 'booking'],
     ['Tu pedido va en camino.', 'order'],
-  ])('«%s» is not sent without an %s', (text, kind) => expect(readsAsClosed(text, [])).toBe(kind));
+  ])('«%s» is not sent without an %s', (text, kind) => expect(readsAsClosed(text)).toBe(kind));
 
   it.each([
     '',
@@ -288,15 +288,7 @@ describe('QUI-1547 · readsAsClosed', () => {
     'Con gusto, que tengas buen día.',
     'Ya registré tus datos.',
     personConfirmsText('order'),
-  ])('«%s» may be sent', (text) => expect(readsAsClosed(text, [])).toBeNull());
-
-  it('one that exists is told by its number, or just mentioned right after it was made', () => {
-    const known = [{ kind: 'order' as const, number: 'ORD-9', live: true }];
-    expect(readsAsClosed('Gracias por tu compra, tu pedido es el ORD-9.', known)).toBeNull();
-    expect(readsAsClosed('Gracias por tu compra.', known)).toBe('order');
-    expect(readsAsClosed('Gracias por tu compra.', known, true)).toBeNull();
-    expect(readsAsClosed('Agregué la gaseosa. Total $49.000.', known, true)).toBe('order');
-  });
+  ])('«%s» may be sent', (text) => expect(readsAsClosed(text)).toBeNull());
 });
 
 describe('QUI-1547 · what proves a closing', () => {
@@ -308,8 +300,8 @@ describe('QUI-1547 · what proves a closing', () => {
     expect(evidenceOf('vendix.quotation.convert_to_order', undefined).created).toEqual(['quotation', 'order']);
     expect(evidenceOf('vendix.booking.cancel', undefined).created).toEqual([]);
     expect(evidenceOf(ORDER, { orders: [] })).toEqual({ created: [], known: [] });
-    expect(evidenceOf(ORDER, orders('processing')).known).toEqual([{ kind: 'order', number: 'ORD-9', live: true }]);
-    expect(evidenceOf(ORDER, orders('finished')).known).toEqual([{ kind: 'order', number: 'ORD-9', live: false }]);
+    expect(evidenceOf(ORDER, orders('processing')).known).toMatchObject([{ kind: 'order', number: 'ORD-9', live: true, saved: { state: 'processing' } }]);
+    expect(evidenceOf(ORDER, orders('finished')).known).toMatchObject([{ kind: 'order', number: 'ORD-9', live: false }]);
     expect(
       evidenceOf('vendix.customer.bookings_status', {
         upcoming: [{ booking_number: 'RES-2', status: 'confirmed' }],
@@ -382,6 +374,10 @@ describe('QUI-1547 · fixed texts', () => {
     expect(closingInstructions('order').join(' ')).toContain(change);
     expect(closingInstructions('quotation').join(' ')).toContain(change);
     expect(closingInstructions('booking').join(' ')).not.toContain(change);
+    // Review r6 (M2): a booking is moved, never made again.
+    const move = 'cambia el día, la hora o el servicio, o la cancela, no crees otra';
+    expect(closingInstructions('booking').join(' ')).toContain(move);
+    expect(recordsInstructions(record('booking')).join(' ')).toContain(move);
     expect(recordsInstructions(record('order')).join(' ')).toContain(change);
     expect(recordsInstructions(record('booking')).join(' ')).not.toContain(change);
   });

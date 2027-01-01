@@ -3,10 +3,14 @@ import {
   OPS_BY_FIELD_TYPE,
   STAGE_OUTCOMES,
   WORKFLOW_ACTIONS,
+  WORKFLOW_AGENT_CLOSES,
+  WORKFLOW_AGENT_CLOSE_TOOLS,
+  WORKFLOW_AGENT_LIMITS,
   WORKFLOW_AI_FORBIDDEN_INPUT_TYPES,
   WORKFLOW_AI_MEDIA_INPUT_TYPES,
   WORKFLOW_AI_OUTPUT_TYPES,
   WORKFLOW_AI_TASKS,
+  WORKFLOW_CAPABILITIES,
   WORKFLOW_END_OUTCOMES,
   WORKFLOW_ERROR_THEN,
   WORKFLOW_EXAMPLE_PURCHASE_APPROVAL,
@@ -189,6 +193,7 @@ const STAGE_TYPE_ES: Record<string, string> = {
   review: 'Revisión',
   automatic: 'Automática',
   ai: 'Paso de IA',
+  ai_agent: 'Responder con IA',
   parallel: 'Paralela',
   subflow: 'Subflujo',
   wait: 'Espera',
@@ -305,6 +310,7 @@ const SCHEMA_RULES_ES = [
   'Paso de IA: `inputs` son claves de campos declarados que la IA lee (nunca de tipo file ni user); `outputs` son los campos que escribe, del tipo que admite su tarea (`ai_step.output_types`) y nunca calculados. classify, decide, summarize y draft escriben exactamente un campo; extract, uno o varios.',
   'Paso de IA con `task: decide`: la transición de salida (`auto`, o `approve` con revisión) necesita al menos una rama con `when` sobre el campo que escribe la IA y una rama por defecto.',
   'Si la IA falla o no hay cupo: con `ai.review` nace la tarea de revisión para llenarlo a mano; sin revisión manda `ai.on_error.then` (continue por defecto, route a `route_to` o fail). Para un campo obligatorio usa `review: true` o `on_error` con `route` a una etapa de formulario.',
+  'Etapa `ai_agent` («Responder con IA»): exige el objeto `agent` (ver `ai_agent_step`) y no lleva `assignee`, `form` ni `requirements`. Responde en el chat de WhatsApp que inició el flujo, así que el flujo necesita el disparador de WhatsApp. La salida `replied` es obligatoria; las que no conectes siguen esa.',
   'Tú propones el JSON; la validez la decide siempre el validador, nunca tú.',
 ];
 
@@ -342,7 +348,7 @@ export function schemaReference(ctx: WorkflowValidationContext) {
     stage_outcomes: STAGE_OUTCOMES,
     end_outcomes: WORKFLOW_END_OUTCOMES,
     stage:
-      '{ key, name, type, start?, outcome? (end), assignee?, quorum?, form?: {fields:[keys]}, requirements?, ai? (solo type "ai"), transitions?: [{to,on,when?,require_comment?,label?}], due?: {hours,on_overdue?}, on_enter?, on_exit? }',
+      '{ key, name, type, start?, outcome? (end), assignee?, quorum?, form?: {fields:[keys]}, requirements?, ai? (solo type "ai"), agent? (solo type "ai_agent"), transitions?: [{to,on,when?,require_comment?,label?}], due?: {hours,on_overdue?}, on_enter?, on_exit? }',
     ai_step: {
       shape:
         '{ task, instructions, inputs: [claves], outputs: [claves], confidence_field?, review?, on_error?: { retries?, then?, route_to? } }',
@@ -371,6 +377,45 @@ export function schemaReference(ctx: WorkflowValidationContext) {
           on_error: { then: 'route', route_to: 'clasificar_manual' },
         },
         transitions: [{ on: 'auto', to: 'responder' }],
+      },
+    },
+    // QUI-1547: enough to design «Responder con IA» from scratch.
+    ai_agent_step: {
+      shape:
+        '{ rules, replies_cap, resources?, tools?: [{ capability, mode, fixed? }], max_tool_calls?, history_messages?, on_close? }',
+      rules: 'Obligatorio. Qué debe hacer la IA y qué no. Aquí se dice cuándo usar cada plantilla de WhatsApp, por su nombre.',
+      resources: 'Opcional. Preguntas frecuentes, políticas y horarios que la IA consulta.',
+      replies_cap: `Obligatorio. Respuestas de la IA por conversación: 1..${WORKFLOW_AGENT_LIMITS.max_replies_cap} (habitual ${WORKFLOW_AGENT_LIMITS.default_replies_cap}).`,
+      max_tool_calls: `Opcional. Llamadas a herramientas por turno: 1..${WORKFLOW_LIMITS.maxAiToolCalls}. Para crear pedidos con varios productos usa 10.`,
+      history_messages: `Opcional. Mensajes del chat que lee: 1..${WORKFLOW_AGENT_LIMITS.max_history} (por defecto ${WORKFLOW_AGENT_LIMITS.default_history}).`,
+      tools: 'Herramientas que puede usar, de `tool_capabilities`. `mode`: auto (la usa sola), ask (una persona aprueba) u off. `fixed` deja un valor fijo; en `vendix.whatsapp.handoff`, `fixed.to` es el responsable que recibe el chat (ver `assignee_kinds`).',
+      tool_capabilities: WORKFLOW_CAPABILITIES.filter((c) => c.ai.enabled && c.ai.conversation).map((c) => ({
+        capability: c.key,
+        label: c.label,
+      })),
+      trigger: { kind: 'event', event: 'whatsapp.message_received' },
+      on_close: {
+        values: WORKFLOW_AGENT_CLOSES,
+        help: 'Cómo cierra la conversación. Sin él, solo sigue las reglas. Nunca confirma algo que no se creó; si no lo puede crear, pasa el chat a una persona.',
+        needs_tool: WORKFLOW_AGENT_CLOSE_TOOLS,
+      },
+      example: {
+        key: 'responder',
+        name: 'Responder con IA',
+        type: 'ai_agent',
+        start: true,
+        agent: {
+          rules: 'Atiende pedidos. Pide en un solo mensaje el nombre, la dirección, el pedido y el medio de pago.',
+          replies_cap: WORKFLOW_AGENT_LIMITS.default_replies_cap,
+          max_tool_calls: 10,
+          on_close: 'order',
+          tools: [
+            { capability: 'vendix.catalog.search_products', mode: 'auto' },
+            { capability: WORKFLOW_AGENT_CLOSE_TOOLS.order, mode: 'auto' },
+            { capability: WORKFLOW_AGENT_CLOSE_TOOLS.handoff, mode: 'auto' },
+          ],
+        },
+        transitions: [{ on: 'replied', to: 'fin' }],
       },
     },
     assignee_kinds: [

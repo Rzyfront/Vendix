@@ -244,7 +244,7 @@ export const AGENT_CLOSE_OPTIONS: readonly { value: WorkflowAgentClose | 'rules'
   {
     value: 'rules',
     label: 'Según mis reglas',
-    hint: 'La IA sigue solo lo que escribiste en las reglas.',
+    hint: 'La IA sigue solo lo que escribiste en las reglas. Si dice que hizo algo que no hizo, no se envía: lo corrige o pasa el chat a una persona.',
   },
   {
     value: 'handoff',

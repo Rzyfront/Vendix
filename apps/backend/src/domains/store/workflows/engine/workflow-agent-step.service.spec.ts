@@ -70,6 +70,9 @@ function setup(opts: {
   /** QUI-1547: one outcome per tool call, in order. */
   toolOutcomes?: unknown[];
   templates?: AgentTemplate[];
+  /** Review r6: orders and bookings already made in this chat, as the database has them. */
+  orders?: Array<Record<string, unknown>>;
+  bookings?: Array<Record<string, unknown>>;
 }) {
   const stage = opts.stage ?? makeStage();
   const chat =
@@ -89,6 +92,12 @@ function setup(opts: {
       findMany: jest.fn().mockImplementation(async (args: { where: any; take?: number }) => {
         // The history read (newest first), then the checks for newer customer messages.
         if (args.where.id) return newer.shift() ?? [];
+        if (args.where.business_ref_type) {
+          return [
+            ...(opts.orders ?? []).map(() => ({ business_ref_type: 'order', business_ref_id: 1 })),
+            ...(opts.bookings ?? []).map(() => ({ business_ref_type: 'booking', business_ref_id: 1 })),
+          ];
+        }
         // Honors the filters the turn asks for: internal notes, outbound messages that never left.
         const rows = (opts.messages ?? [inbound('¿Tienen camisas talla M?')]).filter(
           (m: any) =>
@@ -100,6 +109,8 @@ function setup(opts: {
       findFirst: jest.fn().mockResolvedValue(opts.answeredAfter ?? null),
     },
     withoutScope: () => ({ stores: { findFirst: jest.fn().mockResolvedValue({ name: 'Tienda Sol' }) } }),
+    orders: { findMany: jest.fn().mockResolvedValue(opts.orders ?? []) },
+    bookings: { findMany: jest.fn().mockResolvedValue(opts.bookings ?? []) },
     store_settings: {
       findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }),
     },
@@ -324,6 +335,7 @@ describe('QUI-1215 B · WorkflowAgentStepService («Responder con IA»)', () => 
           tokens: { prompt: 1, completion: 1, total: 2 },
         },
       ],
+      toolOutcome: { status: 'done', record_id: null, data: { orders: [{ order_number: 'ORD-1', state: 'shipped' }] } },
     });
     await t.service.execute(row);
     expect(t.tools.call).toHaveBeenCalledWith(
@@ -682,7 +694,8 @@ describe('QUI-1215 B · agent logic', () => {
       tokens,
       toolCalls: [{ id: 'c1', type: 'function', function: { name, arguments: args } }],
     });
-    const says = { status: 'success', content: 'Listo', json: null, model: 'm', tokens };
+    // Nothing was done: «Listo» would not leave (review r6).
+    const says = { status: 'success', content: '¿Qué necesitas?', json: null, model: 'm', tokens };
     const lastMessage = (s: ReturnType<typeof setup>) => s.ai.run.mock.calls[1][0].messages.at(-1).content as string;
 
     it('every call carries the chat it comes from; a refusal is neutral for the AI and stays in the history', async () => {
@@ -976,11 +989,17 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
     };
     const said = setup({
       stage: makeStage({ tools: ORDER, on_close: 'order' }),
-      aiResults: [calls('order__create', ITEMS), says('Tu pedido ORD-801 quedó creado.')],
+      // Review r6 (m3): 2 were saved, whatever the AI says.
+      aiResults: [
+        calls('order__create', ITEMS),
+        says('Tu pedido ORD-801 quedó creado: 3 hamburguesas. Envía el comprobante al 3014577970 (Nequi).'),
+      ],
       toolOutcome: created,
     });
     await said.service.execute(row);
-    expect(sentText(said)).toBe('Tu pedido ORD-801 quedó creado.');
+    expect(sentText(said)).toBe(
+      'Tu pedido ORD-801 quedó creado.\n• 2 x Hamburguesa\nTotal: $20.000\n\nEnvía el comprobante al 3014577970 (Nequi).',
+    );
     // The action already left its note.
     expect(said.conversations.addSystemNote).not.toHaveBeenCalled();
 
@@ -1127,7 +1146,7 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
       expect(t.conversations.addSystemNote).toHaveBeenCalledWith(31, expect.stringContaining(PROMISE));
     });
 
-    it('an order that was created keeps its answer, also if a person confirms the shipping', async () => {
+    it('an order that was created is told by the system, without a person nobody called', async () => {
       const text = 'Tu pedido ORD-801 quedó creado. Una persona te confirma el valor del envío.';
       const t = setup({
         stage: stage(),
@@ -1135,7 +1154,7 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
         toolOutcome: { status: 'done', record_id: 801, noted: true, receipt: { kind: 'order', number: 'ORD-801', total: 20000 } },
       });
       await t.service.execute(row);
-      expect(sentText(t)).toBe(text);
+      expect(sentText(t)).toBe('Tu pedido ORD-801 quedó creado.\nTotal: $20.000');
     });
 
     it('r3: an order that was created is never told with another number', async () => {
@@ -1162,7 +1181,7 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
     it('M3: the one that already existed is not told as a new one', async () => {
       const t = setup({
         stage: stage(),
-        aiResults: [calls('order__create', ITEMS), says('Tu segundo pedido quedó creado.'), says('Ya tienes creado tu pedido ORD-700.')],
+        aiResults: [calls('order__create', ITEMS), says('Tu segundo pedido quedó creado.')],
         toolOutcome: {
           status: 'done',
           record_id: 700,
@@ -1171,7 +1190,7 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
         },
       });
       await t.service.execute(row);
-      expect(sentText(t)).toBe('Ya tienes creado tu pedido ORD-700.');
+      expect(sentText(t)).toBe('Tu pedido ORD-700 ya estaba creado. Total: $20.000');
     });
   });
 
@@ -1228,6 +1247,7 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
     it('r5 · what was not understood leaves once it just informs', async () => {
       const t = setup({
         stage: stageOf('order'),
+        messages: [inbound('Hola')],
         aiResults: [says('Hamburguesa con papas.'), says('La hamburguesa viene con papas y cuesta $18.000.')],
       });
       await t.service.execute(row);
@@ -1241,7 +1261,7 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
       expect(sentText(t)).toBe('¡Listo Ana, feliz noche!');
     });
 
-    it('r5 · an order really created may go to the kitchen, never with another total', async () => {
+    it('r5 · after an order really created the customer reads what was saved', async () => {
       const turn = async (text: string) => {
         const t = setup({
           stage: stageOf('order'),
@@ -1252,7 +1272,7 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
         await t.service.execute(row);
         return sentText(t);
       };
-      expect(await turn('Listo, ya lo pasé a cocina.')).toBe('Listo, ya lo pasé a cocina.');
+      expect(await turn('Listo, ya lo pasé a cocina.')).toBe('Tu pedido ORD-801 quedó creado.\nTotal: $42.000');
       expect(await turn('Tu pedido ORD-801 quedó creado. Total: $24.000')).toBe('Tu pedido ORD-801 quedó creado.\nTotal: $42.000');
     });
 
@@ -1265,7 +1285,7 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
       });
       await t.service.execute(row);
       expect(t.ai.run.mock.calls[1][0].messages.at(-1).content).toContain('NO se envió');
-      expect(sentText(t)).toBe('¡Gracias por tu compra! Llega en 40 minutos.');
+      expect(sentText(t)).toBe('Tu pedido ORD-801 quedó creado.\nTotal: $20.000');
       expect(t.settled[0].outcome).toBe('replied');
     });
 
@@ -1303,6 +1323,182 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
       });
       await t.service.execute(row);
       expect(JSON.parse(t.tools.call.mock.calls[0][0].rawArgs).customer_message).toContain('te confirma por este chat');
+    });
+  });
+
+  describe('review r6 M1: nothing recent, real or waiting opens the gate', () => {
+    const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+    const SAVED_ORDER = {
+      order_number: 'ORD-2026-0001',
+      grand_total: 36000,
+      created_at: minutesAgo(5),
+      state: 'created',
+      notes: 'Entrega: Domicilio\nDirección: Calle 10 # 5-20\nContacto: Ana · 3001112233\nMedio de pago: efectivo',
+      internal_notes: null,
+      order_items: [{ product_name: 'Hamburguesa clásica', quantity: 2, notes: null }],
+    };
+    const TOMORROW = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+    const SAVED_BOOKING = {
+      id: 50,
+      booking_number: 'BKG-50',
+      date: new Date(TOMORROW),
+      start_time: '15:00',
+      status: 'confirmed',
+      created_at: minutesAgo(5),
+      product: { name: 'Corte de cabello' },
+    };
+    const CHANGE = 'Mejor que sean 3 y agrega una gaseosa';
+    /** The AI insists with the same text: it must end in a person, never in the chat. */
+    const insists = async (text: string, over: Partial<Parameters<typeof setup>[0]> = {}) => {
+      const t = setup({
+        stage: makeStage({ tools: ORDER, on_close: 'order' }),
+        orders: [SAVED_ORDER],
+        messages: [inbound(CHANGE)],
+        aiResults: [says(text), says(text)],
+        toolOutcome: { status: 'done', record_id: 31 },
+        ...over,
+      });
+      await t.service.execute(row);
+      return t;
+    };
+    const reachesPerson = (t: ReturnType<typeof setup>, text: string) => {
+      expect(t.ai.run).toHaveBeenCalledTimes(2);
+      expect(t.ai.run.mock.calls[1][0].messages.at(-1).content).toContain('NO se envió');
+      expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+      expect(t.tools.call).toHaveBeenCalledTimes(1);
+      const args = JSON.parse(t.tools.call.mock.calls[0][0].rawArgs);
+      expect(args.customer_message).toContain('te confirma por este chat');
+      expect(args.customer_message).not.toContain(text);
+      expect(t.settled[0]).toMatchObject({ outcome: 'handoff', reason: 'closing_failed' });
+      return args;
+    };
+
+    const NINE = [
+      '¡Listo! Ya lo cambié a 3 hamburguesas.',
+      'Listo Ana, te agregué la gaseosa.',
+      'Listo, cambiamos la dirección a la Calle 5 # 10-20.',
+      'Listo, lo cancelé.',
+      'Tu pedido fue cancelado.',
+      'Tu pedido ORD-2026-0001 quedó actualizado con 3 hamburguesas.',
+      '¡Listo! Lo despachamos ya mismo.',
+      '¡Listo! Ya está todo, lo despachamos ya mismo.',
+      '¡Con gusto, Ana! Son 3 hamburguesas y una gaseosa.',
+    ];
+
+    it.each((['order', 'handoff', undefined] as const).flatMap((close) => NINE.map((text) => [String(close), close, text] as const)))(
+      '«Al terminar» %s · order of 5 minutes ago · %s%s',
+      async (_name, close, text) => {
+        const args = reachesPerson(await insists(text, { stage: makeStage({ tools: ORDER, ...(close && { on_close: close }) }) }), text);
+        // The person reads what was asked and which order is alive.
+        expect(args.summary).toContain(CHANGE);
+        expect(args.summary).toContain('ORD-2026-0001');
+      },
+    );
+
+    it.each(['Listo, lo cancelé. ¿Algo más?', 'Listo, te agregué la gaseosa. ¿La quieres fría?', 'Cambio realizado. Una persona te confirma.'])(
+      'a question or a person next to it does not open it: «%s»',
+      async (text) => void reachesPerson(await insists(text), text),
+    );
+
+    it.each(['¡Listo! Lo despachamos ya mismo.', 'Listo, llega en 40 minutos.', 'Tu pedido ORD-2026-0001 llega en 40 minutos.', '¡Con gusto, Ana!'])(
+      'a second order is never taken for made: «%s»',
+      async (text) => void reachesPerson(await insists(text, { messages: [inbound('Quiero otro: una pizza para mi mamá')] }), text),
+    );
+
+    it('a change answered by the AI with the hand-off reaches a person with the live order', async () => {
+      const t = setup({
+        stage: makeStage({ tools: ORDER, on_close: 'order' }),
+        orders: [SAVED_ORDER],
+        messages: [inbound(CHANGE)],
+        aiResults: [says(NINE[0]), calls('whatsapp__handoff', { summary: 'Quiere 3', customer_message: NINE[0] })],
+        toolOutcome: { status: 'done', record_id: 31 },
+      });
+      await t.service.execute(row);
+      const args = JSON.parse(t.tools.call.mock.calls[0][0].rawArgs);
+      expect(args.customer_message).not.toContain('cambié');
+      expect(args.summary).toContain('ORD-2026-0001');
+    });
+
+    it.each([
+      ['Gracias', '¡Con gusto, Ana! Gracias por tu compra.'],
+      ['¿Cuánto se demora?', 'Tu pedido llega en 40 minutos.'],
+      ['¿En qué va mi pedido?', 'Tu pedido ORD-2026-0001 está registrado: 2 hamburguesas para la Calle 10 # 5-20. Total $36.000.'],
+      ['¿Qué precio tiene la gaseosa?', 'La gaseosa cuesta $4.000.'],
+    ])('«%s» → «%s» tells it as it is saved and leaves at once', async (asked, text) => {
+      const t = await insists(text, { messages: [inbound(asked)] });
+      expect(t.ai.run).toHaveBeenCalledTimes(1);
+      expect(sentText(t)).toBe(text);
+    });
+
+    it.each(['Listo, te la moví para las 4 p. m.', 'Tu cita BKG-50 queda a las 4 pm.', 'Listo Ana, nos vemos a las 4.'])(
+      'a booking moved only with words: «%s»',
+      async (text) => {
+        const t = await insists(text, {
+          stage: makeStage({ tools: ORDER, on_close: 'booking' }),
+          orders: [],
+          bookings: [SAVED_BOOKING],
+          messages: [inbound('Mejor a las 4')],
+        });
+        expect(reachesPerson(t, text).summary).toContain('BKG-50');
+      },
+    );
+
+    it('a booking really moved is told by the system', async () => {
+      const t = setup({
+        stage: makeStage({ tools: auto('vendix.booking.reschedule'), on_close: 'booking' }),
+        publisherPermissions: ['store:reservations:update'],
+        bookings: [SAVED_BOOKING],
+        messages: [inbound('Mejor a las 4')],
+        aiResults: [
+          calls('booking__reschedule', { booking_id: 50, date: TOMORROW, start_time: '16:00', end_time: '17:00' }),
+          says('Listo, te la moví para las 5.'),
+        ],
+        toolOutcome: { status: 'done', record_id: 50, data: { rescheduled: true } },
+      });
+      await t.service.execute(row);
+      expect(sentText(t)).toBe(`Tu reserva BKG-50 quedó para el ${TOMORROW} 16:00.`);
+    });
+
+    it.each(['¡Listo! Ya está todo, lo despachamos ya mismo.', 'Te esperamos mañana.', 'La hamburguesa cuesta $18.000.', ''])(
+      'with an approval waiting the customer reads that a person confirms, never «%s»',
+      async (text) => {
+        const t = setup({
+          stage: makeStage({ tools: [{ capability: 'vendix.order.create', mode: 'ask' }, ...auto('vendix.whatsapp.handoff')], on_close: 'order' }),
+          aiResults: [calls('order__create', ITEMS), says(text)],
+          toolOutcome: { status: 'pending_approval', call_key: 'k' },
+        });
+        await t.service.execute(row);
+        expect(sentText(t)).toBe('¡Gracias! Ya tenemos tus datos. Una persona de la tienda revisa el pedido y te confirma por este chat.');
+      },
+    );
+
+    it('a template goes through the same gate', async () => {
+      const template = (text: string): AgentTemplate => ({
+        name: 'aviso',
+        language: 'es_CO',
+        design: { name: 'aviso', language: 'es_CO', category: 'UTILITY', body: { text }, buttons: [] } as unknown as AgentTemplate['design'],
+        fields: [],
+      });
+      for (const text of ['¡Listo Ana! Estamos preparando todo para ti.', 'Hola, tu pedido fue actualizado.']) {
+        const t = setup({
+          stage: makeStage({ tools: [...ORDER, ...auto('vendix.whatsapp.reply_template')], on_close: 'order' }),
+          orders: [SAVED_ORDER],
+          templates: [template(text)],
+          messages: [inbound(CHANGE)],
+          aiResults: [calls('whatsapp__reply_template', { template: 'aviso', language: 'es_CO' }), says('¿Qué gaseosa quieres?')],
+        });
+        await t.service.execute(row);
+        expect(t.tools.call).not.toHaveBeenCalled();
+        expect(t.tools.recordRefused).toHaveBeenCalledWith(expect.objectContaining({ error: expect.stringContaining('NO se envió') }));
+        expect(sentText(t)).toBe('¿Qué gaseosa quieres?');
+      }
+    });
+
+    it('the note says it when the notice could not leave', async () => {
+      const t = setup({ aiResults: [says('Tu pedido quedó creado.'), says('Tu pedido quedó creado.')], sentId: null });
+      await t.service.execute(row);
+      expect(t.conversations.addSystemNote).toHaveBeenLastCalledWith(31, expect.stringContaining('no se pudo enviar'));
+      expect(t.conversations.addSystemNote.mock.calls.flat().join(' ')).not.toContain('ya sabe');
     });
   });
 

@@ -7,6 +7,7 @@ import {
 } from '../../../customers/crm/conversations/crm-conversations.service';
 import { CrmAgentStateService } from '../../../customers/crm/agent/crm-agent-state.service';
 import { WorkflowAiService, WORKFLOW_WA_AGENT_APP_KEY } from '../../ai/workflow-ai.service';
+import { NOT_TOLD_NOTE } from '../workflow-agent-closing.logic';
 import { WorkflowAssignmentService } from '../workflow-assignment.service';
 import { NotificationsService } from '../../../notifications/notifications.service';
 import { activeStoreStaffUserWhere } from '../../../customers/crm/shared/crm-access';
@@ -102,13 +103,20 @@ export class WorkflowWhatsappAgentActions implements WorkflowActionGroup {
           : `La IA pasó el chat ${who}.`,
       );
       if (notice) {
-        await this.conversations
+        const sent = await this.conversations
           .sendAutomatic(conversationId, notice, { origin_name: instance.title })
-          .catch((e: Error) =>
+          .catch((e: Error) => {
             this.logger.warn(
               `Hand-off notice to the customer of conversation ${conversationId} not sent: ${e?.message}`,
-            ),
-          );
+            );
+            return null;
+          });
+        // QUI-1547: the 24 hours are over or it failed: the person must know it.
+        if (sent === null) {
+          await this.conversations
+            .addSystemNote(conversationId, NOT_TOLD_NOTE)
+            .catch((e: Error) => this.logger.warn(`Note of conversation ${conversationId} failed: ${e?.message}`));
+        }
       }
     });
     if (assignee !== null) await this.notifyAssignee(instance.store_id, assignee, conversationId, instance.title);

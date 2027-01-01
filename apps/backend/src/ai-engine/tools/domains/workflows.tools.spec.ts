@@ -368,6 +368,28 @@ describe('workflows_schema_reference', () => {
     });
     expect(result.errors).toEqual([]);
   });
+
+  it('QUI-1547: describes «Responder con IA» so a flow can be designed from scratch', async () => {
+    const { tool } = build();
+    const { ai_agent_step, stage, rules } = await call(tool('workflows_schema_reference'));
+    expect(stage).toMatch(/agent\?/);
+    expect(rules.join(' ')).toMatch(/Etapa `ai_agent`/);
+    expect(ai_agent_step.on_close.values).toEqual(['order', 'booking', 'quotation', 'handoff']);
+    const offered = ai_agent_step.tool_capabilities.map((c: { capability: string }) => c.capability);
+    expect(offered).toEqual(expect.arrayContaining(['vendix.order.create', 'vendix.whatsapp.handoff', 'vendix.whatsapp.reply_template']));
+    const result = validateWorkflowDefinition(
+      {
+        schema: 'vendix.workflow/v1',
+        key: 'atencion',
+        name: 'Atención',
+        fields: [],
+        triggers: [ai_agent_step.trigger],
+        stages: [ai_agent_step.example, { key: 'fin', name: 'Fin', type: 'end', outcome: 'completed' }],
+      },
+      { roleKeys: [], groupKeys: [], userIds: [], publishedTemplateKeys: [], flowKeys: [], secretNames: [], collections: {} },
+    );
+    expect(result.errors).toEqual([]);
+  });
 });
 
 describe('workflows_validate_definition', () => {

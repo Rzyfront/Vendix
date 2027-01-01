@@ -260,7 +260,7 @@ const sameWords = (value: string | null | undefined): string =>
 const samePhone = (value: string | null | undefined): string => (value ?? '').replace(/\D/g, '').slice(-10);
 
 /** One line of the notes `chatSaleNotes` wrote. */
-function savedNote(sale: RecentSale, label: SaleNoteLabel): string {
+export function savedNote(sale: Pick<RecentSale, 'notes' | 'internal_notes'>, label: SaleNoteLabel): string {
   const cut = sale.notes?.endsWith('…') && sale.internal_notes;
   const text = (cut ? sale.internal_notes : sale.notes) ?? '';
   const next = SALE_NOTE_LABELS.join('|');
