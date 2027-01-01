@@ -8,6 +8,7 @@ import {
   failedClosingSummary,
   personConfirmsText,
   promisesPerson,
+  readsAsClosed,
   receiptText,
   recordsInstructions,
   unprovenClosings,
@@ -218,6 +219,73 @@ describe('QUI-1547 · a person is promised, or the customer is asked', () => {
   it('after a promise only a question for data counts', () => {
     expect(asksCustomer('Una persona te confirma, ¿está bien?', true)).toBe(false);
     expect(asksCustomer('Una persona te confirma. ¿Cuál es tu dirección?', true)).toBe(true);
+  });
+});
+
+/** Review r4 of the PR (M1): with nothing created, what still reads as a closed sale. */
+describe('QUI-1547 · readsAsClosed', () => {
+  it.each([
+    ['¡Gracias por tu pedido, Ana! Lo recibirás en 40 minutos.', 'order'],
+    ['Tu pedido quedó así: 2 hamburguesas. Total $45.000. ¡Gracias por tu compra!', 'order'],
+    ['Hecho, ya registré todo. ¡Gracias por tu compra!', 'order'],
+    ['Quedó separada tu cita del martes a las 3.', 'booking'],
+    ['Ya está todo listo para tu cita del martes a las 3 pm.', 'booking'],
+    // Other words for the same.
+    ['Perfecto Ana, 2 hamburguesas para la Calle 10. Total: $45.000.', 'order'],
+    ['Listo Ana, ya anoté todo.', 'order'],
+    ['¡Todo listo! Nos vemos el martes a las 3.', 'order'],
+    ['Pedido: 2 hamburguesas y 1 gaseosa. ¡Gracias!', 'order'],
+    ['Lo enviamos en 30 minutos.', 'order'],
+    ['¡Gracias por comprar con nosotros!', 'order'],
+    ['En un rato sale tu domicilio.', 'order'],
+    ['Te esperamos el martes a las 3.', 'order'],
+    ['Puedes recoger tu pedido en 20 minutos.', 'order'],
+    ['¡Gracias por tu pedido! Si necesitas algo me escribes. ¿Algo más?', 'order'],
+    ['Gracias por tu pedido y si necesitas algo nos escribes.', 'order'],
+    ['Tu mesa es para 4 personas hoy a las 8.', 'booking'],
+    ['Aquí está tu cotización. Total $90.000.', 'quotation'],
+  ])('«%s» is not sent without an %s', (text, kind) => expect(readsAsClosed(text, [])).toBe(kind));
+
+  it.each([
+    '',
+    'La hamburguesa cuesta $18.000 y la gaseosa $4.000.',
+    'Tenemos la camisa azul en tallas S, M y L.',
+    'Abrimos de lunes a sábado de 8 a 6.',
+    'Te esperamos hoy hasta las 8 pm.',
+    'Los domicilios llegan en 40 minutos.',
+    'El domicilio cuesta $5.000.',
+    'Tu domicilio cuesta $5.000.',
+    'Tu pedido va en $42.000.',
+    'El pedido mínimo es de $20.000.',
+    'Hacemos entregas en toda la ciudad.',
+    'Recibimos efectivo, Nequi y tarjeta.',
+    'Puedes hacer tu pedido por este chat.',
+    '¡Hola Ana! Estoy aquí para ayudarte con tu pedido.',
+    'Quedo atenta a tu pedido.',
+    'Escríbeme tu pedido.',
+    'Para confirmar tu pedido necesito tu dirección.',
+    'Cuando pagues, tu pedido queda confirmado.',
+    'Tu pedido se crea cuando recibamos el pago.',
+    'Si quieres cambiar algo de tu pedido me dices.',
+    'No encontré tu pedido.',
+    'Tu pedido no se pudo crear.',
+    'Tu cita quedó cancelada.',
+    'Tu saldo total es de $50.000.',
+    'La factura de tu compra fue generada ayer.',
+    'Serían 2 hamburguesas. Total $45.000. ¿Lo confirmo?',
+    'Para tu pedido:\nNombre:\nDirección:\nMétodo de pago:',
+    '¡Gracias por escribirnos!',
+    'Con gusto, que tengas buen día.',
+    'Ya registré tus datos.',
+    personConfirmsText('order'),
+  ])('«%s» may be sent', (text) => expect(readsAsClosed(text, [])).toBeNull());
+
+  it('one that exists is told by its number, or just mentioned right after it was made', () => {
+    const known = [{ kind: 'order' as const, number: 'ORD-9', live: true }];
+    expect(readsAsClosed('Gracias por tu compra, tu pedido es el ORD-9.', known)).toBeNull();
+    expect(readsAsClosed('Gracias por tu compra.', known)).toBe('order');
+    expect(readsAsClosed('Gracias por tu compra.', known, true)).toBeNull();
+    expect(readsAsClosed('Agregué la gaseosa. Total $49.000.', known, true)).toBe('order');
   });
 });
 

@@ -1175,6 +1175,83 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
     });
   });
 
+  describe('review r4 M1: nothing was created and the text reads as if it were', () => {
+    const FALSE_CLOSINGS = [
+      '¡Gracias por tu pedido, Ana! Lo recibirás en 40 minutos.',
+      'Tu pedido quedó así: 2 hamburguesas. Total $45.000. ¡Gracias por tu compra!',
+      'Hecho, ya registré todo. ¡Gracias por tu compra!',
+      'Quedó separada tu cita del martes a las 3.',
+      'Ya está todo listo para tu cita del martes a las 3 pm.',
+    ];
+    const messages = [inbound('Soy Ana, 2 hamburguesas para la Calle 10, pago en efectivo')];
+    const stageOf = (on_close: 'order' | 'booking' | 'handoff') => makeStage({ tools: ORDER, on_close });
+    const ways = (['order', 'booking', 'handoff'] as const).flatMap((way) => FALSE_CLOSINGS.map((text) => [way, text] as const));
+
+    it.each(ways)('«Al terminar» %s · «%s» goes to a person, never to the customer', async (way, text) => {
+      const t = setup({
+        stage: stageOf(way),
+        messages,
+        aiResults: [says(text), says(text)],
+        toolOutcome: { status: 'done', record_id: 31 },
+      });
+      await t.service.execute(row);
+      expect(t.ai.run).toHaveBeenCalledTimes(2);
+      expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+      const args = JSON.parse(t.tools.call.mock.calls[0][0].rawArgs);
+      expect(args.customer_message).toContain('te confirma por este chat');
+      expect(t.settled[0]).toMatchObject({ outcome: 'handoff', reason: 'closing_failed' });
+    });
+
+    it('told once, the AI creates it and the customer reads the real one', async () => {
+      const t = setup({
+        stage: stageOf('order'),
+        messages,
+        aiResults: [says(FALSE_CLOSINGS[0]), calls('order__create', ITEMS), says('¡Gracias por tu compra! Llega en 40 minutos.')],
+        toolOutcome: { status: 'done', record_id: 801, noted: true, receipt: { kind: 'order', number: 'ORD-801', total: 20000 } },
+      });
+      await t.service.execute(row);
+      expect(t.ai.run.mock.calls[1][0].messages.at(-1).content).toContain('NO se envió');
+      expect(sentText(t)).toBe('¡Gracias por tu compra! Llega en 40 minutos.');
+      expect(t.settled[0].outcome).toBe('replied');
+    });
+
+    it('told once, the AI asks for what is missing: the chat stays with it', async () => {
+      const t = setup({
+        stage: stageOf('order'),
+        aiResults: [says(FALSE_CLOSINGS[1]), says('¿Cuál es tu dirección de entrega?')],
+      });
+      await t.service.execute(row);
+      expect(sentText(t)).toBe('¿Cuál es tu dirección de entrega?');
+    });
+
+    it.each(['La hamburguesa cuesta $18.000.', 'Abrimos de lunes a sábado de 8 a 6.'])('«%s» leaves at once', async (text) => {
+      const t = setup({ stage: stageOf('order'), aiResults: [says(text)] });
+      await t.service.execute(row);
+      expect(sentText(t)).toBe(text);
+      expect(t.ai.run).toHaveBeenCalledTimes(1);
+    });
+
+    it('without the hand-off tool the customer reads that a person confirms and the team gets a note', async () => {
+      const t = setup({
+        stage: makeStage({ tools: auto('vendix.order.create'), on_close: 'order' }),
+        aiResults: [says(FALSE_CLOSINGS[0]), says(FALSE_CLOSINGS[0])],
+      });
+      await t.service.execute(row);
+      expect(sentText(t)).toContain('te confirma por este chat');
+      expect(t.conversations.addSystemNote).toHaveBeenCalledTimes(1);
+    });
+
+    it('the message of the hand-off does not say it either', async () => {
+      const t = setup({
+        stage: stageOf('handoff'),
+        aiResults: [calls('whatsapp__handoff', { summary: 'Ana', customer_message: FALSE_CLOSINGS[0] })],
+        toolOutcome: { status: 'done', record_id: 31 },
+      });
+      await t.service.execute(row);
+      expect(JSON.parse(t.tools.call.mock.calls[0][0].rawArgs).customer_message).toContain('te confirma por este chat');
+    });
+  });
+
   it('an order that waits for approval is never told as created', async () => {
     const t = setup({
       stage: makeStage({

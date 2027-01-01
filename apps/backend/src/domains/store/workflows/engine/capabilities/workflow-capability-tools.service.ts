@@ -543,7 +543,7 @@ export class WorkflowCapabilityToolsService {
     if (!isChat && !stageGone) return { ok: true, map };
     const conversationId = await conversationOfInstance(this.prisma as never, instance.store_id, instance.id);
     if (!isChat && !conversationId) return { ok: true, map };
-    return checkChatCall(this.prisma, { storeId: instance.store_id, conversationId }, cap, map);
+    return checkChatCall(this.prisma, { storeId: instance.store_id, conversationId }, cap, map, true);
   }
 
   /** A person rejects a pending call: it never runs. */

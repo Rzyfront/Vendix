@@ -294,6 +294,14 @@ describe('release #1900 · «Responder con IA» only acts on the customer of its
       expect((ran().mock.calls as unknown[][])[0][2]).toEqual(ITEMS);
     });
 
+    it('asked before the store knew the customer, it is approved for the one linked since (review r4 m3)', async () => {
+      chat().customer_id = null;
+      const pending = (await order('ask')) as { call_key: string };
+      chat().customer_id = ANA;
+      await expect(approve(pending.call_key)).resolves.toMatchObject({ status: 'done' });
+      expect((ran().mock.calls as unknown[][])[0][2]).toEqual({ ...ITEMS, customer_id: ANA });
+    });
+
     it('the person who approves reads the products by name and the call runs with the same lines', async () => {
       chat().customer_id = null;
       kit.db.insert('products', { id: 7, store_id: 1, name: 'Hamburguesa', product_variants: [] });

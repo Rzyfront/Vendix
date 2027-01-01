@@ -78,9 +78,12 @@ import {
   evidenceOf,
   failedClosingSummary,
   falseClaimNote,
+  namesKnown,
+  nothingClosedNote,
   personConfirmsText,
   promisedSummary,
   promisesPerson,
+  readsAsClosed,
   receiptText,
   unprovenClosings,
 } from './workflow-agent-closing.logic';
@@ -166,6 +169,8 @@ const HISTORY_SELECT = {
 /** Days back of the orders, bookings and quotations the AI is reminded of. */
 const RECORDS_DAYS = 7;
 const MAX_RECORDS = 5;
+/** While one just made is being prepared, «gracias por tu compra» is about it. */
+const JUST_MADE_MS = 3 * 3_600_000;
 
 interface FailedClosing {
   kind: ClosingKind;
@@ -523,6 +528,24 @@ export class WorkflowAgentStepService {
             spent(),
           );
         }
+        const closed = this.closedWithNothing(turn, agent.on_close, text);
+        if (closed && turn.receipt) {
+          // It asked for one that already existed: the customer reads which one.
+          text = receiptText(turn.receipt);
+        } else if (closed && !corrected) {
+          corrected = true;
+          maxRounds += 1;
+          const canClose = calls < toolCap && offered.some((o) => closingKindOf(o.capability.key));
+          turn.attempt ??= { kind: closed, args: {}, error: NEVER_CREATED };
+          messages.push(
+            { role: 'assistant', content: text },
+            { role: 'user', content: nothingClosedNote(canClose, offered.some((o) => this.isHandoff(o))) },
+          );
+          continue;
+        } else if (closed) {
+          const failed = turn.attempt ?? { kind: closed, args: {}, error: NEVER_CREATED };
+          return this.handOffClosing(loaded, chat, offered, cap, seenMessage, failed, spent());
+        }
         const lost = this.lostClosing(turn, text);
         if (lost) return this.handOffClosing(loaded, chat, offered, cap, seenMessage, lost, spent(), text);
         return this.reply(loaded, chat, cap, seenMessage, text, spent());
@@ -571,7 +594,7 @@ export class WorkflowAgentStepService {
           };
         } else if (isReply) {
           calls += 1;
-          const ready = this.templateArgs(turn, templates, rawArgs);
+          const ready = this.templateArgs(turn, templates, rawArgs, agent.on_close);
           if ('error' in ready) {
             outcome = { status: 'failed', error: ready.error, refused: 'invalid_args' };
           } else {
@@ -723,7 +746,7 @@ export class WorkflowAgentStepService {
     const promised = promisesPerson(text);
     if (asksCustomer(text, promised)) return null;
     // After the correction it talked about one that does exist, by its number.
-    const named = turn.attempt?.error === NEVER_CREATED && claimedClosings(text).length > 0;
+    const named = turn.attempt?.error === NEVER_CREATED && (claimedClosings(text).length > 0 || namesKnown(text, this.knownRecords(turn)));
     if (turn.attempt && (promised || !named)) return turn.attempt;
     return promised && turn.created.size === 0 ? 'promised' : null;
   }
@@ -735,9 +758,23 @@ export class WorkflowAgentStepService {
   private untrueClosings(turn: TurnState, text: string): ClosingKind[] {
     return unprovenClosings(text, {
       created: turn.created,
-      known: [...turn.seen, ...turn.records.map(({ kind, number }) => ({ kind, number, live: true }))],
+      known: this.knownRecords(turn),
       heard: turn.heard.join('\n'),
     });
+  }
+
+  private knownRecords(turn: TurnState): KnownRecord[] {
+    return [...turn.seen, ...turn.records.map(({ kind, number }) => ({ kind, number, live: true }))];
+  }
+
+  /**
+   * Review r4 (M1) · With «Al terminar» chosen and nothing created nor waiting
+   * for approval, what `text` makes the customer believe is closed (or null).
+   */
+  private closedWithNothing(turn: TurnState, close: WorkflowAgentClose | undefined, text: string): ClosingKind | null {
+    if (!close || turn.created.size > 0 || turn.pending) return null;
+    const recent = turn.records.some((record) => Date.now() - record.created_at.getTime() < JUST_MADE_MS);
+    return readsAsClosed(text, this.knownRecords(turn), recent);
   }
 
   private canClose(offered: readonly OfferedCapabilityTool[], kind: ClosingKind): boolean {
@@ -749,6 +786,7 @@ export class WorkflowAgentStepService {
     turn: TurnState,
     templates: readonly AgentTemplate[],
     rawArgs: string,
+    close: WorkflowAgentClose | undefined,
   ): { args: Record<string, unknown>; text: string } | { error: string } {
     const args = argsOf(rawArgs);
     const name = String(args.template ?? '').trim();
@@ -766,6 +804,7 @@ export class WorkflowAgentStepService {
     const text = filledTemplateText(template, parameters);
     const untrue = this.untrueClosings(turn, text);
     if (untrue.length > 0) return { error: falseClaimNote(untrue, false) };
+    if (this.closedWithNothing(turn, close, text)) return { error: nothingClosedNote(false, close === 'handoff') };
     return {
       text,
       args: {
@@ -786,6 +825,8 @@ export class WorkflowAgentStepService {
     const lost = turn.failed ?? turn.attempt;
     const kind = lost?.kind ?? turn.pending;
     const untrue = said ? this.untrueClosings(turn, said) : [];
+    const closed = this.closedWithNothing(turn, loaded.stage.agent?.on_close, said);
+    if (closed && untrue.length === 0) untrue.push(closed);
     const silent = !said && (!!lost || !!loaded.stage.agent?.on_close);
     if (untrue.length === 0 && !silent && !lost) return rawArgs;
     if (untrue.length > 0 || silent) args.customer_message = personConfirmsText(kind ?? untrue[0] ?? null);

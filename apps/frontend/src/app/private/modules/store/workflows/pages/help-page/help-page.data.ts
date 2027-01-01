@@ -323,7 +323,7 @@ export const HELP_ENTRIES: HelpEntry[] = [
       'En Marketing crea una plantilla de WhatsApp que pida todo de una vez y espera su aprobación. Ejemplo para un restaurante: «Hola {{1}}, ¡qué gusto atenderte! Para tomar tu pedido envíanos en un solo mensaje: Nombre, Teléfono, Dirección, Barrio, Pedido y Método de pago. También puedes pedir en nuestra tienda en línea.»',
       'En «Responder con IA» agrega la herramienta «Responder con una plantilla aprobada» y escribe en las reglas cuándo usar cada una por su nombre: «En el primer saludo responde con la plantilla saludo_pedido». Cada plantilla cuenta como una respuesta del tope.',
       'En «Al terminar» elige qué pasa cuando el cliente ya dio sus datos: crear el pedido, la reserva o la cotización, o solo organizar los datos y pasar el chat a una persona. Si algo no se puede crear, la IA no lo da por hecho: avisa que una persona confirma y le pasa el chat. Si el cliente cambia un pedido ya creado, lo corrige una persona. Para reservar, un cliente nuevo debe dar nombre, apellido y correo: pídelos en la plantilla.',
-      'La IA busca en todos los productos y servicios activos, estén o no en la tienda online. Los inactivos no aparecen. El costo del envío no se suma al pedido.',
+      'La IA busca en todos los productos y servicios activos, estén o no en la tienda online. Los inactivos no aparecen. El costo del envío no se suma al pedido. La IA también crea pedidos con la tienda cerrada: para evitarlo, pon un horario en el disparador de WhatsApp.',
     ],
     links: [L.flows, L.templates],
     keywords: ['whatsapp', 'plantilla', 'pedido', 'domicilio', 'restaurante', 'reserva', 'cotización', 'chat'],

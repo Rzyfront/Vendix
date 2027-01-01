@@ -95,7 +95,7 @@ describe('se mira qué datos trae, no solo el nombre', () => {
     expect(refusedArgs('upsert_customer', { first_name: 'Ana', definition })).toMatch(/en Vendix/);
     expect(
       refusedArgs('workflows_update_draft', { definition: { stages: [{ name: 'Llamar al [oculto]' }] } }),
-    ).toMatch(/ocultos/);
+    ).toMatch(/ocultos.*permiso de datos personales/);
   });
 
   it('lo permitido pasa', () => {

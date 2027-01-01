@@ -253,7 +253,7 @@ export function refusedArgs(action: string, args: Args): string | null {
   }
   // Una lectura sin datos personales los tapa: guardarlos así los borraría.
   if (MCP_CHANGES[action].whole?.some((key) => JSON.stringify(args[key] ?? null).includes(HIDDEN))) {
-    return `La definición trae textos ocultos (${HIDDEN}) y guardarlos así borraría el dato real. ${DO_IT_IN_VENDIX}`;
+    return `La definición trae textos ocultos (${HIDDEN}) y guardarlos así borraría el dato real. Para cambiarlo por aquí, la conexión necesita el permiso de datos personales, que se da en Vendix.`;
   }
   if (args.mode === 'remove') {
     return `Quitar productos de una marca o una categoría no va por esta conexión. ${DO_IT_IN_VENDIX}`;

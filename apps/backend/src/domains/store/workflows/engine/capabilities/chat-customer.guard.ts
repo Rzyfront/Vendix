@@ -58,13 +58,15 @@ const digitsOf = (phone: string): string => phone.replace(/[\s().+-]/g, '');
 /**
  * Whether a tool call of this chat only touches its customer, and the inputs
  * it may run with. `map` already holds the customer the server filled in
- * `scope_input`: it must still be the one linked to the chat.
+ * `scope_input`: it must still be the one linked to the chat. `approved`: a
+ * sale asked before the store knew the customer takes the one linked since.
  */
 export async function checkChatCall(
   prisma: StorePrismaService,
   chat: { storeId: number; conversationId: number | null },
   cap: WorkflowCapability,
   input: Record<string, unknown>,
+  approved = false,
 ): Promise<ChatCallCheck> {
   if (!cap.ai.enabled || !cap.ai.conversation || !chat.conversationId) return REFUSED;
   const map = { ...input };
@@ -99,6 +101,9 @@ export async function checkChatCall(
   // «Consumidor final» is shared by the sales of many people: nobody's own data.
   const document = (conversation.customer?.document_number ?? '').replace(/\D/g, '');
   if (document === DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER) return REFUSED;
+  if (approved && cap.scope_input && cap.scope_optional && valueOf(map[cap.scope_input]) === '') {
+    map[cap.scope_input] = customerId;
+  }
   if (cap.scope_input && valueOf(map[cap.scope_input]) !== String(customerId)) return REFUSED;
 
   for (const { guard, value } of bound) {

@@ -497,6 +497,103 @@ export function promisesPerson(text: string): boolean {
 const withoutQuestionsOf = (flat: string): string[] =>
   flat.split(/(?<=[.!?…])\s+|\n+/).map((sentence) => withoutQuestions(sentence));
 
+/** The sale of this customer, never the ones of the store («los pedidos salen a las 5»). */
+const SALE =
+  '(?:pedido|orden|compra|domicilio|encargo|entrega|envio|cita|reserva|reservacion|turno|mesa|cupo|cotizacion|presupuesto)(?!\\s+(?:de\\s+(?:informacion|ayuda|contacto)|minim[oa])\\b)';
+const PLACE_IT =
+  '(?:hacer|realizar|pedir|tomar|armar|crear|registrar|confirmar|completar|continuar|seguir|procesar|consultar|revisar|ver|rastrear|cambiar|modificar|cancelar|pagar|agendar|reservar|programar|separar|cotizar)(?:te|me|lo|la)?';
+/** «Puedes hacer tu pedido», «te ayudo con tu cita», «esperamos tu pedido»: it has not been made. */
+const NOT_MADE_YET = new RegExp(
+  `(?:\\b(?:pued\\p{L}*|podemos|podrias?|quier\\p{L}*|dese\\p{L}*|gustaria|para|listos? para|a)\\s+${PLACE_IT}(?:\\s+(?:con|en|de))?|` +
+    '\\b(?:ayud\\p{L}*|esper(?:o|amos)|atent[oa]s?)(?:\\s+(?:con|en|a|de))?|' +
+    '\\b(?:haz|haga|envia|escribe|cuenta|manda|indica|di|confirma)(?:me|nos|le)?)\\s+$',
+  'u',
+);
+/** «Tu pedido queda confirmado cuando pagues»: the customer still has to do something. */
+const AFTER_CUSTOMER =
+  /^[^,;]*?\b(?:si|cuando|una vez|apenas|en cuanto|tan pronto|hasta que|despues de|luego de|al|con)\b[^,;]*?\b(?:pag\p{L}*|comprobante|confirm\p{L}*|envies|escribas|quieras|(?:nos|me) digas)/u;
+const NOT_DONE_AFTER = /^\s+(?:aun\s+|todavia\s+)?no\s+(?:ha|se|esta|fue|quedo|pud|exist|aparec|tiene)/;
+const A_TIME = `(?:en\\s+(?:unos\\s+|aproximadamente\\s+)?\\d|a\\s+las?\\s+\\d|hoy|manana|pronto|enseguida|ya\\s+mismo|en\\s+(?:un|unos|breve))`;
+
+/** It only mentions the sale: also true right after a real one («gracias por tu compra»). */
+const MENTIONS: readonly RegExp[] = [
+  // «Gracias por tu pedido», «todo listo para tu cita»
+  new RegExp(`\\b(?:tus?|sus?)\\s+(?:\\p{L}+\\s+)?${SALE}(?![\\p{L}])`, 'u'),
+  new RegExp(`\\bgracias por (?:(?:la|el)\\s+${SALE}|(?:comprar|pedir|ordenar|reservar|agendar))\\b`),
+  new RegExp(`\\b(?:el|la)\\s+${SALE}\\s+(?:ya\\s+)?(?:te\\s+)?(?:llega|sale|va en|es (?:el|hoy|manana|a las))\\b`),
+  // «Lo recibirás en 40 minutos»
+  /\b(?:l[oa]s?|te)\s+(?:recibiras|recibira|llegaran?|estara llegando)\b/,
+  new RegExp(
+    `\\b(?:l[oa]s?|te l[oa]s?)\\s+(?:recibes|recibe|llegan?|entregamos|entregaremos|enviamos|enviaremos|llevamos|llevaremos|despachamos|despacharemos|preparamos|tenemos listo)\\b[^,;]{0,30}?\\b${A_TIME}`,
+  ),
+  /\b(?:va|vamos|sale|salio) (?:ya )?(?:en camino|para alla|para tu (?:casa|direccion))\b/,
+  // «Te esperamos el martes a las 3»: «hoy hasta las 8» is when the store opens.
+  new RegExp(`\\b(?:te esperamos|nos vemos)\\b(?!.*\\b(?:de|desde|hasta)\\b.*\\d)[^,;]{0,30}?\\ba las? \\d`),
+];
+/** What only reads like a sale that was just closed. */
+const SETTLED: readonly RegExp[] = [
+  /\b(?:quedo|quedaron|quedaste|quedas|queda|quedan)\s+(?:(?:ya|todo|muy|bien)\s+)*(?:asi|list|separad|apartad|agendad|reservad|registrad|confirmad|anotad|apuntad|montad|programad|cread|en firme)/,
+  /\btodo\s+(?:(?:ya|quedo|queda|esta|muy|bien)\s+)*(?:list|registrad|confirmad|anotad|agendad|separad|en orden)[oa]?\b(?!\s+para\s+(?:atender|ayudar|recibir|empezar|tomar))/,
+  /(?<!\p{L})(?:registre|anote|apunte|aparte|separe|agende|reserve|programe|monte|confirme|cree|(?:he|hemos) (?:registrado|anotado|apartado|separado|agendado|reservado|creado)|registramos|anotamos|apartamos|separamos)\s+(?:ya\s+)?(?:todo|tus productos|lo que pediste)(?!\p{L})/u,
+  /^[^\p{L}]*(?:(?:resumen|detalle) (?:de|del) )?(?:tu |el |la )?(?:pedido|orden|compra|cita|reserva)\s*:/u,
+];
+const TOTAL = /\b(?:total|valor a pagar)\b[^.!?\n]{0,25}?\d/;
+const BALANCE = /\b(?:saldo|deuda|deb(?:es|e)|cartera|credito|abono|factura)\b/;
+const UNDONE = /\b(?:cancel|anul|devol|devuelt|reembols)/;
+/** «Nombre: \nDirección:»: a form for the customer to fill in. */
+const BLANK_FIELD = new RegExp(`\\b${DATUM}\\b[^:\\n]{0,40}:[\\s*_]*(?:\\n|$)`);
+
+/**
+ * Review r4 (M1) · When the flow must close the sale and nothing was created,
+ * a text that talks about the purchase or the appointment of the customer and
+ * leaves them nothing to answer reads as a closed one, whatever its words.
+ * Prices, opening hours and how to order do not count. Null: it may be sent.
+ * `recent`: the chat really has one just made, so only mentioning it is fine.
+ */
+export function readsAsClosed(text: string, known: readonly KnownRecord[], recent = false): ClosingKind | null {
+  if (!text || namesKnown(text, known) || asksCustomer(text) || promisesPerson(text)) return null;
+  const flat = plain(text);
+  if (BLANK_FIELD.test(flat)) return null;
+  const closed = withoutQuestionsOf(flat).some((sentence) => {
+    if (NOT_FOUND.test(sentence) || UNDONE.test(sentence)) return false;
+    const holds = (pattern: RegExp, mention: boolean) =>
+      [...matchesOf(pattern, sentence)].some((match) => {
+        const before = sentence.slice(0, match.index);
+        const after = sentence.slice(match.index + match[0].length);
+        const clause = before.slice(Math.max(before.lastIndexOf(';'), before.lastIndexOf(':')) + 1);
+        if (DEPENDS.test(clause) || DENIED.test(before) || AFTER_CUSTOMER.test(after)) return false;
+        if (!mention) return true;
+        return !NOT_MADE_YET.test(before) && !OTHER_BEFORE.test(before) && !NOT_DONE_AFTER.test(after) && !ONLY_COST.test(after);
+      });
+    if (!BALANCE.test(sentence) && !/\b(?:seria|quedaria)\b/.test(sentence) && holds(TOTAL, false)) return true;
+    return SETTLED.some((pattern) => holds(pattern, false)) || (!recent && MENTIONS.some((pattern) => holds(pattern, true)));
+  });
+  if (!closed) return null;
+  if (/\b(?:cita|reserva|reservacion|turno|mesa|cupo)\b/.test(flat)) return 'booking';
+  return /\b(?:cotizacion|presupuesto)\b/.test(flat) && !/\b(?:pedido|orden|compra)\b/.test(flat) ? 'quotation' : 'order';
+}
+
+/** «Tu domicilio cuesta $5.000», «tu pedido va en $42.000»: a price, not a closing. */
+const ONLY_COST = /^\s+(?:cuesta|vale|tiene (?:un )?(?:costo|valor)|va en|seria|saldria)\b/;
+
+/** The text gives the number of one that exists. */
+export function namesKnown(text: string, known: readonly KnownRecord[]): boolean {
+  return known.some((record) => names(text, record.number));
+}
+
+/** Told to the AI, once, when its text reads as a closing and nothing was created. */
+export function nothingClosedNote(canClose: boolean, canHandOff: boolean): string {
+  return (
+    'Tu mensaje NO se envió: el cliente entendería que su compra o su cita ya quedó, y en este chat no se creó nada. ' +
+    (canClose ? 'Si ya dio sus datos, créala ahora con la herramienta. ' : '') +
+    (canHandOff
+      ? `Si ${canClose ? 'no la puedes crear' : 'ya dio sus datos'}, pasa el chat a una persona con la herramienta. `
+      : 'Si no la puedes crear, di que una persona de la tienda lo confirma. ') +
+    'Si falta algo o solo le estás informando, termina con la pregunta que el cliente debe responder. ' +
+    'Si hablas de una que ya existía, escribe su número exacto.'
+  );
+}
+
 const KIND_TEXT: Readonly<Record<ClosingKind, { noun: string; article: string; created: string }>> = {
   order: { noun: 'pedido', article: 'el pedido', created: 'creado' },
   booking: { noun: 'reserva', article: 'la reserva', created: 'creada' },
