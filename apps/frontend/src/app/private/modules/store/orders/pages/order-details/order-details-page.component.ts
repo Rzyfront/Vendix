@@ -363,6 +363,8 @@ import {
   ORDER_REVIEW_SOURCE_LABELS,
 } from '../../../customers/reviews/models/review.model';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
+import { RowActionsMenuComponent } from '../../../../../../shared/components/row-actions-menu/row-actions-menu.component';
+import type { TableAction } from '../../../../../../shared/components/table/table.component';
 import {
   StickyHeaderComponent,
   StickyHeaderActionButton,
@@ -1704,6 +1706,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     StoreUserSelectComponent,
     CardComponent,
     IconComponent,
+    RowActionsMenuComponent,
     StickyHeaderComponent,
     // T9p6 — `item.delivered_at | date:'short'` en el template requiere el
     // pipe explícito en `imports:`. Es standalone: meter CommonModule
@@ -7660,6 +7663,28 @@ export class OrderDetailsPageComponent {
   }
 
   // ── Installment Actions ─────────────────────────────────────
+
+  /** Acciones de cada cuota del crédito en la tabla de escritorio. */
+  protected readonly installmentActions: TableAction[] = [
+    {
+      label: 'Pagar',
+      icon: 'credit-card',
+      show: (inst: any) => this.isOpenInstallment(inst),
+      action: (inst: any) => this.payInstallment(inst),
+    },
+    {
+      label: 'Condonar',
+      icon: 'x-circle',
+      variant: 'danger',
+      tooltip: 'Elimina el saldo pendiente de esta cuota',
+      show: (inst: any) => this.isOpenInstallment(inst) && this.isPrivilegedUser(),
+      action: (inst: any) => this.forgiveInstallment(inst.id, inst.installment_number),
+    },
+  ];
+
+  private isOpenInstallment(inst: any): boolean {
+    return ['pending', 'partial', 'overdue'].includes(inst.state);
+  }
 
   forgiveInstallment(installmentId: number, installmentNumber: number): void {
     if (!this.orderId) return;

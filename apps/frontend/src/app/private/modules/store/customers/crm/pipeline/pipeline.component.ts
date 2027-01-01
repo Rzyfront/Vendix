@@ -30,6 +30,7 @@ import {
   InputsearchComponent,
   ModalComponent,
   OptionsDropdownComponent,
+  RowActionsMenuComponent,
   SelectorComponent,
   SpinnerComponent,
   ToastService,
@@ -37,6 +38,7 @@ import {
 import type {
   FilterConfig,
   FilterValues,
+  TableAction,
 } from '../../../../../../shared/components';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -165,6 +167,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
     InputsearchComponent,
     ModalComponent,
     OptionsDropdownComponent,
+    RowActionsMenuComponent,
     SelectorComponent,
     SpinnerComponent,
     CrmCompactHeaderComponent,
@@ -668,15 +671,8 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                       </td>
                       @if (canManage()) {
                         <td class="px-3 py-2">
-                          <div class="flex items-center justify-end gap-0.5">
-                            <button type="button" class="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-[var(--color-background)]" aria-label="Editar oportunidad" title="Editar" (click)="openEdit(card)">
-                              <app-icon name="pencil" [size]="14"></app-icon>
-                            </button>
-                            @if (canDelete(card)) {
-                              <button type="button" class="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--color-error)] hover:bg-[var(--color-background)]" aria-label="Eliminar oportunidad" title="Eliminar" (click)="askDelete(card)">
-                                <app-icon name="trash-2" [size]="14"></app-icon>
-                              </button>
-                            }
+                          <div class="flex justify-end">
+                            <app-row-actions-menu [actions]="rowActions" [item]="card" [label]="card.title" />
                           </div>
                         </td>
                       }
@@ -1341,6 +1337,18 @@ export class PipelineComponent {
       if (request === this.loadRequest) this.loading.set(false);
     }
   }
+
+  /** Acciones de cada fila de la vista de lista. */
+  protected readonly rowActions: TableAction[] = [
+    { label: 'Editar', icon: 'pencil', action: (card: CrmOpportunity) => this.openEdit(card) },
+    {
+      label: 'Eliminar',
+      icon: 'trash-2',
+      variant: 'danger',
+      show: (card: CrmOpportunity) => this.canDelete(card),
+      action: (card: CrmOpportunity) => this.askDelete(card),
+    },
+  ];
 
   openNew(): void {
     this.editing.set(null);

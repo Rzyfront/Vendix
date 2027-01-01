@@ -5,6 +5,7 @@ import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { NO_ERRORS_SCHEMA, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
+import { RowActionsMenuComponent } from '../../../../../../shared/components/row-actions-menu/row-actions-menu.component';
 import { provideRouter } from '@angular/router';
 import { Actions } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
@@ -134,6 +135,7 @@ describe('OrderDetailsPageComponent — venta a crédito cancelada', () => {
           CdkConnectedOverlay,
           CdkOverlayOrigin,
           CurrencyPipe,
+          RowActionsMenuComponent,
           DatePipe,
           PanelClockPipe,
           PanelDatePipe,
@@ -177,7 +179,7 @@ describe('OrderDetailsPageComponent — venta a crédito cancelada', () => {
 
     expect(planText(el)).toContain('Cancelada');
     expect(planText(el).toLowerCase()).not.toContain('cancelled');
-    expect(el.querySelector('[aria-label^="Pagar cuota"]')).toBeNull();
+    expect(el.querySelector('[aria-label^="Acciones de cuota"]')).toBeNull();
   });
 
   it('cancelada vieja con cuotas guardadas como vencidas: tampoco cobra ni marca mora', async () => {
@@ -191,7 +193,7 @@ describe('OrderDetailsPageComponent — venta a crédito cancelada', () => {
     expect(page.overdueCount()).toBe(0);
     expect(summary).not.toContain('En mora');
     expect(planText(el)).not.toContain('Vencida');
-    expect(el.querySelector('[aria-label^="Pagar cuota"]')).toBeNull();
+    expect(el.querySelector('[aria-label^="Acciones de cuota"]')).toBeNull();
   });
 
   it('cancelada con un abono previo: conserva lo pagado, sin deuda', async () => {
@@ -211,7 +213,7 @@ describe('OrderDetailsPageComponent — venta a crédito cancelada', () => {
     expect(summary).toContain('Estado del Pago');
     expect(page.remainingBalance()).toBe(11900);
     expect(planText(el)).not.toContain('Cancelada');
-    expect(el.querySelector('[aria-label="Pagar cuota 1"]')).not.toBeNull();
+    expect(el.querySelector('[aria-label="Acciones de cuota 1"]')).not.toBeNull();
   });
 
   it('crédito vigente con mora: sigue mostrando total, pendiente y mora', async () => {

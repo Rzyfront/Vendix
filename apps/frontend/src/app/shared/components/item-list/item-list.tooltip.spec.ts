@@ -25,13 +25,13 @@ describe('ItemListComponent mobile action partition', () => {
     fixture.componentRef.setInput('cardConfig', { titleKey: 'order_number', footerKey: 'total' });
     fixture.componentRef.setInput('actions', actions);
     fixture.componentRef.setInput('rowLabelKey', 'order_number');
+    fixture.componentRef.setInput('actionsDisplay', 'buttons');
   });
   afterEach(() => TestBed.resetTestingModule());
 
   async function render(): Promise<void> { await fixture.whenStable(); }
   function directButtons() {
-    return fixture.debugElement.queryAll(By.css('.footer-action-btn'))
-      .filter((button) => !button.nativeElement.classList.contains('card-menu-button'));
+    return fixture.debugElement.queryAll(By.css('.footer-action-btn'));
   }
   function click(selector: string, index = 0): void {
     fixture.debugElement.queryAll(By.css(selector))[index]
@@ -46,8 +46,8 @@ describe('ItemListComponent mobile action partition', () => {
       expect(component.getDirectActions(row)).toEqual(actions.slice(0, count));
       expect(component.getMenuActions(row)).toEqual(actions.slice(count));
       expect(directButtons().length).toBe(count);
-      click('.card-menu-button'); await render();
-      expect(fixture.debugElement.queryAll(By.css('.menu-item')).length).toBe(6 - count);
+      click('.row-actions-trigger'); await render();
+      expect(fixture.debugElement.queryAll(By.css('.row-actions-item')).length).toBe(6 - count);
     });
     it(`filters hidden actions before the ${count} direct/overflow split`, async () => {
       fixture.componentRef.setInput('directActionsCount', count);
@@ -68,14 +68,14 @@ describe('ItemListComponent mobile action partition', () => {
     expect(component.getDirectActions(row)).toEqual([]);
     expect(component.getMenuActions(row)).toEqual(actions);
     expect(directButtons().length).toBe(0);
-    click('.card-menu-button'); await render();
-    expect(fixture.debugElement.queryAll(By.css('.menu-item')).length).toBe(6);
+    click('.row-actions-trigger'); await render();
+    expect(fixture.debugElement.queryAll(By.css('.row-actions-item')).length).toBe(6);
   });
   it('does not render an overflow trigger when every action fits', async () => {
     fixture.componentRef.setInput('actions', actions.slice(0, 3));
     fixture.componentRef.setInput('directActionsCount', 3);
     await render();
-    expect(fixture.debugElement.query(By.css('.card-menu-button'))).toBeNull();
+    expect(fixture.debugElement.query(By.css('.row-actions-trigger'))).toBeNull();
   });
   it('handles missing actions without buttons or menus', async () => {
     fixture.componentRef.setInput('actions', undefined); await render();
@@ -87,7 +87,7 @@ describe('ItemListComponent mobile action partition', () => {
     actions.forEach((action) => action.show = () => false); await render();
     expect(directButtons().length).toBe(0);
     expect(component.getMenuActions(row)).toEqual([]);
-    expect(fixture.debugElement.query(By.css('.card-menu-button'))).toBeNull();
+    expect(fixture.debugElement.query(By.css('.row-actions-trigger'))).toBeNull();
   });
   it('reacts to public direct-count input changes without manual detection', async () => {
     await render(); expect(directButtons().length).toBe(2);
@@ -111,11 +111,10 @@ describe('ItemListComponent mobile action partition', () => {
     expect(selected).not.toHaveBeenCalled();
   });
   it('executes overflow once and closes the menu', async () => {
-    await render(); click('.card-menu-button'); await render();
-    click('.menu-item'); await render();
+    await render(); click('.row-actions-trigger'); await render();
+    click('.row-actions-item'); await render();
     expect(actions[2].action).toHaveBeenCalledOnceWith(row);
-    expect(component.activeMenuIndex).toBeNull();
-    expect(fixture.debugElement.queryAll(By.css('.menu-item')).length).toBe(0);
+    expect(fixture.debugElement.queryAll(By.css('.row-actions-item')).length).toBe(0);
   });
   it('disabled direct action stays disabled and cannot emit or execute', async () => {
     actions[0].disabled = () => true;
@@ -125,12 +124,14 @@ describe('ItemListComponent mobile action partition', () => {
     click('.footer-action-btn');
     expect(actions[0].action).not.toHaveBeenCalled(); expect(emitted).not.toHaveBeenCalled();
   });
-  it('disabled overflow action cannot execute and still closes the menu', async () => {
+  it('disabled overflow action cannot execute and tells why', async () => {
     actions[2].disabled = () => true;
-    await render(); click('.card-menu-button'); await render();
-    expect(fixture.debugElement.query(By.css('.menu-item')).nativeElement.disabled).toBeTrue();
-    click('.menu-item'); await render();
-    expect(actions[2].action).not.toHaveBeenCalled(); expect(component.activeMenuIndex).toBeNull();
+    await render(); click('.row-actions-trigger'); await render();
+    expect(fixture.debugElement.query(By.css('.row-actions-item')).nativeElement.getAttribute('aria-disabled')).toBe('true');
+    click('.row-actions-item'); await render();
+    expect(actions[2].action).not.toHaveBeenCalled();
+    expect(fixture.debugElement.query(By.css('[data-testid=row-actions-reason]')).nativeElement.textContent.trim())
+      .toBe('No disponible en este momento');
   });
   it('direct buttons expose dynamic label, tooltip, icon and variant without identity changes', async () => {
     actions[0].label = (item) => `Ver ${item.id}`;
@@ -144,12 +145,12 @@ describe('ItemListComponent mobile action partition', () => {
   });
   it('names the menu trigger with the row identifier', async () => {
     await render();
-    expect(fixture.debugElement.query(By.css('.card-menu-button')).nativeElement.getAttribute('aria-label'))
-      .toBe('Más acciones: ORD-12');
+    expect(fixture.debugElement.query(By.css('.row-actions-trigger')).nativeElement.getAttribute('aria-label'))
+      .toBe('Acciones de ORD-12');
   });
   it('menu actions retain accessible row names and tooltip fallback', async () => {
-    await render(); click('.card-menu-button'); await render();
-    const button = fixture.debugElement.query(By.css('.menu-item')).nativeElement;
+    await render(); click('.row-actions-trigger'); await render();
+    const button = fixture.debugElement.query(By.css('.row-actions-item')).nativeElement;
     expect(button.getAttribute('aria-label')).toBe('Acción 3: ORD-12');
     expect(component.getActionTooltip(actions[2], row)).toBe('Acción 3');
   });
