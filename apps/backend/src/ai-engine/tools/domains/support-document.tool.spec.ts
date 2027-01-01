@@ -30,7 +30,8 @@ function build(readiness = { ready: true, missing: [] as { label: string }[] }) 
     if (!preview) throw new Error('sin vista previa');
     return preview;
   };
-  return { tool, propose, invoicingService };
+  const run = async () => JSON.parse(String(await tool.handler?.(ARGS, CONTEXT)));
+  return { propose, run, invoicingService };
 }
 
 describe('create_support_document', () => {
@@ -52,8 +53,8 @@ describe('create_support_document', () => {
   });
 
   it('crea el borrador y nunca pide enviarlo a la DIAN', async () => {
-    const { tool, invoicingService } = build();
-    const result = JSON.parse(String(await tool.handler(ARGS, CONTEXT)));
+    const { run, invoicingService } = build();
+    const result = await run();
     const dto = invoicingService.createIdempotently.mock.calls[0][0];
     expect(dto).toMatchObject({ invoice_type: 'support_document', supplier_id: 12, payment_form: '1' });
     expect(dto.emit_immediately).toBeUndefined();
@@ -64,11 +65,11 @@ describe('create_support_document', () => {
   });
 
   it('dice qué le falta a la ficha del proveedor y no crea', async () => {
-    const { tool, invoicingService } = build({
+    const { run, invoicingService } = build({
       ready: false,
       missing: [{ label: 'El proveedor no tiene dirección' }],
     });
-    const result = JSON.parse(String(await tool.handler(ARGS, CONTEXT)));
+    const result = await run();
     expect(result.error).toContain('no tiene dirección');
     expect(invoicingService.createIdempotently).not.toHaveBeenCalled();
   });
