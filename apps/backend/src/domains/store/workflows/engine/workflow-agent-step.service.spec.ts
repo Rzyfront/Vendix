@@ -935,6 +935,7 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
   it('if it insists, a person gets the chat and the customer reads that a person confirms', async () => {
     const t = setup({
       stage: makeStage({ tools: ORDER, on_close: 'order' }),
+      messages: [inbound('Ana Pérez, Calle 5 # 10-20, 2 hamburguesas dobles, pago en efectivo')],
       aiResults: [says('Tu pedido quedó confirmado.'), says('Tu pedido ya fue creado.')],
       toolOutcome: { status: 'done', record_id: 31 },
     });
@@ -1102,7 +1103,7 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
         toolOutcome: { status: 'done', record_id: 31 },
       });
       await t.service.execute(row);
-      expect(handedOff(t)).toMatchObject({ customer_message: PROMISE, summary: expect.stringContaining('no pudo crear el pedido') });
+      expect(handedOff(t)).toMatchObject({ customer_message: PROMISE, summary: expect.stringContaining('todavía no ha dado sus datos') });
     });
 
     it('A: it promises a person from the start, without trying anything', async () => {
@@ -1765,6 +1766,41 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
       it('the price of a product it fills in is not the total of the order', async () => {
         const t = await send('La {{1}} cuesta {{2}}.', { 'body.0': 'gaseosa', 'body.1': '$4.000' }, { orders: [SAVED_ORDER], messages: [inbound('¿Cuánto vale la gaseosa?')] });
         expect(t.settled[0].reason).toBe('template_sent');
+      });
+    });
+
+    // Review r19 (M1): «ya tenemos tus datos» only when the customer wrote them.
+    describe('the notice says what is true of their data', () => {
+      const MADE_UP = 'Tu pedido quedó confirmado.';
+      const handedOver = async (on_close: 'order' | 'handoff' | undefined, ...messages: any[]) => {
+        const t = await insists(MADE_UP, { stage: makeStage({ tools: ORDER, ...(on_close && { on_close }) }), orders: [], messages });
+        return JSON.parse(t.tools.call.mock.calls[0][0].rawArgs) as { summary: string; customer_message: string };
+      };
+
+      it.each(['order', 'handoff', undefined] as const)('with «Al terminar» %s', async (on_close) => {
+        for (const asked of ['Hola', 'Hola, quiero hacer un pedido', '¿Cuánto vale el domicilio?', 'Quiero 2 hamburguesas']) {
+          const args = await handedOver(on_close, inbound(asked));
+          expect(args.customer_message).toBe('¡Gracias! Una persona de la tienda revisa tu solicitud y te confirma por este chat.');
+          expect(args.summary).not.toContain('no pudo crear');
+          expect(args.summary).toContain(asked);
+        }
+        // Without it, a change nobody made is not a lost sale: the neutral text and its own note.
+        if (!on_close) return;
+        const given = await handedOver(on_close, inbound('Ana Pérez, Calle 5 # 10-20, 2 hamburguesas dobles, pago en efectivo'));
+        expect(given.customer_message).toContain('Ya tenemos tus datos. Una persona de la tienda revisa el pedido');
+        expect(given.summary).toContain('La IA no pudo crear el pedido');
+      });
+
+      it('given in several messages', async () => {
+        const args = await handedOver('order', inbound('Quiero 2 hamburguesas'), outbound('¿Cuál es tu dirección?'), inbound('Calle 8 # 1-2'));
+        expect(args.customer_message).toContain('Ya tenemos tus datos');
+      });
+
+      it('asking for everything at once leaves at the first try', async () => {
+        const text = 'Para tomar tu pedido necesito: 1. Nombre 2. Teléfono 3. Lo que quieres y cantidades 4. Dirección y barrio 5. Medio de pago';
+        const t = await insists(text, { orders: [], messages: [inbound('Hola, quiero hacer un pedido')] });
+        expect(t.ai.run).toHaveBeenCalledTimes(1);
+        expect(sentText(t)).toBe(text);
       });
     });
 

@@ -49,6 +49,20 @@ const toldIn = (asked: string): string =>
     .join('\n');
 const piecesIn = (told: string): number => PIECES.filter((piece) => piece.test(told)).length;
 
+/** Who they are or where they live: an address, a phone or a name. */
+const THEIR_DATA: readonly RegExp[] = [PIECES[0], PIECES[1], PIECES[5]];
+/**
+ * Review r19 (M1) · «Ya tenemos tus datos» is only true when the customer wrote
+ * them in the chat: «hola» or «quiero 2 hamburguesas» gives none.
+ */
+export function gaveTheirData(turns: ReadonlyArray<{ role: string; content?: unknown }>): boolean {
+  const told = turns
+    .filter(({ role }) => role === 'user')
+    .map(({ content }) => toldIn(String(content ?? '')))
+    .join('\n');
+  return piecesIn(told) >= ENOUGH_PIECES && THEIR_DATA.some((piece) => piece.test(told));
+}
+
 /** Everything in one message: «¿algo de tomar?» is not a missing datum any more. */
 export const gaveEverything = (asked: string): boolean => piecesIn(toldIn(asked)) >= EVERY_PIECE;
 

@@ -42,7 +42,7 @@ import {
 } from './workflow-agent-facts.logic';
 import { SAVED, flatOf, givesFacts, onlyThanks, plainAnswer, saysItIsClosed, saysItIsGoing, unbackedAnswer, withoutCourtesy } from './workflow-agent-plain-answer.logic';
 import { listsData, requestsData, withBullets, withoutRequests } from './workflow-agent-requests.logic';
-import { BEFORE_MAKING_IT, asksForMoreItems, asksIfRight, givesForMade, onlyTakesItems, putsTogether, repeatsItems, saleKindOf, saysItIsMade } from './workflow-agent-nothing-made.logic';
+import { BEFORE_MAKING_IT, addsItems, asksForMoreItems, asksIfRight, givesForMade, onlyTakesItems, putsTogether, repeatsItems, saleKindOf, saysItIsMade } from './workflow-agent-nothing-made.logic';
 import { deniesMoneyOwed, paidTold, thanksForProof, toldOfPaying } from './workflow-agent-paid.logic';
 import { stillLacks } from './workflow-agent-offers.logic';
 import { summaryIn } from './workflow-agent-summary.logic';
@@ -211,6 +211,13 @@ const ASKS_PICK_UP = /\b(?:pued\p{L}*|podria\p{L}*|se puede|hay (?:como|forma)|t
 const ASKS_WHAT = /\b(?:que|cual(?:es)?)\b[^?]*\b(?:pedir|ordenar|llevar|comprar|pides|llevas|antoj\p{L}*|provoca)\b/u;
 const mayPickUp = (sentence: string, ctx: GateContext, questions: readonly string[]): boolean =>
   MAY_PICK_UP.test(onlyWords(sentence)) && ((ASKS_PICK_UP.test(plain(ctx.asked)) && !ctx.gaveBefore) || questions.some((question) => ASKS_WHAT.test(question)));
+
+/** Review r19 (m1) · «Te puedo ayudar con el menú, precios o tu pedido»: only what it can help with, and nothing told of it. */
+const HELPS_WITH =
+  /^(?:claro )?(?:(?:te|le) (?:puedo|podemos) (?:ayudar|colaborar)|(?:puedo|podemos) (?:ayudar|colaborar)te|(?:te|le) (?:ayudo|ayudamos|colaboro)|(?:estoy|estamos) (?:aqui )?para (?:ayudar|colaborar)te) (?:con|en)(?: (?:con|en|el|la|los|las|un|una|tus?|sus?|nuestr[oa]s?|de|del|y|e|o|u|menu|carta|catalogo|precios?|productos?|servicios?|promociones|horarios?|ubicacion|disponibilidad|informacion|pedidos?|orden|compras?|domicilios?|envios?|citas?|reservas?|cotizacion(?:es)?|pagos?|dudas?|preguntas?))+$/;
+
+/** Review r19 (N1) · «¡Que lo disfrutes!»: of something that is already on its way. */
+const ENJOY = /\bdisfrut(?:a|es?|en|al[oa]s?)\b|\bbuen provecho\b/;
 
 /** Review r18 (m3) · «Nuestro equipo ya recibió tu solicitud», «recibimos tu solicitud»: someone is on it. */
 const A_REQUEST = '(?:tu|su|la) (?:solicitud|requerimiento)';
@@ -677,6 +684,13 @@ function tellsPaid(sentence: string, ctx: GateContext): boolean {
   return (!!paidSaid(sentence, ctx) || saysNothingOwed(sentence)) && tellsRead(sentence, orders, ctx).told === 'agrees';
 }
 
+/** Review r19 (m1) · DINERO: «tu pedido tiene un saldo de $42.000», exactly the balance that is saved. */
+function tellsOwed(sentence: string, ctx: GateContext): boolean {
+  const orders = currentRecords(ctx).filter(({ kind, live, saved }) => kind === 'order' && live && (saved?.pending ?? 0) > 0);
+  const amounts = amountsIn(plain(sentence));
+  return OWES.test(plain(sentence)) && amounts.length > 0 && amounts.every((amount) => orders.some(({ saved }) => sameAmount(amount, saved?.pending))) && tellsRead(sentence, orders, ctx).told === 'agrees';
+}
+
 /** Review r17 (m3) · «Mañana sábado atendemos de 9 a. m. a 6 p. m.», never «te atendemos a las 3». */
 const OPENING_HOURS = /^(?!.*\b(?:te|tus?|sus?|list[oa]|ya)\b).*\b(?:atendemos|abrimos|trabajamos|estamos abiertos|(?:nuestro|el) horario)\b.*\b(?:de|desde|entre) (?:las? )?\d{1,2}(?::\d\d)?(?: ?[ap]m)? (?:a|hasta|y) (?:las? )?\d/;
 function onlyOpeningHours(text: string): boolean {
@@ -706,7 +720,7 @@ const declines = (asked: string): boolean =>
 const THE_COURIER = /\b(?:el|al|un|nuestro) (?:domiciliari[oa]|repartidor\p{L}*|mensajer[oa])(?!\p{L})/u;
 /** «Unos 40 minutos.» to «¿cuánto demora?» */
 const HOW_LONG = /\bcuanto (?:se )?(?:demora|tarda|falta)\p{L}*|\ben cuanto (?:tiempo )?(?:llega|sale)/u;
-const ONLY_TIME = /^[^\p{L}\d]*(?:(?:aproximadamente|mas o menos|en|de|unos|unas|como|entre) )*\d+(?: (?:a|y|o) (?:unos )?\d+)? (?:min\p{L}*|horas?|dias?(?: habiles)?)(?: aproximadamente)?[^\p{L}\d]*$/u;
+const ONLY_TIME = /^[^\p{L}\d]*(?:(?:aproximadamente|mas o menos|en|de|unos|unas|como|entre) )*\d+(?: (?:a|y|o) (?:unos )?\d+)? (?:min\p{L}*|horas?|dias?(?: habiles)?)(?: aproximadamente)?(?:,? (?:segun|depend(?:e|iendo) (?:de|del)) (?:(?:el|la|tu) )?(?:zona|barrio|sector|direccion|ubicacion|distancia|trafico))?[^\p{L}\d]*$/u;
 /** «Aproximadamente 40 minutos, Ana.»: their name adds nothing to what it says. */
 const withoutName = (flat: string, ctx: GateContext): string => {
   const name = words(ctx.customerName ?? '');
@@ -778,12 +792,14 @@ export function gateStop(text: string, all: GateContext): GateStop | null {
   const proposes = asksIfRight(questions) || questions.some((question) => OFFERS_CHANGE.test(question));
   const about = ctx.known.find((record) => record.live)?.kind ?? null;
   const moved = ctx.wrote.some(({ capability }) => capability === 'vendix.order.change_status');
-  if (!ctx.known.length && !ctx.created.size && !gave && !open && asksForMoreItems(questions) && onlyTakesItems(whole, ctx.asked, ctx.customerName)) return null;
+  if (!ctx.known.length && !ctx.created.size && !gave && !open && asksForMoreItems(questions) && (onlyTakesItems(whole, ctx.asked, ctx.customerName) || addsItems(whole, ctx.asked, ctx.customerName))) return null;
   // Review r14 (M1): a heading and its lines are judged together, never the heading alone.
   const nothingMade = !existing && ctx.created.size === 0;
   // With something saved, only the proposal of another one or of a change: «Tu pedido: 1 limonada. ¿Confirmas?».
   const blocks = nothingMade || (wants && ctx.created.size === 0 && asksIfRight(questions)) ? summaryIn(whole, { heard: `${heard}\n${ctx.asked}`, questions, promised }) : null;
   if (nothingMade && blocks?.told) return { kind: saleKindOf(whole, `${ctx.saidBefore}\n${ctx.asked}`), reason: 'claims' };
+  // Review r19 (N1): with the data given and nothing created, «¡que lo disfrutes!» sends them off.
+  if (nothingMade && gave && !open && !ctx.known.length && ENJOY.test(plain(whole)) && !refuses(whole)) return { kind: saleKindOf(whole, `${ctx.saidBefore}\n${ctx.asked}`), reason: 'unclear' };
   const summary = new Set(blocks?.lines.map((line) => line.trim()));
   /** «Tu pedido: … ¿Algo más?»: it still waits for the customer. */
   const waitsForThem = nothingMade && summary.size > 0 && asksForMoreItems(questions);
@@ -838,7 +854,7 @@ export function gateStop(text: string, all: GateContext): GateStop | null {
     // Asked for something else, telling how the saved one goes reads as a yes.
     // «¿Dónde quedan?» → the address of the customer is saved, and it is not that one.
     const asWhere = ASKS_WHERE.test(plain(ctx.asked)) && A_STREET.test(onlyWords(said));
-    if (!wants && !asWhere && (tellsAnySaved(said, ctx) || tellsPaid(said, ctx))) {
+    if (!wants && !asWhere && (tellsAnySaved(said, ctx) || tellsPaid(said, ctx) || tellsOwed(said, ctx))) {
       backed = true;
       continue;
     }
@@ -848,7 +864,7 @@ export function gateStop(text: string, all: GateContext): GateStop | null {
       if (said !== sentence) left.push(sentence.slice(sentence.indexOf('¿')));
       continue;
     }
-    if (nothingMade && mayPickUp(said, ctx, questions)) {
+    if (nothingMade && (mayPickUp(said, ctx, questions) || (!gave && HELPS_WITH.test(onlyWords(said))))) {
       answered = true;
       if (said !== sentence) left.push(sentence.slice(sentence.indexOf('¿')));
       continue;

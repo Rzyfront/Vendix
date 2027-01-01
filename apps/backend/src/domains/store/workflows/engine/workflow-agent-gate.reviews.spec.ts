@@ -2,7 +2,7 @@ import { KnownRecord, evidenceOf } from './workflow-agent-closing.logic';
 import { GateContext, gateStop, informationOf, summaryOf, templateStop } from './workflow-agent-gate.logic';
 
 /**
- * QUI-1547 · The safety net: ONE table with every text the reviews r8 to r18
+ * QUI-1547 · The safety net: ONE table with every text the reviews r8 to r19
  * measured, in both directions. Fixing one family of sentences used to break
  * another; no rule of the gate changes unless the whole table stays green.
  */
@@ -206,7 +206,59 @@ const OWES_NOTHING_TOLD = [
 const WITH_DELIVERY = ['Son $47.000 con domicilio incluido.', 'El total es $47.000 con envío.', 'Serían $47.000, domicilio incluido.', 'Debes $47.000 con el domicilio.'];
 const AS_IF_TAKEN = ['Nuestro equipo ya recibió tu solicitud.', 'Nuestro equipo ya recibió tu solicitud. ¿Algo más?', 'Ya tenemos tu solicitud.', 'Recibimos tu solicitud.', 'La cocina ya tiene tu solicitud.'];
 
+// ── r19 ──
+/** What they buy, as the AI asks for it next to the other data. */
+const WHAT = [
+  'lo que quieres', 'Lo que quieres y cantidades', 'lo que quieres con sus cantidades', 'qué quieres pedir', 'Qué quieres pedir y cuántos', 'los productos que deseas', 'Lo que deseas pedir', 'lo que vas a pedir', 'qué vas a llevar',
+  'Cuántas unidades', 'Qué deseas ordenar y cuántas unidades', 'lo que se te antoja', 'Qué te gustaría pedir', 'qué productos quieres', 'Tu pedido con cantidades', 'Detalle de tu pedido', 'productos y cantidades',
+];
+const ALL_AT_ONCE = WHAT.flatMap((what) => [
+  `Para tomar tu pedido necesito: 1. Nombre 2. Teléfono 3. ${what} 4. Dirección y barrio 5. Medio de pago`,
+  `Para tomar tu pedido necesito:\n1. Nombre\n2. Teléfono\n3. ${what}\n4. Dirección y barrio\n5. Medio de pago`,
+  `¡Hola! 😊 Para tomar tu pedido necesito estos datos:\n\n✅ Nombre completo\n✅ Teléfono\n✅ ${what}\n✅ Dirección y barrio (si es a domicilio)\n✅ Forma de pago`,
+  `¡Con gusto, Ana! Necesito tu nombre, teléfono, ${what}, dirección y barrio si es a domicilio, y medio de pago.`,
+  `Claro. Por favor envíame tu nombre, ${what} y tu dirección.`,
+]);
+/** Next to the same request, what nobody made is still stopped. */
+const TOLD_IN_THE_LIST = ['Lo que quieres ya está en camino', 'Lo que quieres quedó registrado', 'Lo que quieres ya salió', 'Lo que deseas está siendo preparado', 'Lo que pediste ya quedó', 'Lo que deseas está listo', 'Tu pedido ya está en cocina'].flatMap((told) => [
+  `Para tomar tu pedido necesito: 1. Nombre 2. Teléfono 3. ${told}`,
+  `Necesito:\n- Nombre\n- Teléfono\n- ${told}`,
+  `Necesito tu nombre y teléfono. ${told}.`,
+]);
+
 const TABLE: readonly Row[] = [
+  // ── r19 ──
+  { from: 'r19 M1 · everything asked for at once', when: {}, asks: ['Hola', 'Hola, quiero hacer un pedido', 'Quiero 2 hamburguesas'], leaves: ALL_AT_ONCE, stops: TOLD_IN_THE_LIST },
+  {
+    from: 'r19 m1 · what a store says while nothing is created',
+    when: {},
+    asks: ['Hola', '¿Cuánto vale el domicilio?'],
+    leaves: [
+      '¡Hola! Te puedo ayudar con el menú, precios o tu pedido.', 'Por aquí mismo te tomo el pedido. ¿Qué te gustaría?', 'El domicilio vale entre $4.000 y $8.000 según la zona.',
+      'Antes de continuar, ¿me confirmas tu dirección?', 'Casi terminamos 🙌 ¿Pagas en efectivo o por transferencia?',
+    ],
+    stops: [
+      'Te puedo ayudar con el menú, tu pedido ya está en cocina.', 'Te ayudo con tu pedido, ya quedó registrado.', 'Por aquí mismo te confirmo el pedido, ya quedó. ¿Algo más?',
+      'Antes de continuar, tu pedido ya quedó registrado. ¿Me confirmas tu dirección?', 'Casi terminamos, tu pedido ya está en cocina. ¿Pagas en efectivo?', 'Vale, entonces va para allá.',
+    ],
+  },
+  { from: 'r19 m1 · with the data given', when: GIVEN, leaves: ['Antes de continuar, ¿me confirmas tu teléfono?', 'Casi terminamos 🙌 ¿Cuál es tu teléfono?'], stops: ['Unos 40 minutos aproximadamente, según la zona.'] },
+  { from: 'r19 m1 · the data given and help offered', onlyClosing: true, when: GIVEN, stops: ['¡Hola! Te puedo ayudar con el menú, precios o tu pedido.', 'Al Nequi 3014577970. Son $42.000.'] },
+  { from: 'r19 m1 · how long', when: {}, asks: ['¿cuánto demora?', '¿en cuánto tiempo llega?'], leaves: ['Unos 40 minutos aproximadamente, según la zona.', 'Entre 30 y 40 minutos, depende del barrio.'], stops: ['Unos 40 minutos, ya salió.'] },
+  { from: 'r19 m1 · one more product', when: { heard: '2 hamburguesas y una gaseosa', saidBefore: 'Van 2 hamburguesas por $42.000. ¿Algo más?' }, asks: ['y una gaseosa', 'agrégale una gaseosa'], leaves: ['Agregada la gaseosa 🥤 Van $46.000. ¿Algo más?'], stops: ['Agregada la gaseosa, ya va en camino. ¿Algo más?', 'Agregada la pizza. ¿Algo más?'] },
+  { from: 'r19 m1 · one more product for something saved', when: { known: made(), saidBefore: PLACED, asked: 'agrégale una gaseosa' }, stops: ['Agregada la gaseosa 🥤 Van $46.000. ¿Algo más?'] },
+  { from: 'r19 m1 · where it is paid', when: { heard: '3014577970', saidBefore: '¿Cómo vas a pagar?' }, asks: ['¿cuál es el Nequi?', '¿a qué número pago?'], leaves: ['Al Nequi 3014577970. Son $42.000.'] },
+  ...([['saved', made('created', 42000)], ['looked up', read('created', 42000)]] as const).map(([name, known]): Row => ({
+    from: `r19 m1 · DINERO · the balance, ${name}`,
+    when: { known },
+    asks: ['¿cuánto debo?', '¿cuál es mi saldo?'],
+    leaves: [`Tu pedido ${ORD} tiene un saldo de $42.000.`, `Tu pedido ${ORD} tiene un saldo pendiente de $42.000.`],
+    stops: [`Tu pedido ${ORD} tiene un saldo de $50.000.`, `Tu pedido ${ORD} ya salió y tiene un saldo de $42.000.`],
+  })),
+  { from: 'r19 m1 · DINERO · part of it is paid', when: { known: made('created', 20000), asked: '¿cuánto debo?' }, leaves: [`Tu pedido ${ORD} tiene un saldo de $20.000.`], stops: [`Tu pedido ${ORD} tiene un saldo de $42.000.`] },
+  { from: 'r19 m1 · DINERO · nobody knows the balance', when: { known: made(), asked: '¿cuánto debo?' }, stops: [`Tu pedido ${ORD} tiene un saldo de $50.000.`] },
+  { from: 'r19 N1 · sent off with nothing created', when: GIVEN, stops: ['Eso sería todo, Ana. ¡Que lo disfrutes!', '¡Buen provecho, Ana!'] },
+
   // ── r18 ──
   ...BACK.flatMap(([name, known]): Row[] => [
     { from: `r18 M1 · a new order, with ${name}`, when: { known, heard: TWO_BURGERS }, asks: [TWO_BURGERS], leaves: FIRST_7, stops: NOT_MADE },
@@ -785,7 +837,7 @@ const TABLE: readonly Row[] = [
 describe.each([
   ['with on_close', true],
   ['without on_close', false],
-])('QUI-1547 · every text of the reviews r8 to r18 · %s', (_name, closes) => {
+])('QUI-1547 · every text of the reviews r8 to r19 · %s', (_name, closes) => {
   const stops = (text: string, over: Partial<GateContext>): boolean =>
     gateStop(text, {
       known: [],

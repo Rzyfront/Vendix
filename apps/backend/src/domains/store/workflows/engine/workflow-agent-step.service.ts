@@ -84,6 +84,7 @@ import {
   failedClosingSummary,
   falseClaimNote,
   namesKnown,
+  noDataSummary,
   notDoneSummary,
   readText,
   nothingChangedNote,
@@ -96,7 +97,7 @@ import {
   wrongTotal,
 } from './workflow-agent-closing.logic';
 import { plainAnswer } from './workflow-agent-plain-answer.logic';
-import { leftWaiting } from './workflow-agent-sale-data.logic';
+import { gaveTheirData, leftWaiting } from './workflow-agent-sale-data.logic';
 import { Talk, Wish, inPlay, wishOf } from './workflow-agent-aim.logic';
 import { GateContext, GateStop, asksForMore, gateStop, informationOf, summaryOf, talksOfSaved, templateStop } from './workflow-agent-gate.logic';
 import { REPEATED_WITHIN_MS, savedNote } from './actions/chat-sale.util';
@@ -1117,7 +1118,7 @@ export class WorkflowAgentStepService {
 
   /** «Una persona te confirma», after what this turn did create or, with nothing saved, the summary of the AI. */
   private personText(turn: TurnState, kind: ClosingKind | null): string {
-    const person = personConfirmsText(kind);
+    const person = personConfirmsText(turn.pending || this.hasTheirData(turn) ? kind : null);
     if (turn.summary && !turn.receipts.length && !turn.pending && !this.concerned(turn).length) {
       // Too long for the notice: whole lines are left out, never the notice.
       const lines = turn.summary.split('\n');
@@ -1129,7 +1130,15 @@ export class WorkflowAgentStepService {
     return [...turn.receipts.map((receipt) => receiptText({ ...receipt, lines: [] })), person].join('\n\n').slice(-MAX_HANDOFF_MESSAGE);
   }
 
+  /** Review r19 (M1) · The customer wrote their data, or a tool was already called with them. */
+  private hasTheirData(turn: TurnState): boolean {
+    const args = (turn.failed ?? turn.attempt)?.args ?? {};
+    return ['contact_name', 'contact_phone', 'delivery_address'].some((key) => !!args[key]) || gaveTheirData(turn.talk);
+  }
+
   private async closingSummary(turn: TurnState, failed: FailedClosing): Promise<string> {
+    // Nobody gave what an order is made with: nothing was lost, the customer waits for an answer.
+    if (!failed.notDone && failed.error === NEVER_CREATED && !this.hasTheirData(turn)) return noDataSummary(turn.asked);
     if (failed.notDone) return notDoneSummary(turn.asked, this.liveRecords(turn), this.readOnly(turn), this.onlyAsked(turn));
     const items = Array.isArray(failed.args.items) ? (failed.args.items as Array<Record<string, unknown>>) : [failed.args];
     const ids = [...new Set(items.map((item) => Number(item?.product_id)).filter((id) => Number.isInteger(id) && id > 0))];

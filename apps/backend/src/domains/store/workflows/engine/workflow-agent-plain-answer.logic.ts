@@ -102,7 +102,7 @@ const COURTESIES = new RegExp(
     .replace(/$/, ')(?!\\p{L})'),
   'gu',
 );
-const AGREES = /(?<!\p{L})(?:todo )?(?:sure|great|perfect|of course|list[oa]|(?<!(?:es|son) )hecho(?! (?:en casa|a mano)(?!\p{L}))|perfecto|excelente|genial|super|de una|vale(?! (?:\$|\d))|ok|okay|de acuerdo|entendido|bueno|buenisimo|(?<=^[^\p{L}]*)(?:muy )?bien|(?<=[,;!.] ?)(?:muy )?bien(?= *(?:[,;.!]|$)))(?!\p{L})/gu;
+const AGREES = /(?<!\p{L})(?:todo )?(?:sure|great|perfect|of course|list[oa]|(?<!(?:es|son) )hecho(?! (?:en casa|a mano)(?!\p{L}))|perfecto|excelente|genial|super|de una|vale(?! (?:(?:entre|desde|unos|como|solo|aproximadamente|alrededor de|mas o menos) )?(?:\$|\d))|ok|okay|de acuerdo|entendido|bueno|buenisimo|(?<=^[^\p{L}]*)(?:muy )?bien|(?<=[,;!.] ?)(?:muy )?bien(?= *(?:[,;.!]|$)))(?!\p{L})/gu;
 /** A name may stay after them: «¡Hola, Ana María!». */
 const NAME_WORDS = 2;
 
@@ -112,7 +112,7 @@ const OF_THE_STORE =
 const YOU_CAN = /\b(?:pued\p{L}*|podrias?|podemos)\b/u;
 const WRITE_US = /^[^\p{L}]*(?:escribe|envia|cuenta(?! con (?:ello|eso)\b)|dime|dinos|manda|haz|visita|entra|elige|escoge|avisa|llama|mira|consulta)/u;
 /** «Transfiere 42 mil al Nequi 301…»: where the money goes. */
-const PAY_HERE = /^[^\p{L}]*(?:paga|transfiere|consigna)\b.*\b(?:nequi|daviplata|bancolombia|cuenta|llave|pse)\b/u;
+const PAY_HERE = /^[^\p{L}]*(?:paga|transfiere|consigna)\b.*\b(?:nequi|daviplata|bancolombia|cuenta|llave|pse)\b|^[^\p{L}]*(?:al?|por|en) (?:la )?(?:nequi|daviplata|bancolombia|cuenta|llave)\b[^\p{L}\d]*\d{6,}[^\p{L}\d]*$/u;
 const I_TELL_YOU = /\b(?:te (?:ayud|cuent|explic|recomiend|recomend|compart)\p{L}*|ayudarte|te dejo (?:el|la|los|las|nuestr\p{L}*))\b/u;
 export const SAVED = new RegExp(
   `(?:registr|anot|guard|actualiz|recib|tom)\\p{L}*\\s+(?:tus?|el|la|los)\\s+(?:${DATUM}|datos|mensaje|pregunta|solicitud)\\b`,

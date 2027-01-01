@@ -21,7 +21,7 @@ export const plain = (text: string): string =>
 
 /** A datum the customer gives, as a form or a list names it. */
 const FIELD =
-  '(?:nombres?|apellidos?|direccion(?:es)?|ubicacion|barrio|apartamento|apto|casa|torre|piso|conjunto|ciudad|municipio|telefonos?|celular|whatsapp|numero|correo|e-?mail|cedula|nit|documento|identificacion|tallas?|color(?:es)?|sabor(?:es)?|tamano|cantidad(?:es)?|horas?|horario|fecha|dia|(?:metodo|medio|forma|tipo) de (?:pago|envio|entrega)|pagos?|comprobante|servicio|productos?|pedido|orden|referencia|personas|observaciones|indicaciones|notas?|fotos?|captura|pantallazo|soporte)';
+  '(?:nombres?|apellidos?|direccion(?:es)?|ubicacion|barrio|apartamento|apto|casa|torre|piso|conjunto|ciudad|municipio|telefonos?|celular|whatsapp|numero|correo|e-?mail|cedula|nit|documento|identificacion|tallas?|color(?:es)?|sabor(?:es)?|tamano|cantidad(?:es)?|horas?|horario|fecha|dia|(?:metodo|medio|forma|tipo) de (?:pago|envio|entrega)|pagos?|comprobante|servicio|productos?|pedido|orden|referencia|personas|observaciones|indicaciones|notas?|fotos?|captura|pantallazo|soporte|detalles?)';
 const ARTICLE = '(?:(?:tus?|sus?|el|la|los|las|un|una|de|del|con|y|e|o|n\\.?º) )*';
 
 /** Something that is, happened or happens: never part of what is asked for. */
@@ -30,6 +30,15 @@ const TELLS_A_FACT =
 
 /** «Nombre completo», «tu dirección de entrega», «método de pago (efectivo o transferencia)» */
 const ITEM = new RegExp(`^${ARTICLE}${FIELD}(?!\\p{L})(?<more>.*)$`, 'u');
+
+/**
+ * Review r19 (M1) · «Lo que quieres y cantidades», «qué deseas pedir», «cuántas
+ * unidades»: what they buy is one more datum of the list, without its name.
+ */
+const WHAT_THEY_WANT = new RegExp(
+  `^(?:y )?(?:(?:lo|(?:el|la|los|las) \\p{L}+) que|que(?: \\p{L}+)?|cual(?:es)?(?: \\p{L}+)?|cuant[oa]s?(?: \\p{L}+)?) (?:te |le |se te |se le )?(?:quieres?|quisieras?|deseas?|desearias?|necesitas?|buscas?|prefieres?|gustaria|interesan?|antojan?|provocan?|vas a(?= \\p{L}+[aei]r\\b))(?!\\p{L})(?<more>.*)$|^(?:y )?cuant[oa]s(?: (?:unidades|porciones|de cada (?:un[oa]|producto)))?$`,
+  'u',
+);
 
 /** How a store separates the things of a list: bullets, numbers, emojis, commas, lines. */
 const BULLET = /(?:^|(?<=[\s:,;.]))(?:[-*•·▪◦‣–—]+|\d{1,2}\s?[.)º]|\d\uFE0F?\u20E3)\s*(?=[*_]*\p{L})|[\p{Extended_Pictographic}\uFE0F\u200D\u{1F3FB}-\u{1F3FF}]+/gmu;
@@ -44,7 +53,7 @@ const bare = (text: string): string =>
 
 /** The name of a datum and nothing told about it. */
 function isItem(part: string): boolean {
-  const match = ITEM.exec(bare(part));
+  const match = ITEM.exec(bare(part)) ?? WHAT_THEY_WANT.exec(bare(part));
   return !!match && !TELLS_A_FACT.test(match.groups?.more ?? '');
 }
 

@@ -48,6 +48,8 @@ const FACTS: readonly Fact[] = [
   { now: true, pattern: new RegExp(`(?<!\\p{L})(?:confirmo|confirmamos) ${THE} ${SALE}(?! *:)`, 'gu') },
   // «Ya quedó guardado», «Todo listo»
   { pattern: new RegExp(`^[^\\p{L}]*(?:(?:listo|perfecto|claro|ok|super|excelente)[^\\p{L}]+)*(?:\\p{L}+, )?(?:(?:(?:ya|todo) )+(?:(?:esta|quedo|queda|va) )?|(?:te )?quedo )${FILL} ?${DONE}`, 'gu') },
+  // Review r19: «Lo que quieres ya está en camino», next to the data it asks for
+  { pattern: new RegExp(`(?<!\\p{L})lo que (?:quieres|deseas|necesitas|buscas|pediste|ordenaste) (?:ya )?(?:esta|va|viene|sale|quedo|queda) (?:ya )?(?:${DONE}|en (?:camino|marcha|ruta|preparacion|proceso)(?!\\p{L})|para alla|siendo \\p{L}+)|(?<!\\p{L})lo que (?:quieres|deseas|necesitas|buscas|pediste|ordenaste) ya (?:l[oa]s? )?(?:salio|llego|despachamos|enviamos|preparamos|tiene)(?!\\p{L})`, 'gu') },
   // «Ya está tu pedido», «Ya está, Ana», «Ya lo tiene la cocina», «Te anoté en la agenda»
   { pattern: new RegExp(`(?<!\\p{L})ya (?:esta|quedo) ${THE} ${SALE}(?= *(?:[.,!]|$))`, 'gu') },
   { pattern: /^[^\p{L}]*(?:(?:listo|perfecto|claro)[^\p{L}]+)*(?:ya|todo) (?:esta|quedo)(?= *(?:[.,!]|$))/gu },
@@ -175,16 +177,18 @@ const ITS_CONTENT: readonly RegExp[] = [
 ];
 /** «Antes de crear tu pedido»: it says itself that nothing was created yet. */
 export const BEFORE_MAKING_IT = new RegExp(`^[^\\p{L}]*(?:(?:list[oa]|perfecto|claro|ok|gracias|\\p{L}+),? )*antes de (?:crear|registrar|confirmar|enviar|montar|pasar|hacer|terminar|finalizar|cerrar|agendar|reservar|completar|procesar) ${THE} ${SALE}[^\\p{L}]*$`, 'u');
+/** Review r19 (m1) · «Antes de continuar, ¿me confirmas tu dirección?» */
+const BEFORE_GOING_ON = /^(?:\p{L}+ )?antes de (?:continuar|seguir|avanzar|empezar|terminar|finalizar)$/u;
 /** What the AI does to put it together, and what it still needs. */
 const ITS_MAKING: readonly RegExp[] = [
-  new RegExp(`^(?:(?:ya|te|l[oa]s?|se|estoy|vamos a|voy a) )*${DRAFT_VERB}(?!\\p{L})`, 'u'),
+  new RegExp(`^(?:por aqui (?:mismo )?)?(?:(?:ya|te|l[oa]s?|se|estoy|vamos a|voy a) )*${DRAFT_VERB}(?!\\p{L})`, 'u'),
   /^(?:anotad|apuntad|agregad|anadid|adicionad|sumad|quitad|cambiad)[oa]s?(?!\p{L})/u,
   // «Puse las 2 hamburguesas», «Te envié el menú»; never «te envié el pedido».
   /^puse (?:(?:el|la|los|las) )?(?:\d+|una?|dos|tres) /,
   new RegExp(`^te (?:envie|mande|comparti|deje) (?:(?:el|la|los|las|un|una|nuestr[oa]s?) )?(?:${INFORMATION}|${DATUM})\\b`, 'u'),
   /^(?:(?:ya|solo|aun|todavia|para \p{L}+ (?:\p{L}+ ){0,3}?) ?)*(?:(?:me|nos|te) )?(?:faltan?|necesito|necesitamos) (?:\p{L}+ ){0,3}?(?:datos?|cosas?|detalles?|NEEDED)\b/u,
   /^(?:vamos|sigamos|continuemos|empecemos|comencemos|arranquemos)(?: (?:con|a) |$)/,
-  /^ya casi (?:terminamos|acabamos)|^te (?:leo|escucho)|^(?:dame )?un (?:momento|segundo)/,
+  /^(?:ya )?casi (?:terminamos|acabamos)|^te (?:leo|escucho)|^(?:dame )?un (?:momento|segundo)/,
   new RegExp(`^(?:por|recibimos) (?:tus?|su|la|el|los) (?:${ORDER}|${DATUM}|datos|informacion|mensaje)\\b`, 'u'),
   /^para (?:tu|el|la|dejar|crear|armar|completar|terminar) .*\b(?:faltan?|necesito|necesitamos)\b/,
   new RegExp(`^para (?:tomar|armar|crear|empezar|hacer|agendar) (?:tu|el|la) ${SALE}|^(?:para|sobre) tus? (?:${DATUM}|${ORDER})\\b`, 'u'),
@@ -266,6 +270,20 @@ export function onlyTakesItems(text: string, asked: string, customerName?: strin
   return !/[\p{L}\d]/u.test(said.replace(/\b(?:anotad|apuntad)[oa]s?\b/g, ' '));
 }
 
+const ADDED = /\b(?:agregad|anadid|adicionad|sumad|anotad|apuntad)[oa]s?\b/g;
+const GOES_IN = /\b(?:van?|llevas|seria[ns]?|son) (?:en )?(?=\$|\d{1,3}[.,]\d{3})/g;
+/**
+ * Review r19 (m1) · «Agregada la gaseosa. Van $46.000. ¿Algo más?»: only the
+ * products they just asked for, what it adds up to and whether they want more.
+ */
+export function addsItems(text: string, asked: string, customerName?: string | null): boolean {
+  const theirs = plain(asked);
+  if (!ITEMS.test(theirs) || ANOTHER_ASK.test(theirs) || WHEN.test(theirs)) return false;
+  const said = withoutAgreement(flatOf(withoutQuestions(text.replace(/\n+/g, ' ')))).replace(nameOf(customerName), ' ');
+  if (said.replace(ADDED, '') === said) return false;
+  return repeatsTheChat(trimmed(said.replace(ADDED, ' ').replace(GOES_IN, ' ')), asked);
+}
+
 const nameOf = (customerName?: string | null): RegExp => new RegExp(`(?<!\\p{L})(?:${words(customerName ?? '').join('|') || '-'})(?!\\p{L})`, 'gu');
 const trimmed = (flat: string): string => flat.replace(/^[^\p{L}\d$]+|[^\p{L}\d]+$/gu, '').replace(/\s+/g, ' ');
 
@@ -299,7 +317,7 @@ export function givesForMade(sentence: string, { heard, customerName, questions,
   const name = nameOf(customerName);
   const bare = (text: string): string => trimmed(withoutAgreement(flatOf(text)).replace(name, ' ').replace(/[*_]/g, ''));
   if (!awaits && onlyOffers(bare(sentence), plain(sentence), { heard, asked, lacks: requests || stillLacks(questions), gave })) return false;
-  if (BEFORE_MAKING_IT.test(bare(sentence))) return false;
+  if (BEFORE_MAKING_IT.test(bare(sentence)) || BEFORE_GOING_ON.test(bare(sentence))) return false;
   const fine = (text: string): boolean => {
     const flat = bare(text);
     if (THANKS_FOR.test(plain(text))) return true;

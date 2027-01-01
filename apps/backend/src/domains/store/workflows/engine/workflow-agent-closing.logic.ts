@@ -825,6 +825,11 @@ export function failedClosingSummary(
   ].join('\n');
 }
 
+/** Review r19 (M1) · Note when the AI could not answer and the customer had not given their data yet: there was nothing to create. */
+export function noDataSummary(asked: string): string {
+  return ['La IA no pudo responder y el cliente todavía no ha dado sus datos. Respóndele tú.', ...(asked ? [`El cliente escribió: «${asked.slice(0, 500)}»`] : [])].join('\n');
+}
+
 /** Note for the team when the AI told the customer that a person follows. */
 export function promisedSummary(text: string): string {
   return [
