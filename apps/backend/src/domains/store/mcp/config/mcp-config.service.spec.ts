@@ -487,6 +487,52 @@ describe('configuración de la tienda por MCP', () => {
       expect(await preview('facturacion', editar(2.5))).toMatchObject({ message: expect.stringContaining('Ya está así') });
     });
 
+    describe('un concepto que sigue la tabla oficial', () => {
+      const concepto = {
+        id: 1, code: 'T', name: 'Transporte', rate: '0.040000', min_uvt_threshold: '4',
+        applies_to: 'service', supplier_type_filter: 'any', withholding_type: 'retefuente',
+        official: { name: 'Oficial', rate: 0.025, min_uvt_threshold: 27 } as object | null,
+      };
+      beforeEach(() => {
+        store['GET store/withholding-tax/concepts'] = [concepto];
+      });
+
+      it('la lectura trae la tarifa y la base que rigen', async () => {
+        const { actual, nota } = await read('facturacion', { ajuste: 'retenciones' });
+        expect(actual[0].official).toEqual({ rate: 2.5, min_uvt_threshold: 27 });
+        expect(nota).toContain('tabla oficial');
+      });
+
+      it.each([
+        { rate: 4 }, { rate: 3 }, { min_uvt_threshold: 10 }, { applies_to: 'purchase' },
+        { supplier_type_filter: 'persona_natural' }, { withholding_type: 'reteica' },
+        { name: 'Otro', rate: 4 },
+      ])('no propone %j: lo fija la tabla', async (datos) => {
+        expect(await preview('facturacion', { ...editar(0), datos })).toMatchObject({
+          status: 'error', message: expect.stringContaining('sigue la tabla oficial'),
+        });
+      });
+
+      it('su nombre sí se cambia, y no la suelta', async () => {
+        const args = { ...editar(0), datos: { name: 'Fletes' } };
+        expect(await preview('facturacion', args)).toMatchObject({ status: 'ok' });
+        await apply('facturacion', args);
+        // La ruta la suelta si lo propio viaja distinto de como está guardado.
+        const body = sent[0].call.body as Record<string, unknown>;
+        expect(body).toMatchObject({ name: 'Fletes', supplier_type_filter: 'any', withholding_type: 'retefuente' });
+        expect(body.rate).toBeUndefined();
+        expect(Number(body.min_uvt_threshold)).toBe(4);
+      });
+
+      it('si empezó a seguirla después de proponer, no se aplica', async () => {
+        store['GET store/withholding-tax/concepts'] = [{ ...concepto, official: null }];
+        expect(await preview('facturacion', editar(3))).toMatchObject({ status: 'ok' });
+        store['GET store/withholding-tax/concepts'] = [concepto];
+        await expect(apply('facturacion', editar(3))).rejects.toThrow('sigue la tabla oficial');
+        expect(sent).toHaveLength(0);
+      });
+    });
+
     it('en nómina también', async () => {
       const args = { ajuste: 'parametros_nomina', operacion: 'editar', id: 2026, datos: { severance_interest_rate: 1 } };
       expect(config.summary((await preview('facturacion', args)) as never)).toContain('• Intereses de cesantías (%): 12 → 1');
@@ -814,12 +860,18 @@ describe('configuración de la tienda por MCP', () => {
     store['GET store/users/management/:id'] = { id: 5, first_name: 'Ana' };
     store['GET store/payment-center/assistant/settings'] = { destination_bank_account_ids: [] };
     store['GET store/payments/bank-accounts'] = [{ id: 1, bank_name: 'Banco', name: 'Ahorros' }];
+    store['GET store/shipping-methods/:methodId'] = { id: 1, name: 'Domicilio' };
+    store['GET store/shipping-methods/available'] = [{ id: 2, name: 'Mensajero' }];
     const casos: [string, object, RegExp][] = [
       ['facturacion', { ajuste: 'uvt', operacion: 'crear', datos: { year: 2026, value_cop: 53000 } }, /hoy para 2026: \$52\.000/],
       ['equipo', { ajuste: 'usuarios', operacion: 'desactivar', id: 5 }, /otras tiendas/],
       ['negocio', { ajuste: 'marca', operacion: 'editar', datos: { name: 'Otra' } }, /nombre de la tienda/],
       ['pagos', { ajuste: 'validacion', operacion: 'editar', datos: { destination_bank_account_ids: [1] } }, /varias tiendas/],
       ['pagos', { ajuste: 'cuentas_bancarias', operacion: 'cerrar', id: 1 }, /todas las tiendas que la usan/],
+      ['comercio', { ajuste: 'metodos_envio', operacion: 'eliminar', id: 1 }, /se eliminan sus tarifas/],
+      ['comercio', { ajuste: 'metodos_envio', operacion: 'desactivar', id: 1 }, /se apagan todas sus tarifas/],
+      ['comercio', { ajuste: 'metodos_envio', operacion: 'activar', id: 1 }, /no se encienden solas/],
+      ['comercio', { ajuste: 'metodos_envio_disponibles', operacion: 'agregar', id: 2 }, /se copian las zonas y tarifas/],
     ];
     for (const [seccion, args, message] of casos) {
       expect(await preview(seccion, args)).toMatchObject({

@@ -64,6 +64,23 @@ const CONCEPTO: Campos = {
   is_active: 'Activo',
 };
 
+/** Lo que fija la tabla oficial: el panel lo bloquea mientras el concepto la siga. */
+const DE_LA_TABLA = [
+  'rate',
+  'min_uvt_threshold',
+  'applies_to',
+  'supplier_type_filter',
+  'withholding_type',
+];
+/** Cambiar uno soltaría la tabla y pasaría a retener con los valores propios. */
+const sigueLaTabla = (
+  datos: Record<string, unknown>,
+  actual: unknown,
+): string | undefined =>
+  leerRuta(actual, 'official') && DE_LA_TABLA.some((dato) => dato in datos)
+    ? 'Ese concepto sigue la tabla oficial, que fija su tarifa, su base mínima, a qué se aplica, el tipo de proveedor y la retención. Para usar valores propios, la persona primero deja de seguirla en Contabilidad › Impuestos › Retenciones, en «Tabla oficial». Lo demás sí se cambia por aquí.'
+    : undefined;
+
 /** Lo que el panel pregunta o avisa al guardar los datos fiscales. */
 async function revisarDatosFiscales(
   mirar: Mirar,
@@ -433,11 +450,16 @@ export const facturacion: Seccion = {
     retenciones: {
       label: 'Conceptos de retención',
       lee: 'GET store/withholding-tax/concepts',
+      ve: {
+        'official.rate': tarifa('Tarifa que rige, de la tabla oficial'),
+        'official.min_uvt_threshold': 'Base mínima que rige, de la tabla oficial (UVT)',
+      },
       cambios: {
         crear: op('POST store/withholding-tax/concepts', 'Crear un concepto de retención', CONCEPTO, {
           aviso: SI_ES_UNIFICADO,
         }),
         editar: op('PUT store/withholding-tax/concepts/:id', 'Cambiar el concepto de retención', CONCEPTO, {
+          no_si: sigueLaTabla,
           aviso: `Si cambia a qué se aplica, la cuenta contable puede cambiar con él. ${SI_ES_UNIFICADO}`,
         }),
         desactivar: op(
@@ -447,6 +469,7 @@ export const facturacion: Seccion = {
           { aviso: SI_ES_UNIFICADO },
         ),
       },
+      nota: 'Si un concepto trae `official`, sigue la tabla oficial y hoy se retiene con esos valores (`official.rate` y `official.min_uvt_threshold`): `rate` y `min_uvt_threshold` son los propios y hoy no rigen.',
     },
     uvt: {
       label: 'Valor de la UVT por año',

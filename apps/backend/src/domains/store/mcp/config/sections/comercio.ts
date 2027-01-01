@@ -193,15 +193,33 @@ export const comercio: Seccion = {
       ve: { type: 'Tipo', is_active: 'Activo', display_order: 'Orden' },
       cambios: {
         editar: op('PATCH store/shipping-methods/:methodId', 'Cambiar el método de envío', METODO),
-        activar: op('PATCH store/shipping-methods/:methodId/enable', 'Activar el método de envío'),
+        activar: op(
+          'PATCH store/shipping-methods/:methodId/enable',
+          'Activar el método de envío',
+          undefined,
+          {
+            aviso:
+              'Sus tarifas no se encienden solas: las que estén apagadas se activan una por una en Tarifas de envío.',
+          },
+        ),
         desactivar: op(
           'PATCH store/shipping-methods/:methodId/disable',
           'Desactivar el método de envío',
+          undefined,
+          {
+            aviso:
+              'También se apagan todas sus tarifas, y al activarlo de nuevo no se encienden solas.',
+          },
         ),
         ordenar: op('POST store/shipping-methods/reorder', 'Ordenar los métodos de envío', {
           methods: renglones('Orden', { id: 'metodos_envio' }),
         }, { aviso: enOrden() }),
-        eliminar: op('DELETE store/shipping-methods/:methodId', 'Quitar el método de envío'),
+        eliminar: op(
+          'DELETE store/shipping-methods/:methodId',
+          'Quitar el método de envío',
+          undefined,
+          { aviso: 'También se eliminan sus tarifas, y no se pueden recuperar.' },
+        ),
       },
       nota: 'Para usar uno nuevo, mira `metodos_envio_disponibles`.',
     },
@@ -214,6 +232,7 @@ export const comercio: Seccion = {
           'POST store/shipping-methods/enable/:systemMethodId',
           'Agregar el método de envío',
           METODO,
+          { aviso: 'También se copian las zonas y tarifas que Vendix trae para ese método.' },
         ),
       },
     },

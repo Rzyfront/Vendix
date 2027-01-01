@@ -32,9 +32,9 @@ export const caja: Seccion = {
       cambios: {
         crear: op('POST store/cash-registers', 'Crear una caja', CAJA),
         editar: op('PUT store/cash-registers/:id', 'Cambiar la caja', CAJA),
-        eliminar: op('DELETE store/cash-registers/:id', 'Eliminar la caja'),
+        desactivar: op('DELETE store/cash-registers/:id', 'Desactivar la caja'),
       },
-      nota: 'Para activar o desactivar una caja, edita `is_active`.',
+      nota: 'Una caja no se elimina: se desactiva y conserva su código. Para activarla otra vez, edita `is_active`.',
     },
     enviar_cierre: {
       label: 'Enviar cada cierre: quién lo recibe',
