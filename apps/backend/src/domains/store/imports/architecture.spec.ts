@@ -1269,6 +1269,10 @@ describe('Guardarraíl R7 · casos sintéticos', () => {
  * Nest; un provider inyectado por token sin import con valor no se ve aquí.
  */
 const ANALYSIS_ALLOWED_OUTSIDE: Record<string, string> = {
+  // QUI-1469: las señas de la cascada (classify/cascade/signatures.ts) usan los
+  // MISMOS sinónimos de encabezado que las cargas masivas de hoy.
+  'domains/store/bulk-import/services/bulk-column-mapper.service.ts':
+    'Diccionario de encabezados (BULK_ENTITY_PROFILES): el importador solo lee sus sinónimos; el archivo no inyecta nada ni usa Prisma ni E/S.',
   'domains/store/notifications/notifications-sse.service.ts':
     'Transporte SSE del progreso (import.progress al usuario que inició); no escribe datos de negocio.',
   'domains/store/subscriptions/services/ai-pool.service.ts':
