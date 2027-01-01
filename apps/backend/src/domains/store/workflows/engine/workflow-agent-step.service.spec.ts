@@ -1288,6 +1288,29 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
       expect(t.settled[0].outcome).toBe('replied');
     });
 
+    // Review r7 (M1): they only sound like information, or end in a question.
+    it.each([
+      'Perfecto, Ana. Le pagas los $42.000 al domiciliario cuando llegue.',
+      'Gracias, Ana. Te avisaremos cuando salga.',
+      'Ya lo registré. ¿Con salsas?',
+      'Listo Ana, ya está en cocina.',
+    ])('r7 · the customer gave their data · «%s» goes to a person', async (text) => {
+      const t = setup({
+        stage: stageOf('order'),
+        messages: [
+          inbound('Hola'),
+          outbound('¿Me das tu nombre, dirección, pedido y forma de pago?'),
+          inbound('Ana, calle 5 # 10-20, 2 hamburguesas dobles, efectivo'),
+        ],
+        aiResults: [says(text), says(text)],
+        toolOutcome: { status: 'done', record_id: 31 },
+      });
+      await t.service.execute(row);
+      expect(t.ai.run).toHaveBeenCalledTimes(2);
+      expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+      expect(t.settled[0]).toMatchObject({ outcome: 'handoff', reason: 'closing_failed' });
+    });
+
     it('told once, the AI asks for what is missing: the chat stays with it', async () => {
       const t = setup({
         stage: stageOf('order'),
@@ -1429,7 +1452,19 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
       expect(sentText(t)).toBe(text);
     });
 
-    it.each(['Listo, te la moví para las 4 p. m.', 'Tu cita BKG-50 queda a las 4 pm.', 'Listo Ana, nos vemos a las 4.'])(
+    it('another quantity with its price is a change nobody made (review r7 M2)', async () => {
+      const text = 'Claro, las 3 valen $63.000, pagas al recibir.';
+      reachesPerson(await insists(text, { messages: [inbound('Mejor que sean 3')] }), text);
+    });
+
+    it.each([
+      'Listo, te la moví para las 4 p. m.',
+      'Tu cita BKG-50 queda a las 4 pm.',
+      'Listo Ana, nos vemos a las 4.',
+      // Review r7 (M2): they only sound like information.
+      'A las 4 te atendemos, Ana.',
+      'Claro, a las 4 hay cupo, te esperamos.',
+    ])(
       'a booking moved only with words: «%s»',
       async (text) => {
         const t = await insists(text, {

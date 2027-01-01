@@ -29,10 +29,17 @@ const GOING: readonly RegExp[] = [
   /\bya (?:te )?(?:l[oa]s? )?(?:enviamos|despachamos|preparamos|alistamos|mandamos|pasamos|pedimos)\b/,
   /\bya (?:va|van|sale|salen|salio|salieron)\b/,
 ];
+/** «El pan lo horneamos cada mañana»: how it is made, for everyone. */
+const HOW_IT_IS_MADE =
+  ' (?:con \\d+ ?(?:g|gr|gramos|kg|ml|onzas?)\\b|cada (?:dia|manana)\\b|todos los dias\\b|a diario\\b|en casa\\b|a mano\\b|a la (?:parrilla|plancha|brasa)\\b|al (?:carbon|horno|momento)\\b)';
 const DONE_FOR_YOU: readonly RegExp[] = [
   ...GOING,
   /\b(?:ya|te|se) l[oa]s? (?!pued|pod|quier|recomiend|recomend|cuent|explic|muestr|describ|ofrec)\p{L}+/u,
-  /\bl[oa]s? (?!podemos|tenemos|vendemos|hacemos|manejamos|ofrecemos|sabemos|lamentamos|sentimos|recomendamos)(?:\p{L}+(?:amos|emos|imos)|envio|mando|paso|preparo|llevo|aparto|separo|alisto)\b/u,
+  new RegExp(
+    '\\bl[oa]s? (?!podemos|tenemos|vendemos|hacemos|manejamos|ofrecemos|sabemos|lamentamos|sentimos|recomendamos)(?:\\p{L}+(?:amos|emos|imos)|envio|mando|paso|preparo|llevo|aparto|separo|alisto)\\b' +
+      `(?!(?<=(?:^|[,;] ?)[^\\p{L}]*(?:el|la|los|las) (?:\\p{L}+ ){1,4}l[oa]s? \\p{L}+)${HOW_IT_IS_MADE})`,
+    'u',
+  ),
   /\bl[oa]s? tenemos (?:ya )?(?:list|separad|apartad|en preparacion)/,
   new RegExp(`\\btus?\\s+(?!${NOT_BOUGHT}\\b)\\p{L}+`, 'u'),
   /\bqued(?:o|aron|aste)\s+(?!agotad|sin\b|pendient|cancelad)/,
@@ -79,7 +86,7 @@ const COURTESIES = new RegExp(
     .replace(/$/, ')(?!\\p{L})'),
   'gu',
 );
-const AGREES = /(?<!\p{L})(?:todo )?(?:list[oa]|hecho|perfecto|excelente|genial|super|de una|vale|ok|okay|de acuerdo|entendido|bueno)(?!\p{L})/gu;
+const AGREES = /(?<!\p{L})(?:todo )?(?:list[oa]|(?<!(?:es|son) )hecho(?! (?:en casa|a mano)(?!\p{L}))|perfecto|excelente|genial|super|de una|vale(?! (?:\$|\d))|ok|okay|de acuerdo|entendido|bueno)(?!\p{L})/gu;
 /** A name may stay after them: «¡Hola, Ana María!». */
 const NAME_WORDS = 2;
 
@@ -123,6 +130,7 @@ const says = (pattern: RegExp, sentence: string): boolean => {
 function sentenceSays(lower: string, item: boolean, existing: boolean): PlainAnswer | 'item' | null {
   const flat = flatOf(lower).replace(REASSURES, ' ');
   if (!/\p{L}{3}/u.test(flat)) return null;
+  if (promisesNotice(flat)) return 'claims';
   if (DONE_FOR_YOU.some((pattern) => says(pattern, flat)) || says(I_DID_IT, lower)) return 'claims';
   if (!PRICED.test(flat) && !IN_GENERAL.test(flat) && THIS_DELIVERY.some((pattern) => says(pattern, flat))) return 'claims';
   const polite = flat.replace(COURTESIES, ' ');
@@ -137,7 +145,7 @@ function sentenceSays(lower: string, item: boolean, existing: boolean): PlainAns
     denies ||
     [PRICED, OF_THE_STORE, YOU_CAN, WRITE_US, I_TELL_YOU, SAVED, ACCOUNT, DEPENDS].some((pattern) => pattern.test(rest)) ||
     IN_GENERAL.test(rest) ||
-    (itself.test(rest) && !agrees && !OF_THIS_MOMENT.test(rest))
+    (itself.test(rest) && !agrees && !OF_THIS_MOMENT.test(rest.replace(/\bcada manana\b/g, ' ')))
   ) {
     return 'informs';
   }
@@ -180,6 +188,38 @@ export function saysItIsGoing(text: string): boolean {
     .some((sentence) => GOING.some((pattern) => says(pattern, sentence)));
 }
 
+/** «Te avisamos cuando salga»: of an order that is already being made. */
+const TELLS_WHEN_IT_LEAVES =
+  /\bte (?:l[oa] )?avis\p{L}*\b[^.!?\n]*\b(?:cuando|apenas|en cuanto|tan pronto|si)\b[^.!?\n]*\b(?:salga|vaya|domiciliari[oa]|repartidor\p{L}*|mensajer[oa]|en (?:camino|la puerta)|este (?:list[oa]|afuera|en)|llegue (?:tu|el|la) (?:pedido|orden|domicilio))\b/u;
+const promisesNotice = (sentence: string): boolean => TELLS_WHEN_IT_LEAVES.test(sentence) && !/\bno\b|\bdisponib/.test(sentence);
+
+/** Information the store sends, or checks it made: nothing is closed by them. */
+const INFORMATION = 'menu|carta|catalogo|link|enlace|fotos?|imagen(?:es)?|lista|informacion|precios?|ubicacion|disponibilidad|inventario|mensaje';
+const CLOSED_IT = new RegExp(
+  '(?<!\\p{L})(?:registré|pasé|pedí|monté|aparté|separé|agendé|reservé|programé|confirmé|creé|despaché|encargué|ordené|solicité|procesé|ingresé|envié|mandé)' +
+    `(?!\\s+(?:que|con)\\b)(?!\\s+(?:(?:tus?|el|la|los|las|nuestr[oa]s?)\\s+)?(?:${NOT_BOUGHT}|${INFORMATION}|dirección|teléfono|número|cédula|menú|catálogo|información|ubicación)(?!\\p{L}))(?!\\p{L})`,
+  'u',
+);
+/** Said as finished: a question after it («¿con salsas?») does not undo it. */
+const CLOSED_ALREADY: readonly RegExp[] = [
+  /\b(?:ya|todo) (?:(?:te|todo|ya) )?(?:quedo|quedaron|quedaste)\b(?! (?:agotad|sin\b|pendient|cancelad|anotad|apuntad|poc|solo\b|en \$))/,
+  /\bquedo todo\b(?! (?:anotad|apuntad))|\bya esta todo\b(?! para\b)/,
+  /\bya (?:te )?(?:l[oa]s? )?(?:registramos|pedimos|montamos|apartamos|separamos|agendamos|reservamos|programamos|confirmamos|creamos|procesamos|encargamos|ordenamos)\b/,
+  /\b(?:ya|todo) (?:(?:esta|estan|todo) )+(?:list|hech|pedid|registrad|confirmad|procesad|encargad|montad)[oa]s?\b(?! para\b)/,
+];
+const closedAlready = (sentence: string): boolean =>
+  CLOSED_ALREADY.some((pattern) => says(pattern, flatOf(sentence))) || says(CLOSED_IT, sentence.toLowerCase());
+
+/** «Ya lo registré. ¿Con salsas?», «Te avisamos cuando salga. ¿Algo de tomar?» */
+export function saysItIsClosed(text: string): boolean {
+  const asksDatum = (plain(text).match(/[^.!?\n]*\?/g) ?? []).some((question) => new RegExp(`\\b${DATUM}\\b`).test(question));
+  return text
+    .normalize('NFC')
+    .split(/(?<=[.!?…])\s+|\n+/)
+    .map((sentence) => withoutQuestions(sentence))
+    .some((sentence) => closedAlready(sentence) || (!asksDatum && promisesNotice(flatOf(sentence))));
+}
+
 /** Every sentence, besides greetings, is a price or how the store works. */
 export function givesFacts(text: string): boolean {
   const told = text
@@ -207,7 +247,8 @@ export function onlyThanks(text: string): boolean {
  */
 export function unbackedAnswer(text: string, thanked = false, existing = false): 'claims' | 'unclear' | null {
   if (!text) return null;
-  if (asksCustomer(text) || promisesPerson(text)) return saysItIsGoing(text) ? 'claims' : null;
+  const promised = promisesPerson(text);
+  if (promised || asksCustomer(text)) return saysItIsGoing(text) || (!promised && saysItIsClosed(text)) ? 'claims' : null;
   const answer = plainAnswer(text, existing);
   if (answer === 'claims') return 'claims';
   if (thanked || answer === 'informs' || answer === 'courtesy') return null;

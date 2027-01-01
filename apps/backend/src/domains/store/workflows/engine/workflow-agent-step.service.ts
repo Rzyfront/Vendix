@@ -226,6 +226,8 @@ interface TurnState {
   saidBefore: string;
   customerName: string | null;
   today: string;
+  /** «Al terminar» is set. */
+  closes: boolean;
 }
 
 const lastSaid = (messages: ReadonlyArray<{ role: string; content?: unknown }>): string =>
@@ -452,6 +454,7 @@ export class WorkflowAgentStepService {
       saidBefore: lastAnswer(history),
       customerName,
       today: localDateString(new Date(), timeZone),
+      closes: !!agent.on_close,
     };
     const messages: WorkflowAiRunInput['messages'] = [
       {
@@ -838,6 +841,7 @@ export class WorkflowAgentStepService {
       saidBefore: turn.saidBefore,
       customerName: turn.customerName,
       today: turn.today,
+      closes: turn.closes,
     };
   }
 

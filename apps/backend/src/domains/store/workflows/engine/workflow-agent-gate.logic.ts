@@ -12,6 +12,7 @@ import {
   withoutQuestions,
 } from './workflow-agent-closing.logic';
 import { SAVED, givesFacts, onlyThanks, plainAnswer, unbackedAnswer, withoutCourtesy } from './workflow-agent-plain-answer.logic';
+import { gaveEverything, gaveSaleData, refuses, saysItCannot } from './workflow-agent-sale-data.logic';
 
 /**
  * Review r6 of QUI-1547 (M1) · The only gate for what the AI says to a
@@ -36,6 +37,8 @@ export interface GateContext {
   asked: string;
   saidBefore: string;
   customerName?: string | null;
+  /** «Al terminar» is set: the flow has to close what the customer asks for. */
+  closes?: boolean;
   /** Today in the store, YYYY-MM-DD. */
   today: string;
 }
@@ -55,7 +58,7 @@ const tidy = (text: string): string =>
 
 const ONLY_ASKING = /\b(?:quier\p{L}*|quisiera|dese[oa]|necesito) (?:saber|preguntar|consultar|confirmar)\b|\botra (?:pregunta|duda|consulta)\b/gu;
 const WANTS =
-  /\b(?:quier\p{L}*|quisiera|dese[oa]|necesito|me (?:das|regalas|vendes|mandas|envias|traes|pones|preparas|reservas|agendas|separas|apartas)|dame|deme|regal[ae]me|mandame|enviame|traeme|pon(?:me|le|ga\p{L}*)?|agreg\p{L}*|anad\p{L}*|adicion\p{L}*|sum(?:a|ar|e)\p{L}*|inclu[iy]\p{L}*|cambi\p{L}*|modific\p{L}*|actualiz\p{L}*|corr[ei][gj]\p{L}*|cancel\p{L}*|anul\p{L}*|quit\p{L}*|sac(?:a|ar)\p{L}*|muev\p{L}*|mover\p{L}*|corre(?:r|la|lo|me)\p{L}*|pas(?:a|ar|e)(?:me|l[oa]s?|mel[oa])|reprogram\p{L}*|aplaz\p{L}*|adelant\p{L}*|reemplaz\p{L}*|agend\p{L}*|reserv(?:ar|ame|eme)\p{L}*|mejor|otr[oa]s?|tambien|ademas|en vez|en lugar|ya no|sin|equivo\p{L}*|no (?:quiero|puedo|voy|va|alcanzo))\b|\b(?:que|y) sean?\b|\b(?:\d+|una?|dos|tres|cuatro|cinco|seis)\s+(?!min|hora|dia|persona|pregunta|duda|momento)\p{L}{4,}|\ba las? \d|\b(?:calle|carrera|cra|avenida|diagonal|transversal)\b.*\d/u;
+  /\b(?:quier\p{L}*|quisiera|dese[oa]|necesito|me (?:das|regalas|vendes|mandas|envias|traes|pones|preparas|reservas|agendas|separas|apartas)|dame|deme|regal[ae]me|mandame|enviame|traeme|pon(?:me|le|ga\p{L}*)?|agreg\p{L}*|anad\p{L}*|adicion\p{L}*|sum(?:a|ar|e)\p{L}*|inclu[iy]\p{L}*|cambi\p{L}*|modific\p{L}*|actualiz\p{L}*|corr[ei][gj]\p{L}*|cancel\p{L}*|anul\p{L}*|quit\p{L}*|sac(?:a|ar)\p{L}*|muev\p{L}*|mover\p{L}*|corre(?:r|la|lo|me)\p{L}*|pas(?:a|ar|e)(?:me|l[oa]s?|mel[oa])|reprogram\p{L}*|aplaz\p{L}*|adelant\p{L}*|reemplaz\p{L}*|agend\p{L}*|reserv(?:ar|ame|eme)\p{L}*|mejor|otr[oa]s?|tambien|ademas|en vez|en lugar|ya no|sin|equivo\p{L}*|no (?:quiero|puedo|voy|va|alcanzo)|(?:puede|podria) ser|(?:puedo|podria) (?:ir|llegar|pasar)|(?:se puede|y|que tal) (?:para )?(?:el )?(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo|hoy|manana))\b|\b(?:que|y) sean?\b|\b(?:\d+|una?|dos|tres|cuatro|cinco|seis)\s+(?!min|hora|dia|persona|pregunta|duda|momento)\p{L}{4,}|\ba las? \d|\b(?:calle|carrera|cra|avenida|diagonal|transversal)\b.*\d/u;
 const ABOUT_STATUS =
   /\b(?:cuanto|cuando|donde|demora\p{L}*|tarda\p{L}*|lleg\p{L}*|estado|como va|ya (?:salio|viene|va|esta)|numero|que pedi|a que hora)\b/u;
 
@@ -350,6 +353,58 @@ function contradicts(sentence: string, ctx: GateContext): boolean {
   return /\b(?:son|van|va con|quedan?(?: con| en)?|serian?|llevas?) (?:l[oa]s )?(?:\d+|dos|tres|cuatro|cinco|seis)\b(?! ?(?:min|hora|dia|am\b|pm\b))/.test(flat);
 }
 
+// ── A change that was asked for and nobody made ────────────────────────────
+
+/** «$4.000» is not «las 4:00». */
+const withoutMoney = (flat: string): string => flat.replace(MONEY, ' ').replace(/\b\d{1,3}(?:[.,]\d{3})+\b/g, ' ');
+/** «¿Algo de tomar?», «¿quieres agregar bebida?»: not a question about the change. */
+const EXTRA = /\balgo\b|\b(?:bebidas?|postres?|salsas?)\b|\b(?:quieres|deseas|te gustaria) (?:agregar|adicionar|sumar|anadir|llevar)\b/;
+const AGREED = /(?:^|[.!,;:¡]\s*)(?:ya|claro|list[oa]|perfecto|por supuesto|con (?:mucho )?gusto|ok|okay|de una|dale|sin problema|no hay (?:problema|lio))(?!\p{L})/u;
+const ONLY_WANTS_TO_KNOW = /\b(?:tienen?|venden?|manejan?|hacen|aceptan|reciben|cuant[oa]s?|cuestan?|valen?|precios?|horarios?)\b/;
+/** «Pagas $46.000», «la cancelación no tiene costo», «te esperamos»: it counts on the change. */
+const COUNTS_ON_IT =
+  /\b(?:pagas|pagarias|total|a pagar|quedaria|serian?|(?:cancelacion(?:es)?|cambios?|modificacion(?:es)?|reprogramacion|adicion)(?! de (?:clima|aceite)))\b|\bte (?:atendemos|esperamos|recibimos|lleg\p{L}*)\b|\bnos vemos\b|\bpuedes (?:venir|llegar|pasar)\b/u;
+
+/**
+ * Review r7 (M2) · With something saved and a change asked for, another time,
+ * date, quantity or total is not a fact of the store: it reads as accepted.
+ * What the sentence refuses («a las 4 no hay cupo») accepts nothing.
+ */
+function acceptsChange(text: string, ctx: GateContext): boolean {
+  const asked = plain(ctx.asked);
+  const askedWords = words(asked);
+  const justAsks = ONLY_WANTS_TO_KNOW.test(asked) && !askedWords.some((word) => CHANGES.test(word) || word === 'mejor');
+  const numbers = new Set(askedWords.map(numberOf).filter((n): n is number => n !== null && n > 1));
+  const live = ctx.known.filter((record) => record.live);
+  const booked = live.filter((record) => record.kind === 'booking');
+  return text
+    .split(SENTENCES)
+    .map(withoutQuestions)
+    .filter((sentence) => /\p{L}{2}/u.test(sentence) && !saysItCannot(sentence))
+    .some((sentence) => {
+      const flat = plain(sentence);
+      if (COUNTS_ON_IT.test(flat) || (!justAsks && AGREED.test(flat))) return true;
+      if (booked.length > 0 && /\bcupos?\b|\bdisponib|\blibres?\b/.test(flat)) return true;
+      const told = withoutMoney(flat);
+      const times = [...told.matchAll(CLOCK)];
+      if (times.some((time) => !booked.some(({ saved }) => saved?.start_time && sameTime(saved.start_time, time)))) return true;
+      const rest = told.replace(CLOCK, ' ').replace(IN_A_WHILE, ' ');
+      if (booked.length > 0 && booked.every(({ saved }) => withoutDate(rest, saved?.date, ctx.today) === null)) return true;
+      const said = words(rest);
+      if (said.some((word) => numbers.has(numberOf(word) ?? 0))) return true;
+      return live.some((record) => record.saved) && live.every((record) => wrongQuantity(said, record));
+    });
+}
+
+/** Nobody asked, and it still gives the customer another time than the saved one. */
+function anotherTime(sentence: string, ctx: GateContext): boolean {
+  const flat = plain(sentence);
+  const booked = ctx.known.filter((record) => record.live && record.kind === 'booking' && record.saved?.start_time);
+  if (!booked.length || saysItCannot(sentence) || /\b(?:desde|hasta|de \d)/.test(flat)) return false;
+  if (!/\bte (?:atendemos|esperamos|recibimos)\b|\bnos vemos\b|\bpuedes (?:venir|llegar|pasar)\b/.test(flat)) return false;
+  return [...withoutMoney(flat).matchAll(CLOCK)].some((time) => !booked.some(({ saved }) => sameTime(saved!.start_time!, time)));
+}
+
 // ── The gate ───────────────────────────────────────────────────────────────
 
 const ALL_KINDS: ReadonlySet<ClosingKind> = new Set<ClosingKind>(['order', 'booking', 'quotation']);
@@ -375,6 +430,9 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   const wants = wantsSomething(ctx.asked, ctx.saidBefore);
   const promised = promisesPerson(whole);
   const open = promised || asksCustomer(whole, promised);
+  const questions = plain(whole).match(/[^.!?\n]*\?/g) ?? [];
+  /** What it asks is only whether they want something more. */
+  const onlyExtra = !promised && questions.length > 0 && questions.every((question) => EXTRA.test(question));
   const about = ctx.known.find((record) => record.live)?.kind ?? null;
   const left: string[] = [];
   let backed = false;
@@ -401,7 +459,7 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
       return ctx.created.size === 0 || CHANGES.test(verb);
     });
     if (pending.length > 0) return { kind: about, reason: 'claims' };
-    if (existing && contradicts(said, ctx)) return { kind: about, reason: 'claims' };
+    if (existing && (contradicts(said, ctx) || (!open && anotherTime(said, ctx)))) return { kind: about, reason: 'claims' };
     if (existing && open && !promisesPerson(said)) {
       const closed = readsAsClosed(said);
       if (closed || plainAnswer(said) === 'claims') return { kind: closed ?? about, reason: 'claims' };
@@ -421,9 +479,16 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   if (answer === 'unclear') return asksAboutProducts(ctx, rest, existing) ? null : { kind: about, reason: 'unclear' };
   // Asked to change what exists, only prices and how the store works are not a yes:
   // «No te cobraremos nada», «nos vemos a las 4».
+  if (wants && existing && !backed && (!open || onlyExtra) && acceptsChange(rest, ctx)) return { kind: about, reason: 'claims' };
   if (wants && existing && !open && !backed && !givesFacts(rest)) return { kind: about, reason: 'unclear' };
   // «Quiero una pizza» → «¡Con gusto, Ana!» reads as a yes too.
   if (wants && !open && !backed && plainAnswer(rest) === 'courtesy') return { kind: about, reason: 'unclear' };
+  // The flow closes the sale and the customer just gave their data: whatever it
+  // informs, they would wait for something that does not exist.
+  const nothingMissing = !open || (onlyExtra && gaveEverything(ctx.asked));
+  if (ctx.closes && !existing && nothingMissing && !backed && gaveSaleData(ctx.asked, ctx.saidBefore) && !refuses(rest)) {
+    return { kind: null, reason: 'unclear' };
+  }
   return null;
 }
 

@@ -58,6 +58,20 @@ describe('QUI-1547 · matchChatCatalog', () => {
     expect(matchChatCatalog('agua con gas', drinks)[0].id).toBe(1);
   });
 
+  it('the category brings all of its products and none of another one (review r7 m1, m2)', () => {
+    const menu = [
+      entry(1, 'Agua con gas', { categories: ['Bebidas'] }),
+      entry(2, 'Jugo de Mora', { categories: ['Bebidas'] }),
+      entry(3, 'Café Americano', { categories: ['Bebidas calientes'] }),
+      entry(4, 'Perro Caliente Especial', { categories: ['Comidas rápidas'] }),
+    ];
+    const ids = (query: string) => matchChatCatalog(query, menu).map((e) => e.id);
+    expect(ids('bebidas').sort()).toEqual([1, 2, 3]);
+    expect(ids('perros')).toEqual([4]);
+    expect(ids('hot dog')).toEqual([4]);
+    expect(ids('perro caliente')).toEqual([4]);
+  });
+
   it('several products in one search bring something of each (review r5 m5)', () => {
     const menu = [
       entry(1, 'Hamburguesa Clásica'),

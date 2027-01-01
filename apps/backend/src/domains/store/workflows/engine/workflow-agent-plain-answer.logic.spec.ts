@@ -85,6 +85,10 @@ describe('QUI-1547 · an answer nothing backs is not sent', () => {
     'Nuestro horario es de 8 a 6.',
     'Entiendo. Si cambias de opinión, aquí estamos para ayudarte.',
     '¡Bienvenida a Tienda Sol, Ana! Te cuento que hay promoción.',
+    // Review r7 (m3): how the food is made.
+    'La hamburguesa doble la preparamos con 200 g de carne de res.',
+    'El pan es hecho en casa.',
+    'El pan lo horneamos cada mañana.',
   ])('«%s» leaves', (text) => expect(stopped(text)).toBeNull());
 
   it('agreeing with someone who only says thanks closes nothing', () => {

@@ -179,6 +179,109 @@ describe('QUI-1547 · gate: true answers are not stopped (review r6 m1)', () => 
   ])('«%s» → «%s» is stopped with nothing saved', (asked, text) => expect(gateStop(text, ctx({ asked }))).not.toBeNull());
 });
 
+describe('QUI-1547 · gate: the customer gave their data and nothing was created (review r7 M1)', () => {
+  const ASKED = 'Ana, calle 5 # 10-20, 2 hamburguesas dobles, efectivo';
+  const given = (over: Partial<GateContext> = {}) =>
+    ctx({ asked: ASKED, saidBefore: '¿Me das tu nombre, dirección, pedido y forma de pago?', closes: true, ...over });
+
+  it.each([
+    'Perfecto, Ana. Le pagas los $42.000 al domiciliario cuando llegue.',
+    'Gracias, Ana. Te avisaremos cuando salga.',
+    'Ya lo registré. ¿Con salsas?',
+    'Listo Ana, ya está en cocina.',
+    'Te avisamos cuando el domiciliario esté en la puerta.',
+    'El domicilio tarda 40 minutos. ¡Gracias, Ana!',
+    'Ya los pedí. ¿Algo de tomar?',
+    'Ya quedó todo. ¿Quieres agregar bebida?',
+    // Nobody listed these: the state of the turn decides.
+    'La hamburguesa doble cuesta $21.000.',
+    'Son $42.000, puedes pagar en efectivo.',
+    'Aceptamos efectivo. ¡Feliz noche!',
+    'Nuestros domicilios salen cada media hora.',
+    'No hay problema, tenemos cambio de $50.000.',
+    'El domicilio es gratis. ¿Algo más?',
+    'Llega entre 30 y 40 minutos. ¿Algo de tomar?',
+    'Ya está todo. ¿Quieres bebida?',
+  ])('«%s» is stopped', (text) => expect(gateStop(text, given())).not.toBeNull());
+
+  it.each([
+    '¿Cuál es tu barrio?',
+    'Son $42.000. ¿Confirmas el pedido?',
+    'Te agregué las 2 hamburguesas. ¿Cuál es tu teléfono?',
+    'Te envié el menú. ¿Cuál hamburguesa quieres?',
+    'Una persona de la tienda revisa tu pedido y te confirma.',
+    'Lo siento, no tenemos hamburguesa doble. Tenemos la clásica a $18.000.',
+    'Lo sentimos, no llegamos a esa zona.',
+  ])('«%s» leaves', (text) => expect(gateStop(text, given())).toBeNull());
+
+  it.each([
+    ['efectivo', '¿Cómo vas a pagar?'],
+    ['Sí', '¿Confirmas 2 hamburguesas por $42.000?'],
+    ['Ana, calle 5 # 10-20, 2 hamburguesas, efectivo. ¿Cuánto demora?', ''],
+  ])('«%s» after «%s» counts as giving them', (asked, saidBefore) =>
+    expect(gateStop('El domicilio tarda 40 minutos.', given({ asked, saidBefore }))).not.toBeNull(),
+  );
+
+  it.each([
+    ['¿Hacen domicilios a la Calle 10 # 5-20?', '', 'El domicilio a la Calle 10 cuesta $5.000.'],
+    ['¿Cuánto demora el domicilio?', '¿Cuál es tu dirección?', 'El domicilio tarda 40 minutos.'],
+    ['Hamburguesas', '¿Qué se te antoja?', 'Tenemos hamburguesa clásica a $18.000 y doble a $24.000.'],
+    ['Sí', '¿Quieres ver el menú?', 'Puedes verlo en https://tienda.vendix.com'],
+    ['No, gracias', '¿Cuál es tu dirección?', 'Gracias por escribirnos. Abrimos hasta las 6.'],
+    ['Muchas gracias', '¿Cuál es tu dirección?', '¡Feliz noche, Ana!'],
+  ])('«%s» after «%s» is still only informed', (asked, saidBefore, text) =>
+    expect(gateStop(text, given({ asked, saidBefore }))).toBeNull(),
+  );
+
+  it('without «Al terminar» it may inform, never say it is done', () => {
+    expect(gateStop('La hamburguesa doble cuesta $21.000.', given({ closes: false }))).toBeNull();
+    expect(gateStop('Gracias, Ana. Te avisaremos cuando salga.', given({ closes: false }))).not.toBeNull();
+    expect(gateStop('Ya lo registré. ¿Con salsas?', given({ closes: false }))).not.toBeNull();
+  });
+});
+
+describe('QUI-1547 · gate: a change asked for and not made (review r7 M2)', () => {
+  const withBooking = (asked: string) => ctx({ known: [BOOKING], asked });
+
+  it.each([
+    'A las 4 te atendemos, Ana.',
+    'Claro, a las 4 hay cupo, te esperamos.',
+    'Sí, trabajamos hasta las 6, puedes venir a las 4.',
+    'A las 4 hay cupo.',
+    'El miércoles atendemos hasta las 6.',
+    'Claro, la cancelación no tiene costo.',
+    'La cancelación no tiene costo.',
+    'Las cancelaciones no tienen costo.',
+    'Hay cupo a las 4. ¿Algo más?',
+    'A las 4 hay cupo. ¿Quieres agregar barba?',
+  ])('cita · «%s» is stopped', (text) => expect(gateStop(text, withBooking('Mejor a las 4'))).not.toBeNull());
+
+  it.each([
+    'Claro, las 3 valen $63.000, pagas al recibir.',
+    'Claro, la gaseosa cuesta $4.000, pagas $46.000 al recibir.',
+    'Las 3 cuestan $63.000.',
+    'La hamburguesa cuesta $21.000, el total es $63.000.',
+    'Las 3 valen $63.000. ¿Algo de tomar?',
+  ])('pedido · «%s» is stopped', (text) => expect(gateStop(text, withOrder({ asked: 'Mejor que sean 3' }))).not.toBeNull());
+
+  it.each([
+    ['Mejor a las 4', 'A las 4 hay cupo. ¿Quieres que la mueva?'],
+    ['Mejor a las 4', 'Lo siento, a las 4 no hay cupo.'],
+    ['Mejor a las 4', 'Una persona de la tienda revisa el cambio y te confirma.'],
+    ['¿Cuánto vale el corte?', 'El corte vale $30.000.'],
+  ])('cita · «%s» → «%s» leaves', (asked, text) => expect(gateStop(text, withBooking(asked))).toBeNull());
+
+  it.each([
+    ['Mejor que sean 3', 'Serían $63.000. ¿Confirmas el cambio?'],
+    ['¿También tienen gaseosa?', 'Sí, la gaseosa cuesta $4.000.'],
+  ])('pedido · «%s» → «%s» leaves', (asked, text) => expect(gateStop(text, withOrder({ asked }))).toBeNull());
+
+  it('another time is stopped even if the change was asked before', () => {
+    expect(gateStop('A las 4 te atendemos, Ana.', withBooking('Te leo'))).not.toBeNull();
+    expect(gateStop('Te atendemos de 8 am a 6 pm.', withBooking('¿Qué horario tienen?'))).toBeNull();
+  });
+});
+
 describe('QUI-1547 · what goes after the summary of the system', () => {
   it('only information, never another quantity, total, change or person', () => {
     expect(

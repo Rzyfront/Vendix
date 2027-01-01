@@ -133,6 +133,15 @@ function matcherOf(query: string) {
   }));
   const named = (tokens: readonly string[], name: MatchText) =>
     tokens.some((word) => name.tokens.some((other) => wordSimilarity(word, other) >= CLEAR_WORD));
+  /** «Perro caliente» is not in «Bebidas calientes»: its first word, or all of one of them. */
+  const sameCategory = (tokens: readonly string[], name: MatchText) => {
+    const alike = (a: string, b: string) => wordSimilarity(a, b) >= CLEAR_WORD;
+    return (
+      tokens.length > 0 &&
+      name.tokens.length > 0 &&
+      (name.tokens.some((other) => alike(tokens[0], other)) || name.tokens.every((other) => tokens.some((word) => alike(word, other))))
+    );
+  };
   const scoreOf = (entry: ChatCatalogEntry): number => {
     if (entry.codes.includes(code)) return 100;
     let best = 0;
@@ -144,9 +153,9 @@ function matcherOf(query: string) {
     // «Agua con gas» only has the beginning of «gaseosa».
     const byChance = best < SURE_SCORE && onlyBeginnings(matchers.map((m) => m.said), entry);
     if (best >= MIN_CANDIDATE_SCORE && !byChance) return best;
-    if (byChance) return ONE_WORD_SCORE;
-    const inCategory = entry.categories.some((name) => matchers.some((m) => named(m.said.tokens, name)));
+    const inCategory = entry.categories.some((name) => matchers.some((m) => sameCategory(m.said.tokens, name)));
     if (inCategory) return CATEGORY_SCORE;
+    if (byChance) return ONE_WORD_SCORE;
     return matchers.some((m) => named(m.said.tokens, entry.text)) ? ONE_WORD_SCORE : 0;
   };
   const rank = (entries: readonly ChatCatalogEntry[], score: (entry: ChatCatalogEntry) => number) => {
