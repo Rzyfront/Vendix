@@ -39,18 +39,35 @@ describe('comprobaciones previas del documento soporte (QUI-1549)', () => {
       describeNumberingMismatch(control, [
         range({ range_to: 1000, valid_to: '2026-12-31T00:00:00.000Z' }),
       ]),
-    ).toBe(
-      'el número final guardado es 5000 y la DIAN tiene 1000; la fecha de vencimiento guardada es 2027-01-01 y la DIAN tiene 2026-12-31',
-    );
+    ).toEqual({
+      detail:
+        'el número final guardado es 5000 y la DIAN tiene 1000; la fecha de vencimiento guardada es 2027-01-01 y la DIAN tiene 2026-12-31',
+      fix: 'Corrígela en Resoluciones y vuelve a enviar.',
+    });
     expect(
       describeNumberingMismatch(control, [range({ resolution_number: '999' })]),
-    ).toContain('la DIAN tiene 999');
+    ).toMatchObject({
+      detail: expect.stringContaining('la DIAN tiene 999'),
+      fix: expect.stringContaining('Si no te deja cambiarlo'),
+    });
+  });
+
+  it('el número inicial ya no se edita: manda a crear otra resolución', () => {
+    const mismatch = describeNumberingMismatch(control, [
+      range({ range_from: 100, range_to: 1000 }),
+    ]);
+    expect(mismatch?.detail).toContain('el número inicial guardado es 1');
+    expect(mismatch?.fix).toContain('crea la resolución correcta');
+    expect(mismatch?.fix).not.toContain('Corrígela');
   });
 
   it('la misma resolución con otro prefijo es una diferencia (DSAB10b)', () => {
-    expect(describeNumberingMismatch(control, [range({ prefix: 'DSE' })])).toBe(
-      'el prefijo guardado es DS y la DIAN tiene DSE',
-    );
+    expect(
+      describeNumberingMismatch(control, [range({ prefix: 'DSE' })]),
+    ).toEqual({
+      detail: 'el prefijo guardado es DS y la DIAN tiene DSE',
+      fix: expect.stringContaining('crea la resolución correcta'),
+    });
   });
 
   it('sin datos de la DIAN que lo contradigan no bloquea', () => {

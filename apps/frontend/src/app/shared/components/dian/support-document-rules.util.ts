@@ -4,6 +4,12 @@
  * anexo comparten el resto del código, salvo las pocas que se aclaran abajo.
  */
 const NUMBERING = 'Corrígela en Resoluciones y vuelve a enviar.';
+/** El documento ya tomó número: estos datos de su resolución no se pueden editar. */
+const NEW_NUMBERING =
+  'Ese dato ya no se puede cambiar: crea la resolución correcta, anula este documento y vuelve a hacerlo.';
+/** El número de autorización queda fijo en tiendas; en Super Admin se edita. */
+const AUTHORIZATION =
+  'Corrígelo en Resoluciones y vuelve a enviar. Si no te deja cambiarlo, crea la resolución correcta, anula este documento y vuelve a hacerlo.';
 const SUPPLIER = 'Corrige los datos del proveedor y vuelve a enviar.';
 const BUILT_BY_VENDIX =
   'Este dato lo arma Vendix, no tienes que corregir nada. Vuelve a enviarlo; si se repite, escríbele a soporte.';
@@ -13,11 +19,11 @@ const COUNTRY = `El país del proveedor no es válido. ${SUPPLIER}`;
 const VERIFICATION_DIGIT = `El dígito de verificación del NIT del proveedor falta o no es correcto. ${SUPPLIER}`;
 
 const RULES: Record<string, string> = {
-  AB05: `El número de autorización de la resolución no es el que tiene la DIAN. ${NUMBERING}`,
+  AB05: `El número de autorización de la resolución no es el que tiene la DIAN. ${AUTHORIZATION}`,
   AB07: `La fecha de inicio de la resolución no es la que tiene la DIAN o es posterior a la del documento. ${NUMBERING}`,
   AB08: `La fecha de vencimiento de la resolución no es la que tiene la DIAN o ya pasó en la fecha del documento. ${NUMBERING}`,
-  AB10: `El prefijo de la resolución no es el que tiene la DIAN. ${NUMBERING}`,
-  AB11: `El número inicial de la resolución no es el autorizado por la DIAN. ${NUMBERING}`,
+  AB10: `El prefijo de la resolución no es el que tiene la DIAN. ${NEW_NUMBERING}`,
+  AB11: `El número inicial de la resolución no es el autorizado por la DIAN. ${NEW_NUMBERING}`,
   AB12: `El número final de la resolución no es el autorizado por la DIAN. ${NUMBERING}`,
   AD03: `El nombre del tipo de documento no es el que exige la DIAN. ${BUILT_BY_VENDIX}`,
   AZ12: `Falta la clasificación de los ítems. ${BUILT_BY_VENDIX}`,

@@ -5966,6 +5966,9 @@ export class InvoiceFlowService {
       ...(is_support_document && invoice.status === 'rejected'
         ? { allow_corrected_payload: true }
         : {}),
+      ...(is_support_document && invoice.status === 'validated'
+        ? { allow_corrected_unsent: true }
+        : {}),
     });
 
     // Send to provider
@@ -7003,7 +7006,7 @@ export class InvoiceFlowService {
   }
 
   /**
-   * La dirección de la ficha para un documento que nunca se envió y guardó una
+   * La dirección de la ficha para un documento que no llegó a la DIAN y guardó una
    * copia sin código postal; `null` si no hace falta o la ficha tampoco lo tiene.
    */
   private async completedSupplierAddress(
@@ -7013,12 +7016,14 @@ export class InvoiceFlowService {
     if (
       invoice.status !== 'validated' ||
       !hasColombianPostalCode(current?.postal_code) ||
-      hasColombianPostalCode(invoice.customer_address?.postal_code) ||
-      (await this.fiscal_ledger.findInvoiceTransmission(invoice))
+      hasColombianPostalCode(invoice.customer_address?.postal_code)
     ) {
       return null;
     }
-    return current;
+    const attempt = await this.fiscal_ledger.findInvoiceTransmission(invoice);
+    return !attempt || this.fiscal_ledger.failedWithoutKey(invoice, attempt)
+      ? current
+      : null;
   }
 
   /** El reenvío lleva los datos que el proveedor tiene hoy en su ficha. */

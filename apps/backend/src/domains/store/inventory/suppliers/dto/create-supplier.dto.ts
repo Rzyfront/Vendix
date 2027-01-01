@@ -70,7 +70,10 @@ export class SupplierAddressDto {
   @MaxLength(3)
   country_code?: string;
 
-  @ApiPropertyOptional({ description: 'Postal code' })
+  @ApiPropertyOptional({
+    description:
+      'Postal code. Required (6 digits) to issue a support document to a supplier resident in Colombia',
+  })
   @IsOptional()
   @IsString()
   @MaxLength(20)

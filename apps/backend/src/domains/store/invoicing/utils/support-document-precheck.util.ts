@@ -32,18 +32,31 @@ export const lacksSupportPostalCode = (
 const same = (a?: string | null, b?: string | null): boolean =>
   (a ?? '').trim().toUpperCase() === (b ?? '').trim().toUpperCase();
 
+const EDIT = 'Corrígela en Resoluciones y vuelve a enviar.';
+/** El documento ya tomó número: estos datos de su resolución no se pueden editar. */
+const RECREATE =
+  'Ese dato ya no se puede cambiar: crea la resolución correcta, descarta o anula este documento y vuelve a hacerlo.';
+/** El número de autorización queda fijo en tiendas; en Super Admin se edita. */
+const EDIT_OR_RECREATE =
+  'Corrígelo en Resoluciones y vuelve a enviar. Si no te deja cambiarlo, crea la resolución correcta, descarta o anula este documento y vuelve a hacerlo.';
+
+export interface NumberingMismatch {
+  detail: string;
+  fix: string;
+}
+
 /**
  * Compara la numeración que se va a declarar con la que la DIAN dice tener
  * autorizada (DSAB05b, DSAB07b, DSAB08b, DSAB11b, DSAB12b: todas rechazo).
  *
- * Devuelve qué corregir, o `null` si coincide o si la DIAN no reportó ni ese
- * prefijo ni esa resolución: sin un dato suyo que contradiga el nuestro no se
- * bloquea.
+ * Devuelve la diferencia y cómo corregirla, o `null` si coincide o si la DIAN no
+ * reportó ni ese prefijo ni esa resolución: sin un dato suyo que contradiga el
+ * nuestro no se bloquea.
  */
 export function describeNumberingMismatch(
   control: DianInvoiceControl,
   ranges: DianNumberingRange[],
-): string | null {
+): NumberingMismatch | null {
   const with_prefix = ranges.filter((range) =>
     same(range.prefix, control.prefix),
   );
@@ -57,7 +70,10 @@ export function describeNumberingMismatch(
       )
       .map((range) => range.prefix);
     if (prefixes.length === 0) return null;
-    return `el prefijo guardado es ${control.prefix} y la DIAN tiene ${[...new Set(prefixes)].join(', ')}`;
+    return {
+      detail: `el prefijo guardado es ${control.prefix} y la DIAN tiene ${[...new Set(prefixes)].join(', ')}`,
+      fix: RECREATE,
+    };
   }
 
   const same_resolution = with_prefix.filter((range) =>
@@ -69,13 +85,17 @@ export function describeNumberingMismatch(
       .filter(Boolean)
       .join(', ');
     if (!authorized) return null;
-    return `el número de autorización guardado es ${control.invoice_authorization} y la DIAN tiene ${authorized}`;
+    return {
+      detail: `el número de autorización guardado es ${control.invoice_authorization} y la DIAN tiene ${authorized}`,
+      fix: EDIT_OR_RECREATE,
+    };
   }
 
+  const START = 'el número inicial';
   const differences = same_resolution.map((range) =>
     (
       [
-        ['el número inicial', control.range_from, range.range_from],
+        [START, control.range_from, range.range_from],
         ['el número final', control.range_to, range.range_to],
         [
           'la fecha de inicio',
@@ -93,12 +113,15 @@ export function describeNumberingMismatch(
       .filter(
         ([, saved, dian]) => dian != null && String(saved) !== String(dian),
       )
-      .map(
-        ([label, saved, dian]) =>
-          `${label} ${label.startsWith('la ') ? 'guardada' : 'guardado'} es ${saved} y la DIAN tiene ${dian}`,
-      ),
+      .map(([label, saved, dian]) => ({
+        label,
+        text: `${label} ${label.startsWith('la ') ? 'guardada' : 'guardado'} es ${saved} y la DIAN tiene ${dian}`,
+      })),
   );
   // Basta con que uno de sus rangos coincida del todo.
   if (differences.some((items) => items.length === 0)) return null;
-  return differences[0].join('; ');
+  return {
+    detail: differences[0].map(({ text }) => text).join('; '),
+    fix: differences[0].some(({ label }) => label === START) ? RECREATE : EDIT,
+  };
 }

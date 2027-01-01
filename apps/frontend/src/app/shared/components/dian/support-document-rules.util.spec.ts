@@ -16,6 +16,15 @@ describe('reglas del documento soporte en lenguaje claro (QUI-1549)', () => {
     expect(reasons[3]).toContain('(DSAB12b)');
   });
 
+  it('solo manda a editar la resolución en lo que se puede cambiar', () => {
+    for (const code of ['DSAB10b', 'DSAB11b']) {
+      expect(explainSupportRule(code)).toContain('crea la resolución correcta');
+      expect(explainSupportRule(code)).not.toContain('Corrígela');
+    }
+    expect(explainSupportRule('DSAB05b')).toContain('Si no te deja cambiarlo');
+    expect(explainSupportRule('DSAB12b')).toContain('Corrígela en Resoluciones');
+  });
+
   it('deja el texto de la DIAN en lo que no conoce', () => {
     expect(supportRejectionReasons('Dirección inválida')).toEqual([
       'Dirección inválida',

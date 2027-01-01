@@ -944,7 +944,7 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
     if (!mismatch) return;
     throw new VendixHttpException(
       ErrorCodes.INVOICING_RESOLUTION_009,
-      `La resolución del documento soporte (prefijo ${control.prefix}) no coincide con la autorizada por la DIAN: ${mismatch}. Corrígela en Resoluciones y vuelve a enviar.`,
+      `La resolución del documento soporte (prefijo ${control.prefix}) no coincide con la autorizada por la DIAN: ${mismatch.detail}. ${mismatch.fix}`,
       { resolution_number: control.invoice_authorization, prefix: control.prefix },
     );
   }

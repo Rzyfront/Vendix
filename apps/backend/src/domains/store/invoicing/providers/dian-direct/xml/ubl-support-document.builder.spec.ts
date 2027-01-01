@@ -492,7 +492,7 @@ describe('UblSupportDocumentBuilder', () => {
     });
   });
 
-  /** Caso real de QUI-1549: persona natural residente, rechazada con 4 reglas. */
+  /** Persona natural residente, con datos inventados. */
   it('QUI-1549: cumple DSAZ13, DSAD03 y DSAJ08a para una persona natural', () => {
     const xml = UblSupportDocumentBuilder.buildDocument({
       support_document_data: {
@@ -503,14 +503,14 @@ describe('UblSupportDocumentBuilder', () => {
       seller: {
         ...seller,
         document_type: '31',
-        document_number: '1006582204',
-        verification_digit: '5',
-        address_line: 'Carrera 36 # 14 f - 16',
-        city_code: '44001',
-        city_name: 'Riohacha',
-        department_code: '44',
-        department_name: 'La Guajira',
-        postal_code: '440001',
+        document_number: '1000000001',
+        verification_digit: '9',
+        address_line: 'Calle 1 # 2 - 3',
+        city_code: '76001',
+        city_name: 'Cali',
+        department_code: '76',
+        department_name: 'Valle del Cauca',
+        postal_code: '760001',
       },
       software_security,
       cuds: 'cuds',
@@ -532,17 +532,17 @@ describe('UblSupportDocumentBuilder', () => {
       party.indexOf('</cac:PhysicalLocation>'),
     );
     for (const element of [
-      '<cbc:ID>44001</cbc:ID>',
+      '<cbc:ID>76001</cbc:ID>',
       '<cbc:CityName>',
-      '<cbc:PostalZone>440001</cbc:PostalZone>',
+      '<cbc:PostalZone>760001</cbc:PostalZone>',
       '<cbc:CountrySubentity>',
-      '<cbc:CountrySubentityCode>44</cbc:CountrySubentityCode>',
-      '<cbc:Line>Carrera 36 # 14 f - 16</cbc:Line>',
+      '<cbc:CountrySubentityCode>76</cbc:CountrySubentityCode>',
+      '<cbc:Line>Calle 1 # 2 - 3</cbc:Line>',
       '<cbc:IdentificationCode>CO</cbc:IdentificationCode>',
     ]) {
       expect(address).toContain(element);
     }
     expect(party).toContain('<cbc:AdditionalAccountID>2</cbc:AdditionalAccountID>');
-    expect(party).toContain('schemeID="5" schemeName="31">1006582204<');
+    expect(party).toContain('schemeID="9" schemeName="31">1000000001<');
   });
 });

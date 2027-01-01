@@ -195,6 +195,36 @@ describe('InvoiceFlowService — documento soporte detenido antes de enviar (QUI
     expect(invoice.customer_address).toEqual(ADDRESS);
   });
 
+  it('un intento que falló antes de llegar a la DIAN: lo corregido se envía con el mismo número', async () => {
+    const old = { ...ADDRESS, postal_code: null };
+    const { invoice, transmissions, provider, send } = setup({
+      customer_address: old,
+    });
+    invoice.supplier = { ...invoice.supplier, addresses: old };
+    provider.precheckSupportDocument.mockResolvedValueOnce(undefined);
+    provider.sendSupportDocument.mockRejectedValueOnce(
+      new Error('certificado ilegible'),
+    );
+    await expect(send()).rejects.toMatchObject({
+      errorCode: 'INVOICING_PROVIDER_001',
+    });
+    expect(transmissions[0]).toMatchObject({ transmission_status: 'error' });
+    await expect(send()).rejects.toMatchObject({
+      errorCode: 'INVOICING_VALIDATE_001',
+    });
+
+    invoice.supplier = { ...invoice.supplier, addresses: ADDRESS };
+    invoice.resolution = { ...invoice.resolution, range_to: 1000 };
+    await expect(send()).resolves.toMatchObject({ status: 'accepted' });
+    expect(provider.sendSupportDocument).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        invoice_number: 'DS100',
+        customer_address: ADDRESS,
+      }),
+    );
+    expect(transmissions).toHaveLength(1);
+  });
+
   describe('un envío anterior se quedó sin respuesta', () => {
     const unanswered = async (dian_status_code: string, status: string) => {
       const env = setup();
