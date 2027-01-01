@@ -138,6 +138,46 @@ const TODA_LA_EMPRESA =
   'Vale para toda la empresa: cambia las retenciones de todas sus tiendas.';
 const SI_ES_UNIFICADO =
   'Si tu empresa lleva lo fiscal unificado, cambia en todas sus tiendas.';
+/** La ruta no crea otro con el mismo nombre: le cambia la tarifa al que ya está. */
+async function impuestoRepetido(
+  mirar: Mirar,
+  { name }: Record<string, unknown>,
+): Promise<undefined> {
+  for (const status of ['active', 'inactive']) {
+    const impuestos = await mirar('GET store/taxes', { search: name, status, limit: 1000 });
+    if (!Array.isArray(impuestos)) {
+      throw new Rechazo(
+        'No se pudo revisar si ya hay un impuesto con ese nombre, y crearlo cambiaría el que está. Lo puede hacer alguien con permiso para ver los impuestos.',
+      );
+    }
+    const igual = impuestos.find((impuesto) => leerRuta(impuesto, 'name') === name);
+    if (!igual) continue;
+    const tarifa_hoy = TARIFA_IMPUESTO.leer(igual);
+    const hoy = tarifa_hoy === undefined ? '' : `, hoy al ${escribir(tarifa_hoy)} %`;
+    const cual = `«${String(name)}» (número ${String(leerRuta(igual, 'id'))}${hoy})`;
+    throw new Rechazo(
+      status === 'active'
+        ? `Ya existe el impuesto ${cual}. Para cambiarlo usa \`editar\`, o crea este con otro nombre.`
+        : `El impuesto ${cual} está en la papelera. Recupéralo en Datos, ajuste \`impuestos_eliminados\`, o crea este con otro nombre.`,
+    );
+  }
+  return undefined;
+}
+
+/** La ruta reemplaza el valor del año: se dice cuál. */
+async function uvtDeHoy(
+  mirar: Mirar,
+  { year }: Record<string, unknown>,
+): Promise<string | undefined> {
+  const valores = await mirar('GET store/withholding-tax/uvt-values');
+  const hoy = Array.isArray(valores)
+    ? valores.find((valor) => Number(leerRuta(valor, 'year')) === Number(year))
+    : undefined;
+  return hoy
+    ? `Reemplaza el valor de hoy para ${String(year)}: $${escribir(Number(leerRuta(hoy, 'value_cop')))}.`
+    : undefined;
+}
+
 const AVISO_DIAN = 'Cambia cómo se envían tus documentos a la DIAN.';
 
 export const facturacion: Seccion = {
@@ -363,6 +403,7 @@ export const facturacion: Seccion = {
       cambios: {
         crear: op('POST store/taxes', 'Crear un impuesto', IMPUESTO, {
           fijo: { type: 'percentage' },
+          revisa: { rutas: ['GET store/taxes'], con: impuestoRepetido },
         }),
         editar: op('PATCH store/taxes/:id', 'Cambiar el impuesto', IMPUESTO, {
           aviso: 'Cambia lo que se cobra en los productos que lo usan.',
@@ -399,7 +440,10 @@ export const facturacion: Seccion = {
         crear: op('POST store/withholding-tax/uvt-values', 'Poner el valor de la UVT', {
           year: 'Año',
           value_cop: 'Valor',
-        }, { aviso: TODA_LA_EMPRESA }),
+        }, {
+          aviso: TODA_LA_EMPRESA,
+          revisa: { rutas: ['GET store/withholding-tax/uvt-values'], con: uvtDeHoy },
+        }),
         quitar: op(
           'DELETE store/withholding-tax/uvt-values/:year',
           'Volver al valor oficial de la UVT del año',
@@ -562,7 +606,7 @@ export const facturacion: Seccion = {
           'POST store/exogenous/config/:year/:format_code',
           'Agregar un formato a la información exógena',
           { format_code: 'Formato' },
-          { en_ruta: ['format_code'] },
+          { en_ruta: ['format_code'], aviso: SI_ES_UNIFICADO },
         ),
         cambiar_cuantias_menores: op(
           'PUT store/exogenous/config/:year/:format_code/minor-amount-basis',
@@ -571,7 +615,7 @@ export const facturacion: Seccion = {
           {
             en_ruta: ['format_code'],
             aviso: (actual) =>
-              `Hoy: ${escribir(filas('formatos', 'format_code', 'minor_amount_basis')(actual)) || 'ningún formato'}.`,
+              `Hoy: ${escribir(filas('formatos', 'format_code', 'minor_amount_basis')(actual)) || 'ningún formato'}. ${SI_ES_UNIFICADO}`,
           },
         ),
       },

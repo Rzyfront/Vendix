@@ -143,6 +143,56 @@ describe('Payments BankAccountsService (QUI-1061)', () => {
       );
     });
 
+    it('QUI-1550: closed account comes back with the data just typed, not the old key', async () => {
+      setContext({ store_id: 10, organization_id: 1, roles: ['store_admin'] });
+      prisma.stores.findUnique.mockResolvedValue({ organization_id: 1 });
+      prisma.bank_accounts.findMany.mockResolvedValue([
+        {
+          id: 101,
+          name: 'Vieja',
+          bank_name: 'Bancolombia',
+          bank_code: '1007',
+          account_number: '123456789',
+          bre_b_key: '@vieja',
+          status: 'closed',
+          store_id: 10,
+          image_s3_key: 'qr-viejo.png',
+        },
+      ]);
+      prisma.bank_accounts.update.mockResolvedValue({ id: 101, image_s3_key: null });
+      const dataOf = (call: number) => prisma.bank_accounts.update.mock.calls[call][0].data;
+
+      await service.create({
+        name: 'Nueva',
+        bank_name: 'Nequi',
+        account_number: '123456789',
+        bre_b_key: ' @nueva ',
+      });
+      expect(dataOf(0)).toEqual({
+        status: 'active',
+        name: 'Nueva',
+        bank_name: 'Nequi',
+        bank_code: null,
+        bre_b_key: '@nueva',
+      });
+
+      // Lo que no viene se conserva; `null` lo borra.
+      await service.create({
+        name: 'Nueva',
+        bank_name: 'Bancolombia',
+        account_number: '123456789',
+      });
+      expect(dataOf(1)).toEqual({ status: 'active', name: 'Nueva', bank_name: 'Bancolombia' });
+      await service.create({
+        name: 'Nueva',
+        bank_name: 'Bancolombia',
+        account_number: '123456789',
+        bre_b_key: null,
+        image_s3_key: null as never,
+      });
+      expect(dataOf(2)).toMatchObject({ bre_b_key: null, image_s3_key: null });
+    });
+
     it('listForStore filters strictly to accounts available in the current store (Store A accounts never appear in Store B)', async () => {
       setContext({ store_id: 20, organization_id: 1 });
       prisma.stores.findUnique.mockResolvedValue({ organization_id: 1 });

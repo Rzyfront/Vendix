@@ -11,6 +11,7 @@ import {
   Patch,
   Query,
   UseGuards,
+  ValidationPipe,
 } from '@nestjs/common';
 import { MetadataScanner } from '@nestjs/core';
 import { Type } from 'class-transformer';
@@ -83,8 +84,10 @@ describe('configuración de la tienda por MCP', () => {
       bodyType: (route: PanelRoute) => real.bodyType(route),
       queryFields: (route: PanelRoute) => real.queryFields(route),
       check: async () => undefined,
-      read: async (route: PanelRoute) => {
+      read: async (route: PanelRoute, { query }: PanelCall = {}) => {
         reads.push(route);
+        const answer = store[route];
+        if (typeof answer === 'function') return { data: answer(query) };
         const key = route in store ? route : route.replace('/:id', '');
         const data = store[key];
         return { data: Array.isArray(data) && key !== route ? data[0] : data };
@@ -586,6 +589,93 @@ describe('configuración de la tienda por MCP', () => {
         await preview('pagos', { ...nueva, datos: { ...nueva.datos, account_number: '001' } }),
       ).toMatchObject({ status: 'error', message: expect.stringContaining('Ya hay una cuenta') });
     });
+  });
+
+  it('una cuenta que vuelve no trae la llave, el código ni la imagen de antes', async () => {
+    store['GET store/payments/bank-accounts'] = [];
+    store['GET store/payment-methods'] = [];
+    const datos = { name: 'Nueva', bank_name: 'Banco', account_number: '999' };
+    const args = { ajuste: 'cuentas_bancarias', operacion: 'crear', datos };
+    expect(await preview('pagos', args)).toMatchObject({
+      status: 'ok', message: expect.stringContaining('Si la habías quitado, vuelve con estos datos'),
+    });
+    await apply('pagos', args);
+    await apply('pagos', { ...args, datos: { ...datos, bre_b_key: '@nueva' } });
+    const limpia = { bank_code: null, bre_b_key: null, image_s3_key: null };
+    expect(sent[0].call.body).toEqual({ ...limpia, ...datos });
+    expect(sent[1].call.body).toEqual({ ...limpia, ...datos, bre_b_key: '@nueva' });
+    // La validación de la ruta recibe los vacíos y no los convierte en texto.
+    const pipe = new ValidationPipe({
+      transform: true, whitelist: true, forbidNonWhitelisted: true,
+      transformOptions: { enableImplicitConversion: true },
+    });
+    const metatype = real.bodyType('POST store/payments/bank-accounts') as never;
+    expect(await pipe.transform(sent[0].call.body, { type: 'body', metatype })).toMatchObject(limpia);
+  });
+
+  describe('crear un impuesto con un nombre que ya existe', () => {
+    const crear = {
+      ajuste: 'impuestos', operacion: 'crear',
+      datos: { name: 'IVA', tax_type: 'iva', rate: 5 },
+    };
+    /** La ruta busca por parte del nombre, sin mirar mayúsculas. */
+    const hay = (active: unknown, inactive: unknown = []) => {
+      store['GET store/taxes'] = (query: { status: string }) =>
+        query.status === 'inactive' ? inactive : active;
+    };
+    const iva = { id: 4, name: 'IVA', tax_rates: [{ rate: '0.19' }] };
+
+    it('manda a editar el que está, con su tarifa de hoy', async () => {
+      hay([{ id: 3, name: 'IVA 5' }, iva]);
+      expect(await preview('facturacion', crear)).toMatchObject({
+        status: 'error', message: expect.stringMatching(/Ya existe.*número 4, hoy al 19 %.*`editar`/),
+      });
+    });
+
+    it('manda a recuperar el de la papelera', async () => {
+      hay([], [iva]);
+      expect(await preview('facturacion', crear)).toMatchObject({
+        status: 'error', message: expect.stringMatching(/papelera.*`impuestos_eliminados`/),
+      });
+    });
+
+    it('si apareció después de proponer, no se aplica', async () => {
+      hay([{ id: 3, name: 'iva' }]);
+      expect(await preview('facturacion', crear)).toMatchObject({ status: 'ok' });
+      hay([iva]);
+      await apply('facturacion', crear).catch(() => undefined);
+      expect(sent).toEqual([]);
+    });
+
+    it('sin poder ver los impuestos no se propone', async () => {
+      hay(undefined);
+      expect(await preview('facturacion', crear)).toMatchObject({
+        status: 'error', message: expect.stringContaining('No se pudo revisar'),
+      });
+    });
+  });
+
+  it('dice lo que cambia más allá de la pantalla', async () => {
+    store['GET store/withholding-tax/uvt-values'] = [{ year: 2026, value_cop: 52000 }];
+    store['GET store/exogenous/config/:year'] = [{ format_code: '1001', minor_amount_basis: 'x' }];
+    store['GET store/users/management/:id'] = { id: 5, first_name: 'Ana' };
+    store['GET store/payment-center/assistant/settings'] = { destination_bank_account_ids: [] };
+    store['GET store/payments/bank-accounts'] = [{ id: 1, bank_name: 'Banco', name: 'Ahorros' }];
+    const casos: [string, object, RegExp][] = [
+      ['facturacion', { ajuste: 'uvt', operacion: 'crear', datos: { year: 2026, value_cop: 53000 } }, /hoy para 2026: \$52\.000/],
+      ['facturacion', { ajuste: 'exogena', operacion: 'agregar_formato', id: 2025, datos: { format_code: '1003' } }, /todas sus tiendas/],
+      ['equipo', { ajuste: 'usuarios', operacion: 'desactivar', id: 5 }, /otras tiendas/],
+      ['negocio', { ajuste: 'marca', operacion: 'editar', datos: { name: 'Otra' } }, /nombre de la tienda/],
+      ['pagos', { ajuste: 'validacion', operacion: 'editar', datos: { destination_bank_account_ids: [1] } }, /varias tiendas/],
+      ['pagos', { ajuste: 'cuentas_bancarias', operacion: 'cerrar', id: 1 }, /todas las tiendas que la usan/],
+    ];
+    for (const [seccion, args, message] of casos) {
+      expect(await preview(seccion, args)).toMatchObject({
+        status: 'ok', message: expect.stringMatching(message),
+      });
+    }
+    const color = { ajuste: 'marca', operacion: 'editar', datos: { primary_color: '#112233' } };
+    expect((await preview('negocio', color)).message).toBeUndefined();
   });
 
   describe('documentos legales', () => {

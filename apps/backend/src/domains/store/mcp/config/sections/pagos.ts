@@ -95,7 +95,10 @@ async function dondeSeOfrece(
     }
   }
   const metodos = (await mirar('GET store/payment-methods')) as unknown[] | undefined;
-  const revisa = 'Revisa el número.';
+  const revisa =
+    id === undefined
+      ? 'Revisa el número. Si la habías quitado, vuelve con estos datos y sin su imagen; si Transferencia bancaria ya la tenía escogida, tus clientes la ven de una vez, y en caja salen los datos anteriores hasta que guardes ese método en Pagos › Métodos de pago.'
+      : 'Revisa el número.';
   if (!metodos) return `${revisa} Mira en Pagos si Transferencia bancaria la ofrece.`;
   const metodo = metodos.find((fila) => tipoDe(fila) === 'bank_transfer');
   if (!metodo || leerRuta(metodo, 'state') !== 'enabled') {
@@ -113,6 +116,20 @@ const SE_OFRECE: Operacion['revisa'] = {
   rutas: ['GET store/payment-methods', 'GET store/payments/bank-accounts'],
   con: dondeSeOfrece,
 };
+
+/** Una cuenta quitada vuelve al agregarla: sin esto, con la llave y el QR de antes. */
+const COMO_NUEVA: Operacion['completa'] = {
+  rutas: [],
+  con: async (_mirar, cuerpo) => ({
+    bank_code: null,
+    bre_b_key: null,
+    image_s3_key: null,
+    ...cuerpo,
+  }),
+};
+
+const DE_LA_EMPRESA =
+  'Si la cuenta es de la empresa, el cambio vale en todas las tiendas que la usan.';
 
 const CUENTA: Campos = {
   name: 'Nombre',
@@ -211,11 +228,16 @@ export const pagos: Seccion = {
       cambios: {
         crear: op('POST store/payments/bank-accounts', 'Agregar una cuenta bancaria', CUENTA, {
           revisa: SE_OFRECE,
+          completa: COMO_NUEVA,
+          aviso: 'Si tu empresa lleva lo fiscal unificado, queda para todas sus tiendas.',
         }),
         editar: op('PATCH store/payments/bank-accounts/:id', 'Cambiar la cuenta bancaria', CUENTA, {
           revisa: SE_OFRECE,
+          aviso: DE_LA_EMPRESA,
         }),
-        cerrar: op('DELETE store/payments/bank-accounts/:id', 'Quitar la cuenta bancaria'),
+        cerrar: op('DELETE store/payments/bank-accounts/:id', 'Quitar la cuenta bancaria', undefined, {
+          aviso: DE_LA_EMPRESA,
+        }),
       },
     },
     transferencias: ajustes('transfer_verification', 'Cobro por transferencia', {
@@ -265,6 +287,15 @@ export const pagos: Seccion = {
             amount_tolerance_pct: 'Diferencia permitida (%)',
             auto_max_amount: 'Valor máximo que se confirma solo',
             destination_bank_account_ids: lista('Cuentas que se revisan', 'cuentas_banco'),
+          },
+          {
+            revisa: {
+              rutas: [],
+              con: async (_mirar, { destination_bank_account_ids }) =>
+                destination_bank_account_ids === undefined
+                  ? undefined
+                  : 'Si el correo de avisos lo comparten varias tiendas, las cuentas que se revisan también cambian en ellas.',
+            },
           },
         ),
       },

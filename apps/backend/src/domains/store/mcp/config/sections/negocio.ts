@@ -129,6 +129,12 @@ export const negocio: Seccion = {
       primary_color: 'Color principal',
       secondary_color: 'Color secundario',
       accent_color: 'Color de acento',
+    }, {
+      revisa: {
+        rutas: [],
+        con: async (_mirar, { name }) =>
+          name === undefined ? undefined : 'También cambia el nombre de la tienda en todo Vendix.',
+      },
     }),
     panel_principal: ajustes('home_panel', 'Panel principal', {
       default_panel: 'Panel con el que abre',

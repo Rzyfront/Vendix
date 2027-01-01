@@ -116,6 +116,8 @@ export const inventario: Seccion = {
     },
   },
   en_el_panel: {
+    'Reiniciar los costos':
+      'Vendix no tiene esa opción en Configuración: el costo de un producto sale de sus compras y ajustes de inventario.',
     'Aprobación y recepción de compras':
       'No son ajustes de la tienda: cada orden se aprueba y se recibe en Órdenes › Órdenes de Compra. Quién puede aprobar se decide con los permisos de su rol, en Equipo.',
     'Cuenta bancaria del proveedor':
