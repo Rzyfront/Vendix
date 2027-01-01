@@ -24,7 +24,10 @@ import {
 } from '../../integrations/api-keys/store-api-keys.service';
 import { McpChangesService } from '../changes/mcp-changes.service';
 import { McpActivityService } from '../activity/mcp-activity.service';
-import type { CreateMcpConnectionDto } from '../dto/mcp-connections.dto';
+import type {
+  CreateMcpConnectionDto,
+  UpdateMcpConnectionModeDto,
+} from '../dto/mcp-connections.dto';
 import { buildMcpGuide, McpGuide } from '../guide/mcp-guide';
 import { mcpException } from '../mcp-error';
 import { mcpActionTitle } from '../mcp-tools.service';
@@ -218,6 +221,52 @@ export class McpConnectionsService {
     });
     await this.notify(owner, created.name, dto.can_propose === true);
     return created;
+  }
+
+  /**
+   * Cambia solo el alcance: la llave y el inicio de sesión siguen iguales, y la
+   * siguiente petición ya lo lee. Permitir más lo decide la persona a cuyo
+   * nombre aprueba, con su contraseña; permitir menos, también quien administra.
+   */
+  async setMode(
+    id: number,
+    { can_propose, password }: UpdateMcpConnectionModeDto,
+    now = new Date(),
+  ) {
+    const { owner, manages } = this.session();
+    const row = await this.find(id, owner, manages);
+    const view = toView(row, owner.user_id, now);
+    if (view.status !== 'active' || (can_propose && !view.is_mine)) {
+      throw mcpException('MCP_CONNECTION_NOT_FOUND');
+    }
+    if (view.can_propose === can_propose) return view;
+    if (can_propose) {
+      const switches = await this.settings.switches(owner.store_id);
+      if (!switches.changes_enabled) throw mcpException('MCP_CHANGES_DISABLED');
+      await this.assertPassword(owner.user_id, password ?? '');
+    }
+    const scopes = [
+      ...row.scopes.filter((scope) => scope !== MCP_PROPOSE_SCOPE),
+      ...(can_propose ? [MCP_PROPOSE_SCOPE] : []),
+    ];
+    const { count } = await this.prisma.store_api_keys.updateMany({
+      where: { id: row.id, store_id: owner.store_id, revoked_at: null },
+      data: { scopes },
+    });
+    if (!count) throw mcpException('MCP_CONNECTION_NOT_FOUND');
+    if (!can_propose) await this.changes.cancelOf(row.id, now, 'read_only');
+    await this.audit.log({
+      userId: owner.user_id,
+      storeId: owner.store_id,
+      organizationId: owner.organization_id,
+      action: 'MCP_CONNECTION_MODE_CHANGED',
+      resource: AuditResource.SETTINGS,
+      resourceId: row.id,
+      oldValues: { scopes: row.scopes },
+      newValues: { name: row.name, scopes },
+    });
+    if (can_propose) await this.notify(owner, row.name, true);
+    return toView({ ...row, scopes }, owner.user_id, now);
   }
 
   /** Corta al instante: la llave se lee de la base en cada petición. */

@@ -1,0 +1,210 @@
+import { leido, lista, op, type Campos, type Seccion } from '../mcp-config.types';
+import { leerRuta } from '../mcp-config.text';
+
+const RUTA: Campos = {
+  format_type: 'Qué se imprime',
+  printer_id: lista('Impresora', 'impresoras'),
+  cash_register_id: lista('Solo de la caja', 'cajas'),
+  kds_id: lista('Solo de la estación de cocina', 'pantallas'),
+  copies: 'Copias',
+  copy: 'Agregarla sin quitar la que ya está',
+  replaces_printer_id: lista('Reemplaza a', 'impresoras'),
+};
+
+const CORREO: Campos = {
+  name: 'Nombre',
+  subject: 'Asunto',
+  preheader: 'Texto de vista previa',
+  body_html: 'Contenido',
+  body_text: 'Contenido sin formato',
+};
+
+const WHATSAPP: Campos = {
+  design: 'Mensaje',
+  variable_bindings: 'De dónde sale cada variable',
+};
+
+export const plantillas: Seccion = {
+  id: 'plantillas',
+  label: 'Plantillas e impresión',
+  ajustes: {
+    formatos_impresion: {
+      label: 'Formatos de impresión en uso',
+      lee: 'GET store/print-formats',
+      clave: 'format_type',
+      nombre: ['format_type'],
+      ve: { gateway_enabled: 'Usa su plantilla', is_active: 'Activo', template_id: 'Plantilla' },
+      cambios: {
+        activar: op('POST store/print-formats/:formatType/activate', 'Usar la plantilla del formato'),
+        desactivar: op(
+          'POST store/print-formats/:formatType/deactivate',
+          'Dejar de usar la plantilla del formato',
+        ),
+      },
+    },
+    plantillas_impresion: {
+      label: 'Plantillas de tickets, facturas y comandas',
+      lee: 'GET store/print-formats/library',
+      uno: 'GET store/print-formats/library/:id',
+      ve: { format_type: 'Formato', is_system: 'De Vendix' },
+      fijo_si: (plantilla) =>
+        leerRuta(plantilla, 'is_system') === true
+          ? 'Es una plantilla de Vendix y no se cambia. Duplícala y cambia la copia.'
+          : undefined,
+      cambios: {
+        editar: op('PATCH store/print-formats/library/:id', 'Cambiar la plantilla de impresión', {
+          name: 'Nombre',
+          description: 'Descripción',
+        }),
+        duplicar: op(
+          'POST store/print-formats/library/:id/duplicate',
+          'Duplicar la plantilla de impresión',
+        ),
+        eliminar: op(
+          'DELETE store/print-formats/library/:id',
+          'Eliminar la plantilla de impresión',
+        ),
+      },
+    },
+    logo_impreso: {
+      label: 'Tamaño del logo en los tickets',
+      lee: 'GET store/print-formats',
+      uno: 'GET store/print-formats/:formatType',
+      clave: 'format_type',
+      nombre: ['format_type'],
+      ve: { logo_mm: leido('Tamaño actual (mm)', 'definition.logo.size_mm') },
+      cambios: {
+        editar: op(
+          'POST store/print-formats/tickets/logo-size',
+          'Cambiar el tamaño del logo en los tickets',
+          { preset: 'Tamaño', size_mm: 'Tamaño (mm)' },
+          { aviso: 'Queda el mismo tamaño en todos los tickets de la tienda.' },
+        ),
+      },
+    },
+    equipos_impresion: {
+      label: 'Equipos que imprimen',
+      lee: 'GET store/vendix-print/agents',
+      ve: { is_online: 'Conectado', last_seen_at: 'Última vez', prints_all: 'Imprime todo' },
+      cambios: {
+        editar: op('PATCH store/vendix-print/agents/:id', 'Cambiar el equipo que imprime', {
+          name: 'Nombre',
+          is_backup: 'Es de respaldo',
+          roll_printer_id: lista('Impresora de tickets', 'impresoras'),
+          sheet_printer_id: lista('Impresora de hojas', 'impresoras'),
+          only_cash_register_ids: lista('Solo estas cajas', 'cajas'),
+          only_kds_ids: lista('Solo estas estaciones', 'pantallas'),
+          only_user_ids: lista('Solo estas personas', 'usuarios'),
+        }),
+        cambiar_que_imprime: op(
+          'PUT store/vendix-print/agents/:id/coverage',
+          'Cambiar qué imprime el equipo',
+          {
+            mode: 'Imprime',
+            other_all: 'Con los equipos que imprimen todo',
+            other_rules: 'Con las rutas de otros equipos',
+          },
+        ),
+        quitar: op('DELETE store/vendix-print/agents/:id', 'Quitar el equipo que imprime', undefined, {
+          aviso: 'Para volver a usarlo hay que emparejarlo otra vez.',
+        }),
+      },
+    },
+    impresoras: {
+      label: 'Impresoras',
+      lee: 'GET store/vendix-print/agents',
+      dentro: 'printers',
+      ve: {
+        connection: 'Conexión',
+        is_available: 'Disponible',
+        status_message: 'Mensaje',
+      },
+      cambios: {
+        editar: op('PATCH store/vendix-print/printers/:id', 'Cambiar la impresora', {
+          name: 'Nombre',
+          paper_width_mm: 'Ancho del papel (mm)',
+          dpi: 'Puntos por pulgada',
+          is_active: 'Activa',
+        }),
+      },
+      nota: 'Vendix Print encuentra solo las impresoras del computador: una nueva aparece aquí al conectarla.',
+    },
+    rutas_impresion: {
+      label: 'Rutas de impresión: qué sale en cada impresora',
+      lee: 'GET store/vendix-print/routes',
+      nombre: ['format_type', 'cash_register_name|kds_name'],
+      ve: {
+        copy_printer_ids: lista('También en', 'impresoras'),
+        'printer.name': 'Impresora',
+      },
+      cambios: {
+        crear: op('PUT store/vendix-print/routes', 'Poner una ruta de impresión', RUTA, {
+          aviso:
+            'Si ya había una impresora para eso, la nueva la reemplaza, salvo que se agregue sin quitarla.',
+        }),
+        eliminar: op('DELETE store/vendix-print/routes/:id', 'Eliminar la ruta de impresión'),
+      },
+      nota: 'Para cambiar una ruta, vuelve a ponerla con los datos nuevos.',
+    },
+    plantillas_correo: {
+      label: 'Plantillas de correo',
+      lee: 'GET store/email-template-library',
+      uno: 'GET store/email-template-library/:id',
+      cambios: {
+        crear: op('POST store/email-template-library', 'Crear una plantilla de correo', CORREO),
+        editar: op('PATCH store/email-template-library/:id', 'Cambiar la plantilla de correo', {
+          ...CORREO,
+          is_active: 'Activa',
+        }),
+        duplicar: op(
+          'POST store/email-template-library/:id/duplicate',
+          'Duplicar la plantilla de correo',
+        ),
+        eliminar: op(
+          'DELETE store/email-template-library/:id',
+          'Eliminar la plantilla de correo',
+        ),
+      },
+    },
+    plantillas_whatsapp: {
+      label: 'Plantillas de WhatsApp',
+      lee: 'GET store/customers/crm/whatsapp-templates',
+      uno: 'GET store/customers/crm/whatsapp-templates/:id',
+      ve: { status: 'Estado en Meta' },
+      cambios: {
+        crear: op(
+          'POST store/customers/crm/whatsapp-templates',
+          'Crear una plantilla de WhatsApp',
+          WHATSAPP,
+        ),
+        editar: op(
+          'PATCH store/customers/crm/whatsapp-templates/:id',
+          'Cambiar la plantilla de WhatsApp',
+          WHATSAPP,
+        ),
+        enviar_a_meta: op(
+          'POST store/customers/crm/whatsapp-templates/:id/submit',
+          'Enviar a Meta para aprobación la plantilla de WhatsApp',
+        ),
+        duplicar: op(
+          'POST store/customers/crm/whatsapp-templates/:id/duplicate',
+          'Duplicar la plantilla de WhatsApp',
+        ),
+        eliminar: op(
+          'DELETE store/customers/crm/whatsapp-templates/:id',
+          'Eliminar la plantilla de WhatsApp',
+        ),
+      },
+      nota: 'Un cambio solo se usa cuando Meta lo aprueba.',
+    },
+  },
+  en_el_panel: {
+    'Crear una impresora a mano':
+      'No hace falta: Vendix Print la encuentra al conectarla al computador. Aquí se le cambia el nombre, el papel y qué imprime.',
+    'Instalar Vendix Print o emparejar un computador':
+      'Se hace en ese computador, con un código que vence: Plantillas › Impresoras.',
+    'Diseño de un ticket o factura':
+      'Se arma viendo la muestra, en Plantillas › Formatos de impresión. Por aquí se activa, se duplica y se le cambia el nombre.',
+    'Imágenes de una plantilla': 'Son archivos: se suben en Plantillas.',
+  },
+};

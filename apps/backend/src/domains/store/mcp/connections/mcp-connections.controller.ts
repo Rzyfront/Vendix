@@ -18,6 +18,7 @@ import { SkipSubscriptionGate } from '../../subscriptions/decorators/skip-subscr
 import {
   CreateMcpConnectionDto,
   McpActivityQueryDto,
+  UpdateMcpConnectionModeDto,
   UpdateMcpSettingsDto,
 } from '../dto/mcp-connections.dto';
 import {
@@ -70,6 +71,21 @@ export class McpConnectionsController {
     return this.response.created(
       await this.connections.create(dto),
       'Conexión creada. Copia la llave ahora: no se vuelve a mostrar.',
+    );
+  }
+
+  /** Solo consultar, o también proponer cambios. Conserva la llave. */
+  @Put('connections/:id/mode')
+  @Permissions(MCP_CONNECT_PERMISSION)
+  async setMode(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateMcpConnectionModeDto,
+  ) {
+    return this.response.updated(
+      await this.connections.setMode(id, dto),
+      dto.can_propose
+        ? 'Ahora consulta y propone cambios'
+        : 'Ahora solo consulta',
     );
   }
 

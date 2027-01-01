@@ -1,0 +1,86 @@
+import { op, type Campos, type Seccion } from '../mcp-config.types';
+
+const DOCUMENTO: Campos = {
+  document_type: 'Tipo',
+  title: 'Título',
+  version: 'Versión',
+  content: 'Texto',
+  description: 'Descripción',
+  effective_date: 'Vigente desde',
+  expiry_date: 'Vigente hasta',
+};
+
+export const legal: Seccion = {
+  id: 'legal',
+  label: 'Legal y dominios',
+  ajustes: {
+    documentos: {
+      label: 'Documentos legales (términos y políticas)',
+      lee: 'GET store/legal-documents',
+      uno: 'GET store/legal-documents/:id',
+      nombre: ['title'],
+      ve: { is_active: 'Publicado' },
+      cambios: {
+        crear: op('POST store/legal-documents', 'Crear un documento legal', DOCUMENTO),
+        editar: op('PATCH store/legal-documents/:id', 'Cambiar el documento legal', DOCUMENTO),
+        publicar: op(
+          'PATCH store/legal-documents/:id/activate',
+          'Publicar el documento legal',
+          undefined,
+          { aviso: 'Lo ven tus clientes en la tienda en línea.' },
+        ),
+        ocultar: op('PATCH store/legal-documents/:id/deactivate', 'Ocultar el documento legal'),
+        eliminar: op('DELETE store/legal-documents/:id', 'Eliminar el documento legal'),
+      },
+    },
+    dominios: {
+      label: 'Dominios',
+      lee: 'GET store/domains',
+      uno: 'GET store/domains/:id',
+      nombre: ['hostname'],
+      ve: {
+        app_type: 'Qué abre',
+        status: 'Estado',
+        ssl_status: 'Conexión segura (SSL)',
+        is_primary: 'Principal',
+        last_verified_at: 'Última verificación',
+        last_error: 'Problema',
+      },
+      cambios: {
+        agregar: op(
+          'POST store/domains',
+          'Agregar un dominio',
+          { hostname: 'Dominio', app_type: 'Qué abre' },
+          { exige: ['app_type'], fijo: { config: {} } },
+        ),
+        verificar: op('POST store/domains/:id/verify', 'Verificar el dominio'),
+        conectar: op(
+          'POST store/domains/:id/provision-next',
+          'Seguir conectando el dominio (conexión segura y publicación)',
+        ),
+        dejar_principal: op(
+          'POST store/domains/:id/set-primary',
+          'Dejar como principal el dominio',
+          undefined,
+          { aviso: 'Los enlaces de la tienda usarán esta dirección.' },
+        ),
+        eliminar: op('DELETE store/domains/:id', 'Eliminar el dominio', undefined, {
+          aviso: 'La tienda deja de abrir en esa dirección.',
+        }),
+      },
+      nota: 'Después de agregar uno, mira `registros_dns`: la persona los pone donde compró el dominio. Luego se verifica y se conecta.',
+    },
+    registros_dns: {
+      label: 'Registros DNS de un dominio',
+      lee: 'GET store/domains',
+      uno: 'GET store/domains/:id/dns-instructions',
+      nombre: ['hostname'],
+      ve: { instructions: 'Registros', hostname: 'Dominio' },
+      nota: 'Pide uno con el `id` del dominio.',
+    },
+  },
+  en_el_panel: {
+    'Poner los registros DNS': 'Se hace en la página donde la persona compró el dominio.',
+    'Archivo de un documento legal': 'Es un archivo: se sube en Legal › Documentos legales.',
+  },
+};

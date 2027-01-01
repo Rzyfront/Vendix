@@ -36,6 +36,7 @@ import {
 } from '../../vexi/vexi-confirmation.service';
 import { LateWithholdingService } from '../../withholding-tax/late-withholding.service';
 import type { McpSession } from '../auth/mcp-principal.service';
+import { McpConfigService } from '../config/mcp-config.service';
 import { redactSecretText } from '../catalog/mcp-output';
 import {
   MCP_CHANGE_STUCK_MINUTES,
@@ -62,6 +63,7 @@ const MAX_SUMMARY = 8_000;
 const LISTED = 50;
 /** Distingue lo que cortó una desconexión de lo que la persona descartó. */
 const DISCONNECTED_RESULT = 'Se desconectó la inteligencia artificial.';
+const READ_ONLY_RESULT = 'La conexión pasó a solo consultar.';
 
 /** `pending` vencido o de una conexión cortada ya no se puede aprobar. */
 export type McpChangeStatus =
@@ -97,6 +99,8 @@ type Row = mcp_change_requests & {
 export class McpChangesService {
   private readonly logger = new Logger(McpChangesService.name);
   private readonly engine: ChangeEngine;
+  /** Los de Configuración viven en su propio catálogo (QUI-1550). */
+  private readonly config_engine: ChangeEngine;
 
   constructor(
     private readonly prisma: GlobalPrismaService,
@@ -111,15 +115,14 @@ export class McpChangesService {
     private readonly gate: SubscriptionGateConfig,
     private readonly audit: AuditService,
     private readonly notices: McpChangeNoticesService,
+    private readonly config: McpConfigService,
   ) {
-    this.engine = new ChangeEngine(
-      tools,
-      confirmations,
-      store_prisma,
-      orders,
-      withholding,
-      () => storeMoney(store_settings, prisma, true),
-    );
+    const engine = (registry: AIToolRegistry) =>
+      new ChangeEngine(registry, confirmations, store_prisma, orders, withholding, () =>
+        storeMoney(store_settings, prisma, true),
+      );
+    this.engine = engine(tools);
+    this.config_engine = engine(config.registry);
   }
 
   // ── La IA propone ─────────────────────────────────────────────────────────
@@ -134,15 +137,18 @@ export class McpChangesService {
       return no('CHANGES_DISABLED', `Esta tienda no permite proponer cambios desde una IA. Se enciende en Vendix, en ${MCP_PANEL_PLACE}.`);
     }
     if (session.changes !== 'on') {
-      return no('CHANGES_NOT_ALLOWED', 'Esta conexión solo consulta. Para proponer cambios, la persona crea otra conexión que lo permita.');
+      return no('CHANGES_NOT_ALLOWED', `Esta conexión solo consulta. Para proponer cambios, la persona cambia el modo de esta conexión en Vendix, en ${MCP_PANEL_PLACE}.`);
     }
-    const tool = proposableTool(this.tools, action);
+    const tool = this.proposable(action);
     if (!tool) return no('NOT_ALLOWED', DO_IT_IN_VENDIX);
     if (!holdsToolPermissions(tool, session.context.permissions ?? [])) {
       return no('PERMISSION_DENIED', 'Tu usuario no tiene permiso para hacer ese cambio en Vendix.');
     }
-    const args = dropEmpty(structuredClone(given));
-    const refused = refusedArgs(action, args);
+    // En Configuración un dato vacío es un cambio (quitar un texto) y las fichas
+    // dicen qué se acepta.
+    const is_config = McpConfigService.isChange(action);
+    const args = is_config ? structuredClone(given) : dropEmpty(structuredClone(given));
+    const refused = is_config ? null : refusedArgs(action, args);
     if (refused) return no('DATA_NOT_ALLOWED', refused);
 
     const request_hash = createHash('sha256')
@@ -290,7 +296,7 @@ export class McpChangesService {
   }
 
   private async prepare(action: string, args: Record<string, unknown>) {
-    const change = await this.engine.prepare(action, args);
+    const change = await this.engineOf(action).prepare(action, args);
     const summary = await this.summary(change);
     if (!summary) {
       throw new NotApprovable(`Ese cambio tiene datos que no se pueden mostrar completos antes de aprobarlo. ${DO_IT_IN_VENDIX}`);
@@ -303,15 +309,31 @@ export class McpChangesService {
     if (change.amount !== undefined) {
       throw new NotApprovable(`Ese cambio mueve dinero. ${DO_IT_IN_VENDIX}`);
     }
-    await assertChangeData(change.action, change.args, this.store_prisma);
-    const { args: rules, hides } = MCP_CHANGES[change.action];
-    const effect = await this.engine.effect(change, { rules, hides, single_line: true });
+    const effect = McpConfigService.isChange(change.action)
+      ? this.config.summary(change.preview)
+      : await this.catalogSummary(change);
     if (effect && effect.length > MAX_SUMMARY) {
       throw new NotApprovable(
         'Es demasiado largo para una sola aprobación. Divídelo en grupos más pequeños y propón cada uno.',
       );
     }
     return effect;
+  }
+
+  private async catalogSummary(change: PreparedChange): Promise<string | null> {
+    await assertChangeData(change.action, change.args, this.store_prisma);
+    const { args: rules, hides } = MCP_CHANGES[change.action];
+    return this.engine.effect(change, { rules, hides, single_line: true });
+  }
+
+  private proposable(action: string) {
+    return McpConfigService.isChange(action)
+      ? this.config.registry.get(action)
+      : proposableTool(this.tools, action);
+  }
+
+  private engineOf(action: string): ChangeEngine {
+    return McpConfigService.isChange(action) ? this.config_engine : this.engine;
   }
 
   // ── La persona responde ───────────────────────────────────────────────────
@@ -373,11 +395,15 @@ export class McpChangesService {
     return { text: LATE[fresh ? statusOf(fresh, now) : 'cancelled'], store_id };
   }
 
-  /** Desconectar cancela lo pendiente. */
-  async cancelOf(api_key_id: number, now = new Date()): Promise<void> {
+  /** Desconectar, o dejarla solo para consultar, cancela lo pendiente. */
+  async cancelOf(
+    api_key_id: number,
+    now = new Date(),
+    why: 'disconnected' | 'read_only' = 'disconnected',
+  ): Promise<void> {
     await this.prisma.mcp_change_requests.updateMany({
       where: { api_key_id, status: 'pending' },
-      data: { status: 'cancelled', finished_at: now, result: DISCONNECTED_RESULT },
+      data: { status: 'cancelled', finished_at: now, result: why === 'read_only' ? READ_ONLY_RESULT : DISCONNECTED_RESULT },
     });
   }
 
@@ -466,13 +492,13 @@ export class McpChangesService {
     if (mode === 'block' && this.gate.isEnforce()) {
       throw new NotAllowed('El plan de la tienda no permite hacer cambios ahora. No se aplicó nada.');
     }
-    const tool = proposableTool(this.tools, row.action);
+    const tool = this.proposable(row.action);
     if (!tool) throw new NotAllowed(`Ese cambio ya no se aprueba aquí. ${DO_IT_IN_VENDIX}`);
     if (!holdsToolPermissions(tool, context.permissions)) {
       throw new NotAllowed('Ya no tienes permiso para ese cambio. No se aplicó nada.');
     }
     return RequestContextService.runIsolated({ ...context, request_id: randomUUID() }, () =>
-      this.engine.apply(
+      this.engineOf(row.action).apply(
         // La cantidad de dinero no aplica: `summary` rechaza lo que la tenga.
         { ...row, amount: null },
         row.user_id,
@@ -505,8 +531,11 @@ export class McpChangesService {
 }
 
 /** Lo que Vendix leyó de la persona no viaja a una conexión que no lo permite. */
-function summaryForAi({ personal_data }: McpSession, { action, summary }: Row): string {
-  if (personal_data || !MCP_CHANGES[action]?.personal) return summary;
+function summaryForAi({ personal_data }: McpSession, { action, summary, arguments: args }: Row): string {
+  const personal = McpConfigService.isChange(action)
+    ? McpConfigService.isPersonal(action, args)
+    : MCP_CHANGES[action]?.personal;
+  if (personal_data || !personal) return summary;
   return `${summary.split('\n')[0]}\nLos datos personales se ven en Vendix.`;
 }
 

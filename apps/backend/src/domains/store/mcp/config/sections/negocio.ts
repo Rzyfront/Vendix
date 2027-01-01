@@ -1,0 +1,80 @@
+import { ajustes, op, type Seccion, filas } from '../mcp-config.types';
+
+export const negocio: Seccion = {
+  id: 'negocio',
+  label: 'Negocio',
+  ajustes: {
+    datos: ajustes(
+      'general',
+      'Datos de la tienda',
+      {
+        name: 'Nombre de la tienda',
+        slug: 'Dirección web',
+        store_type: 'Tipo de tienda',
+        industries: 'Tipos de negocio',
+        currency: 'Moneda',
+        timezone: 'Zona horaria',
+        language: 'Idioma',
+        tax_included: 'Precios con impuestos incluidos',
+      },
+      {
+        nota: 'NIT, razón social, régimen y responsabilidades están en Facturación, ajuste `datos_fiscales`. Los tipos de negocio deciden qué módulos se ven.',
+      },
+    ),
+    direccion: ajustes('services', 'Dirección del local y servicio a domicilio', {
+      offer_home_service: 'Servicio a domicilio',
+      'local_address.address_line1': 'Dirección',
+      'local_address.address_line2': 'Complemento',
+      'local_address.city': 'Ciudad',
+      'local_address.state_province': 'Departamento',
+      'local_address.country_code': 'País',
+      'local_address.postal_code': 'Código postal',
+    }),
+    rnt: {
+      label: 'RNT (Registro Nacional de Turismo)',
+      lee: 'GET store/settings/rnt',
+      cambios: {
+        editar: op('PUT store/settings/rnt', 'Cambiar el RNT', {
+          rnt_number: 'Número de RNT',
+        }),
+      },
+    },
+    horario: {
+      label: 'Horario de atención',
+      lee: 'GET store/business-hours',
+      envuelve: 'items',
+      cambios: {
+        editar: op('PUT store/business-hours', 'Cambiar el horario de atención', {
+          items: {
+            label: 'Horario',
+            por: 'day_of_week',
+            leer: filas('items', 'day_of_week', 'start_time', 'end_time', 'is_active', 'blocks'),
+          },
+        }),
+      },
+      nota: 'Van solo los días que cambian, cada uno con todos sus datos. `day_of_week`: 0 es domingo y 6 es sábado. Un día con dos jornadas lleva `blocks`. Para cerrar un día, `is_active: false`.',
+    },
+    horario_ventas: ajustes('pos', 'Vender fuera del horario', {
+      enable_schedule_validation: 'Aplicar el horario a las ventas',
+      schedule_mode: 'Tipo de horario',
+    }),
+    marca: ajustes('app', 'Nombre y colores del panel', {
+      name: 'Nombre que muestra el panel',
+      primary_color: 'Color principal',
+      secondary_color: 'Color secundario',
+      accent_color: 'Color de acento',
+    }),
+    panel_principal: ajustes('home_panel', 'Panel principal', {
+      default_panel: 'Panel con el que abre',
+      enabled_panels: 'Paneles que se ven',
+    }),
+  },
+  en_el_panel: {
+    'Tema del panel': 'Es de cada persona: lo escoge en su perfil.',
+    'Logo e ícono': 'Son archivos: la persona los sube en Negocio › Marca.',
+    'Festivos y fechas especiales':
+      'El horario de la tienda es semanal; no hay un ajuste de festivos. Los cierres por fecha se ponen a cada persona o estación en Industria › Reservas.',
+    'Teléfono y correo de la tienda':
+      'Configuración no los pide. El correo que ve el cliente va en el pie de la tienda en línea: Comercio, ajuste `pie_de_pagina`.',
+  },
+};

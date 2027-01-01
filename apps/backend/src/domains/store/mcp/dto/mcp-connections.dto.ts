@@ -51,6 +51,19 @@ export class CreateMcpConnectionDto {
   consent_version!: string;
 }
 
+/** «Solo consultar» o «Consultar y proponer cambios», sin conectar de nuevo. */
+export class UpdateMcpConnectionModeDto {
+  @Raw('can_propose')
+  @IsBoolean()
+  can_propose!: boolean;
+
+  /** Solo para permitir más: quitar el permiso no la pide. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  password?: string;
+}
+
 /** Lo que la persona decide cuando una IA le pide conectarse. */
 export class ApproveMcpAuthorizationDto extends OmitType(
   CreateMcpConnectionDto,

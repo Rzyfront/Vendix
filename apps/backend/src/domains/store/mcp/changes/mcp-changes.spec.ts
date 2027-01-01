@@ -1,7 +1,7 @@
 import type { Server as HttpServer } from 'http';
 import type { AddressInfo } from 'net';
 import { createHash } from 'crypto';
-import { INestApplication, Logger } from '@nestjs/common';
+import { ForbiddenException, INestApplication, Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { AIToolRegistry } from '../../../../ai-engine/tools/ai-tool-registry';
@@ -33,6 +33,7 @@ import { readChoice } from '../../vendix-whatsapp-assistant/assistant-commands';
 import { VexiConfirmationService } from '../../vexi/vexi-confirmation.service';
 import { LateWithholdingService } from '../../withholding-tax/late-withholding.service';
 import { McpActivityService } from '../activity/mcp-activity.service';
+import { McpConfigService } from '../config/mcp-config.service';
 import { McpPrincipalService } from '../auth/mcp-principal.service';
 import { McpLimitsService } from '../limits/mcp-limits.service';
 import { McpController } from '../mcp.controller';
@@ -71,6 +72,9 @@ describe('cambios que propone una IA externa', () => {
   let audit: jest.Mock;
   let secret: string;
   let clients: Client[];
+  let pos: { tips: { enabled: boolean } };
+  let can_configure: boolean;
+  let saved: jest.Mock;
 
   beforeEach(async () => {
     for (const level of ['log', 'warn', 'error', 'debug'] as const) {
@@ -96,6 +100,9 @@ describe('cambios que propone una IA externa', () => {
     silent_until = null;
     audit = jest.fn();
     clients = [];
+    pos = { tips: { enabled: false } };
+    can_configure = true;
+    saved = jest.fn();
 
     const confirmations = new VexiConfirmationService(redis as never);
     registry = new AIToolRegistry(confirmations as never);
@@ -169,6 +176,23 @@ describe('cambios que propone una IA externa', () => {
       write('refund_order'),
     ]);
 
+    // Las pantallas de Configuración: una lectura y un guardado de mentira.
+    const panel = {
+      permissions: () => ['store:settings:update'],
+      bodyType: () => undefined,
+      queryFields: () => [],
+      check: async () => {
+        if (!can_configure) throw new ForbiddenException();
+      },
+      read: async () => ({ data: { pos } }),
+      call: async (route: string, { body }: any) => {
+        saved({ route, user_id: RequestContextService.getContext()?.user_id });
+        pos = body.pos;
+        return {};
+      },
+    };
+    const config = new McpConfigService(panel as never, {} as never, { emit: jest.fn() } as never);
+
     const module = await Test.createTestingModule({
       controllers: [McpController],
       providers: [
@@ -182,6 +206,7 @@ describe('cambios que propone una IA externa', () => {
         ApiKeyAuthService,
         McpOauthStore,
         { provide: AIToolRegistry, useValue: registry },
+        { provide: McpConfigService, useValue: config },
         { provide: VexiConfirmationService, useValue: confirmations },
         { provide: GlobalPrismaService, useValue: world.prisma },
         {
@@ -288,6 +313,59 @@ describe('cambios que propone una IA externa', () => {
 
     const status = JSON.parse((await ask(client, 'vendix_estado_cambio', { cambio: 1 })).text).datos;
     expect(status).toMatchObject({ estado: 'Aprobado y aplicado.', resultado: expect.stringContaining('13000') });
+  });
+
+  describe('configurar la tienda (QUI-1550)', () => {
+    const accion = 'change_settings_ventas';
+    const datos = { ajuste: 'propinas', operacion: 'editar', datos: { tips: { enabled: true } } };
+    beforeEach(() => {
+      world.owner.role_permissions.push({ permissions: { name: 'store:settings:update', status: 'active' } });
+    });
+    const consult = async (client: Client, args: object) =>
+      JSON.parse((await ask(client, 'vendix_consultar', { accion: 'read_settings_ventas', datos: args })).text).datos;
+
+    it('lee, propone con antes y después, la persona aprueba y se vuelve a leer', async () => {
+      const client = await connect();
+      const found = JSON.parse((await ask(client, 'vendix_buscar_acciones', { texto: 'configuración ventas propinas' })).text);
+      expect(JSON.stringify(found)).toContain(accion);
+      expect(JSON.stringify(await consult(client, { ajuste: 'propinas' }))).toContain('"enabled":false');
+
+      const { resumen, cambio } = JSON.parse((await propose(datos, accion, client)).text).datos;
+      expect(resumen).toMatch(/: no → sí$/m);
+      expect(saved).not.toHaveBeenCalled();
+      expect(await approve(cambio)).toMatchObject({ status: 'applied' });
+      expect(saved.mock.calls).toEqual([[{ route: 'PATCH store/settings', user_id: LAURA }]]);
+      expect(JSON.stringify(await consult(client, { ajuste: 'propinas' }))).toContain('"enabled":true');
+    });
+
+    it('sin el permiso de la pantalla no se propone, y lo dice', async () => {
+      can_configure = false;
+      const { text, isError } = await propose(datos, accion);
+      expect(isError).toBe(true);
+      expect(text).toContain('no tiene permiso');
+      expect(world.rows.mcp_change_requests).toHaveLength(0);
+    });
+
+    it('si pierde el permiso antes de aprobar, no se aplica', async () => {
+      const id = await proposed(datos, accion);
+      can_configure = false;
+      expect(await codeOf(approve(id))).toMatch(/^MCP_CHANGE_/);
+      expect(saved).not.toHaveBeenCalled();
+    });
+
+    it('si alguien lo cambió mientras tanto, no se aplica', async () => {
+      const id = await proposed({ ...datos, datos: { tips: { enabled: true } } }, accion);
+      pos = { tips: { enabled: true } };
+      expect(await codeOf(approve(id))).toMatch(/^MCP_CHANGE_/);
+      expect(saved).not.toHaveBeenCalled();
+    });
+
+    it('una conexión de solo consultar lee y no propone', async () => {
+      const client = await connect(world.key(STORE_A));
+      expect(JSON.stringify(await consult(client, { ajuste: 'propinas' }))).toContain('"enabled":false');
+      expect((await propose(datos, accion, client)).isError).toBe(true);
+      expect(world.rows.mcp_change_requests).toHaveLength(0);
+    });
   });
 
   describe('la IA nunca aprueba lo suyo', () => {
