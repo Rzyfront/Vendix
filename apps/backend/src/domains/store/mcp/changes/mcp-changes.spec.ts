@@ -75,6 +75,7 @@ describe('cambios que propone una IA externa', () => {
   let clients: Client[];
   let pos: { tips: { enabled: boolean } };
   let can_configure: boolean;
+  let vehicle: object;
   let saved: jest.Mock;
 
   beforeEach(async () => {
@@ -185,7 +186,7 @@ describe('cambios que propone una IA externa', () => {
       check: async () => {
         if (!can_configure) throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
       },
-      read: async () => ({ data: { pos } }),
+      read: async (route: string) => ({ data: route.includes('/vehicles') ? vehicle : { pos } }),
       call: async (route: string, { body }: any) => {
         saved({ route, user_id: RequestContextService.getContext()?.user_id });
         pos = body.pos;
@@ -336,7 +337,27 @@ describe('cambios que propone una IA externa', () => {
       expect(saved).not.toHaveBeenCalled();
       expect(await approve(cambio)).toMatchObject({ status: 'applied' });
       expect(saved.mock.calls).toEqual([[{ route: 'PATCH store/settings', user_id: LAURA }]]);
+      expect(audit).toHaveBeenCalledWith(expect.objectContaining({
+        newValues: expect.objectContaining({ action: accion, setting: 'propinas', operation: 'editar', status: 'applied' }),
+      }));
       expect(JSON.stringify(await consult(client, { ajuste: 'propinas' }))).toContain('"enabled":true');
+    });
+
+    it('sin permiso de datos personales, la IA no recibe la placa; la persona sí la ve', async () => {
+      vehicle = { id: 4, plate: 'ABC123', brand: 'Kia' };
+      const client = await connect();
+      const proposal = await propose(
+        { ajuste: 'vehiculos', operacion: 'editar', id: 4, datos: { brand: 'Chevrolet' } },
+        'change_settings_industria', client,
+      );
+      expect(proposal.isError).toBe(false);
+      const { cambio, resumen } = JSON.parse(proposal.text).datos;
+      expect(resumen).toContain('Cambiar el vehículo');
+      expect((await as(() => changes.get(cambio))).title).toContain('ABC123');
+      expect(await approve(cambio)).toMatchObject({ status: 'applied', result: expect.stringContaining('ABC123') });
+      const status = await ask(client, 'vendix_estado_cambio', { cambio });
+      expect(status.text).toContain('listo');
+      expect(proposal.text + status.text).not.toContain('ABC123');
     });
 
     it('sin el permiso de la pantalla no se propone, y lo dice', async () => {

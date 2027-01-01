@@ -59,7 +59,10 @@ export const inventario: Seccion = {
       'inventory',
       'Costeo del inventario',
       { costing_method: 'Cómo se valora el inventario' },
-      { aviso: 'Cambia el costo y la utilidad de lo que se venda desde ahora.' },
+      {
+        aviso:
+          'Cambia el costo y la utilidad de lo que se venda desde ahora, y con ellos tu contabilidad. No recalcula lo anterior. Consulta a tu contador.',
+      },
     ),
     vencimiento_compras: {
       label: 'Cuándo vence una compra a cuotas',

@@ -150,6 +150,14 @@ export const facturacion: Seccion = {
       'aiu.contract_object': 'AIU: objeto del contrato',
       'aiu.enforce_minimum_base': 'AIU: exigir la base mínima',
       'aiu.minimum_base_percent': 'AIU: base mínima (%)',
+    }, {
+      revisa: {
+        rutas: [],
+        con: async (_mirar, datos) =>
+          datos['pos.on_failure'] === 'ignore'
+            ? 'Si la factura falla, la venta queda sin factura y nadie se entera.'
+            : undefined,
+      },
     }),
     datos_fiscales: {
       label: 'Datos fiscales de la tienda (NIT, razón social, régimen y responsabilidades)',
@@ -234,6 +242,17 @@ export const facturacion: Seccion = {
         probar: op(
           'POST store/invoicing/dian-config/:id/test-connection',
           'Probar la conexión con la DIAN',
+          undefined,
+          {
+            // La ruta responde bien aunque la DIAN no conteste.
+            resultado: (respuesta) => {
+              const mensaje = leerRuta(respuesta, 'message');
+              if (leerRuta(respuesta, 'success') !== true) {
+                throw new Rechazo(String(mensaje ?? 'No se pudo conectar con los servicios de la DIAN'));
+              }
+              return String(mensaje ?? 'Conexión exitosa con los servicios de la DIAN');
+            },
+          },
         ),
         pasar_a_produccion: op(
           'POST store/invoicing/dian-config/:id/promote-to-production',
@@ -560,6 +579,10 @@ export const facturacion: Seccion = {
       'Toca otras tiendas de la empresa, y esta conexión es de una sola: Facturación › Numeraciones.',
     'Activar la recepción de facturas por primera vez':
       'La persona debe leer y aceptar las condiciones, en Facturación › Recepción de documentos.',
+    'Tarifas de ARL por nivel de riesgo':
+      'Son cinco tarifas que se revisan juntas, en Nómina › Configuración.',
+    'Recargos de horas extra y porcentaje de incapacidad':
+      'Se usan los de ley: Vendix no tiene una pantalla para cambiarlos.',
     'Servicios exentos de IVA':
       'No es un ajuste: la exención se marca en la cuenta de cada huésped y aquí solo hay un reporte.',
     'Reglas de cada concepto de exógena':

@@ -245,7 +245,13 @@ export class McpChangesService {
       },
       include: ROW_INCLUDE,
     });
-    return row && { ...toView(row, now), summary: summaryForAi(session, row) };
+    return (
+      row && {
+        ...toView(row, now),
+        summary: summaryForAi(session, row),
+        result: resultForAi(session, row, toView(row, now).result),
+      }
+    );
   }
 
   /** Cómo quedaron los que propuso una conexión, para su actividad. */
@@ -521,7 +527,13 @@ export class McpChangesService {
         action: 'MCP_CHANGE_APPROVED',
         resource: AuditResource.SETTINGS,
         resourceId: row.id,
-        newValues: { action: row.action, connection_id: row.api_key_id, via, status },
+        newValues: {
+          action: row.action,
+          ...changedSetting(row),
+          connection_id: row.api_key_id,
+          via,
+          status,
+        },
         metadata: { connection_name: row.api_key.name, status },
       });
     } catch (error) {
@@ -536,7 +548,26 @@ function summaryForAi({ personal_data }: McpSession, { action, summary, argument
     ? McpConfigService.isPersonal(action, args)
     : MCP_CHANGES[action]?.personal;
   if (personal_data || !personal) return summary;
-  return `${summary.split('\n')[0]}\nLos datos personales se ven en Vendix.`;
+  const title = McpConfigService.titleWithoutName(action, args) ?? summary.split('\n')[0];
+  return `${title}\nLos datos personales se ven en Vendix.`;
+}
+
+/** El resultado repite el título del cambio. */
+function resultForAi(
+  { personal_data }: McpSession,
+  { action, summary, arguments: args }: Row,
+  result: string | null,
+): string | null {
+  const title = McpConfigService.titleWithoutName(action, args);
+  if (personal_data || !title || !result) return result;
+  return result.split(summary.split('\n')[0]).join(title);
+}
+
+/** Qué ajuste se cambió, para la auditoría. Sin los datos: pueden ser personales. */
+function changedSetting({ action, arguments: args }: Row): Record<string, unknown> {
+  if (!McpConfigService.isChange(action)) return {};
+  const { ajuste, operacion, id } = args as Record<string, unknown>;
+  return { setting: ajuste, operation: operacion, ...(id === undefined ? {} : { record_id: id }) };
 }
 
 /** Los avisos compartidos con WhatsApp nombran ese canal. */

@@ -74,7 +74,10 @@ export interface Operacion {
   secreto?: () => Record<string, unknown>;
   /** Lo que la persona debe saber antes de aprobar. */
   aviso?: string | ((actual: unknown) => string);
-  /** Cómo quedó, si la respuesta lo dice mejor que «listo». */
+  /**
+   * Cómo quedó, si la respuesta lo dice mejor que «listo». Lanza `Rechazo` si la
+   * ruta respondió bien pero lo que se pidió no se logró.
+   */
   resultado?: (respuesta: unknown) => string;
   /** La persona le escribe esta palabra a la IA, además de aprobar en Vendix. */
   palabra?: string;

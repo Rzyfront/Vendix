@@ -127,7 +127,7 @@ export const plantillas: Seccion = {
           is_active: 'Activa',
         }),
       },
-      nota: 'Vendix Print encuentra solo las impresoras del computador: una nueva aparece aquí al conectarla.',
+      nota: 'Vendix Print encuentra solo las impresoras del computador: una nueva aparece aquí al conectarla. Las de red se agregan por su IP dentro de Vendix Print.',
     },
     rutas_impresion: {
       label: 'Rutas de impresión: qué sale en cada impresora',
@@ -200,7 +200,7 @@ export const plantillas: Seccion = {
   },
   en_el_panel: {
     'Crear una impresora a mano':
-      'No hace falta: Vendix Print la encuentra al conectarla al computador. Aquí se le cambia el nombre, el papel y qué imprime.',
+      'No hace falta: Vendix Print la encuentra al conectarla al computador. Una de red se agrega por su IP, dentro de Vendix Print en ese computador. Aquí se le cambia el nombre, el papel y qué imprime.',
     'Instalar Vendix Print o emparejar un computador':
       'Se hace en ese computador, con un código que vence: Plantillas › Impresoras.',
     'Diseño de un ticket o factura':

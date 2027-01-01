@@ -160,6 +160,8 @@ export const ventas: Seccion = {
   },
   en_el_panel: {
     'Balanza conectada': 'Se empareja con el equipo donde está enchufada, desde ese equipo.',
+    'Velocidad y marca de la báscula':
+      'Dependen del equipo y se prueban con él, en Ventas y POS › Punto de venta.',
     'Etiquetas de peso del lector':
       'El formato se arma leyendo una etiqueta real con el lector, en Ventas y POS › Punto de venta.',
     'Medidas finas del papel y logo del recibo':

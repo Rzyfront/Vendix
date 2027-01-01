@@ -1,5 +1,6 @@
 import {
   Body,
+  ConflictException,
   Controller,
   Delete,
   ForbiddenException,
@@ -15,6 +16,10 @@ import { MetadataScanner } from '@nestjs/core';
 import { Type } from 'class-transformer';
 import { IsInt, IsOptional, IsString, MaxLength } from 'class-validator';
 import { RequestContextService } from '../../../../common/context/request-context.service';
+import { ResponseService } from '../../../../common/responses/response.service';
+import { DomainRegistrationGuard } from '../../../../common/services/rate-limit/domain-registration.guard';
+import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
+import { StoreDomainsController } from '../../domains/domains.controller';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { McpConfigService } from './mcp-config.service';
 import { realPanel } from './mcp-config.testing';
@@ -418,6 +423,88 @@ describe('configuración de la tienda por MCP', () => {
     });
   });
 
+  describe('dirección web', () => {
+    const editar = (slug: unknown) => ({ ajuste: 'direccion_web', operacion: 'editar', datos: { slug } });
+    beforeEach(() => {
+      // Como la entrega `getSettings()`: fuera de `general`.
+      store['GET store/settings'] = { store_slug: 'tienda-vieja', general: { name: 'Tienda', currency: 'COP' } };
+      store['GET store/settings/slug-availability'] = { available: true };
+    });
+
+    it('se lee, muestra la de antes y avisa lo que deja de servir', async () => {
+      expect((await read('negocio', { ajuste: 'direccion_web' })).actual).toEqual({ slug: 'tienda-vieja' });
+      const proposal = await preview('negocio', editar('tienda-nueva'), { roles: ['admin'] });
+      expect(proposal).toMatchObject({ status: 'ok', changes: [{ from: 'tienda-vieja', to: 'tienda-nueva' }] });
+      expect(config.summary(proposal as never)).toMatch(/«tienda-vieja» deja de servir.*QR impresos/);
+    });
+
+    it('guarda la sección sin perder lo demás', async () => {
+      await as(
+        () => config.registry.get('change_settings_negocio')!.handler!(editar('tienda-nueva') as never, {} as never) as never,
+        { roles: ['owner'] },
+      );
+      expect(sent[0].call.body).toEqual({ general: { name: 'Tienda', currency: 'COP', slug: 'tienda-nueva' } });
+    });
+
+    it.each([
+      ['la misma', 'tienda-vieja', { available: true }, /Ya está así/],
+      ['una en uso', 'ocupada', { available: false, reason: 'taken' }, /ya la usa otra tienda/],
+      ['mal escrita', 'Mi Tienda', { available: false, reason: 'invalid' }, /solo minúsculas/],
+      ['vacía', null, { available: true }, /solo minúsculas/],
+    ])('no propone %s', async (_label, slug, available, message) => {
+      store['GET store/settings/slug-availability'] = available;
+      expect(await preview('negocio', editar(slug), { roles: ['owner'] })).toMatchObject({
+        status: 'error', message: expect.stringMatching(message),
+      });
+    });
+
+    it('solo el dueño o un administrador, antes de proponer', async () => {
+      expect(await preview('negocio', editar('tienda-nueva'), { is_owner: false, roles: ['manager'] })).toMatchObject({
+        status: 'error', message: expect.stringContaining('dueño o un administrador'),
+      });
+    });
+  });
+
+  it.each([
+    ['facturacion', { ajuste: 'conexion_dian', operacion: 'probar', id: 1 }, { success: false, message: 'No se pudo conectar' }, 'No se pudo conectar'],
+    ['legal', { ajuste: 'dominios', operacion: 'verificar', id: 1 }, { verified: false }, 'no quedó verificado'],
+    ['industria', { ajuste: 'calendarios_externos', operacion: 'leer_ahora', id: 1 }, { last_sync_status: 'error', last_sync_message: 'El enlace no abre' }, 'El enlace no abre'],
+  ])('una comprobación que sale mal no dice «listo»: %s', async (seccion, args, answer, message) => {
+    store['GET store/invoicing/dian-config/:id'] = { id: 1, name: 'DIAN' };
+    store['GET store/domains/:id'] = { id: 1, hostname: 'x.co' };
+    store['GET store/hospitality/channels/ical/imports'] = [{ id: 1, name: 'Airbnb' }];
+    answer_of = answer;
+    expect(await apply(seccion, args)).toEqual({
+      error: expect.stringContaining(message), error_code: 'NOT_APPLIED',
+    });
+  });
+
+  it.each([
+    ['facturacion', 'emision', { pos: { on_failure: 'ignore' } }, 'nadie se entera'],
+    ['pagos', 'transferencias', { on_charge: 'wait' }, 'queda pendiente'],
+    ['inventario', 'costeo', { costing_method: 'fifo' }, 'Consulta a tu contador'],
+  ])('avisa lo mismo que el panel: %s › %s', async (seccion, ajuste, datos, message) => {
+    store['GET store/settings'] = {};
+    expect(await preview(seccion, { ajuste, operacion: 'editar', datos })).toMatchObject({
+      status: 'ok', message: expect.stringContaining(message),
+    });
+  });
+
+  it('un dato personal en el cambio lo vuelve personal, y la placa no sale en el título', () => {
+    const personal = (seccion: string, ajuste: string, datos: object) =>
+      McpConfigService.isPersonal(`change_settings_${seccion}`, { ajuste, operacion: 'editar', datos });
+    expect(personal('negocio', 'direccion', { local_address: { city: 'Cali' } })).toBe(true);
+    expect(personal('inventario', 'bodegas', { 'address.city': null })).toBe(true);
+    expect(personal('inventario', 'bodegas', { name: 'Norte' })).toBe(false);
+    expect(personal('comercio', 'metodos_envio', { origin_latitude: 3.4 })).toBe(true);
+    expect(personal('equipo', 'asistencia', { longitude: -76.5 })).toBe(true);
+    expect(personal('industria', 'vehiculos', { capacity: 1 })).toBe(true);
+    const title = (ajuste: string) =>
+      McpConfigService.titleWithoutName('change_settings_industria', { ajuste, operacion: 'editar' });
+    expect(title('vehiculos')).toBe('Cambiar el vehículo');
+    expect(title('domiciliarios')).toBeUndefined();
+  });
+
   it('Vex, Vexi, la voz y el panel principal: dueño o administrador, antes de proponer', async () => {
     store['GET store/settings'] = { vex: { enabled: false } };
     const args = { ajuste: 'vex', operacion: 'editar', datos: { enabled: true } };
@@ -478,6 +565,55 @@ describe('las rutas del panel, a nombre de la persona', () => {
       return null;
     }
   }
+  /** El controlador real devuelve sus errores en vez de lanzarlos. */
+  it('un error que el controlador devuelve no se cuenta como hecho', async () => {
+    const domain = { id: 4, hostname: 'x.co', is_primary: false, status: 'active', ownership: 'custom_domain' };
+    const remove = jest.fn(async () => {
+      throw new ConflictException('Cannot delete primary domain');
+    });
+    const findOne = jest.fn(async () => domain);
+    const pass = { instance: { canActivate: () => true } };
+    const real = new McpPanelService(
+      {
+        getControllers: () => [
+          {
+            instance: new StoreDomainsController({ remove, findOne } as never, new ResponseService()),
+            metatype: StoreDomainsController,
+            host: {
+              injectables: new Map<unknown, unknown>([
+                [PermissionsGuard, pass],
+                [DomainRegistrationGuard, pass],
+                [ParseIntPipe, { instance: new ParseIntPipe() }],
+              ]),
+              providers: new Map(),
+            },
+          },
+        ],
+      } as never,
+      new MetadataScanner(),
+    );
+    await expect(
+      as(() => real.call('DELETE store/domains/:id', { params: { id: 4 } })),
+    ).rejects.toMatchObject({ status: 400, message: expect.stringContaining('Cannot delete primary domain') });
+
+    const service = new McpConfigService(real, {} as never, { emit: jest.fn() } as never);
+    const eliminar = () =>
+      as(async () =>
+        service.registry.get('change_settings_legal')!.handler!(
+          { ajuste: 'dominios', operacion: 'eliminar', id: 4 } as never,
+          {} as never,
+        ),
+      );
+    const answer = JSON.parse((await eliminar()) as string);
+    expect(remove).toHaveBeenCalledTimes(2);
+    expect(answer).toEqual({
+      error: 'Error al eliminar el dominio: Cannot delete primary domain', error_code: 'NOT_APPLIED',
+    });
+
+    findOne.mockRejectedValue(new ConflictException('sin lectura'));
+    await expect(as(() => real.read('GET store/domains/:id', { params: { id: 4 } }))).rejects.toThrow('sin lectura');
+  });
+
   const guard = new Guardia();
   const panel = new McpPanelService(
     {

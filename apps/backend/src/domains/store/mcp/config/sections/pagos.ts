@@ -77,6 +77,14 @@ export const pagos: Seccion = {
     transferencias: ajustes('transfer_verification', 'Cobro por transferencia', {
       on_charge: 'Al cobrar por transferencia',
       alert_minutes: 'Minutos para avisar que no llega',
+    }, {
+      revisa: {
+        rutas: [],
+        con: async (_mirar, { on_charge }) =>
+          on_charge === 'wait'
+            ? 'La venta queda pendiente hasta verificar la transferencia; después finalizas la orden. No aplica a cuentas divididas, recepción del hotel ni estaciones.'
+            : undefined,
+      },
     }),
     avisos_de_pago: ajustes('reported_payments', 'Los meseros pueden avisar pagos', {
       enabled: 'Los meseros pueden avisar pagos',

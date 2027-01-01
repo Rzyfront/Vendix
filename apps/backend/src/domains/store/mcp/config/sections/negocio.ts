@@ -1,4 +1,30 @@
-import { ajustes, op, type Seccion, filas } from '../mcp-config.types';
+import { ajustes, filas, leido, op, Rechazo, type Mirar, type Seccion } from '../mcp-config.types';
+import { esObjeto, leerRuta } from '../mcp-config.text';
+
+/** Lo que el panel comprueba y confirma antes de cambiar la dirección web. */
+async function revisarDireccionWeb(
+  mirar: Mirar,
+  { slug }: Record<string, unknown>,
+  actual: unknown,
+): Promise<string | undefined> {
+  const nueva = typeof slug === 'string' ? slug.trim() : '';
+  const anterior = leerRuta(actual, 'store_slug');
+  if (nueva && nueva === anterior) throw new Rechazo('Ya está así: no hay nada que cambiar.');
+  const respuesta = nueva
+    ? await mirar('GET store/settings/slug-availability', { slug: nueva })
+    : undefined;
+  if (leerRuta(respuesta, 'reason') === 'taken') {
+    throw new Rechazo('Esa dirección web ya la usa otra tienda de la empresa. Escoge otra.');
+  }
+  if (leerRuta(respuesta, 'available') !== true) {
+    throw new Rechazo(
+      'Esa dirección web no sirve: usa solo minúsculas, números y guiones, por ejemplo tienda-central.',
+    );
+  }
+  return anterior
+    ? `«${String(anterior)}» deja de servir y no hay redirección: los enlaces que ya compartiste y los QR impresos dejan de abrir la tienda, y quien instaló la app debe volver a entrar con la dirección nueva. Vuelve a imprimir lo que lleve la anterior.`
+    : undefined;
+}
 
 export const negocio: Seccion = {
   id: 'negocio',
@@ -9,7 +35,6 @@ export const negocio: Seccion = {
       'Datos de la tienda',
       {
         name: 'Nombre de la tienda',
-        slug: 'Dirección web',
         store_type: 'Tipo de tienda',
         industries: 'Tipos de negocio',
         currency: 'Moneda',
@@ -18,9 +43,34 @@ export const negocio: Seccion = {
         tax_included: 'Precios con impuestos incluidos',
       },
       {
-        nota: 'NIT, razón social, régimen y responsabilidades están en Facturación, ajuste `datos_fiscales`. Los tipos de negocio deciden qué módulos se ven.',
+        nota: 'La dirección web está en `direccion_web`. NIT, razón social, régimen y responsabilidades están en Facturación, ajuste `datos_fiscales`. Los tipos de negocio deciden qué módulos se ven.',
       },
     ),
+    direccion_web: {
+      label: 'Dirección web de la tienda',
+      lee: 'GET store/settings',
+      administra: true,
+      cambios: {
+        editar: op(
+          'PATCH store/settings',
+          'Cambiar la dirección web de la tienda',
+          { slug: leido('Dirección web', 'store_slug') },
+          {
+            exige: ['slug'],
+            // La sección se guarda entera, y la dirección no viene en ella.
+            cuerpo: ({ slug }, _id, actual) => {
+              const general = leerRuta(actual, 'general');
+              return { general: { ...(esObjeto(general) ? general : {}), slug } };
+            },
+            revisa: {
+              rutas: ['GET store/settings/slug-availability'],
+              con: revisarDireccionWeb,
+            },
+          },
+        ),
+      },
+      nota: 'Es el nombre corto con el que se entra a la tienda: minúsculas, números y guiones. Los dominios están en Legal, ajuste `dominios`.',
+    },
     direccion: ajustes('services', 'Dirección del local y servicio a domicilio', {
       offer_home_service: 'Servicio a domicilio',
       'local_address.address_line1': 'Dirección',

@@ -3,6 +3,7 @@ import {
   BadRequestException,
   CanActivate,
   ExecutionContext,
+  HttpException,
   Injectable,
   Paramtype,
   PipeTransform,
@@ -379,8 +380,36 @@ function totalOf(answer: unknown): number | undefined {
   );
 }
 
-/** Las pantallas reciben `{ success, data }`; aquí solo importa `data`. */
+/**
+ * Las pantallas reciben `{ success, data }`; aquí solo importa `data`. Varios
+ * controladores devuelven su error en vez de lanzarlo: eso también es un fallo.
+ */
 function unwrap(answer: unknown): unknown {
+  const failed = (answer ?? {}) as {
+    success?: unknown;
+    message?: unknown;
+    error?: unknown;
+    error_code?: unknown;
+    statusCode?: unknown;
+  };
+  if (failed.success === false) {
+    const detail =
+      typeof failed.error === 'string'
+        ? failed.error
+        : (failed.error as { message?: unknown } | undefined)?.message;
+    const message = [failed.message, detail]
+      // Un error interno ocupa varias líneas: no le dice nada a la persona.
+      .filter((text): text is string => typeof text === 'string' && !!text && !text.includes('\n'))
+      .join(': ');
+    const status = Number(failed.statusCode);
+    throw new HttpException(
+      {
+        message: message || 'Vendix no pudo hacerlo.',
+        ...(typeof failed.error_code === 'string' ? { error_code: failed.error_code } : {}),
+      },
+      status >= 400 && status < 600 ? status : 400,
+    );
+  }
   const wrapped =
     typeof answer === 'object' &&
     answer !== null &&

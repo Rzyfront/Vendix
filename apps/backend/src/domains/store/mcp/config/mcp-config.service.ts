@@ -12,6 +12,7 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { flattenValidationMessages } from '../../../../common/validators/bulk-validation.util';
 import { UpdateSettingsDto } from '../../settings/dto/update-settings.dto';
 import { VexiConfirmationService } from '../../vexi/vexi-confirmation.service';
+import { isPersonalKey } from '../catalog/mcp-output';
 import { MCP_CONNECT_PERMISSION } from '../mcp.constants';
 import {
   defaultedFields,
@@ -108,7 +109,21 @@ export class McpConfigService {
   static isPersonal(action: string, args: unknown): boolean {
     const name = esObjeto(args) ? String(args.ajuste ?? '') : '';
     const ajuste = own(sectionOf(action)?.ajustes, name);
-    return !ajuste || ajuste.personal === true;
+    return (
+      !ajuste ||
+      ajuste.personal === true ||
+      namedByPersonalData(ajuste) ||
+      (esObjeto(args) && hasPersonalData(args.datos))
+    );
+  }
+
+  /** El título sin el nombre del registro, si ese nombre es un dato personal. */
+  static titleWithoutName(action: string, args: unknown): string | undefined {
+    if (!esObjeto(args)) return undefined;
+    const ajuste = own(sectionOf(action)?.ajustes, String(args.ajuste ?? ''));
+    return ajuste && namedByPersonalData(ajuste)
+      ? own(ajuste.cambios, String(args.operacion ?? ''))?.label
+      : undefined;
   }
 
   /** Lo que la persona aprueba: todos los datos, uno por línea. */
@@ -386,7 +401,14 @@ export class McpConfigService {
       if (before === null || before !== after) throw error;
       return { error: reason(error), error_code: 'NOT_APPLIED' };
     }
-    if (operacion.resultado) return { resumen: operacion.resultado(answer) };
+    if (operacion.resultado) {
+      try {
+        return { resumen: operacion.resultado(answer) };
+      } catch (error) {
+        if (!(error instanceof Rechazo)) throw error;
+        return { error: error.message, error_code: 'NOT_APPLIED' };
+      }
+    }
     const created = esObjeto(answer) && !args.id ? answer.id : undefined;
     const number =
       typeof created === 'number' || typeof created === 'string'
@@ -400,7 +422,8 @@ export class McpConfigService {
       const data = id
         ? await this.item(ajuste, id as string | number)
         : (await this.fetch(ajuste, { ...ajuste.consulta })).data;
-      return JSON.stringify(data);
+      // La firma de una imagen cambia en cada lectura, sin que cambie nada.
+      return JSON.stringify(data)?.replace(/\?[^"\\]*X-Amz-[^"\\]*/g, '') ?? null;
     } catch {
       return null;
     }
@@ -850,6 +873,21 @@ const own = <T>(record: Readonly<Record<string, T>> | undefined, key: string) =>
   record && Object.prototype.hasOwnProperty.call(record, key)
     ? record[key]
     : undefined;
+
+/** La placa de un vehículo es su nombre. */
+const namedByPersonalData = ({ nombre }: Ajuste): boolean =>
+  (nombre ?? []).some((path) => path.split(/[.|]/).some(isPersonalKey));
+
+/** Lo que se pide cambiar se muestra con su «antes», aunque quede vacío. */
+function hasPersonalData(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(hasPersonalData);
+  if (!esObjeto(value)) return false;
+  return Object.entries(value).some(
+    ([key, item]) =>
+      (typeof item !== 'boolean' && key.split('.').some(isPersonalKey)) ||
+      hasPersonalData(item),
+  );
+}
 
 const labelOf = (campo: Campo): string =>
   typeof campo === 'string' ? campo : campo.label;

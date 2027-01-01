@@ -1,13 +1,17 @@
 import {
   ajustes,
+  dia,
   filas,
   leido,
   lista,
   op,
+  Rechazo,
   renglones,
   type Ajuste,
   type Campos,
-  type Seccion, dia } from '../mcp-config.types';
+  type Seccion,
+} from '../mcp-config.types';
+import { leerRuta } from '../mcp-config.text';
 
 const PANTALLA: Campos = {
   name: 'Nombre',
@@ -515,6 +519,17 @@ export const industria: Seccion = {
         leer_ahora: op(
           'POST store/hospitality/channels/ical/imports/:id/sync',
           'Leer ahora el calendario',
+          undefined,
+          {
+            // La ruta responde bien aunque el canal no entregue el calendario.
+            resultado: (respuesta) => {
+              const mensaje = String(leerRuta(respuesta, 'last_sync_message') ?? '');
+              if (leerRuta(respuesta, 'last_sync_status') === 'error') {
+                throw new Rechazo(mensaje || 'No se pudo leer el calendario del canal');
+              }
+              return ['Calendario leído.', mensaje].filter(Boolean).join(' ');
+            },
+          },
         ),
         quitar: op(
           'DELETE store/hospitality/channels/ical/imports/:id',

@@ -1,4 +1,5 @@
-import { op, type Campos, type Seccion } from '../mcp-config.types';
+import { op, Rechazo, type Campos, type Seccion } from '../mcp-config.types';
+import { leerRuta } from '../mcp-config.text';
 
 const DOCUMENTO: Campos = {
   document_type: 'Tipo',
@@ -53,19 +54,47 @@ export const legal: Seccion = {
           { hostname: 'Dominio', app_type: 'Qué abre' },
           { exige: ['app_type'], fijo: { config: {} } },
         ),
-        verificar: op('POST store/domains/:id/verify', 'Verificar el dominio'),
+        verificar: op('POST store/domains/:id/verify', 'Verificar el dominio', undefined, {
+          // La ruta responde bien aunque el registro no aparezca.
+          resultado: (respuesta) => {
+            if (leerRuta(respuesta, 'verified') !== true) {
+              throw new Rechazo(
+                'El dominio no quedó verificado: todavía no aparece su registro DNS. Compáralo con `registros_dns` y vuelve a verificar cuando se publique.',
+              );
+            }
+            return 'El dominio quedó verificado. Lo que sigue es conectarlo.';
+          },
+        }),
         conectar: op(
           'POST store/domains/:id/provision-next',
           'Seguir conectando el dominio (conexión segura y publicación)',
+          undefined,
+          {
+            resultado: (respuesta) =>
+              leerRuta(respuesta, 'status') === 'active'
+                ? 'El dominio quedó conectado.'
+                : 'Se avanzó un paso, pero el dominio todavía no está conectado. Mira su estado en `dominios` y vuelve a seguir en unos minutos.',
+          },
         ),
         dejar_principal: op(
           'POST store/domains/:id/set-primary',
           'Dejar como principal el dominio',
           undefined,
-          { aviso: 'Los enlaces de la tienda usarán esta dirección.' },
+          {
+            aviso: 'Los enlaces de la tienda usarán esta dirección.',
+            no_si: (_datos, actual) =>
+              leerRuta(actual, 'ownership') !== 'vendix_subdomain' &&
+              leerRuta(actual, 'status') !== 'active'
+                ? 'Ese dominio todavía no está activo: primero se verifica y se conecta.'
+                : undefined,
+          },
         ),
         eliminar: op('DELETE store/domains/:id', 'Eliminar el dominio', undefined, {
           aviso: 'La tienda deja de abrir en esa dirección.',
+          no_si: (_datos, actual) =>
+            leerRuta(actual, 'is_primary') === true
+              ? 'Es el dominio principal y no se puede eliminar. Deja otro como principal primero.'
+              : undefined,
         }),
       },
       nota: 'Después de agregar uno, mira `registros_dns`: la persona los pone donde compró el dominio. Luego se verifica y se conecta.',

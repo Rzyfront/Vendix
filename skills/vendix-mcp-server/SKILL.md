@@ -69,6 +69,8 @@ Cada sección del panel tiene dos acciones, `read_settings_<id>` y `change_setti
 6. Una pantalla de Configuración nueva, o un dato nuevo en un DTO que usa una ficha, se agrega a la ficha. `mcp-config.sections.spec.ts` compara las fichas con los controladores reales.
 7. **Una tarifa que la ruta guarda como fracción se declara con `tarifa('…')`**: se lee, se pide y se aprueba en porcentaje. Sin eso, «1 %» se guarda como 100 %.
 8. Lo que el panel pregunta, avisa u oculta mirando otra pantalla va en `revisa`; los avisos que devuelve la ruta, en `resultado`.
+9. **«Listo» solo si se logró.** Un controlador que devuelve `{ success: false }` en vez de lanzar cuenta como fallo (`McpPanelService`). Si la ruta responde bien pero lo pedido no se logró (verificar un dominio, probar la DIAN), `resultado` lanza `Rechazo`.
+10. El resumen que recibe una conexión sin datos personales se tapa si lo que cambia, o el nombre del registro, es personal (`isPersonalKey`). `personal: true` queda para lo que esos nombres no delatan.
 
 **Modo de una conexión** (`PUT connections/:id/mode`): solo su dueño la deja proponer, con su contraseña y con los cambios encendidos en la tienda. Volver a solo consultar también lo hace quien administra, y cancela lo que esperaba aprobación.
 
