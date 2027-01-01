@@ -1,6 +1,6 @@
 interface HttpErrorLike {
   status?: unknown;
-  error?: { details?: { payment_applied?: unknown } } | null;
+  error?: { details?: { payment_applied?: unknown; shipped_now?: unknown } } | null;
 }
 
 /** El error HTTP, aunque el servicio lo haya envuelto con el original en `cause`. */
@@ -34,6 +34,11 @@ export function neverSent(error: unknown): boolean {
  */
 export function mayHaveCharged(error: unknown): boolean {
   return httpErrorOf(error)?.error?.details?.payment_applied === true || isUnknownOutcome(error);
+}
+
+/** El cobro entró y la misma petición alcanzó a despachar la orden antes de fallar. */
+export function shippedBeforeFailing(error: unknown): boolean {
+  return httpErrorOf(error)?.error?.details?.shipped_now === true;
 }
 
 /** Salió del equipo, falló, y el cobro pudo quedar hecho: hay que revisar la orden. */

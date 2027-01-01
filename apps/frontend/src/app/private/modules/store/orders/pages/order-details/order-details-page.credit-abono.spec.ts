@@ -279,7 +279,7 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
       });
       const shipped_now = over['shipped_now'] ?? true;
       self.ordersService.flowFastTrack = () =>
-        of({ state: shipped_now ? 'finished' : 'processing', payment_applied: over['payment_applied'] ?? true, shipped_now });
+        over['response$'] ?? of({ state: shipped_now ? 'finished' : 'processing', payment_applied: over['payment_applied'] ?? true, shipped_now });
       // El envío se asignó en esta misma ventana: vale la orden releída.
       self.ordersService.getOrderById = () => of({ id: 5, state: 'finished', delivery_type });
       self.submitFastTrack({ flow: over['paid'] ? {} : { payment: {} } });
@@ -295,6 +295,12 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     it('ya pagada, aquí o en otro equipo, saca solo el del despacho', async () => {
       expect(await run({ paid: true })).toEqual(['dispatch']);
       expect(await run({ payment_applied: false })).toEqual(['dispatch']);
+    });
+
+    it('cobró, despachó y falló después: sale detrás del ticket; si no despachó, no', async () => {
+      const fail = (details: object) => run({ response$: apiError(409, { payment_applied: true, ...details }) });
+      expect(await fail({ shipped_now: true })).toEqual(['ticket + venta', 'dispatch']);
+      expect(await fail({})).toEqual(['ticket + venta']);
     });
 
     it('sin envío o sin despacharla ahora no lo saca', async () => {

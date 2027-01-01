@@ -1675,7 +1675,7 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 import { panelHour, prefersReducedMotion } from '../../../../../../shared/utils/panel-reading.util';
 import { PanelClockPipe } from '../../../../../../shared/pipes/panel-clock.pipe';
 import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
-import { mayHaveCharged } from '../../../../../../core/utils/request-outcome.util';
+import { mayHaveCharged, shippedBeforeFailing } from '../../../../../../core/utils/request-outcome.util';
 
 /** QUI-1288 — `return_to` aceptado: ruta interna de la app, nunca otro host. */
 export function isInternalReturnUrl(url: string | null | undefined): url is string {
@@ -6883,7 +6883,8 @@ export class OrderDetailsPageComponent {
         // El cobro pudo quedar hecho aunque fallara el envío o la entrega.
         error: (error: unknown) => {
           if (submission.flow.payment && mayHaveCharged(error)) {
-            void this.saleTicket.afterCharge(orderId, { uncertain: true, since, shippedNow: shippable });
+            const receipt = this.saleTicket.afterCharge(orderId, { uncertain: true, since, shippedNow: shippable });
+            if (shippedBeforeFailing(error)) void receipt.then(() => this.printFastTrackDispatch(orderId));
           }
         },
       }),
