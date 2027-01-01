@@ -43,6 +43,8 @@ import { buildReconciliationWorkbook } from './reconciliation.xlsx';
 const MAX_FILE_ROWS = 10_000;
 const MAX_CANDIDATES = 100;
 const SHARED_BOOKS: readonly ImportTargetKey[] = ['journal_entries', 'opening_balances'];
+/** Lists with no line of their own: without saying so, «Cuadra» would seem to be also of them. */
+const UNCOMPARED_TARGETS: readonly ImportTargetKey[] = ['suppliers', 'employees'];
 /** Nothing of these stayed in the store. */
 const LEFT_NOTHING = ['cancelled', 'expired', 'failed'];
 
@@ -391,6 +393,12 @@ export class ReconciliationService {
     const hidden = [...new Set(all.filter((line) => !visible(line.key)).flatMap((line) => RECONCILIATION_TARGETS[baseOf(line.key)]))]
       .filter((target) => !readable.has(target) && every.some((table) => table.target_key === target));
     if (hidden.length > 0) notices.push(`Tu usuario no puede ver ${listed(hidden.map((target) => IMPORT_TARGET_LABELS[target]))}: ${hidden.length === 1 ? 'su total no está' : 'sus totales no están'} aquí.`);
+
+    const uncompared = UNCOMPARED_TARGETS.filter((target) => tables.some((table) => table.target_key === target));
+    if (uncompared.length > 0) {
+      const names = listed(uncompared.map((target) => IMPORT_TARGET_LABELS[target]));
+      notices.push(`Este informe no compara ${names}: mira cuántos se cargaron en el detalle de cada importación.`);
+    }
 
     const files = new Map<number, string>(sources.map((source) => [source.id, source.file_name]));
     type Table = (typeof tables)[number];

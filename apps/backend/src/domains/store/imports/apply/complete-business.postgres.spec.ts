@@ -277,6 +277,7 @@ describeDestructiveE2E('QUI-1471 · un negocio completo, del libro al informe (P
     const report = get<ReconciliationService>(ReconciliationService);
     let view = await as(() => report.view(run.public_id));
     expect(Object.fromEntries(view.lines.map((line) => [line.key, Number(line.vendix)]))).toEqual({ products: 4, inventory_units: 39, inventory_value: 255_000, customers: 4 });
+    expect(view.notices).toEqual(['Este informe no compara Proveedores y Empleados: mira cuántos se cargaron en el detalle de cada importación.']);
     expect(view.imports[0]).toMatchObject({ received: 28, outcomes: { created: 12, updated: 1, out_of_scope: 15, error: 0, pending: 0 } });
     expect(Object.fromEntries(view.consult.map(({ label, rows }) => [label, rows]))).toEqual({
       'Ventas históricas': 6, 'Compras anteriores': 2, 'Recibos y pagos anteriores': 2, Cotizaciones: 1, 'Saldos iniciales': 2, 'Otro tipo de dato': 2,
