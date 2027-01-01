@@ -130,6 +130,146 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
       where.instance_id === id ? CHAT_EVENT : null,
     );
 
+  describe('QUI-1547: the order and the quotation of a WhatsApp chat', () => {
+    const row = (id: number, name: string, over: Record<string, unknown> = {}) => ({
+      id,
+      name,
+      base_price: '10000',
+      product_type: 'physical',
+      requires_booking: false,
+      pricing_type: 'unit',
+      price_unit_quantity: 1,
+      is_on_sale: false,
+      sale_price: null,
+      service_pricing_type: null,
+      service_duration_minutes: null,
+      product_tax_assignments: [],
+      product_variants: [],
+      stock_levels: [],
+      ...over,
+    });
+    const conversations = { addSystemNote: jest.fn() };
+    const ITEMS = [
+      { product_id: 7, quantity: 2, notes: 'sin cebolla' },
+      { product_id: 8, quantity: 1 },
+    ];
+    let marks: unknown[];
+
+    beforeEach(() => {
+      fromChat(9);
+      marks = [];
+      const catalog = [
+        row(7, 'Hamburguesa', { product_type: 'prepared' }),
+        row(8, 'Gaseosa', { base_price: '3000' }),
+        row(9, 'Corte', { requires_booking: true }),
+        row(10, 'Queso', { pricing_type: 'weight' }),
+        row(11, 'Camiseta', { product_variants: [{ id: 70, name: 'M', sku: 'M' }, { id: 71, name: 'L', sku: 'L' }] }),
+      ];
+      prisma.products.findMany = jest.fn(async ({ where }: any) => catalog.filter((p) => where.id.in.includes(p.id)));
+      prisma.crm_conversations = {
+        findFirst: jest.fn(async () => ({ contact_name: 'Ana WA', contact_address: '+573001112233' })),
+      };
+      prisma.crm_messages = { findMany: jest.fn(async () => marks) };
+      prisma.orders.findMany = jest.fn(async () => [
+        {
+          id: 700,
+          order_number: 'ORD-700',
+          grand_total: '23000',
+          order_items: [
+            { product_id: 8, product_variant_id: null, quantity: '1' },
+            { product_id: 7, product_variant_id: null, quantity: '2' },
+          ],
+        },
+      ]);
+      orders.create.mockResolvedValue({ id: 801, order_number: 'ORD-801', grand_total: '23000' });
+      quotations.create.mockResolvedValue({ id: 601, quotation_number: 'COT-601', grand_total: '23000' });
+      conversations.addSystemNote.mockResolvedValue(1);
+      actions = new WorkflowSalesActions(
+        prisma as never,
+        orders as never,
+        receivables as never,
+        quotations as never,
+        paymentLinks as never,
+        undefined,
+        conversations as never,
+      );
+    });
+
+    it('creates one real order with every product, the contact, the delivery and the payment', async () => {
+      const result = await run('vendix.order.create', {
+        items: ITEMS,
+        contact_name: 'Ana Ríos',
+        delivery_type: 'home_delivery',
+        delivery_address: 'Calle 10 # 5-20, barrio Centro',
+        payment_method: 'Nequi',
+      });
+      expect(orders.create).toHaveBeenCalledTimes(1);
+      const dto = orders.create.mock.calls[0][0];
+      expect(dto).toMatchObject({
+        channel: 'whatsapp',
+        customer_alias: 'Ana Ríos',
+        delivery_type: 'home_delivery',
+        subtotal: 23000,
+        total_amount: 23000,
+      });
+      expect(dto.items).toEqual([
+        expect.objectContaining({ product_id: 7, quantity: 2, unit_price: 10000, total_price: 20000, notes: 'sin cebolla', product_type: 'prepared' }),
+        expect.objectContaining({ product_id: 8, quantity: 1, unit_price: 3000, total_price: 3000 }),
+      ]);
+      expect(dto.notes).toContain('Dirección: Calle 10 # 5-20, barrio Centro');
+      expect(dto.notes).toContain('Contacto: Ana Ríos · +573001112233');
+      expect(dto.notes).toContain('Medio de pago: Nequi');
+      // What the AI confirms is what was saved.
+      expect(result).toMatchObject({
+        record_id: 801,
+        noted: true,
+        receipt: { kind: 'order', number: 'ORD-801', total: 23000, shipping_included: false },
+      });
+      expect(conversations.addSystemNote).toHaveBeenCalledWith(31, expect.stringContaining('ORD-801'), {
+        business_ref_type: 'order',
+        business_ref_id: 801,
+      });
+    });
+
+    it('the same order a moment later is the one already created, never a second one', async () => {
+      marks = [{ business_ref_id: 700 }];
+      await expect(run('vendix.order.create', { items: ITEMS })).resolves.toMatchObject({
+        record_id: 700,
+        receipt: { number: 'ORD-700', already_created: true },
+      });
+      expect(orders.create).not.toHaveBeenCalled();
+      // Another quantity is another order.
+      await run('vendix.order.create', { items: [{ product_id: 7, quantity: 5 }] });
+      expect(orders.create).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['a product that is not active', { items: [{ product_id: 99, quantity: 1 }] }, /99/],
+      ['a service that is booked', { items: [{ product_id: 9, quantity: 1 }] }, /agenda/],
+      ['a product sold by weight', { items: [{ product_id: 10, quantity: 1 }] }, /peso/],
+      ['a product without its variant', { items: [{ product_id: 11, quantity: 1 }] }, /70 = M; 71 = L/],
+      ['a delivery without address', { items: ITEMS, delivery_type: 'home_delivery' }, /dirección/],
+    ])('refuses %s and creates nothing', async (_name, map, message) => {
+      const failed = run('vendix.order.create', map);
+      await expect(failed).rejects.toBeInstanceOf(WorkflowActionInputError);
+      await expect(failed).rejects.toThrow(message);
+      expect(orders.create).not.toHaveBeenCalled();
+    });
+
+    it('creates the quotation with every product', async () => {
+      await expect(run('vendix.quotation.create', { items: ITEMS })).resolves.toMatchObject({
+        record_id: 601,
+        receipt: { kind: 'quotation', number: 'COT-601', total: 23000 },
+      });
+      expect(quotations.create.mock.calls[0][0].items).toHaveLength(2);
+    });
+
+    it('a note that fails does not undo the order', async () => {
+      conversations.addSystemNote.mockRejectedValue(new Error('x'));
+      await expect(run('vendix.order.create', { items: ITEMS })).resolves.toMatchObject({ record_id: 801, noted: false });
+    });
+  });
+
   describe('vendix.order.create (Vender)', () => {
     it('QUI-1533: inside a WhatsApp chat, the order and the quotation come from WhatsApp', async () => {
       fromChat(9);

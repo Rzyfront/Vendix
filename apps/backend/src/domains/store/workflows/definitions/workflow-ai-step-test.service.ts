@@ -22,6 +22,8 @@ import {
   offeredCapabilityTools,
 } from '../engine/capabilities/capability-tools';
 import { agentInstructions, agentNowText, replyText } from '../engine/workflow-agent-step.logic';
+import { REPLY_TEMPLATE_CAPABILITY } from '../engine/workflow-agent-closing.logic';
+import { WorkflowAgentTemplatesService } from '../engine/workflow-agent-templates.service';
 import {
   DEFAULT_STORE_TIMEZONE,
   resolveStoreTimezone,
@@ -105,6 +107,7 @@ export class WorkflowAiStepTestService {
     private readonly ai: WorkflowAiService,
     private readonly prisma: StorePrismaService,
     @Optional() private readonly planFeatures?: PlanFeatureGateService,
+    @Optional() private readonly templates?: WorkflowAgentTemplatesService,
   ) {
     warnIfPlanFeatureGateMissing(planFeatures, WorkflowAiStepTestService.name);
   }
@@ -188,18 +191,24 @@ export class WorkflowAiStepTestService {
           select: { name: true },
         })
       : null;
+    // The draft has no publisher yet: the tester's own permissions decide
+    // what is offered, so a test never shows a tool its author cannot use.
+    // At run time the engine uses the publisher's (checked again per call).
+    const permissions = RequestContextService.getContext()?.permissions ?? [];
+    let offered = offeredCapabilityTools(agent, permissions, { conversation: true });
+    // QUI-1547: as in a real turn, the tool is offered only with a template to send.
+    const withTemplates = offered.some((o) => o.capability.key === REPLY_TEMPLATE_CAPABILITY);
+    const templates =
+      withTemplates && storeId ? ((await this.templates?.list(storeId, null, agent.rules)) ?? []) : [];
+    if (!templates.length) offered = offered.filter((o) => o.capability.key !== REPLY_TEMPLATE_CAPABILITY);
     // A test has no chat: no customer is identified, as in a new chat.
     const instructions = agentInstructions(agent, {
       storeName: store?.name ?? null,
       customerName: null,
       customerIdentified: false,
       now: agentNowText(new Date(), await this.storeTimezone(storeId)),
+      templates,
     });
-    // The draft has no publisher yet: the tester's own permissions decide
-    // what is offered, so a test never shows a tool its author cannot use.
-    // At run time the engine uses the publisher's (checked again per call).
-    const permissions = RequestContextService.getContext()?.permissions ?? [];
-    const offered = offeredCapabilityTools(agent, permissions, { conversation: true });
     const preview: AgentTestPreview = {
       kind: 'agent',
       instructions,

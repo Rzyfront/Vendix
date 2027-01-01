@@ -1,6 +1,21 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { startedFromWhatsappChat } from '../../inbound/workflow-whatsapp-conversation';
+import {
+  conversationOfInstance,
+  startedFromWhatsappChat,
+} from '../../inbound/workflow-whatsapp-conversation';
+import { CrmConversationsService } from '../../../customers/crm/conversations/crm-conversations.service';
+import { PRICE_SELECT } from './chat-catalog';
+import {
+  ChatLine,
+  ChatSaleContact,
+  ChatSaleLine,
+  chatLinesOf,
+  chatSaleContact,
+  chatSaleLines,
+  chatSaleNotes,
+  recentSameOrder,
+} from './chat-sale.util';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import {
   resolveStoreTimezone,
@@ -49,14 +64,6 @@ export function receivablePaymentMethod(said: unknown): string | null {
   return typeof known?.payment_method === 'string' ? known.payment_method : null;
 }
 
-/** Shelf-price fields of a product or variant (same ladder as the POS). */
-const PRICE_SELECT = {
-  is_on_sale: true,
-  sale_price: true,
-  service_pricing_type: true,
-  service_duration_minutes: true,
-} as const;
-
 /**
  * Rows read with PRICE_SELECT (the scoped client is untyped). Prices arrive as
  * Prisma decimals; the shelf-price ladder reads them with `Number()`.
@@ -74,6 +81,8 @@ type UnpaidBalanceOrder = Parameters<typeof orderBalanceDue>[0];
 
 @Injectable()
 export class WorkflowSalesActions implements WorkflowActionGroup {
+  private readonly logger = new Logger(WorkflowSalesActions.name);
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly orders: OrdersService,
@@ -81,6 +90,8 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     private readonly quotations: QuotationsService,
     private readonly paymentLinks: PaymentLinksService,
     @Optional() private readonly eventEmitter?: EventEmitter2,
+    // QUI-1547: note of what was created in the chat (lights up «Orden creada»).
+    @Optional() private readonly conversations?: CrmConversationsService,
   ) {}
 
   /**
@@ -123,6 +134,8 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
    * or its variant. `record_id` is the order created.
    */
   private async createOrder(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
+    const lines = chatLinesOf(ctx.map);
+    if (lines) return this.createChatOrder(ctx, lines);
     const input = actionInputs('vendix.order.create', ctx.map);
     const productId = must(input.id('product_id'), 'product_id');
     const quantity = must(input.int('quantity'), 'quantity');
@@ -178,6 +191,8 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
    * taxes and the quotation is born as a draft. `record_id` is the quotation.
    */
   private async createQuotation(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
+    const lines = chatLinesOf(ctx.map);
+    if (lines) return this.createChatQuotation(ctx, lines);
     const input = actionInputs('vendix.quotation.create', ctx.map);
     const productId = must(input.id('product_id'), 'product_id');
     const quantity = must(input.int('quantity'), 'quantity');
@@ -213,6 +228,168 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
       return this.quotations.create(dto);
     });
     return { record_id: returnedId(created, 'Quotation service') };
+  }
+
+  /**
+   * QUI-1547 · The order of a WhatsApp chat: every product the customer asked
+   * for, at the catalog price, with the contact, delivery and payment they
+   * agreed in its notes. Without a linked customer it carries their name. The
+   * same order a moment later returns the one already created.
+   */
+  private async createChatOrder(
+    ctx: WorkflowActionContext,
+    lines: ChatLine[],
+  ): Promise<WorkflowActionResult> {
+    const input = actionInputs('vendix.order.create', ctx.map);
+    const customerId = input.id('customer_id');
+    const address = input.text('delivery_address', 300);
+    const delivery =
+      input.enum<'pickup' | 'home_delivery'>('delivery_type') ?? (address ? 'home_delivery' : undefined);
+    if (delivery === 'home_delivery' && !address) {
+      throw new WorkflowActionInputError('Falta la dirección de entrega del domicilio. Pídela al cliente.');
+    }
+    const payment = input.text('payment_method', 100);
+    const said = input.text('notes', 500);
+
+    return ctx.asPublisher(async () => {
+      await this.assertStoreCustomer(customerId, 'de la venta');
+      const { conversationId, contact } = await this.chatContact(ctx, input);
+      const sale = await chatSaleLines(this.prisma, lines, 'order');
+      const shown = { delivery_type: delivery ?? null, delivery_address: address ?? null, payment_method: payment ?? null };
+      const repeated = await recentSameOrder(
+        this.prisma,
+        ctx.instance.store_id,
+        conversationId,
+        sale,
+      );
+      if (repeated) {
+        return {
+          record_id: repeated.id,
+          receipt: {
+            ...chatReceipt('order', repeated.order_number, repeated.grand_total, sale),
+            already_created: true,
+          },
+          noted: true,
+        };
+      }
+      const total = saleTotal(sale);
+      const dto = validated(CreateOrderDto, {
+        channel: 'whatsapp',
+        ...(customerId !== undefined
+          ? { customer_id: customerId }
+          : contact.name || contact.phone
+            ? { customer_alias: (contact.name ?? contact.phone)!.slice(0, 100) }
+            : {}),
+        ...(delivery && { delivery_type: delivery }),
+        ...chatSaleNotes([
+          ['Entrega', delivery === 'home_delivery' ? 'Domicilio' : delivery === 'pickup' ? 'Recoge en la tienda' : null],
+          ['Dirección', address],
+          ['Contacto', [contact.name, contact.phone].filter(Boolean).join(' · ')],
+          ['Medio de pago', payment],
+          ['Nota', said],
+        ]),
+        subtotal: total,
+        total_amount: total,
+        items: sale.map(({ item, product_type }) => ({
+          ...item,
+          // A dish to deliver waits for its dispatch: the order service asks the line.
+          ...(product_type === 'prepared' && { product_type }),
+        })),
+      });
+      const created = await this.orders.create(
+        dto,
+        { id: ctx.actingUserId },
+        { enforcePriceOverridePermission: true, created_by_flow: true },
+      );
+      const recordId = returnedId(created, 'Order service');
+      const order = created as { order_number?: string; grand_total?: unknown };
+      const noted = await this.noteInChat(
+        conversationId,
+        `La IA creó la orden ${order.order_number ?? `#${recordId}`} con lo acordado en este chat.`,
+        { business_ref_type: 'order', business_ref_id: recordId },
+      );
+      return {
+        record_id: recordId,
+        receipt: {
+          ...chatReceipt('order', order.order_number, order.grand_total, sale),
+          ...shown,
+          shipping_included: false,
+        },
+        noted,
+      };
+    });
+  }
+
+  /** QUI-1547 · The quotation of a WhatsApp chat, with every product asked for. */
+  private async createChatQuotation(
+    ctx: WorkflowActionContext,
+    lines: ChatLine[],
+  ): Promise<WorkflowActionResult> {
+    const input = actionInputs('vendix.quotation.create', ctx.map);
+    const customerId = input.id('customer_id');
+    const validUntil = input.date('valid_until');
+    const said = input.text('notes', 500);
+
+    return ctx.asPublisher(async () => {
+      await this.assertStoreCustomer(customerId, 'de la cotización');
+      const { conversationId, contact } = await this.chatContact(ctx, input);
+      const sale = await chatSaleLines(this.prisma, lines, 'quotation');
+      const dto = validated(CreateQuotationDto, {
+        channel: 'whatsapp',
+        destination: 'sale',
+        ...(customerId !== undefined && { customer_id: customerId }),
+        ...(validUntil && { valid_until: validUntil }),
+        ...chatSaleNotes([
+          ['Contacto', customerId === undefined ? [contact.name, contact.phone].filter(Boolean).join(' · ') : null],
+          ['Nota', said],
+        ]),
+        items: sale.map(({ item }) => item),
+      });
+      const created = await this.quotations.create(dto);
+      const recordId = returnedId(created, 'Quotation service');
+      const quotation = created as { quotation_number?: string; grand_total?: unknown };
+      const noted = await this.noteInChat(
+        conversationId,
+        `La IA creó la cotización ${quotation.quotation_number ?? `#${recordId}`} con lo acordado en este chat.`,
+        { business_ref_type: 'quotation', business_ref_id: recordId },
+      );
+      return {
+        record_id: recordId,
+        receipt: chatReceipt('quotation', quotation.quotation_number, quotation.grand_total, sale),
+        noted,
+      };
+    });
+  }
+
+  private async chatContact(
+    ctx: WorkflowActionContext,
+    input: ReturnType<typeof actionInputs>,
+  ): Promise<{ conversationId: number | null; contact: ChatSaleContact }> {
+    const conversationId = await conversationOfInstance(
+      this.prisma.withoutScope() as never,
+      ctx.instance.store_id,
+      ctx.instance.id,
+    );
+    const contact = await chatSaleContact(this.prisma, ctx.instance.store_id, conversationId, {
+      name: input.text('contact_name', 100),
+      phone: input.text('contact_phone', 30),
+    });
+    return { conversationId, contact };
+  }
+
+  /** Best effort: the record already exists, a note never undoes it. */
+  private async noteInChat(
+    conversationId: number | null,
+    body: string,
+    ref: { business_ref_type: 'order' | 'quotation'; business_ref_id: number },
+  ): Promise<boolean> {
+    if (!conversationId || !this.conversations) return false;
+    try {
+      return (await this.conversations.addSystemNote(conversationId, body, ref)) !== null;
+    } catch (e) {
+      this.logger.warn(`Note of ${ref.business_ref_type} ${ref.business_ref_id} failed: ${(e as Error)?.message}`);
+      return false;
+    }
   }
 
   /**
@@ -435,4 +612,22 @@ function saleTicketOf(result: unknown): Pick<WorkflowActionResult, 'ticket_cobro
 /** `registerPayment` returns `{ payment, ar }`. */
 function paymentOf(result: unknown): unknown {
   return (result as { payment?: unknown } | null)?.payment ?? null;
+}
+
+const saleTotal = (sale: readonly ChatSaleLine[]): number =>
+  Math.round(sale.reduce((sum, line) => sum + line.item.total_price, 0) * 100) / 100;
+
+/** What the AI confirms to the customer: the record as it was saved. */
+function chatReceipt(
+  kind: 'order' | 'quotation',
+  number: string | undefined,
+  total: unknown,
+  sale: readonly ChatSaleLine[],
+): Record<string, unknown> {
+  return {
+    kind,
+    number: number ?? null,
+    total: Number(total ?? 0),
+    lines: sale.map((line) => line.receipt),
+  };
 }

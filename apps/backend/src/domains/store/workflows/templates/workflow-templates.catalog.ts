@@ -730,8 +730,10 @@ const PAYMENT: WorkflowTemplate = {
 /**
  * QUI-1215 B (P5 A) · «Atención inicial por WhatsApp»: built only from the
  * configurable WhatsApp nodes, with no goal or tone of its own. The rules are
- * an editable example; the read tools and the hand-off run by themselves and
- * nothing that writes is included (the owner adds it with the mode they want).
+ * an editable example; the read tools, the approved templates and the hand-off
+ * run by themselves. It closes by handing the data to a person: nothing that
+ * creates an order or a booking is included (QUI-1547: the owner chooses it in
+ * «Al terminar»).
  * The chat goes to a person when the AI reaches the reply cap, runs out of
  * tokens or fails.
  */
@@ -768,11 +770,16 @@ const WHATSAPP_FIRST_CARE: WorkflowTemplate = {
         start: true,
         agent: {
           rules:
-            'Saluda y responde con amabilidad, en pocas palabras. Ayuda al cliente con productos, precios, disponibilidad, sus pedidos, reservas y saldo usando solo los datos de las herramientas. No prometas descuentos, plazos ni nada que no esté en los datos. Si no sabes algo, el cliente pide hablar con una persona o está molesto, pasa el chat a una persona con un resumen. Cuando la conversación quede resuelta, termina tu turno.',
+            'Saluda y responde con amabilidad, en pocas palabras. Ayuda al cliente con productos, precios, disponibilidad, sus pedidos, reservas y saldo usando solo los datos de las herramientas. ' +
+            'Si el cliente quiere comprar, reservar o cotizar, pide en un solo mensaje todo lo que falte: nombre, teléfono, lo que quiere con sus cantidades, dirección y barrio si es a domicilio, y medio de pago. Si hay una plantilla aprobada que pide esos datos, respóndele con ella. ' +
+            'Cuando tengas los datos, pasa el chat a una persona con el resumen. ' +
+            'No prometas descuentos, plazos ni nada que no esté en los datos. Si no sabes algo, el cliente pide hablar con una persona o está molesto, pasa el chat a una persona con un resumen. Cuando la conversación quede resuelta, termina tu turno.',
           replies_cap: 10,
           history_messages: 20,
-          max_tool_calls: 5,
+          max_tool_calls: 10,
+          on_close: 'handoff',
           tools: [
+            { capability: 'vendix.whatsapp.reply_template', mode: 'auto' },
             { capability: 'vendix.catalog.search_products', mode: 'auto' },
             { capability: 'vendix.customer.orders_status', mode: 'auto' },
             { capability: 'vendix.customer.bookings_status', mode: 'auto' },

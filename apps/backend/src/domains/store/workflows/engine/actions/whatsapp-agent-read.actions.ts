@@ -1,11 +1,10 @@
 import { Injectable } from '@nestjs/common';
-import { CatalogService } from '../../../../ecommerce/catalog/catalog.service';
-import { CatalogQueryDto } from '../../../../ecommerce/catalog/dto/catalog-query.dto';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import {
   localDateString,
   resolveStoreTimezone,
 } from '../../../../../common/utils/store-timezone.util';
+import { searchChatCatalog } from './chat-catalog';
 import {
   WorkflowActionContext,
   WorkflowActionGroup,
@@ -15,8 +14,8 @@ import {
   actionInputs,
 } from './workflow-action.types';
 
-const DEFAULT_SEARCH_LIMIT = 6;
-const MAX_SEARCH_LIMIT = 10;
+const DEFAULT_SEARCH_LIMIT = 15;
+const MAX_SEARCH_LIMIT = 30;
 const MAX_QUERY_LENGTH = 120;
 const MAX_ORDERS = 5;
 const UPCOMING_BOOKINGS = 5;
@@ -28,22 +27,6 @@ const HIDDEN_ORDER_STATES = ['draft'] as const;
 const NO_BALANCE_STATES = ['cancelled', 'refunded'];
 /** Bookings that no longer take place: not listed as upcoming. */
 const INACTIVE_BOOKING_STATUSES = ['cancelled', 'no_show', 'completed'] as const;
-
-interface CatalogRow {
-  id: number;
-  name: string;
-  product_type?: string;
-  requires_booking?: boolean;
-  final_price?: unknown;
-  is_available?: boolean;
-  variants?: Array<{
-    id: number;
-    name?: string | null;
-    sku?: string | null;
-    final_price?: unknown;
-    is_available?: boolean;
-  }>;
-}
 
 const num = (value: unknown): number => {
   const n = Number(value);
@@ -65,10 +48,7 @@ const dateOnly = (value: Date | null | undefined): string | null =>
 export class WorkflowWhatsappAgentReadActions implements WorkflowActionGroup {
   readonly handlers: WorkflowActionHandlerMap;
 
-  constructor(
-    private readonly prisma: StorePrismaService,
-    private readonly catalog: CatalogService,
-  ) {
+  constructor(private readonly prisma: StorePrismaService) {
     this.handlers = {
       'vendix.catalog.search_products': (ctx) => this.searchProducts(ctx),
       'vendix.customer.orders_status': (ctx) => this.ordersStatus(ctx),
@@ -77,36 +57,16 @@ export class WorkflowWhatsappAgentReadActions implements WorkflowActionGroup {
     };
   }
 
-  /** Published catalog (same service and mapping as the public Vexi tool). */
+  /** Every active product or service the store sells (QUI-1547), not only the published ones. */
   private async searchProducts(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
     const i = actionInputs('vendix.catalog.search_products', ctx.map);
     const query = i.text('query', MAX_QUERY_LENGTH);
     if (!query) throw new WorkflowActionInputError('"query" resolved to an empty value');
     const limit = Math.min(Math.max(i.int('limit') ?? DEFAULT_SEARCH_LIMIT, 1), MAX_SEARCH_LIMIT);
-    const result = await ctx.asPublisher(() =>
-      this.catalog.getProducts({
-        search: query,
-        limit,
-        page: 1,
-        include_variants: 'true',
-      } as unknown as CatalogQueryDto),
+    const data = await ctx.asPublisher(() =>
+      searchChatCatalog(this.prisma, ctx.instance.store_id, query, limit),
     );
-    const data = (result as { data?: unknown })?.data;
-    const rows = Array.isArray(data) ? (data as CatalogRow[]) : [];
-    const products = rows.slice(0, limit).map((p) => ({
-      id: p.id,
-      name: p.name,
-      type: p.product_type === 'service' || p.requires_booking === true ? 'service' : 'product',
-      price: num(p.final_price),
-      available: p.is_available !== false,
-      variants: (p.variants ?? []).map((v) => ({
-        id: v.id,
-        name: v.name ?? v.sku ?? null,
-        price: num(v.final_price),
-        available: v.is_available !== false,
-      })),
-    }));
-    return { record_id: null, data: { products } };
+    return { record_id: null, data };
   }
 
   /** Last orders of the chat's customer in this store, with what is still owed. */

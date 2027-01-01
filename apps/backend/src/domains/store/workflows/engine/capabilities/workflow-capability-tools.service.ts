@@ -7,20 +7,27 @@ import {
   findStage,
   workflowCapability,
 } from '@common/workflows/contract';
+import { variantLabel } from '../../../customers/crm/chat-orders/chat-bookings.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { receivablePaymentMethod } from '../actions/sales.actions';
-import type { WorkflowActionResult } from '../actions/workflow-action.types';
+import { WorkflowActionInputError, type WorkflowActionResult } from '../actions/workflow-action.types';
 import { WorkflowActionsExecutor } from '../workflow-actions.executor';
 import { WorkflowEngineService } from '../workflow-engine.service';
 import {
   WorkflowIdempotencyConflict,
   WorkflowInstanceRow,
+  WorkflowNonRetryableError,
   WorkflowTx,
   WorkflowUnconfirmedEffectError,
 } from '../workflow-engine.types';
 import { WorkflowEventsService } from '../workflow-events.service';
 import { systemIdempotencyKey } from '../workflow-idempotency';
-import { OfferedCapabilityTool, capabilityArgsToMap, toolCallKey } from './capability-tools';
+import {
+  OfferedCapabilityTool,
+  capabilityArgsToMap,
+  offeredInputs,
+  toolCallKey,
+} from './capability-tools';
 import { CHAT_CUSTOMER_ERROR, ChatCallCheck, checkChatCall } from './chat-customer.guard';
 import { conversationOfInstance } from '../../inbound/workflow-whatsapp-conversation';
 import { WorkflowWhatsappPendingSignal } from '../../inbound/workflow-whatsapp-pending.signal';
@@ -44,10 +51,20 @@ export type AiToolCallOutcome =
       data?: unknown;
       /** The order a person just charged by approving: their screen prints its ticket. */
       ticket_cobro?: { order_id: number };
+      /** QUI-1547: what a write created, as saved (kept with the call). */
+      receipt?: Record<string, unknown>;
+      /** QUI-1547: the action already left its own note in the chat. */
+      noted?: boolean;
     }
   | { status: 'pending_approval'; call_key: string }
   | { status: 'rejected'; call_key: string }
-  | { status: 'failed'; error: string; refused?: AiToolRefusal };
+  | {
+      status: 'failed';
+      error: string;
+      refused?: AiToolRefusal;
+      /** QUI-1547: wrong input; the AI may correct it or ask the customer. */
+      fixable?: boolean;
+    };
 
 /**
  * H2 (review r2): why a requested call never reached the capability. These
@@ -193,7 +210,11 @@ export class WorkflowCapabilityToolsService {
     if (cap.kind === 'read' && cap.scope_input && !isScopeId(input.inject?.[cap.scope_input])) {
       return { status: 'failed', error: SCOPE_MISSING_ERROR, refused: 'scope_missing' };
     }
-    const parsed = capabilityArgsToMap(cap, input.rawArgs);
+    const parsed = capabilityArgsToMap(
+      cap,
+      input.rawArgs,
+      input.chat ? offeredInputs(tool.definition) : undefined,
+    );
     if (!parsed.ok) return { status: 'failed', error: parsed.error, refused: 'invalid_args' };
     let map: Record<string, unknown> = { ...parsed.map, ...(tool.fixed ?? {}), ...(input.inject ?? {}) };
     if (input.chat) {
@@ -222,7 +243,7 @@ export class WorkflowCapabilityToolsService {
     const done = this.find(ledger, callKey, 'done');
     if (done) {
       if (cap.kind !== 'read') {
-        return { status: 'done', record_id: recordIdOf(done), repeated: true };
+        return { status: 'done', record_id: recordIdOf(done), repeated: true, ...receiptOf(done) };
       }
       // QUI-1225 (F3): a read (search, stock) changes nothing and its rows are
       // never stored, so it is looked up again instead of answered from the
@@ -354,7 +375,7 @@ export class WorkflowCapabilityToolsService {
   /** What one call ended in, from its ledger rows. */
   private outcomeOf(ledger: LedgerRow[], callKey: string): AiToolCallOutcome {
     const done = this.find(ledger, callKey, 'done');
-    if (done) return { status: 'done', record_id: recordIdOf(done), repeated: true };
+    if (done) return { status: 'done', record_id: recordIdOf(done), repeated: true, ...receiptOf(done) };
     if (this.find(ledger, callKey, 'rejected')) return { status: 'rejected', call_key: callKey };
     if (this.count(ledger, callKey, 'started') > this.count(ledger, callKey, 'failed')) {
       return { status: 'failed', error: INTERRUPTED_ERROR };
@@ -400,7 +421,30 @@ export class WorkflowCapabilityToolsService {
         can_decide: !!viewer && (!!viewer.isOwner || viewer.permissions.includes(cap.permission)),
       });
     }
-    return pending;
+    return this.withProductNames(instance.store_id, pending);
+  }
+
+  /** QUI-1547: the approver reads the products by name; the call itself keeps only its ids. */
+  private async withProductNames(storeId: number, pending: AiToolPendingCall[]): Promise<AiToolPendingCall[]> {
+    const linesOf = (call: AiToolPendingCall) => (Array.isArray(call.args.items) ? call.args.items.filter(isObj) : []);
+    const ids = new Set(pending.flatMap(linesOf).map((line) => Number(line.product_id)).filter(Number.isInteger));
+    if (ids.size === 0) return pending;
+    const rows = (await this.prisma.products.findMany({
+      where: { store_id: storeId, id: { in: [...ids] } },
+      select: { id: true, name: true, product_variants: { select: { id: true, name: true, sku: true, attributes: true } } },
+    })) as Array<{ id: number; name: string; product_variants: Array<Parameters<typeof variantLabel>[0] & { id: number }> }>;
+    const products = new Map(rows.map((row) => [row.id, row]));
+    return pending.map((call) => {
+      const lines = linesOf(call);
+      if (lines.length === 0) return call;
+      const items = lines.map((line) => {
+        const product = products.get(Number(line.product_id));
+        if (!product) return line;
+        const variant = product.product_variants.find((v) => v.id === Number(line.product_variant_id));
+        return { ...line, name: variant ? `${product.name} - ${variantLabel(variant)}` : product.name };
+      });
+      return { ...call, args: { ...call.args, items } };
+    });
   }
 
   /**
@@ -552,7 +596,10 @@ export class WorkflowCapabilityToolsService {
       Object.entries(args).filter(
         ([k, v]) =>
           ['string', 'number', 'boolean'].includes(typeof v) ||
-          (cap.inputs[k]?.type === 'assignee' && isObj(v)),
+          (cap.inputs[k]?.type === 'assignee' && isObj(v)) ||
+          // QUI-1547: the products or values of a chat call, bounded when asked.
+          (cap.chat_inputs[k]?.shape === 'lines' && Array.isArray(v)) ||
+          (cap.chat_inputs[k]?.shape === 'values' && isObj(v)),
       ),
     ) as Record<string, unknown>;
     const stageKey = String((pending as LedgerRow & { from_stage_key?: string }).from_stage_key ?? instance.current_stage_key);
@@ -635,7 +682,7 @@ export class WorkflowCapabilityToolsService {
         ...(e instanceof WorkflowUnconfirmedEffectError ? { unconfirmed: true } : {}),
       });
       this.logger.warn(`AI tool ${cap.key} failed on instance ${instance.id}: ${error}`);
-      return { status: 'failed', error };
+      return { status: 'failed', error, ...(isFixable(cap, e) && { fixable: true }) };
     }
     // The effect happened. Recording it is outside the catch on purpose: if
     // this write fails, the call stays "started" without a result and a retry
@@ -647,12 +694,15 @@ export class WorkflowCapabilityToolsService {
       args: map,
       record_id: result.record_id,
       ...(result.warnings?.length && { warnings: result.warnings }),
+      ...(result.receipt && { receipt: result.receipt }),
     });
     return {
       status: 'done',
       record_id: result.record_id,
       ...(result.data !== undefined && { data: result.data }),
       ...(mode === 'ask' && result.ticket_cobro && { ticket_cobro: result.ticket_cobro }),
+      ...(result.receipt && { receipt: result.receipt }),
+      ...(result.noted && { noted: true }),
     };
   }
 
@@ -802,6 +852,21 @@ function resultCount(data: unknown): number {
     return 1;
   }
   return data === undefined || data === null ? 0 : 1;
+}
+
+/**
+ * QUI-1547: an input the AI can correct (a product without its variant, a
+ * missing address), or a time the agenda does not have free.
+ */
+function isFixable(cap: WorkflowCapability, e: unknown): boolean {
+  const cause = e instanceof WorkflowNonRetryableError ? e.cause : e;
+  if (cause instanceof WorkflowActionInputError) return true;
+  return cap.key.startsWith('vendix.booking.') && e instanceof WorkflowNonRetryableError && !!cause;
+}
+
+/** QUI-1547: what the call created, kept with it. */
+function receiptOf(row: LedgerRow): { receipt?: Record<string, unknown> } {
+  return isObj(row.payload) && isObj(row.payload.receipt) ? { receipt: row.payload.receipt } : {};
 }
 
 function recordIdOf(row: LedgerRow): number | null {

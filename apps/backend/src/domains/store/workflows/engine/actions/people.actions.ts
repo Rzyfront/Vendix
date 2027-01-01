@@ -249,7 +249,17 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
       notes: notes ?? `Agendada por el flujo ${ctx.instance.reference}`,
     });
     const created = await ctx.asPublisher(() => this.reservations.create(dto));
-    return { record_id: returnedId(created, 'Booking service') };
+    const booking = created as { booking_number?: unknown } | null;
+    return {
+      record_id: returnedId(created, 'Booking service'),
+      // QUI-1547: what the AI of a chat confirms to the customer.
+      receipt: {
+        kind: 'booking',
+        number: booking?.booking_number ?? null,
+        date: dto.date,
+        start_time: startTime,
+      },
+    };
   }
 
   private async confirmBooking(

@@ -303,7 +303,11 @@ describe('WorkflowPeopleActions', () => {
         customer_id: '12',
         provider_id: '3',
       });
-      expect(result).toEqual({ record_id: 42 });
+      expect(result).toEqual({
+        record_id: 42,
+        // QUI-1547: what the AI of a chat confirms.
+        receipt: { kind: 'booking', number: null, date: '2026-12-20', start_time: '09:30' },
+      });
       expect(reservations.create).toHaveBeenCalledTimes(1);
       expect({ ...reservations.create.mock.calls[0][0] }).toEqual({
         product_id: 8,

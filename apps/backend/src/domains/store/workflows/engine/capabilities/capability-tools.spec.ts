@@ -10,6 +10,7 @@ import {
   capabilityToolParameters,
   maxToolCalls,
   offeredCapabilityTools,
+  offeredInputs,
   toolCallKey,
 } from './capability-tools';
 import { AI_TOOL_EVENT, RECEIVABLE_METHOD_ERROR, SCOPE_MISSING_ERROR } from './workflow-capability-tools.service';
@@ -74,6 +75,43 @@ describe('QUI-1225 · capability → AI tool (pure)', () => {
     expect(capabilityArgsToMap(TASK, '').ok).toBe(true);
     expect(capabilityArgsToMap(TASK, '{nope').ok).toBe(false);
     expect(capabilityArgsToMap(TASK, '[1]').ok).toBe(false);
+  });
+
+  describe('QUI-1547: the order of a chat', () => {
+    const ORDER = workflowCapability('vendix.order.create')!;
+    const offer = (fixed?: Record<string, string>, conversation = true) =>
+      offeredCapabilityTools(
+        { tools: [{ capability: ORDER.key, mode: 'auto', ...(fixed && { inputs: fixed }) }] },
+        [ORDER.permission],
+        { conversation },
+      )[0];
+    const inputs = (tool: ReturnType<typeof offer>) => offeredInputs(tool.definition);
+
+    it('takes a list of products, and never the price', () => {
+      const names = inputs(offer());
+      expect(names).toEqual(expect.arrayContaining(['items', 'contact_name', 'delivery_address', 'payment_method']));
+      expect(names).not.toEqual(expect.arrayContaining(['product_id']));
+      expect(names).not.toContain('unit_price');
+      // Out of a chat the tool is the same as before.
+      expect(inputs(offer(undefined, false))).not.toContain('items');
+      expect(inputs(offer(undefined, false))).toContain('product_id');
+    });
+
+    it('drops what was not offered and reads the lines as numbers', () => {
+      const read = capabilityArgsToMap(
+        ORDER,
+        JSON.stringify({ items: [{ product_id: '7', quantity: 2, notes: ' sin sal ', unit_price: 1 }], unit_price: 1, customer_id: 9 }),
+        ['items', 'contact_name'],
+      );
+      expect(read).toEqual({ ok: true, map: { items: [{ product_id: 7, quantity: 2, notes: 'sin sal' }] } });
+    });
+
+    it.each([[[]], ['x'], [[{ product_id: 7 }]], [[{ product_id: 7, quantity: 1.5 }]], [[{ product_id: -1, quantity: 1 }]]])(
+      'refuses lines it cannot read: %j',
+      (items) => {
+        expect(capabilityArgsToMap(ORDER, JSON.stringify({ items }), ['items']).ok).toBe(false);
+      },
+    );
   });
 
   it('keys a call by stage entry, capability and arguments (order of keys does not matter)', () => {

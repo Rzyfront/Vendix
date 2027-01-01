@@ -3,6 +3,7 @@ import { validateSync } from 'class-validator';
 import {
   WORKFLOW_ACTION_CATALOG,
   WorkflowActionInputSpec,
+  WorkflowActionSpec,
   WorkflowVendixActionName,
 } from '@common/workflows/contract';
 import { WorkflowInstanceRow } from '../workflow-engine.types';
@@ -59,6 +60,13 @@ export interface WorkflowActionResult {
    * prints its ticket. Never stored; a run without a person ignores it.
    */
   ticket_cobro?: { order_id: number };
+  /**
+   * QUI-1547: what a write created, as it was saved (number, lines, total).
+   * Stored with the call, so a retried turn confirms the same record.
+   */
+  receipt?: Record<string, unknown>;
+  /** QUI-1547: the action already left its own note in the chat. */
+  noted?: boolean;
 }
 
 export type WorkflowActionHandler = (
@@ -121,11 +129,8 @@ function raw(map: Record<string, unknown>, key: string): string {
 }
 
 function spec(action: WorkflowVendixActionName, key: string): WorkflowActionInputSpec {
-  const inputs = WORKFLOW_ACTION_CATALOG[action].inputs as Record<
-    string,
-    WorkflowActionInputSpec
-  >;
-  const s = inputs[key];
+  const entry = WORKFLOW_ACTION_CATALOG[action] as WorkflowActionSpec;
+  const s = entry.inputs[key] ?? entry.chat_inputs?.[key];
   if (!s) throw new Error(`"${key}" is not an input of ${action}`);
   return s;
 }

@@ -148,7 +148,15 @@ export class WorkflowIdempotencyConflict extends Error {
 }
 
 /** Permanent failure: the outbox must not retry it (it ends `dead`). */
-export class WorkflowNonRetryableError extends Error {}
+export class WorkflowNonRetryableError extends Error {
+  constructor(
+    message: string,
+    /** What the domain service threw (QUI-1547: the AI may correct its input). */
+    readonly cause?: unknown,
+  ) {
+    super(message);
+  }
+}
 
 /**
  * The external service got the request and its answer never came: the effect may

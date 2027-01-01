@@ -1860,6 +1860,21 @@ describe('CrmConversationsService', () => {
       expect(prisma.crm_messages.rows.length).toBe(before);
     });
 
+    it('QUI-1547: la IA responde con una plantilla también con la ventana cerrada, y solo con una aprobada', async () => {
+      const { service, prisma, outbound } = setup();
+      as('ownerA');
+      const send = (name: string) =>
+        service.sendAutomaticTemplate(4, { name, language: 'es_CO', parameters: [{ key: 'body.0', value: 'Ana' }] }, { origin_name: 'Atención' });
+      const id = await send('recordatorio');
+      expect(prisma.crm_messages.rows.find((m) => m.id === id)).toMatchObject({
+        template_name: 'recordatorio', template_language: 'es_CO', origin: 'flow', is_automatic: true, status: 'queued',
+      });
+      expect(outbound.enqueue).toHaveBeenCalledWith(id, { source: 'system:flow-whatsapp-agent' });
+      const before = prisma.crm_messages.rows.length;
+      await expect(send('no_existe')).rejects.toBeDefined();
+      expect(prisma.crm_messages.rows.length).toBe(before);
+    });
+
     it('asignar desde un flujo: valida al asesor, audita y avisa', async () => {
       const { service, prisma, audit, events } = setup();
       as('ownerA');

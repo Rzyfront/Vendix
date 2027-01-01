@@ -52,7 +52,10 @@ import {
   WORKFLOW_AI_MEDIA_INPUT_TYPES,
   WORKFLOW_AI_MEDIA_TASKS,
   WORKFLOW_AI_TOOL_MODES,
+  WORKFLOW_AGENT_CLOSES,
+  WORKFLOW_AGENT_CLOSE_TOOLS,
   WORKFLOW_AGENT_LIMITS,
+  WorkflowAgentClose,
   workflowCapability,
   WorkflowAiTask,
   SYSTEM_STAGE_TYPES,
@@ -3209,7 +3212,7 @@ function checkAgent(
   checkKeys(
     c,
     raw,
-    ["rules", "resources", "tools", "max_tool_calls", "history_messages", "replies_cap"],
+    ["rules", "resources", "tools", "max_tool_calls", "history_messages", "replies_cap", "on_close"],
     path,
     sk,
   );
@@ -3233,6 +3236,33 @@ function checkAgent(
     bad("history_messages", `los mensajes de historial deben ser un entero entre 1 y ${L2.max_history}.`);
   }
   checkAiTools(raw, path, L, sk, false, c, fields, ctx, true);
+  checkAgentClose(raw, bad);
+}
+
+/**
+ * QUI-1547: the way chosen to close needs its tool on, and «Pasar el chat a
+ * una persona» too: it is what happens when the order, booking or quotation
+ * could not be created.
+ */
+function checkAgentClose(raw: Json, bad: (sub: string, message: string) => void) {
+  const close = raw["on_close"];
+  if (close === undefined) return;
+  if (!(WORKFLOW_AGENT_CLOSES as readonly unknown[]).includes(close)) {
+    bad("on_close", `la forma de cerrar debe ser ${WORKFLOW_AGENT_CLOSES.join(", ")}.`);
+    return;
+  }
+  const tools = Array.isArray(raw["tools"]) ? raw["tools"] : [];
+  const needed = [WORKFLOW_AGENT_CLOSE_TOOLS[close as WorkflowAgentClose], WORKFLOW_AGENT_CLOSE_TOOLS.handoff];
+  for (const key of new Set<string>(needed)) {
+    const on = tools.some((t) => isObj(t) && t["capability"] === key && t["mode"] !== "off");
+    if (!on) {
+      bad("on_close", `para cerrar así, activa la herramienta «${workflowCapability(key)?.label ?? key}».`);
+    }
+  }
+  const handoff = tools.find((t) => isObj(t) && t["capability"] === WORKFLOW_AGENT_CLOSE_TOOLS.handoff);
+  if (isObj(handoff) && handoff["mode"] === "ask") {
+    bad("on_close", "para cerrar así, la IA debe poder pasar el chat a una persona sin pedir permiso.");
+  }
 }
 
 /** P6.1: shape and field rules of an `ai` stage. */

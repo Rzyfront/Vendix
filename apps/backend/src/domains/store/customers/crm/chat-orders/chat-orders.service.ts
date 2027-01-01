@@ -20,11 +20,10 @@ import { requestKitchenAutoFire } from '../../../kitchen-fire/kitchen-auto-fire.
 import { CreatePosPaymentDto } from '../../../payments/dto/create-pos-payment.dto';
 import { PaymentsService } from '../../../payments/payments.service';
 import { ProductOptionsService } from '../../../product-options/product-options.service';
-import { PRODUCT_NOT_PLAN_WHERE } from '../../../products/services/product-plan.util';
-import { NEVER_SELLABLE_WHERE } from '../../../products/services/product-usage-nature.util';
 import { ScheduleValidationService } from '../../../settings/schedule-validation.service';
 import { CrmConversationsService } from '../conversations/crm-conversations.service';
 import { resolveInboxViewer } from '../conversations/crm-inbox-viewer';
+import { CHAT_SELLABLE_WHERE } from './sellable-catalog.util';
 import { assertWhatsappMessages, ChatBookingsService, variantLabel } from './chat-bookings.service';
 import {
   buildExtractionInput,
@@ -559,11 +558,7 @@ export class ChatOrdersService {
       const rows = await this.prisma.products.findMany({
         where: {
           id: { gt: after },
-          state: 'active',
-          NOT: NEVER_SELLABLE_WHERE,
-          // Plans are sold in the POS: the window does not list them either.
-          AND: [PRODUCT_NOT_PLAN_WHERE],
-          lodging_unit_type: { is: null },
+          ...CHAT_SELLABLE_WHERE,
         },
         orderBy: { id: 'asc' },
         take: CATALOG_PAGE,

@@ -349,7 +349,7 @@ export class WorkflowActionsExecutor {
       return await this.invoke(action, instance, publisher, { map });
     } catch (e) {
       if (isPermanent(e)) {
-        throw new WorkflowNonRetryableError((e as Error)?.message ?? String(e));
+        throw new WorkflowNonRetryableError((e as Error)?.message ?? String(e), e);
       }
       throw e;
     }

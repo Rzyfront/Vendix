@@ -1,6 +1,7 @@
 import { WorkflowAgentDef, WorkflowStageDef, workflowCapability } from '@common/workflows/contract';
 import { offeredCapabilityTools } from './capabilities/capability-tools';
 import { CHAT_CUSTOMER_ERROR, CHAT_SAVE_ERROR } from './capabilities/chat-customer.guard';
+import type { AgentTemplate } from './workflow-agent-templates.service';
 import {
   AgentChatBusyError,
   WorkflowAgentStepService,
@@ -44,6 +45,8 @@ const instance = {
 const inbound = (body: string) => ({ direction: 'inbound', channel: 'whatsapp', body });
 const outbound = (body: string) => ({ direction: 'outbound', channel: 'whatsapp', body });
 
+const outcomes = (list: unknown[] = []) => list.reduce<jest.Mock>((fn, o) => fn.mockResolvedValueOnce(o), jest.fn());
+
 function setup(opts: {
   stage?: WorkflowStageDef;
   chat?: Record<string, unknown> | null;
@@ -64,6 +67,9 @@ function setup(opts: {
   priorCalls?: unknown[];
   /** An outbound message newer than the history the turn read (review r4 H2). */
   answeredAfter?: { id: number } | null;
+  /** QUI-1547: one outcome per tool call, in order. */
+  toolOutcomes?: unknown[];
+  templates?: AgentTemplate[];
 }) {
   const stage = opts.stage ?? makeStage();
   const chat =
@@ -137,9 +143,10 @@ function setup(opts: {
           'store:crm_inbox:manage',
           'store:orders:create',
           'store:accounts_receivable:read',
+          'store:crm_campaigns:send',
         ],
       ),
-    call: jest.fn().mockResolvedValue(opts.toolOutcome ?? { status: 'done', record_id: null, data: { orders: [] } }),
+    call: outcomes(opts.toolOutcomes).mockResolvedValue(opts.toolOutcome ?? { status: 'done', record_id: null, data: { orders: [] } }),
     priorCalls: jest.fn().mockResolvedValue(opts.priorCalls ?? []),
     recordRefused: jest.fn().mockResolvedValue(undefined),
   };
@@ -162,6 +169,7 @@ function setup(opts: {
     tools,
     undefined,
     redis,
+    { list: jest.fn().mockResolvedValue(opts.templates ?? []), designsOf: jest.fn().mockResolvedValue(new Map()) } as any,
   );
   const settled: any[] = [];
   jest
@@ -292,6 +300,7 @@ describe('QUI-1215 B · WorkflowAgentStepService («Responder con IA»)', () => 
     const stage = makeStage({ tools: [{ capability: 'vendix.customer.orders_status', mode: 'auto' }] });
     const t = setup({
       stage,
+      toolOutcome: { status: 'done', record_id: null, data: { orders: [{ order_number: 'ORD-1' }] } },
       aiResults: [
         {
           status: 'success',
@@ -350,6 +359,7 @@ describe('QUI-1215 B · WorkflowAgentStepService («Responder con IA»)', () => 
     expect(t.conversations.addSystemNote).toHaveBeenCalledWith(
       31,
       `La IA usó «${label}» sin pedir permiso (registro #123).`,
+      { business_ref_type: 'order', business_ref_id: 123 },
     );
 
     // A retried call that the ledger already had (repeated) writes no second note.
@@ -884,6 +894,216 @@ describe('QUI-1215 B · agent logic', () => {
       await expect(t.service.execute(row)).rejects.toBeInstanceOf(AgentChatBusyError);
       expect(t.ai.run).toHaveBeenCalledTimes(1);
       expect(t.tools.call).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('QUI-1547 · closing with the truth and answering with templates', () => {
+  const tokens = { prompt: 1, completion: 1, total: 2 };
+  const says = (content: string) => ({ status: 'success', content, json: null, model: 'm', tokens });
+  const calls = (name: string, args: Record<string, unknown> = {}) => ({
+    ...says(''),
+    toolCalls: [{ id: `c_${name}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }],
+  });
+  const auto = (...keys: string[]) => keys.map((capability) => ({ capability, mode: 'auto' as const }));
+  const ORDER = auto('vendix.order.create', 'vendix.whatsapp.handoff');
+  const ITEMS = { items: [{ product_id: 7, quantity: 2 }], contact_name: 'Ana' };
+  const sentText = (t: ReturnType<typeof setup>) => t.conversations.sendAutomatic.mock.calls[0]?.[1] as string;
+
+  it('a confirmation without an order is not sent: the AI writes again', async () => {
+    const t = setup({
+      stage: makeStage({ tools: ORDER, on_close: 'order' }),
+      aiResults: [says('¡Listo! Tu pedido quedó confirmado.'), says('¿Cuál es tu dirección de entrega?')],
+    });
+    await t.service.execute(row);
+    expect(t.conversations.sendAutomatic).toHaveBeenCalledTimes(1);
+    expect(sentText(t)).toBe('¿Cuál es tu dirección de entrega?');
+  });
+
+  it('if it insists, a person gets the chat and the customer reads that a person confirms', async () => {
+    const t = setup({
+      stage: makeStage({ tools: ORDER, on_close: 'order' }),
+      aiResults: [says('Tu pedido quedó confirmado.'), says('Tu pedido ya fue creado.')],
+      toolOutcome: { status: 'done', record_id: 31 },
+    });
+    await t.service.execute(row);
+    expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+    const handoff = t.tools.call.mock.calls[0][0];
+    expect(handoff.tool.capability.key).toBe('vendix.whatsapp.handoff');
+    expect(JSON.parse(handoff.rawArgs).customer_message).toContain('Una persona de la tienda revisa el pedido');
+    expect(t.settled[0]).toMatchObject({ outcome: 'handoff', reason: 'closing_failed' });
+  });
+
+  it('also protects a flow without «Al terminar» nor tools', async () => {
+    const t = setup({ aiResults: [says('Tu pedido quedó confirmado.'), says('Tu pedido quedó creado.')] });
+    await t.service.execute(row);
+    expect(sentText(t)).toContain('te confirma por este chat');
+    expect(t.conversations.addSystemNote).toHaveBeenCalledTimes(1);
+  });
+
+  it('an order that was created may be confirmed, and is confirmed even if the AI says nothing', async () => {
+    const created = {
+      status: 'done',
+      record_id: 801,
+      noted: true,
+      receipt: { kind: 'order', number: 'ORD-801', total: 20000, lines: [{ name: 'Hamburguesa', quantity: 2 }] },
+    };
+    const said = setup({
+      stage: makeStage({ tools: ORDER, on_close: 'order' }),
+      aiResults: [calls('order__create', ITEMS), says('Tu pedido ORD-801 quedó creado.')],
+      toolOutcome: created,
+    });
+    await said.service.execute(row);
+    expect(sentText(said)).toBe('Tu pedido ORD-801 quedó creado.');
+    // The action already left its note.
+    expect(said.conversations.addSystemNote).not.toHaveBeenCalled();
+
+    const silent = setup({
+      stage: makeStage({ tools: ORDER, on_close: 'order' }),
+      aiResults: [calls('order__create', ITEMS), says('')],
+      toolOutcome: created,
+    });
+    await silent.service.execute(row);
+    expect(sentText(silent)).toContain('Tu pedido ORD-801 quedó creado.\n• 2 x Hamburguesa');
+  });
+
+  it('an order that could not be created hands the chat off with the data, whatever the AI says', async () => {
+    const t = setup({
+      stage: makeStage({ tools: ORDER, on_close: 'order' }),
+      aiResults: [calls('order__create', ITEMS), says('¡Tu pedido va en camino!')],
+      toolOutcomes: [{ status: 'failed', error: 'No hay existencias.' }, { status: 'done', record_id: 31 }],
+    });
+    t.prisma.products = { findMany: jest.fn().mockResolvedValue([{ id: 7, name: 'Hamburguesa' }]) };
+    await t.service.execute(row);
+    const args = JSON.parse(t.tools.call.mock.calls[1][0].rawArgs);
+    expect(args.summary).toContain('No hay existencias.');
+    expect(args.summary).toContain('• 2 x Hamburguesa');
+    expect(args.summary).toContain('Nombre: Ana');
+    expect(args.customer_message).not.toContain('camino');
+    expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+    expect(t.settled[0].outcome).toBe('handoff');
+  });
+
+  it('wrong data is not a failed closing: the AI asks the customer', async () => {
+    const t = setup({
+      stage: makeStage({ tools: ORDER, on_close: 'order' }),
+      aiResults: [calls('order__create', ITEMS), says('¿La quieres en talla M o L?')],
+      toolOutcome: { status: 'failed', error: 'Falta elegir la variante.', fixable: true },
+    });
+    await t.service.execute(row);
+    expect(sentText(t)).toBe('¿La quieres en talla M o L?');
+  });
+
+  it('an order that waits for approval is never told as created', async () => {
+    const t = setup({
+      stage: makeStage({
+        tools: [{ capability: 'vendix.order.create', mode: 'ask' }, ...auto('vendix.whatsapp.handoff')],
+        on_close: 'order',
+      }),
+      aiResults: [calls('order__create', ITEMS), says('Tu pedido quedó creado.')],
+      toolOutcome: { status: 'pending_approval', call_key: 'k' },
+    });
+    await t.service.execute(row);
+    expect(sentText(t)).toContain('Una persona de la tienda revisa el pedido');
+  });
+
+  it('the hand-off the AI asks for never tells the customer something untrue', async () => {
+    const t = setup({
+      stage: makeStage({ tools: auto('vendix.whatsapp.handoff'), on_close: 'handoff' }),
+      aiResults: [
+        calls('whatsapp__handoff', { summary: 'Ana quiere 2 hamburguesas', customer_message: 'Tu pedido quedó confirmado.' }),
+      ],
+      toolOutcome: { status: 'done', record_id: 31 },
+    });
+    await t.service.execute(row);
+    const args = JSON.parse(t.tools.call.mock.calls[0][0].rawArgs);
+    expect(args.summary).toBe('Ana quiere 2 hamburguesas');
+    expect(args.customer_message).toContain('Una persona de la tienda');
+    expect(t.settled[0].outcome).toBe('handoff');
+  });
+
+  describe('templates', () => {
+    const TEMPLATE: AgentTemplate = {
+      name: 'saludo_pedido',
+      language: 'es_CO',
+      design: {
+        name: 'saludo_pedido',
+        language: 'es_CO',
+        category: 'UTILITY',
+        body: { text: 'Hola {{1}}, envíanos nombre, dirección y pedido.' },
+        buttons: [],
+      } as unknown as AgentTemplate['design'],
+      fields: [{ key: 'body.0', label: 'Variable 1', example: 'María', value: '' }],
+    };
+    const stage = makeStage({ tools: auto('vendix.whatsapp.reply_template') });
+    const answer = (values: Record<string, string>) =>
+      calls('whatsapp__reply_template', { template: 'saludo_pedido', language: 'es_CO', values });
+
+    it('the template is the reply of the turn and counts against the cap', async () => {
+      const t = setup({
+        stage,
+        templates: [TEMPLATE],
+        aiResults: [answer({ 'body.0': 'Ana' })],
+        toolOutcome: { status: 'done', record_id: 950 },
+      });
+      await t.service.execute(row);
+      expect(t.ai.run.mock.calls[0][0].messages[0].content).toContain('saludo_pedido');
+      expect(t.agentState.claimReply).toHaveBeenCalledWith(5, 31, 3);
+      expect(JSON.parse(t.tools.call.mock.calls[0][0].rawArgs)).toEqual({
+        template: 'saludo_pedido',
+        language: 'es_CO',
+        values: { 'body.0': 'Ana' },
+      });
+      expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+      expect(t.settled[0]).toMatchObject({ outcome: 'replied', reason: 'template_sent', message_id: 950 });
+    });
+
+    it('with the 24 hours over only a template goes out', async () => {
+      const sent = setup({
+        stage,
+        templates: [TEMPLATE],
+        windowOpen: [false],
+        aiResults: [answer({ 'body.0': 'Ana' })],
+        toolOutcome: { status: 'done', record_id: 950 },
+      });
+      await sent.service.execute(row);
+      expect(sent.settled[0].reason).toBe('template_sent');
+
+      const text = setup({ stage, templates: [TEMPLATE], windowOpen: [false] });
+      await text.service.execute(row);
+      expect(text.conversations.sendAutomatic).not.toHaveBeenCalled();
+      expect(text.settled[0].outcome).toBe('window_closed');
+
+      const none = setup({ stage, windowOpen: [false] });
+      await none.service.execute(row);
+      expect(none.ai.run).not.toHaveBeenCalled();
+      expect(none.settled[0].outcome).toBe('window_closed');
+    });
+
+    it('a variable without text is asked to the AI and nothing leaves', async () => {
+      const t = setup({ stage, templates: [TEMPLATE], aiResults: [answer({}), says('Hola, ¿qué deseas pedir?')] });
+      await t.service.execute(row);
+      expect(t.tools.call).not.toHaveBeenCalled();
+      expect(t.tools.recordRefused).toHaveBeenCalledWith(expect.objectContaining({ error: expect.stringContaining('body.0') }));
+      expect(sentText(t)).toBe('Hola, ¿qué deseas pedir?');
+    });
+
+    it('a template that did not leave gives its reply back', async () => {
+      const t = setup({
+        stage,
+        templates: [TEMPLATE],
+        aiResults: [answer({ 'body.0': 'Ana' }), says('Hola Ana, ¿qué deseas pedir?')],
+        toolOutcome: { status: 'failed', error: 'x' },
+      });
+      await t.service.execute(row);
+      expect(t.agentState.releaseReply).toHaveBeenCalledTimes(1);
+      expect(sentText(t)).toBe('Hola Ana, ¿qué deseas pedir?');
+    });
+
+    it('without approved templates the tool is not offered', async () => {
+      const t = setup({ stage });
+      await t.service.execute(row);
+      expect(t.ai.run.mock.calls[0][0].tools).toBeUndefined();
     });
   });
 });

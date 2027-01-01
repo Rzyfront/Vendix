@@ -286,7 +286,7 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
       new WorkflowWebhookSendActions({} as any),
       new WorkflowWhatsappAgentActions({} as any, {} as any, {} as any, {} as any, {} as any),
       // QUI-1215 B: read tools of «Responder con IA».
-      new WorkflowWhatsappAgentReadActions({} as any, {} as any),
+      new WorkflowWhatsappAgentReadActions({} as any),
       new WorkflowExternalConnectorActions({} as any, {} as any, {} as any),
     );
     expect([...real.registered()].sort()).toEqual([...WORKFLOW_VENDIX_ACTIONS].sort());

@@ -85,7 +85,16 @@ export async function checkChatCall(
     contact_address: string | null;
     customer: { email: string | null; document_number: string | null } | null;
   } | null;
-  if (!conversation?.customer_id) return REFUSED;
+  if (!conversation?.customer_id) {
+    // QUI-1547: an order of somebody the store does not know yet touches no
+    // customer at all: it carries the name and phone they gave.
+    const anonymous =
+      !!conversation &&
+      cap.scope_optional &&
+      bound.length === 0 &&
+      (!cap.scope_input || valueOf(map[cap.scope_input]) === '');
+    return anonymous ? { ok: true, map } : REFUSED;
+  }
   const customerId = conversation.customer_id;
   // «Consumidor final» is shared by the sales of many people: nobody's own data.
   const document = (conversation.customer?.document_number ?? '').replace(/\D/g, '');
