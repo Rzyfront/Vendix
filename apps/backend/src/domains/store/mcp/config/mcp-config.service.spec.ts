@@ -285,6 +285,12 @@ describe('configuración de la tienda por MCP', () => {
     ['facturacion', { ajuste: 'impuestos', operacion: 'editar', id: 1, datos: { rate: 5 } }],
     ['facturacion', { ajuste: 'impuestos', operacion: 'eliminar', id: 1 }],
     ['facturacion', { ajuste: 'conexion_dian', operacion: 'predeterminar', id: 1 }],
+    ['facturacion', { ajuste: 'conexion_dian', operacion: 'probar', id: 1 }],
+    ['facturacion', { ajuste: 'conexion_dian', operacion: 'pasar_a_produccion', id: 1 }],
+    ['facturacion', { ajuste: 'numeraciones', operacion: 'crear', datos: { document_type: 'credit_note' } }],
+    ['facturacion', { ajuste: 'numeraciones', operacion: 'editar', id: 1, datos: { range_to: 900 } }],
+    ['facturacion', { ajuste: 'numeraciones', operacion: 'archivar', id: 1 }],
+    ['facturacion', { ajuste: 'numeraciones', operacion: 'eliminar', id: 1 }],
     ['facturacion', { ajuste: 'exogena', operacion: 'agregar_formato', id: 2025, datos: { format_code: '1003' } }],
     ['datos', { ajuste: 'impuestos_eliminados', operacion: 'recuperar', id: 1 }],
   ])('si la empresa maneja lo fiscal, no se propone: %s %j', async (seccion, args) => {
@@ -292,6 +298,55 @@ describe('configuración de la tienda por MCP', () => {
     expect(await preview(seccion, args)).toMatchObject({
       status: 'error', message: expect.stringContaining('lo maneja tu empresa para todas las tiendas'),
     });
+  });
+
+  it('la conexión con la DIAN de la empresa no se pasa a producción desde una tienda', async () => {
+    const pasar = () =>
+      preview('facturacion', { ajuste: 'conexion_dian', operacion: 'pasar_a_produccion', id: 1 });
+    store['GET store/invoicing/dian-config/:id'] = { id: 1, name: 'DIAN', store_id: null };
+    expect(await pasar()).toMatchObject({
+      status: 'error', message: expect.stringContaining('es de tu empresa'),
+    });
+    store['GET store/invoicing/dian-config/:id'] = { id: 1, name: 'DIAN', store_id: 7 };
+    expect(await pasar()).toMatchObject({ status: 'ok' });
+  });
+
+  it('enviar los pedidos solos a cocina dice que mesas y QR van aparte', async () => {
+    const cambiar = async (enabled: boolean, restaurant: object, otros: object = {}) => {
+      store['GET store/settings'] = { restaurant };
+      return preview('industria', {
+        ajuste: 'cocina', operacion: 'editar', datos: { 'kitchen_auto_fire.enabled': enabled, ...otros },
+      });
+    };
+    const apagado = { kitchen_auto_fire: { enabled: false } };
+    expect(await cambiar(true, apagado)).toMatchObject({
+      status: 'ok', message: expect.stringMatching(/no toca los de las mesas ni los del QR.*alguien los sigue/),
+    });
+    const mesas = (await cambiar(true, apagado, { tables_auto_fire_on_add: true })).message;
+    expect(mesas).toContain('no toca los del QR');
+    expect(
+      (await cambiar(true, { ...apagado, tables_auto_fire_on_add: true, qr_auto_fire: true })).message,
+    ).toBeUndefined();
+    expect(
+      await cambiar(false, { kitchen_auto_fire: { enabled: true }, tables_auto_fire_on_add: true }),
+    ).toMatchObject({ status: 'ok', message: expect.stringMatching(/no toca los de las mesas: mantienen/) });
+  });
+
+  it('una tarifa con unidades y que «no es paquete» no se propone', async () => {
+    const crear = (datos: object) =>
+      preview('ventas', { ajuste: 'tarifas', operacion: 'crear', datos: { name: 'Caja', ...datos } });
+    expect(await crear({ is_package_unit: false, units_per_package: 6 })).toMatchObject({
+      status: 'error', message: expect.stringContaining('la tarifa es un paquete'),
+    });
+    expect(await crear({ is_package_unit: true, units_per_package: 6 })).toMatchObject({ status: 'ok' });
+  });
+
+  it('el tipo de horario no se escoge: sale de las horas', async () => {
+    expect(
+      await preview('negocio', {
+        ajuste: 'horario_ventas', operacion: 'editar', datos: { schedule_mode: 'continuous' },
+      }),
+    ).toMatchObject({ status: 'error' });
   });
 
   it('aplicar a las compras abiertas es una acción y no un ajuste', async () => {

@@ -290,6 +290,7 @@ export const facturacion: Seccion = {
           'Probar la conexión con la DIAN',
           undefined,
           {
+            fiscal_propio: true,
             // La ruta responde bien aunque la DIAN no conteste.
             resultado: (respuesta) => {
               const mensaje = leerRuta(respuesta, 'message');
@@ -304,7 +305,15 @@ export const facturacion: Seccion = {
           'POST store/invoicing/dian-config/:id/promote-to-production',
           'Pasar a producción la conexión con la DIAN',
           undefined,
-          { aviso: 'Desde ese momento las facturas son reales y llegan a la DIAN.' },
+          {
+            fiscal_propio: true,
+            // Sin tienda es la de la empresa: la ruta la pasaría para todas.
+            no_si: (_datos, actual) =>
+              leerRuta(actual, 'store_id') === null
+                ? 'Esa conexión es de tu empresa y la usan todas sus tiendas: se cambia en el panel de la organización.'
+                : undefined,
+            aviso: 'Desde ese momento las facturas son reales y llegan a la DIAN.',
+          },
         ),
         eliminar: op(
           'DELETE store/invoicing/dian-config/:id',
@@ -323,6 +332,7 @@ export const facturacion: Seccion = {
       ve: { current_number: 'Último número usado' },
       cambios: {
         crear: op('POST store/invoicing/resolutions', 'Crear una numeración', NUMERACION, {
+          fiscal_propio: true,
           aviso: 'Debe ser igual a la que autorizó la DIAN.',
           no_si: ({ document_type = 'sales_invoice' }) =>
             requirementsFor(document_type as FiscalDocumentType)?.accepts_technical_key
@@ -333,15 +343,17 @@ export const facturacion: Seccion = {
           'PATCH store/invoicing/resolutions/:id',
           'Cambiar la numeración',
           NUMERACION,
-          { aviso: 'Debe ser igual a la que autorizó la DIAN.' },
+          { fiscal_propio: true, aviso: 'Debe ser igual a la que autorizó la DIAN.' },
         ),
         archivar: op(
           'POST store/invoicing/resolutions/:id/archive',
           'Archivar la numeración',
           { replacement_prefix: 'Prefijo que la reemplaza' },
-          { aviso: 'No se vuelve a usar para facturar.' },
+          { fiscal_propio: true, aviso: 'No se vuelve a usar para facturar.' },
         ),
-        eliminar: op('DELETE store/invoicing/resolutions/:id', 'Eliminar la numeración'),
+        eliminar: op('DELETE store/invoicing/resolutions/:id', 'Eliminar la numeración', undefined, {
+          fiscal_propio: true,
+        }),
       },
     },
     recepcion_documentos: {
@@ -640,6 +652,8 @@ export const facturacion: Seccion = {
       'Es un secreto: se escribe en Facturación › Numeraciones, o Vendix la trae de la DIAN.',
     'Set de pruebas de la DIAN':
       'Tarda varios minutos y se sigue paso a paso, en Facturación › DIAN.',
+    'Contingencia de la DIAN':
+      'No es un ajuste: si la DIAN no responde, se ve en cada factura y Vendix la vuelve a enviar.',
     'Sedes de una numeración':
       'Toca otras tiendas de la empresa, y esta conexión es de una sola: Facturación › Numeraciones.',
     'Activar la recepción de facturas por primera vez':

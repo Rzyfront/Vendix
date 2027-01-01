@@ -293,7 +293,6 @@ export const OPCIONES: Readonly<Record<string, Opciones>> = {
     last_installment: 'la última cuota',
     days: 'unos días fijos',
   },
-  schedule_mode: { continuous: 'abierto todo el día', custom: 'horario por día' },
   station_type: {
     carro: 'carro',
     moto: 'moto',

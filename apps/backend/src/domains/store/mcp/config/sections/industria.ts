@@ -233,6 +233,27 @@ const horarioDe = (
   ...rest,
 });
 
+/** En el panel, ese interruptor también mueve mesas y QR. Por aquí van aparte. */
+async function mesasYQrAparte(
+  _mirar: unknown,
+  datos: Record<string, unknown>,
+  actual: unknown,
+): Promise<string | undefined> {
+  const solos = datos['kitchen_auto_fire.enabled'];
+  if (solos === undefined || solos === (leerRuta(actual, 'kitchen_auto_fire.enabled') === true)) {
+    return undefined;
+  }
+  const mesas = datos.tables_auto_fire_on_add ?? leerRuta(actual, 'tables_auto_fire_on_add');
+  const distintos = [
+    ...((mesas === true) !== solos ? ['los de las mesas'] : []),
+    ...((leerRuta(actual, 'qr_auto_fire') === true) !== solos ? ['los del QR de la mesa'] : []),
+  ];
+  if (!distintos.length) return undefined;
+  return `Este cambio no toca ${distintos.join(' ni ')}: ${
+    solos ? 'alguien los sigue enviando a cocina' : 'mantienen su propio ajuste'
+  }. Se cambian aparte, en «Enviar a cocina al pedir en la mesa» y «Enviar a cocina lo que piden por QR».`;
+}
+
 export const industria: Seccion = {
   id: 'industria',
   label: 'Industria',
@@ -265,6 +286,8 @@ export const industria: Seccion = {
       'kds_deliverable_types.takeaway': 'Se entregan: para llevar',
       'kds_deliverable_types.home_delivery': 'Se entregan: domicilio',
       'kds_deliverable_types.scheduled': 'Se entregan: programados',
+    }, {
+      revisa: { rutas: [], con: mesasYQrAparte },
     }),
     cierre_tickets: ajustes('operations', 'Cierre de tickets de cocina', {
       ticket_closing_hour: 'Hora en que se cierran solos',

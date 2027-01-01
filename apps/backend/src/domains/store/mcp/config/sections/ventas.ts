@@ -29,6 +29,16 @@ function descuentoEnSuDato(
     : undefined;
 }
 
+/** La ruta decide si es un paquete por las unidades e ignora el otro dato. */
+function paqueteQueNoCuadra(datos: Record<string, unknown>): string | undefined {
+  return datos.is_package_unit === false && Number(datos.units_per_package) >= 2
+    ? 'Con `units_per_package`, la tarifa es un paquete. Quita `is_package_unit` o las unidades.'
+    : undefined;
+}
+
+const tarifaQueNoCuadra = (datos: Record<string, unknown>, actual: unknown) =>
+  descuentoEnSuDato(datos, actual) ?? paqueteQueNoCuadra(datos);
+
 export const ventas: Seccion = {
   id: 'ventas',
   label: 'Ventas y POS',
@@ -117,10 +127,10 @@ export const ventas: Seccion = {
       uno: 'GET store/price-tiers/:id',
       cambios: {
         crear: op('POST store/price-tiers', 'Crear una tarifa', TARIFA, {
-          no_si: descuentoEnSuDato,
+          no_si: tarifaQueNoCuadra,
         }),
         editar: op('PATCH store/price-tiers/:id', 'Cambiar la tarifa', TARIFA, {
-          no_si: descuentoEnSuDato,
+          no_si: tarifaQueNoCuadra,
         }),
         eliminar: op('DELETE store/price-tiers/:id', 'Eliminar la tarifa'),
       },
@@ -159,6 +169,9 @@ export const ventas: Seccion = {
     }),
   },
   en_el_panel: {
+    'Cuotas, interés y vencimientos de una venta a crédito':
+      'No son un ajuste: se escogen en cada venta, al cobrar. Aquí se cambian los recordatorios.',
+    'Cupo de crédito de un cliente': 'Vendix no tiene ese ajuste.',
     'Balanza conectada': 'Se empareja con el equipo donde está enchufada, desde ese equipo.',
     'Velocidad y marca de la báscula':
       'Dependen del equipo y se prueban con él, en Ventas y POS › Punto de venta.',

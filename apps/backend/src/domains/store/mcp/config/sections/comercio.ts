@@ -247,5 +247,7 @@ export const comercio: Seccion = {
   en_el_panel: {
     'Logo, fotos y orden de la página':
       'Son imágenes y se acomodan viendo el resultado, en Comercio › Diseño.',
+    'Productos destacados':
+      'No es un ajuste de la tienda: se marca en cada producto, con «Producto destacado».',
   },
 };

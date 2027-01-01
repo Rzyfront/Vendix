@@ -122,7 +122,8 @@ export const negocio: Seccion = {
     },
     horario_ventas: ajustes('pos', 'Vender fuera del horario', {
       enable_schedule_validation: 'Aplicar el horario a las ventas',
-      schedule_mode: 'Tipo de horario',
+    }, {
+      nota: 'Las horas son las de `horario`. Para vender a toda hora, apaga este ajuste.',
     }),
     marca: ajustes('app', 'Nombre y colores del panel', {
       name: 'Nombre que muestra el panel',
