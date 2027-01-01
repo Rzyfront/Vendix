@@ -37,6 +37,7 @@ describe('VendorSupportFiscalService', () => {
     vendor_city_code: '05001',
     vendor_city_name: 'Medellín',
     vendor_address: 'Calle 10 # 20-30',
+    vendor_postal_code: '050021',
     vendor_email: 'proveedor@example.com',
     items: [
       { description: 'Asesoría', quantity: 2, unit_price: 30000 },
@@ -375,6 +376,17 @@ describe('VendorSupportFiscalService', () => {
   });
 
   describe('transmit', () => {
+    it('sin código postal de un residente no gasta número ni envía (DSAJ08a)', async () => {
+      const { service, mocks } = createService({
+        doc: { ...fullDoc, vendor_postal_code: null },
+      });
+      await expect(
+        service.transmit(baseDoc.id, { manual: true }),
+      ).rejects.toThrow(/código postal/);
+      expect(mocks.invoiceResolutions.updateMany).not.toHaveBeenCalled();
+      expect(mocks.dianProvider.sendSupportDocument).not.toHaveBeenCalled();
+    });
+
     it('skips when feature is disabled', async () => {
       const { service, mocks } = createService({
         settings: { is_enabled: false },

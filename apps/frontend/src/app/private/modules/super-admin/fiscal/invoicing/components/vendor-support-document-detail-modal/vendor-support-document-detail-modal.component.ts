@@ -13,6 +13,7 @@ import {
   IconComponent,
   ModalComponent,
 } from '../../../../../../../shared/components';
+import { supportRejectionReasons } from '../../../../../../../shared/components/dian/support-document-rules.util';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency';
 import type {
   VendorSupportAdjustmentNote,
@@ -80,6 +81,7 @@ export class VendorSupportDocumentDetailModalComponent {
   }>();
 
   readonly date = formatDateOnly;
+  readonly rejectionReasons = supportRejectionReasons;
   readonly lineAmount = (item: VendorSupportDocumentItem): number =>
     supportLineAmount(item).toNumber();
   readonly statusLabels = DOCUMENT_STATUS_LABELS;

@@ -18,6 +18,12 @@ const SUPPLIER = {
   document_type: '13',
   tax_id: '1000000001',
   email: 'proveedor@uno.co',
+  address: {
+    address_line1: 'Calle 1',
+    city: 'Cali',
+    municipality_code: '76001',
+    postal_code: '760001',
+  },
 };
 
 const supportBody = (extra: Record<string, unknown> = {}) => ({
@@ -115,6 +121,29 @@ describe('/api/v1/support-documents and /api/v1/support-adjustment-notes', () =>
       const { supplier: _s, ...rest } = supportBody();
       const byId = await postSupport(live(), { ...rest, supplier_id: 901 }, 'ds-2');
       expect(byId.supplier).toMatchObject({ name: 'Por Id', tax_id: '222' });
+    });
+
+    it('without the postal code of a resident seller: 422 and nothing created, live and test (QUI-1549)', async () => {
+      const body = supportBody({
+        supplier: { ...SUPPLIER, address: { ...SUPPLIER.address, postal_code: undefined } },
+      });
+      for (const principal of [live(), test()]) {
+        const err = await failure(postSupport(principal, body));
+        expect(errorCode(err)).toBe('API_V1_VALIDATION');
+      }
+      expect(kit.db.suppliers).toHaveLength(0);
+      expect(kit.invoicing.createIdempotently).not.toHaveBeenCalled();
+      // The key is free again: the corrected body goes through.
+      await expect(postSupport(live(), supportBody())).resolves.toBeDefined();
+    });
+
+    it('a known supplier gets the postal code it lacks from the request', async () => {
+      kit.db.suppliers.push({ id: 900, store_id: 1, name: 'Ya Existe', tax_id: '1000000001' });
+      await postSupport(live(), supportBody());
+      expect(kit.suppliers.completePostalCode).toHaveBeenCalledWith(
+        900,
+        expect.objectContaining({ postal_code: '760001' }),
+      );
     });
 
     it('a supplier created concurrently by another request (unique code) is reused, not an error', async () => {

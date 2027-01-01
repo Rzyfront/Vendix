@@ -1,5 +1,9 @@
 import { ORDER_REFERENCE_SELECT } from '../print-formats/lib/order-reference';
 import { describeInvalidLineInput } from './utils/dian-money.util';
+import {
+  hasColombianPostalCode,
+  lacksSupportPostalCode,
+} from './utils/support-document-precheck.util';
 import { projectFinancialAccountInvoice } from './utils/split-invoice-projection.util';
 import {
   VENDOR_SUPPORT_DOCUMENT_ACCOUNT_RULE,
@@ -1551,6 +1555,32 @@ export class InvoicingService {
     );
   }
 
+  /** Antes de numerar: sin él la DIAN rechaza y el número queda gastado. */
+  private assertSupportPostalCode(
+    dto: CreateInvoiceDto,
+    supplier: Awaited<
+      ReturnType<InvoicingService['loadSupportDocumentSupplier']>
+    >,
+  ): void {
+    if (
+      !supplier ||
+      (dto.invoice_type !== 'support_document' &&
+        dto.invoice_type !== 'support_adjustment_note') ||
+      !lacksSupportPostalCode(supplier, supplier.addresses?.postal_code) ||
+      hasColombianPostalCode(
+        (dto.customer_address as { postal_code?: string } | undefined)
+          ?.postal_code,
+      )
+    ) {
+      return;
+    }
+    throw new VendixHttpException(
+      ErrorCodes.INVOICING_SUPPORT_PO_001,
+      'Completa la ficha del proveedor: El proveedor no tiene código postal (6 dígitos).',
+      { supplier_id: supplier.id, field: 'supplier.postal_code' },
+    );
+  }
+
   private async loadSupportDocumentSupplier(dto: CreateInvoiceDto) {
     if (!this.isSupportDocumentType(dto.invoice_type)) return null;
     if (!dto.supplier_id) {
@@ -2309,6 +2339,7 @@ export class InvoicingService {
       'create',
     );
     const support_supplier = await this.loadSupportDocumentSupplier(dto);
+    this.assertSupportPostalCode(dto, support_supplier);
     const support_adjustment_original =
       await this.loadSupportAdjustmentOriginal(dto, accounting_entity_id);
 

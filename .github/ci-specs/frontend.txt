@@ -788,6 +788,7 @@
 **/shared/components/dian/dian-payroll-enablement/dian-payroll-enablement.component.spec.ts
 **/shared/components/dian/dian-resolution-form/dian-resolution-form.component.spec.ts
 **/shared/components/dian/note-prefix-notice/note-prefix-notice.component.spec.ts
+**/shared/components/dian/support-document-rules.util.spec.ts
 **/shared/components/dropdown/dropdown.component.spec.ts
 **/shared/components/forms/account-mappings-form/account-mappings-form.component.spec.ts
 **/shared/components/forms/dian-config-form/dian-config-form.component.spec.ts

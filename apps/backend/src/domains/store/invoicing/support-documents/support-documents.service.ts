@@ -120,7 +120,12 @@ export class SupportDocumentsService {
         document_type: true,
         verification_digit: true,
         addresses: {
-          select: { address_line1: true, city: true, municipality_code: true },
+          select: {
+            address_line1: true,
+            city: true,
+            municipality_code: true,
+            postal_code: true,
+          },
         },
       },
     });
