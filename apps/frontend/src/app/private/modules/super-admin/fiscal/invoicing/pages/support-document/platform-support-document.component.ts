@@ -37,6 +37,7 @@ import {
   VendorSupportFiscalOutcome,
   VendorSupportFiscalTransmission,
 } from '../../../../subscriptions/interfaces/fiscal-billing.interface';
+import { supportRejectionReasons } from '../../../../../../../shared/components/dian/support-document-rules.util';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
 import { downloadBlob } from '../../../../../../../shared/utils/download-blob.util';
@@ -72,6 +73,9 @@ const outcomeLabel = (value: unknown): string =>
 
 const documentStatusLabel = (value: unknown): string =>
   DOCUMENT_STATUS_LABELS[value as VendorSupportDocument['status']] ?? '—';
+
+const plainReason = (message: string | null | undefined): string | null =>
+  supportRejectionReasons(message).join(' ') || null;
 
 const NOTE_ENDPOINTS = {
   confirm: 'confirm',
@@ -639,13 +643,13 @@ export class PlatformSupportDocumentComponent {
         return;
       case 'rejected':
         this.toast.error(
-          note.error_message || 'Revisa el motivo.',
+          plainReason(note.error_message) || 'Revisa el motivo.',
           'La DIAN rechazó la nota',
         );
         return;
       case 'failed':
         this.toast.error(
-          note.error_message || 'Intenta de nuevo.',
+          plainReason(note.error_message) || 'Intenta de nuevo.',
           'No se envió a la DIAN',
         );
         return;
@@ -778,7 +782,7 @@ export class PlatformSupportDocumentComponent {
     }
     this.announceOutcome(
       doc.fiscal_outcome,
-      doc.fiscal_transmission?.error_message,
+      plainReason(doc.fiscal_transmission?.error_message),
     );
   }
 
@@ -841,7 +845,7 @@ export class PlatformSupportDocumentComponent {
 
   private reason(item: VendorSupportFiscalTransmission): string | null {
     return ['rejected', 'failed', 'uncertain'].includes(item.fiscal_outcome ?? '')
-      ? (item.error_message ?? null)
+      ? plainReason(item.error_message)
       : null;
   }
 

@@ -451,7 +451,7 @@ export function getDefaultStoreSettings(): StoreSettings {
     // Fiscal data - legal/tax identity (empty defaults; populated by wizard)
     fiscal_data: {},
 
-    // Reservations - Booking reminders, confirmation, and check-in
+    // Reservations - Booking reminders and confirmation
     reservations: {
       reminders: [
         { time_before: '24h', channels: ['email', 'push'], enabled: true },
@@ -463,12 +463,6 @@ export function getDefaultStoreSettings(): StoreSettings {
         channels: ['email', 'push'],
         auto_cancel_if_unconfirmed: false,
         cancel_after: '12h',
-      },
-      check_in: {
-        enabled: false,
-        allow_customer_check_in: true,
-        allow_staff_check_in: true,
-        notify_provider_on_check_in: true,
       },
       // Appointment redesign phase 2: whether customers can reschedule
       // directly. Default true preserves the legacy 1-click reschedule UX;
@@ -754,6 +748,12 @@ export function getPersistableDefaultStoreSettings(): StoreSettings {
 export function mergeStoreSettingsWithDefaults(raw: unknown): StoreSettings {
   const source = isPlainObject(raw) ? { ...raw } : {};
   delete source.app;
+  // QUI-1544 — `reservations.check_in` was a switch nothing ever read. Stores
+  // that saved it must not show it: Vex took it for what blocked the check-in.
+  if (isPlainObject(source.reservations)) {
+    const { check_in: _unused, ...reservations } = source.reservations;
+    source.reservations = reservations;
+  }
 
   return deepMergeSettings(
     getPersistableDefaultStoreSettings() as unknown as SettingsRecord,

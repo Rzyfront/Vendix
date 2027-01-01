@@ -2319,11 +2319,14 @@ export class UblCommonBuilder {
     currency: string,
     /** Solo el documento soporte: cuándo y cómo se hizo la compra. */
     purchase_period?: UblPurchasePeriod,
+    /** Solo el documento soporte: `@schemeName` del estándar del ítem. */
+    item_scheme_name?: string,
   ): void {
     UblCommonBuilder.buildDocumentLines(parent, items, taxes, currency, {
       line_element: 'InvoiceLine',
       quantity_element: 'InvoicedQuantity',
       purchase_period,
+      item_scheme_name,
     });
   }
 
@@ -2371,6 +2374,7 @@ export class UblCommonBuilder {
         | 'CreditedQuantity'
         | 'DebitedQuantity';
       purchase_period?: UblPurchasePeriod;
+      item_scheme_name?: string;
     },
   ): void {
     let allowance_id = 0;
@@ -2461,11 +2465,14 @@ export class UblCommonBuilder {
       // regla pide, sin inventar un catálogo que no existe.
       const ubl_item = line.ele(UBL_NAMESPACES.CAC, 'Item');
       ubl_item.ele(UBL_NAMESPACES.CBC, 'Description').txt(item.description);
-      ubl_item
+      const standard_id = ubl_item
         .ele(UBL_NAMESPACES.CAC, 'StandardItemIdentification')
         .ele(UBL_NAMESPACES.CBC, 'ID')
-        .att('schemeID', UBL_CONSTANTS.ITEM_IDENTIFICATION_SCHEME_ID)
-        .txt(item.item_code?.trim() || String(index + 1));
+        .att('schemeID', UBL_CONSTANTS.ITEM_IDENTIFICATION_SCHEME_ID);
+      if (options.item_scheme_name) {
+        standard_id.att('schemeName', options.item_scheme_name);
+      }
+      standard_id.txt(item.item_code?.trim() || String(index + 1));
 
       // Price
       const price = line.ele(UBL_NAMESPACES.CAC, 'Price');

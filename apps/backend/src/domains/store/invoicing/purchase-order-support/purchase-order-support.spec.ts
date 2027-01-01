@@ -21,6 +21,7 @@ const supplier = (over: Record<string, unknown> = {}) => ({
     address_line1: 'Cra 1 # 2-3',
     city: 'Bogotá',
     municipality_code: '11001',
+    postal_code: '110111',
   },
   ...over,
 });
@@ -661,6 +662,7 @@ describe('PurchaseOrderSupportDocumentService (QUI-684)', () => {
         'SUPPLIER_TAX_ID_REQUIRED',
         'SUPPLIER_ADDRESS_REQUIRED',
         'SUPPLIER_MUNICIPALITY_REQUIRED',
+        'SUPPLIER_POSTAL_CODE_REQUIRED',
         'ITEM_DESCRIPTION_REQUIRED',
         'ITEM_UNIT_PRICE_REQUIRED',
       ]);

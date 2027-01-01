@@ -48,6 +48,7 @@ describe('VendorSupportDocumentsService · cuenta del documento soporte (r9 H3)'
       vendor_country_code: 'CO',
       vendor_city_code: '05001',
       vendor_address: 'Calle 10 # 20-30',
+      vendor_postal_code: '050021',
       invoice_number: 'FV-1',
       issue_date: '2026-06-01',
       items: [{ description: 'Energía', quantity: 1, unit_price: 100000 }],

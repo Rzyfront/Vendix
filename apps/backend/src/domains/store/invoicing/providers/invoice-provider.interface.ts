@@ -22,6 +22,12 @@ export interface InvoiceProviderAdapter {
   sendDebitNote?(debitNoteData: ProviderInvoiceData): Promise<ProviderResponse>;
 
   /**
+   * Lo que se puede comprobar de un documento soporte o su nota de ajuste antes
+   * de registrar el envío. Lanza con el dato que hay que corregir.
+   */
+  precheckSupportDocument?(data: ProviderInvoiceData): Promise<void>;
+
+  /**
    * Sends a support document for acquisitions from non-obligated suppliers.
    */
   sendSupportDocument?(

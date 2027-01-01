@@ -1,6 +1,7 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  afterRenderEffect,
   computed,
   effect,
   inject,
@@ -751,6 +752,15 @@ export class DianResolutionFormComponent {
         const technicalKey = this.form.controls.technical_key;
         if (technicalKey.value) technicalKey.setValue('', { emitEvent: true });
       }
+    });
+
+    // QUI-1510: `[required]` en el campo del número monta además el
+    // `RequiredValidator` de Angular. Al pasar a una serie interna el campo se
+    // desmonta y Angular quita ese validator SIN revalidar: el control quedaba
+    // inválido, oculto, y «Crear resolución» apagado. Se revalida ya desmontado.
+    afterRenderEffect(() => {
+      if (!this.isInternalSeries()) return;
+      untracked(() => this.form.controls.resolution_number.updateValueAndValidity());
     });
 
     // Series internas: pre-llena prefijo, fecha, rango y vigencia al elegir el tipo.

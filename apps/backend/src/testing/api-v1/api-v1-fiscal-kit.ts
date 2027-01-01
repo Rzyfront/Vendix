@@ -367,6 +367,7 @@ export function buildFiscalKit(opts: { env?: Record<string, string | undefined> 
     findIdByTaxId: jest.fn(async (tax_id: string) =>
       db.suppliers.find((x) => x.store_id === ctxStore() && x.tax_id === tax_id)?.id ?? null,
     ),
+    completePostalCode: jest.fn(async () => undefined),
     create: jest.fn(async (dto: any) => {
       const row = { id: ++seq, store_id: ctxStore(), ...dto };
       db.suppliers.push(row);

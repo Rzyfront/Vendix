@@ -1193,7 +1193,7 @@ export interface BusinessHours {
 }
 
 // ============================================================================
-// RESERVATIONS - Booking reminders, confirmation, and check-in settings
+// RESERVATIONS - Booking reminders and confirmation settings
 // ============================================================================
 export interface BookingReminderRule {
   time_before: string; // '30m' | '1h' | '2h' | '24h' | '48h' | '1w'
@@ -1209,17 +1209,9 @@ export interface BookingConfirmationSettings {
   cancel_after: string;
 }
 
-export interface BookingCheckInSettings {
-  enabled: boolean;
-  allow_customer_check_in: boolean;
-  allow_staff_check_in: boolean;
-  notify_provider_on_check_in: boolean;
-}
-
 export interface ReservationsSettings {
   reminders: BookingReminderRule[];
   confirmation: BookingConfirmationSettings;
-  check_in: BookingCheckInSettings;
   /**
    * When true (default), customers can reschedule a booking directly from
    * the ecommerce portal in a single click — the booking moves to the new

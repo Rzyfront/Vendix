@@ -28,6 +28,7 @@ const SUPPLIER_SELECT = {
       address_line1: true,
       city: true,
       municipality_code: true,
+      postal_code: true,
     },
   },
 } as const;

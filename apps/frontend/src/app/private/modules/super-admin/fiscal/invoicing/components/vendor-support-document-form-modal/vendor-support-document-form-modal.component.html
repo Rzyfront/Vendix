@@ -117,6 +117,7 @@
           label="Código postal"
           formControlName="vendor_postal_code"
           [control]="form.controls.vendor_postal_code"
+          [required]="postalCodeRequired()"
           [maxlength]="10"
           [helperText]="inColombia() ? '6 dígitos' : ''"
         ></app-input>
