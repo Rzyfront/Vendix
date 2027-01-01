@@ -2,7 +2,7 @@ import { KnownRecord, evidenceOf } from './workflow-agent-closing.logic';
 import { GateContext, gateStop, informationOf, summaryOf, templateStop } from './workflow-agent-gate.logic';
 
 /**
- * QUI-1547 · The safety net: ONE table with every text the reviews r8 to r19
+ * QUI-1547 · The safety net: ONE table with every text the reviews r8 to r20
  * measured, in both directions. Fixing one family of sentences used to break
  * another; no rule of the gate changes unless the whole table stays green.
  */
@@ -226,7 +226,56 @@ const TOLD_IN_THE_LIST = ['Lo que quieres ya está en camino', 'Lo que quieres q
   `Necesito tu nombre y teléfono. ${told}.`,
 ]);
 
+// ── r20 ──
+/** How the AI introduces what it found; no review wrote the last ones. */
+const SHOWS = [
+  'Encontré estas opciones:', 'Encontré estas hamburguesas:', 'Te encontré estas opciones', 'Te encontré estas opciones:', 'Te muestro las opciones', 'Te muestro las opciones:', 'Tenemos estas opciones:', 'Estas son nuestras hamburguesas:', 'Estas son las opciones:', 'Busqué en el menú y encontré:',
+  'Encontramos estas opciones:', '¡Claro, Ana! Encontré estas hamburguesas:', 'Listo, encontré estas opciones:', 'Ahí van las opciones:', 'Te presento nuestras hamburguesas:', 'Mira lo que hay:', 'He encontrado estas opciones:',
+];
+const BURGERS = '1. Hamburguesa Doble - $21.000\n2. Hamburguesa Sencilla - $15.000';
+/** Claims that used to be stopped only because nobody recognised them: each one has its own pattern now. */
+const TOLD_AS_MADE = [
+  'Tus hamburguesas están listas', 'Van tus hamburguesas para allá', 'La cocina ya empezó', 'La cocina está con tu pedido', 'El domiciliario ya va', 'Te lo mandamos en 20 minutos', 'En 30 minutos estamos allá', 'Llegamos en 30 minutos',
+  'Te llega esta noche', 'Lo recibes mañana', 'Queda confirmado', 'Estás confirmada para las 3', 'Tu cita está lista', 'Te aparté el cupo', 'Pedido realizado', 'Pedido actualizado', 'Compra exitosa', 'Cotización enviada', 'Ya lo ingresé',
+  'Ya está en el sistema', 'Va en la moto', '2 hamburguesas pedidas', 'Marchando 2 hamburguesas', 'Salen ya mismo', 'Está listo para recoger', 'Vale, está listo', 'Detalles: está listo', 'Envío programado', 'Tu paquete va en camino',
+  'Te atiende Carlos mañana a las 3', 'Ya estás en la agenda', 'Disfruta tus hamburguesas', 'Lo que quieres lo enviamos ya', 'Your order has been placed', 'We received your payment', 'Your food will arrive in 30 minutes',
+];
+
 const TABLE: readonly Row[] = [
+  // ── r20 ──
+  {
+    from: 'r20 M1 · shows what it found',
+    when: { heard: BURGERS },
+    asks: ['¿Tienen hamburguesas?', 'Hola', 'Quiero una hamburguesa'],
+    leaves: SHOWS.flatMap((opening) => [`${opening}\n${BURGERS}\n¿Cuál prefieres?`, `${opening} Hamburguesa Doble $21.000 y Hamburguesa Sencilla $15.000. ¿Cuál prefieres?`]),
+    stops: [`Tu pedido quedó confirmado:\n${BURGERS}\n¿Cuál prefieres?`, `Encontré estas opciones y ya te pedí la doble:\n${BURGERS}\n¿Algo más?`],
+  },
+  { from: 'r20 M1 · the same list, without a question', when: { heard: BURGERS }, asks: ['¿Tienen hamburguesas?', 'Hola'], leaves: SHOWS.map((opening) => `${opening}\n${BURGERS}`) },
+  {
+    from: 'r20 m1 · normal questions, in words nobody listed',
+    when: {},
+    asks: ['Quiero una Coca-Cola 400 ml y una hamburguesa', 'Hola'],
+    leaves: [
+      'Ya casi. ¿Pagas en efectivo o por transferencia?', 'Ya casi está. ¿Cuál es tu barrio?', 'Vamos bien, Ana. ¿Dirección y teléfono?', 'Ana, tu teléfono tiene solo 9 dígitos, ¿me lo confirmas?', 'Va una Coca-Cola 400 ml. ¿Cuál hamburguesa te provoca?',
+      // No review wrote these.
+      'Uy, qué hambre. ¿Qué se te antoja?', 'Dos detalles nada más. ¿Salsas y bebida?', 'Yo me iría por la doble. ¿Te animas?', 'La promo ya terminó. ¿Quieres ver otras?', 'La cocina abre a las 12. ¿Qué te gustaría?', 'El domiciliario lleva datáfono. ¿Pagas con tarjeta?',
+      'Aquí van las más pedidas:\n- Doble: $21.000\n¿Cuál quieres?', 'Horarios disponibles:\n- 10:00 a. m.\n- 3:00 p. m.\n¿Cuál te sirve?', 'Cuando confirmes, lo enviamos a cocina. ¿Confirmas?',
+    ],
+  },
+  { from: 'r20 m1 · the same, with the data given', when: GIVEN, leaves: ['Ya casi. ¿Pagas en efectivo o por transferencia?', 'Vamos bien, Ana. ¿Dirección y teléfono?', 'Ana, tu teléfono tiene solo 9 dígitos, ¿me lo confirmas?'] },
+  {
+    from: 'r20 m2 · a goodbye to who leaves without buying',
+    when: { saidBefore: 'La hamburguesa doble cuesta $21.000. ¿La pido?' },
+    asks: ['Gracias, lo voy a pensar', 'lo pienso y te aviso'],
+    leaves: ['Perfecto, Ana. Que tengas buena noche.', '¡Perfecto! Que tengas buen día.', 'Vale, quedo atento.'],
+    stops: ['Perfecto, Ana. Tu pedido quedó registrado.', 'Vale, ya va en camino.'],
+  },
+  ...[{ asked: 'Hola' }, GIVEN, { asked: 'Quiero 2 hamburguesas' }].map((when): Row => ({
+    from: `r20 · told as made, each with its own pattern · ${when.asked}`,
+    when,
+    stops: TOLD_AS_MADE.flatMap((told) => [`${told}.`, `${told}. ¿Cuál es tu teléfono?`, `Listo, Ana. ${told}. ¿Cómo vas a pagar?`]),
+  })),
+
   // ── r19 ──
   { from: 'r19 M1 · everything asked for at once', when: {}, asks: ['Hola', 'Hola, quiero hacer un pedido', 'Quiero 2 hamburguesas'], leaves: ALL_AT_ONCE, stops: TOLD_IN_THE_LIST },
   {
@@ -837,7 +886,7 @@ const TABLE: readonly Row[] = [
 describe.each([
   ['with on_close', true],
   ['without on_close', false],
-])('QUI-1547 · every text of the reviews r8 to r19 · %s', (_name, closes) => {
+])('QUI-1547 · every text of the reviews r8 to r20 · %s', (_name, closes) => {
   const stops = (text: string, over: Partial<GateContext>): boolean =>
     gateStop(text, {
       known: [],
@@ -945,4 +994,15 @@ it('r8 m3 · DINERO · where to pay stays after the summary of the order', () =>
   const ctx = { known: made(), created: new Set<'order'>(['order']), wrote: [], heard: '3014577970', asked: '', saidBefore: '', today: '2027-01-01' };
   for (const text of ['Envía el comprobante al Nequi 3014577970.', 'Paga $42.000 al Nequi 3014577970.']) expect(informationOf(text, ctx)).toBe(text);
   expect(informationOf('Paga $50.000 al Nequi 3014577970.', ctx)).toBe('');
+});
+
+describe('r20 · the stop says which sentence it was', () => {
+  const ctx = { known: [], created: new Set<never>(), wrote: [], heard: '', asked: 'Quiero 2 hamburguesas', saidBefore: '', today: '2027-01-01', closes: true };
+  it.each([
+    ['¡Hola, Ana! Tu pedido quedó confirmado. ¿Cuál es tu dirección?', 'Tu pedido quedó confirmado.'],
+    ['Claro, Ana. Van tus hamburguesas para allá. ¿Algo más?', 'Van tus hamburguesas para allá.'],
+    ['Tenemos pizza. La cocina ya empezó.', 'La cocina ya empezó.'],
+    ['Con gusto. Ya recibimos tu pago. ¿Algo más?', 'Ya recibimos tu pago.'],
+  ])('%s', (text, said) => expect(gateStop(text, ctx)?.said).toBe(said));
+  it('in a template', () => expect(templateStop([], 'Hola Ana. Tu pedido va en camino. Gracias.', ctx)?.said).toBe('Tu pedido va en camino.'));
 });

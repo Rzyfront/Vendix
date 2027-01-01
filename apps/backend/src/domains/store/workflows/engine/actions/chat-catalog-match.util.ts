@@ -55,6 +55,8 @@ const SYNONYMS: readonly (readonly string[])[] = [
   ['televisor', 'tv', 'television'],
   ['nevera', 'refrigerador'],
   ['manicure', 'manicura'],
+  ['malteada', 'batido', 'milkshake'],
+  ['alitas', 'alas'],
   ['pedicure', 'pedicura'],
   ['shampoo', 'champu', 'shampu'],
   ['corte de cabello', 'corte de pelo', 'motilado', 'motilada', 'peluqueada'],
@@ -79,9 +81,15 @@ const CLEAR_WORD = 0.75;
 const singular = (word: string): string => (word.length > 3 ? word.replace(/s$/, '') : word);
 const wordsKey = (text: string): string => text.split(' ').map(singular).join(' ');
 
+/** «Uñas»: without its ñ it is the article «unas». */
+const NAILS = /(?<!\p{L})uñas?(?!\p{L})/giu;
+const nailsAsService = (query: string): string => query.normalize('NFC').replace(NAILS, 'manicure');
+
 /** What the customer wrote and the same with each synonym. */
 export function queryAlternatives(query: string): string[] {
   const said = normalizeSearchText(query);
+  const service = nailsAsService(query);
+  if (service !== query.normalize('NFC')) return [said, ...queryAlternatives(service)];
   const padded = ` ${wordsKey(said)} `;
   const out = new Set<string>([said]);
   for (const group of SYNONYMS) {
@@ -150,6 +158,20 @@ function onlyBeginnings(said: readonly MatchText[], entry: ChatCatalogEntry): bo
   return alike.length > 0 && alike.every(([word, other]) => other.length <= 3 && word.length > other.length + 1 && word.startsWith(other));
 }
 
+const MIN_TYPO_LENGTH = 5;
+/**
+ * Review r20 (m3) · The same word, its root, part of a compound or a typo of
+ * it. «Alas» only resembles «Talla»: that is another word.
+ */
+function sharesWord(word: string, other: string): boolean {
+  const alike = wordSimilarity(word, other);
+  if (alike >= CLEAR_WORD) return true;
+  if (alike === 0) return false;
+  const [short, long] = word.length <= other.length ? [word, other] : [other, word];
+  if (long.startsWith(short) || singular(long).endsWith(singular(short))) return true;
+  return short.length >= MIN_TYPO_LENGTH && word[0] === other[0];
+}
+
 /** How much each product looks like the query, and the order they are shown in. */
 function matcherOf(query: string) {
   const said = matchText(query);
@@ -171,6 +193,10 @@ function matcherOf(query: string) {
       (name.tokens.some((other) => alike(tokens[0], other)) || name.tokens.every((other) => tokens.some((word) => alike(word, other))))
     );
   };
+  const shares = (entry: ChatCatalogEntry): boolean =>
+    [entry.text, ...entry.variants].some(
+      (name) => matchers.some((m) => m.said.tokens.some((word) => name.tokens.some((other) => sharesWord(word, other)))) || joined.some(({ word }) => name.tokens.some((other) => singular(other) === word)),
+    );
   const tea = onlyTea(query);
   const scoreOf = (entry: ChatCatalogEntry): number => {
     if (entry.codes.includes(code)) return 100;
@@ -188,7 +214,7 @@ function matcherOf(query: string) {
     }
     // «Agua con gas» only has the beginning of «gaseosa».
     const byChance = best < SURE_SCORE && onlyBeginnings(matchers.map((m) => m.said), entry);
-    if (best >= MIN_CANDIDATE_SCORE && !byChance) return best;
+    if (best >= MIN_CANDIDATE_SCORE && !byChance && shares(entry)) return best;
     const inCategory = entry.categories.some((name) => matchers.some((m) => sameCategory(m.said.tokens, name)));
     if (inCategory) return CATEGORY_SCORE;
     if (byChance) return ONE_WORD_SCORE;
@@ -220,7 +246,7 @@ const ASKING =
 
 /** «Dos hamburguesas y una coca cola»: each product by itself. */
 export function queryParts(query: string): string[] {
-  const parts = query
+  const parts = nailsAsService(query)
     .split(/[,;+\n]|\s+(?:y|e|m[aá]s)\s+/i)
     .map((part) => normalizeSearchText(part).trim().replace(ASKING, ''))
     .filter((part) => /\p{L}{3}|^tes?$/u.test(part));

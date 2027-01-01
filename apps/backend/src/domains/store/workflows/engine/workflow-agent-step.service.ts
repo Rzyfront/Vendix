@@ -83,6 +83,7 @@ import {
   evidenceOf,
   failedClosingSummary,
   falseClaimNote,
+  stoppedQuote,
   namesKnown,
   noDataSummary,
   notDoneSummary,
@@ -971,9 +972,10 @@ export class WorkflowAgentStepService {
   /** Told to the AI, once, about the text that did not leave. */
   private correction(turn: TurnState, stop: GateStop, canClose: boolean, canHandOff: boolean): string {
     const records = this.concerned(turn);
-    if (stop.payment) return paymentNotSavedNote(canHandOff);
-    if (records.length > 0) return nothingChangedNote(records, canHandOff);
-    return stop.reason === 'claims' && stop.kind ? falseClaimNote([stop.kind], canClose, canHandOff) : nothingClosedNote(canClose, canHandOff);
+    const quoted = (note: string): string => `${note} ${stoppedQuote(stop.said)}`.trim();
+    if (stop.payment) return quoted(paymentNotSavedNote(canHandOff));
+    if (records.length > 0) return quoted(nothingChangedNote(records, canHandOff));
+    return stop.reason === 'claims' && stop.kind ? falseClaimNote([stop.kind], canClose, canHandOff, stop.said) : quoted(nothingClosedNote(canClose, canHandOff));
   }
 
   /** A booking really moved or cancelled in this turn, as the customer reads it. */

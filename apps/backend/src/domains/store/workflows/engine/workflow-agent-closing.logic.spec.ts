@@ -6,6 +6,7 @@ import {
   closingInstructions,
   evidenceOf,
   failedClosingSummary,
+  falseClaimNote,
   personConfirmsText,
   promisesPerson,
   readsAsClosed,
@@ -399,5 +400,12 @@ describe('QUI-1547 · fixed texts', () => {
     expect(closingInstructions(undefined)).toHaveLength(1);
     expect(closingInstructions('handoff').join(' ')).toContain('tú no creas pedidos');
     expect(closingInstructions('order').join(' ')).toContain('crea el pedido con la herramienta');
+  });
+
+  it('r20 · falseClaimNote quotes the exact sentence that was stopped', () => {
+    const withQuote = falseClaimNote(['order'], true, true, 'Van tus hamburguesas para allá.');
+    expect(withQuote).toContain('La frase que lo frenó es: «Van tus hamburguesas para allá.». Cámbiala o quítala.');
+    const withoutQuote = falseClaimNote(['order'], true, true);
+    expect(withoutQuote).not.toContain('La frase que lo frenó es:');
   });
 });

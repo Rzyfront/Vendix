@@ -1293,8 +1293,8 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
     it('r5 · what was not understood leaves once it just informs', async () => {
       const t = setup({
         stage: stageOf('order'),
-        messages: [inbound('Hola')],
-        aiResults: [says('Hamburguesa con papas.'), says('La hamburguesa viene con papas y cuesta $18.000.')],
+        messages: [inbound('¿Me mandas 2 hamburguesas?')],
+        aiResults: [says('Dos hamburguesas clásicas.'), says('La hamburguesa viene con papas y cuesta $18.000.')],
       });
       await t.service.execute(row);
       expect(sentText(t)).toBe('La hamburguesa viene con papas y cuesta $18.000.');
@@ -1802,6 +1802,36 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
         expect(t.ai.run).toHaveBeenCalledTimes(1);
         expect(sentText(t)).toBe(text);
       });
+    });
+
+    // Review r20 (M1): the list of products was not sent and the chat went to a person.
+    describe.each(['order', undefined] as const)('the list of what it found, with «Al terminar» %s', (on_close) => {
+      const LIST = '\n1. Hamburguesa Doble - $21.000\n2. Hamburguesa Sencilla - $15.000\n¿Cuál prefieres?';
+      const over = { stage: makeStage({ tools: ORDER, ...(on_close && { on_close }) }), orders: [], messages: [inbound('¿Tienen hamburguesas?')] };
+
+      it.each(['Encontré estas opciones:', 'Encontré estas hamburguesas:'])('«%s» is sent at the first try', async (opening) => {
+        const t = await insists(opening + LIST, over);
+        expect(t.ai.run).toHaveBeenCalledTimes(1);
+        expect(sentText(t)).toBe(opening + LIST);
+        expect(t.tools.call).not.toHaveBeenCalled();
+        expect(t.settled[0]).toMatchObject({ outcome: 'replied' });
+      });
+
+      it('one after the other, when the first try was not true', async () => {
+        const t = await insists('', { ...over, aiResults: [says(`Encontré estas opciones y tu pedido quedó creado.${LIST}`), says(`Encontré estas hamburguesas:${LIST}`)] });
+        expect(sentText(t)).toBe(`Encontré estas hamburguesas:${LIST}`);
+        expect(t.tools.call).not.toHaveBeenCalled();
+        expect(t.settled[0]).toMatchObject({ outcome: 'replied' });
+      });
+    });
+
+    it('r20 · the correction quotes the sentence that was stopped', async () => {
+      const messages = [inbound('Quiero 2 hamburguesas')];
+      const t = await insists('Con gusto, Ana. Van tus hamburguesas para allá. ¿Algo más?', { orders: [], messages });
+      const note = t.ai.run.mock.calls[1][0].messages.at(-1).content;
+      expect(note).toContain('NO se envió');
+      expect(note).toContain('«Van tus hamburguesas para allá.»');
+      expect(note).not.toContain('Con gusto');
     });
 
     it('the note says it when the notice could not leave', async () => {

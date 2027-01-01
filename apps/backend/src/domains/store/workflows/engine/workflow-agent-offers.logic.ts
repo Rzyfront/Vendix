@@ -11,7 +11,7 @@ import { ANY_MONEY, sameWord, words } from './workflow-agent-facts.logic';
  */
 const DAYS = '(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo)';
 const MONTHS = '(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)';
-const TIMES = new RegExp(
+export const TIMES = new RegExp(
   [
     '\\b(?:a |de |desde |hasta |entre )?las? \\d{1,2}(?::\\d\\d)?(?: ?[ap]m\\b)?',
     '\\b\\d{1,2}:\\d\\d(?: ?[ap]m\\b)?|\\b\\d{1,2} ?[ap]m\\b',

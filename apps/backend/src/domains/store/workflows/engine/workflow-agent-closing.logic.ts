@@ -673,11 +673,19 @@ const KIND_TEXT: Readonly<Record<ClosingKind, { noun: string; article: string; c
   quotation: { noun: 'cotización', article: 'la cotización', created: 'creada' },
 };
 
-/** Told to the AI, once, when its text confirms something that does not exist. */
-export function falseClaimNote(kinds: readonly ClosingKind[], canClose: boolean, canHandOff = false): string {
+const MAX_QUOTE = 300;
+/** Review r20 (M1) · The exact words that were stopped: without them the AI does not know what to change. */
+export function stoppedQuote(said?: string): string {
+  const quote = said?.replace(/\s+/g, ' ').trim();
+  return quote ? `La frase que lo frenó es: «${quote.length > MAX_QUOTE ? `${quote.slice(0, MAX_QUOTE)}…` : quote}». Cámbiala o quítala. ` : '';
+}
+
+/** Told to the AI, once, when its text confirms something that does not exist. `said`: the sentence that does. */
+export function falseClaimNote(kinds: readonly ClosingKind[], canClose: boolean, canHandOff = false, said?: string): string {
   const what = kinds.map((kind) => KIND_TEXT[kind].article).join(' ni ');
   return (
     `Tu mensaje NO se envió: da por hecho ${what} o escribe un número que no existe, y ninguna herramienta lo respalda en esta conversación. ` +
+    stoppedQuote(said) +
     (canClose
       ? `Si ya tienes los datos, créalo ahora con la herramienta. ${OWNER_ASKS_FIRST} Si no, escribe otra respuesta sin decir que quedó creado o confirmado. `
       : 'Escribe otra respuesta sin decir que quedó creado o confirmado. ') +

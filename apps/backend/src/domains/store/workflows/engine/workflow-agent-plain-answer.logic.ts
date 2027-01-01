@@ -36,6 +36,22 @@ const GOING: readonly RegExp[] = [
 /** «El pan lo horneamos cada mañana»: how it is made, for everyone. */
 const HOW_IT_IS_MADE =
   ' (?:con \\d+ ?(?:g|gr|gramos|kg|ml|onzas?)\\b|cada (?:dia|manana)\\b|todos los dias\\b|a diario\\b|en casa\\b|a mano\\b|a la (?:parrilla|plancha|brasa)\\b|al (?:carbon|horno|momento)\\b)';
+/** Told of this sale as something that already happened, or is happening. */
+const HAPPENED: readonly RegExp[] = [
+  ...GOING,
+  /\b(?:ya|te|se) l[oa]s? (?!pued|pod|quier|recomiend|recomend|cuent|explic|muestr|describ|ofrec|compart|ense|dig|dej|tom|anot|apunt|sirv|agreg|sum|tra(?:e|en)\b|ten)\p{L}+/u,
+  /\bl[oa]s? (?:envi|mand|despach|entreg|prepar|alist|llev|pas|ped|registr|apart|separ|agend|reserv|program|confirm|cre|mont|orden|encarg|proces|ingres|empac|cocin)(?:amos|imos|aremos|iremos|o)\b(?! (?:todos los dias|a diario|cada|a domicilio|con|en casa|a mano|a la|al|siempre|calientes?|frescos?|frescas?)\b)/,
+  /\b(?:te|l[oa]s?) tenemos (?:ya )?(?:list|separad|apartad|en preparacion)/,
+  /\b(?:enviamos|preparamos|alistamos|despachamos|registramos|apartamos|separamos)\s+(?:ya\s+)?(?:\d|una?\b|dos\b|tres\b|todo\b)/,
+  new RegExp(`\\b(?:he|hemos|acabo de|acabamos de)\\s+(?!encontr|busc|revis|consult|entend|selecc|vist|mir|le[ií]d|pens|anot|apunt|agreg)\\p{L}{4,}(?!\\s+(?:tus?|el|la|los)\\s+${NOT_BOUGHT}\\b)(?!\\p{L})`, 'u'),
+  /\bqued(?:a|an|as|o|aron|aste)\s+(?:(?:ya|todo|muy|bien)\s+)*(?:list|pedid|confirmad|registrad|agendad|reservad|separad|apartad|hech|cread|montad|program|asegurad|en firme)/,
+  /\b(?:pued\p{L}* (?:pasar a )?(?:recoger|reclamar)l[oa]s? (?:ya|en \d|ahora)|ya pued\p{L}* (?:pasar|venir|esperar|recoger|reclamar))/u,
+  // «El cupo de las 3 es tuyo»
+  /\b(?:es|son|sera|seran) (?:ya )?(?:tuy|suy)[oa]s?\b/,
+  // «Ya tienes tus hamburguesas», «Van tus hamburguesas», «Tus hamburguesas llegan pronto»
+  new RegExp(`\\b(?:ya|van?|salen?|vienen?|llegan?|marchan?|(?:envi|despach|prepar|alist|empac|cocin|mand)(?:amos|ando)) (?:(?:tienes|van?|estan?|salen?|en camino) )?tus? (?!${NOT_BOUGHT}\\b)\\p{L}+`, 'u'),
+  new RegExp(`\\btus? (?!${NOT_BOUGHT}\\b)\\p{L}+ (?:\\p{L}+ )?(?:ya|llegan?|salen?|(?:estan?|van?) (?:en camino|saliendo|list|confirmad|siendo))\\b(?! (?:en|por|a) \\$)`, 'u'),
+];
 const DONE_FOR_YOU: readonly RegExp[] = [
   ...GOING,
   /\b(?:ya|te|se) l[oa]s? (?!pued|pod|quier|recomiend|recomend|cuent|explic|muestr|describ|ofrec)\p{L}+/u,
@@ -46,7 +62,7 @@ const DONE_FOR_YOU: readonly RegExp[] = [
   ),
   /\b(?:te|l[oa]s?) tenemos (?:ya )?(?:list|separad|apartad|en preparacion)/,
   new RegExp(`\\btus?\\s+(?!${NOT_BOUGHT}\\b)\\p{L}+`, 'u'),
-  /\bqued(?:o|aron|aste)\s+(?!agotad|sin\b|pendient|cancelad)/,
+  /\bqued(?:o|aron|aste)\s+(?!agotad|sin\b|pendient|cancelad|atent|a la orden|al pendiente)/,
   /\bqued(?:a|an|as)\s+(?:(?:ya|todo|muy|bien)\s+)*(?:list|pedid|confirmad|anotad|apuntad|registrad|agendad|reservad|separad|apartad|para\b|hecho|(?:el|este|hoy|manana)\b|a las? \d)/,
   new RegExp(`\\b(?:he|hemos|acabo de|acabamos de)\\s+\\p{L}{4,}(?!\\s+(?:tus?|el|la|los)\\s+${NOT_BOUGHT}\\b)(?!\\p{L})`, 'u'),
   /\b(?:enviamos|preparamos|alistamos|despachamos|llevamos|registramos|anotamos|apartamos|separamos)\s+(?:ya\s+)?(?:\d|una?\b|dos\b|tres\b|todo\b)/,
@@ -146,6 +162,13 @@ const says = (pattern: RegExp, sentence: string): boolean => {
   const match = pattern.exec(sentence);
   return !!match && !notYet(sentence.slice(0, match.index), sentence.slice(match.index + match[0].length));
 };
+
+/** «Ya lo enviamos», «te lo despachamos», «registré tu pedido»: this sentence tells it as done, whatever is next to it. */
+export function saysItHappened(sentence: string): boolean {
+  const lower = sentence.normalize('NFC').toLowerCase();
+  const flat = flatOf(lower).replace(REASSURES, ' ').replace(FAREWELL, ' ');
+  return promisesNotice(flat) || HAPPENED.some((pattern) => says(pattern, flat)) || says(CLOSED_IT, lower) || closedAlready(lower);
+}
 
 function sentenceSays(lower: string, item: boolean, existing: boolean): PlainAnswer | 'item' | null {
   const whole = flatOf(lower).replace(REASSURES, ' ');

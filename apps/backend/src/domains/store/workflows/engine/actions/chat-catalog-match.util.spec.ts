@@ -142,6 +142,30 @@ describe('QUI-1547 · matchChatCatalog', () => {
     expect(found('hamburguesa doble con tocineta', ...menu)).toEqual(['Hamburguesa Doble']);
   });
 
+  it('resembling another word of the name is not a match (review r20 m3, n1)', () => {
+    const menu = [
+      entry(1, 'Camiseta Básica Negra', { variants: [{ name: 'Talla M' }, { name: 'Talla L' }] }),
+      entry(2, 'Alitas x 12'),
+      entry(3, 'Ensalada César'),
+      entry(4, 'Manicure Tradicional'),
+      entry(5, 'Malteada de Fresa'),
+      entry(6, 'Hamburguesa Doble'),
+      entry(7, 'Torta de Chocolate'),
+      entry(8, 'Pizza Hawaiana'),
+    ];
+    const found = (query: string) => matchChatCatalog(query, menu).map((e) => e.name);
+    for (const query of ['alas', 'Alas', 'quiero unas alas', 'alitas', 'alita']) expect(found(query)).toEqual(['Alitas x 12']);
+    expect(matchChatCatalog('alas', menu.filter(({ id }) => id !== 2))).toEqual([]);
+    expect(found('talla m')).toEqual(['Camiseta Básica Negra']);
+    expect(found('hamburguesa y alas').sort()).toEqual(['Alitas x 12', 'Hamburguesa Doble']);
+    for (const query of ['uñas', 'Uñas', 'quiero hacerme las uñas']) expect(found(query)).toEqual(['Manicure Tradicional']);
+    expect(found('unas hamburguesas')).toEqual(['Hamburguesa Doble']);
+    expect(found('un batido')).toEqual(['Malteada de Fresa']);
+    expect(found('cola')).toEqual([]);
+    // A typo is still the same word.
+    for (const [query, name] of [['amburguesa', 'Hamburguesa Doble'], ['hamburgesas', 'Hamburguesa Doble'], ['piza', 'Pizza Hawaiana'], ['ensalda', 'Ensalada César'], ['maltiada', 'Malteada de Fresa']]) expect(found(query)[0]).toBe(name);
+  });
+
   it('says nothing matches instead of inventing', () => {
     expect(names('bicicleta')).toEqual([]);
     expect(names('   ')).toEqual([]);

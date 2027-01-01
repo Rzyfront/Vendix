@@ -18,6 +18,8 @@ const SAYS_NO = /^[^\p{L}]*no\b/u;
 /** «Dame un momento», «ya te digo»: they have not answered yet. */
 const WAIT_FOR_ME = /\b(?:(?:da(?:me|nos)|deme|espera(?:me)?|espere(?:me)?) (?:un|una|unos|que)|un (?:momento|momentico|minuto|segundo)|(?:ya|ahora|ahorita) (?:te|le|les) (?:digo|confirmo|escribo|mando|envio|paso|aviso)|(?:dejame|deja) (?:ver|pensar|revisar|mirar|preguntar)|ya vuelvo)\b/;
 export const asksToWait = (asked: string): boolean => WAIT_FOR_ME.test(plain(asked));
+/** «Gracias, lo voy a pensar» */
+export const leavesIt = (asked: string): boolean => LEAVES_IT.test(plain(asked));
 const declinesToBuy = (told: string): boolean => SAYS_NO.test(told) || LEAVES_IT.test(told);
 
 /** What an order or a booking is made with, each one a different piece. */

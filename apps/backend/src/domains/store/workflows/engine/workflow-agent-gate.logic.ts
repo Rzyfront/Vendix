@@ -42,12 +42,12 @@ import {
 } from './workflow-agent-facts.logic';
 import { SAVED, flatOf, givesFacts, onlyThanks, plainAnswer, saysItIsClosed, saysItIsGoing, unbackedAnswer, withoutCourtesy } from './workflow-agent-plain-answer.logic';
 import { listsData, requestsData, withBullets, withoutRequests } from './workflow-agent-requests.logic';
-import { BEFORE_MAKING_IT, addsItems, asksForMoreItems, asksIfRight, givesForMade, onlyTakesItems, putsTogether, repeatsItems, saleKindOf, saysItIsMade } from './workflow-agent-nothing-made.logic';
+import { BEFORE_MAKING_IT, addsItems, asksForMoreItems, asksIfRight, givesForMade, onlyAgrees, onlyTakesItems, putsTogether, repeatsItems, saleKindOf, saysItIsMade } from './workflow-agent-nothing-made.logic';
 import { deniesMoneyOwed, paidTold, thanksForProof, toldOfPaying } from './workflow-agent-paid.logic';
 import { stillLacks } from './workflow-agent-offers.logic';
 import { summaryIn } from './workflow-agent-summary.logic';
 import { Wish, inPlay, namesSetAside, wishOf } from './workflow-agent-aim.logic';
-import { asksToWait, gaveEverything, gaveSaleData, nothingMore, refuses, saysItCannot } from './workflow-agent-sale-data.logic';
+import { leavesIt, asksToWait, gaveEverything, gaveSaleData, nothingMore, refuses, saysItCannot } from './workflow-agent-sale-data.logic';
 
 /**
  * Review r6 of QUI-1547 (M1) · The only gate for what the AI says to a
@@ -89,6 +89,12 @@ export interface GateStop {
   reason: 'claims' | 'unclear';
   /** DINERO · It gives for received a payment that is not saved. */
   payment?: boolean;
+  /** Review r20: the exact sentence that was stopped, to tell the AI which one. */
+  said?: string;
+}
+/** The sentence being judged, so the stop can quote it. */
+interface Judged {
+  sentence?: string;
 }
 
 const SENTENCES = /(?<=[.!?…])\s+|\n+/;
@@ -765,6 +771,14 @@ const wrongDebt = (sentence: string, all: GateContext): boolean => OF_THE_DEBT.t
 
 /** Why `text` may not reach the customer, or null when it may. */
 export function gateStop(text: string, all: GateContext): GateStop | null {
+  const at: Judged = {};
+  const stop = judge(text, all, at);
+  if (!stop) return null;
+  // Stopped as a whole: the first sentence that would be stopped alone.
+  return { ...stop, said: (at.sentence ?? text.split(SENTENCES).find((sentence) => !!judge(sentence, all, {})) ?? text).trim() };
+}
+
+function judge(text: string, all: GateContext, at: Judged): GateStop | null {
   if (!text) return null;
   const ctx = withoutOthers(all, text);
   // Review r10 (m4): «👍» alone reads as a yes.
@@ -811,6 +825,7 @@ export function gateStop(text: string, all: GateContext): GateStop | null {
   /** It answers what was asked about the store. */
   let answered = false;
   for (const sentence of whole.split(SENTENCES)) {
+    at.sentence = sentence;
     // Review r12 (M1): like its question, what it asks for gives nothing for done.
     const said = withoutRequests(withoutQuestions(sentence), listed);
     if (!/\p{L}{2}/u.test(said) && amountTold(said, ctx) === null) {
@@ -904,6 +919,7 @@ export function gateStop(text: string, all: GateContext): GateStop | null {
     }
     left.push(sentence);
   }
+  at.sentence = undefined;
   // «¡Listo, Ana!» next to what was read gives nothing else for done.
   const polite = (sentence: string) =>
     read && !more && (['courtesy', 'agrees'].includes(plainAnswer(withoutQuestions(sentence))) || remindsOnly(plain(withoutQuestions(sentence))));
@@ -919,10 +935,17 @@ export function gateStop(text: string, all: GateContext): GateStop | null {
   const closed = readsAsClosed(rest);
   if (closed) return { kind: closed, reason: 'claims' };
   // «Ok gracias» → «¡Perfecto! Cualquier cosa me escribes»
-  const settled = nothingElse || (acknowledges(ctx.asked) && !asksCustomer(ctx.saidBefore));
+  const settled = nothingElse || (!existing && !gave && leavesIt(ctx.asked)) || (acknowledges(ctx.asked) && !asksCustomer(ctx.saidBefore));
   const thanked = onlyThanks(ctx.asked) || (settled && ['agrees', 'courtesy'].includes(plainAnswer(rest)));
   // «Listo, entonces 2 hamburguesas y una gaseosa. ¿Algo más?»: it repeats what was just asked for.
   if (!existing && !open && !gave && asksForMoreItems(questions) && repeatsItems(rest, ctx.asked, ctx.customerName)) return null;
+  if (nothingMade && !open) {
+    const told = rest.split(SENTENCES).find((sentence) => givesForMade(withoutQuestions(sentence), { ...ctx, questions, gave }));
+    at.sentence = told;
+    if (told) return { kind: saleKindOf(told, `${ctx.saidBefore}\n${ctx.asked}`), reason: 'claims' };
+    // Review r20 (M1): while they have not given their data nobody waits for anything, so what is not recognised leaves too.
+    if (!gave && !onlyAgrees(rest, ctx.asked, ctx.customerName, wants)) return null;
+  }
   const answer = unbackedAnswer(rest, thanked, existing);
   if (answer === 'claims') return { kind: about, reason: 'claims' };
   if (answer === 'unclear' && existing && HOW_LONG.test(plain(ctx.asked)) && ONLY_TIME.test(withoutName(withoutCourtesy(flatOf(rest)), ctx).replace(/^[^\p{L}\d]*claro\b/u, '')) && !wants) return null;
@@ -970,7 +993,7 @@ const ofTheStore = (flat: string): boolean => /\bnuestr[oa]s?\b/.test(flat) && !
  * was created in an earlier turn proves it too, with the state that is saved,
  * unless the customer is now asking for another thing.
  */
-function toldAsDone(text: string, all: GateContext): GateStop | null {
+function toldAsDone(text: string, all: GateContext, at: Judged): GateStop | null {
   const ctx = withoutOthers(all, text);
   const whole = tidy(text.replace(/[*_~]/g, ''));
   const about = ctx.known.find((record) => record.live)?.kind ?? null;
@@ -980,13 +1003,17 @@ function toldAsDone(text: string, all: GateContext): GateStop | null {
   // The store wrote the numbers of the fixed text; the ones of the AI are judged with its values.
   const proof = { created, known: more ? [] : ctx.known, heard: `${ctx.heard}\n${text}` };
   const [unproven] = unprovenClosings(whole, proof);
-  if (unproven) return { kind: unproven, reason: 'claims' };
+  if (unproven) {
+    at.sentence = whole.split(SENTENCES).find((sentence) => unprovenClosings(sentence, proof).length > 0);
+    return { kind: unproven, reason: 'claims' };
+  }
 
   const records = currentRecords(ctx).filter(({ live, read }) => live || read);
   const moved = ctx.wrote.some(({ capability }) => capability === 'vendix.order.change_status');
   const sentences = whole.split(SENTENCES);
   const questions = plain(whole).match(/[^.!?\n]*\?/g) ?? [];
   for (const sentence of sentences) {
+    at.sentence = sentence;
     const said = withoutRequests(withoutQuestions(sentence));
     if (!/\p{L}{2}/u.test(said)) continue;
     const unpaid = deniesDebt(said, all);
@@ -1002,9 +1029,11 @@ function toldAsDone(text: string, all: GateContext): GateStop | null {
       if (told.untrue) return { kind: told.last?.kind ?? about, reason: 'claims' };
     }
   }
+  at.sentence = undefined;
   if (created.size > 0 || sentences.some((sentence) => tellsOfClosed(sentence, ctx))) return null;
   const ofThem = sentences.filter((sentence) => !ofTheStore(plain(sentence)));
   const made = ofThem.find((sentence) => !waitsForIt(plain(sentence)) && saysItIsMade(withoutQuestions(sentence), questions));
+  at.sentence = made ?? ofThem.find((sentence) => saysItIsGoing(sentence) || saysItIsClosed(sentence));
   return made || saysItIsGoing(ofThem.join('\n')) || saysItIsClosed(ofThem.join('\n')) ? { kind: saleKindOf(made ?? whole, ctx.asked), reason: 'claims' } : null;
 }
 
@@ -1027,7 +1056,9 @@ export function templateStop(values: ReadonlyArray<{ value: string; lines: reado
     const stop = wrongFigure(lines, withoutOthers(ctx, text));
     if (stop) return stop;
   }
-  return toldAsDone(text, ctx);
+  const at: Judged = {};
+  const stop = toldAsDone(text, ctx, at);
+  return stop && { ...stop, said: (at.sentence ?? text).trim() };
 }
 
 /** Another amount, day or hour than the saved one, or a number that does not exist. */
@@ -1035,12 +1066,13 @@ function wrongFigure(lines: readonly string[], ctx: GateContext): GateStop | nul
   const heard = [ctx.heard, ...ctx.known.map((record) => record.number)].join('\n');
   const bookings = ctx.known.filter(({ kind, live, saved }) => kind === 'booking' && live && saved);
   for (const line of lines) {
+    const said = line.trim();
     const [invented] = unprovenClosings(line, { created: ALL_KINDS, known: [], heard });
-    if (invented) return { kind: invented, reason: 'claims' };
-    if (amountTold(line, ctx) === 'contradicts') return { kind: ctx.known[0]?.kind ?? null, reason: 'claims' };
+    if (invented) return { kind: invented, reason: 'claims', said };
+    if (amountTold(line, ctx) === 'contradicts') return { kind: ctx.known[0]?.kind ?? null, reason: 'claims', said };
     const ofBooking = KIND_WORDS.booking.test(plain(line)) && bookings.length > 0;
     if (ofBooking && bookings.every((record) => toldOf(line, record, { today: ctx.today, customerName: ctx.customerName, how_many: [] }).told === 'contradicts')) {
-      return { kind: 'booking', reason: 'claims' };
+      return { kind: 'booking', reason: 'claims', said };
     }
   }
   return null;
