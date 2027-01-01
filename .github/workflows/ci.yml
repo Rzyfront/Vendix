@@ -602,10 +602,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node ../../scripts/ci/specs.cjs lista backend-workflows-postgres > "$RUNNER_TEMP/specs.txt"
-          node ../../scripts/ci/specs.cjs lista importador-postgres >> "$RUNNER_TEMP/specs.txt"
-          # Reparto alternado: cada parte lleva pruebas cortas y largas.
-          awk -v p="${{ matrix.parte }}" '(NR - 1) % 6 == p - 1' "$RUNNER_TEMP/specs.txt" > "$RUNNER_TEMP/parte.txt"
+          # Reparto por lo que tarda cada una (SLOW_POSTGRES): alternadas, una parte se pasó de 45 min.
+          node ../../scripts/ci/specs.cjs partir ${{ matrix.parte }} 6 > "$RUNNER_TEMP/parte.txt"
           mapfile -t specs < "$RUNNER_TEMP/parte.txt"
           (( ${#specs[@]} > 0 ))
           admin() { psql -h localhost -U vendix -d postgres -v ON_ERROR_STOP=1 -q "$@"; }

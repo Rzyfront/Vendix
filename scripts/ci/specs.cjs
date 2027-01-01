@@ -6,6 +6,7 @@
 //   node scripts/ci/specs.cjs validar        falla si una ruta no existe o se repite
 //   node scripts/ci/specs.cjs ordenar        ordena las listas y quita repetidas
 //   node scripts/ci/specs.cjs lista <lista>  imprime las rutas, una por línea
+//   node scripts/ci/specs.cjs partir <parte> <de>  pruebas contra Postgres de esa parte
 //   node scripts/ci/specs.cjs elegir         decide qué trabajos corren (GITHUB_OUTPUT)
 //   node scripts/ci/specs.cjs resolver       choque en ci.yml al unir develop: toma el
 //                                            ci.yml de develop y pasa tus pruebas a su lista
@@ -211,6 +212,54 @@ function validate() {
   }
   return !failed;
 }
+
+// ── partir ──────────────────────────────────────────────────────────────────
+
+/**
+ * Segundos que tardaron en GitHub (1-ene-2027) las pruebas más largas contra
+ * Postgres. Solo sirve para repartirlas: una que falte cuenta como corta.
+ */
+const SLOW_POSTGRES = {
+  'src/domains/store/imports/adapters/accounting/opening-balances.runner.postgres.spec.ts': 1557,
+  'src/domains/store/imports/adapters/accounting/journal-entries.runner.postgres.spec.ts': 1006,
+  'src/domains/store/imports/runs/import-year-split.service.spec.ts': 800,
+  'src/domains/store/imports/match/import-existing-choice.postgres.spec.ts': 631,
+  'src/domains/store/imports/accounting/import-stock-entry.check.spec.ts': 283,
+  'src/domains/store/imports/split/import-split.service.spec.ts': 267,
+  'src/domains/store/imports/apply/import-apply.interrupted.postgres.spec.ts': 252,
+  'src/domains/store/imports/adapters/wallets/wallets-opening.runner.postgres.spec.ts': 245,
+  'src/domains/store/imports/adapters/layaway/layaway-opening.runner.postgres.spec.ts': 237,
+  'src/domains/store/imports/reports/migration-reconciliation/reconciliation.postgres.spec.ts': 198,
+  'src/domains/store/imports/adapters/inventory-batches/inventory-batches.postgres.spec.ts': 195,
+  'src/domains/store/imports/archive/import-archive-writer.service.spec.ts': 184,
+  'src/domains/store/imports/revert/import-revert.postgres.spec.ts': 178,
+  'src/domains/store/imports/apply/import-apply.products.postgres.spec.ts': 161,
+  'src/domains/store/imports/outcomes/import-row-outcomes.postgres.spec.ts': 152,
+  'src/domains/store/imports/analysis/import-table-analysis.postgres.spec.ts': 150,
+  'src/domains/store/accounting/auto-entries/fiscal-scope-previous-book.postgres.integration.spec.ts': 123,
+  'src/domains/store/imports/match/import-existing.postgres.spec.ts': 119,
+  'src/domains/store/imports/apply/import-apply.exclude-adjustments.postgres.spec.ts': 118,
+  'src/testing/query-budget/query-budget.postgres.integration.spec.ts': 117,
+  'src/domains/store/imports/adapters/party/party-import-targets.runner.postgres.spec.ts': 107,
+  'src/domains/store/imports/adapters/layaway/layaway-opening.staging.postgres.spec.ts': 99,
+};
+const SHORT_SECONDS = 20;
+/** La primera parte corre antes las pruebas de flujos, sin base. */
+const FIRST_PART_SECONDS = 540;
+
+/** Reparte `entries` en `total` partes de duración parecida: la más larga que falte, a la parte con menos. */
+function splitByTime(entries, total) {
+  const seconds = (entry) => SLOW_POSTGRES[entry] ?? SHORT_SECONDS;
+  const parts = Array.from({ length: total }, (_, i) => ({ entries: [], seconds: i === 0 ? FIRST_PART_SECONDS : 0 }));
+  for (const entry of [...entries].sort((a, b) => seconds(b) - seconds(a) || byCodePoint(a, b))) {
+    const lightest = parts.reduce((least, part) => (part.seconds < least.seconds ? part : least));
+    lightest.entries.push(entry);
+    lightest.seconds += seconds(entry);
+  }
+  return parts;
+}
+
+const postgresSpecs = () => ['backend-workflows-postgres', IMPORTADOR_POSTGRES].flatMap((name) => readList(name).entries);
 
 // ── elegir ──────────────────────────────────────────────────────────────────
 
@@ -504,18 +553,22 @@ function resolveConflict() {
 
 // ── Entrada ─────────────────────────────────────────────────────────────────
 
-function main([command, name]) {
+function main([command, name, of]) {
   if (command === 'validar') return validate();
   if (command === 'ordenar') return LISTS.forEach((n) => writeList(n, readList(n)));
   if (command === 'elegir') return choose(process.env);
   if (command === 'resolver') return resolveConflict();
   if (command === 'lista' && LISTS.includes(name)) return console.log(readList(name).entries.join('\n'));
-  console.error('Uso: node scripts/ci/specs.cjs validar | ordenar | lista <lista> | elegir | resolver');
+  if (command === 'partir') {
+    const part = splitByTime(postgresSpecs(), Number(of) || 1)[Number(name) - 1];
+    if (part) return console.log(part.entries.join('\n'));
+  }
+  console.error('Uso: node scripts/ci/specs.cjs validar | ordenar | lista <lista> | partir <parte> <de> | elegir | resolver');
   return false;
 }
 
 if (require.main === module && main(process.argv.slice(2)) === false) process.exitCode = 1;
 
 module.exports = {
-  JOBS, READERS, blockSpecs, carryOver, fullRunReason, globToRegExp, isFile, jobBlocks, jobDependencies, listErrors, parseList, selectJobs, specsByList, strayCiSpecs,
+  JOBS, READERS, blockSpecs, carryOver, fullRunReason, globToRegExp, isFile, jobBlocks, jobDependencies, listErrors, parseList, postgresSpecs, selectJobs, SLOW_POSTGRES, specsByList, splitByTime, strayCiSpecs,
 };

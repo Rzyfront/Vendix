@@ -3328,8 +3328,11 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
         const { store } = await ready();
         await stocked(store);
         const card = async () => (await preview(store, await createRun(store, [file([['143505', 120]])]))).cards.find((c) => c.kind === DOUBLE)!;
+        // Its entry has the date of today, whichever it is.
+        const stockOn = (day: string) => db().accounting_entries.updateMany({ where: { accounting_entity_id: store.entity, source_type: 'inventory.adjusted' }, data: { entry_date: new Date(day) } });
+        await stockOn('2026-12-31');
         expect((await card()).message).not.toContain('coinciden con tu balance desde');
-        await db().accounting_entries.updateMany({ where: { accounting_entity_id: store.entity, source_type: 'inventory.adjusted' }, data: { entry_date: new Date('2027-01-10') } });
+        await stockOn('2027-01-10');
         const later = await card();
         expect(later.message).toContain('tus reportes coinciden con tu balance desde el 10/01/2027');
         expect(later.details).toMatchObject({ matches_from: '2027-01-10' });

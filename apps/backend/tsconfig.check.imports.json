@@ -3,6 +3,8 @@
   // `tsconfig.check.json` deja por fuera para no agotar la memoria.
   "extends": "./tsconfig.json",
   "compilerOptions": {
+    // Con estos archivos solos, `expect` e `it` tomaban los tipos de jasmine (los usa la web).
+    "types": ["jest", "node", "multer"],
     "tsBuildInfoFile": "./node_modules/.cache/tsconfig.check.imports.tsbuildinfo"
   },
   "include": ["src/domains/store/imports/**/*spec.ts", "src/**/*.d.ts"]
