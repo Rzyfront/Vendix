@@ -303,6 +303,14 @@ export const visibleSupplierSql = (scope: ExistingReadScope, alias: 's' | 'r' = 
   return Prisma.sql`(${store} IS NULL OR ${store} = ${scope.store_id})`;
 };
 
+/**
+ * The rule of `SuppliersService.getSupplierScopeWhere`: with every store on its
+ * own, one edits only its suppliers; with one organization, the ones of all.
+ */
+export const editableSupplierSql = (scope: Pick<ExistingReadScope, 'store_id'>): Prisma.Sql =>
+  Prisma.sql`(CASE WHEN EXISTS (SELECT 1 FROM "organizations" o WHERE o."id" = s."organization_id" AND o."operating_scope"::text = 'ORGANIZATION')
+    THEN s."store_id" IS NULL ELSE s."store_id" IS NOT DISTINCT FROM ${scope.store_id}::int END)`;
+
 export interface ExistingSuppliers {
   code: CandidatesByKey;
   tax_id: PartiesByDocument;
@@ -325,12 +333,13 @@ export async function readExistingSuppliers(
   const out: ExistingSuppliers = { code: new Map(), tax_id: new Map(), name: new Map() };
   if (codes.length + taxIds.length + names.length === 0) return out;
   const found = await importScopedQueryRaw<
-    { id: number; name: string; code: string | null; tax_id: string | null; document_type: string | null; active: boolean; undone: boolean }[]
+    { id: number; name: string; code: string | null; tax_id: string | null; document_type: string | null; active: boolean; undone: boolean; editable: boolean }[]
   >(
     db,
     importScopedSql`
       SELECT s."id", s."name", s."code", s."tax_id", s."document_type"::text AS document_type,
-        (s."state"::text <> 'archived') AS active, ${undoneSql(scope, 'suppliers', 's."id"')}
+        (s."state"::text <> 'archived') AS active, ${undoneSql(scope, 'suppliers', 's."id"')},
+        ${editableSupplierSql(scope)} AS editable
       FROM "suppliers" s
       WHERE ${tenantSql({ organization_id: scope.organization_id }, 's')} AND ${visibleSupplierSql(scope)}
         ${notOfRun(scope, 'suppliers', 's."id"')}
@@ -344,6 +353,7 @@ export async function readExistingSuppliers(
       label: row.name,
       here: true,
       ...stateOf(row),
+      ...(row.editable === false ? { shared: true as const } : {}),
       document: { number: row.tax_id, type: row.document_type },
     };
     add(out.code, textKey(row.code), supplier);

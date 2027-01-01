@@ -6,7 +6,7 @@ import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../../common
 import type { ApplyCtx } from '../../contracts/import-target-handler.types';
 import type { ImportRowIssue } from '../../contracts/imports-contract';
 import { chosenValue, type ImportChosenRow, type ImportChosenScope } from '../../match/import-existing-choice';
-import { partiesWithDocument, readExistingSuppliers, type ExistingRawClient } from '../../match/import-existing.reader';
+import { editableSupplierSql, partiesWithDocument, readExistingSuppliers, type ExistingRawClient } from '../../match/import-existing.reader';
 import { changeOf, documentForms, nameKey, sameDocument, textKey, type ChangeKind, type TypedDocument } from '../../match/import-existing.core';
 import type { ImportExistingChange } from '../../match/import-existing.types';
 import { computeImportAfterHash } from '../bulk-import-target.adapter';
@@ -105,8 +105,11 @@ export class SuppliersExistingWriter {
     return {
       entity: 'suppliers',
       plan: async ([row]) => {
-        await ctx.tx.$queryRaw(Prisma.sql`SELECT s."id" FROM "suppliers" s
-          WHERE s."id" = ${row.existing_id}::int AND s."organization_id" = ${ctx.snapshot.organization_id} FOR UPDATE`);
+        const locked = await ctx.tx.$queryRaw<{ id: number }[]>(Prisma.sql`SELECT s."id" FROM "suppliers" s
+          WHERE s."id" = ${row.existing_id}::int AND s."organization_id" = ${ctx.snapshot.organization_id}
+            AND ${editableSupplierSql(ctx.snapshot)} FOR UPDATE`);
+        // Not one this store may edit in Suppliers.
+        if (locked.length === 0) return null;
         const record = (await this.read([row.existing_id as number], ctx)).get(row.existing_id as number);
         if (!record) return null;
         const patch = this.patchOf(row, record, values.get(row.id) ?? {}, scope);

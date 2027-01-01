@@ -129,6 +129,8 @@ export interface ExistingCandidate {
   active: boolean;
   /** Archived by the undo of an import: choosing to update it brings it back. */
   undone?: boolean;
+  /** Seen by the store, but the module of its data does not let it edit it: a supplier shared by the organization. */
+  shared?: true;
 }
 
 /** One key of the row and the records that carry it. */
@@ -174,16 +176,19 @@ const otherStoreMessage = (): string =>
       : 'Podrás agregarlo a esta tienda en la próxima versión.'
   }`;
 
+/** Why a record the store sees is not changed from it. */
+export const SHARED_RECORD = 'Desde esta tienda no se puede cambiar.';
+
 /** The store's own record first, then the active one, then the oldest. */
 export function bestCandidate(candidates: readonly ExistingCandidate[]): ExistingCandidate | undefined {
   return [...candidates].sort(
-    (a, b) => Number(b.here) - Number(a.here) || Number(b.active) - Number(a.active) || a.id - b.id,
+    (a, b) => Number(b.here) - Number(a.here) || Number(!!a.shared) - Number(!!b.shared) || Number(b.active) - Number(a.active) || a.id - b.id,
   )[0];
 }
 
 export function existingVerdict(
   key: Pick<ExistingKey, 'by' | 'field' | 'value'>,
-  record: Pick<ExistingCandidate, 'id' | 'here' | 'active' | 'undone'>,
+  record: Pick<ExistingCandidate, 'id' | 'here' | 'active' | 'undone' | 'shared'>,
   /** The row itself matches nothing: it goes with the row of its product that does. */
   through?: 'product_row' | 'variant_row' | 'parent',
 ): ImportExistingVerdict {
@@ -218,9 +223,9 @@ export function existingVerdict(
     issue: {
       field: key.field,
       code: IMPORT_EXISTING_CODES.existing,
-      message: `${what}. No se carga y el registro queda igual.`,
+      message: `${what}. No se carga y el registro queda igual.${record.shared ? ` ${SHARED_RECORD}` : ''}`,
       severity: 'warning',
-      match: { by: key.by, value: key.value },
+      match: { by: key.by, value: key.value, ...(record.shared ? { shared: true as const } : {}) },
     },
   };
 }
@@ -233,7 +238,7 @@ export function possibleVerdict(
   noun: ExistingNoun,
   field: string,
   name: string,
-  record: Pick<ExistingCandidate, 'id'> & Partial<Pick<ExistingCandidate, 'active' | 'undone'>>,
+  record: Pick<ExistingCandidate, 'id'> & Partial<Pick<ExistingCandidate, 'active' | 'undone' | 'shared'>>,
 ): ImportExistingVerdict {
   return {
     kind: 'skip',
@@ -244,9 +249,9 @@ export function possibleVerdict(
     issue: {
       field,
       code: IMPORT_EXISTING_CODES.possible,
-      message: `Posible repetido: ya hay un ${noun} con el mismo nombre. No se carga; escribe ${KEYS_TO_WRITE[noun]} para volver a revisarlo.`,
+      message: `Posible repetido: ya hay un ${noun} con el mismo nombre. No se carga; escribe ${KEYS_TO_WRITE[noun]} para volver a revisarlo.${record.shared ? ` ${SHARED_RECORD}` : ''}`,
       severity: 'warning',
-      match: { by: 'name', value: name },
+      match: { by: 'name', value: name, ...(record.shared ? { shared: true as const } : {}) },
     },
   };
 }

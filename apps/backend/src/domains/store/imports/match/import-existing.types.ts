@@ -57,7 +57,10 @@ export type ImportMatchRow = ImportStagingRow & { matched_by?: string | null; ex
 export const isLeftOutRow = (row: ImportMatchRow): boolean => row.action === 'skip' && !row.matched_by;
 
 /** What the rule stores of a match, inside its issue. */
-export type ImportStoredMatch = Pick<ImportExistingMatch, 'by' | 'value' | 'other_store' | 'same_file_row'>;
+export type ImportStoredMatch = Pick<ImportExistingMatch, 'by' | 'value' | 'other_store' | 'same_file_row'> & {
+  /** Of the whole organization: the store only leaves it as it is or creates another one. */
+  shared?: true;
+};
 
 /** Issue of a repeated row: the reason the person reads plus what matched. */
 export type ImportMatchIssue = ImportRowIssue & { match?: ImportStoredMatch };

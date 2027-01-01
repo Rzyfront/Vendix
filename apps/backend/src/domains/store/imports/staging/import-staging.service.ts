@@ -39,7 +39,7 @@ import { nameKey } from '../match/import-existing.core';
 import { closeSolvedNotice } from '../split/import-split-notice';
 import { IMPORT_MISSED_TURN_CODES } from '../apply/import-chosen-rows';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
-import { IMPORT_CHOICE_TARGETS, IMPORT_CHOSEN_MOVEMENT, choicesFor, importDefaultMovement, isChangingChoice } from '../match/import-existing-choice';
+import { IMPORT_CHOICE_TARGETS, IMPORT_CHOSEN_MOVEMENT, choicesFor, importDefaultMovement, isChangingChoice, isSharedRow } from '../match/import-existing-choice';
 import { IMPORT_MATCHED_OTHER_STORE, importKeepsExisting, importMatchedByFilter } from '../match/import-existing.types';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { documentTablePage, isDocumentTable, manualPageLocator } from '../extract/document/document-extraction.validator';
@@ -519,7 +519,10 @@ export class ImportStagingService {
     const repeated = await this.prisma.import_staging_rows.count({ where: { ...where, run_id: run.id, table_id: tableId, excluded: false } });
     if (repeated === 0) throw invalid('Ninguna fila de esta tabla repite algo de tu tienda.', { reason: 'not_repeated' });
     return this.access.edit(run, body.revision, async (bumped) => {
-      const updated = await this.storeChoice(run.id, tableId, body.choice, where);
+      // A supplier of the whole organization does not take it: it stays in `left`.
+      const own: Prisma.import_staging_rowsWhereInput =
+        table.target_key === 'suppliers' && isChangingChoice(body.choice) ? { AND: [where, { NOT: { errors: { array_contains: [{ match: { shared: true } }] } } }] } : where;
+      const updated = await this.storeChoice(run.id, tableId, body.choice, own);
       if (updated > 0) await this.validation.revalidateTable(bumped, tableId);
       await this.decisions.settle(bumped);
       return { revision: bumped.revision, updated, left: repeated - updated };
@@ -563,7 +566,10 @@ export class ImportStagingService {
     }
   }
 
-  private choiceRefusal(row: Pick<StagingRowRecord, 'matched_by'>): VendixHttpException {
+  private choiceRefusal(row: Pick<StagingRowRecord, 'matched_by'> & Partial<Pick<StagingRowRecord, 'errors'>>): VendixHttpException {
+    if (isSharedRow(row.errors)) {
+      return invalid('Este proveedor no se puede cambiar desde esta tienda: déjalo como está o crea otro aparte.', { reason: 'shared_record' });
+    }
     return row.matched_by === IMPORT_MATCHED_OTHER_STORE
       ? invalid('Es un cliente de otra tienda de tu organización: solo puedes agregarlo a esta tienda, crear otro o dejarlo como está.', { reason: 'other_store' })
       : invalid('Esta fila repite otra del mismo archivo: no hay un registro que cambiar.', { reason: 'same_file' });

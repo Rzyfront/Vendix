@@ -157,6 +157,8 @@ export function applyExistingChoice(verdict: SkipVerdict, choice: ImportExisting
       message: 'Ya existe en otra tienda de tu organización. Se agrega a esta tienda sin cambiar ni mostrar sus datos.',
     });
   }
+  // The module of Suppliers does not let this store edit it either.
+  if (match?.shared) return kept;
   // The same person twice in one file: there is no record to change.
   if (verdict.existing_id === null) return kept;
   if (verdict.archived === 'person') {
@@ -178,17 +180,21 @@ export function choiceRecordOf(verdict: Pick<SkipVerdict, 'matched_by' | 'existi
   return `${verdict.matched_by}:${field}:${String(data[field] ?? '').trim().toLowerCase()}`;
 }
 
+/** The issues of a row say that its record is of the whole organization. */
+export const isSharedRow = (issues: unknown): boolean =>
+  Array.isArray(issues) && (issues as Partial<ImportMatchIssue>[]).some((issue) => issue?.match?.shared === true);
+
 /**
  * Answers a repeated row accepts, `keep` first. `scope`: the ones this phase
  * lets choose (`IMPORT_ENABLED_SCOPE.existing_choices`).
  */
 export function choicesFor(
-  row: { matched_by?: string | null; existing_id?: number | null },
+  row: { matched_by?: string | null; existing_id?: number | null; errors?: unknown },
   scope: readonly ImportExistingChoice[] = IMPORT_ENABLED_SCOPE.existing_choices,
 ): ImportExistingChoice[] {
   if (!row.matched_by) return [];
   const otherStore = row.matched_by === IMPORT_MATCHED_OTHER_STORE;
-  const refused: ImportExistingChoice[] = otherStore ? ['replace'] : (row.existing_id ?? null) === null ? ['update', 'replace'] : [];
+  const refused: ImportExistingChoice[] = otherStore ? ['replace'] : (row.existing_id ?? null) === null || isSharedRow(row.errors) ? ['update', 'replace'] : [];
   return IMPORT_EXISTING_CHOICES.filter((choice) => scope.includes(choice) && !refused.includes(choice));
 }
 

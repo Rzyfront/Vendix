@@ -588,6 +588,46 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect(items.map((i) => i.entity_id)).toEqual([second.id]);
   });
 
+  // ─── Un proveedor de toda la organización (r7) ──────────────────────────
+
+  const BANK = ['code', 'name', 'tax_id', 'phone', 'bank_name', 'bank_account_number'];
+  it('con tiendas separadas, el proveedor compartido solo se deja como está o se crea aparte: su banco no cambia ni se borra', async () => {
+    const a = await createStore('A');
+    const shared = await supplier(a, { store_id: null, tax_id: nit(), phone: '6010000000', bank_name: 'Bancolombia', bank_account_number: '123' });
+    const own = await supplier(a, { bank_name: 'Davivienda' });
+    const before = await photo('suppliers', [shared.id]);
+    const p = await preview(a, 'suppliers', BANK, [[shared.code, shared.name, shared.tax_id, '', 'Banco Ajeno', ''], [own.code, own.name, '', '', 'Nequi', '']]);
+    const [row, mine] = await rowsOf(a, p);
+    expect(row).toMatchObject({ action: 'skip', existing_choices: ['keep', 'create_separate'] });
+    expect(messageOf(row, 'already_exists')).toContain('Desde esta tienda no se puede cambiar');
+    expect(mine.existing_choices).toEqual(expect.arrayContaining(['update', 'replace']));
+    for (const choice of ['update', 'replace'] as const) expect((await failure(choose(a, p, 0, choice))).getStatus()).toBe(422);
+    expect(await chooseAll(a, p, 'replace')).toMatchObject({ updated: 1, left: 1 });
+    expect((await rowsOf(a, p)).map((r) => [r.action, r.existing_choice])).toEqual([['skip', 'keep'], ['update', 'replace']]);
+    expect((await load(a, p)).items.map((i) => i.entity_id)).toEqual([own.id]);
+    expect(await photo('suppliers', [shared.id])).toEqual(before);
+  });
+
+  it('el proveedor que pasa a ser de la organización después de elegir «Reemplazar» tampoco cambia al cargar', async () => {
+    const a = await createStore('A');
+    const old = await supplier(a, { bank_name: 'Bancolombia' });
+    const p = await preview(a, 'suppliers', ['code', 'name', 'bank_name'], [[old.code, old.name, 'Banco Ajeno']]);
+    await chooseAll(a, p, 'replace');
+    await db().suppliers.update({ where: { id: old.id }, data: { store_id: null } });
+    expect((await load(a, p)).items).toEqual([]);
+    expect((await photo('suppliers', [old.id]))[0].bank_name).toBe('Bancolombia');
+  });
+
+  it('con la organización operando junta, el proveedor compartido sí se actualiza', async () => {
+    const a = await createStore('A');
+    await db().organizations.update({ where: { id: a.organization_id }, data: { operating_scope: 'ORGANIZATION' } });
+    const shared = await supplier(a, { store_id: null, bank_name: 'Bancolombia' });
+    const p = await preview(a, 'suppliers', ['code', 'name', 'bank_name'], [[shared.code, shared.name, 'Nequi']]);
+    await chooseAll(a, p, 'update');
+    expect((await load(a, p)).items.map((i) => i.entity_id)).toEqual([shared.id]);
+    expect((await photo('suppliers', [shared.id]))[0].bank_name).toBe('Nequi');
+  });
+
   // ─── Entre la vista previa y la carga ───────────────────────────────────
 
   it('«Reintentar filas con error» conserva «Actualizar» y «Reemplazar», y la fila que encontró su registro ocupado se carga', async () => {
