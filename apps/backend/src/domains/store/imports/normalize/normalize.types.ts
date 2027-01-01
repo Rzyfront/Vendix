@@ -256,6 +256,8 @@ export interface NormalizeMergedRange {
  */
 export interface NormalizedRowBatch {
   table_key: string;
+  /** The columns its cells are under. The list itself: it grows with the table. */
+  columns: readonly NormalizedColumn[];
   rows: NormalizedRow[];
 }
 

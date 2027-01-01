@@ -281,6 +281,16 @@ describe('en la duda se pregunta: un nombre o una columna que nadie conoce (QUI-
   });
 });
 
+it('lo que lee el normalizador trae sus columnas: la empresa de la última fila se ve (QUI-1469)', () => {
+  const session = new TableNormalizer({ today: '2026-12-29' }).session({ table_key: 's1', locator: 'Hoja1' });
+  const people = Array.from({ length: 300 }, (_x, i) => [`Ana ${i}`, String(1090000000 + i), '3005550090']);
+  const batches = [...session.push([['Nombre', 'Cédula', 'Celular'], ...people, ['Granos Andinos SAS', '52123456', '3005550091']], 1), ...session.finish().batches];
+  const beyond = new RowsBeyondSample();
+  for (const batch of batches) for (const row of batch.rows) beyond.add(batch.columns, row.cells);
+  expect(batches.flatMap((b) => b.rows)).toHaveLength(301);
+  expect(beyond.others).toBe(true);
+});
+
 /** Revisión 2: el encabezado calla, pero la celda, el archivo o la pantalla lo dicen. */
 describe('lo que dicen las celdas, el archivo y la pantalla (QUI-1469)', () => {
   const BASE = 'Nombre, Cédula, Celular';
