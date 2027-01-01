@@ -212,6 +212,8 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
         payment_method: 'Nequi',
       });
       expect(orders.create).toHaveBeenCalledTimes(1);
+      // DINERO (review r12 m1): nobody charged it, so who delivers it collects it.
+      expect(orders.create.mock.calls[0][2]).toEqual({ enforcePriceOverridePermission: true, created_by_flow: true, unpaid_delivery: true });
       const dto = orders.create.mock.calls[0][0];
       expect(dto).toMatchObject({
         channel: 'whatsapp',

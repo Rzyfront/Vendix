@@ -117,6 +117,9 @@ const LEFT = ['shipped', 'arriving', 'sent', 'accepted', 'converted', ...ARRIVED
 const MADE = ['processing', 'in_progress', 'attending', 'arriving', 'pending_delivery', 'shipped', ...ARRIVED];
 const WAITS = ['created', 'pending_payment', 'processing', 'pending_delivery', 'pending', 'confirmed', 'draft', 'sent'];
 
+/** DINERO · `pending` is the balance of the order screen (`orderBalanceDue`), never the bare column. */
+const isPaid = (saved: SavedRecord): boolean => saved.pending === 0;
+
 /** What each way of telling how it goes needs saved. `later`: it only has to be still open. */
 const STATE_CLAIMS: ReadonlyArray<{ says: RegExp; holds: (saved: SavedRecord, state: string) => boolean; later?: boolean }> = [
   { says: /\b(?:confirmad|aceptad|aprobad)[oa]s?\b|\bse confirmo\b/, holds: (_s, state) => [...MADE, 'created', 'pending_payment', 'confirmed', 'accepted', 'converted'].includes(state) },
@@ -152,13 +155,19 @@ const STATE_CLAIMS: ReadonlyArray<{ says: RegExp; holds: (saved: SavedRecord, st
     holds: (_s, state) => [...WAITS, 'shipped'].includes(state),
   },
   {
-    says: /\b(?:pendientes? (?:de|por|el) pag\p{L}*|(?:por|sin) pagar|falta (?:el|tu) pago)(?!\p{L})/u,
+    says: /\b(?:pendientes? (?:de|por|el) pag\p{L}*|(?:por|sin) pagar|falta (?:el|tu) pago|faltan? (?:por )?pagar)(?!\p{L})/u,
     holds: (saved, state) => (saved.pending === undefined ? state === 'pending_payment' : saved.pending > 0),
   },
   {
-    says: /\bpagad[oa]s?\b|\bpago (?:\p{L}+ ){0,2}(?:completo|confirmado|recibido|aprobado|registrado)\b|\b(?:recibimos|se recibio) (?:tu|el) pago\b/u,
-    holds: (saved, state) => saved.pending === 0 && !NEVER_HAPPENED.includes(state) && state !== 'pending_payment',
+    says: /\bpagad[oa]s?\b|\b(?:esta|estan|quedo|ya) (?:ya |todo )*pag[oa]s?\b(?! (?:en|con|por|al?|contra)\b)|\bpago (?:\p{L}+ ){0,2}(?:completo|confirmado|recibido|aprobado|registrado)\b|\b(?:recibimos|se recibio) (?:tu|el) pago\b/u,
+    holds: (saved, state) => isPaid(saved) && !NEVER_HAPPENED.includes(state),
   },
+  // «No tiene saldo pendiente», «no debes nada»; with an amount, the amount is compared.
+  {
+    says: /\bsaldo (?:pendiente|por pagar|en contra)\b(?! (?:(?:es|de|por|:) ?)*importe)|\bdeb(?:es|e) (?:nada|algo|dinero|plata)\b/,
+    holds: (saved) => (saved.pending ?? 0) > 0,
+  },
+  { says: /\b(?:a )?paz y salvo\b|\bal dia\b|\bya (?:l[oa] )?pagaste\b/, holds: (saved) => isPaid(saved) },
   { says: /(?<!\b(?:saldo|valor|monto|pago) )\bpendientes?\b(?! (?:de|por|el) )(?! importe)(?! del (?:domiciliari|repartidor|mensajer))/, holds: (_s, state) => WAITS.includes(state) && state !== 'processing' },
   {
     says: /\b(?:llega|llegan|llegara|llegaran|recibes|recibiras|entregaremos|entregamos|sale|saldra|te esperamos|nos vemos|te avis(?:o|amos|are|aremos))\b/,
@@ -193,6 +202,14 @@ const COME_FOR_IT = new RegExp(
   'gu',
 );
 
+const DELIVERIES = '(?:entregas?|despachos?|envios?|repartos?|domicilios?|rutas?)';
+/** «Ya estás en la lista de entregas», «tu pedido quedó en la ruta»: someone is already bringing it. */
+const IN_THE_LIST = new RegExp(
+  `\\b(?:estas?|quedas?|quedaste|quedo|vas?|entraste|entro|apareces?|sigues?|figuras?|incluid[oa]|agregad[oa]|anotad[oa]|asignad[oa]|te \\p{L}+|l[oa] \\p{L}+) ${ALREADY}(?:en|a) (?:(?:la|el|nuestr[oa]|una?) )?` +
+    `(?:(?:lista|listado|planilla|programacion|fila|cola|turno|hoja) (?:de (?:la |las |los )?)?${DELIVERIES}|rutas?|reparto|planilla)(?!\\p{L})`,
+  'gu',
+);
+
 /**
  * Review r11 (m2) · It sends the customer to the door or to the store before
  * the saved order is there. Without any order it is the same: nobody is coming.
@@ -205,7 +222,7 @@ export function aheadOfTheOrder(sentence: string, known: readonly KnownRecord[])
   const told = (pattern: RegExp): boolean =>
     [...flat.matchAll(pattern)].some(({ index }) => !DENIES.test(clauseBefore(flat, index)) && !DEPENDS.test(flat.slice(0, index)));
   return (
-    (!isOut && [COURIER_LEFT, WATCH_NOW, COME_FOR_IT].some(told)) ||
+    (!isOut && [COURIER_LEFT, WATCH_NOW, COME_FOR_IT, IN_THE_LIST].some(told)) ||
     // «Por favor está pendiente del domiciliario»: a reminder, once there is an order.
     (!open.length && told(WATCH))
   );
@@ -303,18 +320,25 @@ export function toldOf(sentence: string, record: KnownRecord, ctx: { today: stri
   const priced = amounts.every((amount) => sameAmount(amount, saved.total) || (owes && sameAmount(amount, saved.pending)));
   flat = flat.replace(ANY_MONEY, ' importe ').replace(/ {2,}/g, ' ');
 
-  let paid: Told | null = null;
-  flat = flat.replace(PAID, (_said, at: number, whole: string) => {
-    const holds = saved.pending === 0 && !NEVER_HAPPENED.includes(saved.state ?? '') && saved.state !== 'pending_payment';
+  let paid = null as Told | null;
+  let untruePaid = false;
+  flat = flat.replace(PAID, (_said: string, at: number, whole: string) => {
+    const holds = isPaid(saved) && !NEVER_HAPPENED.includes(saved.state ?? '');
+    const denied = DENIES.test(clauseBefore(whole, at));
     if (saved.pending === undefined) paid = 'unknown';
-    else if (holds === DENIES.test(clauseBefore(whole, at))) paid = 'contradicts';
+    else if (holds === denied) {
+      paid = 'contradicts';
+      // Of the money itself: nothing of it was paid, or all of it was.
+      if (!/comprobante/.test(_said)) untruePaid = denied || sameAmount(saved.pending, saved.total);
+    } else paid ??= 'agrees';
     return ' pago ';
   });
-  if (paid && (named || KIND_WORDS[record.kind].test(flat))) return { told: paid };
+  if (untruePaid) return { told: 'contradicts', state: true };
+  if (paid && paid !== 'agrees' && (named || KIND_WORDS[record.kind].test(flat))) return { told: paid };
   const state = stateTold(flat, saved);
   // «Es mañana a las 3 pm.»: only the day and the hour of the booking.
   const when = record.kind === 'booking' && !named && state === null && onlyWhen(flat, ctx.customerName);
-  const about = named || when || state !== null || (amounts.length > 0 && /\b(?:total|valor)\b/.test(flat)) || (ITS_OWN.test(flat) && KIND_WORDS[record.kind].test(flat));
+  const about = named || when || paid === 'agrees' || state !== null || (amounts.length > 0 && /\b(?:total|valor)\b/.test(flat)) || (ITS_OWN.test(flat) && KIND_WORDS[record.kind].test(flat));
   if (!about) return { told: 'unknown' };
   if (state === 'contradicts') return { told: 'contradicts', state: true };
   if (!priced) return { told: saved.total === undefined ? 'unknown' : 'contradicts' };

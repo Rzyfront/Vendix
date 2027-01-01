@@ -746,6 +746,7 @@ src/domains/store/workflows/definitions/workflow-migration.service.spec.ts
 src/domains/store/workflows/definitions/workflow-simulator.service.spec.ts
 src/domains/store/workflows/engine/actions/chat-catalog-match.util.spec.ts
 src/domains/store/workflows/engine/actions/chat-catalog.spec.ts
+src/domains/store/workflows/engine/actions/chat-delivery-collection.spec.ts
 src/domains/store/workflows/engine/actions/connectors.actions.spec.ts
 src/domains/store/workflows/engine/actions/documents-issue.actions.spec.ts
 src/domains/store/workflows/engine/actions/documents-sign.actions.spec.ts
@@ -770,6 +771,7 @@ src/domains/store/workflows/engine/workflow-actions.spec.ts
 src/domains/store/workflows/engine/workflow-advanced-engine.spec.ts
 src/domains/store/workflows/engine/workflow-agent-closing.logic.spec.ts
 src/domains/store/workflows/engine/workflow-agent-gate.logic.spec.ts
+src/domains/store/workflows/engine/workflow-agent-gate.reviews.spec.ts
 src/domains/store/workflows/engine/workflow-agent-plain-answer.logic.spec.ts
 src/domains/store/workflows/engine/workflow-agent-step.service.spec.ts
 src/domains/store/workflows/engine/workflow-agent-templates.service.spec.ts

@@ -298,7 +298,12 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
       const created = await this.orders.create(
         dto,
         { id: ctx.actingUserId },
-        { enforcePriceOverridePermission: true, created_by_flow: true },
+        {
+          enforcePriceOverridePermission: true,
+          created_by_flow: true,
+          // The chat charges nothing: whoever delivers it has to collect it.
+          ...(delivery === 'home_delivery' && { unpaid_delivery: true }),
+        },
       );
       const recordId = returnedId(created, 'Order service');
       const order = created as { order_number?: string; grand_total?: unknown };

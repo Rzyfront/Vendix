@@ -4,6 +4,8 @@ import {
   localDateString,
   resolveStoreTimezone,
 } from '../../../../../common/utils/store-timezone.util';
+import { orderBalanceDue } from '../../../orders/shared/pending-balance.util';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../../../orders/shared/refund-cancelled-lines.util';
 import { searchChatCatalog } from './chat-catalog';
 import {
   WorkflowActionContext,
@@ -23,8 +25,6 @@ const PAST_BOOKINGS = 3;
 const MAX_RECEIVABLES = 10;
 /** Orders that never reach the customer's view (never sold or void). */
 const HIDDEN_ORDER_STATES = ['draft'] as const;
-/** Closed orders owe nothing, whatever `remaining_balance` kept. */
-const NO_BALANCE_STATES = ['cancelled', 'refunded'];
 /** Bookings that no longer take place: not listed as upcoming. */
 const INACTIVE_BOOKING_STATUSES = ['cancelled', 'no_show', 'completed'] as const;
 
@@ -92,7 +92,11 @@ export class WorkflowWhatsappAgentReadActions implements WorkflowActionGroup {
           created_at: true,
           state: true,
           grand_total: true,
+          tip_amount: true,
           remaining_balance: true,
+          payment_form: true,
+          payments: { select: { id: true, state: true, amount: true, withheld_amount: true } },
+          refunds: COMPLETED_REFUNDS_NET_SELECT,
           currency: true,
         },
       });
@@ -105,7 +109,9 @@ export class WorkflowWhatsappAgentReadActions implements WorkflowActionGroup {
             date: o.created_at ? localDateString(o.created_at, tz) : null,
             state: o.state,
             total: num(o.grand_total),
-            pending_amount: NO_BALANCE_STATES.includes(o.state) ? 0 : num(o.remaining_balance),
+            // DINERO · `remaining_balance` alone is not the balance: an order is born
+            // with 0 while unpaid. The same rule as the order screen and its payment link.
+            pending_amount: num(orderBalanceDue(o as Parameters<typeof orderBalanceDue>[0])),
             currency: o.currency ?? null,
           })),
         },

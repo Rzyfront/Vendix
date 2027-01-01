@@ -933,6 +933,12 @@ export class OrdersService {
       created_by_agent?: boolean;
       /** La creó un flujo (QUI-1484: cuenta como «Vex y flujos» al enviar a cocina). */
       created_by_flow?: boolean;
+      /**
+       * DINERO (QUI-1547) — domicilio que nadie ha cobrado: nace debiendo su total,
+       * como el contra entrega de la tienda en línea. Con el 0 por defecto, la
+       * remisión y la ruta lo daban por pagado y el repartidor no lo cobraba.
+       */
+      unpaid_delivery?: boolean;
     } = {},
   ) {
     // Enforce store context
@@ -1303,6 +1309,9 @@ export class OrdersService {
             shipping_cost: createShipping,
             discount_amount: createDiscount,
             grand_total: createGrandTotal,
+            ...(options.unpaid_delivery
+              ? { total_paid: 0, remaining_balance: createGrandTotal }
+              : {}),
             currency:
               createOrderDto.currency ||
               (await this.settingsService.getStoreCurrency()),

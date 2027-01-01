@@ -94,7 +94,7 @@ import {
 } from './workflow-agent-closing.logic';
 import { plainAnswer } from './workflow-agent-plain-answer.logic';
 import { leftWaiting } from './workflow-agent-sale-data.logic';
-import { GateContext, GateStop, asksForMore, gateStop, informationOf, talksOfSaved } from './workflow-agent-gate.logic';
+import { GateContext, GateStop, asksForMore, gateStop, informationOf, talksOfSaved, templateStop } from './workflow-agent-gate.logic';
 import { savedNote } from './actions/chat-sale.util';
 import {
   AgentTemplate,
@@ -956,7 +956,12 @@ export class WorkflowAgentStepService {
     }
     const receipt = turn.receipts.at(-1);
     if (receipt && wrongTotal(text, receipt)) return { error: `El total no es el que se guardó. ${receiptText(receipt)}` };
-    const stop = gateStop(text, this.gateContext(turn));
+    // The store approved the fixed text: only what the AI wrote is judged.
+    const known = new Map(template.fields.map(({ key, value }) => [key, value]));
+    const values = parameters
+      .filter(({ key, value }) => value !== known.get(key))
+      .map(({ value }) => ({ value, lines: text.split(/(?<=[.!?…])\s+|\n+/).filter((line) => line.includes(value)) }));
+    const stop = templateStop(values, this.gateContext(turn));
     if (stop) return { error: this.correction(turn, stop, false, close === 'handoff') };
     return {
       text,

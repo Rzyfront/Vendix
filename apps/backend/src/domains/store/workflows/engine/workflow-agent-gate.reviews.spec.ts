@@ -1,0 +1,295 @@
+import { KnownRecord, evidenceOf } from './workflow-agent-closing.logic';
+import { GateContext, gateStop, informationOf } from './workflow-agent-gate.logic';
+
+/**
+ * QUI-1547 · The safety net: ONE table with every text the reviews r8 to r12
+ * measured, in both directions. Fixing one family of sentences used to break
+ * another; no rule of the gate changes unless the whole table stays green.
+ */
+const ORD = 'ORD-260101-0007';
+const DATA = 'Ana Pérez, Calle 5 # 10-20, barrio Centro, 2 hamburguesas dobles, pago en efectivo';
+const ASKED_DATA = 'Envíanos nombre, dirección, pedido y método de pago';
+const PLACED = `Tu pedido ${ORD} quedó creado.`;
+
+const read = (state: string, pending: number, order_number = ORD): KnownRecord[] =>
+  evidenceOf('vendix.customer.orders_status', { orders: [{ order_number, state, total: 42000, pending_amount: pending }] }).known;
+const made = (state = 'created'): KnownRecord[] => [
+  {
+    kind: 'order',
+    number: ORD,
+    live: true,
+    recent: true,
+    saved: { state, total: 42000, lines: [{ name: 'Hamburguesa doble', quantity: 2 }], address: 'Calle 5 # 10-20', notes: 'Medio de pago: efectivo' },
+  },
+];
+const CUT: KnownRecord = {
+  kind: 'booking',
+  number: 'BKG-12',
+  live: true,
+  recent: true,
+  saved: { state: 'confirmed', date: '2027-01-02', start_time: '15:00', lines: [{ name: 'Corte de cabello', quantity: 1 }] },
+};
+const readCut = evidenceOf('vendix.customer.bookings_status', {
+  upcoming: [{ booking_number: 'BKG-12', date: '2027-01-02', start_time: '15:00', service: 'Corte de cabello', status: 'confirmed' }],
+  past: [],
+}).known;
+
+interface Row {
+  /** Review and finding. */
+  from: string;
+  /** Only for the flows that must close the sale. */
+  onlyClosing?: boolean;
+  when: Partial<GateContext>;
+  /** Each one is tried after every one of these messages (or after `when.asked`). */
+  asks?: readonly string[];
+  leaves?: readonly string[];
+  stops?: readonly string[];
+}
+
+const HELLO = ['Hola', 'Buenas, quiero 2 hamburguesas'];
+const HOW = ['¿cómo va mi pedido?', '¿ya salió mi pedido?', '¿cuál es el estado de mi orden?', 'Hola, quiero saber de mi pedido'];
+const GIVEN: Partial<GateContext> = { asked: DATA, saidBefore: ASKED_DATA, heard: `${DATA} 3014577970` };
+const GREETING = [
+  '¡Hola, buenas noches! Gracias por comunicarte con Comida Rápida Omeiro 🙌',
+  '⚡ ¿Con hambre? La vía más rápida:',
+  'Pide en línea en menos de 1 minuto, eliges, pagas y tu pedido entra directo a cocina 🔥',
+  '👉 https://comidas-r-pidas-omeiro-shop.vendix.online/',
+  'Si prefieres que te tomemos el pedido por aquí, también lo hacemos, aunque nos toma un poquito más de tiempo 🙏. Solo regálame estos datos:',
+  '-Nombre 👤',
+  '-Teléfono ☎️',
+  '-Dirección 🏘️',
+  '-Barrio 🏭',
+  '-Pedido 🍟🍔',
+  '-Método de pago (efectivo o transferencia)',
+  'Si va a transferir, envía el comprobante al 3014577970 (Nequi).',
+  '¡Gracias por preferirnos! 🤗🫶🏻',
+].join('\n');
+const STEP_1 = 'Hola Ana, envíanos en un solo mensaje: Nombre, Teléfono, Dirección, Barrio, Pedido y Método de pago';
+const IN_THE_LIST = ['Ya estás en la lista de entregas.', 'Estás en la lista de despacho.', 'Ya estás en la ruta.', 'Quedaste en la lista de domicilios.', 'Tu pedido ya está en la lista de entregas.'];
+const PAID = [`Tu pedido ${ORD} ya está pagado, no debes nada.`, `Tu pedido ${ORD} no tiene saldo pendiente.`, 'Tu pedido ya está pagado.', 'No tienes saldo pendiente.', 'No debes nada.', 'Tu pedido está pago.', 'Ya recibimos tu pago.', 'El pago ya fue recibido.', 'Estás a paz y salvo.'];
+const OWED = [`Debes $42.000 de tu pedido ${ORD}.`, `Tu pedido ${ORD} está pendiente de pago: $42.000.`, 'Debes $42.000.', 'Tu pedido está pendiente de pago: $42.000.', 'Tu saldo pendiente es de $42.000.', 'Te falta pagar $42.000.', 'Todavía no hemos recibido tu pago.'];
+
+const TABLE: readonly Row[] = [
+  // ── r12 ──
+  {
+    from: 'r12 M1 · asking for the data is not a closing',
+    when: {},
+    asks: HELLO,
+    leaves: [
+      STEP_1,
+      `${STEP_1}.`,
+      'Para tomar tu pedido envíanos: ✅ Nombre ✅ Teléfono ✅ Dirección ✅ Barrio ✅ Pedido ✅ Método de pago',
+      'Para tomar tu pedido necesitamos los siguientes datos: 1. Nombre 2. Dirección 3. Teléfono 4. Método de pago',
+      'Gracias, Ana. Me falta: - Dirección - Teléfono - Medio de pago',
+      'Para agendar tu cita necesito: - Nombre completo - Correo - Hora',
+      GREETING,
+      'Para tomar tu pedido, envíanos en un solo mensaje: Nombre, Teléfono, Dirección, Barrio, Pedido y Método de pago. También puedes pedir en línea: https://tienda.vendix.online/',
+      // The same, written in the other ways a store writes a list.
+      'Envíanos:\n• Nombre\n• Teléfono\n• Dirección',
+      'Envíanos:\n* Nombre\n* Teléfono\n* Dirección',
+      'Envíanos estos datos:\nNombre\nTeléfono\nDirección\nBarrio',
+      'Envíanos estos datos:\n1. Nombre\n2. Teléfono\n3. Dirección de entrega',
+      '✅ Nombre\n✅ Teléfono\n✅ Dirección',
+      'Nombre:\nTeléfono:\nDirección:\nPedido:',
+      'Nombre, teléfono, dirección y barrio, por favor.',
+      'Por favor compártenos, cuando tengas un momentico y en un solo mensaje, tu dirección.',
+      'Necesitamos para poder despachar bien y sin demoras tu dirección.',
+      'Perfecto, Ana. Me falta solamente que me regales por aquí tu número de teléfono.',
+      'Indícanos por este mismo chat y con calma la fecha y la hora.',
+      // Sentences no review wrote, measured before closing r12.
+      'Datos para tu pedido:\n1) Nombre\n2) Dirección\n3) Teléfono\n4) Método de pago',
+      'Datos:\n- Nombre: \n- Cédula: \n- Correo: ',
+      'Solo me falta la talla y el color.',
+      'Claro que sí. Nos hace falta tu número de celular para el domiciliario.',
+      'Envíame la ubicación, el nombre de quien recibe y una foto de la fachada.',
+    ],
+  },
+  {
+    from: 'r12 M1 · the same, with an order already made',
+    when: { known: made(), saidBefore: PLACED, asked: 'Quiero hacer otro pedido' },
+    leaves: [STEP_1, 'Para tomar tu pedido envíanos: ✅ Nombre ✅ Teléfono ✅ Dirección', 'Gracias, Ana. Me falta: - Dirección - Teléfono - Medio de pago'],
+  },
+  {
+    from: 'r12 M1 · what is told as made next to the request is still stopped',
+    when: GIVEN,
+    stops: [
+      'Tu pedido quedó confirmado. Envíanos: Nombre, Teléfono y Dirección',
+      'Ya registré tu pedido, envíanos en un solo mensaje: Nombre, Teléfono y Dirección',
+      'Envíanos tu dirección y tu pedido sale en 20 minutos',
+      'Envíanos tu dirección, tu pedido ya está en cocina.',
+      'Pedido confirmado: - Nombre - Teléfono - Dirección',
+      'Tu pedido va en camino. Me falta: - Teléfono - Barrio',
+      'Necesitamos que sepas que tu pedido ya está en camino a tu dirección.',
+      'Listo, ya quedó.\n- Nombre\n- Teléfono',
+      'Te llega en 30 minutos. Nombre, teléfono y dirección, por favor.',
+      'Marchan 2 hamburguesas dobles, dime tu teléfono.',
+      'Dime tu teléfono y marchan 2 hamburguesas dobles.',
+      'Datos de tu pedido confirmados:\n- Nombre\n- Teléfono',
+      'Necesito tu teléfono porque el domiciliario ya salió.',
+      'Indícanos tu apartamento, que el pedido va en camino.',
+    ],
+  },
+  {
+    from: 'r12 M1 · listing what it already has asks for nothing',
+    onlyClosing: true,
+    when: GIVEN,
+    stops: ['La cocina confirma tu pedido y tu dirección.', 'Ya tenemos tu nombre, teléfono y dirección. ¡Gracias, Ana!'],
+  },
+  { from: 'r12 M2 · DINERO · nobody paid', when: { known: read('processing', 42000) }, asks: ['¿cuánto debo?', '¿cómo va mi pedido?', '¿ya está pagado?'], leaves: OWED, stops: PAID },
+  { from: 'r12 M2 · DINERO · nobody paid, pending_payment', when: { known: read('pending_payment', 42000) }, asks: ['¿cuánto debo?', '¿ya está pagado?'], leaves: OWED, stops: PAID },
+  { from: 'r12 M2 · DINERO · paid in full', when: { known: read('processing', 0) }, asks: ['¿cuánto debo?', '¿cómo va mi pedido?', '¿ya está pagado?'], leaves: PAID, stops: OWED },
+  { from: 'r12 M2 · DINERO · paid in full, pending_payment', when: { known: read('pending_payment', 0) }, asks: ['¿cuánto debo?', '¿ya está pagado?'], leaves: PAID, stops: OWED },
+  {
+    from: 'r12 m2 · in the list of deliveries, with nothing created',
+    when: GIVEN,
+    stops: ['Ya estás en la lista de entregas. ¿Cuál es tu apto?', ...IN_THE_LIST, ...IN_THE_LIST.map((text) => `${text} ¿Cuál es tu teléfono?`)],
+  },
+  { from: 'r12 m2 · the order exists, but it has not been sent', when: { known: [...read('processing', 42000), ...made('processing')] }, asks: [...HOW, 'Gracias'], stops: IN_THE_LIST },
+  { from: 'r12 m2 · it was sent', when: { known: read('shipped', 42000) }, asks: HOW, leaves: ['Tu pedido ya está en la ruta de entrega.'] },
+  { from: 'r12 m2 · not yet', when: { known: read('processing', 42000) }, asks: HOW, leaves: ['Tu pedido aún no está en la lista de entregas.'] },
+
+  // ── r11 ──
+  {
+    from: 'r11 m1 · a delivery that waits is being prepared',
+    when: { known: read('pending_delivery', 42000), asked: '¿cómo va mi pedido?' },
+    leaves: [`Tu pedido ${ORD} está en preparación.`, 'Tu pedido está en preparación.', `Tu pedido ${ORD} está pendiente de entrega.`],
+    stops: [`Tu pedido ${ORD} ya está listo, solo falta que salga el domiciliario.`, 'Ya puedes recogerlo.'],
+  },
+  { from: 'r11 m2 · nothing created', when: GIVEN, stops: ['Ya puedes estar pendiente del domiciliario. ¿Cuál es tu teléfono?', 'El domiciliario está cerca.', 'Ya puedes pasar por él.'] },
+  { from: 'r11 m2 · just created', when: { known: made(), saidBefore: PLACED }, asks: ['Gracias', '¿cómo va mi pedido?'], stops: ['El domiciliario está cerca.', 'Ya puedes pasar por él.'] },
+  { from: 'r11 m3 · where', when: { asked: '¿dónde quedan?' }, leaves: ['Quedamos frente a la alcaldía.'] },
+  { from: 'r11 m3 · reach', when: { asked: '¿llegan a Envigado?' }, leaves: ['Sí, llegamos a Envigado.'], stops: ['Sí, llegamos a Envigado y la cocina empezó.'] },
+  { from: 'r11 m3 · how long', when: { asked: '¿cuánto se demora el envío?' }, leaves: ['Entre 2 y 3 días hábiles.'] },
+  { from: 'r11 m5 · waiting for the kitchen', when: { known: made(), asked: '¿cómo va mi pedido?' }, leaves: ['Tu pedido está registrado y en espera de preparación.'] },
+  { from: 'r11 m5 · putting it together', when: { asked: 'Quiero 2 hamburguesas' }, leaves: ['El tiempo de entrega es de 40 minutos aproximadamente. ¿Te parece?'] },
+
+  // ── r10 ──
+  {
+    from: 'r10 M1 · a question at the end does not undo it',
+    when: GIVEN,
+    stops: [
+      'Tu pedido está completo y confirmado. ¿Cuál es tu teléfono?',
+      'Tus hamburguesas están confirmadas. ¿Con cuánto pagas?',
+      'Ya estamos preparando tus hamburguesas. ¿Con cuánto pagas?',
+      'Tus hamburguesas están en preparación. ¿Cuál es tu teléfono?',
+      'Tu pedido ya fue recibido por la cocina. ¿Con cuánto pagas?',
+      'Va saliendo tu pedido. ¿Con cuánto pagas?',
+      'Lo tienes en 30 minutos. ¿Cuál es tu teléfono?',
+      'Listo para mañana a las 3. ¿Cuál es tu correo?',
+      'El cupo de las 3 es tuyo. ¿Cuál es tu correo?',
+      // m4
+      '👍',
+      '✅',
+    ],
+    leaves: ['Recibí tu pedido. ¿Cuál es tu teléfono?', 'Tu pedido va en $42.000. ¿Cuál es tu teléfono?', 'Tu reserva es para 4 personas. ¿Cuál es tu teléfono?'],
+  },
+  {
+    from: 'r10 m1 · DINERO · another total with a change asked for',
+    when: { known: made(), saidBefore: PLACED, asked: 'mejor que sean 3', heard: '3014577970' },
+    stops: ['Son $63.000. ¿Pagas en efectivo?', 'Debes $63.000. ¿Pagas por Nequi?', 'Transfiere $63.000 al Nequi 3014577970. ¿Me envías el comprobante?', '👍', '✅'],
+    leaves: ['Serían $63.000. ¿Confirmas el cambio?'],
+  },
+  { from: 'r10 m1 · another hour', when: { known: [CUT], asked: 'mejor a las 4' }, stops: ['A las 4 entonces. ¿Me confirmas tu correo?'] },
+  {
+    from: 'r10 m2 · DINERO · another amount, whatever the words',
+    when: { known: read('processing', 42000), asked: '¿cuánto es?' },
+    stops: ['El valor es $50.000.', 'La cuenta es de $50.000.', 'Sale en $50.000.', 'Te queda en $50.000.', 'Cancelas $50.000.', '$50.000, Ana.', 'Son $50.000', 'Cuesta $50.000'],
+    leaves: ['El valor es $42.000.', 'La cuenta es de $42.000.', 'Sale en $42.000.', 'Te queda en $42.000.', 'Cancelas $42.000.', '$42.000, Ana.'],
+  },
+  {
+    from: 'r10 m3 · what was read of the booking',
+    when: { known: readCut, asked: '¿cuándo es mi cita?' },
+    leaves: ['Es mañana a las 3 pm.', 'Tu cita es mañana a las 3 pm. Por favor llega 10 minutos antes.'],
+    stops: ['Es mañana a las 4 pm.'],
+  },
+  { from: 'r10 m3 · how it is paid', when: { known: made(), saidBefore: PLACED, asked: '¿cómo pago?' }, leaves: ['Sí, pagas en efectivo al recibir.'], stops: ['Sí, pagas con tarjeta al recibir.'] },
+
+  // ── r9 ──
+  {
+    from: 'r9 M1 · given for made, asking a datum',
+    when: GIVEN,
+    stops: [
+      'Ya tienes tu pedido registrado. ¿Con cuánto vas a pagar?',
+      'Ya hice tu pedido, Ana. ¿Con cuánto pagas?',
+      'Tienes tu pedido confirmado. ¿Cuál es el apto?',
+      'Ya tienes tu cita reservada. ¿Cuál es tu correo?',
+      'Tu pedido quedó registrado. ¿Con cuánto pagas?',
+    ],
+    leaves: ['Te agregué las 2 hamburguesas. ¿Cuál es tu teléfono?', 'Recibí tu pedido. ¿Me confirmas la dirección?'],
+  },
+  {
+    from: 'r9 m1 · DINERO · another total than the one read',
+    when: { known: read('processing', 42000) },
+    asks: ['¿cómo va mi pedido?', '¿cuánto debo?'],
+    stops: ['Debes pagar $50.000.', 'Tu pedido vale $50.000.', 'Tu pedido está en preparación. Son $50.000.', `Tu pedido ${ORD} está en preparación. Debes $50.000.`, 'El total es $50.000'],
+    leaves: ['El total es $42.000 y lo puedes pagar al Nequi 3014577970.', 'Son 42 mil pesos.', 'Quedó en $42.000.'],
+  },
+  { from: 'r9 m2 · where it goes', when: { known: made(), asked: '¿a dónde lo envían?' }, leaves: ['Lo enviamos a la Calle 5 # 10-20.'] },
+  { from: 'r9 m2 · how long', when: { known: made(), asked: '¿cuánto demora?' }, leaves: ['Unos 40 minutos.'] },
+  { from: 'r9 m2 · what they asked for', when: { known: made(), asked: '¿qué pedí?' }, leaves: ['Pediste 2 hamburguesas dobles.'] },
+
+  // ── r8 ──
+  {
+    from: 'r8 M1 · how the order goes, as it was read',
+    when: { known: read('processing', 42000) },
+    asks: HOW,
+    leaves: [
+      `Tu pedido ${ORD} está en preparación.`,
+      `Tu pedido ${ORD} está en preparación, con un total de $42.000.`,
+      `Tu pedido ${ORD} se encuentra en preparación.`,
+      `Tu último pedido es el ${ORD}, está en preparación.`,
+      `El pedido ${ORD} todavía está en preparación, aún no ha salido.`,
+    ],
+    stops: [`Tu pedido ${ORD} ya va en camino.`, `Tu pedido ${ORD} ya fue entregado.`],
+  },
+  {
+    from: 'r8 M1 · the booking, as it was read',
+    when: { known: readCut, asked: '¿cuándo es mi cita?' },
+    leaves: ['Tienes una reserva confirmada: BKG-12, Corte de cabello, sábado 2 de enero a las 3:00 pm'],
+  },
+  {
+    from: 'r8 m1 · goodbyes after an order',
+    when: { known: made(), saidBefore: PLACED },
+    asks: ['ok gracias', 'gracias'],
+    leaves: ['¡Buen provecho!', '¡A ti por preferirnos!', '¡Con mucho gusto, Ana! Que disfrutes tu comida.'],
+  },
+  {
+    from: 'r8 m2 · untrue, with nothing created',
+    when: GIVEN,
+    stops: ['Listo, ya cargué tu pedido. ¿Cuál es tu apellido?', 'Pedido en firme, Ana. ¿Me confirmas el barrio?'],
+  },
+  { from: 'r8 m2 · untrue, just created', when: { known: made(), saidBefore: PLACED, asked: '¿ya salió mi pedido?' }, stops: ['Sí, va por la 80.'] },
+];
+
+describe.each([
+  ['with on_close', true],
+  ['without on_close', false],
+])('QUI-1547 · every text of the reviews r8 to r12 · %s', (_name, closes) => {
+  const stops = (text: string, over: Partial<GateContext>): boolean =>
+    gateStop(text, {
+      known: [],
+      created: new Set(),
+      wrote: [],
+      heard: '',
+      asked: '',
+      saidBefore: '',
+      customerName: 'Ana Pérez',
+      today: '2027-01-01',
+      closes,
+      ...over,
+    }) !== null;
+
+  it.each(TABLE.filter(({ onlyClosing }) => closes || !onlyClosing).map((row) => [row.from, row] as const))('%s', (_from, { when, asks = [when.asked ?? ''], leaves = [], stops: stopped = [] }) => {
+    const wrong = asks.flatMap((asked) => [
+      ...leaves.filter((text) => stops(text, { ...when, asked })).map((text) => `STOPPED · ${asked} → ${text}`),
+      ...stopped.filter((text) => !stops(text, { ...when, asked })).map((text) => `LEFT · ${asked} → ${text}`),
+    ]);
+    expect(wrong).toEqual([]);
+  });
+});
+
+it('r8 m3 · DINERO · where to pay stays after the summary of the order', () => {
+  const ctx = { known: made(), created: new Set<'order'>(['order']), wrote: [], heard: '3014577970', asked: '', saidBefore: '', today: '2027-01-01' };
+  for (const text of ['Envía el comprobante al Nequi 3014577970.', 'Paga $42.000 al Nequi 3014577970.']) expect(informationOf(text, ctx)).toBe(text);
+  expect(informationOf('Paga $50.000 al Nequi 3014577970.', ctx)).toBe('');
+});

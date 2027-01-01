@@ -1,5 +1,8 @@
 import { WorkflowAgentClose } from '@common/workflows/contract';
+import { DATUM, plain, requestsData } from './workflow-agent-requests.logic';
 import { AgentTemplate, templateText } from './workflow-agent-templates.service';
+
+export { DATUM, plain };
 
 /**
  * QUI-1547 · How «Responder con IA» closes a conversation without saying
@@ -213,15 +216,6 @@ const ASKS = /\b(?:confirm|correct|esta bien|asi\b|direccion|telefono|nombre|pag
 const PERSON_FINISHES =
   /\b(?:persona|asesora?|equipo|alguien|encargad[oa])\b[^.!?\n]*\b(?:confirm|revis|valid|complet|contact|escrib)/;
 
-/** Lower case without accents, same length; «sí» is not the «si» of a condition. */
-export const plain = (text: string): string =>
-  text
-    .normalize('NFC')
-    .toLowerCase()
-    .replace(/(^|[^\p{L}])sí(?!\p{L})/gu, '$1ya')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-
 /** Each match, also the ones that start inside the previous one. */
 function* matchesOf(pattern: RegExp, text: string): Generator<RegExpExecArray> {
   const re = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
@@ -380,7 +374,7 @@ function claimsIn(text: string): Claim[] {
     questions.some((question) => ASKS.test(question)) ||
     PERSON_FINISHES.test(flat) ||
     /\bfaltan?\b/.test(flat) ||
-    TELL_ME.test(flat);
+    requestsData(text);
   const asks = questions.some((question) => !COURTESY.test(question));
   return lower
     .split(/(?<=[.!?…])\s+|\n+/)
@@ -452,12 +446,6 @@ export function unprovenClosings(text: string, proof: ClosingProof): ClosingKind
 /** «¿Está bien?», «¿Listo?»: after «una persona te confirma» the customer has nothing left to give. */
 const ASSENT =
   /^[^\p{L}]*(?:(?:te parece|esta|todo)(?: bien)?|vale|listo|ok|okay|de acuerdo|si|bueno|correcto)[^\p{L}]*$/u;
-export const DATUM =
-  '(?:nombre|apellido|direccion|barrio|telefono|celular|numero|correo|cedula|documento|talla|color|sabor|tamano|cantidad|hora|horario|fecha|dia|pago|comprobante|opcion|variante|servicio|producto|cual|cuales|cuantos?|cuantas?|donde|como)';
-const TELL_ME = new RegExp(
-  `\\b(?:(?:envia|escribe|manda|indica|confirma|cuenta|comparte|regala|da|pasa)(?:me|nos)|dime|dinos|dame|danos|elige|escoge|necesito|necesitamos|falta|faltan|faltaria)\\b(?:[\\s:,]+\\p{L}+){0,4}?[\\s:,]+${DATUM}\\b`,
-  'u',
-);
 const TELL_ME_WHAT =
   /\b(?:(?:indica|confirma|cuenta|escribe)(?:me|nos)|dime|dinos) (?:que|si)\b(?! (?:mas )?(?:necesitas|tienes|algo))/;
 /** «Tengo libre a las 4 o a las 5»: the customer chooses. */
@@ -482,7 +470,7 @@ export function asksCustomer(text: string, promised = false): boolean {
   const flat = plain(text);
   const questions = (flat.match(/[^.!?\n]*\?/g) ?? []).map((question) => question.slice(question.lastIndexOf('¿') + 1));
   if (questions.some((question) => !COURTESY.test(question) && !(promised && ASSENT.test(question)))) return true;
-  return TELL_ME.test(flat) || TELL_ME_WHAT.test(flat) || (!promised && offersTime(flat));
+  return requestsData(text) || TELL_ME_WHAT.test(flat) || (!promised && offersTime(flat));
 }
 
 const PERSON =

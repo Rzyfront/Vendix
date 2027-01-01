@@ -1596,26 +1596,67 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
       },
     );
 
-    it('a template goes through the same gate', async () => {
-      const template = (text: string): AgentTemplate => ({
-        name: 'aviso',
-        language: 'es_CO',
-        design: { name: 'aviso', language: 'es_CO', category: 'UTILITY', body: { text }, buttons: [] } as unknown as AgentTemplate['design'],
-        fields: [],
-      });
-      for (const text of ['¡Listo Ana! Estamos preparando todo para ti.', 'Hola, tu pedido fue actualizado.']) {
+    // Review r12 (M1): the store approved the fixed text, only what the AI fills in is judged.
+    describe('a template', () => {
+      const send = async (text: string, values: Record<string, string>, over: Parameters<typeof setup>[0] = {}) => {
+        const template: AgentTemplate = {
+          name: 'aviso',
+          language: 'es_CO',
+          design: { name: 'aviso', language: 'es_CO', category: 'UTILITY', body: { text }, buttons: [] } as unknown as AgentTemplate['design'],
+          fields: Object.keys(values).map((key) => ({ key, label: key, example: '', value: '' })),
+        };
         const t = setup({
           stage: makeStage({ tools: [...ORDER, ...auto('vendix.whatsapp.reply_template')], on_close: 'order' }),
-          orders: [SAVED_ORDER],
-          templates: [template(text)],
-          messages: [inbound(CHANGE)],
-          aiResults: [calls('whatsapp__reply_template', { template: 'aviso', language: 'es_CO' }), says('¿Qué gaseosa quieres?')],
+          templates: [template],
+          messages: [inbound('Hola')],
+          aiResults: [calls('whatsapp__reply_template', { template: 'aviso', language: 'es_CO', values }), says('¿Qué deseas pedir?')],
+          toolOutcome: { status: 'done', record_id: 950 },
+          ...over,
         });
         await t.service.execute(row);
-        expect(t.tools.call).not.toHaveBeenCalled();
-        expect(t.tools.recordRefused).toHaveBeenCalledWith(expect.objectContaining({ error: expect.stringContaining('NO se envió') }));
-        expect(sentText(t)).toBe('¿Qué gaseosa quieres?');
-      }
+        return t;
+      };
+
+      it.each<[string, Record<string, string>]>([
+        ['Hola {{1}}, envíanos en un solo mensaje: Nombre, Teléfono, Dirección, Barrio, Pedido y Método de pago', { 'body.0': 'Ana' }],
+        ['Para tomar tu pedido envíanos: ✅ Nombre ✅ Teléfono ✅ Dirección', {}],
+        ['Para tomar tu pedido necesitamos los siguientes datos: 1. Nombre 2. Dirección 3. Teléfono', {}],
+        ['Gracias, {{1}}. Me falta: - Dirección - Teléfono - Medio de pago', { 'body.0': 'Ana' }],
+        ['Para agendar tu cita necesito: - Nombre completo - Correo - Hora', {}],
+      ])('that asks for the data leaves · «%s»', async (text, values) => {
+        for (const asked of ['Hola', 'Buenas, quiero 2 hamburguesas']) {
+          const t = await send(text, values, { messages: [inbound(asked)] });
+          expect(t.settled[0]).toMatchObject({ outcome: 'replied', reason: 'template_sent' });
+        }
+      });
+
+      it('its fixed text is not judged, whatever it says', async () => {
+        const t = await send('¡Hola {{1}}! Estamos preparando todo para ti.', { 'body.0': 'Ana' });
+        expect(t.settled[0].reason).toBe('template_sent');
+      });
+
+      it.each(['Tu pedido ya está pagado', 'Tu pedido quedó confirmado', 'Ya estás en la lista de entregas', 'en camino'])(
+        'with «%s» written by the AI does not leave',
+        async (value) => {
+          const t = await send('Hola {{1}}. {{2}}', { 'body.0': 'Ana', 'body.1': value });
+          expect(t.tools.call).not.toHaveBeenCalled();
+          expect(t.tools.recordRefused).toHaveBeenCalledWith(expect.objectContaining({ error: expect.stringContaining('NO se envió') }));
+          expect(sentText(t)).toBe('¿Qué deseas pedir?');
+        },
+      );
+
+      it('DINERO · the amount or the number it fills in has to be the saved one', async () => {
+        const fill = (number: string, amount: string) =>
+          send('Tu pedido {{1}} tiene un total de {{2}}.', { 'body.0': number, 'body.1': amount }, { orders: [SAVED_ORDER] });
+        expect((await fill('ORD-2026-0001', '$36.000')).settled[0].reason).toBe('template_sent');
+        expect((await fill('ORD-2026-0001', '$99.000')).tools.call).not.toHaveBeenCalled();
+        expect((await fill('ORD-2026-0999', '$36.000')).tools.call).not.toHaveBeenCalled();
+      });
+
+      it('the price of a product it fills in is not the total of the order', async () => {
+        const t = await send('La {{1}} cuesta {{2}}.', { 'body.0': 'gaseosa', 'body.1': '$4.000' }, { orders: [SAVED_ORDER], messages: [inbound('¿Cuánto vale la gaseosa?')] });
+        expect(t.settled[0].reason).toBe('template_sent');
+      });
     });
 
     it('the note says it when the notice could not leave', async () => {

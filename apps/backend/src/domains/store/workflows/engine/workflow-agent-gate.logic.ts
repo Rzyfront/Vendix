@@ -37,6 +37,7 @@ import {
   wrongQuantity,
 } from './workflow-agent-facts.logic';
 import { SAVED, flatOf, givesFacts, onlyThanks, plainAnswer, unbackedAnswer, withoutCourtesy } from './workflow-agent-plain-answer.logic';
+import { listsData, withBullets, withoutRequests } from './workflow-agent-requests.logic';
 import { asksIfRight, givesForMade, putsTogether, saleKindOf } from './workflow-agent-nothing-made.logic';
 import { gaveEverything, gaveSaleData, nothingMore, refuses, saysItCannot } from './workflow-agent-sale-data.logic';
 
@@ -550,6 +551,10 @@ function amountTold(sentence: string, ctx: GateContext): 'agrees' | 'contradicts
   const receivable = (amount: number) => new RegExp(`"(?:total_pending|pending_amount)":\\s*${amount}(?!\\d)`).test(ctx.heard);
   const amounts = clauses.flatMap(amountsIn);
   if (amounts.some((amount) => !valid.some((one) => sameAmount(amount, one)) && !receivable(amount))) return 'contradicts';
+  // «Debes $42.000» of one already paid.
+  const owing = clauses.filter((clause) => OWES.test(clause) && !/\b(?:no|nada|sin)\b/.test(clause));
+  const isOwed = (amount: number) => [...owed, sum(owed)].some((one) => sameAmount(amount, one)) || receivable(amount);
+  if (owed.length > 0 && owing.some((clause) => !amountsIn(clause).some(isOwed))) return 'contradicts';
   if (OWES.test(flat) && owed.length > 0 && !amounts.every((amount) => owed.some((one) => sameAmount(amount, one)))) return null;
   const name = new Set(words(ctx.customerName ?? ''));
   const rest = flat
@@ -602,7 +607,8 @@ const remindsOnly = (flat: string): boolean =>
 export function gateStop(text: string, ctx: GateContext): GateStop | null {
   if (!text) return null;
   // Review r10 (m4): «👍» alone reads as a yes.
-  const whole = /[\p{L}\d]/u.test(text) || !text.trim() ? tidy(text) : '¡Listo!';
+  const whole = /[\p{L}\d]/u.test(text) || !text.trim() ? withBullets(tidy(text)) : '¡Listo!';
+  const listed = listsData(whole);
   const existing = ctx.known.some((record) => record.live);
   const heard = [ctx.heard, ...ctx.known.map((record) => record.number)].join('\n');
   const [invented] = unprovenClosings(whole, { created: ALL_KINDS, known: [], heard });
@@ -629,7 +635,8 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   /** It answers what was asked about the store. */
   let answered = false;
   for (const sentence of whole.split(SENTENCES)) {
-    const said = withoutQuestions(sentence);
+    // Review r12 (M1): like its question, what it asks for gives nothing for done.
+    const said = withoutRequests(withoutQuestions(sentence), listed);
     if (!/\p{L}{2}/u.test(said) && amountTold(said, ctx) === null) {
       left.push(sentence);
       continue;
@@ -727,6 +734,47 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   const toldAsMade = ctx.saidBefore.split(SENTENCES).some((sentence) => /\p{L}{2}/u.test(withoutQuestions(sentence)) && givesForMade(withoutQuestions(sentence), { ...ctx, questions: [] }));
   if (ctx.gaveBefore && saysBye && !ctx.known.length && (!open || onlyExtra) && (ctx.closes || toldAsMade) && !refuses(rest)) {
     return { kind: saleKindOf(ctx.saidBefore), reason: 'unclear' };
+  }
+  return null;
+}
+
+/** A value with no words of its own: a number, an amount, a date or an hour. */
+const ONLY_A_FIGURE = /^[^\p{L}]*(?:(?:[ap]\.? ?m\.?|cop|pesos|mil|[a-z]{2,5}-[\d-]+|de|a|las?|el|hoy|manana|lunes|martes|miercoles|jueves|viernes|sabado|domingo|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)(?!\p{L})[^\p{L}]*)*$/u;
+
+/**
+ * Review r12 (M1) · A template was approved by the store and by Meta: its fixed
+ * text is not something the AI claims, so only the values the AI wrote are
+ * judged, each one by what it says. A figure says nothing by itself: it is read
+ * where the template puts it, to compare it with what is saved.
+ * `lines`: the filled sentences that carry each value.
+ */
+export function templateStop(values: ReadonlyArray<{ value: string; lines: readonly string[] }>, ctx: GateContext): GateStop | null {
+  for (const { value, lines } of values) {
+    if (!value.trim()) continue;
+    if (!ONLY_A_FIGURE.test(plain(value))) {
+      const stop = gateStop(value, ctx);
+      // A name or a product is not a sentence: only what it gives for done counts.
+      if (stop?.reason === 'claims') return stop;
+      continue;
+    }
+    const stop = wrongFigure(lines, ctx);
+    if (stop) return stop;
+  }
+  return null;
+}
+
+/** Another amount, day or hour than the saved one, or a number that does not exist. */
+function wrongFigure(lines: readonly string[], ctx: GateContext): GateStop | null {
+  const heard = [ctx.heard, ...ctx.known.map((record) => record.number)].join('\n');
+  const bookings = ctx.known.filter(({ kind, live, saved }) => kind === 'booking' && live && saved);
+  for (const line of lines) {
+    const [invented] = unprovenClosings(line, { created: ALL_KINDS, known: [], heard });
+    if (invented) return { kind: invented, reason: 'claims' };
+    if (amountTold(line, ctx) === 'contradicts') return { kind: ctx.known[0]?.kind ?? null, reason: 'claims' };
+    const ofBooking = KIND_WORDS.booking.test(plain(line)) && bookings.length > 0;
+    if (ofBooking && bookings.every((record) => toldOf(line, record, { today: ctx.today, customerName: ctx.customerName, how_many: [] }).told === 'contradicts')) {
+      return { kind: 'booking', reason: 'claims' };
+    }
   }
   return null;
 }
