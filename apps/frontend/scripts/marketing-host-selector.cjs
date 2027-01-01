@@ -11,6 +11,7 @@ const PRERENDERED = {
   '/implementacion': '/marketing/implementacion/index.html',
   '/migracion': '/marketing/migracion/index.html',
   '/comparativas/software-pos-colombia': '/marketing/comparativas/software-pos-colombia/index.html',
+  '/herramientas/calculadora-de-margen': '/marketing/herramientas/calculadora-de-margen/index.html',
 };
 // SEO-TECH-04 (resto): las guías publicadas, por prefijo. Una guía que no existe apunta a un
 // objeto que no está en S3 y responde 404 (antes daba 200 con la shell).

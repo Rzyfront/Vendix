@@ -16,8 +16,8 @@ export const environment = {
   implementationPageEnabled: true,
   // SEO-OPS-30: comparativa de POS, publicada tras la revisión legal y la aprobación de Adel Toro el 3-dic-2026 (#1610).
   comparisonPageEnabled: true,
-  // SEO-TECH-19: calculadora de margen. Apagada hasta la revisión del contador.
-  marginCalculatorEnabled: false,
+  // SEO-TECH-19: calculadora de margen. Encendida tras validar los 10 casos (Adel, dic-2026).
+  marginCalculatorEnabled: true,
 
   // Configuración para producción
   debugDomainDetection: false,

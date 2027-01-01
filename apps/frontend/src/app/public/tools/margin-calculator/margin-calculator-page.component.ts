@@ -64,8 +64,8 @@ export function formatoPorcentaje(valor: number | null): string {
 
 /**
  * SEO-TECH-19: calculadora pública de precio de venta y margen. Usa el módulo puro
- * `margin-calculator.ts` (19 pruebas). Ruta detrás de MARGIN_CALCULATOR_ENABLED y noindex
- * hasta la revisión del contador. No pide datos de contacto ni guarda lo que se escribe.
+ * `margin-calculator.ts` (19 pruebas). Ruta detrás de MARGIN_CALCULATOR_ENABLED e indexable según
+ * MARGIN_CALCULATOR_INDEXABLE. No pide datos de contacto ni guarda lo que se escribe.
  */
 @Component({
   selector: 'app-margin-calculator-page',

@@ -37,6 +37,10 @@ const COMMERCIAL_CAMPAIGN_PARAMS = [
   'gclid',
 ];
 
+/** SEO-TECH-06: de dónde salió el clic a «Pedir una demo». Lista cerrada: nunca texto libre. */
+export type DemoClickPlacement = 'hero' | 'demo_modal';
+export const DEMO_CLICK_EVENT = 'demo_click';
+
 export interface StoredConsent {
   analytics: boolean;
   version: number;
@@ -170,6 +174,25 @@ export class CommercialConsentService {
   /** «Preferencias de cookies» en el pie: vuelve a mostrar el aviso. */
   openPreferences(): void {
     if (this.attached()) this.bannerRequested.set(true);
+  }
+
+  /**
+   * SEO-TECH-06: cuenta un clic a «Pedir una demo» (abre WhatsApp). Solo con la
+   * analítica aceptada y en la portada; envía únicamente la ubicación del botón,
+   * sin número, mensaje ni ningún dato del visitante.
+   */
+  trackDemoClick(placement: DemoClickPlacement): void {
+    const win = this.win;
+    if (!win || !this.analyticsAllowed() || !win.gtag) return;
+    try {
+      win.gtag('event', DEMO_CLICK_EVENT, {
+        send_to: this.measurementId,
+        placement,
+        transport_type: 'beacon',
+      });
+    } catch {
+      // La medición nunca puede impedir abrir WhatsApp.
+    }
   }
 
   private decide(analytics: boolean): void {
