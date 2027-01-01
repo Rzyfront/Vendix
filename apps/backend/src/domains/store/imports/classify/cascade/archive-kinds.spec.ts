@@ -390,8 +390,8 @@ describe('un módulo encendido gana a lo que solo se parece a un tipo del archiv
     expect(await today(sheet, headers)).toMatchObject({ status: 'classified', target: { key: target } });
   });
 
-  it('una lista de empleados con préstamos sigue siendo de Empleados, que aún no se importa', async () => {
-    expect(await today('Empleados', 'Nombre, Empleado, Cédula, Salario, Préstamo')).toMatchObject({ status: 'deferred', deferred_kind: 'employees' });
+  it('una lista de empleados con préstamos sigue siendo de Empleados', async () => {
+    expect(await today('Empleados', 'Nombre, Empleado, Cédula, Salario, Préstamo')).toMatchObject({ status: 'classified', target: { key: 'employees' } });
   });
 
   it.each([

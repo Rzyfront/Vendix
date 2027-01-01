@@ -36,6 +36,18 @@ function keptPermissions({ decided_by }: ImportArchiveTable): string[] | null {
   return known.length > 0 && known.length === kept.length ? known : null;
 }
 
+/**
+ * A table recognized as Empleados leaves no `target` card behind, so the
+ * person who moves it to another module would also take away what its download
+ * asks for. This keeps it on the table; `{}` when there is nothing to keep, or
+ * when `is_payroll` already asks for both permissions.
+ */
+export function keepEmployeesPermission(table: ImportArchiveTable): { is_payroll?: true; decided_by?: Record<string, string[]> } {
+  const kept = keptPermissions(table);
+  if (table.target_key !== EMPLOYEES || (table.is_payroll && !kept)) return {};
+  return { is_payroll: true, decided_by: { [IMPORT_ARCHIVE_PERMISSIONS_KEY]: [...new Set([...(kept ?? []), EMPLOYEES_READ])] } };
+}
+
 /** A `target` card of those tables, obsolete ones too: what each analysis recognized and what the person chose. */
 export interface ImportArchiveTargetCard {
   suggested: unknown;

@@ -202,7 +202,8 @@ describeDestructiveE2E('u6-16 · «Importar ahora» con el módulo real (Postgre
   let sequence = 0;
   const TAG = `${process.pid}${Date.now().toString(36)}`;
   const deferred = IMPORT_DEFERRED_KINDS as Record<string, unknown>;
-  const PHASE = { ...deferred };
+  /** January was loaded by a Vendix that did not load employees yet. */
+  const PHASE = { ...deferred, employees: { label_key: 'imports.deferred.employees', phase: 'O5' } };
 
   const db = () => prisma.withoutScope() as any;
   const get = <T>(token: any): T => app.get(token, { strict: false });
@@ -291,11 +292,11 @@ describeDestructiveE2E('u6-16 · «Importar ahora» con el módulo real (Postgre
   });
 
   beforeEach(() => {
+    Object.assign(deferred, PHASE);
     aiCalls.length = 0;
   });
 
   afterEach(async () => {
-    Object.assign(deferred, PHASE);
     await db().import_runs.updateMany({
       where: { store_id: { in: [a.store_id, b.store_id] }, status: { in: [...IMPORT_RUN_ACTIVE_STATUSES] } },
       data: { status: 'cancelled' },

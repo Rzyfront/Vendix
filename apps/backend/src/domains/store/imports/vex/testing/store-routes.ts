@@ -61,7 +61,7 @@ const isDecoratorCall = ([target, member]: unknown[]): boolean =>
 /** Swagger helpers that take a class and return another one. */
 const MAPPED_TYPE = /^(Partial|Pick|Omit|Intersection)Type$/;
 
-/** Class, function, constant and decorator at once. */
+/** Class, function, constant and decorator at once. A list (`TYPES.map(…)`) is an empty one. */
 function standIn(name = ''): any {
   const proxy = new Proxy(class {}, {
     get: (target, key) => {
@@ -72,7 +72,7 @@ function standIn(name = ''): any {
       return typeof key === 'symbol' ? undefined : standIn(key);
     },
     construct: () => standIn(),
-    apply: (_target, _self, args) => (!MAPPED_TYPE.test(name) && isDecoratorCall(args) ? undefined : standIn()),
+    apply: (_target, _self, args) => (name === 'map' ? [] : !MAPPED_TYPE.test(name) && isDecoratorCall(args) ? undefined : standIn()),
   });
   standIns.add(proxy);
   return proxy;

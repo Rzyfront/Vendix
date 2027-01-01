@@ -30,8 +30,12 @@ const PASS: Record<AgentImportPassReason, Record<string, string>> = {
     'POST store/invoicing/received-documents/scan': 'lee una factura recibida',
     'POST store/invoicing/resolutions/scan/async': 'lee una resolución de numeración',
     'POST store/invoicing/scan-draft/async': 'propone el borrador de una factura',
+    'POST store/loyalty/scan': 'lee la tarjeta de un cliente',
     'POST store/orders/bulk/assign-route/preview': 'vista previa',
     'POST store/orders/bulk/cash-session-preview': 'vista previa',
+    'POST store/orders/bulk/documents': 'arma los documentos por descargar',
+    'POST store/orders/bulk/edit/preview': 'vista previa',
+    'POST store/orders/bulk/export': 'arma el Excel de las órdenes elegidas',
     'POST store/orders/bulk/invoice/preview': 'vista previa',
     'POST store/orders/bulk/print': 'arma los documentos por imprimir',
     'POST store/orders/bulk/transition/preview': 'vista previa',
@@ -56,6 +60,7 @@ const PASS: Record<AgentImportPassReason, Record<string, string>> = {
     'POST store/categories/upload-image': 'una imagen',
     'POST store/customers/:customerId/crm/data-sheet/upload': 'un documento de la ficha de un cliente',
     'POST store/customers/bulk-edit': 'edita clientes que ya existen, elegidos en la lista',
+    'POST store/customers/crm/conversations/:id/attachments': 'un adjunto de una conversación',
     'POST store/customers/crm/opportunities/:id/attachments': 'un adjunto',
     'POST store/customers/crm/whatsapp-templates/media': 'una imagen de plantilla',
     'POST store/data-collection/templates/import': 'una plantilla de formulario',
@@ -72,9 +77,12 @@ const PASS: Record<AgentImportPassReason, Record<string, string>> = {
     'POST store/invoicing/received-documents/import/xml': 'registra una factura recibida',
     'POST store/notification-flows/bulk': 'prende o apaga avisos',
     'POST store/orders/:orderId/payments/:paymentId/receipt': 'el soporte de un pago',
+    'POST store/orders/:orderId/reported-payments': 'un pago que avisa el cliente, con su soporte',
+    'PATCH store/orders/:orderId/reported-payments/:paymentId': 'el soporte de un pago avisado',
     'POST store/orders/bulk/assign-route': 'órdenes que ya existen',
     'POST store/orders/bulk/cash-session-finish': 'órdenes que ya existen',
     'POST store/orders/bulk/cash-session-process': 'una orden que ya existe',
+    'POST store/orders/bulk/edit': 'edita órdenes que ya existen, elegidas en la lista',
     'POST store/orders/bulk/invoice': 'factura órdenes que ya existen',
     'POST store/orders/bulk/transition': 'órdenes que ya existen',
     'POST store/orders/purchase-orders/:id/attachments': 'un adjunto',
@@ -124,8 +132,9 @@ describe('Catálogo de rutas que cargan datos', () => {
   it('lee los decoradores de verdad: miles de rutas y todas las de la tienda con su dirección resuelta', () => {
     expect(all.length).toBeGreaterThan(3000);
     expect(found.filter((r) => r.multipart).length).toBeGreaterThan(40);
-    // A path nobody could read would be a hole in the rule.
+    // A path nobody could read would be a hole in the rule (the logo of a card is a public GET).
     expect(all.filter((r) => r.route.includes(UNKNOWN)).map((r) => r.key.split('#')[1])).toEqual([
+      'PassLogoController.logo',
       'McpAuthorizationController.describe', 'McpAuthorizationController.approve', 'McpAuthorizationController.deny',
     ]);
   });

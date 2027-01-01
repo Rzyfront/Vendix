@@ -12,6 +12,7 @@ import { SETTLED_PAYROLL } from '../classify/cascade/signatures';
 import { RegistryCascadeTargetCatalog } from '../classify/cascade/target-catalog';
 import { TableNormalizer } from '../normalize/table-normalizer';
 import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
+import { keepEmployeesPermission } from './import-archive-payroll';
 import { ImportSourceArchiveController, originalDisposition } from './import-source-archive.controller';
 import { ImportSourceArchiveService } from './import-source-archive.service';
 import { ARCHIVE_FILE as FILE, buildArchiveWorld, sha } from './import-archive.world-spec';
@@ -249,8 +250,14 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
     ])('una hoja que el análisis reconoce como Empleados (%s): 403 sin su permiso, 200 con él', async (_what, rows) => {
       const { run, source } = await loaded();
       const [, staff] = await analyze(run, source, [PRODUCTS, rows]);
-      // What B1 really writes for it: no module and no columns.
-      expect(staff).toMatchObject({ status: 'deferred', deferred_kind: 'employees', target_key: null, column_map: [] });
+      expect(staff).toMatchObject({ deferred_kind: null, target_key: 'employees' });
+      expect(await status(run, source, PAYROLL)).toBe(403);
+      expect(w.audit.log).not.toHaveBeenCalled();
+      expect(await status(run, source, EMPLOYEES)).toBe(200);
+    });
+
+    it('una importación de antes de encender Empleados, sin módulo ni columnas: 403 sin su permiso, 200 con él', async () => {
+      const { run, source } = await loaded([{ target_key: 'products' }, { status: 'deferred', deferred_kind: 'employees' }]);
       expect(await status(run, source, PAYROLL)).toBe(403);
       expect(w.audit.log).not.toHaveBeenCalled();
       expect(await status(run, source, EMPLOYEES)).toBe(200);
@@ -349,10 +356,10 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
     });
 
-    it('empleados con lo que se les prestó: piden los dos permisos, aunque de la hoja no quede ninguna columna', async () => {
+    it('empleados con lo que se les prestó: piden los dos permisos', async () => {
       const { run, source } = await loaded();
       const [staff] = await analyze(run, source, [[[...STAFF[0], 'Préstamo'], [...STAFF[1], '200000']]]);
-      expect(staff).toMatchObject({ deferred_kind: 'employees', column_map: [], is_payroll: true });
+      expect(staff).toMatchObject({ target_key: 'employees' });
       expect(await status(run, source, EMPLOYEES)).toBe(403);
       expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
     });
@@ -402,13 +409,16 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       const rows = [['Nombre', 'Cédula', 'Teléfono', 'Observación'], ['Ana Ruiz', '1020304050', '3001234567', 'Turno A']];
       const { run, source } = await loaded();
       const [staff] = await analyze(run, source, [STAFF_BASIC]);
-      const cards = new ImportStagingDecisionsService(w.prisma);
-      const card = await cards.find(run.id, staff.id, 'target');
-      // What `applyMove` leaves on the table and on its card.
-      await cards.choose(run.id, card!.id, 'customers');
+      // Recognized without a card: what `applyMove` leaves on the table.
+      expect(await new ImportStagingDecisionsService(w.prisma).find(run.id, staff.id, 'target')).toBeNull();
+      const kept = keepEmployeesPermission(staff as any);
       await w.prisma.import_tables.updateMany({
         where: { id: staff.id },
-        data: { target_key: 'customers', deferred_kind: null, decided_by: { target: { key: 'customers', decided_by: 'user' } } },
+        data: {
+          target_key: 'customers',
+          is_payroll: kept.is_payroll,
+          decided_by: { ...kept.decided_by, target: { key: 'customers', decided_by: 'user' } },
+        },
       });
       expect(await status(run, source)).toBe(403);
       const [again] = await analyze(run, source, [rows]);

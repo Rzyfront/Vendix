@@ -7,6 +7,7 @@ import { IMPORT_CASCADE_NOTICES, IMPORT_IGNORE_COLUMN } from './target-labels';
 import { cascadeTableRef } from './cascade.types';
 import type { CascadeFormatOp, CascadeRunResult, CascadeTableInput, CascadeTableResult } from './cascade.types';
 import type { MovementKind } from '../../contracts/imports-contract';
+import { IMPORT_ARCHIVE_PERMISSIONS_KEY } from '../../archive/import-archive-payroll';
 import { columnsByHeader, movedRef } from '../../staging/staging-layout';
 import { STAGING_REPLACED_BY_KEY, STOCK_HISTORY_KEY } from '../../staging/staging.types';
 import { RECEIVED_DOCUMENT_KEY } from '../../extract/xml-ubl-derive/received-xml-delivery';
@@ -722,7 +723,15 @@ export class ImportCascadePersistenceService {
       ...(isRecord(previous?.decided_by) && previous!.decided_by[RECEIVED_DOCUMENT_KEY]
         ? { [RECEIVED_DOCUMENT_KEY]: previous!.decided_by[RECEIVED_DOCUMENT_KEY] }
         : {}),
+      // A list of employees moved by hand to another module; `is_payroll` alone asks for more.
+      ...(this.keepsPermission(table, previous)
+        ? { [IMPORT_ARCHIVE_PERMISSIONS_KEY]: (previous!.decided_by as Record<string, unknown>)[IMPORT_ARCHIVE_PERMISSIONS_KEY] }
+        : {}),
     };
+  }
+
+  private keepsPermission(table: CascadeTableResult, previous: PreviousTable | null): boolean {
+    return !table.is_payroll && isRecord(previous?.decided_by) && Array.isArray(previous!.decided_by[IMPORT_ARCHIVE_PERMISSIONS_KEY]);
   }
 
   private tableData(table: CascadeTableResult, previous: PreviousTable | null) {
@@ -741,7 +750,7 @@ export class ImportCascadePersistenceService {
       status: TABLE_STATUS[table.status],
       deferred_kind: table.deferred_kind ?? null,
       unsupported_kind: table.unsupported_kind ?? null,
-      is_payroll: table.is_payroll ?? false,
+      is_payroll: table.is_payroll || this.keepsPermission(table, previous),
       // Together: a file read again without its total no longer has it.
       ...(table.row_ledger
         ? { row_ledger: json(table.row_ledger), source_totals: table.source_totals ? json(table.source_totals) : Prisma.DbNull }

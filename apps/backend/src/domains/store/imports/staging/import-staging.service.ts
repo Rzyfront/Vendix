@@ -7,6 +7,7 @@ import { isPastStock, isSupplierDataHeader } from '../classify/cascade/signature
 import { IMPORT_CASCADE_NOTICES, IMPORT_IGNORE_COLUMN, IMPORT_IGNORE_COLUMN_LABEL, IMPORT_MOVEMENT_LABELS, IMPORT_STOCK_FIELDS } from '../classify/cascade/target-labels';
 import { aiTableGroups, aiTablePeers, isAiTable, isUndecided } from '../analysis/ai-table-groups';
 import { dropUnfinishedPages, isEmptiedTable, withUnsolvedPages } from '../analysis/import-half-read';
+import { keepEmployeesPermission } from '../archive/import-archive-payroll';
 import { assertImportMovementOn, assertImportTargetOn } from '../common/import-scope';
 import { importScopedTx } from '../common/import-tenant-sql';
 import { IMPORT_ALL_OR_NOTHING_TARGETS, IMPORT_ENABLED_SCOPE, IMPORT_LIMITS, importMovementEnabled } from '../contracts/import-decisions';
@@ -1831,10 +1832,13 @@ export class ImportStagingService {
     const rest = { ...decidedBy };
     delete rest.ignored_reason;
     const notices = await this.noticesOf(run.id, table, plan.target, mapped, compileLayout(readLayoutOps(table.layout_ops)));
+    // The salaries are still in the file: its download keeps asking for the permission (QUI-1471).
+    const staff = plan.target === table.target_key ? {} : keepEmployeesPermission(table);
     await this.prisma.import_tables.updateMany({
       where: { id: table.id, run_id: run.id },
       data: {
         target_key: plan.target,
+        ...(staff.is_payroll ? { is_payroll: true } : {}),
         movement: plan.movement,
         // A table that was left out comes back to the analysis («Importar esta hoja»).
         status: STAGING_IGNORED_TABLE_STATUSES.includes(table.status) ? 'pending' : table.status,
@@ -1844,6 +1848,7 @@ export class ImportStagingService {
         column_map: json(mapped.map(columnEntry)),
         decided_by: json({
           ...rest,
+          ...staff.decided_by,
           // `planMove` let it through: what the person picked is respected (§18.3).
           // Purchases already made are still that: from «Compras» they go nowhere else.
           [STOCK_HISTORY_KEY]: plan.history ?? false,

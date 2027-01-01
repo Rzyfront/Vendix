@@ -259,6 +259,8 @@ function delegate(db: MemoryDb, model: string) {
 /** The `StorePrismaService` subset the staging uses (store scope applied by the specs' data). */
 export function memoryPrisma(db: MemoryDb): any {
   const prisma: Row = {
+    // Raw reads of a whole column (`quantityDecimals`): nothing in the file settles it.
+    withoutScope: () => ({ $queryRaw: async () => [] }),
     /** Interactive transaction over the same delegates: an error puts every row back. */
     $transaction: async (fn: (tx: Row) => Promise<unknown>) => {
       const undo = db.snapshot();

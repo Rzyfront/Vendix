@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { importArchivePayrollPermissions } from '../archive/import-archive-payroll';
 import { randomUUID } from 'crypto';
 import { VendixHttpException } from '@common/errors';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
@@ -2383,6 +2384,20 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(columns!.filter((column) => 'header' in column)).toEqual([
         { column: '4', field: 'quantity', movement: 'initial_stock', header: 'Cantidad' },
       ]);
+    });
+
+    it('una lista de empleados que se pasa a otro módulo sigue pidiendo el permiso de Nómina para su archivo (QUI-1471)', async () => {
+      const w = build();
+      const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)]);
+      const table = () => w.db.rows('import_tables', { id: tableId })[0] as any;
+      const move = (target_key: string) => asUser(AUTHOR, () => w.staging.moveTable(run.public_id, tableId, { revision: fresh(w, run).revision, target_key }));
+      await move('customers');
+      expect(importArchivePayrollPermissions([table()])).toEqual([]);
+      table().target_key = 'employees';
+      await move('customers');
+      expect(importArchivePayrollPermissions([table()])).toEqual(['store:payroll:employees:read']);
+      await move('suppliers');
+      expect(importArchivePayrollPermissions([table()])).toEqual(['store:payroll:employees:read']);
     });
 
     it('new_accesses cuenta los empleados nuevos que piden acceso, no los excluidos ni los que dicen que no', async () => {

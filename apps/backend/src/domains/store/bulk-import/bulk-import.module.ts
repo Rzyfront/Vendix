@@ -35,6 +35,7 @@ import { JournalEntriesService } from '../accounting/journal-entries/journal-ent
 import { ImportsModule } from '../imports/imports.module';
 import { AgentImportRowsSource } from '../imports/vex/agent-import-rows.interceptor';
 import { ProductsImportTargetsRegistrar } from '../imports/adapters/products-import-targets.registrar';
+import { EmployeesImportTargetsRegistrar } from '../imports/adapters/employees-import-targets.registrar';
 import { PartyImportTargetsRegistrar } from '../imports/adapters/party/party-import-targets.registrar';
 
 /**
@@ -83,6 +84,8 @@ import { PartyImportTargetsRegistrar } from '../imports/adapters/party/party-imp
     MembershipsBulkImportHandler,
     JournalEntriesBulkImportHandler,
     PartyImportTargetsRegistrar,
+    // Employees of a whole business (QUI-1471): `PayrollModule` exports its writer.
+    EmployeesImportTargetsRegistrar,
     ProductsImportTargetsRegistrar,
   ],
   exports: [BulkImportService, BulkColumnMapperService],

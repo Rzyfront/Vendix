@@ -282,6 +282,7 @@ export interface StagingTableRecord {
   status: string;
   deferred_kind: string | null;
   unsupported_kind: string | null;
+  is_payroll?: boolean;
   is_manual: boolean;
   layout: string | null;
   layout_ops: unknown;

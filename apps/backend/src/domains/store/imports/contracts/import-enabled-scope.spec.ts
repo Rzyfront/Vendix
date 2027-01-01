@@ -21,9 +21,9 @@ import {
   importTargetEnabled,
 } from './imports-contract';
 
-/** u6-00 · §16.1 and §18.4: the one gate of the importer, with the values of O2 (u6-29). */
-describe('IMPORT_ENABLED_SCOPE (O2)', () => {
-  it('has the values of O2: the four choices, the undo and «Importar» in inventory adjustments; nothing else', () => {
+/** u6-00 · §16.1 and §18.4: the one gate of the importer, with the values of O2 (u6-29) plus employees and the comparison report (QUI-1471). */
+describe('IMPORT_ENABLED_SCOPE (O2 + QUI-1471)', () => {
+  it('has the four choices, the undo, «Importar» in inventory adjustments and the comparison report; nothing else', () => {
     expect(IMPORT_ENABLED_SCOPE).toEqual({
       formats: ['xlsx', 'xls', 'csv', 'tsv', 'txt'],
       max_rows: 10_000,
@@ -33,7 +33,7 @@ describe('IMPORT_ENABLED_SCOPE (O2)', () => {
       free_text: false,
       undo: true,
       large_files: false,
-      reconciliation: false,
+      reconciliation: true,
     });
   });
 
@@ -53,10 +53,19 @@ describe('IMPORT_ENABLED_SCOPE (O2)', () => {
     expect(IMPORT_ENABLED_SCOPE.max_rows).toBeLessThan(IMPORT_MAX_ROWS);
   });
 
-  it('switches on exactly four targets', () => {
+  it('switches on exactly five targets', () => {
     expect(IMPORT_TARGET_KEYS.filter(importTargetEnabled)).toEqual([
-      'suppliers', 'customers', 'products', 'inventory_adjustments',
+      'suppliers', 'customers', 'employees', 'products', 'inventory_adjustments',
     ]);
+  });
+
+  it('keeps every accounting target off until the accounting sign-off (QUI-1471)', () => {
+    for (const key of [
+      'chart_of_accounts', 'expenses', 'receivables_opening', 'payables_opening', 'opening_balances', 'journal_entries',
+      'wallets_opening', 'layaway_opening', 'bank_statement',
+    ] as const) {
+      expect(importTargetEnabled(key)).toBe(false);
+    }
   });
 
   it('keeps the five targets of O6 off (u6-01b)', () => {

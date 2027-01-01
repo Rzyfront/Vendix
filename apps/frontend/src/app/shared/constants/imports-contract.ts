@@ -961,11 +961,6 @@ export const IMPORT_DEFERRED_KINDS: Readonly<
     phase: 'O5',
     route: '/admin/customers/segments',
   },
-  employees: {
-    label_key: 'imports.deferred.employees',
-    phase: 'O5',
-    route: '/admin/payroll/employees',
-  },
   service_stations: {
     label_key: 'imports.deferred.service_stations',
     phase: 'O5',

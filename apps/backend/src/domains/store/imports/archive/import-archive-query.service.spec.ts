@@ -477,7 +477,7 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
         run_id: run.id, store_id: run.store_id, organization_id: run.organization_id, source_id: sources[0], table_key: 'original', kind: 'document', name: 'factura.pdf', status: 'complete', row_count: 1,
       })) as number;
       await h.insert('import_archive_entries', { archive_id: document, store_id: run.store_id, organization_id: run.organization_id, row_number: 1, reason: 'not_fully_read' });
-      await h.tx.import_sources.updateMany({ where: { id: sources[0], store_id: run.store_id }, data: { archive_deleted_at: new Date() } });
+      await h.tx.import_sources.updateMany({ where: { id: { in: sources }, store_id: run.store_id }, data: { archive_deleted_at: new Date() } });
       const { data } = (await get(w, `/${document}/entries/1`).expect(200)).body;
       expect(data).toMatchObject({
         columns: [], result: null, detail: 'El archivo no se leyó completo. Consúltalo en su original.',
@@ -1015,9 +1015,9 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
         const { data } = (await get(w, '', { limit: 100 }).expect(200)).body;
         return sets.map((id) => data.find((s: any) => s.id === id).can_import);
       };
-      // Employees are still off in this phase, and sales never load.
-      expect(await offered()).toEqual([true, false, false, false]);
-      await h.tx.import_sources.updateMany({ where: { id: sources[0], store_id: run.store_id }, data: { archive_deleted_at: new Date() } });
+      // Sales never load; neither does what its import did load.
+      expect(await offered()).toEqual([true, false, true, false]);
+      await h.tx.import_sources.updateMany({ where: { id: { in: sources }, store_id: run.store_id }, data: { archive_deleted_at: new Date() } });
       expect(await offered()).toEqual([false, false, false, false]);
     });
   });
