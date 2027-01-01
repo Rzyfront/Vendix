@@ -122,6 +122,35 @@ const CUENTA: Campos = {
   bre_b_key: 'Llave Bre-B',
 };
 
+/** Lo mismo que entiende el panel mientras no se guarde nada. */
+const rolesQueAvisan = (actual: unknown): unknown => leerRuta(actual, 'roles') ?? ['waiter'];
+/** No atienden mesas ni órdenes: el panel tampoco los ofrece. */
+const NO_SON_DEL_EQUIPO = ['customer', 'super_admin'];
+
+async function revisarRolesQueAvisan(
+  mirar: Mirar,
+  { enabled, roles }: Record<string, unknown>,
+  actual: unknown,
+): Promise<undefined> {
+  const antes = rolesQueAvisan(actual) as unknown[];
+  const quedan = roles === undefined ? antes : roles;
+  if (!Array.isArray(quedan)) throw new Rechazo('`roles` es una lista con el nombre de cada rol.');
+  if ((enabled ?? leerRuta(actual, 'enabled')) === true && !quedan.length) {
+    throw new Rechazo('Elige al menos un rol que pueda avisar pagos, en `roles`.');
+  }
+  if (roles === undefined) return undefined;
+  const respuesta = await mirar('GET store/roles');
+  if (!Array.isArray(respuesta)) return undefined;
+  const hay = respuesta
+    .map((rol) => leerRuta(rol, 'name'))
+    .filter((name) => !NO_SON_DEL_EQUIPO.includes(String(name)));
+  const mal = quedan.filter((name) => !hay.includes(name) && !antes.includes(name));
+  if (mal.length) {
+    throw new Rechazo(`No hay un rol del equipo con ese nombre: ${mal.join(', ')}. Hay: ${hay.join(', ')}.`);
+  }
+  return undefined;
+}
+
 export const pagos: Seccion = {
   id: 'pagos',
   label: 'Pagos',
@@ -203,6 +232,10 @@ export const pagos: Seccion = {
     }),
     avisos_de_pago: ajustes('reported_payments', 'Los meseros pueden avisar pagos', {
       enabled: 'Los meseros pueden avisar pagos',
+      roles: { label: 'Quién puede avisar', leer: rolesQueAvisan },
+    }, {
+      revisa: { rutas: ['GET store/roles'], con: revisarRolesQueAvisan },
+      nota: '`roles` lleva el `name` de cada rol, como viene en Equipo, ajuste `roles`. Reemplaza la lista. Avisar no da permiso para cobrar.',
     }),
     voz_de_pagos: ajustes('payment_voice', 'Pagos en voz alta', {
       enabled: 'Decir los pagos en voz alta',

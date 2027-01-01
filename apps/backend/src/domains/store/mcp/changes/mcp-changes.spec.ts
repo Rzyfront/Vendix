@@ -2,6 +2,7 @@ import type { Server as HttpServer } from 'http';
 import type { AddressInfo } from 'net';
 import { createHash } from 'crypto';
 import { INestApplication, Logger } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { AIToolRegistry } from '../../../../ai-engine/tools/ai-tool-registry';
@@ -236,6 +237,8 @@ describe('cambios que propone una IA externa', () => {
     changes = module.get(McpChangesService);
     app = module.createNestApplication();
     app.setGlobalPrefix('api');
+    // Como en `main.ts`: el tope de siempre (100 KB) no deja pasar un correo.
+    (app as NestExpressApplication).useBodyParser('json', { limit: '5mb' });
     await app.listen(0, '127.0.0.1');
     url = `http://127.0.0.1:${((app.getHttpServer() as HttpServer).address() as AddressInfo).port}/api/mcp`;
     secret = world.key(STORE_A, { scopes: ['mcp:read', 'mcp:propose'] });
@@ -341,6 +344,30 @@ describe('cambios que propone una IA externa', () => {
         newValues: expect.objectContaining({ action: accion, setting: 'propinas', operation: 'editar', status: 'applied' }),
       }));
       expect(JSON.stringify(await consult(client, { ajuste: 'propinas' }))).toContain('"enabled":true');
+    });
+
+    it('un correo entero se propone, la persona lo ve completo y la IA recibe un resumen', async () => {
+      whatsapp_on = true;
+      const body_html = `<p>Hola</p>\n${'<td>Bienvenida a la tienda</td>\n'.repeat(1500)}<b>FIN</b>`;
+      const crear = (html: string) => ({
+        ajuste: 'plantillas_correo', operacion: 'crear', datos: { name: 'Bienvenida', subject: 'Hola', body_html: html },
+      });
+      const client = await connect();
+      const proposal = await propose(crear(body_html), 'change_settings_plantillas', client);
+      expect(proposal.isError).toBe(false);
+      const { cambio, resumen } = JSON.parse(proposal.text).datos;
+      expect(resumen).toContain('completo en Vendix');
+      expect(resumen.length).toBeLessThan(1000);
+      const { lines } = await as(() => changes.get(cambio));
+      expect(lines).toContain(`• Contenido: ${body_html}`);
+      expect(JSON.stringify(await as(() => changes.list())).length).toBeLessThan(3000);
+      expect(whatsapp).not.toHaveBeenCalled();
+      expect(await approve(cambio)).toMatchObject({ status: 'applied' });
+
+      const { text, isError } = await propose(crear('x'.repeat(200_001)), 'change_settings_plantillas', client);
+      expect(isError).toBe(true);
+      expect(text).toContain('200.000 caracteres');
+      expect(text).not.toContain('Divídelo');
     });
 
     it('sin permiso de datos personales, la IA no recibe la placa; la persona sí la ve', async () => {

@@ -1,3 +1,4 @@
+import { MCP_MAX_CONFIG_SUMMARY } from '../../mcp.constants';
 import { op, Rechazo, type Campos, type Mirar, type Seccion } from '../mcp-config.types';
 import { leerRuta } from '../mcp-config.text';
 
@@ -79,7 +80,7 @@ export const legal: Seccion = {
               : undefined,
         }),
       },
-      nota: 'El texto, el tipo y la versión de un documento no se cambian. Un texto nuevo se publica como versión nueva: `crear`, con el mismo tipo y otro número de versión.',
+      nota: `El texto, el tipo y la versión de un documento no se cambian. Un texto nuevo se publica como versión nueva: \`crear\`, con el mismo tipo y otro número de versión. El texto va completo en un solo cambio, hasta ${MCP_MAX_CONFIG_SUMMARY.toLocaleString('es-CO')} caracteres; uno más largo se crea en Legal › Documentos legales.`,
     },
     dominios: {
       label: 'Dominios',

@@ -9,6 +9,12 @@ export const MCP_PROPOSE_SCOPE = 'mcp:propose';
 /** Vida de un cambio propuesto. Repetirlo no la alarga. */
 export const MCP_CHANGE_TTL_MINUTES = 30;
 export const MCP_MAX_PENDING_CHANGES = 10;
+/** Un cambio de Configuración puede traer un correo o un documento legal entero. */
+export const MCP_MAX_CONFIG_SUMMARY = 200_000;
+/** Desde aquí un dato es un texto largo: conserva sus párrafos y no cabe en un WhatsApp. */
+export const MCP_LONG_LINE = 1_000;
+/** Salto de línea dentro de un texto largo: `\n` separa un dato de otro. */
+export const MCP_INNER_BREAK = '\u2028';
 /** Pasado este tiempo «aplicando», el servidor se reinició a mitad: hay que revisarlo. */
 export const MCP_CHANGE_STUCK_MINUTES = 5;
 /** Dónde está la conexión en el panel, como se le dice a una persona. */

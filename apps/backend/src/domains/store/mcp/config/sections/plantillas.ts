@@ -5,8 +5,10 @@ import {
   Rechazo,
   type Campos,
   type Mirar,
+  type Operacion,
   type Seccion,
 } from '../mcp-config.types';
+import { MCP_MAX_CONFIG_SUMMARY } from '../../mcp.constants';
 import { leerRuta } from '../mcp-config.text';
 import { isTicketLogo } from '../../../print-formats/lib/print-logo-size';
 
@@ -75,8 +77,26 @@ const CORREO: Campos = {
   name: 'Nombre',
   subject: 'Asunto',
   preheader: 'Texto de vista previa',
-  body_html: 'Contenido',
+  body_html: {
+    label: 'Contenido',
+    // La firma de cada imagen cambia en cada lectura y no es parte del correo.
+    leer: (actual) => {
+      const html = leerRuta(actual, 'body_html');
+      return typeof html === 'string' ? html.replace(/\?[^"'\s<>]*X-Amz-[^"'\s<>]*/g, '') : html;
+    },
+  },
   body_text: 'Contenido sin formato',
+};
+
+/** La persona aprueba el correo completo, pero como código. */
+const COMO_CODIGO: Pick<Operacion, 'revisa'> = {
+  revisa: {
+    rutas: [],
+    con: async (_mirar, { body_html }) =>
+      body_html
+        ? 'El contenido se muestra como código. Después de aprobar, mira cómo queda en Plantillas › Correo.'
+        : undefined,
+  },
 };
 
 const WHATSAPP: Campos = {
@@ -226,12 +246,27 @@ export const plantillas: Seccion = {
       label: 'Plantillas de correo',
       lee: 'GET store/email-template-library',
       uno: 'GET store/email-template-library/:id',
+      ve: { has_design: 'Hecha en el diseñador' },
       cambios: {
-        crear: op('POST store/email-template-library', 'Crear una plantilla de correo', CORREO),
-        editar: op('PATCH store/email-template-library/:id', 'Cambiar la plantilla de correo', {
-          ...CORREO,
-          is_active: 'Activa',
-        }),
+        crear: op(
+          'POST store/email-template-library',
+          'Crear una plantilla de correo',
+          CORREO,
+          COMO_CODIGO,
+        ),
+        editar: op(
+          'PATCH store/email-template-library/:id',
+          'Cambiar la plantilla de correo',
+          { ...CORREO, is_active: 'Activa' },
+          {
+            ...COMO_CODIGO,
+            // El diseñador guarda su propia copia: al abrirla volvería lo anterior.
+            no_si: (datos, actual) =>
+              'body_html' in datos && leerRuta(actual, 'has_design') === true
+                ? 'Esta plantilla se hizo en el diseñador: su contenido se cambia en Plantillas › Correo, o se perdería al volver a abrirla allá. Por aquí puedes cambiar el resto, o crear otra plantilla con el contenido nuevo.'
+                : undefined,
+          },
+        ),
         duplicar: op(
           'POST store/email-template-library/:id/duplicate',
           'Duplicar la plantilla de correo',
@@ -241,6 +276,7 @@ export const plantillas: Seccion = {
           'Eliminar la plantilla de correo',
         ),
       },
+      nota: `El contenido es HTML y va completo en un solo cambio: caben ${MCP_MAX_CONFIG_SUMMARY.toLocaleString('es-CO')} caracteres, contando el de antes y el de después; una más larga se cambia en Plantillas › Correo. El contenido de una con \`has_design: true\` solo se cambia allá.`,
     },
     plantillas_whatsapp: {
       label: 'Plantillas de WhatsApp',
@@ -281,6 +317,8 @@ export const plantillas: Seccion = {
       'Se hace en ese computador, con un código que vence: Plantillas › Impresoras.',
     'Diseño de un ticket o factura':
       'Se arma viendo la muestra, en Plantillas › Formatos de impresión. Por aquí se activa, se duplica y se le cambia el nombre.',
+    'Contenido de un correo hecho en el diseñador':
+      'El diseñador guarda su propia copia: se cambia en Plantillas › Correo. Por aquí se cambian su nombre, su asunto y si está activa.',
     'Imágenes de una plantilla': 'Son archivos: se suben en Plantillas.',
   },
 };

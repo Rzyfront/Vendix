@@ -1,5 +1,5 @@
 import { ajustes, filas, leido, op, Rechazo, type Mirar, type Seccion } from '../mcp-config.types';
-import { esObjeto, leerRuta } from '../mcp-config.text';
+import { escribir, esObjeto, leerRuta } from '../mcp-config.text';
 
 /** Lo que el panel comprueba y confirma antes de cambiar la dirección web. */
 async function revisarDireccionWeb(
@@ -24,6 +24,22 @@ async function revisarDireccionWeb(
   return anterior
     ? `«${String(anterior)}» deja de servir y no hay redirección: los enlaces que ya compartiste y los QR impresos dejan de abrir la tienda, y quien instaló la app debe volver a entrar con la dirección nueva. Vuelve a imprimir lo que lleve la anterior.`
     : undefined;
+}
+
+/** La ruta usa `blocks` y deja por fuera las horas sueltas: dirían otra cosa. */
+function horasQueNoCoinciden({ items }: Record<string, unknown>): string | undefined {
+  for (const dia of Array.isArray(items) ? items : []) {
+    const blocks = leerRuta(dia, 'blocks');
+    if (!Array.isArray(blocks) || !blocks.length || leerRuta(dia, 'is_active') === false) continue;
+    const jornadas = [...blocks].sort((a, b) =>
+      String(leerRuta(a, 'start_time')).localeCompare(String(leerRuta(b, 'start_time'))),
+    );
+    const abre = leerRuta(jornadas[0], 'start_time');
+    const cierra = leerRuta(jornadas[jornadas.length - 1], 'end_time');
+    if (abre === leerRuta(dia, 'start_time') && cierra === leerRuta(dia, 'end_time')) continue;
+    return `El ${escribir(leerRuta(dia, 'day_of_week'), 'day_of_week')} dice dos horarios distintos: \`start_time\` y \`end_time\` no son los de \`blocks\` (${String(abre)} a ${String(cierra)}), que son los que valen. Cambia las horas en los dos.`;
+  }
+  return undefined;
 }
 
 export const negocio: Seccion = {
@@ -100,9 +116,9 @@ export const negocio: Seccion = {
             por: 'day_of_week',
             leer: filas('items', 'day_of_week', 'start_time', 'end_time', 'is_active', 'blocks'),
           },
-        }),
+        }, { no_si: horasQueNoCoinciden }),
       },
-      nota: 'Van solo los días que cambian, cada uno con todos sus datos. `day_of_week`: 0 es domingo y 6 es sábado. Un día con dos jornadas lleva `blocks`. Para cerrar un día, `is_active: false`.',
+      nota: 'Van solo los días que cambian, cada uno con todos sus datos. `day_of_week`: 0 es domingo y 6 es sábado. Si un día trae `blocks`, mandan ellos: al cambiar una hora, cámbiala ahí y en `start_time` o `end_time`. Un día con dos jornadas lleva dos `blocks`. Para cerrar un día, `is_active: false`.',
     },
     horario_ventas: ajustes('pos', 'Vender fuera del horario', {
       enable_schedule_validation: 'Aplicar el horario a las ventas',

@@ -134,6 +134,10 @@ function resultadoFiscal(respuesta: unknown): string {
     .join(' ');
 }
 
+const TODA_LA_EMPRESA =
+  'Vale para toda la empresa: cambia las retenciones de todas sus tiendas.';
+const SI_ES_UNIFICADO =
+  'Si tu empresa lleva lo fiscal unificado, cambia en todas sus tiendas.';
 const AVISO_DIAN = 'Cambia cómo se envían tus documentos a la DIAN.';
 
 export const facturacion: Seccion = {
@@ -371,13 +375,17 @@ export const facturacion: Seccion = {
       label: 'Conceptos de retención',
       lee: 'GET store/withholding-tax/concepts',
       cambios: {
-        crear: op('POST store/withholding-tax/concepts', 'Crear un concepto de retención', CONCEPTO),
+        crear: op('POST store/withholding-tax/concepts', 'Crear un concepto de retención', CONCEPTO, {
+          aviso: SI_ES_UNIFICADO,
+        }),
         editar: op('PUT store/withholding-tax/concepts/:id', 'Cambiar el concepto de retención', CONCEPTO, {
-          aviso: 'Si cambia a qué se aplica, la cuenta contable puede cambiar con él.',
+          aviso: `Si cambia a qué se aplica, la cuenta contable puede cambiar con él. ${SI_ES_UNIFICADO}`,
         }),
         desactivar: op(
           'DELETE store/withholding-tax/concepts/:id',
           'Desactivar el concepto de retención',
+          undefined,
+          { aviso: SI_ES_UNIFICADO },
         ),
       },
     },
@@ -391,10 +399,12 @@ export const facturacion: Seccion = {
         crear: op('POST store/withholding-tax/uvt-values', 'Poner el valor de la UVT', {
           year: 'Año',
           value_cop: 'Valor',
-        }),
+        }, { aviso: TODA_LA_EMPRESA }),
         quitar: op(
           'DELETE store/withholding-tax/uvt-values/:year',
           'Volver al valor oficial de la UVT del año',
+          undefined,
+          { aviso: TODA_LA_EMPRESA },
         ),
       },
     },
@@ -531,7 +541,7 @@ export const facturacion: Seccion = {
             cuerpo: ({ account_id }, mapping_key) => ({
               mappings: [{ mapping_key, account_id, origin: 'user' }],
             }),
-            aviso: 'Se usa en los asientos nuevos; los ya hechos no cambian.',
+            aviso: `Se usa en los asientos nuevos; los ya hechos no cambian. ${SI_ES_UNIFICADO}`,
           },
         ),
       },

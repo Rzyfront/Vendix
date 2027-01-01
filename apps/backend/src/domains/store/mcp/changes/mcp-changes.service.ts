@@ -42,6 +42,9 @@ import {
   MCP_CHANGE_STUCK_MINUTES,
   MCP_CHANGE_TTL_MINUTES,
   MCP_CHANGES_PATH,
+  MCP_INNER_BREAK,
+  MCP_LONG_LINE,
+  MCP_MAX_CONFIG_SUMMARY,
   MCP_CONNECT_PERMISSION,
   MCP_MAX_PENDING_CHANGES,
   MCP_PANEL_PLACE,
@@ -315,9 +318,16 @@ export class McpChangesService {
     if (change.amount !== undefined) {
       throw new NotApprovable(`Ese cambio mueve dinero. ${DO_IT_IN_VENDIX}`);
     }
-    const effect = McpConfigService.isChange(change.action)
-      ? this.config.summary(change.preview)
-      : await this.catalogSummary(change);
+    if (McpConfigService.isChange(change.action)) {
+      const settings = this.config.summary(change.preview);
+      if (settings.length > MCP_MAX_CONFIG_SUMMARY) {
+        throw new NotApprovable(
+          `Es demasiado largo para aprobarlo por aquí: caben ${MCP_MAX_CONFIG_SUMMARY.toLocaleString('es-CO')} caracteres, contando el antes y el después. La persona lo hace en Vendix, en Configuración.`,
+        );
+      }
+      return settings;
+    }
+    const effect = await this.catalogSummary(change);
     if (effect && effect.length > MAX_SUMMARY) {
       throw new NotApprovable(
         'Es demasiado largo para una sola aprobación. Divídelo en grupos más pequeños y propón cada uno.',
@@ -353,7 +363,8 @@ export class McpChangesService {
       orderBy: { id: 'desc' },
       take: LISTED,
     });
-    return rows.map((row) => toView(row, now));
+    // La lista solo muestra el título: el texto completo se pide al abrir uno.
+    return rows.map((row) => toView({ ...row, summary: shorten(row.summary) }, now));
   }
 
   async get(id: number, now = new Date()) {
@@ -542,12 +553,24 @@ export class McpChangesService {
   }
 }
 
+/** Un correo entero no cabe en la respuesta, y quien lo lee completo es la persona. */
+function shorten(summary: string): string {
+  return summary
+    .split('\n')
+    .map((line) =>
+      line.length > MCP_LONG_LINE
+        ? `${line.slice(0, 200).split(MCP_INNER_BREAK).join(' ')}… (${line.length.toLocaleString('es-CO')} caracteres; completo en Vendix)`
+        : line,
+    )
+    .join('\n');
+}
+
 /** Lo que Vendix leyó de la persona no viaja a una conexión que no lo permite. */
 function summaryForAi({ personal_data }: McpSession, { action, summary, arguments: args }: Row): string {
   const personal = McpConfigService.isChange(action)
     ? McpConfigService.isPersonal(action, args)
     : MCP_CHANGES[action]?.personal;
-  if (personal_data || !personal) return summary;
+  if (personal_data || !personal) return shorten(summary);
   const title = McpConfigService.titleWithoutName(action, args) ?? summary.split('\n')[0];
   return `${title}\nLos datos personales se ven en Vendix.`;
 }
@@ -612,7 +635,7 @@ function toView(row: Row, now: Date) {
     id: row.id,
     status,
     title,
-    lines,
+    lines: lines.map((line) => line.split(MCP_INNER_BREAK).join('\n')),
     store_name: row.store.name,
     connection_name: row.api_key.name,
     result:

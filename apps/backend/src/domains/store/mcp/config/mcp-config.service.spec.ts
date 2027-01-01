@@ -650,6 +650,111 @@ describe('configuración de la tienda por MCP', () => {
     });
   });
 
+  describe('textos largos', () => {
+    const parrafo = 'Las devoluciones se reciben dentro de los cinco días siguientes a la compra. ';
+    const largo = `${parrafo.repeat(60)}\r\n\r\n• Estado: activo\n${parrafo.repeat(60)}`;
+    const correo = {
+      id: 4, name: 'Bienvenida', subject: 'Hola', has_design: false, is_active: true,
+      body_html: `<img src="https://b.s3.amazonaws.com/organizations/1/a.png?X-Amz-Date=1&X-Amz-Signature=aa">${largo}`,
+    };
+    const editar = (datos: object) => ({ ajuste: 'plantillas_correo', operacion: 'editar', id: 4, datos });
+    beforeEach(() => (store['GET store/email-template-library/:id'] = correo));
+
+    it('conserva los párrafos, y el antes y el después van en renglones aparte', async () => {
+      const proposal = await preview('plantillas', editar({ body_html: `Nuevo ${largo}` }));
+      const lines = config.summary(proposal as never).split('\n');
+      expect(lines).toHaveLength(4);
+      expect(lines[1]).toMatch(/^• Contenido \(antes\): <img/);
+      expect(lines[2]).toMatch(/^• Contenido \(después\): Nuevo Las devoluciones/);
+      expect(lines[2]).toContain('compra.\u2028\u2028• Estado: activo\u2028Las');
+      expect(lines[3]).toContain('se muestra como código');
+    });
+
+    it('la firma de una imagen cambia en cada lectura y no cambia la propuesta', async () => {
+      const args = editar({ body_html: `Nuevo ${largo}` });
+      const first = await preview('plantillas', args);
+      store['GET store/email-template-library/:id'] = {
+        ...correo, body_html: correo.body_html.replace('Signature=aa', 'Signature=bb'),
+      };
+      expect(await preview('plantillas', args)).toEqual(first);
+      expect(JSON.stringify(first)).not.toContain('X-Amz');
+    });
+
+    it('el contenido de un correo del diseñador se cambia allá; lo demás, por aquí', async () => {
+      store['GET store/email-template-library/:id'] = { ...correo, has_design: true };
+      expect(await preview('plantillas', editar({ body_html: 'Nuevo' }))).toMatchObject({
+        status: 'error', message: expect.stringContaining('se hizo en el diseñador'),
+      });
+      expect(await preview('plantillas', editar({ subject: 'Otro' }))).toMatchObject({ status: 'ok' });
+    });
+
+    it('la lectura dice cuánto cabe', async () => {
+      store['GET store/legal-documents'] = [];
+      expect((await read('legal', { ajuste: 'documentos' })).nota).toContain('200.000 caracteres');
+      expect((await read('plantillas', { ajuste: 'plantillas_correo', id: 4 })).nota).toContain('200.000 caracteres');
+    });
+  });
+
+  describe('horario', () => {
+    const dia = (extra: object = {}) => ({
+      day_of_week: 1, start_time: '08:00', end_time: '18:00', is_active: true,
+      blocks: [{ start_time: '08:00', end_time: '18:00' }], ...extra,
+    });
+    const editar = (item: object) => ({ ajuste: 'horario', operacion: 'editar', datos: { items: [item] } });
+    beforeEach(() => (store['GET store/business-hours'] = [dia()]));
+
+    it('«false» en texto dentro de un día no se propone', async () => {
+      expect(await preview('negocio', editar(dia({ is_active: 'false' })))).toMatchObject({
+        status: 'error', message: 'Horario (`items[0].is_active`) solo recibe true o false.',
+      });
+      expect(await preview('negocio', editar(dia({ is_active: false })))).toMatchObject({ status: 'ok' });
+    });
+
+    it('una hora que no es la de sus `blocks` no se propone: no tendría efecto', async () => {
+      expect(await preview('negocio', editar(dia({ start_time: '10:00' })))).toMatchObject({
+        status: 'error', message: expect.stringMatching(/El lunes dice dos horarios.*08:00 a 18:00/),
+      });
+      for (const item of [
+        dia({ start_time: '10:00', blocks: [{ start_time: '10:00', end_time: '18:00' }] }),
+        dia({ start_time: '10:00', blocks: undefined }),
+        dia({ blocks: [{ start_time: '14:00', end_time: '18:00' }, { start_time: '08:00', end_time: '12:00' }] }),
+      ]) {
+        expect(await preview('negocio', editar(item))).toMatchObject({ status: 'ok' });
+      }
+    });
+  });
+
+  it('la UVT y las cuentas avisan que tocan a las demás tiendas', async () => {
+    store['GET store/withholding-tax/uvt-values'] = [{ year: 2026, value_cop: 52000 }];
+    store['GET store/accounting/account-mappings'] = [{ mapping_key: 'sales.revenue', account_id: 1 }];
+    answer_of = { id: 2, code: '4135', name: 'Ventas' };
+    for (const args of [
+      { ajuste: 'uvt', operacion: 'crear', datos: { year: 2026, value_cop: 53000 } },
+      { ajuste: 'uvt', operacion: 'quitar', id: 2026 },
+      { ajuste: 'cuentas_contables', operacion: 'editar', id: 'sales.revenue', datos: { account_id: 2 } },
+    ]) {
+      const proposal = await preview('facturacion', args);
+      expect(proposal).toMatchObject({ status: 'ok', message: expect.stringContaining('todas sus tiendas') });
+    }
+  });
+
+  it('se escoge qué roles avisan pagos, por su nombre', async () => {
+    const editar = (datos: object) => ({ ajuste: 'avisos_de_pago', operacion: 'editar', datos });
+    store['GET store/roles'] = [{ id: 1, name: 'waiter' }, { id: 2, name: 'cashier' }, { id: 3, name: 'customer' }];
+    store['GET store/settings'] = { reported_payments: { enabled: true } };
+    expect((await read('pagos', { ajuste: 'avisos_de_pago' })).actual).toEqual({ enabled: true, roles: ['waiter'] });
+    expect(await preview('pagos', editar({ roles: ['waiter', 'cashier'] }))).toMatchObject({
+      status: 'ok', changes: [{ label: 'Quién puede avisar', from: 'Mesero', to: 'Mesero, Cajero' }],
+    });
+    for (const [roles, message] of [
+      [[], 'al menos un rol'], [['mesero'], 'No hay un rol'], [['customer'], 'No hay un rol'],
+    ] as const) {
+      expect(await preview('pagos', editar({ roles }))).toMatchObject({
+        status: 'error', message: expect.stringContaining(message),
+      });
+    }
+  });
+
   it.each([
     ['portada', { 'ecommerce.inicio.titulo': 'Hola' }],
     ['pie_de_pagina', { 'ecommerce.footer.store_info.tagline': 'Hola' }],

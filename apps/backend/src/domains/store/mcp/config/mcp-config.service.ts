@@ -13,13 +13,14 @@ import { flattenValidationMessages } from '../../../../common/validators/bulk-va
 import { UpdateSettingsDto } from '../../settings/dto/update-settings.dto';
 import { VexiConfirmationService } from '../../vexi/vexi-confirmation.service';
 import { isPersonalKey } from '../catalog/mcp-output';
-import { MCP_CONNECT_PERMISSION } from '../mcp.constants';
+import { MCP_CONNECT_PERMISSION, MCP_INNER_BREAK, MCP_LONG_LINE } from '../mcp.constants';
 import {
   defaultedFields,
   describeField,
   missingFields,
   requiredFields,
   SI_NO,
+  type DatoDescrito,
 } from './mcp-config.fields';
 import { fuente, type Lista } from './mcp-config.refs';
 import {
@@ -130,17 +131,28 @@ export class McpConfigService {
   summary({ target, changes, message, fiscalResponsibility }: ToolPreview): string {
     return [
       target,
-      ...changes.map(
-        ({ label, from, to }) =>
-          `• ${label}: ${from ? `${String(from)} → ` : ''}${String(to) || 'vacío'}`,
-      ),
+      ...changes.flatMap(({ label, from, to }) => {
+        const [before, after] = [from ? String(from) : '', String(to) || 'vacío'];
+        // Dos textos largos en un renglón no dejan ver dónde termina el primero.
+        return before && before.length + after.length > MCP_LONG_LINE
+          ? [`• ${label} (antes): ${before}`, `• ${label} (después): ${after}`]
+          : [`• ${label}: ${before ? `${before} → ` : ''}${after}`];
+      }),
       ...(message ? [message] : []),
       ...(fiscalResponsibility
         ? ['Es un cambio fiscal o contable: quien lo aprueba responde por él.']
         : []),
     ]
       // Un salto de línea escrito por la IA no puede parecer otro dato.
-      .map((line) => line.replace(/\s+/g, ' ').trim())
+      .map((line) =>
+        line.length > MCP_LONG_LINE
+          ? line
+              .trim()
+              .replace(/[^\S\n\u2028]+/g, ' ')
+              .replace(/ ?[\n\u2028] ?/g, MCP_INNER_BREAK)
+              .replace(/\u2028{3,}/g, MCP_INNER_BREAK.repeat(2))
+          : line.replace(/\s+/g, ' ').trim(),
+      )
       .join('\n');
   }
 
@@ -675,11 +687,12 @@ export class McpConfigService {
   private assertSwitches(operacion: Operacion, given: [string, unknown][]): void {
     const dto = this.dtoOf(operacion);
     for (const [path, value] of given) {
-      if (!dto || value === null || typeof value === 'boolean') continue;
+      if (!dto) continue;
       const name = operacion.seccion ? `${operacion.seccion}.${path}` : path;
-      if (describeField(dto, name)?.tipo !== SI_NO) continue;
+      const wrong = wrongSwitch(describeField(dto, name, 5), value, path);
+      if (!wrong) continue;
       const label = labelOf(operacion.datos![path]);
-      throw new Rechazo(`${label} (\`${path}\`) solo recibe true o false.`);
+      throw new Rechazo(`${label} (\`${wrong}\`) solo recibe true o false.`);
     }
   }
 
@@ -947,6 +960,25 @@ const plain = (value: unknown): string =>
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
+/** Dónde hay un sí o no mal escrito, también dentro de un renglón. */
+function wrongSwitch(
+  field: DatoDescrito | null,
+  value: unknown,
+  path: string,
+): string | undefined {
+  if (!field || value === null || value === undefined) return undefined;
+  if (field.tipo === SI_NO) return typeof value === 'boolean' ? undefined : path;
+  const rows: [string, unknown][] = Array.isArray(value)
+    ? value.map((row, index) => [`${path}[${index}]`, row])
+    : [[path, value]];
+  for (const [name, inner] of Object.entries(field.lleva ?? {})) {
+    for (const [at, row] of rows) {
+      const wrong = esObjeto(row) && wrongSwitch(inner, row[name], `${at}.${name}`);
+      if (wrong) return wrong;
+    }
+  }
+  return undefined;
+}
 const headOf = (path: string): string => path.split('.')[0];
 /** De una lista que se cambia por renglones, los mismos que se piden. */
 function sameRows(before: unknown, after: unknown, campo: Campo): unknown {

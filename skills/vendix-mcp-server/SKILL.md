@@ -71,6 +71,8 @@ Cada sección del panel tiene dos acciones, `read_settings_<id>` y `change_setti
 8. Lo que el panel pregunta, avisa u oculta mirando otra pantalla va en `revisa`; lo que el envío necesita de otra pantalla, en `completa` (las cuentas de Transferencia bancaria); los avisos que devuelve la ruta, en `resultado`.
 9. **«Listo» solo si se logró.** Un controlador que devuelve `{ success: false }` en vez de lanzar cuenta como fallo (`McpPanelService`). Si la ruta responde bien pero lo pedido no se logró (verificar un dominio, probar la DIAN), `resultado` lanza `Rechazo`. Un DTO puede aceptar datos que el servicio ignora: ofrece solo los que se guardan (el texto de un documento legal no se edita, se crea otra versión).
 10. El resumen que recibe una conexión sin datos personales se tapa si lo que cambia, o el nombre del registro, es personal (`isPersonalKey`). `personal: true` queda para lo que esos nombres no delatan.
+11. **Un texto largo se aprueba completo.** Configuración admite resúmenes de hasta `MCP_MAX_CONFIG_SUMMARY`; la pantalla muestra cada texto en su recuadro, con sus párrafos, y la IA recibe solo el comienzo. Un «antes» que cambia en cada lectura (una imagen firmada) nunca se podría aprobar: quítale la firma con `leer`.
+12. Lo que también cambia otras tiendas de la empresa lo dice en `aviso`.
 
 **Modo de una conexión** (`PUT connections/:id/mode`): solo su dueño la deja proponer, con su contraseña y con los cambios encendidos en la tienda. Volver a solo consultar también lo hace quien administra, y cancela lo que esperaba aprobación.
 
