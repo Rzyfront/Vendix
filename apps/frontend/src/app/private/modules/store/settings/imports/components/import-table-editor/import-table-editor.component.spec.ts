@@ -501,7 +501,8 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
     const card = el.querySelector('[role="listitem"]')!;
     expect(card.querySelectorAll('dt').length).toBe(4);
     expect(card.textContent!.match(/Nueva: se crea al cargar/g)!.length).toBe(2);
-    expect(card.textContent).toContain('Ver 1 campo más');
+    // «Descripción» y el nombre, que también cuenta cuando queda algo más por ver (§14.13).
+    expect(card.textContent).toContain('Ver 2 campos más');
   });
 
   it('solo lectura: se recorre pero no se corrige ni se excluye', async () => {

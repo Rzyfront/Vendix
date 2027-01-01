@@ -30,6 +30,7 @@ const PASS: Record<AgentImportPassReason, Record<string, string>> = {
     'POST store/invoicing/received-documents/scan': 'lee una factura recibida',
     'POST store/invoicing/resolutions/scan/async': 'lee una resolución de numeración',
     'POST store/invoicing/scan-draft/async': 'propone el borrador de una factura',
+    'POST store/invoicing/scan-support-document/async': 'propone el documento soporte; no guarda nada',
     'POST store/loyalty/scan': 'lee la tarjeta de un cliente',
     'POST store/orders/bulk/assign-route/preview': 'vista previa',
     'POST store/orders/bulk/cash-session-preview': 'vista previa',

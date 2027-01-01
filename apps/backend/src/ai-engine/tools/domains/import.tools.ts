@@ -835,7 +835,7 @@ async function runConfirm(deps: ImportToolDeps, args: Record<string, unknown>, c
 
 // ─── Declarations ───────────────────────────────────────────────────────────
 
-const PUBLIC_ID = { type: 'string', description: 'Identificador de la importación (public_id) que devolvió import_start.' };
+const PUBLIC_ID = { type: 'string', description: 'public_id que devolvió import_start.' };
 
 export function createImportTools(deps: ImportToolDeps): RegisteredTool[] {
   const gate = { requiredPermissions: [IMPORT_PERMISSIONS.use], permissionCheck: mayUseImporter };
@@ -888,7 +888,7 @@ export function createImportTools(deps: ImportToolDeps): RegisteredTool[] {
       ...gate,
       readOnly: true,
       description:
-        'Consulta una importación: etapa, conteos por módulo, decisiones pendientes, costo de IA y resultado de la carga. Úsala para «cómo va la importación» o «ya terminó de cargar». No la uses para responder decisiones (import_resolve) ni para cargar (import_confirm). Requiere el public_id de import_start. Devuelve esa vista, nunca el contenido del archivo. Si already_loaded trae avisos, dilos antes de proponer la carga; si requires_importer es true, muestra handoff.message y handoff.url.',
+        'Consulta una importación: etapa, conteos por módulo, decisiones pendientes, costo de IA y resultado de la carga. Úsala para «cómo va la importación» o «ya terminó de cargar». No la uses para responder decisiones (import_resolve) ni para cargar (import_confirm). Requiere el public_id de import_start. Devuelve esa vista. Si already_loaded trae avisos, dilos antes de proponer la carga; si requires_importer es true, muestra handoff.message y handoff.url.',
       discovery: { dependencies: ['vex_render_import_handoff'], synonyms: ['estado de la importación', 'cómo va la carga', 'terminó de importar', 'resultado de la importación'] },
       parameters: { type: 'object', properties: { public_id: PUBLIC_ID }, required: ['public_id'] },
       handler: async (args, context) => {
@@ -934,7 +934,7 @@ export function createImportTools(deps: ImportToolDeps): RegisteredTool[] {
       ...gate,
       requiresConfirmation: true,
       description:
-        'Carga en la tienda una importación ya analizada; el resumen de la tarjeta lo arma el servidor. Úsala cuando la persona aprueba cargar. No la uses para inventario, contabilidad, datos leídos con IA ni más de 500 filas por conversación: esos llevan al Importador. Requiere la revision de la última respuesta de import_status; si cambió, vuelve a resumir. Devuelve la carga en cola y el enlace; sigue con import_status.',
+        'Carga en la tienda una importación ya analizada. Úsala cuando la persona aprueba cargar. No la uses para inventario, contabilidad, datos leídos con IA ni más de 500 filas por conversación: esos llevan al Importador. Requiere la revision de la última respuesta de import_status; si cambió, vuelve a resumir. Devuelve la carga en cola y el enlace; sigue con import_status.',
       discovery: { synonyms: ['confirmar importación', 'cargar los datos importados', 'aplicar la importación'] },
       parameters: {
         type: 'object',
