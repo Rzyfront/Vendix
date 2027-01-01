@@ -15,6 +15,12 @@ export interface ImportArchiveKind {
   missing_permissions: string[];
 }
 
+/** An import whose rows are not kept yet: still being saved, or they could not be. */
+export interface ImportArchiveUnsaved {
+  state: 'saving' | 'failed';
+  import_number: number;
+}
+
 export interface ImportArchiveOriginal {
   source_id: number;
   file_name: string;
@@ -113,8 +119,10 @@ export class ImportArchiveApi {
   private readonly http = inject(HttpClient);
   private readonly base = `${environment.apiUrl}/store/imports/archive`;
 
-  kinds(): Observable<ImportArchiveKind[]> {
-    return this.http.get<{ data: ImportArchiveKind[] }>(`${this.base}/kinds`).pipe(map((res) => res.data));
+  kinds(): Observable<{ kinds: ImportArchiveKind[]; unsaved: ImportArchiveUnsaved | null }> {
+    return this.http
+      .get<{ data: ImportArchiveKind[]; meta?: { unsaved?: ImportArchiveUnsaved | null } }>(`${this.base}/kinds`)
+      .pipe(map(({ data, meta }) => ({ kinds: data, unsaved: meta?.unsaved ?? null })));
   }
 
   /** Every set of a type. */

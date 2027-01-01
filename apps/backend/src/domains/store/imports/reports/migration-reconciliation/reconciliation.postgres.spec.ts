@@ -581,6 +581,34 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     expect(says(line(await as(store, () => report.saveTotal(first.public_id, 'customers', '3')), 'customers'))).toEqual(['3', '3', '0', 'Cuadra']);
   });
 
+  it('un cliente con dos direcciones es uno: está si entró alguna de sus filas, y el que falta se dice una vez', async () => {
+    const store = await createStore();
+    const at = (name: string, document_number: string, address_line_1: string, extra: Row = {}): Row => ({ full_name: name, document_type: 'CC', document_number, address_line_1, city: 'Cali', ...extra });
+    // Ana twice and loaded; Luis loaded with his second address left out; Eva twice and not loaded; a foreigner with the number of Ana.
+    const rows = [
+      at('Ana', '52.100.001', 'Calle 1'), at('Ana', '52100001', 'Calle 2', { document_type: '' }),
+      at('Luis', '52100002', 'Calle 3'), at('Luis', '52100002', 'Calle 4'),
+      at('Eva', '52100003', 'Calle 5'), at('Eva', '52100003', 'Calle 6'),
+      at('Anne', '52100001', 'Calle 7', { document_type: 'CE' }),
+    ];
+    const [ana, luis, eva, anne] = await Promise.all(['a', 'l', 'e', 'x'].map(async (name) => (await user(store.organization_id, name)).id));
+    const sha = 'd3'.padEnd(64, '0');
+    const close = async (job: { run_id: number }, records: Record<number, number>) => {
+      for (const [row, entity_id] of Object.entries(records)) await db().import_row_outcomes.updateMany({ where: { run_id: job.run_id, row_number: Number(row) }, data: { entity: 'customers', entity_id } });
+      await db().$transaction((tx: any) => saveReconciliation(tx, { id: job.run_id, store_id: store.store_id }));
+    };
+    const first = await settle(store, [{ target: 'customers', movement: 'create', rows }], { 's1:1': 'applied', 's1:2': 'applied', 's1:3': 'applied', 's1:4': 'error', 's1:5': 'error', 's1:6': 'error', 's1:7': 'applied' }, { sha });
+    await close(first, { 1: ana, 2: ana, 3: luis, 7: anne });
+    const seen = line(await as(store, () => report.saveTotal(first.public_id, 'customers', '4')), 'customers');
+    expect(says(seen)).toEqual(['4', '3', '−1', 'Revisar']);
+    expect(seen).toMatchObject({ missing_rows: 1, headline: expect.stringMatching(/^Falta 1 cliente/) });
+
+    // Loaded again, her first row fails once more and the other one creates her.
+    const again = await settle(store, [{ target: 'customers', movement: 'create', at: [5, 6], rows: rows.slice(4, 6) }], { 's1:5': 'error', 's1:6': 'applied' }, { sha, retry: true, parent_run_id: first.run_id });
+    await close(again, { 6: eva });
+    expect(says(line(await view(store, first), 'customers'))).toEqual(['4', '4', '0', 'Cuadra']);
+  });
+
   it('para sumar: cada familia sale una vez, las propias siempre están y nadie desarma el informe de otra persona', async () => {
     const store = await createStore();
     const sha = 'a1'.padEnd(64, '0');

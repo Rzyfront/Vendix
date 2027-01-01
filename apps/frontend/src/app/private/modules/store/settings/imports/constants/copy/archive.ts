@@ -133,6 +133,12 @@ export const IMPORT_ARCHIVE_COPY = {
   emptyDescription:
     'Cuando importes un archivo, guardamos aquí sus filas para consultarlas: también ventas, compras y pagos anteriores, que no se cargan en Vendix.',
   emptyAction: 'Nueva importación',
+  savingTitle: 'Estamos guardando tus datos anteriores',
+  failedTitle: 'Todavía no pudimos guardar tus datos anteriores',
+  saving: (n: number): string => `Estamos guardando las filas de la importación #${n}. Aparecerán aquí en unos minutos.`,
+  failed: (n: number): string =>
+    `Las filas de la importación #${n} todavía no están aquí. Lo que se cargó en Vendix está bien, y nuestro equipo ya recibió el aviso.`,
+  checkAgain: 'Volver a revisar',
   emptyKindTitle: 'Todavía no hay filas de este tipo',
   emptyKindDescription: 'Si acabas de importar, espera unos minutos: las estamos guardando.',
   notFoundTitle: 'No encontramos nada con esa búsqueda',

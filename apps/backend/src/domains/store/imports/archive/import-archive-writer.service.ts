@@ -737,7 +737,7 @@ class TableSink {
     const names = this.names();
     if (!this.indexer || this.indexed !== JSON.stringify(names)) {
       const cells = rows.map((r) => r.c);
-      this.indexer = new ImportArchiveIndexer(names, chunk === 0 ? cells : [...this.sample, ...cells], this.rendered, { secret, store_id: run.store_id });
+      this.indexer = new ImportArchiveIndexer(names, chunk === 0 ? cells : [...this.sample, ...cells], this.rendered, { secret, store_id: run.store_id }, this.meta.kind);
       this.indexed = JSON.stringify(names);
     }
     if (this.opened.chunks.has(chunk)) return;

@@ -197,6 +197,13 @@ jobs:
             echo "✅ Set KITCHEN_TICKET_EXPIRY_FROM_BUSINESS_DATE=\$KDS_EXPIRY_FLOOR (was: '\$KDS_EXPIRY_CURRENT')"
           fi
 
+          # QUI-1471: sin esta clave el importador carga, pero no guarda «Datos del
+          # sistema anterior» (al ponerla, lo pendiente se guarda solo). Avisa y no
+          # aborta: nada se pierde y el resto de la versión no depende de ella.
+          if ! sudo grep -qE '^IMPORT_ARCHIVE_SECRET=.+' /opt/vendix/.env; then
+            echo "::warning title=Importador::Falta IMPORT_ARCHIVE_SECRET en /opt/vendix/.env: las importaciones no guardan los datos del sistema anterior hasta ponerla."
+          fi
+
           echo "🌐 Ensuring vendix-net network exists..."
           sudo docker network inspect vendix-net >/dev/null 2>&1 || sudo docker network create vendix-net
 

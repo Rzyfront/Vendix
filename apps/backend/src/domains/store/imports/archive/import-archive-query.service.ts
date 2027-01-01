@@ -110,6 +110,19 @@ const SOURCE_STATE_CHARS = 120;
 const MAX_INT = 2_147_483_647;
 const idOf = (text: string): number => (/^\d{1,10}$/.test(text) && Number(text) <= MAX_INT ? Number(text) : 0);
 
+/** An import whose rows are not in the archive yet. */
+export interface ImportArchiveUnsaved {
+  state: 'saving' | 'failed';
+  import_number: number;
+}
+
+/** A number as another system may have written it: «FV-120», «fv120» and «FV 120» are one. */
+function numberForms(number: string): string[] {
+  const parts = /^([a-z]{1,6}|[a-z]{1,6}\d{1,3}(?=[\s-]))[\s-]*(\d+)$/i.exec(number);
+  const written = parts ? [number, ...['-', '', ' '].map((between) => `${parts[1]}${between}${parts[2]}`)] : [number];
+  return [...new Set(written.flatMap((form) => [form, form.toUpperCase(), form.toLowerCase(), capitalized(form)]))];
+}
+
 export const IMPORT_ARCHIVE_SET_SELECT = {
   id: true,
   source_id: true,
@@ -494,6 +507,24 @@ export class ImportArchiveQueryService {
 
   // ─── By type ────────────────────────────────────────────────────────────
 
+  /**
+   * The last import of the person whose rows are not kept yet, so an empty
+   * page never reads as «there was nothing»; one that failed goes first.
+   */
+  async unsaved(): Promise<ImportArchiveUnsaved | null> {
+    const { store_id, organization_id, user_id } = this.access.context();
+    const last = (statuses: string[]) =>
+      this.prisma.import_runs.findFirst({
+        where: { store_id, organization_id, archive_status: { in: statuses }, ...(this.access.canOpen({ user_id: 0 }) ? {} : { user_id }) },
+        select: { number: true },
+        orderBy: { id: 'desc' },
+      });
+    const failed = await last(['failed']);
+    if (failed) return { state: 'failed', import_number: failed.number };
+    const saving = await last(['pending', 'writing']);
+    return saving && { state: 'saving', import_number: saving.number };
+  }
+
   /** Every type the store keeps, with its rows. */
   async kinds(): Promise<ImportArchiveKindView[]> {
     const sets = await this.setsOf();
@@ -813,8 +844,8 @@ export class ImportArchiveQueryService {
     return {
       ...(date_from ? { date_from } : {}),
       ...(date_to ? { date_to } : {}),
-      // Exact, so it goes by the index: as it was typed, FV-1, fv-1 and Fv-1.
-      ...(number ? { numbers: [...new Set([number, number.toUpperCase(), number.toLowerCase(), capitalized(number)])] } : {}),
+      // Exact, so it goes by the index: as it was typed, FV-1, fv-1 and Fv-1, and also FV1 and FV 1.
+      ...(number ? { numbers: numberForms(number) } : {}),
       ...(document ? { document_hmac: this.hmacOf(set, document) } : {}),
       ...(name ? { name_hmacs: this.nameHmacsOf(set, name) } : {}),
       ...(total_min !== undefined ? { total_min } : {}),

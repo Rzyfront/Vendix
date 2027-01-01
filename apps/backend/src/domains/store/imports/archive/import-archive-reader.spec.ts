@@ -595,6 +595,43 @@ describe('Índice de una fila archivada (u6-02)', () => {
     expect(both).toMatchObject({ document_number: 'FV-1', document_hmac: importDocumentHmac(owner.secret, 4, '900123456') });
   });
 
+  describe('encabezados comunes en las hojas de ventas, compras, pagos y cotizaciones (QUI-1471)', () => {
+    const numberIn = (headers: string[], row: string[], kind?: string) => new ImportArchiveIndexer(headers, [row], false, owner, kind).read(row).document_number;
+
+    it.each(['Número', 'No.', 'Nro', 'N°', '#', 'Número de venta', 'No. venta', 'Venta No.', 'Id venta', 'Venta'])('«%s» es el número de la venta', (header) => {
+      const [headers, row] = [['Fecha', header, 'NIT', 'Cliente', 'Total'], ['2025-11-01', 'FV-120', '900123456', 'Acme', '100']];
+      for (const kind of ['historical_sales', 'purchases_history', 'payments_history', 'quotes']) expect(numberIn(headers, row, kind)).toBe('FV-120');
+      // In a list of customers it may be anything.
+      for (const kind of ['customers', 'other', undefined]) expect(numberIn(headers, row, kind)).toBeNull();
+      expect(numberIn(headers, ['2025-11-01', '100234', '900123456', 'Acme', '100'], 'historical_sales')).toBe('100234');
+    });
+
+    it('«Factura» va antes que «No.», y «Venta» sin otra columna con el valor es lo que valió', () => {
+      expect(numberIn(['No.', 'Factura', 'Total'], ['1', 'FV-120', '100'], 'historical_sales')).toBe('FV-120');
+      expect(numberIn(['Fecha', 'Cliente', 'Venta'], ['2025-11-01', 'Acme', '50000'], 'historical_sales')).toBeNull();
+    });
+
+    it.each<[string[], string[]]>([
+      [['Tipo de documento', 'Número', 'Cliente', 'Total'], ['CC', '52123456', 'Ana', '100']],
+      [['Cliente', 'Número', 'Total'], ['Ana', '52.123.456', '100']],
+      [['Cliente', 'No.', 'Total'], ['Ana', 'AB123456', '100']],
+      [['Número', 'NIT empresa', 'Total'], ['52123456', '900123456', '100']],
+      [['Número', 'Cédula', 'Total'], ['52123456', '52.123.456', '100']],
+      [['Número de venta', 'Total'], ['CC 52123456', '100']],
+      [['Número de venta', 'Cliente', 'Total'], ['Laura Gómez 12', 'Laura Gómez', '100']],
+      [['Prefijo', 'Número', 'Total'], ['CC', '52123456', '100']],
+      [['Prefijo', 'Número', 'Cédula', 'Total'], ['FV', '52123456', '52123456', '100']],
+    ])('%j · %j: el documento de una persona no queda en claro', (headers, row) => {
+      expect(numberIn(headers, row, 'historical_sales')).toBeNull();
+    });
+
+    it('el prefijo en su propia columna va con el número', () => {
+      for (const header of ['Número', 'Consecutivo', 'Número de venta']) expect(numberIn(['Prefijo', header, 'Total'], ['FV', '120', '100'], 'historical_sales')).toBe('FV-120');
+      expect(numberIn(['Prefijo', 'Número', 'Total'], ['', '120', '100'], 'historical_sales')).toBe('120');
+      expect(numberIn(['Prefijo', 'Número', 'Total'], ['FV', 'FV-120', '100'], 'historical_sales')).toBe('FV-120');
+    });
+  });
+
   it('si el número de la factura es el mismo documento de la persona, no queda en claro', () => {
     const row = ['900123456', '900.123.456-7'];
     expect(indexer(['Factura', 'NIT'], [row]).read(row).document_number).toBeNull();

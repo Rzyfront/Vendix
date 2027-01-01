@@ -43,6 +43,7 @@ import {
   type ImportArchiveListEntry,
   type ImportArchivePage,
   type ImportArchiveSet,
+  type ImportArchiveUnsaved,
 } from '../../services/archive.api';
 import { archiveErrorText } from './archive-error';
 import { type ArchiveFilters, ImportArchiveFilterModalComponent } from './archive-filter-modal.component';
@@ -125,6 +126,16 @@ const IMPORTABLE_SHOWN = 3;
         <app-spinner />
         <span class="sr-only">{{ copy.loading }}</span>
       </div>
+    } @else if (kinds()!.length === 0 && unsaved(); as pending) {
+      <app-import-vex [pose]="pending.state === 'failed' ? 'sorry' : 'hello'" class="mx-auto mt-4 flex h-40 justify-center" />
+      <app-empty-state
+        icon="archive"
+        [title]="pending.state === 'failed' ? copy.failedTitle : copy.savingTitle"
+        [description]="unsavedText()"
+        [showActionButton]="false"
+        [secondaryActionText]="copy.checkAgain"
+        (secondaryActionClick)="loadKinds()"
+      />
     } @else if (kinds()!.length === 0) {
       <app-import-vex pose="hello" class="mx-auto mt-4 flex h-40 justify-center" />
       <app-empty-state
@@ -136,6 +147,11 @@ const IMPORTABLE_SHOWN = 3;
         (secondaryActionClick)="startImport()"
       />
     } @else {
+      @if (unsaved(); as pending) {
+        <div class="mb-3" data-testid="archive-unsaved">
+          <app-alert-banner [variant]="pending.state === 'failed' ? 'warning' : 'info'" icon="info" tone="token">{{ unsavedText() }}</app-alert-banner>
+        </div>
+      }
       <div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:gap-5">
         <nav
           class="rounded-2xl border border-border bg-surface p-2 lg:w-60 lg:shrink-0 lg:p-3"
@@ -380,6 +396,12 @@ export class ImportArchivePageComponent {
 
   readonly kinds = signal<readonly ImportArchiveKind[] | null>(null);
   readonly kindsProblem = signal('');
+  /** An import whose rows are not here yet: the page never says «nothing» for it. */
+  readonly unsaved = signal<ImportArchiveUnsaved | null>(null);
+  readonly unsavedText = computed(() => {
+    const unsaved = this.unsaved();
+    return unsaved ? (unsaved.state === 'failed' ? this.copy.failed : this.copy.saving)(unsaved.import_number) : '';
+  });
   readonly kind = signal('');
   readonly kindOptions = computed(() => {
     const kinds = this.kinds() ?? [];
@@ -531,7 +553,8 @@ export class ImportArchivePageComponent {
       .kinds()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (kinds) => {
+        next: ({ kinds, unsaved }) => {
+          this.unsaved.set(unsaved);
           this.kinds.set(kinds);
           const first = kinds.find((entry) => entry.sets > 0) ?? kinds[0];
           if (first) this.choose(first.kind);

@@ -99,6 +99,12 @@ const voucher = Prisma.sql`(CASE WHEN ${plain('voucher')} = '' THEN NULL
       OR (${plain('voucher_type')} ~ '[[:alpha:]]$' AND substr(${plain('voucher')}, length(${plain('voucher_type')}) + 1) ~ '^[0-9]'))) THEN ${plain('voucher')}
     ELSE ${plain('voucher_type')} || '-' || ${plain('voucher')} END)`;
 const size = Prisma.sql`concat_ws('|', ${plain('name')}, ${plain('variant_size')}, ${plain('variant_color')}, ${plain('variant_diameter')}, ${plain('variant_material')})`;
+/**
+ * Document of a customer, as the load names it (`customerDocumentKey`): each
+ * more address of a customer is a row of its own with the same one.
+ */
+const customerDocument = Prisma.sql`(CASE WHEN ${taxId('document_number')} <> '' THEN
+    COALESCE(NULLIF(${plain('document_type')}, ''), CASE WHEN ${plain('person_type')} LIKE 'jur%' THEN 'nit' ELSE 'cc' END) || ':' || ${taxId('document_number')} END)`;
 const customerName = Prisma.sql`COALESCE(NULLIF(${plain('full_name')}, ''), NULLIF(${plain('legal_name')}, ''), btrim(${plain('first_name')} || ' ' || ${plain('last_name')}))`;
 
 /**
@@ -185,8 +191,8 @@ const enteredStock = (run: Run): Prisma.Sql => {
  * staging and results are put together by grouping: a join turns quadratic
  * while Postgres has no statistics of the run.
  *
- * A product may take several rows, one per variant: its first row counts it,
- * and it is in Vendix when any of them loaded.
+ * A product may take several rows, one per variant, and a customer one per
+ * address: the first row counts it, and it is in Vendix when any of them loaded.
  */
 function fileLines(tx: Db, run: Run): Promise<FileLineRow[]> {
   const store = { store_id: run.store_id };
@@ -202,7 +208,7 @@ function fileLines(tx: Db, run: Run): Promise<FileLineRow[]> {
           AND COALESCE(t."decided_by" ->> ${STAGING_REPLACED_BY_KEY}::text, '') = ''
       ), ${enteredStock(run)}, staged AS MATERIALIZED (
         SELECT t."id" AS table_id, t."source_id", t."table_key", t."target_key", t.has_stock, t.only_movements,
-          s."row_number", s."data", CASE WHEN t."target_key" = 'products' THEN COALESCE(s."group_key", s."row_ref") END AS product,
+          s."row_number", s."data", CASE WHEN t."target_key" = 'products' THEN COALESCE(s."group_key", s."row_ref") WHEN t."target_key" = 'customers' THEN ${customerDocument} END AS product,
           s."store_id", ${roundedCost} AS rounded, n.table_id IS NOT NULL AS moved, n.place, COALESCE(n.movement, t."movement") AS movement,
           CASE WHEN n.table_id IS NOT NULL THEN jsonb_build_object('inventory_units', n.units::text, 'inventory_value', n.value::text) END AS left_in,
           -- Another sheet of the import already brings this same quantity: the load did not add it again.
@@ -234,6 +240,12 @@ function fileLines(tx: Db, run: Run): Promise<FileLineRow[]> {
         ) x
         GROUP BY x."source_id", x."table_key", x."row_number"
         HAVING MAX(x.id) IS NOT NULL AND MAX(x.table_id) IS NOT NULL
+      ), named AS MATERIALIZED (
+        -- A customer goes by its record of Vendix; without one in any of its rows, by its document.
+        SELECT r.*, CASE WHEN r.target = 'customers'
+            THEN COALESCE('id:' || COALESCE(r.entity, MAX(r.entity) OVER (PARTITION BY r.table_id, COALESCE(r.product, '#' || r."row_number"))), r.product)
+            ELSE r.product END AS one
+        FROM result r
       ), graded AS MATERIALIZED (
         SELECT r.*, r."row_number" = MIN(r."row_number") FILTER (WHERE COALESCE(r.code, '') <> ALL(${[...NOT_ITS_OWN, IMPORT_OUTCOME_CODES.duplicateInFile]}::text[])) OVER product AS first_row,
           MAX(r.entity) OVER product AS record_id,
@@ -241,7 +253,7 @@ function fileLines(tx: Db, run: Run): Promise<FileLineRow[]> {
           (COALESCE(r.repeated, false) OR (r.target IN ('inventory_adjustments', 'org_inventory_adjustments') AND r.movement = 'initial_stock' AND r.outcome = 'unchanged'))
             AND NOT COALESCE(r.moved, false) AS twice,
           BOOL_OR(r.outcome = ANY(${[...LOADED, 'existing']}::text[]) AND r.code IS DISTINCT FROM ${IMPORT_EXISTING_CODES.otherStore}) OVER product AS product_in
-        FROM result r WINDOW product AS (PARTITION BY r.table_id, COALESCE(r.product, '#' || r."row_number"))
+        FROM named r WINDOW product AS (PARTITION BY r.table_id, COALESCE(r.one, '#' || r."row_number"))
       ), lined AS MATERIALIZED (
         SELECT r.id, r.table_id, f.key AS line, CASE WHEN jsonb_typeof(f.value) = 'number' THEN (f.value #>> '{}')::numeric END AS amount,
           COALESCE(f.value #>> '{}', '') = ${NO_COST} AS silent, r.rounded,
@@ -252,9 +264,7 @@ function fileLines(tx: Db, run: Run): Promise<FileLineRow[]> {
           f.key LIKE 'inventory%' AND r.outcome IN ('unchanged', 'updated') AND NOT COALESCE(r.moved, false) AS same_stock,
           f.key LIKE 'inventory%' AND r.twice AS twice
         FROM graded r CROSS JOIN LATERAL jsonb_each(r.figures) AS f(key, value)
-        WHERE COALESCE(r.code, '') <> ALL(${NOT_ITS_OWN}::text[]) AND (f.key <> 'products' OR r.first_row)
-          -- The same customer once more in the file is not another one.
-          AND NOT (f.key = 'customers' AND r.code IS NOT DISTINCT FROM ${IMPORT_OUTCOME_CODES.duplicateInFile})
+        WHERE COALESCE(r.code, '') <> ALL(${NOT_ITS_OWN}::text[]) AND (f.key NOT IN ('products', 'customers') OR r.first_row)
       ), left_out AS MATERIALIZED (
         SELECT l.id, jsonb_object_agg(l.line, l.amount::text) AS figures FROM lined l
         WHERE NOT l.loaded AND NOT l.silent AND NOT l.twice AND l.amount IS DISTINCT FROM 0 GROUP BY l.id
@@ -507,11 +517,11 @@ export function readResults<T>(db: Parameters<typeof importScopedTx>[0], store_i
 /**
  * In Vendix by the result of its row: a product or a customer that was already
  * there is too. A product goes by the first of its rows: failed and without a
- * figure, another one of them loaded it.
+ * figure, another one of them loaded it. A customer, by the record its rows share.
  */
 const inVendix = (line: Prisma.Sql): Prisma.Sql => Prisma.sql`(y."outcome" = ANY(${LOADED}::text[])
     OR (y."outcome" = 'existing' AND ${line} IN ('products', 'customers') AND y."failure_code" IS DISTINCT FROM ${IMPORT_EXISTING_CODES.otherStore})
-    OR (y."outcome" IN ('error', 'pending') AND ${line} = 'products'))
+    OR (y."outcome" IN ('error', 'pending') AND (${line} = 'products' OR (${line} = 'customers' AND jsonb_exists(COALESCE(y."record", '{}'::jsonb), 'entity')))))
   AND NOT jsonb_exists(COALESCE(y."figures", '{}'::jsonb), ${line})`;
 
 /**

@@ -180,7 +180,8 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
       expect(await find({ date_from: '2025-04-16' })).toEqual([4, 5]);
       expect(await find({ number: 'FV-1032' })).toEqual([3]);
       expect(await find({ number: ' fv-1032 ' })).toEqual([3]);
-      expect(await find({ number: 'FV-10' })).toEqual([]);
+      for (const number of ['FV1032', 'fv 1032', 'Fv - 1032']) expect(await find({ number })).toEqual([3]);
+      for (const number of ['FV-10', 'FV10', 'FC1032']) expect(await find({ number })).toEqual([]);
       await h.tx.import_archive_entries.updateMany({ where: { archive_id: sets[0], store_id: h.a.store_id, row_number: 2 }, data: { document_number: 'Fact-1031' } });
       for (const number of ['fact-1031', 'FACT-1031', 'Fact-1031']) expect(await find({ number })).toEqual([2]);
       await h.tx.import_archive_entries.updateMany({ where: { archive_id: sets[0], store_id: h.a.store_id, row_number: 2 }, data: { document_number: 'FV-1031' } });
@@ -694,6 +695,26 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
         // Only first pages: 4 filters by 5 sizes, the last one, and the one of a set.
         expect(searches).toHaveLength(22);
         expect(searches.at(-2)).toMatchObject({ store_id: h.a.store_id, user_id: h.a.user_id, metadata: { kind: 'historical_sales', archive_ids: sets, filters: [] } });
+      });
+    });
+
+    it('mientras una importación no guarda sus filas, o no pudo, la página lo sabe; nadie más que quien puede verla (QUI-1471)', async () => {
+      await within(async (w, h) => {
+        const { run } = await w.keep(h.a, [YEAR_2025]);
+        const { number: import_number } = await h.tx.import_runs.findFirstOrThrow({ where: { id: run.id, store_id: run.store_id } });
+        const unsaved = async () => (await get(w, '/kinds').expect(200)).body.meta.unsaved;
+        const leave = (archive_status: string) => h.tx.import_runs.updateMany({ where: { id: run.id, store_id: run.store_id }, data: { archive_status } });
+        await leave('complete');
+        expect(await unsaved()).toBeNull();
+        for (const [status, state] of [['pending', 'saving'], ['writing', 'saving'], ['failed', 'failed']]) {
+          await leave(status);
+          expect(await unsaved()).toEqual({ state, import_number });
+        }
+        const colleague = (await h.insert('users', { organization_id: h.a.organization_id, username: 'otra', email: 'otra@harness.test', first_name: 'Otra', last_name: 'P', password: 'x' })) as number;
+        w.as(h.a, [READ], colleague);
+        expect(await unsaved()).toBeNull();
+        w.as(h.b);
+        expect(await unsaved()).toBeNull();
       });
     });
 

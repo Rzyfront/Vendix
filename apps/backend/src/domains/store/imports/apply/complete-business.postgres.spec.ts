@@ -86,8 +86,10 @@ const HISTORY: Record<string, string> = {
 function business(): Sheets {
   return {
     Clientes: [
-      ['Nombres', 'Apellidos', 'Tipo de documento', 'Número de documento', 'Correo', 'Teléfono'],
-      ...[['Marta', 'Gil'], ['Pedro', 'Sáenz'], ['Lina', 'Mora'], ['Hugo', 'Peña']].map(([name, last], i) => [name, last, 'CC', `5210000${i + 1}`, `cliente${i + 1}@correo.test`, `300555010${i}`]),
+      ['Nombres', 'Apellidos', 'Tipo de documento', 'Número de documento', 'Correo', 'Teléfono', 'Dirección', 'Ciudad'],
+      ...[['Marta', 'Gil'], ['Pedro', 'Sáenz'], ['Lina', 'Mora'], ['Hugo', 'Peña']].map(([name, last], i) => [name, last, 'CC', `5210000${i + 1}`, `cliente${i + 1}@correo.test`, `300555010${i}`, `Calle ${i + 1} # 2-3`, 'Cali']),
+      // The same customer once more, to bring another address.
+      ['Marta', 'Gil', 'CC', '52100001', 'cliente1@correo.test', '3005550100', 'Carrera 9 # 8-7', 'Palmira'],
     ],
     Proveedores: [
       ['Proveedor', 'NIT', 'Contacto', 'Teléfono', 'Correo'],
@@ -107,7 +109,7 @@ function business(): Sheets {
       ['Luis', 'Díaz', 'CC', '52000002', 'Vendedor', 2_000_000, '2025-02-10'],
     ],
     Ventas: [
-      ['Factura', 'Fecha', 'Cliente', 'NIT', 'Total'],
+      ['Número de venta', 'Fecha', 'Cliente', 'NIT', 'Total'],
       ...Array.from({ length: 6 }, (_, i) => [`FV-${i + 1}`, `2025-11-0${i + 1}`, i % 2 ? 'Marta Gil' : 'Pedro Sáenz', i % 2 ? '52100001' : '52100002', 50_000 + i]),
     ],
     Compras: [
@@ -214,7 +216,7 @@ describeDestructiveE2E('QUI-1471 · un negocio completo, del libro al informe (P
 
   it('clientes, proveedores, productos con sus existencias y empleados quedan funcionando', async () => {
     await load();
-    expect(run).toMatchObject({ status: 'completed', counters: { created: 12, updated: 0, skipped: 0, errors: 0 } });
+    expect(run).toMatchObject({ status: 'completed', counters: { created: 12, updated: 1, skipped: 0, errors: 0 } });
 
     const people = await w.db().users.findMany({ where: { organization_id: store.organization_id, document_number: { startsWith: '5210000' } } });
     expect(people.map((p: Row) => `${p.first_name} ${p.last_name}`).sort()).toEqual(['Hugo Peña', 'Lina Mora', 'Marta Gil', 'Pedro Sáenz']);
@@ -256,7 +258,8 @@ describeDestructiveE2E('QUI-1471 · un negocio completo, del libro al informe (P
       for (const [i, cells] of rows.entries()) {
         const kept = await as(() => archive.row(String(set.id), String(i + 2)));
         expect(kept.columns).toEqual(headers.map((name, at) => ({ name, value: String(cells[at]) })));
-        expect([sheet, kept.result?.outcome]).toEqual([sheet, sheet in WORKS ? 'created' : 'out_of_scope']);
+        const another = sheet === 'Clientes' && i === 4;
+        expect([sheet, kept.result?.outcome]).toEqual([sheet, another ? 'updated' : sheet in WORKS ? 'created' : 'out_of_scope']);
       }
     }
   });
@@ -274,7 +277,7 @@ describeDestructiveE2E('QUI-1471 · un negocio completo, del libro al informe (P
     const report = get<ReconciliationService>(ReconciliationService);
     let view = await as(() => report.view(run.public_id));
     expect(Object.fromEntries(view.lines.map((line) => [line.key, Number(line.vendix)]))).toEqual({ products: 4, inventory_units: 39, inventory_value: 255_000, customers: 4 });
-    expect(view.imports[0]).toMatchObject({ received: 27, outcomes: { created: 12, out_of_scope: 15, error: 0, pending: 0 } });
+    expect(view.imports[0]).toMatchObject({ received: 28, outcomes: { created: 12, updated: 1, out_of_scope: 15, error: 0, pending: 0 } });
     expect(Object.fromEntries(view.consult.map(({ label, rows }) => [label, rows]))).toEqual({
       'Ventas históricas': 6, 'Compras anteriores': 2, 'Recibos y pagos anteriores': 2, Cotizaciones: 1, 'Saldos iniciales': 2, 'Otro tipo de dato': 2,
     });

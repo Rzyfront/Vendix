@@ -400,6 +400,28 @@ describe('Datos del sistema anterior (u6-05, §18.5)', () => {
     expect(button('Nueva importación')).toBeDefined();
   });
 
+  it('si las filas de una importación todavía no están guardadas, lo dice en vez de parecer vacía (QUI-1471)', async () => {
+    await harness.navigateByUrl('/admin/settings/imports/archive');
+    await flush(http.expectOne(`${BASE}/kinds`), [], { unsaved: { state: 'saving', import_number: 12 } });
+    expect(text()).toContain('Estamos guardando tus datos anteriores');
+    expect(text()).toContain('importación #12');
+    expect(text()).not.toContain('Aquí verás los datos de tu sistema anterior');
+
+    button('Volver a revisar')!.click();
+    await painted();
+    await flush(http.expectOne(`${BASE}/kinds`), [], { unsaved: { state: 'failed', import_number: 12 } });
+    expect(text()).toContain('Todavía no pudimos guardar tus datos anteriores');
+    expect(text()).toContain('nuestro equipo ya recibió el aviso');
+
+    button('Volver a revisar')!.click();
+    await painted();
+    await flush(http.expectOne(`${BASE}/kinds`), [kind()], { unsaved: { state: 'failed', import_number: 12 } });
+    await flush(setsRequest(), [set()], { total: 1 });
+    await answer([entry()]);
+    expect(text(byId('archive-unsaved'))).toContain('importación #12');
+    expect(byId('archive-count')).not.toBeNull();
+  });
+
   it('sin permiso se lee el motivo del servidor', async () => {
     await harness.navigateByUrl('/admin/settings/imports/archive');
     await refuse(http.expectOne(`${BASE}/kinds`), 403, 'No tienes permiso para consultar estos datos.');

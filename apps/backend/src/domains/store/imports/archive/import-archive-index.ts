@@ -330,6 +330,19 @@ const INVOICE_NUMBER = / (customer|client)s? invoice( (number|num|no|nro))? $/;
 const NOT_A_NUMBER = / (fecha|date|valor|total|subtotal|monto|importe|saldo|estado|tipo|clase|cliente|proveedor|nombre|descripcion|observacion|observaciones|concepto|iva|impuesto|vence|vencimiento|dias|cantidad|forma|medio) /;
 /** «Documento externo»: whoever fills it in may put the invoice or the document of a person. */
 const COMMERCIAL_DOCUMENT = / documento (de )?(externo|interno|referencia) /;
+/** What already happened in the previous system: in these sheets a bare «Número» is the one of the document. */
+const HISTORY_KINDS: ReadonlySet<string> = new Set(['historical_sales', 'purchases_history', 'payments_history', 'quotes']);
+const NUMBER_ABBREVIATED = '(numero|num|nro|no|n)';
+const MOVEMENT = '(venta|compra|pago|abono|transaccion|operacion|movimiento)';
+/** «Número de venta», «No. venta», «Id compra», «Venta No.». */
+const MOVEMENT_NUMBER = new RegExp(`^ ((${NUMBER_ABBREVIATED}|id|codigo|cod) (de |del |de la )?${MOVEMENT}|${MOVEMENT} (${NUMBER_ABBREVIATED}|id)) $`);
+/** «Venta»: its number, when another column has what it was worth. */
+const MOVEMENT_ALONE = /^ (venta|compra) $/;
+/** «Número», «No.», «Nro», «#». */
+const NUMBER_ALONE = new RegExp(`^ ${NUMBER_ABBREVIATED} $`);
+/** «Prefijo» next to the number: «FV» and «120» are «FV-120». */
+const PREFIX_COLUMN = /^ (prefijo|serie)( (de )?(la )?(factura|venta|compra|documento|comprobante))? $/;
+const PREFIX_VALUE = /^[a-z]{1,6}\d{0,3}$/i;
 const DATE = / (fecha|date|fec|docdate) /;
 const OTHER_DATE = / (vence|vencimiento|vto|due|nacimiento|cumpleanos|ingreso|retiro|corte|creacion|actualizacion|modificacion|ultima|ultimo|caducidad|pago) /;
 const TOTAL = / (total|neto|doctotal) /;
@@ -517,6 +530,8 @@ export class ImportArchiveIndexer {
   private readonly number: number | null;
   /** Its header says «documento»: figures alone do not prove that it is of an invoice. */
   private readonly doubtful: boolean;
+  /** «Prefijo», apart from the number. */
+  private readonly prefix: number | null;
   /** Columns that name somebody («Código cliente»): their figures are of that person. */
   private readonly people: number[];
   /** The ones of `people` that say who it is. «Empresa» and «Sucursal» do not. */
@@ -538,6 +553,8 @@ export class ImportArchiveIndexer {
     /** Written by the spreadsheet reader, whose figures and dates are always in en-US. */
     rendered: boolean,
     private readonly owner: { secret: string; store_id: number },
+    /** Type of data of the sheet (`import_archives.kind`). */
+    kind?: string,
   ) {
     const headers = columns.map(archiveText);
     this.party = new ImportArchiveParty(headers);
@@ -570,7 +587,15 @@ export class ImportArchiveIndexer {
     const sure = named.filter((at) => has(headers[at], IDENTITY));
     const somebody = (at: number) => has(headers[at], SOMEBODY_ELSE);
     const isNumber = (h: string) => has(h, COMMERCIAL) && (has(h, INVOICE_NUMBER) || ![NOT_A_NUMBER, IDENTITY, PERSON, PERSON_ABBREVIATED, SOMEBODY_ELSE].some((words) => has(h, words)));
-    this.number = first(isNumber);
+    const numberOf = (h: string) => headerKey(h.replace(/#/g, ' numero '));
+    const history = HISTORY_KINDS.has(kind ?? '');
+    const commercial = first(isNumber);
+    const ofMovement = commercial === null && history
+      ? first((h) => MOVEMENT_NUMBER.test(` ${numberOf(h)} `), (h) => total !== null && h !== headers[total] && MOVEMENT_ALONE.test(words(h)))
+      : null;
+    const bare = commercial === null && ofMovement === null && history ? first((h) => NUMBER_ALONE.test(` ${numberOf(h)} `)) : null;
+    this.number = commercial ?? ofMovement ?? bare;
+    this.prefix = history && this.number !== null ? first((h) => PREFIX_COLUMN.test(words(h))) : null;
     // «Documento» may be of a person or of an invoice, also next to a NIT: each value decides.
     const maybe = named.filter((at) => !sure.includes(at) && !isNumber(headers[at]));
     this.ambiguous = maybe.filter((at) => !somebody(at) && !has(headers[at], PERSON));
@@ -578,7 +603,8 @@ export class ImportArchiveIndexer {
     const ids = all.filter((at) => has(headers[at], PERSON_ID) && !named.includes(at) && !has(headers[at], COMMERCIAL));
     const documents = [...sure, ...maybe, ...ids];
     this.documents = [...documents.filter((at) => !somebody(at)), ...documents.filter(somebody)];
-    this.doubtful = this.number !== null && has(headers[this.number], COMMERCIAL_DOCUMENT);
+    // A bare «Número» may be the one of a cédula, unless another column has the document of the third party.
+    this.doubtful = this.number !== null && (has(headers[this.number], COMMERCIAL_DOCUMENT) || (bare !== null && !sure.some((at) => !somebody(at))));
     this.people = all.filter(
       (at) =>
         at !== this.number &&
@@ -609,7 +635,10 @@ export class ImportArchiveIndexer {
       .map((value) => ({ value, key: canonicalImportDocument(value) }))
       .filter((d): d is { value: string; key: string } => d.key !== null);
     const document = documents.find((d) => d.key.length >= DOCUMENT_LENGTH) ?? documents[0];
-    const own = this.number === null ? '' : cell(this.number);
+    const alone = this.number === null ? '' : cell(this.number);
+    const prefix = this.prefix === null ? '' : cell(this.prefix);
+    const prefixed = /^\d+$/.test(alone) && PREFIX_VALUE.test(prefix);
+    const own = prefixed ? `${prefix}-${alone}` : alone;
     const number = [own, ...this.ambiguous.map(cell).filter((value) => VOUCHER.test(value))].find(
       (value) => value !== '',
     );
@@ -619,7 +648,7 @@ export class ImportArchiveIndexer {
     return {
       entry_date: this.date ? dateOf(cell(this.date.at), this.date.order) : null,
       document_number:
-        number !== undefined && isCommercialNumber(number, documents, people, this.doubtful && number === own) && !this.namesSomebody(number, cells, name) ? number : null,
+        number !== undefined && isCommercialNumber(number, documents, people, this.doubtful && !prefixed && number === own) && !this.namesSomebody(number, cells, name) ? number : null,
       document_hmac: document ? importDocumentHmac(this.owner.secret, this.owner.store_id, document.value) : null,
       name_hmacs: names.length ? importNameHmacs(this.owner.secret, this.owner.store_id, names) : null,
       total: this.total ? totalOf(cell(this.total.at), this.total.rendered) : null,

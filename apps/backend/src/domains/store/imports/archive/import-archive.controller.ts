@@ -49,7 +49,8 @@ export class ImportArchiveController {
   @Get('kinds')
   @Permissions(IMPORT_PERMISSIONS.archive_read)
   async kinds() {
-    return this.responseService.success(await this.archive.kinds(), 'Datos del sistema anterior por tipo');
+    const [kinds, unsaved] = await Promise.all([this.archive.kinds(), this.archive.unsaved()]);
+    return this.responseService.success(kinds, 'Datos del sistema anterior por tipo', { unsaved });
   }
 
   @ApiOperation({ summary: 'Buscar filas de todos los conjuntos de un tipo, de la más reciente a la más antigua' })
