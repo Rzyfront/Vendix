@@ -1,6 +1,6 @@
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { looksLikeVerdict } from './test-set-wait.util';
+import { analyzeTestSetWait, looksLikeVerdict } from './test-set-wait.util';
 
 type UnscopedPrisma = Pick<StorePrismaService, 'withoutScope'>;
 
@@ -19,6 +19,37 @@ function evidenceHasPassed(record: unknown): boolean {
   if (!looksLikeVerdict(record)) return false;
   const data = record as Record<string, any>;
   return data?.dian_response?.success === true || data?.success === true;
+}
+
+/**
+ * QUI-1515: Super Admin activa su documento soporte con un interruptor
+ * (`VendorSupportFiscalService.patchConfig`) cuando el portal de la DIAN ya lo
+ * muestra «Habilitado», así que esa fila emite en producción sin evidencia de un
+ * set enviado desde Vendix. Ese registro vale como habilitación solo para la fila
+ * propia de la plataforma y mientras ningún set suyo lo contradiga. Los demás
+ * carriles, y la nómina de la plataforma, exigen el set aprobado para llegar a
+ * producción: ahí la falta de evidencia sí es una alarma.
+ */
+function isPlatformSupportDocumentInProduction(config: {
+  store_id: number | null;
+  configuration_type: string;
+  environment: string;
+  enablement_status: string;
+  enablement_evidence: unknown;
+  last_test_result: unknown;
+  organization: { is_platform: boolean } | null;
+}): boolean {
+  return (
+    config.organization?.is_platform === true &&
+    config.store_id === null &&
+    config.configuration_type === 'support_document' &&
+    config.environment === 'production' &&
+    config.enablement_status === 'enabled' &&
+    !looksLikeVerdict(config.enablement_evidence) &&
+    !['processing', 'stalled', 'rejected'].includes(
+      analyzeTestSetWait(config.last_test_result).state,
+    )
+  );
 }
 
 /**
@@ -56,6 +87,8 @@ export async function findEnablementSource(
     },
     select: {
       id: true,
+      store_id: true,
+      organization: { select: { is_platform: true } },
       nit: true,
       nit_dv: true,
       software_id: true,
@@ -64,6 +97,7 @@ export async function findEnablementSource(
       environment: true,
       enablement_status: true,
       enablement_evidence: true,
+      last_test_result: true,
       enablement_inherited_from_id: true,
       test_set_id: true,
     },
@@ -82,7 +116,8 @@ export async function findEnablementSource(
       (c) =>
         onlyDigits(c.nit) === digits &&
         (c.software_id ?? '').trim() === software_id &&
-        evidenceHasPassed(c.enablement_evidence),
+        (evidenceHasPassed(c.enablement_evidence) ||
+          isPlatformSupportDocumentInProduction(c)),
     )
     .sort(
       (a, b) =>
@@ -92,7 +127,15 @@ export async function findEnablementSource(
         a.id - b.id,
     );
 
-  return eligible[0] ?? null;
+  const source = eligible[0];
+  if (!source) return null;
+  return {
+    ...source,
+    /** En qué se apoya la habilitación; queda en la auditoría de la herencia. */
+    proof: evidenceHasPassed(source.enablement_evidence)
+      ? ('test_set' as const)
+      : ('production_activation' as const),
+  };
 }
 
 /**

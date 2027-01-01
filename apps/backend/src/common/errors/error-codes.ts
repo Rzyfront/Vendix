@@ -6201,6 +6201,13 @@ export const ErrorCodes = {
     devMessage:
       'A production DIAN configuration requires Software ID and TestSetId with the UUID shape issued by the DIAN portal',
   },
+  /** Ni la tienda ni la habilitación de origen tienen TestSetId: sin él no se puede emitir. */
+  DIAN_CONFIG_006: {
+    code: 'DIAN_CONFIG_006',
+    httpStatus: 422,
+    devMessage:
+      'The DIAN enablement cannot be inherited yet: this configuration has no TestSetId and production emission requires one',
+  },
   DIAN_CERT_001: {
     code: 'DIAN_CERT_001',
     httpStatus: 400,
