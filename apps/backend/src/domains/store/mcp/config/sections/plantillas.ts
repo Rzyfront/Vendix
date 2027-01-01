@@ -41,6 +41,21 @@ async function logoDeHoy(mirar: Mirar): Promise<string | undefined> {
   return hoy.length ? `Hoy: ${hoy.join(', ')}.` : undefined;
 }
 
+/** Hay un respaldo por tienda: escoger otro reemplaza al de hoy. */
+async function respaldoDeHoy(
+  mirar: Mirar,
+  { is_backup }: Record<string, unknown>,
+  actual: unknown,
+): Promise<string | undefined> {
+  if (is_backup !== true) return undefined;
+  const equipos = (await mirar('GET store/vendix-print/agents')) as unknown[] | undefined;
+  const otro = equipos?.find(
+    (equipo) =>
+      leerRuta(equipo, 'is_backup') === true && leerRuta(equipo, 'id') !== leerRuta(actual, 'id'),
+  );
+  return otro ? `Deja de ser de respaldo: ${String(leerRuta(otro, 'name'))}.` : undefined;
+}
+
 /** Dónde sale hoy ese documento: es lo que la ruta nueva reemplaza. */
 async function rutaDeHoy(
   mirar: Mirar,
@@ -190,6 +205,8 @@ export const plantillas: Seccion = {
           only_cash_register_ids: lista('Solo estas cajas', 'cajas'),
           only_kds_ids: lista('Solo estas estaciones', 'pantallas'),
           only_user_ids: lista('Solo estas personas', 'usuarios'),
+        }, {
+          revisa: { rutas: ['GET store/vendix-print/agents'], con: respaldoDeHoy },
         }),
         cambiar_que_imprime: op(
           'PUT store/vendix-print/agents/:id/coverage',

@@ -236,6 +236,7 @@ export const facturacion: Seccion = {
             is_self_withholder: 'Autorretenedor',
           },
           {
+            fiscal_propio: true,
             aviso: 'Salen en tus facturas desde la próxima. Deben ser iguales a los del RUT.',
             revisa: {
               rutas: [
@@ -268,6 +269,7 @@ export const facturacion: Seccion = {
           nit: 'NIT',
           configuration_type: 'Para qué documentos es',
         }, {
+          fiscal_propio: true,
           aviso:
             'El certificado, su contraseña y el PIN del software los pone la persona en Facturación › DIAN.',
         }),
@@ -275,13 +277,13 @@ export const facturacion: Seccion = {
           'PATCH store/invoicing/dian-config/:id',
           'Cambiar la conexión con la DIAN',
           CONEXION,
-          { aviso: AVISO_DIAN },
+          { fiscal_propio: true, aviso: AVISO_DIAN },
         ),
         predeterminar: op(
           'PATCH store/invoicing/dian-config/:id/set-default',
           'Dejar como predeterminada la conexión con la DIAN',
           undefined,
-          { aviso: AVISO_DIAN },
+          { fiscal_propio: true, aviso: AVISO_DIAN },
         ),
         probar: op(
           'POST store/invoicing/dian-config/:id/test-connection',
@@ -308,7 +310,7 @@ export const facturacion: Seccion = {
           'DELETE store/invoicing/dian-config/:id',
           'Eliminar la conexión con la DIAN',
           undefined,
-          { aviso: 'Sin una conexión no se pueden emitir esos documentos.' },
+          { fiscal_propio: true, aviso: 'Sin una conexión no se pueden emitir esos documentos.' },
         ),
       },
       nota: 'El NIT sale de `datos_fiscales`: se cambia allá.',
@@ -402,13 +404,17 @@ export const facturacion: Seccion = {
       uno: 'GET store/taxes/:id',
       cambios: {
         crear: op('POST store/taxes', 'Crear un impuesto', IMPUESTO, {
+          fiscal_propio: true,
           fijo: { type: 'percentage' },
           revisa: { rutas: ['GET store/taxes'], con: impuestoRepetido },
         }),
         editar: op('PATCH store/taxes/:id', 'Cambiar el impuesto', IMPUESTO, {
+          fiscal_propio: true,
           aviso: 'Cambia lo que se cobra en los productos que lo usan.',
         }),
-        eliminar: op('DELETE store/taxes/:id', 'Enviar a la papelera el impuesto'),
+        eliminar: op('DELETE store/taxes/:id', 'Enviar a la papelera el impuesto', undefined, {
+          fiscal_propio: true,
+        }),
       },
       nota: 'Un impuesto eliminado se recupera en Datos, ajuste `impuestos_eliminados`.',
     },
@@ -494,7 +500,11 @@ export const facturacion: Seccion = {
             'parafiscales.pension': 'Pensión',
             pila_operator: 'Operador de PILA',
           },
-          { completo: true, aviso: 'Cambia cómo se calculan las próximas nóminas.' },
+          {
+            completo: true,
+            fiscal_propio: true,
+            aviso: 'Cambia cómo se calculan las próximas nóminas.',
+          },
         ),
       },
     },
@@ -606,7 +616,7 @@ export const facturacion: Seccion = {
           'POST store/exogenous/config/:year/:format_code',
           'Agregar un formato a la información exógena',
           { format_code: 'Formato' },
-          { en_ruta: ['format_code'], aviso: SI_ES_UNIFICADO },
+          { en_ruta: ['format_code'], fiscal_propio: true },
         ),
         cambiar_cuantias_menores: op(
           'PUT store/exogenous/config/:year/:format_code/minor-amount-basis',
@@ -614,8 +624,9 @@ export const facturacion: Seccion = {
           { format_code: 'Formato', minor_amount_basis: 'Cómo se calculan' },
           {
             en_ruta: ['format_code'],
+            fiscal_propio: true,
             aviso: (actual) =>
-              `Hoy: ${escribir(filas('formatos', 'format_code', 'minor_amount_basis')(actual)) || 'ningún formato'}. ${SI_ES_UNIFICADO}`,
+              `Hoy: ${escribir(filas('formatos', 'format_code', 'minor_amount_basis')(actual)) || 'ningún formato'}.`,
           },
         ),
       },

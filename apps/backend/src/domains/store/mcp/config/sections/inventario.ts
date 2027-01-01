@@ -1,4 +1,5 @@
 import { ajustes, leido, op, type Campos, type Seccion } from '../mcp-config.types';
+import { leerRuta } from '../mcp-config.text';
 
 const BODEGA: Campos = {
   name: 'Nombre',
@@ -31,6 +32,7 @@ const PROVEEDOR: Campos = {
   'address.address_line2': leido('Complemento', 'addresses.address_line2'),
   'address.city': leido('Ciudad', 'addresses.city'),
   'address.state_province': leido('Departamento', 'addresses.state_province'),
+  'address.postal_code': leido('Código postal', 'addresses.postal_code'),
   'address.country_code': leido('País', 'addresses.country_code'),
   'address.municipality_code': leido('Código del municipio', 'addresses.municipality_code'),
   payment_terms: 'Condiciones de pago',
@@ -74,7 +76,19 @@ export const inventario: Seccion = {
           {
             rule: 'Vence con',
             days: 'Días',
-            apply_to_open: 'Aplicar también a las compras abiertas',
+            apply_to_open: {
+              label: 'Aplicar también a las compras abiertas, al aprobar',
+              sin_antes: true,
+            },
+          },
+          {
+            revisa: {
+              rutas: [],
+              con: async (_mirar, { apply_to_open }, actual) =>
+                apply_to_open === true
+                  ? `Se hace una sola vez, al aprobar: cambia cuándo vencen las compras abiertas que siguen esta regla. Hoy hay ${Number(leerRuta(actual, 'open_purchases') ?? 0)} a cuotas.`
+                  : 'Las compras abiertas siguen venciendo como están.',
+            },
           },
         ),
       },

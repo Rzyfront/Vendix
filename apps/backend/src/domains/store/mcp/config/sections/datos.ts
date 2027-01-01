@@ -126,7 +126,9 @@ export const datos: Seccion = {
       en: 'items',
       ve: { deleted_at: 'Cuándo se eliminó' },
       cambios: {
-        recuperar: op('POST store/taxes/:id/restore', 'Recuperar el impuesto'),
+        recuperar: op('POST store/taxes/:id/restore', 'Recuperar el impuesto', undefined, {
+          fiscal_propio: true,
+        }),
       },
     },
   },

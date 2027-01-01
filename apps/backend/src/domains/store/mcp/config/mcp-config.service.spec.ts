@@ -41,6 +41,12 @@ const PERSONA = {
 const as = <T>(work: () => Promise<T>, extra: object = {}) =>
   RequestContextService.runIsolated({ ...PERSONA, ...extra } as never, work);
 
+/** Quién maneja lo fiscal: la tienda o la empresa. */
+const fiscal: { scope: string; getFiscalScope: () => Promise<string> } = {
+  scope: 'STORE',
+  getFiscalScope: async () => fiscal.scope,
+};
+
 /**
  * QUI-1550 · Como dueño de la tienda, quiero que mi IA lea la configuración y
  * me proponga cambios que se entienden, para aprobarlos sin sorpresas.
@@ -60,6 +66,7 @@ describe('configuración de la tienda por MCP', () => {
     sent = [];
     reads = [];
     answer_of = { id: 50 };
+    fiscal.scope = 'STORE';
     store = {
       'GET store/settings': {
         pos: { allow_discount: true, tips: { enabled: false }, secreto_interno: 'x' },
@@ -75,7 +82,7 @@ describe('configuración de la tienda por MCP', () => {
         name: 'Prov',
         code: 'P9',
         state: 'inactive',
-        addresses: { address_line1: 'Calle 1', city: 'Cali' },
+        addresses: { address_line1: 'Calle 1', city: 'Cali', postal_code: '760001' },
       },
     };
     // Datos de mentira, con las formas y las reglas de las rutas de verdad.
@@ -97,7 +104,7 @@ describe('configuración de la tienda por MCP', () => {
         return answer_of;
       },
     };
-    config = new McpConfigService(panel as never, {} as never, { emit: jest.fn() } as never);
+    config = new McpConfigService(panel as never, {} as never, { emit: jest.fn() } as never, fiscal as never);
   });
 
   const read = async (seccion: string, args: object = {}) =>
@@ -234,7 +241,99 @@ describe('configuración de la tienda por MCP', () => {
     await apply('inventario', {
       ajuste: 'proveedores', operacion: 'editar', id: 9, datos: { 'address.city': 'Bogotá' },
     });
-    expect(sent[0].call.body).toMatchObject({ address: { address_line1: 'Calle 1', city: 'Bogotá' } });
+    // Sin el código postal, el documento soporte del proveedor se rechaza.
+    expect(sent[0].call.body).toMatchObject({
+      address: { address_line1: 'Calle 1', city: 'Bogotá', postal_code: '760001' },
+    });
+  });
+
+  it('el código postal del proveedor se lee y se cambia', async () => {
+    const { actual } = await read('inventario', { ajuste: 'proveedores', id: 9 });
+    expect(actual.address).toMatchObject({ postal_code: '760001' });
+    expect(
+      await preview('inventario', {
+        ajuste: 'proveedores', operacion: 'editar', id: 9, datos: { address: { postal_code: '110111' } },
+      }),
+    ).toMatchObject({ status: 'ok', changes: [{ label: 'Código postal', from: '760001', to: '110111' }] });
+  });
+
+  it('cambiar los adultos de un tipo de habitación no cambia su tope de personas', async () => {
+    store['GET store/hospitality/unit-types/:id'] = {
+      id: 2, name: 'Doble', max_adults: 2, max_children: 2, max_occupancy: 3,
+    };
+    const editar = (datos: object) =>
+      apply('industria', { ajuste: 'tipos_habitacion', operacion: 'editar', id: 2, datos });
+    expect(
+      await preview('industria', {
+        ajuste: 'tipos_habitacion', operacion: 'editar', id: 2, datos: { max_adults: 3 },
+      }),
+    ).toMatchObject({ status: 'ok', message: 'El máximo de personas sigue en 3.' });
+    await editar({ max_adults: 3 });
+    await editar({ max_adults: 3, max_occupancy: 4 });
+    await editar({ name: 'Doble estándar' });
+    expect(sent.map(({ call }) => call.body)).toEqual([
+      { max_adults: 3, max_children: 2, max_occupancy: 3 },
+      { max_adults: 3, max_children: 2, max_occupancy: 4 },
+      { name: 'Doble estándar' },
+    ]);
+  });
+
+  it.each([
+    ['facturacion', { ajuste: 'datos_fiscales', operacion: 'editar', datos: { ciiu: '5611' } }],
+    ['facturacion', { ajuste: 'nomina', operacion: 'editar', datos: { withholding_enabled: true } }],
+    ['facturacion', { ajuste: 'impuestos', operacion: 'crear', datos: { name: 'IVA', tax_type: 'iva', rate: 5 } }],
+    ['facturacion', { ajuste: 'impuestos', operacion: 'editar', id: 1, datos: { rate: 5 } }],
+    ['facturacion', { ajuste: 'impuestos', operacion: 'eliminar', id: 1 }],
+    ['facturacion', { ajuste: 'conexion_dian', operacion: 'predeterminar', id: 1 }],
+    ['facturacion', { ajuste: 'exogena', operacion: 'agregar_formato', id: 2025, datos: { format_code: '1003' } }],
+    ['datos', { ajuste: 'impuestos_eliminados', operacion: 'recuperar', id: 1 }],
+  ])('si la empresa maneja lo fiscal, no se propone: %s %j', async (seccion, args) => {
+    fiscal.scope = 'ORGANIZATION';
+    expect(await preview(seccion, args)).toMatchObject({
+      status: 'error', message: expect.stringContaining('lo maneja tu empresa para todas las tiendas'),
+    });
+  });
+
+  it('aplicar a las compras abiertas es una acción y no un ajuste', async () => {
+    store['GET store/purchase-due-rule'] = { rule: 'days', days: 30, open_purchases: 4 };
+    const editar = (apply_to_open: boolean) =>
+      preview('inventario', {
+        ajuste: 'vencimiento_compras', operacion: 'editar', datos: { rule: 'days', days: 45, apply_to_open },
+      });
+    const proposal = await editar(true);
+    expect(proposal).toMatchObject({ status: 'ok', message: expect.stringMatching(/una sola vez.*Hoy hay 4/) });
+    expect(config.summary(proposal as never)).not.toContain('sin configurar');
+    expect(await editar(false)).toMatchObject({ message: expect.stringContaining('como están') });
+  });
+
+  it('escoger un equipo de respaldo dice cuál deja de serlo', async () => {
+    store['GET store/vendix-print/agents'] = [
+      { id: 1, name: 'Caja', is_backup: false }, { id: 2, name: 'Cocina', is_backup: true },
+    ];
+    const editar = (id: number, datos: object) =>
+      preview('plantillas', { ajuste: 'equipos_impresion', operacion: 'editar', id, datos });
+    expect(await editar(1, { is_backup: true })).toMatchObject({
+      status: 'ok', message: 'Deja de ser de respaldo: Cocina.',
+    });
+    expect((await editar(1, { name: 'Caja 1' })).message).toBeUndefined();
+  });
+
+  it('cambiar cómo se cobra el anticipo de una estación dice qué se borra', async () => {
+    const editar = (datos: object) =>
+      preview('industria', { ajuste: 'estaciones', operacion: 'editar', id: 1, datos });
+    store['GET store/service-stations/:id'] = {
+      id: 1, name: 'Cancha', deposit_policy: 'required', deposit_amount_mode: 'fixed', deposit_amount: '50000',
+    };
+    expect(await editar({ deposit_amount_mode: 'percent', deposit_percent: 20 })).toMatchObject({
+      status: 'ok', message: 'Se borra lo que había en Valor del anticipo: 50.000.',
+    });
+    store['GET store/service-stations/:id'] = {
+      id: 1, name: 'Cancha', deposit_policy: 'required', deposit_amount_mode: 'percent', deposit_percent: '20',
+    };
+    expect(await editar({ deposit_amount_mode: 'fixed', deposit_amount: 50000 })).toMatchObject({
+      status: 'ok', message: 'Se borra lo que había en Anticipo (%): 20.',
+    });
+    expect((await editar({ name: 'Cancha 1' })).message).toBeUndefined();
   });
 
   it('un salto de línea de la IA no parece otro dato', async () => {
@@ -657,13 +756,11 @@ describe('configuración de la tienda por MCP', () => {
 
   it('dice lo que cambia más allá de la pantalla', async () => {
     store['GET store/withholding-tax/uvt-values'] = [{ year: 2026, value_cop: 52000 }];
-    store['GET store/exogenous/config/:year'] = [{ format_code: '1001', minor_amount_basis: 'x' }];
     store['GET store/users/management/:id'] = { id: 5, first_name: 'Ana' };
     store['GET store/payment-center/assistant/settings'] = { destination_bank_account_ids: [] };
     store['GET store/payments/bank-accounts'] = [{ id: 1, bank_name: 'Banco', name: 'Ahorros' }];
     const casos: [string, object, RegExp][] = [
       ['facturacion', { ajuste: 'uvt', operacion: 'crear', datos: { year: 2026, value_cop: 53000 } }, /hoy para 2026: \$52\.000/],
-      ['facturacion', { ajuste: 'exogena', operacion: 'agregar_formato', id: 2025, datos: { format_code: '1003' } }, /todas sus tiendas/],
       ['equipo', { ajuste: 'usuarios', operacion: 'desactivar', id: 5 }, /otras tiendas/],
       ['negocio', { ajuste: 'marca', operacion: 'editar', datos: { name: 'Otra' } }, /nombre de la tienda/],
       ['pagos', { ajuste: 'validacion', operacion: 'editar', datos: { destination_bank_account_ids: [1] } }, /varias tiendas/],
@@ -1019,7 +1116,7 @@ describe('las rutas del panel, a nombre de la persona', () => {
       as(() => real.call('DELETE store/domains/:id', { params: { id: 4 } })),
     ).rejects.toMatchObject({ status: 400, message: expect.stringContaining('Cannot delete primary domain') });
 
-    const service = new McpConfigService(real, {} as never, { emit: jest.fn() } as never);
+    const service = new McpConfigService(real, {} as never, { emit: jest.fn() } as never, fiscal as never);
     const eliminar = () =>
       as(async () =>
         service.registry.get('change_settings_legal')!.handler!(

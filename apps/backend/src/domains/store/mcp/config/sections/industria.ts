@@ -11,7 +11,7 @@ import {
   type Campos,
   type Seccion,
 } from '../mcp-config.types';
-import { leerRuta } from '../mcp-config.text';
+import { escribir, leerRuta } from '../mcp-config.text';
 import { STATION_TYPE_RULE_KEYS } from '../../../service-stations/dto/station.dto';
 
 const PANTALLA: Campos = {
@@ -178,6 +178,25 @@ function estacionMal(datos: Record<string, unknown>, actual: unknown): string | 
   return undefined;
 }
 
+/** Lo que la ruta vacía al cambiar cómo se cobra, aunque nadie lo haya pedido. */
+function estacionPierde(datos: Record<string, unknown>, actual: unknown): string | undefined {
+  const sin_anticipo = datos.deposit_policy === 'none';
+  const modo = datos.deposit_amount_mode;
+  const abono = datos.booking_prepay_mode !== undefined;
+  const vacia: [string, boolean][] = [
+    ['deposit_amount', sin_anticipo || (modo === 'percent' && !('deposit_amount' in datos))],
+    ['deposit_percent', sin_anticipo || modo === 'fixed'],
+    ['cancel_retention_value', datos.cancel_retention_mode === 'all'],
+    ['booking_prepay_percent', abono && !('booking_prepay_percent' in datos)],
+    ['booking_prepay_amount', abono && !('booking_prepay_amount' in datos)],
+  ];
+  const pierde = vacia.flatMap(([dato, se_vacia]) => {
+    const hoy = Number(leerRuta(actual, dato) ?? 0);
+    return se_vacia && hoy ? [`${String(ESTACION[dato])}: ${escribir(hoy)}`] : [];
+  });
+  return pierde.length ? `Se borra lo que había en ${pierde.join('; ')}.` : undefined;
+}
+
 const PROFESIONAL: Campos = {
   display_name: 'Nombre',
   bio: 'Presentación',
@@ -313,6 +332,19 @@ export const industria: Seccion = {
           'PATCH store/hospitality/unit-types/:id',
           'Cambiar el tipo de habitación',
           TIPO_HABITACION,
+          // Sin el tope, la ruta lo deja en la suma de adultos y niños.
+          {
+            juntos: ['max_adults', 'max_children', 'max_occupancy'],
+            revisa: {
+              rutas: [],
+              con: async (_mirar, datos, actual) => {
+                const tope = leerRuta(actual, 'max_occupancy');
+                return tope && !('max_occupancy' in datos) && ('max_adults' in datos || 'max_children' in datos)
+                  ? `El máximo de personas sigue en ${String(tope)}.`
+                  : undefined;
+              },
+            },
+          },
         ),
       },
       nota: 'Las fotos se suben en el panel.',
@@ -443,6 +475,10 @@ export const industria: Seccion = {
         }),
         editar: op('PATCH store/service-stations/:id', 'Cambiar la estación', ESTACION, {
           no_si: estacionMal,
+          revisa: {
+            rutas: [],
+            con: async (_mirar, datos, actual) => estacionPierde(datos, actual),
+          },
         }),
         cambiar_servicios: op(
           'PUT store/service-stations/:id/services',

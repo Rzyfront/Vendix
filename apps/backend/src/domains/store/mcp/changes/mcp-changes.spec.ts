@@ -194,7 +194,7 @@ describe('cambios que propone una IA externa', () => {
         return {};
       },
     };
-    const config = new McpConfigService(panel as never, confirmations as never, { emit: jest.fn() } as never);
+    const config = new McpConfigService(panel as never, confirmations as never, { emit: jest.fn() } as never, {} as never);
 
     const module = await Test.createTestingModule({
       controllers: [McpController],

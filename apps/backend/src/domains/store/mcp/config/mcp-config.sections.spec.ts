@@ -20,6 +20,26 @@ const OPERACIONES = SECCIONES.flatMap((seccion) =>
   ),
 );
 
+/**
+ * La bodega recibe la dirección general, pero su servicio
+ * (`locations.service.ts`) solo escribe los que están en la ficha.
+ */
+const NO_SE_GUARDA: Record<string, string[]> = {
+  'inventario.bodegas.editar': [
+    'municipality_code', 'type', 'label', 'phone_number', 'customer_id', 'store_id',
+    'organization_id', 'user_id', 'is_primary', 'latitude', 'longitude', 'landmark',
+    'delivery_instructions', 'status',
+  ].map((name) => `address.${name}`),
+};
+
+/** De la tienda en línea, `ecommerce.service.ts` solo reemplaza entero el pie. */
+const SE_GUARDA_ENTERO: Record<string, string[]> = {
+  'comercio.pie_de_pagina.editar': ['ecommerce.footer'],
+};
+
+/** Rutas que suman lo que llega a lo guardado, sin borrar el resto del grupo. */
+const FUSIONAN = ['PATCH store/ecommerce/rules', 'PATCH store/ecommerce/settings'];
+
 describe('fichas de Configuración contra las rutas del panel', () => {
   let panel: McpPanelService;
   beforeAll(() => {
@@ -79,6 +99,44 @@ describe('fichas de Configuración contra las rutas del panel', () => {
         .map((name) => `${donde}: ${name}`);
     });
     expect(lost).toEqual([]);
+  });
+
+  /** De un grupo solo viaja lo que nombra la ficha: lo demás se borra. */
+  it('un grupo que se reemplaza entero nombra todo lo que guarda la ruta', () => {
+    const lost = OPERACIONES.flatMap(({ donde, operacion }) => {
+      const dto = dtoOf(operacion);
+      if (!dto || operacion.seccion) return [];
+      const named = Object.keys(operacion.datos ?? {});
+      const inside = (group: string) => named.some((path) => path.startsWith(`${group}.`));
+      const missing = (group: string): string[] =>
+        Object.keys(describeField(dto, group)?.lleva ?? {}).flatMap((name) => {
+          const path = `${group}.${name}`;
+          if (named.includes(path) || NO_SE_GUARDA[donde]?.includes(path)) return [];
+          return inside(path) ? missing(path) : [`${donde}: ${path}`];
+        });
+      const groups =
+        SE_GUARDA_ENTERO[donde] ??
+        (operacion.completo
+          ? [...new Set(named.map((path) => path.split('.')[0]))]
+          : (operacion.grupos ?? []));
+      return groups.filter(inside).flatMap(missing);
+    });
+    expect(lost).toEqual([]);
+  });
+
+  it('un grupo que se edita por partes dice que se reemplaza entero', () => {
+    const loose = OPERACIONES.flatMap(({ donde, operacion }) =>
+      donde.endsWith('.editar') &&
+      !operacion.seccion &&
+      !operacion.completo &&
+      !operacion.cuerpo &&
+      !FUSIONAN.includes(operacion.ruta)
+        ? Object.keys(operacion.datos ?? {})
+            .filter((path) => path.includes('.') && !operacion.grupos?.includes(path.split('.')[0]))
+            .map((path) => `${donde}: ${path}`)
+        : [],
+    );
+    expect(loose).toEqual([]);
   });
 
   it('ningún secreto se lee, se pide ni se cambia', () => {

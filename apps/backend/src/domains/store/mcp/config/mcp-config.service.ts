@@ -9,6 +9,7 @@ import type {
 } from '../../../../ai-engine/tools/interfaces/tool.interface';
 import { HOME_PANEL_EDITOR_ROLES } from '../../../../common/access/home-panels';
 import { RequestContextService } from '../../../../common/context/request-context.service';
+import { FiscalScopeService } from '../../../../common/services/fiscal-scope.service';
 import { flattenValidationMessages } from '../../../../common/validators/bulk-validation.util';
 import { UpdateSettingsDto } from '../../settings/dto/update-settings.dto';
 import { VexiConfirmationService } from '../../vexi/vexi-confirmation.service';
@@ -87,6 +88,7 @@ export class McpConfigService {
     private readonly panel: McpPanelService,
     confirmations: VexiConfirmationService,
     events: EventEmitter2,
+    private readonly fiscalScope: FiscalScopeService,
   ) {
     this.registry = new AIToolRegistry(confirmations, events);
     this.registry.registerMany(
@@ -458,6 +460,7 @@ export class McpConfigService {
       );
     }
     this.assertOwner(ajuste);
+    await this.assertFiscal(operacion);
 
     const { confirmacion, ...datos } = pedido.datos;
     if (operacion.palabra) {
@@ -573,8 +576,11 @@ export class McpConfigService {
       const touched = operacion.grupos?.filter((group) =>
         given.some(([path]) => headOf(path) === group),
       );
+      const together = given.some(([path]) => operacion.juntos?.includes(path))
+        ? operacion.juntos
+        : undefined;
       for (const [path, campo] of Object.entries(operacion.datos ?? {})) {
-        if (!touched?.includes(headOf(path))) continue;
+        if (!touched?.includes(headOf(path)) && !together?.includes(path)) continue;
         const value = valueOf(current, path, campo);
         if (value !== undefined && value !== null) ponerRuta(body, path, asSent(campo, value));
       }
@@ -644,6 +650,16 @@ export class McpConfigService {
     if (person?.is_owner || person?.roles?.includes('owner')) return;
     throw new Rechazo(
       'Solo el dueño de la tienda puede aprobar ese cambio, y esta conexión es de otra persona.',
+    );
+  }
+
+  /** La ruta lo rechazaría después de aprobado: se dice antes de pedirlo. */
+  private async assertFiscal({ fiscal_propio }: Operacion): Promise<void> {
+    const organization_id = RequestContextService.getOrganizationId();
+    if (!fiscal_propio || !organization_id) return;
+    if ((await this.fiscalScope.getFiscalScope(organization_id)) !== 'ORGANIZATION') return;
+    throw new Rechazo(
+      'Esto lo maneja tu empresa para todas las tiendas: se cambia en el panel de la organización.',
     );
   }
 

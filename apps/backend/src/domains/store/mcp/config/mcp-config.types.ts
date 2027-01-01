@@ -46,6 +46,10 @@ export interface Operacion {
   completo?: true;
   /** Grupos (`address`) que la ruta reemplaza enteros: van con lo que ya tenían. */
   grupos?: readonly string[];
+  /** La ruta recalcula unos con otros: si se cambia uno, los demás van como estaban. */
+  juntos?: readonly string[];
+  /** Con lo fiscal manejado por la empresa, la ruta no se lo deja a la tienda. */
+  fiscal_propio?: true;
   /** Sección de `store_settings` que se envía entera (`pos`). */
   seccion?: string;
   /** Datos que aquí no pueden faltar, aunque la ruta los deje pasar. */
