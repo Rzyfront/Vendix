@@ -2,7 +2,8 @@ import { createHmac } from 'node:crypto';
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { NORMALIZER_DEFAULT_LOCALE, headerSemantic, inferColumnSemantics } from '../normalize';
 import { positionalHeader } from '../normalize/layout-detection';
-import { parseDateCell, parseNumberCell, parseRenderedNumber } from '../normalize/value-parsers';
+import type { ImportDateOrder } from '../normalize/normalize.types';
+import { inferDateOrder, isDateText, isExcelSerialText, parseDateCell, parseNumberCell, parseRenderedNumber } from '../normalize/value-parsers';
 import { importArchivePayrollPermissions } from './import-archive-payroll';
 
 /**
@@ -349,10 +350,36 @@ const NUMBER_ALONE = new RegExp(`^ ${NUMBER_ABBREVIATED} $`);
 /** «No. documento», of an invoice as much as of a person: only the document of its third party in another column tells them apart. */
 const DOCUMENT_NUMBER = new RegExp(`^ ${NUMBER_ABBREVIATED} (de |del )?documento $`);
 /** «Prefijo» next to the number: «FV» and «120» are «FV-120». */
-const PREFIX_COLUMN = /^ (prefijo|serie)( (de )?(la )?(factura|venta|compra|documento|comprobante))? $/;
+const PREFIX_COLUMN = / prefijos? |^ serie( (de )?(la )?(factura|venta|compra|documento|comprobante))? $|^ factura serie $/;
+/** «Prefijo y número»: both in one column, the number whole. */
+const PREFIX_AND_NUMBER_TITLE = / (numero|num|nro|no|n|consecutivo) /;
+const isPrefixColumn = (header: string): boolean => has(header, PREFIX_COLUMN) && !has(header, PREFIX_AND_NUMBER_TITLE);
 const PREFIX_VALUE = /^[a-z]{1,6}\d{0,3}$/i;
+/** «Comprobante» next to «Consecutivo»: «FV-1» and «2034». */
+const VOUCHER_COLUMN = /^ comprobante $/;
+const CONSECUTIVE_COLUMN = /^ ((numero|num|nro|no|n) (de )?)?consecutivo( (de )?(la |el |del )?(factura|venta|compra|comprobante|documento))? $|^ (numero|num|nro|no|n) (de |del )?comprobante $/;
+const SERIES_VALUE = /^[a-z]{1,6}-?\d{0,3}$/i;
+
+/**
+ * Where «Comprobante» only says the series and «Consecutivo» has the number.
+ * `null`: there are not both columns, or each voucher is whole by itself
+ * («FV-120», «FV-121» next to the count of the rows).
+ */
+export function voucherSeries(headers: readonly string[], rows: readonly (readonly string[])[]): { series: number; number: number } | null {
+  const series = headers.findIndex((h) => has(h, VOUCHER_COLUMN));
+  const number = headers.findIndex((h) => has(h, CONSECUTIVE_COLUMN));
+  if (series < 0 || number < 0) return null;
+  const pairs = rows.map((cells) => [(cells[series] ?? '').trim(), (cells[number] ?? '').trim()]).filter(([a, b]) => a !== '' && b !== '');
+  if (!pairs.length || pairs.some(([voucher, consecutive]) => !SERIES_VALUE.test(voucher) || !/^\d+$/.test(consecutive) || (/\d+$/.exec(voucher)?.[0] ?? '') === consecutive)) return null;
+  const different = new Set(pairs.map(([voucher]) => voucher.toUpperCase())).size;
+  return pairs.length > 1 && different === pairs.length && pairs.every(([voucher]) => /\d/.test(voucher)) ? null : { series, number };
+}
+
 const DATE = / (fecha|date|fec|docdate) /;
 const OTHER_DATE = / (vence|vencimiento|vto|due|nacimiento|cumpleanos|ingreso|retiro|corte|creacion|actualizacion|modificacion|ultima|ultimo|caducidad|pago) /;
+/** «Emisión», «Elaboración», «F. factura»: the date of the document without the word. Only when its values are dates. */
+const DATE_BY_ITS_NAME =
+  /^ ((dia|f|fch) (de )?(la )?)?(emision|elaboracion|expedicion|facturacion|emitid[oa]|elaborad[oa]|expedid[oa]|registro|generacion)( (de )?(la |el |del )?(factura|venta|compra|documento|comprobante|recibo|nota))? $|^ (f|fch) (de )?(la )?(factura|venta|compra|documento|comprobante|recibo|nota) $|^ dia $/;
 const TOTAL = / (total|neto|doctotal) /;
 const PART_OF_TOTAL = / (tax|sub|subtotal|iva|impuesto|impuestos|descuento|descuentos|retencion|retenciones|unidades|cantidad|items|costo unitario|dias) /;
 /** What the document is worth, said whole: «Total», «Total venta», «Valor total factura», «Total con IVA». */
@@ -362,7 +389,7 @@ const DOCUMENT_TOTAL =
 const NOT_THE_TOTAL = / (costos?|coste|bruto|bruta|base|utilidad|ganancia|margen) /;
 const AMOUNT = / (valor|monto|importe|saldo|precio total|amount) /;
 /** What the index itself takes for a header ({@link maskArchiveColumns}). */
-const HEADER_WORDS = [COMMERCIAL, DATE, TOTAL, AMOUNT, IDENTITY];
+const HEADER_WORDS = [COMMERCIAL, DATE, DATE_BY_ITS_NAME, TOTAL, AMOUNT, IDENTITY];
 const NOT_AN_AMOUNT = / (unitario|unidad|iva|impuesto|descuento|fecha|minimo|maximo) /;
 
 const VOUCHER_PREFIX = 'fv|fe|fve|fev|fc|fac|fact|factura|nc|nce|ncv|ncvs|nd|nde|ndv|ndvs|rm|rem|oc|op|ov|nv|ped|cot|tk|tq|pos|ds|dse|setp|sett';
@@ -538,7 +565,7 @@ export interface ArchiveRowIndex {
 
 /** Reads the four figures of the index in the rows of one table. */
 export class ImportArchiveIndexer {
-  private readonly date: { at: number; order: 'dmy' | 'mdy' | 'ymd' } | null;
+  private readonly date: { at: number; orders: DateOrders } | null;
   private readonly total: { at: number; rendered: boolean } | null;
   /** Columns that may hold a document, the ones of the third party first. */
   private readonly documents: number[];
@@ -550,6 +577,8 @@ export class ImportArchiveIndexer {
   private readonly identified: number[];
   /** «Prefijo», apart from the number. */
   private readonly prefix: number | null;
+  /** The prefix is in «Comprobante» ({@link voucherSeries}). */
+  private readonly series: boolean;
   /** Columns that name somebody («Código cliente»): their figures are of that person. */
   private readonly people: number[];
   /** The ones of `people` that say who it is. «Empresa» and «Sucursal» do not. */
@@ -580,27 +609,39 @@ export class ImportArchiveIndexer {
       sample.map((cells) => (cells[at] ?? '').trim()).filter((v) => v !== '').slice(0, SAMPLE_ROWS);
     const semantics = (at: number) =>
       inferColumnSemantics(headers[at], valuesOf(at), NORMALIZER_DEFAULT_LOCALE, undefined, rendered ? { textRendering: 'sheetjs' } : {});
-    const first = (...tests: ((h: string) => boolean)[]): number | null => {
+    // A column is of one thing: the one already taken is not looked at again, and the surest ones go first.
+    const taken = new Set<number>();
+    const first = (...tests: ((h: string, at: number) => boolean)[]): number | null => {
       for (const test of tests) {
-        const at = headers.findIndex((h) => test(h));
+        const at = headers.findIndex((h, i) => !taken.has(i) && test(h, i));
         if (at >= 0) return at;
       }
       return null;
     };
+    const take = (at: number | null): number | null => {
+      if (at !== null) taken.add(at);
+      return at;
+    };
 
-    const date = first(
-      (h) => has(h, DATE) && !has(h, OTHER_DATE),
-      (h) => has(h, DATE) && !has(h, / (nacimiento|cumpleanos) /),
+    const prefixes = headers.flatMap((h, at) => (isPrefixColumn(h) ? [at] : []));
+    prefixes.forEach(take);
+
+    const date = take(
+      first(
+        (h) => has(h, DATE) && !has(h, OTHER_DATE),
+        (h, at) => has(h, DATE_BY_ITS_NAME) && mostlyDates(valuesOf(at)),
+        (h) => has(h, DATE) && !has(h, / (nacimiento|cumpleanos) /),
+      ),
     );
-    this.date = date === null ? null : { at: date, order: semantics(date).date_order ?? 'dmy' };
+    this.date = date === null ? null : { at: date, orders: dateOrders(valuesOf(date), rendered) };
 
-    const total = first(
+    const total = take(first(
       (h) => DOCUMENT_TOTAL.test(words(h)),
       (h) => has(h, TOTAL) && !has(h, PART_OF_TOTAL) && !has(h, DATE) && !has(h, NOT_THE_TOTAL),
       (h) => has(h, AMOUNT) && !has(h, NOT_AN_AMOUNT) && !has(h, NOT_THE_TOTAL),
       // What a purchase cost is what it was worth.
       (h) => kind === 'purchases_history' && / (costo|coste) /.test(words(h)) && has(h, TOTAL) && !has(h, PART_OF_TOTAL),
-    );
+    ));
     this.total = total === null ? null : { at: total, rendered: semantics(total).decimal_separator === '.' };
 
     const all = headers.map((_, at) => at);
@@ -613,7 +654,8 @@ export class ImportArchiveIndexer {
     const mayBeInvoice = identified.length > 0 && !headers.some((h) => has(h, / tipo (de )?(documento|identificacion|id) /));
     const numberOf = (h: string) => headerKey(h.replace(/#/g, ' numero '));
     const history = HISTORY_KINDS.has(kind ?? '');
-    const isBare = (h: string) => NUMBER_ALONE.test(` ${numberOf(h)} `);
+    const isBare = (h: string) => NUMBER_ALONE.test(` ${numberOf(h)} `) || (has(h, PREFIX_COLUMN) && !isPrefixColumn(h));
+    const series = voucherSeries(headers, sample);
     const commercial =
       kind === 'credit_notes'
         ? first((h) => NOTE.test(words(h)) && ![NOT_A_NUMBER, PERSON].some((other) => has(h, other)), (h) => isNumber(h) && !has(h, INVOICE_FIRST)) ?? (headers.some(isBare) ? null : first(isNumber))
@@ -621,12 +663,18 @@ export class ImportArchiveIndexer {
           ? first((h) => isNumber(h) && has(h, INVOICE_FIRST), isNumber)
           : first(isNumber);
     const ofMovement = commercial === null && history
-      ? first((h) => MOVEMENT_NUMBER.test(` ${numberOf(h)} `), (h) => total !== null && h !== headers[total] && MOVEMENT_ALONE.test(words(h)))
+      ? first((h) => MOVEMENT_NUMBER.test(` ${numberOf(h)} `), (h) => total !== null && MOVEMENT_ALONE.test(words(h)))
       : null;
     const bare = commercial === null && ofMovement === null && history ? first(isBare, (h) => mayBeInvoice && DOCUMENT_NUMBER.test(` ${numberOf(h)} `)) : null;
-    this.number = commercial ?? ofMovement ?? bare;
+    const found = commercial ?? ofMovement ?? bare;
+    // «Comprobante» and «Consecutivo»: one is the number and the other its series, whichever comes first.
+    const vouchers = [headers.findIndex((h) => has(h, VOUCHER_COLUMN)), headers.findIndex((h) => has(h, CONSECUTIVE_COLUMN))];
+    const ofVoucher = found !== null && !vouchers.includes(-1) && vouchers.includes(found);
+    this.series = ofVoucher && series !== null && prefixes.length === 0;
+    this.number = ofVoucher ? (series?.number ?? vouchers[0]) : found;
+    take(this.number);
     this.identified = this.number !== null && named.includes(this.number) && !sure.includes(this.number) ? identified : [];
-    this.prefix = history && this.number !== null ? first((h) => PREFIX_COLUMN.test(words(h))) : null;
+    this.prefix = !history || this.number === null ? null : this.series ? series!.series : prefixOf(headers, prefixes, headers[this.number]);
     // «Documento» may be of a person or of an invoice, also next to a NIT: each value decides.
     const maybe = named.filter((at) => !sure.includes(at) && !isNumber(headers[at]));
     this.ambiguous = maybe.filter((at) => !somebody(at) && !has(headers[at], PERSON));
@@ -670,7 +718,7 @@ export class ImportArchiveIndexer {
     const document = documents.find((d) => d.key.length >= DOCUMENT_LENGTH) ?? documents[0];
     const alone = this.number === null ? '' : cell(this.number);
     const prefix = this.prefix === null ? '' : cell(this.prefix);
-    const prefixed = /^\d+$/.test(alone) && PREFIX_VALUE.test(prefix);
+    const prefixed = /^\d+$/.test(alone) && (this.series ? SERIES_VALUE : PREFIX_VALUE).test(prefix);
     const own = prefixed ? `${prefix}-${alone}` : alone;
     const number = [own, ...this.ambiguous.map(cell).filter((value) => VOUCHER.test(value))].find(
       (value) => value !== '',
@@ -681,7 +729,7 @@ export class ImportArchiveIndexer {
     const isShown = number !== undefined && isCommercialNumber(number, documents, people, this.doubtful && !prefixed && number === own) && !this.namesSomebody(number, cells, name);
     const isApart = isShown && prefixed && number === own;
     return {
-      entry_date: this.date ? dateOf(cell(this.date.at), this.date.order) : null,
+      entry_date: this.date ? dateOf(cell(this.date.at), this.date.orders) : null,
       // Apart, as the file has them: another sheet may say only «120», and FV-120 and POS-120 are two sales.
       document_number: isApart ? alone : isShown ? number : null,
       document_prefix: isApart ? prefix : null,
@@ -890,10 +938,44 @@ function figuresOf(written: string): string[] {
   return [...figuresApart(written), ...inThousands.map((figure) => figure.replace(/\D/g, ''))];
 }
 
-function dateOf(text: string, order: 'dmy' | 'mdy' | 'ymd'): string | null {
+/** «Prefijo nota» goes with «Número nota», not with the invoice it is about; then the one that says nothing else. */
+function prefixOf(headers: readonly string[], prefixes: readonly number[], number: string): number | null {
+  const noun = (header: string): string | null => / (nota|factura|venta|compra|comprobante|documento) /.exec(words(header))?.[1] ?? null;
+  const own = noun(number);
+  const fits = (at: number) => noun(headers[at]) === null || own === null || (noun(headers[at]) === 'nota') === (own === 'nota');
+  return prefixes.find((at) => own !== null && noun(headers[at]) === own) ?? prefixes.find((at) => noun(headers[at]) === null) ?? prefixes.find(fits) ?? null;
+}
+
+/**
+ * How a cell writes its date. A spreadsheet mixes date cells, which its reader
+ * always renders «3/5/26» (month first, without zeros), with dates somebody
+ * typed («05/03/2026»): each shape has its own order, never one for the column.
+ */
+type DateShape = 'cell' | 'short' | 'long';
+type DateOrders = Readonly<Record<DateShape, ImportDateOrder>> & { readonly rendered: boolean };
+const dayOf = (text: string): string => text.replace(/[ T]\d{1,2}:\d{2}.*$/, '');
+function dateShape(day: string, rendered: boolean): DateShape {
+  if (!rendered || !/^\d{1,2}[-/.]\d{1,2}[-/.]\d{2}$/.test(day)) return 'long';
+  return /^[1-9]\d?\/[1-9]\d?\/\d{2}$/.test(day) ? 'cell' : 'short';
+}
+function dateOrders(values: readonly string[], rendered: boolean): DateOrders {
+  const days = values.map(dayOf);
+  const of = (shape: DateShape) => days.filter((day) => dateShape(day, rendered) === shape);
+  const order = (shape: DateShape) => inferDateOrder(of(shape), shape === 'long' ? NORMALIZER_DEFAULT_LOCALE : 'en-US').order;
+  // One date cell with its day past the 12th tells how all of them are written.
+  const cell = of('cell').some((day) => Number(day.split('/')[1]) > 12) ? 'mdy' : order('cell');
+  return { cell, short: order('short'), long: order('long'), rendered };
+}
+/** Half of what the column says are dates. */
+const mostlyDates = (values: readonly string[]): boolean =>
+  values.length > 0 && values.filter((value) => isDateText(dayOf(value)) || isExcelSerialText(value)).length * 2 >= values.length;
+
+function dateOf(text: string, orders: DateOrders): string | null {
   // «2024-01-31 10:35», «31/01/2024 10:35 a. m.»
-  const day = text.replace(/[ T]\d{1,2}:\d{2}.*$/, '');
-  const iso = parseDateCell(day, order, true);
+  const day = dayOf(text);
+  const order = orders[dateShape(day, orders.rendered)];
+  // «20/03/2026» has no other reading, whatever the rest of the column does.
+  const iso = parseDateCell(day, order, true) ?? parseDateCell(day, order === 'mdy' ? 'dmy' : 'mdy', true);
   return iso !== null && iso >= '1900-01-01' && iso < '2200-01-01' ? iso : null;
 }
 

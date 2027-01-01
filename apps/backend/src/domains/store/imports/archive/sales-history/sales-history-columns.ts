@@ -1,7 +1,7 @@
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { NORMALIZER_DEFAULT_LOCALE, inferColumnSemantics } from '../../normalize';
 import { parseNumberCell, parseRenderedNumber } from '../../normalize/value-parsers';
-import { ImportArchiveParty, archiveDocumentColumns, canonicalImportDocument } from '../import-archive-index';
+import { ImportArchiveParty, archiveDocumentColumns, canonicalImportDocument, voucherSeries } from '../import-archive-index';
 
 /**
  * Which columns of a kept table say the number of a sale and its lines
@@ -189,11 +189,16 @@ export class SalesHistoryColumns {
       return null;
     };
     const numbers = headers.flatMap((header, at) => (NUMBER.test(header) && !NOT_NUMBER.test(header) ? [at] : []));
-    this.number = numbers.find((at) => INVOICE.test(headers[at])) ?? numbers.find((at) => !ORDER.test(headers[at])) ?? numbers[0] ?? first([BARE_NUMBER]);
-    this.indexed = numbers.length === 0 || this.number === numbers[0];
-    this.genericNumber = this.number !== null && GENERIC_NUMBER.test(headers[this.number]);
+    const found = numbers.find((at) => INVOICE.test(headers[at])) ?? numbers.find((at) => !ORDER.test(headers[at])) ?? numbers[0] ?? first([BARE_NUMBER]);
+    // «Comprobante» = «FV-1» and «Consecutivo» = «2034», as the index reads them.
+    const pair = voucherSeries(columns, sample);
+    const prefix = first([PREFIX]);
+    const series = pair !== null && prefix === null && (found === pair.series || found === pair.number) ? pair : null;
+    this.number = series?.number ?? found;
+    this.indexed = series !== null || numbers.length === 0 || this.number === numbers[0];
+    this.genericNumber = series === null && this.number !== null && GENERIC_NUMBER.test(headers[this.number]);
     this.inIndex = numbers.length > 0 && this.indexed;
-    this.prefix = first([PREFIX]);
+    this.prefix = series?.series ?? prefix;
     this.sku = first(SKU);
     this.name = first(NAME);
     this.quantity = first(QUANTITY);

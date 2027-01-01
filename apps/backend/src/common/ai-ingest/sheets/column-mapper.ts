@@ -16,31 +16,55 @@ export function headerKey(value: string): string {
 }
 
 /**
- * Deterministic header → field mapping from a synonym dictionary.
- * An exact label match beats a whole-word match inside a longer label, and a
- * longer synonym beats a shorter one; each header and each field is used once.
- * `takes`: whether a header may take a field at all, whatever it says.
+ * Whether a header may take a field, whatever it says. `'last'`: only when no
+ * other header of the table does («Precio mayorista» next to «Precio detal»).
+ */
+export type TakesField<TField extends string> = (header: string, field: TField) => boolean | 'last';
+
+/** Under every sure match, exact or not. */
+const LAST = 10_000;
+
+/** «precio compra» says more than «precio»: the same words, and others. */
+const saysMore = (long: string, short: string): boolean => long !== short && ` ${long} `.includes(` ${short} `);
+
+/**
+ * Deterministic header → field mapping from a synonym dictionary. It looks at
+ * the whole table, never at the order of its columns:
+ * - Priority: an exact label beats a whole-word match inside a longer one, a
+ *   longer synonym beats a shorter one, and a doubtful header goes last, only
+ *   for the field it is doubtful of.
+ * - Exclusion: each header and each field is used once, and a header that names
+ *   a field whole is not of another one named by some of those same words:
+ *   «Precio compra» is a cost or nothing, never the sale price by its «precio».
  */
 export function mapColumnsBySynonyms<TField extends string>(
   headers: readonly string[],
   synonyms: Record<TField, string[]>,
-  takes: (header: string, field: TField) => boolean = () => true,
+  takes: TakesField<TField> = () => true,
 ): ColumnMapping<TField> {
   const candidates: { header: string; field: TField; score: number }[] = [];
   for (const header of headers) {
     const label = headerKey(header);
     if (!label) continue;
     const padded = ` ${label} `;
+    const named: { field: TField; key: string }[] = [];
     for (const field of Object.keys(synonyms) as TField[]) {
-      let best = 0;
+      let best = '';
       for (const synonym of synonyms[field]) {
         const key = headerKey(synonym);
-        if (!key) continue;
-        if (label === key) best = Math.max(best, 1000 + key.length);
-        else if (padded.includes(` ${key} `)) best = Math.max(best, 100 + key.length);
+        if (key.length > best.length && padded.includes(` ${key} `)) best = key;
       }
-      if (best && takes(header, field)) candidates.push({ header, field, score: best });
+      if (best) named.push({ field, key: best });
     }
+    const own = named
+      .filter(({ field, key }) => !named.some((other) => other.field !== field && saysMore(other.key, key)))
+      .flatMap(({ field, key }) => {
+        const taken = takes(header, field);
+        const score = (label === key ? 1000 : 100) + key.length;
+        return taken ? [{ header, field, last: taken === 'last', score: taken === 'last' ? score - LAST : score }] : [];
+      });
+    // «Precio con IVA» is a price somebody has to confirm, or nothing: never the tax of the product.
+    candidates.push(...(own.some((c) => c.last) ? own.filter((c) => c.last) : own));
   }
   candidates.sort((a, b) => b.score - a.score);
 

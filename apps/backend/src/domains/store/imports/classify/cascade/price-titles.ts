@@ -2,6 +2,7 @@ import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import type { FieldSpec, ImportTargetKey } from '../../contracts/imports-contract';
 import { isOtherSalary } from '../../staging/staging-layout';
 import { isProductTarget } from './rule-level';
+import { IMPORT_STOCK_FIELDS } from './target-labels';
 
 /**
  * Titles that hold the word «precio», «valor» or «costo» and may not be the one
@@ -9,8 +10,10 @@ import { isProductTarget } from './rule-level';
  * - `total`: «Valor total», «Costo total», «Valor inventario» are of the whole row.
  * - `salary`: «Salario neto», «Salario anterior» are not the base salary of today.
  * - `tax`: «Precio con IVA», «Precio s/IVA»: whether the tax goes inside is of the store's tax, not of the file.
+ *   Also «Costo con IVA»: a cost is kept without it.
+ * - `other`: «Precio mayorista», «Precio anterior» are not what the store sells at today.
  */
-export type PriceTitleDoubt = 'total' | 'tax' | 'salary';
+export type PriceTitleDoubt = 'total' | 'tax' | 'salary' | 'other';
 
 /** Targets with a price or a cost per unit. */
 const STOCK_TARGETS: ReadonlySet<ImportTargetKey> = new Set(['inventory_adjustments', 'org_inventory_adjustments', 'inventory_batches']);
@@ -22,6 +25,11 @@ const TAX = '(iva|imp(uestos?)?|inc|impoconsumo)';
 const SAYS_TAX = new RegExp(`\\b(con|sin|mas|antes( de)?|incl\\w*|(cu)?[cs]) (el )?${TAX}\\b|\\b[cs]iva\\b|\\b${TAX} (incl\\w*|inc)\\b`);
 /** «Precio + IVA»: the sign is lost in the key. */
 const PLUS_TAX = /\+\s*(iva|i\.v\.a|imp|inc)/i;
+/** «Costo sin IVA», «Costo antes de IVA», «Costo s/IVA»: as a cost is kept. */
+const WITHOUT_TAX = new RegExp(`\\b(sin|antes( de)?|(cu)?s) (el )?${TAX}\\b|\\bsiva\\b`);
+/** The price for somebody else, or of another time. */
+const OTHER_PRICE = /\b(mayoristas?|mayoreo|(por|x) mayor|distribuidor(es)?|minim[oa]|maxim[oa]|competencia)\b/;
+const BEFORE = /\b(anterior(es)?|antigu[oa]|previ[oa]|viej[oa])\b/;
 
 /** Why a column R took for `field` of `target` is asked; `null` = it is not. */
 export function priceTitleDoubt(header: string, field: Pick<FieldSpec, 'key' | 'type'> | undefined, target: ImportTargetKey): PriceTitleDoubt | null {
@@ -29,6 +37,12 @@ export function priceTitleDoubt(header: string, field: Pick<FieldSpec, 'key' | '
   if (field?.type !== 'money' || !(isProductTarget(target) || STOCK_TARGETS.has(target))) return null;
   const title = headerKey(header);
   if (OF_THE_ROW.test(title) && !OF_ONE.test(title)) return 'total';
-  // A cost is written without its tax: only the sale price depends on how the tax of the store is set.
-  return !/cost/.test(field.key) && (SAYS_TAX.test(title) || PLUS_TAX.test(header)) ? 'tax' : null;
+  const cost = /cost/.test(field.key);
+  if (BEFORE.test(title) || (!cost && OTHER_PRICE.test(title))) return 'other';
+  // A cost is kept without its tax: only the one that says it has it is asked.
+  return (SAYS_TAX.test(title) || PLUS_TAX.test(header)) && !(cost && WITHOUT_TAX.test(title)) ? 'tax' : null;
 }
+
+/** «Valor inventario», «Costo existencias»: money, never how many there are. */
+const MONEY_TITLE = /^(valor|vr|vlr|precio|costo|importe|monto)\b/;
+export const isMoneyNotStock = (header: string, field: string): boolean => IMPORT_STOCK_FIELDS.has(field) && MONEY_TITLE.test(headerKey(header));

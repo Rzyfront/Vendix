@@ -178,6 +178,46 @@ describe('Índice de una fila archivada (u6-02)', () => {
 
   const hmac = (value: string) => importDocumentHmac(owner.secret, 4, value);
 
+  describe('QUI-1471 · cada fecha se lee por cómo está escrita', () => {
+    const dates = (rendered: boolean, title: string, values: string[]) => {
+      const rows = values.map((value) => [value, 'FV-1']);
+      const index = new ImportArchiveIndexer([title, 'Factura'], rows, rendered, owner, 'historical_sales');
+      return rows.map((row) => index.read(row).entry_date);
+    };
+
+    it.each([
+      // Date cells («3/5/26») and dates typed by hand, in either order.
+      ['celdas y textos', ['3/5/26', '05/03/2026', '3/20/26', '20/03/2026'], ['2026-03-05', '2026-03-05', '2026-03-20', '2026-03-20']],
+      ['textos y celdas', ['20/03/2026', '05/03/2026', '3/20/26', '3/5/26'], ['2026-03-20', '2026-03-05', '2026-03-20', '2026-03-05']],
+      ['más textos que celdas', ['20/03/2026', '21/03/2026', '22/03/2026', '3/5/26'], ['2026-03-20', '2026-03-21', '2026-03-22', '2026-03-05']],
+      ['ninguna dice su orden', ['3/5/26', '05/03/2026'], ['2026-03-05', '2026-03-05']],
+      ['con hora', ['3/5/26 10:35', '05/03/2026 10:35 a. m.'], ['2026-03-05', '2026-03-05']],
+      ['celdas con formato d/m/yy', ['15/3/26', '5/3/26'], ['2026-03-15', '2026-03-05']],
+      ['ISO y texto', ['2026-03-05', '20/03/2026'], ['2026-03-05', '2026-03-20']],
+    ])('en un Excel: %s', (_, values, expected) => {
+      expect(dates(true, 'Fecha', values)).toEqual(expected);
+    });
+
+    it('en un CSV, el 20 de marzo no se pierde aunque la columna empiece por el mes', () => {
+      expect(dates(false, 'Fecha', ['03/25/2026', '03/05/2026', '03/26/2026', '20/03/2026'])).toEqual(['2026-03-25', '2026-03-05', '2026-03-26', '2026-03-20']);
+      expect(dates(false, 'Fecha', ['5/3/26', '05/03/2026'])).toEqual(['2026-03-05', '2026-03-05']);
+    });
+
+    it('«Emisión» es la fecha solo si trae fechas', () => {
+      expect(dates(false, 'Emisión', ['05/03/2026'])).toEqual(['2026-03-05']);
+      expect(dates(false, 'Registro', ['12345', '12346'])).toEqual([null, null]);
+    });
+
+    it('un libro con celdas de fecha y textos de verdad', async () => {
+      const sheet = XLSX.utils.aoa_to_sheet([['Fecha', 'Factura'], [new Date(Date.UTC(2026, 2, 5, 12)), 'FV-1'], ['05/03/2026', 'FV-2'], [new Date(Date.UTC(2026, 2, 20, 12)), 'FV-3'], ['20/03/2026', 'FV-4']], { cellDates: false });
+      const book = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(book, sheet, 'Ventas');
+      const [header, ...rows] = rowsOf(await readAll('ventas.xlsx', XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) as Buffer), 's1').map((r) => r.c);
+      const index = new ImportArchiveIndexer(header, rows, true, owner, 'historical_sales');
+      expect(rows.map((row) => index.read(row).entry_date)).toEqual(['2026-03-05', '2026-03-05', '2026-03-20', '2026-03-20']);
+    });
+  });
+
   describe('QUI-1471 · número y total de las hojas de otros sistemas', () => {
     const read = (kind: string, headers: string[], row: string[]) => new ImportArchiveIndexer(headers, [row], false, owner, kind).read(row);
 

@@ -129,6 +129,9 @@ const cased = (text: string): string[] => [text, text.toUpperCase(), text.toLowe
 
 function numberSearch(number: string): NumberSearch {
   const [, prefix, figure] = /^([a-z]{1,6}|[a-z]{1,6}\d{1,3}(?=[\s-]))[\s-]*(\d+)$/i.exec(number) ?? [];
+  // «FV-1-2034» may be «FV-1» and «2034»; stuck together it would be another one.
+  const [, series, consecutive] = /^([a-z]{1,6}-\d{1,3})-(\d+)$/i.exec(number) ?? [];
+  if (series) return { forms: [...new Set(cased(number))], apart: { prefixes: [...new Set(cased(series))], number: consecutive } };
   const written = prefix ? [number, ...['-', '', ' '].map((between) => `${prefix}${between}${figure}`)] : [number];
   return { forms: [...new Set(written.flatMap(cased))], apart: prefix ? { prefixes: [...new Set(cased(prefix))], number: figure } : null };
 }

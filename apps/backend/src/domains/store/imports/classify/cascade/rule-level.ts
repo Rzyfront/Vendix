@@ -18,6 +18,7 @@ import {
   type MovementKind,
 } from '../../contracts/imports-contract';
 import { UBL_DERIVED_TARGET, UBL_HEADERS } from '../../extract/tabular/xml.extractor';
+import { isMoneyNotStock, priceTitleDoubt } from './price-titles';
 import { WHOLE_NAME_TITLES } from '../../../bulk-import/services/bulk-column-mapper.service';
 import { importDefaultMovement } from '../../match/import-existing-choice';
 import { isLongTitle } from '../../normalize/layout-detection';
@@ -233,7 +234,9 @@ function score(
     if (field === 'full_name' && WHOLE_NAMES.has(headerKey(header)) && !titles.some((title) => REACHES_SOMEBODY.test(headerKey(title)))) return false;
     const cells = columnCells(byHeader.get(header), rows);
     if (isUnitNotField(header, field, cells)) units.add(header);
-    return takesColumn(header, field, titles, cells);
+    if (isMoneyNotStock(header, field) || !takesColumn(header, field, titles, cells)) return false;
+    // «Precio mayorista» is the sale price only when no other column is, and then it is asked.
+    return priceTitleDoubt(header, spec.fields.find((f) => f.key === field), spec.key) ? 'last' : true;
   });
   const mapped = new Map<number, string>();
   const exact = new Set<number>();
