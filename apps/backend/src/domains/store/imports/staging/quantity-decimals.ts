@@ -61,7 +61,12 @@ export async function quantityDecimals(client: FiguresClient, table: FiguresTabl
 export const withQuantityDecimals = (decided_by: unknown, decimals: QuantityDecimals): Prisma.InputJsonValue =>
   ({ ...(decided_by && typeof decided_by === 'object' ? decided_by : {}), [QUANTITY_DECIMALS_KEY]: { ...decimals } }) as Prisma.InputJsonValue;
 
-/** Different figures with a separator the file wrote in a cell of the rows of a table, and how each one was read. `without`: rows that are not data. */
+/**
+ * Different figures with a separator the file wrote in a cell of the rows of a
+ * table, and how each one was read. Not the numbers of a workbook: Excel shows
+ * them always the same way, which says nothing of how the texts are written.
+ * `without`: rows that are not data.
+ */
 async function figuresOf(client: FiguresClient, table: FiguresTable, cell: number, without: string[]): Promise<{ text: string; value: string }[]> {
   const value = Prisma.sql`raw->'cells'->>${cell}::int`;
   const text = Prisma.sql`coalesce(raw->'file'->>${String(cell)}::text, ${value})`;
@@ -71,6 +76,7 @@ async function figuresOf(client: FiguresClient, table: FiguresTable, cell: numbe
     SELECT DISTINCT ${text} AS text, coalesce(${value}, '') AS value
     FROM import_staging_rows
     WHERE ${tenantSql({ store_id: table.store_id })} AND run_id = ${table.run_id} AND table_id = ${table.id}
-      AND row_ref <> ALL(${without}::text[]) AND ${text} ~ '[.,]'`,
+      AND row_ref <> ALL(${without}::text[]) AND ${text} ~ '[.,]'
+      AND NOT coalesce(raw->'native', '[]'::jsonb) @> to_jsonb(${String(cell)}::text)`,
   );
 }

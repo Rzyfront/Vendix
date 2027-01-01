@@ -94,6 +94,7 @@ import {
   rowData,
   tableColumns,
   virtualColumns,
+  isFileNumber,
   writtenTexts,
   type ColumnDecimals,
   type CompiledLayout,
@@ -265,6 +266,7 @@ const MEASURE_NOTICES: ReadonlySet<string> = new Set([
   'measure_cost_as_price',
   'measure_cost_rounded',
   'measure_not_used',
+  'quantity_without_unit',
   'quantity_doubtful',
 ]);
 const REACTIVATE_ISSUE = issue('will_reactivate', 'Se reactivará');
@@ -1208,7 +1210,7 @@ export class ImportStagingValidationService {
       rows.some((row) => {
         const raw = readRaw(row.raw);
         const values = layoutRow(row.row_ref, raw, ctx.layout);
-        return !!values && needsColumn(writtenTexts(raw, ctx.layout)[quantity] ?? values[quantity] ?? '');
+        return !!values && !isFileNumber(raw, quantity, ctx.layout) && needsColumn(writtenTexts(raw, ctx.layout)[quantity] ?? values[quantity] ?? '');
       });
     if (unsettled) ctx.decimal = await (ctx.decimal_read ??= quantityDecimals(this.prisma.withoutScope(), ctx.table).then((found) => found?.decimal ?? null));
     return rows.map((row) => this.project(ctx, row));
@@ -1270,7 +1272,7 @@ export class ImportStagingValidationService {
         const ref = entryRef(entry);
         if (!ref) return [];
         const decimal = ctx.layout.parses.find((op) => columnRef(op.col) === ref && !!op.decimal)?.decimal;
-        return [{ field: entry.field, header: entry.header, text: written[ref] ?? values[ref] ?? '', decimal, typed: raw.edits?.[ref] !== undefined }];
+        return [{ field: entry.field, header: entry.header, text: written[ref] ?? values[ref] ?? '', decimal, typed: raw.edits?.[ref] !== undefined, native: isFileNumber(raw, ref, ctx.layout) }];
       }),
       ctx.decimal ?? null,
     );

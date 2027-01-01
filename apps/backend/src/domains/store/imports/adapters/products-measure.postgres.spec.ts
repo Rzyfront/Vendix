@@ -59,7 +59,12 @@ interface Preview {
   table_id: bigint;
   refs: string[];
 }
-type Cells = (string | number)[];
+/** A number of the workbook, and how Excel shows it. */
+interface FileNumber {
+  value: string;
+  shown: string;
+}
+type Cells = (string | number | FileNumber)[];
 interface Sheet {
   /** «_name»: a column of no field. */
   fields: string[];
@@ -85,6 +90,14 @@ const uid = (): string => `${TAG}${++sequence}`;
 /** EAN of the spec: 13 digits, never repeated. */
 let ean = Number(String(Date.now()).slice(-7)) * 100_000;
 const barcode = (): string => `7${String(++ean).padStart(12, '0')}`;
+/** `raw` as the analysis leaves it (`stagedRow`). */
+const rawOf = (cells: Cells) => {
+  const numbers = cells.flatMap((cell, i) => (typeof cell === 'object' ? [[String(i), cell] as const] : []));
+  return {
+    cells: cells.map((cell) => (typeof cell === 'object' ? cell.value : String(cell))),
+    ...(numbers.length > 0 ? { file: Object.fromEntries(numbers.map(([i, cell]) => [i, cell.shown])), native: numbers.map(([i]) => i) } : {}),
+  };
+};
 /** A company NIT without its verification digit. */
 let nits = 900_000_000 + (Date.now() % 90_000_000);
 const nit = (): string => String(++nits);
@@ -187,7 +200,7 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
       await db().import_staging_rows.createMany({
         data: rows.map((cells, i) => ({
           ...tenant, run_id: run.id, table_id: table.id, row_ref: refs[i], row_number: i + 2, group_key: refs[i],
-          action: 'create', status: 'valid', data: {}, raw: { cells: cells.map(String) },
+          action: 'create', status: 'valid', data: {}, raw: rawOf(cells),
         })),
       });
       await inStore(store, () => validation.revalidateTable(run, table.id));
@@ -455,6 +468,47 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
     await answer(a, p, card.options[0].value);
     await load(a, p);
     expect([(await seen(a, cheese)).stock, (await seen(a, rice)).stock]).toEqual([cheeseStock, riceStock]);
+  });
+
+  describe('la celda es un número de Excel con formato de miles', () => {
+    const THOUSAND = { value: '1500', shown: '1,500' };
+
+    it('1500 kg que se ven «1,500», con otras cifras en número: no hay duda ni pregunta', async () => {
+      const a = await createStore('A');
+      const p = await preview(a, 'products', PRODUCT, [['Arroz', `R-${uid()}`, 4_000, 3_000, THOUSAND, 'kg'], ['Azúcar', `S-${uid()}`, 4_000, 3_000, 20, 'kg']], HEADERS, null);
+      expect([await decimalsCard(p), await cardOf(p), ...(await rowsOf(a, p)).map(codes)]).toEqual([undefined, undefined, [], []]);
+    });
+
+    it('junto a «7,5» escrito: 1.500 kg son 1.500.000 g con su valor, y 1500 tornillos son 1500', async () => {
+      const a = await createStore('A');
+      const [rice, bolt] = [`R-${uid()}`, `T-${uid()}`];
+      const p = await preview(a, 'products', PRODUCT, [['Arroz', rice, 4_000, 3_000, THOUSAND, 'kg'], ['Queso', `Q-${uid()}`, 32_000, 21_000, '7,5', 'kg'], ['Tornillo', bolt, 200, 100, THOUSAND, 'und']], HEADERS);
+      const card = await cardOf(p);
+      expect([card.options.map((o: any) => o.value), card.suggested.details.rows]).toEqual([['measure:kg/', 'unit'], 1]);
+      await answer(a, p, 'measure:kg/');
+      expect(says((await rowsOf(a, p))[0])).toEqual(['Se vende por kg: 1.500 kg entran como 1.500.000 g.']);
+      expect((await load(a, p)).counters).toMatchObject({ created: 3, errors: 0 });
+      expect(await seen(a, rice)).toMatchObject({ cost: 3, stock: 1_500_000, value: 4_500_000 });
+      expect(await seen(a, bolt)).toMatchObject({ stock_unit: null, stock: 1_500 });
+    });
+
+    it('un número con decimales no dice cómo están escritos los textos: «1.500» se lee como dijo la persona', async () => {
+      const a = await createStore('A');
+      const p = await preview(a, 'products', PRODUCT, [['Queso', `Q-${uid()}`, 32_000, 21_000, { value: '12.5', shown: '12.50' }, 'kg'], ['Arroz', `R-${uid()}`, 4_000, 3_000, '1.500', 'kg']], HEADERS, 'comma');
+      const card = await cardOf(p);
+      await answer(a, p, card.options.find((o: any) => /^measure:kg\/\/?(thousands)?$/.test(o.value)).value);
+      expect((await rowsOf(a, p)).flatMap(says)).toEqual(['Se vende por kg: 12,5 kg entran como 12.500 g.', 'Se vende por kg: 1.500 kg entran como 1.500.000 g.']);
+    });
+  });
+
+  it('«8» sin unidad junto a «12,5» en kilos: la fila avisa que entra por unidades, y «8 kg» la corrige', async () => {
+    const a = await createStore('A');
+    const p = await preview(a, 'products', PRODUCT, [['Queso', `Q-${uid()}`, 32_000, 21_000, '12,5', ''], ['Jamón', `J-${uid()}`, 30_000, 20_000, 8, '']], HEADERS);
+    await answer(a, p, 'measure:/kg');
+    const ham = (await rowsOf(a, p))[1];
+    expect([ham.status, says(ham)]).toEqual(['warning', ['No dice su unidad: se carga como 8 unidades. Si se vende por kg, escribe la cantidad con su unidad: «8 kg».']]);
+    expect(says(await edit(a, p, 1, { stock_quantity: '8 kg' }))).toEqual(['Se vende por kg: 8 kg entran como 8.000 g.']);
+    expect((await cardOf(p)).status).toBe('resolved');
   });
 
   it('«7,5» y «7.5» se contradicen: «1.500» se lee como dijo la persona', async () => {

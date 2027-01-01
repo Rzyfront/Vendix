@@ -149,6 +149,27 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
       expect(answers).toEqual([{ value: 'measure:kg/' }]);
     });
 
+    it('sin unidad en el archivo, al marcar una opción se ve su conversión antes de guardar', () => {
+      const open = card([]);
+      const el = show({
+        ...open,
+        options: [{ value: 'measure:/kg', label: 'Sí, en kilos' }, { value: 'measure:/lb', label: 'Sí, en libras' }, { value: 'unit', label: 'No, se venden por unidad' }],
+        details: { ...open.details, examples_by_option: { 'measure:/kg': [example], 'measure:/lb': [{ ...example, unit: 'lb', price_unit: 'lb' }] } },
+      });
+      const mark = (option: string) => {
+        el.querySelector<HTMLInputElement>(`input[value="${option}"]`)!.click();
+        fixture.detectChanges();
+      };
+      expect(el.querySelector('[data-testid="measure-example"]')).toBeNull();
+      mark('measure:/kg');
+      expect([value(el, 'price'), value(el, 'value')]).toEqual(['$32.000 / kg', '$259.875']);
+      mark('measure:/lb');
+      expect(value(el, 'price')).toBe('$32.000 / lb');
+      mark('unit');
+      expect(el.querySelector('[data-testid="measure-example"]')).toBeNull();
+      expect(answers).toEqual([]);
+    });
+
     it('si el costo no da exacto lo dice; sin costo no inventa uno', () => {
       expect(show(card([{ ...example, exact: false }])).querySelector('[data-testid="measure-inexact"]')!.textContent).toContain('no da exacto');
       TestBed.resetTestingModule();

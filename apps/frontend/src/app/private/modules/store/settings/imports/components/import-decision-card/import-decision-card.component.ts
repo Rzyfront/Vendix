@@ -226,9 +226,14 @@ export class ImportDecisionCardComponent {
   });
 
   /** «12,375 kg = 12.375 g», with its price and its cost: what is confirmed by answering that they are sold by weight. */
-  readonly measured = computed(() =>
-    importIsMeasureDecision(this.decision()) ? ((this.decision().details?.['examples'] ?? []) as ImportMeasureExample[]) : [],
-  );
+  readonly measured = computed((): readonly ImportMeasureExample[] => {
+    const { details } = this.decision();
+    if (!importIsMeasureDecision(this.decision())) return [];
+    const examples = (details?.['examples'] ?? []) as ImportMeasureExample[];
+    const byOption = details?.['examples_by_option'] as Record<string, ImportMeasureExample[]> | undefined;
+    const selected = this.selected();
+    return byOption && selected !== null ? (byOption[selected] ?? []) : examples;
+  });
 
   /** The suggested one first; the rest as the server ranks them. */
   private readonly ranked = computed(() => {

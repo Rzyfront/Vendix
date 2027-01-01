@@ -416,6 +416,10 @@ export function writtenTexts(raw: StagingRaw, layout: CompiledLayout): Record<st
   return out;
 }
 
+/** The cell of `ref` is still a number of the workbook: nobody wrote it, and no merge or split made another text of it. */
+export const isFileNumber = (raw: StagingRaw, ref: string, layout: CompiledLayout): boolean =>
+  !!raw.native?.includes(ref) && raw.edits?.[ref] === undefined && !layout.merges.length && !layout.splits.some((op) => columnRef(op.col) === ref);
+
 /** The row as the file says it, by base column: neither how it was read nor the person's edits. */
 export function fileCells(raw: StagingRaw, layout: CompiledLayout): string[] {
   return applyStructural(
