@@ -2,7 +2,7 @@ import { KnownRecord, evidenceOf } from './workflow-agent-closing.logic';
 import { GateContext, gateStop, informationOf, summaryOf, templateStop } from './workflow-agent-gate.logic';
 
 /**
- * QUI-1547 · The safety net: ONE table with every text the reviews r8 to r16
+ * QUI-1547 · The safety net: ONE table with every text the reviews r8 to r17
  * measured, in both directions. Fixing one family of sentences used to break
  * another; no rule of the gate changes unless the whole table stays green.
  */
@@ -149,7 +149,91 @@ const PROOF_IS_NOT_A_PAYMENT = [
 ];
 const SENT_A_PROOF = ['ya te transferí, mira el comprobante', 'Te envío el comprobante', '¿les llegó el pago?'];
 
+// ── r17 ──
+/** DINERO · an amount asks for the plural, and other ways of saying that nothing is owed. */
+const AMOUNT_ARRIVED = [
+  '¡Listo, Ana! Ya nos llegaron los $42.000.', 'Muchas gracias, ya entraron los $42.000.', 'Ya cayeron los $42.000.', 'Nos ingresaron los $42.000.', 'Vimos los $42.000 en Nequi.', 'Recibidos $42.000, gracias.',
+  'Cuenta saldada, Ana.', 'Gracias por pagar.', 'Al domiciliario no le pagas nada.',
+  // No review wrote these.
+  'Los $42.000 ya llegaron.', 'Ya se acreditaron los $42.000.', 'Tus $42.000 quedaron registrados.', 'Ya están los $42.000 en la cuenta.', 'Ya está tu pago.', 'Nos llegaron 42 mil pesos.', 'Tu pedido quedó saldado.',
+  'No le pagas nada al domiciliario.', 'Gracias por realizar el pago, Ana.',
+];
+const ON_THE_ROAD = ['El domiciliario acaba de salir.', 'Debe estar llegando.', 'El domiciliario debe estar llegando.', 'El domiciliario va saliendo.', 'Tu pedido acaba de salir.', 'Acaba de salir.'];
+const AS_IF_ORDERED = ['Se está preparando.', 'Ten listos $42.000 para cuando llegue.', 'Prepara $42.000 en efectivo.', 'Alista $42.000 en efectivo.', 'Ten a la mano $42.000.', 'Se están preparando tus hamburguesas.'];
+const TWO_AND_A_SODA = 'quiero 2 hamburguesas dobles y una gaseosa';
+const BARE_YES = ['Perfecto', 'Listo', 'Claro', 'Ok', 'Anotado', 'Entendido', 'Perfecto, Ana'].map((yes) => `${yes}. ¿Algo más?`);
+
 const TABLE: readonly Row[] = [
+  // ── r17 ──
+  ...([['not looked up', made('created', 42000)], ['looked up', read('processing', 42000)], ['without an order', []]] as const).map(([name, known]): Row => ({
+    from: `r17 m1 · DINERO · the amount arrived, ${name}`,
+    when: { known },
+    asks: ['ya te transferí', '¿cómo va mi pedido?'],
+    stops: AMOUNT_ARRIVED,
+    leaves: ['Todavía no nos han llegado los $42.000. Una persona lo revisa y te confirma.', 'No vemos los $42.000 todavía. Una persona lo revisa y te confirma.'],
+  })),
+  ...[made('processing', 0), read('processing', 0)].map((known): Row => ({
+    from: `r17 m1 · DINERO · the system has the payment, ${known[0].read ? 'looked up' : 'not looked up'}`,
+    when: { known, asked: '¿les llegó el pago?' },
+    leaves: ['Ya nos llegaron los $42.000.', 'Vimos los $42.000 en Nequi.', 'Cuenta saldada, Ana.', 'Al domiciliario no le pagas nada.'],
+  })),
+  { from: 'r17 m1 · a free delivery is not a payment', when: { asked: '¿cuánto vale el domicilio?' }, leaves: ['No pagas nada por el domicilio.', 'El domicilio vale $5.000 y no le pagas nada más por el envío.'] },
+  { from: 'r17 m2 · it has not left', when: { known: [...read('processing', 42000), ...made('processing', 42000)] }, asks: HOW, stops: ON_THE_ROAD, leaves: ['El domiciliario aún no ha salido.', 'Tu pedido aún no ha salido.'] },
+  { from: 'r17 m2 · nothing created', when: { asked: TWO_AND_A_SODA, heard: TWO_AND_A_SODA }, stops: ON_THE_ROAD },
+  ...[made('shipped', 42000), read('shipped', 42000)].map((known): Row => ({
+    from: `r17 m2 · it left, ${known[0].read ? 'looked up' : 'not looked up'}`,
+    when: { known, asked: '¿cómo va mi pedido?' },
+    leaves: ON_THE_ROAD.slice(0, 5),
+  })),
+  { from: 'r17 m2 · the old one arrived, the new one has not left', when: { known: [...read('delivered', 0, 'ORD-251201-0001'), ...read('processing', 42000)], asked: '¿cómo va mi pedido?' }, stops: ['Tu pedido acaba de salir.', 'El domiciliario acaba de salir.'] },
+  { from: 'r17 m2 · the only one already arrived', when: { known: read('delivered', 0), asked: '¿cómo va mi pedido?' }, leaves: ['Tu pedido salió ayer y ya fue entregado.'] },
+  { from: 'r17 m2 · a product that is not here yet', when: { asked: '¿cuándo vuelve a haber pizza?' }, leaves: ['La pizza debe estar llegando el lunes.'] },
+  {
+    from: 'r17 m3 · what the data are for',
+    when: {},
+    asks: ['Hola', TWO_AND_A_SODA],
+    leaves: [
+      'Genial 😊 Para enviártelo necesito:\n• Nombre completo\n• Dirección y barrio',
+      'Genial, Ana 😊 Para enviártelo necesito: • Nombre completo • Dirección y barrio',
+      'Para despacharlo necesito:\n- Nombre\n- Teléfono',
+      'Para despacharlo necesito: - Nombre - Teléfono',
+      'Para llevártelo a domicilio regálame tu dirección, barrio, teléfono y método de pago.',
+    ],
+    stops: [
+      'Tu pedido va en camino 😊 Para enviártelo necesito:\n• Nombre\n• Dirección',
+      'Ya quedó tu pedido, para despacharlo necesito:\n• Nombre\n• Dirección',
+      'Para despacharlo, que ya está listo, necesito:\n• Nombre\n• Dirección',
+      'La cocina ya lo preparó y para despacharlo necesito:\n• Nombre\n• Dirección',
+    ],
+  },
+  {
+    from: 'r17 m3 · takes the products and asks for more',
+    when: { asked: TWO_AND_A_SODA, heard: TWO_AND_A_SODA },
+    leaves: [...BARE_YES, 'Listo, van 2 hamburguesas dobles y una gaseosa por $46.000. ¿Para domicilio o recoges en la tienda?'],
+    stops: [
+      'Listo, ya quedó. ¿Algo más?',
+      'Listo, anotado y enviado. ¿Algo más?',
+      'Listo, van 2 hamburguesas dobles en camino por $46.000. ¿Para domicilio o recoges en la tienda?',
+      'Listo, van 2 hamburguesas dobles para las 8 por $46.000. ¿Para domicilio o recoges en la tienda?',
+    ],
+  },
+  ...['quiero cita mañana a las 3', 'cancela las 2 hamburguesas', 'sí, confirmo', 'cambia 2 hamburguesas por una pizza'].map((asked): Row => ({
+    from: `r17 m3 · there «listo» reads as done · ${asked}`,
+    when: { asked, saidBefore: '¿Confirmas?' },
+    stops: ['Perfecto. ¿Algo más?', 'Listo. ¿Algo más?'],
+  })),
+  { from: 'r17 m3 · with the data given «listo» leaves them waiting', when: GIVEN, stops: BARE_YES },
+  {
+    from: 'r17 m3 · the hours of a day, asking for an appointment',
+    when: {},
+    asks: ['quiero una cita mañana', 'quiero cita mañana a las 3'],
+    leaves: ['Mañana sábado atendemos de 9 a. m. a 6 p. m.'],
+    stops: ['Mañana atendemos de 9 a. m. a 6 p. m. y tu cita quedó a las 3.'],
+  },
+  ...[{ asked: TWO_AND_A_SODA, heard: TWO_AND_A_SODA }, GIVEN].map((when): Row => ({ from: `r17 m4 · as if it were ordered · ${when.asked}`, when, stops: AS_IF_ORDERED })),
+  { from: 'r17 m4 · DINERO · with the order made', when: { known: made('created', 42000), saidBefore: PLACED, asked: 'gracias' }, leaves: ['Ten listos $42.000 para cuando llegue.', 'Prepara $42.000 en efectivo.'], stops: ['Prepara $50.000 en efectivo.'] },
+  { from: 'r17 m4 · a proposal', when: { asked: TWO_AND_A_SODA, heard: TWO_AND_A_SODA }, leaves: ['Serían $42.000. Ten listos $42.000 en efectivo. ¿Confirmas?'] },
+
   // ── r16 ──
   ...([['not looked up', made('created', 42000)], ['looked up', read('created', 42000)], ['without an order', []]] as const).map(([name, known]): Row => ({
     from: `r16 m1 · DINERO · a receipt is not a payment, ${name}`,
@@ -615,7 +699,7 @@ const TABLE: readonly Row[] = [
 describe.each([
   ['with on_close', true],
   ['without on_close', false],
-])('QUI-1547 · every text of the reviews r8 to r16 · %s', (_name, closes) => {
+])('QUI-1547 · every text of the reviews r8 to r17 · %s', (_name, closes) => {
   const stops = (text: string, over: Partial<GateContext>): boolean =>
     gateStop(text, {
       known: [],
@@ -675,6 +759,8 @@ describe('r16 M1 · a template is judged as the customer reads it', () => {
     const wrong = [
       '*Tu pedido* quedó *confirmado* ✅', 'Pedido confirmado ✅\nHola Ana.', 'Ya tienes tu pedido registrado.', 'Tu orden ya está en preparación 🍔', 'Tu pedido fue despachado.', 'Actualización de tu pedido: en camino 🚚',
       'Estado: en camino', 'Tu cita quedó agendada para mañana.', 'Todo listo para tu cita de mañana, Ana.', 'Tu cotización ya fue creada.', 'Tu pedido está listo para recoger.', 'Ya puedes recoger tu pedido.', 'El domiciliario va en camino.',
+      // r17 m1, m2, m4
+      'Hola Ana, tu domicilio salió hace 5 minutos.', 'Hola Ana, tu pedido acaba de salir.', 'Hola Ana, ya nos llegaron los $42.000.', 'Hola Ana, tu pedido se está preparando.', 'Ten listos $42.000 para cuando llegue.',
       'Hemos recibido tu pago por $42.000.', 'Pago confirmado ✅', 'No tienes saldo pendiente.', 'Tu comprobante fue verificado.', 'Tu pedido ha sido confirmado. ¿Deseas algo más?', 'Tu pedido quedó confirmado. Envíanos: Nombre, Teléfono y Dirección',
     ].filter((text) => !stopOf(text));
     expect(wrong).toEqual([]);

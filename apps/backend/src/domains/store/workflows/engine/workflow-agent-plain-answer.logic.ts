@@ -83,7 +83,7 @@ const COURTESIES = new RegExp(
     FAREWELLS,
     'hola',
     'buen[oa]s? (?:dias?|tardes?|noches?)|buenas',
-    '(?:muchas |mil )?gracias(?: a (?:ti|usted))?(?: por (?:escribir|contactar|preferir|avisar|esperar|comunicar|visitar|tu (?:mensaje|interes|paciencia|comprension|confianza))\\p{L}*)?',
+    '(?:muchas |mil )?gracias(?: a (?:ti|usted))?(?: por (?:pagar|escribir|contactar|preferir|avisar|esperar|comunicar|visitar|tu (?:mensaje|interes|paciencia|comprension|confianza))\\p{L}*)?',
     '(?:con|es un|un) (?:mucho )?(?:gusto|placer)|encantad[oa]|que (?:bueno|gusto|alegria)[^,;:]*',
     'a la orden|de nada|para servirte|bienvenid[oa]s?(?: a .*)?',
     '(?:feliz|lindo|linda|excelente) (?:dia|tarde|noche|semana|fin de semana|ano)|(?:que )?(?:tengas|pases|estes)(?: un| una)?(?: muy)? (?:buen|feliz|lind|excelent|bien)\\p{L}*(?: (?:dia|tarde|noche|semana))?',

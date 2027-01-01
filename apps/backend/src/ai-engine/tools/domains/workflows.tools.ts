@@ -545,8 +545,8 @@ function draftPreview(plan: DraftPlan): ToolPreview {
     changes,
     domain: DOMAIN,
     message: warnings.length
-      ? `Avisos del validador: ${warnings.map(issueLine).join(' | ')}. Se crea solo como BORRADOR: publicarlo es un clic humano en el editor.`
-      : 'Se crea solo como BORRADOR: publicarlo es un clic humano en el editor.',
+      ? `Avisos del validador: ${warnings.map(issueLine).join(' | ')}. Se crea solo como BORRADOR: para publicarlo usa la herramienta de publicar, que una persona aprueba, o el botón Publicar del editor.`
+      : 'Se crea solo como BORRADOR: para publicarlo usa la herramienta de publicar, que una persona aprueba, o el botón Publicar del editor.',
   };
 }
 
@@ -1721,7 +1721,7 @@ export function createWorkflowsTools(
           status: 'draft',
           edit_url: `/admin/workflows/${created.id}/edit`,
           warnings: slimIssues(plan.warnings),
-          note: 'Quedó como borrador. Para publicarlo, la persona debe abrir el editor y pulsar Publicar.',
+          note: 'Quedó como borrador. Para publicarlo usa la herramienta de publicar, que una persona aprueba, o el botón Publicar del editor.',
           ...(await readBack(
             () => deps.definitions.get(created.id),
             (fresh: any) => ({

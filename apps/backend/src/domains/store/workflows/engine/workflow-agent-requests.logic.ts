@@ -99,7 +99,7 @@ const ALL_THE_DATA = /\b(?:datos?|informacion|siguientes?|esto)\b/;
 /** «En un solo mensaje», «por favor», «para tu domicilio», «cuando puedas». */
 const AROUND_IT = /^(?:por favor|porfa\p{L}*|gracias|en|para|con|sin|cuando|asi|tambien|ademas|solo|todo|junto|exact[oa]|complet[oa]|si)\b/u;
 /** «Para tomar tu pedido», before what is asked. */
-const PURPOSE = /^(?:(?:entonces|y|ahora|listo|perfecto|claro) )*(?:para|antes de) (?:poder )?\p{L}+[aei]r(?:te|l[oa]s?)?\b/u;
+const PURPOSE = /^(?:(?:entonces|y|ahora|listo|perfecto|claro) )*(?:para|antes de) (?:poder )?\p{L}+[aei]r(?:te|se|me|nos)?(?:l[oa]s?)?\b/u;
 const POLITE = /\b(?:por favor|porfa\p{L}*|aun|todavia|solo|solamente|ademas|tambien|entonces|ahora|y)\b/gu;
 const CONDITION = /^(?:y )?(?:si|cuando|apenas|una vez)\b/;
 /** «Ya tenemos tu nombre, teléfono y dirección»: it lists what it has. */
@@ -190,6 +190,16 @@ function read(text: string): { listed: boolean; asked: boolean; rest: string[] }
   return { listed, asked: asked || listed, rest };
 }
 
+/** Review r17 (m3) · «Para despacharlo necesito:», over the list: the verb that asks and what it is for. */
+function opensList(line: string): boolean {
+  const clause = line.replace(/\s+/g, ' ').trim();
+  const request = /:$/.test(clause) ? requestIn(clause) : null;
+  if (!request) return false;
+  const before = clause.slice(0, request.at).replace(POLITE, ' ').replace(/[^\p{L}\d]+/gu, ' ').trim();
+  const after = bare(clause.slice(request.end));
+  return (!before || (PURPOSE.test(before) && !TELLS_A_FACT.test(before.replace(PURPOSE, ' ')))) && (!after || ((ALL_THE_DATA.test(after) || AROUND_IT.test(after)) && !TELLS_A_FACT.test(after)));
+}
+
 /** The text asks the customer for data, whatever else it says. */
 export const requestsData = (text: string): boolean => read(text).asked;
 
@@ -204,8 +214,14 @@ export const listsData = (text: string): boolean => read(text).listed;
 export function withoutRequests(sentence: string, listed = false): string {
   const { asked, rest } = read(sentence);
   if (asked) return rest.join(', ').trim();
+  if (!listed) return sentence;
   const line = plain(sentence).replace(BULLET, ' ');
-  return listed && (isItem(line) || isHeading(line)) ? '' : sentence;
+  if (isItem(line) || isHeading(line)) return '';
+  // «Genial, Ana 😊 Para enviártelo necesito:»: what comes before is still judged.
+  const whole = sentence.normalize('NFC');
+  const marked = plain(whole).replace(BULLET, (mark) => '\u0001'.repeat(mark.length));
+  const from = Math.max(marked.lastIndexOf('\u0001'), marked.lastIndexOf(','), marked.lastIndexOf('!')) + 1;
+  return opensList(marked.slice(from)) ? whole.slice(0, from).replace(/,$/, '') : sentence;
 }
 
 /** «1. Nombre 2. Dirección» with bullets: the dot of a number does not end a sentence. */

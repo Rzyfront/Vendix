@@ -26,6 +26,7 @@ import {
   ToldRecord,
   WAITS_ITS_TURN,
   aheadOfTheOrder,
+  asIfOrdered,
   amountsIn,
   anotherWhen,
   numberOf,
@@ -41,7 +42,7 @@ import {
 } from './workflow-agent-facts.logic';
 import { SAVED, flatOf, givesFacts, onlyThanks, plainAnswer, saysItIsClosed, saysItIsGoing, unbackedAnswer, withoutCourtesy } from './workflow-agent-plain-answer.logic';
 import { listsData, requestsData, withBullets, withoutRequests } from './workflow-agent-requests.logic';
-import { BEFORE_MAKING_IT, asksForMoreItems, asksIfRight, givesForMade, putsTogether, repeatsItems, saleKindOf, saysItIsMade } from './workflow-agent-nothing-made.logic';
+import { BEFORE_MAKING_IT, asksForMoreItems, asksIfRight, givesForMade, onlyTakesItems, putsTogether, repeatsItems, saleKindOf, saysItIsMade } from './workflow-agent-nothing-made.logic';
 import { deniesMoneyOwed, paidTold, thanksForProof, toldOfPaying } from './workflow-agent-paid.logic';
 import { summaryIn } from './workflow-agent-summary.logic';
 import { gaveEverything, gaveSaleData, nothingMore, refuses, saysItCannot } from './workflow-agent-sale-data.logic';
@@ -339,7 +340,7 @@ function tellsSaved(sentence: string, record: KnownRecord, ctx: GateContext): bo
   if (!saved || (!named && !record.recent)) return false;
   let flat = plain(sentence);
   if (named) flat = flat.split(plain(record.number)).join(' ');
-  flat = withoutCourtesy(flat).replace(WAITS_ITS_TURN, ' sinempezar ').replace(WAITS_TO_BE_MADE, ' sinempezar ');
+  flat = withoutCourtesy(flat).replace(/\bacaba de salir\b/g, ' salio ').replace(WAITS_ITS_TURN, ' sinempezar ').replace(WAITS_TO_BE_MADE, ' sinempezar ');
   if (!named && !/\p{L}{2}/u.test(flat)) return false;
   if ((Object.keys(KIND_WORDS) as ClosingKind[]).some((kind) => kind !== record.kind && KIND_WORDS[kind].test(flat))) return false;
 
@@ -649,6 +650,13 @@ function tellsPaid(sentence: string, ctx: GateContext): boolean {
   return (!!paidSaid(sentence, ctx) || saysNothingOwed(sentence)) && tellsRead(sentence, orders, ctx).told === 'agrees';
 }
 
+/** Review r17 (m3) · «Mañana sábado atendemos de 9 a. m. a 6 p. m.», never «te atendemos a las 3». */
+const OPENING_HOURS = /^(?!.*\b(?:te|tus?|sus?|list[oa]|ya)\b).*\b(?:atendemos|abrimos|trabajamos|estamos abiertos|(?:nuestro|el) horario)\b.*\b(?:de|desde|entre) (?:las? )?\d{1,2}(?::\d\d)?(?: ?[ap]m)? (?:a|hasta|y) (?:las? )?\d/;
+function onlyOpeningHours(text: string): boolean {
+  const told = text.split(SENTENCES).map((sentence) => withoutCourtesy(plain(withoutQuestions(sentence)))).filter((flat) => /\p{L}{2}/u.test(flat));
+  return told.length > 0 && told.every((flat) => OPENING_HOURS.test(flat));
+}
+
 /** «Te esperamos», «nos vemos»: next to an hour it is a yes. */
 const AWAITS = /\bte esper(?:o|amos)\b|\bnos vemos\b/;
 
@@ -724,6 +732,7 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   const proposes = asksIfRight(questions) || questions.some((question) => OFFERS_CHANGE.test(question));
   const about = ctx.known.find((record) => record.live)?.kind ?? null;
   const moved = ctx.wrote.some(({ capability }) => capability === 'vendix.order.change_status');
+  if (!ctx.known.length && !ctx.created.size && !gave && !open && asksForMoreItems(questions) && onlyTakesItems(whole, ctx.asked, ctx.customerName)) return null;
   // Review r14 (M1): a heading and its lines are judged together, never the heading alone.
   const nothingMade = !existing && ctx.created.size === 0;
   // With something saved, only the proposal of another one or of a change: «Tu pedido: 1 limonada. ¿Confirmas?».
@@ -748,6 +757,7 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
     }
     // Review r11 (m2): «ya puedes pasar por él», «el domiciliario está cerca».
     if (!moved && aheadOfTheOrder(said, ctx.known)) return { kind: 'order', reason: 'claims' };
+    if (!ctx.created.size && !proposes && asIfOrdered(said, ctx.known)) return { kind: 'order', reason: 'claims' };
     const unpaid = deniesDebt(said, ctx);
     if (unpaid) return { kind: unpaid.kind, reason: 'claims', payment: true };
     if (unbackedPayment(said, ctx, whole)) return { kind: about, reason: 'claims', payment: true };
@@ -851,6 +861,8 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   if (wants && !open && !backed && plainAnswer(rest) === 'courtesy') return { kind: about, reason: 'unclear' };
   // The flow closes the sale and the customer just gave their data: whatever it
   // informs, they would wait for something that does not exist.
+  // «Quiero una cita mañana» → «Mañana atendemos de 9 a. m. a 6 p. m.»: they still choose the hour.
+  if (!existing && !ctx.gaveBefore && KIND_WORDS.booking.test(plain(ctx.asked)) && onlyOpeningHours(rest)) return null;
   const nothingMissing = !open || (onlyExtra && gaveEverything(ctx.asked));
   if ((ctx.closes || THE_COURIER.test(plain(rest))) && !existing && nothingMissing && !backed && gaveSaleData(ctx.asked, ctx.saidBefore) && !refuses(rest)) {
     return { kind: null, reason: 'unclear' };
@@ -905,6 +917,7 @@ function toldAsDone(text: string, ctx: GateContext): GateStop | null {
     if (unpaid) return { kind: unpaid.kind, reason: 'claims', payment: true };
     if (unbackedPayment(said, ctx, whole)) return { kind: about, reason: 'claims', payment: true };
     if (!moved && aheadOfTheOrder(said, ctx.known)) return { kind: 'order', reason: 'claims' };
+    if (!ctx.created.size && !asksIfRight(questions) && asIfOrdered(said, ctx.known)) return { kind: 'order', reason: 'claims' };
     const flat = plain(said);
     const ofTheirs = saysItIsGoing(said) || OF_THEIR_SALE.test(flat) || Object.values(KIND_WORDS).some((noun) => noun.test(flat)) || namesKnown(said, records);
     if (!moved && ofTheirs && !waitsForIt(flat)) {

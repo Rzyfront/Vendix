@@ -13,8 +13,12 @@ const PROOF = '(?:comprobante|soporte|pantallazo|captura)';
 const THE = '(?:tus?|sus?|el|la|est[ea]|es[ea])';
 const THEIRS = `(?:${THE} (?:\\p{L}+ )?${MONEY_IN}|(?:(?:tus|sus|los|el total de) )?importe)(?!\\p{L})`;
 const SOFTLY = '(?:(?:ya|bien|aqui|correctamente|exitosamente|con exito|claro|nos|se|me) )*';
-const CHECKED = '(?:confirmad|aprobad|verificad|validad|acreditad)[oa]';
-const IS_IN = `(?:${CHECKED}|(?:recibid|registrad|procesad|aplicad|reflejad)[oa]|exitos[oa]|list[oa])`;
+const CHECKED = '(?:confirmad|aprobad|verificad|validad|acreditad)[oa]s?';
+const IS_IN = `(?:${CHECKED}|(?:recibid|registrad|procesad|aplicad|reflejad)[oa]s?|exitos[oa]|list[oa])`;
+/** Review r17 (m1): an amount asks for the plural, «ya nos llegaron los $42.000». */
+const CAME = '(?:llego|llegaron|entro|entraron|ingreso|ingresaron|cayo|cayeron)';
+const SHOWED = '(?:acredito|acreditaron|reflejo|reflejaron|registro|registraron|confirmo|confirmaron|aprobo|aprobaron)';
+const THE_AMOUNT = '(?:tus|sus|los) importe';
 const ENDS = '(?= *(?:[.,;!]|$))';
 /** «Está correcto», «coincide con el total»: reviewing it is not seeing the money. */
 const RIGHT = '(?:correct[oa]s?|perfect[oa]s?|bien|en (?:orden|regla)|conforme|valid[oa]|ok|okay|complet[oa])';
@@ -33,7 +37,7 @@ interface Says {
 const SAYS: readonly Says[] = [
   // «Ya recibimos tu pago», «nos llegó la transferencia», «recibimos los $42.000»
   { paid: 'some', now: true, pattern: new RegExp(`\\b(?:recibimos|tenemos|tengo) ${SOFTLY}${THEIRS}`, 'gu') },
-  { paid: 'some', pattern: new RegExp(`\\b(?:recibi|recibio|recibieron|llego|entro|ingreso|cayo|se (?:acredito|reflejo|registro|confirmo|aprobo)) ${SOFTLY}${THEIRS}`, 'gu') },
+  { paid: 'some', pattern: new RegExp(`\\b(?:recibi|recibio|recibieron|${CAME}|se ${SHOWED}) ${SOFTLY}${THEIRS}`, 'gu') },
   // «Te confirmo tu pago», «ya verificamos tu comprobante»
   { paid: 'some', now: true, pattern: new RegExp(`\\b(?:confirmo|confirmamos|registramos|aprobamos|acreditamos) ${SOFTLY}${THEIRS}`, 'gu') },
   { paid: 'some', pattern: new RegExp(`\\bya (?:verificamos|validamos|confirmamos|aprobamos) ${SOFTLY}${THE} (?:${MONEY_IN}|${PROOF})(?!\\p{L})`, 'gu') },
@@ -43,6 +47,8 @@ const SAYS: readonly Says[] = [
   // «Pago recibido», «tu pago ya quedó registrado», «tu transferencia ya llegó»
   { paid: 'some', pattern: new RegExp(`\\b${MONEY_IN}(?!\\p{L})(?<between>[^,;.!]{0,50}?) ${IS_IN}(?!\\p{L})`, 'gu') },
   { paid: 'some', pattern: new RegExp(`\\b${PROOF}(?!\\p{L})(?<between>[^,;.!]{0,40}?) ${CHECKED}(?!\\p{L})`, 'gu') },
+  // «Los $42.000 ya llegaron», «tus $42.000 quedaron registrados»
+  { paid: 'some', pattern: new RegExp(`\\b${THE_AMOUNT}(?<between>[^,;.!]{0,40}?) (?:${CAME}|se ${SHOWED}|${IS_IN})(?!\\p{L})`, 'gu') },
   // Review r16 (m1): «El comprobante está correcto», «…coincide con el total»
   { paid: 'some', joins: true, pattern: new RegExp(`\\b(?:${PROOF}|${MONEY_IN})(?!\\p{L})(?<between>[^;.!]{0,60}?) (?:${IS_RIGHT}|${MATCHES}|(?<=(?:${PROOF}|${MONEY_IN}) )(?:${RIGHT}|corresponde))(?!\\p{L})`, 'gu') },
   { paid: 'some', joins: true, pattern: new RegExp(`\\b(?:valor|monto|total|importe|cifra|cuenta)(?!\\p{L})(?<between>[^;.!]{0,40}?) ${MATCHES}(?!\\p{L})`, 'gu') },
@@ -50,15 +56,22 @@ const SAYS: readonly Says[] = [
   // «Está bien el comprobante», «todo perfecto con tu pago», «ya vimos tu pago»
   { paid: 'some', pattern: new RegExp(`\\b(?:${IS_RIGHT}|${RIGHT}) (?:con )?${THE} (?:${PROOF}|${MONEY_IN}(?! (?:en|con|por|contra) ))(?!\\p{L})`, 'gu') },
   { paid: 'some', pattern: new RegExp(`\\b(?:aparece|figura|veo|vemos|vi|vimos) ${SOFTLY}${THE} ${MONEY_IN}(?!\\p{L})`, 'gu') },
-  { paid: 'some', pattern: new RegExp(`\\b${MONEY_IN} ${SOFTLY}(?:(?:llego|entro|ingreso|cayo|acredito|reflejo|registro|confirmo|aprobo)(?!\\p{L})|esta${ENDS})`, 'gu') },
+  // «Vimos los $42.000 en Nequi», «ya están los $42.000», «ya está tu pago»
+  { paid: 'some', pattern: new RegExp(`\\b(?:aparecen|figuran|veo|vemos|vi|vimos|ya estan) ${SOFTLY}${THE_AMOUNT}(?!\\p{L})`, 'gu') },
+  { paid: 'some', pattern: new RegExp(`\\bya esta ${THE} ${MONEY_IN}${ENDS}`, 'gu') },
+  { paid: 'some', pattern: new RegExp(`\\b${MONEY_IN} ${SOFTLY}(?:(?:${CAME}|${SHOWED})(?!\\p{L})|esta${ENDS})`, 'gu') },
   // «Gracias por tu pago»; «gracias por la transferencia» only answers that they sent it
-  { paid: 'some', pattern: new RegExp(`\\bgracias por ${THE} (?:pago|abono)(?!\\p{L})`, 'gu') },
+  { paid: 'some', pattern: new RegExp(`\\bgracias por (?:(?:(?:hacer|realizar|completar) )?${THE} (?:pago|abono)|pagar|abonar)(?!\\p{L})`, 'gu') },
   // «Ya quedó pago», «tu pedido está pagado», «pagado, Ana»
   { paid: 'all', pattern: /\b(?:quedo|quedaron) (?:(?:ya|todo|completamente|totalmente) )*(?:pag[oa]|pagad[oa]s?)(?!\p{L})/gu },
   { paid: 'all', now: true, pattern: /\b(?:esta|estan|queda|quedan|ya|todo) (?:(?:ya|todo|completamente|totalmente) )*(?:pagad[oa]s?(?!\p{L})|pag[oa](?= *(?:[.,;!]|$)))/gu },
   { paid: 'all', pattern: /^[^\p{L}]*(?:(?:list[oa]|perfecto|claro)[^\p{L}]+)*pagad[oa](?!\p{L})|\b(?:pedido|orden|compra|cita|reserva|cuenta) (?:[a-z]+-[\d-]+ )?pagad[oa](?!\p{L})/gu },
   { paid: 'all', pattern: /\bya (?:(?:l[oa]|nos|me) )?pagaste(?!\p{L})|\bl[oa] pagaste(?!\p{L})/gu },
   { paid: 'all', pattern: /\bpaz y salvo\b|\b(?:estas|quedas|quedaste|cuenta esta|pedido esta) (?:ya )?al dia\b|\bsaldo (?:(?:pendiente|es|esta|queda|quedo|en|de) )*cero\b/gu },
+  // «Cuenta saldada», «tu pedido quedó saldado»
+  { paid: 'all', pattern: /\bsaldad[oa]s?(?!\p{L})/gu },
+  // «Al domiciliario no le pagas nada»; «no le pagas nada por el envío» is another charge
+  { paid: 'all', pattern: /\bno (?:le|les) (?:pagas|pagues|debes|das|(?:tienes|debes|hay) (?:que )?(?:pagar|dar))(?:le)? (?:ya )?nada\b(?! (?:mas )?(?:por|de|extra|adicional)\b)/gu },
   // «Ya no tienes que pagar nada», «no tienes que pagarle nada al domiciliario»
   { paid: 'all', pattern: /\b(?:ya no (?:tienes|debes) (?:que )?pagar(?:le)? nada|no (?:tienes|debes) (?:que )?pagar(?:le)? nada (?:mas )?(?:al|a la|cuando))\b/gu },
 ];

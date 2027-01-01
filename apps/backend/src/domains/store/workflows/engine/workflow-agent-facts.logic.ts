@@ -137,7 +137,7 @@ const STATE_CLAIMS: ReadonlyArray<{ says: RegExp; holds: (saved: SavedRecord, st
     holds: (_s, state) => ['shipped', 'arriving'].includes(state),
   },
   {
-    says: /\b(?:salio|salido|despachad[oa]s?|enviad[oa]s?|despacharon|enviaron|ya sale|sale ya|se (?:despacho|envio))\b|\bl[oa]s? (?:enviamos|despachamos|mandamos)\b(?!.*\b(?:hoy|manana|pronto|cuando|apenas|en cuanto|en (?:unos )?\d))/,
+    says: /\b(?:salio|salido|acaba de salir|despachad[oa]s?|enviad[oa]s?|despacharon|enviaron|ya sale|sale ya|se (?:despacho|envio))\b|\bl[oa]s? (?:enviamos|despachamos|mandamos)\b(?!.*\b(?:hoy|manana|pronto|cuando|apenas|en cuanto|en (?:unos )?\d))/,
     holds: (_s, state) => LEFT.includes(state),
   },
   {
@@ -181,12 +181,22 @@ const COURIER = '(?:domiciliari[oa]|repartidora?|mensajer[oa])';
 const THE_COURIER = `(?:el|la|un|una|tu|su|nuestr[oa]) ${COURIER}`;
 const ALREADY = '(?:(?:ya|casi|muy|bien) )*';
 const ON_ITS_WAY =
-  '(?:cerca|llegando|afuera|abajo|en (?:camino|ruta|marcha|la (?:puerta|porteria|entrada|esquina))|(?:en|para|hacia) tu \\p{L}+|para alla|' +
+  '(?:cerca|llegando|saliendo|afuera|abajo|en (?:camino|ruta|marcha|la (?:puerta|porteria|entrada|esquina))|(?:en|para|hacia) tu \\p{L}+|para alla|' +
   'a (?:una?|dos|tres|pocas|pocos|\\d+) (?:cuadras?|calles?|minutos?)|(?:por|a punto de) llegar|con tu (?:pedido|orden))';
 /** «El domiciliario está cerca», «ya salió el repartidor»: it left the store. */
 const COURIER_LEFT = new RegExp(
-  `\\b${THE_COURIER} (?:${ALREADY}(?:se encuentra|esta|anda|va|viene|sigue) ${ALREADY}${ON_ITS_WAY}|${ALREADY}(?:salio|llego)|ya (?:va|viene))(?!\\p{L})|` +
+  `\\b${THE_COURIER} (?:${ALREADY}(?:se encuentra|esta|anda|va|viene|sigue|debe (?:de )?(?:estar|andar|ir|venir)) ${ALREADY}${ON_ITS_WAY}|${ALREADY}(?:salio|llego|acaba de (?:salir|llegar|recoger))|ya (?:va|viene))(?!\\p{L})|` +
     `\\bya (?:salio|llego|va|viene|esta) ${THE_COURIER}(?!\\p{L})`,
+  'gu',
+);
+const AN_ORDER = '(?:tu|su|el|la) (?:pedido|orden|domicilio|compra|encargo|comida)';
+/** «Salió en $42.000» is what it costs, «salió mal» a complaint. */
+const NOT_THE_ROAD = '(?! (?:(?:en|por|a) (?:un total de )?(?:\\$|\\d{1,3}[.,]\\d{3}|\\d+ mil)|mal|incomplet|equivocad))';
+/** Review r17 (m2) · «Tu domicilio salió hace 5 minutos», «acaba de salir», «debe estar llegando»: it is on the road. */
+const ORDER_LEFT = new RegExp(
+  `\\b${AN_ORDER} (?:[a-z]+-[\\d-]+ )?${ALREADY}(?:salio|acaba de salir)(?!\\p{L})${NOT_THE_ROAD}|\\b(?:salio|acaba de salir) ${AN_ORDER}(?!\\p{L})|` +
+    `^[^\\p{L}]*(?:(?:claro|ya|list[oa])[^\\p{L}]+)*acaban? de salir(?= *(?:[.,;!]|$)| (?:para|hacia) )|` +
+    `\\bdeben? (?:de )?(?:ya )?estar (?:ya )?(?:llegando|en camino|por llegar|a punto de llegar)(?!\\p{L})(?! (?:a (?:la tienda|nuestr)|al local|manana|el |la |est[ea] |en (?:unos )?\\d+ dias))`,
   'gu',
 );
 const WATCH_FOR_THEM = `(?:pendientes?|atent[oa]s?) (?:del|de la|al|a la|de tu|a tu) ${COURIER}`;
@@ -221,13 +231,28 @@ export function aheadOfTheOrder(sentence: string, known: readonly KnownRecord[])
   const open = known.filter(({ kind, live }) => kind === 'order' && live);
   // `shipped`: on the road, or ready on the counter when they pick it up.
   const isOut = open.some(({ saved }) => saved?.state === 'shipped');
+  /** With none open, also one that already arrived: «tu pedido salió ayer». */
+  const left = open.length ? isOut : known.some(({ kind, saved }) => kind === 'order' && LEFT.includes(saved?.state ?? ''));
   const told = (pattern: RegExp): boolean =>
     [...flat.matchAll(pattern)].some(({ index }) => !DENIES.test(clauseBefore(flat, index)) && !DEPENDS.test(flat.slice(0, index)));
   return (
     (!isOut && [COURIER_LEFT, WATCH_NOW, COME_FOR_IT, IN_THE_LIST].some(told)) ||
+    (!left && told(ORDER_LEFT)) ||
     // «Por favor está pendiente del domiciliario»: a reminder, once there is an order.
     (!open.length && told(WATCH))
   );
+}
+
+/** «Se está preparando», «se están preparando tus hamburguesas» */
+const BEING_PREPARED = /(?:^[^\p{L}]*(?:(?:claro|ya|list[oa])[^\p{L}]+)*(?:ya )?|\b(?:pedido|orden|comida) (?:ya )?)se (?:esta|estan) (?:ya )?(?:preparando|alistando|empacando|cocinando|despachando)(?= *(?:[.,;!]|$)| (?:tus?|sus?|el pedido|la orden|en (?:la )?cocina|ahora|ya)\b)/gu;
+/** «Ten listos $42.000», «prepara $42.000 en efectivo»: for the one who brings it. */
+const HAVE_IT_READY = new RegExp(`\\b(?:(?:ten|tenga|tener|mant\\p{L}+) (?:ya |por favor )?(?:list[oa]s?|a (?:la )?mano|prepar\\p{L}+)|(?:prepara|prepare|alista|aliste))(?: (?:los|el|la|un total de|el total de|el valor de))* (?:\\$|\\d{1,3}[.,]\\d{3}|\\d+ mil\\b)`, 'gu');
+
+/** Review r17 (m4) · Without any order nothing is being prepared, and nobody comes to charge. */
+export function asIfOrdered(sentence: string, known: readonly KnownRecord[]): boolean {
+  if (known.some(({ kind, live }) => kind === 'order' && live)) return false;
+  const flat = flatOf(sentence).normalize('NFC');
+  return [BEING_PREPARED, HAVE_IT_READY].some((pattern) => [...flat.matchAll(pattern)].some(({ index }) => !DENIES.test(clauseBefore(flat, index)) && !DEPENDS.test(flat.slice(0, index))));
 }
 
 const MONEY_NOUN = '(?:pagos?|saldos?|deudas?|cuentas?|valor(?:es)?|cobros?|montos?|dinero|plata)';

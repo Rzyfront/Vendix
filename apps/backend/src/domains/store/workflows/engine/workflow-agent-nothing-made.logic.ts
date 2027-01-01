@@ -165,6 +165,8 @@ const ITS_CONTENT: readonly RegExp[] = [
   new RegExp(`^(?:tu|su|el) ${ORDER} ?: ?(?:\\d|una?\\b|dos\\b|tres\\b)`, 'u'),
   // «Van 2 hamburguesas hasta ahora», «Tengo esto: …»
   /\b(?:hasta|por) (?:ahora|el momento)\b|^(?:ya )?tengo (?:esto|lo siguiente)\b/,
+  // Review r17 (m3): «Van 2 hamburguesas y una gaseosa por $46.000»: the price makes it a sum
+  /^van (?:\d+|una?|dos|tres|cuatro|cinco|seis) [^.;]*\b(?:por|en|total)(?: un total)?(?: de)? (?:\$|\d{1,3}[.,]\d{3}|\d+ mil\b)/,
   // «Pagas en efectivo», «Para Nequi el número es 301…»
   /^(?:pagas|pago|pagarias|el pago es) (?:en|con|por) \p{L}+/u,
   /^(?:para (?:la |hacer la |pagar por )?(?:transferencia|transferir|nequi|daviplata)\b[ ,:]*)?(?:(?:para|el|la) )?(?:el |la )?(?:nequi|daviplata|bancolombia|llave|cuenta)\b.*\d/,
@@ -244,6 +246,20 @@ export const asksForMoreItems = (questions: readonly string[]): boolean => quest
 export function repeatsItems(text: string, asked: string, customerName?: string | null): boolean {
   const flat = trimmed(withoutAgreement(flatOf(withoutQuestions(text.replace(/\n+/g, ' ')))).replace(nameOf(customerName), ' '));
   return /\d|\b(?:una?|dos|tres|cuatro|cinco|seis)\b/.test(flat) && !WHEN.test(flat.replace(ANY_MONEY, ' ')) && repeatsTheChat(flat, asked);
+}
+
+const ITEMS = /\b(?:\d+|una?|otr[oa]s?|dos|tres|cuatro|cinco|seis) (?!min|hora|dia|persona|pregunta|duda|momento|consulta|asesor|factura|copia|foto|favor|cotiza|pedido|orden|domicilio|cosa)\p{L}{4,}/u;
+const ANOTHER_ASK = new RegExp(`\\b(?:cancel|anul|elimin|quit|sac|cambi|modific|corr[ie]|muev|mov|reprogram|aplaz|confirm|factur|pag|transf|consign|devol|devuel|reembols)|\\b${BOOKING}\\b`);
+/**
+ * Review r17 (m3) · «Perfecto. ¿Algo más?», right after they asked for some
+ * products: nothing but courtesy. After a change, an appointment or a «sí» it
+ * reads as done, and then it is judged like any other text.
+ */
+export function onlyTakesItems(text: string, asked: string, customerName?: string | null): boolean {
+  const theirs = plain(asked);
+  if (!ITEMS.test(theirs) || ANOTHER_ASK.test(theirs) || WHEN.test(theirs)) return false;
+  const said = withoutAgreement(flatOf(withoutQuestions(text.replace(/\n+/g, ' ')))).replace(nameOf(customerName), ' ');
+  return !/[\p{L}\d]/u.test(said.replace(/\b(?:anotad|apuntad)[oa]s?\b/g, ' '));
 }
 
 const nameOf = (customerName?: string | null): RegExp => new RegExp(`(?<!\\p{L})(?:${words(customerName ?? '').join('|') || '-'})(?!\\p{L})`, 'gu');
