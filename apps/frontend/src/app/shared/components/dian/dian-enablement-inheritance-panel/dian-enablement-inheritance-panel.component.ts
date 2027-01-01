@@ -60,7 +60,7 @@ export const INHERITANCE_CONFIGURATION_TYPES: readonly DianConfigurationType[] =
               </h3>
               <p class="text-xs text-[var(--color-text-secondary)] mt-0.5">
                 Puedes heredar esa habilitación sin repetir el set de pruebas. Esta configuración pasará
-                directo a {{ targetLabel() }}.
+                directo a {{ targetLabel() }}. Se usará el PIN del software que tengas guardado.
               </p>
             </div>
           </div>

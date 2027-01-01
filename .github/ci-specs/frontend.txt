@@ -782,6 +782,7 @@
 **/shared/components/date-range-picker/date-range-picker.component.spec.ts
 **/shared/components/dialog/dialog.service.confirm-choice.spec.ts
 **/shared/components/dian/dian-document-type-card/dian-document-type-card.component.spec.ts
+**/shared/components/dian/dian-enablement-inheritance-panel/dian-enablement-inheritance-panel.component.ui.spec.ts
 **/shared/components/dian/dian-numbering-range-panel/dian-numbering-range-panel.component.spec.ts
 **/shared/components/dian/dian-payroll-enablement/dian-payroll-enablement.component.spec.ts
 **/shared/components/dian/dian-resolution-form/dian-resolution-form.component.spec.ts
