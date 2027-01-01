@@ -178,19 +178,25 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         { table_id: '10', source_id: 1, file_name: 'a.xlsx', locator: 'Hoja1', row_number: 14, outcome: 'error', failure_code: 'price_invalid', reason: 'El precio no es un número válido.' },
       ];
       await open(done());
-      expect(h1()).toBe('Importación completada');
+      expect(h1()).toBe('¡Listo! Ya están en tu tienda');
       expect(stats()[0]).toContain('Creados369');
       expect(stats()[1]).toContain('Ya existían40');
       expect(stats()[2]).toContain('Por corregir3');
       expect(part('count')).toContain('412 filas en tu archivo: 369 creados · 40 ya existían · 3 por corregir');
       expect(part('count')).not.toContain('no cuadra');
       expect(part('reason')).toBe('El precio no es un número válido.');
+      expect(part('to-fix')).toContain('3 filas por corregir');
 
       button('Descargar errores')!.click();
       http.expectOne(`${RUN}/export/errors`).flush(new Blob(['x']));
       button('Descargar archivo original')!.click();
       http.expectOne(`${RUN}/sources/1/original`).flush(new Blob(['x']));
       expect(downloaded).toEqual(['importacion-123-errores.xlsx', 'productos_siigo.xlsx']);
+    });
+
+    it('si no se cargó nada, no dice que ya está en la tienda', async () => {
+      await open(done({ tally: tallyOf(tableTally(3, { error: 3 })) }));
+      expect(h1()).toBe('Importación completada');
     });
 
     it('muestra cada resultado de una fila (S26a), por tabla y en total', async () => {
@@ -376,7 +382,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(h1()).toBe('Se cargó una parte. Quien la empezó puede continuar hasta el 31 dic. 2099');
       expect(part('subtitle')).not.toContain('Al continuar');
       expect(solids()).toEqual(['Ver historial']);
-      expect(button('Reintentar filas con error')).toBeUndefined();
+      expect(button('Corregir ahora')).toBeUndefined();
     });
 
     it('si no se puede continuar, dice el motivo del servidor', async () => {
@@ -446,16 +452,16 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(part('notice')).toContain('La importación de origen no guardó su archivo original');
     });
 
-    it('«Reintentar filas con error» abre la nueva; si ya hay una, solo su enlace', async () => {
+    it('«Corregir ahora» abre la nueva; si ya hay una, solo su enlace', async () => {
       const navigate = spyOn(router, 'navigate').and.resolveTo(true);
       await open(done());
-      button('Reintentar filas con error')!.click();
+      button('Corregir ahora')!.click();
       http.expectOne(`${RUN}/retry-errors`).flush(ok({ public_id: 'imp_2', number: 124 }));
       expect(navigate).toHaveBeenCalledOnceWith(['/admin/settings/imports', 'imp_2']);
       fixture.destroy();
       await open(done({ retries: [{ public_id: 'imp_2', number: 124, rows: 3, text: '3 reintentadas en la importación #124' }] }));
       expect(part('retry')).toBe('3 reintentadas en la importación #124');
-      expect(button('Reintentar filas con error')).toBeUndefined();
+      expect(button('Corregir ahora')).toBeUndefined();
     });
 
     it('pasados 7 días: detalle resumido, con recuento y sin descargas de filas ni reintento', async () => {
@@ -464,7 +470,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(part('count')).toContain('412 filas');
       expect(button('Descargar errores')).toBeUndefined();
       expect(button('Descargar lo importado')).toBeUndefined();
-      expect(button('Reintentar filas con error')).toBeUndefined();
+      expect(button('Corregir ahora')).toBeUndefined();
       expect(button('Descargar archivo original')).toBeDefined();
     });
 
@@ -603,7 +609,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       await settle();
       fixture.detectChanges();
       await settle();
-      expect(h1()).toBe('Importación completada');
+      expect(h1()).toBe('¡Listo! Ya están en tu tienda');
       document.body.appendChild(el());
       await answerRows();
       el().remove();
@@ -769,7 +775,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         [{ status: 'partially_reverted', replaced_by }, 'Saldos iniciales reemplazados por la importación #131'],
         [{ status: 'reverted' }, 'Deshiciste esta importación'],
         [{ status: 'partially_reverted' }, 'Deshiciste una parte'],
-        [{ status: 'completed', replaced_by }, 'Importación completada'],
+        [{ status: 'completed', replaced_by }, '¡Listo! Ya están en tu tienda'],
       ];
       for (const [patch, title] of cases) {
         store.reset();
@@ -934,7 +940,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
     it('un deshacer que se detuvo sin cambiar nada lo dice con su motivo y deja intentar de nuevo', async () => {
       await open(loaded());
       await latest(status({ status: 'failed', stop: 'lock_wait_exhausted', unrecognised: 2 }));
-      expect(h1()).toBe('Importación completada');
+      expect(h1()).toBe('¡Listo! Ya están en tu tienda');
       expect(part('revert-summary')).toBe('No se deshizo ningún registro');
       expect(part('revert-stop')).toContain('otra importación ocupaba la tienda');
       expect(part('revert-unrecognised')).toContain('2 filas quedan para revisar a mano');

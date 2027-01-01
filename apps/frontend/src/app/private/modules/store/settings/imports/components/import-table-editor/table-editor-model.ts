@@ -34,14 +34,18 @@ export type ImportColumnKind = 'text' | 'count' | 'money';
 export const importColumnKind = (field: string | null): ImportColumnKind =>
   !field ? 'text' : MONEY_FIELD.test(field) ? 'money' : COUNT_FIELD.test(field) ? 'count' : 'text';
 
-/**
- * A plain figure as the server writes it: «28000», «21000.5», «12.3750». With
- * exactly three decimals nobody knows if they are thousands, so that text (and
- * any other the server could not read) is shown as it came.
- */
-const PLAIN_FIGURE = /^(-?)(\d+)(?:\.(\d{1,2}|\d{4,}))?$/;
+/** A plain figure as the server writes it: «28000», «21000.5», «12.3750». Any other text is shown as it came. */
+const PLAIN_FIGURE = /^(-?)(0|[1-9]\d*)(?:\.(\d+))?$/;
 
-export type ImportFigureText = (field: string | null, value: string) => string;
+/**
+ * Where a figure comes from, which says what exactly three decimals are:
+ * - `cell`: «833.333» loads as 833333. The server writes a fourth decimal when they are decimals («833.3330»).
+ * - `asked`: the person has not said yet how the column writes its decimals, so it is shown as it came.
+ * - `record`: a number of a saved record or compared with one, so they are always decimals.
+ */
+export type ImportFigureSource = 'cell' | 'asked' | 'record';
+
+export type ImportFigureText = (field: string | null, value: string, source: ImportFigureSource) => string;
 
 /**
  * «28000» → «$28.000», with the symbol and the separators of the store. Only
@@ -49,14 +53,21 @@ export type ImportFigureText = (field: string | null, value: string) => string;
  */
 export function injectImportFigures(): ImportFigureText {
   const currency = inject(CurrencyFormatService);
-  return (field, value) => {
+  return (field, value, source) => {
     const kind = importColumnKind(field);
     const figure = kind === 'text' ? null : PLAIN_FIGURE.exec(value.trim());
     if (!figure) return value;
+    let [, , whole, decimals = ''] = figure;
+    // «0.125» is never thousands.
+    if (decimals.length === 3 && whole !== '0' && source !== 'record') {
+      if (source === 'asked') return value;
+      whole += decimals;
+      decimals = '';
+    }
     const style = currency.currencyFormatStyle();
     const [thousands, decimal] = style === 'comma_dot' ? [',', '.'] : [style === 'space_comma' ? '\u00a0' : '.', ','];
-    const decimals = (figure[3] ?? '').replace(/0+$/, '');
-    const text = figure[2].replace(/\B(?=(\d{3})+(?!\d))/g, thousands) + (decimals ? decimal + decimals : '');
+    decimals = decimals.replace(/0+$/, '');
+    const text = whole.replace(/\B(?=(\d{3})+(?!\d))/g, thousands) + (decimals ? decimal + decimals : '');
     return `${figure[1]}${kind === 'money' ? currency.currencySymbol() : ''}${text}`;
   };
 }
@@ -77,7 +88,7 @@ export interface ImportEditorCell {
   value: string;
   before: string | null;
   error: string | null;
-  /** «Usamos el código de barras como SKU». */
+  /** «Usamos el código de barras como SKU», «Nueva: se crea al cargar». */
   note: string | null;
 }
 
@@ -147,8 +158,21 @@ function badgeOf(row: ImportReviewRow): ImportEditorRow['badge'] {
   return { label: copy.skip, tone: 'neutral' };
 }
 
-/** «Se creará la categoría «Lácteos»»: said once for the whole table, not in each row. */
-export const IMPORT_CREATES_REFERENCE = 'will_create_reference';
+/** «Se creará la categoría «Lácteos»» → what is created and its name. */
+export function importCreatedReference(issue: ImportRowIssue): { noun: string; name: string } | null {
+  const match = issue.code === 'will_create_reference' ? /^Se creará la (\S+) «(.+)»/.exec(issue.message) : null;
+  return match && { noun: match[1], name: match[2] };
+}
+
+/** Names a cell creates; said in the cell, and together below the table. */
+function createdNote(row: ImportReviewRow, column: ImportEditorColumn, value: string): string | null {
+  if (row.excluded || !column.field) return null;
+  const names = row.issues.flatMap((issue) =>
+    issue.field === column.field ? (importCreatedReference(issue)?.name ?? []) : [],
+  );
+  if (names.length === 0) return null;
+  return IMPORT_REVIEW_COPY.createdNote(names, names.length === 1 && names[0] === value.trim());
+}
 
 export function importEditorRow(row: ImportReviewRow, columns: readonly ImportEditorColumn[]): ImportEditorRow {
   const byRef = new Map(row.cells.map((cell): [string, ImportReviewCell] => [cell.column, cell]));
@@ -159,10 +183,14 @@ export function importEditorRow(row: ImportReviewRow, columns: readonly ImportEd
       value: cell?.value ?? '',
       before: cell?.before ?? null,
       error: cell?.error ? importCellError(cell.error.message) : null,
-      note: cell?.derived ? (IMPORT_REVIEW_COPY.derived[column.field ?? ''] ?? IMPORT_REVIEW_COPY.derivedOther) : null,
+      note: cell?.derived
+        ? (IMPORT_REVIEW_COPY.derived[column.field ?? ''] ?? IMPORT_REVIEW_COPY.derivedOther)
+        : createdNote(row, column, cell?.value ?? ''),
     };
   });
   const shown = new Set(columns.map((column) => byRef.get(column.ref)?.error?.message));
+  // Said by the note of its cell; with an error there, or without that column, the row says it.
+  const noted = new Set(cells.filter((cell) => cell.note && !cell.error).map((cell) => cell.column.field));
   const named = cells.find((cell) => cell.column.field === 'name' && cell.value) ?? cells.find((cell) => cell.value);
   return {
     row,
@@ -172,7 +200,7 @@ export function importEditorRow(row: ImportReviewRow, columns: readonly ImportEd
     issues: row.issues.filter(
       (issue) =>
         issue.code !== 'derived_key' &&
-        issue.code !== IMPORT_CREATES_REFERENCE &&
+        !(importCreatedReference(issue) && (row.excluded || noted.has(issue.field ?? null))) &&
         !shown.has(issue.message) &&
         // The match says it with its link and what changes.
         !((row.match?.by || row.match?.other_store) && /^(Ya existe|Posible repetido)/.test(issue.message)),

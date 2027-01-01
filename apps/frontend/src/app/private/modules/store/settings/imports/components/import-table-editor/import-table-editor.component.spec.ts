@@ -196,11 +196,75 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
     );
     fixture.detectChanges();
     const shown = [1, 2, 3, 4, 5].map((c) => cell(1, c).textContent!.trim());
-    // «1.000» puede ser mil o uno: se muestra como vino.
-    expect(shown).toEqual(['$48.000', '$12,5', '1.000', '28000', 'abc']);
+    // «1.000» se carga como mil: así se lee.
+    expect(shown).toEqual(['$48.000', '$12,5', '$1.000', '28000', 'abc']);
     cell(1, 1).focus();
     await press('Enter');
     expect((fixture.nativeElement.querySelector('[data-editor]') as HTMLInputElement).value).toBe('48000');
+  });
+
+  it('tres decimales: se leen como se cargan, y mientras se pregunta por ellos quedan como vinieron', () => {
+    const read = (value: string, before?: string): string => {
+      fixture.componentRef.setInput(
+        'page',
+        importRowsFixture([importRowFixture(2, { cells: [{ column: '2', value, ...(before ? { before } : {}) }] })]),
+      );
+      fixture.detectChanges();
+      return cell(1, 3).textContent!.replace(/\s+/g, ' ').trim();
+    };
+    show([importRowFixture(2)]);
+    expect(read('833.333')).toBe('$833.333');
+    // El servidor agrega un cuarto decimal cuando de verdad son decimales.
+    expect(read('833.3330')).toBe('$833,333');
+    expect(read('0.125')).toBe('$0,125');
+    expect(read('0012')).toBe('0012');
+    // Lo que ya está guardado nunca trae miles.
+    expect(read('900', '833.333')).toContain('$833,333');
+    fixture.componentRef.setInput('undecided', new Set(['2']));
+    expect(read('833.333')).toBe('833.333');
+  });
+
+  it('categoría y marca que se crean: lo dice su celda con el nombre; sin esa columna, lo dice la fila', () => {
+    const creates = (field: string, noun: string, name: string) => ({
+      field,
+      code: 'will_create_reference',
+      message: `Se creará la ${noun} «${name}».`,
+      severity: 'warning' as const,
+    });
+    const el = show([
+      importRowFixture(2, {
+        cells: [
+          { column: '0', value: 'Queso' },
+          { column: '1', value: 'Lacteos' },
+          { column: '2', value: 'Aseo, Granos, Hogar' },
+        ],
+        issues: [
+          creates('category_names', 'categoría', 'Lacteos'),
+          creates('tags', 'categoría', 'Aseo'),
+          creates('tags', 'categoría', 'Hogar'),
+          creates('brand_name', 'marca', 'Prueba'),
+        ],
+      }),
+    ]);
+    fixture.componentRef.setInput(
+      'tableColumns',
+      importColumnsFixture({
+        columns: ['name', 'category_names', 'tags'].map((field, i) => ({
+          column: String(i),
+          header: field,
+          samples: [],
+          field,
+          decided_by: 'rule',
+        })),
+      }),
+    );
+    fixture.detectChanges();
+    const note = (c: number): string => document.getElementById(cell(1, c).getAttribute('aria-describedby')!)!.textContent!.trim();
+    expect(note(2)).toBe('Nueva: se crea al cargar');
+    expect(note(3)).toBe('Nuevas: «Aseo» y «Hogar» se crean al cargar');
+    const choice = el.querySelector('[data-choice]')!.textContent!;
+    expect(choice).toContain('Se creará la marca «Prueba».');
+    expect(choice).not.toContain('Lacteos');
   });
 
   it('excluir, incluir y Alt+↓', async () => {

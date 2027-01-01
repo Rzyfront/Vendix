@@ -96,7 +96,8 @@ export const IMPORT_APPLY_COPY = {
   approvalText: 'Esta tienda exige aprobar los ajustes de inventario. La carga sigue sola cuando se aprueben',
 
   // Listo
-  done: 'Importación completada',
+  done: (written: number): string =>
+    written === 0 ? 'Importación completada' : written === 1 ? '¡Listo! Ya está en tu tienda' : '¡Listo! Ya están en tu tienda',
   partial: 'Se cargó una parte',
   partialUntil: (date: string): string => `Se cargó una parte. Puedes continuar hasta el ${date}`,
   partialForeignUntil: (date: string): string => `Se cargó una parte. Quien la empezó puede continuar hasta el ${date}`,
@@ -188,7 +189,9 @@ export const IMPORT_APPLY_COPY = {
   downloadErrorsError: 'No pudimos descargar los errores; intenta de nuevo',
   downloadImported: 'Descargar lo importado',
   downloadImportedError: 'No pudimos descargar lo importado; intenta de nuevo',
-  retryErrors: 'Reintentar filas con error',
+  toFix: (n: number): string => plural(n, 'fila por corregir', 'filas por corregir'),
+  toFixHint: 'Se abren en una importación nueva, solo con lo que falta.',
+  retryErrors: 'Corregir ahora',
   retryErrorsError: 'No pudimos preparar el reintento; intenta de nuevo',
   errorsFile: (n: number): string => `importacion-${n}-errores.xlsx`,
   importedFile: (n: number): string => `importacion-${n}.xlsx`,

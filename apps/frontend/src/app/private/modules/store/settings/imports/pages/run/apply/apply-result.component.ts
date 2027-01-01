@@ -142,6 +142,22 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
               </ul>
             }
 
+            @if (canRetry()) {
+              <div
+                class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-error/25 bg-error/5 p-3 md:p-4"
+                data-testid="to-fix"
+              >
+                <div class="min-w-0 text-sm">
+                  <p class="font-semibold text-text-primary">{{ copy.toFix(figures().errors) }}</p>
+                  <p class="text-text-secondary">{{ copy.toFixHint }}</p>
+                </div>
+                <app-button variant="outline" size="sm" [loading]="busy() === 'retry'" (clicked)="retryErrors()">
+                  <app-icon slot="icon" name="pencil" [size]="14" />
+                  {{ copy.retryErrors }}
+                </app-button>
+              </div>
+            }
+
             <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
               @if (canContinue()) {
                 <app-button
@@ -163,18 +179,6 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
                   (clicked)="open(link.route)"
                   >{{ link.label }}</app-button
                 >
-              }
-              @if (canRetry()) {
-                <app-button
-                  variant="outline"
-                  [fullWidth]="true"
-                  class="sm:w-auto"
-                  [loading]="busy() === 'retry'"
-                  (clicked)="retryErrors()"
-                >
-                  <app-icon slot="icon" name="refresh-cw" [size]="14" />
-                  {{ copy.retryErrors }}
-                </app-button>
               }
               <app-button
                 [variant]="canContinue() || moduleLinks().length > 0 ? 'outline' : 'primary'"
@@ -380,7 +384,7 @@ export class ApplyResultComponent {
 
   readonly title = computed(() => {
     const titles: Record<ResultKind, string> = {
-      done: this.copy.done,
+      done: this.copy.done(this.figures().written),
       saved: this.copy.saved,
       partial: this.copy.partial,
       closed: this.copy.partial,
@@ -427,7 +431,7 @@ export class ApplyResultComponent {
   });
   readonly canContinue = computed(() => this.continueUntil() !== null && !this.foreign());
 
-  private readonly figures = computed(() => {
+  readonly figures = computed(() => {
     const view = this.view();
     const outcomes = view?.tally?.total.outcomes;
     return {

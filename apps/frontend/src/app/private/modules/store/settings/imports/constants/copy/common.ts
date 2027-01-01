@@ -15,7 +15,6 @@ import type {
  */
 
 export const IMPORT_COMMON_COPY = {
-  moduleTitle: 'Importación inteligente',
   tabNew: 'Nueva importación',
   tabNewShort: 'Nueva',
   tabHistory: 'Historial',
