@@ -5,6 +5,7 @@
 /implementacion
 /migracion
 /comparativas/software-pos-colombia
+/herramientas/calculadora-de-margen
 /guias/comandas-restaurantes
 /guias/ventas-mayoristas-al-detal
 /guias/pasar-productos-excel-a-pos

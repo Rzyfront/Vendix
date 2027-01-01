@@ -5,6 +5,7 @@ import {
   COMMERCIAL_ANALYTICS_SCRIPT_ID,
   COMMERCIAL_CONSENT_WINDOW,
   CONSENT_STORAGE_KEY,
+  DEMO_CLICK_EVENT,
   CommercialConsentService,
   ConsentWindow,
   consentExpiresAt,
@@ -253,6 +254,54 @@ describe('CommercialConsentService (SEO-TECH-06)', () => {
     expect(service.bannerVisible()).toBeTrue();
     expect(() => service.accept()).not.toThrow();
     expect(pageViews(broken).length).toBe(1);
+  });
+});
+
+describe('CommercialConsentService: clics a «Pedir una demo» (SEO-TECH-06)', () => {
+  let win: ConsentWindow;
+  let doc: Document;
+
+  function setup(): CommercialConsentService {
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: COMMERCIAL_CONSENT_WINDOW, useValue: win },
+        { provide: COMMERCIAL_ANALYTICS_ID, useValue: ID },
+        { provide: DOCUMENT, useValue: doc },
+      ],
+    });
+    return TestBed.inject(CommercialConsentService);
+  }
+
+  function demoClicks(): unknown[][] {
+    return gtagCalls(win).filter((c) => c[0] === 'event' && c[1] === DEMO_CLICK_EVENT);
+  }
+
+  beforeEach(() => {
+    win = fakeWindow();
+    doc = document.implementation.createHTMLDocument('Vendix');
+    Object.defineProperty(doc, 'cookie', { configurable: true, get: () => '', set: () => undefined });
+  });
+
+  it('con analítica aceptada envía un demo_click solo con la ubicación del botón', () => {
+    const service = setup();
+    service.attach();
+    service.accept();
+    service.trackDemoClick('hero');
+
+    expect(demoClicks().length).toBe(1);
+    expect(demoClicks()[0][2]).toEqual({ send_to: ID, placement: 'hero', transport_type: 'beacon' });
+  });
+
+  it('sin elegir, rechazando o fuera de la portada no envía nada', () => {
+    const service = setup();
+    service.trackDemoClick('hero');
+    service.attach();
+    service.trackDemoClick('hero');
+    service.reject();
+    service.trackDemoClick('demo_modal');
+
+    expect(win.gtag).toBeUndefined();
+    expect(demoClicks().length).toBe(0);
   });
 });
 

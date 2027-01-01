@@ -55,6 +55,8 @@ const KNOWN = [
   { path: '/migracion', index: true },
   // Comparativa publicada el 3-dic-2026 (SEO-OPS-30).
   { path: '/comparativas/software-pos-colombia', index: true },
+  // Calculadora de margen (SEO-TECH-19).
+  { path: '/herramientas/calculadora-de-margen', index: true },
   // Guías piloto publicadas el 19-nov-2026 (SEO-OPS-36).
   { path: '/guias/comandas-restaurantes', index: true },
   { path: '/guias/ventas-mayoristas-al-detal', index: true },
