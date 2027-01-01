@@ -83,7 +83,7 @@ export function writeBatchTerminalStatus(
   return applied > 0 ? 'applied' : 'failed';
 }
 
-/** `ticket_cobro` o `tickets_cobro` de cada paso aplicado (en la raíz o dentro de `data`). */
+/** `ticket_cobro` o `tickets_cobro` de cada respuesta (en la raíz o dentro de `data`). */
 function chargeTickets(outputs: Iterable<string>): unknown[] {
   const tickets: unknown[] = [];
   for (const output of outputs) {
@@ -106,7 +106,8 @@ function chargeTickets(outputs: Iterable<string>): unknown[] {
 
 type StepOutcome =
   | { outcome: 'applied'; summary: string; output: string }
-  | { outcome: 'failed' | 'unknown'; error: string };
+  | { outcome: 'failed'; error: string }
+  | { outcome: 'unknown'; error: string; output?: string };
 
 /**
  * T35 — single approval + sequential executor of a Vex write batch.
@@ -233,6 +234,7 @@ export class WriteBatchExecutorService {
     // under us (`getView` reconciled it as interrupted). From then on the row
     // has another truth, so nothing else runs and nothing else is written.
     let owned = true;
+    const tickets_cobro: unknown[] = [];
     try {
       owned = await this.persistSteps(input.batchId, steps);
       let stopped = false;
@@ -263,12 +265,16 @@ export class WriteBatchExecutorService {
           step.result_summary = outcome.summary;
           step.result_readback = readBackLine(outcome.output);
           outputs.set(step.step_id, outcome.output);
-          const charged = chargeTickets([outcome.output]);
-          if (charged.length > 0) step.tickets_cobro = charged;
         } else {
           step.status = outcome.outcome;
           step.error = outcome.error;
           stopped = true;
+        }
+        // Un paso «sin verificar» también pudo cobrar: la pantalla relee la orden e imprime solo si quedó pagada.
+        if (outcome.outcome !== 'failed') {
+          const charged = chargeTickets([outcome.output ?? '']);
+          if (charged.length > 0) step.tickets_cobro = charged;
+          tickets_cobro.push(...charged);
         }
         owned = await this.persistSteps(input.batchId, steps);
       }
@@ -315,7 +321,6 @@ export class WriteBatchExecutorService {
       ownershipLost: !owned,
     });
 
-    const tickets_cobro = chargeTickets(outputs.values());
     return {
       batch: await this.batches.getView(input.batchId, input.userId),
       replayed: false,
@@ -508,7 +513,7 @@ export class WriteBatchExecutorService {
         step.compensable = false;
         step.compensation_snapshot = undefined;
         return uncertain
-          ? { outcome: 'unknown', error: USER_NOTICES.unknown_effect }
+          ? { outcome: 'unknown', error: USER_NOTICES.unknown_effect, output: dispatch.output }
           : {
               outcome: 'failed',
               error:
@@ -553,7 +558,7 @@ export class WriteBatchExecutorService {
           WRITE_BATCH_COMPENSATION_OUTPUT_MAX,
         );
       }
-      return { outcome: 'unknown', error: USER_NOTICES.unknown_effect };
+      return { outcome: 'unknown', error: USER_NOTICES.unknown_effect, output: dispatch.output };
     }
   }
 

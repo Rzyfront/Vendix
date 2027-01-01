@@ -236,6 +236,16 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
     expect(saved[0]).not.toHaveProperty('tickets_cobro');
   });
 
+  it('un paso que cobró y quedó sin verificar también entrega su ticket', async () => {
+    const h = build({
+      behaviors: { tool1: 'landed_then_conflict' },
+      toolOutputs: { tool1: { ticket_cobro: { order_id: 41 } } },
+    });
+    expect((await approve(h)).tickets_cobro).toEqual([{ order_id: 41 }]);
+    expect(statuses(h)[0]).toBe('unknown');
+    expect(finalWrite(h).data.steps[0].tickets_cobro).toEqual([{ order_id: 41 }]);
+  });
+
   /** The finalize write: the only update that carries a summary. */
   const finalWrite = (h: ReturnType<typeof build>) => {
     const calls = h.updateMany.mock.calls.filter((c: any[]) => c[0].data?.summary);
