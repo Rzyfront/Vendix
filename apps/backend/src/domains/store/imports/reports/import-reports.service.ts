@@ -1,15 +1,20 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { buildReportFilename } from '@common/reports/report-response.util';
 import { resolveStoreTimezone } from '@common/utils/store-timezone.util';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { booksReader } from '../accounting/shared-books';
+import { withoutBookFigures } from '../adapters/import-subledgers-answer';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
-import type { FieldSpec, ImportTargetKey } from '../contracts/imports-contract';
+import type { FieldSpec, ImportRowOutcome, ImportTargetKey } from '../contracts/imports-contract';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { StagingRunRecord } from '../staging/staging.types';
 import { IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
-import { importRowIssueText, importStockReasonText } from '../outcomes/import-row-outcomes.labels';
+import { LOADED_NOTICES, LOADED_OUTCOMES, NOTICED_OUTCOMES, handwrittenReached, isLoadedNotice, REFERENCE_ENTITIES } from '../outcomes/import-loaded-notices';
+import { IMPORT_EXCLUSION_CODES, type ImportExclusionCode } from '../outcomes/import-row-outcomes.types';
+import { importRowFixText, importRowIssueText, importStockReasonText } from '../outcomes/import-row-outcomes.labels';
 import {
   importRowErrorCode,
   importRowLocation,
@@ -24,6 +29,9 @@ import { buildImportReportWorkbook, type ImportReportSheet } from './import-repo
 /** Rows read per query: a run has up to 50.000 rows (D6), never one big read. */
 export const IMPORT_REPORT_PAGE_SIZE = 2_000;
 
+/** Reasons a module leaves a row out that go in the errors file; a total or a line in zero has nothing to load. */
+const LEFT_OUT_CODES: readonly ImportExclusionCode[] = IMPORT_EXCLUSION_CODES.filter((code) => code !== 'total_row' && code !== 'zero_balance');
+
 /** A built download, ready for `sendXlsxReport`. */
 export interface ImportReportFile {
   buffer: Buffer;
@@ -35,8 +43,11 @@ export interface ImportReportFile {
 interface ReportTable {
   id: bigint;
   source_id: number;
+  table_key: string;
   locator: string | null;
   target_key: string | null;
+  status: string;
+  apply_cursor: unknown;
 }
 
 interface ReportScope {
@@ -108,7 +119,8 @@ export function importItemRows(
  *   `now < undo_until`: at `undo_until` D15 clears those rows, so it answers
  *   409 `IMPORT_UNDO_WINDOW_CLOSED`.
  * - «Filas con error» (`export/errors`): one line per row error of the
- *   staging and per product saved without its stock, with the readable place
+ *   staging, per product saved without its stock and per row loaded with a
+ *   notice to check (`LOADED_NOTICES`), with the readable place
  *   (file · locator · row), the row_ref,
  *   the column, the value, its `IMPORT_*` code and the message. Available
  *   for 7 days (`undo_until`; before the load the staging lives with the
@@ -128,6 +140,8 @@ export class ImportReportsService {
     private readonly prisma: StorePrismaService,
     private readonly access: ImportRunAccessService,
     private readonly registry: ImportTargetRegistry,
+    /** Whether the books are of the organization (absent in unit specs: the reader needs its permission). */
+    @Optional() private readonly fiscalScope?: FiscalScopeService,
   ) {}
 
   /** Declared fields of a target by key (`type` and Spanish `label`); empty for an unknown or missing target. */
@@ -179,6 +193,8 @@ export class ImportReportsService {
             row.reverts.push(item.revert_status);
             // Items of one row carry the same normalized row: the first value of a column is kept.
             for (const [column, value] of Object.entries(entry.data)) {
+              // What the importer writes for itself («__measure») is of nobody else.
+              if (column.startsWith('__')) continue;
               if (!(column in row.data)) row.data[column] = value;
               if (!bucket.seen.has(column)) {
                 bucket.seen.add(column);
@@ -232,6 +248,7 @@ export class ImportReportsService {
     const tableById = new Map(scope.allowed.map((t) => [String(t.id), t]));
     const specsByTable = new Map(scope.allowed.map((t) => [String(t.id), this.fieldSpecs(t.target_key)]));
 
+    const readsBooks = booksReader(this.access.context(), this.fiscalScope);
     const rows: ImportReportCell[][] = [];
     if (scope.allowed.length > 0) {
       let lastId: bigint | null = null;
@@ -245,13 +262,21 @@ export class ImportReportsService {
             OR: [
               { status: { in: ['error', 'excluded'] } },
               { errors: { array_contains: [{ code: IMPORT_STOCK_NOT_LOADED }] } },
+              // And, once loaded, the ones that kept something to check.
+              ...(run.undo_until ? LOADED_NOTICES.map((notice) => ({ errors: { array_contains: [{ ...notice }] } })) : []),
+              // Rows the module left out, each with its reason (D21).
+              { action: 'skip', OR: LEFT_OUT_CODES.map((code) => ({ errors: { array_contains: [{ code }] } })) },
             ],
             ...(lastId !== null ? { id: { gt: lastId } } : {}),
           },
-          select: { id: true, table_id: true, row_ref: true, row_number: true, data: true, errors: true, excluded: true },
+          select: { id: true, table_id: true, row_ref: true, row_number: true, data: true, errors: true, excluded: true, action: true, status: true, matched_by: true, existing_choice: true },
           orderBy: { id: 'asc' },
           take: IMPORT_REPORT_PAGE_SIZE,
-        })) as { id: bigint; table_id: bigint; row_ref: string; row_number: number; data: unknown; errors: unknown; excluded: boolean }[];
+        })) as { id: bigint; table_id: bigint; row_ref: string; row_number: number; data: unknown; errors: unknown; excluded: boolean; action: string | null; status: string; matched_by: string | null; existing_choice: string | null }[];
+        const noticed = run.undo_until
+          ? page.filter((row) => Array.isArray(row.errors) && row.errors.some((issue) => isRecord(issue) && isLoadedNotice(issue)))
+          : [];
+        const loaded = await this.loadedRows(run, noticed, tableById);
         for (const staged of page) {
           const table = tableById.get(String(staged.table_id));
           if (!table || !Array.isArray(staged.errors)) continue;
@@ -260,7 +285,9 @@ export class ImportReportsService {
           for (const issue of staged.errors) {
             if (!isRecord(issue)) continue;
             const withoutStock = issue.code === IMPORT_STOCK_NOT_LOADED;
-            if (issue.severity === 'warning' && !withoutStock) continue;
+            const notice = isLoadedNotice(issue) ? loaded.get(staged.id) : undefined;
+            const leftOut = staged.action === 'skip' && LEFT_OUT_CODES.includes(issue.code as ImportExclusionCode);
+            if (issue.severity === 'warning' && !withoutStock && !notice && !leftOut) continue;
             const field = typeof issue.field === 'string' ? issue.field : null;
             const spec = field ? specsByTable.get(String(staged.table_id))?.get(field) : undefined;
             // «Detalle» explains the module's own code in words; a code without a text leaves it to «Mensaje».
@@ -275,9 +302,14 @@ export class ImportReportsService {
               field ? toImportReportCell(data[field], spec?.type) : { kind: 'empty' },
               textCell(importRowErrorCode(issue.code)),
               textCell(detail),
-              textCell(typeof issue.message === 'string' ? issue.message : null),
-              textCell(typeof issue.suggestion === 'string' ? issue.suggestion : null),
-              textCell(withoutStock ? 'Creado sin inventario' : staged.excluded ? 'Excluida' : 'Con error'),
+              textCell(typeof issue.message === 'string' ? ((await readsBooks(table.target_key)) ? issue.message : withoutBookFigures(issue.message)) : null),
+              // What to do, as the result on screen says it (u5-54).
+              textCell(typeof issue.suggestion === 'string' ? issue.suggestion : staged.status === 'error' || leftOut ? importRowFixText(String(issue.code ?? ''), !!field) || null : null),
+              textCell(
+                withoutStock
+                  ? staged.action === 'update' ? 'Ya existía: sin su inventario' : 'Creado sin inventario'
+                  : notice ? (notice === 'changed' ? 'Cargada con aviso' : 'Sin cambios, con aviso') : staged.excluded || leftOut ? 'Excluida' : 'Con error',
+              ),
             ]);
           }
         }
@@ -296,6 +328,50 @@ export class ImportReportsService {
     ];
     this.appendNotice(sheets, scope.omittedTargets);
     return this.file(run, sheets, `importacion-${run.number}-errores`, scope.omittedTargets);
+  }
+
+  /**
+   * Of `rows`, the ones this load wrote (`changed`) or reached and left as they
+   * were (`same`): the ones the result counts (`loadedNotices`). What it did
+   * not reach still carries the notice of «Revisar» and is not one of them. A
+   * row written by hand has no result of its own (it is not of the file): its
+   * item says it, or that the load went past it. The category or the brand a
+   * row brought is not its record: a row that failed is not one of them for it.
+   */
+  private async loadedRows(
+    run: StagingRunRecord,
+    rows: readonly (Parameters<typeof handwrittenReached>[0] & { table_id: bigint; row_ref: string; row_number: number })[],
+    tables: ReadonlyMap<string, ReportTable>,
+  ): Promise<Map<bigint, 'changed' | 'same'>> {
+    if (rows.length === 0) return new Map();
+    const [outcomes, items] = (await Promise.all([
+      this.prisma.import_row_outcomes.findMany({
+        where: {
+          run_id: run.id,
+          store_id: run.store_id,
+          row_number: { in: [...new Set(rows.map((row) => row.row_number))] },
+        },
+        select: { source_id: true, table_key: true, row_number: true, outcome: true },
+      }),
+      this.prisma.import_run_items.findMany({
+        where: { run_id: run.id, store_id: run.store_id, row_ref: { in: rows.map((row) => row.row_ref) }, entity: { notIn: [...REFERENCE_ENTITIES] } },
+        select: { table_id: true, row_ref: true },
+      }),
+    ])) as [{ source_id: number; table_key: string; row_number: number; outcome: ImportRowOutcome }[], { table_id: bigint; row_ref: string | null }[]];
+    const byResult = new Map(outcomes.map((o) => [`${o.source_id}:${o.table_key}:${o.row_number}`, o.outcome]));
+    const byItem = new Set(items.map((item) => `${item.table_id}:${item.row_ref}`));
+    return new Map(
+      rows.flatMap((row): [bigint, 'changed' | 'same'][] => {
+        const table = tables.get(String(row.table_id));
+        const outcome = table && byResult.get(`${table.source_id}:${table.table_key}:${row.row_number}`);
+        // One written by hand may take the number of a row of the file that was discarded.
+        if (outcome && outcome !== 'discarded') {
+          return NOTICED_OUTCOMES.includes(outcome) ? [[row.id, LOADED_OUTCOMES.includes(outcome) ? 'changed' : 'same']] : [];
+        }
+        if (byItem.has(`${row.table_id}:${row.row_ref}`)) return [[row.id, 'changed']];
+        return table && handwrittenReached(row, table) ? [[row.id, 'same']] : [];
+      }),
+    );
   }
 
   /**
@@ -348,7 +424,7 @@ export class ImportReportsService {
     const granted = ctx.permissions ?? [];
     const tables = (await this.prisma.import_tables.findMany({
       where: { run_id: run.id, store_id: run.store_id },
-      select: { id: true, source_id: true, locator: true, target_key: true },
+      select: { id: true, source_id: true, table_key: true, locator: true, target_key: true, status: true, apply_cursor: true },
       orderBy: [{ apply_order: 'asc' }, { id: 'asc' }],
     })) as ReportTable[];
     const allowed: ReportTable[] = [];

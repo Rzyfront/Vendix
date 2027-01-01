@@ -13,6 +13,7 @@ import {
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 
 import { BadgeComponent } from '../../../../../../../shared/components/badge/badge.component';
@@ -22,22 +23,33 @@ import { PaginationComponent } from '../../../../../../../shared/components/pagi
 import type { ImportTargetKey } from '../../../../../../../shared/constants/imports-contract';
 import { IMPORT_REVIEW_COPY } from '../../constants/copy/review';
 import type { ImportReviewColumns, ImportReviewRow, ImportRowsPage } from '../../services/review.api';
+import { ImportScreenRoom, importScroller } from '../import-action-bar/import-screen-room';
 import { ImportExistingMatchComponent } from '../import-existing-match/import-existing-match.component';
 import { ImportRowFormComponent } from './import-row-form.component';
 import {
   IMPORT_WIDE_SCREEN,
+  type ImportAddedLine,
   type ImportCellsEdit,
   type ImportEditorCell,
   type ImportEditorRow,
   importCardCells,
   importEditorColumns,
   importEditorRow,
+  importHiddenCells,
+  injectImportFigures,
 } from './table-editor-model';
+
+/** Rows in sight on a low screen: from there on it is the page that moves. */
+const ROWS_MIN_HEIGHT = 288;
+/** Between the rows and the bar, and with the header: what the browser leaves around what takes the focus. */
+const ROWS_GAP = 16;
 
 interface EditingCell {
   row_ref: string;
   column: string;
   value: string;
+  /** What the cell had when it opened: its row may be saved meanwhile. */
+  before: string;
 }
 
 /**
@@ -48,8 +60,8 @@ interface EditingCell {
  * The choice of each repeated row comes in `<ng-template #rowChoice let-row>`
  * and the one for all of them in `[choiceForAll]`, above the rows (u6-18).
  *
- * u5-03 adds the confidence of a cell next to its `note` (`table-editor-model.ts`)
- * and the page of the document beside the grid (`review-step.component.ts`).
+ * A table written by hand (`manual`) also adds and removes rows, and shows
+ * the photo it is copied from above the form of a row (`#rowPhoto`).
  */
 @Component({
   selector: 'app-import-table-editor',
@@ -68,14 +80,14 @@ interface EditingCell {
     <ng-content select="[choiceForAll]" />
     @if (wide()) {
       <p class="sr-only" [id]="helpId">{{ copy.gridHelp }}</p>
-      <div class="overflow-x-auto rounded-2xl border border-border bg-surface">
+      <div #rowsBox class="rows overflow-auto border-y border-border" [style.max-height.px]="rowsHeight()">
         <table
           role="grid"
           class="min-w-full border-collapse text-sm"
           aria-keyshortcuts="Alt+ArrowDown"
           [attr.aria-label]="copy.tableLabel(label())"
           [attr.aria-describedby]="helpId"
-          [attr.aria-rowcount]="page().total + 1"
+          [attr.aria-rowcount]="page().total + (added() ? 2 : 1)"
           [attr.aria-colcount]="colCount()"
           [attr.aria-busy]="busy()"
           (keydown)="onKeydown($event)"
@@ -83,15 +95,16 @@ interface EditingCell {
           (focusout)="onFocusOut($event)"
         >
           <thead>
-            <tr aria-rowindex="1" class="border-b border-border text-left align-top">
-              <th scope="col" class="p-2 text-xs font-semibold text-text-secondary" aria-colindex="1" data-r="0" data-c="0" [attr.tabindex]="tabindexOf(0, 0)">
+            <tr aria-rowindex="1" class="text-left align-top">
+              <th scope="col" class="w-px px-3 py-2 text-xs font-semibold text-text-secondary" aria-colindex="1" data-r="0" data-c="0" [attr.tabindex]="tabindexOf(0, 0)">
                 {{ copy.rowNumber }}
               </th>
               @for (column of columns(); track column.ref; let c = $index) {
-                <th scope="col" class="p-2" [attr.aria-colindex]="c + 2">
+                <th scope="col" class="px-3 py-2" [attr.aria-colindex]="c + 2">
                   <button
                     type="button"
-                    class="flex flex-col items-start rounded-md text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                    class="flex w-full flex-col rounded-md text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                    [class]="column.kind === 'text' ? 'items-start text-left' : 'items-end text-right'"
                     data-r="0"
                     [attr.data-c]="c + 1"
                     [attr.data-column]="column.ref"
@@ -112,12 +125,12 @@ interface EditingCell {
                   </button>
                 </th>
               }
-              <th scope="col" class="p-2 text-xs font-semibold text-text-secondary" data-r="0" [attr.aria-colindex]="columns().length + 2" [attr.data-c]="columns().length + 1" [attr.tabindex]="tabindexOf(0, columns().length + 1)">
+              <th scope="col" class="px-3 py-2 text-xs font-semibold text-text-secondary" data-r="0" [attr.aria-colindex]="columns().length + 2" [attr.data-c]="columns().length + 1" [attr.tabindex]="tabindexOf(0, columns().length + 1)">
                 {{ copy.whatToDo }}
               </th>
               @if (!readOnly()) {
-                <th scope="col" class="p-2 text-xs font-semibold text-text-secondary" data-r="0" [attr.aria-colindex]="columns().length + 3" [attr.data-c]="columns().length + 2" [attr.tabindex]="tabindexOf(0, columns().length + 2)">
-                  {{ copy.rowActions }}
+                <th scope="col" class="w-px px-3 py-2 text-xs font-semibold text-text-secondary" data-r="0" [attr.aria-colindex]="columns().length + 3" [attr.data-c]="columns().length + 2" [attr.tabindex]="tabindexOf(0, columns().length + 2)">
+                  <span class="sr-only">{{ copy.rowActions }}</span>
                 </th>
               }
             </tr>
@@ -125,24 +138,24 @@ interface EditingCell {
           <tbody>
             @for (line of lines(); track line.row.row_ref; let r = $index) {
               <tr
-                class="border-b border-border align-top last:border-b-0"
-                [class.bg-background]="line.row.excluded"
+                class="border-b border-border align-top transition-colors last:border-b-0"
+                [class]="rowClass(line)"
                 [attr.aria-rowindex]="firstRow() + r + 1"
                 [attr.data-row]="line.row.row_ref"
               >
-                <th scope="row" class="p-2 text-xs font-normal text-text-secondary" aria-colindex="1" data-c="0" [attr.data-r]="r + 1" [attr.tabindex]="tabindexOf(r + 1, 0)">
+                <th scope="row" class="px-3 py-3 text-xs font-normal tabular-nums text-text-secondary" aria-colindex="1" data-c="0" [attr.data-r]="r + 1" [attr.tabindex]="tabindexOf(r + 1, 0)">
                   {{ line.row.row_number }}
                 </th>
                 @for (cell of line.cells; track cell.column.ref; let c = $index) {
                   <td
-                    class="max-w-xs border border-transparent p-2 text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/25"
-                    [class.border-error/25]="!!cell.error"
+                    class="max-w-xs px-3 py-3 text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/25"
+                    [class]="cellClass(line, cell)"
                     [attr.aria-colindex]="c + 2"
                     [attr.data-r]="r + 1"
                     [attr.data-c]="c + 1"
                     [attr.tabindex]="tabindexOf(r + 1, c + 1)"
                     [attr.aria-invalid]="cell.error ? 'true' : null"
-                    [attr.aria-describedby]="cell.error || cell.note ? noteId(r, c) : null"
+                    [attr.aria-describedby]="cell.error || cell.doubt || cell.note ? noteId(r, c) : null"
                     [attr.aria-readonly]="editable(line, cell) ? null : 'true'"
                     (dblclick)="startEdit(line, cell)"
                   >
@@ -159,39 +172,46 @@ interface EditingCell {
                         (blur)="commit(false)"
                       />
                     } @else {
-                      <span class="block break-words">
+                      <span
+                        class="break-words"
+                        [class]="cell.error ? 'inline-block rounded-md border border-error bg-surface px-2 py-0.5 font-semibold text-error' : 'block'"
+                      >
                         @if (cell.before !== null && cell.before !== cell.value) {
                           <span class="sr-only">{{ copy.match.beforeLabel }} </span>
-                          <span class="text-text-secondary line-through">{{ cell.before || copy.match.empty }}</span>
+                          <span class="text-text-secondary line-through">{{ show(cell, cell.before) || copy.match.empty }}</span>
                           <span aria-hidden="true"> → </span>
                           <span class="sr-only">, {{ copy.match.afterLabel }} </span>
                         }
                         @if (cell.value) {
-                          {{ cell.value }}
+                          <span [class]="cell.doubt ? 'underline decoration-warning decoration-2 underline-offset-4' : ''">{{ show(cell, cell.value) }}</span>
                         } @else {
-                          <span class="text-text-secondary">{{ copy.emptyCell }}</span>
+                          <span [class]="cell.error ? '' : 'text-text-secondary'">{{ copy.emptyCell }}</span>
                         }
                       </span>
                     }
-                    @if (cell.error || cell.note) {
+                    @if (cell.error || cell.doubt || cell.note) {
                       <span
-                        class="mt-0.5 flex items-start gap-1 text-xs"
-                        [class]="cell.error ? 'text-error' : 'text-text-secondary'"
+                        class="mt-1 flex items-start gap-1 text-xs"
+                        [class]="
+                          (cell.error ? 'text-error' : 'text-text-secondary') +
+                          (cell.column.kind === 'text' ? '' : ' justify-end')
+                        "
                         [id]="noteId(r, c)"
                       >
                         <app-icon
                           class="mt-0.5 shrink-0"
-                          [name]="cell.error ? 'alert-circle' : 'info'"
+                          [name]="cell.error ? 'alert-circle' : cell.doubt ? 'alert-triangle' : 'info'"
+                          [class]="!cell.error && cell.doubt ? 'text-warning' : ''"
                           [size]="12"
                           aria-hidden="true"
                         />
-                        {{ cell.error ?? cell.note }}
+                        {{ cell.error ?? cell.doubt ?? cell.note }}
                       </span>
                     }
                   </td>
                 }
                 <td
-                  class="min-w-48 max-w-sm p-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/25"
+                  class="min-w-32 max-w-sm px-3 py-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/25"
                   data-choice
                   [attr.aria-colindex]="columns().length + 2"
                   [attr.data-r]="r + 1"
@@ -204,6 +224,7 @@ interface EditingCell {
                       [row]="line.row"
                       [target]="target()"
                       [fields]="fields()"
+                      [figures]="figures"
                       [linkTabindex]="-1"
                       [choice]="rowChoice() ?? null"
                     />
@@ -215,55 +236,81 @@ interface EditingCell {
                   </div>
                 </td>
                 @if (!readOnly()) {
-                  <td class="p-2" [attr.aria-colindex]="columns().length + 3">
+                  <td class="px-3 py-2" [attr.aria-colindex]="columns().length + 3">
                     <button
                       type="button"
-                      class="inline-flex min-h-8 items-center gap-1 rounded-md px-2 text-xs font-semibold text-text-secondary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                      class="inline-flex h-8 w-8 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-primary/10 hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                      [attr.title]="actionText(line.row)"
                       [attr.data-r]="r + 1"
                       [attr.data-c]="columns().length + 2"
                       [attr.tabindex]="tabindexOf(r + 1, columns().length + 2)"
-                      [attr.aria-label]="line.row.excluded ? copy.includeRow(line.name) : copy.excludeRow(line.name)"
-                      (click)="toggleExcluded(line.row)"
+                      [attr.aria-label]="actionName(line)"
+                      (click)="act(line.row)"
                     >
-                      <app-icon [name]="line.row.excluded ? 'rotate-ccw' : 'eye-off'" [size]="14" aria-hidden="true" />
-                      {{ line.row.excluded ? copy.include : copy.exclude }}
+                      <app-icon [name]="actionIcon(line.row)" [size]="16" aria-hidden="true" />
                     </button>
                   </td>
                 }
               </tr>
             }
           </tbody>
+          @if (added(); as line) {
+            <tfoot>
+              <tr class="border-t border-border bg-background align-top" [attr.aria-rowindex]="page().total + 2" data-testid="added-line">
+                <th scope="row" class="px-3 py-2 text-left text-xs font-semibold text-text-primary md:pl-4" aria-colindex="1">{{ line.name }}</th>
+                @for (column of columns(); track column.ref; let c = $index) {
+                  <td class="max-w-xs break-words px-3 py-2 tabular-nums text-text-primary" [class.text-right]="column.kind !== 'text'" [attr.aria-colindex]="c + 2" [attr.data-field]="column.field">
+                    {{ line.values[column.field ?? ''] ?? '' }}
+                  </td>
+                }
+                <td class="p-2" [attr.aria-colindex]="columns().length + 2">
+                  <app-badge size="sm" variant="info">{{ copy.plug.added }}</app-badge>
+                  <p class="mt-1 text-xs text-text-primary">{{ line.detail }}</p>
+                </td>
+                @if (!readOnly()) {
+                  <td class="p-2" [attr.aria-colindex]="columns().length + 3">
+                    <app-button variant="outline" size="sm" (clicked)="changeAdded.emit()">{{ copy.plug.change }}</app-button>
+                  </td>
+                }
+              </tr>
+            </tfoot>
+          }
         </table>
       </div>
     } @else {
-      <div role="list" class="flex flex-col gap-2" [attr.aria-label]="copy.tableLabel(label())" [attr.aria-busy]="busy()">
+      <div role="list" class="flex flex-col gap-2 px-3 pb-3 md:px-4" [attr.aria-label]="copy.tableLabel(label())" [attr.aria-busy]="busy()">
         @for (line of lines(); track line.row.row_ref) {
           <div
             role="listitem"
-            class="flex flex-col gap-2 rounded-2xl border border-border p-3"
-            [class]="line.row.excluded ? 'bg-background' : 'bg-surface'"
+            class="flex flex-col gap-2 rounded-xl border p-3"
+            [class]="line.row.action === 'error' && !line.row.excluded ? 'border-error/25 bg-error/5' : 'border-border ' + rowClass(line)"
             [attr.data-row]="line.row.row_ref"
           >
             <div class="flex items-start justify-between gap-2">
               <p class="min-w-0 break-words text-sm font-semibold text-text-primary">{{ line.name }}</p>
               <app-badge size="sm" [variant]="line.badge.tone">{{ line.badge.label }}</app-badge>
             </div>
-            <dl class="flex flex-col gap-1 text-xs">
+            <dl class="flex flex-wrap gap-x-4 gap-y-1 text-sm">
               @for (cell of cardCells(line); track cell.column.ref) {
-                <div>
-                  <dt class="inline font-semibold text-text-secondary">{{ cell.column.label }}:</dt>
-                  <dd class="inline break-words text-text-primary">
+                <div [class.w-full]="!!cell.error || !!cell.note || cell.before !== null">
+                  <dt class="mr-1 inline text-text-secondary">{{ cell.column.label }}:</dt>
+                  <dd class="inline break-words font-medium tabular-nums text-text-primary">
                     @if (cell.before !== null && cell.before !== cell.value) {
                       <span class="sr-only">{{ copy.match.beforeLabel }} </span>
-                      <span class="text-text-secondary line-through">{{ cell.before || copy.match.empty }}</span>
+                      <span class="text-text-secondary line-through">{{ show(cell, cell.before) || copy.match.empty }}</span>
                       <span aria-hidden="true"> → </span>
                       <span class="sr-only">, {{ copy.match.afterLabel }} </span>
                     }
-                    {{ cell.value || copy.emptyCell }}
-                    @if (cell.error || cell.note) {
-                      <span class="block" [class]="cell.error ? 'text-error' : 'text-text-secondary'">{{
-                        cell.error ?? cell.note
-                      }}</span>
+                    <span [class]="cell.doubt ? 'underline decoration-warning decoration-2 underline-offset-4' : ''">{{
+                      show(cell, cell.value) || copy.emptyCell
+                    }}</span>
+                    @if (cell.error || cell.doubt || cell.note) {
+                      <span class="flex items-start gap-1 text-xs font-normal" [class]="cell.error ? 'text-error' : 'text-text-secondary'">
+                        @if (!cell.error && cell.doubt) {
+                          <app-icon name="alert-triangle" [size]="12" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+                        }
+                        {{ cell.error ?? cell.doubt ?? cell.note }}
+                      </span>
                     }
                   </dd>
                 </div>
@@ -273,6 +320,7 @@ interface EditingCell {
               [row]="line.row"
               [target]="target()"
               [fields]="fields()"
+              [figures]="figures"
               [choice]="rowChoice() ?? null"
             />
             @for (issue of line.issues; track $index) {
@@ -280,9 +328,9 @@ interface EditingCell {
                 {{ issue.message }}
               </p>
             }
-            <div class="flex flex-wrap justify-end gap-2">
+            <div class="flex flex-wrap items-center justify-end gap-x-1 gap-y-2">
               @if (hiddenCells(line); as hidden) {
-                <app-button variant="ghost" size="sm" data-more (clicked)="openForm(line)">{{
+                <app-button class="mr-auto" customClasses="!px-0" variant="ghost" size="sm" data-more (clicked)="openForm(line)">{{
                   copy.moreFields(hidden)
                 }}</app-button>
               }
@@ -290,11 +338,11 @@ interface EditingCell {
                 <app-button
                   variant="ghost"
                   size="sm"
-                  [ariaLabel]="line.row.excluded ? copy.includeRow(line.name) : copy.excludeRow(line.name)"
-                  (clicked)="toggleExcluded(line.row)"
+                  [ariaLabel]="actionName(line)"
+                  (clicked)="act(line.row)"
                 >
-                  <app-icon slot="icon" [name]="line.row.excluded ? 'rotate-ccw' : 'eye-off'" [size]="14" />
-                  {{ line.row.excluded ? copy.include : copy.exclude }}
+                  <app-icon slot="icon" [name]="actionIcon(line.row)" [size]="14" />
+                  {{ actionText(line.row) }}
                 </app-button>
                 @if (!line.row.excluded) {
                   <app-button
@@ -311,18 +359,44 @@ interface EditingCell {
             </div>
           </div>
         }
+        @if (added(); as line) {
+          <div role="listitem" class="flex flex-col gap-2 rounded-2xl border border-border bg-background p-3" data-testid="added-line">
+            <div class="flex items-start justify-between gap-2">
+              <p class="min-w-0 break-words text-sm font-semibold text-text-primary">{{ line.name }}</p>
+              <app-badge size="sm" variant="info">{{ copy.plug.added }}</app-badge>
+            </div>
+            <p class="text-xs text-text-primary">{{ line.values['account_code'] }} {{ line.values['account_name'] }}</p>
+            <p class="text-xs text-text-primary">{{ line.detail }}</p>
+            @if (!readOnly()) {
+              <div class="flex justify-end">
+                <app-button variant="outline" size="sm" (clicked)="changeAdded.emit()">{{ copy.plug.change }}</app-button>
+              </div>
+            }
+          </div>
+        }
       </div>
       <app-import-row-form
         [(isOpen)]="formOpen"
         [row]="formRow()"
         [readOnly]="readOnly() || !!formRow()?.row?.excluded"
+        [fields]="fields()"
+        [photo]="rowPhoto() ?? null"
         (edited)="cellsEdited.emit($event)"
       />
     }
 
+    @if ((manual() || addable()) && !readOnly()) {
+      <div class="px-3 py-2 md:px-4">
+        <app-button variant="outline" size="sm" [loading]="busy()" data-add-row (clicked)="addRow.emit()">
+          <app-icon slot="icon" name="plus" [size]="14" />
+          {{ copy.manual.addRow }}
+        </app-button>
+      </div>
+    }
+
     @if (totalPages() > 1) {
       <app-pagination
-        class="mt-3 block"
+        class="block px-3 py-2 md:px-4"
         infoStyle="range"
         [currentPage]="page().page"
         [totalPages]="totalPages()"
@@ -330,6 +404,21 @@ interface EditingCell {
         [limit]="page().page_size"
         (pageChange)="pageChange.emit($event)"
       />
+    }
+  `,
+  styles: `
+    /* The rows scroll on their own, in the room there is down to the bar (rowsHeight); this height is only until it is measured. */
+    .rows {
+      max-height: 18rem;
+      scroll-padding: 4rem 1rem 1rem;
+    }
+
+    .rows thead th {
+      position: sticky;
+      top: 0;
+      z-index: var(--z-base);
+      background: var(--color-surface-secondary);
+      box-shadow: inset 0 -1px 0 var(--color-border);
     }
   `,
 })
@@ -349,15 +438,28 @@ export class ImportTableEditorComponent {
   readonly readOnly = input(false);
 
   readonly cellsEdited = output<ImportCellsEdit>();
+  /** Written by hand: its rows are added and removed. */
+  readonly manual = input(false);
+  /** Read from a page: rows it missed are added, and the ones it brings are only left out. */
+  readonly addable = input(false);
+  readonly added = input<ImportAddedLine | null>(null);
+  readonly changeAdded = output<void>();
+  readonly addRow = output<void>();
+  readonly removeRow = output<ImportReviewRow>();
   readonly excludedChange = output<{ row: ImportReviewRow; excluded: boolean }>();
   readonly pageChange = output<number>();
   readonly openColumns = output<string>();
+  /** The row being looked at, to find it in the original document. */
+  readonly rowFocused = output<ImportReviewRow>();
   /** Alt+↓. */
   readonly nextPending = output<void>();
 
   readonly rowChoice = contentChild<TemplateRef<{ $implicit: ImportReviewRow }>>('rowChoice');
+  /** What the form of a row on a phone shows above its data. */
+  readonly rowPhoto = contentChild<TemplateRef<unknown>>('rowPhoto');
 
   readonly copy = IMPORT_REVIEW_COPY;
+  readonly figures = injectImportFigures();
   readonly cardCells = importCardCells;
   readonly helpId = 'import-grid-help';
 
@@ -382,7 +484,46 @@ export class ImportTableEditorComponent {
   private readonly formRef = signal<string | null>(null);
   readonly formRow = computed(() => this.lines().find((line) => line.row.row_ref === this.formRef()) ?? null);
 
+  private readonly room = inject(ImportScreenRoom);
+  private readonly rowsBox = viewChild<ElementRef<HTMLElement>>('rowsBox');
+  /** Height of the box that scrolls the page, and where the rows start in it, with the page at its top. */
+  private readonly place = signal<{ screen: number; start: number; below: number } | null>(null);
+  /**
+   * What is left between the start of the rows and the bar. On a low screen, or
+   * with a lot above, the rows keep a useful height and the page moves; they
+   * never take more than what fits between the header and the bar.
+   */
+  readonly rowsHeight = computed(() => {
+    const place = this.place();
+    if (!place) return null;
+    const end = place.screen - this.room.bottom() - ROWS_GAP;
+    return Math.floor(Math.min(end - this.room.top(), Math.max(ROWS_MIN_HEIGHT, end - place.start - place.below)));
+  });
+
   constructor() {
+    effect((onCleanup) => {
+      const rows = this.rowsBox()?.nativeElement;
+      if (!rows) return;
+      const host = this.host.nativeElement;
+      const scroller = importScroller(host);
+      const measure = (): void => {
+        const box = rows.getBoundingClientRect();
+        const origin = scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top + scroller.clientTop;
+        const next = {
+          screen: scroller.clientHeight,
+          start: Math.round(box.top - origin + scroller.scrollTop),
+          // «Agregar fila» and the pages, which belong with the rows.
+          below: Math.round(host.getBoundingClientRect().bottom - box.bottom),
+        };
+        const now = untracked(this.place);
+        if (now?.screen !== next.screen || now.start !== next.start || now.below !== next.below) this.place.set(next);
+      };
+      // Whatever grows or leaves above the rows changes the height of one of the boxes that hold them.
+      const observer = new ResizeObserver(measure);
+      observer.observe(scroller);
+      for (let box: HTMLElement | null = host; box && box !== scroller; box = box.parentElement) observer.observe(box);
+      onCleanup(() => observer.disconnect());
+    });
     effect(() => {
       this.lines();
       untracked(() => {
@@ -396,6 +537,21 @@ export class ImportTableEditorComponent {
         );
       });
     });
+  }
+
+  /** The value as the person reads it; one with an error stays as the file brings it. */
+  show(cell: ImportEditorCell, value: string | null): string {
+    return cell.error || !value ? (value ?? '') : this.figures(cell.column.field, value);
+  }
+
+  rowClass(line: ImportEditorRow): string {
+    if (line.row.excluded) return 'bg-background opacity-60';
+    return line.row.action === 'error' ? 'bg-error/5' : 'bg-surface';
+  }
+
+  cellClass(line: ImportEditorRow, cell: ImportEditorCell): string {
+    const figure = cell.column.kind === 'text' ? '' : 'text-right tabular-nums';
+    return cell.column.field === 'name' && !line.row.excluded ? `${figure} min-w-40 font-semibold` : figure;
   }
 
   noteId(r: number, c: number): string {
@@ -418,7 +574,7 @@ export class ImportTableEditorComponent {
 
   startEdit(line: ImportEditorRow, cell: ImportEditorCell): void {
     if (!this.editable(line, cell) || this.isEditing(line, cell)) return;
-    this.editing.set({ row_ref: line.row.row_ref, column: cell.column.ref, value: cell.value });
+    this.editing.set({ row_ref: line.row.row_ref, column: cell.column.ref, value: cell.value, before: cell.value });
     this.afterRender(() => {
       const editor = this.host.nativeElement.querySelector<HTMLInputElement>('[data-editor]');
       editor?.focus();
@@ -438,8 +594,7 @@ export class ImportTableEditorComponent {
     this.editing.set(null);
     if (refocus) this.afterRender(() => this.focusActive());
     const line = this.lines().find((entry) => entry.row.row_ref === editing.row_ref);
-    const before = line?.cells.find((cell) => cell.column.ref === editing.column)?.value;
-    if (line && editing.value !== before) {
+    if (line && editing.value !== editing.before) {
       this.cellsEdited.emit({ row: line.row, cells: { [editing.column]: editing.value } });
     }
   }
@@ -448,14 +603,44 @@ export class ImportTableEditorComponent {
     this.excludedChange.emit({ row, excluded: !row.excluded });
   }
 
-  /** Cells the card of a row does not show; its name is already the title. */
-  hiddenCells(line: ImportEditorRow): number {
-    const shown = new Set(importCardCells(line));
-    return line.cells.filter((cell) => !shown.has(cell) && cell.value !== line.name).length;
+  /** «Quitar fila» in a table written by hand; the rows of a file are only left out. */
+  act(row: ImportReviewRow): void {
+    if (this.manual()) this.removeRow.emit(row);
+    else this.toggleExcluded(row);
+  }
+
+  actionText(row: ImportReviewRow): string {
+    if (this.manual()) return this.copy.manual.removeRow;
+    return row.excluded ? this.copy.include : this.copy.exclude;
+  }
+
+  actionName({ row, name }: ImportEditorRow): string {
+    if (this.manual()) return this.copy.manual.removeRowOf(name);
+    return row.excluded ? this.copy.includeRow(name) : this.copy.excludeRow(name);
+  }
+
+  actionIcon(row: ImportReviewRow): string {
+    return this.manual() ? 'trash-2' : row.excluded ? 'rotate-ccw' : 'eye-off';
+  }
+
+  readonly hiddenCells = importHiddenCells;
+
+  /** Starts writing a row just added; `false` while its page has not arrived. */
+  writeRow(rowRef: string): boolean {
+    const r = this.lines().findIndex((line) => line.row.row_ref === rowRef);
+    if (r < 0) return false;
+    const line = this.lines()[r];
+    if (!this.wide()) this.openForm(line);
+    else {
+      this.wanted.set({ r: r + 1, c: 1 });
+      if (line.cells[0]) this.startEdit(line, line.cells[0]);
+    }
+    return true;
   }
 
   openForm(line: ImportEditorRow): void {
     this.formRef.set(line.row.row_ref);
+    this.rowFocused.emit(line.row);
     this.formOpen.set(true);
   }
 
@@ -494,6 +679,10 @@ export class ImportTableEditorComponent {
     this.focusInside = true;
     const cell = (event.target as HTMLElement).closest<HTMLElement>('[data-r]');
     if (cell) this.wanted.set({ r: Number(cell.dataset['r']), c: Number(cell.dataset['c']) });
+    // With Tab; not with a press, which would move the row away from the pointer.
+    if (cell?.matches(':focus-visible')) this.showRows();
+    const row = cell && this.lines()[Number(cell.dataset['r']) - 1]?.row;
+    if (row) this.rowFocused.emit(row);
   }
 
   onFocusOut(event: FocusEvent): void {
@@ -519,7 +708,11 @@ export class ImportTableEditorComponent {
     if (this.editing()) {
       if (event.key === 'Enter') {
         event.preventDefault();
-        this.commit(true);
+        const { r, c } = this.active();
+        // Enter in the last cell of a table by hand goes on with another row.
+        const last = this.manual() && r === this.lines().length && c === this.columns().length;
+        this.commit(!last);
+        if (last) this.addRow.emit();
       } else if (event.key === 'Escape') {
         event.preventDefault();
         this.editing.set(null);
@@ -583,6 +776,12 @@ export class ImportTableEditorComponent {
   private focusActive(): void {
     const { r, c } = this.active();
     this.host.nativeElement.querySelector<HTMLElement>(`[data-r="${r}"][data-c="${c}"]`)?.focus();
+    this.showRows();
+  }
+
+  /** The whole box of the rows, with its horizontal scroll, between the header and the bar. */
+  private showRows(): void {
+    this.rowsBox()?.nativeElement.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 
   private afterRender(run: () => void): void {

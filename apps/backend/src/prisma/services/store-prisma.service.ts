@@ -84,6 +84,13 @@ export class StorePrismaService extends BasePrismaService {
     'import_mapping_cache',
     // Resultado por fila (§18.1, u6-21): misma regla que las demás hijas del run.
     'import_row_outcomes',
+    // Archivo histórico (§18.2, u6-02): la entrada además está atada a la tienda
+    // de su archivo por la FK compuesta (archive_id, store_id).
+    'import_archives',
+    'import_archive_entries',
+    'import_archive_attachments',
+    // Migración que agrupa importaciones y sus totales de origen (u6-13).
+    'import_migrations',
     // B.1 — perfiles de cotización. `store_id` propio y NO nullable: el
     // invariante «un solo predeterminado por store» se apoya en el índice
     // único PARCIAL `quotation_profiles_store_default_uq`. Su tabla de
@@ -1547,6 +1554,22 @@ export class StorePrismaService extends BasePrismaService {
 
   get import_row_outcomes() {
     return this.scoped_client.import_row_outcomes;
+  }
+
+  get import_archives() {
+    return this.scoped_client.import_archives;
+  }
+
+  get import_archive_entries() {
+    return this.scoped_client.import_archive_entries;
+  }
+
+  get import_migrations() {
+    return this.scoped_client.import_migrations;
+  }
+
+  get import_archive_attachments() {
+    return this.scoped_client.import_archive_attachments;
   }
 
   get import_mapping_cache() {

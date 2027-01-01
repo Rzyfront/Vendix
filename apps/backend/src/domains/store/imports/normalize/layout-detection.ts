@@ -49,14 +49,56 @@ export function isValueText(text: string): boolean {
   );
 }
 
-/** A label: short, not a value, and not a «Key: value» pair of a title block. */
+/** Not a value, and not a «Key: value» pair of a title block. */
+function readsAsName(text: string): boolean {
+  return text !== '' && !/:\s*\S/.test(text) && !isValueText(text);
+}
+
+/** A label: a name, and short. */
 function isLabelText(text: string): boolean {
-  return (
-    text !== '' &&
-    text.length <= HEADER_MAX_CHARS &&
-    !/:\s*\S/.test(text) &&
-    !isValueText(text)
-  );
+  return text.length <= HEADER_MAX_CHARS && readsAsName(text);
+}
+
+/** Titles kept of one table, the nearest to its header. */
+const MAX_TITLES = 10;
+/** A title longer than {@link HEADER_MAX_CHARS} is read too: it may say whose list it is. */
+const TITLE_MAX_CHARS = 400;
+const isTitleText = (text: string): boolean => text.length <= TITLE_MAX_CHARS && readsAsName(text);
+/** So long that it is a sentence: it only leaves in doubt, never decides. */
+export const isLongTitle = (title: string): boolean => title.length > HEADER_MAX_CHARS;
+/** «NIT: 900…», «Empresa: Ferretería Prueba»: whose the report is or how it was made, not what it lists. */
+const REPORT_DATA =
+  /^(nit|rut|empresa|razon social|negocio|compania|direccion|telefonos?|celular|correo|e ?mail|ciudad|sede|sucursal|bodega|fecha.*|hora|periodo|desde|hasta|ano|mes|usuario|vendedora?|asesora?|responsable|elaboro|elaborado.*|generado.*|impreso.*|pagina|version|moneda)$/;
+const ONE_PERSON = /^(cliente|proveedora?|tercero|cajer[oa]|meser[oa]|emplead[oa]|trabajadora?|conductora?|socio|contacto)$/;
+/** «LISTADO: EMPLEADOS»: what it lists comes after. */
+const NAMES_WHAT_FOLLOWS = /^(lista|listado|relacion|reporte|informe|tabla|hoja|titulo|modulo|nombre|archivo)( de(l)?)?$/;
+
+/** What one text above a table names, or `null`: a figure, a date, «NIT: 900…». */
+function namedBy(text: string): string | null {
+  const [, key, value] = /^([^:]*):\s*(\S.*)$/.exec(text) ?? [];
+  if (key === undefined) return isTitleText(text) ? text.replace(/:\s*$/, '') : null;
+  const label = normalizeLabel(key);
+  if (REPORT_DATA.test(label)) return null;
+  const said = NAMES_WHAT_FOLLOWS.test(label) || !isTitleText(key) ? value : isTitleText(value) ? `${key} ${value}` : key;
+  return isTitleText(said) ? said : null;
+}
+
+/**
+ * What is written above a table, top down: every text that reads as a name,
+ * since the one that says what the table is may have the name of the business
+ * or the month under it. Rows of one to three cells; not «Generado el…».
+ */
+export function tableTitles(above: readonly SourceLine[]): string[] {
+  const titles = above.flatMap((line) => {
+    const texts = line.cells.filter((c) => c !== '');
+    if (texts.length > 3 || isFooterLine(line.cells)) return [];
+    // «NIT | 900…», «Empresa | Ferretería Prueba»: a pair in two cells.
+    if (texts.length > 1 && REPORT_DATA.test(normalizeLabel(texts[0]))) return [];
+    // «Cliente | Distribuidora ABC»: one person of the report, not whose list it is.
+    if (texts.length > 1 && ONE_PERSON.test(normalizeLabel(texts[0])) && texts.slice(1).some(isTitleText)) return [texts.join(' ')].filter(isTitleText);
+    return texts.flatMap((text) => namedBy(text) ?? []);
+  });
+  return [...new Set(titles)].slice(-MAX_TITLES);
 }
 
 /** A year written alone («2024»): a column label of pivot and comparative reports. */
@@ -205,6 +247,9 @@ export function buildHeaderNames(
 
 const TOTAL_LABEL =
   /^((gran|sub) ?)?totale?s?( generale?s?| a pagar)?$|^sumas?( iguales)?$/;
+/** «TOTAL CARTERA», «Saldo total», «Total por cobrar»: the whole table, with one figure (u6-13). */
+const WHOLE_TOTAL_LABEL =
+  /^(gran )?total (de )?(la |las |los )?(cartera|saldos?|deudas?|cuentas por (cobrar|pagar)|por (cobrar|pagar))$|^saldo total( (de )?(la )?cartera)?$/;
 /** «Total de la bodega», «Total por cliente»: a total only with ≥ 2 figures. */
 const QUALIFIED_TOTAL_LABEL = /^((gran|sub) ?)?totale?s? (del?|por|para) .+$/;
 /** «2 registros», «15 ítems»: a count next to a total label. */
@@ -247,8 +292,21 @@ export function isTotalLine(cells: readonly string[]): boolean {
   if (label === null || label.length > TOTAL_LABEL_MAX_CHARS) return false;
   if (figures === 0) return TOTAL_WITH_VALUE.test(label);
   const key = normalizeLabel(label);
-  if (TOTAL_LABEL.test(key)) return true;
+  if (TOTAL_LABEL.test(key) || WHOLE_TOTAL_LABEL.test(key)) return true;
   return figures >= 2 && QUALIFIED_TOTAL_LABEL.test(key);
+}
+
+/**
+ * How much a totals row says of the whole table (u6-13): 2 «Gran total»,
+ * «Total general»; 1 «Total», «Sumas iguales»; 0 a subtotal or a total of
+ * something («Total de la bodega»), which is only a part of it.
+ */
+export function wholeTotalRank(cells: readonly string[]): 0 | 1 | 2 {
+  const label = cells.find((cell) => cell !== '' && !isNumericText(cell) && !COUNT_TEXT.test(cell) && !CURRENCY_CODE_TEXT.test(cell));
+  const key = normalizeLabel(label ?? '');
+  if (WHOLE_TOTAL_LABEL.test(key)) return 1;
+  if (!TOTAL_LABEL.test(key) || /^sub/.test(key)) return 0;
+  return /^gran|generale?s?$/.test(key) ? 2 : 1;
 }
 
 /** «Generado por…», «Página 1 de 3»: a one-cell row that closes a report. */

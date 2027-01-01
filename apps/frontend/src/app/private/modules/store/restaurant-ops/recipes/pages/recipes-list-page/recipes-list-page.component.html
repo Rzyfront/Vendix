@@ -71,6 +71,14 @@
       (actionClick)="onActionClick($event)"
     />
 
+    @if (importEntry.visible()) {
+      <app-import-module-notice
+        target="recipes"
+        [canImport]="true"
+        (launch)="importEntry.open()"
+      />
+    }
+
     <!-- Loading State -->
     @if (isLoading()) {
       <div class="p-4 md:p-6 text-center">

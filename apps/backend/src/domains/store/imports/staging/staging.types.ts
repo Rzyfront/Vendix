@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   Decider,
   ImportDecisionKind,
@@ -36,7 +37,50 @@ export interface ImportTargetCard {
   details: Record<string, unknown>;
   /** What the question is about: when it changes, the answer given before no longer holds. */
   subject?: string;
+  /** What tells apart several cards of one kind (`account:1435`, §6.4); only for {@link importDecisionKey}. */
+  column?: string;
 }
+
+/** `import_decisions.column` of how the products of a table are sold (u5-55), of kind `format`: it is of the whole table and not of one column. */
+export const MEASURE_CARD = 'measure';
+/** `column` of the cards that ask which service of Vendix a name of the file is (`service:corte`, u6-11): never the ref of a column. */
+export const BOOKING_SERVICE_CARD = 'service:';
+/** `column` of the card that asks which one loads when the batches of a file do not add up to its stock (u6-08): the total of a document has none. */
+export const BATCHES_CARD = 'batches';
+
+/**
+ * Key of an answer among the ones of a table: its kind. `opening_double_count`
+ * and `opening_includes_advances` ask one card per account, and
+ * `opening_includes_subledgers` one for the stock, the receivables and the
+ * payables: there it carries which (§6.4, §18.6.1). So does the `relation` card
+ * of a booking, one per service the store does not have by that name (u6-11).
+ * Next to the `location` card of a table, `location:new` asks whether to create
+ * the warehouses it names (u6-07), and next to the total of a document,
+ * `document_total:batches` compares the batches with the stock (u6-08).
+ */
+const COLUMN_KINDS: readonly string[] = ['opening_double_count', 'opening_includes_advances', 'opening_includes_subledgers', 'location'];
+export const importDecisionKey = (kind: string, column?: string | null): string =>
+  // How the products are sold (u5-55) is of the table; the rest of `format`, of a column.
+  column &&
+  (COLUMN_KINDS.includes(kind) ||
+    (kind === 'format' && column === MEASURE_CARD) ||
+    (kind === 'document_total' && column === BATCHES_CARD) ||
+    (kind === 'relation' && column.startsWith(BOOKING_SERVICE_CARD)))
+    ? `${kind}:${column}`
+    : kind;
+
+/**
+ * §18.6.1: one card per account for the whole run (`table_id = null`). Here and
+ * not in its adapter, which reads the staging: the staging needs it while it
+ * loads, and a cycle would leave it `undefined` without an error.
+ */
+export const ADVANCES_KIND = 'opening_includes_advances' satisfies ImportDecisionKind;
+
+/** Whether an answer to it asks to type CARGAR: the books have less than what it declares. */
+export const isTypedAdvancesChoice = (value: string, details: unknown): boolean => {
+  const missing = (details as { missing?: Record<string, unknown> } | null | undefined)?.missing;
+  return Number(missing?.[value] ?? 0) > 0;
+};
 
 /** Notices a target gives about its own table (`ImportTableNotice.key`), worked out with every validation. */
 export const IMPORT_TARGET_NOTICES = {
@@ -44,9 +88,40 @@ export const IMPORT_TARGET_NOTICES = {
   openingTotals: 'imports.notice.opening_totals',
   /** The line «Cuadre de apertura» the person accepted (D16). */
   openingPlug: 'imports.notice.opening_plug',
+  /** «Cargar 1.204 asientos cuadrados y descargar los 3 descuadrados» (§6.5). */
+  journalEntries: 'imports.notice.journal_entries',
+  /** «Esta contabilidad es de la organización: afecta a 4 tiendas» (§5.5, §6.6). */
+  organizationAccounting: 'imports.notice.organization_accounting',
+  /** Initial stock an import took out and could not bring back (§6.5.1 point 1.3). */
+  initialStockWaiting: 'imports.notice.initial_stock_waiting',
+  /** Inventory that a sheet did not bring and its import took out (PERLA-U311 Q2). */
+  initialStockMissing: 'imports.notice.initial_stock_missing',
+  /** Initial loads whose entry is not in the inventory account (PERLA-U311 Q3). */
+  initialStockElsewhere: 'imports.notice.initial_stock_elsewhere',
+  /** Entries that move inventory in accounts the initial stock does not use (PERLA-U311 N3). */
+  inventoryOtherAccounts: 'imports.notice.inventory_other_accounts',
+  /** Using a wallet books nothing in this store: the opening advances would stay open (PERLA-O6 e.9). */
+  walletFlowOff: 'imports.notice.wallet_flow_off',
+  /** Nobody hears of the bookings today, the usual reminders go out later, and what the file brings paid in advance (u6-11). */
+  bookings: 'imports.notice.bookings',
+  /** The payments and the delivery of a layaway plan book nothing in this store (PERLA-O6 e.9). */
+  layawayFlowOff: 'imports.notice.layaway_flow_off',
 } as const;
 const TARGET_NOTICE_KEYS: ReadonlySet<unknown> = new Set(Object.values(IMPORT_TARGET_NOTICES));
 export const isTargetNotice = (notice: unknown): boolean => TARGET_NOTICE_KEYS.has((notice as { key?: unknown } | null)?.key);
+
+/** Warning of a row of Productos whose category or brand does not exist: the load creates it. */
+export const IMPORT_NEW_REFERENCE = 'will_create_reference';
+/** That notice with the name apart from its words: the screen does not read them. */
+export interface ImportNewReferenceIssue extends ImportRowIssue {
+  reference: string;
+}
+/** The notices a review left before they said it apart («Se creará la marca «Prueba».») get it when they are read. */
+export function withNewReference<T extends ImportRowIssue>(issue: T): T {
+  if (issue.code !== IMPORT_NEW_REFERENCE || (issue as Partial<ImportNewReferenceIssue>).reference) return issue;
+  const reference = /^Se creará la (?:categoría|marca) «(.+)»\.$/.exec(issue.message)?.[1];
+  return reference ? { ...issue, reference } : issue;
+}
 
 // ─── import_staging_rows.raw ────────────────────────────────────────────────
 
@@ -79,6 +154,12 @@ export interface StagingRaw {
   native?: string[];
   /** Row added by hand that came from the replaced version of the file: its `row_ref` there. */
   added_from?: string;
+  /** Row of {@link isAdvancesTable}: `row_ref` of the booking that brought the money. */
+  booking?: string;
+  /** Row of {@link isAdvancesTable}: the customer its booking found; the balance is theirs. */
+  customer?: AdvanceCustomer | null;
+  /** Row of a booking that does not enter now: what the person had decided about its advance. */
+  advance?: KeptAdvance;
   edits?: Record<string, string>;
   before?: Record<string, unknown>;
   /** What the preview showed that a chosen row changes; the load compares it. */
@@ -206,6 +287,9 @@ export interface StagingTableRecord {
   layout_ops: unknown;
   document_header: unknown;
   row_count: number;
+  /** Written by the load (§4.6). */
+  apply_order?: number | null;
+  apply_cursor?: unknown;
   created_at?: Date;
 }
 
@@ -271,11 +355,13 @@ export interface StagingRunRecord {
   failure_code: string | null;
   split_group_id: string | null;
   split_part: number | null;
-  /** «Reintentar filas con error»: the run whose rows this one retries. */
+  /** «Corregir ahora»: the run whose rows this one retries. */
   parent_run_id?: number | null;
   /** Count per table and total, written when the load ends (§18.1, u6-21). */
   tally?: unknown;
   stage_progress: unknown;
+  /** Rows an assistant set aside when it confirmed (`ImportVexRowReservation`, u5-12a). */
+  vex_row_reservation?: unknown;
   /** `{ sources: [{ source_id, code, message }] }` from the AI reader (u4-02). */
   error_detail?: unknown;
   created_at: Date;
@@ -315,6 +401,62 @@ export function isStagingTableReplaced(table: { decided_by: unknown }): boolean 
   const d = table.decided_by;
   return !!d && typeof d === 'object' && !Array.isArray(d) && (d as Record<string, unknown>)[STAGING_REPLACED_BY_KEY] != null;
 }
+
+// ─── Advances of the bookings (u6-38) ───────────────────────────────────────
+
+const ADVANCES_KEY_PREFIX = 'adv-';
+/** Width of `import_tables.table_key`. */
+const TABLE_KEY_MAX = 64;
+
+/** `table_key` of the balances in favour a sheet of bookings brings; it survives «Reintentar» and «Dividir». */
+export function advancesTableKey(sheet_key: string): string {
+  const key = `${ADVANCES_KEY_PREFIX}${sheet_key}`;
+  if (key.length <= TABLE_KEY_MAX) return key;
+  return `${ADVANCES_KEY_PREFIX}${createHash('sha256').update(sheet_key).digest('hex').slice(0, 40)}`;
+}
+
+/** A table of balances the importer made from the advances of a sheet of bookings: it follows that sheet. */
+export const isAdvancesTable = (table: { is_manual?: boolean | null; table_key: string }): boolean =>
+  !!table.is_manual && table.table_key.startsWith(ADVANCES_KEY_PREFIX);
+
+/** {@link isAdvancesTable} for Prisma: `NOT: ADVANCES_TABLE_WHERE` leaves them out. */
+export const ADVANCES_TABLE_WHERE = { is_manual: true, table_key: { startsWith: ADVANCES_KEY_PREFIX } };
+
+/** One balance of that table: the booking it comes from and its cells, in the order of its columns. */
+export interface BookingAdvance {
+  booking: string;
+  row_number: number;
+  cells: string[];
+  /** `null`: who books is only a contact. */
+  customer: AdvanceCustomer | null;
+}
+
+/**
+ * Where what a booking brings paid goes: `table` = to the balances in favour
+ * of this same import; `stuck` = it is there and cannot load yet; `left` =
+ * there the person answered not to load it; `denied` = whoever loads may not
+ * load them; `apart` = the person loads it later, because the target is off or
+ * they left that table, or that row, out. The row of the booking says it with
+ * the code `advance_<route>`.
+ */
+export type AdvanceRoute = 'table' | 'stuck' | 'left' | 'denied' | 'apart';
+
+/** Whoever the booking resolved to; `id: null` = a row of the sheet of customers of this same import. */
+export interface AdvanceCustomer {
+  id: number | null;
+  document: string | null;
+  name: string;
+}
+
+export interface KeptAdvance {
+  cells: string[];
+  customer: AdvanceCustomer | null;
+  edits: Record<string, string>;
+  excluded: boolean;
+}
+
+/** `decided_by` key of a sheet of bookings: header its table of advances had when it was left without rows. */
+export const ADVANCES_HEADER_KEY = 'advances_header';
 
 /** Table statuses that never load nor count (§4.6). */
 export const STAGING_IGNORED_TABLE_STATUSES: readonly string[] = [

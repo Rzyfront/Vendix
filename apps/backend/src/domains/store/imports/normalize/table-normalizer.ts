@@ -36,10 +36,12 @@ import {
   isFooterLine,
   isHeaderBand,
   isTotalLine,
+  wholeTotalRank,
   lineKey,
   newTableStartIndex,
   nonEmptyCount,
   positionalHeader,
+  tableTitles,
 } from './layout-detection';
 import type {
   NormalizeInput,
@@ -49,6 +51,7 @@ import type {
   NormalizedCell,
   NormalizedColumn,
   NormalizedRow,
+  NormalizedSourceTotals,
   NormalizedRowBatch,
   NormalizedTable,
   TableNormalizerOptions,
@@ -75,12 +78,18 @@ export const NORMALIZER_SAMPLE_ROWS = 200;
 const MAX_BUFFERED_LINES = 1_000;
 /** A one-cell row of a narrower table is data, not a footer. */
 const FOOTER_MIN_COLUMNS = 3;
+/** «Total» rows kept per table: a report has one or two. */
+const MAX_KEPT_TOTALS = 20;
+/** Columns whose total is a figure: a document or a phone never is. */
+const FIGURE_TYPES = new Set<NormalizedColumn['semantic']>(['money', 'number', 'integer', 'quantity']);
 
 interface Segment {
   table_key: string;
   header_source: NormalizedTable['header_source'];
   header_row_number: number | null;
   header_band_row_number: number | null;
+  /** `NormalizedTable.titles`. */
+  titles?: string[];
   /** `lineKey` of the header row, to drop repeated headers. */
   header_key: string | null;
   /** Names by source column. */
@@ -102,6 +111,10 @@ interface Segment {
    * ends there, records when more rows follow. `null` before a total.
    */
   after_total: SourceLine[] | null;
+  /** Rows that may be the total of the whole table (`source_totals`). */
+  totals: SourceLine[];
+  /** A «Total» had more rows after it: from there on, «Total» is the one of each group. */
+  grouped_totals: boolean;
 }
 
 interface MergeState extends NormalizeMergedRange {
@@ -217,10 +230,44 @@ export class TableNormalizerSession {
       header_source: s.header_source,
       header_row_number: s.header_row_number,
       header_band_row_number: s.header_band_row_number,
+      ...(s.titles?.length ? { titles: s.titles } : {}),
       columns: s.columns ? s.columns.map((c) => ({ ...c })) : [],
       rows: [],
       skipped: [...s.skipped].sort((a, b) => a.row_number - b.row_number),
+      ...this.sourceTotals(s),
     }));
+  }
+
+  /**
+   * What the file says the whole table adds up to (S26b). «Gran total» wins
+   * over «Total»; two that say different things are the totals of parts, and
+   * nobody guesses which one is the whole. Once one was of a group, only
+   * «Gran total» is of the table.
+   */
+  private sourceTotals(segment: Segment): Pick<NormalizedTable, 'source_totals'> {
+    const rank = Math.max(0, ...segment.totals.map((line) => wholeTotalRank(line.cells)));
+    const read = segment.totals
+      .filter((line) => wholeTotalRank(line.cells) === rank)
+      .map((line) => ({ row_number: line.row_number, ...this.figuresOf(segment, line) }));
+    const [first] = read;
+    if (segment.grouped_totals && rank < 2) return {};
+    if (!first || Object.keys(first.values).length === 0) return {};
+    return read.every((other) => JSON.stringify(other.values) === JSON.stringify(first.values)) ? { source_totals: first } : {};
+  }
+
+  private figuresOf(segment: Segment, line: SourceLine): Pick<NormalizedSourceTotals, 'values' | 'texts'> {
+    const values: Record<string, string> = {};
+    const texts: Record<string, string> = {};
+    for (const column of segment.columns ?? []) {
+      if (!FIGURE_TYPES.has(column.semantic)) continue;
+      const text = line.cells[column.source_index] ?? '';
+      const typed = line.values?.[column.source_index];
+      const { value, issue } = readCell(text, column, typed, this.today);
+      if (typeof value !== 'number' || !Number.isFinite(value) || issue) continue;
+      values[column.index] = String(value);
+      if (typeof typed !== 'number' && /[.,]/.test(text)) texts[column.index] = `${value < 0 ? '-' : ''}${text.replace(/[^\d.,]/g, '')}`;
+    }
+    return { values, ...(Object.keys(texts).length > 0 ? { texts } : {}) };
   }
 
   // ─── Lines ────────────────────────────────────────────────────────────────
@@ -378,6 +425,8 @@ export class TableNormalizerSession {
       skipped: [],
       pending_blanks: [],
       after_total: null,
+      totals: [],
+      grouped_totals: false,
     };
   }
 
@@ -434,6 +483,9 @@ export class TableNormalizerSession {
       bandLine ? header.cells : [],
     );
     segment.header_band_row_number = bandLine?.row_number ?? null;
+    segment.titles = tableTitles(
+      lines.slice(0, index).filter((line) => line !== bandLine),
+    );
     for (let i = 0; i < index; i++) {
       if (lines[i] !== bandLine && !isBlankLine(lines[i].cells)) {
         segment.skipped.push({
@@ -519,6 +571,7 @@ export class TableNormalizerSession {
     }
     if (isTotalLine(line.cells)) {
       this.skip(segment, line, 'total');
+      if (wholeTotalRank(line.cells) > 0 && segment.totals.length < MAX_KEPT_TOTALS) segment.totals.push(line);
       segment.after_total ??= [];
       return;
     }
@@ -535,6 +588,9 @@ export class TableNormalizerSession {
       }
       // The table goes on: they were rows of it.
       segment.after_total = null;
+      // So was not of the whole table what that «Total» added up.
+      segment.grouped_totals ||= segment.totals.length > 0;
+      segment.totals = [];
       for (const row of held) this.record(segment, row);
     }
     this.record(segment, line);
@@ -726,7 +782,7 @@ export class TableNormalizerSession {
     checkSeparateDv(columns, row.cells);
     const last = this.out[this.out.length - 1];
     if (last && last.table_key === segment.table_key) last.rows.push(row);
-    else this.out.push({ table_key: segment.table_key, rows: [row] });
+    else this.out.push({ table_key: segment.table_key, columns, rows: [row] });
   }
 
   private drain(): NormalizedRowBatch[] {

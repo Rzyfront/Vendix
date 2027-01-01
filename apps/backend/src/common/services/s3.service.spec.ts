@@ -208,6 +208,20 @@ describe('S3Service · importer additions (u1-03)', () => {
     });
   });
 
+  it('downloadHead asks only for the first bytes and says the whole size; an empty object has none', async () => {
+    const service = makeService();
+    const bucket = new InMemoryS3Double({ versioned: true });
+    bucket.installOn(service);
+    await service.putObjectEncrypted(KEY, Buffer.from('0123456789'), 'text/plain');
+    await expect(service.downloadHead(KEY, 4)).resolves.toEqual({ body: Buffer.from('0123'), size: 10 });
+    expect(bucket.sent.at(-1)).toEqual({ name: 'GetObjectCommand', input: expect.objectContaining({ Key: KEY, Range: 'bytes=0-3' }) });
+    await expect(service.downloadHead(KEY, 50)).resolves.toEqual({ body: Buffer.from('0123456789'), size: 10 });
+    await service.putObjectEncrypted(KEY, Buffer.alloc(0), 'text/plain');
+    await expect(service.downloadHead(KEY, 4)).resolves.toEqual({ body: Buffer.alloc(0), size: 0 });
+    await expect(service.downloadHead(`${KEY}x`, 4)).rejects.toMatchObject({ name: 'NoSuchKey' });
+    await expect(service.downloadHead('../x', 4)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
   it('hashObject hashes the requested version, or the latest without one', async () => {
     const service = makeService();
     const bucket = new InMemoryS3Double({ versioned: true });

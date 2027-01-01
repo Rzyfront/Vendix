@@ -29,7 +29,11 @@ import { ImportApplyReconciler } from '../apply/import-apply.reconciler';
 import { ImportApplyRepository, type ImportApplyDb } from '../apply/import-apply.repository';
 import { ImportApplyRunner } from '../apply/import-apply.runner';
 import type { ImportApplyHandler, ImportApplyJobData } from '../apply/import-apply.types';
-import { IMPORT_ENABLED_SCOPE, type ImportTransactionOptions } from '../contracts/import-decisions';
+import { ImportArchiveRepository } from '../archive/import-archive.repository';
+import { ImportArchiveWriterService } from '../archive/import-archive-writer.service';
+import { versionedS3 } from '../archive/import-archive.world-spec';
+import { importSourceArchiveKey } from '../cleanup/import-archive-key';
+import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS, type ImportTransactionOptions } from '../contracts/import-decisions';
 import type { ImportTargetKey } from '../contracts/imports-contract';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { PrismaImportRevertInterruptedPages } from './import-revert-interrupted';
@@ -41,7 +45,9 @@ import {
   ImportRevertService,
   PrismaImportRevertStore,
   PrismaImportRevertTransactions,
+  importRevertTxOptions,
   isRevertSerializationFailure,
+  type ImportRevertHandler,
   type ImportRevertJobData,
   type ImportRevertRequest,
   type ImportRevertRunRow,
@@ -493,6 +499,38 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect((await preview(who, job)).preview.so_far).toEqual(records);
   });
 
+  it('products loaded with their quantity and its entries: the preview says the ones the undo then reverses, and when a month is closed (u5-06)', async () => {
+    const who = await createStore('ENT');
+    const job = await createRun(who, 'products', products(uid()));
+    realCosting();
+    expect(await load(who, job)).toBe('completed');
+    const { organization_id } = who;
+    // Booked by the engine after the load: the effects only know the adjustment.
+    const booked = await db().accounting_entries.findMany({
+      where: { organization_id, source_type: 'inventory.adjusted' },
+      select: { id: true, entry_number: true, fiscal_period_id: true },
+      orderBy: { id: 'asc' },
+    });
+    expect(booked).toHaveLength(3);
+    const said = { total: 3, first: booked.map((e: any) => ({ id: e.id, number: e.entry_number })) };
+    expect((await preview(who, job)).preview.entries).toEqual({ ...said, same_date: true });
+
+    const run = (await runOf(job)) as any;
+    const adjustments = (await itemsOf(job)).filter((i) => i.entity === 'inventory_adjustments').map((i) => i.entity_id as number);
+    const sources = { ids: [], adjustments };
+    const month = (status: string) => db().fiscal_periods.update({ where: { id: booked[0].fiscal_period_id }, data: { status } });
+    await month('closed');
+    expect(await store.entries(db(), run, sources)).toEqual({ ...said, same_date: false });
+    await month('open');
+    expect(await store.entries(db(), { ...run, store_id: b.store_id, organization_id: b.organization_id }, sources)).toBeNull();
+
+    expect(await undo(who, job)).toBe('reverted');
+    const reversals = await db().accounting_entries.findMany({ where: { organization_id, source_type: 'reversal' }, select: { reversal_of_entry_id: true } });
+    expect(reversals.map((r: any) => r.reversal_of_entry_id).sort((x: number, y: number) => x - y)).toEqual(booked.map((e: any) => e.id));
+    expect((await store.documents(db(), run, ['entry']))[0].total).toBe(said.total);
+    expect(await store.entries(db(), run, sources)).toBeNull();
+  });
+
   it('a record of the cut page changed by hand: «Continuar» first; past that moment the undo leaves it to check', async () => {
     const rows = suppliers(uid());
     const job = await createRun(a, 'suppliers', rows);
@@ -585,6 +623,37 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect(await db().product_variants.count({ where: { id: { in: [kept.id, added.id] } } })).toBe(2);
     const stock = await db().stock_levels.aggregate({ where: { product_variant_id: kept.id }, _sum: { quantity_on_hand: true } });
     expect(Number(stock._sum.quantity_on_hand)).toBe(7);
+  });
+
+  it('its historical archive says «Carga deshecha» of what the undo took and keeps the rest as loaded (u6-02)', async () => {
+    const rows = products(uid());
+    const job = await createRun(a, 'products', rows);
+    const tenant = { store_id: a.store_id, organization_id: a.organization_id };
+    const { s3, bucket } = versionedS3();
+    const source = await db().import_sources.findFirstOrThrow({ where: { run_id: job.run_id } });
+    const archive_key = importSourceArchiveKey({ ...tenant, public_id: job.public_id }, source.id);
+    bucket.seed(archive_key, Buffer.from(rows.map((r) => `${r.sku};${r.base_price}`).join('\n')), 'text/csv');
+    await db().import_sources.update({ where: { id: source.id }, data: { archive_key, file_name: 'carga.csv', mime: 'text/csv' } });
+    const archives = new ImportArchiveWriterService(new ImportArchiveRepository(prisma), s3);
+    const states = async (): Promise<string[]> => {
+      expect(await archives.execute({ id: job.run_id, store_id: a.store_id })).toBe('complete');
+      const entries = await db().import_archive_entries.findMany({ where: { archive: { run_id: job.run_id } }, orderBy: { row_number: 'asc' } });
+      return entries.map((e: any) => e.state);
+    };
+    expect(await load(a, job)).toBe('completed');
+    expect(await states()).toEqual(['loaded', 'loaded', 'loaded', 'loaded']);
+    // The size is a size: under `products` its id is another product.
+    const results = await db().import_row_outcomes.findMany({ where: { run_id: job.run_id }, orderBy: { row_number: 'asc' } });
+    expect(results.map((r: any) => r.entity)).toEqual(['products', 'products', 'product_variants', 'products']);
+
+    const where = { store_id: a.store_id, sku: rows[0].sku as string };
+    await db().products.updateMany({ where, data: { name: 'Nombre cambiado a mano' } });
+    expect(await undo(a, job)).toBe('partially_reverted');
+    expect(await states()).toEqual(['loaded', 'reverted', 'reverted', 'reverted']);
+
+    await db().products.updateMany({ where, data: { name: rows[0].name as string } });
+    expect(await undo(a, job, { scope: 'all', retry: 'blocked' })).toBe('reverted');
+    expect(await states()).toEqual(['reverted', 'reverted', 'reverted', 'reverted']);
   });
 
   it('what kept a product is solved: ONE retry takes it with its category and its brand', async () => {
@@ -755,6 +824,56 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
       await undo(who, job, { scope: 'all', retry: 'blocked' });
       expect(await stock()).toBe(0);
       expect(await sizeItem()).toMatchObject(ZEROED);
+    });
+
+    it('the product and its other sizes in the same file go back to their data; only the new size stays, in 0 (u6-qa2 P3)', async () => {
+      const who = await createStore('P');
+      const tag = uid();
+      const sku = `T-${tag}`;
+      const old = await db().products.create({
+        data: { store_id: who.store_id, name: 'Camiseta', slug: `camiseta-${tag}`, sku, base_price: 30_000, cost_price: 4_100, state: 'active', track_inventory: true },
+      });
+      const small = await db().product_variants.create({ data: { product_id: old.id, sku: `${sku}-S`, name: 'Camiseta S', attributes: { Talla: 'S' }, price_override: 30_000 } });
+      const job = await createRun(
+        who,
+        'products',
+        [
+          { sku, name: 'Camiseta', base_price: 33_000 },
+          { parent_sku: sku, sku: `${sku}-S`, name: 'Camiseta S', variant_size: 'S', base_price: 33_000 },
+          { parent_sku: sku, sku: `${sku}-XL`, name: 'Camiseta XL', variant_size: 'XL', base_price: 33_000, cost_price: 4_100, stock_quantity: 7 },
+        ],
+        'upsert',
+      );
+      realCosting();
+      expect(await load(who, job)).toBe('completed');
+      const prices = async () => [
+        Number((await db().products.findUniqueOrThrow({ where: { id: old.id } })).base_price),
+        Number((await db().product_variants.findUniqueOrThrow({ where: { id: small.id } })).price_override),
+      ];
+      expect(await prices()).toEqual([33_000, 33_000]);
+      const { blocked_total, blocked } = (await preview(who, job)).preview;
+      expect({ blocked_total, blocked: blocked.map((b) => [b.locator, b.label, b.revert_reason]) }).toEqual({
+        blocked_total: 1, blocked: [[expect.any(String), expect.stringContaining('XL'), 'used_downstream']],
+      });
+      expect(await undo(who, job)).toBe('partially_reverted');
+      expect(await prices()).toEqual([30_000, 30_000]);
+      const size = await db().product_variants.findFirstOrThrow({ where: { sku: `${sku}-XL` } });
+      const stock = await db().stock_levels.aggregate({ where: { product_variant_id: size.id }, _sum: { quantity_on_hand: true } });
+      expect(Number(stock._sum.quantity_on_hand)).toBe(0);
+      const held = (await itemsOf(job)).filter((i) => i.revert_status !== 'reverted');
+      expect(held).toEqual([expect.objectContaining({ entity: 'product_variants', entity_id: size.id, ...ZEROED })]);
+      // What the plan reads, without `before`/`after`: only a product whose state the file left alone lets go of its new size.
+      const kept = async () => {
+        const run = (await store.loadRun(db(), who.store_id, job.run_id)) as any;
+        const item = ((await store.allItems(db(), run)) as any[]).find((i) => i.entity === 'products');
+        return [item.before, item.after, item.state_kept];
+      };
+      expect(await kept()).toEqual([null, null, true]);
+      await db().import_run_items.updateMany({
+        where: { run_id: job.run_id, entity: 'products' },
+        data: { before: { state: 'archived' }, after: { state: 'active' } },
+      });
+      expect(await kept()).toEqual([null, null, false]);
     });
 
     it('sold afterwards: neither its stock nor the size are touched', async () => {
@@ -1117,6 +1236,152 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect(await shown(a, 'suppliers', rows)).toBe(0);
   });
 
+  /**
+   * Como dueño de una tienda, quiero que «Deshacer» termine aunque otra tienda
+   * esté cargando su contabilidad, sin que un producto quede a medias.
+   */
+  it('a transaction that expired (P2028), before or after its commit, is repeated and each product goes out once (u5-37, u5-38)', async () => {
+    const tag = uid();
+    const rows: Data[] = [1, 2].map((n) => ({ name: `Producto ${tag} ${n}`, sku: `P-${tag}-${n}`, base_price: 10_000, cost_price: 4_000, stock_quantity: 5 }));
+    const job = await createRun(a, 'products', rows);
+    expect(await load(a, job)).toBe('completed');
+    const expired = () => Object.assign(new Error('Transaction already closed: a query cannot be executed on an expired transaction.'), { code: 'P2028' });
+    const tx = (engine as any).tx as PrismaImportRevertTransactions;
+    const serializable = tx.serializable.bind(tx);
+    let calls = 0;
+    jest.spyOn(tx, 'serializable').mockImplementation(async (fn: any, options: any) => {
+      calls += 1;
+      const call = calls;
+      const out = await serializable(async (client: any) => {
+        const done = await fn(client);
+        // Everything of the product is written when the time ends.
+        if (call === 1) throw expired();
+        return done;
+      }, options);
+      // The answer of a commit that did happen is lost.
+      if (call === 2) throw expired();
+      return out;
+    });
+    expect(await undo(a, job)).toBe('reverted');
+    expect(calls).toBe(3);
+    const items = await itemsOf(job);
+    expect(items.map((i) => i.revert_status)).toEqual(items.map(() => 'reverted'));
+    expect(await shown(a, 'products', rows)).toBe(0);
+    const saved = await db().products.findMany({ where: { store_id: a.store_id, sku: { in: rows.map((r) => r.sku) } }, include: { stock_levels: true } });
+    expect(saved.map((p: any) => p.stock_levels.reduce((n: number, s: any) => n + Number(s.quantity_on_hand), 0))).toEqual([0, 0]);
+    // The stock in and the stock out of each one, once.
+    expect(await db().inventory_adjustments.count({ where: { product_id: { in: saved.map((p: any) => p.id) } } })).toBe(4);
+  });
+
+  /**
+   * Como dueño de una tienda que cargó miles de productos, quiero que «Deshacer»
+   * los quite de a varios, para que termine a tiempo y deje lo mismo que uno por uno.
+   */
+  it('several products in one transaction leave the same as one by one, also when one of them fails or was sold (u5-38)', async () => {
+    const products = registry.require('products') as unknown as ImportRevertHandler;
+    const revert = products.revert.bind(products);
+    const run = async (together: boolean, sold: boolean, fails: boolean) => {
+      const who = await createStore(together ? 'juntos' : 'uno');
+      const tag = uid();
+      const rows: Data[] = Array.from({ length: 12 }, (_, i) => ({ name: `Producto ${tag} ${i}`, sku: `T-${tag}-${i}`, base_price: 10_000, cost_price: 4_000 + i, stock_quantity: 5 }));
+      const job = await createRun(who, 'products', rows);
+      expect(await load(who, job)).toBe('completed');
+      const saved = async () => {
+        const found = await db().products.findMany({ where: { store_id: who.store_id }, include: { stock_levels: true } });
+        return rows.map((row) => found.find((p: any) => p.sku === row.sku));
+      };
+      const before = await saved();
+      const ids = before.map((p) => p.id);
+      const adjustments = async () =>
+        (await db().inventory_adjustments.findMany({ where: { product_id: { in: ids } }, orderBy: { id: 'asc' } })) as { id: number; product_id: number; quantity_change: number }[];
+      const entriesOf = async (states?: string[]) =>
+        (await db().accounting_entries.findMany({ where: { store_id: who.store_id, ...(states ? { status: { in: states } } : {}) }, orderBy: { id: 'asc' } })) as any[];
+      for (let i = 0; i < 100 && (await entriesOf(['posted'])).length < rows.length; i += 1) await new Promise((r) => setTimeout(r, 100));
+      const loaded = await adjustments();
+      // Somebody sold one of the third product.
+      if (sold) {
+        await db().inventory_movements.create({
+          data: { organization_id: who.organization_id, product_id: ids[2], from_location_id: before[2].stock_levels[0].location_id, quantity: 1, movement_type: 'sale', user_id: who.user_id },
+        });
+      }
+      const spies = [
+        ...(together ? [] : [jest.spyOn(engine, 'revertTogether').mockResolvedValue(null)]),
+        jest.spyOn(products, 'revert').mockImplementation(async (items, effects, ctx) => {
+          if (fails && items.some((i) => i.entity_id === ids[7])) throw new Error('boom');
+          return revert(items, effects, ctx);
+        }),
+      ];
+      const transactions = (engine as any).tx as PrismaImportRevertTransactions;
+      const inTx = transactions.serializable.bind(transactions);
+      let headers = 0;
+      const serializable = jest.spyOn(transactions, 'serializable').mockImplementation((body, options) =>
+        inTx((tx) => {
+          const counted = new Proxy(tx, {
+            get: (target, key) => {
+              const value: unknown = Reflect.get(target, key, target);
+              if (typeof value !== 'function') return value;
+              return (...args: unknown[]): unknown => {
+                if (key === '$queryRaw' && (args[0] as { strings?: string[] }).strings?.join('').includes('r."split_group_id"::text AS split_group_id')) headers += 1;
+                return (value as (...a: unknown[]) => unknown).apply(target, args);
+              };
+            },
+          });
+          return body(counted);
+        }, options),
+      );
+      const status = await undo(who, job);
+      const calls = serializable.mock.calls.length;
+      [...spies, serializable].forEach((spy) => spy.mockRestore());
+      const entries = await entriesOf();
+      return {
+        calls,
+        headers,
+        left: {
+          status,
+          items: (await itemsOf(job)).map((i) => [i.entity, i.entity === 'products' ? ids.indexOf(i.entity_id) : null, i.revert_status, i.revert_reason, i.revert_message]),
+          products: (await saved()).map((p) => [p.state, Number(p.stock_quantity), String(p.cost_price), p.stock_levels.map((l: any) => [Number(l.quantity_on_hand), String(l.cost_per_unit)])]),
+          adjustments: (await adjustments()).slice(loaded.length).map((x) => [ids.indexOf(x.product_id), x.quantity_change]).sort(([x], [y]) => x - y),
+          entries: entries.map((e) => [e.source_type, e.status, String(e.total_debit), String(e.total_credit)]).sort(),
+          numbers: new Set(entries.map((e) => e.entry_number)).size === entries.length,
+        },
+      };
+    };
+    const clean = await run(true, false, false);
+    // Five records at most in each one: two products with their stock (u6-12).
+    expect(clean.calls).toBe(6);
+    // The run is read once in each one, not once per handler and per record.
+    expect(clean.headers).toBe(6);
+    expect(clean.left.status).toBe('reverted');
+    expect(clean.left.adjustments).toHaveLength(12);
+    expect(clean.left).toEqual((await run(false, false, false)).left);
+
+    const mixed = await run(true, true, true);
+    expect(mixed.left.items.filter(([, , status]) => status !== 'reverted').map(([entity, n, status]) => [entity, n, status])).toEqual(
+      expect.arrayContaining([['products', 2, 'blocked'], ['products', 7, 'failed']]),
+    );
+    expect(mixed.left.adjustments).toHaveLength(10);
+    expect(mixed.left).toEqual((await run(false, true, true)).left);
+  });
+
+  it('a P2028 that repeats leaves the item failed, asking to try again, and nothing half undone', async () => {
+    const rows = suppliers(uid()).slice(0, 1);
+    const job = await createRun(a, 'suppliers', rows);
+    expect(await load(a, job)).toBe('completed');
+    const tx = (engine as any).tx as PrismaImportRevertTransactions;
+    const spy = jest.spyOn(tx, 'serializable').mockRejectedValue(Object.assign(new Error('expired'), { code: 'P2028' }));
+    jest.spyOn((engine as any).clock, 'sleep').mockResolvedValue(undefined);
+    await undo(a, job);
+    expect(spy).toHaveBeenCalledTimes(4);
+    expect(await itemsOf(job)).toEqual([expect.objectContaining({ revert_status: 'failed', revert_message: 'imports.revert.failed.retries_exhausted' })]);
+    expect(await shown(a, 'suppliers', rows)).toBe(1);
+  });
+
+  it('an opening balance is one record with its whole entry: its undo has the time of an accounting table (u5-37)', () => {
+    const unit = (target: ImportTargetKey) => ({ kind: 'item' as const, items: [{ target }] as never });
+    expect(importRevertTxOptions(unit('opening_balances'))).toEqual(IMPORT_LIMITS.tx.accountingTable);
+    expect(importRevertTxOptions(unit('products'))).toEqual(IMPORT_LIMITS.tx.revertItem);
+  });
+
   it('the query after a conflict somebody caught is recognised as retryable (25P02 in a model query)', async () => {
     const { store_id } = a;
     const seen = await failure(
@@ -1322,6 +1587,45 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
         ]);
         expect(documents[1].first[0].number).toContain('u522-a');
         expect(await store.documents(h.tx, run, ['entry'])).toHaveLength(1);
+        // u5-06: before undoing, only the posted ones, and whether their reversal keeps the date.
+        const both = { ids: [row.a.entry, row.b.entry], adjustments: [] as number[] };
+        expect(await store.entries(h.tx, run, both)).toBeNull();
+        await h.tx.accounting_entries.updateMany({ where: { id: { in: both.ids } }, data: { status: 'posted' } });
+        expect(await store.entries(h.tx, run, both)).toEqual({
+          total: 1,
+          first: [{ id: row.a.entry, number: documents[1].first[0].number }],
+          same_date: true,
+        });
+        // The entry a stock adjustment booked, found by the adjustment; one the organization booked in another store counts without its name.
+        const { organization_id, store_id } = h.a;
+        const { id: location } = await h.tx.inventory_locations.findFirstOrThrow({ where: { organization_id, store_id } });
+        const stock: { adjustment: number; entry: number }[] = [];
+        const sibling = (await h.insert('stores', { organization_id, name: 'Hermana', slug: `h-${uid()}` })) as number;
+        const open = await h.tx.accounting_entries.findUniqueOrThrow({ where: { id: row.a.entry } });
+        for (const of of [store_id, sibling]) {
+          const adjustment = (await h.insert('inventory_adjustments', {
+            organization_id, product_id: row.a.product, location_id: location, adjustment_type: 'initial_load',
+            quantity_before: 0, quantity_after: 1, quantity_change: 1,
+          })) as number;
+          const entry = (await h.insert('accounting_entries', {
+            organization_id, store_id: of, fiscal_period_id: open.fiscal_period_id, entry_number: `st-${uid()}`.slice(0, 50),
+            status: 'posted', source_type: 'inventory.adjusted', source_id: adjustment,
+          })) as number;
+          stock.push({ adjustment, entry });
+        }
+        // An entry of another source with the same number is not the one of the adjustment.
+        await h.insert('accounting_entries', {
+          organization_id, store_id, fiscal_period_id: open.fiscal_period_id, entry_number: `ot-${uid()}`.slice(0, 50),
+          status: 'posted', source_type: 'expense.approved', source_id: stock[0].adjustment,
+        });
+        const withStock = await store.entries(h.tx, run, { ids: both.ids, adjustments: stock.map((s) => s.adjustment) });
+        expect([withStock?.total, withStock?.first.map((f) => f.id), withStock?.same_date]).toEqual([3, [row.a.entry, stock[0].entry], true]);
+        expect(await store.entries(h.tx, run, { ids: [], adjustments: [stock[1].adjustment] })).toEqual({ total: 1, first: [], same_date: true });
+        const foreign = await rowOf(h, await h.createRun(h.b));
+        expect(await store.entries(h.tx, foreign, { ids: [], adjustments: stock.map((s) => s.adjustment) })).toBeNull();
+        const { fiscal_period_id } = await h.tx.accounting_entries.findUniqueOrThrow({ where: { id: row.a.entry } });
+        await h.tx.fiscal_periods.update({ where: { id: fiscal_period_id }, data: { status: 'closed' } });
+        expect((await store.entries(h.tx, run, both))?.same_date).toBe(false);
         expect([...(await store.rejections(h.tx, run, [2_000_000_000]))]).toEqual([]);
       });
     });

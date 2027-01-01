@@ -19,6 +19,7 @@ import {
 import { BulkColumnMapperService } from '../../bulk-import/services/bulk-column-mapper.service';
 import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
 import { ProductsBulkService } from '../../products/products-bulk.service';
+import { TAX_APPROVE_PERMISSION } from '../../products/tax-review/product-tax-approval';
 import { CostingService } from '../../inventory/shared/services/costing.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { InventoryTransactionsService } from '../../inventory/transactions/inventory-transactions.service';
@@ -157,6 +158,33 @@ describe('ProductsImportTargetAdapter · contract', () => {
   });
 });
 
+describe('ProductsImportTargetAdapter · un producto que la tienda lleva en gramos (u5-60)', () => {
+  const g = { id: 1, code: 'g', dimension: 'mass', factor_to_base: 1 };
+  const kg = { id: 2, code: 'kg', dimension: 'mass', factor_to_base: 1000 };
+  /** «Lo que cambia» of a row, before anybody chooses. */
+  const changes = async (data: Record<string, unknown>, stock_uom: object | null) => {
+    const product = {
+      id: 5, name: 'Queso', sku: 'QUESO', barcode: null, state: 'active', base_price: 32_000, cost_price: 21, stock_quantity: 12_375, track_inventory: true,
+      is_on_sale: false, sale_price: null, description: null, weight: null, brands: null, product_categories: [], product_tax_assignments: [], product_variants: [],
+      stock_uom, price_unit_quantity: stock_uom ? 1000 : 1, pricing_type: stock_uom ? 'weight' : 'unit',
+    };
+    const prisma = { products: { findMany: jest.fn(async () => [product]) }, units_of_measure: { findMany: jest.fn(async () => [g, kg]) } };
+    const target = new ProductsImportTargetAdapter({ entity: 'products' } as never, prisma as never, {} as never, parsers);
+    const described = { id: 1, existing_id: 5, matched_by: 'sku', data: { sku: 'QUESO', ...data } };
+    return JSON.stringify([...(await (target as any).describeExisting([described], { tx: prisma, snapshot: { store_id: 7 } })).values()]);
+  };
+
+  it('la cantidad se compara en gramos, y sin unidad no se compara', async () => {
+    const said = await changes({ stock_quantity: '10', __stated_units: { quantity: 'kg' } }, g);
+    expect(said).toContain('10000');
+    expect(await changes({ stock_quantity: '777' }, g)).not.toContain('777');
+  });
+
+  it('uno por unidades se compara como hoy', async () => {
+    expect(await changes({ stock_quantity: '777' }, null)).toContain('777');
+  });
+});
+
 describe('ProductsImportTargetAdapter · page isolation', () => {
   it('applyPage refuses a page transaction that is not READ COMMITTED (it could not read what the writer committed)', async () => {
     const target = new ProductsImportTargetAdapter({ entity: 'products' } as never, {} as never, { uploadProducts: jest.fn() } as never, parsers);
@@ -208,6 +236,73 @@ describe('ProductsImportTargetAdapter · grupos de una tabla muy grande (u2-10)'
     expect(Math.max(...sizes)).toBeLessThanOrEqual(5_000);
     expect(sizes.reduce((sum, n) => sum + n, 0)).toBe(40_000);
     expect(groups.filter((g) => g.node.store_parent_id)).toHaveLength(40_000);
+  });
+});
+
+describe('ProductsImportTargetAdapter · una pasada por la tabla entera (u5-38)', () => {
+  type Row = { id: number; row_number: number; row_ref: string; action: string; status: string; matched_by: null; data: Record<string, unknown> };
+  const shirt = (id: number, product: number, size: string | null): Row => ({
+    id,
+    row_number: id,
+    row_ref: `1:s1:${id}`,
+    action: 'create',
+    status: 'valid',
+    matched_by: null,
+    data: size ? { name: `Camisa ${product}`, sku: `C-${product}-${size}`, parent_sku: `C-${product}`, variant_size: size } : { name: `Camisa ${product}`, sku: `C-${product}` },
+  });
+  /** The table as the database has it, and how many times each reading of it was asked. */
+  const store = (table: Row[]) => {
+    const asked = { signals: 0, counting: 0, rows: 0 };
+    const counted = () => table.filter((row) => row.action !== 'skip');
+    const $queryRaw = jest.fn(async (sql: Prisma.Sql) => {
+      if (sql.sql.includes('AS yes')) return (asked.signals++, [{ yes: table.some((row) => 'parent_sku' in row.data) }]);
+      if (sql.sql.includes('AS counting')) return (asked.counting++, [{ counting: counted().map((row) => row.id).join() }]);
+      if (sql.sql.includes('ORDER BY r."row_number"')) return (asked.rows++, counted().map((row) => ({ ...row })));
+      return [];
+    });
+    const prisma = {
+      import_staging_rows: { findMany: jest.fn(async () => [{ run_id: 1, store_id: 1 }]) },
+      products: { findMany: jest.fn(async () => []) },
+      withoutScope: () => ({ $queryRaw }),
+    };
+    const target = new ProductsImportTargetAdapter({ entity: 'products' } as never, prisma as never, {} as never, parsers);
+    const together = (page: Row[], scope: object) =>
+      RequestContextService.runIsolated({ store_id: 1, organization_id: 1, is_super_admin: false, is_owner: true } as never, () =>
+        target.rowsTogether(page.map((row) => ({ ...row, issues: [] })) as never, { table_id: '1', run_id: 1, ...scope } as never),
+      );
+    return { asked, together };
+  };
+
+  it('sin variantes: la tabla se recorre una vez, no una por página', async () => {
+    const table = Array.from({ length: 6 }, (_, i) => shirt(i + 1, i + 1, null));
+    const { asked, together } = store(table);
+    const scope = { pass: new Map(), whole_table: true };
+    for (let i = 0; i < 6; i += 2) expect(await together(table.slice(i, i + 2), scope)).toEqual([]);
+    expect(asked).toEqual({ signals: 1, counting: 0, rows: 0 });
+  });
+
+  it('con variantes: las páginas comparten los grupos, y si una fila deja de contar se arman otra vez', async () => {
+    const table = [1, 2, 3].flatMap((p) => [shirt(p * 10, p, null), shirt(p * 10 + 1, p, 'S'), shirt(p * 10 + 2, p, 'M')]);
+    const { asked, together } = store(table);
+    const scope = { pass: new Map(), whole_table: true };
+    // Pages that cut a product: each one still gets the rest of it.
+    expect(await together(table.slice(0, 2), scope)).toEqual([10, 11, 12]);
+    expect(await together(table.slice(2, 5), scope)).toEqual([10, 11, 12, 20, 21, 22]);
+    expect(await together(table.slice(5, 9), scope)).toEqual([20, 21, 22, 30, 31, 32]);
+    expect(asked).toEqual({ signals: 0, counting: 3, rows: 1 });
+
+    table[7].action = 'skip';
+    expect(await together(table.slice(6, 7), scope)).toEqual([30, 32]);
+    expect(asked.rows).toBe(2);
+  });
+
+  it('editar celdas no usa lo que se leyó antes de escribirlas', async () => {
+    const table = [shirt(1, 1, null), shirt(2, 2, null), shirt(3, 1, 'S')];
+    const { together } = store(table);
+    const scope = { pass: new Map() };
+    expect(await together(table.slice(2), scope)).toEqual([1, 3]);
+    table[2].data = { ...table[2].data, parent_sku: 'C-2' };
+    expect(await together(table.slice(2), scope)).toEqual([2, 3]);
   });
 });
 
@@ -359,11 +454,14 @@ async function world(h: TwoStoreHarness, store: HarnessStore = h.a): Promise<Wor
     user_id: store.user_id,
     is_super_admin: false,
     is_owner: true,
+    // Whoever may change taxes (u6-29); without it the taxes of a product of the store stay.
+    permissions: [TAX_APPROVE_PERMISSION],
   };
   const as = <T>(fn: () => Promise<T>) => RequestContextService.runIsolated(context as never, fn);
   const all = <T>(sql: Prisma.Sql) => tx.$queryRaw<T[]>(sql);
   const one = async <T>(sql: Prisma.Sql) => (await all<T>(sql))[0];
-  const ctx = (r: HarnessRun = run): ApplyCtx => ({
+  const ctx = (r: HarnessRun = run): ApplyCtx & { options: { granted: 'all'; movement?: undefined } } => ({
+    options: { granted: 'all' },
     tx,
     run_public_id: r.public_id,
     snapshot: {
@@ -662,6 +760,26 @@ describeTwoStores('ProductsImportTargetAdapter · Postgres (two stores)', () => 
       expect(w.target.stockRows(loaded.staging, loaded.results).map((r) => [r.data.sku, r.data.quantity])).toEqual(
         groups[0].node.variants.map((v, i) => [v.sku, [3, 5][i]]),
       );
+    }));
+
+  it('only the row of the product announces (and creates) a new category: the one of a variant row is never created', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `CAT-${uid()}`;
+      const rows = [
+        { name: 'Camiseta', sku, base_price: '45000', variant_size: 'S', category_names: `Ropa ${sku}` },
+        { name: 'Camiseta', sku: `${sku}-M`, base_price: '45000', variant_size: 'M', category_names: `Otra ${sku}` },
+      ];
+      const staging = await w.stage(rows);
+      const validations = await w.as(() => w.target.validateRows(staging, { table_id: String(w.run.table_id), run_id: w.run.id, movement: 'create' }));
+      expect(validations.map((v) => v.issues.filter((i) => i.code === 'will_create_reference').map((i) => i.message))).toEqual([
+        [`Se creará la categoría «Ropa ${sku}».`],
+        [],
+      ]);
+      // El nombre va aparte del texto: con él la pantalla junta los avisos del mismo registro.
+      expect(validations[0].issues.find((i) => i.code === 'will_create_reference')).toMatchObject({ field: 'category_names', reference: `Ropa ${sku}` });
+      const loaded = await w.load('create', rows);
+      expect(loaded.items.filter((i) => (i.entity as string) === 'categories')).toHaveLength(1);
     }));
 
   it('B: «S; M; L» in one cell → 1 product with 3 variants (the writer splits on ; and |, a comma is a decimal: «37,5»)', () =>

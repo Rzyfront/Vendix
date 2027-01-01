@@ -66,7 +66,8 @@ describe('ImportLauncher (u5-01, §14.2)', () => {
     await router.navigateByUrl('/admin/products');
     expect(launcher.canOpen('products')).toBeTrue();
     expect(launcher.canOpen('customers')).toBeTrue();
-    for (const target of ['suppliers', 'purchase_orders', 'inventory_adjustments'] as const) {
+    expect(launcher.canOpen('inventory_adjustments')).toBeTrue();
+    for (const target of ['suppliers', 'purchase_orders', 'employees', 'org_inventory_adjustments'] as const) {
       expect(launcher.canOpen(target)).withContext(target).toBeFalse();
       expect(await launcher.open({ target })).withContext(target).toBeFalse();
     }

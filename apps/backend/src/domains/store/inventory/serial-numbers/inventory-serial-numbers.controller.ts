@@ -25,6 +25,7 @@ import {
 } from '../dto/create-inventory-serial-number.dto';
 import { ApiTags, ApiOperation, ApiParam } from '@nestjs/swagger';
 import { serial_status_enum } from '@prisma/client';
+import { AgentImportGuard } from '../../imports/vex/agent-import.guard';
 
 @ApiTags('inventory-serial-numbers')
 @Controller('store/inventory/serial-numbers')
@@ -98,6 +99,7 @@ export class InventorySerialNumbersController {
   }
 
   @Post('bulk')
+  @AgentImportGuard('stock', { context: 'serial_numbers' })
   @Permissions('store:inventory:serial_numbers:create')
   @ApiOperation({
     summary:

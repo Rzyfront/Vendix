@@ -157,6 +157,16 @@ export class VexiController {
     const voiceEffectStepId = voice
       ? await this.voiceConfirmations!.effectStepId(voice.proposal)
       : undefined;
+    // Voice and text share the conversation, so they share its limits too.
+    // Vex approves its single cards here as well, so the thread says who asks.
+    const own = await this.ownConversation(dto.conversation_id);
+    const invocation = {
+      invokingAgentKey:
+        voice?.proposal.agentKey ??
+        (await this.conversationAgentKey(own.conversationId)) ??
+        'agent',
+      ...own,
+    };
     const execution = await this.planState.applyDurableEffect(
       {
         conversationId: dto.conversation_id,
@@ -172,6 +182,7 @@ export class VexiController {
             dto.arguments as Record<string, any>,
             {
               confirmationToken: dto.confirmation_token,
+              ...invocation,
               ...(voice && { expectedPreviewHash: voice.proposal.previewHash }),
             },
           );
@@ -330,6 +341,23 @@ export class VexiController {
       },
       'Cambio aplicado',
     );
+  }
+
+  /**
+   * The thread the approval says it comes from, when it is the person's own
+   * (same rule as the chat). Any other id is dropped: nobody spends the limits
+   * of somebody else's conversation.
+   */
+  private async ownConversation(
+    conversationId?: number,
+  ): Promise<{ conversationId?: number }> {
+    const userId = RequestContextService.getContext()?.user_id;
+    if (!conversationId || !userId || !this.prisma) return {};
+    const own = await this.prisma.ai_conversations.findFirst({
+      where: { id: conversationId, user_id: userId },
+      select: { id: true },
+    });
+    return own ? { conversationId } : {};
   }
 
   /**

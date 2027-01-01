@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   ACCOUNTANT_PERMISSIONS,
+  OPENING_PORTFOLIO_PERMISSIONS,
   seedPermissionsAndRoles,
 } from '../../../prisma/seeds/permissions-roles.seed';
 import { fakeSeedClient } from '../../testing/fake-seed-client';
@@ -404,8 +405,13 @@ describe('C5 · rol accountant', () => {
     ['employee', EMPLOYEE_SNAPSHOT],
   ])('%s queda exactamente como en origin/develop', (role, snapshot) => {
     expect([...held[role]].sort()).toEqual(
-      // QUI-1375: cada persona ve sus asistencias.
-      [...snapshot, 'store:attendance:self'].sort(),
+      // QUI-1375: cada persona ve sus asistencias. u3-12 (Importador): el
+      // supervisor fiscal importa los saldos iniciales de cartera.
+      [
+        ...snapshot,
+        'store:attendance:self',
+        ...(role === 'fiscal_supervisor' ? OPENING_PORTFOLIO_PERMISSIONS : []),
+      ].sort(),
     );
   });
 

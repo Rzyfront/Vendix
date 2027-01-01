@@ -1,4 +1,5 @@
 import { Injectable, Optional } from '@nestjs/common';
+import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import {
   BULK_ENTITY_PROFILES,
   type EntityColumnProfile,
@@ -7,13 +8,16 @@ import {
   IMPORT_MOVEMENT_CATALOG,
   IMPORT_TARGET_KEYS,
   IMPORT_TARGET_MOVEMENTS,
+  importTargetEnabled,
   type FieldSpec,
   type FieldSpecType,
+  type ImportDeferredKind,
   type ImportTargetKey,
   type MovementKind,
 } from '../../contracts/imports-contract';
 import { hasExistingHooks } from '../../match/import-existing.types';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
+import { IMPORT_SKIP_CHOICE, IMPORT_TARGET_LABELS } from './target-labels';
 
 /**
  * What the cascade knows about one importable target: its fields (with the
@@ -55,6 +59,8 @@ export const IMPORT_TARGET_SIGNAL_FIELDS: Partial<Record<ImportTargetKey, readon
   purchase_orders: ['invoice_number', 'nit'],
   // A stock sheet without its store is of ONE store (u3-19).
   org_inventory_adjustments: ['store'],
+  // A stock sheet without batches keeps its module (u6-08).
+  inventory_batches: ['batch'],
   // «Correo» or «Documento» alone is any list of people (u3-20).
   crm_segment_members: ['segment'],
 };
@@ -63,12 +69,44 @@ export const IMPORT_TARGET_SIGNAL_FIELDS: Partial<Record<ImportTargetKey, readon
  * Targets that give way in R to a more general one when the table has one of
  * `fields`: a list of customers with their names and a «Segmento» column
  * creates customers, as before u3-20 (D11). The context that names the target
- * lifts it.
+ * lifts it. The other target must be in the catalog and explain the table.
  */
 export const IMPORT_TARGET_YIELDS_TO: Partial<
   Record<ImportTargetKey, { to: ImportTargetKey; fields: readonly string[] }>
 > = {
   crm_segment_members: { to: 'customers', fields: ['customer_name'] },
+  // Stock with a batch is of the module that keeps it, once it is on (u6-08), unless it is a count ({@link movesStock}).
+  inventory_adjustments: { to: 'inventory_batches', fields: ['batch'] },
+};
+
+/** Words of a sheet that counts or corrects the stock instead of opening it. */
+const MOVES_STOCK = /\b(conteos?|contad[oa]s?|counts?|ajustes?|adjustments?|bajas?|mermas?|danos?|danad[oa]s?|averias?|averiad[oa]s?|perdidas?|robos?|hurtos?)\b/;
+/** Only as the reason of a row: «Vencimiento» is also the date of a batch. */
+const REASON_OF_MOVE = /\b(vencimientos?|vencid[oa]s?|correccion(es)?|manual)\b/;
+/** A file of one sheet nobody named: the name of the file speaks for it. */
+const UNNAMED_SHEET = /^(hoja|sheet|libro)? ?\d*$/;
+
+/**
+ * Whether a table with stock counts or corrects it («Bajas», «Conteo», «Tipo
+ * de ajuste», a reason of adjustment in its cells). Batches only open the
+ * stock, so that table stays in inventory, which asks which of the three it is
+ * (u6-08): taken as initial stock, five damaged units would add up.
+ * `names`: the one of the sheet first, then its headers and those of the files.
+ */
+export function movesStock(names: { sheet: string; headers: readonly string[]; files: readonly string[] }, reasons: readonly string[]): boolean {
+  const sheet = headerKey(names.sheet);
+  const files = UNNAMED_SHEET.test(sheet) ? names.files.map((file) => headerKey(file.replace(/[_.-]+/g, ' '))) : [];
+  const said = reasons.map(headerKey);
+  return [sheet, ...names.headers.map(headerKey), ...files, ...said].some((name) => MOVES_STOCK.test(name)) || said.some((reason) => REASON_OF_MOVE.test(reason));
+}
+
+/**
+ * Modules that are off and whose data an enabled one takes meanwhile: stock
+ * with a batch is the initial stock, whose batch columns are ignored with a
+ * notice (§5.3.2, §5.6; u6-08). Never offered, nor «aún no se importa aquí».
+ */
+export const IMPORT_DEFERRED_TAKEN_BY: Partial<Record<ImportDeferredKind, ImportTargetKey>> = {
+  inventory_batches: 'inventory_adjustments',
 };
 
 /**
@@ -226,4 +264,15 @@ export class StaticCascadeTargetCatalog extends CascadeTargetCatalog {
   list(): readonly CascadeTargetSpec[] {
     return this.specs;
   }
+}
+
+/** Answers of «¿A qué módulo va esta tabla?» when the cascade does not ask it: every module that is on, or leaving it out. */
+export function importTargetChoices(catalog: Pick<CascadeTargetCatalog, 'list'>): { value: string; label: string }[] {
+  return [
+    ...catalog
+      .list()
+      .filter((spec) => importTargetEnabled(spec.key) && !IMPORT_FORMAT_TARGETS.has(spec.key))
+      .map((spec) => ({ value: spec.key as string, label: IMPORT_TARGET_LABELS[spec.key] })),
+    IMPORT_SKIP_CHOICE,
+  ];
 }

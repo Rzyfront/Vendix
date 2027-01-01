@@ -1,5 +1,6 @@
 import type { Routes } from '@angular/router';
 
+import { IMPORT_ENABLED_SCOPE } from '../../../../../shared/constants/import-decisions';
 import { IMPORT_COMMON_COPY } from './constants/copy/common';
 import { ImportsShellComponent } from './pages/imports-shell/imports-shell.component';
 
@@ -31,6 +32,20 @@ export const IMPORTS_ROUTES: Routes = [
         title: IMPORT_COMMON_COPY.pageTitleHistory,
         loadComponent: () =>
           import('./pages/history/history-page.component').then((c) => c.ImportHistoryPageComponent),
+      },
+      {
+        path: 'archive',
+        title: IMPORT_COMMON_COPY.pageTitleArchive,
+        loadComponent: () =>
+          import('./pages/archive/archive-page.component').then((c) => c.ImportArchivePageComponent),
+      },
+      {
+        // With the report off the address does not exist (u6-13).
+        path: ':public_id/reconciliation',
+        title: IMPORT_COMMON_COPY.pageTitleRun,
+        canMatch: [() => IMPORT_ENABLED_SCOPE.reconciliation],
+        loadComponent: () =>
+          import('./pages/run/reconciliation/reconciliation-page.component').then((c) => c.ReconciliationPageComponent),
       },
       {
         path: ':public_id',

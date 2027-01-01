@@ -133,6 +133,24 @@ describe('ExpensesEffects — toasts (QUI-360)', () => {
     ]);
   });
 
+  it('anterior a los saldos iniciales: pregunta en vez de avisar un error, y al continuar envía el corte (u5-41)', () => {
+    service.approveExpense.and.returnValue(
+      throwError(() => ({
+        error: { message: 'X', error_code: 'EXPENSE_BEFORE_OPENING_BALANCE', details: { opening_cutoff: '2026-12-31' } },
+      })),
+    );
+    const emitted: Action[] = [];
+    const sub = effects.approveExpense$.subscribe((a) => emitted.push(a));
+    actions$.next(ExpensesActions.approveExpense({ id: 1 }));
+    expect(emitted).toEqual([ExpensesActions.approveExpenseAsksOpening({ id: 1, opening_cutoff: '2026-12-31' })]);
+    service.approveExpense.and.returnValue(of({ data: { id: 1 } } as any));
+    actions$.next(ExpensesActions.approveExpense({ id: 1, opening_cutoff: '2026-12-31' }));
+    expect(service.approveExpense.calls.mostRecent().args).toEqual([1, { opening_cutoff: '2026-12-31' }]);
+    sub.unsubscribe();
+    runFailureToast(emitted[0]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
   it('quitar los filtros recarga la lista y los totales (QUI-1270, al guardar un gasto)', () => {
     const emitted: Action[] = [];
     const subs = [

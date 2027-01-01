@@ -56,6 +56,7 @@ import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { RequirePermissions } from '../../../auth/decorators/permissions.decorator';
 import { ResponseService } from '@common/responses/response.service';
 import { VendixHttpException, ErrorCodes } from '@common/errors';
+import { AgentImportGuard } from '../../imports/vex/agent-import.guard';
 
 @ApiTags('Inventory Adjustments')
 @Controller('store/inventory/adjustments')
@@ -105,6 +106,7 @@ export class InventoryAdjustmentsController {
   }
 
   @Post('bulk/upload')
+  @AgentImportGuard('stock', { context: 'inventory_adjustments' })
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Bulk inventory adjustment from Excel/CSV file' })
   @ApiResponse({ status: 201, description: 'Bulk adjustment processed' })
@@ -149,6 +151,7 @@ export class InventoryAdjustmentsController {
   }
 
   @Post('bulk/analyze')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'Analyze a bulk adjustment file (dry-run) and open an S3 session',
@@ -179,6 +182,7 @@ export class InventoryAdjustmentsController {
   }
 
   @Post('bulk/upload-session')
+  @AgentImportGuard('stock', { context: 'inventory_adjustments' })
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({
     summary: 'Commit a bulk adjustment session (optionally paginated)',
@@ -216,6 +220,7 @@ export class InventoryAdjustmentsController {
   }
 
   @Delete('bulk/session/:id')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @ApiOperation({ summary: 'Cancel a bulk adjustment session' })
   @ApiResponse({ status: 200, description: 'Session cancelled' })
   @RequirePermissions('store:inventory:adjustments:create')
@@ -288,6 +293,7 @@ export class InventoryAdjustmentsController {
   }
 
   @Post('batch')
+  @AgentImportGuard('stock', { context: 'inventory_adjustments' })
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Batch create inventory adjustments (draft)' })
   @ApiResponse({ status: 201, description: 'Adjustments created successfully' })
@@ -304,6 +310,7 @@ export class InventoryAdjustmentsController {
   }
 
   @Post('batch-complete')
+  @AgentImportGuard('stock', { context: 'inventory_adjustments' })
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Batch create and approve inventory adjustments' })
   @ApiResponse({
@@ -323,6 +330,7 @@ export class InventoryAdjustmentsController {
   }
 
   @Post('scan/async')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({
     summary: 'Enqueue inventory count sheet AI scan (async job)',
@@ -474,6 +482,7 @@ export class InventoryAdjustmentsController {
 
   /** QUI-1009 — encola el ajuste masivo como trabajo durable (202). */
   @Post('bulk/jobs')
+  @AgentImportGuard('stock', { context: 'inventory_adjustments' })
   @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({ summary: 'Enqueue a durable bulk inventory adjustment' })
   @RequirePermissions('store:inventory:adjustments:create')

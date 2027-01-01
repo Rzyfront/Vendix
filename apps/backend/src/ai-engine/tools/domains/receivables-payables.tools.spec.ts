@@ -117,6 +117,10 @@ describe('receivables-payables.tools · cartera y CxP', () => {
     expect(deps.accountsReceivableService.findAll).toHaveBeenCalledWith(
       expect.objectContaining({ status: 'partial' }),
     );
+    await run(byName.list_receivables, { status: 'cancelled' });
+    expect(deps.accountsReceivableService.findAll).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: 'cancelled' }),
+    );
   });
 
   it('list_payables dice el total real cuando hay más páginas', async () => {

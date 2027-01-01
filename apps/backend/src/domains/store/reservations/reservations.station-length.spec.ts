@@ -27,6 +27,7 @@ describe('Reprogramar una reserva de estación conserva su duración (QUI-1413)'
       bookings: { update: jest.fn(async ({ data }: any) => ({ id: 7, store_id: 3, ...data })) },
       service_allocations: { findFirst: jest.fn().mockResolvedValue({ station_id: 4, provider_id: null }) },
       booking_reschedule_requests: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      booking_reminder_logs: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
     };
     const prisma = {
       products: { findFirst: jest.fn().mockResolvedValue(product) },

@@ -12,12 +12,12 @@ import { BulkUploadJobLockService } from '../../bulk-uploads/bulk-upload-job-loc
 import {
   IMPORT_TARGET_MOVEMENTS,
   IMPORT_TARGET_PERMISSIONS,
-  importCancelKey,
   importSourceModule,
   type FieldSpec,
   type ImportStagingRow,
   type ImportTargetKey,
 } from '../contracts/imports-contract';
+import { importCancelAsked } from '../common/import-cancel-signal';
 import type { ApplyCtx } from '../contracts/import-target-handler.types';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportApplyLockService } from '../apply/import-apply-lock.service';
@@ -53,8 +53,8 @@ export class RedisSignals extends ImportApplySignals {
   shutdownRequested(): boolean {
     return this.shutdown;
   }
-  async cancelRequested(publicId: string): Promise<boolean> {
-    return (await this.redis.exists(importCancelKey(publicId))) > 0;
+  async cancelRequested(publicId: string, jobId: string): Promise<boolean> {
+    return importCancelAsked(this.redis as any, publicId, jobId);
   }
 }
 
@@ -197,7 +197,7 @@ export async function makeEnv(h: TwoStoreHarness, handlers: ImportApplyHandler[]
   const runs = new ImportRunsService(prisma as any, analyzeQueue as any, {} as any, audit as any, redis as any, outcomes);
   const applyQueue = { getJob: jest.fn(async () => null) };
   const interrupted = new PrismaImportRevertInterruptedPages(repo, registry);
-  const control = new ImportRunControlService(runs, tx, repo, locks, applyQueue as any, redis as any, audit as any, interrupted, outcomes);
+  const control = new ImportRunControlService(runs, tx, repo, locks, applyQueue as any, redis as any, audit as any, interrupted, launcher as any, reconciler, outcomes);
   return {
     h,
     redis,

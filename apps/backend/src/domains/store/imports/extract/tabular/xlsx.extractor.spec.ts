@@ -351,7 +351,8 @@ describe('XlsxWorkerExtractor (u1-04, §3.2, §12.2)', () => {
         bytes: buffer,
         heapMb: 16,
         semaphore: new ImportParseSemaphore(1),
-        options: { sheetRows: 60_000, maxRows: 100_000 },
+        // Read whole, as xls and ods are: by parts it needs far less (u5-18).
+        options: { sheetRows: 60_000, maxRows: 100_000, windowBytes: 0 },
       }),
     ).catch((e: unknown) => e);
     expect((error as ImportExtractError).reason).toBe('parse_out_of_memory');

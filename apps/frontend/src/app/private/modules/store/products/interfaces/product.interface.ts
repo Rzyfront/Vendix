@@ -799,6 +799,8 @@ export interface ProductQueryDto {
    * todo el conjunto filtrado y también con búsqueda. Sin precio, al final.
    */
   sort_by?: 'price_asc';
+  /** «Ver lo importado»: `public_id` de la importación que los cargó. */
+  import_run?: string;
 }
 
 // Respuestas paginadas

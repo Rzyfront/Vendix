@@ -1,6 +1,7 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 
 import { environment } from '../../../../../../../../environments/environment';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
@@ -35,6 +36,7 @@ describe('Archivo original (u5-04a, §18.2)', () => {
     TestBed.configureTestingModule({
       imports: [ImportOriginalFileComponent],
       providers: [
+        provideRouter([]),
         provideHttpClient(),
         provideHttpClientTesting(),
         ...importReviewProviders(() => permissions),
@@ -144,5 +146,14 @@ describe('Archivo original (u5-04a, §18.2)', () => {
     fixture.detectChanges();
     expect(toast.error).toHaveBeenCalledWith('No pudimos descargar el archivo; intenta de nuevo');
     expect(button('Descargar archivo original')!.disabled).toBeFalse();
+  });
+
+  it('antes de eliminarlo dice que sus filas guardadas siguen y lleva a donde se eliminan completas (u6-14)', () => {
+    render([READ, DELETE]);
+    button('Eliminar archivo original')!.click();
+    fixture.detectChanges();
+    const form = el().querySelector('[data-testid="delete-original"]')!;
+    expect(form.textContent).toContain('las filas que guardamos en «Datos del sistema anterior» siguen ahí');
+    expect(form.querySelector('[data-testid="delete-rows"]')!.getAttribute('href')).toMatch(/\/imports\/archive$/);
   });
 });

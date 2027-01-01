@@ -1,33 +1,32 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { createHash, randomUUID } from 'crypto';
+import { Logger } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
-import { ImportPlanCapabilitiesService } from '../../../domains/store/imports/ai/import-plan-capabilities.service';
 import { CustomersImportTargetAdapter } from '../../../domains/store/imports/adapters/party/customers-import-target.adapter';
 import { CustomersImportTarget } from '../../../domains/store/imports/adapters/party/party-import-target.handler';
 import { ImportCascadeService } from '../../../domains/store/imports/classify/cascade/import-cascade.service';
 import { RegistryCascadeTargetCatalog } from '../../../domains/store/imports/classify/cascade/target-catalog';
 import { IMPORT_LIMITS, IMPORT_VEX_START_WAIT_MS } from '../../../domains/store/imports/contracts/import-decisions';
-import { IMPORT_TARGET_PERMISSIONS, type FieldSpec } from '../../../domains/store/imports/contracts/imports-contract';
+import { IMPORT_DEFERRED_KINDS } from '../../../domains/store/imports/contracts/imports-contract';
 import { useImportScope } from '../../../domains/store/imports/contracts/testing/import-scope.testing';
-import { ImportIngestService } from '../../../domains/store/imports/ingest/import-ingest.service';
 import { TableNormalizer } from '../../../domains/store/imports/normalize/table-normalizer';
 import { ImportTargetRegistry } from '../../../domains/store/imports/registry/import-target-registry';
-import { ImportRunAccessService } from '../../../domains/store/imports/staging/import-run-access.service';
-import { ImportRunLifecycleService } from '../../../domains/store/imports/staging/import-run-lifecycle.service';
-import { ImportRunViewService } from '../../../domains/store/imports/staging/import-run-view.service';
-import { ImportStagingDecisionsService } from '../../../domains/store/imports/staging/import-staging-decisions.service';
-import { ImportStagingValidationService } from '../../../domains/store/imports/staging/import-staging-validation.service';
-import { ImportStagingWriterService } from '../../../domains/store/imports/staging/import-staging-writer.service';
-import { ImportStagingService } from '../../../domains/store/imports/staging/import-staging.service';
+import { asUser } from '../../../domains/store/imports/staging/testing/staging-memory.double';
 import {
-  MemoryDb,
-  MemoryStagingRepository,
-  asUser,
-  fakeHandler,
-  fakeRegistry,
-  memoryPrisma,
-} from '../../../domains/store/imports/staging/testing/staging-memory.double';
-import { AIToolRegistry, toolPreviewHash } from '../ai-tool-registry';
+  ANA,
+  ESTIMATE,
+  HEADERS,
+  LOAD,
+  LUIS,
+  STORE_B,
+  USE,
+  XLSX,
+  customers,
+  failure,
+  world,
+} from '../../../domains/store/imports/vex/testing/import-tools-world';
+import { mcpActionGroup } from '../../../domains/store/mcp/catalog/mcp-catalog';
+import { proposableTool } from '../../../domains/store/mcp/changes/mcp-change-rules';
+import { toolPreviewHash } from '../ai-tool-registry';
 import * as toolFactories from '../index';
 import { createImportTools } from './import.tools';
 
@@ -43,220 +42,6 @@ import { createImportTools } from './import.tools';
  * analysis is `onAnalyze`.
  */
 
-const LOAD = [
-  ...new Set(
-    (['customers', 'products', 'suppliers', 'chart_of_accounts', 'inventory_adjustments'] as const).flatMap((t) =>
-      Object.values(IMPORT_TARGET_PERMISSIONS[t].load).flatMap((list) => [...(list ?? [])]),
-    ),
-  ),
-];
-const USE = 'store:imports:use';
-const STORE_A = { store_id: 1, organization_id: 10 };
-const ANA = { ...STORE_A, user_id: 100, permissions: [USE, ...LOAD] };
-const LUIS = { ...STORE_A, user_id: 200, permissions: [USE, 'store:imports:read', ...LOAD] };
-const STORE_B = { store_id: 2, organization_id: 10, user_id: 100, permissions: [USE, ...LOAD] };
-type Who = typeof ANA;
-
-const field = (key: string, label: string, required = false): FieldSpec => ({ key, label, type: 'string', required, synonyms: [] });
-const handlers = () => [
-  fakeHandler({
-    key: 'customers',
-    fields: [field('first_name', 'Nombre', true), field('document_number', 'Número de documento'), field('email', 'Correo')],
-    matchKeys: [['document_number']],
-  }),
-  fakeHandler({
-    key: 'products',
-    fields: [field('name', 'Nombre', true), field('sku', 'SKU'), field('quantity', 'Cantidad')],
-    matchKeys: [['sku']],
-    movements: ['create', 'update', 'upsert', 'initial_stock'],
-  }),
-  fakeHandler({ key: 'chart_of_accounts', fields: [field('code', 'Código', true), field('name', 'Nombre')], movements: ['chart_upsert'] }),
-];
-
-const HEADERS = ['Nombres', 'NIT', 'Correo'];
-const customerRow = (i: number) => [`Persona${i} Apellido${i}`, `9001234${String(i).padStart(3, '0')}`, `persona${i}@correo.co`];
-const CUSTOMER_MAP = ['first_name', 'document_number', 'email'].map((name, column_index) => ({
-  column_index, header: HEADERS[column_index], field: name, decided_by: 'rule',
-}));
-
-const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-const ESTIMATE = { tokens: 1000, tokens_with_margin: 1200, plan_month_percent: 3, by_source: [] };
-
-function world(opts: { cap?: number } = {}) {
-  const db = new MemoryDb();
-  const prisma = {
-    ...memoryPrisma(db),
-    store_settings: { findFirst: jest.fn(async () => ({ settings: {}, stores: { timezone: 'America/Bogota' } })) },
-  };
-  const cap = opts.cap ?? 100_000;
-  const pool = {
-    used: 0,
-    available: cap,
-    getStatus: jest.fn(async () => ({ windows: [{ key: 'month', tokens_cap: cap, tokens_used: pool.used }] })),
-    consume: jest.fn(async (_store: number, tokens: number) => {
-      pool.used += tokens;
-      pool.available -= tokens;
-    }),
-  };
-  /** The live card of u4-04: a stored estimate next to a balance that moves. */
-  const aiConsent = {
-    forView: jest.fn(async (run: any) => ({
-      ai_consent: run.ai_consent
-        ? { ...run.ai_consent, available_state: 'ok', available: pool.available, percent_of_available: Math.round((1200 / pool.available) * 100) }
-        : null,
-      actions: run.needs_input_reason === 'ai_consent' ? ['read_all', 'skip_ai'] : null,
-      balance: null,
-    })),
-    balance: jest.fn(),
-  };
-  const repo = new MemoryStagingRepository(db);
-  const registry = fakeRegistry(handlers());
-  const access = new ImportRunAccessService(prisma as any);
-  const decisions = new ImportStagingDecisionsService(prisma as any);
-  const validation = new ImportStagingValidationService(prisma as any, repo as any, registry, decisions);
-  const plan = new ImportPlanCapabilitiesService(pool as any);
-  const view = new ImportRunViewService(prisma as any, repo as any, registry, decisions, access, plan, aiConsent as any);
-  const staging = new ImportStagingService(prisma as any, repo as any, registry, access, view, validation, decisions);
-  const writer = new ImportStagingWriterService(prisma as any, repo as any, access, validation, decisions);
-
-  const objects = new Map<string, Buffer>();
-  const s3 = {
-    downloadFile: jest.fn(async (key: string) => objects.get(key)),
-    hashObject: jest.fn(async (key: string) => ({
-      sha256: createHash('sha256').update(objects.get(key)!).digest('hex'),
-      size: objects.get(key)!.length,
-    })),
-    copyObjectEncrypted: jest.fn(async (from: string, to: string) => {
-      objects.set(to, objects.get(from)!);
-      return { versionId: 'v1' };
-    }),
-    putObjectEncrypted: jest.fn(async (key: string, body: Buffer) => {
-      objects.set(key, body);
-      return { versionId: 'v1' };
-    }),
-  };
-  /** Like `VexiAttachmentsService`: another store's or person's attachment is not found. */
-  const files: { id: number; store_id: number; user_id: number; original_name: string; mime_type: string; s3_key: string }[] = [];
-  const attachments = {
-    findAttachmentForAgent: jest.fn(async (id: number) => {
-      const ctx = access.context();
-      return (files.find((f) => f.id === id && f.store_id === ctx.store_id && f.user_id === ctx.user_id) ?? null) as any;
-    }),
-  };
-  const attach = (id: number, original_name: string, mime_type = XLSX, owner: Who = ANA) => {
-    objects.set(`vex/${id}`, Buffer.from(`file ${id}`));
-    files.push({ id, store_id: owner.store_id, user_id: owner.user_id, original_name, mime_type, s3_key: `vex/${id}` });
-    return `att_${id}`;
-  };
-
-  let worker: (run: any) => Promise<void> = async () => undefined;
-  const queued: { name: string; revision: number }[] = [];
-  const queue = {
-    add: jest.fn(async (name: string, data: any) => {
-      queued.push({ name, revision: data.revision });
-      await worker(await access.reload({ id: data.run_id }));
-    }),
-  };
-  const launcher = { launch: jest.fn(async () => undefined) };
-  const archive = { secure: jest.fn(async () => []), discardIfEnded: jest.fn(async () => undefined) };
-  const ingest = new ImportIngestService(s3 as any, attachments as any);
-  const lifecycle = new ImportRunLifecycleService(
-    prisma as any, queue as any, access, view, decisions, ingest, launcher as any, archive as any,
-  );
-
-  let number = 0;
-  const insertRun = (data: Record<string, unknown> = {}) => {
-    const now = new Date();
-    return db.insert('import_runs', {
-      public_id: randomUUID(), ...STORE_A, user_id: ANA.user_id, number: ++number, origin: 'vex', status: 'uploaded', revision: 0,
-      created_at: now, expires_at: new Date(now.getTime() + 24 * 3_600_000), confirmed_revision: null, completed_at: null,
-      undo_until: null, close_reason: null, failure_code: null, split_group_id: null, split_part: null, stage_progress: [], row_count: null,
-      ...data,
-    });
-  };
-  const runs = {
-    create: jest.fn(async (input: any) => {
-      const { store_id, organization_id, user_id } = access.context();
-      return insertRun({ store_id, organization_id, user_id, origin: input.origin, context: input.context ?? null }) as any;
-    }),
-    cancel: jest.fn(async (publicId: string) => {
-      const { import_runs } = prisma;
-      await import_runs.updateMany({ where: { public_id: publicId }, data: { status: 'cancelled' } });
-      return {} as any;
-    }),
-  };
-
-  const tools = createImportTools({ runs, lifecycle, staging, view, access, plan, attachments, prisma: prisma as any });
-  let token = 0;
-  const confirmations = { issue: jest.fn(async () => `token-${++token}`), redeem: jest.fn(async () => 'ok') };
-  const toolRegistry = new AIToolRegistry(confirmations as any);
-  toolRegistry.registerMany(tools);
-
-  /** What the card shows; `null` token = nothing to approve. */
-  const propose = (name: string, args: Record<string, unknown>, who: Who = ANA): Promise<{ preview: any; token: string | null; message: string }> =>
-    asUser(who, async () => {
-      const error = await toolRegistry.executeTool(name, args).then(
-        (out) => { throw new Error(`se ejecutó sin aprobar: ${out}`); },
-        (e: unknown) => e,
-      );
-      const body = (error as VendixHttpException).getResponse?.() as any;
-      if (body?.error_code !== 'AI_AGENT_005') throw error;
-      const details = body.details ?? body;
-      return { preview: details.preview, token: details.confirmation_token ?? null, message: String(body.message) };
-    });
-  /** The person approves the card they saw. */
-  const approve = async (name: string, args: Record<string, unknown>, who: Who = ANA, conversationId?: number): Promise<any> => {
-    const card = await propose(name, args, who);
-    if (!card.token) throw new Error(`sin tarjeta: ${card.message}`);
-    return asUser(who, async () =>
-      JSON.parse(
-        await toolRegistry.executeTool(name, args, {
-          confirmationToken: card.token!, expectedPreviewHash: toolPreviewHash(card.preview), conversationId,
-        }),
-      ),
-    );
-  };
-  const status = (public_id: string, who: Who = ANA): Promise<any> =>
-    asUser(who, async () => JSON.parse(await toolRegistry.executeTool('import_status', { public_id })));
-
-  /** What the worker leaves: one table of `rows` with its map, and the run in review. */
-  const stage = async (run: any, rows: string[][], table: Record<string, unknown> = {}) => {
-    const source = db.rows('import_sources', { run_id: run.id })[0] ?? db.insert('import_sources', {
-      run_id: run.id, store_id: run.store_id, organization_id: run.organization_id, sha256: 'a'.repeat(64), file_name: 'x.xlsx',
-      size_bytes: BigInt(10), format_class: 'sheet', mime: XLSX, storage_status: 'stored',
-    });
-    const key = { source_id: source.id, table_key: (table.table_key as string) ?? 's1' };
-    const id = (await writer.ensureTable(run, { ...key, locator: 'Hoja 1', layout: 'grid' }))!;
-    Object.assign(db.rows('import_tables', { id })[0], { target_key: 'customers', movement: 'create', column_map: CUSTOMER_MAP, ...table });
-    await writer.writeRows(run, { id, ...key }, rows.map((cells, i) => ({ row_number: i + 1, cells })));
-    await writer.prepareTable(run, id);
-    return id;
-  };
-  const settle = async (run: any, state: Record<string, unknown> = { status: 'ready' }) => {
-    Object.assign(db.rows('import_runs', { id: run.id })[0], state);
-    await decisions.settle(await access.reload(run));
-  };
-  /** A run already analyzed, as `import_status` finds it. */
-  const ready = (rows: string[][], table: Record<string, unknown> = {}, state?: Record<string, unknown>) =>
-    asUser(ANA, async () => {
-      const run = insertRun({ status: 'analyzing' });
-      const tableId = await stage(run, rows, table);
-      await settle(run, state);
-      return { run: db.rows('import_runs', { id: run.id })[0], tableId };
-    });
-  return {
-    db, pool, prisma, tools, toolRegistry, confirmations, runs, lifecycle, launcher, queued, queue, objects, attachments, access, decisions,
-    attach, propose, approve, status, stage, settle, ready, insertRun, onAnalyze: (fn: typeof worker) => (worker = fn),
-  };
-}
-
-const customers = (n: number) => Array.from({ length: n }, (_, i) => customerRow(i + 1));
-const failure = async (promise: Promise<unknown>) => {
-  const error = await promise.then(() => null, (e: unknown) => e);
-  expect(error).toBeInstanceOf(VendixHttpException);
-  return error as VendixHttpException;
-};
-
 describe('Herramientas import_* de Vex (u5-11)', () => {
   // Vex opens with O5.
   useImportScope();
@@ -268,6 +53,14 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
       expect(w.tools.map((t) => t.name).sort()).toEqual(['import_confirm', 'import_resolve', 'import_start', 'import_status']);
       expect(w.toolRegistry.get('import_ai_read')).toBeUndefined();
       expect(toolFactories.createImportTools).toBe(createImportTools);
+    });
+
+    it('una IA externa (MCP) no puede cargar datos: ninguna se consulta ni se propone por ahí', () => {
+      const w = world();
+      for (const { name } of w.tools) {
+        expect(proposableTool(w.toolRegistry, name)).toBeNull();
+        expect(mcpActionGroup(name)).toBe('internal');
+      }
     });
 
     it('todas piden store:imports:use; solo import_status es lectura y las demás llevan tarjeta', async () => {
@@ -360,6 +153,29 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
       expect(w.db.rows('import_runs', {})[0]).toMatchObject({ origin: 'vex', status: 'queued', confirmed_by: 100 });
     });
 
+    it('300 clientes de un archivo se confirman en el chat; 2.000 van por enlace y no se escribe nada', async () => {
+      const w = world();
+      let rows = 300;
+      w.onAnalyze(async (run) => {
+        await w.stage(run, customers(rows));
+        await w.settle(run);
+      });
+      const load = (id: number) => w.approve('import_start', { attachment_ids: [w.attach(id, 'clientes.xlsx')] }, ANA, 70 + id);
+
+      const small = await load(1);
+      const done = await w.approve('import_confirm', { public_id: small.public_id, revision: small.revision }, ANA, 71);
+      expect(done.status).toBe('queued');
+
+      rows = 2_000;
+      const big = await load(2);
+      const url = `/admin/settings/imports/${big.public_id}?from=vex&conversation=72`;
+      expect(big).toMatchObject({ can_confirm: false, requires_importer: true, handoff: { reason: 'rows', url } });
+      const { token } = await w.propose('import_confirm', { public_id: big.public_id, revision: big.revision });
+      expect(token).toBeNull();
+      expect(w.launcher.launch).toHaveBeenCalledTimes(1);
+      expect(w.db.rows('import_runs', { public_id: big.public_id })[0]).toMatchObject({ status: 'ready', confirmed_revision: null });
+    });
+
     it('el pool sube solo en los tokens que gastó el clasificador en el análisis', async () => {
       const w = world();
       w.onAnalyze(async (run) => {
@@ -439,8 +255,79 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
       const started = await w.approve('import_start', { text });
       expect(JSON.stringify([preview, started])).not.toMatch(/Restrepo|900555111/);
       expect(w.db.rows('import_sources', {})[0]).toMatchObject({ file_name: 'pegado.txt', mime: 'text/plain' });
-      expect([...w.objects.values()].map(String)).toEqual([text.trim()]);
+      expect([...w.objects.values()].map(String)).toEqual([text]);
     });
+
+    it('una tabla pegada cuya primera celda está vacía conserva sus columnas; solo espacios no es texto', async () => {
+      const w = world();
+      w.onAnalyze(async (run) => { await w.stage(run, customers(1)); await w.settle(run); });
+      const text = '\tNombre\tNIT\n1\tMaría\t900555111\n';
+      await w.approve('import_start', { text });
+      expect([...w.objects.values()].map(String)).toEqual([text]);
+      expect((await w.propose('import_start', { text: ' \t\n ' })).message).toContain('Adjunta al menos un archivo');
+    });
+
+    it('«att_1» y «1» son el mismo adjunto: se copia y se cuenta una vez', async () => {
+      const w = world();
+      w.attach(1, 'clientes.xlsx');
+      w.onAnalyze(async (run) => { await w.stage(run, customers(1)); await w.settle(run); });
+      const args = { attachment_ids: ['att_1', '1', ' att_01 '] };
+      expect((await w.propose('import_start', args)).preview.label).toBe('Analizar 1 archivo (clientes.xlsx)');
+      await w.approve('import_start', args);
+      expect(w.db.rows('import_sources', {})).toHaveLength(1);
+    });
+
+    it('el registro del servidor no guarda lo que la persona pegó', async () => {
+      const w = world();
+      w.onAnalyze(async (run) => { await w.stage(run, customers(1)); await w.settle(run); });
+      const lines: string[] = [];
+      const logged = (['log', 'warn', 'error', 'debug'] as const).map((level) =>
+        jest.spyOn(Logger.prototype, level).mockImplementation((...parts: unknown[]) => void lines.push(parts.map(String).join(' '))),
+      );
+      const text = 'Nombres;NIT\nMaría Restrepo;900555111\n';
+      await w.approve('import_start', { text });
+      logged.forEach((spy) => spy.mockRestore());
+      const seen = lines.join('\n');
+      expect(seen).toContain('Executing tool: import_start');
+      expect(seen).toContain(`[${text.length} caracteres]`);
+      expect(seen).not.toMatch(/Restrepo|900555111|Nombres/);
+    });
+
+    const PASTED = { text: 'María Restrepo;900555111' };
+    it.each([
+      ['los pasos de un lote', { steps: [{ tool: 'import_start', arguments: PASTED, label: 'Cargar' }] }],
+      ['los pasos enviados como texto JSON', { steps: JSON.stringify([{ tool: 'import_start', arguments: PASTED }]) }],
+      ['los argumentos de un paso enviados como texto JSON', { steps: [{ tool: 'import_start', arguments: JSON.stringify(PASTED) }] }],
+      ['un paso dentro de otro', { plan: { steps: [{ tool: 'propose_write_batch', arguments: { steps: [{ tool: 'import_start', arguments: PASTED }] } }] } }],
+    ])('ni dentro de %s', async (_name, args) => {
+      const seen = await loggedBy(args);
+      expect(seen).toContain('Executing tool: propose_write_batch');
+      expect(seen).toContain('[24 caracteres]');
+      expect(seen).not.toMatch(/Restrepo|900555111/);
+    });
+
+    it.each([
+      ['pasos cortados', { steps: '[{"tool":"import_start","arguments":{"text":"María Restrepo;900555111' }],
+      ['argumentos cortados', { steps: [{ tool: 'import_start', arguments: '{"text":"María Restrepo;900555111' }] }],
+    ])('ni en %s, que no se pueden leer', async (_name, args) => {
+      expect(await loggedBy(args)).not.toMatch(/Restrepo|900555111/);
+    });
+
+    async function loggedBy(args: Record<string, unknown>): Promise<string> {
+      const w = world();
+      w.toolRegistry.register({
+        name: 'propose_write_batch', domain: 'vex_batches', description: 'x', readOnly: true, access: 'public', accessReason: 'spec',
+        parameters: { type: 'object' }, handler: async () => '{}',
+      });
+      const lines: string[] = [];
+      const spy = jest.spyOn(Logger.prototype, 'log').mockImplementation((...parts: unknown[]) => void lines.push(parts.map(String).join(' ')));
+      try {
+        await asUser(ANA, () => w.toolRegistry.executeTool('propose_write_batch', args));
+      } finally {
+        spy.mockRestore();
+      }
+      return lines.join('\n');
+    }
 
     it('text por encima del tope → error de validación, sin tarjeta ni importación', async () => {
       const w = world();
@@ -462,6 +349,8 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
       const many = Array.from({ length: IMPORT_LIMITS.maxFilesPerRun + 1 }, (_, i) => w.attach(i + 1, `${i}.xlsx`));
       expect(await refused({ attachment_ids: many })).toContain('hasta 10 archivos');
       expect(await refused({ text: 'a;b\n1;2', context: 'product_images_zip' })).toContain('/admin/settings/imports/new?context=product_images_zip&from=vex');
+      const inChat = await w.propose('import_start', { text: 'a;b\n1;2', context: 'product_images_zip' }, ANA, { conversationId: 77 });
+      expect(inChat.message).toContain('/admin/settings/imports/new?context=product_images_zip&from=vex&conversation=77');
       expect(w.runs.create).not.toHaveBeenCalled();
     });
 
@@ -524,6 +413,42 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
       expect(view.decisions.map((d: any) => [d.kind, d.in_chat, d.options])).toEqual(
         expect.arrayContaining([['location', false, undefined]]),
       );
+    });
+
+    it.each([
+      ['historical_sales', 'unsupported_kind', 'Ventas históricas: Se guarda para consulta'],
+      ['other', 'unsupported_kind', 'Este tipo de dato: Se guarda para consulta'],
+      ['hidden_sheet', 'unsupported_kind', 'Hoja oculta: no se carga. Si la necesitas, muéstrala en Excel y vuelve a subir el archivo'],
+      ['chart_of_accounts', 'deferred_kind', 'Plan de cuentas: aún no se importa aquí'],
+    ])('una tabla «%s» dice qué es y qué pasa con ella', async (kind, column, note) => {
+      // Put off again, as before its phase; `useImportScope` restores the list.
+      if (column === 'deferred_kind') Object.assign(IMPORT_DEFERRED_KINDS, { [kind]: { label_key: kind, phase: 'O5' } });
+      const w = world();
+      const { run } = await w.ready(customers(2), { [column]: kind, target_key: null, movement: null });
+      const view = await w.status(run.public_id);
+      expect(view.tables[0].note).toBe(note);
+      expect(view.handoff).toMatchObject({ reason: 'unsupported', message: note });
+    });
+
+    it('un archivo ya cargado: el aviso con su día, y el número solo si la persona ve esa importación', async () => {
+      const w = world();
+      const { run } = await w.ready(customers(2));
+      const before = w.insertRun({ status: 'completed', user_id: LUIS.user_id });
+      const source = w.db.rows('import_sources', { run_id: run.id })[0];
+      const duplicate = { via: 'importer', loaded_at: '2026-12-04T15:00:00.000Z', run_public_id: before.public_id };
+      w.repeated.set(source.id, duplicate);
+      const seesAll = { ...ANA, permissions: [...ANA.permissions, 'store:imports:read'] };
+      const mine = await w.status(run.public_id, seesAll);
+      expect(mine.already_loaded).toEqual([
+        { file: 1, loaded_on: '04/12/2026', import_number: before.number, message: `Este archivo ya se cargó el 04/12/2026 en la importación #${before.number}` },
+      ]);
+      expect(mine.next_step).toContain('ya se había cargado');
+      const blind = await w.status(run.public_id);
+      expect(blind.already_loaded).toEqual([{ file: 1, loaded_on: '04/12/2026', message: 'Este archivo ya se cargó el 04/12/2026' }]);
+      expect(JSON.stringify(blind)).not.toContain('import_number');
+      expect(JSON.stringify(blind)).not.toContain(before.public_id);
+      // A notice, never a block.
+      expect(blind).toMatchObject({ can_confirm: true, requires_importer: false });
     });
 
     it('un run fallido se cuenta como tal, no como un fallo de la herramienta', async () => {
@@ -600,7 +525,7 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
       const stock = await withCard(w, { kind: 'column_movement', impact: 'high', options: [{ value: 'initial_stock', label: 'Stock inicial' }], suggested: null });
       const target = await withCard(w);
       const before = w.db.rows('import_runs', {}).map((r) => r.revision);
-      for (const [card, value, reason] of [[stock, 'initial_stock', 'inventario'], [target, 'chart_of_accounts', 'contabilidad']] as const) {
+      for (const [card, value, reason] of [[stock, 'initial_stock', 'inventario'], [target, 'chart_of_accounts', 'contabilidad'], [target, 'serial_numbers', 'inventario']] as const) {
         const refused = await w.propose('import_resolve', { public_id: card.run.public_id, decisions: [{ decision_id: card.id, value }] });
         expect([refused.token, refused.preview.errorCode]).toEqual([null, 'requires_importer']);
         expect(refused.message).toContain(reason);
@@ -611,6 +536,7 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
     it.each([
       ['puc_leaf_mapped', 'accounting', 'Decisión contable'],
       ['puc_nature_conflict', 'accounting', 'Decisión contable'],
+      ['journal_grouping', 'accounting', 'Decisión contable'],
       ['format', 'importer_action', 'Cómo leer la columna'],
       // A card another delivery adds: never announced as accounting.
       ['segment', 'importer_action', 'Decisión por responder'],
@@ -641,7 +567,7 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
       const { preview } = await w.propose('import_confirm', { public_id: run.public_id, revision: run.revision });
       expect(preview.changes.map((c: any) => [c.label, c.to])).toEqual([
         ['Clientes (crear)', '2 nuevos · 1 con error'],
-        ['IA usada', '320 tokens'],
+        ['IA usada', '320 unidades de tu saldo de IA'],
         ['Puedes deshacer hasta el', '31/12/2026'],
       ]);
       expect(preview.message).toBe('Puedes deshacer durante 7 días, salvo lo que ya tenga movimientos posteriores.');
@@ -653,7 +579,28 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
       const { run } = await w.ready(customers(2), {}, { status: 'ready', ai_consent: { estimate: ESTIMATE, provider_note: null } });
       const args = { public_id: run.public_id, revision: run.revision };
       const first = (await w.propose('import_confirm', args)).preview;
-      expect(first.changes).toContainEqual({ field: 'ai_estimate', label: 'IA estimada', from: null, to: '1.200 tokens (3 % de tu mes)' });
+      expect(first.changes).toContainEqual({ field: 'ai_estimate', label: 'IA estimada', from: null, to: 'Hasta 1.200 unidades de tu saldo de IA · 3 % de lo que trae tu plan al mes' });
+      await w.pool.consume(1, 90_000);
+      jest.setSystemTime(new Date('2026-12-25T18:30:00Z'));
+      expect(toolPreviewHash((await w.propose('import_confirm', args)).preview)).toBe(toolPreviewHash(first));
+    });
+
+    it.each([
+      ['con porcentaje del plan', 3, 'Hasta 1.200 unidades de tu saldo de IA · 3 % de lo que trae tu plan al mes'],
+      ['sin porcentaje del plan', null, 'Hasta 1.200 unidades de tu saldo de IA'],
+    ])('la IA se dice en saldo y nunca en tokens, %s; otro saldo y otra hora dan el mismo hash (u5-45)', async (_, plan_month_percent, estimated) => {
+      const w = world();
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'], now: new Date('2026-12-25T15:00:00Z') });
+      const { run } = await w.ready(customers(2), {}, {
+        status: 'ready', counters: { ai_tokens: 1 }, ai_consent: { estimate: { ...ESTIMATE, plan_month_percent }, provider_note: null },
+      });
+      const args = { public_id: run.public_id, revision: run.revision };
+      const first = (await w.propose('import_confirm', args)).preview;
+      expect(first.changes.filter((c) => c.field.startsWith('ai_')).map((c) => [c.label, c.to])).toEqual([
+        ['IA usada', '1 unidad de tu saldo de IA'],
+        ['IA estimada', estimated],
+      ]);
+      expect(JSON.stringify([first.label, first.message, first.changes])).not.toMatch(/token/i);
       await w.pool.consume(1, 90_000);
       jest.setSystemTime(new Date('2026-12-25T18:30:00Z'));
       expect(toolPreviewHash((await w.propose('import_confirm', args)).preview)).toBe(toolPreviewHash(first));
@@ -666,7 +613,24 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
       const tool = w.tools.find((t) => t.name === 'import_confirm')!;
       expect(Object.keys(tool.parameters.properties)).toEqual(['public_id', 'revision']);
       await asUser(ANA, () => tool.handler!({ public_id: run.public_id, revision: run.revision, ai_review_ack: true }, {}));
-      expect(confirm.mock.calls).toEqual([[run.public_id, { revision: run.revision }]]);
+      expect(confirm.mock.calls.map(([id, body]) => [id, body])).toEqual([[run.public_id, { revision: run.revision }]]);
+    });
+
+    it('un archivo repetido: la tarjeta lo dice, y una aprobada sin ese aviso no carga', async () => {
+      const w = world();
+      const { run } = await w.ready(customers(2));
+      const args: Record<string, unknown> = { public_id: run.public_id, revision: run.revision };
+      const card = await w.propose('import_confirm', args);
+      expect(card.preview.message).not.toContain('ya se cargó');
+      w.repeated.set(w.db.rows('import_sources', { run_id: run.id })[0].id, { via: 'bulk', loaded_at: '2026-12-04T15:00:00.000Z' });
+      const blind = JSON.parse(await asUser(ANA, () => w.toolRegistry.executeTool('import_confirm', args, { confirmationToken: card.token! })));
+      expect(blind.error).toContain('Este archivo ya se cargó el 04/12/2026');
+      expect(w.launcher.launch).not.toHaveBeenCalled();
+
+      const { preview } = await w.propose('import_confirm', args);
+      expect(preview.message).toMatch(/^Este archivo ya se cargó el 04\/12\/2026\. /);
+      expect(preview.changes[0]).toMatchObject({ label: 'Archivo repetido' });
+      expect(await w.approve('import_confirm', args)).toMatchObject({ status: 'queued' });
     });
 
     it('si la importación cambió → 409 IMPORT_RUN_REVISION_CONFLICT, también entre la tarjeta y el sí', async () => {

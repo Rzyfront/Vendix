@@ -4,6 +4,7 @@ import {
   buildToolSuccessEnvelope,
   RegisteredTool,
 } from './interfaces/tool.interface';
+import { internalAuthHeaders } from './bridge/internal-http';
 import { uiTools } from './domains/ui.tools';
 import { VendixHttpException } from '../../common/errors';
 
@@ -820,6 +821,24 @@ describe('G registry proposal and preview fences', () => {
         _approved_state: { before: 20 },
       });
       expect(fresh.preview).not.toHaveProperty('approvedState');
+    }));
+  it('la vista previa de un lote sabe qué agente y qué conversación la piden (u5-12a)', () =>
+    scope(async () => {
+      const f = fixture();
+      await f.registry.previewForConsent('change_record', { quantity: 2 }, { conversationId: 77, invokingAgentKey: 'vex' });
+      expect(f.preview.mock.calls[0][1]).toMatchObject({ store_id: 1, conversation_id: 77, agent_key: 'vex' });
+    }));
+  it('y lo que esa vista previa consulta por la API lleva el agente y la conversación (u5-12b)', () =>
+    scope(async () => {
+      const f = fixture();
+      const given = f.preview.getMockImplementation();
+      let sent: Record<string, string> = {};
+      f.preview.mockImplementation((...args: unknown[]) => {
+        sent = internalAuthHeaders();
+        return given?.(...args);
+      });
+      await f.registry.previewForConsent('change_record', { quantity: 2 }, { conversationId: 77, invokingAgentKey: 'vex' });
+      expect(sent).toMatchObject({ 'X-Vendix-Agent': 'vex', 'X-Vendix-Conversation': '77' });
     }));
   it('sin estado aprobado, el campo se descarta', () =>
     scope(async () => {

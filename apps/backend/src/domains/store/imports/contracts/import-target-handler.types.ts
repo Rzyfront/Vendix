@@ -57,6 +57,8 @@ export interface ImportValidateScope {
    * pass validates the pages of this table.
    */
   pass?: Map<string, unknown>;
+  /** The pass goes over the whole table, already projected: what its rows say (`data`) no longer changes until it ends. */
+  whole_table?: boolean;
 }
 
 /**
@@ -78,6 +80,14 @@ export interface RevertCtx {
   tx: Prisma.TransactionClient;
   revert_public_id: string;
   now: Date;
+  /**
+   * Stores whose locks the undo holds. An organization target does not write
+   * in another one: its warehouse changed of store meanwhile. Absent = the
+   * caller owns the transaction and its locks.
+   */
+  store_ids?: readonly number[];
+  /** Warehouses of this undo that were central when it took its locks: any other one without a store became central meanwhile. */
+  central_location_ids?: readonly number[];
 }
 
 /** One side effect reported by `applyPage`; the runner persists it. */

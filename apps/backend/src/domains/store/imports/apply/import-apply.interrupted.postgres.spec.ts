@@ -222,16 +222,20 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
 
   const handlerOf = (key: ImportTargetKey) => registry.require(key) as unknown as ImportApplyHandler;
 
-  const execute = (store: SpecStore, job: ImportApplyJobData, tx = new PrismaImportApplyTransactions(prisma), repo = new ImportApplyRepository()) =>
+  /** What the person who loads may do now. */
+  let granted: readonly string[] | 'all' = 'all';
+  afterEach(() => void (granted = 'all'));
+
+  const execute = (store: SpecStore, job: ImportApplyJobData, tx = new PrismaImportApplyTransactions(prisma), repo = new ImportApplyRepository(), clock = new SystemImportApplyClock()) =>
     inStore(store, () =>
       new ImportApplyRunner(
         repo,
         new ImportApplyLockService(new FakeRedis() as any),
         registry,
         tx,
-        new FixedPermissions('all'),
+        new FixedPermissions(granted),
         new ManualSignals(),
-        new SystemImportApplyClock(),
+        clock,
       ).execute(job, JOB),
     );
 
@@ -294,7 +298,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     (await db().import_tables.findMany({ where: { run_id: job.run_id }, orderBy: { id: 'asc' } })).map((t: any) => t.page_mark);
   const errorsOf = async (job: ImportApplyJobData): Promise<Record<number, string>> =>
     Object.fromEntries((await rowsOf(job)).filter((r) => r.status === 'error').map((r) => [r.row_number, r.errors.at(-1).message]));
-  const REVIEW = 'Revisa este registro: la carga se interrumpió mientras se creaba';
+  const REVIEW = 'Revisa este registro: la carga se interrumpió mientras se guardaba';
 
   const productsOf = (store: SpecStore, rows: Data[]): Promise<any[]> =>
     db().products.findMany({
@@ -968,7 +972,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
 
       const pages = new PrismaImportRevertInterruptedPages(new ImportApplyRepository(), registry);
       const seen = await inStore(a, () => db().$transaction((tx: any) => pages.adopt(tx, job, { settle: true, now: new Date() }), { timeout: 60_000 }));
-      expect(seen).toEqual({ adopted: 50, unrecognised: 0, gone: 0 });
+      expect(seen).toEqual({ adopted: 50, unrecognised: 0, gone: 0, notices: [] });
       const saved = (await productsOf(a, rows)).map((p) => p.id);
       expect((await itemsOf(job, 'products')).map((i) => i.entity_id).sort()).toEqual([...saved].sort());
       expect((await stockOf(rows)).reduce((sum, n) => sum + n, 0)).toBe(250);
@@ -1026,7 +1030,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
               locked();
               await new Promise<void>((resolve) => (free = resolve));
             },
-            { timeout: 60_000 },
+            { timeout: 120_000 },
           );
           sale?.catch(failed);
         });
@@ -1043,14 +1047,15 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
       free();
       await sale;
     }
-    expect(Date.now() - started).toBeLessThan(15_000);
+    // The page and, once it commits, the four rounds for what is still held (u5-37, u5-32): each one under its 15 s.
+    expect(Date.now() - started).toBeLessThan(5 * 15_000);
     const notices = (await rowsOf(job)).map((r) => ((r.errors as any[]) ?? []).map((e) => e.reason));
     expect(notices).toEqual([[], ...Array.from({ length: 11 }, () => ['stock_busy'])]);
     expect(await itemsOf(job, 'products')).toHaveLength(12);
     expect(await itemsOf(job, 'inventory_adjustments')).toHaveLength(1);
   });
 
-  it('many short waits do not add up past the 15 s of the page either', async () => {
+  it('many short waits do not add up past the 15 s of the page either: what did not fit goes in right after it (u5-37)', async () => {
     const tag = uid();
     const rows = Array.from({ length: 12 }, (_, i) => ({ name: `Lento ${tag} ${i}`, sku: `L-${tag}-${i}`, base_price: 1_000, stock_quantity: 2 }));
     const job = await createRun(a, [{ target: 'products', rows }]);
@@ -1063,15 +1068,66 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     });
     const started = Date.now();
     expect(await execute(a, job)).toBe('completed');
-    // Past its 15 s the transaction dies and the page is tried again: twice the time.
-    expect(Date.now() - started).toBeLessThan(20_000);
+    // Past its 15 s the transaction would die and the whole page would be tried again: 15 s more.
+    expect(Date.now() - started).toBeLessThan(30_000);
     expect(await itemsOf(job, 'products')).toHaveLength(12);
+    // Two transactions, none cut: the page and the stock it had no time for, each product once.
     const loaded = await itemsOf(job, 'inventory_adjustments');
-    const notices = (await rowsOf(job)).flatMap((r) => ((r.errors as any[]) ?? []).map((e) => e.reason));
-    // Nobody held them: what ran out was the time (u6-33).
-    expect(loaded.length).toBeGreaterThan(0);
-    expect(notices).toEqual(Array.from({ length: 12 - loaded.length }, () => 'stock_no_time'));
-    expect(notices.length).toBeGreaterThan(0);
+    expect(loaded).toHaveLength(12);
+    expect(new Set(loaded.map((item) => item.row_ref)).size).toBe(12);
+    expect((await rowsOf(job)).flatMap((r) => (r.errors as any[]) ?? [])).toEqual([]);
+  });
+
+  /**
+   * Como dueño de una tienda, quiero que si cargué a mano el inventario que
+   * faltaba, «Continuar» no lo sume otra vez, aunque la hora del servidor que
+   * hizo la carga vaya adelantada.
+   */
+  it('the server of the load is ahead: what somebody loads by hand right after the page is seen, and its stock does not go in twice (u5-38)', async () => {
+    const tag = uid();
+    const rows = [1, 2].map((i) => ({ name: `Reloj ${tag} ${i}`, sku: `R-${tag}-${i}`, base_price: 1_000, stock_quantity: 5 }));
+    const job = await createRun(a, [{ target: 'products', rows }]);
+    const other = await createRun(b, [{ target: 'products', rows }]);
+    const service = app.get(InventoryAdjustmentsService, { strict: false });
+    const busy = jest.spyOn(service, 'createAdjustmentInTransaction').mockRejectedValue(Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' }));
+    /** Five minutes ahead of everybody, the database too. */
+    class AheadClock extends SystemImportApplyClock {
+      override now(): number {
+        return Date.now() + 5 * 60_000;
+      }
+    }
+    for (const [store, load] of [[a, job], [b, other]] as const) {
+      const repo = new ImportApplyRepository();
+      const save = repo.saveTable.bind(repo);
+      let page = false;
+      repo.saveTable = async (client, storeId, runId, tableId, data) => {
+        await save(client, storeId, runId, tableId, data);
+        if (data.cursor) page = true;
+      };
+      /** The worker dies once its page is committed: the rounds for its stock never run. */
+      class AfterPage extends PrismaImportApplyTransactions {
+        override async run<T>(fn: (tx: ImportApplyDb) => Promise<T>, options: ImportTransactionOptions): Promise<T> {
+          if (page) throw new WorkerKilled();
+          return super.run(fn, options);
+        }
+      }
+      await execute(store, load, new AfterPage(prisma), repo, new AheadClock()).catch(() => undefined);
+    }
+    busy.mockRestore();
+    const reasons = async (load: ImportApplyJobData) => (await rowsOf(load)).map((r) => ((r.errors as any[]) ?? []).map((e) => e.reason));
+    expect([await reasons(job), await reasons(other)]).toEqual([[['stock_busy'], ['stock_busy']], [['stock_busy'], ['stock_busy']]]);
+    const stock = async (store: SpecStore) =>
+      (await productsOf(store, rows)).map((p) => p.stock_levels.reduce((sum: number, s: any) => sum + Number(s.quantity_on_hand), 0));
+    // Loaded by hand in A, and sold: it is all in its movements.
+    const [byHand] = await productsOf(a, rows);
+    await db().inventory_transactions.createMany({
+      data: [['stock_in', 5], ['sale', -5]].map(([type, quantity_change]) => ({ organization_id: a.organization_id, product_id: byHand.id, type, quantity_change })) as any,
+    });
+    expect(await goOn(a, job)).toBe('completed');
+    expect(await goOn(b, other)).toBe('completed');
+    expect([await stock(a), await reasons(job)]).toEqual([[0, 5], [['stock_moved'], []]]);
+    // The same file in the other store, where nobody touched anything.
+    expect([await stock(b), await reasons(other)]).toEqual([[5, 5], [[], []]]);
   });
 
   // ─── Nobody presses «Continuar» (u6-32) ───────────────────────────────────
@@ -1093,7 +1149,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
       const repo = new ImportApplyRepository();
       const pages = new PrismaImportRevertInterruptedPages(repo, registry);
       const none = {} as any;
-      return new ImportRunControlService(none, new PrismaImportApplyTransactions(prisma), repo, none, none, none, none, pages);
+      return new ImportRunControlService(none, new PrismaImportApplyTransactions(prisma), repo, none, none, none, none, pages, none, none);
     };
     /** The hourly pass, `days` from now, over every store. */
     const sweep = (days = 8) => {
@@ -1129,6 +1185,12 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     const kept = async (job: ImportApplyJobData): Promise<string> => {
       const parts = [await runOf(job), await rowsOf(job), await itemsOf(job), await markOf(job), await outcomesOf(job)];
       return JSON.stringify(parts, (_key, value) => (typeof value === 'bigint' ? String(value) : value));
+    };
+    /** The same with one close that failed: only its count is new (the alert of the third one, u6-23). */
+    const oneFailure = (before: string): string => {
+      const [run, ...rest] = JSON.parse(before);
+      expect(run.context).toBeNull();
+      return JSON.stringify([{ ...run, context: { auto_close_failures: { job: run.apply_job_id, count: 1 } } }, ...rest]);
     };
     const CLOSED = { status: 'completed', close_reason: 'auto_closed' };
 
@@ -1199,7 +1261,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
       });
 
       expect(failuresOf(await sweep(), job)).toEqual([`close run=${job.public_id}: sin conexión`]);
-      expect(await kept(job)).toBe(before);
+      expect(await kept(job)).toBe(oneFailure(before));
       expect((await runOf(job)).status).toBe('partial');
       expect(await rowsOf(job)).toHaveLength(3);
       expect(await runOf(next)).toMatchObject({ ...CLOSED, counters: { created: 2 } });
@@ -1243,7 +1305,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
 
       expect(failuresOf(await sweep(), job)).toEqual([`close run=${job.public_id}: sin conexión`]);
       expect(spy).toHaveBeenCalled();
-      expect(await kept(job)).toBe(before);
+      expect(await kept(job)).toBe(oneFailure(before));
       expect((await runOf(job)).status).toBe('partial');
       expect(await rowsOf(job)).toHaveLength(4);
 
@@ -1394,6 +1456,27 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
         expect(await markOf(job)).toEqual([null]);
       });
 
+      it('«Continuar» without the permission any more: the rows the page may have changed ask for a review, and the undo counts them (u6-29)', async () => {
+        const { job, old, rows } = await cutUpdate(a, 3, 2);
+        granted = ['store:imports:use'];
+        await goOn(a, job);
+        expect((await runOf(job)).counters).toMatchObject({ created: 0, updated: 0, errors: 3 });
+        const { page_mark } = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id } });
+        const marked = new Set<number>(page_mark.updates);
+        expect(marked.size).toBeGreaterThanOrEqual(2);
+        // The suppliers were in the store: the notice does not say they were being created.
+        expect(Object.values(await errorsOf(job)).filter((message) => message === REVIEW)).toHaveLength(marked.size);
+        expect(REVIEW).toContain('mientras se guardaba');
+        for (const row of await rowsOf(job)) {
+          const { code } = row.errors.at(-1);
+          expect([row.row_number, code]).toEqual([row.row_number, marked.has(Number(row.id)) ? 'IMPORT_ROW_INTERRUPTED' : 'SYS_FORBIDDEN_001']);
+        }
+        const toCheck = await new PrismaImportRevertInterruptedPages(new ImportApplyRepository(), registry).toCheck(db(), a.store_id, job.run_id);
+        expect(toCheck).toBe(marked.size);
+        // The two the page changed stay changed: that is what the row asks to check.
+        expect((await suppliersOf(old)).map((s, i) => s.email === rows[i].email)).toEqual([true, true, false]);
+      });
+
       it('products: the ones the page changed come out as updated, and the variant it added as created', async () => {
         const tag = uid();
         const product = await db().products.create({
@@ -1419,6 +1502,101 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
         const [item] = await itemsOf(job, 'products');
         expect(item).toMatchObject({ action: 'updated', entity_id: product.id, before: { name: `Vieja ${tag}` }, after: { name: `Nueva ${tag}` } });
         expect((await itemsOf(job, 'product_variants')).map((i) => i.action)).toEqual(['created']);
+      });
+
+      describe('the tax of the products of a cut page (u2-14)', () => {
+        const TAX = 'tax_not_approved';
+        /** All the load asks for (the sheet has a stock column), without approving taxes. */
+        const LOADS = ['store:imports:use', 'store:products:create', 'store:products:update', 'store:inventory:adjustments:create'];
+        async function taxed(store: SpecStore) {
+          const settings = { fiscal_data: { tax_regime: 'COMUN', tax_responsibilities: ['O-48'] } };
+          await db().store_settings.upsert({ where: { store_id: store.store_id }, create: { store_id: store.store_id, settings }, update: { settings } });
+          const tag = uid();
+          const make = (name: string, tax_type: string, rate: number) =>
+            db().tax_categories.create({
+              data: { store_id: store.store_id, organization_id: store.organization_id, name: `${name} ${tag}`, tax_type, tax_rates: { create: { store_id: store.store_id, name, rate } } },
+            });
+          return { inc: await make('INC', 'inc', 0.08), iva: await make('IVA', 'iva', 0.19) };
+        }
+        /** Products with INC, excluded of IVA, and a sheet that gives each a new price (or the one it has) and the IVA; cut after the writer. */
+        async function cutTaxes(store: SpecStore, n: number, permissions: typeof granted, { price = 2_000, cut = 'writer' as Cut } = {}) {
+          const { inc, iva } = await taxed(store);
+          const tag = uid();
+          const old: any[] = [];
+          for (let i = 1; i <= n; i += 1) {
+            old.push(
+              await db().products.create({
+                data: {
+                  store_id: store.store_id, name: `Con impuesto ${tag} ${i}`, slug: `imp-${tag}-${i}`.toLowerCase(), sku: `I-${tag}-${i}`, base_price: 1_000, state: 'active',
+                  iva_excluded: true, product_tax_assignments: { create: { tax_category_id: inc.id, is_inclusive: true } },
+                },
+              }),
+            );
+          }
+          const job = await createRun(store, [{ target: 'products', rows: old.map((p) => ({ name: p.name, sku: p.sku, base_price: price, tax_category_names: iva.name })) }]);
+          await db().import_tables.updateMany({ where: { run_id: job.run_id }, data: { movement: 'upsert', row_ledger: { received: n, first_row: 1, last_row: n, discarded: [] } } });
+          for (const [i, row] of (await rowsOf(job)).entries()) await db().import_staging_rows.update({ where: { id: row.id }, data: { action: 'update', existing_id: old[i].id } });
+          granted = permissions;
+          await kill(store, job, 'products', cut);
+          expect(await reconcile(store, job)).toBe('partial');
+          return { job, old, inc, iva };
+        }
+        const close = (store: SpecStore, job: ImportApplyJobData) =>
+          inStore(store, () => control().closePartial({ id: job.run_id, store_id: store.store_id }, 'auto_closed', at(8)));
+        const taxOf = async (id: number) => {
+          const found = await db().products.findUniqueOrThrow({ where: { id }, include: { product_tax_assignments: true } });
+          return [Number(found.base_price), found.iva_excluded, found.product_tax_assignments.map((t: any) => t.tax_category_id)];
+        };
+        const noticed = async (job: ImportApplyJobData) => (await runOf(job)).tally.total.loaded_with_notice ?? 0;
+        /** The notices the close writes, before the staging goes. */
+        const watchNotices = () => {
+          const spy = jest.spyOn(ImportApplyRepository.prototype, 'addRowNotices');
+          return () => spy.mock.calls.flatMap(([, storeId, , notices]) => notices.filter(({ issue }) => issue.code === TAX).map(({ row_id, issue }) => [storeId, row_id, issue.message]));
+        };
+
+        it('without the permission: adopted as updated, with the same notice the page nobody cut leaves', async () => {
+          const { job, old, inc } = await cutTaxes(a, 2, LOADS);
+          const other = await cutTaxes(b, 1, LOADS);
+          const [first, second] = await rowsOf(job);
+          // «Revisar» had already told the second one: it is not said twice.
+          await db().import_staging_rows.update({ where: { id: second.id }, data: { errors: [{ code: TAX, severity: 'warning', message: 'ya' }] } });
+          const said = watchNotices();
+          expect(await close(a, job)).toBe(true);
+          expect((await outcomesOf(job)).map(([, outcome]) => outcome)).toEqual(['updated', 'updated']);
+          expect(await Promise.all(old.map((p) => taxOf(p.id)))).toEqual(old.map(() => [2_000, true, [inc.id]]));
+          expect(said()).toEqual([[a.store_id, Number(first.id), 'El impuesto no cambió: lo aprueba el dueño o el contador']]);
+          expect(await noticed(job)).toBe(2);
+          expect([(await runOf(other.job)).status, (await rowsOf(other.job)).flatMap((r) => r.errors ?? [])]).toEqual(['partial', []]);
+        });
+
+        it('with the permission the tax did change, and nothing says otherwise', async () => {
+          const { job, old, iva } = await cutTaxes(a, 1, 'all');
+          const said = watchNotices();
+          expect(await close(a, job)).toBe(true);
+          expect((await outcomesOf(job)).map(([, outcome]) => outcome)).toEqual(['updated']);
+          expect(await taxOf(old[0].id)).toEqual([2_000, false, [iva.id]]);
+          expect([said(), await noticed(job)]).toEqual([[], 0]);
+        });
+
+        it('only the tax changed and the page was cut before writing: not loaded, and never «lo aprueba el dueño» to who approves it', async () => {
+          const { job, old, inc } = await cutTaxes(a, 2, 'all', { price: 1_000, cut: 'mark' });
+          // «Revisar» had told the second one that its tax would stay: that one is known.
+          const [, second] = await rowsOf(job);
+          await db().import_staging_rows.update({ where: { id: second.id }, data: { errors: [{ code: TAX, severity: 'warning', message: 'ya' }] } });
+          const said = watchNotices();
+          expect(await close(a, job)).toBe(true);
+          expect((await outcomesOf(job)).map(([, outcome]) => outcome)).toEqual(['pending', 'unchanged']);
+          expect(await Promise.all(old.map((p) => taxOf(p.id)))).toEqual(old.map(() => [1_000, true, [inc.id]]));
+          expect([said(), await noticed(job)]).toEqual([[], 1]);
+        });
+
+        it('somebody changed «Excluido de IVA» after the cut: that product is left to check, never adopted', async () => {
+          const { job, old } = await cutTaxes(a, 2, LOADS);
+          await db().products.update({ where: { id: old[1].id }, data: { iva_excluded: false } });
+          expect(await close(a, job)).toBe(true);
+          expect((await outcomesOf(job)).map(([, ...rest]) => rest)).toEqual([['updated', null], ['error', 'IMPORT_ROW_INTERRUPTED']]);
+          expect((await itemsOf(job, 'products')).map((i) => i.entity_id)).toEqual([old[0].id]);
+        });
       });
     });
   });

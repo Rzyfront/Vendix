@@ -29,6 +29,7 @@ import {
   ExpenseCreateComponent,
 } from './components/expense-create/expense-create.component';
 import { ExpenseEditComponent } from './components/expense-edit/expense-edit.component';
+import { ExpenseOpeningConfirmComponent } from './components/expense-opening-confirm/expense-opening-confirm.component';
 import { ExpenseCategoriesComponent } from './components/expense-categories/expense-categories.component';
 import { ExpenseScannerModalComponent } from './components/expense-scanner/expense-scanner-modal.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
@@ -44,6 +45,7 @@ import { reloadOnPageSizeChange } from '../../../../shared/utils/panel-reading.u
     ExpensesListComponent,
     ExpenseCreateComponent,
     ExpenseEditComponent,
+    ExpenseOpeningConfirmComponent,
     ExpenseCategoriesComponent,
     ExpenseScannerModalComponent,
   ],
@@ -77,6 +79,9 @@ import { reloadOnPageSizeChange } from '../../../../shared/utils/panel-reading.u
         (isOpenChange)="isEditModalOpen.set($event)"
         [expense]="selectedExpense()"
       ></vendix-expense-edit>
+
+      <!-- Gasto importado anterior a los saldos iniciales -->
+      <vendix-expense-opening-confirm></vendix-expense-opening-confirm>
 
       <!-- Categories Modal -->
       <vendix-expense-categories

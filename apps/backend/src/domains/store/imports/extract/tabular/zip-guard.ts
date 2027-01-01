@@ -4,7 +4,7 @@ import AdmZip = require('adm-zip');
 import { promisify } from 'util';
 import { constants, inflateRaw, inflateRawSync } from 'zlib';
 
-import { IMPORT_LIMITS } from '../../contracts/import-decisions';
+import { IMPORT_ARCHIVE_MAX_UNCOMPRESSED_BYTES, IMPORT_LIMITS } from '../../contracts/import-decisions';
 import {
   IMPORT_ZIP_MAX_ENTRIES,
   ImportExtractError,
@@ -80,6 +80,7 @@ export function readZipDirectory(buffer: Buffer): ZipDirectoryEntry[] {
 export function assertZipDeclaredFits(
   entries: ZipDirectoryEntry[],
   tooLarge: (declared: number) => ImportExtractError = uncompressedTooLargeError,
+  maxBytes: number = IMPORT_LIMITS.xlsxMaxUncompressedBytes,
 ): number {
   for (const e of entries) {
     if (
@@ -92,7 +93,7 @@ export function assertZipDeclaredFits(
     }
   }
   const declared = entries.reduce((sum, e) => sum + e.declared, 0);
-  if (declared > IMPORT_LIMITS.xlsxMaxUncompressedBytes) {
+  if (declared > maxBytes) {
     throw tooLarge(declared);
   }
   return declared;
@@ -101,11 +102,15 @@ export function assertZipDeclaredFits(
 /**
  * Pre-check of a workbook in a ZIP container (xlsx, ods): declared
  * uncompressed size ≤ `IMPORT_XLSX_MAX_UNCOMPRESSED_BYTES` and at most
- * `maxSheetsPerWorkbook` sheets. Nothing is inflated.
+ * `maxSheetsPerWorkbook` sheets. Read `whole` it has any number of sheets and
+ * the size of the archive: an xlsx is read by parts, and the thread refuses
+ * one that is not when it goes past the cap above. Nothing is inflated.
  */
-export function assertWorkbookFits(buffer: Buffer): void {
+export function assertWorkbookFits(buffer: Buffer, whole = false): void {
   const entries = readZipDirectory(buffer);
-  assertZipDeclaredFits(entries);
+  const byParts = whole && entries.some((e) => /^xl\/workbook\.xml$/i.test(e.name));
+  assertZipDeclaredFits(entries, uncompressedTooLargeError, byParts ? IMPORT_ARCHIVE_MAX_UNCOMPRESSED_BYTES : undefined);
+  if (whole) return;
   const sheets = entries.filter((e) =>
     /^xl\/worksheets\/[^/]+\.xml$/i.test(e.name),
   ).length;

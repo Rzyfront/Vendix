@@ -46,10 +46,12 @@ src/domains/auth/auth.service.start-menu.spec.ts
 src/domains/auth/auth.service.vex-preferences.spec.ts
 src/domains/auth/bank-reconciliation-reopen-permission.spec.ts
 src/domains/auth/cashier-kitchen-print-mark.spec.ts
+src/domains/auth/environment-switch.enterable-stores.spec.ts
 src/domains/auth/fin-accesos-permissions.spec.ts
 src/domains/auth/imports-permissions.spec.ts
 src/domains/auth/loyalty-permissions.spec.ts
 src/domains/auth/mcp-connections-permission.spec.ts
+src/domains/auth/opening-portfolio-permissions.spec.ts
 src/domains/auth/panel-hidden.spec.ts
 src/domains/auth/panel-order.spec.ts
 src/domains/auth/permission-catalog.guard.spec.ts
@@ -91,6 +93,9 @@ src/domains/store/accounting/journal-entries/journal-entries.entry-type.spec.ts
 src/domains/store/accounting/journal-entries/journal-entries.r5-h5.spec.ts
 src/domains/store/accounting/source-documents/source-document-registry.spec.ts
 src/domains/store/accounts-payable/accounts-payable.service.spec.ts
+src/domains/store/accounts-payable/dto/ap-query.dto.spec.ts
+src/domains/store/accounts-receivable/accounts-receivable.service.spec.ts
+src/domains/store/accounts-receivable/dto/ar-query.dto.spec.ts
 src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
 src/domains/store/addresses/addresses.store-permissions.spec.ts
 src/domains/store/attendance/attendance-rules.spec.ts

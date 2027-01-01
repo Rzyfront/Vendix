@@ -40,6 +40,8 @@ export interface MenuItem {
    * a phone.
    */
   sectionsRoute?: string;
+  /** Screens that also light an entry with sections and are not one of its children. */
+  sectionsActiveOn?: RegExp;
   /**
    * QUI-1392: identity of the entry inside its group for the panel order
    * (`RECOMMENDED_PANEL_ORDER`). Unlike `panelUiKey`, no two siblings share it,
@@ -803,6 +805,7 @@ export class SidebarComponent implements AfterViewInit {
   /** Lit on its sections page and on the screens of its children. */
   isSectionsActive(item: MenuItem): boolean {
     const path = this.currentPath();
+    if (item.sectionsActiveOn?.test(path)) return true;
     return [item.sectionsRoute, ...(item.children ?? []).map((child) => child.route)].some(
       (route) => !!route && (path === route || path.startsWith(`${route}/`)),
     );

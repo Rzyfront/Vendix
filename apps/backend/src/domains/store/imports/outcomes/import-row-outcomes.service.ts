@@ -1,16 +1,25 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
   IMPORT_DEFERRED_LABELS,
   IMPORT_TARGET_LABELS,
   IMPORT_UNSUPPORTED_LABELS,
 } from '../classify/cascade/target-labels';
-import type { ImportReplacedBy, ImportRetryLink, ImportRowOutcome, ImportRunCountView } from '../contracts/imports-contract';
+import type { FieldSpec, ImportReplacedBy, ImportRetryLink, ImportRowOutcome, ImportRunCountView, ImportTargetKey } from '../contracts/imports-contract';
+import { booksReader } from '../accounting/shared-books';
+import { withoutBookFigures } from '../adapters/import-subledgers-answer';
+import { isReceivedXmlRegistered } from '../extract/xml-ubl-derive/received-xml-delivery';
+import { ImportTargetRegistry } from '../registry/import-target-registry';
+import { importCanReadTarget } from '../reports/import-report-permissions';
 import type { StagingRunRecord } from '../staging/staging.types';
 import type { QueryImportOutcomesDto } from './dto/query-import-outcomes.dto';
-import { IMPORT_TALLY_NEEDS_ANALYSIS, importOutcomeReasonText, importStockReasonText } from './import-row-outcomes.labels';
-import type { ImportRunTally } from './import-row-outcomes.types';
+import { IMPORT_TALLY_NEEDS_ANALYSIS, importNotLoadedText, importOutcomeReasonText, importStockReasonText } from './import-row-outcomes.labels';
+import { IMPORT_EXCLUSION_CODES, IMPORT_OUTCOME_CODES, type ImportRunTally } from './import-row-outcomes.types';
+import { importRowReason, type StagedRowOfReason, type TableOfReason } from './import-row-reason';
 
 export interface ImportRowOutcomeView {
   table_id: string | null;
@@ -24,6 +33,8 @@ export interface ImportRowOutcomeView {
   matched_by: string | null;
   entity: string | null;
   entity_id: number | null;
+  /** Only with `without_stock`: the product as the file calls it; absent once the rows are purged. */
+  name?: string;
 }
 
 /**
@@ -37,6 +48,14 @@ const stockReasonsView = (reasons: Record<string, number> | undefined) =>
 
 const rowsText = (rows: number): string => `${rows} ${rows === 1 ? 'reintentada' : 'reintentadas'}`;
 
+/** Nobody has to fix these: the person left the row out, or there is nothing in it to load. */
+const NOTHING_TO_FIX: readonly string[] = ['excluded_by_decision', 'total_row', 'zero_balance'];
+const LEFT_OUT_BY_MODULE: ReadonlySet<string> = new Set(IMPORT_EXCLUSION_CODES.filter((code) => !NOTHING_TO_FIX.includes(code)));
+
+/** The row did not load and somebody has to fix it: with an error, or left out by its module (an entry that does not balance). */
+const notLoaded = (outcome: string, code: string | null): outcome is 'error' | 'excluded' =>
+  outcome === 'error' || (outcome === 'excluded' && code !== null && LEFT_OUT_BY_MODULE.has(code));
+
 interface TableNames {
   id: bigint;
   source_id: number;
@@ -45,9 +64,10 @@ interface TableNames {
   target_key: string | null;
   deferred_kind: string | null;
   unsupported_kind: string | null;
+  decided_by: unknown;
 }
 
-function tableLabel(table: TableNames | undefined): string {
+export function tableLabel(table: Pick<TableNames, 'unsupported_kind' | 'deferred_kind' | 'target_key'> | undefined): string {
   const labels: [string | null | undefined, Readonly<Record<string, string>>][] = [
     [table?.unsupported_kind, IMPORT_UNSUPPORTED_LABELS],
     [table?.deferred_kind, IMPORT_DEFERRED_LABELS],
@@ -64,7 +84,12 @@ function tableLabel(table: TableNames | undefined): string {
  */
 @Injectable()
 export class ImportRowOutcomesService {
-  constructor(private readonly prisma: StorePrismaService) {}
+  constructor(
+    private readonly prisma: StorePrismaService,
+    @Optional() private readonly registry?: ImportTargetRegistry,
+    /** Whether the books are of the organization (absent in unit specs: the reader needs its permission). */
+    @Optional() private readonly fiscalScope?: FiscalScopeService,
+  ) {}
 
   async count(run: Pick<StagingRunRecord, 'id' | 'tally' | 'parent_run_id' | 'row_count'> & { status?: string }): Promise<ImportRunCountView> {
     const tally = this.stored(run.tally);
@@ -81,7 +106,7 @@ export class ImportRowOutcomesService {
         ...tally,
         tables: tally.tables.map((table) => {
           const named = byId.get(table.table_id);
-          const { updated_stock_reasons, ...rest } = table;
+          const { updated_stock_reasons, unchanged_stock_reasons, ...rest } = table;
           return {
             ...rest,
             file_name: names.files.get(table.source_id) ?? '',
@@ -89,7 +114,12 @@ export class ImportRowOutcomesService {
             label: tableLabel(named),
             stock_reasons: stockReasonsView(table.stock_reasons),
             ...(updated_stock_reasons ? { updated_stock_reasons: stockReasonsView(updated_stock_reasons) } : {}),
-            ...(table.received === null ? { notice: IMPORT_TALLY_NEEDS_ANALYSIS } : {}),
+            ...(unchanged_stock_reasons ? { unchanged_stock_reasons: stockReasonsView(unchanged_stock_reasons) } : {}),
+            ...(table.received === null
+              ? { notice: IMPORT_TALLY_NEEDS_ANALYSIS }
+              : named?.target_key === 'received_documents_xml' && isReceivedXmlRegistered(named)
+                ? { notice: importOutcomeReasonText('excluded', IMPORT_OUTCOME_CODES.registered) as string }
+                : {}),
           };
         }),
       },
@@ -114,6 +144,7 @@ export class ImportRowOutcomesService {
       run_id: run.id,
       ...(only ? { source_id: only.source_id, table_key: only.table_key } : {}),
       ...(query.outcome ? { outcome: query.outcome } : {}),
+      ...(query.without_stock ? { failure_code: IMPORT_STOCK_NOT_LOADED } : {}),
     };
     const [rows, total] = await Promise.all([
       this.prisma.import_row_outcomes.findMany({
@@ -124,10 +155,23 @@ export class ImportRowOutcomesService {
       }),
       this.prisma.import_row_outcomes.count({ where }),
     ]);
+    const staged = query.without_stock
+      ? await this.withoutStockOf(run.id, rows.map((row) => ({ table_id: byKey.get(keyOf(row))?.id, row_number: row.row_number })))
+      : null;
+    const reasons = await this.reasonsOf(
+      run.id,
+      rows.flatMap((row) => {
+        const table = byKey.get(keyOf(row));
+        return table && notLoaded(row.outcome, row.failure_code)
+          ? [{ table, row_number: row.row_number, outcome: row.outcome, code: row.failure_code }]
+          : [];
+      }),
+    );
     return {
       data: rows.map((row) => {
         const table = byKey.get(keyOf(row));
         const outcome = row.outcome as ImportRowOutcome;
+        const own = staged?.get(`${table?.id}:${row.row_number}`);
         return {
           table_id: table?.id.toString() ?? null,
           source_id: row.source_id,
@@ -136,16 +180,88 @@ export class ImportRowOutcomesService {
           row_number: row.row_number,
           outcome,
           failure_code: row.failure_code,
-          reason: importOutcomeReasonText(outcome, row.failure_code),
+          reason:
+            own?.reason ??
+            reasons.get(`${table?.id}:${row.row_number}`) ??
+            (notLoaded(outcome, row.failure_code) ? importNotLoadedText(outcome, row.failure_code) : importOutcomeReasonText(outcome, row.failure_code)),
           matched_by: row.matched_by,
           entity: row.entity,
           entity_id: row.entity_id,
+          ...(own?.name ? { name: own.name } : {}),
         };
       }),
       total,
       page,
       limit,
     };
+  }
+
+  /**
+   * Product of each of those rows and why it has no stock, by `table:row`: its
+   * cells and the last notice the load left in the staging, which whoever opens
+   * the import already reads there. Empty once the staging is purged (D15).
+   */
+  private async withoutStockOf(
+    runId: number,
+    rows: readonly { table_id: bigint | undefined; row_number: number }[],
+  ): Promise<Map<string, { name: string | null; reason: string | null }>> {
+    const out = new Map<string, { name: string | null; reason: string | null }>();
+    const tables = [...new Set(rows.flatMap((row) => (row.table_id === undefined ? [] : [row.table_id])))];
+    if (tables.length === 0) return out;
+    const staged = await this.prisma.import_staging_rows.findMany({
+      where: { run_id: runId, table_id: { in: tables }, row_number: { in: rows.map((row) => row.row_number) } },
+      select: { table_id: true, row_number: true, errors: true, data: true },
+    });
+    for (const row of staged) {
+      const notices = (Array.isArray(row.errors) ? row.errors : []) as { code?: unknown; reason?: unknown }[];
+      const reason = notices.filter(({ code, reason }) => code === IMPORT_STOCK_NOT_LOADED && typeof reason === 'string').at(-1)?.reason;
+      const { name, sku } = (row.data ?? {}) as { name?: unknown; sku?: unknown };
+      const called = [name, sku].find((value): value is string => typeof value === 'string' && value.trim() !== '');
+      out.set(`${row.table_id}:${row.row_number}`, {
+        name: called?.trim() ?? null,
+        reason: typeof reason === 'string' ? importStockReasonText(reason) : null,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Why each of those rows did not load, by `table:row`: its column, what the
+   * file says there and what to do (u5-54). Read from the staging, never
+   * stored, and only for whoever may read the module of the table, as in the
+   * download. Empty once the staging is purged (D15): the code is left.
+   */
+  private async reasonsOf(
+    runId: number,
+    rows: readonly { table: TableNames; row_number: number; outcome: 'error' | 'excluded'; code: string | null }[],
+  ): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const viewer = RequestContextService.getContext();
+    const readable = rows.filter(({ table }) => viewer && importCanReadTarget(table.target_key, viewer.permissions ?? [], !!viewer.is_super_admin));
+    if (readable.length === 0) return out;
+    const ids = [...new Set(readable.map(({ table }) => table.id))];
+    const [tables, staged] = await Promise.all([
+      this.prisma.import_tables.findMany({ where: { run_id: runId, id: { in: ids } }, select: { id: true, column_map: true, layout_ops: true } }),
+      this.prisma.import_staging_rows.findMany({
+        where: {
+          run_id: runId,
+          OR: ids.map((id) => ({ table_id: id, row_number: { in: readable.filter(({ table }) => table.id === id).map((row) => row.row_number) } })),
+        },
+        select: { table_id: true, row_number: true, row_ref: true, raw: true, data: true, errors: true },
+      }),
+    ]);
+    const layouts = new Map<bigint, TableOfReason>(tables.map((table) => [table.id, table]));
+    const rowOf = new Map<string, StagedRowOfReason>(staged.map((row) => [`${row.table_id}:${row.row_number}`, row]));
+    const readsBooks = booksReader(viewer!, this.fiscalScope);
+    for (const { table, row_number, outcome, code } of readable) {
+      const key = `${table.id}:${row_number}`;
+      const row = rowOf.get(key);
+      const layout = layouts.get(table.id);
+      const fields = (this.registry?.get(table.target_key as ImportTargetKey)?.fields ?? []) as readonly FieldSpec[];
+      const reason = row && layout ? importRowReason(row, layout, fields, { outcome, code }) : null;
+      if (reason) out.set(key, (await readsBooks(table.target_key)) ? reason : withoutBookFigures(reason));
+    }
+    return out;
   }
 
   private stored(value: unknown): ImportRunTally | null {
@@ -164,6 +280,7 @@ export class ImportRowOutcomesService {
           target_key: true,
           deferred_kind: true,
           unsupported_kind: true,
+          decided_by: true,
         },
       }) as Promise<TableNames[]>,
       this.prisma.import_sources.findMany({ where: { run_id: runId }, select: { id: true, file_name: true } }),

@@ -17,18 +17,22 @@ import { parseApiErrorAsync } from '../../../../../../../../core/utils/parse-api
 import { AlertBannerComponent } from '../../../../../../../../shared/components/alert-banner/alert-banner.component';
 import { ButtonComponent } from '../../../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../../../shared/components/icon/icon.component';
-import { StatsComponent } from '../../../../../../../../shared/components/stats/stats.component';
 import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
 import {
   IMPORT_ROW_OUTCOMES,
   type ImportRowOutcome,
+  type ImportRunStatus,
   type ImportTableTallyView,
+  type ImportTargetKey,
 } from '../../../../../../../../shared/constants/imports-contract';
+import { IMPORT_ENABLED_SCOPE } from '../../../../../../../../shared/constants/import-decisions';
 import { CurrencyFormatService } from '../../../../../../../../shared/pipes/currency';
 import { formatStoreDate } from '../../../../../../../../shared/utils/date.util';
 import { downloadBlob } from '../../../../../../../../shared/utils/download-blob.util';
+import { ImportResultLinksComponent } from '../../../components/import-result-links/import-result-links.component';
 import { ImportOriginalFileComponent } from '../../../components/import-original-file/import-original-file.component';
 import { importOriginalNotices } from '../../../components/import-original-file/import-original-notices';
+import { ImportVexComponent, type ImportVexPose } from '../../../components/import-vex/import-vex.component';
 import { IMPORT_APPLY_COPY, IMPORT_ORIGINAL_COPY } from '../../../constants/copy/apply';
 import { IMPORT_COMMON_COPY, IMPORT_TARGET_LABELS, importThousands } from '../../../constants/copy/common';
 import { importShortDate } from '../../../constants/copy/history';
@@ -39,24 +43,35 @@ import { ImportApplyApi } from '../../../services/apply.api';
 import type { ImportReviewTable } from '../../../services/review.api';
 import { isForeignImport } from '../../../state/import-run-screen';
 import { ImportRunStore } from '../../../state/import-run.store';
+import { IMPORT_RECONCILIATION_COPY } from '../reconciliation/reconciliation.copy';
+import { importTableStaysOut } from '../review/review-model';
 import { ApplyRevertComponent, type ImportRevertFigures } from './apply-revert.component';
 import { ApplyOutcomeRowsComponent } from './apply-outcome-rows.component';
+import { ApplyStockNoticesComponent } from './apply-stock-notices.component';
+import { ApplyStockRowsComponent } from './apply-stock-rows.component';
 
 type ResultKind = 'done' | 'saved' | 'partial' | 'closed' | 'reverted' | 'partially_reverted';
 
-const KIND_ICONS: Readonly<Record<ResultKind, { name: string; css: string }>> = {
-  done: { name: 'check-circle', css: 'bg-success/10 text-success' },
-  saved: { name: 'check-circle', css: 'bg-success/10 text-success' },
-  partial: { name: 'alert-triangle', css: 'bg-warning/10 text-warning' },
-  closed: { name: 'alert-triangle', css: 'bg-warning/10 text-warning' },
-  reverted: { name: 'rotate-ccw', css: 'bg-text-secondary/10 text-text-secondary' },
-  partially_reverted: { name: 'rotate-ccw', css: 'bg-warning/10 text-warning' },
+/** Vex and the tint behind, by how it ended. */
+interface ResultMood {
+  pose: ImportVexPose;
+  background: string;
+}
+
+/** Lists the records went to: «Ver mis productos». */
+const MODULE_ROUTES: Partial<Record<ImportTargetKey, { route: string; label: string }>> = {
+  products: { route: '/admin/products', label: IMPORT_APPLY_COPY.seeModule.products },
+  customers: { route: '/admin/customers/all', label: IMPORT_APPLY_COPY.seeModule.customers },
+  suppliers: { route: '/admin/inventory/suppliers', label: IMPORT_APPLY_COPY.seeModule.suppliers },
 };
 
 /** Entries still being made: the accounting engine answers after the load ends. */
 export const IMPORT_ENTRIES_RECHECK_MS = 5_000;
 /** Five minutes; later the count is the one of the next visit. */
 const ENTRIES_RECHECKS = 60;
+
+/** A part that did not start to load. */
+const NOT_LOADED_STATUSES: readonly ImportRunStatus[] = ['uploaded', 'analyzing', 'needs_input', 'ready'];
 
 const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): number =>
   IMPORT_ROW_OUTCOMES.reduce((sum, outcome) => sum + (outcomes[outcome] ?? 0), 0);
@@ -73,103 +88,221 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
     AlertBannerComponent,
     ApplyOutcomeRowsComponent,
     ApplyRevertComponent,
+    ApplyStockNoticesComponent,
+    ApplyStockRowsComponent,
     ButtonComponent,
     IconComponent,
     ImportOriginalFileComponent,
+    ImportResultLinksComponent,
+    ImportVexComponent,
     RouterLink,
-    StatsComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
     @if (view(); as run) {
       <div class="flex flex-col gap-3 md:gap-4">
-        <header class="flex items-start gap-3">
-          <span
-            class="flex h-12 w-12 shrink-0 items-center justify-center rounded-full"
-            [class]="icon().css"
-            aria-hidden="true"
+        <!-- How it ended, in figures, and what comes next -->
+        <section class="overflow-hidden rounded-2xl border border-border bg-surface md:flex">
+          <div
+            class="flex shrink-0 items-center justify-center px-6 pt-6 md:w-1/3 md:py-8"
+            [class]="mood().background"
+            data-testid="mood"
           >
-            <app-icon [name]="icon().name" [size]="24" />
-          </span>
-          <div class="flex min-w-0 flex-col gap-1">
-            <h1 tabindex="-1" class="text-lg font-bold text-text-primary focus:outline-none md:text-xl">{{ title() }}</h1>
-            @for (line of subtitles(); track line) {
-              <p class="text-sm text-text-secondary" data-testid="subtitle">{{ line }}</p>
+            <app-import-vex [pose]="mood().pose" class="h-36 md:h-56" />
+          </div>
+          <div class="flex min-w-0 flex-1 flex-col gap-4 p-4 md:justify-center md:p-8">
+            <div class="flex min-w-0 flex-col gap-1">
+              <h1 tabindex="-1" class="text-xl font-bold tracking-tight text-text-primary focus:outline-none md:text-2xl">
+                {{ title() }}
+                @if (part(); as split) {
+                  <span class="text-sm font-normal text-text-secondary" data-testid="part"> · {{ split.label }}</span>
+                }
+              </h1>
+              @for (line of subtitles(); track line) {
+                <p class="text-sm text-text-secondary" data-testid="subtitle">{{ line }}</p>
+              }
+              @if (part()?.sibling; as sibling) {
+                <a
+                  class="text-sm font-medium text-text-primary underline"
+                  [routerLink]="[baseRoute, sibling.public_id]"
+                  [queryParams]="returnParams()"
+                  data-testid="sibling"
+                  >{{ reviewCopy.siblingPart(sibling.part, sibling.number) }}</a
+                >
+              }
+              @if (run.retry_of; as parent) {
+                <a
+                  class="text-sm font-medium text-text-primary underline"
+                  [routerLink]="[baseRoute, parent.public_id]"
+                  data-testid="retry-of"
+                  >{{ copy.retryOf(parent.number) }}</a
+                >
+              }
+              @for (child of run.retries ?? []; track child.public_id) {
+                <a
+                  class="text-sm font-medium text-text-primary underline"
+                  [routerLink]="[baseRoute, child.public_id]"
+                  data-testid="retry"
+                  >{{ child.text }}</a
+                >
+              }
+            </div>
+
+            @if (stats().length > 0) {
+              <ul class="flex flex-wrap gap-2 md:gap-3" [attr.aria-label]="copy.countTitle">
+                @for (stat of stats(); track stat.title) {
+                  <li class="min-w-24 flex-1 rounded-2xl p-3 md:p-4" [class]="stat.background" data-testid="stat">
+                    <span class="flex items-center gap-1.5 text-xs font-semibold text-text-primary">
+                      <app-icon [name]="stat.icon" [size]="14" [class]="stat.color" aria-hidden="true" />
+                      {{ stat.title }}
+                    </span>
+                    <span class="block text-2xl font-bold tabular-nums text-text-primary md:text-3xl">{{
+                      stat.value
+                    }}</span>
+                    <span class="block text-xs text-text-secondary">{{ stat.hint }}</span>
+                  </li>
+                }
+              </ul>
             }
-            @if (run.retry_of; as parent) {
-              <a
-                class="text-sm font-medium text-text-primary underline"
-                [routerLink]="[baseRoute, parent.public_id]"
-                data-testid="retry-of"
-                >{{ copy.retryOf(parent.number) }}</a
+
+            @if (toFix(); as fix) {
+              <div
+                class="flex flex-col gap-3 rounded-2xl border border-error/25 bg-error/5 p-3 sm:flex-row sm:items-center md:p-4"
+                data-testid="to-fix"
               >
+                <div class="flex min-w-0 flex-1 items-start gap-2 text-sm">
+                  <app-icon name="alert-circle" [size]="16" class="mt-0.5 shrink-0 text-error" aria-hidden="true" />
+                  <div class="flex min-w-0 flex-col gap-0.5">
+                    <p class="break-words font-semibold text-text-primary">{{ fix.title }}</p>
+                    @if (fix.reason) {
+                      <p class="break-words text-text-primary">{{ fix.reason }}</p>
+                    }
+                    @if (fix.more) {
+                      <p class="text-xs text-text-secondary">{{ fix.more }}</p>
+                    }
+                  </div>
+                </div>
+                @if (canRetry()) {
+                  <app-button
+                    variant="outline"
+                    size="sm"
+                    [fullWidth]="true"
+                    class="shrink-0 sm:w-auto"
+                    [loading]="busy() === 'retry'"
+                    (clicked)="retryErrors()"
+                  >
+                    <app-icon slot="icon" name="pencil" [size]="14" />
+                    {{ copy.retryErrors }}
+                  </app-button>
+                }
+              </div>
             }
-            @for (child of run.retries ?? []; track child.public_id) {
+
+            <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+              @if (canContinue()) {
+                <app-button
+                  variant="primary"
+                  data-testid="continue"
+                  [fullWidth]="true"
+                  class="sm:w-auto"
+                  [loading]="busy() === 'continue'"
+                  (clicked)="continue()"
+                  >{{ copy.continue }}</app-button
+                >
+              } @else if (nextPart(); as next) {
+                <app-button
+                  variant="primary"
+                  data-testid="next-part"
+                  [fullWidth]="true"
+                  class="sm:w-auto"
+                  (clicked)="openPart(next.public_id)"
+                  >{{ copy.nextPart(next.part) }}</app-button
+                >
+              } @else if (moduleLink(); as link) {
+                <app-button
+                  variant="primary"
+                  data-testid="see-module"
+                  [fullWidth]="true"
+                  class="sm:w-auto"
+                  (clicked)="open(link.route)"
+                  >{{ link.label }}</app-button
+                >
+              }
+              @if (canContinue() || nextPart() || moduleLink()) {
+                <app-button variant="outline" data-testid="leave" [fullWidth]="true" class="sm:w-auto" (clicked)="leave()">{{
+                  backLabel()
+                }}</app-button>
+              } @else {
+                <app-button variant="primary" data-testid="leave" [fullWidth]="true" class="sm:w-auto" (clicked)="leave()">{{
+                  backLabel()
+                }}</app-button>
+              }
+              @if (!foreign()) {
+                <app-button variant="outline" [fullWidth]="true" class="sm:w-auto" (clicked)="newImport()">{{
+                  copy.newImport
+                }}</app-button>
+              }
+            </div>
+
+            <app-import-result-links [run]="run" />
+
+            @if (canCompare()) {
               <a
-                class="text-sm font-medium text-text-primary underline"
-                [routerLink]="[baseRoute, child.public_id]"
-                data-testid="retry"
-                >{{ child.text }}</a
+                class="inline-flex min-h-11 w-fit items-center gap-1.5 text-sm font-medium text-text-primary underline md:min-h-8"
+                [routerLink]="[baseRoute, run.public_id, 'reconciliation']"
+                data-testid="compare"
               >
+                <app-icon name="layers" [size]="14" aria-hidden="true" />
+                {{ compareText }}
+              </a>
+            }
+
+            @if (canDownloadErrors() || canDownloadImported()) {
+              <div class="flex flex-wrap gap-x-2 gap-y-1">
+                @if (canDownloadErrors()) {
+                  <app-button variant="ghost" size="sm" [loading]="busy() === 'errors'" (clicked)="downloadErrors()">
+                    <app-icon slot="icon" name="download" [size]="14" />
+                    {{ copy.downloadErrors }}
+                  </app-button>
+                }
+                @if (canDownloadImported()) {
+                  <app-button
+                    variant="ghost"
+                    size="sm"
+                    [loading]="busy() === 'imported'"
+                    (clicked)="downloadImported()"
+                  >
+                    <app-icon slot="icon" name="download" [size]="14" />
+                    {{ copy.downloadImported }}
+                  </app-button>
+                }
+              </div>
             }
           </div>
-        </header>
+        </section>
 
+        @if (mismatch(); as text) {
+          <div role="alert" data-testid="mismatch">
+            <app-alert-banner tone="token" variant="danger" icon="alert-circle">{{ text }}</app-alert-banner>
+          </div>
+        }
         @for (notice of notices(); track notice.code) {
           <app-alert-banner tone="token" variant="warning" icon="alert-triangle" data-testid="notice">{{
             notice.message
           }}</app-alert-banner>
         }
 
+        <app-import-stock-notices />
+
         @if (undone()) {
           <app-import-apply-revert />
         }
 
-        @if (stats().length > 0) {
-          <div class="stats-container">
-            @for (stat of stats(); track stat.title) {
-              <app-stats
-                [title]="stat.title"
-                [value]="stat.value"
-                [smallText]="stat.hint"
-                [iconName]="stat.icon"
-                [iconBgColor]="stat.background"
-                [iconColor]="stat.color"
-              />
-            }
-          </div>
+        <!-- What needs attention first; the detail of the count and the file, after it -->
+        @if (run.tally; as tally) {
+          <app-import-outcome-rows [publicId]="run.public_id" [outcomes]="tally.total.outcomes" />
         }
-
-        <section class="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-4" data-testid="count">
-          <h2 class="text-sm font-bold text-text-primary">{{ copy.countTitle }}</h2>
-          @if (run.tally; as tally) {
-            @if (mismatch(); as text) {
-              <div role="alert">
-                <app-alert-banner tone="token" variant="danger" icon="alert-circle">{{ text }}</app-alert-banner>
-              </div>
-            }
-            <ul class="flex flex-col gap-2 text-sm">
-              @for (table of tables(); track table.id) {
-                <li class="flex flex-col gap-0.5" [attr.data-table]="table.id">
-                  <span class="font-medium text-text-primary">{{ table.name }}</span>
-                  <span class="text-text-secondary">{{ table.text }}</span>
-                </li>
-              }
-              @if (tables().length > 1) {
-                <li class="flex flex-col gap-0.5 border-t border-border pt-2" data-table="total">
-                  <span class="font-medium text-text-primary">{{ copy.countTotal }}</span>
-                  <span class="text-text-secondary">{{ countText(tally.total.received, tally.total.outcomes) }}</span>
-                </li>
-              }
-            </ul>
-            @if (tally.uncounted_tables > 0) {
-              <p class="text-xs text-text-secondary">{{ copy.uncounted(tally.uncounted_tables) }}</p>
-            }
-          } @else {
-            <p class="text-sm text-text-secondary">{{ copy.noCount }}</p>
-          }
-        </section>
 
         @if (withoutStock(); as stock) {
           <section
@@ -186,6 +319,41 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
                     <li>{{ reason }}</li>
                   }
                 </ul>
+              }
+              <app-import-stock-rows [publicId]="run.public_id" />
+            </div>
+          </section>
+        }
+        @if (updatedWithoutStock(); as stock) {
+          <section
+            class="flex items-start gap-2 rounded-2xl border border-border bg-surface p-4 text-sm"
+            data-testid="updated-without-stock"
+          >
+            <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+            <div class="flex min-w-0 flex-col gap-1">
+              <p class="font-medium text-text-primary">{{ stock.title }}</p>
+              <p class="text-text-primary">{{ stock.text }}</p>
+              @if (stock.reasons.length > 0) {
+                <ul class="text-text-secondary">
+                  @for (reason of stock.reasons; track reason) {
+                    <li>{{ reason }}</li>
+                  }
+                </ul>
+              }
+            </div>
+          </section>
+        }
+        @if (loadedWithNotice(); as count) {
+          <section
+            class="flex items-start gap-2 rounded-2xl border border-border bg-surface p-4 text-sm"
+            data-testid="loaded-with-notice"
+          >
+            <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+            <div class="flex min-w-0 flex-col gap-1">
+              <p class="font-medium text-text-primary">{{ copy.loadedWithNotice(count) }}</p>
+              <p class="text-text-primary">{{ copy.loadedWithNoticeText }}</p>
+              @if (canDownloadErrors()) {
+                <p class="text-text-secondary">{{ copy.loadedWithNoticeFile }}</p>
               }
             </div>
           </section>
@@ -218,8 +386,51 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
           </section>
         }
 
-        @if (run.tally; as tally) {
-          <app-import-outcome-rows [publicId]="run.public_id" [outcomes]="tally.total.outcomes" />
+        @if (reconciliation(); as line) {
+          <p
+            class="flex items-start gap-2 rounded-2xl border border-border bg-surface p-4 text-sm text-text-primary"
+            data-testid="inventory-reconciliation"
+          >
+            <app-icon [name]="line.icon" [size]="16" [class]="'mt-0.5 shrink-0 ' + line.css" aria-hidden="true" />
+            <span class="min-w-0">
+              {{ line.text }}
+              @if (line.hint) {
+                <span class="mt-1 block text-text-secondary">{{ line.hint }}</span>
+              }
+            </span>
+          </p>
+        }
+
+        <section class="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-4" data-testid="count">
+          <h2 class="text-sm font-bold text-text-primary">{{ copy.countTitle }}</h2>
+          @if (run.tally; as tally) {
+            <ul class="flex flex-col gap-2 text-sm">
+              @for (table of tables(); track table.id) {
+                <li class="flex flex-col gap-0.5" [attr.data-table]="table.id">
+                  <span class="font-medium text-text-primary">{{ table.name }}</span>
+                  <span class="text-text-secondary">{{ table.text }}</span>
+                </li>
+              }
+              @if (tables().length > 1) {
+                <li class="flex flex-col gap-0.5 border-t border-border pt-2" data-table="total">
+                  <span class="font-medium text-text-primary">{{ copy.countTotal }}</span>
+                  <span class="text-text-secondary">{{ countText(tally.total.received, tally.total.outcomes) }}</span>
+                </li>
+              }
+            </ul>
+            @if (tally.uncounted_tables > 0) {
+              <p class="text-xs text-text-secondary">{{ copy.uncounted(tally.uncounted_tables) }}</p>
+            }
+          } @else {
+            <p class="text-sm text-text-secondary">{{ copy.noCount }}</p>
+          }
+        </section>
+
+        @if (references(); as text) {
+          <p class="flex items-start gap-2 text-sm text-text-primary" data-testid="references">
+            <app-icon name="layers" [size]="16" class="mt-0.5 shrink-0 text-text-secondary" aria-hidden="true" />
+            <span class="min-w-0">{{ text }}</span>
+          </p>
         }
 
         @if (showOriginal()) {
@@ -240,41 +451,12 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
           <app-import-apply-revert />
         }
 
-        <div class="flex flex-wrap items-center justify-end gap-2">
-          @if (canDownloadErrors()) {
-            <app-button variant="outline" [loading]="busy() === 'errors'" (clicked)="downloadErrors()">
-              <app-icon slot="icon" name="download" [size]="14" />
-              {{ copy.downloadErrors }}
-            </app-button>
-          }
-          @if (canDownloadImported()) {
-            <app-button variant="outline" [loading]="busy() === 'imported'" (clicked)="downloadImported()">
-              <app-icon slot="icon" name="download" [size]="14" />
-              {{ copy.downloadImported }}
-            </app-button>
-          }
-          @if (canRetry()) {
-            <app-button variant="outline" [loading]="busy() === 'retry'" (clicked)="retryErrors()">
-              <app-icon slot="icon" name="refresh-cw" [size]="14" />
-              {{ copy.retryErrors }}
-            </app-button>
-          }
-          @if (!foreign()) {
-            <app-button variant="outline" (clicked)="newImport()">{{ copy.newImport }}</app-button>
-          }
-          @if (canContinue()) {
-            <app-button variant="outline" (clicked)="leave()">{{ backLabel() }}</app-button>
-            <app-button
-              variant="primary"
-              data-testid="continue"
-              [loading]="busy() === 'continue'"
-              (clicked)="continue()"
-              >{{ copy.continue }}</app-button
-            >
-          } @else {
-            <app-button variant="primary" data-testid="leave" (clicked)="leave()">{{ backLabel() }}</app-button>
-          }
-        </div>
+        @if (continueUndoText(); as text) {
+          <p class="flex items-start gap-1.5 text-xs text-text-secondary" data-testid="continue-undo">
+            <app-icon name="rotate-ccw" [size]="14" class="mt-px shrink-0" aria-hidden="true" />
+            <span class="min-w-0">{{ text }}</span>
+          </p>
+        }
       </div>
     }
   `,
@@ -289,8 +471,10 @@ export class ApplyResultComponent {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly copy = IMPORT_APPLY_COPY;
+  readonly reviewCopy = IMPORT_REVIEW_COPY;
   readonly originalTitle = IMPORT_ORIGINAL_COPY.title;
   readonly baseRoute = IMPORTS_BASE_ROUTE;
+  readonly compareText = IMPORT_RECONCILIATION_COPY.open;
   readonly view = this.store.view;
   readonly busy = signal<'errors' | 'imported' | 'retry' | 'continue' | null>(null);
 
@@ -301,6 +485,32 @@ export class ApplyResultComponent {
     return !!view && isForeignImport(view);
   });
   readonly notices = computed(() => importOriginalNotices(this.view()));
+
+  /** The report against the previous system (u6-13): undone whole, or counted before there was one, it has nothing to say. */
+  readonly canCompare = computed(() => {
+    const view = this.view();
+    return IMPORT_ENABLED_SCOPE.reconciliation && !!view?.tally && view.status !== 'reverted';
+  });
+
+  // ─── Parts of «Dividir en 2» ──────────────────────────────────────────────
+
+  readonly part = computed(() => {
+    const split = this.view()?.split;
+    if (!split) return null;
+    return {
+      label: this.reviewCopy.part(split.part, split.total),
+      // With several, the progress of all of them takes to each one.
+      sibling: split.periods ? null : (split.siblings.find((sibling) => sibling.part !== split.part) ?? null),
+    };
+  });
+  /** Part 1 ended and part 2 still has everything to load: it is what comes next (§14.3). */
+  readonly nextPart = computed(() => {
+    const view = this.view();
+    const sibling = this.part()?.sibling;
+    if (view?.status !== 'completed' || view.split?.part !== 1 || !sibling || this.foreign()) return null;
+    return NOT_LOADED_STATUSES.includes(sibling.status) && !sibling.waits_approval ? sibling : null;
+  });
+  readonly returnParams = computed(() => ({ return: this.store.returnTo() ?? undefined }));
 
   // ─── Heading ──────────────────────────────────────────────────────────────
 
@@ -318,7 +528,16 @@ export class ApplyResultComponent {
     }
   });
   readonly undone = computed(() => this.kind() === 'reverted' || this.kind() === 'partially_reverted');
-  readonly icon = computed(() => KIND_ICONS[this.kind()]);
+  /** Vex only celebrates when something was loaded, or the file was kept as asked. */
+  readonly mood = computed<ResultMood>(() => {
+    const kind = this.kind();
+    if (kind === 'saved') return { pose: 'done', background: 'bg-primary/10' };
+    if (kind === 'partial' || kind === 'closed') return { pose: 'checklist', background: 'bg-warning/10' };
+    if (this.undone()) return { pose: 'hello', background: 'bg-text-secondary/5' };
+    const { written, errors } = this.figures();
+    if (written > 0) return { pose: 'done', background: 'bg-primary/10' };
+    return errors > 0 ? { pose: 'sorry', background: 'bg-error/5' } : { pose: 'hello', background: 'bg-primary/10' };
+  });
 
   readonly title = computed(() => {
     const titles: Record<ResultKind, string> = {
@@ -334,6 +553,8 @@ export class ApplyResultComponent {
     if (this.undone() && replacedBy) return this.copy.replacedBy(replacedBy.number);
     // The date goes in the title of a partial load: it is what the person has to know first.
     const until = this.continueUntil();
+    // Something did reach the store, also with rows left to correct; a count that does not add up celebrates nothing.
+    if (this.kind() === 'done' && this.figures().written > 0 && !this.mismatch()) return this.copy.doneWritten;
     if (this.kind() !== 'partial' || !until) return titles[this.kind()];
     return this.foreign() ? this.copy.partialForeignUntil(until) : this.copy.partialUntil(until);
   });
@@ -347,10 +568,13 @@ export class ApplyResultComponent {
     return this.kind() === 'done' && this.nothingNew() ? [this.copy.nothingNew] : [];
   });
 
-  /** Every row was already in this store: nothing was left out, failed, is of another store or is only a possible repeat. */
+  /**
+   * Every row was already in this store: nothing was left out, failed, is of
+   * another store or is only a possible repeat, and no tax waits for its approver.
+   */
   private readonly nothingNew = computed(() => {
     const outcomes = this.view()?.tally?.total.outcomes;
-    if (!outcomes) return false;
+    if (!outcomes || this.loadedWithNotice() > 0) return false;
     // Purged after 7 days: the count stays, but not what each repeated row was.
     if (this.summaryOnly()) return false;
     const tables = (this.view()?.tables ?? []) as ImportReviewTable[];
@@ -368,6 +592,39 @@ export class ApplyResultComponent {
     return importShortDate(formatStoreDate(until, tz), formatStoreDate(new Date(), tz));
   });
   readonly canContinue = computed(() => this.continueUntil() !== null && !this.foreign());
+  /** The 7 days are the ones of the first load: going on does not start them again (D2). */
+  private readonly revertSection = viewChild(ApplyRevertComponent);
+  readonly continueUndoText = computed(() => {
+    const until = this.view()?.undo_until;
+    if (!IMPORT_ENABLED_SCOPE.undo || !this.canContinue() || !until) return '';
+    // The section of the undo already says it.
+    if (this.revertSection()?.showUntil()) return '';
+    const tz = this.settings.timezone();
+    return this.copy.continueUndo(importShortDate(formatStoreDate(until, tz), formatStoreDate(new Date(), tz)));
+  });
+
+  private readonly figures = computed(() => {
+    const view = this.view();
+    const outcomes = view?.tally?.total.outcomes;
+    return {
+      written: (outcomes?.created ?? view?.counters.created ?? 0) + (outcomes?.updated ?? view?.counters.updated ?? 0),
+      errors: outcomes?.error ?? view?.counters.errors ?? 0,
+    };
+  });
+
+  private readonly outcomeRows = viewChild(ApplyOutcomeRowsComponent);
+  /** The first row that did not load, why, and how many more there are. */
+  readonly toFix = computed(() => {
+    const { errors } = this.figures();
+    if (errors === 0 || this.undone()) return null;
+    const row = this.outcomeRows()?.firstError() ?? null;
+    if (!row) return { title: this.copy.toFix(errors), reason: '', more: '' };
+    return {
+      title: this.copy.row(row.locator || row.file_name, row.row_number),
+      reason: row.reason ?? '',
+      more: errors > 1 ? this.copy.toFixMore(errors - 1) : '',
+    };
+  });
 
   // ─── Count ────────────────────────────────────────────────────────────────
 
@@ -494,26 +751,50 @@ export class ApplyResultComponent {
     return byTable === received ? null : this.copy.mismatch(received, byTable);
   });
 
+  /** «También se crearon 18 categorías»: apart from the count, which is of rows. Once undone, «Deshacer» says what is left. */
+  readonly references = computed(() => {
+    const found = this.view()?.new_references;
+    return found && !this.undone() && this.kind() !== 'saved' ? this.copy.references(found.categories, found.brands) : '';
+  });
+
   readonly withoutStock = computed(() => {
     const tally = this.view()?.tally;
     const count = tally?.total.created_without_stock ?? 0;
     if (!tally || count === 0) return null;
-    const reasons = new Map<string, number>();
-    for (const { text, count: n } of tally.tables.flatMap((table) => table.stock_reasons)) {
-      reasons.set(text, (reasons.get(text) ?? 0) + n);
-    }
     return {
       title: this.copy.withoutStock(tally.total.outcomes.created, count),
       text: this.copy.withoutStockText(count),
-      reasons: [...reasons].map(([text, n]) => this.copy.withoutStockReason(n, text)),
+      reasons: this.reasonLines(tally.tables.flatMap((table) => table.stock_reasons)),
     };
   });
+
+  /** Products the store already had whose quantity did not go in: another case, never mixed with the created ones. */
+  readonly updatedWithoutStock = computed(() => {
+    const tally = this.view()?.tally;
+    // Also the rows that only brought a count: what did not go in is the same for the person.
+    const count = (tally?.total.updated_without_stock ?? 0) + (tally?.total.unchanged_without_stock ?? 0);
+    if (!tally || count === 0) return null;
+    return {
+      title: this.copy.updatedWithoutStock(count),
+      text: this.copy.updatedWithoutStockText(count),
+      reasons: this.reasonLines(tally.tables.flatMap((table) => [...(table.updated_stock_reasons ?? []), ...(table.unchanged_stock_reasons ?? [])])),
+    };
+  });
+
+  /** Rows that did load and left something to check: neither an error nor stock that did not go in. */
+  readonly loadedWithNotice = computed(() => this.view()?.tally?.total.loaded_with_notice ?? 0);
+
+  private reasonLines(list: readonly { text: string; count: number }[]): string[] {
+    const reasons = new Map<string, number>();
+    for (const { text, count } of list) reasons.set(text, (reasons.get(text) ?? 0) + count);
+    return [...reasons].map(([text, n]) => this.copy.withoutStockReason(n, text));
+  }
 
   /** Quantities of a stock sheet whose product was already there (also the ones the original import of a retry created). */
   readonly stockOfExisting = computed(() => {
     const view = this.view();
     const stockTables = new Set(
-      (view?.tables ?? []).filter((table) => table.target === 'inventory_adjustments').map((table) => table.table_id),
+      (view?.tables ?? []).filter((table) => table.target === 'inventory_adjustments' || table.target === 'inventory_batches').map((table) => table.table_id),
     );
     return (view?.tally?.tables ?? [])
       .filter((table) => stockTables.has(table.table_id))
@@ -528,6 +809,10 @@ export class ApplyResultComponent {
     const created = entry.created ?? 0;
     const inProcess = entry.in_process ?? 0;
     const missing = entry.missing ?? 0;
+    const ofStores = (text: string, key: 'missing' | 'unclassified'): string => {
+      const stores = (entry.by_store ?? []).flatMap((store) => (store[key] ? [this.copy.entriesOfStore(store.store_name, store[key])] : []));
+      return stores.length > 0 ? `${text}. ${stores.join(' · ')}` : text;
+    };
     const lines: { icon: string; css: string; text: string }[] = [];
     if (inProcess > 0) {
       lines.push({
@@ -538,13 +823,19 @@ export class ApplyResultComponent {
     } else if (created > 0) {
       lines.push({ icon: 'check-circle', css: 'text-success', text: this.copy.entries(created) });
     }
-    if (missing > 0) lines.push({ icon: 'alert-triangle', css: 'text-warning', text: this.copy.entriesMissing(missing) });
+    if (missing > 0) lines.push({ icon: 'alert-triangle', css: 'text-warning', text: ofStores(this.copy.entriesMissing(missing), 'missing') });
     if ((entry.unclassified ?? 0) > 0) {
       lines.push({
         icon: 'alert-triangle',
         css: 'text-warning',
-        text: this.copy.entriesUnclassified(entry.unclassified!),
+        text: ofStores(this.copy.entriesUnclassified(entry.unclassified!), 'unclassified'),
       });
+    }
+    // One whose entries could not be read says nothing of the others (u5-51).
+    const unread = (entry.by_store ?? []).filter((store) => (store.created ?? 0) > 0 && store.unclassified === undefined);
+    const only = !entry.by_store && created > 0 && entry.unclassified === undefined;
+    if (only || unread.length > 0) {
+      lines.push({ icon: 'info', css: 'text-text-secondary', text: this.copy.entriesUnread(unread.map((store) => store.store_name).join(', ')) });
     }
     if (entry.without_cost > 0) {
       lines.push({
@@ -563,6 +854,22 @@ export class ApplyResultComponent {
       more: products.length > 0 ? Math.max(0, missing - products.length) : 0,
     };
   });
+  /** Inventory against its account after loading the opening balances (§6.4). */
+  readonly reconciliation = computed(() => {
+    const found = this.view()?.inventory_reconciliation;
+    if (!found || this.kind() === 'saved') return null;
+    return {
+      icon: found.matches ? 'check-circle' : 'alert-triangle',
+      css: found.matches ? 'text-success' : 'text-warning',
+      text: this.copy.inventoryReconciliation(
+        this.currency.format(found.inventory),
+        found.account_code,
+        this.currency.format(found.balance),
+      ),
+      hint: found.matches ? null : found.opening_missing ? this.copy.inventoryOpeningMissing : this.copy.inventoryUnreconciled,
+    };
+  });
+
   private readonly entriesPending = computed(() => (this.view()?.stock_entry?.in_process ?? 0) > 0);
 
   // ─── Actions ──────────────────────────────────────────────────────────────
@@ -572,15 +879,16 @@ export class ApplyResultComponent {
   readonly canDownloadErrors = computed(() => {
     const view = this.view();
     const total = view?.tally?.total;
-    const failed = (total?.outcomes.error ?? view?.counters.errors ?? 0) + (total?.created_without_stock ?? 0);
+    const failed =
+      (total?.outcomes.error ?? view?.counters.errors ?? 0) +
+      (total?.created_without_stock ?? 0) +
+      (total?.updated_without_stock ?? 0) +
+      (total?.unchanged_without_stock ?? 0) +
+      this.loadedWithNotice();
     return failed > 0 && !this.summaryOnly();
   });
   readonly canDownloadImported = computed(() => {
-    const view = this.view();
-    const outcomes = view?.tally?.total.outcomes;
-    const written =
-      (outcomes?.created ?? view?.counters.created ?? 0) + (outcomes?.updated ?? view?.counters.updated ?? 0);
-    return written > 0 && !this.summaryOnly();
+    return this.figures().written > 0 && !this.summaryOnly();
   });
   /** One retry at a time: with one alive or loaded, its link is already above. */
   readonly canRetry = computed(() => {
@@ -603,6 +911,14 @@ export class ApplyResultComponent {
     if (!this.returnTarget()) return IMPORT_COMMON_COPY.seeHistory;
     const module = this.store.contextHint();
     return module ? IMPORT_COMMON_COPY.backTo(IMPORT_TARGET_LABELS[module]) : this.copy.back;
+  });
+
+  /** Where the records are, when they are all of one list and the person did not come from it. */
+  readonly moduleLink = computed(() => {
+    if (this.kind() !== 'done' || this.returnTarget() || this.figures().written === 0) return null;
+    const targets = new Set((this.view()?.tables ?? []).filter((table) => !importTableStaysOut(table)).map((table) => table.target));
+    const [target] = targets;
+    return targets.size === 1 && target ? (MODULE_ROUTES[target] ?? null) : null;
   });
 
   constructor() {
@@ -630,6 +946,14 @@ export class ApplyResultComponent {
       [target?.route ?? IMPORTS_HISTORY_ROUTE],
       target ? { queryParams: target.queryParams } : undefined,
     );
+  }
+
+  openPart(publicId: string): void {
+    void this.router.navigate([IMPORTS_BASE_ROUTE, publicId], { queryParams: this.returnParams() });
+  }
+
+  open(route: string): void {
+    void this.router.navigate([route]);
   }
 
   newImport(): void {

@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 jest.mock('bullmq', () => jest.requireActual('../apply/import-apply.fakes-spec').bullmqDouble());
 
+import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
@@ -10,6 +11,7 @@ import type { Cache } from 'cache-manager';
 import { canonicalMappingKey } from '@common/services/data/default-account-mappings.data';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
 import type { FiscalGateService } from '@common/services/fiscal-gate.service';
+import type { FiscalStatusResolverService } from '@common/services/fiscal-status-resolver.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
@@ -17,6 +19,13 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
 import type { AccountMappingService } from '../../accounting/account-mappings/account-mapping.service';
 import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
+import { ModuleRef } from '@nestjs/core';
+import { OperatingScopeService } from '@common/services/operating-scope.service';
+import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
+import { OpeningBalancesImportTarget } from '../adapters/accounting/opening-balances.import-target';
+import { CENTRAL_NOT_CHECKED_WARNING, CENTRAL_WITHOUT_ENTRY_WARNING } from '../adapters/org-adjustments/org-inventory-adjustments.import-target';
+import { OrgAdjustmentsImportTargetsRegistrar } from '../adapters/org-adjustments/org-adjustments-import-targets.registrar';
+import type { OrgInventoryAdjustmentsImportTarget } from '../adapters/org-adjustments/org-inventory-adjustments.import-target';
 import { InventoryCostingModule } from '../../inventory/shared/inventory-costing.module';
 import { FakeRedis, FixedPermissions, ManualSignals } from '../apply/import-apply.fakes-spec';
 import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
@@ -29,6 +38,7 @@ import { ImportApplyRunner } from '../apply/import-apply.runner';
 import type { ImportApplyJobData } from '../apply/import-apply.types';
 import { ImportSourceArchiveService } from '../archive/import-source-archive.service';
 import { importCancelKey, type MovementKind } from '../contracts/imports-contract';
+import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { ImportSourceRemoveService } from '../ingest/import-source-remove.service';
 import type { ImportProgressPublisher } from '../progress/import-progress.publisher';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
@@ -72,7 +82,7 @@ interface SpecStore {
 }
 type Cells = (string | number)[];
 interface Sheet {
-  target: 'products' | 'inventory_adjustments';
+  target: 'products' | 'inventory_adjustments' | 'org_inventory_adjustments';
   movement: MovementKind;
   fields: string[];
   rows: Cells[];
@@ -93,6 +103,7 @@ const INDEXES: string[] = [
 const PERMISSIONS = [
   'store:imports:use',
   ...['products', 'inventory:adjustments'].flatMap((m) => [`store:${m}:create`, `store:${m}:update`]),
+  'organization:inventory:adjustments:create',
 ];
 
 const TAG = `${process.pid}${Date.now().toString(36)}`;
@@ -155,9 +166,11 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
   }
 
   /** The file read and validated sheet by sheet, as «Revisar» shows it. */
-  async function review(store: SpecStore, sheets: Sheet[]): Promise<{ id: number; public_id: string; tables: bigint[] }> {
+  async function review(store: SpecStore, sheets: Sheet[], context?: object): Promise<{ id: number; public_id: string; tables: bigint[] }> {
     const tenant = { store_id: store.store_id, organization_id: store.organization_id };
-    const run = await db().import_runs.create({ data: { ...tenant, user_id: store.user_id, number: ++sequence, status: 'ready' } });
+    const run = await db().import_runs.create({
+      data: { ...tenant, user_id: store.user_id, number: ++sequence, status: 'ready', ...(context ? { context } : {}) },
+    });
     const sources = new Map<number, { id: number }>();
     for (const file of new Set(sheets.map((s) => s.file ?? 0))) {
       sources.set(
@@ -243,6 +256,9 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     return execute(store, run);
   };
 
+  /** The opening balances are off here: this stands in for a balance that was in the books when the stock loaded. Since u5-61 it loads first and without one «Sí» loads nothing, so this covers stock loaded before that. */
+  const balanceAboutToLoad = () => jest.spyOn(OpeningBalancesImportTarget.prototype, 'balanceNow').mockResolvedValue({ subject: 'run', left: null } as never);
+
   const adjustmentsOf = (store: SpecStore) => db().inventory_adjustments.count({ where: { organization_id: store.organization_id } });
   const entriesOf = (store: SpecStore): Promise<any[]> =>
     db().accounting_entries.findMany({
@@ -327,6 +343,8 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     expect(before.stock_entry?.debit_account).toEqual({ code: expect.any(String), name: expect.any(String) });
     expect(before.stock_entry?.credit_account).toEqual({ code: expect.any(String), name: expect.any(String) });
     expect(before.stock_entry).not.toHaveProperty('created');
+    // Five of the six rows bring stock, with a cost or without it (u5-04).
+    expect(before.stock_entry?.initial_lines).toEqual({ [String(run.tables[0])]: 5 });
 
     await confirm(a, run);
     // Nothing written yet: the three are in process.
@@ -335,6 +353,9 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
 
     expect((await see(a, run)).stock_entry).toEqual({
       ...before.stock_entry,
+      // Only said before loading.
+      initial_lines: undefined,
+      location: undefined,
       created: 3,
       in_process: 0,
       missing: 0,
@@ -388,7 +409,7 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
       expect(row.errors).toEqual([
         expect.objectContaining({
           code: 'stock_of_existing',
-          message: 'Este producto ya existe: su inventario no cambia. Cárgalo en Inventario → Ajustes → Carga con plantilla',
+          message: 'Este producto ya existe: su inventario no cambia. Para que quede la cantidad de tu archivo, elige «Conteo» en Revisar',
         }),
       ]);
     }
@@ -519,17 +540,64 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
   it('los saldos iniciales ya incluyen el inventario: carga las existencias sin anunciar ni crear asiento', async () => {
     const a = await createStore('A');
     const run = await review(a, [productsSheet([item(1_000, 5)])]);
+    const balance_ahead = balanceAboutToLoad();
     await db().import_decisions.create({
       data: {
         store_id: a.store_id, organization_id: a.organization_id, run_id: run.id, table_id: null,
-        kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', options: [], chosen: { value: 'yes' },
+        kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', options: [], chosen: { value: 'yes:5000.00:5000.00' }, suggested: { value: null, column: 'stock' },
       },
     });
     expect((await see(a, run)).stock_entry).toMatchObject({ entries_count: 0, total: '0.00', without_cost: 0, block: null });
     await load(a, run);
+    balance_ahead.mockRestore();
     expect(await adjustmentsOf(a)).toBe(1);
     expect(await entriesOf(a)).toHaveLength(0);
     expect((await see(a, run)).stock_entry).toMatchObject({ created: 0, missing: 0, in_process: 0 });
+  });
+
+  it('conciliación del resultado (§6.4): el inventario valorizado contra el saldo de su cuenta; si algo la mueve, no coincide', async () => {
+    const a = await createStore('A');
+    const check = app.get(ImportStockEntryCheck, { strict: false });
+    const compare = () => inStore(a, () => check.reconciliation({ ...a, public_id: 'x' } as never));
+    expect(await compare()).toBeNull();
+    const run = await review(a, [productsSheet([item(1_000, 5), item(250, 4)])]);
+    await load(a, run);
+    expect(await compare()).toEqual({ inventory: '6000.00', account_code: '1435', balance: '6000.00', matches: true });
+    // Only the result of an import with opening balances shows it.
+    expect(await see(a, run)).not.toHaveProperty('inventory_reconciliation');
+    const [entry] = await entriesOf(a);
+    await db().accounting_entry_lines.updateMany({ where: { entry_id: entry.id, debit_amount: { gt: 0 } }, data: { debit_amount: 1 } });
+    expect(await compare()).toMatchObject({ inventory: '6000.00', matches: false });
+  });
+
+  it('D17 «Sí» y el balance de la importación falla: el resultado avisa que el inventario quedó sin asiento; con asiento o con el balance cargado, no', async () => {
+    const a = await createStore('A');
+    const tenant = { store_id: a.store_id, organization_id: a.organization_id };
+    const loaded = async (d17: 'yes' | 'no', status: 'failed' | 'applied') => {
+      const run = await review(a, [productsSheet([item(1_000, 5)])]);
+      await confirm(a, run);
+      const { source_id } = await db().import_tables.findUniqueOrThrow({ where: { id: run.tables[0] } });
+      const balance = await db().import_tables.create({
+        data: { ...tenant, run_id: run.id, source_id, table_key: 's9', target_key: 'opening_balances', movement: 'opening_balance', status: 'failed' },
+      });
+      await db().import_decisions.create({
+        data: { ...tenant, run_id: run.id, kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: d17 === 'yes' ? 'yes:5000.00:5000.00' : d17 }, suggested: { value: null, column: 'stock' }, chosen_by: 'user' },
+      });
+      await execute(a, run);
+      await db().import_tables.update({ where: { id: balance.id }, data: { status } });
+      return see(a, run);
+    };
+    const balance_ahead = balanceAboutToLoad();
+    const silent = await loaded('yes', 'failed');
+    expect(await entriesOf(a)).toEqual([]);
+    expect(silent.inventory_reconciliation).toEqual({ inventory: '5000.00', account_code: '1435', balance: '0.00', matches: false, opening_missing: true });
+    // The balance did load: the figures are compared, without that notice.
+    expect((await loaded('yes', 'applied')).inventory_reconciliation).toEqual({ inventory: '10000.00', account_code: '1435', balance: '0.00', matches: false });
+    // Its stock has its own entry: a balance that failed left nothing out of the books.
+    balance_ahead.mockRestore();
+    const own = await loaded('no', 'failed');
+    expect(await entriesOf(a)).toHaveLength(1);
+    expect(own).not.toHaveProperty('inventory_reconciliation');
   });
 
   it('un fallo pasajero al leer las cuentas no deja cargar, no culpa al mapeo y la importación se abre', async () => {
@@ -1136,6 +1204,17 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     expect((await see(a, run)).stock_entry).toMatchObject({ created: 1, missing: 0, unclassified: 1 });
   });
 
+  it('la única tienda no se pudo leer: hay asientos y no dice cuántos quedaron por clasificar, para que la pantalla lo diga (u5-57)', async () => {
+    const a = await createStore('A');
+    const run = await review(a, [productsSheet([item(1_000, 5)])]);
+    await confirm(a, run);
+    await execute(a, run);
+    const { mappings } = app.get(ImportStockEntryCheck, { strict: false }) as any;
+    jest.spyOn(mappings, 'previewSuspenseAccount').mockRejectedValue(new Error('no se pudo leer'));
+    const { stock_entry } = await see(a, run);
+    expect([stock_entry?.created, stock_entry?.by_store, stock_entry?.unclassified]).toEqual([1, undefined, undefined]);
+  });
+
   it('«Continuar» sin inventario pendiente no se bloquea por la cuenta, aunque falten asientos de una fila que falló', async () => {
     const a = await createStore('A');
     const run = await review(a, [productsSheet([item(1_000, 5), item(1_000, 5)])]);
@@ -1205,5 +1284,351 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     // The product of A is not of B: there its SKU is still new.
     const stock = await review(b, [stockSheet([[rows[0][1], 3, '']])]);
     expect(codes((await rowsOf(stock))[0])).toEqual(['not_found']);
+  });
+
+  /**
+   * u5-25 · Como administrador de una organización con contabilidad propia en
+   * cada tienda, quiero ver antes de cargar los asientos de cada tienda con
+   * sus cuentas, y al final si alguno falta o quedó en «Partidas por
+   * clasificar», sea de la tienda que sea.
+   */
+  describe('ajustes de organización: el stock de varias tiendas y la bodega central', () => {
+    useImportScope({}, ['org_inventory_adjustments']);
+    beforeAll(() => {
+      const registry = app.get(ImportTargetRegistry, { strict: false });
+      if (registry.get('org_inventory_adjustments')) return;
+      new OrgAdjustmentsImportTargetsRegistrar(
+        registry,
+        prisma,
+        app.get(InventoryAdjustmentsService, { strict: false }),
+        app.get(OperatingScopeService, { strict: false }),
+        app.get(ImportStockEntryCheck, { strict: false }),
+        app.get(ModuleRef),
+      ).onModuleInit();
+    });
+
+    const target = () =>
+      app.get(ImportTargetRegistry, { strict: false }).get('org_inventory_adjustments') as unknown as OrgInventoryAdjustmentsImportTarget;
+    const orgSheet = (rows: Cells[]): Sheet => ({
+      target: 'org_inventory_adjustments', movement: 'initial_stock', fields: ['sku', 'location', 'quantity', 'unit_cost'], rows,
+    });
+    const reviewOrg = (store: SpecStore, rows: Cells[]) =>
+      review(store, [orgSheet(rows)], { module: 'org_inventory_adjustments', scope: 'organization' });
+
+    /** Two stores with their own books and a central warehouse, one product with nothing in each place. */
+    async function places() {
+      const a = await createStore('A');
+      const c = await createStore('C', { organization_id: a.organization_id });
+      await db().organizations.update({ where: { id: a.organization_id }, data: { operating_scope: 'ORGANIZATION' } });
+      const tag = uid();
+      const central = await db().inventory_locations.create({
+        data: { organization_id: a.organization_id, name: `Central ${tag}`, code: `CEN-${tag}`, type: 'warehouse', is_active: true, is_central_warehouse: true },
+      });
+      const of = async (store: SpecStore) => ({
+        product: await emptyProduct(store),
+        code: (await db().inventory_locations.findFirstOrThrow({ where: { store_id: store.store_id } })).code as string,
+        name: (await db().stores.findUniqueOrThrow({ where: { id: store.store_id } })).name as string,
+      });
+      return { a, c, central, inA: await of(a), inC: await of(c), forCentral: await emptyProduct(a) };
+    }
+    async function emptyProduct(store: SpecStore): Promise<any> {
+      const tag = uid();
+      return db().products.create({
+        data: { store_id: store.store_id, name: `Vacío ${tag}`, slug: `v-${tag}`.toLowerCase(), sku: `VAC-${tag}`, base_price: 1_000, cost_price: 0, state: 'active' },
+      });
+    }
+    /** C keeps its inventory in another account of its own chart. */
+    async function otherInventoryAccount(store: SpecStore): Promise<string> {
+      const entity = await db().accounting_entities.findFirstOrThrow({ where: { store_id: store.store_id } });
+      const current = await db().chart_of_accounts.findFirstOrThrow({ where: { accounting_entity_id: entity.id, code: { startsWith: '1435' }, accepts_entries: true } });
+      const { id: _id, created_at: _c, updated_at: _u, ...same } = current;
+      const code = '143598';
+      const account = await db().chart_of_accounts.create({ data: { ...same, code, name: 'Inventario de la tienda C' } });
+      await db().accounting_account_mappings.create({
+        data: {
+          organization_id: store.organization_id, store_id: store.store_id, accounting_entity_id: entity.id,
+          mapping_key: canonicalMappingKey(DEBIT_KEY), account_id: account.id, origin: 'user',
+        },
+      });
+      await forgetMappings();
+      return code;
+    }
+    const entityOf = async (store: SpecStore) => (await db().accounting_entities.findFirstOrThrow({ where: { store_id: store.store_id } })).id;
+    const failures = (store: SpecStore) => db().accounting_entry_failures.count({ where: { organization_id: store.organization_id } });
+    const setInventoryBooks = async (store: SpecStore, inventory: boolean) => {
+      const settings = { module_flows: { accounting: { enabled: true, inventory } } };
+      await db().store_settings.upsert({ where: { store_id: store.store_id }, create: { store_id: store.store_id, settings }, update: { settings } });
+    };
+
+    it('Confirmar dice los asientos de cada tienda con sus cuentas y la suma cuadra; al cargar quedan en los libros de cada una', async () => {
+      const { a, c, central, inA, inC, forCentral } = await places();
+      const debitOfC = await otherInventoryAccount(c);
+      const run = await reviewOrg(a, [
+        [inA.product.sku, inA.code, 3, 1_000],
+        [inC.product.sku, inC.code, 2, 5_000.5],
+        [forCentral.sku, central.code, 4, 700],
+      ]);
+      const stockOf = jest.spyOn(target() as any, 'stockOf');
+      const before = await see(a, run);
+      // «Revisar» reads this every time: never row by row.
+      expect(stockOf).not.toHaveBeenCalled();
+      stockOf.mockRestore();
+      expect(before).toMatchObject({ can_confirm: true });
+      const [ofA, ofC, ofCentral] = before.stock_entry?.by_store ?? [];
+      expect(before.stock_entry?.by_store).toHaveLength(3);
+      expect(ofA).toMatchObject({ store_id: a.store_id, store_name: inA.name, applies: true, entries_count: 1, total: '3000.00' });
+      expect(ofC).toMatchObject({ store_id: c.store_id, store_name: inC.name, applies: true, entries_count: 1, total: '10001.00', debit_account: { code: debitOfC } });
+      expect(ofA.debit_account?.code).not.toBe(debitOfC);
+      // Each store files on its own: the central warehouse has no books.
+      expect(ofCentral).toMatchObject({ store_id: null, applies: false, entries_count: 0, total: '0.00', debit_account: null });
+      expect(before.stock_entry).toMatchObject({ entries_count: 2, total: '13001.00', debit_account: null, credit_account: ofA.credit_account, block: null });
+
+      expect(await load(a, run)).toBe('completed');
+      const after = (await see(a, run)).stock_entry;
+      expect(after).toMatchObject({ entries_count: 2, total: '13001.00', created: 2, in_process: 0, missing: 0, missing_products: [], unclassified: 0 });
+      expect(after?.by_store?.map((s) => [s.store_id, s.created, s.missing])).toEqual([[a.store_id, 1, 0], [c.store_id, 1, 0], [null, 0, 0]]);
+      const entries = await entriesOf(a);
+      const lines = (id: number) => {
+        const [entry, ...more] = entries.filter((e) => e.accounting_entity_id === id);
+        expect(more).toEqual([]);
+        return { store_id: entry.store_id, total: Number(entry.total_debit), debit: entry.accounting_entry_lines.find((l: any) => Number(l.debit_amount) > 0).account.code };
+      };
+      expect(entries).toHaveLength(2);
+      expect(lines(await entityOf(a))).toEqual({ store_id: a.store_id, total: 3_000, debit: ofA.debit_account?.code });
+      expect(lines(await entityOf(c))).toEqual({ store_id: c.store_id, total: 10_001, debit: debitOfC });
+      expect(await failures(a)).toBe(0);
+    });
+
+    it('la cuenta de C se rompe después de «Cargar»: su asiento en «Partidas por clasificar» se cuenta y se ve desde la importación de A', async () => {
+      const { a, c, inA, inC } = await places();
+      const run = await reviewOrg(a, [[inA.product.sku, inA.code, 3, 1_000], [inC.product.sku, inC.code, 2, 5_000]]);
+      await confirm(a, run);
+      // Read and found good; the engine posts later, with the account already broken.
+      const engine = app.get(AutoEntryService, { strict: false });
+      const real = engine.onInventoryAdjusted.bind(engine);
+      jest.spyOn(engine, 'onInventoryAdjusted').mockImplementation(async (data) => {
+        if (data.store_id === c.store_id) await breakMapping(c, DEBIT_KEY);
+        return real(data);
+      });
+      expect(await execute(a, run)).toBe('completed');
+      const after = (await see(a, run)).stock_entry;
+      expect(after).toMatchObject({ created: 2, missing: 0, unclassified: 1 });
+      expect(after?.by_store?.map((s) => [s.store_id, s.unclassified])).toEqual([[a.store_id, 0], [c.store_id, 1]]);
+      const ofC = (await entriesOf(a)).filter((e) => e.store_id === c.store_id);
+      expect(ofC.map((e) => e.accounting_entity_id)).toEqual([await entityOf(c)]);
+    });
+
+    it('los libros de C no se pueden leer: solo C queda sin «por clasificar», y A conserva el suyo (u5-51)', async () => {
+      const { a, c, inA, inC } = await places();
+      const run = await reviewOrg(a, [[inA.product.sku, inA.code, 3, 1_000], [inC.product.sku, inC.code, 2, 5_000]]);
+      await confirm(a, run);
+      // A's account breaks after «Cargar»: its entry stays in «Partidas por clasificar».
+      const engine = app.get(AutoEntryService, { strict: false });
+      const real = engine.onInventoryAdjusted.bind(engine);
+      jest.spyOn(engine, 'onInventoryAdjusted').mockImplementation(async (data) => {
+        if (data.store_id === a.store_id) await breakMapping(a, DEBIT_KEY);
+        return real(data);
+      });
+      expect(await execute(a, run)).toBe('completed');
+      const mappings: AccountMappingService = (app.get(ImportStockEntryCheck, { strict: false }) as any).mappings;
+      const read = mappings.previewSuspenseAccount.bind(mappings);
+      const broken = await entityOf(c);
+      jest.spyOn(mappings, 'previewSuspenseAccount').mockImplementation(async (organization_id, entity_id, ...rest) => {
+        if (entity_id === broken) throw new Error('no se pudo leer');
+        return (read as any)(organization_id, entity_id, ...rest);
+      });
+      const after = (await see(a, run)).stock_entry;
+      expect(after).toMatchObject({ created: 2, unclassified: 1 });
+      expect(after?.by_store?.map((s) => [s.store_id, s.unclassified])).toEqual([[a.store_id, 1], [c.store_id, undefined]]);
+    });
+
+    it('un asiento de C que no se pudo hacer: el producto de C sale en la lista desde la importación de A', async () => {
+      const { a, c, inA, inC } = await places();
+      const run = await reviewOrg(a, [[inA.product.sku, inA.code, 3, 1_000], [inC.product.sku, inC.code, 2, 5_000]]);
+      const engine = app.get(AutoEntryService, { strict: false });
+      const real = engine.onInventoryAdjusted.bind(engine);
+      jest.spyOn(engine, 'onInventoryAdjusted').mockImplementation(async (data) => {
+        if (data.store_id === c.store_id) throw new Error('a propósito');
+        return real(data);
+      });
+      expect(await load(a, run)).toBe('completed');
+      const after = (await see(a, run)).stock_entry;
+      expect(after).toMatchObject({ created: 1, missing: 1 });
+      expect(after?.missing_products).toEqual([
+        { product_id: inC.product.id, variant_id: null, sku: inC.product.sku, name: inC.product.name, amount: '10000.00' },
+      ]);
+      expect(after?.by_store?.map((s) => [s.store_id, s.created, s.missing])).toEqual([[a.store_id, 1, 0], [c.store_id, 0, 1]]);
+    });
+
+    it('central y tienda con la contabilidad apagada: cargan sin esperar asientos, sin «Faltan» y sin filas en la bandeja', async () => {
+      const { a, c, central, inA, inC, forCentral } = await places();
+      await setInventoryBooks(c, false);
+      const run = await reviewOrg(a, [
+        [inA.product.sku, inA.code, 3, 1_000],
+        [inC.product.sku, inC.code, 2, 5_000],
+        [forCentral.sku, central.code, 4, 700],
+      ]);
+      expect((await see(a, run)).stock_entry?.by_store?.map((s) => [s.store_id, s.applies, s.entries_count])).toEqual([
+        [a.store_id, true, 1], [c.store_id, false, 0], [null, false, 0],
+      ]);
+      expect(await load(a, run)).toBe('completed');
+      expect((await see(a, run)).stock_entry).toMatchObject({ entries_count: 1, total: '3000.00', created: 1, in_process: 0, missing: 0, missing_products: [], without_cost: 0 });
+      const effects = await db().import_run_effects.findMany({ where: { run_id: run.id, kind: 'accounting_entry' }, orderBy: { id: 'asc' } });
+      expect(effects.map((e: any) => [e.product_id, e.ref_status])).toEqual([
+        [inA.product.id, 'pending'], [inC.product.id, 'none'], [forCentral.id, 'none'],
+      ]);
+      expect(await entriesOf(a)).toHaveLength(1);
+      expect(await failures(a)).toBe(0);
+    });
+
+    /** Whether a store keeps accounting cannot be read, as when the pool gives no connection; the gate and the check are the real ones. */
+    const breakReading = () => {
+      const { fiscalGate } = app.get(ImportStockEntryCheck, { strict: false }) as unknown as { fiscalGate: FiscalGateService };
+      const { resolver } = fiscalGate as unknown as { resolver: FiscalStatusResolverService };
+      return jest.spyOn(resolver, 'getStatusBlock').mockRejectedValue(Object.assign(new Error('Timed out fetching a new connection'), { code: 'P2024' }));
+    };
+    const codeOf = async (store: SpecStore): Promise<string> => (await db().inventory_locations.findFirstOrThrow({ where: { store_id: store.store_id } })).code;
+    const statusOf = async (run: Run): Promise<string[]> =>
+      (await db().import_run_effects.findMany({ where: { run_id: run.id, kind: 'accounting_entry' }, orderBy: { id: 'asc' } })).map((e: any) => e.ref_status);
+
+    it('si no se puede leer si la tienda contabiliza, no se toma como que no: Confirmar espera y la central dice que no se pudo comprobar', async () => {
+      const { a, c, central, inA, inC, forCentral } = await places();
+      const check = app.get(ImportStockEntryCheck, { strict: false });
+      const posts = (store_id: number | null) => inStore(a, () => check.posts({ organization_id: a.organization_id, store_id }));
+      const messages = async (run: Run) => ((await rowsOf(run))[0].errors as any[]).map((e) => e.message);
+      // Without a cost: its accounts are not asked, only whether it posts.
+      const ofCentral = () => reviewOrg(a, [[forCentral.sku, central.code, 4, '']]);
+      const run = await reviewOrg(a, [[inA.product.sku, inA.code, 3, 1_000], [inC.product.sku, inC.code, 2, 5_000]]);
+
+      const reading = breakReading();
+      expect([await posts(a.store_id), await posts(c.store_id), await posts(null)]).toEqual([null, null, null]);
+      expect(await messages(await ofCentral())).toEqual([CENTRAL_NOT_CHECKED_WARNING]);
+      expect(await see(a, run)).toMatchObject({
+        can_confirm: false,
+        stock_entry: { block: { mapping_keys: [], message: expect.stringMatching(/^No pudimos comprobar/) } },
+      });
+      const refusal: any = await confirm(a, run).catch((e) => e);
+      expect(JSON.stringify(refusal.getResponse())).toContain('stock_not_checked');
+
+      reading.mockRestore();
+      // Read, «no» is still «no»: the central warehouse has no store, which is not a failure.
+      expect([await posts(a.store_id), await posts(c.store_id), await posts(null)]).toEqual([true, true, false]);
+      expect(await messages(await ofCentral())).toEqual([CENTRAL_WITHOUT_ENTRY_WARNING]);
+      expect(await see(a, run)).toMatchObject({ can_confirm: true, stock_entry: { block: null } });
+    });
+
+    it('la lectura falla durante la carga: el asiento se pide al motor y, si no lo hace, el resultado dice que falta', async () => {
+      const { a, c } = await places();
+      const old = await product(c, 7);
+      const run = await reviewOrg(a, [[old.sku, await codeOf(c), 12, '']]);
+      await confirm(a, run);
+      const reading = breakReading();
+      expect(await execute(a, run)).toBe('completed');
+      reading.mockRestore();
+      expect(await statusOf(run)).not.toContain('none');
+      expect((await see(a, run)).stock_entry).toMatchObject({
+        counts: { surplus: { created: 0, in_process: 0, missing: 1 } }, missing_products: [{ product_id: old.id, amount: '2000.00' }],
+      });
+    });
+
+    it('la contabilidad de C se enciende entre dos cargas seguidas: la segunda ya hace su asiento', async () => {
+      const { a, c } = await places();
+      const [first, second] = [await product(c, 7), await product(c, 7)];
+      const code = await codeOf(c);
+      await setInventoryBooks(c, false);
+      const before = await reviewOrg(a, [[first.sku, code, 12, '']]);
+      expect(await load(a, before)).toBe('completed');
+      expect(await statusOf(before)).toEqual(['none']);
+      await setInventoryBooks(c, true);
+      const after = await reviewOrg(a, [[second.sku, code, 12, '']]);
+      expect(await load(a, after)).toBe('completed');
+      expect(await statusOf(after)).toEqual(['pending']);
+      expect((await see(a, after)).stock_entry).toMatchObject({ counts: { surplus: { created: 1, in_process: 0, missing: 0 } } });
+      expect((await entriesOf(a)).map((e) => e.store_id)).toEqual([c.store_id]);
+    });
+
+    it('un producto de A que quedó en la bodega de C se ubica sin una consulta por fila', async () => {
+      const { a, c, inA, inC } = await places();
+      const location = await db().inventory_locations.findFirstOrThrow({ where: { store_id: c.store_id } });
+      await db().stock_levels.create({
+        data: { product_id: inA.product.id, location_id: location.id, quantity_on_hand: 0, quantity_available: 0, quantity_reserved: 0 },
+      });
+      const run = await reviewOrg(a, [[inA.product.sku, inC.code, 3, 1_000]]);
+      const stockOf = jest.spyOn(target() as any, 'stockOf');
+      expect((await see(a, run)).stock_entry?.by_store).toMatchObject([{ store_id: c.store_id, entries_count: 1, total: '3000.00' }]);
+      expect(stockOf).not.toHaveBeenCalled();
+    });
+
+    it('con saldos que ya incluyen el inventario, la tienda que además trae conteos dice cuántas filas entran sin asiento', async () => {
+      const { a, c, inC } = await places();
+      const old = await product(c, 7);
+      const run = await reviewOrg(a, [[inC.product.sku, inC.code, 2, 5_000], [old.sku, inC.code, 12, '']]);
+      await db().import_decisions.create({
+        data: {
+          run_id: run.id, store_id: a.store_id, organization_id: a.organization_id, table_id: null,
+          kind: 'opening_includes_subledgers', impact: 'high', status: 'resolved', chosen: { value: 'yes:10000.00:10000.00' },
+          suggested: { value: null, column: 'stock', details: { message: 'x', stores: [{ id: c.store_id, name: inC.name }] } },
+        },
+      });
+      const plan = await inStore(a, async () => app.get(ImportStockEntryCheck, { strict: false }).preview(await current(run)));
+      expect(plan?.by_store).toMatchObject([
+        { store_id: c.store_id, entries_count: 0, in_balance: 1, counts: { surplus: { entries_count: 1, total: '2000.00' } } },
+      ]);
+    });
+
+    it('con cuentas rotas en dos tiendas, el bloqueo las nombra a las dos, en Confirmar y al continuar', async () => {
+      const { a, c, inA, inC } = await places();
+      const run = await reviewOrg(a, [[inA.product.sku, inA.code, 3, 1_000], [inC.product.sku, inC.code, 2, 5_000]]);
+      await confirm(a, run);
+      await breakMapping(a, DEBIT_KEY);
+      await breakMapping(c, CREDIT_KEY);
+      const check = app.get(ImportStockEntryCheck, { strict: false });
+      const seen = await inStore(a, async () => check.preview(await current(run)));
+      const { block } = await inStore(a, async () => check.onContinue(await current(run)));
+      for (const said of [seen?.block, block]) {
+        expect(said?.mapping_keys).toEqual([DEBIT_KEY, CREDIT_KEY]);
+        expect(said?.message).toContain(`${inA.name}: `);
+        expect(said?.message).toContain(`${inC.name}: `);
+      }
+    });
+
+    it('una cuenta rota de C detiene la confirmación y dice de qué tienda es', async () => {
+      const { a, c, inA, inC } = await places();
+      const run = await reviewOrg(a, [[inA.product.sku, inA.code, 3, 1_000], [inC.product.sku, inC.code, 2, 5_000]]);
+      await breakMapping(c, CREDIT_KEY);
+      const seen = await see(a, run);
+      expect(seen.can_confirm).toBe(false);
+      expect(seen.stock_entry?.block).toMatchObject({ mapping_keys: [CREDIT_KEY] });
+      expect(seen.stock_entry?.block?.message.startsWith(`${inC.name}: `)).toBe(true);
+    });
+
+    it('deshacer reversa el asiento real de C en los libros de C', async () => {
+      const { a, c, inA, inC } = await places();
+      const run = await reviewOrg(a, [[inA.product.sku, inA.code, 3, 1_000], [inC.product.sku, inC.code, 2, 5_000]]);
+      expect(await load(a, run)).toBe('completed');
+      const items = (await db().import_run_items.findMany({ where: { run_id: run.id }, orderBy: { id: 'asc' } })).map((item: any) => ({
+        ...item, id: Number(item.id), table_id: String(item.table_id), applied_at: item.applied_at.toISOString(),
+      }));
+      const outcomes = await inStore(a, () =>
+        db().$transaction((tx: any) => target().revert(items, [], { tx, revert_public_id: randomUUID(), now: new Date() } as never), { timeout: 60_000 }),
+      );
+      expect((outcomes as any[]).map((o) => o.reason ?? o.status)).toEqual(['reverted', 'reverted']);
+      const entity = await entityOf(c);
+      const books = await db().accounting_entries.findMany({
+        where: { accounting_entity_id: entity },
+        include: { accounting_entry_lines: { include: { account: true } } },
+        orderBy: { id: 'asc' },
+      });
+      expect(books).toHaveLength(2);
+      expect(new Set(books.map((e: any) => e.store_id))).toEqual(new Set([c.store_id]));
+      const balance = new Map<string, number>();
+      for (const l of books.flatMap((e: any) => e.accounting_entry_lines)) {
+        balance.set(l.account.code, (balance.get(l.account.code) ?? 0) + Number(l.debit_amount) - Number(l.credit_amount));
+      }
+      expect(balance.size).toBe(2);
+      expect([...balance.values()]).toEqual([0, 0]);
+      const levels = await db().stock_levels.findMany({ where: { product_id: { in: [inA.product.id, inC.product.id] } } });
+      expect(levels.map((l: any) => Number(l.quantity_on_hand))).toEqual([0, 0]);
+    });
   });
 });

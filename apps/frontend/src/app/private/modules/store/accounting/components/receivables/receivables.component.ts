@@ -35,6 +35,9 @@ import type {
   DropdownAction} from '../../../../../../shared/components/index';
 import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 import { NO_CUSTOMER_NAME } from '../../utils/cartera-response.util';
+import { injectImportEntry } from '../../../../../../shared/services/import-entry';
+import { ImportButtonComponent } from '../../../settings/imports/components/import-button/import-button.component';
+import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 
 @Component({
   selector: 'vendix-receivables',
@@ -48,9 +51,14 @@ import { NO_CUSTOMER_NAME } from '../../utils/cartera-response.util';
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
+    ImportButtonComponent,
+    ImportModuleNoticeComponent,
   ],
   templateUrl: './receivables.component.html'})
 export class ReceivablesComponent implements OnInit {
+  /** «Importar» (importador), junto a los filtros. */
+  protected readonly importEntry = injectImportEntry('receivables_opening');
+
   private destroyRef = inject(DestroyRef);
 private carteraService = inject(CarteraService);
   private currencyService = inject(CurrencyFormatService);
@@ -88,6 +96,7 @@ private carteraService = inject(CarteraService);
         { value: 'overdue', label: 'Vencida' },
         { value: 'paid', label: 'Pagada' },
         { value: 'written_off', label: 'Castigada' },
+        { value: 'cancelled', label: 'Cancelada' },
       ]},
   ];
 
@@ -147,7 +156,8 @@ private carteraService = inject(CarteraService);
           partial: 'warn',
           overdue: 'danger',
           paid: 'success',
-          written_off: 'default'}},
+          written_off: 'default',
+          cancelled: 'default'}},
       transform: (val: string) => this.getStatusLabel(val)},
   ];
 
@@ -164,7 +174,8 @@ private carteraService = inject(CarteraService);
         partial: 'warn',
         overdue: 'danger',
         paid: 'success',
-        written_off: 'default'}},
+        written_off: 'default',
+        cancelled: 'default'}},
     badgeTransform: (val: string) => this.getStatusLabel(val),
     detailKeys: [
       {

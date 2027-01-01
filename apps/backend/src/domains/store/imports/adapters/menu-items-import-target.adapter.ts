@@ -1,4 +1,6 @@
 import { Prisma } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
+import { hasBulkImportPermission } from '../../bulk-import/services/bulk-import-permissions';
 import { isSaleNature } from '../../products/services/product-usage-nature.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type {
@@ -18,6 +20,7 @@ import {
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
 import type {
+  ApplyCtx,
   ApplyRowEffect,
   ImportValidateScope,
   RevertCtx,
@@ -32,6 +35,8 @@ import type {
   MovementKind,
   RelationSpec,
 } from '../contracts/imports-contract';
+import { keepEvidence } from '../match/import-interrupted';
+import type { ExistingRawClient } from '../match/import-existing.reader';
 import {
   BulkImportTargetAdapter,
   type BulkImportUndoItem,
@@ -116,10 +121,12 @@ export const MENU_ITEMS_IMPORT_FIELDS: readonly FieldSpec[] = fieldsFromProfile(
 );
 
 /**
- * - Menú y sección: created by the writer when missing (with permission), so
- *   a missing one goes to the «se crearán…» card.
- * - Plato → producto: created only after the explicit card
- *   (`create_missing_dishes`).
+ * - Menú y sección: created by the writer when missing (with permission).
+ * - Plato → producto: a missing one is created with the price of its row
+ *   (`create_missing_dishes`, always on). There is no card that asks first:
+ *   «Revisar» says it row by row (`missingDishIssue`).
+ * - `ask_create` is the name the contract gives to «it is created when
+ *   missing»: in this target the notice of the row is all the person sees.
  * - Plato → receta: the dish's recipe in the same file (optional; a dish may
  *   have none). Recipes load after the dishes (their `dependsOn`).
  */
@@ -284,9 +291,16 @@ const RECIPE_DEPENDENTS: Readonly<
   }),
 };
 
+/** What creating a menu, or the product of a dish, asks for: the same as their screens. */
+const MENU_CREATE_PERMISSION = 'store:menus:create';
+const PRODUCT_CREATE_PERMISSION = 'store:products:create';
+
 /** Flags `MenuSectionsService.addItem` promotes to `true`. */
-const VISIBILITY_FLAGS = ['is_sellable', 'available_for_ecommerce'] as const;
+export const VISIBILITY_FLAGS = ['is_sellable', 'available_for_ecommerce'] as const;
 type VisibilityFlag = (typeof VISIBILITY_FLAGS)[number];
+
+/** Where the mark of a page keeps how its dishes were (`import_tables.page_mark`, `evidence`). */
+export const DISH_VISIBILITY = 'dish_visibility';
 
 /**
  * `ref_table` of the `relation_link` effects of a created menu item (§4.6,
@@ -296,8 +310,11 @@ type VisibilityFlag = (typeof VISIBILITY_FLAGS)[number];
  * - `menus` / `menu_sections` / `products`: menu, section and dish product
  *   the writer created for the row (`MenuItemsApplyRowResult.collateral`).
  * - `products.is_sellable` / `products.available_for_ecommerce`: the flag of
- *   an existing dish was `false` right before the page and `addItem`
- *   promoted it to `true` (`menu-sections.service.ts`, «never demotes»).
+ *   an existing dish was `false` and `addItem` promoted it to `true`
+ *   (`menu-sections.service.ts`, «never demotes»). `applyPage` reads it right
+ *   before its block of rows; what an earlier block of the page had already
+ *   shown is completed by `MenuItemsImportTarget.save`
+ *   (`bulk-import-target.handler.ts`) from the photo of the whole page.
  */
 export const MENU_ITEM_EFFECT_TABLES = {
   menu: 'menus',
@@ -324,7 +341,7 @@ const STORE_SCOPED_DEPENDENTS: ReadonlySet<string> = new Set([
 ]);
 
 /** Visibility of an existing dish right before the load. */
-interface DishVisibility {
+export interface DishVisibility {
   product_id: number;
   is_sellable: boolean;
   available_for_ecommerce: boolean;
@@ -345,6 +362,8 @@ const SECTION_ITEM_TENANT_METHODS: ReadonlySet<string> = new Set([
 
 /** Section item placing `product_id` in `menu|section` (lower-case names). */
 interface PlacementIndex {
+  /** Menus of the rows the store has. */
+  menus: Set<string>;
   placements: Map<string, number>;
   productsBySku: Map<string, DishProduct>;
   productsByName: Map<string, DishProduct>;
@@ -422,8 +441,16 @@ interface RevertClient {
  * A dish the store does not have. It is only a warning: the products table of
  * the same import may bring it, and otherwise the load creates it.
  */
-function missingDishIssue(data: Record<string, unknown>): ImportRowIssue {
+function missingDishIssue(data: Record<string, unknown>, canCreate: boolean): ImportRowIssue {
   const dish = String(isEmptyValue(data.product_name) ? data.sku : data.product_name).trim();
+  if (!canCreate) {
+    return {
+      field: 'product_name',
+      code: 'dish_create_not_allowed',
+      message: `«${dish}» no está en tus productos y tu rol no puede crear productos. Si no viene en este mismo archivo, la fila no se cargará.`,
+      severity: 'warning',
+    };
+  }
   const missing = isEmptyValue(data.product_name) ? 'nombre' : isEmptyValue(data.base_price) ? 'precio' : null;
   return {
     field: missing === 'precio' ? 'base_price' : 'product_name',
@@ -434,6 +461,22 @@ function missingDishIssue(data: Record<string, unknown>): ImportRowIssue {
     severity: 'warning',
   };
 }
+
+/** A menu the store does not have, for someone who cannot create it: nothing else of the import brings it. */
+const menuNotAllowedIssue = (menu: string): ImportRowIssue => ({
+  field: 'menu_name',
+  code: 'menu_create_not_allowed',
+  message: `El menú «${menu}» no existe y tu rol no puede crear menús: la fila no se cargará. Usa un menú que ya exista o pide ese permiso.`,
+  severity: 'warning',
+});
+
+/**
+ * Whether who reviews has `permission`. Without a list, or with the empty one
+ * of a review the system goes on with by itself, nobody can say no: the load
+ * checks it.
+ */
+const mayHave = (permission: string): boolean =>
+  !RequestContextService.getContext()?.permissions?.length || hasBulkImportPermission(permission);
 
 const placementKey = (
   menu: string,
@@ -542,8 +585,12 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
     const product =
       (sku ? index.productsBySku.get(sku) : undefined) ??
       (name ? index.productsByName.get(name) : undefined);
+    const menuName = keyValue(data.menu_name);
+    if (menuName && !index.menus.has(menuName) && !mayHave(MENU_CREATE_PERMISSION)) {
+      issues.push(menuNotAllowedIssue(String(data.menu_name).trim()));
+    }
     if (!product) {
-      if (sku || name) issues.push(missingDishIssue(data));
+      if (sku || name) issues.push(missingDishIssue(data, mayHave(PRODUCT_CREATE_PERMISSION)));
       return settleValidation({ ...validation, issues, existing_id: null });
     }
 
@@ -608,6 +655,7 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
     lines: Record<string, unknown>[],
   ): Promise<PlacementIndex> {
     const index: PlacementIndex = {
+      menus: new Set(),
       placements: new Map(),
       productsBySku: new Map(),
       productsByName: new Map(),
@@ -623,11 +671,11 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
       if (name) names.add(name);
       if (menu) menus.add(menu);
     }
-    if (skus.size === 0 && names.size === 0) return index;
+    if (skus.size === 0 && names.size === 0 && menus.size === 0) return index;
 
     const client = this.client();
     const [products, storeMenus] = await Promise.all([
-      client.products.findMany({
+      skus.size === 0 && names.size === 0 ? Promise.resolve([]) : client.products.findMany({
         where: {
           state: { not: 'archived' },
           OR: [
@@ -678,6 +726,7 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
         index.productsByName.set(name, product);
     }
     for (const menu of storeMenus) {
+      index.menus.add(keyValue(menu.name) ?? '');
       for (const section of menu.sections) {
         for (const item of section.items) {
           index.placements.set(
@@ -703,11 +752,13 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
    * - the menu, section and dish product the writer created for the row
    *   (`MenuItemsApplyRowResult.collateral`);
    * - each visibility flag of an existing dish that was `false` right before
-   *   the page, since `addItem` promotes both to `true`;
+   *   this call, since `addItem` promotes both to `true`. The runner calls once
+   *   per block of a page: `MenuItemsImportTarget.save` adds what an earlier
+   *   block had already shown;
    * - on the first created row of the page, what a failed row created and no
    *   created row reused (`report_unclaimed_collateral`): failed rows are not
-   *   items, so that row's undo sweeps them (`sweepOrphans`). A page without
-   *   any created row has no item to carry them.
+   *   items, so that row's undo sweeps them (`sweepOrphans`). Without any
+   *   created row they stay on the failed ones, for another call of the page.
    */
   override async applyPage(
     session: BulkImportSessionRecord,
@@ -749,18 +800,12 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
       }
     }
     const owner = results.find((result) => result.status === 'created');
-    if (orphans.length > 0 && !owner) {
-      this.logger.warn(
-        `applyPage(menu_items): records of failed rows left without undo item (${orphans
-          .map((e) => `${e.ref_table}#${e.ref_id}`)
-          .join(', ')})`,
-      );
-    }
+    const loose = results.find((result) => result.collateral);
     return results.map((result) => {
       if (result.status !== 'created') {
         if (!result.collateral) return result;
         const { collateral: _orphan, ...rest } = result;
-        return rest;
+        return !owner && result === loose ? { ...rest, effects: orphans } : rest;
       }
       const effects: ApplyRowEffect[] = [];
       const collateral = result.collateral;
@@ -831,6 +876,43 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
       });
     }
     return result;
+  }
+
+  /**
+   * Visibility of the dishes `ids` before the page of `tableId`, kept in its
+   * mark on another connection (`keepEvidence`): what an earlier attempt said
+   * wins, because it may have shown them already. `now`: as this one finds them.
+   */
+  async keepVisibility(tableId: string, ids: number[], ctx: ApplyCtx) {
+    const now = Object.fromEntries([...(await this.readVisibility(ids))].map(([id, dish]) => [id, { ...dish }]));
+    const before = await keepEvidence(this.prisma.withoutScope() as unknown as ExistingRawClient, tableId, DISH_VISIBILITY, now, 'first', ctx);
+    return { before, now };
+  }
+
+  /** Turns off the `flags` of a dish that the writer turned on before failing to place it. */
+  async hideAgain(productId: number, flags: readonly VisibilityFlag[], ctx: ApplyCtx): Promise<void> {
+    await ctx.tx.products.updateMany({
+      where: { id: productId, store_id: ctx.snapshot.store_id, OR: flags.map((flag) => ({ [flag]: true })) },
+      data: { ...Object.fromEntries(flags.map((flag) => [flag, false])), updated_at: new Date() },
+    });
+  }
+
+  /**
+   * Of the dishes `ids`, the ones a page whose first attempt started at
+   * `since` may have shown, with their name: visible, and changed since then.
+   */
+  async maybeShown(ids: number[], since: Date, ctx: ApplyCtx): Promise<Map<number, string>> {
+    if (ids.length === 0) return new Map();
+    const found = await ctx.tx.products.findMany({
+      where: {
+        id: { in: [...new Set(ids)] },
+        store_id: ctx.snapshot.store_id,
+        updated_at: { gte: since },
+        OR: VISIBILITY_FLAGS.map((flag) => ({ [flag]: true })),
+      },
+      select: { id: true, name: true },
+    });
+    return new Map(found.map(({ id, name }) => [id, name]));
   }
 
   // ─── Undo (§9.2, §9.3) ────────────────────────────────────────────────────

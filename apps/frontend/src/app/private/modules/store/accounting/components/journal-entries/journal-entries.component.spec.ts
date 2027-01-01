@@ -20,6 +20,7 @@ import {
 } from '../../state/selectors/accounting.selectors';
 import { EMPTY_ADVANCED_FILTERS } from './journal-entry-advanced-filters/journal-entry-advanced-filters.model';
 import * as AccountingActions from '../../state/actions/accounting.actions';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 
 /**
  * FV6 fix2 (P2-4): la lista de Asientos muestra columna «Centro de costo»
@@ -32,6 +33,7 @@ describe('JournalEntriesComponent · columna y filtro Centro de costo (FV6 P2-4)
         provideZonelessChangeDetection(),
         provideHttpClient(),
         provideHttpClientTesting(),
+        { provide: AuthFacade, useValue: { userPermissions: () => [] } },
         provideMockStore({
           selectors: [
             { selector: selectEntries, value: [] },

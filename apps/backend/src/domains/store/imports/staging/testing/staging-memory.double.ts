@@ -1,13 +1,14 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { FieldSpec, ImportRowValidation, ImportStagingRow, MovementKind, RelationSpec } from '../../contracts/imports-contract';
-import { IMPORT_LOOKUPS, type ImportLookupHit, type ImportLookupSpec, type StagingDuplicateGroup, type StagingInsertRow, type StagingLiveRun, type StagingRowCount, type StagingTenant } from '../import-staging.repository';
-import { STAGING_IGNORED_TABLE_STATUSES, type StagingRowUpdate } from '../staging.types';
+import { IMPORT_LOOKUPS, type ImportLookupHit, type ImportLookupSpec, type StagingDuplicateGroup, type StagingErrorReason, type StagingInsertRow, type StagingLiveRun, type StagingRowCount, type StagingTenant } from '../import-staging.repository';
+import { IMPORT_NEW_REFERENCE, STAGING_IGNORED_TABLE_STATUSES, type StagingRowUpdate } from '../staging.types';
 import { IMPORT_RUN_LIVE_STAGING_STATUSES } from '../../contracts/imports-contract';
 
 /**
  * In-memory doubles of the staging persistence for the u2-04 specs: a Prisma
- * delegate subset (where with equality, in, notIn, gt, not, array_contains,
+ * delegate subset (where with equality, in, notIn, gt, not, startsWith, array_contains,
  * OR; orderBy, take, skip, select) and a repository whose raw-SQL methods
  * apply the same rules on the same rows (tenant by `store_id`, GROUP BY
  * duplicates, ON CONFLICT DO NOTHING).
@@ -41,12 +42,17 @@ export function matches(row: Row, where: Row | undefined): boolean {
       if (!(cond as Row[]).every((c) => matches(row, c))) return false;
       continue;
     }
+    if (key === 'NOT') {
+      if (matches(row, cond as Row)) return false;
+      continue;
+    }
     const value = row[key];
     if (isOperator(cond)) {
       if ('path' in cond && !same(cond.equals, (cond.path as string[]).reduce<any>((at, k) => at?.[k], value))) return false;
       if ('in' in cond && !(cond.in as unknown[]).some((x) => same(x, value))) return false;
       if ('notIn' in cond && (cond.notIn as unknown[]).some((x) => same(x, value))) return false;
       if ('gt' in cond && !(Number(value) > Number(cond.gt))) return false;
+      if ('startsWith' in cond && !(typeof value === 'string' && value.startsWith(cond.startsWith))) return false;
       if ('lt' in cond && !(Number(value) < Number(cond.lt))) return false;
       if ('not' in cond && same(cond.not, value)) return false;
       if ('array_contains' in cond && !(cond.array_contains as Row[]).every((n) => contains(value, n))) return false;
@@ -57,7 +63,8 @@ export function matches(row: Row, where: Row | undefined): boolean {
   return true;
 }
 
-const clone = <T>(v: T): T => (v === undefined ? v : (structuredClone(v) as T));
+/** A NULL written with `Prisma.DbNull` reads back as `null`. */
+const clone = <T>(v: T): T => ((v as unknown) === Prisma.DbNull ? (null as T) : v === undefined ? v : (structuredClone(v) as T));
 
 const SEQ_BIGINT = new Set(['import_tables', 'import_staging_rows', 'import_decisions']);
 
@@ -107,6 +114,8 @@ export class MemoryDb {
     import_staging_rows: [],
     import_decisions: [],
     import_run_items: [],
+    categories: [],
+    brands: [],
   };
   /** Records the relation resolver finds (`lookup`), per entity. */
   readonly lookups: {
@@ -226,7 +235,12 @@ function delegate(db: MemoryDb, model: string) {
       if (args.take !== undefined) rows = rows.slice(0, args.take);
       return rows.map((r) => project(r, args.select));
     },
-    count: async (args: Row = {}) => db.rows(model, args.where).length,
+    /** Of the relations, only the table of each row (`rowsToLoad`). */
+    count: async (args: Row = {}) => {
+      const rows = db.rows(model, args.where);
+      const table = args.where?.table?.is as Row | undefined;
+      return table ? rows.filter((r) => db.rows('import_tables', { ...table, id: r.table_id }).length > 0).length : rows.length;
+    },
     create: async (args: Row) => project(db.insert(model, args.data), args.select),
     updateMany: async (args: Row) => {
       const rows = db.rows(model, args.where);
@@ -260,6 +274,7 @@ export function memoryPrisma(db: MemoryDb): any {
     import_tables: delegate(db, 'import_tables'),
     import_staging_rows: delegate(db, 'import_staging_rows'),
     import_decisions: delegate(db, 'import_decisions'),
+    import_run_items: delegate(db, 'import_run_items'),
   };
   return prisma;
 }
@@ -272,7 +287,14 @@ export class MemoryStagingRepository {
   /** Rows after which `insertChunk` throws once (a worker killed mid-analysis). */
   failAfterRows: number | null = null;
 
+  /** What `pendingAdjustments` answers: its SQL is tested against Postgres. */
+  adjustments = 0;
+
   constructor(private readonly db: MemoryDb) {}
+
+  async pendingAdjustments(): Promise<number> {
+    return this.adjustments;
+  }
 
   private runOk(tenant: StagingTenant, runId: number, statuses: readonly string[]): boolean {
     return this.db.rows('import_runs', { id: runId, store_id: tenant.store_id }).some((r) => statuses.includes(r.status));
@@ -367,6 +389,54 @@ export class MemoryStagingRepository {
       .map(([match_key, n]) => ({ match_key, count: n.length, first_row: Math.min(...n), last_row: Math.max(...n) }));
   }
 
+  async rowIdsByKeys(tenant: StagingTenant, runId: number, tableId: bigint, keys: string[], without: bigint[]): Promise<bigint[]> {
+    return this.db
+      .rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId, table_id: tableId, excluded: false })
+      .filter((r) => keys.includes(r.match_key) && !without.includes(r.id))
+      .sort((a, b) => (a.match_key === b.match_key ? a.row_number - b.row_number : a.match_key < b.match_key ? -1 : 1))
+      .map((r) => r.id);
+  }
+
+  async rowsWithCells(tenant: StagingTenant, runId: number, tableId: bigint, { cells, refs }: { cells: number[]; refs: string[] }, after: bigint | null, limit: number) {
+    const written = (v: unknown) => v !== null && v !== undefined && String(v) !== '';
+    return this.db
+      .rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId, table_id: tableId, excluded: false })
+      .filter((r) => after === null || r.id > after)
+      .filter((r) => cells.some((i) => written((Array.isArray(r.raw) ? r.raw : r.raw?.cells)?.[i])) || refs.some((ref) => written(r.raw?.edits?.[ref]) || written(r.raw?.file?.[ref])))
+      .sort((a, b) => (a.id < b.id ? -1 : 1))
+      .slice(0, limit)
+      .map((r) => ({ id: r.id as bigint, row_ref: r.row_ref as string, raw: clone(r.raw) as unknown }));
+  }
+
+  private reasonsOf(tenant: StagingTenant, runId: number, tableId: bigint) {
+    return this.db
+      .rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId, table_id: tableId, excluded: false, action: 'error' })
+      .sort((a, b) => a.row_number - b.row_number)
+      .flatMap((row) => ((row.errors ?? []) as Row[]).filter((e) => e.severity === 'error').map((e) => ({ row, code: e.code as string, field: (e.field || null) as string | null, message: e.message as string })));
+  }
+
+  async errorReasons(tenant: StagingTenant, runId: number, tableId: bigint, apart: readonly string[], limit: number): Promise<{ reasons: StagingErrorReason[]; total: number }> {
+    const out = new Map<string, StagingErrorReason & { rows: Set<string> }>();
+    for (const { row, code, field, message } of this.reasonsOf(tenant, runId, tableId)) {
+      const key = JSON.stringify([code, field, apart.includes(code) ? message : null]);
+      const known = out.get(key) ?? { code, field, message, count: 0, row_id: row.id, rows: new Set<string>() };
+      known.rows.add(String(row.id));
+      out.set(key, known);
+    }
+    const reasons = [...out.values()]
+      .map(({ rows, ...reason }) => ({ ...reason, count: rows.size }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, limit);
+    return { reasons, total: out.size };
+  }
+
+  async rowsWithReason(tenant: StagingTenant, runId: number, tableId: bigint, reason: { code: string; field: string | null; message?: string }): Promise<bigint[]> {
+    const found = this.reasonsOf(tenant, runId, tableId).filter(
+      (r) => r.code === reason.code && r.field === reason.field && (reason.message === undefined || r.message === reason.message),
+    );
+    return [...new Set(found.map((r) => r.row.id as bigint))];
+  }
+
   async liveStagingRuns(tenant: StagingTenant, excludeRunId: number): Promise<StagingLiveRun[]> {
     return this.db
       .rows('import_runs', { store_id: tenant.store_id })
@@ -379,18 +449,6 @@ export class MemoryStagingRepository {
     return this.db
       .rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId, table_id: tableId })
       .reduce((m, r) => Math.max(m, Array.isArray(r.raw?.cells) ? r.raw.cells.length : 0), 0);
-  }
-
-  async countRunRows(tenant: StagingTenant, runId: number): Promise<number> {
-    const ignored = new Set(
-      this.db
-        .rows('import_tables', { run_id: runId })
-        .filter((t) => STAGING_IGNORED_TABLE_STATUSES.includes(t.status))
-        .map((t) => String(t.id)),
-    );
-    return this.db
-      .rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId })
-      .filter((r) => !r.excluded && !ignored.has(String(r.table_id))).length;
   }
 
   async receivedRows(tenant: StagingTenant, runId: number): Promise<Map<string, number>> {
@@ -416,6 +474,39 @@ export class MemoryStagingRepository {
       groups.set(k, g);
     }
     return [...groups.values()] as StagingRowCount[];
+  }
+
+  async createdValues(tenant: StagingTenant, runId: number, tableId: bigint, field: string): Promise<{ value: string; n: number }[]> {
+    const out = new Map<string, number>();
+    for (const r of this.db.rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId, table_id: tableId, excluded: false, action: 'create' })) {
+      const value = r.data?.[field];
+      if (value !== null && value !== undefined) out.set(String(value), (out.get(String(value)) ?? 0) + 1);
+    }
+    return [...out].map(([value, n]) => ({ value, n }));
+  }
+
+  async newReferenceCells(tenant: StagingTenant, runId: number, tableIds: bigint[]): Promise<{ kind: 'categories' | 'brands'; value: string }[]> {
+    const out = new Map<string, { kind: 'categories' | 'brands'; value: string }>();
+    for (const r of this.db.rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId, excluded: false })) {
+      if (!tableIds.some((t) => same(t, r.table_id)) || !['create', 'update'].includes(r.action) || !['valid', 'warning'].includes(r.status)) continue;
+      for (const [kind, field] of [['categories', 'category_names'], ['brands', 'brand_name']] as const) {
+        const value = String(r.data?.[field] ?? '').trim();
+        const announced =
+          r.action === 'update' && r.matched_by
+            ? (r.raw?.shown?.changes ?? []).some((c: Row) => c.field === field)
+            : (r.errors ?? []).some((e: Row) => e.code === IMPORT_NEW_REFERENCE && e.field === field);
+        if (value && announced) out.set(`${kind}:${value}`, { kind, value });
+      }
+    }
+    return [...out.values()];
+  }
+
+  async catalogReferences(tenant: StagingTenant, keys: { slugs: string[]; brands: string[] }) {
+    const own = (model: string) => this.db.rows(model, { store_id: tenant.store_id });
+    return {
+      slugs: new Set<string>(own('categories').map((c) => c.slug).filter((slug) => keys.slugs.includes(slug))),
+      brands: new Set<string>(own('brands').map((b) => b.name.toLowerCase()).filter((name) => keys.brands.includes(name))),
+    };
   }
 
   async distinctValues(tenant: StagingTenant, runId: number, tableId: bigint, field: string, limit: number): Promise<string[]> {
@@ -530,6 +621,8 @@ export function fakeRegistry(handlers: ReturnType<typeof fakeHandler>[]): any {
       if (!h) throw new Error(`no handler ${k}`);
       return h;
     },
+    /** The order the handlers were given in. */
+    loadOrder: (keys: string[]) => [...byKey.keys()].filter((k) => keys.includes(k)),
   };
 }
 

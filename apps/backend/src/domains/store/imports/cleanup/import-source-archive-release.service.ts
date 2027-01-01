@@ -75,7 +75,7 @@ const NO_ARCHIVE_RUN_FILTER: Prisma.import_runsWhereInput = {
  * that ended without being loaded. Right after the end of the run
  * (`import.run.finished`) and, as the durable net, on every hourly sweep.
  *
- * - Only the run that made a copy lets it go: a «Reintentar filas con error»
+ * - Only the run that made a copy lets it go: a «Corregir ahora»
  *   child holds its parent's and never touches it.
  * - «Dividir» shares one copy: it stays while a sibling is alive or loaded.
  * - An unverified copy (`archive_key` without `archived_at`) may still be
@@ -107,11 +107,22 @@ export class ImportSourceArchiveReleaseService {
     const rows = (await this.prisma.withoutScope().import_sources.findMany({
       where: {
         id: { gt: this.cursor },
-        archive_key: { not: null },
         archive_deleted_at: null,
         run: NO_ARCHIVE_RUN_FILTER,
-        // What a retry child inherited (never a file of its own) stays put.
-        OR: [{ run: { parent_run_id: null } }, { s3_key: { not: null } }, { delete_reason: { not: null } }],
+        AND: [
+          { OR: [{ archive_key: { not: null } }, { archive_rows_key: { not: null } }] },
+          // What a retry child inherited (never a file of its own) stays put. It
+          // may have rows of its own (a table written by hand in it), and only
+          // `releaseRows` can tell them from the ones of its parent.
+          {
+            OR: [
+              { run: { parent_run_id: null } },
+              { s3_key: { not: null } },
+              { delete_reason: { not: null } },
+              { archive_rows_key: { not: null } },
+            ],
+          },
+        ],
       },
       select: { id: true, run_id: true, store_id: true },
       orderBy: { id: 'asc' },
@@ -151,6 +162,7 @@ export class ImportSourceArchiveReleaseService {
       select: RUN_SELECT,
     })) as ReleaseRun | null;
     if (!run || !importRunKeepsNoArchive(run)) return summary;
+    await this.releaseRows(run, summary, now);
     const own = (await db.import_sources.findMany({
       where: { run_id: run.id, store_id: run.store_id, archive_key: { not: null }, archive_deleted_at: null },
       select: { archive_key: true },
@@ -191,6 +203,31 @@ export class ImportSourceArchiveReleaseService {
       );
     }
     return summary;
+  }
+
+  /**
+   * The rows as read (u6-23) go with the copy of their file. Each part of
+   * «Dividir» has its own, so no sibling is asked; a retry never deletes its
+   * parent's, it only forgets them (or every sweep would find it again).
+   */
+  private async releaseRows(run: ReleaseRun, summary: ImportArchiveReleaseSummary, now: Date): Promise<void> {
+    const db = this.prisma.withoutScope();
+    const mine = { run_id: run.id, store_id: run.store_id, archive_deleted_at: null };
+    const sources = (await db.import_sources.findMany({
+      where: { ...mine, archive_rows_key: { not: null } },
+      select: { archive_rows_key: true },
+    })) as { archive_rows_key: string | null }[];
+    for (const key of new Set(sources.map((s) => s.archive_rows_key as string))) {
+      try {
+        if (ownsImportArchiveKey(run, key) && !(await purgeImportArchiveKey(this.s3, run, key)).complete) continue;
+      } catch (error) {
+        summary.failed++;
+        this.reportFailure(run, key, error, now);
+        continue;
+      }
+      // A confirmation still writing it finds the key gone and deletes what it wrote.
+      await updateImportSourcesKeepingClock(db, { ...mine, archive_rows_key: key }, { archive_rows_key: null });
+    }
   }
 
   /**

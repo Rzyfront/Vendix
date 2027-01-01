@@ -21,7 +21,7 @@ const SUMMARY_LABELS: readonly [SummaryKind, RegExp][] = [
   ['subtotal', /^(sub ?total( general)?|(total|valor) bruto|base gravable|((valor|gran) )?(total|neto)( \w+)? (antes de|sin) (iva|impuestos?))$/],
   ['tax', /^((total|valor|vr) )?(iva|inc|impuestos?|impoconsumo|impuesto al consumo|ibua|icui|(impuesto|inc|impoconsumo)( (a|de|al consumo de))?( las?)? bolsas?( plasticas?)?)$/],
   // What was already paid is taken off the total to pay, as a discount is.
-  ['discount', /^((total|valor|vr) )?((descuentos?|dcto|dto)( comercial(es)?)?|(menos )?(anticipos?|abonos?|pagos)( recibidos?| aplicados?| anteriores)?)$/],
+  ['discount', /^((total|valor|vr) )?((descuentos?|dcto|dto)( (comercial(es)?|global(es)?|general(es)?|total(es)?))?|(menos )?(anticipos?|abonos?|pagos)( recibidos?| aplicados?| anteriores)?)$/],
   ['freight', /^((total|valor|vr) )?(fletes?|transporte|envio|domicilio)$/],
   // The debt of before, which «Total a pagar» adds to the invoice.
   ['charge', /^((total|valor|vr|mas) )?(saldo|deuda|cartera) (pendiente )?(anterior|vencid[oa])$/],

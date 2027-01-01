@@ -13,15 +13,18 @@ import {
   type TwoStoreHarness,
 } from '../../../../../../test/imports/two-store.harness';
 import { PERMISSIONS_KEY } from '../../../../auth/decorators/permissions.decorator';
+import { LOAD_END_TX } from '../../apply/import-apply.repository';
 import { buildArchiveWorld, sha, uuid, versionedS3 } from '../../archive/import-archive.world-spec';
 import { ImportSourceDisposalService } from '../../cleanup/import-source-disposal.service';
 import { IMPORT_PERMISSIONS, importSourceS3Key } from '../../contracts/imports-contract';
 import { IMPORT_RUN_FINISHED_EVENT } from '../../runs/import-run-events';
 import { ImportRunOutcomesService } from '../../runs/import-run-outcomes.service';
+import { ImportRowOutcomesService } from '../../outcomes/import-row-outcomes.service';
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
 import { ImportReceivedXmlController } from './import-received-xml.controller';
 import { ImportReceivedXmlService, RECEIVED_XML_AUDIT_ACTION } from './import-received-xml.service';
-import { RECEIVED_XML_CLAIM_MS, receivedXmlDeliveryOf } from './received-xml-delivery';
+import { onlyReceivedXmlLeft } from './received-xml-close';
+import { RECEIVED_XML_CLAIM_MS, receivedXmlDeliveryOf, receivedXmlView } from './received-xml-delivery';
 
 /**
  * u3-18 · «Registrar en Documentos recibidos» (S7, S12, S19 · R7, D11, D21).
@@ -88,7 +91,10 @@ function build(opts: { body?: Buffer; file_name?: string; table_key?: string; ru
   const client = w.prisma.withoutScope();
   client.$executeRaw = jest.fn(async (sql: Prisma.Sql) => {
     const texts = sql.values.filter((v): v is string => typeof v === 'string');
-    const next = JSON.parse(texts.find((v) => v.startsWith('{"status"'))!);
+    const state = texts.find((v) => v.startsWith('{"status"'));
+    // The results of the rows have their Postgres block below.
+    if (!state) return 0;
+    const next = JSON.parse(state);
     const id = sql.values.find((v) => typeof v === 'bigint');
     const row = w.mem.tables.import_tables.find((t) => t.id === id && t.store_id === run.store_id)!;
     const now = receivedXmlDeliveryOf(row as never);
@@ -136,6 +142,8 @@ describe('ImportReceivedXmlService · registrar', () => {
     expect(w.state()).toMatchObject({ status: 'registered', document_id: 90 });
     expect(w.mem.tables.import_run_items).toEqual([]);
     expect(w.stored().undo_until ?? null).toBeNull();
+    // Its original was kept: its historical archive is due (u6-02).
+    expect(w.stored().archive_status).toBe('pending');
     expect(w.audit.log).toHaveBeenCalledWith(
       expect.objectContaining({ action: RECEIVED_XML_AUDIT_ACTION, resourceId: w.run.id, metadata: expect.objectContaining({ received_document_id: 90 }) }),
     );
@@ -267,6 +275,96 @@ describe('ImportReceivedXmlService · registrar', () => {
     expect(w.archiveKeys()).toHaveLength(1);
   });
 
+  it('registrarlo después de cargar no es una descarga: no se audita ni pide nómina por otra hoja del mismo ZIP (u6-23)', async () => {
+    const w = build();
+    w.table({ id: 4, target_key: 'employees', table_key: 'z1-s1' });
+    await w.as([USE], () => w.archive.secure(w.run));
+    Object.assign(w.stored(), { status: 'completed', completed_at: new Date() });
+    await w.disposal.disposeRun(w.run.id, w.run.store_id);
+    w.audit.log.mockClear();
+    await expect(w.register()).resolves.toMatchObject({ document_id: 90 });
+    const actions = (w.audit.log.mock.calls as any[]).map(([entry]) => entry.action);
+    expect(actions).toEqual([RECEIVED_XML_AUDIT_ACTION]);
+    // The person still needs it to take the file.
+    expect(await failure(w.as([USE, IMPORT_PERMISSIONS.read], () => w.archive.download(w.run.public_id, String(w.source.id))))).toMatchObject({ status: 403 });
+  });
+
+  it.each([
+    ['una página que la IA no pudo leer', { pages_failed_ai: [{ page: 2, code: 'provider_error' }] }, null],
+    ['una página sin leer', { pages_pending: [3] }, null],
+    ['una tarjeta abierta', {}, { kind: 'target', status: 'open', table_id: BigInt(3) }],
+  ])('XML y foto con %s: registrar no cierra la importación (u6-23)', async (_what, pages, card) => {
+    const w = build();
+    w.mem.insert('import_sources', { run_id: w.run.id, store_id: w.run.store_id, storage_status: 'stored', format_class: 'image', ...pages });
+    if (card) w.mem.insert('import_decisions', { run_id: w.run.id, store_id: w.run.store_id, ...card });
+    await expect(w.register()).resolves.toMatchObject({ document_id: 90, run: { status: 'ready' } });
+    expect(w.state()).toMatchObject({ status: 'registered' });
+    expect(w.workingCopy()).toBe(true);
+    expect(w.hooks.afterMove).not.toHaveBeenCalled();
+  });
+
+  it('la vista ofrece terminar la importación mientras el documento está registrado y ella sigue abierta (u6-23)', async () => {
+    const w = build();
+    jest.spyOn(w.archive, 'secure').mockRejectedValueOnce(new Error('S3 down'));
+    await w.register();
+    const action = () => {
+      const run = w.stored();
+      const table = w.rowOf('import_tables', w.xmlTable.id);
+      const unclosed = onlyReceivedXmlLeft([table], [{ id: w.source.id, pages_failed_ai: null, pages_pending: [] }], []);
+      return receivedXmlView(table, run, { is_author: true, permissions: [RECEIVE] }, undefined, unclosed).received_document;
+    };
+    expect(action()).toMatchObject({ status: 'registered', action: 'retry' });
+    await w.register();
+    expect(action()).toMatchObject({ status: 'registered', action: null });
+    expect(w.documents.importXml).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['$queryRaw', '$transaction'])('si la base falla al escribir el resultado (%s), responde el documento registrado y la acción lo termina (u6-23)', async (statement) => {
+    const w = build();
+    const client = w.prisma.withoutScope();
+    const real = client[statement];
+    let registered = false;
+    client[statement] = jest.fn(async (...args: unknown[]) => {
+      if (!registered && w.state()?.status === 'registered') {
+        registered = true;
+        throw new Error('connection terminated');
+      }
+      return real.apply(client, args);
+    });
+    await expect(w.register()).resolves.toMatchObject({ document_id: 90, run: { status: 'ready' } });
+    expect(registered).toBe(true);
+    expect(w.workingCopy()).toBe(true);
+    await expect(w.register()).resolves.toMatchObject({ document_id: 90, run: { status: 'completed' } });
+    expect(w.documents.importXml).toHaveBeenCalledTimes(1);
+  });
+
+  it('el cierre tiene el mismo tiempo que el de una carga: una hoja grande por fuera no lo corta (u5-34)', async () => {
+    const w = build();
+    const client = w.prisma.withoutScope();
+    const start = client.$transaction;
+    const given: unknown[] = [];
+    client.$transaction = (fn: unknown, options?: unknown) => {
+      given.push(options);
+      return start(fn);
+    };
+    await w.register();
+    expect(given).toContainEqual(LOAD_END_TX);
+  });
+
+  it('si algo falla al cerrar, responde bien, el documento queda registrado una vez y la acción lo termina (u5-34)', async () => {
+    const w = build();
+    const client = w.prisma.withoutScope();
+    const read = client.import_decisions.findMany;
+    client.import_decisions.findMany = jest.fn(async () => {
+      throw new Error('statement timeout');
+    });
+    await expect(w.register()).resolves.toMatchObject({ document_id: 90, run: { status: 'ready' } });
+    expect(w.state()).toMatchObject({ status: 'registered', document_id: 90 });
+    client.import_decisions.findMany = read;
+    await expect(w.register()).resolves.toMatchObject({ document_id: 90, run: { status: 'completed' } });
+    expect(w.documents.importXml).toHaveBeenCalledTimes(1);
+  });
+
   it('si no se pudo guardar el original, el documento queda registrado y el run sigue abierto con su archivo', async () => {
     const w = build();
     jest.spyOn(w.archive, 'secure').mockRejectedValueOnce(new Error('S3 down'));
@@ -286,7 +384,14 @@ describeTwoStores('ImportReceivedXmlService · Postgres (dos tiendas)', () => {
     const proxy: any = new Proxy(h.tx as object, {
       get: (target, prop) => {
         if (prop === 'withoutScope') return () => proxy;
-        if (prop === '$transaction') return (arg: any) => (typeof arg === 'function' ? arg(proxy) : Promise.all(arg));
+        // Prisma does not commit one that took longer than its `timeout` (5 s if it says none).
+        if (prop === '$transaction')
+          return async (arg: any, options?: { timeout?: number }) => {
+            const start = Date.now();
+            const result = await (typeof arg === 'function' ? arg(proxy) : Promise.all(arg));
+            if (Date.now() - start > (options?.timeout ?? 5_000)) throw new Error('Transaction already closed');
+            return result;
+          };
         return Reflect.get(target, prop);
       },
     });
@@ -354,6 +459,7 @@ describeTwoStores('ImportReceivedXmlService · Postgres (dos tiendas)', () => {
       const out = await register();
       expect(w.events).toEqual(['import:true']);
       expect(out.run).toMatchObject({ status: 'completed', close_reason: 'handed_off', undo_until: null });
+      expect((await h.tx.import_runs.findFirstOrThrow({ where: { id: w.run.id, store_id: h.a.store_id } })).archive_status).toBe('pending');
       expect(await w.decided()).toMatchObject({ target: 'rule', received_document: { status: 'registered', document_id: 90 } });
       expect([await w.count('import_run_items'), await w.count('import_run_effects')]).toEqual([0, 0]);
       expect(w.emit).toHaveBeenCalledTimes(1);
@@ -366,6 +472,67 @@ describeTwoStores('ImportReceivedXmlService · Postgres (dos tiendas)', () => {
       await expect(register()).resolves.toMatchObject({ document_id: 90 });
       expect(w.documents.importXml).toHaveBeenCalledTimes(2);
     }));
+
+  it('el recuento dice que la fila del XML quedó registrada en Documentos recibidos, no solo por fuera (u6-23)', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const mine = { run_id: w.run.id, store_id: h.a.store_id };
+      await h.tx.import_tables.updateMany({
+        where: { id: BigInt(w.run.table_id), store_id: h.a.store_id },
+        data: { row_ledger: { received: 1, first_row: 1, last_row: 1, discarded: [] } },
+      });
+      // As its target leaves it (`ReceivedDocumentsXmlImportTarget.validateRows`).
+      await h.tx.import_staging_rows.create({
+        data: { ...mine, organization_id: h.a.organization_id, table_id: BigInt(w.run.table_id), row_ref: 'x:ubl1:1', row_number: 1, raw: { cells: ['FV-1'] }, action: 'skip', status: 'valid' },
+      });
+      await w.as(() => w.service.register(w.run.public_id, String(w.run.table_id)));
+      const rows = await h.tx.import_row_outcomes.findMany({ where: mine });
+      expect(rows.map((r) => [r.outcome, r.failure_code])).toEqual([['excluded', 'received_document_registered']]);
+      const run = await h.tx.import_runs.findFirstOrThrow({ where: { id: w.run.id, store_id: h.a.store_id } });
+      const count = await w.as(() => new ImportRowOutcomesService(h.tx as any).count(run as any));
+      expect(count.tally!.tables[0]).toMatchObject({ received: 1, notice: 'Quedó registrado en Documentos recibidos.' });
+    }));
+
+  it('registrado después de cargar: su archivo histórico vuelve a leer los resultados, sin mover el reloj de la importación (u6-02)', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const where = { id: w.run.id, store_id: h.a.store_id };
+      const { source_id } = await h.tx.import_tables.findFirstOrThrow({ where: { id: BigInt(w.run.table_id), store_id: h.a.store_id } });
+      await h.tx.import_row_outcomes.create({
+        data: { run_id: w.run.id, store_id: h.a.store_id, organization_id: h.a.organization_id, source_id, table_key: 'ubl1', row_number: 1, outcome: 'excluded' },
+      });
+      const updated_at = new Date('2026-12-01T10:00:00.000Z');
+      await h.tx.import_runs.updateMany({ where, data: { status: 'completed', completed_at: updated_at, archive_status: 'complete', updated_at } });
+      await w.as(() => w.service.register(w.run.public_id, String(w.run.table_id)));
+      const run = await h.tx.import_runs.findFirstOrThrow({ where });
+      expect([run.archive_status, run.updated_at]).toEqual(['pending', updated_at]);
+    }));
+
+  it('con una hoja de 50.000 filas por fuera y la base lenta, responde bien, cierra y cuenta todas (u5-34)', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const mine = { run_id: w.run.id, store_id: h.a.store_id, organization_id: h.a.organization_id };
+      const source_id = (await h.insert('import_sources', { ...mine, file_name: 'lista.xlsx', sha256: 'b'.repeat(64), size_bytes: 1 })) as number;
+      const sheet = (await h.insert('import_tables', { ...mine, source_id, table_key: 's1', status: 'skipped', row_count: 50_000 })) as number;
+      await h.tx.import_tables.updateMany({
+        where: { id: BigInt(sheet), store_id: h.a.store_id },
+        data: { row_ledger: { received: 50_000, first_row: 1, last_row: 50_000, discarded: [] } },
+      });
+      await h.tx.$executeRawUnsafe(
+        `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, data, action, status, created_at, updated_at)
+         SELECT $1, $2, $3, $4, 'x:s1:' || n, n, '{}'::jsonb, 'create', 'valid', now(), now() FROM generate_series(1, 50000) AS n`,
+        w.run.id, h.a.store_id, h.a.organization_id, sheet,
+      );
+      // Over the 5 s a transaction has when it asks for none. It goes with the rollback of the harness.
+      await h.tx.$executeRawUnsafe(`CREATE FUNCTION u534_slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(5.2); RETURN NULL; END $$`);
+      await h.tx.$executeRawUnsafe(`CREATE TRIGGER u534_slow BEFORE UPDATE OF tally ON import_runs FOR EACH STATEMENT EXECUTE FUNCTION u534_slow()`);
+
+      const out = await w.as(() => w.service.register(w.run.public_id, String(w.run.table_id)));
+      expect(out).toMatchObject({ document_id: 90, run: { status: 'completed', close_reason: 'handed_off' } });
+      expect(w.documents.importXml).toHaveBeenCalledTimes(1);
+      const counted = await h.tx.import_row_outcomes.groupBy({ by: ['outcome'], where: { run_id: w.run.id, store_id: h.a.store_id, table_key: 's1' }, _count: { _all: true } });
+      expect(counted.map((c) => [c.outcome, c._count._all])).toEqual([['excluded', 50_000]]);
+    }), 90_000);
 
   it('dos tiendas: B y C (misma organización) no ven el run de A, y no tocan su estado', () =>
     withTwoStores(async (h) => {

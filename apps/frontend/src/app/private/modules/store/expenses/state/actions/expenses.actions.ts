@@ -78,8 +78,15 @@ export const deleteExpenseFailure = createAction(
 // State Transitions (via ExpenseFlowService)
 export const approveExpense = createAction(
   '[Expenses] Approve Expense',
-  props<{ id: number }>(),
+  /** `opening_cutoff`: corte de los saldos iniciales que la persona ya confirmó. */
+  props<{ id: number; opening_cutoff?: string }>(),
 );
+/** Importado y anterior a los saldos iniciales: la persona decide si lo anula o continúa. */
+export const approveExpenseAsksOpening = createAction(
+  '[Expenses] Approve Expense Asks Opening',
+  props<{ id: number; opening_cutoff: string }>(),
+);
+export const dismissOpeningQuestion = createAction('[Expenses] Dismiss Opening Question');
 export const approveExpenseSuccess = createAction(
   '[Expenses] Approve Expense Success',
   props<{ expense: Expense }>(),

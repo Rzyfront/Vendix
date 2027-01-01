@@ -5,6 +5,7 @@ import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { IMPORT_PERMISSIONS } from '../contracts/imports-contract';
 import { QueryImportHistoryDto } from './dto/query-import-history.dto';
+import { QueryImportOriginDto } from './dto/query-import-origin.dto';
 import {
   BULK_UPLOADS_READ_PERMISSION,
   IMPORT_LOCK_WRITE_PERMISSIONS,
@@ -47,5 +48,15 @@ export class ImportHistoryController {
     return this.responseService.paginated(data, total, page, limit, 'Historial de importaciones', undefined, {
       stats,
     });
+  }
+
+  @ApiOperation({ summary: 'Importación que creó un producto o cliente; null si no vino de una' })
+  @Get('origin')
+  @Permissions(IMPORT_PERMISSIONS.read)
+  async origin(@Query() query: QueryImportOriginDto) {
+    return this.responseService.success(
+      await this.history.originOf(query.entity, query.entity_id),
+      'Origen del registro',
+    );
   }
 }

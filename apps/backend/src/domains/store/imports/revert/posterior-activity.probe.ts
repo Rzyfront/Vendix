@@ -1,5 +1,7 @@
+import { LAYAWAY_RESERVED_KEY } from './import-revert-words';
 import { Prisma } from '@prisma/client';
 import { computeImportAfterHash } from '../adapters/bulk-import-target.adapter';
+import { entryReconciliationSql } from '../accounting/import-entry-reversal.adapter';
 import {
   importScopedQueryRaw,
   importScopedSql,
@@ -505,7 +507,9 @@ export interface RevertItemReference {
  * no state (H22), so when it is blocked every variant item of its group, or
  * linked to it from another sheet, is blocked too. Variants added to a
  * foreign product stay independent: the product → variant edge only links by
- * `group_key`, effects or references.
+ * `group_key`, effects or references. One that stays does not hold the
+ * product either: its undo only gives back the data it had (§9.3, `updated`),
+ * the product stays in the store and so does the variant.
  * `already_reverted` and `not_found` are kept as direct signals but never
  * propagate (nothing alive uses the parents).
  *
@@ -521,6 +525,38 @@ export function propagateRevertBlocks(
   const rule = revertBlockRule(items, effects, references);
   rule.add(found);
   return [...rule.held.values()].sort((a, b) => a.item_id - b.item_id);
+}
+
+/**
+ * An item as the group rule reads it. The plan of an undo loads the items
+ * without `before`/`after`, so the store says apart whether the run left the
+ * `state` of the record as it was.
+ */
+export type RevertRuleItem = ImportRunItem & { state_kept?: boolean };
+
+/**
+ * The run left the `state` of the record as it was. An `updated` item only
+ * keeps the columns the file wrote, so no `state` on either side means it was
+ * not touched; a reactivated product always keeps both. Without its data it is
+ * not known. Same rule as `state_kept` of the store.
+ */
+function keptItsState(item: RevertRuleItem): boolean {
+  return item.state_kept ?? (!!item.before && !!item.after && item.before.state === item.after.state);
+}
+
+/**
+ * A variant the run added to a product that was already there. If the undo
+ * archives the product again (its `state` changed), or it is not known, the
+ * variant keeps holding it.
+ */
+function addedToStayingProduct(variant: ImportRunItem, product: RevertRuleItem): boolean {
+  return (
+    variant.entity === PROBE_VARIANT_ENTITY &&
+    variant.action === 'created' &&
+    product.entity === 'products' &&
+    product.action === 'updated' &&
+    keptItsState(product)
+  );
 }
 
 /** The group rule over fixed items: each `add` only walks what it newly blocks. */
@@ -587,7 +623,7 @@ export function revertBlockRule(
     if (item.group_key) {
       for (const other of byGroup.get(item.group_key) ?? []) {
         if (other.id !== item.id && ancestors.has(other.entity)) {
-          parents.add(other.id);
+          if (!addedToStayingProduct(item, other)) parents.add(other.id);
           linked.add(other.entity);
         }
       }
@@ -599,7 +635,7 @@ export function revertBlockRule(
       if (!ancestors.has(entity) && entity !== PROBE_VARIANT_ENTITY) continue;
       linked.add(entity);
       for (const parent of byEntity.get(`${entity}:${id}`) ?? []) {
-        if (parent.id !== item.id) parents.add(parent.id);
+        if (parent.id !== item.id && !addedToStayingProduct(item, parent)) parents.add(parent.id);
       }
     }
     for (const entity of contractParentEntities(item.entity)) {
@@ -699,6 +735,18 @@ function ident(name: string, alias?: string): Prisma.Sql {
   return Prisma.raw(alias ? `"${alias}"."${name}"` : `"${name}"`);
 }
 
+/**
+ * `e`: the records of `table` with these ids, one lookup by key each
+ * (`OFFSET 0`). With `"id" = ANY(…)` next to the tenant, and no statistics of
+ * the table, the planner takes `(store_id, id)` by the store alone and reads
+ * every record of it for each one: undoing 50.000 products went through all
+ * of them several times per product (u6-12). `products` never has statistics
+ * by itself: autoanalyze fails there on the indexes of `immutable_unaccent`.
+ */
+function byKey(table: string, ids: readonly number[]): Prisma.Sql {
+  return Prisma.sql`unnest(${[...new Set(ids)]}::int[]) AS k(id) CROSS JOIN LATERAL (SELECT x.* FROM ${ident(table)} x WHERE x."id" = k.id OFFSET 0) e`;
+}
+
 type RawClient = { $queryRaw<T>(query: Prisma.Sql): Promise<T> };
 
 function raw<T>(
@@ -721,11 +769,17 @@ export type PosteriorProbeCtx = Pick<RevertCtx, 'tx' | 'now'> & {
    */
   kept_item_ids?: readonly number[];
   /**
-   * Only a preview, which reads the same run page after page: what is equal
-   * for all of them is read once. An undo never passes it: each of its
-   * transactions reads everything again.
+   * A preview reads the same run page after page: what is equal for all of
+   * them is read once. An undo has a new one per transaction and never calls
+   * `know`: it only keeps the run and the columns of the tables, and what the
+   * items themselves change (effects, costs, stock) is read every time.
    */
   shared?: PosteriorProbeShared;
+  /**
+   * What this same undo takes out, before it does: a layaway plan among them
+   * lets its reservation go first. Absent = only what is already written.
+   */
+  going_item_ids?: readonly number[];
 };
 
 /** See {@link PosteriorProbeCtx.shared}. */
@@ -807,6 +861,8 @@ export class PosteriorActivityProbe {
     private readonly keptItemIds: readonly number[] | null = null,
     /** Catalog reads: of this probe, or of the whole preview. */
     private readonly shared: PosteriorProbeShared = new PosteriorProbeShared(),
+    /** See {@link PosteriorProbeCtx.going_item_ids}. */
+    private readonly going_item_ids: readonly number[] = [],
   ) {}
 
   /**
@@ -823,7 +879,7 @@ export class PosteriorActivityProbe {
     const shared = ctx.shared ?? new PosteriorProbeShared();
     const { run_id, store_id } = first;
     const run = await once(shared.runs, `${store_id}:${run_id}`, () => loadPosteriorProbeRun(ctx.tx, { run_id, store_id }));
-    return run ? new PosteriorActivityProbe(ctx.tx, run, ctx.now, ctx.kept_item_ids ?? null, shared) : null;
+    return run ? new PosteriorActivityProbe(ctx.tx, run, ctx.now, ctx.kept_item_ids ?? null, shared, ctx.going_item_ids) : null;
   }
 
   /**
@@ -885,7 +941,16 @@ export class PosteriorActivityProbe {
       SELECT 1 FROM "import_run_effects" f JOIN "import_run_items" i ON i."id" = f."item_id"
       WHERE f."run_id" = ${this.run.run_id} AND f."store_id" = ${this.run.store_id}
         AND f."kind" = 'accounting_entry' AND f."ref_id" = ${entry}
-        AND i."revert_status" = 'pending')`;
+        AND ${this.ownItemPending})`;
+  }
+
+  /** Item `i` is still to be decided; in the preview of a retry, what is tried again too. */
+  private get ownItemPending(): Prisma.Sql {
+    const pending = Prisma.sql`i."revert_status" = 'pending'`;
+    return this.keptItemIds === null
+      ? pending
+      : Prisma.sql`(${pending} OR (i."revert_status" = ANY(${ALIVE_OWN_ITEM_STATUSES}::text[])
+          AND i."id" <> ALL(${[...this.keptItemIds]}::bigint[])))`;
   }
 
   private get storeScope(): ImportTenantScope {
@@ -1038,20 +1103,20 @@ export class PosteriorActivityProbe {
 
   // ── Ownership ──────────────────────────────────────────────────────────────
 
-  /** `SELECT e.id FROM <table> e [JOIN parent] WHERE e.id = ANY(ids) AND tenant`. */
+  /** Ids of `<table> e [JOIN parent]` that exist and are of the tenant. */
   private ownershipSql(
     table: ProbeEntityTable,
     ids: readonly number[],
   ): ImportScopedSql {
     if (table.via) {
       return importScopedSql`
-        SELECT e."id" FROM ${ident(table.table)} e
+        SELECT e."id" FROM ${byKey(table.table, ids)}
         JOIN ${ident(table.via.table)} p ON p."id" = ${ident(table.via.fk, 'e')}
-        WHERE e."id" = ANY(${[...ids]}::int[]) AND ${tenantSql(this.scopeFor(table.via.tenant), 'p')}`;
+        WHERE ${tenantSql(this.scopeFor(table.via.tenant), 'p')}`;
     }
     return importScopedSql`
-      SELECT e."id" FROM ${ident(table.table)} e
-      WHERE e."id" = ANY(${[...ids]}::int[]) AND ${tenantSql(this.scopeFor(table.tenant ?? 'store_id'), 'e')}`;
+      SELECT e."id" FROM ${byKey(table.table, ids)}
+      WHERE ${tenantSql(this.scopeFor(table.tenant ?? 'store_id'), 'e')}`;
   }
 
   /** Ids among `ids` whose record exists and belongs to the run's tenant. */
@@ -1131,8 +1196,8 @@ export class PosteriorActivityProbe {
       this.tx,
       importScopedSql`
         WITH owned AS MATERIALIZED (
-          SELECT e."id" FROM ${ident(owner.table)} e ${ownerJoin}
-          WHERE e."id" = ANY(${[...ids]}::int[]) AND ${tenantSql(ownerScope, owner.via ? 'p' : 'e')}
+          SELECT e."id" FROM ${byKey(owner.table, ids)} ${ownerJoin}
+          WHERE ${tenantSql(ownerScope, owner.via ? 'p' : 'e')}
         )
         SELECT DISTINCT ON (f.entity_id) f.at, f.entity_id, f.ref_id
         FROM (${Prisma.join(branches, ' UNION ALL ')}) f
@@ -1406,8 +1471,8 @@ export class PosteriorActivityProbe {
       this.tx,
       importScopedSql`
         SELECT e."id" AS __probe_id ${select}
-        FROM ${ident(table.table)} e ${join}
-        WHERE e."id" = ANY(${[...ids]}::int[]) AND ${tenantSql(scope, table.via ? 'p' : 'e')}`,
+        FROM ${byKey(table.table, ids)} ${join}
+        WHERE ${tenantSql(scope, table.via ? 'p' : 'e')}`,
     );
     return new Map(
       rows.map((row) => {
@@ -1609,7 +1674,10 @@ export class PosteriorActivityProbe {
 
   /**
    * Reservations: compensating an entry of `qty` must not leave the available
-   * stock of the level below zero → `stock_moved_after`.
+   * stock of the level below zero → `stock_moved_after`. When a layaway plan
+   * holds it, the plan is named: a plan is never left without its reservation
+   * (u6-10). The ones this undo cancels first do not count; one whose entry
+   * cannot be reversed (closed month, reconciliation) is not among them.
    */
   async reservationsShort(
     items: readonly ImportRunItem[],
@@ -1617,10 +1685,20 @@ export class PosteriorActivityProbe {
   ): Promise<Found[]> {
     const targets = this.stockTargets(items, effects).filter((t) => t.qty > 0);
     if (targets.length === 0) return [];
-    const rows = await raw<{ item_id: string; level_id: number }>(
+    const held = await this.heldLayaways();
+    const rows = await raw<{ item_id: string; level_id: number; plan_id: number | null }>(
       this.tx,
       importScopedSql`
-        SELECT t.item_id::text AS item_id, s."id" AS level_id
+        WITH going AS MATERIALIZED (
+          SELECT p."id" FROM "import_run_items" i JOIN "layaway_plans" p ON p."id" = i."entity_id" AND p."store_id" = i."store_id"
+          WHERE i."run_id" = ${this.run.run_id} AND ${tenantSql(this.storeScope, 'i')} AND i."entity" = 'layaway_opening'
+            AND i."id" = ANY(${this.going_item_ids.map(BigInt)}::bigint[]) AND i."revert_status" <> 'reverted'
+            AND i."id" <> ALL(${held.map(BigInt)}::bigint[])
+            -- One with something paid stays, and so does its reservation.
+            AND p."state"::text NOT IN ('completed', 'cancelled') AND p."paid_amount" = p."down_payment_amount"
+            AND NOT EXISTS (SELECT 1 FROM "layaway_payments" y WHERE y."layaway_plan_id" = p."id")
+        )
+        SELECT t.item_id::text AS item_id, s."id" AS level_id, held.plan_id
         FROM unnest(
           ${targets.map((t) => t.item_id)}::bigint[],
           ${targets.map((t) => t.product_id)}::int[],
@@ -1632,15 +1710,39 @@ export class PosteriorActivityProbe {
           AND s."product_variant_id" IS NOT DISTINCT FROM t.variant_id
           AND s."location_id" = t.location_id
         JOIN "inventory_locations" l ON l."id" = s."location_id"
+        CROSS JOIN LATERAL (
+          SELECT COALESCE(SUM(r."quantity") FILTER (WHERE r."reserved_for_id" IN (SELECT "id" FROM going)), 0)::int AS freed,
+            MIN(r."reserved_for_id") FILTER (WHERE r."reserved_for_id" NOT IN (SELECT "id" FROM going)) AS plan_id
+          FROM "stock_reservations" r
+          WHERE r."product_id" = s."product_id" AND r."product_variant_id" IS NOT DISTINCT FROM s."product_variant_id" AND r."location_id" = s."location_id"
+            AND r."status"::text = 'active' AND r."reserved_for_type"::text = 'layaway'
+        ) held
         WHERE ${tenantSql(this.orgScope, 'l')}
-          AND s."quantity_reserved" > 0
-          AND s."quantity_on_hand" - t.qty - s."quantity_reserved" < 0`,
+          AND s."quantity_reserved" - held.freed > 0
+          AND s."quantity_on_hand" - t.qty - (s."quantity_reserved" - held.freed) < 0`,
     );
     return rows.map((r) => ({
       item_id: Number(r.item_id),
       reason: 'stock_moved_after' as const,
-      ref: { ref_table: 'stock_levels', ref_id: toId(r.level_id) },
+      ...(r.plan_id === null
+        ? { ref: { ref_table: 'stock_levels', ref_id: toId(r.level_id) } }
+        : { ref: { ref_table: 'layaway_plans', ref_id: toId(r.plan_id) }, message_key: LAYAWAY_RESERVED_KEY }),
     }));
+  }
+
+  /** Layaway plans of this undo that stay because their opening entry cannot be reversed, with the rules of that entry. */
+  private async heldLayaways(): Promise<number[]> {
+    if (this.going_item_ids.length === 0) return [];
+    const found = await raw<{ id: string; entry_id: number }>(
+      this.tx,
+      importScopedSql`SELECT i."id"::text AS id, (i."receipt" ->> 'opening_entry_id')::int AS entry_id FROM "import_run_items" i
+        WHERE i."run_id" = ${this.run.run_id} AND ${tenantSql(this.storeScope, 'i')} AND i."entity" = 'layaway_opening'
+          AND i."id" = ANY(${this.going_item_ids.map(BigInt)}::bigint[]) AND i."revert_status" <> 'reverted'
+          AND i."receipt" ->> 'opening_entry_id' IS NOT NULL`,
+    );
+    return (await this.blockedEntries(found.map((f) => ({ item_id: Number(f.id), entry_id: toId(f.entry_id) }))))
+      .filter((f) => f.reason !== 'already_reverted')
+      .map((f) => f.item_id);
   }
 
   /**
@@ -1781,7 +1883,8 @@ export class PosteriorActivityProbe {
 
   /**
    * `posted` items (`entity_id` = the entry): voided with its reversal →
-   * `already_reverted`; a bank reconciliation match → `entry_reconciled`; a
+   * `already_reverted`; in a bank reconciliation, in any state and in any way
+   * (`entryReconciliationSql`) → `entry_reconciled`; a
    * declaration `submitted/accepted/paid` covering `entry_date` →
    * `declaration_presented` (also in an open period; an entry without
  * `accounting_entity_id` matches any declaration of the organization, fail
@@ -1790,9 +1893,15 @@ export class PosteriorActivityProbe {
    * `period_closed` (same rules as `resolveVoidPlacement`, read only).
    */
   async postedEntries(items: readonly ImportRunItem[]): Promise<Found[]> {
-    const targets = this.probed(items).filter(
-      (item) => item.action === 'posted' && item.entity_id !== null,
+    return this.blockedEntries(
+      this.probed(items).flatMap((item) =>
+        item.action === 'posted' && item.entity_id !== null ? [{ item_id: item.id, entry_id: item.entity_id }] : [],
+      ),
     );
+  }
+
+  /** {@link postedEntries}, by the entry each item reverses. */
+  private async blockedEntries(targets: readonly { item_id: number; entry_id: number }[]): Promise<Found[]> {
     if (targets.length === 0) return [];
     const nowIso = this.now.toISOString();
     const rows = await raw<{
@@ -1801,7 +1910,7 @@ export class PosteriorActivityProbe {
       entry_year: number;
       period_status: string;
       reversal_id: number | null;
-      match_id: number | null;
+      reconciliation_id: number | null;
       declaration_id: number | null;
       open_period_id: number | null;
     }>(
@@ -1813,8 +1922,7 @@ export class PosteriorActivityProbe {
           (SELECT r."id" FROM "accounting_entries" r
             WHERE r."reversal_of_entry_id" = e."id" AND r."organization_id" = e."organization_id"
             ORDER BY r."id" LIMIT 1) AS reversal_id,
-          (SELECT m."id" FROM "bank_reconciliation_matches" m
-            WHERE m."accounting_entry_id" = e."id" ORDER BY m."id" LIMIT 1) AS match_id,
+          ${entryReconciliationSql(Prisma.sql`e."id"`)} AS reconciliation_id,
           (SELECT d."id" FROM "tax_declaration_drafts" d
             WHERE d."organization_id" = e."organization_id"
               AND (d."accounting_entity_id" = e."accounting_entity_id"
@@ -1832,16 +1940,16 @@ export class PosteriorActivityProbe {
             ORDER BY p."id" LIMIT 1) AS open_period_id
         FROM "accounting_entries" e
         JOIN "fiscal_periods" fp ON fp."id" = e."fiscal_period_id"
-        WHERE e."id" = ANY(${targets.map((t) => t.entity_id as number)}::int[])
+        WHERE e."id" = ANY(${targets.map((t) => t.entry_id)}::int[])
           AND ${tenantSql(this.orgScope, 'e')}`,
     );
     const byId = new Map(rows.map((r) => [toId(r.id), r]));
     const found: Found[] = [];
-    for (const item of targets) {
-      const entry = byId.get(item.entity_id as number);
+    for (const { item_id, entry_id } of targets) {
+      const entry = byId.get(entry_id);
       const block = (reason: RevertBlockReason, ref?: Found['ref']): void => {
         found.push({
-          item_id: item.id,
+          item_id,
           reason,
           ...(ref ? { ref } : {}),
           effect_kind: 'accounting_entry',
@@ -1858,10 +1966,10 @@ export class PosteriorActivityProbe {
               }
             : undefined,
         );
-      } else if (entry.match_id !== null) {
+      } else if (entry.reconciliation_id !== null) {
         block('entry_reconciled', {
-          ref_table: 'bank_reconciliation_matches',
-          ref_id: toId(entry.match_id),
+          ref_table: 'bank_reconciliations',
+          ref_id: toId(entry.reconciliation_id),
         });
       } else if (entry.declaration_id !== null) {
         block('declaration_presented', {
@@ -2030,8 +2138,8 @@ export class PosteriorActivityProbe {
   }
 
   /**
-   * CxP de apertura: `paid_amount > 0`, `ap_payments` or
-   * `ap_payment_schedules` → `payment_registered`; `written_off`,
+   * CxP de apertura: `paid_amount > 0`, `ap_payments` or an
+   * `ap_payment_schedules` nobody cancelled → `payment_registered`; `written_off`,
    * `ap_reception_links` or `received_document_links` → `used_downstream`.
    */
   async payablesOpening(items: readonly ImportRunItem[]): Promise<Found[]> {
@@ -2050,7 +2158,7 @@ export class PosteriorActivityProbe {
       importScopedSql`
         SELECT a."id", a."paid_amount" > 0 AS paid, a."status" = 'written_off' AS written_off,
           (SELECT p."id" FROM "ap_payments" p WHERE p."accounts_payable_id" = a."id" ORDER BY p."id" LIMIT 1) AS payment_id,
-          (SELECT s."id" FROM "ap_payment_schedules" s WHERE s."accounts_payable_id" = a."id" ORDER BY s."id" LIMIT 1) AS schedule_id,
+          (SELECT s."id" FROM "ap_payment_schedules" s WHERE s."accounts_payable_id" = a."id" AND s."status" <> 'cancelled' ORDER BY s."id" LIMIT 1) AS schedule_id,
           (SELECT r."id" FROM "ap_reception_links" r WHERE r."accounts_payable_id" = a."id" ORDER BY r."id" LIMIT 1) AS reception_id,
           (SELECT l."id" FROM "received_document_links" l WHERE l."accounts_payable_id" = a."id" ORDER BY l."id" LIMIT 1) AS document_link_id
         FROM "accounts_payable" a

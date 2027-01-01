@@ -182,6 +182,9 @@ export interface PayableDueState {
  * cambia nada. Corre con la compra y la cuenta bloqueadas, después de aplicar
  * pagos o cambiar cuotas.
  *
+ * Solo cuentas que nacieron de una compra: `source_id` de otra (una cuenta de
+ * apertura guarda ahí su importación) puede ser el número de una compra ajena.
+ *
  * No hace nada (y devuelve `null`) si la compra no guarda regla, tiene una fecha
  * escogida, no tiene cuotas, o la cuenta está pagada o castigada.
  *
@@ -199,6 +202,7 @@ export async function refreshInstallmentDueDate(
   const ap = await tx.accounts_payable.findUnique({
     where: { id: accounts_payable_id },
     select: {
+      source_type: true,
       source_id: true,
       issue_date: true,
       due_date: true,
@@ -208,7 +212,7 @@ export async function refreshInstallmentDueDate(
       balance: true,
     },
   });
-  if (!ap?.source_id || !AP_OWED_STATUSES.includes(ap.status)) return null;
+  if (ap?.source_type !== 'purchase_order' || !ap.source_id || !AP_OWED_STATUSES.includes(ap.status)) return null;
 
   await linkPoSchedulesToAp(tx, ap.source_id, accounts_payable_id);
   const installments: Array<Installment & { status: string }> = await tx.ap_payment_schedules.findMany({

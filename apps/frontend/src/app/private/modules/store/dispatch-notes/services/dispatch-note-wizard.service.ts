@@ -16,7 +16,7 @@ import {
 } from '../../orders/utils/dispatch-line-value.util';
 import type { DispatchNoteExcelUpload } from '../utils/dispatch-note-bulk-upload.util';
 import { UNNAMED_CUSTOMER_LABEL } from '../../../../../shared/utils/customer-display-name.util';
-import type { MixedCost } from '../../settings/imports/services/document-lines.api';
+import { documentLineKey, type MixedCost } from '../../settings/imports/services/document-lines.api';
 
 // ============================================================================
 // INTERFACES — order-first wizard (ref 2026-06-25)
@@ -134,6 +134,16 @@ export class DispatchNoteWizardService {
    * de otras del mismo producto.
    */
   readonly mixedImportCosts = signal<ReadonlyMap<string, MixedCost>>(new Map());
+  /**
+   * Productos de esa importación (id → qué buscar) que siguen sin su marca de
+   * seriales ni su imagen: al volver al paso se piden solo estos.
+   */
+  readonly pendingImportMarks = signal<ReadonlyMap<number, string>>(new Map());
+  /**
+   * Importación cuyas marcas se están consultando: volver al paso no abre otra
+   * consulta, y la de una importación que ya se dejó no frena la de la siguiente.
+   */
+  readonly importMarksLoading = signal<string | null>(null);
 
   // ── Verificación humana de los ítems precargados por IA (paso 2) ──────────
   // El bloque de verificación vive en el item-picker-step, pero el botón
@@ -375,7 +385,13 @@ export class DispatchNoteWizardService {
   }
 
   removeItem(index: number): void {
+    const removed = this.items()[index];
     this.items.update((current) => current.filter((_, i) => i !== index));
+    if (!removed) return;
+    // El aviso de costo era de ese ítem: uno agregado después no lo hereda.
+    const key = documentLineKey(removed.product_id, removed.product_variant_id);
+    if (!this.mixedImportCosts().has(key)) return;
+    this.mixedImportCosts.update((mixed) => new Map([...mixed].filter(([line]) => line !== key)));
   }
 
   updateFreeItemQuantity(index: number, dispatchedQuantity: number): void {
@@ -537,6 +553,8 @@ export class DispatchNoteWizardService {
     this.placedImport.set(null);
     this.dismissedImportNotices.set(new Set());
     this.mixedImportCosts.set(new Map());
+    this.pendingImportMarks.set(new Map());
+    this.importMarksLoading.set(null);
   }
 
   updateItemQuantity(orderItemId: number, dispatchedQuantity: number): number {
@@ -652,6 +670,8 @@ export class DispatchNoteWizardService {
     this.placedImport.set(null);
     this.dismissedImportNotices.set(new Set());
     this.mixedImportCosts.set(new Map());
+    this.pendingImportMarks.set(new Map());
+    this.importMarksLoading.set(null);
     this.details.set({ currency: 'COP' });
     this.routeMode.set('none');
     this.selectedRouteId.set(null);

@@ -13,6 +13,7 @@ import {
   Max,
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
+import type { app_type_enum } from '@prisma/client';
 import {
   BulkFileHashField,
   BulkFileNameField,
@@ -178,7 +179,7 @@ export interface BulkEmployeeProvisioningReceipt {
 /** Start store and app type a row overwrote on an existing user. */
 export interface BulkEmployeeDefaultsChanged {
   main_store_id?: { before: number | null; after: number | null };
-  app_type?: { before: string; after: string };
+  app_type?: { before: app_type_enum; after: app_type_enum };
 }
 
 /**

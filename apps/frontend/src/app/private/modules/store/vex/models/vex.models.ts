@@ -18,7 +18,9 @@ export type VexUiBlockKind =
   // F5 T34: batch write card
   | 'write_batch'
   // QUI-1462: ¿entró este pago?
-  | 'payment_check';
+  | 'payment_check'
+  // u5-13: link to the Importer with its live state
+  | 'import_handoff';
 
 export interface VexPaymentCheckSale {
   payment_ref: string;
@@ -116,7 +118,8 @@ export type VexBlockSpec =
   | VexTimelineSpec
   | VexListSpec
   | VexLearningSpec
-  | VexWriteBatchSpec;
+  | VexWriteBatchSpec
+  | VexImportHandoffSpec;
 
 export interface VexTableColumn {
   key: string;
@@ -451,6 +454,24 @@ export const VEX_MODEL_OPTIONS: VexModelOption[] = [
 
 /** `write_batch` blocks carry everything in `data`; the spec is empty. */
 export type VexWriteBatchSpec = Record<string, never>;
+
+/** `import_handoff` blocks carry everything in `data`; the spec is empty. */
+export interface VexImportHandoffSpec {
+  kind: 'import_handoff';
+}
+
+/** `data` of a persisted `import_handoff` block: a pointer, the state is read live. */
+export interface VexImportHandoffData {
+  /** `null` = there is no import yet: the link opens a new one of `context`. */
+  public_id: string | null;
+  context: string | null;
+  reason: string | null;
+  message: string | null;
+  /** Built by the server (`buildImportHandoffUrl`), never by the model. */
+  url: string | null;
+  /** It was started with a file of the chat. */
+  from_attachment: boolean;
+}
 
 /** `data` of a persisted `write_batch` block (the card re-fetches by id). */
 export interface VexWriteBatchBlockData {

@@ -130,6 +130,7 @@ export class CustomersController {
     @Query('city') city?: string,
     @Query('tag_ids') tagIds?: string,
     @Query('segment_ids') segmentIds?: string,
+    @Query('import_run') importRun?: string,
   ) {
     if (!req.user.store_id) throw new Error('Store context required');
     const pageNum = page ? parseInt(page, 10) : 1;
@@ -142,6 +143,8 @@ export class CustomersController {
       city,
       tag_ids: parseIdList(tagIds),
       segment_ids: parseIdList(segmentIds),
+      // Vacío = sin filtro, como los demás.
+      ...(importRun ? { import_run: importRun } : {}),
     });
   }
 
@@ -172,6 +175,7 @@ export class CustomersController {
       city?: string;
       tag_ids: number[];
       segment_ids: number[];
+      import_run?: string;
     },
   ) {
     const { segment_ids: segmentIds, ...rest } = query;

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-// The real module pulls the email stack; nothing here raises an alert.
+// The real module pulls the email stack; the alerts here go to a double.
 jest.mock('../../../../common/platform-alerts/platform-alert.service', () => ({
   PlatformAlertService: class PlatformAlertService {},
 }));
@@ -60,6 +60,11 @@ describeDestructiveE2E('u5-29 · volver a leer una página cambia solo sus filas
   let sequence = 0;
   const stores: SpecStore[] = [];
   const extract = jest.fn();
+  const enqueue = jest.fn();
+  /** The alerts of a rescue that cannot finish. */
+  const alerted = jest.fn();
+  /** What happens when the rescue puts a table back, instead of doing it. */
+  let restoreFault: (() => Promise<never>) | null = null;
 
   const db = () => prisma.withoutScope() as any;
   const inStore = <T>(s: SpecStore, fn: () => Promise<T>): Promise<T> =>
@@ -130,7 +135,7 @@ describeDestructiveE2E('u5-29 · volver a leer una página cambia solo sus filas
             tokens_in: 0,
             tokens_out: 0,
             calls: 0,
-            dedup_id: `import:${run.public_id}:${run.id}:${pages[0]}:2`,
+            dedup_id: `import:${run.public_id}:s${run.id}:${pages[0]}:2`,
             status: 'in_flight',
             accepted_by: s.user_id,
             accepted_at: AT,
@@ -264,7 +269,14 @@ describeDestructiveE2E('u5-29 · volver a leer una página cambia solo sus filas
       } as never,
       decisions,
     );
-    const queue = { add: jest.fn(), getJob: async () => undefined, getJobs: async () => [] };
+    const rescuePrisma = new Proxy(prisma, {
+      get(target, key) {
+        const value = Reflect.get(target, key, target) as any;
+        if (key !== 'import_tables' || !restoreFault) return typeof value === 'function' ? value.bind(target) : value;
+        return { findMany: (query: unknown) => value.findMany(query), deleteMany: (query: unknown) => value.deleteMany(query), updateMany: restoreFault };
+      },
+    });
+    const queue = { add: enqueue, getJob: async () => undefined, getJobs: async () => [] };
     pauses = new AiPauseService(
       prisma,
       new ImportAiLaneDispatcher(prisma, queue as any, queue as any),
@@ -274,7 +286,7 @@ describeDestructiveE2E('u5-29 · volver a leer una página cambia solo sus filas
       undefined,
       undefined,
       undefined,
-      new ImportRereadRescueService(prisma, staging, decisions),
+      new ImportRereadRescueService(rescuePrisma, staging, decisions, undefined, { capture: alerted } as never),
     );
     reader = new GenericDocumentExtractor(
       prisma,
@@ -307,6 +319,9 @@ describeDestructiveE2E('u5-29 · volver a leer una página cambia solo sus filas
 
   beforeEach(() => {
     extract.mockReset();
+    enqueue.mockReset();
+    alerted.mockReset();
+    restoreFault = null;
     extract.mockImplementation(async (o: Row) => {
       const text = (o.messages[0].content as Row[]).find((p) => p.type === 'text')?.text ?? '';
       const pages = /Páginas de este lote: ([\d, ]+)/.exec(text)![1].split(',').map(Number);
@@ -420,5 +435,98 @@ describeDestructiveE2E('u5-29 · volver a leer una página cambia solo sus filas
     expect(await batchesOf(run)).toEqual([expect.objectContaining({ pages: [2, 3], status: 'failed', calls: 1 })]);
     expect((await runOf(run)).ai_usage.total).toBe(450);
     expect(extract).toHaveBeenCalledTimes(1);
+  });
+
+  /** u4-06 × u5-21: the sweep that queues lost analyses again meets a reread without its job. */
+  it.each([
+    ['antes de leer', 'queued', 0, 'failed', 300],
+    ['con un lote en vuelo', 'asking', 1, 'failed', 300 + 9_000],
+    ['en la entrega final', 'after_ai', 0, 'saved', 300],
+  ] as const)(
+    'u6-23: la relectura pierde su trabajo %s → vuelve a Revisar con sus filas y sus cambios, sin leer nada otra vez',
+    async (_when, moment, asked, batch, total) => {
+      const run = await seedReread(a, [2, 3]);
+      const other = await seedReread(b, [2, 3]);
+      const before = await shown(run);
+      const theirs = await everything(b);
+      if (moment === 'asking') {
+        let dead!: () => void;
+        const died = new Promise<void>((resolve) => (dead = resolve));
+        extract.mockImplementation(() => {
+          dead();
+          return new Promise<never>(() => undefined);
+        });
+        void read(a, run).catch(() => undefined);
+        await died;
+      }
+      if (moment === 'after_ai') {
+        const [saved] = await batchesOf(run);
+        await db().import_sources.updateMany({ where: { run_id: run.id }, data: { ai_batches: [{ ...saved, status: 'saved' }] } });
+      }
+      const silent = new Date(Date.now() - IMPORT_AI_ORPHAN_SILENCE_MS - 60_000);
+      await db().import_runs.update({ where: { id: run.id }, data: { updated_at: silent } });
+      await Promise.all([pauses.sweepOrphans(), pauses.sweepOrphans()]);
+      await pauses.sweepOrphans();
+
+      expect(await runOf(run)).toMatchObject({ status: 'ready', needs_input_reason: null, failure_code: null, ai_usage: expect.objectContaining({ total }) });
+      expect(await shown(run)).toEqual(before);
+      expect(before).toContain('corregido');
+      expect((await db().import_tables.findMany({ where: { run_id: run.id } })).map((t: Row) => t.status)).toEqual(['pending', 'pending']);
+      expect((await batchesOf(run)).map((x) => x.status)).toEqual([batch]);
+      expect(extract).toHaveBeenCalledTimes(asked);
+      expect(enqueue).not.toHaveBeenCalled();
+      // The other store's reading is not silent: nobody touches it.
+      expect(await everything(b)).toBe(theirs);
+      expect((await runOf(other)).status).toBe('analyzing');
+    },
+  );
+
+  it('u5-34: no se puede devolver a Revisar y el proceso muere en el tercer intento → una sola alerta, y al arreglarse vuelve con sus filas', async () => {
+    const run = await seedReread(a, [2, 3]);
+    const other = await seedReread(b, [2, 3]);
+    const before = await shown(run);
+    const theirs = await everything(b);
+    const down = () => Promise.reject(new Error('db down'));
+    let dead!: () => void;
+    const died = new Promise<void>((resolve) => (dead = resolve));
+    const sweep = async (): Promise<void> => {
+      const silent = new Date(Date.now() - IMPORT_AI_ORPHAN_SILENCE_MS - 60_000);
+      await db().import_runs.update({ where: { id: run.id }, data: { updated_at: silent } });
+      await pauses.sweepOrphans();
+    };
+
+    // Twice the tables cannot be put back.
+    restoreFault = down;
+    await sweep();
+    await sweep();
+    expect(alerted).not.toHaveBeenCalled();
+
+    // The third time the process dies there, before telling anybody.
+    restoreFault = () => {
+      dead();
+      return new Promise<never>(() => undefined);
+    };
+    void sweep().catch(() => undefined);
+    await died;
+    expect(alerted).not.toHaveBeenCalled();
+
+    // The next one tells it, and the ones after it do not repeat it.
+    restoreFault = down;
+    await sweep();
+    expect(alerted).toHaveBeenCalledTimes(1);
+    expect(alerted.mock.calls[0][0]).toMatchObject({ errorType: 'IMPORT_REREAD_NOT_CLOSED', storeId: a.store_id });
+    expect(JSON.stringify(alerted.mock.calls)).not.toContain('antes p');
+    await sweep();
+    expect(alerted).toHaveBeenCalledTimes(1);
+    expect((await runOf(run)).status).toBe('analyzing');
+
+    restoreFault = null;
+    await sweep();
+    expect(await runOf(run)).toMatchObject({ status: 'ready', failure_code: null });
+    expect(await shown(run)).toEqual(before);
+    expect(alerted).toHaveBeenCalledTimes(1);
+    expect(extract).not.toHaveBeenCalled();
+    expect(await everything(b)).toBe(theirs);
+    expect((await runOf(other)).status).toBe('analyzing');
   });
 });

@@ -243,6 +243,9 @@ class MemoryApplyStore {
       markExistingRows: jest.fn(async (_db, _storeId, _runId, rows) => {
         if (rows.length > 0) throw new Error('unexpected repeated rows');
       }),
+      addRowNotices: jest.fn(async (_db, _storeId, _runId, notices) => {
+        if (notices.length > 0) throw new Error('unexpected notices');
+      }),
       addCounters: jest.fn(async (_db, storeId, runId, delta: ImportApplyCountersDelta) => {
         const r = findRun(storeId, runId);
         if (!r) return;
@@ -468,6 +471,18 @@ describe('ImportApplyRunner · progreso SSE v2 sin Postgres (u2-09)', () => {
         loading.every((e) => e.stage === 'apply' && e.message_key === 'imports.progress.apply'),
       ).toBe(true);
       expect(loading.at(-1)?.percent).toBe(100);
+      // Each module with its own figures, in load order.
+      expect(loading.map((e) => e.load_modules)).toEqual([
+        [
+          { target: 'customers', state: 'loading', written: 2, errors: 0 },
+          { target: 'products', state: 'waiting', written: 0, errors: 0 },
+        ],
+        [
+          { target: 'customers', state: 'done', written: 2, errors: 0 },
+          { target: 'products', state: 'loading', written: 3, errors: 0 },
+        ],
+      ]);
+      expect(author.at(-1)).not.toHaveProperty('load_modules');
 
       // Final persisted state reaches the author without waiting for polling.
       expect(author.at(-1)).toMatchObject({

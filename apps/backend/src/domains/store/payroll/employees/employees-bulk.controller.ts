@@ -33,6 +33,7 @@ import {
   BulkEmployeeUploadDto,
   BulkEmployeeUploadSessionDto,
 } from './dto/bulk-employee.dto';
+import { AgentImportGuard } from '../../imports/vex/agent-import.guard';
 
 @Controller('store/payroll/employees/bulk')
 @UseGuards(PermissionsGuard)
@@ -46,6 +47,7 @@ export class EmployeesBulkController {
   ) {}
 
   @Post('upload')
+  @AgentImportGuard('file', { context: 'employees' })
   @Permissions('store:payroll:employees:bulk:upload')
   async uploadEmployees(
     @Body() bulkUploadDto: BulkEmployeeUploadDto,
@@ -98,6 +100,7 @@ export class EmployeesBulkController {
   }
 
   @Post('upload/file')
+  @AgentImportGuard('file', { context: 'employees' })
   @Permissions('store:payroll:employees:bulk:upload')
   @UseInterceptors(FileInterceptor('file'))
   async uploadEmployeesFromFile(
@@ -147,6 +150,7 @@ export class EmployeesBulkController {
    * Analiza archivo Excel/CSV sin procesar (dry-run)
    */
   @Post('analyze')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @Permissions('store:payroll:employees:bulk:upload')
   @UseInterceptors(FileInterceptor('file'))
   async analyzeEmployees(
@@ -188,6 +192,7 @@ export class EmployeesBulkController {
    * Procesa carga masiva desde sesion de analisis
    */
   @Post('upload-session')
+  @AgentImportGuard('file', { context: 'employees' })
   @Permissions('store:payroll:employees:bulk:upload')
   async uploadFromSession(
     @Body() body: BulkEmployeeUploadSessionDto,
@@ -232,6 +237,7 @@ export class EmployeesBulkController {
    * Cancela sesion de analisis
    */
   @Delete('session/:id')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @Permissions('store:payroll:employees:bulk:upload')
   async cancelSession(@Param('id') sessionId: string) {
     const context = RequestContextService.getContext();
@@ -247,6 +253,7 @@ export class EmployeesBulkController {
 
   /** QUI-1009 — encola la carga de empleados como trabajo durable (202). */
   @Post('jobs')
+  @AgentImportGuard('file', { context: 'employees' })
   @HttpCode(202)
   @Permissions('store:payroll:employees:bulk:upload')
   async enqueueUploadJob(

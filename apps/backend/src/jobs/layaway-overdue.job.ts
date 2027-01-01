@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { layawaysLoadedToday } from '../domains/store/layaway/layaway-opening.util';
 
 @Injectable()
 export class LayawayOverdueJob {
@@ -44,23 +45,32 @@ export class LayawayOverdueJob {
         return;
       }
 
-      // 2. Mark installments as overdue
-      await this.prisma.layaway_installments.updateMany({
+      // Los que el importador cargó hoy esperan al día siguiente: así una cuota
+      // que vence el día de la carga se marca y se avisa entonces, una vez.
+      const loaded_today = await layawaysLoadedToday(
+        this.prisma,
+        overdue_installments.map((i) => i.layaway_plan),
+        now,
+      );
+      const to_mark = overdue_installments.filter(
+        (i) => !loaded_today.has(i.layaway_plan_id),
+      );
+      if (to_mark.length === 0) return;
+      const plan_ids = [...new Set(to_mark.map((i) => i.layaway_plan_id))];
+
+      // 2. Mark installments as overdue. Solo las que siguen pendientes: el plan
+      // pudo cancelarse o deshacerse después de la lectura.
+      const marked = await this.prisma.layaway_installments.updateMany({
         where: {
-          id: { in: overdue_installments.map((i) => i.id) },
+          id: { in: to_mark.map((i) => i.id) },
+          state: 'pending',
         },
         data: { state: 'overdue', updated_at: now },
       });
 
-      this.logger.log(
-        `Marked ${overdue_installments.length} installments as overdue`,
-      );
+      this.logger.log(`Marked ${marked.count} installments as overdue`);
 
       // 3. Check if plans should be marked overdue
-      const plan_ids = [
-        ...new Set(overdue_installments.map((i) => i.layaway_plan_id)),
-      ];
-
       for (const plan_id of plan_ids) {
         const pending_count = await this.prisma.layaway_installments.count({
           where: { layaway_plan_id: plan_id, state: 'pending' },
@@ -73,15 +83,16 @@ export class LayawayOverdueJob {
           });
 
           if (overdue_count > 0) {
-            await this.prisma.layaway_plans.update({
-              where: { id: plan_id },
+            // Uno que ya no está activo no revive ni avisa.
+            const { count } = await this.prisma.layaway_plans.updateMany({
+              where: { id: plan_id, state: 'active' },
               data: { state: 'overdue', updated_at: now },
             });
 
-            const plan = overdue_installments.find(
+            const plan = to_mark.find(
               (i) => i.layaway_plan_id === plan_id,
             )?.layaway_plan;
-            if (plan) {
+            if (plan && count === 1) {
               this.eventEmitter.emit('layaway.overdue', {
                 store_id: plan.store_id,
                 plan_id: plan.id,

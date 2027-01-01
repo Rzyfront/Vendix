@@ -6,6 +6,7 @@ import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.se
 import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { initialImportStageProgress } from '../runs/import-run-state';
 import { ImportIngestService } from '../ingest/import-ingest.service';
+import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportAnalysisUnreadableError, type ImportAnalysisContext } from './import-analysis-pipeline';
 import { ImportFastLanePipeline } from './import-fast-lane.pipeline';
 
@@ -200,7 +201,7 @@ function harness(
   /** Files handed to stages 3–7: `[id, replaced ids]`. */
   const analysed = () =>
     (((tables.analyze.mock.calls as unknown[][])[0]?.[1] ?? []) as Row[]).map((s) => [s.row.id, s.replaces]);
-  return { analyze, updates, wheres, prisma, s3, pages, plan, pool, reports, tables, cards, analysed };
+  return { analyze, updates, wheres, prisma, s3, pages, plan, pool, reports, tables, cards, analysed, run };
 }
 
 describe('ImportFastLanePipeline (E0–E2 y decisión de carril)', () => {
@@ -547,6 +548,188 @@ describe('ImportFastLanePipeline · qué archivos analiza y cómo termina (u6-24
     const h = harness([csv(1)], { run: { status: 'cancelled' } });
     await expect(h.analyze()).rejects.toMatchObject({ name: 'ImportAnalysisCancelledError' });
     expect(h.s3.downloadFile).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * u5-44 · Como dueño con una foto ya leída, quiero agregar un Excel que no cupo,
+ * liberar espacio y pulsar «Reintentar análisis» sin pagar otra vez la foto.
+ *
+ * El botón real (`ImportRunLifecycleService.analyze`) y el análisis real, sobre
+ * la misma importación; lo que se pide a la IA es el `ai_work` del resultado.
+ */
+describe('ImportFastLanePipeline · «Reintentar análisis» cuando no cupo (u5-44)', () => {
+  useImportScope();
+  const key = (id: number) => `imports/3/7/run/${id}`;
+  const readPhoto = (id: number, extra: Row = {}): Row => ({
+    ...source(id, 'foto.png', 'image/png', PNG),
+    lane: 'ai',
+    format_class: 'image',
+    pages_pending: [],
+    ai_batches: [{ status: 'saved', pages: [1] }],
+    ...extra,
+  });
+  const csv = (id: number): Row => source(id, `f${id}.csv`, 'text/csv', CSV);
+
+  function world(sources: Row[], context: Row, tables: Row[] = []) {
+    const h = harness(sources, { run: { status: 'ready', needs_input_reason: null, context }, tables });
+    const run = h.run as Row;
+    let cards: Row[] = [];
+    const lifecycle = new ImportRunLifecycleService(
+      {
+        import_runs: {
+          updateMany: jest.fn(async ({ where, data }: Row) => {
+            if (where.revision !== run.revision || where.status !== run.status) return { count: 0 };
+            Object.assign(run, data);
+            return { count: 1 };
+          }),
+        },
+      } as any,
+      { add: jest.fn(async () => undefined) } as any,
+      {
+        authored: async () => ({ ...run }),
+        assertNoEditInFlight: () => undefined,
+        isEditable: () => true,
+        context: () => ({ user_id: 42 }),
+      } as any,
+      // Scoped to the store, as the real one.
+      { sources: async () => sources.filter((s) => s.store_id === run.store_id) } as any,
+      {
+        list: async () => cards,
+        obsolete: async (_run: number, _table: null, kind: string) => {
+          cards = cards.filter((c) => c.kind !== kind);
+        },
+      } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    /** «Analizar» o «Reintentar análisis»; `fits: false` = el espacio de la tienda está lleno. */
+    const press = async (fits: boolean) => {
+      await lifecycle.analyze(PUBLIC_ID, { revision: run.revision });
+      h.s3.downloadFile.mockClear();
+      h.tables.analyze.mockClear();
+      const walk = h.tables.analyze.getMockImplementation()!;
+      h.tables.analyze.mockImplementationOnce(async (...args) => ({ ...(await walk(...args)), fits }));
+      const result: Row = await h.analyze();
+      if (!fits) cards = [{ id: 9n, table_id: null, kind: 'staging_capacity', status: 'open' }];
+      Object.assign(run, { status: fits ? result.status : 'needs_input', needs_input_reason: fits ? (result.needs_input_reason ?? null) : 'decisions' });
+      return { result, read: h.s3.downloadFile.mock.calls.map(([k]) => k) };
+    };
+    /** «Agregar archivo» sobre la vista previa. */
+    const add = (row: Row) => {
+      sources.push(row);
+      run.context = { ...run.context, pending_analysis_sources: [...(run.context.pending_analysis_sources ?? []), row.id] };
+    };
+    return { h, run, press, add };
+  }
+
+  it('foto ya leída y un Excel que no cupo: al reintentar se lee solo el Excel, las veces que haga falta', async () => {
+    const w = world([readPhoto(1), csv(2)], { pending_analysis_sources: [2] });
+    expect((await w.press(false)).read).toEqual([key(2)]);
+    expect((await w.press(false)).read).toEqual([key(2)]);
+    const { result, read } = await w.press(true);
+    expect(read).toEqual([key(2)]);
+    expect(w.h.analysed()).toEqual([[2, []]]);
+    expect(result).toMatchObject({ status: 'ready' });
+    expect(result).not.toHaveProperty('ai_work');
+    expect(w.h.updates.filter((u) => u.id === 1)).toEqual([]);
+  });
+
+  it('un archivo agregado entre los dos intentos también se lee', async () => {
+    const w = world([readPhoto(1), csv(2)], { pending_analysis_sources: [2] });
+    await w.press(false);
+    w.add({ ...source(3, 'otra.png', 'image/png', PNG) });
+    const { result, read } = await w.press(true);
+    expect(read).toEqual([key(2), key(3)]);
+    // Solo la foto nueva pide IA.
+    expect(result.ai_work).toEqual([{ source_id: 3, kind: 'photo', pages: [1] }]);
+    expect(w.run.context).toMatchObject({ analysis_sources: [2, 3], pending_analysis_sources: [] });
+  });
+
+  it('el primer análisis, de toda la importación, no cupo: al reintentar cubre todos, también lo agregado después', async () => {
+    const w = world([source(1, 'foto.png', 'image/png', PNG), csv(2)], {});
+    expect((await w.press(false)).read).toEqual([key(1), key(2)]);
+    w.add(csv(3));
+    const { result, read } = await w.press(true);
+    expect(read).toEqual([key(1), key(2), key(3)]);
+    expect(w.run.context.analysis_sources).toEqual([]);
+    expect(result.ai_work).toEqual([{ source_id: 1, kind: 'photo', pages: [1] }]);
+  });
+
+  it.each([
+    ['sin nada más', [readPhoto(1)], []],
+    ['con otro Excel ya cargado en la vista previa', [readPhoto(1), csv(4)], [key(4)]],
+    ['si la página se escribió a mano', [readPhoto(1, { ai_batches: null })], []],
+  ])('se quitó el Excel que no cupo (%s): la lista queda vacía y la foto tampoco se lee otra vez', async (_name, sources, expected) => {
+    const w = world([...sources, csv(2)], { pending_analysis_sources: [2] }, [{ source_id: 4, status: 'pending', row_count: 2 }]);
+    await w.press(false);
+    // Como `ImportSourceRemoveService`: sale el archivo y su número de la lista.
+    w.h.prisma.import_sources.findMany.mockImplementation(async () => sources.map(({ buffer, ...row }) => row) as never);
+    w.run.context = { ...w.run.context, analysis_sources: [] };
+    const { result, read } = await w.press(true);
+    expect(read).toEqual(expected);
+    expect(result).toMatchObject({ status: 'ready' });
+    expect(result).not.toHaveProperty('ai_work');
+  });
+
+  it('sin la tarjeta de espacio, «Analizar» sigue leyendo solo lo pendiente', async () => {
+    const w = world([csv(1), csv(2)], { analysis_sources: [1], pending_analysis_sources: [2] }, [{ source_id: 1, status: 'pending', row_count: 2 }]);
+    expect((await w.press(true)).read).toEqual([key(2)]);
+  });
+
+  describe('un PDF con solo la página 1 escrita a mano (u5-43)', () => {
+    /** Como «Escribir a mano» la página 1 deja el PDF: sin lotes, y las otras dos por leer. */
+    const writeFirstPage = (sources: Row[]) =>
+      Object.assign(sources.find((s) => s.id === 1)!, { pages_pending: [2, 3], pages_failed_ai: [{ page: 1, code: 'skipped' }], ai_batches: null });
+    const byHand = { source_id: 1, status: 'ready', is_manual: true, row_count: 2 };
+
+    it('el Excel no cupo: al reintentar se piden solo la 2 y la 3, y el PDF no se vuelve a leer', async () => {
+      const sources = [source(1, 'escaneo.pdf', 'application/pdf', PDF_SCAN), csv(2)];
+      const w = world(sources, {}, [byHand]);
+      expect((await w.press(false)).read).toEqual([key(1), key(2)]);
+      writeFirstPage(sources);
+      const before = w.h.updates.length;
+      const { result, read } = await w.press(true);
+      expect(read).toEqual([key(2)]);
+      expect(result).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
+      expect(result.ai_work).toEqual([{ source_id: 1, kind: 'pdf_image_pages', pages: [2, 3] }]);
+      expect(w.h.updates.slice(before).filter((u) => u.id === 1)).toEqual([]);
+      expect(sources[0]).toMatchObject({ pages_pending: [2, 3], pages_failed_ai: [{ page: 1, code: 'skipped' }] });
+      expect(w.h.analysed()).toEqual([[2, []]]);
+    });
+
+    it('«Dividir» no nombra ningún archivo: no se lee ninguno y se piden solo la 2 y la 3', async () => {
+      const sources = [{ ...source(1, 'escaneo.pdf', 'application/pdf', PDF_SCAN), lane: 'ai', format_class: 'pdf' }];
+      writeFirstPage(sources);
+      const w = world(sources, { pending_analysis_sources: [0] }, [byHand]);
+      const { result, read } = await w.press(true);
+      expect(read).toEqual([]);
+      expect(result.ai_work).toEqual([{ source_id: 1, kind: 'pdf_image_pages', pages: [2, 3] }]);
+      expect(sources[0]).toMatchObject({ pages_pending: [2, 3] });
+    });
+
+    it('si se quitó el Excel y la lista queda vacía, igual; y nunca entra el archivo de otra tienda', async () => {
+      const foreign = { ...csv(8), store_id: 8 };
+      const sources = [source(1, 'escaneo.pdf', 'application/pdf', PDF_SCAN), csv(2), foreign];
+      const w = world(sources, {}, [byHand]);
+      await w.press(false);
+      writeFirstPage(sources);
+      sources.splice(1, 1);
+      w.run.context = { ...w.run.context, analysis_sources: [] };
+      const { result, read } = await w.press(true);
+      expect(read).toEqual([]);
+      expect(result.ai_work).toEqual([{ source_id: 1, kind: 'pdf_image_pages', pages: [2, 3] }]);
+      expect(w.run.context.analysis_sources).not.toContain(8);
+    });
+  });
+
+  it('dos tiendas: el reintento no lee ni cuenta los archivos de la otra', async () => {
+    const foreign = { ...csv(8), store_id: 8 };
+    const w = world([readPhoto(1), csv(2), foreign], { pending_analysis_sources: [2] });
+    await w.press(false);
+    expect((await w.press(true)).read).toEqual([key(2)]);
+    expect(w.run.context.analysis_sources).toEqual([2]);
   });
 });
 

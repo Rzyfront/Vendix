@@ -79,8 +79,9 @@ export function rolesOf({ columns, rows, manual }: DocumentCheckTable): Roles {
     const role = column.field === 'account_code' ? 'account' : headerRole(column);
     if (!role) continue;
     byHeader.add(column.ref);
-    // «Subtotal» next to «Total»: the last one is the total of the line.
-    if (role === 'amount' || !roles[role]) roles[role] = column;
+    // «Subtotal» next to «Total»: the last one is the total of the line. Of
+    // «INC» and «IVA», the one the line loads its tax from.
+    if (role === 'amount' || !roles[role] || (role === 'tax' && column.field === 'tax_rate')) roles[role] = column;
   }
   for (const column of columns) {
     const fields = manual || isUntitled(column) ? UNTITLED_ROLE_FIELDS : ROLE_FIELDS;

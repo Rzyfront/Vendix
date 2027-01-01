@@ -3,6 +3,7 @@
  * `**\/*spec.ts`) and out of jest's test match (`.spec.ts`). */
 import { EventEmitter } from 'events';
 import type { Prisma } from '@prisma/client';
+import { IMPORT_CANCEL_CLEAR } from '../common/import-cancel-signal';
 import type { ImportTransactionOptions } from '../contracts/import-decisions';
 import type { ImportJobSnapshot } from '../contracts/import-target-handler.types';
 import {
@@ -107,6 +108,10 @@ export class FakeRedis {
   async eval(script: string, numKeys: number, ...args: string[]): Promise<unknown> {
     const keys = args.slice(0, numKeys);
     const argv = args.slice(numKeys);
+    if (script === IMPORT_CANCEL_CLEAR) {
+      const v = this.str(keys[0]);
+      return v !== null && argv.includes(v) ? this.del(keys[0]) : 0;
+    }
     if (script === IMPORT_LOCK_ACQUIRE_ALL) {
       const locks = keys.slice(0, -1);
       for (const [i, key] of locks.entries()) {

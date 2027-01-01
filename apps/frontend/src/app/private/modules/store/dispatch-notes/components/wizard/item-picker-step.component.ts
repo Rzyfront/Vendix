@@ -16,7 +16,7 @@ import {
 } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { Observable, Subscription, firstValueFrom, forkJoin, from, of } from 'rxjs';
-import { catchError, map, mergeMap, reduce, switchMap, takeWhile } from 'rxjs/operators';
+import { catchError, finalize, map, mergeMap, reduce, switchMap, takeWhile } from 'rxjs/operators';
 // Solo tipos: el runtime de xlsx (7,2 MB) entra por `await import` dentro del
 // handler, que es el unico camino que lo necesita.
 import type * as XLSX from 'xlsx';
@@ -103,6 +103,20 @@ const IMPORT_PRICE_LOOKUPS = 6;
  * takes 300 requests a minute per connection, shared with the rest of the panel.
  */
 const IMPORT_MARK_LOOKUPS = 150;
+
+/** Products of the import whose «S/N» mark nobody could read. */
+export const serialsUnknown = (count: number): string =>
+  `No pudimos consultar en el catálogo si ${count === 1 ? '1 producto de la importación lleva' : `${count} productos de la importación llevan`} serial: revísa${count === 1 ? 'lo' : 'los'} antes de confirmar la remisión.`;
+
+/** The same notice in a note that goes out: what its items carry is a price or a value, not a cost. */
+function inTermsOfValue(notice: DocumentLinesNotice): DocumentLinesNotice {
+  if (notice.kind === 'unpriced') {
+    return { ...notice, title: notice.title.replace(/sin costo$/, 'sin precio'), hint: notice.hint.replace('no trae su costo', 'no trae su precio') };
+  }
+  if (notice.kind !== 'mixed') return notice;
+  const reword = (text: string): string => text.replace(/sin costo/g, 'sin valor').replace(/El costo/g, 'El valor');
+  return { ...notice, title: reword(notice.title), hint: reword(notice.hint), labels: notice.labels.map((label) => label.replace(/sin costo$/, 'sin valor')) };
+}
 
 /** A suggested line that still needs a catalog product to be linked. */
 interface PendingLink {
@@ -743,7 +757,7 @@ export class ItemPickerStepComponent {
           ? DOCUMENT_LINES_COPY.unpricedReceiptHint
           : DOCUMENT_LINES_COPY.unpricedDispatchHint,
         dismissed,
-      ),
+      ).map((notice) => (this.wizardService.direction() === 'outbound' ? inTermsOfValue(notice) : notice)),
     ];
   });
   private readonly importUnmatched = signal<readonly ImportDocumentLineUnmatched[]>([]);
@@ -1152,7 +1166,7 @@ export class ItemPickerStepComponent {
             this.wizardService.dismissedImportNotices.set(new Set());
             const joined = this.placeImportedLines(merged, products);
             this.wizardService.placedImport.set(importKey);
-            this.markImportedItems(merged.lines, importKey);
+            this.wizardService.pendingImportMarks.set(this.marksToAsk(merged.lines, products));
             if (view.lines.length > 0) {
               this.toast.success(
                 DOCUMENT_LINES_COPY.loaded(view.lines.length, merged.merged + joined),
@@ -1160,6 +1174,10 @@ export class ItemPickerStepComponent {
             }
             if (failed > 0) this.toast.warning(DOCUMENT_LINES_COPY.lookupError(failed));
           }
+          this.markImportedItems(
+            importKey,
+            new Set(merged.lines.filter((l) => l.unit_cost == null && !!l.sku?.trim()).map((l) => l.product_id)),
+          );
           this.importUnmatched.set(view.unmatched);
           this.importLineKeys.set(
             new Set(view.lines.map((line) => documentLineKey(line.product_id, line.product_variant_id))),
@@ -1250,39 +1268,49 @@ export class ItemPickerStepComponent {
    * image, like the ones of the Excel load, arrive right after, without holding
    * the lines. Never touches the value. It outlives the step («Siguiente» must
    * not lose them) and ends when the note no longer has this import. The first
-   * failure stops it, so a throttled catalog is not insisted on, and it says so.
+   * failure stops it, so a throttled catalog is not insisted on. The products
+   * left without their mark (not asked, or not among the results) are told at
+   * the end, and coming back to the step asks only for them. `justAsked`: the
+   * ones the search of their value did not find a moment ago.
    */
-  private markImportedItems(lines: readonly ImportDocumentLine[], importKey: string): void {
-    const searches = new Map<number, string>();
-    for (const line of lines) {
-      const search = line.sku?.trim() || line.name?.trim();
-      if (line.unit_cost != null && search && !searches.has(line.product_id)) {
-        searches.set(line.product_id, search);
-      }
-    }
-    const asked = [...searches].slice(0, IMPORT_MARK_LOOKUPS);
+  private markImportedItems(importKey: string, justAsked: ReadonlySet<number> = new Set()): void {
+    if (this.wizardService.importMarksLoading() === importKey) return;
     const inNote = () => this.wizardService.placedImport() === importKey;
     const warn = () => {
-      if (inNote()) this.toast.warning(DOCUMENT_LINES_COPY.serialLookupError);
+      if (inNote()) this.warnUnmarkedItems();
     };
+    const kept = new Set(this.wizardService.items().map((item) => item.product_id));
+    const asked = [...this.wizardService.pendingImportMarks()]
+      .filter(([id, search]) => !!search && kept.has(id) && !justAsked.has(id))
+      .slice(0, IMPORT_MARK_LOOKUPS);
+    if (asked.length === 0) return warn();
+    this.wizardService.importMarksLoading.set(importKey);
     from(asked)
       .pipe(
         mergeMap(
           ([productId, search]) =>
             this.searchCatalog(search).pipe(
-              map((products) => products.find((p) => Number(p.id) === productId)),
+              map((products) => ({ productId, search, product: products.find((p) => Number(p?.id) === productId) })),
             ),
           IMPORT_PRICE_LOOKUPS,
         ),
         takeWhile(inNote),
+        finalize(() => this.wizardService.importMarksLoading.update((key) => (key === importKey ? null : key))),
         takeUntilDestroyed(this.wizardService.destroyRef),
       )
       .subscribe({
-        next: (product) => {
+        next: ({ productId, search, product }) => {
+          this.wizardService.pendingImportMarks.update((pending) => {
+            const next = new Map(pending);
+            next.delete(productId);
+            // Not among the results: it goes last, behind the ones not asked yet.
+            if (!product) next.set(productId, search);
+            return next;
+          });
           if (!product) return;
           this.wizardService.items.update((items) =>
             items.map((item) =>
-              item.product_id === Number(product.id)
+              item.product_id === productId
                 ? {
                     ...item,
                     requires_serial_numbers:
@@ -1294,8 +1322,30 @@ export class ItemPickerStepComponent {
           );
         },
         error: warn,
+        complete: warn,
       });
-    if (searches.size > asked.length) warn();
+  }
+
+  /** What to search for each product of `lines` that is not in `found`; empty when the line has neither code nor name. */
+  private marksToAsk(
+    lines: readonly ImportDocumentLine[],
+    found: ReadonlyMap<ImportDocumentLine, Product>,
+  ): Map<number, string> {
+    const searches = new Map<number, string>();
+    for (const line of lines) {
+      if (!found.has(line) && !searches.get(line.product_id)) {
+        searches.set(line.product_id, line.sku?.trim() || line.name?.trim() || '');
+      }
+    }
+    return searches;
+  }
+
+  private warnUnmarkedItems(): void {
+    const pending = this.wizardService.pendingImportMarks();
+    const count = new Set(
+      this.wizardService.items().flatMap((item) => (pending.has(item.product_id) ? [item.product_id] : [])),
+    ).size;
+    if (count > 0) this.toast.warning(serialsUnknown(count));
   }
 
   /**

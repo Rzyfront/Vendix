@@ -72,6 +72,7 @@ describe('FiscalCloseService.close + FiscalPeriodLifecycleService (integración)
 
     const tx: any = {
       $executeRaw: jest.fn().mockResolvedValue(1),
+      $queryRaw: jest.fn().mockResolvedValue([]),
       fiscal_close_sessions: {
         findFirst: jest.fn(async ({ where }: any) => {
           // Annual-close lock lookup: no closed year.

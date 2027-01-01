@@ -1,3 +1,4 @@
+import { AUTO_ENTRIES_CHOICE_MAX } from '../accounting/auto-entries-choice';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
@@ -19,8 +20,10 @@ import {
 } from 'class-validator';
 import { IMPORT_EXISTING_CHOICES, IMPORT_LIMITS } from '../contracts/import-decisions';
 import {
+  IMPORT_LARGE_MODES,
   IMPORT_MOVEMENT_KINDS,
   IMPORT_TARGET_KEYS,
+  type ImportLargeMode,
   type ImportRowAction,
   type ImportRowChoice,
   type ImportRowStatus,
@@ -39,6 +42,12 @@ export class RevisionDto {
   @IsInt()
   @Min(0)
   revision: number;
+}
+
+export class ImportLargeDto extends RevisionDto {
+  @ApiProperty({ enum: IMPORT_LARGE_MODES })
+  @IsIn(IMPORT_LARGE_MODES)
+  mode: ImportLargeMode;
 }
 
 export class ImportRowsQueryDto {
@@ -72,6 +81,18 @@ export class ImportRowsQueryDto {
   @MaxLength(64)
   error_code?: string;
 
+  @ApiPropertyOptional({ description: 'Con `error_code`: solo las filas cuyo motivo es de este dato' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  error_field?: string;
+
+  @ApiPropertyOptional({ description: 'Con `error_code`: solo las filas con ese mismo mensaje' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  error_message?: string;
+
   @ApiPropertyOptional({
     enum: IMPORT_MATCH_FILTERS,
     description: '`existing`: «Ya existe» · `possible`: «Posible repetido» · `other_store`: cliente de otra tienda de la organización · `none`: no repite nada',
@@ -85,6 +106,12 @@ export class ImportRowsQueryDto {
   @Transform(({ obj }) => obj.doubtful === true || obj.doubtful === 'true')
   @IsBoolean()
   doubtful?: boolean;
+
+  @ApiPropertyOptional({ description: 'Solo las filas que se repiten dentro del archivo, juntas' })
+  @IsOptional()
+  @Transform(({ obj }) => obj.repeated === true || obj.repeated === 'true')
+  @IsBoolean()
+  repeated?: boolean;
 }
 
 export class EditRowDto extends RevisionDto {
@@ -127,6 +154,18 @@ export class RowFilterDto {
   @IsString()
   @MaxLength(16)
   column?: string;
+
+  @ApiPropertyOptional({ description: 'Solo las filas con ese mismo mensaje' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  message?: string;
+
+  @ApiPropertyOptional({ nullable: true, description: 'Dato del motivo cuando no tiene columna; `null`: el motivo es de toda la fila' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  field?: string | null;
 }
 
 export class ExcludeRowsByErrorDto extends RevisionDto {
@@ -228,6 +267,27 @@ export class SetRelationDto extends RevisionDto {
   to_field?: string | null;
 }
 
+/** «18 coinciden · 6 nuevas» before saving the relation. */
+export class RelationPreviewQueryDto {
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(16)
+  column: string;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(40)
+  to_target: string;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  to_field: string;
+}
+
 export class SetLayoutDto extends RevisionDto {
   @ApiProperty({ type: [Object], description: 'header_row | merge | split | drop_rows | parse' })
   @IsArray()
@@ -276,9 +336,10 @@ export class ExcludePagesDto extends RevisionDto {
 }
 
 export class DecideDto extends RevisionDto {
+  /** Long: the groups of initial stock to revert, by day and store, go in the answer (§6.5.1). */
   @ApiProperty()
   @IsString()
-  @MaxLength(80)
+  @MaxLength(AUTO_ENTRIES_CHOICE_MAX)
   value: string;
 
   @ApiPropertyOptional({ description: 'Typed confirmation of risky choices (CARGAR)' })

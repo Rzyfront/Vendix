@@ -17,13 +17,15 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'node:crypto';
 import { getQueueToken } from '@nestjs/bullmq';
-import { Global, Module } from '@nestjs/common';
+import { Global, Logger, Module } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
+import * as AdmZip from 'adm-zip';
 import * as XLSX from 'xlsx';
 import { ClassifierClientService } from '../../../../ai-engine/classifier/classifier-client.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
 import { S3Service } from '@common/services/s3.service';
+import { localDateString } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
 import { CustomersBulkImportHandler } from '../../bulk-import/handlers/customers-bulk-import.handler';
@@ -48,6 +50,14 @@ import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { ImportsController } from '../imports.controller';
 import { ImportsModule } from '../imports.module';
+import { ImportApplySignals } from '../apply/import-apply.ports';
+import { ImportApplyProcessor } from '../apply/import-apply.processor';
+import { ImportApplyRunner } from '../apply/import-apply.runner';
+import { ImportApplyReconciler } from '../apply/import-apply.reconciler';
+import { BullImportArchiveQueue, ImportArchiveQueue } from '../apply/import-archive-job';
+import { IMPORT_ARCHIVE_EXPORT_QUEUE } from '../archive/import-archive-export.service';
+import { ImportArchiveWriterService } from '../archive/import-archive-writer.service';
+import { ImportRunOutcomesService } from '../runs/import-run-outcomes.service';
 import { ImportSplitService } from '../split/import-split.service';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportRunViewService } from '../staging/import-run-view.service';
@@ -55,6 +65,7 @@ import { ImportStagingDecisionsService } from '../staging/import-staging-decisio
 import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
 import { ImportStagingRepository } from '../staging/import-staging.repository';
 import { ImportStagingService } from '../staging/import-staging.service';
+import { XlsxWorkerExtractor } from '../extract/tabular/xlsx.extractor';
 import { TableNormalizerSession } from '../normalize/table-normalizer';
 import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
 import { AiPauseService, IMPORT_AI_ORPHAN_SILENCE_MS } from './ai-pause.service';
@@ -190,7 +201,7 @@ const redis = { eval: async () => 1, zrem: async () => 1, get: async () => null,
     { provide: S3Service, useValue: s3 },
     { provide: REDIS_CLIENT, useValue: redis },
     { provide: ClassifierClientService, useValue: aiEngine },
-    ...[IMPORT_ANALYZE_QUEUE, IMPORT_ANALYZE_AI_QUEUE, IMPORT_APPLY_QUEUE].map((name) => ({
+    ...[IMPORT_ANALYZE_QUEUE, IMPORT_ANALYZE_AI_QUEUE, IMPORT_APPLY_QUEUE, IMPORT_ARCHIVE_EXPORT_QUEUE].map((name) => ({
       provide: getQueueToken(name),
       useValue: queue,
     })),
@@ -200,7 +211,7 @@ const redis = { eval: async () => 1, zrem: async () => 1, get: async () => null,
     S3Service,
     REDIS_CLIENT,
     ClassifierClientService,
-    ...[IMPORT_ANALYZE_QUEUE, IMPORT_ANALYZE_AI_QUEUE, IMPORT_APPLY_QUEUE].map((name) => getQueueToken(name)),
+    ...[IMPORT_ANALYZE_QUEUE, IMPORT_ANALYZE_AI_QUEUE, IMPORT_APPLY_QUEUE, IMPORT_ARCHIVE_EXPORT_QUEUE].map((name) => getQueueToken(name)),
   ],
 })
 class OutsideModule {}
@@ -324,7 +335,7 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
           s3_key,
           sha256,
           file_name,
-          mime: file_name.endsWith('.csv') ? 'text/csv' : XLSX_MIME,
+          mime: file_name.endsWith('.csv') ? 'text/csv' : file_name.endsWith('.zip') ? 'application/zip' : XLSX_MIME,
           size_bytes: body.length,
           storage_status: 'stored',
         },
@@ -476,27 +487,69 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     );
   });
 
-  it('una tabla que nadie reconoce llega con todas sus filas y se mapea a mano', async () => {
+  it('un .xlsx se lee sin copiarlo: el hilo recibe los mismos bytes que guarda el análisis (u5-18)', async () => {
+    const extract = jest.spyOn(XlsxWorkerExtractor.prototype, 'extract');
+    const file = xlsx({ Productos: [PRODUCT_HEADERS, ...products(3)] });
+    const run = await analyzed(a, { 'productos.xlsx': file });
+    expect(await rowsOf(run)).toHaveLength(3);
+    // Once for the columns and once for the rows.
+    const given = extract.mock.calls.map(([input]) => input.buffer!);
+    extract.mockRestore();
+    expect(given.length).toBeGreaterThanOrEqual(2);
+    for (const bytes of given) {
+      expect(bytes.buffer).toBeInstanceOf(SharedArrayBuffer);
+      expect(bytes.equals(file)).toBe(true);
+    }
+  });
+
+  it('un .xlsx con una hoja dañada dice cuál no se pudo leer, no que está vacía, y el aviso trae la importación (u5-52)', async () => {
+    const zip = new AdmZip(xlsx({ Productos: [PRODUCT_HEADERS, ...products(20)], Notas: [['a'], ['b']] }));
+    const part = 'xl/worksheets/sheet1.xml';
+    // A shared string that does not exist.
+    zip.updateFile(part, Buffer.from(zip.readAsText(part).replace(/<c r="A6"[^>]*>.*?<\/c>/s, '<c r="A6" t="s"><v>999999</v></c>')));
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const run = await analyzed(a, { 'productos.xlsx': zip.toBuffer(), 'clientes.csv': csv(customers(3)) });
+    const message = 'No pudimos leer la hoja «Productos» porque está dañada. Abre el archivo en Excel, guárdalo de nuevo y vuelve a subirlo.';
+    const damaged = (await sourcesOf(run)).find((s) => s.file_name === 'productos.xlsx')!;
+    expect((await runOf(run)).error_detail.sources).toEqual([{ source_id: damaged.id, code: 'file_unreadable', message }]);
+    const said = warn.mock.calls.map(([text]) => String(text)).filter((text) => text.includes('leído entero'));
+    expect(said.length).toBeGreaterThan(0);
+    for (const text of said) expect(text).toContain(`importación ${run.id})`);
+    // The other file goes on.
+    expect((await tablesOf(run)).map((t) => [t.target_key, t.row_count])).toEqual([['customers', 3]]);
+  });
+
+  it('un .xlsx poco usual que sí se lee: el aviso de las dos lecturas trae la importación (u5-52)', async () => {
+    const zip = new AdmZip(xlsx({ Productos: [PRODUCT_HEADERS, ...products(3)] }));
+    const part = 'xl/worksheets/sheet1.xml';
+    // The last row without its end.
+    zip.updateFile(part, Buffer.from(zip.readAsText(part).replace(/<\/row>(?=<\/sheetData>)/, '')));
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const run = await analyzed(a, { 'productos.xlsx': zip.toBuffer() });
+    expect(await rowsOf(run)).toHaveLength(3);
+    const said = warn.mock.calls.map(([text]) => String(text)).filter((text) => text.includes('leído entero'));
+    expect(said.filter((text) => text.includes(`(xlsx_count, importación ${run.id})`))).toHaveLength(1);
+    expect(said.filter((text) => text.includes(`(xlsx_extract, importación ${run.id})`)).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('una tabla que nadie reconoce se guarda para consulta; con «Cambiar destino» llega con todas sus filas y se mapea a mano (u6-03)', async () => {
     const run = await analyzed(a, {
       'raro.csv': csv([['Alfa', 'Beta', 'Gama'], ['x1', 'y1', 'z1'], ['x2', 'y2', 'z2']]),
     });
-    // A low-impact question (§13.2) leaves the run in review, but it cannot load.
-    expect(await runOf(run)).toMatchObject({ status: 'ready' });
-    expect((await review(a, run)).can_confirm).toBe(false);
-    const [table] = await tablesOf(run);
-    expect(table.target_key).toBeNull();
-    expect((await rowsOf(run, table)).map((r) => r.raw.cells)).toEqual([['x1', 'y1', 'z1'], ['x2', 'y2', 'z2']]);
-    const [card] = await openCards(run);
-    expect(card).toMatchObject({ kind: 'target', impact: 'low' });
-    expect((card.options as Row[]).map((o) => o.value)).toEqual(expect.arrayContaining(['products', 'customers']));
+    expect(await openCards(run)).toEqual([]);
+    const view = await review(a, run);
+    expect(view).toMatchObject({ status: 'ready', confirm_mode: 'save_only', can_confirm: true });
+    expect(view.tables[0]).toMatchObject({ unsupported_kind: 'other', destination: 'archive', received_rows: 2 });
+    expect(view.tables[0].move_to).toEqual(expect.arrayContaining(['products', 'customers']));
 
-    // «Es de productos» and the columns by hand.
-    const staging = app.get(ImportStagingService);
-    const revision = async () => (await runOf(run)).revision as number;
-    await inStore(a, async () =>
-      staging.decide(run.public_id, card.id, { revision: await revision(), value: 'products' } as any),
-    );
-    expect((await tablesOf(run))[0].target_key).toBe('products');
+    // «Cambiar destino» → Productos, «Analizar» and the columns by hand.
+    const [aside] = await tablesOf(run);
+    await edit(a, run, (s, revision) => s.moveTable(run.public_id, aside.id, { revision, target_key: 'products' }));
+    expect((await review(a, run)).can_confirm).toBe(false);
+    await reanalyze(a, run);
+    const [table] = await tablesOf(run);
+    expect(table.target_key).toBe('products');
+    expect((await rowsOf(run, table)).map((r) => r.raw.cells)).toEqual([['x1', 'y1', 'z1'], ['x2', 'y2', 'z2']]);
     await setColumn(a, run, table, 'Alfa', 'name');
     await setColumn(a, run, table, 'Beta', 'sku');
     expect((await rowsOf(run)).map((r) => r.data)).toEqual([
@@ -774,9 +827,11 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     const rare = [['Alfa', 'Beta', 'Gama'], ['x1', 'y1', 'z1'], ['x2', 'y2', 'z2']];
     const run = await analyzed(a, { 'raro.csv': csv(rare) });
     const [source] = await sourcesOf(run);
+    const [aside] = await tablesOf(run);
+    // Nobody knows it: it is only kept until the person says what it is (u6-03).
+    await edit(a, run, (s, revision) => s.moveTable(run.public_id, aside.id, { revision, target_key: 'products' }));
+    await reanalyze(a, run);
     const [table] = await tablesOf(run);
-    const [card] = await openCards(run);
-    await edit(a, run, (s, revision) => s.decide(run.public_id, card.id, { revision, value: 'products' } as any));
     await setColumn(a, run, table, 'Alfa', 'name');
     await setColumn(a, run, table, 'Beta', 'sku');
     await editCell(a, run, table, (await rowsOf(run))[0], 'Alfa', 'Nombre a mano');
@@ -1262,6 +1317,145 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect((await runOf(run)).status).toBe('queued');
   });
 
+  it('u5-54 · el libro real de un negocio: 10 tablas reconocidas sin preguntar qué datos tienen, y el título de cada tabla cuenta', async () => {
+    const run = await analyzed(a, { 'negocio-completo.xlsx': fs.readFileSync(path.resolve(__dirname, '../classify/cascade/testing/negocio-completo.xlsx')) });
+    expect((await tablesOf(run)).map((t) => [t.locator, t.target_key ?? t.deferred_kind ?? t.unsupported_kind])).toEqual([
+      ['Productos', 'products'],
+      ['Hoja2', 'customers'],
+      ['Proveedores', 'suppliers'],
+      ['Ventas 2026', 'historical_sales'],
+      ['Gastos', 'expenses'],
+      ['Asientos', 'journal_entries'],
+      ['PUC', 'chart_of_accounts'],
+      ['Cartera', 'receivables_opening'],
+      ['tabla 1 de Todo junto', 'products'],
+      ['tabla 2 de Todo junto', 'customers'],
+    ]);
+    const asked = await db().import_decisions.findMany({ where: { run_id: run.id, status: 'open', kind: { in: ['target', 'format'] } } });
+    expect(asked).toEqual([]);
+  });
+
+  describe('u5-54 · el nombre del archivo frena la regla de Clientes, no decide', () => {
+    // ZIP opens in a later phase.
+    useImportScope({ formats: ['csv', 'zip'] }, []);
+    const people = csv([['Nombre', 'Cédula', 'Celular'], ['Ana Prueba', '1090000900', '3005550090'], ['Luis Prueba', '52123456', '3005550091']]);
+    const zipOf = (name: string) => {
+      const zip = new AdmZip();
+      zip.addFile(name, people);
+      return zip.toBuffer();
+    };
+
+    it.each<[string, string, Buffer, boolean]>([
+      ['un CSV con el nombre del negocio', 'ferreteria-el-tornillo.csv', people, true],
+      ['un CSV de empleados', 'empleados.csv', people, false],
+      ['el mismo CSV del negocio dentro de un ZIP', 'datos.zip', zipOf('ferreteria-el-tornillo.csv'), true],
+      ['un CSV de empleados dentro de un ZIP', 'datos.zip', zipOf('empleados.csv'), false],
+    ])('%s', async (_what, name, body, customers) => {
+      const run = await analyzed(a, { [name]: body });
+      expect((await tablesOf(run)).map((t) => t.target_key)).toEqual([customers ? 'customers' : null]);
+    });
+  });
+
+  /**
+   * u6-03 · como dueño que sube el libro de su otro sistema, quiero que lo que
+   * no tiene módulo se guarde para consulta, para confirmarlo sin responder
+   * nada y sin que cree facturas, órdenes, abonos ni inventario.
+   */
+  it('u6-03 · Ventas, Cotizaciones, Kardex, Compras anteriores y una hoja desconocida: se confirma, las cinco quedan en el archivo y ningún módulo cambia', async () => {
+    const MODULES = [
+      ...['products', 'store_users', 'orders', 'sales_orders', 'invoices', 'quotations', 'payments', 'purchase_orders'],
+      ...['inventory_movements', 'inventory_adjustments', 'stock_levels', 'accounting_entries'],
+    ];
+    const written = async () =>
+      Promise.all(MODULES.map(async (name) => [name, (await db().$queryRawUnsafe(`SELECT count(*)::int AS n FROM "${name}"`))[0].n]));
+    const before = await written();
+    const run = await analyzed(a, {
+      'libro.xlsx': xlsx({
+        Ventas: [['CUFE', 'No. factura', 'Fecha', 'Cliente', 'Total'], ['abc', 'FV-1', '2025-11-01', 'Ana', 9000]],
+        Cotizaciones: [['Número', 'Fecha', 'Cliente', 'Teléfono', 'Total'], [12, '2025-11-01', 'Ana', '3001112233', 9000]],
+        Kardex: [['Fecha', 'SKU', 'Producto', 'Tipo', 'Cantidad'], ['2025-11-01', 'A1', 'Café', 'Entrada', 10], ['2025-11-02', 'A1', 'Café', 'Salida', 3]],
+        'Compras anteriores': [['Fecha', 'Proveedor', 'Producto', 'Cantidad', 'Costo'], ['2025-11-01', 'Granos', 'Café', 10, 5000]],
+        Encuesta: [['Pregunta', 'Respuesta', 'Puntaje'], ['¿Volverías?', 'Sí', 5]],
+      }),
+    });
+    const KINDS = ['historical_sales', 'quotes', 'inventory_movements', 'purchases_history', 'other'];
+    const view = await review(a, run);
+    expect(view).toMatchObject({ confirm_mode: 'save_only', can_confirm: true });
+    expect(view.tables.map((t: Row) => [t.destination, t.unsupported_kind])).toEqual(KINDS.map((kind) => ['archive', kind]));
+    expect(await openCards(run)).toEqual([]);
+
+    await confirmRun(a, run);
+    const job = jobs.at(-1)!;
+    const { apply_job_id } = await runOf(run);
+    await app.get(ImportApplyRunner, { strict: false }).execute(job as any, apply_job_id ?? 'job');
+    expect((await runOf(run)).archive_status).toBe('pending');
+    await app.get(ImportArchiveWriterService, { strict: false }).execute({ id: run.id, store_id: a.store_id });
+    const kept = await db().import_archives.findMany({ where: { run_id: run.id }, include: { entries: true }, orderBy: { id: 'asc' } });
+    expect(kept.map((t: Row) => [t.kind, t.status, t.entries.length])).toEqual(KINDS.map((kind, i) => [kind, 'complete', i === 2 ? 2 : 1]));
+    expect(await written()).toEqual(before);
+  });
+
+  it('u6-03 · facturas ya hechas que también hablan de una cotización, una placa o un empleado: nadie pregunta, ningún módulo las recibe y se confirman como archivo', async () => {
+    const run = await analyzed(a, {
+      'libro.xlsx': xlsx({
+        Vehículos: [['Factura', 'Fecha', 'Placa', 'Marca', 'Total'], ['FV-1', '2025-11-01', 'ABC123', 'Mazda', 9000]],
+        Cotizaciones: [['Factura', 'Fecha', 'Cliente', 'NIT', 'Subtotal', 'IVA', 'Total'], ['FV-2', '2025-11-01', 'Ana', '900123456', 9000, 1710, 10710]],
+        Hoja1: [['Factura', 'Fecha', 'Cliente', 'NIT', 'Subtotal', 'IVA', 'Total', 'Cotización'], ['FV-3', '2025-11-01', 'Ana', '900123456', 9000, 1710, 10710, 'C-8']],
+        Hoja2: [['No. factura', 'Fecha', 'Total', 'Empleado', 'Vale'], ['FV-4', '2025-11-01', 9000, 'Ana Ruiz', 2000]],
+      }),
+    });
+    expect(await openCards(run)).toEqual([]);
+    const view = await review(a, run);
+    expect(view).toMatchObject({ confirm_mode: 'save_only', can_confirm: true });
+    expect(view.tables.map((t: Row) => [t.destination, t.unsupported_kind, t.move_to])).toEqual(Array(4).fill(['archive', 'historical_sales', []]));
+    const tables = await tablesOf(run);
+    expect(tables.map((t) => t.is_payroll)).toEqual([false, false, false, true]);
+    for (const table of tables) {
+      for (const target_key of ['products', 'customers', 'inventory_adjustments']) {
+        const error = await edit(a, run, (s, revision) => s.moveTable(run.public_id, table.id, { revision, target_key })).then(() => null, (e: any) => e);
+        expect(error?.getStatus?.()).toBe(422);
+      }
+    }
+    await confirmRun(a, run);
+    expect((await runOf(run)).status).toBe('queued');
+  });
+
+  it('u6-03 · «Prenda, Talla, Color, Cantidad» sin módulo que la explique: se pregunta y no se confirma sola', async () => {
+    const run = await analyzed(a, {
+      'libro.xlsx': xlsx({ Inventario: [['Prenda', 'Talla', 'Color', 'Cantidad'], ['Camisa', 'M', 'Azul', 4], ['Falda', 'S', 'Negro', 2]] }),
+    });
+    const [table] = await tablesOf(run);
+    expect(table).toMatchObject({ target_key: null, unsupported_kind: null, deferred_kind: null });
+    expect((await openCards(run)).map((c) => c.kind)).toContain('target');
+    expect((await review(a, run)).can_confirm).toBe(false);
+  });
+
+  it('u6-03 · planes separe y citas de más de 200 filas: basta una vigente al final, o una para hoy, para que no sean historial', async () => {
+    const today = localDateString(new Date(), 'America/Bogota');
+    const PLAN = ['Cliente', 'Artículo', 'Plazo', 'Total', 'Estado'];
+    const AGENDA = ['Fecha', 'Hora', 'Cliente', 'Servicio'];
+    const plans = (last: string) => [PLAN, ...Array.from({ length: 200 }, (_, i) => [`Cliente ${i}`, 'Nevera', 30, 9000, 'Entregado']), ['Rosa Zea', 'Nevera', 30, 9000, last]];
+    const agenda = (last: string) => [AGENDA, ...Array.from({ length: 200 }, (_, i) => ['2025-01-02', '10:00', `Cliente ${i}`, 'Corte']), [last, '10:00', 'Rosa Zea', 'Corte']];
+    const run = await analyzed(a, {
+      'libro.xlsx': xlsx({
+        'Planes separe': plans('Vigente'),
+        'Separes viejos': plans('Entregado'),
+        Citas: agenda('2099-01-02'),
+        'Citas de hoy': agenda(today),
+        'Citas viejas': agenda('2025-01-03'),
+      }),
+    });
+    const KINDS = ['layaway_opening', 'layaway_history', 'bookings_opening', 'bookings_opening', 'bookings_history'];
+    expect((await tablesOf(run)).map((t) => t.deferred_kind ?? t.unsupported_kind)).toEqual(KINDS);
+    expect((await review(a, run)).tables.map((t: Row) => t.deferred_kind ?? t.unsupported_kind)).toEqual(KINDS);
+  });
+
+  it('u6-03 · una hoja sin encabezados no va sola al archivo: nadie sabe qué es y se pregunta', async () => {
+    const run = await analyzed(a, { 'libro.xlsx': xlsx({ Datos: [[1, 2, 3], [4, 5, 6], [7, 8, 9]] }) });
+    const [table] = await tablesOf(run);
+    expect(table).toMatchObject({ target_key: null, unsupported_kind: null, deferred_kind: null });
+  });
+
   it('B1 · repetidos desde el archivo: el producto de la tienda sale «Ya existe» y la «María» de la segunda hoja, «Posible repetido»', async () => {
     await db().products.create({ data: { store_id: a.store_id, name: 'De antes', slug: 'de-antes-u620', sku: 'ANTES-1', base_price: 1 } });
     const headers = ['Nombres', 'Apellidos', 'Tipo de documento', 'Número de documento', 'Correo', 'Teléfono'];
@@ -1276,9 +1470,14 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(tables.map((t) => [t.target_key, t.movement])).toEqual([['products', 'create'], ['customers', 'create'], ['customers', 'create']]);
     const decided = async (table: Row) => (await rowsOf(run, table)).map((r) => [r.action, r.matched_by]);
     expect(await decided(tables[0])).toEqual([['skip', 'sku'], ['create', null]]);
+    const known = (await rowsOf(run, tables[0]))[0].row_ref as string;
     expect(await decided(tables[1])).toEqual([['create', null], ['create', null]]);
     expect(await decided(tables[2])).toEqual([['skip', 'name'], ['create', null]]);
     expect((await rowsOf(run, tables[2]))[0].errors[0].message).toContain('de «Clientes Norte»');
+
+    // O2 · straight from the file, nobody changes the module or «Qué hacer»: the choice is there and «Dejar como está» until it is made.
+    await edit(a, run, (staging, revision) => staging.setExistingChoice(run.public_id, tables[0].id, known, { revision, choice: 'update' }));
+    expect(await decided(tables[0])).toEqual([['update', 'sku'], ['create', null]]);
   });
 
   it('B1 · 500 productos y 12.000 ventas pasan a Revisar: las ventas no cuentan ni ocupan el staging', async () => {
@@ -1759,5 +1958,15 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect((await runOf(run)).error_detail.sources).toEqual([
       { source_id: lost.id, code: 'file_unreadable', message: 'El archivo no terminó de subir. Intenta de nuevo.' },
     ]);
+  });
+
+  it('el módulo real entrega el archivo histórico a quien lo pide, lo escribe y lo reintenta (u6-02)', () => {
+    const queue = app.get(ImportArchiveQueue, { strict: false });
+    expect(queue).toBeInstanceOf(BullImportArchiveQueue);
+    expect((app.get(ImportRunOutcomesService, { strict: false }) as any).archives).toBe(queue);
+    expect((app.get(ImportApplyReconciler, { strict: false }) as any).archives).toBe(queue);
+    const worker = app.get(ImportApplyProcessor, { strict: false }) as any;
+    expect(worker.archives).toBeInstanceOf(ImportArchiveWriterService);
+    expect(worker.signals).toBeInstanceOf(ImportApplySignals);
   });
 });

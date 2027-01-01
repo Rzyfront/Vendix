@@ -13,6 +13,7 @@ import type {
 
 export const IMPORT_TARGET_LABELS: Readonly<Record<ImportTargetKey, string>> = {
   chart_of_accounts: 'Plan de cuentas',
+  locations: 'Bodegas',
   suppliers: 'Proveedores',
   customers: 'Clientes',
   memberships: 'Socios',
@@ -27,6 +28,7 @@ export const IMPORT_TARGET_LABELS: Readonly<Record<ImportTargetKey, string>> = {
   serial_numbers: 'Seriales',
   product_images_zip: 'Imágenes de productos',
   rooms: 'Habitaciones',
+  inventory_batches: 'Lotes y vencimientos',
   inventory_adjustments: 'Inventario',
   org_inventory_adjustments: 'Inventario de la organización',
   purchase_orders: 'Órdenes de compra',
@@ -35,6 +37,9 @@ export const IMPORT_TARGET_LABELS: Readonly<Record<ImportTargetKey, string>> = {
   receivables_opening: 'Cartera de clientes inicial',
   payables_opening: 'Cuentas por pagar iniciales',
   opening_balances: 'Saldos iniciales',
+  wallets_opening: 'Saldos a favor',
+  layaway_opening: 'Planes separe vigentes',
+  bookings_opening: 'Reservas futuras',
   journal_entries: 'Asientos contables',
   document_lines: 'Líneas de documento',
   received_documents_xml: 'Documento recibido (XML)',
@@ -43,6 +48,7 @@ export const IMPORT_TARGET_LABELS: Readonly<Record<ImportTargetKey, string>> = {
 /** What each target holds: the criterion K reads for a `target` option. */
 export const IMPORT_TARGET_DESCRIPTIONS: Readonly<Record<ImportTargetKey, string>> = {
   chart_of_accounts: 'Cuentas contables con código y nombre, como el PUC.',
+  locations: 'Bodegas de la tienda con su código y dirección.',
   suppliers: 'Empresas o personas a las que la tienda les compra.',
   customers: 'Personas o empresas que le compran a la tienda.',
   memberships: 'Socios con un plan de membresía.',
@@ -57,6 +63,7 @@ export const IMPORT_TARGET_DESCRIPTIONS: Readonly<Record<ImportTargetKey, string
   serial_numbers: 'Números de serie o IMEI de productos.',
   product_images_zip: 'Fotos de productos.',
   rooms: 'Habitaciones de un hotel con tipo y capacidad.',
+  inventory_batches: 'Existencias por lote, con fecha de fabricación o de vencimiento.',
   inventory_adjustments: 'Cantidades de inventario por producto: stock inicial, conteo o ajuste.',
   org_inventory_adjustments: 'Cantidades de inventario por producto en varias tiendas o bodegas.',
   purchase_orders: 'Compras a proveedores con productos, cantidades y costos.',
@@ -65,6 +72,9 @@ export const IMPORT_TARGET_DESCRIPTIONS: Readonly<Record<ImportTargetKey, string
   receivables_opening: 'Lo que los clientes le deben a la tienda al empezar.',
   payables_opening: 'Lo que la tienda le debe a sus proveedores al empezar.',
   opening_balances: 'Saldos de las cuentas contables al empezar, con débito y crédito.',
+  wallets_opening: 'Dinero que los clientes tienen a favor en la tienda al empezar.',
+  layaway_opening: 'Planes separe sin terminar, con lo pagado y las cuotas que faltan.',
+  bookings_opening: 'Citas o reservas de servicios con fecha futura.',
   journal_entries: 'Asientos contables con cuenta, débito y crédito.',
   document_lines: 'Líneas de un pedido o remisión con producto y cantidad.',
   received_documents_xml: 'Facturas electrónicas recibidas de proveedores.',
@@ -90,6 +100,15 @@ export const IMPORT_UNSUPPORTED_LABELS: Readonly<Record<ImportUnsupportedKind, s
   lodging_reservations: 'Reservas de alojamiento',
   commissions: 'Comisiones',
   settled_receivables: 'Cartera ya pagada',
+  coupons: 'Cupones',
+  promotions: 'Promociones',
+  crm_records: 'Oportunidades, tareas y notas',
+  vehicles: 'Vehículos',
+  shipping_rates: 'Tarifas de envío',
+  employee_advances: 'Anticipos de empleados',
+  layaway_history: 'Planes separe terminados',
+  bookings_history: 'Reservas anteriores',
+  attachments: 'Documentos adjuntos',
   hidden_sheet: 'Hoja oculta',
   other: 'Otro tipo de dato',
 };
@@ -111,6 +130,15 @@ export const IMPORT_UNSUPPORTED_DESCRIPTIONS: Readonly<Record<ImportUnsupportedK
   lodging_reservations: 'Reservas de alojamiento con fecha de llegada y de salida.',
   commissions: 'Comisiones ganadas por los vendedores.',
   settled_receivables: 'Facturas de clientes que ya se pagaron.',
+  coupons: 'Cupones de descuento con su código.',
+  promotions: 'Promociones con sus fechas y su descuento.',
+  crm_records: 'Oportunidades de venta, tareas o notas de clientes.',
+  vehicles: 'Vehículos con placa, de la tienda o de sus clientes.',
+  shipping_rates: 'Tarifas de envío por zona, peso o distancia.',
+  employee_advances: 'Anticipos o préstamos a empleados.',
+  layaway_history: 'Planes separe ya terminados o cancelados.',
+  bookings_history: 'Citas o reservas de servicios que ya pasaron.',
+  attachments: 'Documentos adjuntos, como contratos o soportes.',
   hidden_sheet: 'Hoja oculta del libro.',
   other: 'Datos que no son de ninguno de los módulos anteriores.',
 };
@@ -151,3 +179,6 @@ export const IMPORT_CASCADE_NOTICES = {
 
 /** Fields of a non-inventory target that move stock: `column_movement` card (§5.3.2 b). */
 export const IMPORT_STOCK_FIELDS: ReadonlySet<string> = new Set(['stock_quantity', 'stock', 'initial_stock', 'quantity_on_hand']);
+
+/** «¿A qué módulo va esta tabla?»: to none. */
+export const IMPORT_SKIP_CHOICE = { value: 'skip', label: 'No importar' } as const;

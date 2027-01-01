@@ -13,8 +13,19 @@ import { ImportApplyRepository } from '../../apply/import-apply.repository';
 import { ImportApplyRunner } from '../../apply/import-apply.runner';
 import type { ImportApplyJobData } from '../../apply/import-apply.types';
 import type { ImportTargetHandler } from '../../contracts/import-target-handler.types';
-import type { ImportRunItem } from '../../contracts/imports-contract';
+import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS } from '../../contracts/import-decisions';
+import type { ImportRunItem, LaterActivity } from '../../contracts/imports-contract';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
+import { PrismaImportRevertInterruptedPages } from '../../revert/import-revert-interrupted';
+import { ImportRevertRunner } from '../../revert/import-revert.runner';
+import {
+  ImportRevertEngine,
+  ImportRevertService,
+  PrismaImportRevertStore,
+  PrismaImportRevertTransactions,
+  type ImportRevertJobData,
+  type ImportRevertQueuePort,
+} from '../../revert/import-revert.service';
 import { CrmSegmentsImportTargetsRegistrar } from './crm-segments-import-targets.registrar';
 
 /**
@@ -49,8 +60,8 @@ describeDestructiveE2E('u3-20 · segment members through the real runner (Postgr
   let runner: ImportApplyRunner;
   let permissions: FixedPermissions;
 
-  const inStore = <T>(fn: () => Promise<T>): Promise<T> =>
-    RequestContextService.runIsolated({ ...store, is_super_admin: false, is_owner: false, permissions: [] } as RequestContext, fn);
+  const inStore = <T>(fn: () => Promise<T>, granted: string[] = []): Promise<T> =>
+    RequestContextService.runIsolated({ ...store, is_super_admin: false, is_owner: false, permissions: granted } as unknown as RequestContext, fn);
 
   const user = (name: string, organization_id: number) =>
     db().users.create({
@@ -113,11 +124,16 @@ describeDestructiveE2E('u3-20 · segment members through the real runner (Postgr
     );
   });
 
+  const undoScope = IMPORT_ENABLED_SCOPE as { undo: boolean };
+  const undoByDefault = undoScope.undo;
+
   beforeEach(() => {
     permissions.granted = 'all';
+    undoScope.undo = true;
   });
 
   afterAll(async () => {
+    undoScope.undo = undoByDefault;
     await prisma.$disconnect();
   });
 
@@ -178,5 +194,91 @@ describeDestructiveE2E('u3-20 · segment members through the real runner (Postgr
     }
     expect(reasons.filter((r) => r === 'already_reverted')).toHaveLength(1);
     expect(await memberIds()).toEqual(first);
+  });
+
+  /** A segment of the store with customers, `byHand` of them already members, and a load that brings the others. */
+  async function loadedSegment(tag: string, count: number, byHand: number) {
+    const people: number[] = [];
+    for (let i = 0; i < count; i++) people.push((await user(`${tag}${i}`, store.organization_id)).id);
+    await db().store_users.createMany({ data: people.map((user_id) => ({ store_id: store.store_id, user_id })) });
+    const role =
+      (await db().roles.findFirst({ where: { name: 'customer', organization_id: store.organization_id } })) ??
+      (await db().roles.create({ data: { name: 'customer', organization_id: store.organization_id } }));
+    await db().user_roles.createMany({ data: people.map((user_id) => ({ user_id, role_id: role.id })) });
+    const segment = await db().crm_segments.create({
+      data: { store_id: store.store_id, name: `Segmento ${tag}`, filter: { op: 'and', rules: [] }, is_dynamic: false },
+    });
+    if (byHand > 0) await inStore(() => members.addMany(segment.id, people.slice(0, byHand)));
+    const job = await createJob(people.map((_, i) => ({ email: `${tag}${i}-${TAG}@harness.test`, segment: segment.name })));
+    await inStore(() => runner.execute(job, JOB));
+    const left = async () =>
+      (await db().crm_segment_members.findMany({ where: { segment_id: segment.id }, orderBy: { customer_id: 'asc' } })).map((m) => m.customer_id);
+    const counted = async () => (await db().crm_segments.findUniqueOrThrow({ where: { id: segment.id } })).last_count;
+    return { people, job, left, counted };
+  }
+
+  /** «Deshacer» of the whole import, by its real service and worker. */
+  async function undo(job: ImportApplyJobData) {
+    const jobs: { data: ImportRevertJobData; id: string }[] = [];
+    const queue = { enqueue: async (data: ImportRevertJobData, id: string) => void jobs.push({ data, id }) } as unknown as ImportRevertQueuePort;
+    const tx = new PrismaImportRevertTransactions(prisma);
+    const clock = new SystemImportApplyClock();
+    const reverts = new PrismaImportRevertStore();
+    const engine = new ImportRevertEngine(registry, reverts, tx, clock);
+    const pages = new PrismaImportRevertInterruptedPages(new ImportApplyRepository(), registry);
+    const service = new ImportRevertService(engine, reverts, tx, queue, clock, { notify: async () => [] } as any, pages);
+    const worker = new ImportRevertRunner(engine, reverts, tx, new ImportApplyLockService(new FakeRedis() as any), new FixedPermissions('all'), new ManualSignals(), clock);
+    await inStore(() => service.start(job.public_id, { scope: 'all' }), ['store:imports:revert', 'store:crm_segments:manage']);
+    return inStore(() => worker.execute(jobs[0].data, jobs[0].id));
+  }
+
+  const marksOf = async (job: ImportApplyJobData) =>
+    db().import_run_items.findMany({ where: { run_id: job.run_id }, orderBy: { id: 'asc' }, select: { entity_id: true, revert_status: true, revert_reason: true } });
+
+  it('undoing 229 members in three pages counts the segment once in each; the one added by hand and the blocked one stay (u5-38)', async () => {
+    const { people, job, left, counted } = await loadedSegment('p', 230, 1);
+    expect(await left()).toHaveLength(230);
+    const [mine, held] = [people[0], people[150]];
+    const target = registry.require('crm_segment_members') as unknown as { laterActivity(items: ImportRunItem[], ctx: unknown): Promise<LaterActivity[]> };
+    const real = target.laterActivity.bind(target);
+    // Free in the read before the undo, blocked when its page is undone.
+    let reads = 0;
+    const probe = jest.spyOn(target, 'laterActivity').mockImplementation(async (items, ctx) => {
+      const found = await real(items, ctx);
+      if (reads++ < 3) return found;
+      return [...found, ...items.filter((i) => i.entity_id === held).map((i): LaterActivity => ({ item_id: i.id, reason: 'used_downstream' }))];
+    });
+    const size = jest.replaceProperty(IMPORT_LIMITS as { revertPageSize: number }, 'revertPageSize', 100);
+    const removals = jest.spyOn(members, 'removeMany');
+    const counts = jest.spyOn(members as any, 'refreshCount');
+    try {
+      expect(await undo(job)).toBe('partially_reverted');
+      expect(removals.mock.calls.map(([, ids]) => ids.length).sort((x, y) => x - y)).toEqual([29, 99, 100]);
+      expect(counts).toHaveBeenCalledTimes(3);
+    } finally {
+      [probe, size, removals, counts].forEach((double) => 'mockRestore' in double ? double.mockRestore() : double.restore());
+    }
+    expect(await left()).toEqual([mine, held].sort((x, y) => x - y));
+    expect(await counted()).toBe(2);
+    const marks = await marksOf(job);
+    expect(marks).toHaveLength(229);
+    expect(marks.filter((m) => m.revert_status !== 'reverted')).toEqual([{ entity_id: held, revert_status: 'blocked', revert_reason: 'used_downstream' }]);
+  });
+
+  it('a page of members that fails is undone one by one: only the one that fails stays (u5-38)', async () => {
+    const { people, job, left, counted } = await loadedSegment('q', 6, 0);
+    const real = members.removeMany.bind(members);
+    const removals = jest.spyOn(members, 'removeMany').mockImplementation(async (segmentId, ids) => {
+      if (ids.includes(people[2])) throw new Error('boom');
+      return real(segmentId, ids);
+    });
+    try {
+      await undo(job);
+    } finally {
+      removals.mockRestore();
+    }
+    expect(await left()).toEqual([people[2]]);
+    expect(await counted()).toBe(1);
+    expect((await marksOf(job)).map((m) => m.revert_status)).toEqual(people.map((id) => (id === people[2] ? 'failed' : 'reverted')));
   });
 });

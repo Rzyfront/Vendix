@@ -20,6 +20,8 @@ import {
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Upload } from '@aws-sdk/lib-storage';
 import { createHash } from 'crypto';
+import { createReadStream } from 'fs';
+import { stat } from 'fs/promises';
 import type { Readable } from 'stream';
 const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports, @typescript-eslint/no-unsafe-assignment -- sharp 0.35 types are ESM-only (export default) but CJS runtime exports the function
 import {
@@ -510,6 +512,35 @@ export class S3Service {
   }
 
   /**
+   * `putObjectEncrypted` from a file on disk, sent as it is read: for what is
+   * too big to hold in memory.
+   */
+  async putFileEncrypted(key: string, path: string, contentType: string): Promise<{ size: number }> {
+    this.validateS3Key(key);
+    const { size } = await stat(path);
+    await this.s3Client.send(
+      new PutObjectCommand({
+        Bucket: this.bucketName,
+        Key: key,
+        Body: createReadStream(path),
+        ContentType: contentType,
+        ContentLength: size,
+        ServerSideEncryption: 'AES256',
+      }),
+    );
+    return { size };
+  }
+
+  /** An object as it arrives, for whoever passes it on without holding it. */
+  async downloadStream(key: string): Promise<{ body: Readable; size: number | null }> {
+    this.validateS3Key(key);
+    const response = await this.s3Client.send(new GetObjectCommand({ Bucket: this.bucketName, Key: key }));
+    const body = response.Body as Readable | undefined;
+    if (typeof body?.pipe !== 'function') throw new Error('S3 response body is not readable');
+    return { body, size: response.ContentLength ?? null };
+  }
+
+  /**
    * Server-side copy inside the bucket (the bytes never pass through this
    * process), stored with `ServerSideEncryption: 'AES256'`. Content type and
    * metadata are copied from the source. Returns the new `VersionId`.
@@ -567,6 +598,28 @@ export class S3Service {
       return Buffer.from(await body.transformToByteArray());
     } catch (error: any) {
       this.logger.error(`Error downloading ${key} from S3: ${error.message}`);
+      throw error;
+    }
+  }
+
+  /**
+   * The first `length` bytes of an object, and its whole size: what is shown of
+   * a big file never brings the rest. An empty object answers no bytes.
+   */
+  async downloadHead(key: string, length: number): Promise<{ body: Buffer; size: number }> {
+    this.validateS3Key(key);
+    try {
+      const response = await this.s3Client.send(
+        new GetObjectCommand({ Bucket: this.bucketName, Key: key, Range: `bytes=0-${length - 1}` }),
+      );
+      const stream = response.Body as { transformToByteArray?: () => Promise<Uint8Array> } | undefined;
+      if (!stream?.transformToByteArray) throw new Error('S3 response body is not readable');
+      const body = Buffer.from(await stream.transformToByteArray());
+      const total = /\/(\d+)$/.exec(response.ContentRange ?? '')?.[1];
+      return { body, size: total === undefined ? body.length : Number(total) };
+    } catch (error) {
+      // An empty object has no first byte to ask for.
+      if ((error as { name?: string })?.name === 'InvalidRange') return { body: Buffer.alloc(0), size: 0 };
       throw error;
     }
   }

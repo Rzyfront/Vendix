@@ -10,7 +10,7 @@ import {
 } from '../contracts/imports-contract';
 import { ImportRunTransitionHooks } from '../runs/import-run-hooks';
 import type { StagingRunRecord } from '../staging/staging.types';
-import { ImportDecisionCardsPort, ImportStagingWriterPort } from './import-analysis.ports';
+import { ImportAnalysisAlertPort, ImportDecisionCardsPort, ImportStagingWriterPort } from './import-analysis.ports';
 
 /**
  * `import_runs.ai_usage.reread` (u4-06), written in the same statement that
@@ -32,6 +32,21 @@ export interface ImportRereadTarget {
   store_id: number;
   revision: number;
   ai_pause_seq: number;
+}
+
+/** Tries of the same rescue before the platform team is told (once). */
+export const IMPORT_REREAD_RESCUE_ALERT_TRIES = 3;
+
+/**
+ * `ai_usage.reread_rescue`: how many times the rescue of that reread has been
+ * tried, and whether the platform team was already told. A rescue that works
+ * leaves no next one.
+ */
+function rescueTriesOf(aiUsage: unknown, acceptedAt: string): { tries: number; alerted: boolean } {
+  const kept = record(record(aiUsage).reread_rescue);
+  return kept.accepted_at === acceptedAt
+    ? { tries: Number(kept.tries) || 0, alerted: kept.alerted === true }
+    : { tries: 0, alerted: false };
 }
 
 const json = (value: unknown): Prisma.InputJsonValue => value as Prisma.InputJsonValue;
@@ -56,11 +71,22 @@ export function rereadMarkOf(run: {
 /**
  * A reread batch while it is read (u5-29). Its calls (the two halves of a cut
  * page, a retry) share one `dedup_id`, so the call in the air is known by how
- * many were already recorded. Never in a closed batch.
+ * many were already recorded. Of all this, a closed batch only keeps
+ * `to_classify`, until the reread ends.
  */
 export interface ImportRereadBatch extends ImportAiBatch {
-  /** Recorded right before each call: calls in `ai_usage` until then, and the estimate of this one. */
-  asked?: { before: number; estimate: number };
+  /**
+   * Recorded right before each call: calls in `ai_usage` until then, and the
+   * estimate of this one. `null`: the last one failed without charge, and none
+   * is in the air.
+   */
+  asked?: { before: number; estimate: number } | null;
+  /**
+   * Tables of a saved batch nobody has classified yet (u5-59): the same job,
+   * after being cut, classifies them. It leaves when the reread closes; the
+   * rescue does not read it, it asks where they go.
+   */
+  to_classify?: string[];
 }
 
 /** Batches of that reread nobody has closed yet. */
@@ -69,12 +95,24 @@ const openBatches = (batches: unknown, acceptedAt?: string): ImportRereadBatch[]
     (b) => b?.mode === 'reread' && b.status === 'in_flight' && (acceptedAt === undefined || b.accepted_at === acceptedAt),
   );
 
+/** Files with a page that reread already replaced. */
+const changedBy = (sources: readonly { id: number; ai_batches: unknown }[], acceptedAt: string): Set<number> =>
+  new Set(
+    sources
+      .filter((s) =>
+        (Array.isArray(s.ai_batches) ? (s.ai_batches as ImportAiBatch[]) : []).some(
+          (b) => b?.mode === 'reread' && b.status === 'saved' && b.accepted_at === acceptedAt,
+        ),
+      )
+      .map((s) => s.id),
+  );
+
 /** `staged_from` is recorded right before asking the AI. */
 const wasAsked = (batch: ImportAiBatch): boolean => Array.isArray(batch.staged_from);
 
 /** The last call of an open batch; one written without `asked` made a single call. */
 const lastCallOf = (batch: ImportRereadBatch): ImportRereadBatch['asked'] | null =>
-  batch.asked ?? (wasAsked(batch) ? { before: 0, estimate: batch.estimate } : null);
+  batch.asked === null ? null : batch.asked ?? (wasAsked(batch) ? { before: 0, estimate: batch.estimate } : null);
 
 /** Calls of that batch already in `ai_usage`. */
 export const recordedCalls = (aiUsage: unknown, dedupId: string): number => {
@@ -147,6 +185,7 @@ export class ImportRereadRescueService {
     private readonly cards: ImportDecisionCardsPort,
     /** u2-07: the bell of «lista para revisar» after a won move. */
     @Optional() private readonly hooks?: ImportRunTransitionHooks,
+    @Optional() private readonly alerts?: ImportAnalysisAlertPort,
   ) {}
 
   /** Acceptance of the reread an `analyzing` run is in; `null` when it is not in one. */
@@ -174,7 +213,13 @@ export class ImportRereadRescueService {
       | null;
     if (!run) return false;
     const sources = await this.sourcesOf(target);
-    const usage = usageWithAsked(run.ai_usage, sources.flatMap((s) => openBatches(s.ai_batches, opts.accepted_at)));
+    const before = rescueTriesOf(run.ai_usage, opts.accepted_at);
+    const tries = before.tries + 1;
+    // The process died in the try that had to tell: this one does it first.
+    const untold = !before.alerted && before.tries >= IMPORT_REREAD_RESCUE_ALERT_TRIES;
+    const counted = usageWithAsked(run.ai_usage, sources.flatMap((s) => openBatches(s.ai_batches, opts.accepted_at)));
+    const rescue = { accepted_at: opts.accepted_at, tries, ...(before.alerted || untold ? { alerted: true } : {}) };
+    const usage = { ...counted, reread_rescue: rescue };
     // Taking the run also moves `updated_at`: another sweep leaves it alone.
     const taken = await this.prisma.import_runs.updateMany({
       where: {
@@ -185,10 +230,52 @@ export class ImportRereadRescueService {
       data: { ai_usage: json(usage) },
     });
     if ((taken?.count ?? 0) === 0) return false;
+    if (untold) this.tellPlatform(run, before.tries);
 
-    for (const source of sources) await this.closeBatches(run, source, opts.accepted_at, usage);
-    await this.restoreTables(run, rereadMarkOf({ ...target, ai_usage: usage })?.tables ?? {});
-    return this.leave(run, mine);
+    try {
+      for (const source of sources) await this.closeBatches(run, source, opts.accepted_at, usage);
+      await this.restoreTables(run, rereadMarkOf({ ...target, ai_usage: usage })?.tables ?? {}, changedBy(sources, opts.accepted_at));
+      return await this.leave(run, mine);
+    } catch (error) {
+      if (!rescue.alerted && tries >= IMPORT_REREAD_RESCUE_ALERT_TRIES && (await this.markAlerted(mine, usage, rescue))) {
+        this.tellPlatform(run, tries, error);
+      }
+      throw error;
+    }
+  }
+
+  /** Recorded before telling, so nobody tells it twice. Not recorded: the next try tells. */
+  private async markAlerted(
+    mine: Prisma.import_runsWhereInput,
+    usage: Record<string, unknown>,
+    rescue: Record<string, unknown>,
+  ): Promise<boolean> {
+    try {
+      const marked = await this.prisma.import_runs.updateMany({
+        where: { ...mine, ai_usage: { equals: json(usage) } },
+        data: { ai_usage: json({ ...usage, reread_rescue: { ...rescue, alerted: true } }) },
+      });
+      return (marked?.count ?? 0) > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  /** One alert per import that cannot go back to review: ids and figures, never what the file says. */
+  private tellPlatform(run: StagingRunRecord, tries: number, error?: unknown): void {
+    this.alerts?.capture({
+      source: 'job',
+      process: 'cron import-ai-orphans · volver a leer páginas',
+      errorType: 'IMPORT_REREAD_NOT_CLOSED',
+      severity: 'critical',
+      title: 'Una importación no logra volver a revisión después de leer sus páginas otra vez',
+      message: `Falló ${tries} veces seguidas. Se sigue intentando.`,
+      details: { run_id: run.id, tries, error: error === undefined ? 'process_died' : ((error as Error)?.name ?? 'Error') },
+      storeId: run.store_id,
+      organizationId: run.organization_id,
+      groupKey: `import-reread-not-closed-${run.id}`,
+      context: { module: 'Importador', action: 'devolver a revisión una importación', origin: 'cron:import-ai-orphans' },
+    });
   }
 
   private async sourcesOf(run: Pick<ImportRereadTarget, 'id' | 'store_id'>): Promise<{ id: number; ai_batches: unknown }[]> {
@@ -248,22 +335,25 @@ export class ImportRereadRescueService {
   /**
    * Tables still `rereading`: back to the status they had. The ones that did
    * change (new, or without the rows of a page already replaced) are validated
-   * first; one that cannot be is asked about, so it never loads unchecked. One
-   * that can be neither would stay out of what can be loaded without a word:
-   * it throws once the others are back, and the next sweep tries again.
+   * first, and with a page of their file already replaced all of them are: the
+   * review of the document they share may have been left half way, and their
+   * number of rows does not say it. One that cannot be is asked about, so it
+   * never loads unchecked. One that can be neither would stay out of what can
+   * be loaded without a word: it throws once the others are back, and the next
+   * sweep tries again.
    */
-  private async restoreTables(run: StagingRunRecord, before: Record<string, string>): Promise<void> {
+  private async restoreTables(run: StagingRunRecord, before: Record<string, string>, changed: ReadonlySet<number>): Promise<void> {
     const tables = (await this.prisma.import_tables.findMany({
       where: { run_id: run.id, store_id: run.store_id, status: 'rereading' },
       orderBy: { id: 'asc' },
-      select: { id: true, target_key: true, row_count: true },
-    })) as { id: bigint; target_key: string | null; row_count: number | null }[];
+      select: { id: true, source_id: true, target_key: true, row_count: true },
+    })) as { id: bigint; source_id: number; target_key: string | null; row_count: number | null }[];
     let left = 0;
     for (const table of tables) {
       const previous = before[table.id.toString()];
       try {
         const rows = await this.prisma.import_staging_rows.count({ where: { run_id: run.id, table_id: table.id } });
-        if (previous === undefined || rows !== table.row_count) {
+        if (previous === undefined || rows !== table.row_count || changed.has(table.source_id)) {
           try {
             // A page already replaced may have left the document of the others.
             await this.staging.prepareTable(run, table.id, undefined, []);
@@ -301,6 +391,8 @@ export class ImportRereadRescueService {
       if (await this.staging.closeAiRead(run)) return this.moved(run, decisions);
     } catch (error) {
       this.warn(run, 'rows not recounted', error);
+      // A new page without a module still has to ask for it (u5-43): if it cannot, the next sweep goes on.
+      await this.staging.askUndecided(run);
     }
     const to: ImportRunPosition =
       (await this.cards.blockingOpen(run.id)) > 0 ? decisions : { status: 'ready', needs_input_reason: null };

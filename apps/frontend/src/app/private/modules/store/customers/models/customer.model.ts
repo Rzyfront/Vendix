@@ -194,6 +194,8 @@ export interface CustomerFilters {
     tag_id?: number;
     /** Segmento del CRM; el backend lo evalua con sus reglas. */
     segment_id?: number;
+    /** «Ver lo importado»: `public_id` de la importación que los cargó. */
+    import_run?: string;
 }
 
 /** Opciones vivas de los filtros del listado (segmento y etiqueta). */

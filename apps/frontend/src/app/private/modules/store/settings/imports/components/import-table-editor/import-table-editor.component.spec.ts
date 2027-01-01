@@ -1,7 +1,10 @@
-import { Component, signal } from '@angular/core';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { Component, type WritableSignal, signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import {
   importColumnsFixture,
   importRepeatedFixture,
@@ -12,7 +15,7 @@ import {
 } from '../../pages/run/review/review.testing';
 import type { ImportReviewRow } from '../../services/review.api';
 import { ImportTableEditorComponent } from './import-table-editor.component';
-import { IMPORT_WIDE_SCREEN, type ImportCellsEdit } from './table-editor-model';
+import { IMPORT_WIDE_SCREEN, type ImportCellsEdit, injectImportFigures } from './table-editor-model';
 
 /** Como lo usa Revisar: una elección por fila repetida y otra para todas. */
 @Component({
@@ -46,7 +49,7 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
 
   const show = (rows: ImportReviewRow[], page = 1, total = rows.length): HTMLElement => {
     TestBed.configureTestingModule({
-      providers: [provideRouter([]), ...importReviewProviders(), { provide: IMPORT_WIDE_SCREEN, useValue: wide }],
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), ...importReviewProviders(), { provide: IMPORT_WIDE_SCREEN, useValue: wide }],
     });
     fixture = TestBed.createComponent(ImportTableEditorComponent);
     fixture.componentRef.setInput('page', importRowsFixture(rows, { page, total }));
@@ -87,6 +90,19 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
 
   beforeEach(() => wide.set(true));
 
+  // Como dueño de una tienda que cobra en otra moneda, en la tabla, quiero ver el símbolo donde siempre va.
+  it('el símbolo de la moneda va del lado que dice la tienda, con el signo primero (u5-55)', () => {
+    TestBed.configureTestingModule({ providers: importReviewProviders() });
+    const currency = TestBed.inject(CurrencyFormatService) as unknown as { currencyPosition: WritableSignal<'before' | 'after'> };
+    const figures = TestBed.runInInjectionContext(injectImportFigures);
+    expect(figures('base_price', '28000')).toBe('$28.000');
+    expect(figures('base_price', '-28000.5')).toBe('-$28.000,5');
+    currency.currencyPosition.set('after');
+    expect(figures('base_price', '28000')).toBe('28.000$');
+    expect(figures('base_price', '-28000.5')).toBe('-28.000,5$');
+    expect(figures('stock_quantity', '1200')).toBe('1.200');
+  });
+
   it('es una cuadrícula con sus totales, una sola celda en el orden de Tab y sin la columna que no se importa', () => {
     const el = show([importRowFixture(52), importRowFixture(53)], 2, 52);
     const grid = el.querySelector('table')!;
@@ -124,6 +140,19 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
     await press('Enter');
     expect(edits.map((edit) => [edit.row.row_ref, edit.cells])).toEqual([['Productos!3', { '0': 'Gorra' }]]);
     expect(document.activeElement).toBe(cell(2, 1));
+  });
+
+  it('una celda abierta mientras su fila se guarda: salir sin escribir no borra lo que llegó', async () => {
+    const empty = importRowFixture(2, { cells: [] });
+    show([empty]);
+    expect(fixture.componentInstance.writeRow(empty.row_ref)).toBeTrue();
+    await settle();
+    fixture.detectChanges();
+    fixture.componentRef.setInput('page', importRowsFixture([importRowFixture(2)]));
+    fixture.detectChanges();
+    await press('Enter');
+    expect(edits).toEqual([]);
+    expect(cell(1, 1).textContent).toContain('Producto 2');
   });
 
   it('celda con error: aria-invalid y su mensaje debajo; el mensaje no se repite en «Qué hacer»', () => {
@@ -180,8 +209,8 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
         ],
       }),
     ]);
-    expect(cell(1, 3).querySelector('.line-through')!.textContent).toBe('45000');
-    expect(cell(1, 3).textContent).toContain('48000');
+    expect(cell(1, 3).querySelector('.line-through')!.textContent).toBe('$45.000');
+    expect(cell(1, 3).textContent).toContain('$48.000');
   });
 
   it('excluir, incluir y Alt+↓', async () => {
@@ -227,7 +256,7 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
       wide.set(isWide);
       TestBed.resetTestingModule();
       TestBed.configureTestingModule({
-        providers: [provideRouter([]), ...importReviewProviders(), { provide: IMPORT_WIDE_SCREEN, useValue: wide }],
+        providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting(), ...importReviewProviders(), { provide: IMPORT_WIDE_SCREEN, useValue: wide }],
       });
       const created = TestBed.createComponent(ChoiceHostComponent);
       document.body.appendChild(created.nativeElement);
@@ -300,7 +329,8 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
     );
     fixture.detectChanges();
     const more = el.querySelector<HTMLButtonElement>('[data-more] button')!;
-    expect(more.textContent).toContain('Ver 2 campos más');
+    // 6 datos, 3 a la vista: el del título también cuenta (§14.13: 30 columnas, «Ver 27»).
+    expect(more.textContent).toContain('Ver 3 campos más');
     more.click();
     await settle();
     fixture.detectChanges();
@@ -350,5 +380,97 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
     expect(el.querySelector('[data-editor]')).toBeNull();
     expect(cell(1, 1).getAttribute('aria-readonly')).toBe('true');
     expect(el.querySelector('button[aria-label^="Excluir"]')).toBeNull();
+  });
+
+  describe('documentos y tablas a mano (u5-03)', () => {
+    const doubtful = importRowFixture(2, {
+      cells: [
+        { column: '0', value: 'Camisa Azul' },
+        { column: '1', value: 'CA-1' },
+        { column: '2', value: '45000', confidence: 'low', doubt: { code: 'low_confidence', message: 'La cifra se ve borrosa' } },
+      ],
+    });
+
+    it('una celda leída con duda dice el motivo, en la cuadrícula y en el teléfono', () => {
+      const el = show([doubtful]);
+      const note = el.querySelector(`#${cell(1, 3).getAttribute('aria-describedby')}`)!;
+      expect(note.textContent).toContain('La cifra se ve borrosa');
+      expect(cell(1, 3).getAttribute('aria-invalid')).toBeNull();
+      wide.set(false);
+      fixture.detectChanges();
+      expect(el.querySelector('[data-row]')!.textContent).toContain('La cifra se ve borrosa');
+    });
+
+    it('en el teléfono, 30 columnas: 3 datos y «Ver 27 campos más»', () => {
+      wide.set(false);
+      const el = show([importRowFixture(2)]);
+      const refs = Array.from({ length: 30 }, (_, index) => `${index}`);
+      fixture.componentRef.setInput(
+        'tableColumns',
+        importColumnsFixture({
+          columns: refs.map((column) => ({ column, header: `C${column}`, samples: [], field: `f${column}`, decided_by: 'rule' })),
+        }),
+      );
+      fixture.componentRef.setInput(
+        'page',
+        importRowsFixture([importRowFixture(2, { cells: refs.map((column) => ({ column, value: `v${column}` })) })]),
+      );
+      fixture.detectChanges();
+      expect(el.querySelectorAll('[data-row] dl > div').length).toBe(3);
+      expect(el.querySelector('[data-more]')!.textContent).toContain('Ver 27 campos más');
+    });
+
+    it('leída de una página: se agregan filas, y las que trajo solo se excluyen', () => {
+      const el = show([importRowFixture(1)]);
+      expect(el.querySelector('[data-add-row]')).toBeNull();
+      fixture.componentRef.setInput('addable', true);
+      fixture.detectChanges();
+      expect(el.querySelector('[data-add-row]')).not.toBeNull();
+      expect(el.querySelector('button[aria-label="Quitar Producto 1"]')).toBeNull();
+    });
+
+    it('la línea que agrega Vendix es una fila más, con su valor y «Cambiar cuenta», ancha y en el teléfono', () => {
+      const el = show([importRowFixture(1)]);
+      fixture.componentRef.setInput('added', { name: 'Cuadre', values: { base_price: '$1.000' }, detail: '$1.000 al crédito' });
+      const change = jasmine.createSpy('changeAdded');
+      fixture.componentInstance.changeAdded.subscribe(change);
+      fixture.detectChanges();
+      const line = (): HTMLElement => el.querySelector('[data-testid="added-line"]')!;
+      expect(line().closest('table')!.getAttribute('aria-rowcount')).toBe('3');
+      expect(line().querySelector('[data-field="base_price"]')!.textContent!.trim()).toBe('$1.000');
+      line().querySelector('button')!.click();
+      wide.set(false);
+      fixture.detectChanges();
+      expect(line().getAttribute('role')).toBe('listitem');
+      expect(line().textContent).toContain('$1.000 al crédito');
+      line().querySelector('button')!.click();
+      expect(change).toHaveBeenCalledTimes(2);
+      fixture.componentRef.setInput('readOnly', true);
+      fixture.detectChanges();
+      expect(line().querySelector('button')).toBeNull();
+    });
+
+    it('a mano: «Agregar fila», «Quitar fila», y Enter en la última celda sigue con otra fila', async () => {
+      const el = show([importRowFixture(1), importRowFixture(2)]);
+      fixture.componentRef.setInput('manual', true);
+      fixture.detectChanges();
+      const added = jasmine.createSpy('addRow');
+      const removed: number[] = [];
+      fixture.componentInstance.addRow.subscribe(added);
+      fixture.componentInstance.removeRow.subscribe((row) => removed.push(row.row_number));
+      el.querySelector<HTMLButtonElement>('[data-add-row] button')!.click();
+      expect(added).toHaveBeenCalledTimes(1);
+      el.querySelector<HTMLButtonElement>('button[aria-label="Quitar Producto 2"]')!.click();
+      expect(removed).toEqual([2]);
+
+      cell(2, 3).focus();
+      await press('Enter');
+      const editor = el.querySelector<HTMLInputElement>('[data-editor]')!;
+      editor.value = '99';
+      editor.dispatchEvent(new Event('input'));
+      await press('Enter');
+      expect(edits.map((edit) => edit.cells)).toEqual([{ '2': '99' }]);
+      expect(added).toHaveBeenCalledTimes(2);
+    });
   });
 });

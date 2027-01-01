@@ -20,7 +20,7 @@ describe('ImportFilterPills (u5-03a, §14.4 «Filtros»)', () => {
     const pills = Array.from(group.querySelectorAll('button'));
     expect(pills.map((pill) => pill.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
       'Todas 1.240',
-      'Con error 5',
+      'Por corregir 5',
       'Nuevos 1.000',
       'Ya existen 200',
       'Posibles repetidos 30',

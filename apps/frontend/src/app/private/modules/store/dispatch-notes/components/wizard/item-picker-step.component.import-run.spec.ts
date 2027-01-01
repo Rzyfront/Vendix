@@ -4,7 +4,7 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { ActivatedRoute, Params, Router } from '@angular/router';
 import { Subject, of, throwError } from 'rxjs';
 
-import { ItemPickerStepComponent } from './item-picker-step.component';
+import { ItemPickerStepComponent, serialsUnknown } from './item-picker-step.component';
 import { DispatchNoteWizardService, WizardItem } from '../../services/dispatch-note-wizard.service';
 import { PosProductService, Product } from '../../../pos/services/pos-product.service';
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
@@ -270,7 +270,7 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
 
       expect(wizard.items().length).toBe(28);
       expect(toast.warning.calls.allArgs().flat().sort()).toEqual(
-        [DOCUMENT_LINES_COPY.lookupError(1), DOCUMENT_LINES_COPY.serialLookupError].sort(),
+        [DOCUMENT_LINES_COPY.lookupError(1), serialsUnknown(28)].sort(),
       );
       // The value, then one try for the marks: a throttled catalog is not insisted on.
       expect(products.searchProducts).toHaveBeenCalledTimes(2);
@@ -308,10 +308,94 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
 
       expect(wizard.items().length).toBe(200);
       expect(products.searchProducts).toHaveBeenCalledTimes(150);
-      expect(toast.warning).toHaveBeenCalledOnceWith(DOCUMENT_LINES_COPY.serialLookupError);
+      expect(toast.warning).toHaveBeenCalledOnceWith(serialsUnknown(200));
     });
 
-    it('una línea sin costo ni SKU en un traslado queda en 0 y lo dice', () => {
+    describe('productos sin su marca de seriales (u5-26)', () => {
+      const line = (product_id: number, sku: string | null, name: string | null): ImportDocumentLine => ({
+        product_id, sku, name, quantity: 1, unit_cost: 10,
+      });
+      /** Answers with the product whose code is the id in the search («S-7», «Cable 7»). */
+      const answers = ({ search }: { search: string }) =>
+        of({ products: [{ id: Number(search.replace(/\D/g, '')), requires_serial_numbers: true }] });
+      const searched = () => products.searchProducts.calls.allArgs().map(([q]) => (q as { search: string }).search);
+
+      it('una línea sin SKU cuyo producto no viene en la búsqueda cuenta en el aviso', () => {
+        api.lines.and.returnValue(of({ lines: [line(1, 'S-1', 'Celular'), line(2, null, 'Cable')], unmatched: [] }));
+        products.searchProducts.and.callFake((q: { search: string }) =>
+          q.search === 'Cable' ? of({ products: [{ id: 999 }] }) : answers(q),
+        );
+        create();
+
+        expect(wizard.items().map((i) => i.requires_serial_numbers)).toEqual([true, false]);
+        expect(toast.warning).toHaveBeenCalledOnceWith(serialsUnknown(1));
+      });
+
+      it('si falla la primera petición, al volver al paso se piden las que faltan', () => {
+        api.lines.and.returnValue(of({ lines: [line(1, 'S-1', null), line(2, 'S-2', null)], unmatched: [] }));
+        products.searchProducts.and.callFake((q: { search: string }) =>
+          q.search === 'S-1' ? answers(q) : throwError(() => new HttpErrorResponse({ status: 429 })),
+        );
+        create();
+        expect(toast.warning).toHaveBeenCalledOnceWith(serialsUnknown(1));
+
+        toast.warning.calls.reset();
+        products.searchProducts.calls.reset();
+        products.searchProducts.and.callFake(answers);
+        create();
+        expect(searched()).toEqual(['S-2']);
+        expect(wizard.items().map((i) => i.requires_serial_numbers)).toEqual([true, true]);
+        expect(toast.warning).not.toHaveBeenCalled();
+        products.searchProducts.calls.reset();
+        create();
+        expect(searched()).toEqual([]);
+      });
+
+      it('con más de 150 productos, al volver se piden los otros 50, sin repetir los ya marcados', () => {
+        api.lines.and.returnValue(
+          of({ lines: Array.from({ length: 200 }, (_, i) => line(i + 1, `S-${i + 1}`, null)), unmatched: [] }),
+        );
+        products.searchProducts.and.callFake(answers);
+        create();
+        expect(toast.warning).toHaveBeenCalledOnceWith(serialsUnknown(50));
+
+        products.searchProducts.calls.reset();
+        create();
+        expect(searched()).toEqual(Array.from({ length: 50 }, (_, i) => `S-${i + 151}`));
+        expect(wizard.items().every((i) => i.requires_serial_numbers)).toBeTrue();
+        expect(toast.warning).toHaveBeenCalledTimes(1);
+      });
+
+      it('la consulta de una importación que se dejó no frena la de la siguiente', () => {
+        const slow = new Subject<{ products: unknown[] }>();
+        products.searchProducts.and.returnValue(slow);
+        api.lines.and.returnValue(of({ lines: [line(1, 'S-1', null)], unmatched: [] }));
+        create();
+        wizard.reset();
+        wizard.setDirection('inbound');
+        wizard.setSubtype('purchase_receipt');
+        products.searchProducts.calls.reset();
+        products.searchProducts.and.callFake(answers);
+        api.lines.and.returnValue(of({ lines: [line(2, 'S-2', null)], unmatched: [] }));
+        queryParams = { import_run: PUBLIC_ID, table: '43' };
+        create();
+        expect(searched()).toEqual(['S-2']);
+        expect(wizard.items().map((i) => i.requires_serial_numbers)).toEqual([true]);
+        slow.next({ products: [{ id: 1, requires_serial_numbers: true }] });
+        expect(wizard.items().map((i) => i.product_id)).toEqual([2]);
+      });
+
+      it('volver al paso mientras se consultan no las pide dos veces', () => {
+        const search = new Subject<{ products: unknown[] }>();
+        products.searchProducts.and.returnValue(search);
+        api.lines.and.returnValue(of({ lines: [line(1, 'S-1', null)], unmatched: [] }));
+        create();
+        create();
+        expect(products.searchProducts).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it('una línea sin precio ni SKU en un traslado queda en 0 y lo dice, hablando de precio (u5-50)', () => {
       wizard.setDirection('outbound');
       wizard.setSubtype('transfer_out');
       api.lines.and.returnValue(
@@ -319,12 +403,14 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
       );
       const step = create();
 
-      expect(products.searchProducts).not.toHaveBeenCalled();
+      // Its value is not looked up without a code; only its «S/N» mark, by name.
+      expect(products.searchProducts).toHaveBeenCalledTimes(1);
+      expect(toast.warning).toHaveBeenCalledOnceWith(serialsUnknown(1));
       expect(step.importLinesNotices()).toEqual([
         {
           kind: 'unpriced',
-          title: '1 línea sin costo',
-          hint: DOCUMENT_LINES_COPY.unpricedDispatchHint,
+          title: '1 línea sin precio',
+          hint: 'El archivo no trae su precio, o lo trae en 0: la remisión queda sin el valor de estas líneas.',
           labels: ['Sin código'],
           keys: ['3:'],
         },
@@ -458,6 +544,30 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
         expect(shown(create())).toEqual([]);
       });
 
+      it('quitar el ítem se lleva su aviso: agregarlo a mano con el mismo valor no avisa (u5-26)', () => {
+        api.lines.and.returnValue(of({ lines: MIXED, unmatched: [] }));
+        const step = create();
+        expect(shown(step)).toEqual([NOTICE]);
+        const [item] = wizard.items();
+
+        step.removeItem(0);
+        wizard.addItem(item);
+        expect(shown(step)).toEqual([]);
+      });
+
+      it('en una remisión de salida habla del valor, no del costo (u5-26)', () => {
+        wizard.setDirection('outbound');
+        wizard.setSubtype('transfer_out');
+        api.lines.and.returnValue(of({ lines: MIXED, unmatched: [] }));
+        const step = create();
+
+        expect(shown(step)).toEqual([
+          ['1 producto con unidades sin valor', ['Tornillo: 99 unidades venían sin valor']],
+        ]);
+        expect(step.importLinesNotices()[0].hint).toContain('El valor que ves');
+        expect(step.importLinesNotices()[0].hint).not.toContain('costo');
+      });
+
       it('todas sin costo: como antes, con el costo del catálogo y sin aviso', () => {
         api.lines.and.returnValue(
           of({ lines: MIXED.map(({ unit_cost, ...line }) => line), unmatched: [] }),
@@ -563,6 +673,7 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
     });
 
     it('volver al paso con los ítems ya cargados no los repite: el aviso y el cierre otra vez', () => {
+      products.searchProducts.and.returnValue(of({ products: importView().lines.map((l) => ({ id: l.product_id })) }));
       create();
       api.handedOff.calls.reset();
       products.searchProducts.calls.reset();

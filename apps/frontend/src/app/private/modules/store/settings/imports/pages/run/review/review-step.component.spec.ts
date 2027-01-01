@@ -7,7 +7,7 @@ import { NEVER } from 'rxjs';
 
 import { environment } from '../../../../../../../../../environments/environment';
 import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
-import type { ImportStockEntryView } from '../../../../../../../../shared/constants/imports-contract';
+import type { ImportDecisionView, ImportStockEntryView } from '../../../../../../../../shared/constants/imports-contract';
 import { IMPORT_WIDE_SCREEN } from '../../../components/import-table-editor/table-editor-model';
 import type { ImportReviewColumns, ImportReviewRow, ImportReviewView } from '../../../services/review.api';
 import { ImportProgressSse } from '../../../services/import-progress.sse';
@@ -24,6 +24,7 @@ import {
   importRowFixture,
   importRowsFixture,
   importTableFixture,
+  onImportScreen,
   useImportChoices,
 } from './review.testing';
 
@@ -45,6 +46,17 @@ const stockEntry = (patch: Partial<ImportStockEntryView> = {}): ImportStockEntry
   block: null,
   ...patch,
 });
+
+/** 0 (negro) a 255 (blanco) de un color ya calculado, pintado para aceptar cualquier formato. */
+const brightness = (color: string): number => {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, 1, 1);
+  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+  return 0.299 * r + 0.587 * g + 0.114 * b;
+};
 
 describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
   let fixture: ComponentFixture<ReviewStepComponent>;
@@ -150,8 +162,8 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     });
     await open({ tables: [table] });
     expect(el().textContent).toContain('Detectado: exportación de Siigo · Productos');
-    expect(primary().textContent).toContain('Cargar 1 registro');
-    expect(text('[data-testid="counters"]')).toBe('1 error · 0 decisiones');
+    expect(primary().textContent).toContain('Cargar 1 producto');
+    expect(text('[data-testid="counters"]')).toBe('1 fila con error quedará por fuera');
 
     const cell = el().querySelector<HTMLElement>('[data-r="2"][data-c="3"]')!;
     expect(cell.getAttribute('aria-invalid')).toBe('true');
@@ -168,8 +180,8 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
       tables: [{ ...table, counts: importCountsFixture({ total: 2, create: 2 }) }],
     });
     expect(edit.request.body).toEqual({ revision: 5, row_version: 1, cells: { '2': '48000' } });
-    expect(primary().textContent).toContain('Cargar 2 registros');
-    expect(text('[data-testid="counters"]')).toBe('0 errores · 0 decisiones');
+    expect(primary().textContent).toContain('Cargar 2 productos');
+    expect(text('[data-testid="counters"]')).toBe('Sin pendientes');
 
     el().querySelector<HTMLButtonElement>('button[aria-label="Excluir Producto 2"]')!.click();
     server.rows['10'] = [importRowFixture(2, { excluded: true, status: 'excluded' }), importRowFixture(3)];
@@ -178,7 +190,7 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     });
     // La segunda edición sale con la revisión que dejó la primera.
     expect(exclude.request.body).toEqual({ revision: 6 });
-    expect(primary().textContent).toContain('Cargar 1 registro');
+    expect(primary().textContent).toContain('Cargar 1 producto');
     expect(text('[data-summary="left_out"]')).toContain('1 excluida');
   });
 
@@ -203,7 +215,7 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     expect(card.textContent).toContain('¿Qué hacemos con la columna «Cantidad»?');
     expect(card.textContent).toContain('Stock inicial: crea tu inventario desde cero');
     expect(card.querySelectorAll('input[type="radio"]:checked').length).toBe(0);
-    expect(text('h2#import-decisions-title')).toBe('Necesitamos 1 decisión');
+    expect(text('h2#import-decisions-title')).toBe('Te hago una pregunta');
 
     // La primaria no está deshabilitada: lleva a lo pendiente.
     expect(primary().disabled).toBeFalse();
@@ -322,8 +334,8 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     const match = el().querySelector('app-import-existing-match')!;
     expect(match.textContent).toContain('mismo código de barras 7701234567890');
     expect(match.querySelector('a')!.getAttribute('href')).toBe('/admin/products/edit/55');
-    expect(match.querySelector('[data-testid="match-changes"]')!.textContent).toContain('48000');
-    expect(match.textContent).toContain('Se deja como está. Pronto podrás actualizarlo o reemplazarlo');
+    expect(match.querySelector('[data-testid="match-changes"]')!.textContent).toContain('$48.000');
+    expect(match.textContent).toContain('Se deja como está');
   });
 
   it('todo repetido o fuera de alcance: «Guardar archivo», dice por qué y pide confirmar solo guardar', async () => {
@@ -432,7 +444,7 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     expect(byText('Subir otro archivo', empty)).toBeDefined();
     expect(empty.textContent).toContain('100 fuera de alcance');
     expect(el().querySelector('[data-testid="primary"]')).toBeNull();
-    expect(el().textContent).toContain('Ventas históricas: Se podrá cargar en la próxima versión. Tu archivo queda guardado.');
+    expect(el().textContent).toContain('Ventas históricas: Se guarda para consulta');
   });
 
   it('aviso contable: cuántos asientos, su total y sus cuentas; el bloqueo lleva a Mapeo de cuentas y frena', async () => {
@@ -459,6 +471,13 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     primary().click();
     await settle();
     expect(document.activeElement).toBe(strip);
+  });
+
+  it('tiendas que solo comparten una cuenta: el aviso no nombra media pareja (u5-25)', async () => {
+    await open({ stock_entry: stockEntry({ entries_count: 2, total: '13001.00', debit_account: null }) });
+    const shown = text('[data-testid="stock-entry"]');
+    expect(shown).toContain('por $13.001 en total');
+    expect(shown).not.toContain('contra');
   });
 
   it('without_location: dice cuántas filas esperan bodega y en 0 no se ve', async () => {
@@ -592,7 +611,28 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
   });
 
   it('balance de apertura: los totales, la diferencia y la línea que agrega Vendix, antes de cargar', async () => {
+    server.columns['10'] = importColumnsFixture({
+      columns: [
+        { column: '0', header: 'Cuenta', samples: [], field: 'account_code', decided_by: 'rule' },
+        { column: '1', header: 'Nombre', samples: [], field: 'account_name', decided_by: 'rule' },
+        { column: '2', header: 'Haber', samples: [], field: 'credit', decided_by: 'rule' },
+      ],
+    });
     await open({
+      decisions: [
+        importDecisionFixture({
+          kind: 'opening_plug',
+          impact: 'high',
+          status: 'resolved',
+          chosen: 'plug:370505:1000.00:credit',
+          chosen_by: 'user',
+          options: [
+            { value: 'plug:370505:1000.00:credit', label: 'Cuadrar contra 370505 Utilidades acumuladas' },
+            { value: 'fix', label: 'Corregir el archivo' },
+          ],
+          details: { account_code: '370505', line: 'Cuadre de apertura', missing_side: 'credit' },
+        }),
+      ],
       tables: [
         importTableFixture({
           notices: [
@@ -604,7 +644,18 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     });
     const notices = Array.from(el().querySelectorAll('[data-testid="notice"]')).map((line) => line.textContent?.trim());
     expect(notices[0]).toContain('Débitos $5.000 · Créditos $5.000 · Diferencia $0');
-    expect(notices[1]).toContain('Vendix agrega la línea «Cuadre de apertura» en 370505 Utilidades acumuladas: $1.000 al crédito');
+    expect(notices.length).toBe(1);
+    const line = el().querySelector<HTMLElement>('[data-testid="added-line"]')!;
+    expect(line.textContent).toContain('Cuadre de apertura');
+    const values = Array.from(line.querySelectorAll('[data-field]')).map((value) => value.textContent!.trim());
+    expect(values).toEqual(['370505', 'Utilidades acumuladas', '$1.000']);
+    byText('Cambiar cuenta', line)!.click();
+    await settle();
+    fixture.detectChanges();
+    await settle();
+    const card = el().querySelector<HTMLElement>('app-import-decision-card')!;
+    expect(card.querySelectorAll('input[type="radio"]').length).toBe(2);
+    expect(card.contains(document.activeElement)).toBeTrue();
   });
 
   it('sin permiso para un módulo: lo dice, no cuenta sus filas y «Dejar por fuera» lo saca', async () => {
@@ -623,6 +674,17 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     });
     expect(out.request.body).toEqual({ revision: 5, target_key: null });
     expect(el().querySelector('app-empty-state')).not.toBeNull();
+  });
+
+  it('una carga interrumpida antes de escribir vuelve a Revisar, lo dice y se puede cargar de nuevo (u5-04)', async () => {
+    await open({ load_interrupted: true });
+    expect(text('[data-testid="load-interrupted"]')).toBe(
+      'La carga se interrumpió antes de empezar: no se escribió nada. Puedes cargar de nuevo',
+    );
+    expect(primary().disabled).toBeFalse();
+    fixture.destroy();
+    await open();
+    expect(text('[data-testid="load-interrupted"]')).toBe('');
   });
 
   it('revisión vieja: no envía nada más hasta «Ver cambios»', async () => {
@@ -661,7 +723,7 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     expect(toast.error).toHaveBeenCalledOnceWith('Ese campo no existe en el módulo de esta tabla.');
   });
 
-  it('«Con error»: un mismo valor para todas y «Siguiente pendiente» lleva a la primera celda', async () => {
+  it('«Con errores»: un mismo valor para todas y «Siguiente pendiente» lleva a la primera celda', async () => {
     const wrong = (n: number): ImportReviewRow =>
       importRowFixture(n, {
         action: 'error',
@@ -718,25 +780,288 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
         decisions: [importDecisionFixture(), importDecisionFixture({ id: '91', kind: 'location', impact: 'high' })],
         tables: [importTableFixture(), importTableFixture({ table_id: '11', locator: 'Otra', target: 'customers' })],
       });
-      const all = Array.from(el().querySelectorAll<HTMLElement>('*'));
-      const ids = all.map((node) => node.id).filter(Boolean);
-      expect(ids.length).toBe(new Set(ids).size);
-      for (const node of all) {
-        for (const attribute of ['aria-labelledby', 'aria-describedby', 'aria-controls']) {
-          for (const id of (node.getAttribute(attribute) ?? '').split(' ').filter(Boolean)) {
-            expect(ids).withContext(`${attribute} en ${node.tagName}`).toContain(id);
+      for (const where of ['panorama', 'tabla']) {
+        if (where === 'tabla') {
+          el().querySelector<HTMLButtonElement>('[data-module="11"]')!.click();
+          await answerReads();
+        }
+        expect(!!el().querySelector('app-import-table-editor')).withContext(where).toBe(where === 'tabla');
+        const all = Array.from(el().querySelectorAll<HTMLElement>('*'));
+        const ids = all.map((node) => node.id).filter(Boolean);
+        expect(ids.length).toBe(new Set(ids).size);
+        for (const node of all) {
+          for (const attribute of ['aria-labelledby', 'aria-describedby', 'aria-controls']) {
+            for (const id of (node.getAttribute(attribute) ?? '').split(' ').filter(Boolean)) {
+              expect(ids).withContext(`${attribute} en ${node.tagName}`).toContain(id);
+            }
           }
         }
+        for (const control of el().querySelectorAll<HTMLElement>('button, a[href], select, input:not([aria-hidden="true"])')) {
+          const labels = (control as HTMLInputElement).labels;
+          const name = control.getAttribute('aria-label') || control.textContent?.trim() || labels?.[0]?.textContent?.trim();
+          expect(name).withContext(control.outerHTML.slice(0, 160)).toBeTruthy();
+        }
+        expect(el().querySelectorAll('h1').length).toBe(1);
       }
-      for (const control of el().querySelectorAll<HTMLElement>('button, a[href], select, input:not([aria-hidden="true"])')) {
-        const labels = (control as HTMLInputElement).labels;
-        const name = control.getAttribute('aria-label') || control.textContent?.trim() || labels?.[0]?.textContent?.trim();
-        expect(name).withContext(control.outerHTML.slice(0, 160)).toBeTruthy();
-      }
-      expect(el().querySelectorAll('h1').length).toBe(1);
       fixture.destroy();
       store.reset();
     }
+  });
+
+  /**
+   * Como dueño que trae su negocio en un archivo, en Revisar, quiero ver primero
+   * qué módulos vienen, corregir en una tabla grande y responder de a una.
+   */
+  describe('diseño nuevo (u5-53)', () => {
+    const customers = importTableFixture({
+      table_id: '11', target: 'customers', locator: 'Clientes', counts: importCountsFixture({ total: 4, create: 3, error: 1 }),
+    });
+    const sales = importTableFixture({
+      table_id: '12', target: null, locator: 'Ventas', unsupported_kind: 'historical_sales', counts: importCountsFixture({}), received_rows: 100,
+    });
+    const decided = (id: string, kind: ImportDecisionView['kind']): ImportDecisionView =>
+      importDecisionFixture({ id, kind, status: 'resolved', chosen: 'keep_last', chosen_by: 'user' });
+    const module = (id: string): HTMLButtonElement | null => el().querySelector(`[data-module="${id}"]`);
+
+    it('una sola tabla: se entra directo a ella, sin panorama ni «Todos los módulos»', async () => {
+      await open();
+      expect(text('h1')).toBe('Encontré 3 productos');
+      expect(el().querySelector('app-import-panorama')).toBeNull();
+      expect(el().querySelector('[data-testid="to-panorama"]')).toBeNull();
+      expect(el().querySelector('table[role="grid"]')).not.toBeNull();
+      expect(text('[data-testid="mood"]')).toContain('Todo en orden');
+    });
+
+    it('varias tablas: primero el panorama; al tocar un módulo se abre su tabla y se puede volver', async () => {
+      const waiting = { state: 'waiting' as const, written: 0, errors: 0 };
+      await open({
+        tables: [customers, importTableFixture(), sales],
+        load_modules: [{ target: 'products', ...waiting }, { target: 'customers', ...waiting }],
+      });
+      expect(text('h1')).toBe('Encontré 2 módulos');
+      expect(el().querySelector('table[role="grid"]')).toBeNull();
+      // Con el orden de carga del servidor, ese manda sobre el del archivo.
+      expect(Array.from(el().querySelectorAll('[data-module]')).map((card) => card.getAttribute('data-module'))).toEqual(['10', '11']);
+      expect(module('10')!.textContent).toContain('Listo');
+      expect(module('11')!.textContent).toContain('1 por corregir');
+      expect(text('[data-kept="12"]')).toContain('Ventas');
+      expect(primary().textContent).toContain('Cargar 6 registros');
+
+      module('11')!.click();
+      await answerReads();
+      expect(fixture.componentInstance.review.table()?.table_id).toBe('11');
+      expect(text('h1')).toBe('Clientes');
+      expect(el().querySelector('table[role="grid"]')).not.toBeNull();
+      expect(document.activeElement).toBe(el().querySelector('h1'));
+
+      el().querySelector<HTMLButtonElement>('[data-testid="to-panorama"]')!.click();
+      await answerReads();
+      expect(module('10')).not.toBeNull();
+      expect(document.activeElement).toBe(module('11'));
+    });
+
+    it('desde el panorama, «Siguiente pendiente» abre la tabla que tiene el error', async () => {
+      server.rows['11'] = [
+        importRowFixture(2, {
+          action: 'error', status: 'error',
+          cells: [{ column: '0', value: '', error: { code: 'required', message: 'Falta el nombre' } }, { column: '1', value: 'C-1' }, { column: '2', value: '1' }],
+          issues: [{ field: 'name', code: 'required', message: 'Falta el nombre', severity: 'error' }],
+        }),
+      ];
+      await open({ tables: [importTableFixture(), customers] });
+      byText('Siguiente pendiente')!.click();
+      await answerReads();
+      expect(fixture.componentInstance.review.table()?.table_id).toBe('11');
+      expect(lastRowsQuery.value).toContain('action=error');
+      expect((document.activeElement as HTMLElement).dataset).toEqual(jasmine.objectContaining({ r: '1', c: '1' }));
+    });
+
+    it('errores: van en su celda con palabras simples y las cifras quedan alineadas con su formato', async () => {
+      const message = 'El valor de «Precio» no es un número entero.';
+      server.rows['10'] = [
+        importRowFixture(2),
+        importRowFixture(3, {
+          action: 'error', status: 'error',
+          cells: [{ column: '0', value: 'Queso' }, { column: '1', value: 'Q-1' }, { column: '2', value: '12,375', error: { code: 'invalid_number', message } }],
+          issues: [{ field: 'base_price', code: 'invalid_number', message, severity: 'error' }],
+        }),
+      ];
+      await open({ tables: [importTableFixture({ counts: importCountsFixture({ total: 2, create: 1, error: 1 }) })] });
+      const wrong = el().querySelector<HTMLElement>('[data-r="2"][data-c="3"]')!;
+      expect(wrong.textContent).toContain('Usa un número entero');
+      expect(wrong.textContent).toContain('12,375');
+      const right = el().querySelector<HTMLElement>('[data-r="1"][data-c="3"]')!;
+      expect(getComputedStyle(right).textAlign).toBe('right');
+      expect(right.textContent).toMatch(/\$\s?[\d.]+/);
+      expect(text('[data-testid="counters"]')).toBe('1 fila con error quedará por fuera');
+    });
+
+    it('lo de crear categoría y marca se dice una sola vez, con el dato del aviso y no con su redacción (u5-55)', async () => {
+      const creates = (n: number) =>
+        importRowFixture(n, {
+          issues: [
+            { field: 'category_names', code: 'will_create_reference', message: 'Categoría nueva: Lácteos', reference: 'Lácteos', severity: 'warning' },
+            { field: 'brand_name', code: 'will_create_reference', message: 'Marca nueva: Prueba', reference: 'Prueba', severity: 'warning' },
+          ] as ImportReviewRow['issues'],
+        });
+      server.rows['10'] = [creates(2), creates(3)];
+      await open();
+      expect(text('[data-testid="creates"]')).toContain('la categoría «Lácteos» y la marca «Prueba»');
+      expect(text('table[role="grid"]')).not.toContain('nueva:');
+    });
+
+    it('una sola pregunta entre varios módulos dice de cuál es; con un solo módulo no hace falta (u5-55)', async () => {
+      const question = importDecisionFixture({ table_id: '11' });
+      await open({ status: 'needs_input', can_confirm: false, tables: [importTableFixture(), customers], decisions: [question] });
+      expect(text('[data-testid="question-of"]')).toBe('Clientes');
+      expect(el().querySelector('button[aria-label="Pregunta siguiente"]')).toBeNull();
+      fixture.destroy();
+      store.reset();
+      await open({ status: 'needs_input', can_confirm: false, decisions: [importDecisionFixture()] });
+      expect(el().querySelector('[data-testid="question-of"]')).toBeNull();
+    });
+
+    it('el panorama cuenta módulos y no hojas; con una sin destino habla de tablas (u5-55)', async () => {
+      const sheet = (table_id: string, patch: object = {}) => importTableFixture({ table_id, locator: `Hoja ${table_id}`, ...patch });
+      for (const [tables, title] of [
+        [[sheet('10'), sheet('11'), sheet('12')], 'Encontré 1 módulo'],
+        [[sheet('10'), sheet('11'), customers], 'Encontré 2 módulos'],
+        [[sheet('10'), sheet('11'), sheet('12', { target: null })], 'Encontré 3 tablas'],
+      ] as const) {
+        await open({ tables: [...tables] });
+        expect(text('h1')).toBe(title);
+        fixture.destroy();
+        store.reset();
+      }
+    });
+
+    it('en la única tabla, al agregar otro archivo o importar otra hoja se sigue en ella, con el camino al panorama (u5-55)', async () => {
+      await open();
+      // Otra hoja, sin salir de la pantalla: queda primera y no le quita el lugar.
+      server.view = { ...server.view, revision: 6, tables: [customers, importTableFixture()] };
+      const refreshed = store.refresh();
+      http.expectOne(RUN).flush(ok(server.view));
+      await refreshed;
+      await answerReads();
+      expect(fixture.componentInstance.review.table()?.table_id).toBe('10');
+      expect(el().querySelector('app-import-panorama')).toBeNull();
+      expect(el().querySelector('[data-testid="to-panorama"]')).not.toBeNull();
+
+      // Otro archivo: la pantalla se cierra mientras se analiza y vuelve a abrirse.
+      fixture.destroy();
+      fixture = TestBed.createComponent(ReviewStepComponent);
+      document.body.appendChild(fixture.nativeElement);
+      fixture.detectChanges();
+      await answerReads();
+      expect(fixture.componentInstance.review.table()?.table_id).toBe('10');
+      expect(text('h1')).toBe('Productos');
+
+      el().querySelector<HTMLButtonElement>('[data-testid="to-panorama"]')!.click();
+      await answerReads();
+      expect(text('h1')).toBe('Encontré 2 módulos');
+      // Desde el panorama no hay tabla que conservar.
+      fixture.destroy();
+      fixture = TestBed.createComponent(ReviewStepComponent);
+      document.body.appendChild(fixture.nativeElement);
+      fixture.detectChanges();
+      await answerReads();
+      expect(text('h1')).toBe('Encontré 2 módulos');
+    });
+
+    it('las hojas para consulta se nombran aparte; una oculta sigue por fuera, y el recuento no cambia (u5-55)', async () => {
+      const kept = (table_id: string, received_rows: number, patch: object = {}) =>
+        importTableFixture({
+          table_id, locator: `Hoja ${table_id}`, target: null, unsupported_kind: 'quotes', destination: 'archive',
+          counts: importCountsFixture({}), received_rows, ...patch,
+        });
+      await open({ tables: [importTableFixture(), kept('20', 1250), kept('21', 40)] });
+      expect(text('[data-summary="left_out"]')).toContain('1.290 se guardan para consulta');
+      expect(text('[data-summary="left_out"]')).not.toContain('fuera de alcance');
+      fixture.destroy();
+      store.reset();
+      await open({ tables: [importTableFixture(), kept('20', 1250), kept('21', 40), kept('22', 7, { unsupported_kind: 'hidden_sheet' })] });
+      expect(text('[data-summary="left_out"]')).toContain('1.297');
+      expect(text('[data-summary="left_out"]')).toContain('1.290 se guardan para consulta · 7 fuera de alcance');
+    });
+
+    it('en el teléfono «Módulo» y «Qué hacer» llevan su rótulo a la vista; en computador no se repite (u5-55)', async () => {
+      await open({ tables: [importTableFixture({ target: 'inventory_adjustments', movement: 'initial_stock' })] });
+      const labels = Array.from(el().querySelectorAll<HTMLElement>('[data-testid="bar-label"]'));
+      expect(labels.map((label) => label.textContent!.trim())).toEqual(['Módulo', 'Qué hacer']);
+      for (const [width, seen] of [[360, true], [390, true], [1280, false]] as const) {
+        await onImportScreen(width, 844, () => {
+          for (const label of labels) expect(label.getBoundingClientRect().height > 0).withContext(`${width} ${label.textContent}`).toBe(seen);
+        });
+      }
+    });
+
+    it('cómo se vende la tabla se pregunta aquí y no en «Columnas» (u5-55)', async () => {
+      await open({
+        status: 'needs_input', can_confirm: false,
+        decisions: [importDecisionFixture({
+          kind: 'format', column: 'measure', impact: 'high',
+          options: [{ value: 'measure:kg/', label: 'Sí, se venden por peso' }, { value: 'unit', label: 'No, se venden por unidad' }],
+          details: { message: '1 producto trae una cantidad con decimales. ¿Se vende por peso?', rows: 1, examples: [] },
+        })],
+      });
+      expect(text('app-import-decision-card h3')).toContain('¿Se vende por peso?');
+      expect(el().querySelector('[data-pending^="columns:"]')).toBeNull();
+      el().querySelector<HTMLInputElement>('input[value="measure:kg/"]')!.click();
+      fixture.detectChanges();
+      byText('Guardar decisión')!.click();
+      const saved = await accept('PATCH', '/decisions/90', { status: 'ready', can_confirm: true, decisions: [] });
+      expect(saved.request.body).toEqual({ revision: 5, value: 'measure:kg/' });
+    });
+
+    it('preguntas respondidas: resumidas con «Cambiar»; de seis se ven cinco hasta pedir todas', async () => {
+      await open({ decisions: ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => decided(id, 'duplicate')) });
+      const lines = (): number => el().querySelectorAll('[data-testid="answered"] li').length;
+      expect(text('#import-answered-title')).toBe('Ya respondiste');
+      expect(lines()).toBe(5);
+      el().querySelector<HTMLButtonElement>('[data-testid="answered-all"] button')!.click();
+      fixture.detectChanges();
+      expect(lines()).toBe(6);
+      expect(el().querySelectorAll('[data-testid="answered"] [data-change]').length).toBe(6);
+      expect(el().querySelector('app-import-decision-card')).toBeNull();
+    });
+
+    it('tema oscuro: tarjetas, tabla y barra toman el fondo del tema y su texto se lee', async () => {
+      const root = document.documentElement;
+      const before = root.getAttribute('data-theme');
+      try {
+        await open({ tables: [importTableFixture(), customers] });
+        const parts = ['[data-module="10"]', 'app-import-action-bar > div'];
+        const look = (): string[] => parts.map((selector) => getComputedStyle(el().querySelector(selector)!).backgroundColor);
+        root.setAttribute('data-theme', 'light');
+        const light = look();
+        root.setAttribute('data-theme', 'dark');
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        look().forEach((color, i) => {
+          expect(color).withContext(parts[i]).not.toBe(light[i]);
+          expect(brightness(color)).withContext(parts[i]).toBeLessThan(60);
+        });
+        expect(brightness(getComputedStyle(el().querySelector('[data-module="10"] .font-semibold')!).color)).toBeGreaterThan(180);
+        expect(brightness(getComputedStyle(el().querySelector('h1')!).color)).toBeGreaterThan(180);
+      } finally {
+        if (before === null) root.removeAttribute('data-theme');
+        else root.setAttribute('data-theme', before);
+      }
+    });
+
+    it('celular (390 px): primero la pregunta, luego las filas en tarjetas, y nada se sale de la pantalla', async () => {
+      wide.set(false);
+      await open({ status: 'needs_input', can_confirm: false, decisions: [importDecisionFixture()] });
+      el().style.width = '390px';
+      fixture.detectChanges();
+      const top = (selector: string): number => el().querySelector(selector)!.getBoundingClientRect().top;
+      expect(top('app-import-decision-card')).toBeLessThan(top('.rows-area'));
+      expect(el().querySelector('table')).toBeNull();
+      expect(el().querySelectorAll('[role="list"] [role="listitem"]').length).toBe(2);
+      for (const node of el().querySelectorAll<HTMLElement>('.layout > *, app-import-action-bar')) {
+        expect(node.scrollWidth).withContext(node.className || node.tagName).toBeLessThanOrEqual(398);
+      }
+      el().style.width = '';
+    });
   });
 
   /**
@@ -860,7 +1185,7 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
       expect(edit.request.body.cells).toEqual({ '1': 'NUEVO-3' });
       expect(text('[data-summary="create"]')).toContain('51');
       expect(text('[data-summary="update"]')).toContain('28');
-      expect(primary().textContent).toContain('Cargar 79 registros');
+      expect(primary().textContent).toContain('Cargar 79 productos');
     });
 
     it('un producto con tallas cambia completo y se dice; «Reemplazar» se cuenta aparte', async () => {

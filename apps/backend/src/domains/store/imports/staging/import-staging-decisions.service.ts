@@ -1,6 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { isTypedPortfolioChoice } from '../accounting/portfolio-overlap';
+import { SUBLEDGERS_KIND, isTypedSubledgersYes } from '../adapters/import-subledgers-answer';
+import { isPickedInitialStock, isRepeatedAgain, isTypedAutoEntriesChoice } from '../accounting/auto-entries-choice';
 import {
   IMPORT_BLOCKING_DECISION_KINDS,
   checkImportRunTransition,
@@ -12,7 +15,7 @@ import {
   type ImportRunStatus,
   type NeedsInputReason,
 } from '../contracts/imports-contract';
-import type { StagingRunRecord } from './staging.types';
+import { ADVANCES_KIND, importDecisionKey, isTypedAdvancesChoice, type StagingRunRecord } from './staging.types';
 
 /** A decision card the staging writes (§14.5). Ids, keys and counts only. */
 export interface StagingDecisionDraft {
@@ -70,6 +73,15 @@ export function decisionColumn(suggested: unknown): string | null {
   return null;
 }
 
+/** D17: cards of the whole run (`table_id = null`), one for the stock, the receivables and the payables, read by them and by the entries. */
+export const IMPORT_SUBLEDGERS_KIND = SUBLEDGERS_KIND;
+
+/** «¿Tus saldos iniciales ya incluyen estos gastos?» (§5.3.3, u5-41): one card for the whole run. */
+export const OPENING_EXPENSES_KIND = 'opening_includes_expenses' satisfies ImportDecisionKind;
+
+/** Cards of the whole run (`table_id = null`) that the validation of a table reads. */
+export const IMPORT_RUN_CARD_KINDS: readonly ImportDecisionKind[] = [IMPORT_SUBLEDGERS_KIND, ADVANCES_KIND, OPENING_EXPENSES_KIND];
+
 /** Kinds whose card asks to type CARGAR (§14.5 «Confirmación escrita»). */
 const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, readonly string[]>>> = {
   opening_double_count: ['load_anyway'],
@@ -77,23 +89,52 @@ const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, rea
   opening_overlap: ['load_anyway'],
   // Only at a December 31 cut-off: the year-end close books no entries (§6.3).
   result_accounts: ['load_december'],
-  auto_entries_overlap: ['import_anyway'],
   puc_leaf_with_entries: ['create'],
   puc_leaf_mapped: ['create'],
+  // Its value says which ones.
+  journal_repeated: [],
+  // Its value carries the amount: whichever it is, the inventory of the books stays different.
+  stock_difference: [],
+  portfolio_overlap: [],
+  opening_includes_subledgers: [],
+  // Its details say of which answers the books are short, and by how much.
+  opening_includes_advances: [],
 };
 
 /** «Reemplazar» next to older openings (`replace:<entry>+<mark>`): their balances stay twice. */
 const REPLACE_BESIDE = /^replace:\d+\+/;
 
-const isTypedConfirmation = (kind: string, value: string): boolean =>
-  !!TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind]?.includes(value) || (kind === 'opening_exists' && REPLACE_BESIDE.test(value));
+const isTypedConfirmation = (kind: string, value: string, details?: unknown): boolean =>
+  !!TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind]?.includes(value) ||
+  (kind === 'opening_exists' && REPLACE_BESIDE.test(value)) ||
+  // Its value says which accounts: they may stay twice.
+  (kind === 'opening_double_count' && value.startsWith('absent_ok:')) ||
+  (kind === 'auto_entries_overlap' && isTypedAutoEntriesChoice(value)) ||
+  kind === 'stock_difference' ||
+  (kind === 'journal_repeated' && isRepeatedAgain(value)) ||
+  (kind === 'portfolio_overlap' && isTypedPortfolioChoice(value)) ||
+  (kind === IMPORT_SUBLEDGERS_KIND && isTypedSubledgersYes(value)) ||
+  (kind === ADVANCES_KIND && isTypedAdvancesChoice(value, details));
+
+/** The card admits this answer: one of its options, or a pick of other groups of initial stock, to see their figures (§6.5.1). */
+export const isDecisionAnswer = (kind: string, options: readonly { value: string }[], details: unknown, value: string): boolean =>
+  options.some((o) => o.value === value) || (kind === 'auto_entries_overlap' && isPickedInitialStock(value, options, details));
+
+/** The answer to these cards covers the ones it listed; with more it asks again, with fewer it holds. */
+const LISTED_KINDS: readonly string[] = ['journal_repeated', 'portfolio_overlap', OPENING_EXPENSES_KIND] satisfies ImportDecisionKind[];
 
 /** The card is now about accounts it did not list (`details.accounts`, cut at a maximum, and their `count`). */
-function listsMore(suggested: unknown, details: Record<string, unknown> | undefined): boolean {
+function listsMore(kind: string, suggested: unknown, details: Record<string, unknown> | undefined): boolean {
   const before = fieldOf<Record<string, unknown> | null>(suggested, 'details');
   const listed = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
-  const known = new Set(listed(before?.accounts));
-  return listed(details?.accounts).some((a) => !known.has(a)) || Number(details?.count ?? 0) > Number(before?.count ?? 0);
+  // The portfolio lists each account with its figures, which go in its answer.
+  const nameOf = (item: unknown): unknown => (item && typeof item === 'object' ? fieldOf<string>(item, 'account') : item);
+  const known = new Set(listed(before?.accounts).map(nameOf));
+  // With more repeated entries than fit in the list, fewer of them show others: only their count tells.
+  const cut = kind === 'journal_repeated' && Number(before?.count ?? 0) > known.size;
+  // It names no expense: as many of them that add up to more are other ones (u5-41).
+  if (kind === OPENING_EXPENSES_KIND && Number(details?.amount ?? 0) > Number(before?.amount ?? 0)) return true;
+  return (!cut && listed(details?.accounts).some((a) => !known.has(nameOf(a)))) || Number(details?.count ?? 0) > Number(before?.count ?? 0);
 }
 
 /**
@@ -117,14 +158,26 @@ export class ImportStagingDecisionsService {
     })) as StagingDecisionRecord[];
   }
 
-  /** `{ kind: chosen value }` of the resolved cards of a table (validation scope). */
+  /**
+   * `{ kind: chosen value }` of the resolved cards of a table (validation
+   * scope) and of the ones of the whole run (D17, the advances), like the load reads them
+   * (`ImportApplyRepository.tableDecisions`): the own one wins.
+   */
   async resolvedOf(runId: number, tableId: bigint): Promise<Partial<Record<ImportDecisionKind, string>>> {
     const out: Partial<Record<ImportDecisionKind, string>> = {};
-    for (const d of await this.list(runId, tableId)) {
+    for (const d of [...(await this.ofRun(runId)), ...(await this.list(runId, tableId))]) {
       const value = valueOf(d.chosen);
-      if (d.status === 'resolved' && value) out[d.kind as ImportDecisionKind] = value;
+      if (d.status === 'resolved' && value) out[importDecisionKey(d.kind, decisionColumn(d.suggested)) as ImportDecisionKind] = value;
     }
     return out;
+  }
+
+  /** The live cards of the whole run ({@link IMPORT_RUN_CARD_KINDS}), or only the ones of `kinds`. */
+  async ofRun(runId: number, kinds: readonly ImportDecisionKind[] = IMPORT_RUN_CARD_KINDS): Promise<StagingDecisionRecord[]> {
+    return (await this.prisma.import_decisions.findMany({
+      where: { run_id: runId, table_id: null, kind: { in: [...kinds] }, status: { not: 'obsolete' } },
+      orderBy: { id: 'asc' },
+    })) as StagingDecisionRecord[];
   }
 
   /** The live card of a kind (and column) of a table, if any. */
@@ -139,6 +192,16 @@ export class ImportStagingDecisionsService {
       orderBy: { id: 'asc' },
     })) as StagingDecisionRecord[];
     return rows.find((d) => (column ?? null) === decisionColumn(d.suggested)) ?? null;
+  }
+
+  /** The ones of `tableIds` with a live card of a kind. */
+  async asked(runId: number, tableIds: readonly bigint[], kind: ImportDecisionKind): Promise<Set<bigint>> {
+    if (!tableIds.length) return new Set();
+    const cards = (await this.prisma.import_decisions.findMany({
+      where: { run_id: runId, kind, status: { not: 'obsolete' }, table_id: { in: [...tableIds] } },
+      select: { table_id: true },
+    })) as Pick<StagingDecisionRecord, 'table_id'>[];
+    return new Set(cards.flatMap((card) => (card.table_id === null ? [] : [card.table_id])));
   }
 
   /**
@@ -159,9 +222,10 @@ export class ImportStagingDecisionsService {
       const chosen = valueOf(existing.chosen);
       const stillOffered =
         !!chosen &&
+        // Only what the card lists now: picked groups come back as an option with their own figures.
         draft.options.some((o) => o.value === chosen) &&
         (draft.subject === undefined || fieldOf<string>(existing.suggested, 'subject') === draft.subject) &&
-        !(this.requiresTypedConfirmation(draft.kind, chosen) && listsMore(existing.suggested, draft.details));
+        !((this.requiresTypedConfirmation(draft.kind, chosen) || LISTED_KINDS.includes(draft.kind)) && listsMore(draft.kind, existing.suggested, draft.details));
       await this.prisma.import_decisions.updateMany({
         where: { id: existing.id, run_id: run.id },
         data: {
@@ -249,8 +313,10 @@ export class ImportStagingDecisionsService {
     });
   }
 
-  requiresTypedConfirmation(kind: string, value: string | null): boolean {
-    return value === null ? !!TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind] : isTypedConfirmation(kind, value);
+  /** `details`: of the card, for the kinds whose figures say it. */
+  requiresTypedConfirmation(kind: string, value: string | null, details?: unknown): boolean {
+    if (value !== null) return isTypedConfirmation(kind, value, details);
+    return kind === 'auto_entries_overlap' || !!TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind];
   }
 
   toView(d: StagingDecisionRecord): ImportDecisionView {
@@ -269,7 +335,7 @@ export class ImportStagingDecisionsService {
       suggested: valueOf(d.suggested),
       suggested_by: (d.suggested_by as ImportDecisionView['suggested_by']) ?? null,
       options,
-      requires_typed_confirmation: options.some((o) => isTypedConfirmation(d.kind, o.value)),
+      requires_typed_confirmation: options.some((o) => isTypedConfirmation(d.kind, o.value, details)),
       ...(details ? { details } : {}),
     };
   }

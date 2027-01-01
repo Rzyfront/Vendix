@@ -2,6 +2,7 @@ import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
 import type { FieldSpec, FieldSpecType } from '../contracts/imports-contract';
 import { decimalReading, separatorUsesOf, type SeparatorUse } from '../normalize/semantic-types';
+import { isUnitNotField } from '../normalize/unit-columns';
 import {
   cellText,
   isDateText,
@@ -253,6 +254,15 @@ export function mergedColumn(index: number, layout: Pick<CompiledLayout, 'merges
   return layout.merges.reduce((at, [a]) => (at > a ? at - 1 : at), index);
 }
 
+/** Cells of the file the column `ref` is made of; `width`: cells of the widest row, for the merges. */
+export function cellsOfColumn(ref: string, layout: Pick<CompiledLayout, 'merges'>, width: number): number[] {
+  const written = /^~?(\d+)/.exec(ref);
+  if (!written) return [];
+  const column = Number(written[1]);
+  if (layout.merges.length === 0) return [column];
+  return Array.from({ length: width }, (_, i) => i).filter((i) => mergedColumn(i, layout) === column);
+}
+
 function splitValue(value: string, separator: LayoutSeparator): string[] {
   if (!value) return [value];
   let parts: string[];
@@ -296,7 +306,7 @@ function plainDigits(text: string): string {
  * with a comma → «1234.50». `null` when the text cannot be read that way
  * («1.5» or «1,234.50» with a comma): the separator says nothing about it.
  */
-function decimalText(text: string, decimal: ',' | '.'): string | null {
+export function decimalText(text: string, decimal: ',' | '.'): string | null {
   const value = decimal === ',' ? parseCommaDecimalNumber(text) : parseRenderedNumber(text);
   if (value === null) return null;
   const digits = text.replace(/[^\d.,]/g, '');
@@ -586,13 +596,55 @@ export function normalizeHeader(text: string): string {
     .trim();
 }
 
+/** «INC», «Impoconsumo (%)», «Impuesto al consumo», on the key of a title; «Total inc. impuestos» is «incluidos». */
+export const CONSUMPTION_TAX = /\b(inc(?! (el )?(imp|impuestos?)\b)|impo ?consumo|imp consumo|impuesto (nacional )?al consumo)\b/;
+
+const RATE_WORDS = 'tarifa|porcentaje|porc|tasa|impuestos?|imp|de|del|al|nacional|consumo|inc|impo|impoconsumo|iva|tax|vat|\\d+';
+const RATE_TITLE = new RegExp(`^(?:(?:${RATE_WORDS})(?: |$))+$`);
+const TAX_TITLE = new RegExp(`^(?:(?:${RATE_WORDS}|valor|vr|vlr|v|total|monto|importe|unitario|unit|cop|pesos|linea)(?: |$))+$`);
+const IN_MONEY = /\$|\b(cop|pesos)\b/i;
+
+/** A column with a tax, as a rate or in money: «Valor INC», never «Base INC» or «Precio inc. imp.». */
+export function isTaxColumn(header: string, tax: 'inc' | 'iva'): boolean {
+  const key = headerKey(header);
+  if (!TAX_TITLE.test(key)) return false;
+  return tax === 'inc' ? CONSUMPTION_TAX.test(key) && !/\biva\b/.test(key) : namesVat(header);
+}
+
+/** «Valor IVA», «Impuestos»: the lines have a tax that is not the one of consumption. */
+function namesVat(header: string): boolean {
+  const key = headerKey(header);
+  if (/\biva\b/.test(key)) return true;
+  if (CONSUMPTION_TAX.test(key)) return false;
+  if (/^((valor|vr|vlr|porcentaje|tarifa) )?imp$/.test(key)) return true;
+  return /\b(impuestos?|tax(es)?|vat)\b/.test(key) && !/\b(tipo|type|nombre|clase|base|con|sin|antes|inc|incl\w*)\b/.test(key);
+}
+
+/**
+ * Whether a column may be the rate of a purchase. One of the consumption tax is
+ * only when its title says a rate («Valor INC» is money) and no other column of
+ * the table names the VAT, whatever field that one took: the line would travel
+ * with the INC alone and nobody would say that its VAT is missing (u5-50).
+ * One with the unit of each row is neither a size nor a kind of product
+ * (u5-55); `cells`: the ones of the column, which tell it when it is «Medida».
+ */
+export function takesColumn(header: string, field: string, headers: readonly string[], cells: readonly string[] = []): boolean {
+  if (isUnitNotField(header, field, cells)) return false;
+  if (field !== 'tax_rate') return true;
+  const key = headerKey(header);
+  if (/\biva\b/.test(key) || !/\b(inc|impo ?consumo|consumo)\b/.test(key)) return true;
+  return CONSUMPTION_TAX.test(key) && RATE_TITLE.test(key) && !IN_MONEY.test(header) && !headers.some(namesVat);
+}
+
 /**
  * Deterministic mapping by the field's key, label and synonyms (rule level,
  * no AI): used when a layout op gives a raw table its headers. A field is
- * used once; columns the person already mapped keep their field.
+ * used once; columns the person already mapped keep their field. `cells`: some
+ * of each column, by its ref.
  */
-export function autoMapColumns(columns: StagingColumn[], fields: readonly FieldSpec[]): StagingColumn[] {
+export function autoMapColumns(columns: StagingColumn[], fields: readonly FieldSpec[], cells?: ReadonlyMap<string, readonly string[]>): StagingColumn[] {
   const used = new Set(columns.map((c) => c.field).filter((f): f is string => !!f));
+  const headers = columns.map((c) => c.header);
   return columns.map((column) => {
     if (column.field) return column;
     const header = normalizeHeader(column.header);
@@ -600,7 +652,8 @@ export function autoMapColumns(columns: StagingColumn[], fields: readonly FieldS
     const match = fields.find(
       (f) =>
         !used.has(f.key) &&
-        [f.key, f.label, ...(f.synonyms ?? [])].some((name) => normalizeHeader(name) === header),
+        [f.key, f.label, ...(f.synonyms ?? [])].some((name) => normalizeHeader(name) === header) &&
+        takesColumn(column.header, f.key, headers, cells?.get(column.ref)),
     );
     if (!match) return column;
     used.add(match.key);

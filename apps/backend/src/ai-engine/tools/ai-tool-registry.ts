@@ -21,6 +21,7 @@ import {
 } from './tool-result.normalizer';
 import { VendixHttpException, ErrorCodes } from '../../common/errors';
 import { RequestContextService } from '@common/context/request-context.service';
+import { runAsAgentTool } from './bridge/internal-http';
 import { VexiConfirmationService } from '../../domains/store/vexi/vexi-confirmation.service';
 import { validateToolArgs } from './tool-args.validator';
 import { auditedScheduling } from './parallel-reads';
@@ -134,6 +135,9 @@ export function stampFiscalResponsibility(
     : rest;
 }
 
+/** What stands in the log for an argument that is not written there. */
+const hiddenArg = (value: unknown): string => `[${String(value).length} caracteres]`;
+
 /**
  * Signs the state the person is about to approve with the arguments of the
  * proposal, in place: every surface stores and sends back that same object.
@@ -163,6 +167,11 @@ export interface ToolExecutionOptions {
    * Absent or an open agent: unchanged behavior.
    */
   agentKey?: string;
+  /**
+   * Agent that invokes the tool, for the tool itself and for the calls it
+   * makes to the API (u5-12a). It changes no catalog: that is `agentKey`.
+   */
+  invokingAgentKey?: string;
 }
 
 /** FV0 · TV0.9 (DT-58): fiscal tools of Vex run only inside a store. */
@@ -824,7 +833,10 @@ export class AIToolRegistry {
   async previewForConsent(
     name: string,
     args: Record<string, unknown>,
-    options?: { recheck?: boolean },
+    options: { recheck?: boolean } & Pick<
+      ToolExecutionOptions,
+      'conversationId' | 'invokingAgentKey'
+    > = {},
   ) {
     const canonicalName = this.canonicalName(name);
     const tool = this.get(canonicalName);
@@ -852,8 +864,14 @@ export class AIToolRegistry {
     const validation = validateToolArgs(canonicalName, tool.parameters, args);
     if (!validation.ok)
       throw new VendixHttpException(ErrorCodes.AI_AGENT_004, validation.error);
-    if (!options?.recheck) delete args[APPROVED_STATE_ARG];
-    const raw = await tool.preview(args, context);
+    if (!options.recheck) delete args[APPROVED_STATE_ARG];
+    const caller = {
+      ...context,
+      ...(options.conversationId != null ? { conversation_id: options.conversationId } : {}),
+      ...(options.invokingAgentKey ? { agent_key: options.invokingAgentKey } : {}),
+    };
+    // Like when it is proposed: what the preview asks the API says who asks.
+    const raw = await runAsAgentTool(caller, () => tool.preview!(args, caller));
     const preview = bindApprovedState(
       args,
       raw ? stampFiscalResponsibility(tool, raw) : raw,
@@ -868,6 +886,56 @@ export class AIToolRegistry {
       preview,
       toolVersion: tool.version ?? DEFAULT_TOOL_VERSION,
     };
+  }
+
+  /**
+   * What the person pasted never reaches the log, only its length; neither
+   * inside the steps of a batch or a plan, at any depth or sent as JSON text.
+   */
+  private loggedArgs(
+    tool: Pick<RegisteredTool, 'unloggedArgs'> | undefined,
+    args: Record<string, any>,
+  ): Record<string, any> {
+    const step = typeof args.tool === 'string' ? this.stepArguments(args.arguments) : null;
+    return Object.fromEntries(
+      Object.entries(args).map(([key, value]) => [
+        key,
+        tool?.unloggedArgs?.includes(key)
+          ? hiddenArg(value)
+          : step && key === 'arguments'
+            ? this.loggedArgs(this.get(this.canonicalName(args.tool)), step)
+            : key === 'arguments' && typeof args.tool === 'string' && typeof value === 'string'
+              ? hiddenArg(value)
+              : this.loggedValue(value),
+      ]),
+    );
+  }
+
+  private loggedValue(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map((item) => this.loggedValue(item));
+    if (value && typeof value === 'object') return this.loggedArgs(undefined, value);
+    if (typeof value !== 'string' || !/^\s*[[{]/.test(value)) return value;
+    try {
+      return this.loggedValue(JSON.parse(value));
+    } catch {
+      // Steps cut or badly written: what they carry cannot be told apart.
+      return /"(tool|arguments)"/.test(value) ? hiddenArg(value) : value;
+    }
+  }
+
+  /** Arguments of a step, also when they came as JSON text. */
+  private stepArguments(given: unknown): Record<string, any> | null {
+    let value = given;
+    if (typeof value === 'string') {
+      try {
+        value = JSON.parse(value);
+      } catch {
+        return null;
+      }
+    }
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, any>)
+      : null;
   }
 
   /** Opt-in consumer API. Legacy handlers, aliases and MCP strings stay intact. */
@@ -964,6 +1032,9 @@ export class AIToolRegistry {
       roles: requestContext?.roles,
       ...(options?.conversationId != null
         ? { conversation_id: options.conversationId }
+        : {}),
+      ...((options?.invokingAgentKey ?? options?.agentKey)
+        ? { agent_key: options?.invokingAgentKey ?? options?.agentKey }
         : {}),
       ...(agentDeadlineContext.getStore()
         ? {
@@ -1062,7 +1133,7 @@ export class AIToolRegistry {
 
     try {
       this.logger.log(
-        `Executing tool: ${name} with args: ${JSON.stringify(publicSandboxArgs(tool.name, args)).substring(0, 200)}`,
+        `Executing tool: ${name} with args: ${JSON.stringify(this.loggedArgs(tool, publicSandboxArgs(tool.name, args))).substring(0, 200)}`,
       );
       agentDeadlineContext.getStore()?.assertCanStart();
       // FV0 · TV0.3: the "before" of a fiscal write is its preview, taken
@@ -1071,7 +1142,8 @@ export class AIToolRegistry {
         ? await this.safeFiscalPreview(tool, args, context)
         : null;
       onHandlerStart?.();
-      const result = await tool.handler(args, context);
+      const { handler } = tool;
+      const result = await runAsAgentTool(context, () => handler(args, context));
       if (tool.fiscalResponsibility && isAppliedOutput(result)) {
         await this.emitFiscalWriteApplied(tool, args, context, {
           preview: fiscalBefore,
@@ -1263,7 +1335,7 @@ export class AIToolRegistry {
     args: Record<string, any>,
     context: ToolExecutionContext,
   ): Promise<ToolPreview | undefined> {
-    const preview = await tool.preview!(args, context);
+    const preview = await runAsAgentTool(context, () => tool.preview!(args, context));
     return preview ? stampFiscalResponsibility(tool, preview) : preview;
   }
 

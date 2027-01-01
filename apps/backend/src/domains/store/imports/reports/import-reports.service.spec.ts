@@ -27,7 +27,7 @@ function delegate(rows: Row[]) {
       if (key === 'OR') return cond.some((either: Row) => matches(row, either));
       if (cond && typeof cond === 'object' && !(cond instanceof Date)) {
         if ('in' in cond && !cond.in.some((v: unknown) => String(v) === String(row[key]))) return false;
-        if ('array_contains' in cond) return cond.array_contains.every((want: Row) => (row[key] ?? []).some((have: Row) => have.code === want.code));
+        if ('array_contains' in cond) return cond.array_contains.every((want: Row) => (row[key] ?? []).some((have: Row) => Object.entries(want).every(([k, v]) => have[k] === v)));
         if ('gt' in cond && !(BigInt(row[key]) > BigInt(cond.gt))) return false;
         return true;
       }
@@ -70,8 +70,8 @@ function runRow(over: Row = {}): Row {
 }
 
 const tables: Row[] = [
-  { id: 1n, run_id: RUN_ID, store_id: STORE, source_id: 90, locator: 'Ajustes', target_key: 'inventory_adjustments', apply_order: 2 },
-  { id: 2n, run_id: RUN_ID, store_id: STORE, source_id: 91, locator: 'Hoja1', target_key: 'customers', apply_order: 1 },
+  { id: 1n, run_id: RUN_ID, store_id: STORE, source_id: 90, table_key: 's1', locator: 'Ajustes', target_key: 'inventory_adjustments', apply_order: 2 },
+  { id: 2n, run_id: RUN_ID, store_id: STORE, source_id: 91, table_key: 's1', locator: 'Hoja1', target_key: 'customers', apply_order: 1 },
 ];
 const sources: Row[] = [
   { id: 90, run_id: RUN_ID, store_id: STORE, file_name: 'inventario-****.xlsx' },
@@ -134,13 +134,14 @@ const registry = {
         : undefined,
 };
 
-function setup(over: { run?: Row; items?: Row[]; staging?: Row[] } = {}) {
+function setup(over: { run?: Row; items?: Row[]; staging?: Row[]; outcomes?: Row[] } = {}) {
   const prisma = {
     import_runs: delegate([runRow(over.run)]),
     import_tables: delegate(tables),
     import_sources: delegate(sources),
     import_run_items: delegate(over.items ?? items()),
     import_staging_rows: delegate(over.staging ?? stagingRows()),
+    import_row_outcomes: delegate(over.outcomes ?? []),
   };
   const access = new ImportRunAccessService(prisma as any);
   const service = new ImportReportsService(prisma as any, access, registry as any);
@@ -198,6 +199,17 @@ describe('ImportReportsService · «lo importado» (GET store/imports/:public_id
     expect(sheet.getCell('G2').type).toBe(ValueType.String);
 
     expect(rowsOf(workbook, 'Clientes')[1]).toEqual(['clientes.xlsx · Hoja1 · fila 2', '91:s1:2', 'Creado', 'Vigente', 'Ana', 'ana@x.co']);
+  });
+
+  it('lo que el importador escribe para sí («__measure») no es una columna del archivo (u5-55)', async () => {
+    const data = { sku: 'Q-1', quantity: '12.375', __stated_units: { quantity: 'kg' }, __measure: { unit: 'kg', stock_unit: 'g' }, __reactivate: true };
+    const { service } = setup({
+      items: [{ id: 1n, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: '90:s1:2', action: 'created', revert_status: 'pending', normalized_row: [{ row_ref: '90:s1:2', data }] }],
+    });
+    const file = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.imported(PUBLIC_ID, NOW));
+    const [headers, row] = rowsOf(await sheetsOf(file.buffer), 'Inventario');
+    expect(headers).toEqual(['Ubicación', 'Referencia de fila', 'Acción', 'Estado', 'SKU', 'Cantidad']);
+    expect(row.slice(4)).toEqual(['Q-1', '12.375']);
   });
 
   it('las filas deshechas (revert_status) se marcan «Deshecho» o «Deshecho en parte»', async () => {
@@ -349,6 +361,33 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
     }
   });
 
+  it('un asiento que quedó por fuera va con su motivo; una línea en cero no (u3-11, D21)', async () => {
+    const skipped = (id: bigint, row_number: number, errors: Row[]): Row => ({
+      id, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: `90:s1:${row_number}`, row_number, status: 'applied', action: 'skip', excluded: false, data: {}, errors,
+    });
+    const { service } = setup({
+      staging: [
+        skipped(1n, 2, [{ code: 'unbalanced', message: 'CE-1: no cuadra', severity: 'warning' }]),
+        skipped(2n, 3, [{ code: 'zero_balance', message: 'línea en cero', severity: 'warning' }]),
+      ],
+    });
+    const file = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.errors(PUBLIC_ID, NOW));
+    const rows = rowsOf(await sheetsOf(file.buffer), 'Filas con error').slice(1);
+    expect(rows.map((r) => [r[2], r[6], r[7], r[9]])).toEqual([['90:s1:2', 'El asiento no cuadra: sus débitos y sus créditos son distintos.', 'CE-1: no cuadra', 'Excluida']]);
+    expect(rows[0][8]).toBe('Corrige los valores para que sumen lo mismo.');
+  });
+
+  it('«Sugerencia» dice qué hacer con cada fila con error; la del módulo va primero (u5-54)', async () => {
+    const failed = (id: bigint, errors: Row[], over: Row = {}): Row => ({
+      id, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: `90:s1:${id}`, row_number: Number(id), status: 'error', excluded: false, data: {}, errors, ...over,
+    });
+    const issue = { field: 'quantity', code: 'negative_stock', message: 'x', severity: 'error' };
+    const { service } = setup({ staging: [failed(2n, [issue]), failed(3n, [{ ...issue, suggestion: 'Escribe 5' }]), failed(4n, [issue], { status: 'excluded', excluded: true })] });
+    const file = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.errors(PUBLIC_ID, NOW));
+    const rows = rowsOf(await sheetsOf(file.buffer), 'Filas con error').slice(1);
+    expect(rows.map((r) => r[8] || null)).toEqual(['Escribe 0 o un número mayor.', 'Escribe 5', null]);
+  });
+
   it('un producto creado sin su inventario también va, con su motivo (u6-21)', async () => {
     const created = (id: bigint, row_number: number, errors: Row[]): Row => ({
       id, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: `90:s1:${row_number}`, row_number, status: 'applied', excluded: false, data: { sku: `A-${row_number}` }, errors,
@@ -370,6 +409,68 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
     ]);
   });
 
+  it('una fila cargada que dejó algo por revisar también va: el NIT que otro tomó y el impuesto sin aprobar (u6-29)', async () => {
+    const loaded = (id: bigint, over: Row): Row => ({
+      id, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: `90:s1:${id}`, row_number: Number(id), status: 'imported', excluded: false, action: 'update', data: { sku: `S-${id}` }, ...over,
+    });
+    const nit = { field: 'tax_id', code: 'tax_id_other_supplier', message: 'El NIT ya lo tiene «Molinos»', severity: 'warning' };
+    const staging = [
+      loaded(21n, { errors: [{ ...nit, stage: 'apply' }] }),
+      // «Revisar» showed it: the person already knew.
+      loaded(22n, { errors: [nit] }),
+      loaded(23n, { errors: [{ field: 'tax_category_names', code: 'tax_not_approved', message: 'El impuesto no cambió: lo aprueba el dueño o el contador', severity: 'warning' }] }),
+      loaded(24n, { errors: [{ field: 'stock_quantity', code: 'stock_not_loaded', reason: 'stock_busy', message: 'Se guardó el producto, pero no su inventario', severity: 'warning', stage: 'apply' }] }),
+      loaded(25n, { action: 'create', errors: [{ field: 'stock_quantity', code: 'stock_not_loaded', reason: 'stock_no_time', message: 'Se guardó el producto, pero no su inventario', severity: 'warning', stage: 'apply' }] }),
+    ];
+    const result = (row_number: number, outcome: string): Row => ({ id: BigInt(row_number), run_id: RUN_ID, store_id: STORE, source_id: 90, table_key: 's1', row_number, outcome });
+    const outcomes = [21, 22, 23, 24, 25].map((n) => result(n, n === 25 ? 'created' : 'updated'));
+    const { service } = setup({ staging, outcomes });
+    const { buffer } = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.errors(PUBLIC_ID, NOW));
+    const text = rowsOf(await sheetsOf(buffer), 'Filas con error').slice(1).map((row) => row.map((v) => String(v ?? '')).join(' | '));
+    expect(text).toHaveLength(4);
+    expect(text[0]).toContain('Molinos');
+    expect(text[0]).toMatch(/Cargada con aviso$/);
+    expect(text[1]).toContain('El impuesto no cambió: lo aprueba el dueño o el contador');
+    expect(text[1]).toMatch(/Cargada con aviso$/);
+    expect(text[2]).toMatch(/Ya existía: sin su inventario$/);
+    expect(text[3]).toMatch(/Creado sin inventario$/);
+    for (const line of text) expect(line).not.toMatch(/stock_busy|stock_no_time|tax_not_approved|tax_id_other_supplier/);
+
+    // Before loading there is nothing loaded with a notice.
+    const draft = setup({ staging, outcomes, run: { status: 'ready', undo_until: null, completed_at: null, expires_at: new Date(NOW.getTime() + 86_400_000) } });
+    const before = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => draft.service.errors(PUBLIC_ID, NOW));
+    const shown = rowsOf(await sheetsOf(before.buffer), 'Filas con error').slice(1).map((row) => row.join(' '));
+    expect(shown.join()).not.toContain('Cargada con aviso');
+  });
+
+  it('carga parcial: sale con aviso la fila que se cargó y la que quedó igual por su impuesto, no la que faltó ni la que se omitió (u6-29, u2-14)', async () => {
+    const issue = { field: 'tax_category_names', code: 'tax_not_approved', message: 'El impuesto no cambió: lo aprueba el dueño o el contador', severity: 'warning' };
+    const row = (n: number): Row => ({
+      id: BigInt(n), run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: `90:s1:${n}`, row_number: n, status: 'warning', excluded: false, action: 'update', data: {}, errors: [issue],
+    });
+    const result = (row_number: number, outcome: string, over: Row = {}): Row => ({
+      id: BigInt(row_number), run_id: RUN_ID, store_id: STORE, source_id: 90, table_key: 's1', row_number, outcome, ...over,
+    });
+    const { service } = setup({
+      run: { status: 'partial' },
+      staging: [31, 32, 33, 34, 35].map(row),
+      outcomes: [
+        result(31, 'updated'), result(32, 'pending'), result(33, 'unchanged'), result(34, 'existing'),
+        // The same number in another sheet says nothing of this row.
+        result(32, 'updated', { id: 90n, table_key: 's2' }),
+      ],
+      // Written by hand in «Revisar»: it is not of the file, its item says it was loaded.
+      items: [{ id: 1n, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: '90:s1:35', action: 'updated', normalized_row: null }],
+    });
+    const { buffer } = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.errors(PUBLIC_ID, NOW));
+    const lines = rowsOf(await sheetsOf(buffer), 'Filas con error').slice(1);
+    expect(lines.map((line) => [line[2], line[9]])).toEqual([
+      ['90:s1:31', 'Cargada con aviso'],
+      ['90:s1:33', 'Sin cambios, con aviso'],
+      ['90:s1:35', 'Cargada con aviso'],
+    ]);
+  });
+
   it('«Detalle» y «Columna» nunca muestran un código ni una clave interna (u5-04a)', async () => {
     const failed = (id: bigint, code: string): Row => ({
       id, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: `90:s1:${id}`, row_number: Number(id), status: 'error', excluded: false, data: { sku: 'A' },
@@ -383,7 +484,7 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
     expect(rows.map((r) => r[6] ?? null)).toEqual([
       'El precio no es un número válido.',
       'El código de barras ya lo usa otro producto de la tienda.',
-      'Revisa este registro: la carga se interrumpió mientras se creaba',
+      'Revisa este registro: la carga se interrumpió mientras se guardaba',
       null,
     ]);
     // The only code of the file is the one of the catalog, in its own column and named as such (u2-08).

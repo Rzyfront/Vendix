@@ -15,7 +15,7 @@ import type {
   TabularExtractorContext,
   TabularExtractorDeps,
 } from './tabular-extract.types';
-import { TabularWorkerOutcome, runTabularWorker } from './tabular-worker';
+import { TabularWorkerOutcome, runTabularWorker, wholeFileOptions } from './tabular-worker';
 
 /** Target an electronic document (UBL) derives to (u3-18 owns its handler). */
 export const UBL_DERIVED_TARGET: ImportDeferredKind = 'received_documents_xml';
@@ -82,7 +82,7 @@ export class XmlUblExtractor implements TabularExtractor {
         signal: ctx.signal,
         onWarning: ctx.onWarning,
         semaphore: this.options.semaphore,
-        options: { emit: true, maxRows: ctx.maxRows ?? IMPORT_MAX_ROWS },
+        options: { emit: true, maxRows: ctx.maxRows ?? IMPORT_MAX_ROWS, ...wholeFileOptions(ctx) },
       },
       (o) => (outcome = o),
     );

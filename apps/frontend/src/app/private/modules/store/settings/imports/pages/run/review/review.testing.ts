@@ -11,6 +11,7 @@ import type {
   ImportReviewRow,
   ImportReviewTable,
   ImportReviewView,
+  ImportRowErrorGroup,
   ImportRowsPage,
 } from '../../../services/review.api';
 import { importRunViewFixture, importSourceFixture } from '../../../state/import-run.testing';
@@ -33,6 +34,7 @@ export const importReviewProviders = (
     provide: CurrencyFormatService,
     useValue: {
       currencySymbol: signal('$'),
+      currencyPosition: signal('before'),
       currencyFormatStyle: signal('dot_comma'),
       currencyDecimals: signal(0),
       loadCurrency: () => Promise.resolve(),
@@ -140,6 +142,22 @@ export const importRowFixture = (n: number, patch: Partial<ImportReviewRow> = {}
   ...patch,
 });
 
+/** The reasons as the server counts them; `counts`: by field, the rows of the other pages too. */
+export function importErrorGroupsFixture(rows: readonly ImportReviewRow[], counts: Readonly<Record<string, number>> = {}): ImportRowErrorGroup[] {
+  const groups = new Map<string, ImportRowErrorGroup>();
+  for (const row of rows) {
+    for (const issue of row.issues.filter(({ severity }) => severity === 'error')) {
+      const apart = issue.code === 'account_missing';
+      const field = issue.field ?? null;
+      const key = [issue.code, field, apart ? issue.message : ''].join('|');
+      const known = groups.get(key);
+      if (known) known.count += 1;
+      else groups.set(key, { code: issue.code, field, message: issue.message, count: 1, ...(apart ? { cells: row.cells } : {}) });
+    }
+  }
+  return [...groups.values()].map((group) => ({ ...group, count: counts[group.field ?? ''] ?? group.count }));
+}
+
 export const importRowsFixture = (rows: ImportReviewRow[], patch: Partial<ImportRowsPage> = {}): ImportRowsPage => ({
   table_id: '10',
   revision: 5,
@@ -147,6 +165,7 @@ export const importRowsFixture = (rows: ImportReviewRow[], patch: Partial<Import
   page_size: 50,
   total: rows.length,
   rows,
+  error_groups: importErrorGroupsFixture(rows),
   ...patch,
 });
 
@@ -168,3 +187,31 @@ export const importDecisionFixture = (patch: Partial<ImportDecisionView> = {}): 
   requires_typed_confirmation: false,
   ...patch,
 });
+
+/**
+ * The page of the test with the size of a screen: it lives in an iframe, so its
+ * media queries and positions are the ones a person has. The page of Karma also
+ * links the raw styles of other screens (one of them makes `.block` scroll),
+ * which the app never does: they stay off meanwhile.
+ */
+export async function onImportScreen(width: number, height: number, run: () => void | Promise<void>): Promise<void> {
+  const frame = window.frameElement as HTMLElement | null;
+  if (!frame) throw new Error('This case measures the screen: it needs the iframe of Karma');
+  const before = frame.getAttribute('style');
+  const painted = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 60));
+  const foreign = Array.from(document.styleSheets).filter((sheet) => sheet.href && !/\/styles[^/]*\.css/.test(sheet.href) && !sheet.disabled);
+  foreign.forEach((sheet) => (sheet.disabled = true));
+  frame.style.width = `${width}px`;
+  frame.style.height = `${height}px`;
+  frame.style.border = '0';
+  frame.style.maxWidth = 'none';
+  await painted();
+  expect(window.innerWidth).withContext('width of the screen').toBe(width);
+  try {
+    await run();
+  } finally {
+    foreign.forEach((sheet) => (sheet.disabled = false));
+    frame.setAttribute('style', before ?? '');
+    await painted();
+  }
+}

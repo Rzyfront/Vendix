@@ -17,6 +17,7 @@ import { pdfTextLaneOutcome } from '../extract/document/pdf-text-table.extractor
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import { ImportRunViewService } from '../staging/import-run-view.service';
 import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
+import { ImportStagingWriterService } from '../staging/import-staging-writer.service';
 import {
   MemoryDb,
   MemoryStagingRepository,
@@ -56,7 +57,7 @@ const windows = (opts: { free?: number; cap?: number; resetsAt?: string }) => {
   ];
 };
 
-function build(pool: PoolState = {}, opts: { openRouter?: boolean; queueFails?: boolean } = {}) {
+function build(pool: PoolState = {}, opts: { openRouter?: boolean; queueFails?: boolean; staging?: object } = {}) {
   const db = new MemoryDb();
   const prisma = memoryPrisma(db);
   const repo = new MemoryStagingRepository(db);
@@ -97,11 +98,12 @@ function build(pool: PoolState = {}, opts: { openRouter?: boolean; queueFails?: 
     dispatcher,
     estimator,
     poolFake as any,
+    (opts.staging ?? { recheckRead: async () => undefined, askUndecided: async () => undefined }) as any,
     topups as any,
   );
   const capabilities = new ImportPlanCapabilitiesService(poolFake as any);
   const view = new ImportRunViewService(prisma, repo as any, fakeRegistry([]), decisions, access, capabilities, consent);
-  return { db, prisma, state, poolFake, topups, queue, dispatcher, estimator, consent, view, access };
+  return { db, prisma, state, poolFake, topups, queue, dispatcher, estimator, consent, view, access, decisions };
 }
 
 type World = ReturnType<typeof build>;
@@ -355,6 +357,110 @@ describe('AiConsentService (u4-04, §7.2 E2e, §8.3, §8.4)', () => {
       // Sin aceptación registrada: el estimado pendiente ya no se muestra fuera de la espera.
       const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
       expect(view.ai_consent).toBeNull();
+    });
+
+    it('sin el servicio que comprueba y pregunta, el módulo no arranca: nunca se lo salta en silencio (u5-43)', () => {
+      const at = (Reflect.getMetadata('design:paramtypes', AiConsentService) as unknown[]).indexOf(ImportStagingWriterService);
+      expect(at).toBeGreaterThanOrEqual(0);
+      expect(Reflect.getMetadata('optional:paramtypes', AiConsentService)).not.toContain(at);
+    });
+
+    it('antes de asentar vuelve a comprobar lo que se leyó y pregunta por lo que quedó sin módulo (u5-43)', async () => {
+      const steps: string[] = [];
+      const step = (name: string) => jest.fn(async () => void steps.push(name));
+      const w = build({}, { staging: { recheckRead: step('comprobar'), askUndecided: step('preguntar') } });
+      const settle = jest.spyOn(w.decisions, 'settle').mockImplementation(async () => {
+        steps.push('asentar');
+        return { status: 'ready', needs_input_reason: null } as any;
+      });
+      const run = seedRun(w);
+      seedPdf(w, run, ['image', 'image']);
+      await enterConsent(w, run);
+      await asUser(AUTHOR, () => w.consent.read(run.public_id, { mode: 'skip', revision: 3 }));
+      expect(steps).toEqual(['comprobar', 'preguntar', 'asentar']);
+      expect(settle).toHaveBeenCalledTimes(1);
+    });
+
+    it('si no se puede volver a comprobar, la importación sigue esperando: no queda por confirmar con el total viejo (u5-43)', async () => {
+      const w = build({}, { staging: { recheckRead: jest.fn(async () => { throw new Error('db down'); }), askUndecided: jest.fn() } });
+      const run = seedRun(w);
+      seedPdf(w, run, ['image', 'image']);
+      await enterConsent(w, run);
+      await expect(asUser(AUTHOR, () => w.consent.read(run.public_id, { mode: 'skip', revision: 3 }))).rejects.toThrow('db down');
+      expect(fresh(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
+    });
+
+    describe('una foto que quedó a medio leer (u6-23)', () => {
+      const half = async (opts: Parameters<typeof build>[1] = {}) => {
+        const w = build({}, opts);
+        const run = seedRun(w, { needs_input_reason: 'ai_consent', ai_usage: { classifier_calls: 0, llm_tokens: 100, units_charged: 0 } });
+        const photo = seedPhoto(w, run);
+        const other = seedPhoto(w, run);
+        const saved = { pages: [1], mode: 'strip', estimate: 100, tokens_in: 60, tokens_out: 40, calls: 1, dedup_id: 'first-half', status: 'saved' };
+        source(w, photo).ai_batches = [saved];
+        const table = (table_key: string, over: Record<string, unknown> = {}) => {
+          const created = w.db.insert('import_tables', { run_id: run.id, store_id: run.store_id, organization_id: ORG, source_id: photo.id, table_key, ...over });
+          for (const n of [1, 2]) {
+            w.db.insert('import_staging_rows', {
+              run_id: run.id, store_id: run.store_id, organization_id: ORG, table_id: created.id, row_number: n,
+              row_ref: over.is_manual ? `${photo.id}:${table_key}:${n}` : `${photo.id}:p1:f${n}`,
+            });
+          }
+          return created;
+        };
+        table('ai-p1');
+        const manual = table('m1', { is_manual: true, locator: 'a mano' });
+        await enterConsent(w, run);
+        const read = (body: Record<string, unknown>) => asUser(AUTHOR, () => w.consent.read(run.public_id, { revision: 3, ...body } as any));
+        const tables = () => w.db.rows('import_tables').map((t) => t.table_key);
+        return { w, run, photo, other, manual, read, tables };
+      };
+
+      it('«Seguir sin IA»: 0 filas de esa foto en Revisar y lo escrito a mano intacto; lo leído y pagado se sigue contando (u5-34)', async () => {
+        const h = await half();
+        await h.read({ mode: 'skip' });
+        expect(h.w.db.rows('import_tables').map((t) => [t.table_key, t.status === 'skipped'])).toEqual([['ai-p1', true], ['m1', false]]);
+        expect(h.w.db.rows('import_staging_rows').every((r) => r.table_id === h.manual.id)).toBe(true);
+        expect(h.w.db.rows('import_staging_rows')).toHaveLength(2);
+        expect(source(h.w, h.photo)).toMatchObject({ pages_pending: [] });
+        expect(source(h.w, h.photo).ai_batches.map((b: any) => [b.status, b.tokens_in])).toEqual([['saved', 60], ['excluded', 0]]);
+        expect(fresh(h.w, h.run).ai_usage.llm_tokens).toBe(100);
+      });
+
+      it('«Leer todo»: conserva la parte ya leída y pagada', async () => {
+        const h = await half();
+        await h.read({ mode: 'all' });
+        expect(h.tables()).toEqual(['ai-p1', 'm1']);
+        expect(source(h.w, h.photo).ai_batches).toEqual([expect.objectContaining({ dedup_id: 'first-half', status: 'saved' })]);
+        expect(source(h.w, h.photo).pages_pending).toEqual([1]);
+      });
+
+      it('leer solo la otra foto: la que quedó por fuera a medias también se va; si la cola falla, vuelve como página por resolver y no se ofrece leer solo el resto', async () => {
+        const ranges = (h: Awaited<ReturnType<typeof half>>) => ({ mode: 'range', ranges: [{ source_id: h.other.id, from: 1, to: 1 }] });
+        const h = await half();
+        await h.read(ranges(h));
+        expect(h.w.db.rows('import_staging_rows').every((r) => r.table_id === h.manual.id)).toBe(true);
+
+        const down = await half({ queueFails: true });
+        await expectError(down.read(ranges(down)), 'IMPORT_RUN_ENQUEUE_FAILED');
+        expect(source(down.w, down.photo)).toMatchObject({
+          pages_pending: [],
+          pages_failed_ai: [{ page: 1, code: 'skipped' }],
+          ai_batches: [expect.objectContaining({ dedup_id: 'first-half', status: 'saved' })],
+        });
+        expect(source(down.w, down.other).pages_pending).toEqual([1]);
+      });
+
+      it('la base falla a la mitad: no se pierde nada', async () => {
+        const h = await half();
+        const update = h.w.prisma.import_sources.updateMany;
+        h.w.prisma.import_sources.updateMany = jest.fn(async () => { throw new Error('db down'); });
+        await expect(h.read({ mode: 'skip' })).rejects.toThrow('db down');
+        h.w.prisma.import_sources.updateMany = update;
+        expect(h.tables()).toEqual(['ai-p1', 'm1']);
+        expect(h.w.db.rows('import_staging_rows')).toHaveLength(4);
+        expect(source(h.w, h.photo).pages_pending).toEqual([1]);
+      });
     });
 
     it('skip también desde ai_unavailable (tope 0) → revisión sin llamar a la IA', async () => {

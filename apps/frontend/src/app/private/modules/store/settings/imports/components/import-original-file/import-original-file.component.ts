@@ -13,6 +13,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { parseApiErrorAsync } from '../../../../../../../core/utils/parse-api-error';
@@ -23,6 +24,7 @@ import { ToastService } from '../../../../../../../shared/components/toast/toast
 import { IMPORT_PERMISSIONS, type ImportSourceView } from '../../../../../../../shared/constants/imports-contract';
 import { downloadBlob } from '../../../../../../../shared/utils/download-blob.util';
 import { IMPORT_ORIGINAL_COPY } from '../../constants/copy/apply';
+import { IMPORTS_BASE_ROUTE } from '../../constants/import-return';
 import { ImportSourceArchiveApi } from '../../services/source-archive.api';
 
 type OriginalSource = Pick<ImportSourceView, 'source_id' | 'file_name' | 'original'>;
@@ -38,7 +40,7 @@ type OriginalSource = Pick<ImportSourceView, 'source_id' | 'file_name' | 'origin
 @Component({
   selector: 'app-import-original-file',
   standalone: true,
-  imports: [ButtonComponent, FormsModule, IconComponent, InputComponent],
+  imports: [ButtonComponent, FormsModule, IconComponent, InputComponent, RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -91,6 +93,12 @@ type OriginalSource = Pick<ImportSourceView, 'source_id' | 'file_name' | 'origin
                   <div class="text-sm text-text-primary">
                     <p class="font-medium">{{ copy.confirmTitle }}</p>
                     <p>{{ copy.confirmText }}</p>
+                    <a
+                      class="mt-1 inline-block rounded-md font-semibold text-primary-on-tint underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                      data-testid="delete-rows"
+                      [routerLink]="archiveRoute"
+                      >{{ copy.confirmRows }}</a
+                    >
                   </div>
                   <app-input
                     size="sm"
@@ -129,6 +137,8 @@ export class ImportOriginalFileComponent {
   readonly sources = input.required<readonly OriginalSource[]>();
 
   readonly copy = IMPORT_ORIGINAL_COPY;
+  /** Where the whole set is deleted. */
+  readonly archiveRoute = [IMPORTS_BASE_ROUTE, 'archive'];
   readonly canRead = computed(() => this.auth.isOwner() || this.auth.hasPermission(IMPORT_PERMISSIONS.archive_read));
   /** Only the owner role carries this permission; the server checks it again. */
   readonly canDelete = computed(

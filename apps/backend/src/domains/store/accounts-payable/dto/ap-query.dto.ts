@@ -41,6 +41,7 @@ export enum ApStatusFilter {
   OVERDUE = 'overdue',
   PAID = 'paid',
   WRITTEN_OFF = 'written_off',
+  CANCELLED = 'cancelled',
 }
 
 export enum ApPriorityFilter {

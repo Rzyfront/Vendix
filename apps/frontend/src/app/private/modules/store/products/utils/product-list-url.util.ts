@@ -6,6 +6,7 @@ import {
   PRODUCT_LIST_DEFAULT_QUERY,
 } from '../components/product-list/product-list.constants';
 import { USAGE_NATURE_ORDER } from './usage-nature.util';
+import { isImportRunId } from '../../settings/imports/components/import-result-links/import-run-query';
 import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 /**
@@ -37,6 +38,7 @@ const FILTER_RULES = {
   is_lodging: (v: string) => v === 'true' || v === 'false',
   usage_nature: (v: string) =>
     v === ALL_NATURES_TAB || (USAGE_NATURE_ORDER as string[]).includes(v),
+  import_run: isImportRunId,
 } as const;
 
 type FilterKey = keyof typeof FILTER_RULES;

@@ -23,6 +23,8 @@ import {
   SUPPLIER_STATE_LABELS,
   SUPPLIER_STATE_COLORS,
 } from '../../../interfaces';
+import { IMPORT_MENU_ACTION, injectImportEntry } from '../../../../../../../shared/services/import-entry';
+import { ImportModuleNoticeComponent } from '../../../../settings/imports/components/import-module-notice/import-module-notice.component';
 
 @Component({
   selector: 'app-supplier-list',
@@ -32,6 +34,7 @@ import {
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
+    ImportModuleNoticeComponent,
     CardComponent,
   ],
   templateUrl: './supplier-list.component.html',
@@ -90,6 +93,12 @@ export class SupplierListComponent implements OnInit {
   // Current filter values
   filterValues: FilterValues = {};
 
+  /** Importador. */
+  private readonly importEntry = injectImportEntry('suppliers');
+
+  /** «Importar» crea proveedores: en modo solo lectura no sale. */
+  protected readonly canImport = computed(() => this.canMutate() && this.importEntry.visible());
+
   // Dropdown actions — "Nuevo Proveedor" is hidden when mutations are disabled.
   readonly dropdownActions = computed<DropdownAction[]>(() => {
     const baseActions: DropdownAction[] = [
@@ -103,6 +112,7 @@ export class SupplierListComponent implements OnInit {
         variant: 'primary',
       });
     }
+    if (this.canImport()) baseActions.push(IMPORT_MENU_ACTION);
     return baseActions;
   });
 
@@ -205,11 +215,18 @@ export class SupplierListComponent implements OnInit {
     this.filter.emit({});
   }
 
+  protected openImport(): void {
+    if (this.canImport()) this.importEntry.open();
+  }
+
   onActionClick(action: string): void {
     switch (action) {
       case 'create':
         if (!this.canMutate()) return;
         this.create.emit();
+        break;
+      case IMPORT_MENU_ACTION.action:
+        this.openImport();
         break;
       case 'refresh':
         this.refresh.emit();

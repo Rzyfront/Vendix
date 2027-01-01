@@ -4,6 +4,7 @@ import {
   checkImportRunTransition,
   isImportMovementKind,
   isImportTargetKey,
+  type ImportRowIssue,
   type ImportRunFailureCode,
   type ImportRunStatus,
   type ImportStagingRow,
@@ -25,9 +26,11 @@ import { clearRowOutcomes, settleRowOutcomes, writeOutcomesOutsideTheLoad } from
 import { derivedIssues } from '../match/import-existing.core';
 import { readPageMark, type ImportPageMark } from '../match/import-interrupted';
 import type { ImportExistingVerdict, ImportMatchRow } from '../match/import-existing.types';
-import { isStagingTableReplaced } from '../staging/staging.types';
+import { decisionColumn } from '../staging/import-staging-decisions.service';
+import { importDecisionKey, isStagingTableReplaced } from '../staging/staging.types';
 import { ImportRunTransitionHooks, type ImportRunMove } from '../runs/import-run-hooks';
 import { importDraftExpiry } from '../runs/import-run-draft-life';
+import { importPagesDone, readApplyCursor, type ImportPagesDb } from './import-apply-pages';
 import { IMPORT_STOCK_NOT_LOADED, STOCK_QUANTITY_FIELD } from './import-apply.types';
 import type {
   ImportApplyCursor,
@@ -130,25 +133,25 @@ export interface ImportApplyGroupPage {
 
 const store = (storeId: number): ImportTenantScope => ({ store_id: storeId });
 
+/** Reasons of a stock that may still go in: nothing is wrong with the row. */
+export const IMPORT_LATE_STOCK_REASONS = ['stock_busy', 'stock_no_time'] as const;
+
+/** Row a load may still write. */
+const isLoadableRow = Prisma.sql`(s."excluded" = false AND s."status" = ANY(${LOADABLE_ROW_STATUSES}::text[]))`;
+
+/** Row whose notice says its stock is still waiting. */
+const isLateRow = Prisma.sql`s."errors" @> ANY(${IMPORT_LATE_STOCK_REASONS.map((reason) => JSON.stringify([{ code: IMPORT_STOCK_NOT_LOADED, reason }]))}::text[]::jsonb[])`;
+
+/** What a row left without its stock says. */
+export const stockNoticeOf = ({ reason, message, nothing_saved }: ImportStockNotLoaded): { reason: string; message: string } => ({
+  reason,
+  message: `${nothing_saved ? 'El producto quedó como estaba, sin cambiar su inventario' : 'Se guardó el producto, pero no su inventario'}: ${message}`,
+});
+
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
-
-export function readApplyCursor(value: unknown): ImportApplyCursor {
-  const v = record(value) ?? {};
-  const last = v.last_row_id;
-  return {
-    last_row_id:
-      typeof last === 'string' && /^\d+$/.test(last)
-        ? last
-        : typeof last === 'number' && Number.isSafeInteger(last)
-          ? String(last)
-          : null,
-    pages_done: Number.isSafeInteger(v.pages_done) ? Number(v.pages_done) : 0,
-    pages_seen: Number.isSafeInteger(v.pages_seen) ? Number(v.pages_seen) : 0,
-  } as ImportApplyCursor;
-}
 
 type StagingRecord = Prisma.import_staging_rowsGetPayload<{}>;
 
@@ -227,6 +230,14 @@ export const LOAD_END_TX = { timeout: 100_000, maxWait: 5_000 } as const;
 interface TransactionStarter {
   $transaction<R>(fn: (tx: ImportApplyDb) => Promise<R>, options: { maxWait?: number; timeout?: number }): Promise<R>;
 }
+
+/**
+ * Rows of a page found by their key alone, like `updateRows` of the staging: a
+ * big load runs before Postgres has statistics of it, and with the plain
+ * condition it reads every row of the run for each page. `+ 0` keeps the
+ * indexes of the run out of the search; the condition is still checked.
+ */
+const ofRun = (runId: number): Prisma.Sql => Prisma.sql`s."run_id" + 0 = ${runId}::int`;
 
 @Injectable()
 export class ImportApplyRepository {
@@ -501,11 +512,15 @@ export class ImportApplyRepository {
         SET "action" = 'skip', "status" = 'warning', "matched_by" = v.matched_by,
             "existing_id" = v.existing_id, "errors" = v.errors, "updated_at" = now()
         FROM jsonb_to_recordset(${jsonb(values)}) AS v(id bigint, matched_by text, existing_id int, errors jsonb)
-        WHERE s."id" = v.id AND s."run_id" = ${runId} AND ${tenantSql(store(storeId), 's')}`,
+        WHERE s."id" = v.id AND ${ofRun(runId)} AND ${tenantSql(store(storeId), 's')}`,
     );
   }
 
-  /** Stores the group of each row (`group_key`). */
+  /**
+   * Stores the group of each row (`group_key`). The ids go twice on purpose:
+   * with old statistics Postgres crossed the whole sheet with each batch (39 s
+   * for 5.000 of 73.412 rows; 2,4 s with `= ANY`).
+   */
   async saveGroupKeys(
     db: ImportApplyDb,
     storeId: number,
@@ -519,7 +534,8 @@ export class ImportApplyRepository {
       importScopedSql`UPDATE "import_staging_rows" AS s SET "group_key" = v.group_key
         FROM unnest(${entries.map((e) => BigInt(e.row_id))}::bigint[], ${entries.map((e) => e.group_key)}::text[])
           AS v(row_id, group_key)
-        WHERE s."id" = v.row_id AND s."run_id" = ${runId} AND s."table_id" = ${tableId}
+        WHERE s."id" = v.row_id AND s."id" = ANY(${entries.map((e) => BigInt(e.row_id))}::bigint[])
+          AND ${ofRun(runId)} AND s."table_id" + 0 = ${tableId}::bigint
           AND ${tenantSql(store(storeId), 's')}`,
     );
   }
@@ -621,14 +637,14 @@ export class ImportApplyRepository {
         status: 'resolved',
         OR: [{ table_id: tableId }, { table_id: null }],
       }),
-      select: { kind: true, chosen: true, table_id: true },
+      select: { kind: true, chosen: true, table_id: true, suggested: true },
       orderBy: { id: 'asc' },
     });
     const out: Partial<Record<string, string>> = {};
     // Run-wide first, the table's own decision wins.
     for (const row of [...rows].sort((a, b) => Number(a.table_id !== null) - Number(b.table_id !== null))) {
       const value = chosenValue(row.chosen);
-      if (value !== null) out[row.kind] = value;
+      if (value !== null) out[importDecisionKey(row.kind, decisionColumn(row.suggested))] = value;
     }
     return out;
   }
@@ -721,33 +737,44 @@ export class ImportApplyRepository {
     return BigInt(rows[0].id);
   }
 
-  /** Effects of one item (§4.2 rule 5), ids and amounts only. */
+  /** Effects of one item (§4.2 rule 5), ids and amounts only: all in one query, their ids in the order they come. */
   async insertEffects(
     tx: ImportApplyDb,
     run: { id: number; store_id: number; organization_id: number },
     itemId: bigint,
     effects: readonly ImportApplyRowEffect[],
   ): Promise<number> {
-    let written = 0;
-    for (const e of effects) {
-      written += await importScopedExecuteRaw(
-        tx,
-        importScopedSql`INSERT INTO "import_run_effects" (
-            "run_id", "store_id", "organization_id", "item_id", "kind", "ref_table", "ref_id",
-            "product_id", "variant_id", "location_id", "qty", "amount", "value_before",
-            "value_after", "ref_status")
-          SELECT ${run.id}::int, ${run.store_id}::int, ${run.organization_id}::int,
-            ${itemId}::bigint, ${e.kind}::text, ${e.ref_table}::text, ${e.ref_id ?? null}::int,
-            ${e.product_id ?? null}::int, ${e.variant_id ?? null}::int, ${e.location_id ?? null}::int,
-            ${e.qty ?? null}::numeric, ${e.amount ?? null}::numeric,
-            ${e.value_before ?? null}::numeric, ${e.value_after ?? null}::numeric,
-            ${e.ref_status ?? null}::text
-          WHERE EXISTS (
-            SELECT 1 FROM "import_run_items" i
-            WHERE i."id" = ${itemId} AND i."run_id" = ${run.id} AND ${tenantSql(store(run.store_id), 'i')})`,
-      );
-    }
-    return written;
+    if (effects.length === 0) return 0;
+    const values = effects.map((e) => ({
+      kind: e.kind,
+      ref_table: e.ref_table,
+      ref_id: e.ref_id ?? null,
+      product_id: e.product_id ?? null,
+      variant_id: e.variant_id ?? null,
+      location_id: e.location_id ?? null,
+      qty: e.qty ?? null,
+      amount: e.amount ?? null,
+      value_before: e.value_before ?? null,
+      value_after: e.value_after ?? null,
+      ref_status: e.ref_status ?? null,
+    }));
+    return importScopedExecuteRaw(
+      tx,
+      importScopedSql`INSERT INTO "import_run_effects" (
+          "run_id", "store_id", "organization_id", "item_id", "kind", "ref_table", "ref_id",
+          "product_id", "variant_id", "location_id", "qty", "amount", "value_before",
+          "value_after", "ref_status")
+        SELECT ${run.id}::int, ${run.store_id}::int, ${run.organization_id}::int, ${itemId}::bigint,
+          e.v ->> 'kind', e.v ->> 'ref_table', (e.v ->> 'ref_id')::int,
+          (e.v ->> 'product_id')::int, (e.v ->> 'variant_id')::int, (e.v ->> 'location_id')::int,
+          (e.v ->> 'qty')::numeric, (e.v ->> 'amount')::numeric,
+          (e.v ->> 'value_before')::numeric, (e.v ->> 'value_after')::numeric, e.v ->> 'ref_status'
+        FROM jsonb_array_elements(${jsonb(values)}) WITH ORDINALITY AS e(v, n)
+        WHERE EXISTS (
+          SELECT 1 FROM "import_run_items" i
+          WHERE i."id" = ${itemId} AND i."run_id" = ${run.id} AND ${tenantSql(store(run.store_id), 'i')})
+        ORDER BY e.n`,
+    );
   }
 
   /** Writes the load errors on their staging rows (error report, §13.5). */
@@ -787,25 +814,191 @@ export class ImportApplyRepository {
     runId: number,
     notices: readonly ImportStockNotLoaded[],
   ): Promise<void> {
-    if (notices.length === 0) return;
-    const issues = notices.map(({ reason, message, nothing_saved }) =>
-      JSON.stringify([
-        {
-          code: IMPORT_STOCK_NOT_LOADED,
-          reason,
-          message: `${nothing_saved ? 'El producto quedó como estaba, sin cambiar su inventario' : 'Se guardó el producto, pero no su inventario'}: ${message}`,
-          severity: 'warning',
-          stage: 'apply',
-          field: STOCK_QUANTITY_FIELD,
-        },
-      ]),
+    await this.addRowNotices(
+      db,
+      storeId,
+      runId,
+      notices.map((notice) => ({
+        row_id: notice.row_id,
+        issue: { code: IMPORT_STOCK_NOT_LOADED, ...stockNoticeOf(notice), severity: 'warning', field: STOCK_QUANTITY_FIELD },
+      })),
     );
+  }
+
+  /**
+   * Rows of `rowIds` that still say their stock was not loaded, locked until
+   * the end of `db` (u5-37). One the person left out after a cut is not loaded.
+   */
+  async rowsWithoutStock(db: ImportApplyDb, storeId: number, runId: number, rowIds: readonly number[]): Promise<Set<number>> {
+    if (rowIds.length === 0) return new Set();
+    const rows = await importScopedQueryRaw<{ id: unknown }[]>(
+      db,
+      importScopedSql`SELECT s."id" FROM "import_staging_rows" s
+        WHERE s."id" = ANY(${rowIds.map((id) => BigInt(id))}::bigint[]) AND s."run_id" = ${runId} AND ${tenantSql(store(storeId), 's')}
+          AND ${isLoadableRow} AND s."errors" @> ${JSON.stringify([{ code: IMPORT_STOCK_NOT_LOADED }])}::jsonb
+        ORDER BY s."id" FOR UPDATE`,
+    );
+    return new Set(rows.map((row) => Number(row.id)));
+  }
+
+  /**
+   * Since when a movement of a product of this page is somebody else's (`late.since`):
+   * the clock of the database, the only one every process shares. Whoever writes the
+   * movement may stamp it with the clock of its own server (Prisma does), so when
+   * the server of the load is behind, its time is the one that misses nothing.
+   */
+  async pageClock(db: ImportApplyDb, storeId: number, runId: number, started: Date): Promise<Date> {
+    const [row] = await importScopedQueryRaw<{ since: Date }[]>(
+      db,
+      importScopedSql`SELECT LEAST(now(), ${started.toISOString()}::timestamptz) AS since FROM "import_runs"
+        WHERE "id" = ${runId} AND ${tenantSql(store(storeId))}`,
+    );
+    return row?.since ?? started;
+  }
+
+  /** Adds to the notice of the rows whose stock still waits: what is needed to load it after a cut, or why it waits now. */
+  async updateLateNotices(db: ImportApplyDb, storeId: number, runId: number, notices: readonly { row_id: number; patch: object }[]): Promise<void> {
+    if (notices.length === 0) return;
+    await importScopedExecuteRaw(
+      db,
+      importScopedSql`UPDATE "import_staging_rows" AS s
+        SET "errors" = (
+          SELECT jsonb_agg(
+            CASE WHEN i.issue ->> 'code' = ${IMPORT_STOCK_NOT_LOADED} AND i.issue ->> 'reason' = ANY(${[...IMPORT_LATE_STOCK_REASONS]}::text[])
+              THEN i.issue || v.patch::jsonb ELSE i.issue END ORDER BY i.n)
+          FROM jsonb_array_elements(s."errors") WITH ORDINALITY AS i(issue, n))
+        FROM unnest(${notices.map((n) => BigInt(n.row_id))}::bigint[], ${notices.map((n) => JSON.stringify(n.patch))}::text[]) AS v(row_id, patch)
+        WHERE s."id" = v.row_id AND ${ofRun(runId)} AND ${tenantSql(store(storeId), 's')} AND ${isLateRow}`,
+    );
+  }
+
+  /** Tables of `tableIds` with some row whose stock still waits. */
+  async tablesWithLateStock(db: ImportApplyDb, storeId: number, runId: number, tableIds: readonly bigint[]): Promise<Set<string>> {
+    const found = await importScopedQueryRaw<{ table_id: string }[]>(
+      db,
+      importScopedSql`SELECT DISTINCT s."table_id"::text AS table_id FROM "import_staging_rows" s
+        WHERE s."run_id" = ${runId} AND s."table_id" = ANY(${[...tableIds]}::bigint[]) AND ${tenantSql(store(storeId), 's')} AND ${isLoadableRow} AND ${isLateRow}`,
+    );
+    return new Set(found.map((row) => row.table_id));
+  }
+
+  /**
+   * Rows whose stock waits with what it needs (`late`) and that the cursor has
+   * not passed: they come from a load that went back to «Lista» and nobody
+   * touched them since, so they wait for {@link lateStockRows} and not for a page.
+   */
+  async lateRowsAhead(db: ImportApplyDb, storeId: number, runId: number, tableId: bigint, lastRowId: string | null): Promise<Set<number>> {
+    const found = await importScopedQueryRaw<{ id: unknown }[]>(
+      db,
+      importScopedSql`SELECT r."id" FROM "import_staging_rows" r JOIN "import_staging_rows" s ON s."id" = r."id"
+        WHERE r."run_id" = ${runId} AND r."table_id" = ${tableId} AND ${tenantSql(store(storeId), 'r')}
+          AND ${isLoadableRow} AND ${isLateRow}
+          AND EXISTS (SELECT 1 FROM jsonb_array_elements(s."errors") AS i(issue)
+            WHERE i.issue ->> 'code' = ${IMPORT_STOCK_NOT_LOADED} AND jsonb_typeof(i.issue -> 'late') = 'object')
+          ${lastRowId ? Prisma.sql`AND NOT ${this.passedRows(storeId, runId, tableId, BigInt(lastRowId))}` : Prisma.empty}`,
+    );
+    return new Set(found.map((row) => Number(row.id)));
+  }
+
+  /**
+   * Rows of a table whose stock still waits, by ascending id, with what their
+   * notice kept to load it (`late`). A notice without it says why, no more.
+   */
+  async lateStockRows(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    tableId: bigint,
+    { after, limit, only }: { after: number; limit: number; only?: readonly number[] },
+  ): Promise<{ row: ImportMatchRow; late: Record<string, unknown> }[]> {
+    const own = only ? Prisma.sql`AND s."id" = ANY(${only.map((id) => BigInt(id))}::bigint[])` : Prisma.empty;
+    const found = await importScopedQueryRaw<{ id: unknown; late: unknown }[]>(
+      db,
+      importScopedSql`SELECT s."id", n.late FROM "import_staging_rows" s
+        CROSS JOIN LATERAL (
+          SELECT i.issue -> 'late' AS late FROM jsonb_array_elements(s."errors") AS i(issue)
+          WHERE i.issue ->> 'code' = ${IMPORT_STOCK_NOT_LOADED} AND jsonb_typeof(i.issue -> 'late') = 'object' LIMIT 1) n
+        WHERE s."run_id" = ${runId} AND s."table_id" = ${tableId} AND s."id" > ${BigInt(after)} AND ${tenantSql(store(storeId), 's')}
+          AND ${isLoadableRow} AND ${isLateRow} ${own}
+        ORDER BY s."id" LIMIT ${limit}`,
+    );
+    if (found.length === 0) return [];
+    const kept = new Map(found.map(({ id, late }) => [Number(id), late as Record<string, unknown>]));
+    const rows = await db.import_staging_rows.findMany({
+      where: tenantWhere(store(storeId), { run_id: runId, table_id: tableId, id: { in: [...kept.keys()].map((id) => BigInt(id)) } }),
+      orderBy: { id: 'asc' },
+    });
+    return rows.map((row) => ({ row: toStagingRow(row), late: kept.get(Number(row.id)) as Record<string, unknown> }));
+  }
+
+  /**
+   * Rows whose product or variant (by the SKU the load gave it) had inventory
+   * movements since its page that this run did not make: the other warehouse of
+   * the same SKU may be already in, and a product brought back has its old ones.
+   */
+  async rowsWithMovements(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    rows: readonly { row_id: number; sku: string; since: Date }[],
+  ): Promise<Set<number>> {
+    if (rows.length === 0) return new Set();
+    const found = await importScopedQueryRaw<{ row_id: number }[]>(
+      db,
+      importScopedSql`WITH asked AS (
+          SELECT a.row_id, a.sku, (a.since::timestamptz AT TIME ZONE 'UTC') AS since
+          FROM unnest(${rows.map((row) => row.row_id)}::int[], ${rows.map((row) => row.sku)}::text[], ${rows.map((row) => row.since.toISOString())}::text[]) AS a(row_id, sku, since)
+        ), owned AS (
+          SELECT a.row_id, a.since, p."id" AS product_id, NULL::int AS variant_id FROM asked a
+            JOIN "products" p ON p."sku" = a.sku AND p."state" <> 'archived' AND ${tenantSql(store(storeId), 'p')}
+          UNION SELECT a.row_id, a.since, p."id", v."id" FROM asked a
+            JOIN "product_variants" v ON v."sku" = a.sku
+            JOIN "products" p ON p."id" = v."product_id" AND p."state" <> 'archived' AND ${tenantSql(store(storeId), 'p')}
+        )
+        SELECT o.row_id FROM owned o
+        WHERE (SELECT count(*) FROM "inventory_transactions" t
+            WHERE t."product_id" = o.product_id AND t."product_variant_id" IS NOT DISTINCT FROM o.variant_id AND t."created_at" >= o.since)
+          > (SELECT count(*) FROM "import_run_effects" f JOIN "inventory_adjustments" j ON j."id" = f."ref_id"
+            WHERE f."run_id" = ${runId} AND ${tenantSql(store(storeId), 'f')} AND f."kind" = 'inventory_adjustment'
+              AND j."product_id" = o.product_id AND j."product_variant_id" IS NOT DISTINCT FROM o.variant_id AND j."created_at" >= o.since)`,
+    );
+    return new Set(found.map((row) => Number(row.row_id)));
+  }
+
+  /** Takes out the notice of {@link addStockNotices}; the other issues of the row stay in their order. */
+  async clearStockNotices(db: ImportApplyDb, storeId: number, runId: number, rowIds: readonly number[]): Promise<void> {
+    if (rowIds.length === 0) return;
+    await importScopedExecuteRaw(
+      db,
+      importScopedSql`UPDATE "import_staging_rows" AS s
+        SET "errors" = (
+          SELECT COALESCE(jsonb_agg(i.issue ORDER BY i.n), '[]'::jsonb)
+          FROM jsonb_array_elements(s."errors") WITH ORDINALITY AS i(issue, n)
+          WHERE i.issue ->> 'code' IS DISTINCT FROM ${IMPORT_STOCK_NOT_LOADED})
+        WHERE s."id" = ANY(${rowIds.map((id) => BigInt(id))}::bigint[]) AND s."run_id" = ${runId} AND ${tenantSql(store(storeId), 's')}`,
+    );
+  }
+
+  /**
+   * Adds a notice to rows that did load; what «Revisar» told them stays. The
+   * notices of a row go together, in their order: an UPDATE writes each row
+   * once, so with one line per notice only one of them would be kept.
+   */
+  async addRowNotices(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    notices: readonly { row_id: number; issue: ImportRowIssue & { reason?: string } }[],
+  ): Promise<void> {
+    if (notices.length === 0) return;
+    const byRow = new Map<number, object[]>();
+    for (const { row_id, issue } of notices) byRow.set(row_id, [...(byRow.get(row_id) ?? []), { ...issue, stage: 'apply' }]);
     await importScopedExecuteRaw(
       db,
       importScopedSql`UPDATE "import_staging_rows" AS s
         SET "errors" = COALESCE(s."errors", '[]'::jsonb) || v.issue::jsonb
-        FROM unnest(${notices.map((n) => BigInt(n.row_id))}::bigint[], ${issues}::text[]) AS v(row_id, issue)
-        WHERE s."id" = v.row_id AND s."run_id" = ${runId} AND ${tenantSql(store(storeId), 's')}`,
+        FROM unnest(${[...byRow.keys()].map((id) => BigInt(id))}::bigint[], ${[...byRow.values()].map((issues) => JSON.stringify(issues))}::text[]) AS v(row_id, issue)
+        WHERE s."id" = v.row_id AND ${ofRun(runId)} AND ${tenantSql(store(storeId), 's')}`,
     );
   }
 
@@ -877,21 +1070,9 @@ export class ImportApplyRepository {
     );
   }
 
-  /**
-   * Pages of the run that count as applied (the guard's `pages_done`, §13.2):
-   * Σ `apply_cursor.pages_done`, plus each page a best-effort writer started
-   * and did not commit (`page_mark`: it may have left records), plus one when
-   * the run only created its categories or brands (their items).
-   */
+  /** {@link importPagesDone} */
   async pagesDone(db: ImportApplyDb, storeId: number, runId: number): Promise<number> {
-    const where = tenantWhere(store(storeId), { run_id: runId });
-    const tables = await db.import_tables.findMany({ where, select: { apply_cursor: true, page_mark: true } });
-    const pages = tables.reduce(
-      (sum, t) => sum + readApplyCursor(t.apply_cursor).pages_done + Number(readPageMark(t.page_mark) !== null),
-      0,
-    );
-    if (pages > 0) return pages;
-    return Number((await db.import_run_items.findFirst({ where, select: { id: true } })) !== null);
+    return importPagesDone(db as unknown as ImportPagesDb, storeId, runId);
   }
 
   /** Some row failed while loading, or a table did: the run did not just find everything there. */
@@ -1073,18 +1254,67 @@ export class ImportApplyRepository {
         ...(to.status === 'needs_input' && to.needs_input_reason === 'approval' && run.completed_at === null
           ? { expires_at: importDraftExpiry(now) }
           : {}),
+        // The result of its rows is known: their historical archive is due (§18.2, u6-02).
+        ...(LOAD_ENDS.includes(to.status) ? { archive_status: 'pending' } : {}),
       },
     });
     if (moved.count === 0) return null;
     if (LOAD_ENDS.includes(to.status)) await settleRowOutcomes(db, run);
     else if (LOAD_DROPS.includes(to.status)) await clearRowOutcomes(db, run);
+    if (to.status === 'ready') await this.rewindLoad(db, run);
     return {
       run_id: run.id,
       store_id: run.store_id,
       from: { status: from.status, needs_input_reason: from.needs_input_reason ?? null },
       to: { status: to.status, needs_input_reason: to.needs_input_reason ?? null },
       sets_completion: check.sets_completion,
+      job_id: from.job_id,
     };
+  }
+
+  /**
+   * A load that goes back to «Lista» wrote nothing, and from there the person
+   * may change any row: the next one starts over. With the old cursor, a row
+   * edited or included again behind it would never load, and nothing would
+   * say so (u5-32). The stock that waits with what it needs keeps its notice:
+   * {@link lateRowsAhead} finds it. A failed table keeps its errors and its state.
+   */
+  private async rewindLoad(db: ImportApplyDb, run: Pick<ImportApplyRunRow, 'id' | 'store_id'>): Promise<void> {
+    const where = tenantWhere(store(run.store_id), { run_id: run.id });
+    const tables = await db.import_tables.findMany({ where, select: { id: true, status: true, apply_cursor: true } });
+    const walked = tables.filter((t) => t.status !== 'failed' && (t.status === 'applied' || readApplyCursor(t.apply_cursor).last_row_id !== null));
+    if (walked.length === 0) return;
+    const ids = walked.map((t) => BigInt(t.id));
+    // The other notices of the load are said again by the page that writes the row.
+    await importScopedExecuteRaw(
+      db,
+      importScopedSql`UPDATE "import_staging_rows" AS s
+        SET "errors" = (
+          SELECT COALESCE(jsonb_agg(i.issue ORDER BY i.n), '[]'::jsonb)
+          FROM jsonb_array_elements(s."errors") WITH ORDINALITY AS i(issue, n)
+          WHERE NOT (i.issue ->> 'stage' = 'apply' AND i.issue ->> 'severity' = 'warning')
+            OR jsonb_typeof(i.issue -> 'late') = 'object')
+        WHERE s."run_id" = ${run.id} AND s."table_id" = ANY(${ids}::bigint[]) AND ${tenantSql(store(run.store_id), 's')}
+          AND s."errors" @> '[{"stage":"apply","severity":"warning"}]'::jsonb`,
+    );
+    const failed = await importScopedQueryRaw<{ table_id: string; n: number }[]>(
+      db,
+      importScopedSql`SELECT s."table_id"::text AS table_id, count(*)::int AS n FROM "import_staging_rows" s
+        WHERE s."run_id" = ${run.id} AND ${tenantSql(store(run.store_id), 's')} AND s."excluded" = false AND s."status" = 'error'
+          AND s."errors" @> '[{"stage":"apply"}]'::jsonb
+        GROUP BY s."table_id"`,
+    );
+    const errorsOf = new Map(failed.map((row) => [row.table_id, Number(row.n)]));
+    for (const table of walked) {
+      const cursor: ImportApplyCursor = { last_row_id: null, pages_done: 0, pages_seen: 0, written: 0, errors: errorsOf.get(String(table.id)) ?? 0 };
+      await this.saveTable(db, run.store_id, run.id, BigInt(table.id), { ...(table.status === 'applied' ? { status: 'ready' } : {}), cursor });
+    }
+    const counters = { created: 0, updated: 0, skipped: 0, errors: [...errorsOf.values()].reduce((sum, n) => sum + n, 0) };
+    await importScopedExecuteRaw(
+      db,
+      importScopedSql`UPDATE "import_runs" SET "counters" = COALESCE("counters", '{}'::jsonb) || ${jsonb(counters)}
+        WHERE "id" = ${run.id} AND ${tenantSql(store(run.store_id))}`,
+    );
   }
 
   /** Post-move hooks (bell, `import.run.finished`) of a committed move. */

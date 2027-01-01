@@ -659,11 +659,13 @@ export const STORE_PERMISSION_THEMES: readonly PermissionTheme[] = [
       actSensitive('store:accounts_receivable:agreement', 'Crear acuerdos de pago', 'cuentas por cobrar cartera cuotas'),
       act('store:accounts_receivable:collection', 'Registrar gestiones de cobro', 'cuentas por cobrar cartera llamada'),
       actSensitive('store:accounts_receivable:write_off', 'Dar por perdida una deuda de un cliente', 'castigar cuentas por cobrar cartera'),
+      actSensitive('store:accounts_receivable:import_opening', 'Importar los saldos iniciales de clientes', 'cuentas por cobrar cartera apertura migrar'),
       viewSensitive('store:accounts_payable:read', 'Ver lo que se debe a proveedores', 'cuentas por pagar deuda'),
       actSensitive('store:accounts_payable:payment', 'Registrar pagos a proveedores', 'cuentas por pagar dinero abono'),
       actSensitive('store:accounts_payable:schedule', 'Programar pagos a proveedores', 'cuentas por pagar fecha'),
       actSensitive('store:accounts_payable:export', 'Descargar el archivo de pagos para el banco', 'cuentas por pagar lote exportar proveedores'),
       actSensitive('store:accounts_payable:write_off', 'Dar por saldada una deuda con un proveedor', 'castigar cuentas por pagar'),
+      actSensitive('store:accounts_payable:import_opening', 'Importar los saldos iniciales de proveedores', 'cuentas por pagar apertura migrar'),
     ],
   },
   {
@@ -930,7 +932,8 @@ export const STORE_PERMISSION_THEMES: readonly PermissionTheme[] = [
       act('store:imports:use', 'Importar archivos', 'subir excel migrar cargar'),
       actSensitive('store:imports:revert', 'Deshacer una importación', 'revertir borrar cargar'),
       // Trae el archivo completo del sistema anterior, con datos personales: «Solo ver» no lo enciende.
-      actSensitive('store:imports:archive:read', 'Descargar el archivo original', 'bajar copia excel sistema anterior'),
+      actSensitive('store:imports:archive:read', 'Consultar los datos del sistema anterior y descargar el archivo original', 'bajar copia excel ventas facturas viejas'),
+      actSensitive('store:imports:archive:export', 'Descargar en Excel los datos del sistema anterior', 'exportar bajar ventas facturas viejas'),
       actSensitive('store:imports:archive:delete', 'Eliminar el archivo original', 'borrar copia excel sistema anterior'),
     ],
   },

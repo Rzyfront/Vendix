@@ -723,6 +723,52 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
       });
     });
 
+    describe('configurar una línea de la importación con variantes nuevas (u5-26)', () => {
+      const MIXED = [
+        { product_id: 7, sku: 'T-7', name: 'Tuerca', quantity: 1, unit_cost: 1000 },
+        { product_id: 7, sku: 'T-7', name: 'Tuerca', quantity: 99 },
+      ];
+      const configure = (variants: { id: number; sku: string; cost_price?: number }[]): void => {
+        const [item] = realCart.currentState.items.filter((i) => i.product.id === 7);
+        component.configModalProduct.set(item.product);
+        component.editingCartItemId.set(item.id);
+        (component as unknown as { onProductConfigured: (result: unknown) => void }).onProductConfigured({
+          variants, quantity: 1, unit_cost: item.unit_cost,
+        });
+        TestBed.tick();
+      };
+
+      for (const withDraft of [false, true]) {
+        it(`«Llevar» otra vez no cambia las cantidades y el aviso de costo sigue (${withDraft ? 'con' : 'sin'} otras líneas)`, async () => {
+          await takeOver(MIXED, withDraft);
+          configure([{ id: 71, sku: 'T-7-A' }, { id: 72, sku: 'T-7-B' }]);
+          const before = cartLines();
+          expect(before.filter(([id]) => id === 7)).toEqual([[7, 72, 1, 1000], [7, 71, 1, 1000]]);
+          expect(shown()).toEqual([
+            ['2 productos con unidades sin costo', ['Tuerca (T-7-A): 1 unidad venía sin costo', 'Tuerca (T-7-B): 1 unidad venía sin costo']],
+          ]);
+
+          await enterAgain();
+          expect(cartLines()).toEqual(before);
+          expect(toast.info).toHaveBeenCalledOnceWith(DOCUMENT_LINES_COPY.alreadyLoaded);
+        });
+      }
+
+      it('con otro costo en la variante ya no hay nada que avisar', async () => {
+        await takeOver(MIXED, false);
+        configure([{ id: 71, sku: 'T-7-A', cost_price: 1500 }]);
+        expect(shown()).toEqual([]);
+      });
+
+      it('un aviso ya cerrado sigue cerrado', async () => {
+        await takeOver(MIXED, false);
+        component.dismissImportLinesNotice(component.importLinesNotices()[0]);
+        TestBed.tick();
+        configure([{ id: 71, sku: 'T-7-A' }]);
+        expect(shown()).toEqual([]);
+      });
+    });
+
     describe('cerrar un aviso (u5-28)', () => {
       const CABLE = { product_id: 60, sku: 'N-1', name: 'Cable', quantity: 1 };
 

@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { Prisma } from '@prisma/client';
 import {
   closeTwoStoreHarness,
   describeTwoStores,
@@ -7,6 +8,7 @@ import {
   type HarnessStore,
   type TwoStoreHarness,
 } from '../../../../../test/imports/two-store.harness';
+import { rowsToLoad } from '../split/import-split-notice';
 import { IMPORT_LOOKUPS, ImportStagingRepository, type StagingInsertRow } from './import-staging.repository';
 
 /**
@@ -103,6 +105,46 @@ describeTwoStores('ImportStagingRepository · Postgres', () => {
     });
   });
 
+  it('errorReasons cuenta cada motivo en toda la tabla y rowsWithReason encuentra justo esas filas (u5-31)', async () => {
+    await withTwoStores(async (h) => {
+      const repo = new ImportStagingRepository(h.tx as any);
+      const run = await h.createRun(h.a, { status: 'analyzing' });
+      const t = BigInt(run.table_id);
+      const base = await repo.maxRowNumber(tenantOf(h.a), run.id, t);
+      await repo.insertChunk(tenantOf(h.a), run.id, t, rows(base + 1, base + 6), ['analyzing']);
+      const say = (n: number, issues: object[], more = '') =>
+        h.tx.$executeRawUnsafe(
+          `UPDATE import_staging_rows SET action = 'error', status = 'error', errors = $3::jsonb ${more} WHERE table_id = $1 AND row_number = $2`,
+          t, base + n, JSON.stringify(issues),
+        );
+      const issue = (code: string, message: string, field?: string, severity = 'error') => ({ code, message, severity, ...(field ? { field } : {}) });
+      await say(1, [issue('invalid', 'Fila incompleta'), issue('invalid', 'Precio inválido', 'price')]);
+      await say(2, [issue('invalid', 'Precio inválido', 'price'), issue('invalid', 'Precio inválido', 'price')]);
+      await say(3, [issue('account_missing', '1 no está', 'code')]);
+      await say(4, [issue('account_missing', '2 no está', 'code')]);
+      await say(5, [issue('invalid', 'Fila incompleta')], ', excluded = true');
+      await say(6, [issue('invalid', 'Solo un aviso', undefined, 'warning')]);
+      const ids = await h.tx.$queryRawUnsafe<{ id: bigint; row_number: number }[]>('SELECT id, row_number FROM import_staging_rows WHERE table_id = $1', t);
+      const id = (n: number) => BigInt(ids.find((r) => Number(r.row_number) === base + n)!.id);
+
+      expect(await repo.errorReasons(tenantOf(h.a), run.id, t, ['account_missing'], 50)).toEqual({ total: 4, reasons: [
+        { code: 'invalid', field: 'price', message: 'Precio inválido', count: 2, row_id: id(1) },
+        { code: 'invalid', field: null, message: 'Fila incompleta', count: 1, row_id: id(1) },
+        { code: 'account_missing', field: 'code', message: '1 no está', count: 1, row_id: id(3) },
+        { code: 'account_missing', field: 'code', message: '2 no está', count: 1, row_id: id(4) },
+      ] });
+      // The list is cut, not the number of reasons.
+      expect(await repo.errorReasons(tenantOf(h.a), run.id, t, ['account_missing'], 1)).toMatchObject({ total: 4, reasons: [{ field: 'price' }] });
+      const found = (field: string | null, code = 'invalid', message?: string) => repo.rowsWithReason(tenantOf(h.a), run.id, t, { code, field, message });
+      expect(await found(null)).toEqual([id(1)]);
+      expect(await found('price')).toEqual([id(1), id(2)]);
+      expect(await found('code', 'account_missing', '2 no está')).toEqual([id(4)]);
+      // The tenant of another store sees nothing.
+      expect(await repo.errorReasons(tenantOf(h.b), run.id, t, [], 50)).toEqual({ total: 0, reasons: [] });
+      expect(await repo.rowsWithReason(tenantOf(h.b), run.id, t, { code: 'invalid', field: null })).toEqual([]);
+    });
+  });
+
   it('el resolvedor por lotes solo encuentra el SKU en la tienda del run', async () => {
     await withTwoStores(async (h) => {
       const repo = new ImportStagingRepository(h.tx as any);
@@ -147,15 +189,15 @@ describeTwoStores('ImportStagingRepository · Postgres', () => {
       await repo.insertChunk(tenantOf(h.a), current.id, BigInt(current.table_id), rows(1, 5), ['analyzing']);
       const live = await repo.liveStagingRuns(tenantOf(h.a), current.id);
       expect(live.map((r) => [r.public_id, r.rows])).toEqual([[ready.public_id, 30]]);
-      expect(await repo.countRunRows(tenantOf(h.a), current.id)).toBe(5);
+      expect(await rowsToLoad(h.tx as never, current.id)).toBe(5);
       // The row cap counts only rows that would load: not excluded, table not ignored.
       await h.tx.$executeRawUnsafe(
         'UPDATE import_staging_rows SET excluded = true WHERE run_id = $1 AND row_number = 1',
         current.id,
       );
-      expect(await repo.countRunRows(tenantOf(h.a), current.id)).toBe(4);
+      expect(await rowsToLoad(h.tx as never, current.id)).toBe(4);
       await h.tx.$executeRawUnsafe("UPDATE import_tables SET status = 'skipped' WHERE id = $1", BigInt(current.table_id));
-      expect(await repo.countRunRows(tenantOf(h.a), current.id)).toBe(0);
+      expect(await rowsToLoad(h.tx as never, current.id)).toBe(0);
     });
   });
 
@@ -250,6 +292,86 @@ describeTwoStores('ImportStagingRepository · Postgres', () => {
     });
   });
 
+  /** One page of `updateRows` as Postgres runs it, with what it reads of the staging. */
+  async function explained(h: TwoStoreHarness, store: HarnessStore, runId: number, updates: { id: bigint; status: string }[]) {
+    let sent: Prisma.Sql | undefined;
+    const client = { $executeRaw: async (sql: Prisma.Sql) => ((sent = sql), 0) };
+    await new ImportStagingRepository(client as any).updateRows(tenantOf(store), runId, updates as any);
+    const [found] = await h.tx.$queryRaw<{ 'QUERY PLAN': any[] }[]>(Prisma.sql`EXPLAIN (ANALYZE, FORMAT JSON) ${sent as Prisma.Sql}`);
+    const scans: { index: string | null; read: number }[] = [];
+    let pageReads = 0;
+    let written = 0;
+    const walk = (node: any): void => {
+      if (node['Node Type'] === 'Function Scan') pageReads += node['Actual Loops'];
+      if (node['Node Type'] === 'ModifyTable') written = node.Plans[0]['Actual Rows'];
+      else if (node['Relation Name'] === 'import_staging_rows' || node['Node Type'] === 'Bitmap Index Scan') {
+        const read = (node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0)) * node['Actual Loops'];
+        // A bitmap heap scan reads what its own index scan, below it, finds.
+        scans.push({ index: node['Index Name'] ?? (node['Node Type'] === 'Bitmap Heap Scan' ? 'bitmap' : null), read });
+      }
+      for (const child of node.Plans ?? []) walk(child);
+    };
+    walk(found['QUERY PLAN'][0].Plan);
+    return { scans, written, pageReads };
+  }
+
+  it('una página de 500 se busca por su llave aunque Postgres todavía crea que la tabla es pequeña (u2-14)', async () => {
+    await withTwoStores(async (h) => {
+      const repo = new ImportStagingRepository(h.tx as any);
+      const fill = (store: HarnessStore, run: HarnessRun, n: number) =>
+        h.tx.$executeRawUnsafe(
+          `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, group_key, data, raw, action, status, errors, created_at, updated_at)
+           SELECT $1, $2, $3, $4, '1:s1:' || g, g, '1:s1:' || g, jsonb_build_object('sku', 'S' || g), jsonb_build_object('cells', ARRAY['S' || g, repeat('n', 80)]),
+             'create', 'valid', '[]'::jsonb, now(), now() FROM generate_series(1, $5::int) g`,
+          run.id, store.store_id, store.organization_id, run.table_id, n,
+        );
+      // What the statistics remember: a few small imports. Nobody analyses the table after them.
+      for (let i = 0; i < 10; i += 1) await fill(h.b, await h.createRun(h.b, { status: 'ready' }), 20);
+      await h.tx.$executeRawUnsafe('ANALYZE import_staging_rows');
+      const run = await h.createRun(h.a, { status: 'analyzing' });
+      const other = await h.createRun(h.a, { status: 'ready' });
+      const foreign = await h.createRun(h.b, { status: 'ready' });
+      await fill(h.a, run, 50_000);
+      await fill(h.a, other, 40_000);
+      await fill(h.b, foreign, 20_000);
+      const page = async (from: HarnessRun, offset: number, limit = 500): Promise<bigint[]> =>
+        (await h.tx.$queryRawUnsafe<{ id: bigint }[]>('SELECT id FROM import_staging_rows WHERE table_id = $1 ORDER BY row_number OFFSET $2 LIMIT $3', from.table_id, offset, limit)).map((r) => BigInt(r.id));
+      const ids = await page(run, 30_000);
+
+      const { scans, written, pageReads } = await explained(h, h.a, run.id, ids.map((id) => ({ id, status: 'warning' })));
+      expect(written).toBe(500);
+      // The page itself is gone over once, not again for each of its rows.
+      expect(pageReads).toBe(1);
+      expect(scans.length).toBeGreaterThan(0);
+      for (const { index, read } of scans) {
+        expect(['import_staging_rows_pkey', 'bitmap']).toContain(index);
+        // The page, and at most the version of each row this same transaction already replaced.
+        expect(read).toBeLessThanOrEqual(1_000);
+      }
+
+      // The same rows and only them, with the same count.
+      const photo = () =>
+        h.tx.$queryRawUnsafe<{ run_id: number; status: string; n: number }[]>(
+          `SELECT run_id, status, count(*)::int AS n FROM import_staging_rows WHERE run_id = ANY($1::int[]) GROUP BY 1, 2 ORDER BY 1, 2`,
+          [run.id, other.id, foreign.id],
+        );
+      const untouched = [{ run_id: other.id, status: 'valid', n: 40_000 }, { run_id: foreign.id, status: 'valid', n: 20_000 }];
+      const mine = [{ run_id: run.id, status: 'valid', n: 49_500 }, { run_id: run.id, status: 'warning', n: 500 }];
+      const byRun = (rows: { run_id: number; status: string }[]) => [...rows].sort((x, y) => x.run_id - y.run_id || x.status.localeCompare(y.status));
+      expect(await photo()).toEqual(byRun([...mine, ...untouched]));
+      const strangers = [...(await page(other, 0, 3)), ...(await page(foreign, 0, 3))];
+      expect(await repo.updateRows(tenantOf(h.a), run.id, strangers.map((id) => ({ id, status: 'error' as const })))).toBe(0);
+      expect(await repo.updateRows(tenantOf(h.b), run.id, ids.slice(0, 5).map((id) => ({ id, status: 'error' as const })))).toBe(0);
+      expect(await photo()).toEqual(byRun([...mine, ...untouched]));
+      // The same once Postgres knows how big the table is.
+      await h.tx.$executeRawUnsafe('ANALYZE import_staging_rows');
+      const known = await explained(h, h.a, run.id, ids.map((id) => ({ id, status: 'warning' })));
+      expect([known.written, known.pageReads, known.scans.map((s) => s.index)]).toEqual([500, 1, ['import_staging_rows_pkey']]);
+      // Of a mixed page, only its own rows.
+      expect(await repo.updateRows(tenantOf(h.a), run.id, [...strangers, ids[0]].map((id) => ({ id, status: 'error' as const })))).toBe(1);
+    });
+  }, 120_000);
+
   it('clave compuesta con separador U+001F: updateRows (jsonb) y duplicateGroups (text) no fallan', async () => {
     await withTwoStores(async (h) => {
       const repo = new ImportStagingRepository(h.tx as any);
@@ -271,6 +393,56 @@ describeTwoStores('ImportStagingRepository · Postgres', () => {
         [key],
       );
       expect(found).toHaveLength(2);
+    });
+  });
+
+  it('createdValues agrupa lo que traen las filas que crean, sin excluidas ni las de otra tienda (u5-04)', async () => {
+    await withTwoStores(async (h) => {
+      const repo = new ImportStagingRepository(h.tx as any);
+      const run = await h.createRun(h.a, { status: 'analyzing' });
+      const t = BigInt(run.table_id);
+      const base = await repo.maxRowNumber(tenantOf(h.a), run.id, t);
+      await repo.insertChunk(tenantOf(h.a), run.id, t, rows(base + 1, base + 5), ['analyzing']);
+      const set = (n: number, sql: string) =>
+        h.tx.$executeRawUnsafe(`UPDATE import_staging_rows SET ${sql} WHERE table_id = $1 AND row_number = $2`, t, base + n);
+      for (const n of [1, 2]) await set(n, `action = 'create', data = '{"is_user":"Sí"}'`);
+      await set(3, `action = 'create', excluded = true, data = '{"is_user":"Sí"}'`);
+      await set(4, `action = 'update', data = '{"is_user":"Sí"}'`);
+      await set(5, `action = 'create', data = '{"sku":"X"}'`);
+      expect(await repo.createdValues(tenantOf(h.a), run.id, t, 'is_user')).toEqual([{ value: 'Sí', n: 2 }]);
+      expect(await repo.createdValues(tenantOf(h.b), run.id, t, 'is_user')).toEqual([]);
+    });
+  });
+
+  it('newReferenceCells y catalogReferences: lo que se creará y lo que la tienda ya tiene, sin mirar la otra (u5-04)', async () => {
+    await withTwoStores(async (h) => {
+      const repo = new ImportStagingRepository(h.tx as any);
+      const run = await h.createRun(h.a, { status: 'analyzing' });
+      const t = BigInt(run.table_id);
+      const base = await repo.maxRowNumber(tenantOf(h.a), run.id, t);
+      await repo.insertChunk(tenantOf(h.a), run.id, t, rows(base + 1, base + 6), ['analyzing']);
+      const set = (n: number, sql: string) =>
+        h.tx.$executeRawUnsafe(`UPDATE import_staging_rows SET ${sql} WHERE table_id = $1 AND row_number = $2`, t, base + n);
+      const says = (field: string) => JSON.stringify([{ code: 'will_create_reference', field, message: 'x', severity: 'warning' }]);
+      const data = '{"category_names":" Aseo, Bebidas ","brand_name":"Andina"}';
+      for (const n of [1, 2]) await set(n, `action = 'create', status = 'warning', data = '${data}', errors = '${says('category_names')}'`);
+      await set(3, `action = 'create', status = 'error', data = '{"category_names":"Con error"}', errors = '${says('category_names')}'`);
+      await set(4, `action = 'update', status = 'valid', matched_by = 'sku', data = '{"category_names":"Otra","brand_name":"Nueva"}', raw = '{"cells":[],"shown":{"changes":[{"field":"brand_name"}]}}'`);
+      await set(5, `action = 'update', status = 'valid', matched_by = 'sku', data = '{"brand_name":"Sin elegir"}', raw = '{"cells":[]}'`);
+      await set(6, `action = 'create', status = 'warning', excluded = true, data = '{"brand_name":"Fuera"}', errors = '${says('brand_name')}'`);
+      const cells = await repo.newReferenceCells(tenantOf(h.a), run.id, [t]);
+      expect(cells.sort((x, y) => x.kind.localeCompare(y.kind))).toEqual([
+        { kind: 'brands', value: 'Nueva' },
+        { kind: 'categories', value: 'Aseo, Bebidas' },
+      ]);
+      expect(await repo.newReferenceCells(tenantOf(h.b), run.id, [t])).toEqual([]);
+      expect(await repo.newReferenceCells(tenantOf(h.a), run.id, [])).toEqual([]);
+
+      await h.insert('categories', { store_id: h.a.store_id, name: 'Aseo', slug: 'aseo' });
+      await h.insert('categories', { store_id: h.b.store_id, name: 'Bebidas', slug: 'bebidas' });
+      await h.insert('brands', { store_id: h.a.store_id, name: 'NUEVA' });
+      const found = await repo.catalogReferences(tenantOf(h.a), { slugs: ['aseo', 'bebidas'], brands: ['nueva', 'otra'] });
+      expect([[...found.slugs], [...found.brands]]).toEqual([['aseo'], ['nueva']]);
     });
   });
 

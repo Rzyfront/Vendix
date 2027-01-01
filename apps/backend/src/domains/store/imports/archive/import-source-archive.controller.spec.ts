@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { Readable } from 'node:stream';
 import { ValidationPipe, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import * as request from 'supertest';
@@ -134,6 +135,39 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
     ]);
   });
 
+  it('un original de cientos de MB sale por trozos: nunca entero en la memoria de la API (u6-12)', async () => {
+    const { run, source } = await loaded([{ target_key: 'products' }]);
+    const whole = jest.spyOn(w.s3, 'downloadFile');
+    const res = await get(run, source);
+    expect(res.status).toBe(200);
+    expect(sha(res.body)).toBe(sha(FILE));
+    expect(res.headers['content-length']).toBe(String(FILE.length));
+    expect(whole).not.toHaveBeenCalled();
+  });
+
+  it('una copia que ya no es el archivo que se subió no se entrega ni queda como descargada', async () => {
+    const { run, source, key } = await loaded([{ target_key: 'products' }]);
+    w.bucket.seed(key, Buffer.from('otro contenido'));
+    expect((await get(run, source)).status).toBe(503);
+    expect(w.audit.log).not.toHaveBeenCalled();
+  });
+
+  it('si el almacenamiento se corta a mitad de la descarga, se corta también para la persona y la API sigue (u6-12)', async () => {
+    const { run, source } = await loaded([{ target_key: 'products' }]);
+    jest.spyOn(w.s3, 'downloadStream').mockImplementationOnce(async () => ({
+      size: FILE.length,
+      body: Readable.from(
+        (async function* () {
+          yield FILE.subarray(0, 4);
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          throw new Error('S3 cut');
+        })(),
+      ),
+    }));
+    await expect(get(run, source)).rejects.toThrow(/aborted|hang up|ECONNRESET/);
+    expect((await get(run, source)).status).toBe(200);
+  });
+
   it('el nombre del archivo no puede agregar cabeceras ni quedar vacío', () => {
     expect(originalDisposition('a\r\nX-Mal: 1.csv')).not.toMatch(/[\r\n]/);
     expect(originalDisposition('档案')).toMatch(/^attachment; filename="archivo"; filename\*=UTF-8''%/);
@@ -182,7 +216,7 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
     const STAFF_EN = [['Full name', 'Document number', 'Position', 'Salary', 'Hire date'], ['Ana Ruiz', '1020304050', 'Cashier', '1800000', '2024-02-01']];
 
     /** The real cascade and its real persistence: the row a download finds is the one the analysis writes. */
-    async function analyze(run: any, source: any, sheets: string[][][], hidden?: number, hiddenName?: string) {
+    async function analyze(run: any, source: any, sheets: string[][][], hidden?: number, name?: string) {
       const cascade = new ImportCascadeService(
         new RegistryCascadeTargetCatalog(),
         {} as any,
@@ -194,7 +228,7 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       );
       const tables = sheets.map((rows, i) => {
         const [table] = new TableNormalizer({ today: '2026-12-13' }).normalize({ table_key: `s${i}`, locator: `Hoja${i}`, rows });
-        return { table_id: `t${i}`, source_id: source.id, table_key: `s${i}`, locator: i === hidden && hiddenName ? hiddenName : `Hoja${i}`, format: 'sheet' as const, table, ...(i === hidden ? { set_aside: 'hidden_sheet' as const } : {}) };
+        return { table_id: `t${i}`, source_id: source.id, table_key: `s${i}`, locator: (hidden === undefined || i === hidden) && name ? name : `Hoja${i}`, format: 'sheet' as const, table, ...(i === hidden ? { set_aside: 'hidden_sheet' as const } : {}) };
       });
       const { store_id, organization_id, id: run_id, public_id: run_public_id, user_id } = run;
       await cascade.run({ store_id, organization_id, run_id, run_public_id, user_id, revision: 1, attempt: 1, tables });
@@ -227,6 +261,7 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       ['empleados', STAFF],
       ['empleados sin «Salario»', STAFF_BASIC],
       ['nómina liquidada', [['Empleado', 'Total devengado', 'Neto a pagar'], ['Ana Ruiz', '2000000', '1800000']]],
+      ['anticipos de empleados', [['Empleado', 'Anticipo', 'Fecha'], ['Ana Ruiz', '200000', '2026-01-02']]],
       ['empleados sin salario ni seguridad social', [['Código empleado', 'Nombres', 'Apellidos', 'Número documento', 'Cargo'], ['E-1', 'Ana', 'Ruiz', '1020304050', 'Cajera']]],
     ])('una hoja oculta con encabezados de %s: 403 sin permiso de nómina; con él, 200', async (_what, rows) => {
       const { run, source } = await loaded();
@@ -269,6 +304,73 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
       const [, hidden] = await analyze(run, source, [PRODUCTS, PRODUCTS], 1, 'Productos viejos');
       expect(hidden).toMatchObject({ unsupported_kind: 'hidden_sheet', is_payroll: false });
       expect(await status(run, source)).toBe(200);
+    });
+
+    it('anticipos de empleados reconocidos al analizar y luego pasados a Clientes: el permiso de nómina se sigue pidiendo (u6-03)', async () => {
+      const { run, source } = await loaded();
+      const [advances] = await analyze(run, source, [[['Empleado', 'Cédula', 'Anticipo', 'Fecha'], ['Ana Ruiz', '1020304050', '200000', '2026-01-02']]]);
+      expect(advances).toMatchObject({ unsupported_kind: 'employee_advances', target_key: null });
+      expect(await status(run, source, EMPLOYEES)).toBe(403);
+      expect(await status(run, source, PAYROLL)).toBe(200);
+      await w.prisma.import_tables.updateMany({ where: { id: advances.id }, data: { target_key: 'customers', unsupported_kind: null, column_map: [] } });
+      expect(await status(run, source, EMPLOYEES)).toBe(403);
+    });
+
+    it.each([
+      ['Hoja1', ['Empleado', 'Cédula', 'Cargo', 'Anticipo', 'Fecha']],
+      ['Hoja1', ['Empleado', 'Cédula', 'Cargo', 'Préstamo', 'Cuotas']],
+      ['Anticipos', ['Nombre', 'Cédula', 'Anticipo', 'Fecha']],
+      ['Hoja1', ['Nombre', 'Cedula', 'Anticipo de nomina', 'Fecha']],
+      ['Hoja1', ['Trabajador', 'Vale', 'Fecha']],
+      ['Hoja1', ['Funcionario', 'Cédula', 'Anticipo']],
+    ])('una hoja visible con anticipos («%s»: %s), aunque se deje por fuera: 403 sin permiso de nómina, 200 con él', async (sheet, headers) => {
+      const { run, source } = await loaded();
+      await analyze(run, source, [[headers, headers.map((_, i) => ['Ana Ruiz', '1020304050', 'x', '200000', '4'][i])]], undefined, sheet);
+      expect(await status(run, source)).toBe(403);
+      expect(await status(run, source, PAYROLL)).toBe(200);
+    });
+
+    // Given to somebody known by what they do or only by name: the mark does not say of whom, so both.
+    it.each([
+      ['Hoja1', ['Vendedor', 'Anticipo', 'Fecha']],
+      ['Hoja1', ['Mesero', 'Vale', 'Fecha']],
+      ['Vales de personal', ['Nombre', 'Valor', 'Fecha']],
+      ['Hoja1', ['Nombre', 'Anticipo', 'Fecha']],
+      ['Hoja1', ['Barbero', 'Anticipo', 'Fecha']],
+      ['Hoja1', ['Quien', 'Préstamo', 'Fecha']],
+      ['Avances de sueldo', ['Nombre', 'Valor', 'Fecha']],
+      ['Libranzas', ['Nombre', 'Cuota', 'Fecha']],
+    ])('una hoja visible con anticipos a alguien por su oficio o su nombre («%s»: %s): 403 sin los dos permisos, 200 con ellos', async (sheet, headers) => {
+      const { run, source } = await loaded();
+      const [table] = await analyze(run, source, [[headers, headers.map((_, i) => ['Ana Ruiz', '200000', '2026-01-02'][i])]], undefined, sheet);
+      expect(table.is_payroll).toBe(true);
+      expect(await status(run, source)).toBe(403);
+      expect(await status(run, source, EMPLOYEES)).toBe(403);
+      expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
+    });
+
+    it('empleados con lo que se les prestó: piden los dos permisos, aunque de la hoja no quede ninguna columna', async () => {
+      const { run, source } = await loaded();
+      const [staff] = await analyze(run, source, [[[...STAFF[0], 'Préstamo'], [...STAFF[1], '200000']]]);
+      expect(staff).toMatchObject({ deferred_kind: 'employees', column_map: [], is_payroll: true });
+      expect(await status(run, source, EMPLOYEES)).toBe(403);
+      expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
+    });
+
+    it('un kardex con lo que se le dio a un empleado sigue siendo kardex: la marca pide los dos permisos', async () => {
+      const { run, source } = await loaded();
+      const [stock] = await analyze(run, source, [[['Producto', 'Entradas', 'Salidas', 'Empleado', 'Vale'], ['Arroz', '4', '0', 'Ana Ruiz', '200000']]], undefined, 'Movimientos');
+      expect(stock).toMatchObject({ target_key: null, unsupported_kind: 'inventory_movements', is_payroll: true });
+      expect(await status(run, source, EMPLOYEES)).toBe(403);
+      expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
+    });
+
+    it('anticipos que solo se reconocen por el nombre de la hoja: se pregunta a dónde van y el permiso se pide', async () => {
+      const { run, source } = await loaded();
+      const [advances] = await analyze(run, source, [[['Nombre', 'Cédula', 'Valor'], ['Ana Ruiz', '1020304050', '200000']]], undefined, 'Anticipos a empleados');
+      expect(advances).toMatchObject({ target_key: null, unsupported_kind: null, is_payroll: true });
+      expect(await status(run, source)).toBe(403);
+      expect(await status(run, source, EMPLOYEES, PAYROLL)).toBe(200);
     });
 
     it('guardado sin ninguna tabla leída: no se sabe qué trae, así que 403 sin permiso de nómina', async () => {
@@ -318,6 +420,13 @@ describe('Archivo original: descargar y eliminar (u6-01, D21)', () => {
     it.each([
       ['Empleados ya encendido (O5)', { target_key: 'employees' }, EMPLOYEES],
       ['nómina liquidada', { unsupported_kind: SETTLED_PAYROLL.kind }, PAYROLL],
+      // u6-03 · how much an employee owes is as private as what they earn.
+      ['anticipos de empleados', { unsupported_kind: 'employee_advances' }, PAYROLL],
+      [
+        'anticipos pasados a Clientes',
+        { target_key: 'customers', column_map: [{ header: 'Empleado' }, { header: 'Cédula' }, { header: 'Anticipo' }] },
+        PAYROLL,
+      ],
       // Moved before there was a card: only its columns say what it was.
       ['empleados pasados a Clientes', { target_key: 'customers', column_map: [{ header: 'Cédula' }, { header: 'Básico' }] }, EMPLOYEES],
       ['pensión', { target_key: 'customers', column_map: [{ header: 'Cédula' }, { header: 'AFP' }] }, EMPLOYEES],

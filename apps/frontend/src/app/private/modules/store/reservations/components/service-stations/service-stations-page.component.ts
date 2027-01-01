@@ -114,6 +114,8 @@ import { StationRateWindowsComponent } from './station-rate-windows/station-rate
 import { WeeklyScheduleEditorComponent } from '../schedule-management/weekly-schedule-editor/weekly-schedule-editor.component';
 import { OpenSessionDepositActionComponent } from './open-session-deposit/open-session-deposit-action.component';
 import { OpenSessionDepositValue, openCustomerError, openDepositError } from './open-session-deposit/open-session-deposit.util';
+import { IMPORT_MENU_ACTION, injectImportEntry } from '../../../../../../shared/services/import-entry';
+import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 
 /** El selector de impuesto trabaja con `number`; `null` es «Sin impuesto». */
 function toTaxCategoryId(value: unknown): number | null {
@@ -344,11 +346,15 @@ export type StatusFilterId = 'all' | 'occupied' | 'free' | 'paused';
     WeeklyScheduleEditorComponent,
     OpenSessionDepositActionComponent,
     StationTypeRulesModalComponent,
+    ImportModuleNoticeComponent,
   ],
   templateUrl: './service-stations-page.component.html',
   styleUrls: ['./service-stations-page.component.scss', './station-form-section.scss'],
 })
 export class ServiceStationsPageComponent implements OnInit {
+  /** «Importar» (importador), justo antes de «Nueva Estación». */
+  protected readonly importEntry = injectImportEntry('service_stations');
+
   private readonly http = inject(HttpClient);
   private readonly stationsApi = inject(ServiceStationsService);
   private readonly reservationsApi = inject(ReservationsService);
@@ -484,6 +490,16 @@ export class ServiceStationsPageComponent implements OnInit {
       variant: 'outline',
       icon: 'sliders-horizontal',
     },
+    ...(this.importEntry.visible()
+      ? [
+          {
+            id: IMPORT_MENU_ACTION.action,
+            label: IMPORT_MENU_ACTION.label,
+            variant: 'outline' as const,
+            icon: IMPORT_MENU_ACTION.icon,
+          },
+        ]
+      : []),
     {
       id: 'create-station',
       label: 'Nueva Estación',
@@ -506,6 +522,8 @@ export class ServiceStationsPageComponent implements OnInit {
       this.designNewStationTemplate();
     } else if (id === 'type-rules') {
       this.showTypeRulesModal.set(true);
+    } else if (id === IMPORT_MENU_ACTION.action) {
+      this.importEntry.open();
     } else if (id === 'create-station') {
       this.openCreateModal();
     } else if (id === 'new-checkin') {

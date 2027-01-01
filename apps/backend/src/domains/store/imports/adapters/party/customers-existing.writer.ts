@@ -26,7 +26,7 @@ import { ADDRESS_TABLE, CUSTOMER_ADDRESS, hasIncompleteAddress, incompleteAddres
 
 export type CustomersChoiceService = Pick<CustomersService, 'update' | 'findStoreLinkConflict' | 'announceContactChange'>;
 
-const CONSENT_TABLE = 'crm_consent_events';
+export const CONSENT_TABLE = 'crm_consent_events';
 
 const NEEDS_NIT = {
   code: 'legal_person_needs_nit',

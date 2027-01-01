@@ -133,7 +133,8 @@ describe('perfiles de origen en la cascada · aceptación u2-12', () => {
     const s1 = table(result, 's1');
     expect(s1).toMatchObject({ status: 'classified', source_system: 'siigo' });
     expect(s1.target).toMatchObject({ key: 'products', decided_by: 'rule', confidence: 1 });
-    expect(s1.movement).toMatchObject({ kind: 'upsert', decided_by: 'rule' });
+    // The repeated products are chosen one by one: the table creates (§18.4.3).
+    expect(s1.movement).toMatchObject({ kind: 'create', decided_by: 'rule' });
     expect(detected(s1)).toBe('Detectado: exportación de Siigo · Productos');
     expect(s1.column_map.map((c) => [c.column, c.field, c.decided_by])).toEqual([
       ['Tipo de producto', 'product_type', 'rule'],

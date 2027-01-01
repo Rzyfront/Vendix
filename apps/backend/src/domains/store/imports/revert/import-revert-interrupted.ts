@@ -1,11 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import { computeImportAfterHash } from '../adapters/bulk-import-target.adapter';
+import { EMPLOYEE_UNDO_NOTICES } from '../adapters/employees.import-target';
 import { ImportApplyRepository, type ImportApplyDb, type ImportApplyTableRow } from '../apply/import-apply.repository';
 import {
   IMPORT_APPLY_INTERRUPTED,
   IMPORT_STOCK_NOT_LOADED,
   importAfterColumns,
   importItemActionOf,
+  importFoldedRecord,
+  importResultRecord,
   isApplyCapableHandler,
   type ImportApplyHandler,
   type ImportApplyPageCtx,
@@ -15,7 +18,7 @@ import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSq
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { importSourceModule, type ImportStagingRow } from '../contracts/imports-contract';
 import type { ImportJobSnapshot } from '../contracts/import-target-handler.types';
-import { reconcileInterrupted, reconcileUpdated, remainingMark, type ImportPageMark } from '../match/import-interrupted';
+import { markedIds, reconcileInterrupted, reconcileUpdated, remainingMark, type ImportPageMark } from '../match/import-interrupted';
 import type { ImportMatchRow } from '../match/import-existing.types';
 import { saveLoadedRows, settleRowOutcomes } from '../outcomes/import-row-outcomes.store';
 import type { ImportLoadedRow } from '../outcomes/import-row-outcomes.types';
@@ -42,6 +45,14 @@ export interface ImportRevertAdoption {
   unrecognised: number;
   /** Marked rows that are not in the file any more: nothing says what they left, «Continuar» neither. */
   gone: number;
+  /** What the undo will do with the account of a row, that nobody could tell for sure. */
+  notices?: ImportRevertAdoptionNotice[];
+}
+
+export interface ImportRevertAdoptionNotice {
+  table_id: string;
+  row_ref: string;
+  message: string;
 }
 
 export abstract class ImportRevertInterruptedPages {
@@ -65,11 +76,6 @@ export abstract class ImportRevertInterruptedPages {
   ): Promise<ImportRevertAdoption>;
 }
 
-/** Rows whose record the page may have created. */
-const createdIds = (mark: ImportPageMark): number[] => [...new Set([...mark.missing, ...mark.keyless])];
-/** Those, and the ones that change a record the store had. */
-const markedIds = (mark: ImportPageMark): number[] => [...new Set([...createdIds(mark), ...(mark.updates ?? [])])];
-
 /** A `failed` table already left its marked rows as errors to check (`IMPORT_APPLY_INTERRUPTED`). */
 const isCut = (table: ImportApplyTableRow): table is ImportApplyTableRow & { page_mark: ImportPageMark } =>
   table.page_mark !== null && table.status !== 'failed' && markedIds(table.page_mark).length > 0;
@@ -90,7 +96,7 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
   async toCheck(db: ImportApplyDb, storeId: number, runId: number): Promise<number> {
     return (await this.repo.loadTables(db, storeId, runId))
       .filter((table) => table.status === 'failed' && table.page_mark !== null)
-      .reduce((sum, table) => sum + createdIds(table.page_mark as ImportPageMark).length, 0);
+      .reduce((sum, table) => sum + markedIds(table.page_mark as ImportPageMark).length, 0);
   }
 
   async adopt(
@@ -98,12 +104,13 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
     snapshot: ImportJobSnapshot,
     options: { settle: boolean; now: Date },
   ): Promise<ImportRevertAdoption> {
-    const total: ImportRevertAdoption = { adopted: 0, unrecognised: 0, gone: 0 };
+    const total = { adopted: 0, unrecognised: 0, gone: 0, notices: [] as ImportRevertAdoptionNotice[] };
     for (const table of (await this.repo.loadTables(db, snapshot.store_id, snapshot.run_id)).filter(isCut)) {
       const part = await this.adoptTable(db, table, snapshot, options);
       total.adopted += part.adopted;
       total.unrecognised += part.unrecognised;
       total.gone += part.gone;
+      total.notices.push(...(part.notices ?? []));
     }
     if (options.settle && total.adopted + total.unrecognised > 0) {
       await settleRowOutcomes(db, { id: snapshot.run_id, store_id: snapshot.store_id });
@@ -145,7 +152,13 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
     const results = [...adopted.values()] as ImportApplyRowResult[];
     if (handler && results.length > 0) await this.saveItems(tx, run, table, handler, rows, results, ctx, now);
     if (settle) await this.settleRows(tx, run, table, handler, rows, results, [...rejected], gone);
-    return { adopted: adopted.size, unrecognised: rejected.size, gone: gone.length };
+    const refs = new Map(rows.map((row) => [String(row.id), row.row_ref]));
+    const notices = results.flatMap((result) =>
+      (result.notices ?? []).flatMap(({ code, message }) =>
+        EMPLOYEE_UNDO_NOTICES.has(code) ? [{ table_id: String(table.id), row_ref: refs.get(String(result.row_id)) ?? '', message }] : [],
+      ),
+    );
+    return { adopted: adopted.size, unrecognised: rejected.size, gone: gone.length, notices };
   }
 
   /** The undo already says how many there are (`gone`): the mark does not keep the run waiting for them. */
@@ -264,8 +277,7 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
     const loaded: ImportLoadedRow[] = results.map((result) => ({
       row_id: Number(result.row_id),
       outcome: result.status === 'created' ? 'created' : result.status === 'updated' ? 'updated' : 'unchanged',
-      entity: result.entity ?? table.target_key,
-      entity_id: result.entity_id ?? result.items?.[0]?.entity_id ?? null,
+      ...(result.status === 'skipped' ? importFoldedRecord(result, table.target_key) : importResultRecord(result, table.target_key)),
       ...(withoutStock.has(Number(result.row_id)) ? { failure_code: IMPORT_STOCK_NOT_LOADED } : {}),
     }));
     if (loaded.length > 0) {
@@ -285,6 +297,12 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
           reason: IMPORT_APPLY_INTERRUPTED.code,
           message: 'la carga se interrumpió antes de registrarlo',
         })),
+      );
+      await this.repo.addRowNotices(
+        tx,
+        run.store_id,
+        run.id,
+        results.flatMap((result) => (result.notices ?? []).map((issue) => ({ row_id: Number(result.row_id), issue }))),
       );
       await saveLoadedRows(tx, run, table.id, loaded);
     }

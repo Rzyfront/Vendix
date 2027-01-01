@@ -21,6 +21,7 @@ import {
   VexBlockDeriveSpec,
   VexBlockJoinSpec,
 } from './vex-block-derive';
+import { isImportHandoffUrl } from '../../imports/vex/import-handoff-url';
 import { ExpressionError } from '../../../../ai-engine/tools/compute/decimal-expression';
 
 export type VexBlockKind =
@@ -36,7 +37,8 @@ export type VexBlockKind =
   | 'video'
   | 'learning_path'
   | 'write_batch'
-  | 'payment_check';
+  | 'payment_check'
+  | 'import_handoff';
 
 export const VEX_BLOCK_KINDS: readonly VexBlockKind[] = [
   'table',
@@ -52,6 +54,7 @@ export const VEX_BLOCK_KINDS: readonly VexBlockKind[] = [
   'learning_path',
   'write_batch',
   'payment_check',
+  'import_handoff',
 ];
 
 /** Chart types Vex can render; `doughnut` stays accepted for older blocks. */
@@ -560,6 +563,26 @@ export class VexBlockService {
           spec: { kind: 'payment_check' },
           data: { check_id: Number(data.check_id) || 0 },
         };
+      // A pointer too: the state, the counts and the cost are read live from
+      // `GET store/imports/:public_id`, never stored here.
+      case 'import_handoff': {
+        const text = (value: unknown) =>
+          typeof value === 'string' && value ? value : null;
+        return {
+          block_id: row.id,
+          kind: 'import_handoff',
+          version: row.version,
+          spec: { kind: 'import_handoff' },
+          data: {
+            public_id: text(data.public_id),
+            context: text(data.context),
+            reason: text(data.reason),
+            message: text(data.message),
+            url: text(data.url),
+            from_attachment: data.from_attachment === true,
+          },
+        };
+      }
       case 'markdown':
       default:
         return {
@@ -1134,7 +1157,28 @@ export class VexBlockService {
         }
         return errors;
       }
+      case 'import_handoff':
+        return this.validateImportHandoffData(data);
     }
+  }
+
+  /** Exactly an import or a new one, and only a link built by `buildImportHandoffUrl`. */
+  private validateImportHandoffData(data: Record<string, any>): string[] {
+    const errors = this.unknownKeys(
+      data,
+      ['public_id', 'context', 'reason', 'message', 'url', 'from_attachment'],
+      'data',
+    );
+    errors.push(
+      ...this.optionalText(data.public_id, 'data.public_id', 64),
+      ...this.optionalText(data.context, 'data.context', 64),
+      ...this.optionalText(data.reason, 'data.reason', 40),
+      ...this.optionalText(data.message, 'data.message'),
+    );
+    if (!isImportHandoffUrl(data.url)) {
+      errors.push('data.url debe ser el enlace del Importador.');
+    }
+    return errors;
   }
 
   // ── learning blocks (T29): strict payloads, unknown fields rejected ───

@@ -78,6 +78,10 @@
       }
     </app-scrollable-tabs>
 
+    @if (importRun(); as run) {
+      <app-import-run-chip class="px-2 pt-2 md:px-4" [publicId]="run" (removed)="removeImportRun()" />
+    }
+
     <app-import-module-notice
       target="products"
       templateType="products"

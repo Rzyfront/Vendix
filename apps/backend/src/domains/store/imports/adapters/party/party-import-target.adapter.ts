@@ -500,7 +500,8 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
 
   /**
    * An `updated` item that changed no column the undo restores (nothing to
-   * hash or restore: the undo answers `not_applicable`).
+   * hash or restore: the undo answers `not_applicable`, unless the row added
+   * something it can take back, `withdrawsMore`).
    */
   protected nothingToRestore(item: ImportRunItemV2): boolean {
     return (
@@ -551,13 +552,10 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
     );
     const outcomes: RevertOutcomeV2[] = [];
     for (const item of items) {
-      const outcome = await this.revertOneV2(item, signals.get(item.id), ctx);
+      const own = effects.filter((effect) => effect.item_id === item.id);
+      const outcome = await this.revertOneV2(item, own, signals.get(item.id), ctx);
       if (outcome.status === 'reverted' && !outcome.reason) {
-        await this.revertEffects(
-          item,
-          effects.filter((effect) => effect.item_id === item.id),
-          ctx,
-        );
+        await this.revertEffects(item, own, ctx);
       }
       outcomes.push(outcome);
     }
@@ -573,6 +571,11 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
     return Promise.resolve();
   }
 
+  /** `revertEffects` has something to take back of an item without columns to restore; never here. */
+  protected withdrawsMore(_item: ImportRunItemV2, _effects: ImportRunEffect[]): boolean {
+    return false;
+  }
+
   /** Undo of a `linked` item; only customers record them. */
   protected revertLinked(
     item: ImportRunItemV2,
@@ -583,6 +586,7 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
 
   private async revertOneV2(
     item: ImportRunItemV2,
+    effects: ImportRunEffect[],
     signal: LaterActivity | undefined,
     ctx: RevertCtx,
   ): Promise<RevertOutcomeV2> {
@@ -619,7 +623,11 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
         ? v2Outcome(item.id, 'reverted')
         : v2Outcome(item.id, 'not_applicable', 'not_found');
     }
-    if (item.action === 'linked') return this.revertLinked(item, ctx);
+    if (item.action === 'linked') {
+      const outcome = await this.revertLinked(item, ctx);
+      // Somebody already removed the link; what the row added is still there.
+      return outcome.reason === 'already_reverted' && this.withdrawsMore(item, effects) ? v2Outcome(item.id, 'reverted') : outcome;
+    }
     const creation =
       item.action === 'created' ||
       (this.party.updatedIsCreation === true && item.action === 'updated');
@@ -638,6 +646,7 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
     }
     if (item.action === 'updated') {
       if (this.nothingToRestore(item)) {
+        if (this.withdrawsMore(item, effects)) return v2Outcome(item.id, 'reverted');
         return {
           item_id: item.id,
           status: 'not_applicable',

@@ -23,7 +23,7 @@ import type {
   MovementKind,
 } from '../../contracts/imports-contract';
 import type { ClassifierPayload } from '../../contracts/import-target-handler.types';
-import type { NormalizedTable } from '../../normalize/normalize.types';
+import type { NormalizedSourceTotals, NormalizedTable } from '../../normalize/normalize.types';
 import type { ImportRowLedger } from '../../normalize/row-ledger';
 
 /** One table of the run, as the analysis lane hands it to the cascade. */
@@ -41,9 +41,15 @@ export interface CascadeTableInput {
    * photos and free text without delimiters: mandatory L work (§3.3).
    * A hidden sheet only brings rows (the first ones) when it has no header.
    */
-  table: Pick<NormalizedTable, 'columns' | 'rows'> | null;
+  table: (Pick<NormalizedTable, 'columns' | 'rows'> & Partial<Pick<NormalizedTable, 'header_source'>>) | null;
   /** Sheet name, used by source profiles only (never sent to K). */
   sheet_name?: string;
+  /** Its file, and the one inside a ZIP: they only make a list of persons doubtful, never decide (never stored nor sent to K). */
+  file_names?: readonly string[];
+  /** What is written above its header («CLIENTES»), top down: a hint, like the name of the sheet (never sent to K). */
+  titles?: readonly string[];
+  /** Nobody read what is written above it (a page read with AI): a list of persons may be of anybody. */
+  titles_unread?: true;
   /**
    * First characters of the source as text (OFX, MT940, UBL XML…): read by
    * the format signatures of R only. Never stored nor sent to K.
@@ -55,8 +61,24 @@ export interface CascadeTableInput {
    * answer here too.
    */
   corrects?: bigint;
+  /**
+   * `corrects` is not a file taken out but the same entries before they were
+   * shared out by periods (u6-12), maybe in the import of the first part:
+   * only how its columns are read comes along, never an accounting answer.
+   */
+  corrects_period?: { run_id: number };
+  /**
+   * `table.rows` are not all of its rows. `ended`: the others were read and
+   * all are plans or bookings that are over; `current`: some is not, or
+   * nobody read them.
+   */
+  beyond_sample?: 'ended' | 'current';
+  /** One of those rows is of a company, a supplier or an employee, or nobody read them: the list may not be of customers only. */
+  others_beyond_sample?: true;
   /** Rows it brought and which ones are not records (§18.1), stored as it comes. */
   row_ledger?: ImportRowLedger;
+  /** Figures of its «Total» row, stored as they come (u6-13). */
+  source_totals?: NormalizedSourceTotals;
   /**
    * Registered without classifying it (u6-21a): no level, card nor staging.
    * `hidden_sheet` · a hidden sheet with data; `totals` · every row it brought
@@ -82,6 +104,8 @@ export interface CascadeRunInput {
    * ties in R and travels to K as data, it never filters targets (D11).
    */
   context_hint?: ImportTargetKey | null;
+  /** Today in the store (`YYYY-MM-DD`); by default, today in Colombia. */
+  today?: string;
   /** «Seguir sin IA» (D20): no K call at all, the rest goes to U. */
   ai_disabled?: boolean;
   /**
@@ -103,10 +127,18 @@ export interface CascadeRunInput {
   /**
    * EVERY table of each source being analysed: persisting marks `skipped`
    * the tables of these sources that are not in the list (re-analysis). A
-   * lane that classifies only some tables of a source (e.g. L by page
-   * batches) must pass the rest too, or call `classify` and persist itself.
+   * lane that classifies only some tables of a source (the pages the AI just
+   * read) says so with `only_these`.
    */
   tables: readonly CascadeTableInput[];
+  /** `tables` are some of the tables of their sources: the others stay as they are. */
+  only_these?: boolean;
+  /**
+   * How the previous call of the SAME pass ended (`k_bad_answers`,
+   * `k_stopped`): a lane that sends its tables one by one stops K as if they
+   * had come together.
+   */
+  k_previous?: Pick<CascadeRunResult, 'k_bad_answers' | 'k_stopped'>;
 }
 
 /**
@@ -246,6 +278,7 @@ export interface CascadeTableResult {
   deferred?: ImportDeferredKindEntry;
   unsupported_kind?: ImportUnsupportedKind;
   row_ledger?: ImportRowLedger;
+  source_totals?: NormalizedSourceTotals;
   /** Set aside with headers of employees or payroll: downloading the original asks for that permission (§18.2). */
   is_payroll?: boolean;
   /** Why a `skipped` table does not load. */
@@ -279,6 +312,8 @@ export interface CascadeRunResult {
   k: CascadeKUsage;
   /** First reason that stopped K for the rest of the run, if any. */
   k_stopped?: CascadeUserReason;
+  /** Unusable answers in a row at the end, when there are any. */
+  k_bad_answers?: number;
 }
 
 /** Ceiling of K calls per run (§3.3: «techo de 20 llamadas K por run»). */

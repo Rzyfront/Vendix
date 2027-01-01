@@ -371,6 +371,7 @@ export const SERIAL_READS: ReadonlyArray<{
       'vex_render_list',
       'vex_render_image',
       'vex_render_file',
+      'vex_render_import_handoff',
       'vex_block_read',
       'vex_block_transform',
       'vex_show_help_video',

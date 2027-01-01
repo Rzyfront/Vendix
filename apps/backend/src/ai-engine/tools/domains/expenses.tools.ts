@@ -7,6 +7,10 @@ import {
 } from '../interfaces/tool.interface';
 import { ExpensesService } from '../../../domains/store/expenses/expenses.service';
 import { ExpenseFlowService } from '../../../domains/store/expenses/expense-flow/expense-flow.service';
+import {
+  expenseBeforeOpeningText,
+  openingDay,
+} from '../../../domains/store/expenses/expense-flow/expense-opening.service';
 import { toolErrorMessage, toolFailure } from '../tool-error-guide';
 import { pageInfo } from '../tool-page';
 
@@ -449,6 +453,11 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
             type: 'number',
             description: 'ID del gasto en pending.',
           },
+          opening_cutoff: {
+            type: 'string',
+            description:
+              'Corte de los saldos iniciales (AAAA-MM-DD). Solo si la tarjeta avisó que el gasto es anterior a ese corte y la persona respondió que sus saldos NO lo incluyen. Nunca la respondas tú.',
+          },
         },
         required: ['expense_id'],
       },
@@ -479,6 +488,25 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
         if (approval.held) {
           return previewError(expenseLabel(expense), approval.held);
         }
+        const cutoff = approval.opening_cutoff;
+        if (cutoff && args?.opening_cutoff !== cutoff) {
+          return previewError(
+            expenseLabel(expense),
+            `${expenseBeforeOpeningText(cutoff)} Pregúntale a la persona si sus saldos iniciales ya lo incluyen; no respondas por ella. Si dice que no, vuelve a proponerlo con opening_cutoff "${cutoff}".`,
+          );
+        }
+        // Lo que la persona confirma con esta tarjeta, dicho en ella.
+        const before = cutoff ? expenseBeforeOpeningText(cutoff) : null;
+        const not_included = cutoff
+          ? [
+              {
+                field: 'opening_cutoff',
+                label: 'Saldos iniciales',
+                from: null,
+                to: `No incluyen este gasto (corte ${openingDay(cutoff)})`,
+              },
+            ]
+          : [];
         if (approval.will_request) {
           return {
             status: 'warning',
@@ -490,14 +518,16 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
                 from: null,
                 to: 'enviada',
               },
+              ...not_included,
             ],
             message:
+              `${before ? `${before} ` : ''}` +
               'Un flujo de la tienda exige aprobación para este gasto: esto solo envía la solicitud. El gasto sigue pendiente hasta que la aprueben.',
             domain: 'expenses',
           };
         }
         return {
-          status: 'ok',
+          status: before ? 'warning' : 'ok',
           target: `Aprobar ${expenseLabel(expense)} ($${expense.amount})`,
           changes: [
             {
@@ -506,7 +536,9 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
               from: 'pending',
               to: 'approved',
             },
+            ...not_included,
           ],
+          ...(before ? { message: before } : {}),
           domain: 'expenses',
         };
       },
@@ -533,7 +565,12 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
         }
         let approved: unknown;
         try {
-          approved = await deps.expenseFlowService.approve(id);
+          approved = await deps.expenseFlowService.approve(
+            id,
+            typeof args?.opening_cutoff === 'string'
+              ? { opening_cutoff: args.opening_cutoff }
+              : {},
+          );
         } catch (error: any) {
           // El flujo de la tienda guardó la solicitud y retuvo el gasto: es lo que
           // la tarjeta prometió, no un fallo que haya que reintentar.

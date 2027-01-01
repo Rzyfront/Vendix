@@ -1,5 +1,12 @@
 import { IMPORT_TARGET_LABELS } from '../../../constants/copy/common';
-import { IMPORT_REVIEW_COPY, type ImportDecisionText, importDecisionText } from '../../../constants/copy/review';
+import {
+  IMPORT_REVIEW_COPY,
+  IMPORT_UNSUPPORTED_LABELS,
+  type ImportDecisionText,
+  importAutoEntriesAnswer,
+  importDecisionText,
+  importIsMeasureDecision,
+} from '../../../constants/copy/review';
 import type {
   ImportExistingChoiceCounts,
   ImportExistingCounts,
@@ -18,6 +25,7 @@ export type ImportRowFilter =
   | 'all'
   | 'error'
   | 'warning'
+  | 'repeated'
   | 'create'
   | 'update'
   | 'existing'
@@ -36,6 +44,7 @@ const FILTER_QUERIES: Readonly<Record<ImportRowFilter, ImportRowsQuery>> = {
   error: { action: 'error' },
   // A repeated row also arrives as a warning: it has its own filters.
   warning: { status: 'warning', match: 'none' },
+  repeated: { repeated: true },
   create: { action: 'create' },
   update: { action: 'update' },
   existing: { match: 'existing' },
@@ -44,19 +53,85 @@ const FILTER_QUERIES: Readonly<Record<ImportRowFilter, ImportRowsQuery>> = {
   excluded: { status: 'excluded' },
 };
 
-export const importFilterQuery = (filter: ImportRowFilter): ImportRowsQuery => FILTER_QUERIES[filter];
+/** «Con dudas» of a document are the rows read with doubt; of a sheet, the ones with a warning. */
+export const importFilterQuery = (filter: ImportRowFilter, table?: ImportReviewTable | null): ImportRowsQuery =>
+  filter === 'warning' && importDoubtfulRows(table) > 0 ? { doubtful: true } : FILTER_QUERIES[filter];
+
+const importDoubtfulRows = (table?: ImportReviewTable | null): number => table?.document_check?.doubtful_rows ?? 0;
 
 /** Recognized, but it does not load: totals, hidden, deferred, unsupported or left out by the person. */
 export const importTableStaysOut = (table: ImportReviewTable): boolean =>
   !!table.left_out || !!table.ignored_reason || !!table.deferred_kind || !!table.unsupported_kind;
+
+/** Kept to be consulted in the archive; a hidden sheet is not something the person chose to keep. */
+export const importTableArchived = (table: ImportReviewTable): boolean =>
+  table.destination === 'archive' && table.unsupported_kind !== 'hidden_sheet' && !table.ignored_reason && !table.left_out;
 
 /** Rows the file brings in a table, also when none was staged. */
 export const importTableRows = (table: ImportReviewTable): number => table.received_rows ?? table.counts.total;
 
 /** Name of a table as its file says it; the file name stands in for a CSV without sheets. */
 export function importTableName(table: ImportReviewTable, sources: readonly ImportSourceView[]): string {
-  return table.locator || sources.find((source) => source.source_id === table.source_id)?.file_name || '';
+  const file = sources.find((source) => source.source_id === table.source_id)?.file_name ?? '';
+  // «conteo.jpg · a mano»: a table written by hand has no name of its own in the file.
+  if (table.extracted_by === 'manual') return [file, table.locator].filter(Boolean).join(' · ');
+  return table.locator || file;
 }
+
+/** How an electronic invoice is going in «Documentos recibidos», said the same everywhere. */
+export function importReceivedText({ status, message }: NonNullable<ImportReviewTable['received_document']>): string {
+  const { received } = IMPORT_REVIEW_COPY;
+  if (status === 'registered') return received.registered;
+  if (status === 'registering') return received.registering;
+  return status === 'failed' ? received.failed(message ?? '') : received.pending;
+}
+
+/** Where a table goes, or why it does not load. */
+export function importTableFate(table: ImportReviewTable): string {
+  const copy = IMPORT_REVIEW_COPY;
+  if (table.unsupported_kind === 'hidden_sheet') return copy.hiddenSheet;
+  if (table.unsupported_kind) {
+    return copy.archived(table.unsupported_kind === 'other' ? null : IMPORT_UNSUPPORTED_LABELS[table.unsupported_kind]);
+  }
+  if (table.ignored_reason) return copy.ignored[table.ignored_reason];
+  if (table.deferred_kind) return copy.deferred(IMPORT_TARGET_LABELS[table.deferred_kind]);
+  if (table.left_out) return copy.leftOutTable;
+  return table.target ? copy.tableGoesTo(IMPORT_TARGET_LABELS[table.target]) : copy.tableUndecided;
+}
+
+/** It is loaded here: not handed to an assistant nor registered as an electronic document. */
+export const importTableLoads = (table: ImportReviewTable): boolean =>
+  !importTableStaysOut(table) && !table.delivery && !table.received_document;
+
+/** The only module that loads, when it is one: the buttons name what goes in («Cargar 7 productos»). */
+export const importOnlyTarget = (tables: readonly ImportReviewTable[]): ImportReviewTable['target'] => {
+  const targets = new Set(tables.filter(importTableLoads).map((table) => table.target));
+  return targets.size === 1 ? [...targets][0] : null;
+};
+
+/** Page a row was read from (`<file>:p<page>:f<row>`); `null` in a sheet. */
+export function importRowPage(rowRef: string): number | null {
+  const page = /:p(\d+)(?::|$)/.exec(rowRef)?.[1];
+  return page ? Number(page) : null;
+}
+
+/** Page of a table by its place in the file («pág. 3», «págs. 3–5»): the first one. */
+export function importTablePage(table: Pick<ImportReviewTable, 'locator'>): number | null {
+  const page = /págs?\.\s*(\d+)/i.exec(table.locator)?.[1];
+  return page ? Number(page) : null;
+}
+
+/** The table was read from, or written for, that page of its file; a photo is one page. */
+export function importTableHasPage(table: ImportReviewTable, source: ImportSourceView, page: number): boolean {
+  if (table.source_id !== source.source_id) return false;
+  const [, first, last] = /págs?\.\s*(\d+)(?:\s*[–-]\s*(\d+))?/i.exec(table.locator) ?? [];
+  if (!first) return source.format === 'image' && table.extracted_by !== 'manual';
+  return page >= Number(first) && page <= Number(last ?? first);
+}
+
+/** A file with pages to look at: a PDF, a scan or a photo. */
+export const importHasPages = (source: ImportSourceView | undefined): boolean =>
+  !!source && (source.format === 'pdf' || source.format === 'image');
 
 const EXISTING_GROUPS: readonly ImportExistingGroup[] = ['existing', 'possible', 'other_store'];
 
@@ -70,15 +145,28 @@ const repeatedBy = ({ existing }: ImportReviewTable, choice: keyof ImportExistin
 /** Rows of a table whose record is replaced; `counts.update` includes them. */
 export const importReplacedRows = (table: ImportReviewTable): number => repeatedBy(table, 'replace');
 
-/** The filters worth showing: some of the rows, never none nor all of them. */
-export function importRowFilters(table: ImportReviewTable): ImportFilterPill[] {
+/** Rows repeated inside the file, once the person asked to look at them («Revisar»). */
+export function importRepeatedToReview(table: ImportReviewTable, decisions: readonly ImportDecisionView[]): number {
+  const asked = decisions.find(
+    (decision) => decision.kind === 'duplicate' && decision.table_id === table.table_id && decision.status === 'resolved' && decision.chosen === 'review',
+  );
+  return Number(asked?.details?.['rows'] ?? 0);
+}
+
+/**
+ * The filters worth showing: some of the rows, never none nor all of them.
+ * `inFile`: rows repeated inside the file the person wants to look at; those
+ * always have theirs, which puts each one beside the ones it repeats.
+ */
+export function importRowFilters(table: ImportReviewTable, inFile = 0): ImportFilterPill[] {
   const { counts, existing } = table;
   // A repeated row is a warning too, unless it has something to correct.
   const replaced = importReplacedRows(table);
   const repeated = repeatedBy(table, 'keep') + repeatedBy(table, 'update') + replaced;
   const byFilter: [ImportRowFilter, number][] = [
     ['error', counts.error],
-    ['warning', Math.max(0, counts.warning - repeated)],
+    ['warning', importDoubtfulRows(table) || Math.max(0, counts.warning - repeated)],
+    ['repeated', inFile],
     ['create', counts.create],
     ['update', counts.update],
     ['existing', existing?.existing ?? 0],
@@ -88,7 +176,7 @@ export function importRowFilters(table: ImportReviewTable): ImportFilterPill[] {
   ];
   const labels = IMPORT_REVIEW_COPY.filters;
   const some = byFilter.filter(([, count]) => count > 0);
-  if (!some.some(([, count]) => count < counts.total)) return [];
+  if (!inFile && !some.some(([, count]) => count < counts.total)) return [];
   return [
     { id: 'all', label: labels.all, count: counts.total },
     ...some.map(([id, count]) => ({ id, label: id === 'update' && replaced > 0 ? labels.changed : labels[id], count })),
@@ -109,6 +197,8 @@ export interface ImportReviewSummary {
   skipped: number;
   /** Rows of the sheets the person left out. */
   left_out: number;
+  /** Rows of the sheets that go to the archive (§18.3): kept to be consulted. */
+  kept: number;
   /** Rows of the other tables that do not load. */
   out_of_scope: number;
 }
@@ -132,6 +222,7 @@ export function importReviewSummary(
     excluded: 0,
     skipped: 0,
     left_out: 0,
+    kept: 0,
     out_of_scope: 0,
   };
   for (const table of view.tables) {
@@ -139,12 +230,17 @@ export function importReviewSummary(
       sum.left_out += importTableRows(table);
       continue;
     }
+    if (importTableArchived(table)) {
+      sum.kept += importTableRows(table);
+      continue;
+    }
     if (importTableStaysOut(table) || blocked.has(table.table_id)) {
       sum.out_of_scope += importTableRows(table);
       continue;
     }
     // Nobody said yet what this table is: its rows are a pending decision, not a result.
-    if (!table.target) continue;
+    // An assistant or «Documentos recibidos» takes the rest: they are not loaded here either.
+    if (!table.target || !importTableLoads(table)) continue;
     const { counts, existing } = table;
     sum.create += counts.create;
     const replaced = importReplacedRows(table);
@@ -159,8 +255,12 @@ export function importReviewSummary(
 }
 
 /** Files waiting for «Analizar» (one was removed because it did not fit). */
-export const importPendingAnalysis = (sources: readonly ImportSourceView[]): ImportSourceView[] =>
-  sources.filter((source) => source.status === 'pending_analysis' && !source.row_limit);
+export const importPendingAnalysis = (sources: readonly ImportSourceView[], divided = false): ImportSourceView[] =>
+  sources.filter((source) => source.status === 'pending_analysis' && (divided || !source.row_limit));
+
+/** A table written by hand for a page that has nothing yet: its data would be left out in silence. */
+export const importEmptyManual = (table: ImportReviewTable): boolean =>
+  table.extracted_by === 'manual' && (table.counts.total === 0 || !!table.unwritten) && importTablePage(table) !== null;
 
 /** «Detectado: exportación de Siigo · Productos». */
 export function importDetectedText(table: ImportReviewTable): string | null {
@@ -189,13 +289,15 @@ export function importModulesAcrossFiles(tables: readonly ImportReviewTable[]): 
   );
 }
 
-/** Cards of the decision zone; `column` and `format` are answered in «Columnas». */
+/** Answered in «Columnas» and not in the decision zone; how the whole table is sold is no column. */
 export const importIsColumnDecision = (decision: ImportDecisionView): boolean =>
-  decision.kind === 'column' || decision.kind === 'format';
+  decision.kind === 'column' || (decision.kind === 'format' && !importIsMeasureDecision(decision));
 
 /** Cards closed by their action and not by an answer. */
 const ACTION_DECISIONS: readonly ImportDecisionView['kind'][] = ['row_limit', 'staging_capacity', 'fiscal_not_ready'];
 export const importIsActionDecision = (decision: ImportDecisionView): boolean => ACTION_DECISIONS.includes(decision.kind);
+
+const NONE_REPEATED = 'Ya no quedan registros repetidos en el archivo';
 
 export function importDecisionTextOf(
   decision: ImportDecisionView,
@@ -203,9 +305,23 @@ export function importDecisionTextOf(
   columns?: ImportReviewColumns,
 ): ImportDecisionText {
   const table = view.tables.find((entry) => entry.table_id === decision.table_id);
-  return importDecisionText(decision, {
+  const text = importDecisionText(decision, {
     sheet: table ? importTableName(table, view.sources) : '',
     column: decision.column ? importColumnHeader(decision.column, columns) : '',
+    target: table?.target ?? null,
+  });
+  // The card stays with its answer once the last repeated one was solved.
+  return decision.kind === 'duplicate' && decision.details?.['keys'] === 0 ? { ...text, title: NONE_REPEATED } : text;
+}
+
+/** The card came back with the option of reverting the loads `value` picked: there is something to see. */
+export function importOffersLoads(decision: ImportDecisionView, value: string): boolean {
+  const asked = importAutoEntriesAnswer(value);
+  if (asked?.stock?.kind !== 'revert') return false;
+  const picked = [...asked.stock.groups].sort().join('+');
+  return decision.options.some((option) => {
+    const answer = importAutoEntriesAnswer(option.value);
+    return answer?.autos === asked.autos && answer.stock?.kind === 'revert' && [...answer.stock.groups].sort().join('+') === picked;
   });
 }
 

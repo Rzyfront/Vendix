@@ -30,6 +30,7 @@ const CHARACTERIZATION_SPECS = [
   'src/domains/store/products/products-bulk.service.spec.ts',
   'src/domains/store/customers/customers-bulk.service.spec.ts',
   'src/domains/store/payroll/employees/employees-bulk.service.spec.ts',
+  'src/domains/store/payroll/employees/employees-bulk.service.receipt.spec.ts',
   'src/domains/store/inventory/adjustments/inventory-adjustments-bulk.service.spec.ts',
   'src/domains/store/inventory/adjustments/inventory-adjustments.service.spec.ts',
   'src/domains/store/bulk-import/handlers/journal-entries-bulk-import.handler.spec.ts',

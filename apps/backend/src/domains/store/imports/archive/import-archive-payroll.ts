@@ -1,12 +1,14 @@
 import { DEFERRED_CHOICE_PREFIX, UNSUPPORTED_CHOICE_PREFIX } from '../classify/cascade/classifier-level';
-import { SETTLED_PAYROLL, headerSignature, isEmployeeHeader } from '../classify/cascade/signatures';
+import { SETTLED_PAYROLL, headerSignature, isEmployeeHeader, mayHoldStaffAdvances } from '../classify/cascade/signatures';
+import type { ImportUnsupportedKind } from '../contracts/imports-contract';
 import { IMPORT_TARGET_READ_PERMISSIONS } from '../reports/import-report-permissions';
 
 /** Read permissions of the payroll module a kept original may ask for (§18.2). */
 const EMPLOYEES_READ = IMPORT_TARGET_READ_PERMISSIONS.employees[0];
 const PAYROLL_RUNS_READ = 'store:payroll:runs:read';
 const EMPLOYEES = 'employees';
-const PAYROLL_KIND = SETTLED_PAYROLL.kind;
+/** What they were paid and what was given to them in advance (§18.3): both say how much an employee gets. */
+const PAYROLL_KINDS: ReadonlySet<string | null> = new Set<ImportUnsupportedKind>([SETTLED_PAYROLL.kind, 'employee_advances']);
 
 /** A table of the file, whichever import it was read for. */
 export interface ImportArchiveTable {
@@ -17,6 +19,21 @@ export interface ImportArchiveTable {
   /** Set aside without its columns (a hidden sheet), and they were of employees or payroll. */
   is_payroll?: boolean;
   column_map: unknown;
+  /** `decided_by.archive_permissions`: what it asked for before the purge took its headers ({@link IMPORT_ARCHIVE_PERMISSIONS_KEY}). */
+  decided_by?: unknown;
+}
+
+/** Key of `import_tables.decided_by` the purge leaves (u6-23): permission names only. */
+export const IMPORT_ARCHIVE_PERMISSIONS_KEY = 'archive_permissions';
+
+/** What the purge kept for a table; `null` = nothing, the table says it itself. */
+function keptPermissions({ decided_by }: ImportArchiveTable): string[] | null {
+  if (!decided_by || typeof decided_by !== 'object') return null;
+  const kept = (decided_by as Record<string, unknown>)[IMPORT_ARCHIVE_PERMISSIONS_KEY];
+  if (!Array.isArray(kept)) return null;
+  const known = kept.filter((p): p is string => p === EMPLOYEES_READ || p === PAYROLL_RUNS_READ);
+  // Something else written there is not a reason to ask for less.
+  return known.length > 0 && known.length === kept.length ? known : null;
 }
 
 /** A `target` card of those tables, obsolete ones too: what each analysis recognized and what the person chose. */
@@ -30,7 +47,8 @@ function headersOf(columnMap: unknown): string[] {
   return (columnMap as { header?: unknown }[]).flatMap((c) => (typeof c?.header === 'string' ? [c.header] : []));
 }
 
-const isPayroll = (headers: readonly string[]): boolean => headerSignature(headers)?.kind === PAYROLL_KIND;
+const isPayroll = (headers: readonly string[]): boolean =>
+  headerSignature(headers)?.kind === SETTLED_PAYROLL.kind || mayHoldStaffAdvances(headers);
 
 /** The modules or kinds a card names. A guess the analysis was not sure of recognizes nothing. */
 function recognizedBy(card: ImportArchiveTargetCard): unknown[] {
@@ -42,12 +60,14 @@ function recognizedBy(card: ImportArchiveTargetCard): unknown[] {
 /**
  * What a download of the whole file asks for besides `archive:read`: the read
  * permission of employees and/or payroll if one of its tables was recognized
- * as such. «Cambiar de módulo» erases that from the table while the salaries
- * are still in the file, so its cards and its headers count too.
+ * as such, or may be (advances of employees ask for the one of payroll).
+ * «Cambiar de módulo» erases that from the table while the salaries are still
+ * in the file, so its cards and its headers count too.
  *
  * `is_payroll` (hidden sheets, u6-21a) does not say which of the two it was:
- * it asks for both. So does `unread`: an import kept the file without reading
- * any table of it, so nobody knows what it holds.
+ * it asks for both, unless the purge that set it wrote down which one. So does
+ * `unread`: an import kept the file without reading any table of it, so nobody
+ * knows what it holds.
  */
 export function importArchivePayrollPermissions(
   tables: readonly ImportArchiveTable[],
@@ -56,11 +76,14 @@ export function importArchivePayrollPermissions(
 ): string[] {
   const needed = new Set<string>(opts.unread ? [EMPLOYEES_READ, PAYROLL_RUNS_READ] : []);
   for (const table of tables) {
+    const kept = table.is_payroll ? keptPermissions(table) : null;
+    kept?.forEach((permission) => needed.add(permission));
+    const flagged = table.is_payroll && !kept;
     const headers = headersOf(table.column_map);
-    const payroll = table.unsupported_kind === PAYROLL_KIND || isPayroll(headers);
-    if (payroll || table.is_payroll) needed.add(PAYROLL_RUNS_READ);
+    const payroll = PAYROLL_KINDS.has(table.unsupported_kind) || isPayroll(headers);
+    if (payroll || flagged) needed.add(PAYROLL_RUNS_READ);
     if (
-      table.is_payroll ||
+      flagged ||
       table.target_key === EMPLOYEES ||
       table.deferred_kind === EMPLOYEES ||
       (!payroll && headers.some(isEmployeeHeader))
@@ -70,7 +93,7 @@ export function importArchivePayrollPermissions(
   }
   for (const value of cards.flatMap(recognizedBy)) {
     if (value === EMPLOYEES || value === `${DEFERRED_CHOICE_PREFIX}${EMPLOYEES}`) needed.add(EMPLOYEES_READ);
-    if (value === `${UNSUPPORTED_CHOICE_PREFIX}${PAYROLL_KIND}`) needed.add(PAYROLL_RUNS_READ);
+    if ([...PAYROLL_KINDS].some((kind) => value === `${UNSUPPORTED_CHOICE_PREFIX}${kind}`)) needed.add(PAYROLL_RUNS_READ);
   }
   return [...needed];
 }

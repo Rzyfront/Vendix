@@ -43,6 +43,7 @@ describe('FiscalPeriodLifecycleService · C1', () => {
     const row = overrides.period ?? period;
     const tx: any = {
       $executeRaw: jest.fn().mockResolvedValue(1),
+      $queryRaw: jest.fn().mockResolvedValue([]),
       fiscal_periods: {
         findUnique: jest.fn().mockResolvedValue(row),
         // r2 H13: the lifecycle reads the period by id with findFirst (tenant
@@ -181,6 +182,52 @@ describe('FiscalPeriodLifecycleService · C1', () => {
       expect(error).toBeInstanceOf(VendixHttpException);
       expect(error.getStatus()).toBe(409);
       expect(error.errorCode).toBe('FISCAL_PERIOD_HAS_DRAFT_ENTRIES');
+      expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('an import took its initial stock out and has not published the entries -> ACC_CONFLICT_001 (importer §6.5.1)', async () => {
+      const { service, tx } = build();
+      tx.$queryRaw.mockResolvedValueOnce([{ run_id: 3, status: 'applying', prefix: '1435', entry_id: 5, entity_id: 77 }]);
+      // The load is out: voided, and its reversal counts.
+      tx.accounting_entries.findMany = jest.fn()
+        .mockResolvedValueOnce([{ id: 5, status: 'voided', reversal_of_entry_id: null }])
+        .mockResolvedValueOnce([{ id: 6, status: 'posted', reversal_of_entry_id: 5 }]);
+      const error: any = await run(manager, () =>
+        service.closePeriod(6, { source: 'accounting' }),
+      ).catch((e) => e);
+      expect(error).toBeInstanceOf(VendixHttpException);
+      expect(error.errorCode).toBe('ACC_CONFLICT_001');
+      expect(error.message).toContain('Inventario inicial revertido, falta publicar los asientos');
+      // The way out when somebody voided the entries by hand.
+      expect(error.message).toContain('deshaz la importación en el Importador');
+      expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['it failed', { in_time: true, waiting: false }, /«Corregir ahora»/, /Continuar|7 días/],
+      ['the load was cut before it', { in_time: true, waiting: true }, /«Continuar»/, /Reintentar|7 días/],
+      ['the 7 days are over', { in_time: false, waiting: false }, /7 días.*anula la reversión de la carga inicial/, /«/],
+    ])('a sheet of the import did not load (%s) -> says which import, how much inventory is missing and what can still be done (importer, PERLA-U311 Q2)', async (_why, ways, said, never) => {
+      const { service, tx } = build();
+      tx.$queryRaw
+        .mockResolvedValueOnce([{ run_id: 3, number: 12, status: 'partial', prefix: '1435', entry_id: 5, entity_id: 77 }])
+        // An entry of the import counts; it said 1.000 and brought 700.
+        .mockResolvedValueOnce([{ item_id: 1n, entry_id: 9, table_id: 1n, entity_id: 77 }])
+        .mockResolvedValueOnce([{ prefix: '1435', entry_id: 5, entity_id: 77, amount: '1000.00', expected: '1000.00', accepted: null, stock_undone: false, period_id: 6, month: 'Octubre 2026', starts: new Date('2026-10-01') }])
+        .mockResolvedValueOnce([{ code: '143505', net: '700.00', undone_at: null }])
+        .mockResolvedValueOnce([{ id: 3 }])
+        .mockResolvedValueOnce([ways]);
+      // The chain of the load is read for the gap, and again to know that it is still out.
+      tx.accounting_entries.findMany = jest.fn()
+        .mockResolvedValueOnce([{ id: 5, status: 'voided', reversal_of_entry_id: null }])
+        .mockResolvedValueOnce([{ id: 6, status: 'posted', reversal_of_entry_id: 5 }])
+        .mockResolvedValueOnce([{ id: 5, status: 'voided', reversal_of_entry_id: null }])
+        .mockResolvedValueOnce([{ id: 6, status: 'posted', reversal_of_entry_id: 5 }]);
+      const error: any = await run(manager, () => service.closePeriod(6, { source: 'accounting' })).catch((e) => e);
+      expect(error.errorCode).toBe('ACC_CONFLICT_001');
+      expect(error.message).toContain('a la importación #12 le faltan $300');
+      expect(error.message).toMatch(said);
+      expect(error.message).not.toMatch(never);
       expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
     });
 

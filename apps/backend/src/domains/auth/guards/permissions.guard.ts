@@ -6,6 +6,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { redactSensitiveRoute } from 'src/common/utils/sensitive-route.util';
 import { PERMISSIONS_KEY } from '../decorators/permissions.decorator';
 import { UserRole } from '../enums/user-role.enum';
 import {
@@ -138,6 +139,7 @@ export class PermissionsGuard implements CanActivate {
     user: { id?: unknown; roles?: unknown; store_id?: unknown } | null,
     request: any,
   ): void {
+    const requested = request?.originalUrl ?? request?.url;
     this.logger.warn(
       `PERMISSION_DENIED ${JSON.stringify({
         required: required ?? null,
@@ -148,7 +150,7 @@ export class PermissionsGuard implements CanActivate {
               store_id: user.store_id ?? null,
             }
           : null,
-        route: request?.originalUrl ?? request?.url ?? null,
+        route: requested ? redactSensitiveRoute(requested) : null,
         method: request?.method ?? null,
       })}`,
     );

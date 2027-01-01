@@ -44,6 +44,16 @@ export const IMPORT_CHOSEN_STOCK_MOVEMENT: MovementKind = 'stock_count';
 /** Modules whose repeated rows can be chosen. */
 export const IMPORT_CHOICE_TARGETS: readonly string[] = ['products', 'customers', 'suppliers'];
 
+/**
+ * Movement of a table nobody decided. Where the repeated rows are chosen it is
+ * «Crear»: they stay as they are until the person chooses (§18.4.3). «Crear y
+ * actualizar» changes them all without asking, so the person picks it.
+ */
+export const importDefaultMovement = (target: string, movements: readonly MovementKind[]): MovementKind | undefined => {
+  if (movements.includes('create') && (IMPORT_CHOICE_TARGETS.includes(target) || !movements.includes('upsert'))) return 'create';
+  return movements.includes('upsert') ? 'upsert' : movements[0];
+};
+
 export const IMPORT_CHOICE_CODES = {
   /** «Crear aparte» with a key somebody else has: the row asks for another one. */
   keyInUse: 'separate_key_in_use',
@@ -210,6 +220,8 @@ export interface ImportShownStock {
 /** A variant the row adds, or a product or variant an undo archived and the row brings back. */
 export interface ImportShownOwner {
   sku: string;
+  /** Only variants: SKU its product has in the store, whose batches they all share. */
+  product_sku?: string;
   name: string;
   tracks: boolean;
   /** Its own cost and the one of its product (0 = none). */

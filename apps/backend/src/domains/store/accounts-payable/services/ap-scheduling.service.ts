@@ -25,7 +25,7 @@ export class ApSchedulingService {
       throw new NotFoundException(`Cuenta por pagar #${ap_id} no encontrada`);
     }
 
-    if (ap.status === 'paid' || ap.status === 'written_off') {
+    if (['paid', 'written_off', 'cancelled'].includes(ap.status)) {
       throw new BadRequestException(
         `No se puede programar un pago en una cuenta con estado "${ap.status}"`,
       );
@@ -37,13 +37,29 @@ export class ApSchedulingService {
       );
     }
 
-    return this.prisma.ap_payment_schedules.create({
-      data: {
-        accounts_payable_id: ap_id,
-        scheduled_date: new Date(dto.scheduled_date),
-        amount: dto.amount,
-        status: 'scheduled',
-      },
+    return this.prisma.$transaction(async (tx) => {
+      // La toca para turnarse con quien la cancele al mismo tiempo (deshacer una importación).
+      const { count } = await tx.accounts_payable.updateMany({
+        where: {
+          id: ap_id,
+          organization_id: ap.organization_id,
+          status: { notIn: ['paid', 'written_off', 'cancelled'] },
+        },
+        data: { updated_at: new Date() },
+      });
+      if (count === 0) {
+        throw new BadRequestException(
+          'La cuenta cambió mientras programabas el pago: vuelve a abrirla',
+        );
+      }
+      return tx.ap_payment_schedules.create({
+        data: {
+          accounts_payable_id: ap_id,
+          scheduled_date: new Date(dto.scheduled_date),
+          amount: dto.amount,
+          status: 'scheduled',
+        },
+      });
     });
   }
 

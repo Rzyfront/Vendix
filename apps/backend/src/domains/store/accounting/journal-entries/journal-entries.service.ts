@@ -240,6 +240,65 @@ export const ENTRY_TOTAL_MAX_MESSAGE =
 const SOURCE_ID_MAX = 2_147_483_647;
 const LINES_PER_INSERT = 1_000;
 
+type NewEntryLine = Omit<
+  Prisma.accounting_entry_linesCreateManyInput,
+  'debit_amount' | 'credit_amount'
+> & { debit_amount: Prisma.Decimal; credit_amount: Prisma.Decimal };
+
+/** Every column {@link insertLinesAtOnce} writes from a line; the entry is the same one of all of them. */
+const LINE_FIELDS: ReadonlySet<string> = new Set<keyof NewEntryLine | 'entry_id'>([
+  'entry_id',
+  'account_id',
+  'description',
+  'debit_amount',
+  'credit_amount',
+  'third_party_id',
+  'third_party_type',
+  'third_party_name',
+  'third_party_tax_id',
+  'third_party_dv',
+  'third_party_document_type',
+  'store_id',
+]);
+
+/**
+ * Lines of a big entry of an import, in one statement and in their order. They
+ * are the ones `createMany` writes, column by column (a spec compares both):
+ * the whole table is one transaction that holds the lock of the openings, and
+ * building 50.000 lines block by block kept another load waiting for 9 s.
+ */
+export async function insertLinesAtOnce(
+  tx: Prisma.TransactionClient,
+  entry_id: number,
+  lines: readonly NewEntryLine[],
+): Promise<void> {
+  // A field nobody added to the statement would be lost without a word.
+  for (const line of lines) {
+    const lost = Object.entries(line).find(([field, value]) => value !== null && value !== undefined && !LINE_FIELDS.has(field));
+    if (lost) throw new Error(`importEntries: a line of entry #${entry_id} brings «${lost[0]}», which this insert does not write`);
+  }
+  const text = (field: keyof NewEntryLine) =>
+    Prisma.sql`${lines.map((line) => line[field] ?? null)}::text[]`;
+  const ints = (field: keyof NewEntryLine) =>
+    Prisma.sql`${lines.map((line) => line[field] ?? null)}::int[]`;
+  const written = await tx.$executeRaw(Prisma.sql`
+    INSERT INTO accounting_entry_lines (entry_id, account_id, description, debit_amount, credit_amount,
+      third_party_id, third_party_type, third_party_name, third_party_tax_id, third_party_dv, third_party_document_type,
+      store_id, created_at)
+    SELECT ${entry_id}::int, l.account_id, l.description, l.debit::numeric, l.credit::numeric,
+      l.party_id, l.party_type, l.party_name, l.tax_id, l.dv, l.document_type, l.store_id, (now() AT TIME ZONE 'UTC')
+    FROM unnest(${ints('account_id')}, ${text('description')},
+        ${lines.map((line) => line.debit_amount.toFixed())}::text[], ${lines.map((line) => line.credit_amount.toFixed())}::text[],
+        ${ints('third_party_id')}, ${text('third_party_type')}, ${text('third_party_name')}, ${text('third_party_tax_id')},
+        ${text('third_party_dv')}, ${text('third_party_document_type')}, ${ints('store_id')})
+      WITH ORDINALITY AS l(account_id, description, debit, credit, party_id, party_type, party_name, tax_id, dv,
+        document_type, store_id, position)
+    ORDER BY l.position`);
+  if (written !== lines.length) {
+    throw new Error(`importEntries: ${written} of ${lines.length} lines of entry #${entry_id} written`);
+  }
+}
+
 /** `source_type` of the opening balance; the receivables/payables openings have their own. */
 export const OPENING_SOURCE_TYPE = 'import_opening';
 
@@ -1255,10 +1314,14 @@ export class JournalEntriesService {
             third_party_type: line.third_party_type || null,
           }),
         }));
-        for (let from = 0; from < lines.length; from += LINES_PER_INSERT) {
-          await tx.accounting_entry_lines.createMany({
-            data: lines.slice(from, from + LINES_PER_INSERT),
-          });
+        if (outer && lines.length > LINES_PER_INSERT) {
+          await insertLinesAtOnce(tx, row.id, lines);
+        } else {
+          for (let from = 0; from < lines.length; from += LINES_PER_INSERT) {
+            await tx.accounting_entry_lines.createMany({
+              data: lines.slice(from, from + LINES_PER_INSERT),
+            });
+          }
         }
         // A provisional number is not news: the renumbering announces it.
         if (options?.post && !options.provisional_number_prefix) {

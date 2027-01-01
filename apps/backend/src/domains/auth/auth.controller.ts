@@ -908,6 +908,20 @@ export class AuthController {
     }
   }
 
+  @Get('switch-environment/stores')
+  @ApiOperation({
+    summary: 'Tiendas a las que puede entrar la persona',
+    description:
+      'Tiendas activas de su organización, con la misma regla de POST switch-environment. No da acceso.',
+  })
+  @ApiBearerAuth()
+  async listEnterableStores(@Req() req: AuthenticatedRequest) {
+    return this.responseService.success(
+      await this.environmentSwitchService.listEnterableStores(req.user.id),
+      'Tiendas obtenidas exitosamente',
+    );
+  }
+
   // ===== PANEL UI — BADGE "NUEVO" =====
 
   @Post('panel-ui/mark-seen')

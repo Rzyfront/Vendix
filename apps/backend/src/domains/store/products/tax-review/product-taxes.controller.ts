@@ -21,6 +21,7 @@ import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { ResponseService } from '@common/responses/response.service';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
+import { AgentImportGuard } from '../../imports/vex/agent-import.guard';
 import { ApplyTaxExcelDto, TaxHistoryQueryDto } from './dto/product-tax-excel.dto';
 import {
   assertCanApproveTaxes,
@@ -94,7 +95,11 @@ export class ProductTaxesController {
   @ApiOperation({
     summary: 'Aplicar los cambios de impuesto aprobados en el resumen del Excel',
   })
+  // Not a load the Importer already does: there a blank tax cell leaves the
+  // product as it was, and here it takes the tax away or marks «Excluido de
+  // IVA». At most 100 products per call, each one approved in the preview.
   @Post('excel/apply')
+  @AgentImportGuard('pass', { reason: 'not_bulk_load' })
   @Permissions(TAX_APPROVE_PERMISSION)
   async applyExcel(
     @Body() dto: ApplyTaxExcelDto,

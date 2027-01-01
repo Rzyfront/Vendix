@@ -1,4 +1,5 @@
 import { RequestContextService } from '@common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { WorkflowInstanceRow } from '../workflow-engine.types';
 import { WorkflowPurchasingActions } from './purchasing.actions';
 import {
@@ -159,6 +160,26 @@ describe('WorkflowPurchasingActions', () => {
       expect(expenseFlow.pay).toHaveBeenCalledWith(12);
       expect(seen).toHaveLength(2);
       expectPublisherContext();
+    });
+
+    it('approve: un gasto importado anterior a los saldos iniciales queda pendiente con el motivo, sin reintentar', async () => {
+      expenseFlow.approve.mockRejectedValue(
+        new VendixHttpException(ErrorCodes.EXPENSE_BEFORE_OPENING_BALANCE, undefined, {
+          opening_cutoff: '2026-12-31',
+        }),
+      );
+      const failed = run('vendix.expense.approve', { expense_id: 12 });
+      await expect(failed).rejects.toBeInstanceOf(WorkflowActionInputError);
+      await expect(failed).rejects.toThrow(
+        /gasto #12 sigue pendiente.*corte 31\/12\/2026.*apruébalo desde Gastos/,
+      );
+      expect(expenseFlow.approve.mock.calls).toEqual([[12]]);
+    });
+
+    it('approve: cualquier otro error pasa tal cual', async () => {
+      const other = new VendixHttpException(ErrorCodes.WORKFLOW_APPROVAL_PENDING);
+      expenseFlow.approve.mockRejectedValue(other);
+      await expect(run('vendix.expense.approve', { expense_id: 12 })).rejects.toBe(other);
     });
 
     it('invalid input fails without calling the service', async () => {

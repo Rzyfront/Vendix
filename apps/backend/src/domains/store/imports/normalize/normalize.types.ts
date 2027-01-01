@@ -212,6 +212,17 @@ export interface NormalizedRow {
   cells: NormalizedCell[];
 }
 
+/**
+ * Figures of the «Total» row of a table, by `NormalizedColumn.index`: numbers
+ * only, never a document nor a name (u6-13, S26b).
+ */
+export interface NormalizedSourceTotals {
+  row_number: number;
+  values: Record<string, string>;
+  /** The digits and separators of the ones written as text: the person may say later which one is the decimal. */
+  texts?: Record<string, string>;
+}
+
 export interface NormalizedTable {
   /** `<source table_key>` or `<source table_key>.t<n>` for the n-th table of a sheet. */
   table_key: string;
@@ -229,9 +240,17 @@ export interface NormalizedTable {
   header_row_number: number | null;
   /** Row of the group titles joined to the header; `null` without one. */
   header_band_row_number: number | null;
+  /**
+   * What is written above the header, top down, when it reads as a name
+   * («Ferretería Prueba», «CLIENTES»). Only a hint to classify it: never
+   * stored nor sent to the classifier.
+   */
+  titles?: string[];
   columns: NormalizedColumn[];
   rows: NormalizedRow[];
   skipped: NormalizeSkippedRow[];
+  /** The total the file itself says of the whole table; absent without one, or with several that differ. */
+  source_totals?: NormalizedSourceTotals;
 }
 
 /** A merged range of the source (1-based rows, 0-based columns, inclusive). */
@@ -250,6 +269,8 @@ export interface NormalizeMergedRange {
  */
 export interface NormalizedRowBatch {
   table_key: string;
+  /** The columns its cells are under. The list itself: it grows with the table. */
+  columns: readonly NormalizedColumn[];
   rows: NormalizedRow[];
 }
 

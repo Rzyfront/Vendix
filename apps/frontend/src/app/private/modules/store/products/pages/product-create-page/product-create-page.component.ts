@@ -213,6 +213,7 @@ import {
 } from '../../../serial-numbers/services/serial-numbers.service';
 import { ProductSerialsManagerModalComponent } from '../../../serial-numbers/components/product-serials-manager-modal/product-serials-manager-modal.component';
 import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
+import { ImportCreatedBadgeComponent } from '../../../settings/imports/components/import-created-badge/import-created-badge.component';
 import { SaveRequirementsModalComponent } from '../../../../../../shared/components/save-requirements-modal/save-requirements-modal.component';
 import { SaveRequirement } from '../../../../../../shared/components/save-requirements-modal/save-requirements.interface';
 import { readProductListReturnParams } from '../../utils/product-list-url.util';
@@ -420,6 +421,7 @@ export const PRODUCT_STATE_BUTTON_OPTIONS: { value: string; label: string }[] = 
     SaveRequirementsModalComponent,
     AccountCodeSelectComponent,
     TaxInclusiveChipComponent,
+    ImportCreatedBadgeComponent,
   ],
   providers: [ProductImageUploads],
   templateUrl: './product-create-page.component.html',

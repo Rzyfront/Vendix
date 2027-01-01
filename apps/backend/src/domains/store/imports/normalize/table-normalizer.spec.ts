@@ -1469,3 +1469,54 @@ describe('TableNormalizer · row ledger (u6-21a)', () => {
     ).toBe(false);
   });
 });
+
+describe('TableNormalizer · el total que trae el archivo (u6-13, S26b)', () => {
+  const read = (rows: string[][]): NormalizedTable => normalizer.normalize({ table_key: 's1', locator: 'Cartera', rows })[0];
+  const HEADER = ['Factura', 'Documento', 'Cliente', 'Saldo'];
+  const ROWS = [
+    ['FV-1', '900123456', 'Andina', '12.000.000'],
+    ['FV-2', '900123457', 'Norte', '400.000,50'],
+  ];
+  const balance = (table: NormalizedTable) => table.source_totals?.values[String(column(table, 'Saldo').index)];
+
+  it('guarda la cifra de la fila «Total» con su número de fila, y solo cifras', () => {
+    const table = read([HEADER, ...ROWS, ['Total', '900123456', '', '12.400.000,50']]);
+    expect(balance(table)).toBe('12400000.5');
+    expect(table.source_totals?.row_number).toBe(4);
+    expect(Object.keys(table.source_totals?.values ?? {})).toEqual([String(column(table, 'Saldo').index)]);
+    expect(table.rows).toHaveLength(2);
+  });
+
+  it('sin fila «Total», o con un subtotal, no trae total', () => {
+    expect(read([HEADER, ...ROWS])).not.toHaveProperty('source_totals');
+    expect(read([HEADER, ...ROWS, ['Subtotal', '', '', '12.400.000,50']])).not.toHaveProperty('source_totals');
+  });
+
+  it.each(['TOTAL CARTERA', 'Saldo total', 'Total por cobrar', 'Total de la cartera'])('«%s» es el total de la tabla, no una factura más', (label) => {
+    const table = read([HEADER, ...ROWS, [label, '', '', '12.400.000,50']]);
+    expect(table.rows).toHaveLength(2);
+    expect(balance(table)).toBe('12400000.5');
+  });
+
+  it('un cliente o un producto que se llama parecido sigue siendo una fila', () => {
+    for (const name of ['Total Cartera SAS', 'Total de limpieza', 'Saldo totalizado']) expect(isTotalLine([name, '12.000'])).toBe(false);
+  });
+
+  it('guarda el texto de la cifra para leerla con los decimales que se digan después', () => {
+    const table = read([HEADER, ...ROWS, ['Total', '900123456', '', '$ 12.400.000,50']]);
+    expect(table.source_totals?.texts).toEqual({ [column(table, 'Saldo').index]: '12.400.000,50' });
+  });
+
+  it.each([['seguidos', []], ['con una fila vacía', [['', '', '', '']]]])('un total por cliente no es el de la tabla (%s); «Gran total» sí', (_name, gap) => {
+    const groups = [HEADER, ['FV-1', '900123456', 'Andina', '300.000'], ['FV-2', '900123456', 'Andina', '100.000'], ['Total', '', '', '400.000'], ...gap,
+      ['FV-3', '900123457', 'Norte', '12.000.000'], ['Total', '', '', '12.000.000']];
+    expect(read(groups).rows).toHaveLength(3);
+    expect(read(groups)).not.toHaveProperty('source_totals');
+    expect(balance(read([...groups, ['Gran total', '', '', '12.400.000']]))).toBe('12400000');
+  });
+
+  it('«Gran total» manda sobre «Total», y dos totales distintos no son el de toda la tabla', () => {
+    expect(balance(read([HEADER, ...ROWS, ['Total', '', '', '400.000'], ['Gran total', '', '', '12.400.000,50']]))).toBe('12400000.5');
+    expect(read([HEADER, ...ROWS, ['Total', '', '', '400.000'], ['Total', '', '', '12.000.000']])).not.toHaveProperty('source_totals');
+  });
+});

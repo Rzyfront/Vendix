@@ -1,10 +1,12 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { Prisma } from '@prisma/client';
 
 import { RequestContextService } from '@common/context/request-context.service';
+import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
+  IMPORT_ARCHIVE_PERMISSIONS_KEY,
   importArchivePayrollPermissions,
   type ImportArchiveTable,
   type ImportArchiveTargetCard,
@@ -14,9 +16,11 @@ import { classifierPayloadSha256 } from '../classify/payload-builder';
 import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
 import { IMPORT_LIMITS, IMPORT_ORIGINAL_MAX_AGE_HOURS, IMPORT_PERSONAL_DATA_MAX_DAYS } from '../contracts/import-decisions';
 import type { ClassifierPayload } from '../contracts/import-target-handler.types';
+import { RECEIVED_DOCUMENT_KEY } from '../extract/xml-ubl-derive/received-xml-delivery';
 import { withoutOriginals } from '../match/import-interrupted';
 import { ImportRunControlService } from '../runs/import-run-control.service';
 import {
+  IMPORT_AUTO_CLOSE_ALERT_FAILURES,
   IMPORT_CLEANUP_ITEM_CHUNK,
   IMPORT_CLEANUP_ITEM_MAX_CHUNKS,
   IMPORT_CLEANUP_RUN_BATCH,
@@ -113,6 +117,18 @@ export function anonymousImportColumnMap(columnMap: unknown, stage: ImportRetent
   });
 }
 
+/**
+ * `decided_by` without why a received XML was refused (u3-18): the reason may
+ * name the issuer or the number of the document. That it failed stays.
+ */
+function withoutRefusal(decidedBy: unknown): Record<string, unknown> {
+  if (!isRecord(decidedBy)) return {};
+  const delivery = decidedBy[RECEIVED_DOCUMENT_KEY];
+  if (!isRecord(delivery)) return decidedBy;
+  const { message: _message, ...rest } = delivery;
+  return { ...decidedBy, [RECEIVED_DOCUMENT_KEY]: rest };
+}
+
 /** Drops every `message`: the error of a file names the sheet or the file; its code and ids stay. */
 export function withoutImportMessages(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withoutImportMessages);
@@ -171,6 +187,7 @@ export class ImportRetentionService {
     private readonly prisma: StorePrismaService,
     /** `ImportsModule` imports the module of this service: what it owns is looked up when used. */
     private readonly moduleRef: ModuleRef,
+    @Optional() private readonly alerts?: PlatformAlertService,
   ) {}
 
   async sweep(now: Date = new Date()): Promise<ImportRetentionSummary> {
@@ -240,7 +257,14 @@ export class ImportRetentionService {
     )`;
   }
 
-  /** Due and not done yet. A run without tables may still name its file in its error. */
+  /**
+   * Due and not done yet. A run without tables may still name its file in its error.
+   *
+   * It reads every finished run (`jsonb_path_exists` has no index). Measured
+   * for u6-02 with 50.000 finished runs: 54 ms a pass with 150.000 tables and
+   * 76 ms, in a second measurement, with 100.000; it runs once an hour. A mark
+   * of «purged» with its index is not worth it: measure again if it grows.
+   */
   private pendingSql(stage: ImportRetentionStage, now: Date): Prisma.Sql {
     const table = Prisma.sql`EXISTS (SELECT 1 FROM "import_tables" t
       WHERE t."run_id" = r."id" AND t."store_id" = r."store_id"
@@ -250,7 +274,7 @@ export class ImportRetentionService {
         ? table
         : Prisma.sql`(${table}
           OR EXISTS (SELECT 1 FROM "import_tables" m
-            WHERE m."run_id" = r."id" AND m."store_id" = r."store_id" AND m."page_mark" -> 'originals' IS NOT NULL)
+            WHERE m."run_id" = r."id" AND m."store_id" = r."store_id" AND COALESCE(m."page_mark" -> 'originals', m."page_mark" -> 'evidence') IS NOT NULL)
           OR jsonb_path_exists(r."error_detail", '$.**.message')
           OR jsonb_path_exists(r."stage_progress", '$.**.message'))`;
     return Prisma.sql`${this.dueSql(stage, now)} AND ${left}`;
@@ -303,7 +327,7 @@ export class ImportRetentionService {
   /** Through the transition of u2-07 (with its cut pages) and its hooks, with the tenant of the run (§4.5). */
   private async close(run: RunRef, now: Date, summary: ImportRetentionSummary): Promise<void> {
     const control = this.moduleRef.get(ImportRunControlService, { strict: false });
-    const closed = await RequestContextService.runIsolated(
+    const closed = await this.closing(run, () => RequestContextService.runIsolated(
       {
         is_super_admin: false,
         is_owner: false,
@@ -315,8 +339,66 @@ export class ImportRetentionService {
         request_id: `import-retention-${run.public_id}`,
       },
       () => control.closePartial({ id: run.id, store_id: run.store_id }, 'auto_closed', now),
-    );
+    ));
     if (closed) summary.runs_closed += 1;
+  }
+
+  /**
+   * A close that always fails (a cut page nobody can recognise) is tried again
+   * every hour and nobody would know: at the third failure in a row the
+   * platform team is told, once. The import stays `partial` with its rows; it
+   * is never closed nor emptied blindly.
+   */
+  private async closing<T>(run: RunRef, close: () => Promise<T>): Promise<T> {
+    try {
+      return await close();
+    } catch (error) {
+      const failures = await this.countCloseFailure(run).catch(() => 0);
+      if (failures === IMPORT_AUTO_CLOSE_ALERT_FAILURES) this.tellPlatform(run, failures, error);
+      throw error;
+    }
+  }
+
+  /**
+   * Failures in a row, in the import itself (`context.auto_close_failures`):
+   * the count outlives a deploy, and the close that works is the last one. It
+   * belongs to the load that left it `partial`: «Continuar» is another job, so
+   * what fails after it is counted from the start.
+   * Raw: `updated_at` stays, this is not a change of the import.
+   */
+  private async countCloseFailure(run: RunRef): Promise<number> {
+    const [counted] = await importScopedQueryRaw<{ failures: number }[]>(
+      this.prisma.withoutScope() as unknown as Prisma.TransactionClient,
+      importScopedSql`UPDATE "import_runs" SET "context" =
+          CASE WHEN jsonb_typeof("context") = 'object' THEN "context" ELSE '{}'::jsonb END
+          || jsonb_build_object('auto_close_failures', jsonb_build_object('job', "apply_job_id", 'count', 1 + CASE
+            WHEN ("context" -> 'auto_close_failures' ->> 'job') IS NOT DISTINCT FROM "apply_job_id"
+            THEN COALESCE(("context" -> 'auto_close_failures' ->> 'count')::int, 0) ELSE 0 END))
+        WHERE "id" = ${run.id} AND "status" = 'partial' AND ${tenantSql({ store_id: run.store_id })}
+        RETURNING ("context" -> 'auto_close_failures' ->> 'count')::int AS "failures"`,
+    );
+    return counted?.failures ?? 0;
+  }
+
+  /** Ids and figures: the error may quote a value of a record, so only its class goes. */
+  private tellPlatform(run: RunRef, failures: number, error: unknown): void {
+    this.alerts?.capture({
+      source: 'job',
+      process: 'cron import-retention-sweep · cierre de cargas parciales',
+      errorType: 'IMPORT_AUTO_CLOSE_FAILED',
+      severity: 'critical',
+      title: 'El importador no logra cerrar una carga parcial vencida',
+      message: `Falló ${failures} veces seguidas. La importación sigue abierta con sus filas y se sigue intentando.`,
+      details: { run_id: run.id, failures, error: (error as Error)?.name ?? 'Error' },
+      storeId: run.store_id,
+      organizationId: run.organization_id,
+      groupKey: `import-auto-close-failed-${run.id}`,
+      context: {
+        module: 'Importador',
+        action: 'cerrar una importación parcial al vencer su plazo',
+        origin: 'cron:import-retention-sweep',
+      },
+    });
   }
 
   private async purge(
@@ -432,6 +514,7 @@ export class ImportRetentionService {
         if (table.classifier_payload) await this.keepPayloadHash(tx, run, table);
         const column_map = anonymousImportColumnMap(table.column_map, stage);
         const own = cards.filter((card) => card.table_id === table.id);
+        const asks = this.lostPermissions(table, column_map, own);
         await tx.import_tables.updateMany({
           where: { ...where, id: table.id },
           data: {
@@ -439,9 +522,13 @@ export class ImportRetentionService {
             document_header: Prisma.DbNull,
             locator: anonymousImportLocator(table.table_key, table.locator, table.is_manual),
             column_map: json(column_map),
-            decided_by: json({ ...(isRecord(table.decided_by) ? table.decided_by : {}), retention: stage }),
+            decided_by: json({
+              ...withoutRefusal(table.decided_by),
+              ...(asks ? { [IMPORT_ARCHIVE_PERMISSIONS_KEY]: asks } : {}),
+              retention: stage,
+            }),
             ...(this.losesOriginals(table, stage) ? { page_mark: json(withoutOriginals(table.page_mark)) } : {}),
-            ...(this.losesPayroll(table, column_map, own) ? { is_payroll: true } : {}),
+            ...(asks ? { is_payroll: true } : {}),
           },
         });
       }
@@ -457,17 +544,19 @@ export class ImportRetentionService {
    * table that failed, which nobody recognises any more. The ids stay.
    */
   private losesOriginals({ page_mark, status }: RetentionTable, stage: ImportRetentionStage): boolean {
-    return isRecord(page_mark) && 'originals' in page_mark && (stage === 'purged' || status === 'failed');
+    return isRecord(page_mark) && ('originals' in page_mark || 'evidence' in page_mark) && (stage === 'purged' || status === 'failed');
   }
 
   /**
    * The kept original outlives the headers (D21), and its download asks for
    * the payroll permission by them (§18.2): a table that would stop asking
-   * keeps the flag instead.
+   * keeps the flag instead, with the permissions it asked for: neither one
+   * less nor one more. `null` = it still asks for the same.
    */
-  private losesPayroll(table: RetentionTable, column_map: unknown, cards: readonly ImportArchiveTargetCard[]): boolean {
+  private lostPermissions(table: RetentionTable, column_map: unknown, cards: readonly ImportArchiveTargetCard[]): string[] | null {
+    const before = importArchivePayrollPermissions([table], cards);
     const after = importArchivePayrollPermissions([{ ...table, column_map }], cards);
-    return importArchivePayrollPermissions([table], cards).some((permission) => !after.includes(permission));
+    return before.some((permission) => !after.includes(permission)) ? before : null;
   }
 
   /** The analysis audits the sha256 on a best effort: here it is written if it is missing (D15). */

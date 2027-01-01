@@ -1,5 +1,5 @@
 import { InjectQueue } from '@nestjs/bullmq';
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import type { Queue } from 'bullmq';
 import { Prisma } from '@prisma/client';
@@ -8,23 +8,25 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
 import {
   IMPORT_APPLY_QUEUE,
-  importCancelKey,
   isNeedsInputReason,
   type ImportRunStatus,
   type NeedsInputReason,
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
-import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
+import { INITIAL_STOCK_REGISTER, INITIAL_STOCK_REGISTER_EFFECT } from '../accounting/initial-stock-period';
+import { importCancelAsked } from '../common/import-cancel-signal';
+import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSql, tenantWhere } from '../common/import-tenant-sql';
 import { importDraftExpiry, renewImportDraftLife } from '../runs/import-run-draft-life';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportApplyLauncher } from '../staging/import-apply-launcher';
 import { ImportApplyLockService } from './import-apply-lock.service';
 import { ImportApplyTransactions } from './import-apply.ports';
-import { ImportApplyRepository, LOAD_END_TX } from './import-apply.repository';
-import {
-  isImportApprovalRequiredError,
-  type ImportApplyHandler,
-} from './import-apply.types';
+import { ImportApplyRepository, LOAD_END_TX, type ImportApplyTableRow } from './import-apply.repository';
+import { askImportApprovals, importApprovalRequest, importApprovalWithdrawal, importWaitingTable } from './import-apply-approvals';
+import { importTablesToWithdraw } from '../adapters/import-approval-marks';
+import type { ImportApplyHandler } from './import-apply.types';
+import { IMPORT_ARCHIVE_MAX_UNREADABLE, IMPORT_ARCHIVE_ORIGINAL_KEY } from '../archive/import-archive.repository';
+import { ImportArchiveQueue, importArchiveGuardKey, importArchiveTriesKey, readArchiveTries, writeArchiveTries } from './import-archive-job';
 
 /** BullMQ states in which a load job still owns its run (it runs or will). */
 const LIVE_JOB_STATES = new Set(['active', 'waiting', 'delayed', 'prioritized', 'waiting-children']);
@@ -62,7 +64,43 @@ const HOUR_MS = 3_600_000;
  */
 export const IMPORT_RECONCILER_REEMIT_BACKOFF_SECONDS = 15 * 60;
 
+/**
+ * How often an import that waits asks again for every approval: some queries
+ * per row, for up to 10.000 rows, while the other stores wait for this pass.
+ * Between asks a single read says whether the person got an answer
+ * (`approvalAnswers`): with none, only once per `IDLE`; a table of more than
+ * one page whose requests are still being answered, once per `BUSY`.
+ */
+export const IMPORT_APPROVAL_IDLE_MS = 10 * 60_000;
+export const IMPORT_APPROVAL_BUSY_MS = 5 * 60_000;
+const APPROVAL_OPERATION = 'inventory_adjustment.create';
+
 const reemitGuardKey = (publicId: string): string => `import:reemit:${publicId}`;
+
+/**
+ * The same wait for the initial stock an import took out and cannot put back
+ * yet (its period is closed, it is in a reconciliation): only a person
+ * changes that, and asking every minute takes the time of the other stores.
+ */
+export const IMPORT_RECONCILER_SETTLE_BACKOFF_SECONDS = 15 * 60;
+const settleGuardKey = (publicId: string): string => `import:settle:${publicId}`;
+
+/**
+ * A historical archive that failed (S3 down, a secret missing) or whose worker
+ * died is tried again at once, then after 2, 6, 18… minutes, up to every 6
+ * hours: it never stops.
+ */
+const ARCHIVE_BACKOFF_SECONDS = 2 * 60;
+const ARCHIVE_BACKOFF_MAX_SECONDS = 6 * 60 * 60;
+const ARCHIVE_TRIES_TTL_SECONDS = 7 * 24 * 60 * 60;
+/** Seconds until the attempt after number `tries` (0 = the first one again). */
+export const importArchiveBackoffSeconds = (tries: number): number =>
+  Math.min(ARCHIVE_BACKOFF_SECONDS * 3 ** Math.min(tries, 10), ARCHIVE_BACKOFF_MAX_SECONDS);
+
+/** How often the requests a load left open are tried again, and for how long after the import last moved. */
+export const IMPORT_RECONCILER_WITHDRAW_BACKOFF_SECONDS = 5 * 60;
+const WITHDRAW_LOOKBACK_MS = 24 * HOUR_MS;
+const withdrawGuardKey = (publicId: string): string => `import:withdraw:${publicId}`;
 
 /** Statuses whose `emit_pending` effects belong to a job still at work. */
 const EMIT_OWNED_STATUSES: readonly ImportRunStatus[] = ['queued', 'applying', 'reverting'];
@@ -75,6 +113,21 @@ export abstract class ImportApplyJobProbe {
   async deadlineAt(_jobId: string): Promise<number | null> {
     return null;
   }
+}
+
+interface ApprovalAnswers {
+  pending: number;
+  last: number;
+}
+
+/** Whether an import that waits asks again now for every approval. */
+function approvalsDue(approval: Record<string, unknown>, now: ApprovalAnswers, at: Date): boolean {
+  const asked = record(approval.asked);
+  if (typeof asked?.at !== 'number') return true;
+  const since = at.getTime() - asked.at;
+  if (since >= IMPORT_APPROVAL_IDLE_MS) return true;
+  if (asked.pending === now.pending && asked.last === now.last) return false;
+  return now.pending === 0 || Number(approval.required) <= IMPORT_LIMITS.validatePageSize || since >= IMPORT_APPROVAL_BUSY_MS;
 }
 
 @Injectable()
@@ -112,25 +165,36 @@ export interface ImportReconcileSummary {
   reemitted: number;
   /** Ended runs whose `import.run.finished` (Vex reservation) was emitted late. */
   finished_reclaimed: number;
+  /** Runs whose initial stock counts again after a cut (§6.5.1). */
+  settled: number;
+  /** Runs whose left-out adjustments had a request still open, closed now. */
+  withdrawn: number;
+  /** Historical archives queued again (§18.2, u6-02). */
+  archives: number;
 }
 
-interface CandidateRun {
+/** A run that waits for approvals, as «Revisar aprobaciones» needs it. */
+export interface ImportApprovalRun {
   id: number;
   public_id: string;
   store_id: number;
   organization_id: number;
   user_id: number;
+  confirmed_revision: number | null;
+  completed_at: Date | null;
+  error_detail: Record<string, unknown> | null;
+}
+
+interface CandidateRun extends ImportApprovalRun {
   status: string;
   needs_input_reason: string | null;
-  confirmed_revision: number | null;
   apply_job_id: string | null;
   heartbeat_at: Date | null;
-  completed_at: Date | null;
   undo_until: Date | null;
   expires_at: Date | null;
   created_at: Date;
-  error_detail: Record<string, unknown> | null;
   context: unknown;
+  archive_status: string | null;
 }
 
 const record = (value: unknown): Record<string, unknown> | null =>
@@ -185,6 +249,14 @@ const record = (value: unknown): Record<string, unknown> | null =>
  *    dead load, and also for a `partial` that is later closed. At most once
  *    per run every `IMPORT_RECONCILER_REEMIT_BACKOFF_SECONDS`.
  *
+ * 6. **Initial stock taken out** by a load that never published its entries,
+ *    or by one already undone (§6.5.1, u3-11): its target makes it count again.
+ *
+ * 7. **Requests left open** by adjustments the person excluded (u5-36): closed
+ *    again, a bounded number of times per request.
+ * 8. **Historical archive** (§18.2, u6-02): `archive_status` `pending`,
+ *    `writing` or `failed` without a live job gets its job again.
+ *
  * `reverting` runs belong to the undo engine (u3-13).
  */
 @Injectable()
@@ -197,9 +269,10 @@ export class ImportApplyReconciler {
     private readonly repo: ImportApplyRepository,
     private readonly locks: ImportApplyLockService,
     private readonly jobs: ImportApplyJobProbe,
-    @Inject(REDIS_CLIENT) private readonly redis: Pick<Redis, 'exists' | 'set'>,
+    @Inject(REDIS_CLIENT) private readonly redis: Pick<Redis, 'exists' | 'get' | 'set' | 'del'>,
     private readonly registry: ImportTargetRegistry,
     private readonly launcher: ImportApplyLauncher,
+    @Optional() private readonly archives?: ImportArchiveQueue,
   ) {}
 
   @Cron(CronExpression.EVERY_MINUTE, { name: 'import-apply-reconciler' })
@@ -226,6 +299,9 @@ export class ImportApplyReconciler {
       expired: 0,
       reemitted: 0,
       finished_reclaimed: 0,
+      settled: 0,
+      withdrawn: 0,
+      archives: 0,
     };
     for await (const run of this.candidates({ status: 'applying' })) {
       await this.isolated(run, async () => {
@@ -247,7 +323,7 @@ export class ImportApplyReconciler {
     for await (const run of this.candidates({ status: 'needs_input', needs_input_reason: 'approval' })) {
       await this.isolated(run, async () => {
         if (await this.closeApproval(run, now)) summary.approval_closed += 1;
-        else if (await this.resumeApproval(run)) summary.approval_resumed += 1;
+        else if (await this.resumeApproval(run, now)) summary.approval_resumed += 1;
       });
     }
     // Same life as the retention sweep (u2-11): an explicit `expires_at`, or
@@ -300,12 +376,52 @@ export class ImportApplyReconciler {
         if (await this.repo.reclaimFinished(run)) summary.finished_reclaimed += 1;
       });
     }
+    // A load that took out the initial stock and never published its entries,
+    // or an undo that took them all back, cut before its last step (u3-11).
+    const settleDue = {
+      status: { notIn: ['queued', 'applying', 'reverting'] },
+      items: {
+        some: {
+          entity: INITIAL_STOCK_REGISTER,
+          effects: { some: { kind: INITIAL_STOCK_REGISTER_EFFECT, compensated_by_ref_id: null, ref_status: 'posted' } },
+        },
+      },
+      // Not every run that keeps its entries: with one undone, or a sheet that
+      // did not load, only the target knows whether something has to come back.
+      OR: [
+        { items: { none: { entity: 'journal_entries', action: 'posted', revert_status: { not: 'reverted' } } } },
+        { items: { some: { entity: 'journal_entries', action: 'posted', revert_status: 'reverted' } } },
+        { tables: { some: { target_key: 'journal_entries', status: { not: 'applied' } } } },
+      ],
+    };
+    for await (const run of this.candidates(settleDue)) {
+      await this.isolated(run, async () => {
+        if (await this.settle(run)) summary.settled += 1;
+      });
+    }
+    const withdrawDue = {
+      status: { notIn: [...EMIT_OWNED_STATUSES] },
+      updated_at: { gte: new Date(now.getTime() - WITHDRAW_LOOKBACK_MS) },
+      decisions: { some: { kind: 'approval', status: 'resolved', chosen: { path: ['value'], equals: 'exclude' } } },
+    };
+    for await (const run of this.candidates(withdrawDue)) {
+      await this.isolated(run, async () => {
+        if (await this.withdrawLeftOpen(run)) summary.withdrawn += 1;
+      });
+    }
+    if (this.archives) {
+      for await (const run of this.candidates({ archive_status: { in: ['pending', 'writing', 'failed'] } })) {
+        await this.isolated(run, async () => {
+          if (await this.requeueArchive(run)) summary.archives += 1;
+        });
+      }
+    }
     if (Object.values(summary).some((n) => n > 0)) {
       this.logger.log(
         `[ImportReconciler] interrupted=${summary.interrupted} ready=${summary.back_to_ready} ` +
           `cancelled=${summary.cancelled} queue_recovered=${summary.queue_recovered} ` +
           `approval_closed=${summary.approval_closed} approval_resumed=${summary.approval_resumed} ` +
-          `expired=${summary.expired} reemitted=${summary.reemitted} finished_reclaimed=${summary.finished_reclaimed}`,
+          `expired=${summary.expired} reemitted=${summary.reemitted} finished_reclaimed=${summary.finished_reclaimed} settled=${summary.settled} withdrawn=${summary.withdrawn} archives=${summary.archives}`,
       );
     }
     return summary;
@@ -317,7 +433,7 @@ export class ImportApplyReconciler {
     now: Date,
   ): Promise<'alive' | 'partial' | 'ready' | 'cancelled' | null> {
     if (await this.alive(run, now)) return 'alive';
-    const cancelAsked = await this.cancelRequested(run.public_id);
+    const cancelAsked = await this.cancelRequested(run);
     // Before holding the run row: a long hidden sheet takes its time (u6-17).
     // If the run goes back to `ready` or is cancelled, the move deletes them.
     await this.repo.prepareLoadEnd(this.tx.base(), run);
@@ -394,9 +510,9 @@ export class ImportApplyReconciler {
     return silence <= IMPORT_RECONCILER_QUEUED_GRACE_MS;
   }
 
-  private async cancelRequested(publicId: string): Promise<boolean> {
+  private async cancelRequested(run: CandidateRun): Promise<boolean> {
     try {
-      return (await this.redis.exists(importCancelKey(publicId))) > 0;
+      return await importCancelAsked(this.redis, run.public_id, run.apply_job_id);
     } catch {
       return false;
     }
@@ -425,32 +541,53 @@ export class ImportApplyReconciler {
   }
 
   /**
-   * «Revisar aprobaciones» done by the reconciler (§5.3.2, §13.2): asks the
-   * handler again for the rows still ahead of the table that waited (same
-   * input, so no request is duplicated). Nothing pending → `queued` and the
-   * load continues from `apply_cursor`.
+   * «Revisar aprobaciones» pressed by the person (§14.4): what the pass does,
+   * now. Run it in the context of who loads: the requests are theirs. It and
+   * the pass move the run by compare-and-set, so the load starts once.
    */
-  private async resumeApproval(run: CandidateRun): Promise<boolean> {
+  reviewApprovals(run: ImportApprovalRun): Promise<boolean> {
+    return this.resumeApproval(run, new Date(), true);
+  }
+
+  /**
+   * «Revisar aprobaciones» done by the reconciler (§5.3.2, §13.2): asks again
+   * for the rows still ahead of the table that waited, with what the job asked
+   * for (same input, so no request is duplicated). Nothing pending → `queued`
+   * and the load continues from `apply_cursor`.
+   */
+  private async resumeApproval(run: ImportApprovalRun, now: Date, asked = false): Promise<boolean> {
     const approval = record(record(run.error_detail)?.approval);
-    const tableId = approval?.table_id;
-    if (typeof tableId !== 'string' && typeof tableId !== 'number') return false;
+    const tableId = importWaitingTable(run.error_detail);
+    if (!approval || !tableId) return false;
     const db = this.tx.base();
-    const table = (await this.repo.loadTables(db, run.store_id, run.id)).find((t) => String(t.id) === String(tableId));
-    const handler = table?.target_key ? (this.registry.get(table.target_key) as unknown as ImportApplyHandler | undefined) : undefined;
-    if (!table || !handler?.requestApprovals) return false;
+    const answers = await this.approvalAnswers(db, run);
+    if (!asked && !approvalsDue(approval, answers, now)) return false;
+    const table = (await this.repo.loadTables(db, run.store_id, run.id)).find((t) => String(t.id) === tableId);
+    if (!table?.target_key) return false;
+    const handler = this.registry.get(table.target_key) as unknown as ImportApplyHandler | undefined;
     const decisions = await this.repo.tableDecisions(db, run.store_id, run.id, table.id);
-    let after = table.cursor.last_row_id;
-    for (;;) {
-      const rows = await this.repo.pageRows(db, run.store_id, run.id, table.id, after, IMPORT_LIMITS.validatePageSize);
-      if (rows.length === 0) break;
-      try {
-        await handler.requestApprovals(rows, { movement: table.movement ?? undefined, decisions });
-      } catch (error) {
-        if (!isImportApprovalRequiredError(error)) throw error;
-        if (error.status === 'pending') return false;
-      }
-      after = rows.reduce((max, r) => (BigInt(r.id) > BigInt(max) ? String(r.id) : max), String(rows[0].id));
-      if (rows.length < IMPORT_LIMITS.validatePageSize) break;
+    const request = importApprovalRequest(this.registry, handler, table, decisions);
+    if (!request) return false;
+    const { waiting, required, approved, pending } = await askImportApprovals(this.repo, db, run, table, request);
+    // Asking may take a while: the person may have left the adjustments out, or
+    // whoever relaunched it may have left it waiting for another table.
+    if (!(await this.stillWaits(db, run, tableId))) {
+      await this.closeLateRequests(db, run, table, handler);
+      return false;
+    }
+    if (waiting) {
+      // «Aprobadas n de m» (§14.4) says how it is now, not how it was when the load stopped.
+      // Only its own key: what anybody else wrote in the detail while it asked stays.
+      const figures = { required, approved, pending, asked: { at: now.getTime(), pending: answers.pending, last: answers.last } };
+      await importScopedExecuteRaw(
+        db,
+        importScopedSql`UPDATE "import_runs" AS r
+          SET "error_detail" = jsonb_set(r."error_detail", '{approval}', (r."error_detail" -> 'approval') || ${JSON.stringify(figures)}::jsonb),
+            "updated_at" = now()
+          WHERE r."id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'r')} AND r."status" = 'needs_input'
+            AND r."needs_input_reason" = 'approval' AND r."error_detail" #>> '{approval,table_id}' = ${tableId}`,
+      );
+      return false;
     }
     const from = { status: 'needs_input' as const, needs_input_reason: 'approval' as NeedsInputReason, job_id: null };
     if (!(await this.repo.moveRun(db, run, from, { status: 'queued' }, new Date()))) return false;
@@ -461,14 +598,92 @@ export class ImportApplyReconciler {
     return true;
   }
 
+  /** «Excluir ajustes y seguir» while it asked: a request opened after the load closed them would wait for nobody. */
+  private async closeLateRequests(
+    db: ReturnType<ImportApplyTransactions['base']>,
+    run: ImportApprovalRun,
+    table: ImportApplyTableRow,
+    handler: ImportApplyHandler | undefined,
+  ): Promise<void> {
+    // The import already moved: whoever asked is told that, not this failure.
+    // What stays open is closed by `withdrawLeftOpen`.
+    try {
+      await this.withdraw(db, run, table, handler);
+    } catch (error) {
+      this.logger.warn(`[ImportReconciler] run=${run.public_id} table=${table.id} approval requests not closed: ${(error as Error)?.message ?? error}`);
+    }
+  }
+
+  private async withdraw(
+    db: ReturnType<ImportApplyTransactions['base']>,
+    run: Pick<ImportApprovalRun, 'id' | 'store_id'>,
+    table: ImportApplyTableRow,
+    handler: ImportApplyHandler | undefined,
+    options: { limited?: boolean } = {},
+  ): Promise<{ closed: number; failed: number }> {
+    const out = { closed: 0, failed: 0 };
+    const decisions = await this.repo.tableDecisions(db, run.store_id, run.id, table.id);
+    const withdraw = importApprovalWithdrawal(this.registry, handler, table, decisions, options);
+    for (let after: number | null = 0; withdraw && after !== null; ) {
+      const part = await withdraw(after);
+      out.closed += part.closed;
+      out.failed += part.failed;
+      after = part.next;
+    }
+    return out;
+  }
+
+  /**
+   * Requests of adjustments the person left out that nobody closed: the load
+   * could not, or the import was cancelled before its job. Only the ones this
+   * import marked and no other one may use, `IMPORT_WITHDRAW_RETRIES` times.
+   */
+  private async withdrawLeftOpen(run: CandidateRun): Promise<boolean> {
+    if (!(await this.firstIn(withdrawGuardKey(run.public_id), IMPORT_RECONCILER_WITHDRAW_BACKOFF_SECONDS))) return false;
+    const db = this.tx.base();
+    const open = new Set(await importTablesToWithdraw(db, run));
+    if (open.size === 0) return false;
+    let closed = 0;
+    let failed = 0;
+    for (const table of await this.repo.loadTables(db, run.store_id, run.id)) {
+      if (!table.target_key || !open.has(String(table.id))) continue;
+      const handler = this.registry.get(table.target_key) as unknown as ImportApplyHandler | undefined;
+      const done = await this.withdraw(db, run, table, handler, { limited: true });
+      closed += done.closed;
+      failed += done.failed;
+    }
+    if (failed > 0) this.logger.warn(`[ImportReconciler] run=${run.public_id}: ${failed} approval request(s) stay open`);
+    return closed > 0;
+  }
+
+  private async stillWaits(db: ReturnType<ImportApplyTransactions['base']>, run: ImportApprovalRun, tableId: string): Promise<boolean> {
+    const [found] = await importScopedQueryRaw<{ id: number }[]>(
+      db,
+      importScopedSql`SELECT r."id" FROM "import_runs" r
+        WHERE r."id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'r')} AND r."status" = 'needs_input'
+          AND r."needs_input_reason" = 'approval' AND r."error_detail" #>> '{approval,table_id}' = ${tableId}`,
+    );
+    return !!found;
+  }
+
+  /** The adjustment requests of the person who loads, in one read: it changes when one is answered or opened. */
+  private async approvalAnswers(db: ReturnType<ImportApplyTransactions['base']>, run: ImportApprovalRun): Promise<ApprovalAnswers> {
+    const organization = { organization_id: run.organization_id };
+    const [found] = await importScopedQueryRaw<ApprovalAnswers[]>(
+      db,
+      importScopedSql`
+        SELECT (count(*) FILTER (WHERE g."status" = 'pending'))::int AS pending, COALESCE(max(g."id"), 0)::int AS last
+        FROM "workflow_approval_gates" g
+        WHERE ${tenantSql(organization, 'g')}
+          AND g."store_id" IN (SELECT s."id" FROM "stores" s WHERE ${tenantSql(organization, 's')})
+          AND g."operation" = ${APPROVAL_OPERATION} AND g."requested_by_user_id" = ${run.user_id}`,
+    );
+    return { pending: Number(found?.pending ?? 0), last: Number(found?.last ?? 0) };
+  }
+
   /** Emits again the `emit_pending` accounting events of a run no job owns. */
   private async reemitPending(run: CandidateRun): Promise<boolean> {
-    // Bounded cost: one attempt per run every REEMIT_BACKOFF. An unreachable
-    // Redis does not stop the emission (it is idempotent).
-    const first = await this.redis
-      .set(reemitGuardKey(run.public_id), '1', 'EX', IMPORT_RECONCILER_REEMIT_BACKOFF_SECONDS, 'NX')
-      .catch(() => 'OK');
-    if (first !== 'OK') return false;
+    if (!(await this.firstIn(reemitGuardKey(run.public_id), IMPORT_RECONCILER_REEMIT_BACKOFF_SECONDS))) return false;
     const snapshot = { store_id: run.store_id, organization_id: run.organization_id, user_id: run.user_id };
     let any = false;
     for (const handler of this.registry.list() as unknown as ImportApplyHandler[]) {
@@ -483,6 +698,61 @@ export class ImportApplyReconciler {
       }
     }
     return any;
+  }
+
+  /**
+   * Bounded cost: one attempt per run every `seconds`, the first one at once.
+   * An unreachable Redis does not stop it (what follows is idempotent).
+   */
+  private async firstIn(key: string, seconds: number): Promise<boolean> {
+    return (await this.redis.set(key, '1', 'EX', seconds, 'NX').catch(() => 'OK')) === 'OK';
+  }
+
+  private async requeueArchive(run: CandidateRun): Promise<boolean> {
+    if (run.archive_status === 'pending') return this.archives!.enqueue(run);
+    const wait = importArchiveGuardKey(run.public_id);
+    if (await this.redis.get(wait).catch(() => null)) return false;
+    if (run.archive_status === 'failed') {
+      // Nobody can read its original: it waits, however long, until the import changes (`pending`).
+      const unreadable = await this.tx.base().import_archives.findMany({
+        where: tenantWhere(
+          { store_id: run.store_id },
+          { run_id: run.id, table_key: IMPORT_ARCHIVE_ORIGINAL_KEY, status: 'failed', row_count: { gt: 0 } },
+        ),
+        select: { row_count: true, source: { select: { archive_deleted_at: true } } },
+      });
+      // Once its owner deletes it there is nothing left to read, and the next attempt closes the archive.
+      const stopped = unreadable.every((a) => a.row_count >= IMPORT_ARCHIVE_MAX_UNREADABLE && a.source.archive_deleted_at === null);
+      if (unreadable.length > 0 && stopped) {
+        await this.redis.set(wait, '1', 'EX', ARCHIVE_BACKOFF_MAX_SECONDS).catch(() => null);
+        return false;
+      }
+    }
+    const before = readArchiveTries(await this.redis.get(importArchiveTriesKey(run.public_id)).catch(() => null));
+    // `writing` without a job: its worker died. `failed` ended with its word, so the cuts in a row start again.
+    const after = { tries: before.tries + 1, cuts: run.archive_status === 'writing' ? before.cuts + 1 : 0 };
+    // With a job alive, nothing is asked nor counted.
+    if (!(await this.archives!.enqueue(run, after.cuts))) return false;
+    await this.redis.set(wait, '1', 'EX', importArchiveBackoffSeconds(before.tries)).catch(() => null);
+    await this.redis.set(importArchiveTriesKey(run.public_id), writeArchiveTries(after), 'EX', ARCHIVE_TRIES_TTL_SECONDS).catch(() => null);
+    return true;
+  }
+
+  private async settle(run: CandidateRun): Promise<boolean> {
+    if (!(await this.firstIn(settleGuardKey(run.public_id), IMPORT_RECONCILER_SETTLE_BACKOFF_SECONDS))) return false;
+    let restored = 0;
+    try {
+      for (const handler of this.registry.list() as unknown as ImportApplyHandler[]) {
+        if (!handler.settle) continue;
+        restored += (await handler.settle({ id: run.id, store_id: run.store_id })).restored;
+      }
+    } catch (error) {
+      // It did not finish (a conflict, a cut connection): nobody has to do
+      // anything, so the next pass tries again instead of waiting.
+      await this.redis.del(settleGuardKey(run.public_id)).catch(() => 0);
+      throw error;
+    }
+    return restored > 0;
   }
 
   private async closeApproval(run: CandidateRun, now: Date): Promise<boolean> {
@@ -560,6 +830,7 @@ export class ImportApplyReconciler {
         created_at: true,
         error_detail: true,
         context: true,
+        archive_status: true,
       },
       orderBy: { id: 'asc' },
       take: IMPORT_RECONCILER_BATCH,

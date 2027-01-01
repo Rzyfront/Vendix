@@ -65,7 +65,8 @@ import type {
   CreatedDependentsSpec,
   PosteriorActivityProbe,
 } from '../../revert/posterior-activity.probe';
-import { withdrawConsents } from './customers-existing.writer';
+import { COLLATERAL_EFFECT_KIND } from '../import-adapter.helpers';
+import { CONSENT_TABLE, withdrawConsents } from './customers-existing.writer';
 import {
   canonicalPartyDocument,
   isEmptyValue,
@@ -73,13 +74,14 @@ import {
   partyPersonType,
   type PartyDocumentFields,
 } from './import-party-document';
-import { CUSTOMER_ADDRESS, capitalized, hasIncompleteAddress, incompleteAddressIssue, listed, withdrawAddresses, withoutIncompleteAddress } from './party-existing-address';
+import { ADDRESS_TABLE, CUSTOMER_ADDRESS, capitalized, hasIncompleteAddress, incompleteAddressIssue, listed, withdrawAddresses, withoutIncompleteAddress } from './party-existing-address';
 import {
   PartyImportTargetAdapter,
   profileSynonyms,
   recomputeValidation,
   v2Outcome,
 } from './party-import-target.adapter';
+import { changedAddresses, customerAddressOf, withAddedAddress } from './party-written-address';
 
 const syn = profileSynonyms('customers');
 
@@ -131,6 +133,13 @@ export const CUSTOMER_IMPORT_FIELDS: readonly FieldSpec[] = [
   { key: 'smart_ads_consent', label: 'Publicidad inteligente', type: 'boolean', required: false, synonyms: syn('smart_ads_consent'), examples: ['Sí', 'No'], description: 'El cliente acepta que sistemas inteligentes personalicen la publicidad que recibe.' },
 ];
 
+/** Credit `wt` an opening balance (`wi`) wrote in wallet `d` (u6-09). */
+const OPENING_CREDIT = `wi."store_id" = d."store_id" AND wi."entity" = 'wallets_opening' AND wi."entity_id" = wt."id"
+  AND wt."type"::text = 'credit' AND wt."reference_type" = 'import_opening'`;
+/** Its import created the customer too, and nobody has decided it yet: the undo takes it out first (§9.5). */
+const CREDIT_STILL_TO_FALL = `wi."revert_status" = 'pending' AND EXISTS (SELECT 1 FROM "import_run_items" ci
+  WHERE ci."run_id" = wi."run_id" AND ci."store_id" = wi."store_id" AND ci."entity" = 'customers' AND ci."action" = 'created' AND ci."entity_id" = d."customer_id")`;
+
 /**
  * Dependents of a created customer for the v2 probe (§9.3, u3-01): sales
  * and documents, receivables, bookings, CRM records, active memberships…, with
@@ -155,7 +164,7 @@ export const CUSTOMER_PROBE_DEPENDENTS: CreatedDependentsSpec = {
       tenant: 'organization_id',
       own_items: { entity: 'receivables_opening', column: 'id' },
     },
-    { table: 'layaway_plans', column: 'customer_id', tenant: 'store_id' },
+    { table: 'layaway_plans', column: 'customer_id', tenant: 'store_id', own_items: { entity: 'layaway_opening', column: 'id' } },
     { table: 'bookings', column: 'customer_id', tenant: 'store_id' },
     { table: 'dispatch_notes', column: 'customer_id', tenant: 'store_id' },
     { table: 'payments', column: 'customer_id', tenant: 'none' },
@@ -173,12 +182,21 @@ export const CUSTOMER_PROBE_DEPENDENTS: CreatedDependentsSpec = {
     { table: 'order_financial_accounts', column: 'customer_id', tenant: 'store_id' },
     { table: 'membership_access_logs', column: 'customer_id', tenant: 'store_id' },
     // An empty wallet is created on first view (`getOrCreateWallet`): only a
-    // balance or a movement is a use.
+    // balance or a movement is a use. Not the opening balance the import that
+    // created the customer gave them, still to be undone or undone already
+    // (u6-09): it goes first. One that stays counts.
     {
       table: 'wallets',
       column: 'customer_id',
       tenant: 'organization_id',
-      where: `(d."balance" <> 0 OR d."held_balance" <> 0 OR EXISTS (SELECT 1 FROM "wallet_transactions" wt WHERE wt."wallet_id" = d."id"))`,
+      where: `(d."held_balance" <> 0
+        OR d."balance" <> COALESCE((SELECT SUM(wt."amount") FROM "wallet_transactions" wt JOIN "import_run_items" wi ON ${OPENING_CREDIT}
+          WHERE wt."wallet_id" = d."id" AND ${CREDIT_STILL_TO_FALL}), 0)
+        OR EXISTS (SELECT 1 FROM "wallet_transactions" wt WHERE wt."wallet_id" = d."id" AND NOT EXISTS (
+          SELECT 1 FROM "wallet_transactions" wc JOIN "import_run_items" wi ON ${OPENING_CREDIT.replace(/wt\./g, 'wc.')}
+          WHERE wc."wallet_id" = d."id" AND wt."reference_type" = 'import_opening'
+            AND ((wt."id" = wc."id" AND (wi."revert_status" = 'reverted' OR ${CREDIT_STILL_TO_FALL}))
+              OR (wt."type"::text = 'debit' AND wt."reference_id" = wc."id" AND wi."revert_status" = 'reverted')))))`,
     },
     { table: 'withholding_calculations', column: 'customer_id', tenant: 'organization_id' },
     { table: 'loyalty_accounts', column: 'customer_id', tenant: 'organization_id' },
@@ -499,8 +517,10 @@ interface EmailOwner {
  * - Undo: a created customer is archived (`state = archived`) unless the
  *   organization already used it. A row of a customer the store had
  *   («Actualizar», «Reemplazar») gets its values back while nobody changed
- *   them after the import, and loses the address the row added. The rows the
- *   legacy writer updated only added a location, which stays.
+ *   them after the import. The rows of «Crear y actualizar» only add an address
+ *   and permissions. In both, the address the import added is taken away
+ *   while nothing uses it, and the permissions go back. Somebody edited that
+ *   address: the customer is not undone (`changed_after_import`).
  */
 export class CustomersImportTargetAdapter extends PartyImportTargetAdapter implements ImportExistingHooks, ImportFileRepeatHooks {
   readonly derivedFields: readonly string[] = [];
@@ -1050,8 +1070,15 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
 
   /** The address and the permissions a repeated row added go with its item (§18.4.3). */
   protected override async revertEffects(item: ImportRunItemV2, effects: ImportRunEffect[], ctx: RevertCtx): Promise<void> {
+    // A customer the run created keeps its own things, archived with it.
+    if (item.action === 'created') return;
     await withdrawAddresses(effects, item.store_id, ctx);
     await withdrawConsents(effects, item.store_id, ctx);
+  }
+
+  /** «Crear y actualizar» changes no column of the customer: only what it added goes back. */
+  protected override withdrawsMore(_item: ImportRunItemV2, effects: ImportRunEffect[]): boolean {
+    return effects.some((effect) => effect.kind === COLLATERAL_EFFECT_KIND && (effect.ref_table === ADDRESS_TABLE || effect.ref_table === CONSENT_TABLE));
   }
 
   /**
@@ -1071,6 +1098,24 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     return ids.length === 1 && away.every((customer) => !customer.here && customer.active) ? ids[0] : null;
   }
 
+  /**
+   * Customer of the store with the document of the row. The writer does not
+   * say who the row was when it linked them from another store and something
+   * else of the row failed.
+   */
+  async customerOfDocument(row: ImportStagingRow, ctx: ApplyCtx): Promise<number | null> {
+    const document = rowDocument(row.data);
+    if (document.number === null) return null;
+    const { store_id, organization_id } = ctx.snapshot;
+    const found = await readExistingCustomers(ctx.tx as unknown as ExistingRawClient, { store_id, organization_id }, {
+      documents: documentForms(document),
+      emails: [],
+      names: [],
+    });
+    const here = partiesWithDocument(found.document, document).filter((customer) => customer.here && customer.active);
+    return here.length === 1 ? here[0].id : null;
+  }
+
   protected override async extraLaterActivity(
     probe: PosteriorActivityProbe,
     items: ImportRunItemV2[],
@@ -1079,6 +1124,8 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     return [
       ...(await this.linkedElsewhere(probe, items, ctx)),
       ...(await this.linkActivity(probe, items, ctx)),
+      ...(await this.linkOfOthers(probe, items, ctx)),
+      ...(await changedAddresses(probe, items, customerAddressOf, ctx)),
     ];
   }
 
@@ -1113,7 +1160,8 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
 
   /**
    * Links the run created (`linked` items, §5.3.1 «retirar el vínculo creado
-   * si no tiene actividad»): gone → `already_reverted`; the customer was used
+   * si no tiene actividad»): gone → `already_reverted`, unless the address the
+   * run added is still there to be taken away; the customer was used
    * in this store → `used_downstream`; the link itself carries data someone
    * gave it here (price tier, CRM owner or stage, contact permissions…) →
    * `changed_after_import`.
@@ -1151,9 +1199,11 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     );
     const usedIds = new Set(used.map((signal) => signal.item_id));
     const own: LaterActivity[] = [];
+    const left = await withAddedAddress(probe.run, this.key, ids.filter((id) => !links.has(id)), ctx);
     for (const item of linked) {
       const link = links.get(item.entity_id as number);
       if (!link) {
+        if (left.has(item.entity_id as number)) continue;
         own.push({ item_id: item.id, reason: 'already_reverted' });
       } else if (link.edited && !usedIds.has(item.id)) {
         own.push({
@@ -1165,6 +1215,35 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     }
     // First: a link that is gone has nothing left to keep.
     return [...own, ...used];
+  }
+
+  /**
+   * Another address of a customer the run linked with the store is another
+   * item: the link and every address go together, so what keeps the link keeps
+   * them all. A link already withdrawn keeps nothing.
+   */
+  private async linkOfOthers(probe: PosteriorActivityProbe, items: ImportRunItemV2[], ctx: RevertCtx): Promise<LaterActivity[]> {
+    const mine = probe.probed(items).filter((item) => item.action === 'updated' && item.entity_id !== null);
+    if (mine.length === 0) return [];
+    const { run_id, store_id } = probe.run;
+    const linked = await ctx.tx.import_run_items.findMany({
+      where: {
+        run_id,
+        store_id,
+        entity: this.key,
+        action: 'linked',
+        entity_id: { in: mine.map((item) => item.entity_id as number) },
+        revert_status: { notIn: ['reverted', 'not_applicable'] },
+      },
+      select: { entity_id: true },
+    });
+    const ids = new Set(linked.map((item) => item.entity_id));
+    const signals = await this.linkActivity(
+      probe,
+      mine.filter((item) => ids.has(item.entity_id)).map((item) => ({ ...item, action: 'linked' as const })),
+      ctx,
+    );
+    return signals.filter((signal) => signal.reason !== 'already_reverted');
   }
 
   /** Removes the link the run created; the customer is not touched. */

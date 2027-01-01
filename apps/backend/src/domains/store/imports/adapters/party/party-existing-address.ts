@@ -33,7 +33,22 @@ export async function withdrawAddresses(effects: readonly ImportRunEffect[], sto
     found.forEach((row) => used.add(Number(row.id)));
   }
   const free = ids.filter((id) => !used.has(id));
-  if (free.length > 0) await ctx.tx.addresses.deleteMany({ where: { id: { in: free }, store_id: storeId } });
+  if (free.length === 0) return;
+  const main = await ctx.tx.addresses.findMany({
+    where: { id: { in: free }, store_id: storeId, is_primary: true, user_id: { not: null } },
+    select: { user_id: true, type: true },
+  });
+  await ctx.tx.addresses.deleteMany({ where: { id: { in: free }, store_id: storeId } });
+  // As when a person deletes the main one (`AddressesService.remove`): the newest of its type is the main one now.
+  for (const { user_id, type } of main) {
+    const [next, ...others] = await ctx.tx.addresses.findMany({
+      where: { store_id: storeId, user_id, type },
+      select: { id: true, is_primary: true },
+      orderBy: { id: 'desc' },
+    });
+    if (!next || [next, ...others].some((address) => address.is_primary)) continue;
+    await ctx.tx.addresses.updateMany({ where: { id: next.id, store_id: storeId }, data: { is_primary: true } });
+  }
 }
 
 /** Cells of a row that make its address, and what a notice calls each one. */

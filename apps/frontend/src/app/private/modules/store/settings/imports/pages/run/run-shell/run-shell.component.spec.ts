@@ -103,6 +103,8 @@ describe('RunShell (u5-01, §14.3 · §14.6)', () => {
   afterEach(() => {
     // La lista del Historial se prueba en su propio spec.
     http.match((req) => req.url.endsWith('/store/imports/history'));
+    // El resultado del último deshacer se prueba en apply-step.component.spec.ts.
+    http.match((req) => req.url.endsWith('/reverts/latest'));
     http.verify({ ignoreCancelled: true });
   });
 
@@ -136,8 +138,10 @@ describe('RunShell (u5-01, §14.3 · §14.6)', () => {
       const view = importRunViewFixture({ ...position, public_id: `imp_${++n}`, failure_code: position.status === 'failed' ? 'file_unreadable' : null });
       await open(view);
       expect(shell().querySelector(expected.selector)).withContext(node).not.toBeNull();
-      expect(!!shell().querySelector('app-steps-line')).withContext(node).toBe(expected.step !== null);
-      expect(root().querySelector('app-sticky-header')!.textContent).withContext(node).toContain(expected.badge);
+      expect(root().querySelector('[data-testid="step-now"]')?.textContent?.trim().slice(0, 11) ?? null)
+        .withContext(node)
+        .toBe(expected.step === null ? null : `Paso ${expected.step} de 4`);
+      expect(root().querySelector('app-imports-header')!.textContent).withContext(node).toContain(expected.badge);
       const solids = solidButtons(shell());
       expect(solids.length).withContext(`sólidos en ${node}`).toBeLessThanOrEqual(1);
       for (const button of solids) expect(button.disabled).withContext(node).toBeFalse();
@@ -155,7 +159,7 @@ describe('RunShell (u5-01, §14.3 · §14.6)', () => {
   it('«Descartar importación» en ready → confirmación, cancel y «Descartaste esta importación» con su h1', async () => {
     const view = importRunViewFixture({ status: 'ready' });
     await open(view);
-    buttonByText('Descartar importación', shell())!.click();
+    shell().querySelector<HTMLButtonElement>('button[aria-label="Descartar importación"]')!.click();
     harness.detectChanges();
     expect(root().textContent).toContain('¿Descartar esta importación?');
     expect(root().textContent).toContain('Se borran el borrador y sus archivos. La IA usada no se devuelve.');
@@ -179,7 +183,7 @@ describe('RunShell (u5-01, §14.3 · §14.6)', () => {
       expect(empty.textContent).toContain(IMPORT_FAILURE_COPY[code].text);
       const action = IMPORT_FAILURE_COPY[code].action === 'history' ? 'Ver historial' : 'Subir de nuevo';
       expect(buttonByText(action, empty)).withContext(code).toBeDefined();
-      expect(shell().querySelector('app-steps-line')).toBeNull();
+      expect(root().querySelector('[data-testid="step-now"]')).toBeNull();
       expect(shell().querySelector('h1')!.classList).toContain('sr-only');
     });
   }
@@ -219,7 +223,7 @@ describe('RunShell (u5-01, §14.3 · §14.6)', () => {
       await answerReview(view);
       root().querySelector<HTMLButtonElement>('app-import-review-step [data-testid="primary"] button')!.click();
       harness.detectChanges();
-      expect(root().querySelector('app-import-confirm-modal')!.textContent).toContain('Cargar 3 registros');
+      expect(root().querySelector('app-import-confirm-modal')!.textContent).toContain('Cargar 3 productos');
       confirmButton().click();
       http.expectOne(`${BASE}/${view.public_id}/confirm`).flush({ success: true, data: { revision: 5, confirmed_revision: 5, status: 'queued' } });
       await answerReview({ ...view, status: 'queued', can_confirm: false });
@@ -255,7 +259,7 @@ describe('RunShell (u5-01, §14.3 · §14.6)', () => {
     await open(importRunViewFixture({ status: 'ready', actor: { name: 'Ana', is_me: false }, available_actions: [] }));
     const line = shell().querySelector('[role="status"]')!;
     expect(line.textContent?.trim()).toMatch(/^Importación de Ana: /);
-    expect(buttonByText('Descartar importación', shell())).toBeUndefined();
+    expect(buttonByText('Descartar', shell())).toBeUndefined();
     expect(buttonByText('Cargar', shell())).toBeUndefined();
   });
 
@@ -283,5 +287,50 @@ describe('RunShell (u5-01, §14.3 · §14.6)', () => {
     const h1 = shell().querySelector('app-import-upload-step h1');
     expect(h1).not.toBeNull();
     expect(document.activeElement).toBe(h1);
+  });
+
+  describe('El enlace de Vex (u5-13)', () => {
+    const CONVERSATION = `${environment.apiUrl}/store/ai-chat/conversations/77`;
+    const fromVex = async (view: ImportRunView, mine = true): Promise<void> => {
+      await harness.navigateByUrl(`/admin/settings/imports/${view.public_id}?from=vex&conversation=77`);
+      http.expectOne(`${BASE}/${view.public_id}`).flush({ success: true, data: view });
+      await settle();
+      harness.detectChanges();
+      const asked = http.match(CONVERSATION).filter((request) => !request.cancelled);
+      expect(asked.length).toBeGreaterThan(0);
+      for (const request of asked) {
+        if (mine) request.flush({ success: true, data: { id: 77 } });
+        else request.flush({ message: 'x' }, { status: 404, statusText: 'Not Found' });
+      }
+      await settle();
+      harness.detectChanges();
+    };
+
+    for (const [status, selector, badge] of [
+      ['analyzing', 'app-import-analyze-step', 'Analizando'],
+      ['ready', 'app-import-review-step', 'Lista para cargar'],
+      ['applying', 'app-import-apply-step', 'Cargando'],
+      ['completed', 'app-import-apply-step', 'Completada'],
+    ] as const) {
+      it(`una importación en ${status} abre su pantalla con el aviso y «Volver a Vex»`, async () => {
+        await fromVex(importRunViewFixture({ status, origin: 'vex', public_id: `imp_vex_${status}` }));
+        expect(shell().querySelector(selector)).not.toBeNull();
+        expect(root().querySelector('app-imports-header')!.textContent).toContain(badge);
+        expect(shell().querySelector('app-import-vex-banner')!.textContent).toContain('Viene de tu conversación con Vex');
+        expect(buttonByText('Volver a Vex', shell())).toBeDefined();
+      });
+    }
+
+    it('con la conversación de otra persona (404): aviso neutro y sin «Volver a Vex» (u5-45)', async () => {
+      await fromVex(importRunViewFixture({ status: 'completed', origin: 'vex', public_id: 'imp_vex_ajena' }), false);
+      expect(shell().querySelector('app-import-vex-banner')!.textContent).toContain('Viene de una conversación del chat');
+      expect(shell().textContent).not.toContain('Viene de tu conversación con Vex');
+      expect(buttonByText('Volver a Vex', shell())).toBeUndefined();
+    });
+
+    it('hecha en pantalla: sin aviso', async () => {
+      await open(importRunViewFixture({ status: 'completed', public_id: 'imp_screen' }));
+      expect(shell().textContent).not.toContain('Viene de tu conversación con Vex');
+    });
   });
 });

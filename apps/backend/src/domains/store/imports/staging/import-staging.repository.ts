@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { importPendingAdjustments } from '../apply/import-apply-approvals';
 import {
   IMPORT_RUN_LIVE_STAGING_STATUSES,
   type ImportRunStatus,
@@ -12,7 +13,7 @@ import {
   importScopedSql,
   tenantSql,
 } from '../common/import-tenant-sql';
-import { STAGING_IGNORED_TABLE_STATUSES, type StagingRaw, type StagingRowUpdate } from './staging.types';
+import { IMPORT_NEW_REFERENCE, STAGING_IGNORED_TABLE_STATUSES, type StagingRaw, type StagingRowUpdate } from './staging.types';
 
 /**
  * The raw SQL of the staging (§4.3, §4.5): everything the scoped client does
@@ -36,6 +37,16 @@ export interface StagingInsertRow {
   raw: StagingRaw;
   data?: Record<string, unknown>;
   extraction_confidence?: number | null;
+}
+
+/** One reason of the rows with an error of a table. */
+export interface StagingErrorReason {
+  code: string;
+  field: string | null;
+  message: string;
+  count: number;
+  /** Its first row. */
+  row_id: bigint;
 }
 
 export interface StagingDuplicateGroup {
@@ -198,6 +209,12 @@ export class ImportStagingRepository {
     };
   }
 
+  /** Adjustments «Excluir ajustes y seguir» would leave out of a load that waits for approvals at `waiting`. */
+  async pendingAdjustments(run: { id: number; store_id: number }, waiting: string): Promise<number> {
+    const tables = await importPendingAdjustments(this.client, run, waiting);
+    return tables.reduce((sum, t) => sum + t.rows, 0);
+  }
+
   /**
    * `import_tables` upsert by `(run_id, source_id, table_key)` (§4.3): a
    * retried analysis finds the same table. Only while the run is in one of
@@ -287,7 +304,15 @@ export class ImportStagingRepository {
     return rows[0]?.max ?? 0;
   }
 
-  /** Writes many row updates in one statement (pages of ≤ 500). */
+  /**
+   * Writes many row updates in one statement (pages of ≤ 500), found by their
+   * key alone. While a big file is analysed Postgres still has the statistics
+   * of a small table: it takes the run for one row and reads all of it again
+   * for every page. `run_id + 0` keeps the indexes of the run out of the
+   * search (the condition is only checked), so each row of the page is found
+   * by its key. Not with `s.id = ANY(…)` as well: with it Postgres reads the
+   * rows first and goes over the whole page again for each one (500 × 500).
+   */
   async updateRows(tenant: StagingTenant, runId: number, updates: StagingRowUpdate[]): Promise<number> {
     if (updates.length === 0) return 0;
     const payload = JSON.stringify(
@@ -330,7 +355,7 @@ export class ImportStagingRepository {
            AS v(id bigint, data jsonb, raw jsonb, set_match_key boolean, match_key text, action text,
                 status text, set_existing boolean, existing_id int, set_matched boolean, matched_by text, existing_choice text, errors jsonb, excluded boolean,
                 set_confidence boolean, confidence numeric)
-      WHERE s.id = v.id AND s.run_id = ${runId} AND ${tenantSql(storeScope(tenant), 's')}`,
+      WHERE s.id = v.id AND s.run_id + 0 = ${runId}::int AND ${tenantSql(storeScope(tenant), 's')}`,
     );
   }
 
@@ -365,6 +390,102 @@ export class ImportStagingRepository {
       first_row: Number(r.first_row),
       last_row: Number(r.last_row),
     }));
+  }
+
+  /**
+   * Rows of a table with one of `keys`, by key and in the order of the file,
+   * without the ones of `without`. As two arrays: a table may repeat more keys
+   * than the parameters a query takes.
+   */
+  async rowIdsByKeys(tenant: StagingTenant, runId: number, tableId: bigint, keys: string[], without: bigint[]): Promise<bigint[]> {
+    if (keys.length === 0) return [];
+    const rows = await importScopedQueryRaw<{ id: bigint | number }[]>(
+      this.client,
+      importScopedSql`
+      SELECT s.id FROM import_staging_rows s
+      WHERE ${tenantSql(storeScope(tenant), 's')} AND s.run_id = ${runId} AND s.table_id = ${tableId} AND s.excluded = false
+        AND s.match_key = ANY(${keys}::text[])
+        AND s.id <> ALL(${without.map(String)}::bigint[])
+      ORDER BY s.match_key, s.row_number`,
+    );
+    return rows.map((row) => BigInt(row.id));
+  }
+
+  /**
+   * Rows that load with something written in one of the `cells` of the file,
+   * or, by the person or in the text of the file, in one of the columns
+   * `refs`; after the id `after`.
+   */
+  async rowsWithCells(
+    tenant: StagingTenant,
+    runId: number,
+    tableId: bigint,
+    { cells, refs }: { cells: number[]; refs: string[] },
+    after: bigint | null,
+    limit: number,
+  ): Promise<{ id: bigint; row_ref: string; raw: unknown }[]> {
+    const rows = await importScopedQueryRaw<{ id: bigint | number; row_ref: string; raw: unknown }[]>(
+      this.client,
+      importScopedSql`
+      SELECT s.id, s.row_ref, s.raw FROM import_staging_rows s
+      WHERE ${tenantSql(storeScope(tenant), 's')} AND s.run_id = ${runId} AND s.table_id = ${tableId} AND s.excluded = false
+        AND s.id > ${after ?? BigInt(0)}
+        AND (EXISTS (
+          SELECT 1 FROM jsonb_array_elements_text(
+            CASE WHEN jsonb_typeof(s.raw) = 'array' THEN s.raw WHEN jsonb_typeof(s.raw -> 'cells') = 'array' THEN s.raw -> 'cells' ELSE '[]'::jsonb END
+          ) WITH ORDINALITY AS c(value, n)
+          WHERE c.n - 1 = ANY(${cells}::int[]) AND c.value <> ''
+        ) OR EXISTS (
+          SELECT 1 FROM (VALUES (s.raw -> 'edits'), (s.raw -> 'file')) AS o(texts)
+          CROSS JOIN LATERAL jsonb_each_text(CASE WHEN jsonb_typeof(o.texts) = 'object' THEN o.texts ELSE '{}'::jsonb END) AS e
+          WHERE e.key = ANY(${refs}::text[]) AND e.value <> ''
+        ))
+      ORDER BY s.id LIMIT ${limit}`,
+    );
+    return rows.map((row) => ({ ...row, id: BigInt(row.id) }));
+  }
+
+  /**
+   * Why the rows of a table do not load, in the whole table: each reason with
+   * its data and how many rows it has. A reason of `apart` is told by its
+   * message too. The message and the row are the ones of its first row.
+   * `total`: every reason, also the ones past `limit`.
+   */
+  async errorReasons(tenant: StagingTenant, runId: number, tableId: bigint, apart: readonly string[], limit: number): Promise<{ reasons: StagingErrorReason[]; total: number }> {
+    const rows = await importScopedQueryRaw<{ code: string; field: string | null; message: string | null; n: number; row_id: bigint | number; total: number }[]>(
+      this.client,
+      importScopedSql`
+      SELECT code, field, count(DISTINCT id)::int AS n, (array_agg(message ORDER BY row_number))[1] AS message, (array_agg(id ORDER BY row_number))[1] AS row_id, count(*) OVER ()::int AS total
+      FROM (
+        SELECT s.id, s.row_number, e ->> 'code' AS code, nullif(e ->> 'field', '') AS field, e ->> 'message' AS message
+        FROM import_staging_rows s
+        CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.errors) = 'array' THEN s.errors ELSE '[]'::jsonb END) e
+        WHERE ${tenantSql(storeScope(tenant), 's')} AND s.run_id = ${runId} AND s.table_id = ${tableId}
+          AND s.excluded = false AND s.action = 'error' AND e ->> 'severity' = 'error'
+      ) reasons
+      GROUP BY code, field, CASE WHEN code = ANY(${[...apart]}::text[]) THEN message END
+      ORDER BY n DESC, min(row_number)
+      LIMIT ${limit}`,
+    );
+    const reasons = rows.map((r) => ({ code: r.code, field: r.field, message: r.message ?? '', count: Number(r.n), row_id: BigInt(r.row_id) }));
+    return { reasons, total: Number(rows[0]?.total ?? 0) };
+  }
+
+  /** The rows {@link errorReasons} counts for one reason; `field: null` is a reason of the whole row. */
+  async rowsWithReason(tenant: StagingTenant, runId: number, tableId: bigint, reason: { code: string; field: string | null; message?: string }): Promise<bigint[]> {
+    const message = reason.message === undefined ? Prisma.empty : Prisma.sql`AND e ->> 'message' = ${reason.message}`;
+    const rows = await importScopedQueryRaw<{ id: bigint | number }[]>(
+      this.client,
+      importScopedSql`
+      SELECT s.id FROM import_staging_rows s
+      WHERE ${tenantSql(storeScope(tenant), 's')} AND s.run_id = ${runId} AND s.table_id = ${tableId}
+        AND s.excluded = false AND s.action = 'error'
+        AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.errors) = 'array' THEN s.errors ELSE '[]'::jsonb END) e
+          WHERE e ->> 'severity' = 'error' AND e ->> 'code' = ${reason.code}
+            AND nullif(e ->> 'field', '') IS NOT DISTINCT FROM ${reason.field}::text ${message})
+      ORDER BY s.id`,
+    );
+    return rows.map((row) => BigInt(row.id));
   }
 
   /** Rows of those tables whose issues carry one of `codes`. */
@@ -414,24 +535,6 @@ export class ImportStagingRepository {
     return Number(rows[0]?.w ?? 0);
   }
 
-  /**
-   * Rows of a run that would load (row cap after the AI read, §12.1): not
-   * excluded and in a table that is not ignored (`skipped`, `deferred`,
-   * `unsupported`) — the same rows `can_confirm` holds to the cap.
-   */
-  async countRunRows(tenant: StagingTenant, runId: number): Promise<number> {
-    const ignored = [...STAGING_IGNORED_TABLE_STATUSES];
-    const rows = await importScopedQueryRaw<{ n: number }[]>(
-      this.client,
-      importScopedSql`
-      SELECT count(*)::int AS n FROM import_staging_rows s
-      JOIN import_tables t ON t.id = s.table_id AND t.run_id = s.run_id
-      WHERE ${tenantSql(storeScope(tenant), 's')} AND s.run_id = ${runId}
-        AND s.excluded = false AND NOT (t.status = ANY(${ignored}::text[]))`,
-    );
-    return Number(rows[0]?.n ?? 0);
-  }
-
   /** `row_ledger.received` of the tables nobody loads, without bringing a ledger that may weigh several MB. */
   async receivedRows(tenant: StagingTenant, runId: number): Promise<Map<string, number>> {
     const ignored = [...STAGING_IGNORED_TABLE_STATUSES];
@@ -474,6 +577,73 @@ export class ImportStagingRepository {
       GROUP BY s.table_id, s.action, s.status, s.excluded, s.matched_by, s.existing_choice`,
     );
     return rows.map((r) => ({ ...r, table_id: BigInt(r.table_id), n: Number(r.n) }));
+  }
+
+  /** Values of a field in the rows of a table that create a record, with how many rows have each. */
+  async createdValues(
+    tenant: StagingTenant,
+    runId: number,
+    tableId: bigint,
+    field: string,
+  ): Promise<{ value: string; n: number }[]> {
+    return importScopedQueryRaw<{ value: string; n: number }[]>(
+      this.client,
+      importScopedSql`
+      SELECT s.data ->> ${field}::text AS value, count(*)::int AS n FROM import_staging_rows s
+      WHERE ${tenantSql(storeScope(tenant), 's')} AND s.run_id = ${runId} AND s.table_id = ${tableId}
+        AND s.excluded = false AND s.action = 'create' AND s.data ->> ${field}::text IS NOT NULL
+      GROUP BY 1`,
+    );
+  }
+
+  /**
+   * Categories and brands of Productos the load will create, as their cells
+   * bring them: the rows that announce it ({@link IMPORT_NEW_REFERENCE}) and
+   * the repeated ones the person chose to change in that field.
+   */
+  async newReferenceCells(
+    tenant: StagingTenant,
+    runId: number,
+    tableIds: bigint[],
+  ): Promise<{ kind: 'categories' | 'brands'; value: string }[]> {
+    if (tableIds.length === 0) return [];
+    return importScopedQueryRaw<{ kind: 'categories' | 'brands'; value: string }[]>(
+      this.client,
+      importScopedSql`
+      SELECT DISTINCT f.kind, btrim(s.data ->> f.field) AS value
+      FROM import_staging_rows s
+      CROSS JOIN (VALUES ('categories', 'category_names'), ('brands', 'brand_name')) AS f(kind, field)
+      WHERE ${tenantSql(storeScope(tenant), 's')} AND s.run_id = ${runId} AND s.table_id = ANY(${tableIds}::bigint[])
+        AND s.excluded = false AND s.action IN ('create', 'update') AND s.status IN ('valid', 'warning')
+        AND coalesce(btrim(s.data ->> f.field), '') <> ''
+        AND CASE WHEN s.action = 'update' AND s.matched_by IS NOT NULL
+          THEN coalesce(s.raw #> '{shown,changes}', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('field', f.field))
+          ELSE s.errors @> jsonb_build_array(jsonb_build_object('code', ${IMPORT_NEW_REFERENCE}::text, 'field', f.field)) END`,
+    );
+  }
+
+  /** Which category slugs and brand names (lowercase) the store already has, in any state. */
+  async catalogReferences(
+    tenant: StagingTenant,
+    keys: { slugs: string[]; brands: string[] },
+  ): Promise<{ slugs: Set<string>; brands: Set<string> }> {
+    const [slugs, brands] = await Promise.all([
+      keys.slugs.length === 0
+        ? []
+        : importScopedQueryRaw<{ k: string }[]>(
+            this.client,
+            importScopedSql`SELECT c.slug AS k FROM categories c
+              WHERE ${tenantSql(storeScope(tenant), 'c')} AND c.slug = ANY(${keys.slugs}::text[])`,
+          ),
+      keys.brands.length === 0
+        ? []
+        : importScopedQueryRaw<{ k: string }[]>(
+            this.client,
+            importScopedSql`SELECT lower(b.name) AS k FROM brands b
+              WHERE ${tenantSql(storeScope(tenant), 'b')} AND lower(b.name) = ANY(${keys.brands}::text[])`,
+          ),
+    ]);
+    return { slugs: new Set(slugs.map(({ k }) => k)), brands: new Set(brands.map(({ k }) => k)) };
   }
 
   /** Distinct non-empty values of a field in a table (relation counts). */

@@ -318,7 +318,7 @@ import { NO_SUPPLIER_NAME, installmentDue, installmentRemaining } from '../../..
               }
             </div>
 
-            @if (d.status !== 'paid' && d.status !== 'written_off') {
+            @if (d.status !== 'paid' && d.status !== 'written_off' && d.status !== 'cancelled') {
               <div class="flex justify-end gap-3 pt-4 border-t border-border">
                 <app-button variant="outline" size="sm" (clicked)="confirmWriteOff(d)">
                   <app-icon name="x-circle" [size]="14" slot="icon"></app-icon>
@@ -514,6 +514,7 @@ export class OrgPayablesComponent {
         { value: 'overdue', label: 'Vencida' },
         { value: 'paid', label: 'Pagada' },
         { value: 'written_off', label: 'Castigada' },
+        { value: 'cancelled', label: 'Cancelada' },
       ],
     },
     {
@@ -562,7 +563,7 @@ export class OrgPayablesComponent {
       priority: 1,
       badgeConfig: {
         type: 'status',
-        colorMap: { open: 'info', partial: 'warn', overdue: 'danger', paid: 'success', written_off: 'default' },
+        colorMap: { open: 'info', partial: 'warn', overdue: 'danger', paid: 'success', written_off: 'default', cancelled: 'default' },
       },
       transform: (val: string) => this.getStatusLabel(val),
     },
@@ -575,7 +576,7 @@ export class OrgPayablesComponent {
     badgeConfig: {
       type: 'status',
       size: 'sm',
-      colorMap: { open: 'info', partial: 'warn', overdue: 'danger', paid: 'success', written_off: 'default' },
+      colorMap: { open: 'info', partial: 'warn', overdue: 'danger', paid: 'success', written_off: 'default', cancelled: 'default' },
     },
     badgeTransform: (val: string) => this.getStatusLabel(val),
     detailKeys: [
@@ -595,14 +596,14 @@ export class OrgPayablesComponent {
       icon: 'banknote',
       variant: 'primary',
       action: (row: AccountPayable) => this.openPaymentModal(row),
-      show: (row: AccountPayable) => row.status !== 'paid' && row.status !== 'written_off',
+      show: (row: AccountPayable) => row.status !== 'paid' && row.status !== 'written_off' && row.status !== 'cancelled',
     },
     {
       label: 'Castigar',
       icon: 'x-circle',
       variant: 'danger',
       action: (row: AccountPayable) => this.confirmWriteOff(row),
-      show: (row: AccountPayable) => row.status !== 'paid' && row.status !== 'written_off',
+      show: (row: AccountPayable) => row.status !== 'paid' && row.status !== 'written_off' && row.status !== 'cancelled',
     },
   ];
 
@@ -810,6 +811,7 @@ export class OrgPayablesComponent {
       overdue: 'Vencida',
       paid: 'Pagada',
       written_off: 'Castigada',
+      cancelled: 'Cancelada',
     };
     return labels[status] || status;
   }
@@ -821,6 +823,7 @@ export class OrgPayablesComponent {
       overdue: 'bg-error-light text-error',
       paid: 'bg-success-light text-success',
       written_off: 'bg-[var(--color-surface-secondary)] text-text-secondary',
+      cancelled: 'bg-[var(--color-surface-secondary)] text-text-secondary',
     };
     return classes[status] || 'bg-[var(--color-surface-secondary)] text-text-secondary';
   }

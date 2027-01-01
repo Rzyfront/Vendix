@@ -275,6 +275,7 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
       const h = build({ steps: steps(), createdAt: OLD, previewForConsent });
       await approve(h, ['s1']);
       expect(previewForConsent).toHaveBeenCalledTimes(1);
+      expect(previewForConsent.mock.calls[0][2]).toEqual({ conversationId: 9, invokingAgentKey: 'vex' });
       expect(h.executeTool).toHaveBeenCalledTimes(1);
     });
 
@@ -349,7 +350,7 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
     expect(claim.data).toMatchObject({ status: 'executing', approved_by_user_id: USER });
 
     expect(h.executeTool.mock.calls.map((c: any[]) => c[0])).toEqual(['tool1', 'tool2', 'tool3']);
-    expect(h.executeTool).toHaveBeenCalledWith('tool1', { id: 1 }, { confirmationToken: 'tok' });
+    expect(h.executeTool).toHaveBeenCalledWith('tool1', { id: 1 }, { confirmationToken: 'tok', invokingAgentKey: 'vex', conversationId: 9 });
     expect(h.confirmations.issue).toHaveBeenCalledTimes(3);
     expect(h.planState.applyDurableEffect).toHaveBeenCalledWith(
       expect.objectContaining({ stepId: 'vex-batch:b1:s1', batchId: 'b1', conversationId: 9 }),

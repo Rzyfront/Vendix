@@ -1,6 +1,7 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { Queue } from 'bullmq';
+import { randomUUID } from 'crypto';
 import type Redis from 'ioredis';
 import { Prisma } from '@prisma/client';
 import { AuditService } from '@common/audit/audit.service';
@@ -10,7 +11,6 @@ import { REDIS_CLIENT } from '@common/redis/redis.module';
 import {
   IMPORT_APPLY_QUEUE,
   checkImportRunTransition,
-  importCancelKey,
   importRunRequestId,
   isNeedsInputReason,
   type ImportRunCloseReason,
@@ -18,6 +18,7 @@ import {
   type NeedsInputReason,
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import { askImportCancel, clearImportCancel } from '../common/import-cancel-signal';
 import {
   importScopedExecuteRaw,
   importScopedQueryRaw,
@@ -25,17 +26,21 @@ import {
   tenantSql,
   tenantWhere,
 } from '../common/import-tenant-sql';
+import { IMPORT_ARCHIVE_PERMISSIONS_KEY } from '../archive/import-archive-payroll';
+import { importPendingAdjustments, importWaitingTable } from '../apply/import-apply-approvals';
 import { ImportApplyLockService } from '../apply/import-apply-lock.service';
 import { ImportApplyTransactions } from '../apply/import-apply.ports';
-import { ImportApplyRepository, type ImportApplyDb } from '../apply/import-apply.repository';
+import { ImportApplyReconciler } from '../apply/import-apply.reconciler';
+import { ImportApplyRepository, LOAD_END_TX, type ImportApplyDb } from '../apply/import-apply.repository';
 import { ImportRevertInterruptedPages, type ImportRevertAdoption } from '../revert/import-revert-interrupted';
-import { STOCK_HISTORY_KEY } from '../staging/staging.types';
+import { ImportApplyLauncher } from '../staging/import-apply-launcher';
+import { quantityDecimals, withQuantityDecimals, type QuantityDecimals } from '../staging/quantity-decimals';
+import { STOCK_HISTORY_KEY, isAdvancesTable } from '../staging/staging.types';
 import { nextImportRunNumber } from './import-run-number';
 import { ImportRunTransitionHooks } from './import-run-hooks';
 import {
   IMPORT_AUDIT_ACTIONS,
   IMPORT_AUDIT_RESOURCE,
-  IMPORT_CANCEL_KEY_TTL_SECONDS,
   ImportRunsService,
 } from './import-runs.service';
 
@@ -68,6 +73,7 @@ export const IMPORT_RUN_CONTROL_AUDIT_ACTIONS = {
   continuationStopped: 'import.continuation_stopped',
   closed: 'import.closed',
   retryErrors: 'import.retry_errors',
+  adjustmentsExcluded: 'import.adjustments_excluded',
 } as const;
 
 export type ImportRunCancelOutcome =
@@ -80,6 +86,23 @@ export type ImportRunCancelOutcome =
   /** Already `cancelled`. */
   | 'noop';
 
+/** «Revisar aprobaciones»: the load goes on, some answer is missing, or it is still asking. */
+export type ImportApprovalCheck = 'resumed' | 'waiting' | 'checking';
+
+/** With thousands of rows asking takes minutes: the screen gets its answer before, and the check goes on. */
+export const IMPORT_APPROVAL_CHECK_REPLY_MS = 20_000;
+/** One check per import at a time; the key outlives a process that died asking. */
+const APPROVAL_CHECK_TTL_SECONDS = 300;
+export const importApprovalCheckKey = (publicId: string): string => `import:approval-check:${publicId}`;
+
+const NOT_WAITING = 'La carga ya no espera aprobaciones: no se excluyó nada. Recarga para ver cómo va.';
+
+/** The two answers of the `approval` card, for a table whose preview had none (its flow is newer). */
+const APPROVAL_OPTIONS = [
+  { value: 'request', label: 'Solicitar aprobación' },
+  { value: 'exclude', label: 'Excluir conteos y ajustes' },
+];
+
 interface LoadRun {
   id: number;
   public_id: string;
@@ -90,8 +113,10 @@ interface LoadRun {
   needs_input_reason: NeedsInputReason | null;
   origin: string;
   apply_job_id: string | null;
+  cancel_requested_at: Date | null;
   completed_at: Date | null;
   undo_until: Date | null;
+  confirmed_revision: number | null;
   error_detail: Record<string, unknown> | null;
   context: unknown;
 }
@@ -99,12 +124,38 @@ interface LoadRun {
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 
-/** What a retry inherits: all but how the parent was confirmed (the child is reviewed and confirmed anew). */
+/** What a retry inherits: all but how the parent was confirmed (the child is reviewed and confirmed anew) and how often it failed to close. */
 function retryContext(value: unknown): Prisma.InputJsonValue | undefined {
   const context = record(value);
   if (!context) return undefined;
-  const { confirm: _confirm, ...rest } = context;
+  const { confirm: _confirm, auto_close_failures: _failures, ...rest } = context;
   return rest as Prisma.InputJsonValue;
+}
+
+/**
+ * What a retried table keeps of `decided_by`: a kardex is still one with only
+ * its failed rows, and a list still a list (§18.3); and, once the purge took
+ * its headers, which permission its file asks for (u6-23).
+ */
+function retryDecidedBy(value: unknown, decimals: QuantityDecimals | null): { decided_by?: Prisma.InputJsonValue } {
+  const from = record(value) ?? {};
+  const kept: Record<string, unknown> = {};
+  if (typeof from[STOCK_HISTORY_KEY] === 'boolean') kept[STOCK_HISTORY_KEY] = from[STOCK_HISTORY_KEY];
+  if (Array.isArray(from[IMPORT_ARCHIVE_PERMISSIONS_KEY])) {
+    kept[IMPORT_ARCHIVE_PERMISSIONS_KEY] = from[IMPORT_ARCHIVE_PERMISSIONS_KEY];
+  }
+  if (decimals) return { decided_by: withQuantityDecimals(kept, decimals) };
+  return Object.keys(kept).length ? { decided_by: kept as Prisma.InputJsonValue } : {};
+}
+
+/**
+ * A receipt keeps its date and its total in the header of its table: without
+ * it, the retry of its lines could never load (u5-41). It is erased with the
+ * child's staging, like the cells the retry copies (§4.4).
+ */
+function retryExpenseHeader(table: { target_key: string | null; document_header: Prisma.JsonValue | null }): { document_header?: Prisma.InputJsonValue } {
+  if (table.target_key !== 'expenses' || table.document_header === null) return {};
+  return { document_header: table.document_header as Prisma.InputJsonValue };
 }
 
 /**
@@ -123,8 +174,10 @@ function retryContext(value: unknown): Prisma.InputJsonValue | undefined {
  * - `closePartial`: `partial → completed` with `close_reason`
  *   (`user_closed`, or `auto_closed` at `undo_until`, used by u2-06). What a
  *   page cut in the middle left in the store is recognised first (u6-32).
- * - `retryErrors`: «Reintentar filas con error» creates a child run
+ * - `retryErrors`: «Corregir ahora» creates a child run
  *   (`parent_run_id`) with the rows that failed, ready to review.
+ * - `excludeAdjustments` and `checkApprovals`: the two ways out of
+ *   `needs_input(approval)` (§14.4).
  */
 @Injectable()
 export class ImportRunControlService {
@@ -139,6 +192,8 @@ export class ImportRunControlService {
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
     private readonly audit: AuditService,
     private readonly interrupted: ImportRevertInterruptedPages,
+    private readonly launcher: ImportApplyLauncher,
+    private readonly reconciler: ImportApplyReconciler,
     @Optional() private readonly hooks?: ImportRunTransitionHooks,
   ) {}
 
@@ -193,15 +248,13 @@ export class ImportRunControlService {
 
   /** `applying`: cooperative stop between pages (§13.3). */
   private async requestStop(run: LoadRun, userId: number, retried = false): Promise<ImportRunCancelOutcome> {
-    const key = importCancelKey(run.public_id);
-    await this.redis.set(key, '1', 'EX', IMPORT_CANCEL_KEY_TTL_SECONDS);
-    // The load may have left `applying` between the read and the SET (the
-    // job already cleared the key on its way out): a stale key would cancel
-    // the next «Continuar» on its first page. Re-read and act on the status
-    // the run really has.
+    await askImportCancel(this.redis, run.public_id, run.apply_job_id);
+    // The load may have left `applying` between the read and the SET. The key
+    // is of that launch, so it never stops the next one; re-read and act on
+    // the status the run really has.
     const current = await this.load(run.store_id, run.public_id);
     if (current?.status !== 'applying') {
-      await this.redis.del(key).catch(() => 0);
+      await clearImportCancel(this.redis, run.public_id, run.apply_job_id);
       if (!current || current.status === 'cancelled') return 'noop';
       if (retried) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
       // Back to `ready` (dead before its first page) or still cancellable:
@@ -209,13 +262,33 @@ export class ImportRunControlService {
       if (current.status === 'completed' || current.status === 'partial') {
         throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
       }
+      // Loaded again meanwhile and waiting its turn: nobody asked to stop that one.
+      if (current.status === 'queued' && current.apply_job_id !== run.apply_job_id) {
+        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
+      }
       return this.cancel(run.public_id, true);
     }
+    if (current.apply_job_id !== run.apply_job_id) {
+      // That load ended and another one is already running: nobody asked to
+      // stop this one here. If somebody did, the SET above went over it.
+      if (current.cancel_requested_at) await askImportCancel(this.redis, run.public_id, current.apply_job_id);
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
+    }
     // When the person asked (audit of §13.3; the first request wins).
-    await this.tx.base().import_runs.updateMany({
-      where: tenantWhere({ store_id: run.store_id }, { id: run.id, status: 'applying', cancel_requested_at: null }),
+    const asked = await this.tx.base().import_runs.updateMany({
+      where: tenantWhere(
+        { store_id: run.store_id },
+        { id: run.id, status: 'applying', apply_job_id: run.apply_job_id, cancel_requested_at: null },
+      ),
       data: { cancel_requested_at: new Date() },
     });
+    // Again, once the row says it: a late request of an earlier launch that
+    // wrote its own meanwhile finds this one in the row and puts it back.
+    // Not when that load already ended: its signal would only be in the way.
+    const still = asked.count > 0 ? run : await this.load(run.store_id, run.public_id);
+    if (still?.status === 'applying' && still.apply_job_id === run.apply_job_id) {
+      await askImportCancel(this.redis, run.public_id, run.apply_job_id);
+    }
     await this.audit.log({
       userId,
       storeId: run.store_id,
@@ -226,6 +299,135 @@ export class ImportRunControlService {
       metadata: { public_id: run.public_id, status_before: 'applying' },
     });
     return 'requested';
+  }
+
+  // ─── Waiting for approvals ──────────────────────────────────────────────
+
+  /**
+   * «Excluir ajustes y seguir» (§14.4): with the load stopped for approvals,
+   * answers `exclude` in the `approval` card of every table that still has
+   * adjustments ahead and queues the load, all or nothing. The run row is held
+   * meanwhile: a second click, the reconciler or an approval that arrives at
+   * the same time find it already queued, so it is launched once. What was
+   * loaded stays; the job closes the requests nobody has to answer any more.
+   */
+  async excludeAdjustments(publicId: string, revision: number): Promise<{ excluded: number }> {
+    const ctx = this.tenant();
+    const run = await this.load(ctx.store_id, publicId);
+    if (!run) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
+    const store = { store_id: run.store_id };
+    const now = new Date();
+    const { move, tables } = await this.tx.run(async (tx) => {
+      const [held] = await importScopedQueryRaw<
+        { status: string; needs_input_reason: string | null; revision: number; error_detail: unknown }[]
+      >(
+        tx,
+        importScopedSql`SELECT "status", "needs_input_reason", "revision", "error_detail"
+          FROM "import_runs" WHERE "id" = ${run.id} AND ${tenantSql(store)} FOR UPDATE`,
+      );
+      const waiting = importWaitingTable(held?.error_detail);
+      if (held?.status !== 'needs_input' || held.needs_input_reason !== 'approval' || !waiting) {
+        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, NOT_WAITING);
+      }
+      if (held.revision !== revision) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_REVISION_CONFLICT);
+      const left = await importPendingAdjustments(tx, run, waiting);
+      for (const { table_id } of left) await this.answerExclude(tx, run, table_id, now);
+      const queued = await this.repo.casMove(
+        tx,
+        run,
+        { status: 'needs_input', needs_input_reason: 'approval', job_id: null },
+        { status: 'queued' },
+        now,
+      );
+      if (!queued) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, NOT_WAITING);
+      return { move: queued, tables: left };
+    }, LOAD_END_TX);
+    await this.repo.afterMove(move);
+    const excluded = tables.reduce((sum, t) => sum + t.rows, 0);
+    await this.audit.log({
+      userId: ctx.user_id,
+      storeId: run.store_id,
+      organizationId: run.organization_id,
+      action: IMPORT_RUN_CONTROL_AUDIT_ACTIONS.adjustmentsExcluded,
+      resource: IMPORT_AUDIT_RESOURCE,
+      resourceId: run.id,
+      metadata: {
+        public_id: run.public_id,
+        status_before: 'needs_input',
+        status_after: 'queued',
+        rows: excluded,
+        tables: tables.map((t) => ({ table_id: String(t.table_id), rows: t.rows })),
+      },
+    });
+    // Not queued (Redis down): it goes back to `ready` or `partial` with the
+    // adjustments already left out, and answers `IMPORT_RUN_ENQUEUE_FAILED`.
+    await this.launcher.launch({ id: run.id, public_id: run.public_id, confirmed_revision: run.confirmed_revision }, 'continue');
+    return { excluded };
+  }
+
+  /** The person's `exclude` in the `approval` card of a table, the same answer Revisar saves. */
+  private async answerExclude(tx: ImportApplyDb, run: LoadRun, tableId: bigint, now: Date): Promise<void> {
+    const answer = { chosen: { value: 'exclude' }, chosen_by: 'user', chosen_at: now, status: 'resolved' };
+    const card = { run_id: run.id, table_id: tableId, kind: 'approval' };
+    const answered = await tx.import_decisions.updateMany({
+      where: tenantWhere({ store_id: run.store_id }, { ...card, status: { not: 'obsolete' } }),
+      data: answer,
+    });
+    if (answered.count > 0) return;
+    await tx.import_decisions.create({
+      data: {
+        ...card,
+        store_id: run.store_id,
+        organization_id: run.organization_id,
+        impact: 'high',
+        options: APPROVAL_OPTIONS,
+        ...answer,
+      },
+    });
+  }
+
+  /**
+   * «Revisar aprobaciones» (§14.4): asks now, instead of waiting for the pass
+   * of the reconciler, with its same code: whichever moves the run launches it.
+   */
+  async checkApprovals(publicId: string): Promise<ImportApprovalCheck> {
+    const ctx = this.tenant();
+    const run = await this.load(ctx.store_id, publicId);
+    if (!run) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
+    if (!this.waitsForApproval(run)) return 'resumed';
+    const key = importApprovalCheckKey(run.public_id);
+    // Without Redis it asks anyway: asking twice opens no second request.
+    const token = randomUUID();
+    const first = await this.redis.set(key, token, 'EX', APPROVAL_CHECK_TTL_SECONDS, 'NX').catch(() => 'OK');
+    if (first !== 'OK') return 'checking';
+    const asked = this.reconciler.reviewApprovals(run).finally(() => this.endCheck(key, token));
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<'late'>((resolve) => {
+      timer = setTimeout(() => resolve('late'), IMPORT_APPROVAL_CHECK_REPLY_MS);
+    });
+    const outcome = await Promise.race([asked, late]).finally(() => clearTimeout(timer));
+    if (outcome === 'late') {
+      asked.catch((error: unknown) =>
+        this.logger.warn(`[ImportRun] approvals of ${run.public_id} not checked: ${(error as Error)?.message ?? error}`),
+      );
+      return 'checking';
+    }
+    if (outcome) return 'resumed';
+    const current = await this.load(run.store_id, run.public_id);
+    return current && this.waitsForApproval(current) ? 'waiting' : 'resumed';
+  }
+
+  /** Only its own key: a check longer than the key must not free the one of the next. */
+  private async endCheck(key: string, token: string): Promise<void> {
+    try {
+      if ((await this.redis.get(key)) === token) await this.redis.del(key);
+    } catch {
+      // Redis down: the key expires by itself.
+    }
+  }
+
+  private waitsForApproval(run: LoadRun): boolean {
+    return run.status === 'needs_input' && run.needs_input_reason === 'approval';
   }
 
   // ─── Close a partial ────────────────────────────────────────────────────
@@ -263,7 +465,8 @@ export class ImportRunControlService {
             ...(reason === 'auto_closed' ? { undo_until: { lte: now } } : {}),
           },
         ),
-        data: { status: 'completed', close_reason: reason },
+        // What the close recognises of a cut page changes the state of its archived rows (u6-02).
+        data: { status: 'completed', close_reason: reason, archive_status: 'pending' },
       });
       return moved.count === 0 ? null : { adoption: await this.adoptInterrupted(tx, run, now) };
     }, IMPORT_LIMITS.tx.accountingTable);
@@ -313,7 +516,7 @@ export class ImportRunControlService {
   // ─── Retry rows with errors ─────────────────────────────────────────────
 
   /**
-   * «Reintentar filas con error» (§13.5): a child run (`parent_run_id`, same
+   * «Corregir ahora» (§13.5): a child run (`parent_run_id`, same
    * store by the composite FK) with the rows of the parent that ended in
    * `error`, their table definitions and their errors, in `ready` so its
    * Revisar opens with them. No file is copied: the child's sources keep the
@@ -415,10 +618,9 @@ export class ImportRunControlService {
               layout: table.layout,
               layout_ops: (table.layout_ops ?? undefined) as Prisma.InputJsonValue | undefined,
               atomicity: table.atomicity,
-              // A kardex is still one with only its failed rows, and a list still a list (§18.3).
-              ...(typeof record(table.decided_by)?.[STOCK_HISTORY_KEY] === 'boolean'
-                ? { decided_by: { [STOCK_HISTORY_KEY]: record(table.decided_by)![STOCK_HISTORY_KEY] as boolean } }
-                : {}),
+              // Its rows are some of the column: they are read as the whole one told.
+              ...retryDecidedBy(table.decided_by, await quantityDecimals(tx, table)),
+              ...retryExpenseHeader(table),
               apply_order: table.apply_order,
               status: 'ready',
               row_count: count,
@@ -446,7 +648,8 @@ export class ImportRunControlService {
               WHERE s."run_id" = ${parent.id} AND s."table_id" = ${table.id} AND ${tenantSql(store, 's')}
                 AND s."status" = 'error' AND s."excluded" = false`,
           );
-          await this.saveRetryLedger(tx, parent.store_id, created.id, copy.id);
+          // Not rows of the file: the ones of its bookings are counted there (u6-38).
+          if (!isAdvancesTable(table)) await this.saveRetryLedger(tx, parent.store_id, created.id, copy.id);
         }
         await this.copyDecisions(tx, parent, created.id, tableMap);
         return { child: created, created: true };
@@ -570,6 +773,8 @@ export class ImportRunControlService {
         archived_at: source.archived_at,
         archive_deleted_at: source.archive_deleted_at,
         archive_deleted_by: source.archive_deleted_by,
+        // The rows as read go with their original (u6-23): never copied again.
+        archive_rows_key: source.archived_at || source.archive_deleted_at ? source.archive_rows_key : null,
       },
       select: { id: true },
     });
@@ -589,8 +794,10 @@ export class ImportRunControlService {
         needs_input_reason: true,
         origin: true,
         apply_job_id: true,
+        cancel_requested_at: true,
         completed_at: true,
         undo_until: true,
+        confirmed_revision: true,
         error_detail: true,
         context: true,
       },

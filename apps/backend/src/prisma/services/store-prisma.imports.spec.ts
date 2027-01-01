@@ -21,7 +21,7 @@ import { nextImportRunNumber } from '../../domains/store/imports/runs/import-run
  * de otra importación quede colgado de la mía.
  *
  * Dos niveles:
- * 1. Unitario (siempre corre): las nueve tablas están en `store_scoped_models`
+ * 1. Unitario (siempre corre): las tablas están en `store_scoped_models`
  *    y el FILTRO QUE LLEGA A LA CONSULTA lleva la tienda del contexto.
  * 2. Postgres real (solo con `VENDIX_DESTRUCTIVE_E2E=1` y una base desechable):
  *    vuelve a aplicar las dos migraciones reales encima de la base ya migrada
@@ -42,6 +42,10 @@ const IMPORT_MODELS = [
   'import_reverts',
   'import_row_outcomes',
   'import_mapping_cache',
+  'import_archives',
+  'import_archive_entries',
+  'import_archive_attachments',
+  'import_migrations',
 ] as const;
 
 async function buildService(): Promise<StorePrismaService> {
@@ -70,7 +74,7 @@ describe('StorePrismaService · aislamiento de las tablas del importador univers
     return query.mock.calls[0][0];
   }
 
-  it('los nueve modelos están registrados en store_scoped_models', () => {
+  it('los modelos están registrados en store_scoped_models', () => {
     const registered: string[] = (service as any).store_scoped_models;
     expect(registered).toEqual(expect.arrayContaining([...IMPORT_MODELS]));
   });

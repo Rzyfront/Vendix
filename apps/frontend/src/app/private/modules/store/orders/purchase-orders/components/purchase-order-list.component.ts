@@ -56,6 +56,9 @@ import {
   saveSortPreference,
 } from '../utils/purchase-order-sort.util';
 import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
+import { injectImportEntry } from '../../../../../../shared/services/import-entry';
+import { ImportButtonComponent } from '../../../settings/imports/components/import-button/import-button.component';
+import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 
 /** QUI-1331 — lo que se conserva al abrir una orden y volver. El orden ya se guarda aparte. */
 const LIST_URL: ListUrlConfig = {
@@ -76,11 +79,16 @@ const LIST_URL: ListUrlConfig = {
     EmptyStateComponent,
     PaginationComponent,
     CardComponent,
+    ImportButtonComponent,
+    ImportModuleNoticeComponent,
   ],
   templateUrl: './purchase-order-list.component.html',
   styleUrls: ['./purchase-order-list.component.scss'],
 })
 export class PurchaseOrderListComponent {
+  /** «Importar» (importador), a la izquierda de «Nueva Orden de Compra». */
+  protected readonly importEntry = injectImportEntry('purchase_orders');
+
   private currencyService = inject(CurrencyFormatService);
   private printService = inject(PurchaseOrderPrintService);
   private router = inject(Router);

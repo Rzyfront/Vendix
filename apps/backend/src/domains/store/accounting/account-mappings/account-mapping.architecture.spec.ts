@@ -128,9 +128,14 @@ describe('single account-mapping resolver (S3)', () => {
     // They read mappings AND build lines, but never one from the other: the
     // manual entry the AI proposes (accounts chosen by the person) and the
     // drill-down of lines already posted. Inside them no single method may do both.
+    // The importer too: its lines come from the file of the person. Journal
+    // entries read a mapping only to compare with the books; opening balances,
+    // to offer the balancing account, and the person confirms that line.
     const READERS = new Map<string, string | undefined>([
       ['/ai-engine/tools/domains/accounting.tools.ts', 'createAccountingTools'],
       ['/domains/store/accounting/reports/inventory-reconciliation.service.ts', undefined],
+      ['/domains/store/imports/adapters/accounting/journal-entries.import-target.ts', undefined],
+      ['/domains/store/imports/adapters/accounting/opening-balances.import-target.ts', undefined],
     ]);
     const scans = files.map((f) => {
       const file = f.replace(SRC, '');

@@ -756,6 +756,7 @@ model organizations {
   payment_notice_sources payment_notice_sources[]
   payment_notice_holds payment_notice_holds[]
   import_runs          import_runs[]
+  import_migrations import_migrations[]
   cost_centers         cost_centers[]
   platform_crm_links   platform_crm_links[]
   workflow_definitions workflow_definitions[]
@@ -1232,6 +1233,7 @@ model stores {
   attendance_marks           attendance_marks[]
   attendance_consents        attendance_consents[]
   import_runs                import_runs[]
+  import_migrations import_migrations[]
   import_mapping_cache       import_mapping_cache[]
   cost_centers               cost_centers[]
   accounting_entry_lines     accounting_entry_lines[]              @relation("accounting_entry_lines_store")
@@ -3199,6 +3201,17 @@ model import_runs {
   // Recuento por tabla y total (§18.1, u6-21): { tables: [...], total }, solo
   // ids y cifras. Se guarda al salir de `applying` y al continuar. No se purga.
   tally                     Json?
+  // Archivo histórico (§18.2, u6-02): pending | writing | complete | failed.
+  // NULL = sin archivo (no ha cargado o es anterior a esta versión). Vuelve a
+  // pending cuando cambia el resultado de sus filas: continuar, cerrar, deshacer.
+  // Índice parcial de los que faltan (id) en la migración.
+  archive_status            String?              @db.VarChar(10)
+  // Cuadre contra el sistema anterior (§18.2, u6-13): por hoja y línea, lo que
+  // traía el archivo y lo que quedó en Vendix al cargar. Solo ids y cifras. No
+  // se recalcula ni se purga.
+  reconciliation            Json?
+  // Importaciones de la misma migración (u6-13). NULL = sola.
+  migration_id              Int?
   created_at                DateTime             @default(now()) @db.Timestamptz(6)
   updated_at                DateTime             @default(now()) @updatedAt @db.Timestamptz(6)
   store                     stores               @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -3206,6 +3219,7 @@ model import_runs {
   user                      users                @relation(fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   parent_run                import_runs?         @relation("import_runs_retry", fields: [parent_run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
   retry_runs                import_runs[]        @relation("import_runs_retry")
+  migration                 import_migrations?   @relation(fields: [migration_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
   sources                   import_sources[]
   tables                    import_tables[]
   decisions                 import_decisions[]
@@ -3214,6 +3228,7 @@ model import_runs {
   effects                   import_run_effects[]
   reverts                   import_reverts[]
   row_outcomes              import_row_outcomes[]
+  archives                  import_archives[]
 
   // Destino de la FK compuesta de las hijas.
   @@unique([id, store_id])
@@ -3221,7 +3236,30 @@ model import_runs {
   @@index([store_id, created_at])
   @@index([store_id, status])
   @@index([expires_at])
+  @@index([store_id, migration_id])
   @@map("import_runs")
+}
+
+/// Migración desde otro sistema (§18.2, u6-13): agrupa sus importaciones y
+/// guarda los totales del sistema anterior que escribió la persona.
+model import_migrations {
+  id              Int           @id @default(autoincrement())
+  store_id        Int
+  organization_id Int
+  // { línea: [{ amount, by, at, runs }] }: cada total con las importaciones para
+  // las que se escribió. Solo cifras.
+  source_totals   Json          @default("{}")
+  created_by      Int?
+  created_at      DateTime      @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime      @default(now()) @updatedAt @db.Timestamptz(6)
+  store           stores        @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  organization    organizations @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  runs            import_runs[]
+
+  // Destino de la FK compuesta de import_runs.
+  @@unique([id, store_id])
+  @@index([store_id])
+  @@map("import_migrations")
 }
 
 model import_sources {
@@ -3262,6 +3300,15 @@ model import_sources {
   // Lo eliminó el dueño: vale para todas las fuentes con esa clave.
   archive_deleted_at      DateTime?       @db.Timestamptz(6)
   archive_deleted_by      Int?
+  // El dueño eliminó los datos guardados de este archivo (u6-14): no se vuelven a escribir.
+  archive_tables_deleted_at DateTime? @db.Timestamptz(6)
+  // Se borró a una persona de sus filas y el original, que también la tiene, falta por borrar (u6-14).
+  archive_erase_requested_at DateTime? @db.Timestamptz(6)
+  // El dueño eliminó al menos una hoja de este archivo: su original puede tener todavía lo que decía (u6-14).
+  archive_rows_deleted_at DateTime? @db.Timestamptz(6)
+  // Filas tal como se leyeron de PDF, foto o texto y tablas a mano (§18.2,
+  // u6-23): <archivo>.rows.ndjson.gz de esta fuente. Se borra con el original.
+  archive_rows_key        String?         @db.VarChar(512)
   row_count_estimate      Int?
   pages_total             Int?
   pages_done              Int?
@@ -3276,6 +3323,7 @@ model import_sources {
   run                     import_runs     @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
   tables                  import_tables[]
   row_outcomes            import_row_outcomes[]
+  archives                import_archives[]
 
   @@unique([id, run_id])
   @@index([run_id])
@@ -3328,6 +3376,10 @@ model import_tables {
   // { received, first_row, last_row, discarded: [{ from, to, reason }] }, sin
   // valores (§18.1, u6-21a). No se purga.
   row_ledger         Json?
+  // Cifras de la fila «Total» del archivo: { row_number, values: { columna:
+  // cifra }, texts: { columna: cifra como la escribió el archivo } }. Solo
+  // números, nunca un documento (§18.2, u6-13). No se purga.
+  source_totals      Json?
   apply_order        Int?
   apply_cursor       Json?
   // Página que un escritor confirma fuera de la transacción del runner: se
@@ -3487,6 +3539,13 @@ model import_row_outcomes {
   matched_by      String?        @db.VarChar(16)
   entity          String?        @db.VarChar(40)
   entity_id       Int?
+  // Lo que valía una fila que no cargó, por línea del cuadre: { línea: cifra }.
+  // Solo números (u6-13).
+  figures         Json?
+  // Qué registro es, para reconocerlo en otro archivo de la misma migración:
+  // huellas de sus llaves (HMAC por tienda, con secreto del servidor), cifras e
+  // ids. Las huellas se vacían al borrar a una persona (u6-13, u6-14).
+  record          Json?
   created_at      DateTime       @default(now()) @db.Timestamptz(6)
   updated_at      DateTime       @default(now()) @updatedAt @db.Timestamptz(6)
   run             import_runs    @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
@@ -3495,6 +3554,110 @@ model import_row_outcomes {
   @@unique([run_id, source_id, table_key, row_number])
   @@index([store_id, run_id, outcome])
   @@map("import_row_outcomes")
+}
+
+// Archivo histórico de solo consulta (D21, §18.2, u6-02): una por tabla del
+// archivo original. Las filas completas van en S3, cifradas, en trozos de 500:
+// imports-archive/<org>/<store>/<public_id>/tables/<source_id>/<table_key>/<chunk>.ndjson.gz
+// Se conserva mientras exista la tienda; ninguna ruta de usuario lo edita.
+model import_archives {
+  id              Int                      @id @default(autoincrement())
+  run_id          Int
+  store_id        Int
+  organization_id Int
+  // Archivo original de donde salió; `document` = solo el enlace a ese original.
+  source_id       Int
+  // El de import_tables; «original» en la entrada de un documento sin leer completo.
+  table_key       String                   @db.VarChar(64)
+  // Destino, dato aplazado o dato sin módulo de la tabla; unknown | document.
+  kind            String                   @db.VarChar(40)
+  source_system   String?                  @db.VarChar(32)
+  // Nombre de la hoja y columnas del original; un documento de identidad
+  // escrito ahí va tapado (completo solo en S3).
+  name            String                   @db.VarChar(255)
+  columns         Json                     @default("[]")
+  row_count       Int                      @default(0)
+  // pending | writing | complete | failed
+  status          String                   @default("pending") @db.VarChar(10)
+  // Se borró a una persona y faltan por quitar versiones anteriores de sus trozos en S3 (u6-14).
+  erase_started_at DateTime?               @db.Timestamptz(6)
+  created_at      DateTime                 @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime                 @default(now()) @updatedAt @db.Timestamptz(6)
+  run             import_runs              @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  source          import_sources           @relation(fields: [source_id, run_id], references: [id, run_id], onDelete: Restrict, onUpdate: NoAction)
+  entries         import_archive_entries[]
+  attachments     import_archive_attachments[]
+
+  // Destino de la FK compuesta de las entradas.
+  @@unique([id, store_id])
+  @@unique([run_id, source_id, table_key])
+  @@index([store_id, kind])
+  @@map("import_archives")
+}
+
+// Índice de búsqueda de cada fila archivada. El documento y el nombre de un
+// tercero nunca van en claro: solo su HMAC por tienda.
+model import_archive_entries {
+  id              BigInt          @id @default(autoincrement())
+  archive_id      Int
+  store_id        Int
+  organization_id Int
+  // Fila física del archivo, 1 = la primera (import_row_outcomes.row_number).
+  row_number      Int
+  // Trozo de S3 donde está. NULL = no tiene filas: es el original de source_id.
+  chunk           Int?
+  entry_date      DateTime?       @db.Date
+  // Número de factura, recibo o comprobante; nunca el documento de una persona.
+  document_number String?         @db.VarChar(64)
+  document_hmac   String?         @db.VarChar(64)
+  // HMAC por tienda de cada palabra del nombre del tercero (u6-37); NULL = ninguna columna lo nombra.
+  name_hmacs      String[]        @db.VarChar(32)
+  total           Decimal?        @db.Decimal(20, 4)
+  // loaded | reverted | erased | archive_only
+  state           String          @default("archive_only") @db.VarChar(12)
+  // Código de por qué no se cargó o de su aviso, nunca un texto.
+  reason          String?         @db.VarChar(64)
+  entity          String?         @db.VarChar(40)
+  entity_id       Int?
+  created_at      DateTime        @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime        @default(now()) @updatedAt @db.Timestamptz(6)
+  archive         import_archives @relation(fields: [archive_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([archive_id, row_number])
+  @@index([store_id, archive_id, row_number])
+  @@index([store_id, document_hmac])
+  @@index([store_id, archive_id, entry_date])
+  @@index([store_id, document_number])
+  @@index([name_hmacs], type: Gin)
+  @@map("import_archive_entries")
+}
+
+// PDF o imagen del sistema anterior (u6-14), cifrado en S3. Nunca se abre ni se
+// ejecuta: solo se guarda y se descarga.
+model import_archive_attachments {
+  id              Int             @id @default(autoincrement())
+  archive_id      Int
+  store_id        Int
+  organization_id Int
+  // El de import_archive_entries con el que se enlazó por el nombre del archivo; NULL = sin vincular.
+  document_number String?         @db.VarChar(64)
+  file_name       String          @db.VarChar(255)
+  mime            String          @db.VarChar(64)
+  size_bytes      Int
+  sha256          String          @db.Char(64)
+  // Se escribe antes que el objeto: nada queda en S3 sin una fila que lo nombre.
+  s3_key          String          @db.VarChar(255)
+  // NULL = el objeto todavía no está completo.
+  stored_at       DateTime?       @db.Timestamptz(6)
+  // Pedido de borrado: ya no se ve; la fila sigue hasta que S3 suelta todas las versiones.
+  deleted_at      DateTime?       @db.Timestamptz(6)
+  created_by      Int?
+  created_at      DateTime        @default(now()) @db.Timestamptz(6)
+  archive         import_archives @relation(fields: [archive_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([archive_id, sha256, file_name])
+  @@index([store_id, archive_id, document_number])
+  @@map("import_archive_attachments")
 }
 
 // Sin FK a tablas de negocio, a propósito (§4.2 regla 5): la integridad se

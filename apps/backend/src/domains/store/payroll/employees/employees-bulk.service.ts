@@ -35,7 +35,7 @@ import { UserRole } from '../../../auth/enums/user-role.enum';
 /** Start store and app type of a user, for the provisioning receipt. */
 interface StaffDefaults {
   main_store_id: number | null;
-  app_type: string | null;
+  app_type: app_type_enum | null;
 }
 
 /**
@@ -1385,10 +1385,10 @@ export class EmployeesBulkService {
           await tx.user_settings.updateMany({
             where: {
               user_id: userId,
-              app_type: defaults.app_type.after as app_type_enum,
+              app_type: defaults.app_type.after,
               user: ownedByOrg,
             },
-            data: { app_type: defaults.app_type.before as app_type_enum },
+            data: { app_type: defaults.app_type.before },
           });
         }
       });

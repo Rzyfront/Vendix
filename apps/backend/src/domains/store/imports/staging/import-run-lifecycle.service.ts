@@ -11,11 +11,13 @@ import {
   importAnalyzeJobId,
   type ImportAnalyzeJobData,
 } from '../analysis/import-analyze.types';
+import { retriedAnalysisSources } from '../analysis/analysis-sources';
 import { stockEntrySnapshot, type ImportStockEntryBlock } from '../accounting/import-stock-entry.check';
 import { ImportSourceArchiveService, type ImportArchiveNotice } from '../archive/import-source-archive.service';
 import { maskClassifierText } from '../classify/masker';
 import { assertDeclaredFormat, assertImportTablesInScope, declaredFormatRefusal } from '../common/import-scope';
 import {
+  IMPORT_ARCHIVE_MAX_BYTES,
   IMPORT_LIMITS,
   importCanContinueUntil,
   importManualExtension,
@@ -31,7 +33,17 @@ import {
 } from '../contracts/imports-contract';
 import { sha256Hex } from '../../bulk-uploads/bulk-file-fingerprint.util';
 import { ImportDuplicateFileCheck } from '../ingest/duplicate-file.check';
-import { ImportIngestService, type ImportIngestTarget, type ImportStoredObject } from '../ingest/import-ingest.service';
+import {
+  ImportIngestService,
+  type ImportArchivedOriginal,
+  type ImportCopiedAttachment,
+  type ImportIngestTarget,
+  type ImportStoredObject,
+} from '../ingest/import-ingest.service';
+import { IMPORT_LARGE_MODE_KEY, importLargeOn } from '../extract/tabular/tabular-limits';
+import { importFilesRowLimit } from '../split/import-split.rules';
+import { AgentImportCounterService } from '../vex/agent-import-counter.service';
+import { parseImportVexRowReservation, type ImportVexRowReservation } from '../runs/import-run-events';
 import { ImportApplyLauncher } from './import-apply-launcher';
 import { ImportRunAccessService } from './import-run-access.service';
 import { ImportRunViewService, type StagingMissingPermission } from './import-run-view.service';
@@ -46,7 +58,23 @@ import {
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
+/** The context without what was chosen for a file over the cap (u6-12). */
+const withoutLargeMode = (value: unknown): Record<string, unknown> => {
+  const { [IMPORT_LARGE_MODE_KEY]: _mode, ...context } = record(value);
+  return context;
+};
+
 const STOCK_WITHOUT_LOCATION = 'Hay inventario sin bodega. Elige en Revisar a cuál entra antes de cargar.';
+
+/**
+ * Rows an assistant sets aside in its conversation when it confirms (u5-12a,
+ * §10.3): taken right before the run moves, kept in the run, and given back
+ * when the run does not end up queued.
+ */
+export interface ImportConfirmHold {
+  take(): Promise<ImportVexRowReservation | null>;
+  release(reservation: ImportVexRowReservation): Promise<void>;
+}
 
 /** Statuses in which files can be added (before confirming, §7.6). */
 const ADD_FILES_STATUSES: readonly string[] = ['uploaded', 'ready', 'needs_input'];
@@ -79,6 +107,8 @@ export class ImportRunLifecycleService {
     private readonly archive: ImportSourceArchiveService,
     /** u5-10: same file in another import, and its fingerprint (absent in unit specs). */
     @Optional() private readonly duplicates?: ImportDuplicateFileCheck,
+    /** u5-12b: rows of a conversation, given back when the person confirms instead (absent in unit specs). */
+    @Optional() private readonly rows?: AgentImportCounterService,
   ) {}
 
   /**
@@ -97,10 +127,14 @@ export class ImportRunLifecycleService {
    * `imports-archive/` and verified. If that fails, confirming fails: nothing
    * loads and the run stays `ready`. `notices` says when a retry loads
    * without an original (its owner already deleted it).
+   *
+   * `hold` comes only when an assistant confirms: its rows travel in the same
+   * write that queues the run, and the end of the load settles them.
    */
   async confirm(
     publicId: string,
     body: { revision: number; ai_review_ack?: boolean; skip_invalid?: boolean },
+    hold?: ImportConfirmHold,
   ): Promise<{ revision: number; confirmed_revision: number; status: 'queued'; notices?: ImportArchiveNotice[] }> {
     const run = await this.access.authored(publicId);
     if (run.status !== 'ready') throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
@@ -147,31 +181,53 @@ export class ImportRunLifecycleService {
     const notices = await this.archive.secure(run);
     const ctx = this.access.context();
     const context = record(run.context);
-    const moved = await this.prisma.import_runs.updateMany({
-      where: { id: run.id, revision: run.revision, status: 'ready' },
-      data: {
-        status: 'queued',
-        confirmed_revision: run.revision,
-        confirmed_at: new Date(),
-        confirmed_by: ctx.user_id,
-        // A stop asked to a load that died before its first page (back to `ready`).
-        cancel_requested_at: null,
-        context: {
-          ...context,
-          confirm: {
-            mode: view.confirm_mode,
-            skip_invalid: body.skip_invalid === true,
-            ai_review_ack: body.ai_review_ack === true,
-            ...(view.stock_entry ? { stock_entry: stockEntrySnapshot(view.stock_entry) } : {}),
-          },
-        } as unknown as Prisma.InputJsonValue,
-      },
-    });
+    // Rows of an attempt that went back to `ready` without writing: given back before asking
+    // again, also when it is the person who confirms: what they load is not the assistant's.
+    const stale = hold || this.rows ? parseImportVexRowReservation(run.vex_row_reservation) : null;
+    if (stale && (await this.clearReservation(run))) await (hold ? hold.release(stale) : this.rows?.settle(stale, 0));
+    const held = (await hold?.take()) ?? null;
+    const giveBack = async () => {
+      if (held) await hold?.release(held);
+    };
+    let moved: { count: number } | undefined;
+    try {
+      moved = await this.prisma.import_runs.updateMany({
+        where: { id: run.id, revision: run.revision, status: 'ready' },
+        data: {
+          status: 'queued',
+          ...(held ? { vex_row_reservation: { ...held } } : {}),
+          confirmed_revision: run.revision,
+          confirmed_at: new Date(),
+          confirmed_by: ctx.user_id,
+          // A stop asked to a load that died before its first page (back to `ready`).
+          cancel_requested_at: null,
+          context: {
+            ...context,
+            confirm: {
+              mode: view.confirm_mode,
+              skip_invalid: body.skip_invalid === true,
+              ai_review_ack: body.ai_review_ack === true,
+              ...(view.stock_entry ? { stock_entry: stockEntrySnapshot(view.stock_entry) } : {}),
+            },
+          } as unknown as Prisma.InputJsonValue,
+        },
+      });
+    } catch (error) {
+      await giveBack();
+      throw error;
+    }
     if ((moved?.count ?? 0) === 0) {
+      await giveBack();
       await this.archive.discardIfEnded(run);
       throw await this.conflict(run);
     }
-    await this.launcher.launch({ id: run.id, public_id: run.public_id, confirmed_revision: run.revision }, 'confirm');
+    try {
+      await this.launcher.launch({ id: run.id, public_id: run.public_id, confirmed_revision: run.revision }, 'confirm');
+    } catch (error) {
+      // Only if it went back to `ready`: a run still `queued` is settled when it ends.
+      if (held && (await this.clearReservation(run))) await giveBack();
+      throw error;
+    }
     return {
       revision: run.revision,
       confirmed_revision: run.revision,
@@ -243,6 +299,13 @@ export class ImportRunLifecycleService {
     return { status: 'queued' };
   }
 
+  /** Going on with a load that waits asks for what launching it asked: the rows still to be written. */
+  async assertCanResume(publicId: string): Promise<void> {
+    const run = await this.access.authored(publicId);
+    assertImportTablesInScope(await this.view.scopedTablesOf(run));
+    this.assertCanLoad(await this.view.missingPermissionsOnContinue(run));
+  }
+
   private assertCanLoad(missing_permissions: StagingMissingPermission[]): void {
     if (missing_permissions.length === 0) return;
     throw new VendixHttpException(ErrorCodes.SYS_FORBIDDEN_001, missing_permissions[0].message, { missing_permissions });
@@ -256,7 +319,7 @@ export class ImportRunLifecycleService {
     });
   }
 
-  /** «Reintentar filas con error» copies the parent's tables: same scope as any load (§16.1). */
+  /** «Corregir ahora» copies the parent's tables: same scope as any load (§16.1). */
   async assertRetryInScope(publicId: string): Promise<void> {
     const run = await this.access.authored(publicId);
     assertImportTablesInScope(await this.view.scopedTablesOf(run));
@@ -266,6 +329,9 @@ export class ImportRunLifecycleService {
    * «Analizar» (after adding or correcting files) and «Reintentar análisis»
    * (`staging_capacity`): the run goes back to `analyzing` with a new
    * revision and a new analysis job; a job of an older revision skips.
+   *
+   * After an analysis that did not fit, the new one covers the same files plus
+   * the ones added since, never one the AI already read.
    */
   async analyze(publicId: string, body: { revision: number }): Promise<{ revision: number; status: 'analyzing' }> {
     const run = await this.access.authored(publicId);
@@ -286,7 +352,14 @@ export class ImportRunLifecycleService {
       assertDeclaredFormat(sources[0].file_name, sources[0].mime ?? '');
     }
     const revision = run.revision + 1;
-    const context = record(run.context);
+    const pending = importPendingAnalysis(run);
+    // What to do with a big file was said of that file: with others in its place it is asked again.
+    const { live_ids } = importFilesRowLimit(run, sources);
+    const context = pending.length > 0 && live_ids.every((id) => pending.includes(id)) ? withoutLargeMode(run.context) : record(run.context);
+    const recounted = (await this.decisions.list(run.id)).filter(
+      (d) => d.table_id === null && (d.kind === 'staging_capacity' || d.kind === 'row_limit') && d.status !== 'obsolete',
+    );
+    const didNotFit = recounted.some((d) => d.kind === 'staging_capacity');
     const moved = await this.prisma.import_runs.updateMany({
       where: { id: run.id, revision: run.revision, status: run.status },
       data: {
@@ -298,7 +371,7 @@ export class ImportRunLifecycleService {
         context: {
           ...context,
           [IMPORT_PENDING_ANALYSIS_KEY]: [],
-          [IMPORT_ANALYSIS_SOURCES_KEY]: importPendingAnalysis(run),
+          [IMPORT_ANALYSIS_SOURCES_KEY]: didNotFit ? retriedAnalysisSources(run.context, pending, sources) : pending,
         } as Prisma.InputJsonValue,
       },
     });
@@ -306,9 +379,6 @@ export class ImportRunLifecycleService {
     // The new analysis recounts and reserves again: it reopens them if they
     // still hold. They go BEFORE the job exists, so a fast worker's fresh
     // card is never the one marked obsolete.
-    const recounted = (await this.decisions.list(run.id)).filter(
-      (d) => d.table_id === null && (d.kind === 'staging_capacity' || d.kind === 'row_limit') && d.status !== 'obsolete',
-    );
     await this.decisions.obsolete(run.id, null, 'staging_capacity');
     await this.decisions.obsolete(run.id, null, 'row_limit');
     try {
@@ -383,9 +453,28 @@ export class ImportRunLifecycleService {
   /** `POST …/sources/vex-attachment`: copies a chat attachment into the run (§3.1). */
   async attachVex(publicId: string, body: { attachment_id: string }): Promise<{ source_id: number }> {
     const run = await this.addFilesRun(publicId);
-    const copied = await this.ingest.copyVexAttachment(this.target(run), body.attachment_id, (sha256) =>
-      this.duplicates?.assertNotOpenElsewhere(run, sha256),
+    return this.addCopied(
+      run,
+      await this.ingest.copyVexAttachment(this.target(run), body.attachment_id, (sha256) =>
+        this.duplicates?.assertNotOpenElsewhere(run, sha256),
+      ),
     );
+  }
+
+  /** «Importar ahora» (u6-16): the original a previous import kept, without uploading it again. */
+  async attachArchived(publicId: string, original: ImportArchivedOriginal): Promise<{ source_id: number }> {
+    const run = await this.addFilesRun(publicId);
+    return this.addCopied(
+      run,
+      await this.ingest.copyArchivedOriginal(this.target(run), original, (sha256) =>
+        this.duplicates?.assertNotOpenElsewhere(run, sha256),
+      ),
+    );
+  }
+
+  // ─── Internals ──────────────────────────────────────────────────────────
+
+  private async addCopied(run: StagingRunRecord, copied: ImportCopiedAttachment): Promise<{ source_id: number }> {
     const source = await this.addSource(run, {
       ...this.storedFields(copied),
       ...(await this.duplicates?.stored({
@@ -402,7 +491,14 @@ export class ImportRunLifecycleService {
     return { source_id: source };
   }
 
-  // ─── Internals ──────────────────────────────────────────────────────────
+  /** Takes the reservation out of a run that is back in `ready`; `false` when it is not there to take. */
+  private async clearReservation(run: StagingRunRecord): Promise<boolean> {
+    const cleared = await this.prisma.import_runs.updateMany({
+      where: { id: run.id, revision: run.revision, status: 'ready', vex_row_reservation: { not: Prisma.DbNull } },
+      data: { vex_row_reservation: Prisma.DbNull },
+    });
+    return (cleared?.count ?? 0) > 0;
+  }
 
   private assertRevision(run: StagingRunRecord, revision: unknown): void {
     if (typeof revision !== 'number' || revision !== run.revision) {
@@ -468,9 +564,15 @@ export class ImportRunLifecycleService {
         const db = tx as unknown as StorePrismaService;
         const held = await db.import_runs.updateMany({
           where: { id: current.id, store_id: current.store_id, revision: current.revision, status: current.status },
-          data: preview ? { revision: current.revision + 1 } : { updated_at: new Date() },
+          data: preview
+            ? { revision: current.revision + 1 }
+            : {
+                updated_at: new Date(),
+                ...(input.replaces_source_id !== undefined ? { context: withoutLargeMode(current.context) as Prisma.InputJsonValue } : {}),
+              },
         });
         if ((held?.count ?? 0) === 0) return null;
+        await this.assertRunBytes(db, current, input);
         const id = await this.createSource(db, current, input);
         if (preview) {
           const pending = [...new Set([...importPendingAnalysis(current), id])];
@@ -484,6 +586,29 @@ export class ImportRunLifecycleService {
       if (source !== null) return source;
     }
     throw await this.conflict(loaded);
+  }
+
+  /** What the files of an import weigh together, as the screen already says (§12.1). One corrected does not count. */
+  private async assertRunBytes(
+    db: Pick<StorePrismaService, 'import_sources'>,
+    run: StagingRunRecord,
+    input: { size_bytes: number; replaces_source_id?: number },
+  ): Promise<void> {
+    const max = importLargeOn() ? IMPORT_ARCHIVE_MAX_BYTES : IMPORT_LIMITS.maxBytesPerRun;
+    const sources = (await db.import_sources.findMany({
+      where: { run_id: run.id, store_id: run.store_id, storage_status: { in: ['pending_upload', 'stored'] } },
+      select: { id: true, size_bytes: true, origin_ref: true },
+    })) as { id: number; size_bytes: bigint; origin_ref: string | null }[];
+    const replaced = new Set([
+      ...(input.replaces_source_id !== undefined ? [input.replaces_source_id] : []),
+      ...sources.flatMap((s) => (s.origin_ref?.startsWith('replaces_source:') ? [Number(s.origin_ref.slice('replaces_source:'.length))] : [])),
+    ]);
+    const bytes = sources.reduce((sum, s) => sum + (replaced.has(s.id) ? 0 : Number(s.size_bytes)), input.size_bytes);
+    if (bytes <= max) return;
+    throw new VendixHttpException(
+      ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
+      `Entre todos tus archivos pasarías de ${max / (1024 * 1024)} MB por importación. Sube este en otra importación.`,
+    );
   }
 
   private storedFields(stored: ImportStoredObject) {

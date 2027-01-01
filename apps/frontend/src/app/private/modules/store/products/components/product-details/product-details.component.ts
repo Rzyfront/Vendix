@@ -2,6 +2,9 @@ import { Component, computed, inject, input } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { UomService } from '../../../inventory/services/uom.service';
+import { ActivatedRoute } from '@angular/router';
+import { map } from 'rxjs';
+import { ImportCreatedBadgeComponent } from '../../../settings/imports/components/import-created-badge/import-created-badge.component';
 import { Product } from '../../interfaces';
 import {
   fromProduct,
@@ -11,9 +14,10 @@ import {
 @Component({
   selector: 'app-product-details',
   standalone: true,
-  imports: [],
+  imports: [ImportCreatedBadgeComponent],
   template: `
     <div class="product-details space-y-4">
+      <app-import-created-badge entity="products" [entityId]="productId()" />
       @if (saleUnitSummary(); as summary) {
         <div class="p-4 bg-surface rounded-xl border border-border">
           <h3 class="text-base font-semibold text-text-primary mb-2">
@@ -56,6 +60,13 @@ export class ProductDetailsComponent {
   });
 
   readonly product = input<Product>();
+
+  /** Abierta por su ruta (`/admin/products/:id`), el producto solo llega en la URL. */
+  private readonly routeId = toSignal(
+    inject(ActivatedRoute).paramMap.pipe(map((params) => Number(params.get('id')) || null)),
+    { initialValue: null },
+  );
+  readonly productId = computed(() => this.product()?.id ?? this.routeId());
 
   /** Mismo resumen que el editor (S7); vacío mientras no hay catálogo. */
   readonly saleUnitSummary = computed<string>(() => {

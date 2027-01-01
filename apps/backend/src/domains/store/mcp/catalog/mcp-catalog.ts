@@ -567,6 +567,7 @@ const GROUPS: Record<McpActionGroup, readonly string[]> = {
     'vex_render_chart',
     'vex_render_file',
     'vex_render_image',
+    'vex_render_import_handoff',
     'vex_render_kpi',
     'vex_render_list',
     'vex_render_table',

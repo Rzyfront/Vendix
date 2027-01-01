@@ -252,3 +252,19 @@ export function csvText(rows: number, delimiter = ','): string {
 }
 
 export const escapeForXml = escapeXml;
+
+/** A Word file: its paragraphs, then its tables. */
+export function buildDocx({ tables = [], paragraphs = [] }: { tables?: string[][][]; paragraphs?: string[] }): Buffer {
+  const para = (text: string) => `<w:p><w:r><w:t>${escapeXml(text)}</w:t></w:r></w:p>`;
+  const table = (rows: string[][]) =>
+    `<w:tbl>${rows.map((r) => `<w:tr>${r.map((c) => `<w:tc>${para(c)}</w:tc>`).join('')}</w:tr>`).join('')}</w:tbl>`;
+  const zip = new AdmZip();
+  zip.addFile('[Content_Types].xml', Buffer.from('<Types/>'));
+  zip.addFile(
+    'word/document.xml',
+    Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${paragraphs.map(para).join('')}${tables.map(table).join('')}</w:body></w:document>`,
+    ),
+  );
+  return zip.toBuffer();
+}
