@@ -14,7 +14,7 @@ const pathOrder = (path: string): string | undefined =>
   /^store\/orders\/(\d+)\/(?:flow|split)\//.exec(path)?.[1];
 /** Pago que todavía confirma la pasarela. */
 const unconfirmed = (state: unknown): boolean => state === 'pending' || state === 'authorized';
-/** Solo la pasarela pide un paso siguiente; un pago manual pendiente no se sigue. */
+/** En la caja solo la pasarela pide un paso siguiente; un pago manual pendiente no se sigue. */
 const asksNextStep = (payment: Data): boolean => {
   const next = obj(payment.nextAction).type;
   return unconfirmed(payment.status) && !!next && next !== 'none';
@@ -64,11 +64,19 @@ const cashSessionOrder: OrdersOf = ({ data, body }) =>
   obj(body.flow).payment && data.payment_applied !== false
     ? [{ order_id: body.order_id, ...shippedNow(data), ...stillUnpaid(data) }]
     : [];
-/** Cobro de una orden existente: la respuesta trae el resultado de la pasarela. */
+/**
+ * Cobro de una orden existente. Pendiente, decide el medio: Wompi y monedero los aprueba la
+ * pasarela; la transferencia, el banco; un contra entrega lo cobra el domiciliario y no se sigue.
+ */
 const storePayment: OrdersOf = ({ data, body }) => {
   const result = obj(data.data);
   if (received(result.status)) return [{ order_id: body.orderId }];
-  return asksNextStep(result) && result.paymentId ? [pendingRef(body.orderId, result.paymentId)] : [];
+  if (!unconfirmed(result.status) || !result.paymentId) return [];
+  const method = result.paymentMethodType;
+  if (method === 'wompi' || method === 'wallet') return [pendingRef(body.orderId, result.paymentId)];
+  return method === 'bank_transfer'
+    ? [{ order_id: body.orderId, payment_id: result.paymentId, awaiting_transfer: true }]
+    : [];
 };
 /** Solo una orden guardada: la venta directa nueva la imprime su propia confirmación. */
 const posPayment: OrdersOf = ({ data, body }) => {

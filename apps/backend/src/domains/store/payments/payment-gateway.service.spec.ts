@@ -797,7 +797,10 @@ describe('PaymentGatewayService', () => {
       arrange('wompi', payments_state_enum.pending);
       const onSucceeded = jest.fn();
 
-      await service.processPayment(mockPaymentData, { onSucceeded });
+      const result = await service.processPayment(mockPaymentData, { onSucceeded });
+
+      // El asistente decide con el medio cómo seguir un pago pendiente.
+      expect(result).toMatchObject({ paymentId: 55, paymentMethodType: 'wompi' });
 
       expect(onSucceeded).not.toHaveBeenCalled();
     });

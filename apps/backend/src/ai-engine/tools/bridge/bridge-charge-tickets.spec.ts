@@ -137,6 +137,10 @@ describe('cobros del puente: qué ticket sale de cada respuesta', () => {
   const creditPath = 'store/orders/7/flow/credit-payment';
   const FLOW_PAY = 'POST store/orders/:orderId/flow/pay';
   const flowPath = 'store/orders/7/flow/pay';
+  const waiting = (paymentMethodType: string) => ({
+    success: true,
+    data: { status: 'pending', paymentId: 90, paymentMethodType, nextAction: { type: 'await' } },
+  });
 
   it.each<[string, string, unknown, unknown, object[], string?]>([
     ['cierre rápido con pago', FAST, { id: 7 }, { payment: { store_payment_method_id: 1 } }, [{ order_id: 7 }], fastPath],
@@ -145,7 +149,11 @@ describe('cobros del puente: qué ticket sale de cada respuesta', () => {
     ['orden de caja sin pago', CASH, { id: 7 }, { order_id: 7, flow: {} }, []],
     ['pago recibido', PAY, { success: true, data: { status: 'succeeded' } }, { orderId: 7 }, [{ order_id: 7 }]],
     ['pago por confirmar', PAY, { success: true, data: { status: 'pending', paymentId: 90 } }, { orderId: 7 }, []],
-    ['pago en línea por confirmar', PAY, { success: true, data: { status: 'pending', paymentId: 90, nextAction: { type: 'await' } } }, { orderId: 7 }, [{ order_id: 7, payment_id: 90, pending: true }]],
+    // Todos los medios responden con el mismo `nextAction`: decide el tipo de medio.
+    ['pago con Wompi por confirmar', PAY, waiting('wompi'), { orderId: 7 }, [{ order_id: 7, payment_id: 90, pending: true }]],
+    ['pago con monedero por confirmar', PAY, waiting('wallet'), { orderId: 7 }, [{ order_id: 7, payment_id: 90, pending: true }]],
+    ['transferencia que espera al banco', PAY, waiting('bank_transfer'), { orderId: 7 }, [{ order_id: 7, payment_id: 90, awaiting_transfer: true }]],
+    ['contra entrega por cobrar', PAY, waiting('cash_on_delivery'), { orderId: 7 }, []],
     ['POS sobre orden guardada', POS, posSale, { order_id: 7 }, [{ order_id: 7, invoices_now: true }]],
     ['POS que cobra una mesa', POS, posSale, { table_session_id: 4 }, [{ order_id: 7, invoices_now: true }]],
     ['POS venta nueva', POS, posSale, { items: [] }, []],

@@ -258,6 +258,7 @@ export class PaymentGatewayService {
       return {
         ...result,
         paymentId: payment.id,
+        paymentMethodType: paymentMethod.system_payment_method?.type,
         transactionId: result.transactionId || payment.transaction_id,
       };
     } catch (error) {
