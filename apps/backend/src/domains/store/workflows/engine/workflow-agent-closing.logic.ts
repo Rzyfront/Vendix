@@ -216,12 +216,15 @@ const ASKS = /\b(?:confirm|correct|esta bien|asi\b|direccion|telefono|nombre|pag
 const PERSON_FINISHES =
   /\b(?:persona|asesora?|equipo|alguien|encargad[oa])\b[^.!?\n]*\b(?:confirm|revis|valid|complet|contact|escrib)/;
 
+/** Where to look for the next match: past a whole character, or an emoji at the start would be found forever. */
+export const nextIndex = (text: string, at: number): number => at + ((text.codePointAt(at) ?? 0) > 0xffff ? 2 : 1);
+
 /** Each match, also the ones that start inside the previous one. */
 function* matchesOf(pattern: RegExp, text: string): Generator<RegExpExecArray> {
   const re = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
   for (let match = re.exec(text); match; match = re.exec(text)) {
     yield match;
-    re.lastIndex = match.index + 1;
+    re.lastIndex = nextIndex(text, match.index);
   }
 }
 
@@ -624,7 +627,7 @@ export function namesKnown(text: string, known: readonly KnownRecord[]): boolean
 export function nothingClosedNote(canClose: boolean, canHandOff: boolean): string {
   return (
     'Tu mensaje NO se envió: el cliente entendería que su compra o su cita ya quedó, y en este chat no se creó nada. ' +
-    (canClose ? 'Si ya dio sus datos, créala ahora con la herramienta. ' : '') +
+    (canClose ? `Si ya dio sus datos, créala ahora con la herramienta. ${OWNER_ASKS_FIRST} ` : '') +
     (canHandOff
       ? `Si ${canClose ? 'no la puedes crear' : 'ya dio sus datos'}, pasa el chat a una persona con la herramienta. `
       : 'Si no la puedes crear, di que una persona de la tienda lo confirma. ') +
@@ -656,7 +659,7 @@ export function falseClaimNote(kinds: readonly ClosingKind[], canClose: boolean,
   return (
     `Tu mensaje NO se envió: da por hecho ${what} o escribe un número que no existe, y ninguna herramienta lo respalda en esta conversación. ` +
     (canClose
-      ? 'Si ya tienes los datos, créalo ahora con la herramienta. Si no, escribe otra respuesta sin decir que quedó creado o confirmado. '
+      ? `Si ya tienes los datos, créalo ahora con la herramienta. ${OWNER_ASKS_FIRST} Si no, escribe otra respuesta sin decir que quedó creado o confirmado. `
       : 'Escribe otra respuesta sin decir que quedó creado o confirmado. ') +
     'Si hablas de uno que ya existía, escribe su número exacto. ' +
     (canHandOff
@@ -842,6 +845,10 @@ const CLOSE_MOVE =
 const CLOSE_CHANGE =
   'Si después de creado el cliente cambia una cantidad, agrega, quita o cambia un producto, o corrige sus datos, no crees otro: pasa el chat a una persona y dile que una persona le confirma el cambio.';
 
+/** Review r14 (M1): the owner may ask for the «sí» of the customer first. */
+const OWNER_ASKS_FIRST =
+  'Si las reglas del dueño piden que el cliente confirme antes, muéstrale el resumen, pregúntale si confirma y espera su «sí»: no lo crees antes.';
+
 const CLOSE_TEXT: Readonly<Record<WorkflowAgentClose, string>> = {
   order:
     'Cierre: cuando el cliente ya dijo qué quiere y dio los datos que piden las reglas, crea el pedido con la herramienta en ese mismo turno, sin más preguntas, y confírmaselo. Escribe en notes de cada producto todo lo que pidió para él, también las adiciones.',
@@ -857,7 +864,7 @@ const CLOSE_TEXT: Readonly<Record<WorkflowAgentClose, string>> = {
 export function closingInstructions(close: WorkflowAgentClose | undefined): string[] {
   if (!close) return [CLOSE_TRUTH];
   const edits = close === 'booking' ? [CLOSE_MOVE] : close === 'handoff' ? [] : [CLOSE_CHANGE];
-  return [CLOSE_ONE_MESSAGE, CLOSE_TEXT[close], ...edits, CLOSE_TRUTH];
+  return [CLOSE_ONE_MESSAGE, CLOSE_TEXT[close], ...(close === 'handoff' ? [] : [OWNER_ASKS_FIRST]), ...edits, CLOSE_TRUTH];
 }
 
 /** What exists, in words. */

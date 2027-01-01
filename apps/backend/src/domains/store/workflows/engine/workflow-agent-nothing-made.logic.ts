@@ -22,7 +22,7 @@ const DRAFTS =
 /** They only tell, or say how a product or the store is. */
 const OTHERS =
   '[cn]ada|pedid|comid|bebid|medid|servid|agotad|incluid|ubicad|acompanad|recomendad|permitid|limitad|pensad|interesad|encantad|invitad|bienvenid|relacionad|necesitad|detallad|calculad|disponib|pendient|cerrad|ocupad';
-const DONE = `(?:(?!${DRAFTS}|${OTHERS})\\p{L}+(?:ad|id)[oa]s?|list[oa]s?(?! para)|hech[oa]s?|puest[oa]s?|exitos[oa]s?|activ[oa]s?|pag[oa]|un exito|en (?:firme|(?:el |la |nuestr[oa] )?(?:sistema|agenda|lista|cola|fila|cocina)))(?!\\p{L})`;
+export const DONE = `(?:(?!${DRAFTS}|${OTHERS})\\p{L}+(?:ad|id)[oa]s?|list[oa]s?(?! para)|hech[oa]s?|puest[oa]s?|exitos[oa]s?|activ[oa]s?|pag[oa]|un exito|en (?:firme|(?:el |la |nuestr[oa] )?(?:sistema|agenda|lista|cola|fila|cocina)))(?!\\p{L})`;
 const IS = '(?:esta|estan|quedo|quedaron|queda|quedan|va|van|sigue|se encuentra|aparece|figura|fue|salio|ya|ha sido|han sido|ha quedado|existe|todo)';
 const FILL = '(?: (?:ya|todo|muy|bien|oficialmente|correctamente|exitosamente|debidamente|siendo))*';
 const DAY = '(?:hoy|manana|pasado manana|(?:el |este |proximo )*(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo)|el \\d{1,2}|a las? \\d)';
@@ -146,7 +146,7 @@ export function saleKindOf(text: string, asked = ''): ClosingKind {
 // ── With a question: the same rule as without it ───────────────────────────
 
 /** When it happens: with nothing created only a proposal («¿confirmas?») may give it. */
-const WHEN =
+export const WHEN =
   /\ba las? \d|\b(?:de )?las? \d{1,2}\b(?! \p{L}{3,}s\b)|\b\d{1,2}:\d\d\b|\b\d{1,2} ?[ap]m\b|\b(?:hoy|(?<!la )manana|lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b|\b(?:en|de) (?:\p{L}+ ){0,2}\d+ ?(?:min\p{L}*|horas?)\b/u;
 /** A state («confirmado», «en cocina»): the sale being put together has none. «2 empanadas» is not one. */
 const A_STATE = new RegExp(`(?<!\\b(?:\\d+|una?|dos|tres|cuatro|cinco|seis|el|la|los|las|de|con|sin|y) )(?<!\\p{L})${DONE.replace('|pag[oa]|', '|')}|\\b(?:esta|estan|estamos|quedo|quedaron|fue|fueron|sido|siendo|preparacion|proceso|camino|marcha|tuy[oa]s?|suy[oa]s?)\\b`, 'u');
@@ -211,7 +211,7 @@ const ITS_MAKING: readonly RegExp[] = [
 const GLUE = /^(?:de|del|a|al|la|el|los|las|en|con|sin|y|o|por|para|un|una|unos|unas|total|entonces|mas|domicilio|envio|pedido|orden|x|ya|claro|pago|cop|pesos|cada|direccion|barrio|telefono|nombre)$/;
 
 /** «Listo Ana, 2 hamburguesas dobles por $42.000»: only what the chat already has. */
-function repeatsTheChat(flat: string, heard: string): boolean {
+export function repeatsTheChat(flat: string, heard: string): boolean {
   const said = words(flat.replace(ANY_MONEY, ' '));
   const known = words(heard);
   const isKnown = (word: string) => known.some((other) => sameWord(other, word));
@@ -219,7 +219,7 @@ function repeatsTheChat(flat: string, heard: string): boolean {
 }
 
 /** «Pechuga apanada», as the chat or the catalogue call it: part of the name, not a state. */
-function withoutNames(flat: string, heard: string): string {
+export function withoutNames(flat: string, heard: string): string {
   const known = ` ${words(heard).join(' ')} `;
   const one = (word: string): string => word.replace(/s$/, '');
   return flat.replace(/(?<=(?<!\p{L})(\p{L}{4,}) )\p{L}+(?:ad|id)[oa]s?(?!\p{L})/gu, (said: string, before: string) =>
@@ -307,7 +307,7 @@ const A_LINE = /^\s*[-*•·▪]\s*\S/u;
 const BUYS_ONLINE = /\b(?:pide|compra|ordena) en linea\b/;
 const SOMEONE = /\b(?:persona|asesora?|equipo|alguien|encargad[oa])\b/;
 /** «Ya está en preparación», «van en camino», «está confirmado»: what only a sale that exists can be. */
-const IT_IS = new RegExp(
+export const IT_IS = new RegExp(
   `(?:^|\\b(?:tus?|sus?|el|la|los|las|\\d+) (?:\\p{L}+ )+?)(?:(?:ya|todo|todavia|te|se|l[oa]s?) )*(?:esta|estan|estamos|quedo|quedaron|fue|fueron|va|van|sigue) (?:(?:ya|todo|muy) )*(?:${DONE}(?! (?:de|con|a mano|en casa)\\b)|\\p{L}+(?:ando|iendo)\\b|en (?:camino|marcha|ruta|proceso|preparacion)\\b)`,
   'u',
 );

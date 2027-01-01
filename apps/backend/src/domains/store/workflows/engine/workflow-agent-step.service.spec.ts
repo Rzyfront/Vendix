@@ -1680,6 +1680,78 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
     expect(sentText(t)).toContain('Una persona de la tienda revisa el pedido');
   });
 
+  describe('the summary of the order (review r14)', () => {
+    const SUMMARY = 'Resumen de tu pedido:\n- 2 x Hamburguesa doble: $42.000\n\nTotal: $42.000';
+    const KEPT = 'Resumen de tu pedido:\n- 2 x Hamburguesa doble: $42.000\nTotal: $42.000';
+    const gave = [inbound('Ana Pérez, Calle 5 # 10-20, 2 hamburguesas dobles, pago en efectivo')];
+    const handedOver = (t: ReturnType<typeof setup>) => JSON.parse(t.tools.call.mock.calls.at(-1)[0].rawArgs).customer_message as string;
+
+    it.each(['order', 'booking', 'quotation', 'handoff', undefined] as const)('with «Al terminar» %s, «¿Confirmas?» leaves at once and waits for the «sí»', async (on_close) => {
+      const t = setup({
+        stage: makeStage({ tools: auto('vendix.order.create', 'vendix.whatsapp.handoff'), ...(on_close && { on_close }) }),
+        messages: gave,
+        aiResults: [says(`${SUMMARY}\n¿Confirmas?`)],
+      });
+      await t.service.execute(row);
+      expect(sentText(t)).toBe(`${SUMMARY}\n¿Confirmas?`);
+      expect(t.ai.run).toHaveBeenCalledTimes(1);
+      expect(t.tools.call).not.toHaveBeenCalled();
+      expect(t.settled[0]).toMatchObject({ outcome: 'replied' });
+    });
+
+    it('no correction pushes the AI to create it before the «sí» the owner asks for', async () => {
+      const t = setup({
+        stage: makeStage({ tools: auto('vendix.order.create', 'vendix.whatsapp.handoff'), on_close: 'order' }),
+        messages: gave,
+        aiResults: [says('Tu pedido quedó confirmado.'), says(`${SUMMARY}\n¿Confirmas?`)],
+      });
+      await t.service.execute(row);
+      const [first, second] = t.ai.run.mock.calls.map(([input]: any[]) => input.messages);
+      expect(first[0].content).toContain('espera su «sí»');
+      expect(second.at(-1).content).toContain('espera su «sí»');
+      expect(t.tools.call).not.toHaveBeenCalled();
+    });
+
+    it('the notice of the hand-off goes after the summary, when the AI insists', async () => {
+      const t = setup({
+        stage: makeStage({ tools: auto('vendix.whatsapp.handoff'), on_close: 'handoff' }),
+        messages: gave,
+        aiResults: [says(`${SUMMARY}\n\nTu pedido quedó confirmado.`), says('Tu pedido quedó confirmado.')],
+        toolOutcome: { status: 'done', record_id: 31 },
+      });
+      await t.service.execute(row);
+      expect(handedOver(t)).toMatch(/^Resumen de tu pedido:\n- 2 x Hamburguesa doble: \$42\.000\nTotal: \$42\.000\n\n¡Gracias! .*Una persona de la tienda/);
+      expect(handedOver(t)).not.toContain('confirmado');
+    });
+
+    it.each([
+      ['in its message', '', `${SUMMARY}\n\nTu pedido quedó confirmado.`],
+      ['next to the call', `${SUMMARY}`, ''],
+    ])('…and when the AI asks for the hand-off with the summary %s', async (_name, content, customer_message) => {
+      const t = setup({
+        stage: makeStage({ tools: auto('vendix.whatsapp.handoff'), on_close: 'handoff' }),
+        messages: gave,
+        aiResults: [{ ...calls('whatsapp__handoff', { summary: 'Ana quiere 2 hamburguesas', customer_message }), content }],
+        toolOutcome: { status: 'done', record_id: 31 },
+      });
+      await t.service.execute(row);
+      expect(handedOver(t).startsWith(`${KEPT}\n\n¡Gracias!`)).toBe(true);
+    });
+
+    it('a summary that does not fit loses lines, never the notice', async () => {
+      const long = Array.from({ length: 60 }, (_, i) => `- ${i + 1} x Hamburguesa doble sin cebolla`).join('\n');
+      const t = setup({
+        stage: makeStage({ tools: auto('vendix.whatsapp.handoff'), on_close: 'handoff' }),
+        messages: gave,
+        aiResults: [{ ...calls('whatsapp__handoff', { summary: 'x', customer_message: '' }), content: `Resumen de tu pedido:\n${long}` }],
+        toolOutcome: { status: 'done', record_id: 31 },
+      });
+      await t.service.execute(row);
+      expect(handedOver(t).length).toBeLessThanOrEqual(1000);
+      expect(handedOver(t)).toMatch(/te confirma por este chat\.$/);
+    });
+  });
+
   it('the hand-off the AI asks for never tells the customer something untrue', async () => {
     const t = setup({
       stage: makeStage({ tools: auto('vendix.whatsapp.handoff'), on_close: 'handoff' }),

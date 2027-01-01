@@ -228,6 +228,16 @@ export function aheadOfTheOrder(sentence: string, known: readonly KnownRecord[])
   );
 }
 
+const MONEY_NOUN = '(?:pagos?|saldos?|deudas?|cuentas?|valor(?:es)?|cobros?|montos?|dinero|plata)';
+/** «No tienes nada pendiente», «no hay deudas», «sin pagos pendientes»; not «nada pendiente de entrega». */
+const NOTHING_OWED = new RegExp(
+  `\\b(?:nada (?:mas )?(?:\\p{L}+ )?pendientes?|no (?:\\p{L}+ ){1,3}?pendientes? nada|(?:no (?:\\p{L}+ ){1,3}?|sin )(?:(?:ningun[oa]?s?|mas|otr[oa]s?) )?(?:${MONEY_NOUN} )?pendientes|` +
+    `(?:no (?:\\p{L}+ ){1,3}?|sin |ningun[oa]? )${MONEY_NOUN} pendientes?|(?:no (?:tienes?|hay|queda|quedan|presentas?|registras?) |sin )(?:(?:ningun[oa]?|mas) )?deudas?|no (?:me |nos |te )?(?:debes?|queda|falta) (?:ya )?nada(?! (?:mas )?(?:pendiente|de|que no)))(?!\\p{L})(?! (?:de|por) (?:entreg|despach|envi|sal|recog|prepar|confirm))`,
+  'u',
+);
+/** DINERO · Review r14 (m1): it tells the customer that they owe nothing. */
+export const saysNothingOwed = (sentence: string): boolean => NOTHING_OWED.test(plain(sentence).normalize('NFC'));
+
 /** «Recibimos tu pago», «tu pago del pedido fue recibido»: only with nothing owed. */
 const PAID =
   /\b(?:recib|confirm|aprob|registr|verific)\p{L}* (?:el|tu|su) (?:pago|abono|transferencia|comprobante)\b|\b(?:tu|el|su) (?:pago|abono|transferencia|comprobante)\b[^,;.]{0,50}?\b(?:recibid|confirmad|aprobad|registrad|verificad|acreditad)[oa]\b/gu;
@@ -239,12 +249,19 @@ const clauseBefore = (flat: string, at: number): string => flat.slice(0, at).spl
 function stateTold(flat: string, saved: SavedRecord): Told | null {
   const state = saved.state ?? '';
   let found: Told | null = null;
+  let rest = flat;
+  // «No tienes nada pendiente»: of the money, not of the kitchen.
+  if (saved.pending !== undefined && NOTHING_OWED.test(flat)) {
+    if (!isPaid(saved)) return 'contradicts';
+    found = 'agrees';
+    rest = flat.replace(NOTHING_OWED, ' ');
+  }
   for (const { says, holds, later } of STATE_CLAIMS) {
-    for (const match of flat.matchAll(new RegExp(says.source, 'gu'))) {
+    for (const match of rest.matchAll(new RegExp(says.source, 'gu'))) {
       if (!state) return 'unknown';
-      const denied = DENIES.test(clauseBefore(flat, match.index));
+      const denied = DENIES.test(clauseBefore(rest, match.index));
       // «Apenas salga te llega»: it has not happened, but it still has to.
-      const waits = DEPENDS.test(flat.slice(0, match.index));
+      const waits = DEPENDS.test(rest.slice(0, match.index));
       const true_ = later || waits ? denied || !OVER.includes(state) : holds(saved, state) !== denied;
       if (!true_) return 'contradicts';
       found = 'agrees';

@@ -94,7 +94,7 @@ import {
 } from './workflow-agent-closing.logic';
 import { plainAnswer } from './workflow-agent-plain-answer.logic';
 import { leftWaiting } from './workflow-agent-sale-data.logic';
-import { GateContext, GateStop, asksForMore, gateStop, informationOf, talksOfSaved, templateStop } from './workflow-agent-gate.logic';
+import { GateContext, GateStop, asksForMore, gateStop, informationOf, summaryOf, talksOfSaved, templateStop } from './workflow-agent-gate.logic';
 import { savedNote } from './actions/chat-sale.util';
 import {
   AgentTemplate,
@@ -232,6 +232,8 @@ interface TurnState {
   saidBefore: string;
   customerName: string | null;
   today: string;
+  /** The summary of the sale the AI wrote in this turn: the customer keeps it if a person follows. */
+  summary: string;
   /** «Al terminar» is set. */
   closes: boolean;
   /** Before their last message the customer had given the data of a sale. */
@@ -475,6 +477,7 @@ export class WorkflowAgentStepService {
       saidBefore: lastAnswer(history),
       customerName,
       today: localDateString(new Date(), timeZone),
+      summary: '',
       closes: !!agent.on_close,
       gaveBefore: gaveBefore([...rows].reverse()),
     };
@@ -596,6 +599,7 @@ export class WorkflowAgentStepService {
         }
         const text = said;
         const stop = gateStop(text, this.gateContext(turn));
+        this.keepSummary(turn, text);
         if (stop) {
           turn.attempt ??= this.unbacked(turn, agent.on_close, stop);
           if (corrected) return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, turn.attempt, spent());
@@ -612,6 +616,7 @@ export class WorkflowAgentStepService {
         if (lost) return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, lost, spent(), text);
         return this.reply(loaded, chat, cap, seenMessage, text, spent());
       }
+      this.keepSummary(turn, result.content ?? '');
       messages.push({ role: 'assistant', content: result.content ?? '', tool_calls: requested });
       /** The customer wrote again before a template left: read it first. */
       let unread: HistoryRow[] = [];
@@ -761,6 +766,13 @@ export class WorkflowAgentStepService {
   private hear(turn: TurnState, read: ReturnType<typeof historyMessages>): void {
     turn.heard.push(...read.map((m) => String(m.content ?? '')));
     turn.asked = lastSaid(read) || turn.asked;
+    // They wrote again: what was summarised may not be what they want now.
+    turn.summary = '';
+  }
+
+  /** Review r14 (m4) · The last summary the AI wrote, without anything told as made. */
+  private keepSummary(turn: TurnState, text: string): void {
+    turn.summary = summaryOf(text, turn.heard.join('\n')) || turn.summary;
   }
 
   /** QUI-1547 · What a call says about the order, booking or quotation of the turn. */
@@ -982,6 +994,7 @@ export class WorkflowAgentStepService {
     const said = typeof args.customer_message === 'string' ? args.customer_message.trim() : '';
     const lost = turn.failed ?? turn.attempt;
     const records = this.liveRecords(turn);
+    this.keepSummary(turn, said);
     const stop = said ? gateStop(said, this.gateContext(turn)) : null;
     const silent = !said && (!!lost || !!loaded.stage.agent?.on_close);
     const done = !!turn.pending || turn.receipts.length > 0;
@@ -1052,9 +1065,15 @@ export class WorkflowAgentStepService {
     return answer;
   }
 
-  /** «Una persona te confirma», after what this turn did create. */
+  /** «Una persona te confirma», after what this turn did create or, with nothing saved, the summary of the AI. */
   private personText(turn: TurnState, kind: ClosingKind | null): string {
     const person = personConfirmsText(kind);
+    if (turn.summary && !turn.receipts.length && !turn.pending && !this.liveRecords(turn).length && !this.readOnly(turn).length) {
+      // Too long for the notice: whole lines are left out, never the notice.
+      const lines = turn.summary.split('\n');
+      while (lines.length && lines.join('\n').length + person.length + 2 > MAX_HANDOFF_MESSAGE) lines.pop();
+      return [lines.join('\n'), person].filter(Boolean).join('\n\n');
+    }
     const text = [...turn.receipts.map(receiptText), person].join('\n\n');
     if (text.length <= MAX_HANDOFF_MESSAGE) return text;
     return [...turn.receipts.map((receipt) => receiptText({ ...receipt, lines: [] })), person].join('\n\n').slice(-MAX_HANDOFF_MESSAGE);

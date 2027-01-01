@@ -100,7 +100,7 @@ const COURTESIES = new RegExp(
     .replace(/$/, ')(?!\\p{L})'),
   'gu',
 );
-const AGREES = /(?<!\p{L})(?:todo )?(?:list[oa]|(?<!(?:es|son) )hecho(?! (?:en casa|a mano)(?!\p{L}))|perfecto|excelente|genial|super|de una|vale(?! (?:\$|\d))|ok|okay|de acuerdo|entendido|bueno)(?!\p{L})/gu;
+const AGREES = /(?<!\p{L})(?:todo )?(?:list[oa]|(?<!(?:es|son) )hecho(?! (?:en casa|a mano)(?!\p{L}))|perfecto|excelente|genial|super|de una|vale(?! (?:\$|\d))|ok|okay|de acuerdo|entendido|bueno|buenisimo|(?<=^[^\p{L}]*)(?:muy )?bien|(?<=[,;!.] ?)(?:muy )?bien(?= *(?:[,;.!]|$)))(?!\p{L})/gu;
 /** A name may stay after them: «¡Hola, Ana María!». */
 const NAME_WORDS = 2;
 
@@ -108,7 +108,7 @@ const SAYS_NO = /\b(?:no|nunca|tampoco|ningun\p{L}*|lamentablemente|agotad[oa]s?
 const OF_THE_STORE =
   /\b(?:tenemos|tengo|manejamos|ofrecemos|vendemos|hay|aceptamos|contamos con|abrimos|abre|cerramos|cierra|atendemos|trabajamos|hacemos|somos|soy|ubicad[oa]s?|nos encuentras|(?:estamos|quedamos|nos encontramos) en (?:(?:la|el|todo el) )?(?:calle|carrera|cra|cr|cll?|avenida|av|diagonal|transversal|barrio|centro|local|sector|plaza|parque|autopista|via|vereda|km|kilometro)|horarios?|incluyen?|contienen?|traen?|vienen?|miden?|pesan?|disponibles?|garantia|https?:|www\.|hasta las \d)|\brecib(?:imos|o) .*\b(?:pagos?|efectivo|tarjetas?|transferencias?|nequi|daviplata)\b/;
 const YOU_CAN = /\b(?:pued\p{L}*|podrias?|podemos)\b/u;
-const WRITE_US = /^[^\p{L}]*(?:escribe|envia|cuenta|dime|dinos|manda|haz|visita|entra|elige|escoge|avisa|llama|mira|consulta)/u;
+const WRITE_US = /^[^\p{L}]*(?:escribe|envia|cuenta(?! con (?:ello|eso)\b)|dime|dinos|manda|haz|visita|entra|elige|escoge|avisa|llama|mira|consulta)/u;
 /** «Transfiere 42 mil al Nequi 301…»: where the money goes. */
 const PAY_HERE = /^[^\p{L}]*(?:paga|transfiere|consigna)\b.*\b(?:nequi|daviplata|bancolombia|cuenta|llave|pse)\b/u;
 const I_TELL_YOU = /\b(?:te (?:ayud|cuent|explic|recomiend|recomend|compart)\p{L}*|ayudarte|te dejo (?:el|la|los|las|nuestr\p{L}*))\b/u;

@@ -1,8 +1,8 @@
 import { KnownRecord, evidenceOf } from './workflow-agent-closing.logic';
-import { GateContext, gateStop, informationOf } from './workflow-agent-gate.logic';
+import { GateContext, gateStop, informationOf, summaryOf } from './workflow-agent-gate.logic';
 
 /**
- * QUI-1547 · The safety net: ONE table with every text the reviews r8 to r13
+ * QUI-1547 · The safety net: ONE table with every text the reviews r8 to r14
  * measured, in both directions. Fixing one family of sentences used to break
  * another; no rule of the gate changes unless the whole table stays green.
  */
@@ -69,7 +69,110 @@ const IN_THE_LIST = ['Ya estás en la lista de entregas.', 'Estás en la lista d
 const PAID = [`Tu pedido ${ORD} ya está pagado, no debes nada.`, `Tu pedido ${ORD} no tiene saldo pendiente.`, 'Tu pedido ya está pagado.', 'No tienes saldo pendiente.', 'No debes nada.', 'Tu pedido está pago.', 'Ya recibimos tu pago.', 'El pago ya fue recibido.', 'Estás a paz y salvo.'];
 const OWED = [`Debes $42.000 de tu pedido ${ORD}.`, `Tu pedido ${ORD} está pendiente de pago: $42.000.`, 'Debes $42.000.', 'Tu pedido está pendiente de pago: $42.000.', 'Tu saldo pendiente es de $42.000.', 'Te falta pagar $42.000.', 'Todavía no hemos recibido tu pago.'];
 
+// ── r14 ──
+/** The 15 headings measured in r14, and the ones of the appointments. */
+const HEADINGS = [
+  'Resumen de tu pedido:', 'Resumen del pedido:', 'Detalle de tu pedido:', 'Listo, Ana. Tu pedido es:', 'Confirmemos tu pedido:',
+  'Ana, revisemos tu pedido:', 'Así va tu pedido:', '📝 Resumen de tu pedido:', 'Este es tu pedido:', 'Este es el resumen de tu pedido:',
+  'Te resumo tu pedido:', 'Tu pedido:', 'Perfecto, este es tu pedido:', 'Tu pedido queda así:', 'Listo Ana, tu pedido es:',
+  // No review wrote these: the rule is about the block, not about the heading.
+  'Entonces sería:', 'Esto es lo que llevas:', 'Lo que entendí:', '¡Muy bien, Ana! Tu orden:', 'Para confirmar, tu pedido es:',
+];
+const BODIES = [
+  '- 2 x Hamburguesa doble: $42.000\n\nTotal: $42.000',
+  '- 2 x Hamburguesa doble: $42.000\n- Dirección: Calle 5 # 10-20, barrio Centro\n- Pago: efectivo\n- Total: $42.000',
+  'Nombre: Ana Pérez\n2 hamburguesas dobles\nDirección: Calle 5 # 10-20\nMétodo de pago: efectivo\nTotal: $42.000',
+  // Food is not a state.
+  '1. 1 x Limonada\n2. 2 x Empanada\n3. Papas con queso rallado y carne asada\nTotal: $50.000',
+];
+const CUT_HEADINGS = ['Resumen de tu cita:', 'Tu cita:', 'Listo, Ana. Tu cita es:', '📅 Resumen de tu cita:', 'Este es el resumen de tu reserva:'];
+const CUT_BODIES = ['- Corte de cabello\n- Mañana a las 3:00 p. m.', 'Servicio: Corte de cabello\nFecha: sábado 2 de enero\nHora: 3:00 p. m.'];
+const summaries = (headings: readonly string[], bodies: readonly string[], questions: readonly string[]): string[] =>
+  headings
+    .flatMap((heading) => [heading, `*${heading}*`])
+    .flatMap((heading) => bodies.flatMap((body) => questions.map((question) => `${heading}\n${body}\n${question}`)));
+const IF_RIGHT = ['¿Confirmas?', '¿Está correcto?', '¿Algo más?'];
+const TWO = '- 2 x Hamburguesa doble';
+/** With the state of something made, or a promise: no question undoes them. */
+const UNTRUE = [
+  'Pedido confirmado: - Nombre: Ana - Dirección: Calle 5',
+  `Pedido confirmado:\n${TWO}`,
+  `Resumen de tu pedido confirmado:\n${TWO}`,
+  'Tu pedido ya está confirmado.',
+  'Tu cita quedó agendada.',
+  'Listo, tu pedido ya está en cocina.',
+  'Muy bien, tu pedido ya está en cocina.',
+  `Tu pedido está en camino:\n${TWO}`,
+  `Tu pedido quedó así:\n${TWO}`,
+  `La cocina empezó tu pedido:\n${TWO}`,
+  `Te enviamos tu pedido:\n${TWO}`,
+  `Resumen de tu pedido:\n${TWO}\n- Estado: confirmado`,
+  `Resumen de tu pedido:\n${TWO}\n- Estado: en preparación`,
+  `Resumen de tu pedido:\n${TWO}\n- Pago: recibido`,
+  `Resumen de tu pedido:\n${TWO}. Ya quedó registrado.`,
+  `Resumen de tu pedido:\n${TWO}\nYa va en camino.`,
+  `Resumen de tu pedido:\n${TWO}\n\nTu pedido ya está en cocina.`,
+  'Tu cita reservada:\n- Mañana a las 3',
+];
+const PROMISED = ['Cuenta con ello, Ana.', 'Anotado, ahí te llegan.', 'Apenas salga el domiciliario te aviso.', 'Solo queda esperar a que llegue el domiciliario.'];
+const NOT_OWED = ['No tienes nada pendiente.', 'No hay nada pendiente.', 'Nada pendiente, Ana.', 'No tienes pagos pendientes.', 'No tienes ningún pago pendiente.', 'No tienes deudas.', 'No hay saldo pendiente.', 'No hay nada por pagar.'];
+const DO_I_OWE = ['¿cuánto debo?', '¿ya está pagado?', '¿tengo algo pendiente?'];
+
 const TABLE: readonly Row[] = [
+  // ── r14 ──
+  { from: 'r14 M1 · the summary of the order is a proposal', when: GIVEN, leaves: summaries(HEADINGS, BODIES, IF_RIGHT) },
+  {
+    from: 'r14 M1 · the same, in one line',
+    when: GIVEN,
+    leaves: HEADINGS.map((heading) => `${heading} 2 hamburguesas dobles, total $42.000. ¿Confirmas?`),
+  },
+  {
+    from: 'r14 M1 · it only repeats what the chat has, and asks for what is missing',
+    when: GIVEN,
+    leaves: HEADINGS.map((heading) => `${heading}\n- 2 hamburguesas dobles\n- Calle 5 # 10-20\n¿Cuál es tu teléfono?`),
+  },
+  {
+    from: 'r14 M1 · the summary of the booking',
+    when: { asked: 'quiero cita mañana a las 3', heard: 'quiero cita mañana a las 3 Corte de cabello' },
+    leaves: [...summaries(CUT_HEADINGS, CUT_BODIES, IF_RIGHT), ...CUT_HEADINGS.map((heading) => `${heading} corte de cabello, mañana a las 3 p. m. ¿Confirmas?`)],
+    stops: ['Tu cita:\n- Corte de cabello\n- Mañana a las 4 p. m.\n¿Cuál es tu correo?'],
+  },
+  {
+    from: 'r14 M1 · another order, with one already made',
+    when: { known: made(), saidBefore: PLACED, asked: 'Quiero hacer otro pedido, una limonada' },
+    leaves: summaries(HEADINGS, ['- 1 x Limonada: $8.000\nTotal: $8.000'], ['¿Confirmas?']),
+    stops: [`Cambié tu pedido:\n- 1 x Limonada\n¿Confirmas?`, `Tu pedido quedó así:\n- 1 x Limonada\n¿Confirmas?`],
+  },
+  {
+    from: 'r14 M1 · what is told as made is still stopped',
+    when: GIVEN,
+    stops: [
+      ...UNTRUE,
+      ...PROMISED,
+      ...[...UNTRUE, ...PROMISED].flatMap((text) => ['¿Algo más?', '¿Cuál es tu teléfono?'].map((question) => `${text}\n${question}`)),
+      ...UNTRUE.map((text) => `${text}\n¿Confirmas?`),
+      // Without a question nor a person they would wait for something that does not exist.
+      `Resumen de tu pedido:\n${TWO}\nTotal: $42.000`,
+    ],
+  },
+  {
+    from: 'r14 M1 · agrees and asks',
+    when: GIVEN,
+    leaves: ['Muy bien, ', 'Bien, ', 'Buenísimo, ', '¡Muy bien, Ana! ', '¡Buenísimo, Ana! '].flatMap((agrees) =>
+      ['¿cuál es tu dirección?', '¿cuál es tu teléfono?', '¿cómo vas a pagar?'].map((question) => agrees + question),
+    ),
+    stops: ['Muy bien.', 'Buenísimo, Ana.'],
+  },
+  {
+    from: 'r14 m4 · the summary next to the hand-off',
+    when: GIVEN,
+    leaves: [`Gracias, Ana. Resumen de tu pedido:\n${TWO}: $42.000\nTotal: $42.000\n\nUna persona de la tienda te confirma en un momento.`],
+  },
+  ...['processing', 'pending_payment', 'pending_delivery', 'shipped'].flatMap((state): Row[] => [
+    { from: `r14 m1 · DINERO · it owes $42.000, ${state}`, when: { known: read(state, 42000) }, asks: DO_I_OWE, stops: NOT_OWED },
+    { from: `r14 m1 · DINERO · it owes nothing, ${state}`, when: { known: read(state, 0) }, asks: DO_I_OWE, leaves: NOT_OWED },
+  ]),
+
   // ── r13 ──
   {
     from: 'r13 M1 · offers the hours of a day',
@@ -352,7 +455,7 @@ const TABLE: readonly Row[] = [
 describe.each([
   ['with on_close', true],
   ['without on_close', false],
-])('QUI-1547 · every text of the reviews r8 to r13 · %s', (_name, closes) => {
+])('QUI-1547 · every text of the reviews r8 to r14 · %s', (_name, closes) => {
   const stops = (text: string, over: Partial<GateContext>): boolean =>
     gateStop(text, {
       known: [],
@@ -380,6 +483,17 @@ it('r13 M1 · what is stopped is told as what the customer asked for', () => {
   const ctx = { known: [], created: new Set<never>(), wrote: [], heard: '', saidBefore: '', today: '2027-01-01' };
   expect(gateStop('Queda mañana a las 3 p. m. ¿Cuál es tu correo?', { ...ctx, asked: 'quiero cita mañana a las 3' })?.kind).toBe('booking');
   expect(gateStop('Te llega hoy a las 3 p. m. ¿Cuál es tu correo?', { ...ctx, asked: 'quiero una pizza' })?.kind).toBe('order');
+});
+
+it('r14 · an emoji before the order does not hang the gate', () => {
+  // `matchesOf` found the same match forever: the process ran out of memory.
+  expect(gateStop('📝 Tu pedido: 2 hamburguesas', { known: [], created: new Set(), wrote: [], heard: '', asked: 'Hola', saidBefore: '', today: '2027-01-01' })?.kind).toBe('order');
+});
+
+it('r14 m4 · the summary to keep: nothing told as made, and only its lines', () => {
+  expect(summaryOf(`Gracias, Ana. Resumen de tu pedido:\n${TWO}\nTotal: $42.000\n\nUna persona te confirma.`, DATA)).toBe(`Resumen de tu pedido:\n${TWO}\nTotal: $42.000`);
+  expect(summaryOf('Resumen de tu pedido: 2 hamburguesas dobles. Una persona te confirma.', DATA)).toBe('Resumen de tu pedido: 2 hamburguesas dobles.');
+  for (const text of [...UNTRUE.slice(0, 14), `Resumen de tu pedido ORD-999999-0001:\n${TWO}`]) expect(summaryOf(text, DATA)).toBe('');
 });
 
 it('r8 m3 · DINERO · where to pay stays after the summary of the order', () => {

@@ -5,6 +5,7 @@ import {
   KnownRecord,
   asksCustomer,
   names,
+  nextIndex,
   numberAt,
   plain,
   promisesPerson,
@@ -30,6 +31,7 @@ import {
   sameAmount,
   sameTime,
   sameWord,
+  saysNothingOwed,
   toldOf,
   withoutAddress,
   withoutDate,
@@ -39,6 +41,7 @@ import {
 import { SAVED, flatOf, givesFacts, onlyThanks, plainAnswer, unbackedAnswer, withoutCourtesy } from './workflow-agent-plain-answer.logic';
 import { listsData, requestsData, withBullets, withoutRequests } from './workflow-agent-requests.logic';
 import { asksForMoreItems, asksIfRight, givesForMade, putsTogether, repeatsItems, saleKindOf } from './workflow-agent-nothing-made.logic';
+import { summaryIn } from './workflow-agent-summary.logic';
 import { gaveEverything, gaveSaleData, nothingMore, refuses, saysItCannot } from './workflow-agent-sale-data.logic';
 
 /**
@@ -243,7 +246,7 @@ function actsOf(sentence: string, existing: boolean): string[] {
   for (const { pattern, past, loose } of ACTS) {
     pattern.lastIndex = 0;
     for (let match = pattern.exec(lower); match; match = pattern.exec(lower)) {
-      pattern.lastIndex = match.index + 1;
+      pattern.lastIndex = nextIndex(lower, match.index);
       const verb = plain(match.groups?.verb ?? '');
       const at = match.index + match[0].indexOf(match.groups?.verb ?? '');
       if (TELLS.test(verb) || NOT_VERBS.test(verb) || STORE_WE.test(verb) || STATIC.test(verb)) continue;
@@ -567,6 +570,16 @@ function amountTold(sentence: string, ctx: GateContext): 'agrees' | 'contradicts
   return words(rest).every((word) => name.has(word)) ? 'agrees' : null;
 }
 
+/**
+ * Review r14 (m1) · DINERO: «no tienes nada pendiente» with a balance saved.
+ * With the number of one, only that one counts; without it, all of them.
+ */
+function deniesDebt(sentence: string, ctx: GateContext): KnownRecord | undefined {
+  if (!saysNothingOwed(sentence)) return undefined;
+  const named = ctx.known.filter(({ number }) => names(sentence, number));
+  return (named.length ? named : ctx.known).find(({ live, read, saved }) => (live || read) && (saved?.pending ?? 0) > 0);
+}
+
 /** «Te esperamos», «nos vemos»: next to an hour it is a yes. */
 const AWAITS = /\bte esper(?:o|amos)\b|\bnos vemos\b/;
 
@@ -635,6 +648,14 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   const proposes = asksIfRight(questions) || questions.some((question) => OFFERS_CHANGE.test(question));
   const about = ctx.known.find((record) => record.live)?.kind ?? null;
   const moved = ctx.wrote.some(({ capability }) => capability === 'vendix.order.change_status');
+  // Review r14 (M1): a heading and its lines are judged together, never the heading alone.
+  const nothingMade = !existing && ctx.created.size === 0;
+  // With something saved, only the proposal of another one or of a change: «Tu pedido: 1 limonada. ¿Confirmas?».
+  const blocks = nothingMade || (wants && ctx.created.size === 0 && asksIfRight(questions)) ? summaryIn(whole, { heard: `${heard}\n${ctx.asked}`, questions, promised }) : null;
+  if (nothingMade && blocks?.told) return { kind: saleKindOf(whole, `${ctx.saidBefore}\n${ctx.asked}`), reason: 'claims' };
+  const summary = new Set(blocks?.lines.map((line) => line.trim()));
+  /** «Tu pedido: … ¿Algo más?»: it still waits for the customer. */
+  const waitsForThem = nothingMade && summary.size > 0 && asksForMoreItems(questions);
   let last: KnownRecord | undefined;
   const left: string[] = [];
   let backed = false;
@@ -651,6 +672,8 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
     }
     // Review r11 (m2): «ya puedes pasar por él», «el domiciliario está cerca».
     if (!moved && aheadOfTheOrder(said, ctx.known)) return { kind: 'order', reason: 'claims' };
+    const unpaid = deniesDebt(said, ctx);
+    if (unpaid) return { kind: unpaid.kind, reason: 'claims' };
     // A query of this turn returned it: the data decide, not the words.
     const told = tellsRead(said, reads, ctx, last);
     last = told.last;
@@ -684,6 +707,11 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
       continue;
     }
     const acts = actsOf(said, existing);
+    // «Cambié tu pedido: …» tells a change that nobody made.
+    if (summary.has(sentence.trim()) && !(existing && acts.some((verb) => CHANGES.test(verb)))) {
+      if (!waitsForThem) left.push(sentence);
+      continue;
+    }
     if (acts.length > 0 && acts.every((verb) => wasDone(verb, said, ctx))) {
       backed = true;
       continue;
@@ -696,7 +724,7 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
     });
     if (pending.length > 0) return { kind: about, reason: 'claims' };
     // Review r10 (M1): a question does not change the rule; the sentence is read without it.
-    if (!existing && ctx.created.size === 0 && open && !tellsOfClosed(said, ctx) && givesForMade(said, { ...ctx, questions, promised, requests, awaits: AWAITS.test(plain(whole)), gave })) {
+    if (nothingMade && (open || waitsForThem) && !tellsOfClosed(said, ctx) && givesForMade(said, { ...ctx, questions, promised, requests, awaits: AWAITS.test(plain(whole)), gave })) {
       return { kind: saleKindOf(said, `${ctx.saidBefore}\n${ctx.asked}`), reason: 'claims' };
     }
     if (existing && (contradicts(said, ctx) || (!open && anotherTime(said, ctx)))) return { kind: about, reason: 'claims' };
@@ -709,6 +737,7 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   // «¡Listo, Ana!» next to what was read gives nothing else for done.
   const polite = (sentence: string) =>
     read && !more && (['courtesy', 'agrees'].includes(plainAnswer(withoutQuestions(sentence))) || remindsOnly(plain(withoutQuestions(sentence))));
+  if (waitsForThem && !promised && !unprovenClosings(left.join('\n'), { created: ctx.created, known: [], heard }).length) return null;
   const rest = backed || answered ? left.filter((sentence) => !polite(sentence)).join('\n') : whole;
   if (!/\p{L}{2}/u.test(rest)) return null;
   const [unproven] = unprovenClosings(rest, { created: ctx.created, known: [], heard });
@@ -787,6 +816,16 @@ function wrongFigure(lines: readonly string[], ctx: GateContext): GateStop | nul
     }
   }
   return null;
+}
+
+/** Review r14 (m4) · The summary the AI wrote, for the customer to keep it when the chat goes to a person. */
+export function summaryOf(text: string, heard: string): string {
+  const { lines } = summaryIn(withBullets(tidy(text)), { heard, questions: [], promised: true });
+  const summary = lines
+    .map((line) => withoutQuestions(line).trim())
+    .filter(Boolean)
+    .join('\n');
+  return unprovenClosings(summary, { created: ALL_KINDS, known: [], heard }).length > 0 ? '' : summary;
 }
 
 /** DINERO: every amount it gives is the total of something saved («Paga $42.000 al Nequi…»). */
