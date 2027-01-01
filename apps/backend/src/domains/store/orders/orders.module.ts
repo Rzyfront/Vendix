@@ -26,6 +26,8 @@ import { InventoryAdjustmentsModule } from '../inventory/adjustments/inventory-a
 import { InventoryAdjustmentsService } from '../inventory/adjustments/inventory-adjustments.service';
 import { InventoryTransactionsService } from '../inventory/transactions/inventory-transactions.service';
 import { OrderEtaService } from './services/order-eta.service';
+import { SaleTicketClaimController } from './sale-ticket-claim.controller';
+import { SaleTicketClaimService } from './services/sale-ticket-claim.service';
 import { OrderShippingTaxRepairService } from './services/order-shipping-tax-repair.service';
 import { PurchaseOrdersModule } from './purchase-orders/purchase-orders.module';
 import { PromotionsModule } from '../promotions/promotions.module';
@@ -105,6 +107,7 @@ import { ServiceAllocationModule } from '../reservations/service-allocation.modu
     OrdersBulkController,
     OrdersBulkEditController,
     OrderItemChangesController,
+    SaleTicketClaimController,
   ],
   providers: [
     OrdersService,
@@ -118,6 +121,7 @@ import { ServiceAllocationModule } from '../reservations/service-allocation.modu
     SellableStockAllocator,
     InventoryTransactionsService,
     OrderEtaService,
+    SaleTicketClaimService,
     // Carril B - B3: hub tipado de eventos de orden para SSE.
     OrderSseService,
     // B5: reparación de la copia del impuesto del envío.

@@ -908,6 +908,7 @@ export interface Payment {
   id: number;
   /** QUI-1284 — quién cobró este pago. */
   collector?: PaymentCollector | null;
+  collected_by_user_id?: number | null;
   order_id: number;
   customer_id?: number;
   /** Lo recaudado (neto). */
@@ -935,7 +936,7 @@ export interface Payment {
     /** QUI-1406 — solicitud a Addi; `review`: aprobó otro valor. */
     addi?: { review?: boolean; message?: string | null };
     /** QUI-1406 — Addi aprobó algo ya cerrado: qué se hizo con ese dinero. */
-    late_return?: { status: string; message?: string };
+    late_return?: { status: string; message?: string; at?: string; answered_by_user_id?: number };
     metadata?: {
       register_id?: string;
       is_pos_payment?: boolean;
@@ -952,6 +953,8 @@ export interface Payment {
     reported_payment?: { source: 'staff' | 'diner'; by_name?: string | null; at: string };
   };
   gateway_reference?: string | null;
+  /** Cuándo se recibió el dinero. */
+  paid_at?: string | null;
   created_at: string;
   updated_at: string;
   /** Cuenta de la división financiera a la que pertenece el pago. */
@@ -1441,6 +1444,7 @@ export interface RefundOrderDto {
 export interface PayOrderResponse {
   order: Order;
   payment: {
+    id?: number;
     transaction_id: string;
     change?: number;
     amount?: number;

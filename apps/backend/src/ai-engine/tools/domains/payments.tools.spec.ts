@@ -307,6 +307,49 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
       expect(answer.ticket_cobro).toEqual({ order_id: 412, payment_id: 90 });
     });
 
+    it.each([
+      ['wompi', true],
+      ['wallet', true],
+      // Piden `await` igual que la pasarela, pero los verifica una persona y ahí sale su ticket.
+      ['bank_transfer', false],
+      ['cash_on_delivery', false],
+    ])('un cobro pendiente con «%s»: en seguimiento = %s', async (method_type, followed) => {
+      const { tools } = buildTools({
+        paymentsService: {
+          processPayment: jest.fn().mockResolvedValue({
+            data: { success: true, status: 'pending', transactionId: 'TX-1', nextAction: { type: 'await' } },
+          }),
+          getSavedPayment: jest
+            .fn()
+            .mockResolvedValue({ id: 90, state: 'pending', amount: 85000, order_id: 412, order_number: 'ORD-412', method_type }),
+        },
+        storePaymentMethodsService: { findOne: jest.fn().mockResolvedValue(CASH_METHOD) },
+      });
+      const answer = JSON.parse(await getTool(tools, 'create_pos_payment').handler!(EXISTING_ARGS, CONTEXT));
+      expect(answer.ticket_cobro).toEqual({
+        order_id: 412,
+        payment_id: 90,
+        ...(followed && { pending: true }),
+        ...(method_type === 'bank_transfer' && { awaiting_transfer: true }),
+      });
+    });
+
+    it.each([
+      ['succeeded', { order_id: 412, payment_id: 90 }],
+      ['pending', { order_id: 412, payment_id: 90, awaiting_transfer: true }],
+    ])('si no se pudo releer el cobro «%s», el panel igual sabe qué orden revisar', async (status, ticket) => {
+      const { tools } = buildTools({
+        paymentsService: {
+          processPayment: jest.fn().mockResolvedValue({ data: { success: true, status, transactionId: 'TX-1', paymentId: 90 } }),
+          getSavedPayment: jest.fn().mockRejectedValue(new Error('db down')),
+        },
+        storePaymentMethodsService: { findOne: jest.fn().mockResolvedValue(CASH_METHOD) },
+      });
+      const answer = JSON.parse(await getTool(tools, 'create_pos_payment').handler!(EXISTING_ARGS, CONTEXT));
+      expect(answer.verificado).toBe(false);
+      expect(answer.ticket_cobro).toEqual(ticket);
+    });
+
     it('un cobro rechazado por el medio no se presenta como aplicado', async () => {
       const { tools } = buildTools({
         paymentsService: {

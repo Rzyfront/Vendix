@@ -39,6 +39,10 @@ export const CONFIRM_TRANSFER = 'confirm_transfer';
 export const CONFIRM_TRANSFER_PERMISSION = 'store:payment_requests:manage';
 /** Aplicar a una venta el pago que el banco ya confirmó (QUI-1462). Tampoco es de Vex. */
 export const APPLY_CHECKED_PAYMENT = 'apply_payment_check';
+/** Nadie está en pantalla y ningún equipo de la tienda inició el cobro. */
+const TICKET_NOTICE = '🧾 El ticket no sale solo desde WhatsApp. Si lo necesitas, imprímelo desde la orden.';
+/** El pago ya se había cobrado en la tienda: el ticket sale allá si ese equipo lo sigue esperando. */
+const CHECKED_TICKET_NOTICE = '🧾 Si la venta quedó pagada y el ticket no salió en la caja, imprímelo desde la orden.';
 const ONLY_ONE = '⚠ Pediste varios cambios y aquí va uno solo. Pide los demás aparte.';
 /** Meta quita los botones si el texto pasa de 1024; se deja lugar para `ONLY_ONE`. */
 const MAX_BODY = 940;
@@ -61,6 +65,28 @@ const done = (body: string, store_id?: number | null): ApprovalReply => ({
   body,
   store_id: store_id ?? undefined,
 });
+
+/**
+ * La herramienta cobró una orden (`ticket_cobro`) y no dice que falte dinero: ni saldo
+ * de la orden o de la cartera, ni un pago por confirmar.
+ */
+function paidAnOrder(output: string): boolean {
+  try {
+    const { ticket_cobro, quedo, resultado } = (JSON.parse(output) ?? {}) as {
+      ticket_cobro?: { order_id?: number; pending?: boolean };
+      quedo?: { saldo_pendiente?: number; cobro_por_confirmar?: number };
+      resultado?: { account?: { balance?: unknown } };
+    };
+    if (!ticket_cobro?.order_id || ticket_cobro.pending) return false;
+    return !(
+      Number(quedo?.saldo_pendiente) > 0 ||
+      Number(quedo?.cobro_por_confirmar) > 0 ||
+      Number(resultado?.account?.balance) > 0
+    );
+  } catch {
+    return false;
+  }
+}
 
 /**
  * QUI-1380, entrega 3 (S21 a S24): cambios que se aprueban desde el chat.
@@ -470,17 +496,22 @@ export class VendixWhatsappApprovalsService {
       }
       throw error;
     }
-    return this.engine.apply(
+    let charged = false;
+    const outcome = await this.engine.apply(
       row,
       user_id,
       {
         summary: (change) => this.summary(store, change),
         plain: (text) => this.plain(text),
         execution: { conversationId: row.conversation_id ?? undefined, agentKey: 'vex' },
-        onApplied: ({ args, output, summary }) => this.recordInVex(row, args, output, summary),
+        onApplied: ({ args, output, summary }) => {
+          charged = paidAnOrder(output);
+          return this.recordInVex(row, args, output, summary);
+        },
       },
       progress,
     );
+    return charged ? { ...outcome, text: `${outcome.text}\n${TICKET_NOTICE}` } : outcome;
   }
 
   /** Igual que al aprobar en la web: actividad de Vex y cupo. Nunca lanza. */
@@ -514,8 +545,10 @@ export class VendixWhatsappApprovalsService {
     const transfer = await this.readTransfer(id);
     if (!transfer || toolPreviewHash(transfer.preview) !== row.preview_hash) return CHANGED;
     progress.started = true;
+    let order_id: number | undefined;
     try {
-      await this.transfers.confirm(id);
+      // Solo el cobro de una reserva trae la orden que pagó.
+      order_id = (await this.transfers.confirm(id))?.data?.order_id;
     } catch (error) {
       if (error instanceof VendixHttpException && error.getStatus() < 500) {
         return { status: 'failed', text: `No se confirmó el pago. ${this.plain(error.message)}` };
@@ -523,7 +556,7 @@ export class VendixWhatsappApprovalsService {
       throw error;
     }
     const money = (await this.queries.exactMoney())(transfer.amount);
-    return { status: 'applied', text: `✅ Pago de ${money} confirmado.` };
+    return { status: 'applied', text: `✅ Pago de ${money} confirmado.${order_id ? `\n${TICKET_NOTICE}` : ''}` };
   }
 
   private async applyCheckedPayment(
@@ -539,9 +572,9 @@ export class VendixWhatsappApprovalsService {
     if (!checked || !this.checks || toolPreviewHash(checked.preview) !== row.preview_hash) return CHANGED;
     progress.started = true;
     try {
-      const { applied_to, warning } = await this.checks.apply(check_id, payment_ref);
+      const { applied_to, warning } = await this.checks.apply(check_id, payment_ref, { unattended: true });
       const money = (await this.queries.exactMoney())(checked.amount);
-      return { status: 'applied', text: `✅ Pago de ${money} aplicado ${toSale(applied_to?.order_label ?? 'la venta')}.${warning ? `\n⚠️ ${APPLIED_WARNING}` : ''}` };
+      return { status: 'applied', text: `✅ Pago de ${money} aplicado ${toSale(applied_to?.order_label ?? 'la venta')}.${warning ? `\n⚠️ ${APPLIED_WARNING}` : ''}\n${CHECKED_TICKET_NOTICE}` };
     } catch (error) {
       if (error instanceof VendixHttpException && error.getStatus() < 500) {
         return { status: 'failed', text: `No se aplicó el pago. ${this.plain(error.message)}` };

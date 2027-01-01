@@ -1,6 +1,6 @@
 import { Injectable, Injector, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { map, Observable, tap } from 'rxjs';
+import { defer, map, type MonoTypeOperatorFunction, Observable, tap } from 'rxjs';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { environment } from '../../../../../../../environments/environment';
@@ -792,7 +792,7 @@ export class ServiceStationsService {
       .patch<unknown>(`${environment.apiUrl}/store/service-sessions/${sessionId}`, { action: 'close' })
       .pipe(
         map((r) => this.unwrap(r)),
-        tap((closed) => this.printDepositTicket(closed)),
+        this.depositTicket(sessionId),
         finishInBackground(),
       );
   }
@@ -806,15 +806,49 @@ export class ServiceStationsService {
       )
       .pipe(
         map((r) => this.unwrap(r)),
-        tap((closed) => this.printDepositTicket(closed)),
+        this.depositTicket(sessionId),
         finishInBackground(),
       );
   }
 
-  /** Solo si el anticipo aplicó dinero: devolver el sobrante no es un cobro. */
+  /**
+   * Al cerrar o liquidar sale el ticket de la cuenta que pagó el anticipo. Si se pierde
+   * la respuesta, se relee la atención: si se liquidó antes de este intento (o el reloj del
+   * equipo está corrido), se ofrece reimprimir en vez de repetirlo.
+   */
+  private depositTicket<T>(sessionId: number): MonoTypeOperatorFunction<T> {
+    return (request$) =>
+      defer(() => {
+        const since = Date.now();
+        return request$.pipe(
+          tap({
+            next: (result) => this.printDepositTicket(result),
+            error: (error: unknown) =>
+              void this.injector.get(SaleTicketAutoPrintService).recoverCharge(
+                error,
+                () =>
+                  this.getSession(sessionId).pipe(
+                    map((session) =>
+                      session?.deposit?.settled_at
+                        ? { orderIds: [session.order_id], doneAt: session.deposit.settled_at }
+                        : null,
+                    ),
+                  ),
+                { deskDeposit: true, since },
+              ),
+          }),
+        );
+      });
+  }
+
+  /** Solo si aplicó un anticipo; `no_ticket`: se pagó en línea o su ticket ya salió al cobrar. */
   private printDepositTicket(result: unknown): void {
-    const { order_id, applied } = (result ?? {}) as { order_id?: number; applied?: number | string };
-    if (Number(applied) > 0) void this.injector.get(SaleTicketAutoPrintService).afterCharge(order_id);
+    const { order_id, applied, no_ticket } = (result ?? {}) as {
+      order_id?: number;
+      applied?: number | string;
+      no_ticket?: boolean;
+    };
+    if (Number(applied) > 0 && !no_ticket) void this.injector.get(SaleTicketAutoPrintService).afterCharge(order_id);
   }
 
   pauseResumeSession(sessionId: number, action: 'pause' | 'resume'): Observable<unknown> {
@@ -847,7 +881,7 @@ export class ServiceStationsService {
       .post<{ data?: SettleSessionResult } | SettleSessionResult>(`${environment.apiUrl}/store/service-sessions/${sessionId}/settle`, body)
       .pipe(
         map((r) => this.unwrap(r)),
-        tap((result) => this.printDepositTicket(result)),
+        this.depositTicket(sessionId),
         finishInBackground(),
       );
   }

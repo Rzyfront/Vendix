@@ -950,28 +950,46 @@ export class DispatchNoteFlowService {
     const user_id = RequestContextService.getUserId() ?? undefined;
     // QUI-1127 fase 2 — a $0 replacement annexed to the original order
     // collects nothing: no drawer is required for it.
-    const cod_cash_collection =
+    const settles_order =
       dispatch_note.order_id != null &&
       dispatch_note.sales_order_id == null &&
       !(
         dispatch_note.reason === 'replacement_shipment' &&
         dispatch_note.related_dispatch_id != null &&
         (await isAnnexedReplacementNote(this.prisma, id))
-      )
-        ? ((await this.orderFlowService?.assertStandaloneCodInvoiceCashSession({
-            storeId: dispatch_note.store_id,
-            dispatchNoteId: id,
-            userId: user_id,
-          })) ?? false)
-        : false;
+      );
+    const cod_cash_collection = settles_order
+      ? ((await this.orderFlowService?.assertStandaloneCodInvoiceCashSession({
+          storeId: dispatch_note.store_id,
+          dispatchNoteId: id,
+          userId: user_id,
+        })) ?? false)
+      : false;
+    // Con saldo, facturar la remisión cobra la orden: solo entonces hay ticket. Un
+    // crédito sin contra entrega no se cobra aquí (misma regla que el cobro).
+    const order = settles_order
+      ? await this.prisma.orders.findFirst({
+          where: { id: dispatch_note.order_id!, store_id: dispatch_note.store_id },
+          select: { id: true, remaining_balance: true, payment_form: true },
+        })
+      : null;
+    const collects_balance =
+      order != null &&
+      Number(order.remaining_balance) > 0 &&
+      ((await this.orderFlowService?.isStandaloneCodCollectable(order)) ?? false);
 
-    const updated = await this.prisma.dispatch_notes.update({
-      where: { id },
-      data: {
-        status: 'invoiced',
-        updated_at: new Date(),
-      },
-      include: DISPATCH_NOTE_INCLUDE,
+    // Dos equipos a la vez: solo uno la cierra, cobra y saca el ticket. El cambio y su
+    // lectura van juntos: si la lectura falla no queda `invoiced` sin el evento que cobra.
+    const updated = await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const claimed = await tx.dispatch_notes.updateMany({
+        where: { id, store_id: dispatch_note.store_id, status: dispatch_note.status },
+        data: { status: 'invoiced', updated_at: new Date() },
+      });
+      if (claimed.count !== 1) throw new VendixHttpException(ErrorCodes.DSP_VALIDATE_001);
+      return tx.dispatch_notes.findFirstOrThrow({
+        where: { id, store_id: dispatch_note.store_id },
+        include: DISPATCH_NOTE_INCLUDE,
+      });
     });
 
     this.eventEmitter.emit('dispatch_note.invoiced', {
@@ -986,7 +1004,7 @@ export class DispatchNoteFlowService {
     });
 
     this.logger.log(`Dispatch note #${id} invoiced`);
-    return updated;
+    return { ...updated, collects_balance };
   }
 
   /**

@@ -47,6 +47,7 @@ import type { PaymentMethod } from '../../../../../../../shared/models/payment-m
 import { selectChargeableSplitMethods } from './split-payment-methods.util';
 import { extractApiErrorMessage } from '../../../../../../../core/utils/api-error-handler';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
+import { isUnknownOutcome } from '../../../../../../../core/utils/request-outcome.util';
 import { formatStockShortageSummary } from '../../../../../../../core/utils/stock-shortage.util';
 import { DianConfigApiService } from '../../../../../../../shared/services/dian';
 import { InvoicingService } from '../../../../invoicing/services/invoicing.service';
@@ -1122,6 +1123,7 @@ export class SplitAccountsPanelComponent {
           this.paymentKeys.set(fingerprint, key);
         }
         const dto: SplitAccountPayDto = { ...request, idempotency_key: key };
+        const since = Date.now();
         try {
           const result = await firstValueFrom(
             this.api.payFinancialAccount(this.sourceOrderId(), account.id, dto),
@@ -1138,6 +1140,7 @@ export class SplitAccountsPanelComponent {
             await this.showAlreadySent(account.id, money(request.amount), fingerprint);
             return;
           }
+          void this.accountTicket.recoverCharge(error, account.id, () => this.api.getFinancialSplit(orderId), since);
           if (lastSplit) {
             this.applyResult(lastSplit);
             const fresh = lastSplit.accounts.find((a) => a.id === account.id);
@@ -1210,12 +1213,16 @@ export class SplitAccountsPanelComponent {
       `${sent} Saldo por cobrar de la cuenta: ${this.currencyFormat.format(left)}.`,
     );
   }
+  /** Pagos cuya confirmación falló aquí sin saberse si entró → cuándo se pidió: su reintento sí saca el ticket. */
+  private readonly confirmFailed = new Map<number, number>();
+
   async confirmPayment(
     account: SplitFinancialAccount,
     paymentId: number,
   ): Promise<void> {
     if (!account.id || !this.canConfirmReceived() || this.busy()) return;
     this.busy.set(true);
+    const since = Date.now();
     try {
       const result = await firstValueFrom(
         this.api.confirmFinancialAccountPayment(
@@ -1224,12 +1231,21 @@ export class SplitAccountsPanelComponent {
           paymentId,
         ),
       );
-      void this.accountTicket.afterCharge(
-        result.split.source_order_id,
-        result.split.accounts.find((a) => a.id === account.id),
-      );
+      const lostSince = this.confirmFailed.get(paymentId);
+      this.confirmFailed.delete(paymentId);
+      const orderId = result.split.source_order_id;
+      const fresh = result.split.accounts.find((a) => a.id === account.id);
+      if (result.payment_confirmation_applied !== false) {
+        void this.accountTicket.afterCharge(orderId, fresh);
+      } else if (lostSince !== undefined) {
+        // Ya estaba confirmado: la fecha del pago dice si fue el intento perdido u otro equipo.
+        void this.accountTicket.afterCharge(orderId, fresh, lostSince);
+      }
       this.applyResult(result.split);
     } catch (error) {
+      if (isUnknownOutcome(error) && !this.confirmFailed.has(paymentId)) this.confirmFailed.set(paymentId, since);
+      const orderId = this.sourceOrderId();
+      void this.accountTicket.recoverCharge(error, account.id, () => this.api.getFinancialSplit(orderId), since);
       this.showError(error);
     } finally {
       this.busy.set(false);

@@ -145,6 +145,7 @@ describe('LodgingReservationsService — ticket al cobrar en el hotel', () => {
   let splitTicket: jasmine.Spy;
   let response: unknown;
   let offline = false;
+  let failure: unknown;
   let service: LodgingReservationsService;
 
   const desk = { collected_online: false };
@@ -156,14 +157,15 @@ describe('LodgingReservationsService — ticket al cobrar en el hotel', () => {
 
   beforeEach(() => {
     offline = false;
+    failure = new Error('sin red');
     ticket = jasmine.createSpy('afterCharge');
     splitTicket = jasmine.createSpy('splitAfterCharge');
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
-        { provide: HttpClient, useValue: { get: () => of(response), post: () => (offline ? throwError(() => new Error('sin red')) : of(response)) } },
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: ticket } },
-        { provide: SplitAccountTicketService, useValue: { afterCharge: splitTicket } },
+        { provide: HttpClient, useValue: { get: () => of(response), post: () => (offline ? throwError(() => failure) : of(response)) } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: ticket, recoverCharge: () => Promise.resolve() } },
+        { provide: SplitAccountTicketService, useValue: { afterCharge: splitTicket, recoverCharge: () => Promise.resolve() } },
       ],
     });
     service = TestBed.inject(LodgingReservationsService);
@@ -197,7 +199,20 @@ describe('LodgingReservationsService — ticket al cobrar en el hotel', () => {
     offline = false;
     out([desk], { already_checked_out: true });
     out([desk], { already_checked_out: true });
-    expect(ticket).toHaveBeenCalledOnceWith(61);
+    // La hora del cierre dice si la hizo este equipo.
+    expect(ticket).toHaveBeenCalledTimes(1);
+    expect(ticket.calls.mostRecent().args[1]).toEqual(
+      jasmine.objectContaining({ uncertain: true, since: jasmine.any(Number) }),
+    );
+  });
+
+  it('un rechazo no cobró nada: si otro equipo hace la salida, el reintento no repite el ticket', () => {
+    offline = true;
+    failure = { status: 409 };
+    service.checkOut(9, { request_id: 'r' }).subscribe({ error: () => undefined });
+    offline = false;
+    out([desk], { already_checked_out: true });
+    expect(ticket).not.toHaveBeenCalled();
   });
 
   it('folio dividido: la salida no saca otro ticket', () => {

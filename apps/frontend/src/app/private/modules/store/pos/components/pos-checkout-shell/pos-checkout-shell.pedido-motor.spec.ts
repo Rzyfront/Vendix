@@ -199,7 +199,7 @@ describe('PosCheckoutShellComponent — «Pedido» y motor de envío reales (P1-
     TestBed.configureTestingModule({
       imports: [PosCheckoutShellComponent],
       providers: [
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: () => Promise.resolve() } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: () => Promise.resolve(), recoverLostCharge: () => <T>(charge$: T) => charge$ } },
         provideRouter([]),
         { provide: PosShippingService, useValue: shippingService },
         {

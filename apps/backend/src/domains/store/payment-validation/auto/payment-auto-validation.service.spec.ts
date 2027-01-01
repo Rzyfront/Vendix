@@ -235,14 +235,15 @@ function build() {
   };
   const notifications = { createAndBroadcast: jest.fn().mockResolvedValue(undefined) };
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
+  const events = { emit: jest.fn() };
   const matching = new PaymentMatchingService(prisma);
-  const actions = new PaymentValidationActionsService(prisma, orderFlow as any, {} as any, matching, audit as any);
+  const actions = new PaymentValidationActionsService(prisma, orderFlow as any, {} as any, matching, audit as any, undefined, events as any);
   const service = new PaymentAutoValidationService(prisma, matching, actions, notifications as any,
     { isGranted: async (feature: string, id: number) => feature === 'auto_payment_validation' && id === STORE && state.planIncludes } as any,
     { check: async () => ({ allowed: state.aiAllowed }) } as any);
   const run = <T>(fn: () => Promise<T>) =>
     RequestContextService.runIsolated({ is_super_admin: false, is_owner: false, store_id: STORE, organization_id: 1 }, fn);
-  return { state, hooks, locks, orderFlow, notifications, audit, service, sweep: () => run(() => service.sweepStore()), run };
+  return { state, hooks, locks, orderFlow, notifications, audit, events, service, sweep: () => run(() => service.sweepStore()), run };
 }
 
 function expectUntouched(t: ReturnType<typeof build>) {
@@ -269,6 +270,11 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
       STORE, 'payment_auto_validated', expect.any(String), expect.stringContaining('#V-910'),
       { ref: REF, route: `/admin/payments/detail/${REF}` },
     );
+
+    // Con la orden cobrada, para que el equipo que recibió la transferencia saque su ticket.
+    expect(t.events.emit).toHaveBeenCalledWith('payment_validation.confirmed', expect.objectContaining({
+      source: 'assistant', ticket: { order_id: 910, payment_id: 10 },
+    }));
 
     // El siguiente barrido ya no hace nada.
     expect(await t.sweep()).toBe(0);

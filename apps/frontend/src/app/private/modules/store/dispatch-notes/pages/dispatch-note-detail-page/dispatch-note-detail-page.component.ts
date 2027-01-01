@@ -455,10 +455,18 @@ export class DispatchNoteDetailPageComponent {
     this.showInvoiceModal.set(false);
     const closeOnly = canCloseWithoutCollection(dn);
     const ticket = !closeOnly && dn.order_id ? this.injector.get(SaleTicketAutoPrintService) : null;
+    const since = Date.now();
     this.dispatchNotesService.invoice(dn.id)
       .pipe(
         // El pago se registra en un evento posterior a la respuesta.
-        tap(() => void ticket?.afterCharge(dn.order_id, { dispatch: false, awaitPayment: true })),
+        // Sin `collects_balance`, otro equipo ya la había cobrado y sacó su ticket.
+        tap({
+          next: (note) => {
+            if (note?.collects_balance) void ticket?.afterCharge(dn.order_id, { dispatch: false, awaitPayment: true });
+          },
+          error: (error: unknown) =>
+            void ticket?.recoverCharge(error, dn.order_id, { dispatch: false, awaitPayment: true, since }),
+        }),
         finishInBackground(),
         takeUntilDestroyed(this.destroyRef),
       )

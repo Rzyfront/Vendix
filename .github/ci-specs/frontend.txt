@@ -523,6 +523,7 @@
 **/pos/pos.component.order-edit-end.spec.ts
 **/pos/pos.component.settings-read.spec.ts
 **/pos/pos.component.spec.ts
+**/pos/services/lost-charge-ticket.spec.ts
 **/pos/services/pos-api.service.spec.ts
 **/pos/services/pos-cart.service.spec.ts
 **/pos/services/pos-cash-register.service.spec.ts
@@ -717,6 +718,7 @@
 **/restaurant-ops/tables/pages/tables-manage-page/tables-manage-page.positions.spec.ts
 **/restaurant-ops/tables/services/admin-tables-sse.service.spec.ts
 **/restaurant-ops/tables/services/split-account-ticket.service.spec.ts
+**/restaurant-ops/tables/services/tables-confirm-payment.service.spec.ts
 **/restaurant-ops/tables/services/tables-floor-read.service.spec.ts
 **/restaurant-ops/tables/services/tables-informal-notes.service.spec.ts
 **/restaurant-ops/tables/utils/auto-delivery-ui.util.spec.ts

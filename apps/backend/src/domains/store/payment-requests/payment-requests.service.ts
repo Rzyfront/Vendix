@@ -428,7 +428,7 @@ export class PaymentRequestsService {
   private async rentalOrderOf(
     requestId: number,
     purpose: string,
-  ): Promise<{ order_id?: number; await_payment?: boolean }> {
+  ): Promise<{ order_id?: number; await_payment?: boolean; invoice?: false }> {
     const bookingId = bookingIdFromRentalPurpose(purpose);
     if (bookingId == null) return {};
     try {
@@ -438,14 +438,19 @@ export class PaymentRequestsService {
       });
       // Sobre una reserva cancelada o sin asistencia no se registra el pago.
       if (!booking || booking.status === 'cancelled' || booking.status === 'no_show') return {};
-      if (booking.order_id) return { order_id: booking.order_id, await_payment: true };
+      // Antes de la visita este cobro no factura: el ticket no espera la factura.
+      const paid = {
+        await_payment: true,
+        ...(['pending', 'confirmed', 'arriving'].includes(booking.status) && { invoice: false as const }),
+      };
+      if (booking.order_id) return { order_id: booking.order_id, ...paid };
       for (let attempt = 0; attempt < RENTAL_ORDER_READS; attempt += 1) {
         await new Promise((resolve) => setTimeout(resolve, RENTAL_ORDER_DELAY_MS));
         const payment = await this.prisma.payments.findFirst({
           where: { transaction_id: `SVC-RENTAL-PR-${requestId}` },
           select: { order_id: true },
         });
-        if (payment) return { order_id: payment.order_id, await_payment: true };
+        if (payment) return { order_id: payment.order_id, ...paid };
       }
     } catch (error: unknown) {
       this.logger.warn(

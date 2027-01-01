@@ -34,7 +34,7 @@ function providers(api: jasmine.SpyObj<PaymentCenterService>, router: jasmine.Sp
     { provide: PaymentAssistantService, useValue: { heldNotices: () => of(held) } },
     { provide: PaymentCenterService, useValue: api },
     { provide: Router, useValue: router },
-    { provide: PaymentActionsService, useValue: jasmine.createSpyObj('PaymentActionsService', ['validate', 'reject', 'ticketAfterValidate']) },
+    { provide: PaymentActionsService, useValue: jasmine.createSpyObj('PaymentActionsService', ['validate', 'reject', 'ticketAfterValidate', 'recoverLostValidation']) },
     { provide: PaymentExportService, useValue: jasmine.createSpyObj('PaymentExportService', ['export']) },
     { provide: DialogService, useValue: jasmine.createSpyObj('DialogService', ['confirm']) },
     { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'info', 'warning']) },
@@ -108,6 +108,17 @@ describe('Pagos · páginas con el asistente apagado o encendido (R2 P2-1)', () 
     await page.validateVerified();
     expect(TestBed.inject(PaymentActionsService).ticketAfterValidate)
       .toHaveBeenCalledOnceWith(row(), jasmine.objectContaining({ status: 'validated' }));
+  });
+
+  it('si el lote pierde una respuesta, revisa ese pago desde que se pidió', async () => {
+    const page = queue(true);
+    const lost = { status: 0 };
+    const api = TestBed.inject(PaymentCenterService) as jasmine.SpyObj<PaymentCenterService>;
+    api.validate.and.returnValue(throwError(() => lost));
+    (TestBed.inject(DialogService) as jasmine.SpyObj<DialogService>).confirm.and.resolveTo(true);
+    await page.validateVerified();
+    expect(TestBed.inject(PaymentActionsService).recoverLostValidation)
+      .toHaveBeenCalledOnceWith(row(), lost, jasmine.any(Number));
   });
 
   it('queue with the assistant on: column, badge and verified rows for the batch', () => {

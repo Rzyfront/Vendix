@@ -1640,11 +1640,19 @@ export class PosPaymentStepComponent implements OnInit {
           .pipe(switchMap(charge))
       : charge();
 
+    // Una orden adoptada no entra como venta del POS, salvo con seriales o monedero
+    // combinado: si se factura al cobrar lo dice la orden.
+    const posSale =
+      sendsTable &&
+      (selectedCart.linkedOrderId == null || immediateSerials || walletMultiInExistingOrder);
+
     // Una orden guardada queda cobrada aunque se salga antes de la respuesta.
-    const charge$ = editingId == null
+    const savedOrderId = editingId ?? selectedCart.linkedOrderId ?? null;
+    const charge$ = savedOrderId == null
       ? obs
       : obs.pipe(
-          tap((response) => this.printAfterLeaving(editingId, response)),
+          this.saleTicket.recoverLostCharge(savedOrderId, { invoicesNow: posSale }),
+          tap((response) => this.printAfterLeaving(savedOrderId, response, posSale)),
           finishInBackground(),
         );
 
@@ -1691,6 +1699,12 @@ export class PosPaymentStepComponent implements OnInit {
                 ...(ticketPayments ? { payments: ticketPayments } : {}),
                 // Al cobrar una orden guardada la señal viene fuera de la orden (QUI-1488).
                 ...((response as { awaiting_transfer?: boolean }).awaiting_transfer ? { awaiting_transfer: true } : {}),
+                // El desglose del tiquete no lleva los ids: la confirmación sigue esta transferencia.
+                ...(response.awaiting_transfer || response.order?.awaiting_transfer
+                  ? { transfer_charge: { payment: response.payment, payments: response.payments } }
+                  : {}),
+                // Una orden adoptada no factura al cobrar: al cerrar la ventana no se espera su factura.
+                ...(posSale ? {} : { invoices_now: false }),
               },
               payment: response.payment,
               // QUI-576 — retención sufrida: explica Total vs lo cobrado.
@@ -1740,16 +1754,18 @@ export class PosPaymentStepComponent implements OnInit {
 
   /**
    * La respuesta llegó con la pantalla ya cerrada: nadie abre la confirmación,
-   * que es la que imprime, y el ticket sale desde aquí.
+   * que es la que imprime, y el ticket sale desde aquí. `posSale`: se cobró como venta
+   * del POS, que factura al cobrar aunque lleve domicilio.
    */
-  private printAfterLeaving(orderId: number, response: PosSalePaymentResponse): void {
+  private printAfterLeaving(orderId: number, response: PosSalePaymentResponse, posSale: boolean): void {
     if (!this.destroyRef.destroyed || response.success === false) return;
     const paymentId = response.payment?.id;
     if (response.nextAction && response.nextAction.type !== 'none') {
       if (typeof paymentId === 'number') this.saleTicket.trackPending(orderId, paymentId);
       return;
     }
-    void this.saleTicket.afterCharge(orderId);
+    void this.saleTicket.afterCharge(orderId, { invoicesNow: posSale });
+    if (response.awaiting_transfer || response.order?.awaiting_transfer) this.saleTicket.trackTransfer(orderId, response);
   }
 
   /**

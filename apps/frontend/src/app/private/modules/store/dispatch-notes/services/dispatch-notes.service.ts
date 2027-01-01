@@ -270,7 +270,8 @@ export class DispatchNotesService {
     );
   }
 
-  invoice(id: number): Observable<DispatchNote> {
+  /** `collects_balance`: esta llamada cobra el saldo de la orden (contra entrega). */
+  invoice(id: number): Observable<DispatchNote & { collects_balance?: boolean }> {
     return this.http.post<any>(`${this.apiUrl}/store/dispatch-notes/${id}/invoice`, {}).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),

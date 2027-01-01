@@ -153,6 +153,7 @@ import {
   resolveTipPolicy,
 } from '@common/utils/tip.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { markPaymentApplied } from 'src/common/errors/mark-payment-applied.util';
 import type { ErrorCodeEntry } from 'src/common/errors/error-codes';
 import { FinancialSplitErrors } from 'src/common/errors/financial-split-error-codes';
 import {
@@ -3326,8 +3327,17 @@ export class OrderFlowService {
     let draftStoreId: number | null = null;
     let paymentPersisted = false;
     let paymentCompensated = false;
+    // Ya se devolvió la orden: otra caja puede haberla tomado, no se devuelve dos veces.
+    let claimRestored = false;
     // QUI-1488 — total y propina de una orden que ya espera una transferencia.
     let awaitedTotals: Prisma.ordersUncheckedUpdateManyInput | null = null;
+    const restoreAwaitedTotals = async (): Promise<void> => {
+      if (!awaitedTotals) return;
+      await this.prisma.orders.updateMany({
+        where: { id: orderId, state: 'processing' },
+        data: { ...awaitedTotals, updated_at: new Date() },
+      });
+    };
     try {
     let order = await this.getOrder(orderId);
     draftStoreId = order.store_id;
@@ -3894,6 +3904,41 @@ export class OrderFlowService {
       routeUndelivered: routeUndelivered.gt(0),
       financialIdempotencyKey: this.buildPayIdempotencyKey(orderId, dto.idempotency_key),
     };
+    // El cupón se consume con los tramos ya guardados: si lo rechaza, se
+    // compensan y la orden vuelve a su estado («la orden NO queda pagada»).
+    const commitCouponOrCompensate = async (
+      legPayments: Parameters<OrderFlowService['cancelLegPayments']>[0],
+    ): Promise<void> => {
+      try {
+        await this.commitCouponUseForOrder(orderId);
+      } catch (error) {
+        await this.cancelLegPayments(legPayments, 'coupon_commit_blocked');
+        paymentCompensated = true;
+        // El borrador lo reabre el catch externo (libera además sus reservas).
+        if (preClaimState !== 'draft') {
+          // Antes del estado: solo se devuelve mientras la orden sigue tomada.
+          try {
+            await restoreAwaitedTotals();
+          } catch (totalsError) {
+            this.logger.error(
+              `[flow/pay coupon totals] order=${orderId}: ${(totalsError as Error)?.message ?? totalsError}`,
+            );
+          }
+          await this.restorePreClaimState(orderId, preClaimState);
+          claimRestored = true;
+        }
+        try {
+          await this.cancelDeferredCashSignalAfterRestore(
+            order.store_id, orderId, legPayments, paymentHistoryCtx, preClaimState,
+          );
+        } catch (signalError) {
+          this.logger.error(
+            `[flow/pay coupon deferred cash signal] order=${orderId}: ${(signalError as Error)?.message ?? signalError}`,
+          );
+        }
+        throw error;
+      }
+    };
     // Fase 2 paso 5 — carril "registrar pago": SÓLO aquí `dto.amount` define lo
     // cobrado. Cubre el marcador manual y los parciales siguientes (el primer
     // registro ya anuló el marcador, así que `pending_payment` + abonos
@@ -4328,15 +4373,16 @@ export class OrderFlowService {
       );
       paymentPersisted = true;
 
+      // Round 1 MAJOR #13 — cupón en `flow/pay` (shipped):
+      // si la orden trae `coupon_id` y no existe `coupon_uses` aún,
+      // crea la fila + incrementa `current_uses` UNA vez. Va antes de mover
+      // estado y marcadores para poder compensar.
+      await commitCouponOrCompensate(legPayments);
+
       // The claim temporarily moved shipped -> processing. Restore its
       // logistics state and persist the settled balance with the payment.
       await this.updateOrderState(orderId, 'shipped', settledBalanceMetadata, { historyFromState: preClaimState });
       await this.closeSettlementMarkers(order, markerIdsToVoid, legPayments.map(({ payment }) => payment));
-
-      // Round 1 MAJOR #13 — cupón en `flow/pay` (shipped):
-      // si la orden trae `coupon_id` y no existe `coupon_uses` aún,
-      // crea la fila + incrementa `current_uses` UNA vez.
-      await this.commitCouponUseForOrder(orderId);
 
       const updatedOrder = await this.prisma.orders.findFirst({
         where: { id: orderId },
@@ -4393,7 +4439,7 @@ export class OrderFlowService {
       );
       paymentPersisted = true;
 
-      await this.commitCouponUseForOrder(orderId);
+      await commitCouponOrCompensate(legPayments);
 
       let updatedOrder;
       try {
@@ -4466,7 +4512,7 @@ export class OrderFlowService {
       );
       paymentPersisted = true;
 
-      await this.commitCouponUseForOrder(orderId);
+      await commitCouponOrCompensate(legPayments);
 
       let updatedOrder;
       let paymentFinishPending = false;
@@ -4540,7 +4586,7 @@ export class OrderFlowService {
 
       // Round 1 MAJOR #13 — cupón en `flow/pay` (direct):
       // consume una vez si la orden aún no tiene `coupon_uses` para este cupón.
-      await this.commitCouponUseForOrder(orderId);
+      await commitCouponOrCompensate(legPayments);
 
       // Only auto-finish for direct_delivery (POS) or other (no shipping method).
       // Orders with home_delivery or pickup need fulfillment stages.
@@ -4913,7 +4959,7 @@ export class OrderFlowService {
       // projection fails. A pre-payment failure must reopen every claimed
       // state, not only draft: otherwise an invalid payment method strands a
       // created order in processing with zero payments (and allows finishing).
-      if (!paymentPersisted || paymentCompensated) {
+      if (!claimRestored && (!paymentPersisted || paymentCompensated)) {
         try {
           if (preClaimState === 'draft' && draftStoreId != null) {
             await this.compensateClaimedDraftPayment(
@@ -4922,12 +4968,7 @@ export class OrderFlowService {
               draftReservations,
             );
           } else {
-            if (awaitedTotals) {
-              await this.prisma.orders.updateMany({
-                where: { id: orderId, state: 'processing' },
-                data: { ...awaitedTotals, updated_at: new Date() },
-              });
-            }
+            await restoreAwaitedTotals();
             await this.restorePreClaimState(orderId, preClaimState);
           }
         } catch (compensationError) {
@@ -4973,8 +5014,9 @@ export class OrderFlowService {
   }
 
   /** A projection error is reported after the payment has committed; it must
-   * never enter the charge/finish compensation path. */
-  private async projectPaidOrderToTable(orderId: number, paymentId: number | null): Promise<void> {
+   * never enter the charge/finish compensation path. The error says whether THIS
+   * call collected (`details.payment_applied`), so the screen still prints its ticket. */
+  private async projectPaidOrderToTable(orderId: number, paymentId: number | null, paymentApplied = true): Promise<void> {
     // Resolve lazily: TableSessionsService itself injects OrderFlowService, so
     // constructor injection here would create a provider (and CJS) cycle.
     // Legacy service-only specs construct this class without Nest's ModuleRef.
@@ -4993,7 +5035,11 @@ export class OrderFlowService {
         `[flow/pay table projection failed] order=${orderId} payment=${paymentId}: ${(error as Error)?.message ?? String(error)}`,
         error instanceof Error ? error.stack : undefined,
       );
-      throw new VendixHttpException(ErrorCodes.POS_TABLE_SESSION_PROJECTION_FAILED_001);
+      throw new VendixHttpException(
+        ErrorCodes.POS_TABLE_SESSION_PROJECTION_FAILED_001,
+        undefined,
+        paymentApplied ? { payment_applied: true } : undefined,
+      );
     }
   }
 
@@ -5410,7 +5456,7 @@ export class OrderFlowService {
       await this.emitPosSaleCompletedIfFullyPaid(orderId, 'pay_order.finish_resumed');
     }
     if (marker.payment_ids[0] != null) {
-      await this.projectPaidOrderToTable(orderId, marker.payment_ids[0]);
+      await this.projectPaidOrderToTable(orderId, marker.payment_ids[0], false);
     }
   }
 
@@ -5666,11 +5712,19 @@ export class OrderFlowService {
     if (atTable) {
       const tableSessions = this.resolveTableSessions();
       if (!tableSessions) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
-      await tableSessions.confirmBankVerifiedPayment(orderId, atTable.id, {
+      const confirmed = await tableSessions.confirmBankVerifiedPayment(orderId, atTable.id, {
         automatic: opts?.automatic,
         onConfirmed: opts?.onConfirmed,
       });
-      return { ...(await this.getOrder(orderId)), payment_confirmation_applied: true };
+      // La cuenta de la mesa sigue abierta: confirmar este pago no factura.
+      return {
+        ...(await this.getOrder(orderId)),
+        // `false`: el mesero lo confirmó a la vez, y su equipo ya sacó el ticket.
+        payment_confirmation_applied: !(
+          'payment_confirmation_applied' in confirmed && confirmed.payment_confirmation_applied === false
+        ),
+        invoice: false as const,
+      };
     }
     // QUI-1197: validar una transferencia desde Pagos es cobrar como en
     // «Registrar pago»: mismo gate único de caja (con el switch activo, quien
@@ -5920,7 +5974,9 @@ export class OrderFlowService {
           const paymentId = settledPayments.reduce((latest, payment) =>
             payment.id > latest.id ? payment : latest,
           ).id;
-          await this.projectPaidOrderToTable(orderId, paymentId);
+          // Cobró esta llamada, o la pasarela que la originó; una orden ya saldada, no.
+          const collected = result.confirmedPaymentId != null || (result.applied && opts?.source === 'webhook');
+          await this.projectPaidOrderToTable(orderId, paymentId, collected);
         }
       } catch (error) {
         // Do not hide a committed payment or skip its remaining post-commit
@@ -5928,6 +5984,8 @@ export class OrderFlowService {
         projectionError = error instanceof VendixHttpException
           ? error
           : new VendixHttpException(ErrorCodes.POS_TABLE_SESSION_PROJECTION_FAILED_001);
+        // El pago ya se confirmó aquí: la pantalla saca su ticket aunque falle este paso.
+        if (result.confirmedPaymentId != null) markPaymentApplied(projectionError);
       }
     }
     for (const effect of afterCommit) await effect();
@@ -6074,7 +6132,12 @@ export class OrderFlowService {
     if (projectionError) throw projectionError;
     // Explicit result for callbacks: a no-op on a cancelled order is NOT a
     // successful confirmation. Existing HTTP callers still receive an order.
-    return { ...result.order, payment_confirmation_applied: result.applied };
+    return {
+      ...result.order,
+      payment_confirmation_applied: result.applied,
+      // `false`: la orden avanzó, pero el dinero ya estaba («Addi me la pagó»). Sin cobro no hay ticket.
+      payment_collected: result.confirmedPaymentId != null,
+    };
   }
 
   /**
@@ -12110,7 +12173,7 @@ export class OrderFlowService {
 
     this.validateTransition(order.state as OrderState, 'finished');
     // El abono de Cartera no pasó por la mesa: queda pagada antes de cerrar la orden.
-    if (settledCredit) await this.projectPaidOrderToTable(orderId, null);
+    if (settledCredit) await this.projectPaidOrderToTable(orderId, null, false);
     const metadata = { finished_at: new Date() };
     const updatedOrder = await (automatic
       ? this.updateOrderState(orderId, 'finished', metadata, automatic)
@@ -13202,7 +13265,7 @@ export class OrderFlowService {
    * a contra entrega invoiced on credit before delivery: its (cancelled)
    * ON_DELIVERY promise remains (cod-auto-invoicing S6).
    */
-  private async isStandaloneCodCollectable(order: {
+  async isStandaloneCodCollectable(order: {
     id: number;
     payment_form: string | null;
   }): Promise<boolean> {
@@ -18027,8 +18090,34 @@ export class OrderFlowService {
    * last successful state. Callers should treat the exception as "partially
    * applied — resume manually from the current state" and the order remains
    * recoverable because every intermediate state is valid in the state machine.
+   *
+   * `payment_applied` tells whether THIS call collected the money, so the screen
+   * only prints the ticket of its own charge. When a later step fails after the
+   * charge, the error carries it in `details`. `shipped_now`: this call shipped it.
    */
   async fastTrackOrder(orderId: number, dto: FastTrackOrderDto) {
+    const stepsExecuted: string[] = [];
+    try {
+      const order = await this.runFastTrack(orderId, dto, stepsExecuted);
+      return order && {
+        ...order,
+        payment_applied: stepsExecuted.includes('pay'),
+        shipped_now: stepsExecuted.includes('ship'),
+      };
+    } catch (error) {
+      if (stepsExecuted.includes('pay')) {
+        markPaymentApplied(error, null, stepsExecuted.includes('ship'));
+      }
+      throw error;
+    }
+  }
+
+  /** Steps of {@link fastTrackOrder}; `stepsExecuted` keeps what was done even if one throws. */
+  private async runFastTrack(
+    orderId: number,
+    dto: FastTrackOrderDto,
+    stepsExecuted: string[],
+  ) {
     const order = await this.getOrderForPayment(orderId);
 
     const terminalStates: OrderState[] = ['finished', 'cancelled', 'refunded'];
@@ -18054,8 +18143,6 @@ export class OrderFlowService {
     ) {
       throw new VendixHttpException(ErrorCodes.ORD_SHIP_REQUIRED_FOR_FLOW_001);
     }
-
-    const stepsExecuted: string[] = [];
 
     const hasSuccessfulPayment = (order.payments || []).some(
       (p) => p.state === 'succeeded',
@@ -19611,7 +19698,6 @@ export class OrderFlowService {
         unless_returned: true,
       });
     if (transaction) await claimReward(transaction);
-    else await this.prisma.$transaction(claimReward);
 
     // Idempotencia: si ya hay un `coupon_uses` para esta orden, no
     // hacemos nada. La UNIQUE implícita `(order_id, coupon_id)` no está
@@ -19629,7 +19715,10 @@ export class OrderFlowService {
       where: { order_id: orderId, coupon_id: order.coupon_id },
       select: { id: true },
     });
-    if (existing) return;
+    if (existing) {
+      if (!transaction) await this.prisma.$transaction(claimReward);
+      return;
+    }
 
     // El cupón pudo haber sido desactivado o cambiado por el operador
     // entre el editor y el cobro. Re-leemos su estado actual bajo el
@@ -19763,8 +19852,14 @@ export class OrderFlowService {
         );
       }
     };
+    // El premio queda usado junto con el cupón: si este se rechaza, sigue apartado.
     if (transaction) await write(transaction);
-    else await this.prisma.$transaction(write);
+    else {
+      await this.prisma.$transaction(async (tx) => {
+        await claimReward(tx);
+        await write(tx);
+      });
+    }
 
     // CP-POS-CREAR-EDITAR-COBRAR-001 — Round 3.5 MAJOR.
     // Audit row AFTER commit (no antes — un fallo del `updateMany` ya
