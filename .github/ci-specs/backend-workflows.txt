@@ -757,6 +757,7 @@ src/domains/store/workflows/engine/actions/people.actions.spec.ts
 src/domains/store/workflows/engine/actions/purchasing.actions.spec.ts
 src/domains/store/workflows/engine/actions/sales.actions.spec.ts
 src/domains/store/workflows/engine/actions/whatsapp-agent-read.actions.spec.ts
+src/domains/store/workflows/engine/actions/whatsapp-agent.actions.spec.ts
 src/domains/store/workflows/engine/capabilities/capability-tools.spec.ts
 src/domains/store/workflows/engine/capabilities/chat-customer.guard.spec.ts
 src/domains/store/workflows/engine/producers/finance.producers.spec.ts
