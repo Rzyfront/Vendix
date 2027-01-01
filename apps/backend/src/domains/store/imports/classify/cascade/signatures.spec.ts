@@ -460,7 +460,7 @@ describe('hojas de bodegas (u6-07)', () => {
     expect(headerSignature(headers)).toMatchObject({ outcome: 'unsupported', kind: 'locations' });
     expect(headerSignature(headers, { warehouses: true })).toBeNull();
     expect(historyEvidence(['Bodega', 'Dirección', 'Responsable'], 'Bodegas', [])).toMatchObject({ kind: 'locations' });
-    expect(historyEvidence(['Bodega', 'Dirección', 'Responsable'], 'Bodegas', [], { warehouses: true })?.kind).not.toBe('locations');
+    expect(historyEvidence(['Bodega', 'Dirección', 'Responsable'], 'Bodegas', [], { warehouses: true })).toBeNull();
     expect([warehouseList(headers), warehouseList(['Código', 'Nombre', 'Bodega']), warehouseList(['Nombre', 'Precio'])]).toEqual(['says', 'may', null]);
   });
 

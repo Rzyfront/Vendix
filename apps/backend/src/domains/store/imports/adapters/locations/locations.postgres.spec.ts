@@ -67,7 +67,7 @@ describeDestructiveE2E('u6-07 · bodegas en la revisión, la carga y el deshacer
   });
   afterAll(() => w.stop());
 
-  const THREE = [
+  const THREE: WorldSheet['rows'] = [
     { code: 'N1', name: 'Norte', type: 'Bodega', address_line1: 'Calle 1', city: 'Cali' },
     { code: 'S1', name: 'Sur', type: 'Tienda' },
     { code: 'C1', name: 'Centro', type: 'Averías' },

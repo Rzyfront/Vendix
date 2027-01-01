@@ -701,7 +701,7 @@ describeDestructiveE2E('u5-41 · gastos anteriores a los saldos iniciales (Postg
 
   it('por un flujo automático: queda pendiente con el motivo', async () => {
     const { store, before, after } = await loadedBefore();
-    const actions = new WorkflowPurchasingActions({} as never, flow(), {} as never, {} as never);
+    const actions = new WorkflowPurchasingActions({} as never, flow(), {} as never, {} as never, {} as never);
     const approve = (expense_id: number) =>
       actions.handlers['vendix.expense.approve']!({ map: { expense_id }, asPublisher: (fn: any) => inStore(store, fn) } as never);
     await expect(approve(before.id)).rejects.toThrow(/sigue pendiente: es anterior a tus saldos iniciales \(corte 31\/12\/2026\)/);

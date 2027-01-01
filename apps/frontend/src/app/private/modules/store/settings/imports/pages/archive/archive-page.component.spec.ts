@@ -817,7 +817,13 @@ describe('Datos del sistema anterior (u6-05, §18.5)', () => {
         const tabs = root().querySelector('app-imports-header nav')!.getBoundingClientRect();
         expect(note.width).toBeGreaterThan(0);
         expect(note.right).toBeLessThanOrEqual(tabs.left);
-        const opener = Array.from(root().querySelectorAll<HTMLButtonElement>('button[aria-label="Ver FV-10482"]')).find((b) => b.offsetParent)!;
+        const shown = () => Array.from(root().querySelectorAll<HTMLButtonElement>('button[aria-label="Ver FV-10482"]')).find((b) => b.offsetParent);
+        // The table draws its rows once the browser sees it (`@defer (on viewport)`): on a busy machine, some frames later.
+        for (let tries = 0; !shown() && tries < 40; tries++) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          await painted();
+        }
+        const opener = shown()!;
         opener.focus();
         expect(document.activeElement).toBe(opener);
       });

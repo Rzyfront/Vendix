@@ -722,6 +722,9 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
       redis,
       { log: async () => undefined } as any,
       new PrismaImportRevertInterruptedPages(repo, registry),
+      // «Detener» uses neither the launcher nor the reconciler.
+      {} as any,
+      {} as any,
       outcomes,
     );
     const jobs: { data: ImportApplyJobData; id: string }[] = [];

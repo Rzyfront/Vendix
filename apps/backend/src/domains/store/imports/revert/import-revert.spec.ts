@@ -2207,7 +2207,7 @@ describe('job: transactions, retries and pages', () => {
     const handler = h.handler('journal_entries');
     const ref = { ref_table: 'accounting_entries', ref_id: 77 };
     handler.blocked.set(1, { reason: 'period_closed', message_key: 'imports.revert.entry.stock_period_closed', ref });
-    const said = async () => (await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }))).preview.blocked_records.map((b) => b.message);
+    const said = async () => (await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }))).preview.blocked_records!.map((b) => b.message);
     expect(await said()).toEqual([expect.stringMatching(/AE-77 por \$1\.000.*Octubre 2026.*Deshaz primero la importación del inventario y después estos asientos, o reabre Octubre 2026/)]);
     // Found by the writer: the error carries the same key and entry.
     handler.errors.set(2, [Object.assign(new Error('x'), { name: 'InitialStockBlockedError', reason: 'period_closed', message_key: 'imports.revert.entry.own_month_closed', ref })]);
@@ -2233,7 +2233,7 @@ describe('job: transactions, retries and pages', () => {
       const { preview } = await h.as(user, () => h.service.preview(RUN_UUID, { scope: 'all' }));
       const book = new Workbook();
       await book.xlsx.load((await h.as(user, () => h.service.blockedFile(RUN_UUID, { scope: 'all' }))).buffer as never);
-      return { screen: preview.blocked_records[0].message, file: String(book.worksheets[0].getRow(2).getCell(6).value), notices: preview.notices.filter((n) => n.endsWith('valor')) };
+      return { screen: preview.blocked_records![0].message, file: String(book.worksheets[0].getRow(2).getCell(6).value), notices: preview.notices.filter((n) => n.endsWith('valor')) };
     };
     const generic = 'Mueve inventario y su mes está cerrado: reábrelo en Contabilidad y vuelve a deshacer';
     expect(await seen()).toEqual({ screen: generic, file: generic, notices: ['sin valor'] });

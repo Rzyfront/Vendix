@@ -913,7 +913,7 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
             async *[Symbol.asyncIterator]() {
               // A workbook gives it («_x0000_»); a CSV with one is no text file.
               for await (const part of parts) {
-                const rows = part.rows.map((row: any) => ({ ...row, c: row.c.map((cell: string) => cell.replaceAll('~', '\u0000')) }));
+                const rows = part.rows.map((row: any) => ({ ...row, c: row.c.map((cell: string) => cell.replace(/~/g, '\u0000')) }));
                 yield { ...part, rows, locator: 'Ven\u0000tas \ud83d' };
               }
             },

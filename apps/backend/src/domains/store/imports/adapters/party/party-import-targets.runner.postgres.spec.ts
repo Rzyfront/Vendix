@@ -1234,7 +1234,7 @@ describeDestructiveE2E('u3-04 · party targets through the real runner (Postgres
       it('the main address was of the import and a person added others: the newest is the main one, as when it is deleted by hand (u5-30)', async () => {
         const record = await customer([s], null);
         const job = await update('customers', 'upsert', [customerRow(record)]);
-        const byHand = [];
+        const byHand: { id: number }[] = [];
         for (const address_line1 of ['Calle 1', 'Calle 2']) {
           byHand.push(await db().addresses.create({
             data: { ...OLD_ADDRESS, address_line1, store_id: s.store_id, user_id: record.id, type: 'shipping', is_primary: false },

@@ -651,7 +651,7 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
         const phone = `3${w.digits()}`;
         if (shared) await Promise.all([w.customer(a, { phone }), w.customer(a, { phone })]);
         const fresh = { first_name: 'Solo', last_name: 'Documento', document_type: 'CC', document_number: w.digits(), ...(shared ? { phone } : {}) };
-        const other = shared ? { phone } : { email: `x-${w.uid()}@harness.test` };
+        const other: Record<string, string> = shared ? { phone } : { email: `x-${w.uid()}@harness.test` };
         const run = await w.preview(a, [
           { target: 'customers', rows: [fresh] },
           { target: 'crm_segment_members', rows: [{ document: fresh.document_number, ...other, segment: vip.name }] },
