@@ -69,6 +69,7 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   // FV8 · TV8: importación general fiscal (asientos y saldos iniciales).
   'ai-engine/tools/domains/fiscal-import-vex.tools.ts': 'fiscal',
   'ai-engine/tools/domains/invoicing.tools.ts': 'fiscal',
+  'ai-engine/tools/domains/support-document.tool.ts': 'fiscal',
   'ai-engine/tools/domains/payroll.tools.ts': 'fiscal',
   // FV3 · TV3: Vex en nómina.
   'ai-engine/tools/domains/payroll-vex.tools.ts': 'fiscal',

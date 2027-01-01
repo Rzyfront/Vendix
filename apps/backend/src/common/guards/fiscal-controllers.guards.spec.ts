@@ -87,6 +87,8 @@ const EXPECTED_MODULE_FLOW: Record<string, Record<string, string>> = {
     'POST purchase-orders/:purchaseOrderId/support-document': 'invoicing',
     'POST orders/:orderId/emit': 'invoicing',
     'POST financial-accounts/:accountId/emit': 'invoicing',
+    // Termina un documento soporte que quedó en proceso en la DIAN (QUI-1382).
+    'POST :id/confirm-support': 'invoicing',
     'POST :id/events': 'invoicing',
     'POST :id/issue': 'invoicing',
     // Numera el borrador: gasta consecutivo DIAN (P2-2 de la revisión r1).

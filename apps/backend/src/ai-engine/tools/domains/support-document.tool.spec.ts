@@ -25,13 +25,18 @@ function build(readiness = { ready: true, missing: [] as { label: string }[] }) 
       .mockResolvedValue({ accounts: [{ code: '513595', name: 'Otros' }] }),
   };
   const tool = createSupportDocumentTool({ invoicingService, supportDocuments } as any);
-  return { tool, invoicingService };
+  const propose = async (args: Record<string, unknown>) => {
+    const preview = await tool.preview?.(args, CONTEXT);
+    if (!preview) throw new Error('sin vista previa');
+    return preview;
+  };
+  return { tool, propose, invoicingService };
 }
 
 describe('create_support_document', () => {
   it('pide de una vez todo lo que falta', async () => {
-    const { tool, invoicingService } = build();
-    const preview = await tool.preview!({ payment_form: 'credito' }, CONTEXT);
+    const { propose, invoicingService } = build();
+    const preview = await propose({ payment_form: 'credito' });
     expect(preview.status).toBe('error');
     for (const part of ['proveedor', 'fecha de la compra', 'qué se compró', 'vencimiento']) {
       expect(preview.message).toContain(part);
@@ -40,7 +45,7 @@ describe('create_support_document', () => {
   });
 
   it('la propuesta muestra el total con IVA y que queda en borrador', async () => {
-    const preview = await build().tool.preview!(ARGS, CONTEXT);
+    const preview = await build().propose(ARGS);
     expect(preview.status).toBe('ok');
     expect(preview.changes.find(({ field }) => field === 'total')?.to).toBe(357000);
     expect(preview.message).toContain('borrador');
@@ -69,10 +74,7 @@ describe('create_support_document', () => {
   });
 
   it('rechaza una cuenta que no sirve', async () => {
-    const preview = await build().tool.preview!(
-      { ...ARGS, expense_account_code: '110505' },
-      CONTEXT,
-    );
+    const preview = await build().propose({ ...ARGS, expense_account_code: '110505' });
     expect(preview.status).toBe('error');
     expect(preview.message).toContain('110505');
   });
