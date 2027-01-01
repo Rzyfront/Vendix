@@ -56,6 +56,9 @@ const cases = [
   ['/', 'VENDIX.ONLINE', {}, '/marketing/index.html'],
   ['/index.html', 'vendix.online', {}, '/index.html'],
   ['/ayuda', 'vendix.online', {}, '/marketing/shell-noindex.html'],
+  // SEO-OPS-33: piloto de talleres sin indexar; en una tienda no existe.
+  ['/sectores/talleres-mecanicos', 'vendix.online', {}, '/marketing/shell-noindex.html'],
+  ['/sectores/talleres-mecanicos', 'tienda-demo.vendix.online', {}, '/sectores/talleres-mecanicos'],
   ['/pqr/consultar/T-123', 'vendix.online', {}, '/marketing/shell-noindex.html'],
   ['/pqr/gracias/T-123', 'vendix.online', {}, '/marketing/shell-noindex.html'],
   ['/legal/cookies', 'vendix.online', {}, '/marketing/shell.html'],

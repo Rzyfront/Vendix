@@ -1,0 +1,25 @@
+.workshop-ctas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 1.5rem 0;
+}
+.workshop-cta {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.75rem 1.25rem;
+  border-radius: 0.75rem;
+  font-weight: 700;
+  text-decoration: none;
+  border: 1px solid var(--color-border, #dbe8e1);
+  color: var(--color-text-primary, #0f172a);
+  background: var(--color-surface, #fff);
+}
+.workshop-cta--primary {
+  background: #047857;
+  border-color: #047857;
+  color: #fff;
+}
+.workshop-note {
+  font-weight: 600;
+}

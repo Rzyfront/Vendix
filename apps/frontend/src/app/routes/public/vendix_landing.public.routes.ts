@@ -77,12 +77,24 @@ const marginCalculatorRoutes: Routes = MARGIN_CALCULATOR_ENABLED
     ]
   : [];
 
+// SEO-OPS-33: página piloto de talleres (sin indexar). CloudFront la sirve con la shell noindex.
+const workshopPilotRoutes: Routes = [
+  {
+    path: 'sectores/talleres-mecanicos',
+    loadComponent: () =>
+      import('../../public/workshop-pilot/workshop-pilot-page.component').then(
+        (c) => c.WorkshopPilotPageComponent,
+      ),
+  },
+];
+
 export const vendixLandingPublicRoutes: Routes = [
   ...sectorGuideRoutes,
   ...sectorPageRoutes,
   ...implementationRoutes,
   ...comparisonRoutes,
   ...marginCalculatorRoutes,
+  ...workshopPilotRoutes,
   {
     path: '',
     loadComponent: () =>
