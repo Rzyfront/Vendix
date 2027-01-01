@@ -33,6 +33,8 @@ export function buildGuideJsonLd(
     headline: guide.title,
     description: guide.description,
     inLanguage: 'es-CO',
+    // La misma imagen de marca del og:image; la Prueba de resultados enriquecidos la marca como faltante.
+    image: `${VENDIX_ORIGIN}/og-image.png`,
     url,
     mainEntityOfPage: url,
     author: organization,

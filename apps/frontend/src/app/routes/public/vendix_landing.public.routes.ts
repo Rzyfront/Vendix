@@ -192,6 +192,8 @@ export const MARKETING_PRERENDERED_PATHS: readonly string[] = [
   // prerenderizadas. Las guías no se repiten a mano: salen de PUBLISHED_SECTOR_GUIDES.
   'comparativas/software-pos-colombia',
   ...PUBLISHED_SECTOR_GUIDES.map((key) => `guias/${key}`),
+  // SEO-TECH-19: calculadora de margen publicada (= MARGIN_CALCULATOR_PATH; literal para el test de sincronía).
+  'herramientas/calculadora-de-margen',
 ];
 
 /** Las mismas rutas de la app para esas páginas (componentes reales y sus interruptores). */
