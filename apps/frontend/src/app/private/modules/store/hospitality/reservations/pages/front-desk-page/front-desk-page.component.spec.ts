@@ -190,6 +190,27 @@ describe('HospitalityFrontDeskPageComponent — Recepción con la pestaña Reser
     expect(reservations.frontDesk.calls.count()).toBe(calls + 1);
   });
 
+  it('check-in de un toque sin titular abre el detalle en «Registrar titular» (QUI-1544)', async () => {
+    const page = await harness.navigateByUrl(
+      '/admin/hospitality/front-desk?tab=arrivals',
+      HospitalityFrontDeskPageComponent,
+    );
+    reservations.checkIn.and.returnValue(of({ holderMissing: true as const }));
+    const loads = reservations.frontDesk.calls.count();
+
+    page.quickCheckIn(page.rows()[0]);
+    harness.detectChanges();
+
+    expect(reservations.checkIn).toHaveBeenCalledOnceWith(1, {});
+    const detail = harness.fixture.debugElement.query(By.directive(DetailModalStub))
+      .componentInstance as DetailModalStub;
+    expect(detail.reservationId()).toBe(1);
+    expect(detail.startWith()).toBe('register_holder');
+    expect(page.checkingIn()).toBeNull();
+    expect(reservations.frontDesk.calls.count()).toBe(loads + 1);
+    expect(TestBed.inject(ToastService).error).not.toHaveBeenCalled();
+  });
+
   it('la URL vieja /admin/hospitality/reservations redirige a Recepción → Reservas', async () => {
     const page = await harness.navigateByUrl(
       '/admin/hospitality/reservations',

@@ -258,6 +258,14 @@ describe('settings-admin.tools · F-82..F-94', () => {
       }
     });
 
+    it('get_store_settings dice que el check-in de hotel se hace en Recepción, no en la configuración (QUI-1544)', () => {
+      const { tools } = buildTools();
+      const description = tools.find((tool) => tool.name === 'get_store_settings')!.description;
+      expect(description).toMatch(
+        /check-in de [^.:]*hotel no se activa en la configuración: se hace en Recepción[^.]*titular registrado en Huéspedes/,
+      );
+    });
+
     it('los 9 reads son readOnly sin confirmación', () => {
       const { tools } = buildTools();
       for (const name of READS) {

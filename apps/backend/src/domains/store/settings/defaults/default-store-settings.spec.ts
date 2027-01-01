@@ -35,6 +35,25 @@ describe('store settings defaults', () => {
     expect((merged as any).app).toBeUndefined();
   });
 
+  // QUI-1544 — nada leía `reservations.check_in` y Vex lo daba por la causa
+  // de un check-in de hotel bloqueado.
+  it('hides the retired reservations.check_in switch, even when a store saved it', () => {
+    const saved = {
+      reservations: {
+        check_in: { enabled: false },
+        allow_direct_reschedule: false,
+      },
+    };
+
+    const merged = mergeStoreSettingsWithDefaults(saved);
+
+    expect(merged.reservations).not.toHaveProperty('check_in');
+    expect(merged.reservations?.allow_direct_reschedule).toBe(false);
+    expect(merged.reservations?.reminders).toHaveLength(2);
+    expect(saved.reservations.check_in).toEqual({ enabled: false });
+    expect(mergeStoreSettingsWithDefaults({}).reservations).not.toHaveProperty('check_in');
+  });
+
   it('keeps the touch keypad for stores that never saved show_onscreen_keypad', () => {
     const merged = mergeStoreSettingsWithDefaults({
       pos: { allow_anonymous_sales: true },

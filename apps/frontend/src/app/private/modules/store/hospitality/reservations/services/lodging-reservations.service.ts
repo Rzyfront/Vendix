@@ -131,8 +131,8 @@ export class LodgingReservationsService {
 
   /**
    * H3.2 — check-in that opens the folio. A dirty room is not an error but a
-   * warning the desk confirms; any other failure rejects with text like the
-   * rest of the calls.
+   * warning the desk confirms, and a missing holder is a step to complete
+   * (QUI-1544); any other failure rejects with text like the rest of the calls.
    */
   checkIn(id: number, request: CheckInRequest): Observable<CheckInResult> {
     return this.http
@@ -141,9 +141,13 @@ export class LodgingReservationsService {
         map((res): CheckInResult => ({ reservation: res.data })),
         catchError((error: unknown) => {
           const parsed = parseApiError(error);
-          return parsed.errorCode === 'LODGING_CHECKIN_DIRTY_001'
-            ? of<CheckInResult>({ dirtyWarning: parsed.userMessage })
-            : this.handleError(error);
+          if (parsed.errorCode === 'LODGING_CHECKIN_DIRTY_001') {
+            return of<CheckInResult>({ dirtyWarning: parsed.userMessage });
+          }
+          if (parsed.errorCode === 'LODGING_CHECKIN_GUESTS_001') {
+            return of<CheckInResult>({ holderMissing: true });
+          }
+          return this.handleError(error);
         }),
       );
   }
