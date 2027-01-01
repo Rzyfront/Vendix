@@ -56,6 +56,7 @@ interface ResultMood {
 const MODULE_ROUTES: Partial<Record<ImportTargetKey, { route: string; label: string }>> = {
   products: { route: '/admin/products', label: IMPORT_APPLY_COPY.seeModule.products },
   customers: { route: '/admin/customers/all', label: IMPORT_APPLY_COPY.seeModule.customers },
+  suppliers: { route: '/admin/inventory/suppliers', label: IMPORT_APPLY_COPY.seeModule.suppliers },
 };
 
 /** Entries still being made: the accounting engine answers after the load ends. */

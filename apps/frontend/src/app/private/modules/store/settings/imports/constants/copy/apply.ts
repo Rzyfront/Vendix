@@ -115,7 +115,7 @@ export const IMPORT_APPLY_COPY = {
   back: 'Volver',
   newImport: 'Nueva importación',
   /** The module the records went to; it only opens it. */
-  seeModule: { products: 'Ver mis productos', customers: 'Ver mis clientes' },
+  seeModule: { products: 'Ver mis productos', customers: 'Ver mis clientes', suppliers: 'Ver mis proveedores' },
   retryOf: (n: number): string => `Reintento de la importación #${n}`,
   summaryOnly:
     'Detalle resumido: pasados 7 días solo guardamos qué se cargó, cuándo y quién, sin los datos de las filas',
