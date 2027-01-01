@@ -87,6 +87,7 @@ describe('DianEnablementInheritancePanelComponent (UI)', () => {
     expect(t).toContain(LEGAL);
     expect(t).toContain(`saldrán a nombre del NIT ${NIT}, dueño del software`);
     expect(t).toContain('producción');
+    expect(t).toContain('Se usará el PIN del software que tengas guardado');
   });
 
   it('keeps the button disabled until the checkbox is checked, then POSTs and emits inherited', async () => {
