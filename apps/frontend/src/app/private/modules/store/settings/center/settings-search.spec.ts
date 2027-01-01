@@ -145,6 +145,13 @@ describe('Buscador de Configuración', () => {
     expect(ids('reservas de más')[0]).toBe('reservas-de-mas');
   });
 
+  it('el envío de documentos soporte se encuentra como lo llama la gente (QUI-1511)', () => {
+    for (const query of ['soporte', 'documento soporte', 'documentos soporte', 'enviar documento soporte']) {
+      expect(ids(query)[0]).withContext(query).toBe('envio-documento-soporte');
+    }
+    expect(ids('soporte')).toContain('soporte-pago');
+  });
+
   it('«pagos» abre Métodos de pago', () => {
     expect(ids('pagos')[0]).toBe('metodos-pago');
     expect(ids('Métodos de pago')[0]).toBe('metodos-pago');
