@@ -341,6 +341,7 @@ export class SaleTicketAutoPrintService {
     if (!chargeMayBeLost(error)) return;
     if (typeof source !== 'function') return this.afterCharge(source, { ...options, uncertain: true });
     let failure: unknown = null;
+    const last = UNCERTAIN_DELAYS_MS[UNCERTAIN_DELAYS_MS.length - 1];
     for (const delay of [0, ...UNCERTAIN_DELAYS_MS]) {
       if (delay) await firstValueFrom(timer(delay));
       try {
@@ -348,6 +349,9 @@ export class SaleTicketAutoPrintService {
         failure = null;
         const orderIds = (found?.orderIds ?? []).filter((id) => !!id);
         if (!orderIds.length) continue;
+        // Esa fecha es de un cobro anterior: el de ahora puede estar terminando de guardarse.
+        const earlier = !!found?.doneAt && options.since !== undefined && !happenedSince(found.doneAt, options.since);
+        if (earlier && delay !== last) continue;
         const known = {
           ...(found?.invoice === false && { invoice: false }),
           ...(found?.doneAt && { doneAt: found.doneAt }),

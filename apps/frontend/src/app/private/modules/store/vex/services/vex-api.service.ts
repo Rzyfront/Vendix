@@ -446,6 +446,7 @@ export class VexApiService {
 
   /** La misma validación de Pagos, con su permiso. */
   applyPaymentCheck(checkId: number, paymentRef: string): Observable<VexPaymentCheck> {
+    const since = Date.now();
     return this.http
       .post<{ data: VexPaymentCheck }>(`${this.paymentChecksBase}/${checkId}/apply`, { payment_ref: paymentRef })
       .pipe(
@@ -460,6 +461,7 @@ export class VexApiService {
                   output: check,
                 })),
               ),
+              since,
             ),
         }),
         finishInBackground(),
@@ -480,6 +482,7 @@ export class VexApiService {
     batchId: string,
     stepIds: string[],
   ): Observable<VexWriteBatchResult> {
+    const since = Date.now();
     return this.http
       .post<{ data: VexWriteBatchResult }>(
         `${this.vexBase}/batches/${encodeURIComponent(batchId)}/approve`,
@@ -502,6 +505,7 @@ export class VexApiService {
                   output: { tickets_cobro: steps.flatMap((step) => step.tickets_cobro ?? []) },
                 })),
               ),
+              since,
             ),
         }),
         finishInBackground(),

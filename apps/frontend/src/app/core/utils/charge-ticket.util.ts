@@ -61,12 +61,14 @@ const LOST_APPROVAL_DELAYS_MS: readonly number[] = [0, 2000, 4000, 8000, 15_000,
 
 /**
  * Falló la respuesta de una acción aprobada, que pudo cobrar. `read` dice cómo quedó y
- * saca sus tickets; si no hay dónde leerlo, o no se supo, avisa. Nunca lanza.
+ * saca sus tickets; si no hay dónde leerlo, o no se supo, avisa. `since`: hora del equipo
+ * al aprobar; lo que se pagó antes lo cobró otro equipo, que ya sacó su ticket. Nunca lanza.
  */
 export async function recoverChargeTicket(
   injector: Injector,
   error: unknown,
   read?: () => Observable<LostApproval>,
+  since?: number,
 ): Promise<void> {
   if (!chargeMayBeLost(error)) return;
   try {
@@ -74,7 +76,7 @@ export async function recoverChargeTicket(
     for (const delay of read ? LOST_APPROVAL_DELAYS_MS : []) {
       if (delay) await firstValueFrom(timer(delay));
       last = await firstValueFrom(read!().pipe(catchError(() => of(null))));
-      if (last?.state === 'done') return await printChargeTicket(injector, last.output);
+      if (last?.state === 'done') return await printChargeTicket(injector, last.output, since);
     }
     if (last?.state === 'idle') return;
     const { SaleTicketAutoPrintService } = await import(
@@ -89,9 +91,10 @@ export async function recoverChargeTicket(
 /**
  * Saca el ticket del cobro. Solo para la respuesta en vivo de la acción: lo que
  * se vuelve a leer de una conversación no pasa por aquí. El motor de impresión
- * se carga al usarlo, para no entrar en el paquete inicial.
+ * se carga al usarlo, para no entrar en el paquete inicial. `lostSince`: se perdió la
+ * respuesta de lo aprobado a esa hora.
  */
-export async function printChargeTicket(injector: Injector, output: unknown): Promise<void> {
+export async function printChargeTicket(injector: Injector, output: unknown, lostSince?: number): Promise<void> {
   const tickets = chargeTicketsOf(output);
   if (!tickets.length) return;
   try {
@@ -99,6 +102,10 @@ export async function printChargeTicket(injector: Injector, output: unknown): Pr
       '../../private/modules/store/pos/services/sale-ticket-auto-print.service'
     );
     const printer = injector.get(SaleTicketAutoPrintService);
+    // Se sabe cuándo se cobró. No: un abono de cartera, que no queda entre los pagos de la
+    // orden, ni varias cuentas de la misma orden, donde una espera reemplazaría a la otra.
+    const datable = ({ order_id, payment_id, invoice }: ChargeTicketRef) =>
+      (!!payment_id || invoice !== false) && tickets.filter((other) => other.order_id === order_id).length === 1;
     await Promise.all(
       tickets.map(async (ticket) => {
         if (ticket.pending) {
@@ -115,6 +122,7 @@ export async function printChargeTicket(injector: Injector, output: unknown): Pr
           ...(ticket.invoice === false && { invoice: false }),
           ...(ticket.shipped_now && { shippedNow: true }),
           ...(ticket.invoices_now && { invoicesNow: true }),
+          ...(lostSince !== undefined && datable(ticket) && { uncertain: true, since: lostSince }),
         });
       }),
     );

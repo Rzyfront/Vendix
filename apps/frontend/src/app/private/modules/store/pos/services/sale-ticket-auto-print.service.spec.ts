@@ -778,10 +778,22 @@ describe('SaleTicketAutoPrintService', () => {
       load({ payments: [{ id: 1, amount: '100', state: 'succeeded', paid_at: minutesAgo(600) }] });
       // Otro equipo la cerró antes, o el reloj de este está adelantado: se ofrece, no se calla.
       await recover(lost, () => of({ orderIds: [7], doneAt: minutesAgo(10) }), { since: Date.now() });
+      for (const pause of [2000, 4000, 8000]) await tick(pause);
       expect(resolveAndPrint).not.toHaveBeenCalled();
       expect(toast.show).toHaveBeenCalledTimes(1);
       await recover(lost, () => of({ orderIds: [7], doneAt: minutesAgo(0) }), { since: Date.now() });
       expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+    });
+
+    it('si la cuenta aún trae la fecha del abono anterior, la vuelve a leer y saca el ticket', async () => {
+      const at = (minutes: number) => ({ orderIds: [7], doneAt: new Date(Date.now() - minutes * 60_000).toISOString() });
+      const source = jasmine.createSpy('source').and.returnValues(of(at(600)), of(at(0)));
+      await recover(lost, source, { invoice: false, since: Date.now() });
+      expect(toast.show).not.toHaveBeenCalled();
+      await tick(2000);
+      expect(source).toHaveBeenCalledTimes(2);
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+      expect(toast.show).not.toHaveBeenCalled();
     });
 
     it('si nunca se cobró, no imprime ni avisa', async () => {

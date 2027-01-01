@@ -196,7 +196,22 @@ describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
       lose('/batches/b1/approve');
       flush('/batches/b1', { status: 'applied', steps: [{ step_id: 's1' }, { step_id: 's2', tickets_cobro: [{ order_id: 7 }] }] });
       await done;
-      expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: undefined });
+      // Con la hora: si otro equipo aprobó antes el mismo lote, su ticket no se repite.
+      expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: undefined, uncertain: true, since: jasmine.any(Number) });
+    });
+
+    it('un abono de cartera y dos cuentas de una misma orden salen sin comparar la hora', async () => {
+      const tickets_cobro = [
+        { order_id: 7, invoice: false },
+        { order_id: 8, payment_id: 1 },
+        { order_id: 8, payment_id: 2 },
+      ];
+      await printChargeTicket(TestBed.inject(Injector), { tickets_cobro }, 123);
+      expect(afterCharge.calls.allArgs()).toEqual([
+        [7, { paymentId: undefined, invoice: false }],
+        [8, { paymentId: 1 }],
+        [8, { paymentId: 2 }],
+      ]);
     });
 
     it('el comprobante quedó aplicado: saca el ticket de su venta', async () => {
@@ -209,7 +224,7 @@ describe('Ticket de un cobro aprobado desde Vexi o Vex', () => {
         ticket_cobro: { order_id: 7, payment_id: 10 },
       });
       await done;
-      expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: 10 });
+      expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: 10, uncertain: true, since: jasmine.any(Number) });
     });
 
     it('una acción suelta avisa que se revise; un rechazo no', async () => {
