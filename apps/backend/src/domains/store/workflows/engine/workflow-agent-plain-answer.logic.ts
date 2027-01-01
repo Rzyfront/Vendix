@@ -28,6 +28,10 @@ const GOING: readonly RegExp[] = [
   /\b(?:marchando|para alla)\b/,
   /\bya (?:te )?(?:l[oa]s? )?(?:enviamos|despachamos|preparamos|alistamos|mandamos|pasamos|pedimos)\b/,
   /\bya (?:va|van|sale|salen|salio|salieron)\b/,
+  /\b(?:enviamos|despachamos|mandamos) (?:ya|ahora mismo|enseguida)\b/,
+  /\bl[oa]s? (?:esta|estan|estoy|estamos) (?:ya )?(?:preparando|alistando|empacando|cocinando|despachando|enviando)\b/,
+  // «Va por la 80»: where the delivery is.
+  /\b(?:va|van|viene|vienen) (?:ya )?por (?:la|el) (?:\d|calle|carrera|cra|avenida|autopista|barrio|puente|centro)/,
 ];
 /** «El pan lo horneamos cada mañana»: how it is made, for everyone. */
 const HOW_IT_IS_MADE =
@@ -65,8 +69,15 @@ const IN_GENERAL =
 /** «No te preocupes»: denies nothing. */
 const REASSURES = /\bno (?:te preocupes|se preocupe|hay (?:problema|de que|lio))\b|\bsin problema\b/g;
 
+/** Said when the sale is over: it wishes something, it tells nothing. */
+const FAREWELLS =
+  'buen provecho|(?:que )?(?:l[oa]s? )?disfrut(?:es?|en|al[oa]s?)(?: mucho)?(?: (?:de )?(?:tu|su|la|el) (?:comida|almuerzo|cena|desayuno|compra|dia|tarde|noche))?|' +
+  'a (?:ti|usted|ustedes)(?: por (?:preferir|elegir|escoger|escribir|confiar|comprar|contactar|visitar)\\p{L}*)?(?=[^\\p{L}\\d]*(?:$|[,.;!]))';
+const FAREWELL = new RegExp(`(?<!\\p{L})(?:${FAREWELLS})(?!\\p{L})`, 'gu');
+
 const COURTESIES = new RegExp(
   [
+    FAREWELLS,
     'hola',
     'buen[oa]s? (?:dias?|tardes?|noches?)|buenas',
     '(?:muchas |mil )?gracias(?: a (?:ti|usted))?(?: por (?:escribir|contactar|preferir|avisar|esperar|comunicar|visitar|tu (?:mensaje|interes|paciencia|comprension|confianza))\\p{L}*)?',
@@ -74,7 +85,7 @@ const COURTESIES = new RegExp(
     'a la orden|de nada|para servirte|bienvenid[oa]s?(?: a .*)?',
     '(?:feliz|lindo|linda|excelente) (?:dia|tarde|noche|semana|fin de semana|ano)|(?:que )?(?:tengas|pases|estes)(?: un| una)?(?: muy)? (?:buen|feliz|lind|excelent|bien)\\p{L}*(?: (?:dia|tarde|noche|semana))?',
     'hasta (?:luego|pronto)|chao|adios|saludos',
-    '(?:quedo|quedamos|estoy|estamos|aqui estoy|aqui estamos) (?:muy )?(?:atent[oa]s?|aqui|pendientes?|a la orden|para (?:ayudar|servir|atender)\\p{L}*).*',
+    '(?:quedo|quedamos|estoy|estamos|aqui estoy|aqui estamos) (?:muy )?(?:atent[oa]s?|aqui|pendientes?|a la orden|para (?:ayudar|servir|atender|lo que (?:necesit|quier|dese))\\p{L}*).*',
     'te esperamos(?: pronto)?(?=[^\\p{L}\\d]*$)',
     '(?:lo )?(?:siento|sentimos|lamento|lamentamos)(?: mucho)?|disculpa\\p{L}*|perdon\\p{L}*',
     'claro(?: que claro)?|por supuesto|entiendo',
@@ -95,6 +106,8 @@ const OF_THE_STORE =
   /\b(?:tenemos|tengo|manejamos|ofrecemos|vendemos|hay|aceptamos|contamos con|abrimos|abre|cerramos|cierra|atendemos|trabajamos|hacemos|somos|soy|ubicad[oa]s?|nos encuentras|(?:estamos|quedamos|nos encontramos) en (?:(?:la|el|todo el) )?(?:calle|carrera|cra|cr|cll?|avenida|av|diagonal|transversal|barrio|centro|local|sector|plaza|parque|autopista|via|vereda|km|kilometro)|horarios?|incluyen?|contienen?|traen?|vienen?|miden?|pesan?|disponibles?|garantia|https?:|www\.|hasta las \d)|\brecib(?:imos|o) .*\b(?:pagos?|efectivo|tarjetas?|transferencias?|nequi|daviplata)\b/;
 const YOU_CAN = /\b(?:pued\p{L}*|podrias?|podemos)\b/u;
 const WRITE_US = /^[^\p{L}]*(?:escribe|envia|cuenta|dime|dinos|manda|haz|visita|entra|elige|escoge|avisa|llama|mira|consulta)/u;
+/** «Transfiere 42 mil al Nequi 301…»: where the money goes. */
+const PAY_HERE = /^[^\p{L}]*(?:paga|transfiere|consigna)\b.*\b(?:nequi|daviplata|bancolombia|cuenta|llave|pse)\b/u;
 const I_TELL_YOU = /\b(?:te (?:ayud|cuent|explic|recomiend|recomend|compart)\p{L}*|ayudarte|te dejo (?:el|la|los|las|nuestr\p{L}*))\b/u;
 export const SAVED = new RegExp(
   `(?:registr|anot|guard|actualiz|recib|tom)\\p{L}*\\s+(?:tus?|el|la|los)\\s+(?:${DATUM}|datos|mensaje|pregunta|solicitud)\\b`,
@@ -128,7 +141,9 @@ const says = (pattern: RegExp, sentence: string): boolean => {
 };
 
 function sentenceSays(lower: string, item: boolean, existing: boolean): PlainAnswer | 'item' | null {
-  const flat = flatOf(lower).replace(REASSURES, ' ');
+  const whole = flatOf(lower).replace(REASSURES, ' ');
+  const flat = whole.replace(FAREWELL, ' ');
+  if (flat !== whole && !/\p{L}{3}/u.test(flat)) return 'courtesy';
   if (!/\p{L}{3}/u.test(flat)) return null;
   if (promisesNotice(flat)) return 'claims';
   if (DONE_FOR_YOU.some((pattern) => says(pattern, flat)) || says(I_DID_IT, lower)) return 'claims';
@@ -137,13 +152,13 @@ function sentenceSays(lower: string, item: boolean, existing: boolean): PlainAns
   const rest = polite.replace(AGREES, ' ');
   const words = rest.match(/\p{L}+|\d+/gu) ?? [];
   const agrees = rest !== polite;
-  if (words.length <= NAME_WORDS && rest !== flat && !/\d|(?:ad|id)[oa]s?\b/.test(rest)) return agrees ? 'agrees' : 'courtesy';
+  if (words.length <= NAME_WORDS && rest !== whole && !/\d|(?:ad|id)[oa]s?\b/.test(rest)) return agrees ? 'agrees' : 'courtesy';
   // With something already created, «ya no lleva gaseosa» or «son 3» talk about it.
   const itself = existing ? /^[^\p{L}]*(?:el|la|los|las|nuestr[oa]s?|cada)\b(?!.*\b(?:ya|ahora)\b)/u : IN_ITSELF;
   const denies = SAYS_NO.test(rest) && !(existing && /\bya no\b|\bcancelad|\b(?:sin|no lleva|no va)\b/.test(rest));
   if (
     denies ||
-    [PRICED, OF_THE_STORE, YOU_CAN, WRITE_US, I_TELL_YOU, SAVED, ACCOUNT, DEPENDS].some((pattern) => pattern.test(rest)) ||
+    [PRICED, OF_THE_STORE, YOU_CAN, WRITE_US, PAY_HERE, I_TELL_YOU, SAVED, ACCOUNT, DEPENDS].some((pattern) => pattern.test(rest)) ||
     IN_GENERAL.test(rest) ||
     (itself.test(rest) && !agrees && !OF_THIS_MOMENT.test(rest.replace(/\bcada manana\b/g, ' ')))
   ) {
@@ -202,6 +217,9 @@ const CLOSED_IT = new RegExp(
 );
 /** Said as finished: a question after it («¿con salsas?») does not undo it. */
 const CLOSED_ALREADY: readonly RegExp[] = [
+  // «Ya metimos tu orden al sistema», «Quedas en lista»
+  /\bya (?!anot|apunt|tom|recib|tenem|vimos|revis|leimos|sabem|consult|busc|encontr)\p{L}+[aei]mos (?:tu|su|el|la) (?:pedido|orden|compra|domicilio|encargo|cita|reserva|reservacion|turno|cotizacion)\b/u,
+  /\bquedas? (?:ya )?en (?:la )?lista\b(?! de espera)/,
   /\b(?:ya|todo) (?:(?:te|todo|ya) )?(?:quedo|quedaron|quedaste)\b(?! (?:agotad|sin\b|pendient|cancelad|anotad|apuntad|poc|solo\b|en \$))/,
   /\bquedo todo\b(?! (?:anotad|apuntad))|\bya esta todo\b(?! para\b)/,
   /\bya (?:te )?(?:l[oa]s? )?(?:registramos|pedimos|montamos|apartamos|separamos|agendamos|reservamos|programamos|confirmamos|creamos|procesamos|encargamos|ordenamos)\b/,

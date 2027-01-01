@@ -5,12 +5,31 @@ import {
   KnownRecord,
   asksCustomer,
   names,
+  numberAt,
   plain,
   promisesPerson,
   readsAsClosed,
   unprovenClosings,
   withoutQuestions,
 } from './workflow-agent-closing.logic';
+import {
+  CLOCK,
+  IN_A_WHILE,
+  KIND_WORDS,
+  MONEY,
+  READY,
+  ToldRecord,
+  amountsIn,
+  numberOf,
+  sameAmount,
+  sameTime,
+  sameWord,
+  toldOf,
+  withoutAddress,
+  withoutDate,
+  words,
+  wrongQuantity,
+} from './workflow-agent-facts.logic';
 import { SAVED, givesFacts, onlyThanks, plainAnswer, unbackedAnswer, withoutCourtesy } from './workflow-agent-plain-answer.logic';
 import { gaveEverything, gaveSaleData, refuses, saysItCannot } from './workflow-agent-sale-data.logic';
 
@@ -19,6 +38,7 @@ import { gaveEverything, gaveSaleData, refuses, saysItCannot } from './workflow-
  * customer: answers, templates and hand-off messages. A recent order, a real
  * number or an approval that waits do not open it. Each sentence leaves only if
  *  - a tool of THIS turn did what it says,
+ *  - a query of THIS turn returned the record and no datum of the sentence is another one,
  *  - it tells a saved record exactly as the database has it, and the customer
  *    was not asking for something else, or
  *  - it asks, informs, is polite or passes the chat to a person.
@@ -67,6 +87,24 @@ export function wantsSomething(asked: string, saidBefore = ''): boolean {
   const flat = plain(asked).replace(ONLY_ASKING, ' ');
   if (WANTS.test(flat)) return true;
   return asksCustomer(saidBefore) && !onlyThanks(asked) && !ABOUT_STATUS.test(flat);
+}
+
+/** «Quiero el estado de mi pedido», «necesito que me digan cómo va»: they only want to know. */
+const ASKS_FOR_IT =
+  /\b(?:quier\p{L}*|quisiera|dese[oa]|necesito|dame|deme|regal[ae]me|me (?:das|regalas|dices|confirmas|(?:puedes|podrias|pueden) (?:dar|decir|confirmar|regalar)))\s+(?:(?:ver|revisar|mirar|rastrear|conocer|tener|que|me|nos|diga[ns]?|digas|cuente[ns]?|informe[ns]?|confirme[ns]?|por favor|el|la|los|las|un|una|del|de) )*(?:estado|informacion|info|detalles?|numero|total|valor|como va|(?:mi|mis) \p{L}+)(?!\p{L})/gu;
+const MY_RECORD = /\b(?:mi|el|la) (?:pedido|orden|compra|domicilio|cita|reserva) (?:de|con) (?:\d+|una?|dos|tres) \p{L}+|\b(?:\d+|dos|tres) (?:pedidos|ordenes|citas|reservas)\b/gu;
+const SAYS_NO = /^[^\p{L}]*no\b/u;
+
+/**
+ * With the record just read, asking for it («quiero saber de mi pedido») or
+ * giving the number the store asked for is not asking for something else.
+ */
+export function asksForMore(asked: string, saidBefore: string, known: readonly KnownRecord[]): boolean {
+  let flat = plain(asked).normalize('NFC');
+  for (const { number } of known) flat = flat.split(plain(number)).join(' ');
+  if (WANTS.test(flat.replace(ONLY_ASKING, ' ').replace(MY_RECORD, ' ').replace(ASKS_FOR_IT, ' '))) return true;
+  // «¿Lo cambio a 3?» → «Sí»
+  return !SAYS_NO.test(flat) && !onlyThanks(asked) && asksCustomer(saidBefore) && (plain(saidBefore).match(/[^.!?\n]*\?/g) ?? []).some((question) => WANTS.test(question.replace(ASKS_FOR_IT, ' ')));
 }
 
 const OF_A_SALE = /\b(?:pedi\p{L}*|orden|compra|domicilio|cita|reserva|turno|cotizacion|qued\p{L}*|direccion|lleg\p{L}*|demor\p{L}*)\b/u;
@@ -198,14 +236,6 @@ function wasDone(verb: string, sentence: string, ctx: GateContext): boolean {
 
 // ── What the text says of a saved record ───────────────────────────────────
 
-const words = (text: string): string[] => plain(text).match(/\p{L}+|\d+/gu) ?? [];
-const singular = (word: string): string => word.replace(/s$/, '');
-const sameWord = (a: string, b: string): boolean =>
-  singular(a) === singular(b) || (a.length > 4 && b.length > 4 && a.replace(/es$/, '') === b.replace(/es$/, ''));
-
-const NUMBERS: Readonly<Record<string, number>> = { un: 1, una: 1, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10, media: 0.5 };
-const numberOf = (word: string): number | null => (/^\d+$/.test(word) ? Number(word) : (NUMBERS[word] ?? null));
-
 /** The only words, besides the saved data, that a sentence about a record may have. */
 const PLAIN_TALK = new Set(
   (
@@ -225,81 +255,6 @@ const STATE_WORDS: ReadonlyArray<readonly [word: RegExp, states: readonly string
   [/^(?:cancelad[oa]|anulad[oa])$/, ['cancelled', 'refunded']],
   [/^pendiente$/, ['created', 'pending_payment', 'pending_delivery', 'pending', 'draft', 'sent']],
 ];
-const READY = ['pending_delivery', 'shipped', 'delivered', 'finished', 'completed'];
-const KIND_WORDS: Readonly<Record<ClosingKind, RegExp>> = {
-  order: /\b(?:pedido|orden|compra|domicilio|encargo|entrega|envio)\b/,
-  booking: /\b(?:cita|reserva|reservacion|turno)\b/,
-  quotation: /\bcotizacion\b/,
-};
-const IN_A_WHILE =
-  /\b(?:en|de) (?:(?:unos|aproximadamente|menos de|como|maximo|mas o menos) )*(?:\d+|una|media|dos)(?: ?(?:a|-|o|y) ?\d+)? ?(?:min\p{L}*|horas?)\b/gu;
-const CLOCK = /\b(?:a )?las? (\d{1,2})(?:[:.](\d\d))?(?: ?(am|pm)\b| (?:de|en|por) la (manana|tarde|noche)\b)?|\b(\d{1,2})[:.](\d\d)(?: ?(am|pm)\b)?|\b(\d{1,2}) ?(am|pm)\b/g;
-const WEEKDAYS = ['domingo', 'lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado'];
-const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
-const MONEY = /\$\s?(\d{1,3}(?:[.,]\d{3})+|\d+)(?:[.,]\d{1,2}(?!\d))?|\btotal(?: es)?(?: de)?:? ?(\d{1,3}(?:[.,]\d{3})+|\d{4,})/g;
-
-/** «A las 3» is 15:00 or 03:00; with «pm» only 15:00. */
-function sameTime(saved: string, match: RegExpMatchArray): boolean {
-  const [hour, minute] = saved.split(':').map(Number);
-  const saidHour = Number(match[1] ?? match[5] ?? match[8]);
-  const saidMinute = Number(match[2] ?? match[6] ?? 0);
-  const half = match[3] ?? match[7] ?? match[9] ?? (match[4] === 'manana' ? 'am' : match[4] ? 'pm' : undefined);
-  if (saidMinute !== (minute || 0)) return false;
-  if (saidHour > 12) return saidHour === hour;
-  return saidHour % 12 === hour % 12 && (!half || (half === 'pm') === hour >= 12);
-}
-
-const addDays = (day: string, days: number): string =>
-  new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
-
-/** Takes the saved date out of the sentence; null when it gives another one. */
-function withoutDate(flat: string, saved: string | undefined, today: string): string | null {
-  let wrong = false;
-  const check = (said: boolean): string => {
-    if (!said) wrong = true;
-    return ' ';
-  };
-  const day = saved ? new Date(`${saved}T00:00:00Z`) : null;
-  const out = flat
-    .replace(/\b\d{4}-\d\d-\d\d\b/g, (said) => check(said === saved))
-    .replace(/\b(\d{1,2})\/(\d{1,2})(?:\/\d{2,4})?\b/g, (_all, d: string, m: string) => check(day?.getUTCDate() === Number(d) && day.getUTCMonth() + 1 === Number(m)))
-    .replace(new RegExp(`\\b(\\d{1,2}) de (${MONTHS.join('|')})\\b(?: (?:de|del) \\d{4})?`, 'g'), (_all, d: string, m: string) =>
-      check(day?.getUTCDate() === Number(d) && MONTHS[day.getUTCMonth()] === m),
-    )
-    .replace(new RegExp(`\\b(${WEEKDAYS.join('|')})(?: (\\d{1,2})\\b(?!:))?`, 'g'), (_all, name: string, d?: string) =>
-      check(!!day && WEEKDAYS[day.getUTCDay()] === name && (!d || day.getUTCDate() === Number(d))),
-    )
-    .replace(/\bpasado manana\b/g, () => check(saved === addDays(today, 2)))
-    .replace(/(?<!\bla )\bmanana\b/g, () => check(saved === addDays(today, 1)))
-    .replace(/\bhoy\b/g, () => check(saved === today));
-  return wrong ? null : out;
-}
-
-/** Takes the saved address (or how it begins) out of the sentence. */
-function withoutAddress(said: string[], address: string | undefined): string[] {
-  const saved = words(address ?? '');
-  for (let at = 0; saved.length > 1 && at < said.length; at += 1) {
-    let length = 0;
-    while (length < saved.length && said[at + length] === saved[length]) length += 1;
-    if (length > 1 && saved.slice(0, length).some((word) => /\d/.test(word))) return [...said.slice(0, at), ...said.slice(at + length)];
-  }
-  return said;
-}
-
-/** The quantity said of a product is not the saved one (or it is another product). */
-function wrongQuantity(said: readonly string[], record: KnownRecord): boolean {
-  const lines = (record.saved?.lines ?? []).map((line) => ({ name: words(line.name), quantity: line.quantity }));
-  return said.some((word, i) => {
-    const quantity = numberOf(word);
-    const next = said[i + 1] === 'x' ? said[i + 2] : said[i + 1];
-    if (quantity === null || !next) return false;
-    const same = lines.filter((line) => line.name.some((part) => sameWord(part, next)));
-    if (!same.length) return false;
-    const all = same.reduce((sum, line) => sum + line.quantity, 0);
-    return quantity !== all && !same.some((line) => line.quantity === quantity);
-  });
-}
-
 /** The sentence says of `record` only what is saved. */
 function tellsSaved(sentence: string, record: KnownRecord, ctx: GateContext): boolean {
   const named = names(sentence, record.number);
@@ -341,6 +296,82 @@ function tellsSaved(sentence: string, record: KnownRecord, ctx: GateContext): bo
     if (/^list[oa]$/.test(word) && /^(?:esta|estan|queda|quedo|ya|va)$/.test(said[i - 1] ?? '')) return READY.includes(saved.state ?? '');
     return PLAIN_TALK.has(word) || own.some((part) => sameWord(part, word));
   });
+}
+
+// ── What the text says of a record a query of this turn returned ───────────
+
+/** How a record goes («entregado», «salió»): compared with its state, never a change. */
+const ITS_STATE =
+  /^(?:(?:confirm|acept|aprob|cre|registr|agend|reserv|program|realiz|mont|prepar|proces|empac|despach|envi|entreg|finaliz|complet|termin|culmin|cancel|anul|pag|reembols)ad[oa]s?|recibid[oa]s?|hech[oa]s?|salid[oa]|salio|llego|entrego|despacho|envio|confirmo|registro|creo|cancelo|anulo|(?:entreg|despach|envi)aron|avisamos|aviso)$/;
+/** «Lo cancelé», «lo confirmamos»: who writes says they did it. */
+const BY_ME = /(?<!\p{L})(?:\p{L}+é|(?:he|hemos|acabo de|acabamos de) \p{L}+)(?!\p{L})/gu;
+
+/** The records read in this turn, each one with everything that is saved of it. */
+function readRecords(ctx: GateContext): KnownRecord[] {
+  const byNumber = new Map<string, KnownRecord>();
+  for (const record of ctx.known.filter(({ read }) => read)) {
+    const same = ctx.known.filter((other) => !other.read && other.kind === record.kind && other.number === record.number);
+    byNumber.set(`${record.kind} ${record.number}`, {
+      ...record,
+      saved: Object.assign({}, ...same.map(({ saved }) => saved), record.saved) as KnownRecord['saved'],
+    });
+  }
+  return [...byNumber.values()];
+}
+
+/** «Tienes dos pedidos:», «Estos son tus pedidos:» */
+const LISTS = /\b(?:tienes?|hay|encontre|encontramos|veo|aparecen|registras|son)\b[^,;:.]*?\b(?<kind>pedidos|ordenes|compras|citas|reservas|cotizaciones)\b/;
+
+interface ReadTalk {
+  told: ToldRecord['told'];
+  /** It is surely of a record that was read, and another datum than the saved one. */
+  untrue: boolean;
+  /** The last record it gives the number of: what follows is about it. */
+  last?: KnownRecord;
+}
+
+/** What a sentence tells of what was read, each record with its own piece. */
+function tellsRead(sentence: string, reads: readonly KnownRecord[], ctx: GateContext, before?: KnownRecord): ReadTalk {
+  const nothing: ReadTalk = { told: 'unknown', untrue: false, last: before };
+  if (!reads.length) return nothing;
+  const lower = sentence.toLowerCase();
+  const changed = [...lower.matchAll(BY_ME)].some(([said]) => !words(said).some((word) => TELLS.test(word) || NOT_VERBS.test(word)));
+  const acts = changed || actsOf(sentence, true).some((verb) => !ITS_STATE.test(verb));
+  const of = (kind: ClosingKind) => reads.filter((record) => record.kind === kind);
+  const compare = (text: string, record: KnownRecord): ToldRecord => {
+    const same = of(record.kind);
+    return toldOf(text, record, { today: ctx.today, customerName: ctx.customerName, how_many: [same.length, same.filter(({ live }) => live).length] });
+  };
+  const named = reads
+    .map((record) => ({ record, at: numberAt(sentence, record.number) }))
+    .filter(({ at }) => at >= 0)
+    .sort((a, b) => a.at - b.at);
+  if (named.length > 0) {
+    // «El ORD-1 está en preparación y el ORD-2 va en camino»
+    const flat = plain(sentence);
+    const told = named.map(({ record, at }, i) => compare(flat.slice(i === 0 ? 0 : at, named[i + 1]?.at), record).told);
+    const untrue = told.includes('contradicts');
+    return {
+      told: untrue ? 'contradicts' : acts || told.includes('unknown') ? 'unknown' : 'agrees',
+      untrue,
+      last: named.at(-1)?.record,
+    };
+  }
+  const list = LISTS.exec(plain(sentence));
+  if (list) {
+    const kind = (Object.keys(KIND_WORDS) as ClosingKind[]).find((k) => KIND_WORDS[k].test(list.groups!.kind.replace(/(?:es|s)$/, '')));
+    const count = words(sentence).map(numberOf).find((n) => n !== null);
+    const same = kind ? of(kind) : [];
+    const counted = count !== undefined && count !== null;
+    const right = !counted || count === same.length || count === same.filter(({ live }) => live).length;
+    if (same.length > (counted ? 0 : 1) && !acts) return { ...nothing, told: right ? 'agrees' : 'contradicts', untrue: !right };
+  }
+  const live = reads.filter((record) => record.live);
+  const latest = /\bultim[oa]\b|\bmas reciente\b/.test(plain(sentence)) ? reads[0] : undefined;
+  const record = before ?? latest ?? (live.length === 1 ? live[0] : reads.length === 1 ? reads[0] : undefined);
+  if (!record) return nothing;
+  const { told, state } = compare(sentence, record);
+  return { ...nothing, told: told === 'agrees' && acts ? 'unknown' : told, untrue: told === 'contradicts' && !!state };
 }
 
 /** Without a change verb, it still gives another quantity or address than the saved ones. */
@@ -405,17 +436,41 @@ function anotherTime(sentence: string, ctx: GateContext): boolean {
   return [...withoutMoney(flat).matchAll(CLOCK)].some((time) => !booked.some(({ saved }) => sameTime(saved!.start_time!, time)));
 }
 
+/** «Ya cargué tu pedido»: the whole sale is what was done, not one more product in it. */
+function placedIt(verb: string, sentence: string): boolean {
+  return (
+    !CHANGES.test(verb) &&
+    !WRITES_DOWN.test(verb) &&
+    new RegExp(`\\b${verb}\\s+(?:ya\\s+)?(?:tu|su|el|la)\\s+(?:nuev[oa]\\s+)?(?:pedido|orden|compra|domicilio|encargo|cita|reserva|reservacion|turno|cotizacion)\\b`).test(plain(sentence))
+  );
+}
+
 // ── The gate ───────────────────────────────────────────────────────────────
 
+const ACK = /\b(?:ok|okay|list[oa]|dale|vale|perfecto|bueno|super|genial|excelente|ya|gracias|muchas|muy amable)\b/g;
+/** «Ok gracias», «👍»: it asks for nothing. */
+const acknowledges = (asked: string): boolean => asked.trim() !== '' && !/[\p{L}\d?]/u.test(withoutCourtesy(plain(asked)).replace(ACK, ' '));
+/** «No gracias, solo preguntaba» */
+const declines = (asked: string): boolean =>
+  SAYS_NO.test(plain(asked)) &&
+  !/[\p{L}\d?]/u.test(
+    withoutCourtesy(plain(asked))
+      .replace(/\b(?:no|nada|mas|eso es todo|asi esta bien|por ahora|solo (?:preguntaba|miraba|averiguaba|queria (?:saber|preguntar))|lo (?:voy a pensar|pienso)|despues|luego|te aviso|les aviso)\b/g, ' ')
+      .replace(ACK, ' '),
+  );
+/** «Le pagas al domiciliario cuando llegue»: someone is already bringing it. */
+const THE_COURIER = /\b(?:el|al|un|nuestro) (?:domiciliari[oa]|repartidor\p{L}*|mensajer[oa])(?!\p{L})/u;
 const ALL_KINDS: ReadonlySet<ClosingKind> = new Set<ClosingKind>(['order', 'booking', 'quotation']);
 
 const tellsAnySaved = (sentence: string, ctx: GateContext): boolean => ctx.known.some((record) => tellsSaved(sentence, record, ctx));
 
 /** Some sentence of `text` tells a saved record as it is. */
 export function talksOfSaved(text: string, ctx: GateContext): boolean {
+  const reads = readRecords(ctx);
   return tidy(text)
     .split(SENTENCES)
-    .some((sentence) => tellsAnySaved(withoutQuestions(sentence), ctx));
+    .map(withoutQuestions)
+    .some((sentence) => tellsAnySaved(sentence, ctx) || tellsRead(sentence, reads, ctx).told === 'agrees');
 }
 
 /** Why `text` may not reach the customer, or null when it may. */
@@ -427,19 +482,35 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   const [invented] = unprovenClosings(whole, { created: ALL_KINDS, known: [], heard });
   if (invented) return { kind: invented, reason: 'claims' };
 
-  const wants = wantsSomething(ctx.asked, ctx.saidBefore);
+  const reads = readRecords(ctx);
+  const more = reads.length > 0 && asksForMore(ctx.asked, ctx.saidBefore, ctx.known);
+  const nothingElse = declines(ctx.asked);
+  const wants = !nothingElse && (reads.length > 0 ? more : wantsSomething(ctx.asked, ctx.saidBefore));
   const promised = promisesPerson(whole);
   const open = promised || asksCustomer(whole, promised);
   const questions = plain(whole).match(/[^.!?\n]*\?/g) ?? [];
   /** What it asks is only whether they want something more. */
   const onlyExtra = !promised && questions.length > 0 && questions.every((question) => EXTRA.test(question));
   const about = ctx.known.find((record) => record.live)?.kind ?? null;
+  let last: KnownRecord | undefined;
   const left: string[] = [];
   let backed = false;
+  /** Backed by what a query of this turn returned. */
+  let read = false;
   for (const sentence of whole.split(SENTENCES)) {
     const said = withoutQuestions(sentence);
     if (!/\p{L}{2}/u.test(said)) {
       left.push(sentence);
+      continue;
+    }
+    // A query of this turn returned it: the data decide, not the words.
+    const told = tellsRead(said, reads, ctx, last);
+    last = told.last;
+    if (told.untrue) return { kind: last?.kind ?? about ?? reads[0].kind, reason: 'claims' };
+    const isOff = /\b(?:cancelad|anulad)[oa]/.test(plain(said));
+    if (told.told === 'agrees' && (!more || isOff)) {
+      backed = true;
+      read = true;
       continue;
     }
     // Asked for something else, telling how the saved one goes reads as a yes.
@@ -455,7 +526,7 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
     const pending = acts.filter((verb) => {
       if (open && WRITES_DOWN.test(verb)) return false;
       // Before anything exists the AI may put the order together while it asks.
-      if (!existing && ctx.created.size === 0) return !(open && !UNDOES.test(verb)) && !SAVED.test(plain(said));
+      if (!existing && ctx.created.size === 0) return !(open && !UNDOES.test(verb) && !placedIt(verb, said)) && !SAVED.test(plain(said));
       return ctx.created.size === 0 || CHANGES.test(verb);
     });
     if (pending.length > 0) return { kind: about, reason: 'claims' };
@@ -466,7 +537,9 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
     }
     left.push(sentence);
   }
-  const rest = backed ? left.join('\n') : whole;
+  // «¡Listo, Ana!» next to what was read gives nothing else for done.
+  const polite = (sentence: string) => read && !more && ['courtesy', 'agrees'].includes(plainAnswer(withoutQuestions(sentence)));
+  const rest = backed ? left.filter((sentence) => !polite(sentence)).join('\n') : whole;
   if (!/\p{L}{2}/u.test(rest)) return null;
   const [unproven] = unprovenClosings(rest, { created: ctx.created, known: [], heard });
   if (unproven) return { kind: unproven, reason: 'claims' };
@@ -474,7 +547,10 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   if (ctx.created.size > 0) return null;
   const closed = readsAsClosed(rest);
   if (closed) return { kind: closed, reason: 'claims' };
-  const answer = unbackedAnswer(rest, onlyThanks(ctx.asked), existing);
+  // «Ok gracias» → «¡Perfecto! Cualquier cosa me escribes»
+  const settled = nothingElse || (acknowledges(ctx.asked) && !asksCustomer(ctx.saidBefore));
+  const thanked = onlyThanks(ctx.asked) || (settled && ['agrees', 'courtesy'].includes(plainAnswer(rest)));
+  const answer = unbackedAnswer(rest, thanked, existing);
   if (answer === 'claims') return { kind: about, reason: 'claims' };
   if (answer === 'unclear') return asksAboutProducts(ctx, rest, existing) ? null : { kind: about, reason: 'unclear' };
   // Asked to change what exists, only prices and how the store works are not a yes:
@@ -486,10 +562,19 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   // The flow closes the sale and the customer just gave their data: whatever it
   // informs, they would wait for something that does not exist.
   const nothingMissing = !open || (onlyExtra && gaveEverything(ctx.asked));
-  if (ctx.closes && !existing && nothingMissing && !backed && gaveSaleData(ctx.asked, ctx.saidBefore) && !refuses(rest)) {
+  if ((ctx.closes || THE_COURIER.test(plain(rest))) && !existing && nothingMissing && !backed && gaveSaleData(ctx.asked, ctx.saidBefore) && !refuses(rest)) {
     return { kind: null, reason: 'unclear' };
   }
   return null;
+}
+
+/** DINERO: every amount it gives is the total of something saved («Paga $42.000 al Nequi…»). */
+function onlySavedTotal(sentence: string, ctx: GateContext): boolean {
+  const flat = plain(sentence);
+  const amounts = amountsIn(flat);
+  if (!amounts.length) return !/\$/.test(sentence);
+  const totals = ctx.known.filter((record) => record.live).map((record) => record.saved?.total);
+  return amounts.every((amount) => totals.some((total) => sameAmount(amount, total))) && !contradicts(withoutMoney(flat), ctx);
 }
 
 /**
@@ -501,7 +586,8 @@ export function informationOf(text: string, ctx: GateContext): string {
     .split(SENTENCES)
     .filter(
       (sentence) =>
-        !/\$|\?|\btotal\b/i.test(sentence) &&
+        !/\?|\btotal\b/i.test(sentence) &&
+        onlySavedTotal(sentence, ctx) &&
         !promisesPerson(sentence) &&
         !tellsAnySaved(sentence, ctx) &&
         !actsOf(sentence, true).length &&

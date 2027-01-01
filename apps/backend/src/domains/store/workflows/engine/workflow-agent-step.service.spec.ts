@@ -972,6 +972,52 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
     expect(sentText(t)).toBe('¿Cuál es tu dirección de entrega?');
   });
 
+  describe.each([['with «Al terminar»', 'order' as const], ['without it', undefined]])('asked how the order goes, with the order read by a tool (review r8 M1) · %s', (_name, on_close) => {
+    const N = 'ORD-260101-0007';
+    const turn = (...said: string[]) =>
+      setup({
+        stage: makeStage({ tools: auto('vendix.customer.orders_status', 'vendix.whatsapp.handoff'), ...(on_close && { on_close }) }),
+        messages: [inbound('¿cómo va mi pedido?')],
+        aiResults: [calls('customer__orders_status', {}), ...said.map(says)],
+        toolOutcomes: [
+          { status: 'done', record_id: null, data: { orders: [{ order_number: N, date: '2026-12-31', state: 'processing', total: 42000, pending_amount: 0 }] } },
+        ],
+        toolOutcome: { status: 'done', record_id: 31 },
+      });
+
+    it.each([`Tu pedido ${N} está en preparación, con un total de $42.000.`, `Ana, tu pedido ${N} se encuentra en preparación.`])(
+      '«%s» is sent as it is, at once',
+      async (text) => {
+        const t = turn(text);
+        await t.service.execute(row);
+        expect(sentText(t)).toBe(text);
+        expect(t.ai.run).toHaveBeenCalledTimes(2);
+        expect(t.conversations.addSystemNote).not.toHaveBeenCalled();
+        expect(t.settled[0]).toMatchObject({ outcome: 'replied' });
+      },
+    );
+
+    it('an untrue one is corrected with what is saved, and then the true one is sent', async () => {
+      const t = turn(`Tu pedido ${N} ya va en camino.`, 'Tu pedido sigue en preparación.');
+      await t.service.execute(row);
+      const told = t.ai.run.mock.calls[2][0].messages.at(-1).content;
+      expect(told).toContain(`Pedido ${N}, estado: en preparación, total $42.000`);
+      expect(told).not.toMatch(/no se creó|no existe/);
+      expect(sentText(t)).toBe('Tu pedido sigue en preparación.');
+      expect(t.settled[0]).toMatchObject({ outcome: 'replied' });
+    });
+
+    it('if it insists, neither the note nor the customer reads that it was not created', async () => {
+      const t = turn(`Tu pedido ${N} ya va en camino.`, `Tu pedido ${N} ya fue entregado.`);
+      await t.service.execute(row);
+      const { summary, customer_message } = JSON.parse(t.tools.call.mock.calls[1][0].rawArgs);
+      expect(summary).toContain(`Pedido ${N}, estado: en preparación`);
+      expect(summary).toContain('preguntó por algo que ya existe');
+      expect(summary).not.toMatch(/no pudo crear|no llegó a crearse/);
+      expect(customer_message).toBe('¡Gracias! Una persona de la tienda revisa tu solicitud y te confirma por este chat.');
+    });
+  });
+
   it('«pasar a una persona» never offers what creates an order, even if it was left on (review r1 M4)', async () => {
     const t = setup({ stage: makeStage({ tools: ORDER, on_close: 'handoff' }) });
     await t.service.execute(row);

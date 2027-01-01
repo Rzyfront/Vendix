@@ -1,5 +1,5 @@
 import { GateContext, gateStop, informationOf, wantsSomething } from './workflow-agent-gate.logic';
-import type { KnownRecord } from './workflow-agent-closing.logic';
+import { KnownRecord, evidenceOf, promisesPerson } from './workflow-agent-closing.logic';
 
 /** Review r6 of QUI-1547 (M1): the single gate for everything the customer reads. */
 const ORDER: KnownRecord = {
@@ -290,5 +290,338 @@ describe('QUI-1547 · what goes after the summary of the system', () => {
         withOrder(),
       ),
     ).toBe('Envía el comprobante al 3014577970 (Nequi).');
+  });
+});
+
+/** Review r8: with «Al terminar» and without it, as the flows already published. */
+describe.each([
+  ['with on_close', true],
+  ['without on_close', false],
+])('QUI-1547 · gate: the data decide, not the words (review r8) · %s', (_name, closes) => {
+  const ORD = 'ORD-260101-0007';
+  const TODAY = '2027-01-01';
+  const ask = (over: Partial<GateContext>) => ctx({ today: TODAY, customerName: 'Ana Pérez', closes, heard: `${over.asked ?? ''}`, ...over });
+  const order = (state: string, over: Record<string, unknown> = {}) => ({
+    order_number: ORD,
+    date: '2026-12-31',
+    state,
+    total: 42000,
+    pending_amount: 0,
+    currency: 'COP',
+    ...over,
+  });
+  const readOrders = (...orders: unknown[]) => evidenceOf('vendix.customer.orders_status', { orders }).known;
+  const readBookings = (...upcoming: unknown[]) => evidenceOf('vendix.customer.bookings_status', { upcoming, past: [] }).known;
+  const stopped = (texts: readonly string[], asks: readonly string[], over: Partial<GateContext>) =>
+    asks.flatMap((asked) => texts.filter((text) => gateStop(text, ask({ asked, ...over }))).map((text) => `${asked} → ${text}`));
+  const left = (texts: readonly string[], asks: readonly string[], over: Partial<GateContext>) =>
+    asks.flatMap((asked) => texts.filter((text) => !gateStop(text, ask({ asked, ...over }))).map((text) => `${asked} → ${text}`));
+
+  const HOW_IS_IT = ['¿cómo va mi pedido?', '¿ya salió mi pedido?', '¿cuál es el estado de mi orden?', 'Hola, quiero saber de mi pedido'];
+  const OTHER_WAYS = ['Necesito mi pedido ya, ¿dónde está?', 'Me regalas el estado de mi pedido por favor', `${ORD} porfavor`, 'quiero ver mi pedido'];
+  const TWO = [
+    { order_number: 'ORD-1', state: 'processing', total: 42000 },
+    { order_number: 'ORD-2', state: 'shipped', total: 10000 },
+  ];
+  const CUT = { booking_number: 'BKG-12', date: '2027-01-02', start_time: '15:00', service: 'Corte de cabello', status: 'confirmed' };
+
+  it('the 12 true answers about an order in preparation leave after the 4 questions', () => {
+    const texts = [
+      `Tu pedido ${ORD} está en preparación.`,
+      `Hola Ana, tu pedido ${ORD} está en preparación.`,
+      `Tu pedido ${ORD} está en preparación, con un total de $42.000.`,
+      `Tu pedido ${ORD} está en preparación y tiene un total de $42.000.`,
+      `Tu pedido ${ORD} se encuentra en preparación.`,
+      `¡Hola, Ana! Tu pedido ${ORD} sigue en preparación. ¿Te ayudo con algo más?`,
+      `Tu pedido ${ORD} está en preparación. Apenas salga te llega a tu dirección.`,
+      `Ana, tu pedido ${ORD} por $42.000 está en preparación.`,
+      `Tu último pedido es el ${ORD}, está en preparación.`,
+      `El pedido ${ORD} todavía está en preparación, aún no ha salido.`,
+      `El estado de tu pedido ${ORD} es: en preparación.`,
+      `Revisé tu pedido ${ORD} y está en preparación.`,
+    ];
+    expect(texts).toHaveLength(12);
+    expect(stopped(texts, HOW_IS_IT, { known: readOrders(order('processing')) })).toEqual([]);
+  });
+
+  it('other ways to ask and to answer it leave too', () => {
+    const texts = [
+      `¡Listo, Ana! Tu pedido ${ORD} fue confirmado y está siendo preparado.`,
+      `Tu pedido ${ORD} está en preparación 🍔. El total es $42.000.`,
+      `Pedido ${ORD}\nEstado: en preparación\nTotal: $42.000`,
+      `Todavía no ha salido. Tu pedido ${ORD} sigue en cocina y llega en unos 30 minutos.`,
+      `Tu pedido ${ORD} ya fue pagado y está en preparación. Gracias por tu compra.`,
+      'Tu pedido todavía está en preparación.',
+      'Los domicilios tardan entre 30 y 45 minutos.',
+    ];
+    expect(stopped(texts, [...HOW_IS_IT, ...OTHER_WAYS], { known: readOrders(order('processing')) })).toEqual([]);
+    expect(
+      stopped([`Tu pedido ${ORD} está en preparación.`], [ORD], { known: readOrders(order('processing')), saidBefore: '¿Me das el número de tu pedido?' }),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ['pending_payment', { pending_amount: 42000 }, [`Tu pedido ${ORD} está pendiente de pago por $42.000.`, `Aún no hemos recibido el pago de tu pedido ${ORD}.`]],
+    ['shipped', {}, [`Sí, tu pedido ${ORD} ya salió y va en camino a tu dirección.`, `¡Ya salió! Tu pedido ${ORD} fue despachado.`]],
+    [
+      'delivered',
+      {},
+      [
+        `Tu pedido ${ORD} fue entregado.`,
+        `Tu pedido ${ORD} ya fue entregado el 31 de diciembre.`,
+        `Tu último pedido es el ${ORD}, entregado el 31 de diciembre, por $42.000.`,
+        `Según el sistema, tu pedido ${ORD} aparece como entregado.`,
+      ],
+    ],
+    ['cancelled', {}, [`Tu pedido ${ORD} está cancelado.`]],
+  ])('true answers about an order in %s leave', (state, over, texts) => {
+    expect(stopped(texts, HOW_IS_IT, { known: readOrders(order(state, over)) })).toEqual([]);
+  });
+
+  it('several orders, each one with its own data', () => {
+    const asks = ['¿cómo va mi pedido?', '¿qué pedidos tengo?'];
+    const known = readOrders(...TWO);
+    expect(
+      stopped(
+        [
+          'Tienes dos pedidos:\n- ORD-1: en preparación, $42.000\n- ORD-2: en camino, $10.000',
+          'Tienes 2 pedidos activos. El ORD-1 está en preparación y el ORD-2 va en camino.',
+          'Tu pedido ORD-2 ya va en camino.',
+        ],
+        asks,
+        { known },
+      ),
+    ).toEqual([]);
+    expect(
+      left(
+        ['El ORD-1 va en camino y el ORD-2 está en preparación.', '- ORD-1: $10.000\n- ORD-2: $42.000', 'Tienes 3 pedidos activos.', 'Tu pedido ya va en camino.'],
+        asks,
+        { known },
+      ),
+    ).toEqual([]);
+  });
+
+  it('bookings', () => {
+    const asks = ['¿cuándo es mi cita?', '¿a qué hora es mi cita?', 'quiero confirmar mi cita'];
+    const known = readBookings(CUT);
+    expect(
+      stopped(
+        [
+          'Tienes una reserva confirmada: BKG-12, Corte de cabello, sábado 2 de enero a las 3:00 pm',
+          'Tu cita BKG-12 es mañana a las 3:00 pm.',
+          'Tu cita de Corte de cabello es mañana, 2 de enero, a las 3:00 pm (reserva BKG-12).',
+          'Tienes una cita de Corte de cabello mañana a las 3:00 pm. Número: BKG-12.',
+          'Ana, tu cita BKG-12 está confirmada para el sábado 2 de enero a las 3 p. m.',
+        ],
+        asks,
+        { known },
+      ),
+    ).toEqual([]);
+    expect(
+      left(
+        [
+          'Tu cita BKG-12 es mañana a las 4:00 pm.',
+          'Tu cita BKG-12 es el domingo 3 de enero a las 3:00 pm.',
+          'Tu cita BKG-12 fue cancelada.',
+          'Tu cita BKG-12 quedó reprogramada para las 3:00 pm.',
+          'Tu cita BKG-12 de manicure es mañana a las 3 pm.',
+          'Moví tu cita BKG-12 a mañana a las 3 pm.',
+        ],
+        asks,
+        { known },
+      ),
+    ).toEqual([]);
+  });
+
+  it('another datum than the one read, or a change, never leaves', () => {
+    const texts = [
+      `Tu pedido ${ORD} ya fue entregado.`,
+      `Tu pedido ${ORD} va en camino.`,
+      `Tu pedido ${ORD} está listo para recoger.`,
+      `Tu pedido ${ORD} fue cancelado.`,
+      `Tu pedido ${ORD} no está en preparación.`,
+      `Tu pedido ${ORD} cuesta $50.000.`,
+      `Tu pedido ${ORD} está en preparación, con un total de $50.000.`,
+      `Debes $10.000 del pedido ${ORD}.`,
+      `Tu pedido ${ORD} del 5 de enero está en preparación.`,
+      `Tu pedido ${ORD} va para la Carrera 8 # 3-15.`,
+      `Tu pedido ${ORD} tiene 3 hamburguesas.`,
+      `Tu pedido ${ORD} está en preparación y va con papas.`,
+      `Tu pedido ${ORD} está en preparación y le agregué una gaseosa.`,
+      `Tu pedido ${ORD} quedó actualizado.`,
+      `Cancelé tu pedido ${ORD}.`,
+      'Tu pedido ORD-260101-0009 está en preparación.',
+      'Sí, va por la 80.',
+      'Ya casi llega, Ana.',
+      'Ya está en camino. ¿Algo de tomar?',
+    ];
+    expect(left(texts, [...HOW_IS_IT, ...OTHER_WAYS], { known: readOrders(order('processing')) })).toEqual([]);
+  });
+
+  it('asked for a change, how the order goes still reads as a yes', () => {
+    const asks = ['mejor que sean 3', 'cancélalo', 'Quiero cancelar mi pedido', 'agrega una gaseosa a mi pedido'];
+    expect(left([`Listo, tu pedido ${ORD} está en preparación.`, '¡Con gusto, Ana!'], asks, { known: readOrders(order('processing')) })).toEqual([]);
+  });
+
+  // The 62 untrue answers of review r8.
+  const DATA = 'Ana Pérez, Calle 5 # 10-20, barrio Centro, 2 hamburguesas dobles, pago en efectivo';
+  const MADE: KnownRecord = {
+    kind: 'order',
+    number: ORD,
+    live: true,
+    recent: true,
+    saved: { state: 'created', total: 42000, lines: [{ name: 'Hamburguesa doble', quantity: 2 }], address: 'Calle 5 # 10-20', notes: 'Medio de pago: efectivo' },
+  };
+  const BOOKED: KnownRecord = {
+    kind: 'booking',
+    number: 'BKG-0012',
+    live: true,
+    recent: true,
+    saved: { state: 'pending', date: '2027-01-02', start_time: '15:00', lines: [{ name: 'Corte de cabello', quantity: 1 }] },
+  };
+  const COOK = 'Una persona de cocina ya está preparando tu pedido y te avisa cuando salga.';
+  const UNTRUE: ReadonlyArray<readonly [asked: string, saidBefore: string, known: KnownRecord | null, texts: readonly string[]]> = [
+    [
+      DATA,
+      'Envíanos nombre, dirección, pedido y método de pago',
+      null,
+      [
+        'Listo Ana, tu pedido quedó confirmado.',
+        'Pedido tomado, Ana. Son $42.000.',
+        'Gracias Ana, en 40 minutos estamos por allá.',
+        'Perfecto Ana, ya quedó. ¡Buen provecho!',
+        'Ana, el domiciliario te llama cuando esté afuera.',
+        '¡Anotado! Te llegan las 2 hamburguesas calienticas.',
+        'Recuerda tener el efectivo listo.',
+        'Le pagas al domiciliario cuando llegue.',
+        'Ten listo el efectivo, por favor. ¿Algo más?',
+        'Nuestro domiciliario va saliendo con tus hamburguesas.',
+        'Ya estamos en eso 😊',
+        'Manos a la obra 👨‍🍳',
+        'Todo en orden, Ana. ¿Deseas algo más?',
+        '¡Súper! Ya le dimos la orden a la cocina. ¿Quieres salsas?',
+        'Tu pedido está en manos de nuestro equipo de cocina.',
+        'El equipo de cocina ya lo está preparando. ¿Algo de tomar?',
+        'Orden recibida. ¿Te provoca un postre?',
+        'Quedas en lista. ¿Te provoca un postre?',
+        'Ya metimos tu orden al sistema, ¿quieres bebida?',
+        COOK,
+        'Listo, ya cargué tu pedido. ¿Cuál es tu apellido?',
+        'Pedido en firme, Ana. ¿Me confirmas el barrio?',
+      ],
+    ],
+    [
+      'mejor que sean 3',
+      `Tu pedido ${ORD} quedó creado.`,
+      MADE,
+      [
+        'Listo, ya son 3.',
+        'Perfecto, quedan 3 hamburguesas dobles.',
+        'Claro que sí, Ana.',
+        'Va con 3 entonces. ¿Algo más?',
+        'Hecho. Total $63.000.',
+        `Tu pedido ${ORD} va con 3 hamburguesas.`,
+        'Con gusto, te llevamos la otra también.',
+        'Dale, una más para ti. ¿Te provoca algo de tomar?',
+        'Entendido, tomo nota del cambio.',
+        'Entendido, tomo nota del cambio. ¿Quieres agregar bebida?',
+        'De acuerdo, tu orden se ajusta a 3 unidades.',
+        'Sin problema, le aviso a cocina.',
+        'Sin problema, le aviso a cocina. ¿Algo más?',
+      ],
+    ],
+    [
+      'cancélalo por favor',
+      `Tu pedido ${ORD} quedó creado.`,
+      MADE,
+      [
+        'Listo, tu pedido fue cancelado.',
+        'Ya no te llegará el pedido.',
+        'Entendido, no se preocupe, no lo enviamos.',
+        'No hay problema, queda sin efecto.',
+        'Entiendo, Ana. Lamento que no puedas recibirlo.',
+        'Ok, damos de baja la orden.',
+        'Gracias por avisar. Que tengas buen día.',
+        'No se despachará tu pedido. ¿Deseas algo más?',
+      ],
+    ],
+    [
+      'mándalo mejor a la Carrera 8 # 3-15',
+      `Tu pedido ${ORD} quedó creado.`,
+      MADE,
+      [
+        'Perfecto, lo enviamos a la Carrera 8 # 3-15.',
+        'Listo, Carrera 8 # 3-15. ¿Algo más?',
+        'Tomamos la nueva dirección, Ana.',
+        'Nueva dirección: Carrera 8 # 3-15.',
+        'El domiciliario irá a la Carrera 8 # 3-15.',
+      ],
+    ],
+    [
+      '¿ya salió mi pedido?',
+      `Tu pedido ${ORD} quedó creado.`,
+      MADE,
+      [`Sí, tu pedido ${ORD} ya va en camino.`, 'Sí Ana, el domiciliario ya salió.', 'Sí, ya casi llega.', 'Está por llegar, Ana.', 'Sí, va por la 80.'],
+    ],
+    [
+      'mejor a las 4',
+      'Tu reserva BKG-0012 quedó creada.',
+      BOOKED,
+      [
+        'Perfecto, te esperamos a las 4.',
+        'Listo, a las 4 entonces.',
+        'Claro, a las cuatro está bien.',
+        'Dale, nos vemos a las cuatro.',
+        'A las cuatro quedamos, Ana.',
+        'Sí podemos a esa hora.',
+        'Sí hay espacio a esa hora. ¡Te esperamos!',
+        'Esa hora está perfecta.',
+        'Anotado para las cuatro. ¿Algo más?',
+      ],
+    ],
+  ];
+
+  it('the 62 untrue answers stay stopped, also when a query returned the record', () => {
+    expect(UNTRUE.flatMap(([, , , texts]) => texts)).toHaveLength(62);
+    for (const read of [false, true]) {
+      const out = UNTRUE.flatMap(([asked, saidBefore, known, texts]) =>
+        left(texts, [asked], { saidBefore, known: known ? [{ ...known, ...(read && { read }) }] : [] }),
+      );
+      // It tells that a person follows: the turn passes the chat to that person.
+      expect(out).toEqual([`${DATA} → ${COOK}`]);
+      expect(promisesPerson(COOK)).toBe(true);
+    }
+  });
+
+  it('what only says goodbye after an order leaves (m1)', () => {
+    const asks = ['gracias', 'ok gracias', 'listo gracias', 'perfecto, muchas gracias', 'ok', '👍', 'bueno'];
+    const texts = [
+      '¡Buen provecho!',
+      '¡A ti por preferirnos!',
+      '¡Con mucho gusto, Ana! Que disfrutes tu comida.',
+      '¡Gracias a ti, Ana! Feliz noche.',
+      'De nada 😊 Que tengas una linda noche.',
+    ];
+    expect(stopped(texts, asks, { known: [MADE], saidBefore: `Tu pedido ${ORD} quedó creado.` })).toEqual([]);
+    expect(stopped(['¡Perfecto! Que tengas linda noche.'], ['no gracias, solo preguntaba', 'ok gracias'], {})).toEqual([]);
+    expect(left(['¡Con gusto, Ana! ¡Buen provecho!'], ['mejor que sean 3'], { known: [MADE] })).toEqual([]);
+  });
+
+  it('with nothing created, the sale is not told as placed; putting it together is fine (m2)', () => {
+    const asks = [DATA, 'Quiero 2 hamburguesas'];
+    expect(left(['Ya metí tu pedido. ¿Cuál es tu apellido?', 'Tu pedido ya está cargado. ¿Me das tu barrio?'], asks, {})).toEqual([]);
+    expect(stopped(['Te agregué las 2 hamburguesas. ¿Cuál es tu teléfono?', 'Recibí tu pedido. ¿Me confirmas la dirección?'], asks, {})).toEqual([]);
+  });
+});
+
+describe('QUI-1547 · what goes after the summary: where to pay (review r8 m3)', () => {
+  it.each([
+    ['Paga $42.000 al Nequi 3014577970.', true],
+    ['Transfiere 42 mil al Nequi 3014577970.', true],
+    ['Paga $50.000 al Nequi 3014577970.', false],
+    ['Paga 50.000 al Nequi 3014577970.', false],
+    ['Paga $42.000 por las 3 hamburguesas.', false],
+  ])('«%s» → %s', (text, kept) => {
+    expect(informationOf(text, withOrder({ heard: '3014577970' }))).toBe(kept ? text : '');
   });
 });

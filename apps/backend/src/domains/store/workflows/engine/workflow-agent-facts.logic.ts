@@ -1,0 +1,293 @@
+import { ClosingKind, DEPENDS, KnownRecord, SavedRecord, names, plain } from './workflow-agent-closing.logic';
+import { withoutCourtesy } from './workflow-agent-plain-answer.logic';
+
+/**
+ * Review r8 of QUI-1547 (M1) · What a sentence says of a saved record, datum by
+ * datum: number, state, total, quantities, date, hour and address. The words
+ * around them do not matter. Pure: nothing here reads the database.
+ */
+
+export const words = (text: string): string[] => plain(text).match(/\p{L}+|\d+/gu) ?? [];
+const singular = (word: string): string => word.replace(/s$/, '');
+export const sameWord = (a: string, b: string): boolean =>
+  singular(a) === singular(b) || (a.length > 4 && b.length > 4 && a.replace(/es$/, '') === b.replace(/es$/, ''));
+
+const NUMBERS: Readonly<Record<string, number>> = { un: 1, una: 1, uno: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10, media: 0.5 };
+export const numberOf = (word: string): number | null => (/^\d+$/.test(word) ? Number(word) : (NUMBERS[word] ?? null));
+
+export const READY = ['pending_delivery', 'shipped', 'delivered', 'finished', 'completed'];
+export const KIND_WORDS: Readonly<Record<ClosingKind, RegExp>> = {
+  order: /\b(?:pedido|orden|compra|domicilio|encargo|entrega|envio)\b/,
+  booking: /\b(?:cita|reserva|reservacion|turno)\b/,
+  quotation: /\bcotizacion\b/,
+};
+export const IN_A_WHILE =
+  /\b(?:en|de) (?:(?:unos|aproximadamente|menos de|como|maximo|mas o menos) )*(?:\d+|una|media|dos)(?: ?(?:a|-|o|y) ?\d+)? ?(?:min\p{L}*|horas?)\b/gu;
+/** «Va por la 80» is a street, not an hour. */
+export const CLOCK = /\b(?:a )?(?:las (?=(?:[01]?\d|2[0-4])\b)|la (?=1\b))(\d{1,2})(?:[:.](\d\d))?(?: ?(am|pm)\b| (?:de|en|por) la (manana|tarde|noche)\b)?|\b(\d{1,2})[:.](\d\d)(?: ?(am|pm)\b)?|\b(\d{1,2}) ?(am|pm)\b/g;
+const WEEKDAYS = ['domingo', 'lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado'];
+const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+export const MONEY = /\$\s?(\d{1,3}(?:[.,]\d{3})+|\d+)(?:[.,]\d{1,2}(?!\d))?|\btotal(?: es)?(?: de)?:? ?(\d{1,3}(?:[.,]\d{3})+|\d{4,})/g;
+
+/** «A las 3» is 15:00 or 03:00; with «pm» only 15:00. */
+export function sameTime(saved: string, match: RegExpMatchArray): boolean {
+  const [hour, minute] = saved.split(':').map(Number);
+  const saidHour = Number(match[1] ?? match[5] ?? match[8]);
+  const saidMinute = Number(match[2] ?? match[6] ?? 0);
+  const half = match[3] ?? match[7] ?? match[9] ?? (match[4] === 'manana' ? 'am' : match[4] ? 'pm' : undefined);
+  if (saidMinute !== (minute || 0)) return false;
+  if (saidHour > 12) return saidHour === hour;
+  return saidHour % 12 === hour % 12 && (!half || (half === 'pm') === hour >= 12);
+}
+
+const addDays = (day: string, days: number): string =>
+  new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+
+/** Takes the saved date out of the sentence; null when it gives another one. */
+export function withoutDate(flat: string, saved: string | undefined, today: string): string | null {
+  let wrong = false;
+  const check = (said: boolean): string => {
+    if (!said) wrong = true;
+    return ' ';
+  };
+  const day = saved ? new Date(`${saved}T00:00:00Z`) : null;
+  const out = flat
+    .replace(/\b\d{4}-\d\d-\d\d\b/g, (said) => check(said === saved))
+    .replace(/\b(\d{1,2})\/(\d{1,2})(?:\/\d{2,4})?\b/g, (_all, d: string, m: string) => check(day?.getUTCDate() === Number(d) && day.getUTCMonth() + 1 === Number(m)))
+    .replace(new RegExp(`\\b(\\d{1,2}) de (${MONTHS.join('|')})\\b(?: (?:de|del) \\d{4})?`, 'g'), (_all, d: string, m: string) =>
+      check(day?.getUTCDate() === Number(d) && MONTHS[day.getUTCMonth()] === m),
+    )
+    .replace(new RegExp(`\\b(${WEEKDAYS.join('|')})(?: (\\d{1,2})\\b(?!:))?`, 'g'), (_all, name: string, d?: string) =>
+      check(!!day && WEEKDAYS[day.getUTCDay()] === name && (!d || day.getUTCDate() === Number(d))),
+    )
+    .replace(/\bpasado manana\b/g, () => check(saved === addDays(today, 2)))
+    .replace(/(?<!\bla )\bmanana\b/g, () => check(saved === addDays(today, 1)))
+    .replace(/\bhoy\b/g, () => check(saved === today));
+  return wrong ? null : out;
+}
+
+/** Takes the saved address (or how it begins) out of the sentence. */
+export function withoutAddress(said: string[], address: string | undefined): string[] {
+  const saved = words(address ?? '');
+  for (let at = 0; saved.length > 1 && at < said.length; at += 1) {
+    let length = 0;
+    while (length < saved.length && said[at + length] === saved[length]) length += 1;
+    if (length > 1 && saved.slice(0, length).some((word) => /\d/.test(word))) return [...said.slice(0, at), ...said.slice(at + length)];
+  }
+  return said;
+}
+
+/** The quantity said of a product is not the saved one (or it is another product). */
+export function wrongQuantity(said: readonly string[], record: KnownRecord): boolean {
+  const lines = (record.saved?.lines ?? []).map((line) => ({ name: words(line.name), quantity: line.quantity }));
+  return said.some((word, i) => {
+    const quantity = numberOf(word);
+    const next = said[i + 1] === 'x' ? said[i + 2] : said[i + 1];
+    if (quantity === null || !next) return false;
+    const same = lines.filter((line) => line.name.some((part) => sameWord(part, next)));
+    if (!same.length) return false;
+    const all = same.reduce((sum, line) => sum + line.quantity, 0);
+    return quantity !== all && !same.some((line) => line.quantity === quantity);
+  });
+}
+
+// ── A record that a query of this turn returned ────────────────────────────
+
+/**
+ * `agrees`: it talks of the record and every datum is the saved one.
+ * `contradicts`: some datum is another one. `unknown`: it does not talk of the
+ * record, or says something of it that the query did not return.
+ */
+export type Told = 'agrees' | 'contradicts' | 'unknown';
+export interface ToldRecord {
+  told: Told;
+  /** What it contradicts is how the order or the booking goes. */
+  state?: boolean;
+}
+
+const NEVER_HAPPENED = ['cancelled', 'refunded', 'rejected', 'expired', 'no_show'];
+const OVER = [...NEVER_HAPPENED, 'delivered', 'finished', 'completed', 'converted'];
+const ARRIVED = ['delivered', 'finished', 'completed'];
+const LEFT = ['shipped', 'arriving', 'sent', 'accepted', 'converted', ...ARRIVED];
+const MADE = ['processing', 'in_progress', 'attending', 'arriving', 'pending_delivery', 'shipped', ...ARRIVED];
+const WAITS = ['created', 'pending_payment', 'processing', 'pending_delivery', 'pending', 'confirmed', 'draft', 'sent'];
+
+/** What each way of telling how it goes needs saved. `later`: it only has to be still open. */
+const STATE_CLAIMS: ReadonlyArray<{ says: RegExp; holds: (saved: SavedRecord, state: string) => boolean; later?: boolean }> = [
+  { says: /\b(?:confirmad|aceptad|aprobad)[oa]s?\b|\bse confirmo\b/, holds: (_s, state) => [...MADE, 'created', 'pending_payment', 'confirmed', 'accepted', 'converted'].includes(state) },
+  {
+    says: /\b(?:cread|registrad|recibid|agendad|reservad|programad|hech|realizad|montad|activ|vigente)[oa]?s?\b|\bse (?:creo|registro|agendo|reservo|programo)\b/,
+    holds: (_s, state) => !NEVER_HAPPENED.includes(state),
+  },
+  {
+    says: /\b(?:en (?:plena |la )?(?:preparacion|produccion|cocina)|en proceso(?! de (?:entrega|envio|despacho))|(?:preparando|procesando|alistando|cocinando|empacando)\p{L}*|siendo (?:preparad|procesad)[oa])\b/u,
+    holds: (_s, state) => ['processing', 'in_progress'].includes(state),
+  },
+  {
+    says: /\b(?:en (?:camino|ruta|reparto|transito|marcha)|para alla|(?:por|a punto de) llegar|casi llega|cerca|llegando\p{L}*|despachando\p{L}*|(?:va|van|viene|vienen) por (?!importe\b)|en proceso de (?:entrega|envio))(?!\p{L})/u,
+    holds: (_s, state) => ['shipped', 'arriving'].includes(state),
+  },
+  {
+    says: /\b(?:salio|salido|despachad[oa]s?|enviad[oa]s?|despacharon|enviaron|ya sale|sale ya|se (?:despacho|envio))\b|\bl[oa]s? (?:enviamos|despachamos|mandamos)\b(?!.*\b(?:hoy|manana|pronto|cuando|apenas|en cuanto|en (?:unos )?\d))/,
+    holds: (_s, state) => LEFT.includes(state),
+  },
+  {
+    says: /\b(?:(?:esta|estan|quedo|quedaron|queda|ya|encuentra|sigue) (?:ya |todo )*list[oa]s?|list[oa]s? para (?:recog|retir|reclam|entreg|la entrega|que (?:l[oa]|pases))\p{L}*|(?<!siendo )(?:preparad|empacad)[oa]s?|pued\p{L}* (?:pasar a |venir a |ya )?(?:recog|reclam|retir)\p{L}*)(?!\p{L})/u,
+    holds: (_s, state) => READY.includes(state),
+  },
+  {
+    says: /\b(?:entregad|finalizad|completad|culminad|terminad)[oa]s?\b|\b(?:recibiste|se entrego|(?:te l[oa]s?|se|l[oa]s?) entregaron|ya (?:te )?l[oa]s? entregamos|(?:ya|te|se) llego|llego (?:a|el|ayer|hoy))\b/,
+    holds: (_s, state) => ARRIVED.includes(state),
+  },
+  { says: /\b(?:cancelad|anulad)[oa]s?\b|\bsin efecto\b|\bse (?:cancelo|anulo)\b/, holds: (_s, state) => ['cancelled', 'refunded'].includes(state) },
+  { says: /\b(?:reembolsad|devuelt)[oa]s?\b/, holds: (_s, state) => state === 'refunded' },
+  {
+    says: /\bpendientes? (?:de|por) (?:entreg|despach|envi|sal|recog|prepar)\p{L}*/u,
+    holds: (_s, state) => [...WAITS, 'shipped'].includes(state),
+  },
+  {
+    says: /\b(?:pendientes? (?:de|por|el) pag\p{L}*|(?:por|sin) pagar|falta (?:el|tu) pago)(?!\p{L})/u,
+    holds: (saved, state) => (saved.pending === undefined ? state === 'pending_payment' : saved.pending > 0),
+  },
+  {
+    says: /\bpagad[oa]s?\b|\bpago (?:\p{L}+ ){0,2}(?:completo|confirmado|recibido|aprobado|registrado)\b|\b(?:recibimos|se recibio) (?:tu|el) pago\b/u,
+    holds: (saved, state) => saved.pending === 0 && !NEVER_HAPPENED.includes(state) && state !== 'pending_payment',
+  },
+  { says: /(?<!\b(?:saldo|valor|monto|pago) )\bpendientes?\b(?! (?:de|por|el) )(?! importe)/, holds: (_s, state) => WAITS.includes(state) && state !== 'processing' },
+  {
+    says: /\b(?:llega|llegan|llegara|llegaran|recibes|recibiras|entregaremos|entregamos|sale|saldra|te esperamos|nos vemos|te avis(?:o|amos|are|aremos))\b/,
+    holds: (_s, state) => !OVER.includes(state),
+    later: true,
+  },
+];
+/** «Recibimos tu pago», «tu pago del pedido fue recibido»: only with nothing owed. */
+const PAID =
+  /\b(?:recib|confirm|aprob|registr|verific)\p{L}* (?:el|tu|su) (?:pago|abono|transferencia|comprobante)\b|\b(?:tu|el|su) (?:pago|abono|transferencia|comprobante)\b[^,;.]{0,50}?\b(?:recibid|confirmad|aprobad|registrad|verificad|acreditad)[oa]\b/gu;
+const DENIES = /\b(?:no|nunca|tampoco|ni|sin)\b/;
+/** What the sentence says before `at`, from the last comma or «y». */
+const clauseBefore = (flat: string, at: number): string => flat.slice(0, at).split(/[,;:.]|\b(?:y|pero)\b/).pop() ?? '';
+
+/** How it goes: null when the sentence does not tell it. */
+function stateTold(flat: string, saved: SavedRecord): Told | null {
+  const state = saved.state ?? '';
+  let found: Told | null = null;
+  for (const { says, holds, later } of STATE_CLAIMS) {
+    for (const match of flat.matchAll(new RegExp(says.source, 'gu'))) {
+      if (!state) return 'unknown';
+      const denied = DENIES.test(clauseBefore(flat, match.index));
+      // «Apenas salga te llega»: it has not happened, but it still has to.
+      const waits = DEPENDS.test(flat.slice(0, match.index));
+      const true_ = later || waits ? denied || !OVER.includes(state) : holds(saved, state) !== denied;
+      if (!true_) return 'contradicts';
+      found = 'agrees';
+    }
+  }
+  return found;
+}
+
+/** «$42.000», «42.000», «42000 pesos», «42 mil», «un total de 42000». */
+const ANY_MONEY =
+  /\$\s?(\d{1,3}(?:[.,]\d{3})+|\d+)(?:[.,]\d{1,2}(?!\d))?( mil\b)?|(?<![\d.,])(\d{1,3}(?:[.,]\d{3})+(?![.,]?\d)|\d{4,6}(?= pesos\b))|\b(\d{1,3})( mil)\b|\b(?:total|valor)(?: es)?(?: de)?:? ?(\d{1,3}(?:[.,]\d{3})+|\d{4,})/g;
+const OWED = /\b(?:saldo|deb(?:es|e)|pendientes?|faltan?|resta\p{L}*|por pagar|abono|abonaste)\b/u;
+
+/** Every amount of a sentence (already `plain`). */
+export function amountsIn(flat: string): number[] {
+  return [...flat.matchAll(ANY_MONEY)].map(([, a, a1000, b, c, c1000, d]) => Number((a ?? b ?? c ?? d).replace(/\D/g, '')) * (a1000 || c1000 ? 1000 : 1));
+}
+export const sameAmount = (a: number, b: number | undefined): boolean => b !== undefined && Math.abs(a - b) <= 1;
+
+const PLACE = /\b(?:calle|carrera|cra|cr|cll?|avenida|av|diagonal|transversal)\b (?:\p{L} )?(?:# ?)?\d/u;
+const SEVERAL_MINUTES = /\bentre (?:unos )?\d+ y (?:unos )?\d+ (?:min\p{L}*|horas?)\b/gu;
+/** What the sentence says the record has inside: «va con papas», «lleva 2 hamburguesas». */
+const CONTENTS =
+  /\b(?:llevas?|llevan|inclu(?:ye|yen)|contienen?|traen?|(?:va|van|viene|vienen|queda|quedan|quedo|sale|salen|esta) (?:con|sin)|tienes?|tienen|pediste|compraste|ordenaste|sin)\s+(?<what>[^,;:.!]*)/g;
+const BEFORE_A_NOUN = /^(?:un|una|unos|unas|el|la|los|las|de|ya|aun|todavia|tu|tus|su|sus|solo|en|con|por|para|al|ultim[oa]s?|nuev[oa]s?|registrad[oa]s?|activ[oa]s?|gran|buen|total|importe|\d+|x)$/;
+/** What a record has besides products. */
+const ITS_DATA =
+  /^(?:pedidos?|orden(?:es)?|compras?|domicilios?|encargos?|entregas?|envios?|citas?|reservas?|reservacion(?:es)?|turnos?|cotizacion(?:es)?|valor|monto|saldo|estado|numero|codigo|fecha|hora|pagos?|pendientes?|confirmad[oa]s?|agendad[oa]s?|programad[oa]s?|preparacion|proceso|camino|tiempo|demora|novedad(?:es)?|problemas?|inconvenientes?|retrasos?|costo|exito|direccion|productos?|articulos?|items?|unidades|que|nosotros|nuestro|domiciliari[oa]|repartidor|mensajer[oa]|minutos?|hoy|manana|lista?|todo|mas)$/;
+/** Something was changed or given: no query proves it. */
+const CHANGED = /\b(?:cambi(?:o|os|ado|ada)|modific\p{L}*|ajust\p{L}*|agregad\p{L}*|adicional(?:es)?|extras?|descuento|gratis|regalo|cortesia|promocion)\b|\bya no (?:lleva|va|tiene|incluye)\b/gu;
+const COUNTED = /^(?:pedidos?|orden(?:es)?|compras?|citas?|reservas?|turnos?|cotizacion(?:es)?)$/;
+const PIECES = /^(?:productos?|articulos?|items?|unidades|unidad)$/;
+const ITS_OWN = /\b(?:tu|tus|su|sus|mi|el|la|este|esta|ese|esa|un|una|ultimo|ultima)\b/;
+/** «Los pedidos salen a las 5», «la factura fue enviada»: not of this record. */
+export const OF_EVERYONE = /\b(?:los|nuestros|nuestras|cada|todos los) (?:pedidos|ordenes|domicilios|envios|entregas|productos)\b|\b(?:normalmente|generalmente|usualmente|suelen?)\b/;
+const ANOTHER_THING = /\b(?:factura|comprobante|datos|telefono|celular|correo|nombre|mensaje|solicitud|pregunta|menu|carta)\b/;
+
+/**
+ * What `sentence` (without its questions) tells of `record`. `how_many`: the
+ * records of that kind the query returned, open and in all.
+ */
+export function toldOf(sentence: string, record: KnownRecord, ctx: { today: string; customerName?: string | null; how_many: readonly number[] }): ToldRecord {
+  const saved = record.saved ?? {};
+  const named = names(sentence, record.number);
+  let flat = plain(sentence).normalize('NFC');
+  if (named) flat = flat.split(plain(record.number)).join(' ');
+  const others = (Object.keys(KIND_WORDS) as ClosingKind[]).some((kind) => kind !== record.kind && KIND_WORDS[kind].test(flat));
+  if (others || (!named && (OF_EVERYONE.test(flat) || ANOTHER_THING.test(flat)))) return { told: 'unknown' };
+
+  const amounts = amountsIn(flat);
+  const owes = OWED.test(flat);
+  const priced = amounts.every((amount) => sameAmount(amount, saved.total) || (owes && sameAmount(amount, saved.pending)));
+  flat = flat.replace(ANY_MONEY, ' importe ').replace(/ {2,}/g, ' ');
+
+  let paid: Told | null = null;
+  flat = flat.replace(PAID, (_said, at: number, whole: string) => {
+    const holds = saved.pending === 0 && !NEVER_HAPPENED.includes(saved.state ?? '') && saved.state !== 'pending_payment';
+    if (saved.pending === undefined) paid = 'unknown';
+    else if (holds === DENIES.test(clauseBefore(whole, at))) paid = 'contradicts';
+    return ' pago ';
+  });
+  if (paid && (named || KIND_WORDS[record.kind].test(flat))) return { told: paid };
+  const state = stateTold(flat, saved);
+  const about = named || state !== null || (amounts.length > 0 && /\b(?:total|valor)\b/.test(flat)) || (ITS_OWN.test(flat) && KIND_WORDS[record.kind].test(flat));
+  if (!about) return { told: 'unknown' };
+  if (state === 'contradicts') return { told: 'contradicts', state: true };
+  if (!priced) return { told: saved.total === undefined ? 'unknown' : 'contradicts' };
+  // «Debes $42.000» of one already paid.
+  if (owes && amounts.length > 0 && saved.pending !== undefined && !amounts.some((amount) => sameAmount(amount, saved.pending))) return { told: 'contradicts' };
+
+  let unknown = state === 'unknown' || (ANOTHER_THING.test(flat) && /\b\p{L}+(?:ad|id)[oa]s?\b/u.test(flat) && state === null);
+  flat = withoutCourtesy(flat);
+  // How long it takes is not saved: the owner's rules say it.
+  if (record.kind === 'order') flat = flat.replace(IN_A_WHILE, ' ').replace(SEVERAL_MINUTES, ' ').replace(/\b(?:hoy|(?<!\bla )manana)\b/g, ' ');
+  let wrong = false;
+  flat = flat.replace(CLOCK, (...match) => {
+    if (record.kind === 'booking' && !(saved.start_time && sameTime(saved.start_time, match as unknown as RegExpMatchArray))) wrong = true;
+    return ' ';
+  });
+  const dated = withoutDate(flat, saved.date, ctx.today);
+  if (wrong || (dated === null && saved.date)) return { told: 'contradicts' };
+  if (dated === null) return { told: 'unknown' };
+
+  const all = words(dated);
+  const said = withoutAddress(all, saved.address);
+  if (said.length === all.length && PLACE.test(dated)) return { told: saved.address ? 'contradicts' : 'unknown' };
+  if (wrongQuantity(said, record)) return { told: 'contradicts' };
+
+  const lines = saved.lines ?? [];
+  const own = [...lines.flatMap((line) => words(line.name)), ...words(saved.notes ?? ''), ...words(ctx.customerName ?? '')];
+  const isOwn = (word: string): boolean => own.some((part) => sameWord(part, word));
+  const pieces = [lines.length, lines.reduce((sum, line) => sum + line.quantity, 0)];
+  said.forEach((word, i) => {
+    const quantity = numberOf(word);
+    if (quantity === null || /^(?:un|una|uno|media)$/.test(word) || word.length > 6 || isOwn(word)) return;
+    const next = said[i + 1] === 'x' ? said[i + 2] : said[i + 1];
+    if (next && COUNTED.test(next)) wrong ||= !ctx.how_many.includes(quantity);
+    else if (next && PIECES.test(next) && lines.length > 0) wrong ||= !pieces.includes(quantity);
+    else unknown ||= !(next && isOwn(next));
+  });
+  if (wrong) return { told: 'contradicts' };
+  for (const { groups } of dated.matchAll(CONTENTS)) {
+    const noun = words(groups?.what ?? '').find((word) => !BEFORE_A_NOUN.test(word));
+    if (noun && !ITS_DATA.test(noun) && !isOwn(noun)) unknown = true;
+  }
+  // «Tu cita de manicure»: another service than the saved one.
+  const ofWhat = lines.length > 0 ? /\b(?:pedido|orden|cita|reserva|turno)\s+(?:de|para)\s+(?<what>[^,;:.!]*)/.exec(dated)?.groups?.what : undefined;
+  const service = words(ofWhat ?? '').find((word) => !BEFORE_A_NOUN.test(word));
+  if (service && !ITS_DATA.test(service) && !isOwn(service) && !/^(?:esta|estan|fue|es|ya|se|sigue|quedo|va|sera)$/.test(service)) unknown = true;
+  for (const match of dated.matchAll(CHANGED)) {
+    if (!DENIES.test(clauseBefore(dated, match.index)) || match[0].startsWith('ya no')) unknown = true;
+  }
+  return { told: unknown ? 'unknown' : 'agrees' };
+}

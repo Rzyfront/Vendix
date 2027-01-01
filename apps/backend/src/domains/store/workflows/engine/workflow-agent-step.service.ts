@@ -83,6 +83,7 @@ import {
   falseClaimNote,
   namesKnown,
   notDoneSummary,
+  readText,
   nothingChangedNote,
   nothingClosedNote,
   personConfirmsText,
@@ -92,7 +93,7 @@ import {
   wrongTotal,
 } from './workflow-agent-closing.logic';
 import { plainAnswer } from './workflow-agent-plain-answer.logic';
-import { GateContext, GateStop, gateStop, informationOf, talksOfSaved } from './workflow-agent-gate.logic';
+import { GateContext, GateStop, asksForMore, gateStop, informationOf, talksOfSaved } from './workflow-agent-gate.logic';
 import { savedNote } from './actions/chat-sale.util';
 import {
   AgentTemplate,
@@ -811,7 +812,9 @@ export class WorkflowAgentStepService {
       (claimedClosings(text).length > 0 || namesKnown(text, context.known) || talksOfSaved(text, context));
     // Corrected only because it was not understood, and now it just informs.
     const cleared = turn.attempt?.unclear && !promised && !!text && plainAnswer(text) === 'informs';
-    if (turn.attempt && !cleared && (promised || !named)) return turn.attempt;
+    // It only asked about what was read, and now the answer says nothing untrue.
+    const answered = turn.attempt?.notDone && !promised && !!text && this.onlyAsked(turn);
+    if (turn.attempt && !cleared && !answered && (promised || !named)) return turn.attempt;
     return promised && turn.created.size === 0 ? 'promised' : null;
   }
 
@@ -855,7 +858,7 @@ export class WorkflowAgentStepService {
 
   /** What a stopped text leaves for a person if the AI insists. */
   private unbacked(turn: TurnState, close: WorkflowAgentClose | undefined, stop: GateStop): FailedClosing {
-    const existing = this.liveRecords(turn).length > 0;
+    const existing = this.liveRecords(turn).length > 0 || this.readOnly(turn).length > 0;
     return {
       kind: stop.kind ?? (close && close !== 'handoff' ? close : 'order'),
       args: {},
@@ -869,9 +872,21 @@ export class WorkflowAgentStepService {
     return turn.records.filter((record) => record.live !== false);
   }
 
+  /** What a query of this turn returned and was not made in this chat, each one once. */
+  private readOnly(turn: TurnState): Array<{ text: string }> {
+    const made = new Set(this.liveRecords(turn).map((record) => record.number));
+    const read = new Map(turn.seen.filter((record) => record.read && !made.has(record.number)).map((record) => [record.number, record]));
+    return [...read.values()].map((record) => ({ text: readText(record) }));
+  }
+
+  /** A query answered it and the customer wanted nothing else: nobody lost a sale. */
+  private onlyAsked(turn: TurnState): boolean {
+    return turn.seen.some((record) => record.read) && !asksForMore(turn.asked, turn.saidBefore, turn.seen);
+  }
+
   /** Told to the AI, once, about the text that did not leave. */
   private correction(turn: TurnState, stop: GateStop, canClose: boolean, canHandOff: boolean): string {
-    const records = this.liveRecords(turn);
+    const records = [...this.liveRecords(turn), ...this.readOnly(turn)];
     if (records.length > 0) return nothingChangedNote(records, canHandOff);
     return stop.reason === 'claims' && stop.kind ? falseClaimNote([stop.kind], canClose, canHandOff) : nothingClosedNote(canClose, canHandOff);
   }
@@ -945,7 +960,7 @@ export class WorkflowAgentStepService {
     const done = !!turn.pending || turn.receipts.length > 0;
     if (!stop && !silent && !lost && !done && !records.length) return rawArgs;
     if (stop || silent || done) {
-      const kind = lost && !lost.notDone ? lost.kind : turn.pending ? turn.pending.kind : records.length ? null : (stop?.kind ?? null);
+      const kind = lost && !lost.notDone ? lost.kind : turn.pending ? turn.pending.kind : records.length || this.readOnly(turn).length ? null : (stop?.kind ?? null);
       args.customer_message = this.personText(turn, kind);
     }
     // Who receives the chat reads which order or booking already exists.
@@ -1019,7 +1034,7 @@ export class WorkflowAgentStepService {
   }
 
   private async closingSummary(turn: TurnState, failed: FailedClosing): Promise<string> {
-    if (failed.notDone) return notDoneSummary(turn.asked, this.liveRecords(turn));
+    if (failed.notDone) return notDoneSummary(turn.asked, this.liveRecords(turn), this.readOnly(turn), this.onlyAsked(turn));
     const items = Array.isArray(failed.args.items) ? (failed.args.items as Array<Record<string, unknown>>) : [failed.args];
     const ids = [...new Set(items.map((item) => Number(item?.product_id)).filter((id) => Number.isInteger(id) && id > 0))];
     let names = new Map<number, string>();

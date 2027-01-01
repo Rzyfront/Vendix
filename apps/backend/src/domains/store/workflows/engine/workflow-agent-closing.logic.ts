@@ -33,6 +33,8 @@ export interface KnownRecord {
   live: boolean;
   /** Made a moment ago: «gracias por tu compra» is about it, also without its number. */
   recent?: boolean;
+  /** Returned by a query of this turn: what a text says of it is compared datum by datum. */
+  read?: boolean;
   /** What the database has: a text about it may not say anything else. */
   saved?: SavedRecord;
 }
@@ -40,6 +42,8 @@ export interface KnownRecord {
 export interface SavedRecord {
   state?: string;
   total?: number;
+  /** What is still owed of it. */
+  pending?: number;
   lines?: ReadonlyArray<{ name: string; quantity: number }>;
   address?: string;
   /** Notes of the sale, with the contact and the payment agreed. */
@@ -92,9 +96,11 @@ function recordsIn(data: unknown): KnownRecord[] {
           kind,
           number,
           live: list !== 'past' && !ENDED.includes(state),
+          read: true,
           saved: {
             state,
             ...(typeof row?.total === 'number' && { total: row.total }),
+            ...(typeof row?.pending_amount === 'number' && { pending: row.pending_amount }),
             ...(typeof row?.date === 'string' && { date: row.date }),
             ...(typeof row?.start_time === 'string' && { start_time: row.start_time }),
             ...(typeof row?.service === 'string' && { lines: [{ name: row.service, quantity: 1 }] }),
@@ -122,7 +128,7 @@ interface ClaimSubject {
 
 /** They only say it was written down: with a question or a person after, nothing is confirmed. */
 const SOFT_DONE = 'anotad|apuntad|recibid|tomad';
-const DONE = 'cread|registrad|confirmad|generad|agendad|realizad|ingresad|procesad|programad|aceptad|aprobad|hech';
+const DONE = 'cread|cargad|registrad|confirmad|generad|agendad|realizad|ingresad|procesad|programad|aceptad|aprobad|hech';
 const SUBJECTS: readonly ClaimSubject[] = [
   {
     kind: 'order',
@@ -284,7 +290,7 @@ function claimsOf(sentence: string, { soft, asks }: ClaimTone): Claim[] {
     const short = [
       `(?<![\\p{L}])(?:quedo|ya queda)\\s+(?:tu|su)\\s+${noun}(?!\\s*:|\\s+(?:asi|pendiente|incomplet[oa]|sin|por|en)\\b)(?![\\p{L}])`,
       `\\b${noun}\\b[^,;]{0,60}?\\bya quedo(?=\\s*(?:[.!,;]|$))`,
-      `^[^\\p{L}]*(?:(?:listo|perfecto)[^\\p{L}]+)?(?:tu |su )?(?:nuev[oa] )?${noun}(?:\\s+[#\\w-]*\\d[\\w-]*)?\\s+${done}(?![\\p{L}])`,
+      `^[^\\p{L}]*(?:(?:listo|perfecto)[^\\p{L}]+)?(?:tu |su )?(?:nuev[oa] )?${noun}(?:\\s+[#\\w-]*\\d[\\w-]*)?\\s+(?:${done}|en firme)(?![\\p{L}])`,
     ];
     if (underway || kind === 'quotation') {
       for (const pattern of short) {
@@ -389,11 +395,12 @@ export function claimedClosings(text: string): ClosingKind[] {
   return [...new Set(claimsIn(text).flatMap((claim) => claim.kind ?? []))];
 }
 
-/** The text gives the number of the record («ORD-1» is not «ORD-15»). */
-export function names(text: string, number: string): boolean {
+/** Where the text gives the number of the record («ORD-1» is not «ORD-15»), or -1. */
+export function numberAt(text: string, number: string): number {
   const escaped = number.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![\\p{L}\\d])${escaped}(?![\\p{L}\\d]|-\\d)`, 'iu').test(text);
+  return text.search(new RegExp(`(?<![\\p{L}\\d])${escaped}(?![\\p{L}\\d]|-\\d)`, 'iu'));
 }
+export const names = (text: string, number: string): boolean => numberAt(text, number) >= 0;
 
 const A_NUMBER = '(?<number>(?:[a-z]{1,5}-?)?\\d[\\w-]*)';
 const ITS_NUMBER = '(?:#|n(?:umero|ro|o)?\\s?[.°º]?|codigo)';
@@ -639,7 +646,7 @@ export function nothingClosedNote(canClose: boolean, canHandOff: boolean): strin
 }
 
 /** Told to the AI, once, when its text gives for done a change that no tool made. */
-export function nothingChangedNote(records: readonly ChatRecord[], canHandOff: boolean): string {
+export function nothingChangedNote(records: readonly TextedRecord[], canHandOff: boolean): string {
   return (
     'Tu mensaje NO se envió: da por hecho algo que ninguna herramienta hizo en este turno, o no coincide con lo que está guardado. ' +
     (records.length ? `Lo guardado es: ${records.map((record) => record.text).join('; ')}. ` : '') +
@@ -731,6 +738,37 @@ export function wrongTotal(text: string, receipt: Record<string, unknown> | null
   });
 }
 
+const STATE_TEXT: Readonly<Record<string, string>> = {
+  created: 'creado',
+  pending_payment: 'pendiente de pago',
+  processing: 'en preparación',
+  pending_delivery: 'pendiente de entrega',
+  shipped: 'en camino',
+  delivered: 'entregado',
+  finished: 'finalizado',
+  refunded: 'reembolsado',
+  cancelled: 'cancelado',
+  pending: 'pendiente',
+  confirmed: 'confirmado',
+  in_progress: 'en curso',
+  completed: 'completado',
+  no_show: 'el cliente no asistió',
+};
+
+/** One record that a query returned, for the AI and for the team. */
+export function readText({ kind, number, saved }: KnownRecord): string {
+  const { noun } = KIND_TEXT[kind];
+  const when = kind === 'booking' ? [saved?.date, saved?.start_time].filter(Boolean).join(' ') : '';
+  const state = STATE_TEXT[saved?.state ?? ''];
+  return [
+    `${noun[0].toUpperCase()}${noun.slice(1)} ${number}`,
+    ...(state ? [`estado: ${state}`] : []),
+    ...(when ? [when] : []),
+    ...(saved?.total !== undefined ? [`total ${money(saved.total)}`] : []),
+    ...(saved?.pending ? [`por pagar ${money(saved.pending)}`] : []),
+  ].join(', ');
+}
+
 const ARG_LABEL: ReadonlyArray<readonly [key: string, label: string]> = [
   ['contact_name', 'Nombre'],
   ['contact_phone', 'Teléfono'],
@@ -783,12 +821,20 @@ export function promisedSummary(text: string): string {
   ].join('\n');
 }
 
-/** Note when the customer asked for something about what already exists and no tool did it. */
-export function notDoneSummary(asked: string, records: readonly ChatRecord[]): string {
+/**
+ * Note when the customer asked for something about what already exists and no
+ * tool did it. `read`: what a query of the turn returned. `onlyAsked`: they
+ * wanted no change, only to know how it goes.
+ */
+export function notDoneSummary(asked: string, records: readonly TextedRecord[], read: readonly TextedRecord[] = [], onlyAsked = false): string {
+  const list = (title: string, rows: readonly TextedRecord[]) => (rows.length ? [title, ...rows.map((row) => `• ${row.text}`)] : []);
   return [
-    'La IA no hizo lo que pidió el cliente: nada cambió. Revisa si es un cambio o algo aparte y respóndele.',
+    onlyAsked
+      ? 'El cliente preguntó por algo que ya existe y la IA no respondió con los datos guardados. Respóndele tú.'
+      : 'La IA no hizo lo que pidió el cliente: nada cambió. Revisa si es un cambio o algo aparte y respóndele.',
     ...(asked ? [`El cliente escribió: «${asked.slice(0, 500)}»`] : []),
-    ...(records.length ? ['Ya creado en este chat:', ...records.map((record) => `• ${record.text}`)] : []),
+    ...list('Ya creado en este chat:', records),
+    ...list('Lo que el cliente ya tiene en la tienda:', read),
   ].join('\n');
 }
 
@@ -825,6 +871,9 @@ export function closingInstructions(close: WorkflowAgentClose | undefined): stri
   const edits = close === 'booking' ? [CLOSE_MOVE] : close === 'handoff' ? [] : [CLOSE_CHANGE];
   return [CLOSE_ONE_MESSAGE, CLOSE_TEXT[close], ...edits, CLOSE_TRUTH];
 }
+
+/** What exists, in words. */
+type TextedRecord = Pick<ChatRecord, 'text'>;
 
 /** An order, booking or quotation already made in this chat. */
 export interface ChatRecord {
