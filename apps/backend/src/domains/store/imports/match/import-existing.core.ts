@@ -51,7 +51,7 @@ export function phoneKey(value: unknown): string | null {
 export const documentKey = (value: unknown): string | null => (textKey(value) ?? '').replace(/[^0-9a-z]/g, '') || null;
 
 /** A company NIT: nine digits that start with 8 or 9. */
-const COMPANY_NIT = /^[89]\d{8}$/;
+export const COMPANY_NIT = /^[89]\d{8}$/;
 /** `79.123.456-1`: the hyphen sets off the verification digit. */
 const HYPHENATED_NIT = /^([\d.\s]+)-\s*(\d)$/;
 

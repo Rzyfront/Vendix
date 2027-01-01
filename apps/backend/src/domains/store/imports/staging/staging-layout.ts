@@ -620,6 +620,16 @@ function namesVat(header: string): boolean {
   return /\b(impuestos?|tax(es)?|vat)\b/.test(key) && !/\b(tipo|type|nombre|clase|base|con|sin|antes|inc|incl\w*)\b/.test(key);
 }
 
+const SALARY_TITLE = /\b(salario|sueldo)\b/;
+const OTHER_SALARY = /\b(neto|liquido|anterior|previo|pagad[oa]|pagar|devengad[oa]|total|promedio|dia|diario|quincena(l)?|semana(l)?|hora)\b/;
+/** A salary that is not the base one of a month: what was paid, the one before, the one of a day. */
+export const isOtherSalary = (header: string): boolean => {
+  const key = headerKey(header);
+  return SALARY_TITLE.test(key) && OTHER_SALARY.test(key);
+};
+const TRADE_NAME = /\bnombre (comercial|(del? )?(establecimiento|negocio))\b/;
+const PERSON_NAME = /\b(nombres?|cliente|razon social)\b/;
+
 /**
  * Whether a column may be the rate of a purchase. One of the consumption tax is
  * only when its title says a rate («Valor INC» is money) and no other column of
@@ -630,6 +640,9 @@ function namesVat(header: string): boolean {
  */
 export function takesColumn(header: string, field: string, headers: readonly string[], cells: readonly string[] = []): boolean {
   if (isUnitNotField(header, field, cells)) return false;
+  // «Salario anterior» next to «Salario actual», «Nombre comercial» next to «Nombre cliente»: the other one is it.
+  if (field === 'base_salary' && isOtherSalary(header)) return !headers.some((h) => SALARY_TITLE.test(headerKey(h)) && !isOtherSalary(h));
+  if (field === 'first_name' && TRADE_NAME.test(headerKey(header))) return !headers.some((h) => h !== header && PERSON_NAME.test(headerKey(h)) && !TRADE_NAME.test(headerKey(h)));
   if (field !== 'tax_rate') return true;
   const key = headerKey(header);
   if (/\biva\b/.test(key) || !/\b(inc|impo ?consumo|consumo)\b/.test(key)) return true;

@@ -156,17 +156,22 @@ describeDestructiveE2E('QUI-1471 · un negocio completo, del libro al informe (P
   async function analyze(sheets: Sheets): Promise<void> {
     const workbook = XLSX.utils.book_new();
     for (const [name, rows] of Object.entries(sheets)) XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), name);
-    const body = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    await analyzeFiles({ 'mi-negocio.xlsx': XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer });
+  }
+
+  async function analyzeFiles(files: Record<string, Buffer>): Promise<void> {
     const tenant = { store_id: store.store_id, organization_id: store.organization_id };
     run = await w.db().import_runs.create({ data: { ...tenant, user_id: store.user_id, number: ++runs, status: 'uploaded' } });
-    const s3_key = `imports/${store.organization_id}/${store.store_id}/${run.public_id}/${sha(body)}`;
-    objects.set(s3_key, body);
-    await w.db().import_sources.create({
-      data: {
-        ...tenant, run_id: run.id, s3_key, sha256: sha(body), file_name: 'mi-negocio.xlsx', size_bytes: body.length, storage_status: 'stored',
-        mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      },
-    });
+    for (const [file_name, body] of Object.entries(files)) {
+      const s3_key = `imports/${store.organization_id}/${store.store_id}/${run.public_id}/${sha(body)}`;
+      objects.set(s3_key, body);
+      await w.db().import_sources.create({
+        data: {
+          ...tenant, run_id: run.id, s3_key, sha256: sha(body), file_name, size_bytes: body.length, storage_status: 'stored',
+          mime: file_name.endsWith('.csv') ? 'text/csv' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        },
+      });
+    }
     const data = { run_id: run.id, public_id: run.public_id, ...store, roles: ['owner'], permissions: READS, request_id: 'qui-1471', revision: 0, enqueued_at: new Date().toISOString() };
     await get<ImportAnalyzeProcessor>(ImportAnalyzeProcessor).process({ data, moveToDelayed: async () => undefined } as any, 'token');
     await review();
@@ -318,5 +323,48 @@ describeDestructiveE2E('QUI-1471 · un negocio completo, del libro al informe (P
     expect(run).toMatchObject({ status: 'completed', counters: { created: 4, errors: 0 } });
     const products = await w.db().products.findMany({ where: { ...mine, sku: { startsWith: 'SIM-' } }, include: { stock_levels: true }, orderBy: { sku: 'asc' } });
     expect(products.map((p: Row) => [p.sku, Number(p.base_price), Number(p.stock_levels[0].quantity_on_hand)])).toEqual([['SIM-1', 3000, 10], ['SIM-2', 500, 4]]);
+  });
+
+  it('clientes con «Nombres y apellidos» o solo apellidos quedan con su nombre, y una empresa con NIT queda con su NIT', async () => {
+    await analyze({ Clientes: [['Nombres y apellidos', 'Cédula', 'Celular'], ['Carla Prueba Ríos', '52100101', '3005550201'], ['Dora Prueba', '52100102', '3005550202']] });
+    expect(view.decisions.filter((d: Row) => d.status === 'open')).toEqual([]);
+    await load();
+    await analyze({ Clientes: [['Apellidos', 'Cédula', 'Celular'], ['Prueba Soto', '52100103', '3005550203']] });
+    await load();
+    await analyze({
+      Clientes: [
+        ['Nombre', 'NIT', 'Teléfono'],
+        ['Ferretería Andina SAS', '900123456-8', '3005550204'],
+        ['Granos Prueba SAS', '900123457', '3005550205'],
+        ['Elsa Prueba Paz', '52100104', '3005550206'],
+      ],
+    });
+    await load();
+    expect(run).toMatchObject({ status: 'completed', counters: { created: 3, errors: 0 } });
+    const people = await w.db().users.findMany({
+      where: { organization_id: store.organization_id, document_number: { in: ['52100101', '52100102', '52100103', '52100104', '900123456', '900123457'] } },
+      orderBy: { document_number: 'asc' },
+    });
+    expect(people.map((p: Row) => [p.document_type, p.document_number, p.person_type === 'JURIDICA' ? p.legal_name : `${p.first_name} ${p.last_name}`])).toEqual([
+      ['CC', '52100101', 'Carla Prueba Ríos'],
+      ['CC', '52100102', 'Dora Prueba'],
+      ['CC', '52100103', 'Prueba Soto'],
+      // Only «Nombre»: the last name stays to be filled in, as always.
+      ['CC', '52100104', 'Elsa Prueba Paz -'],
+      ['NIT', '900123456', 'Ferretería Andina SAS'],
+      ['NIT', '900123457', 'Granos Prueba SAS'],
+    ]);
+  });
+
+  it('el mismo producto contado en dos archivos CSV: la fila que se carga después nombra el otro archivo', async () => {
+    const count = (units: number) => Buffer.from(`SKU,Cantidad\nNEG-1,${units}\n`);
+    await analyzeFiles({ 'conteo-bodega.csv': count(10), 'conteo-mostrador.csv': count(5) });
+    for (let card = view.decisions.find((d: Row) => d.status === 'open'); card; card = view.decisions.find((d: Row) => d.status === 'open')) {
+      expect(card.kind).toBe('movement');
+      await as(() => get<ImportStagingService>(ImportStagingService).decide(run.public_id, BigInt(card.id), { revision: view.revision, value: 'stock_count' }));
+      await review();
+    }
+    const rows = await w.db().import_staging_rows.findMany({ where: { run_id: run.id }, orderBy: { table_id: 'asc' } });
+    expect(rows.map((r: Row) => r.errors.map((i: Row) => i.message))).toEqual([[], [expect.stringContaining('fila 2 del archivo «conteo-bodega.csv»: al cargar queda solo esta cantidad')]]);
   });
 });

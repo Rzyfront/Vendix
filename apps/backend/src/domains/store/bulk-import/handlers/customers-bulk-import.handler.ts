@@ -369,7 +369,8 @@ export class CustomersBulkImportHandler implements BulkImportEntityHandler {
         lastName: last?.trim() || '-',
       };
     }
-    const source = (full || legal || '').trim();
+    // A last name alone is the only name the file brings: it is never dropped.
+    const source = (full?.trim() || legal?.trim() || last || '').trim();
     if (!source) return { firstName: '', lastName: '' };
     const parts = source.split(/\s+/);
     if (parts.length === 1) return { firstName: parts[0], lastName: '-' };

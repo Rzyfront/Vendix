@@ -68,6 +68,8 @@ describe('inventario con «Valor total»', () => {
 describe('hoja «Clientes» sin dirección', () => {
   it.each([
     ['Nombre, Cédula, Teléfono', 'Ana Prueba, 1090000900, 3005550090'],
+    ['Nombres y apellidos, Cédula, Celular', 'Ana Prueba, 1090000900, 3005550090'],
+    ['Tipo de identificación, Identificación, Nombre, Teléfono, Correo', 'CC, 1090000900, Ana Prueba, 3005550090, ana@correo.test'],
     ['Nombres, Apellidos, Documento, Celular, Correo', 'Ana, Prueba, 1090000900, 3005550090, ana@correo.test'],
   ])('%s → Clientes sin preguntar', async (headers, row) => {
     const table = await classify('Clientes', headers, row);
@@ -80,6 +82,48 @@ describe('hoja «Clientes» sin dirección', () => {
     ['Clientes', 'Nombre, Cédula, Teléfono, Cargo', 'Ana Prueba, 1090000900, 3005550090, Cajera'],
   ])('«%s» con %s no entra sola a Clientes', async (sheet, headers, row) => {
     expect((await classify(sheet, headers, row)).target.key).not.toBe('customers');
+  });
+});
+
+describe('nombres de personas', () => {
+  it.each(['Nombres y apellidos', 'Nombre y apellido', 'Apellidos y nombres', 'Nombres y apellidos del cliente'])('«%s» es el nombre completo', async (title) => {
+    const table = await classify('Clientes', `${title}, Cédula, Celular`, 'Ana Prueba, 1090000900, 3005550090');
+    expect(fieldOf(table, title)).toBe('full_name');
+  });
+
+  it('también en Empleados', async () => {
+    const table = await classify('Empleados', 'Nombres y apellidos, Cédula, Cargo, Salario', 'Ana Prueba, 1090000900, Cajera, 2000000');
+    expect([table.target.key, fieldOf(table, 'Nombres y apellidos'), fieldOf(table, 'Salario')]).toEqual(['employees', 'full_name', 'base_salary']);
+  });
+
+  it('«Nombre comercial» no le quita el lugar a «Nombre cliente»: se pregunta', async () => {
+    const table = await classify('Clientes', 'Nombre cliente, Nombre comercial, Cédula, Celular', 'Ana Prueba, Tienda Ana, 1090000900, 3005550090');
+    expect([fieldOf(table, 'Nombre cliente'), fieldOf(table, 'Nombre comercial')]).toEqual(['full_name', null]);
+    expect(openOf(table, 'column')).toEqual([expect.objectContaining({ column: 'Nombre comercial' })]);
+  });
+});
+
+describe('salarios que no son el salario base', () => {
+  const ROW = 'Ana, Prueba, 1090000900, Cajera, 4500000';
+  it.each(['Salario neto', 'Sueldo neto', 'Salario anterior'])('«%s» se pregunta', async (title) => {
+    const table = await classify('Empleados', `Nombres, Apellidos, Cédula, Cargo, ${title}`, ROW);
+    expect([table.target.key, fieldOf(table, title)]).toEqual(['employees', null]);
+    expect(openOf(table, 'column')).toEqual([expect.objectContaining({ column: title, suggested: null })]);
+  });
+
+  it('con «Salario anterior» y «Salario actual», el base es el actual', async () => {
+    const table = await classify('Empleados', 'Nombres, Apellidos, Cédula, Cargo, Salario anterior, Salario actual', `${ROW}, 5000000`);
+    expect([fieldOf(table, 'Salario anterior'), fieldOf(table, 'Salario actual')]).toEqual([null, 'base_salary']);
+  });
+});
+
+describe('una lista de productos sin precio', () => {
+  it.each([
+    ['Código, Nombre', 'A-1, Martillo'],
+    ['Código, Nombre, Categoría', 'A-1, Martillo, Herramientas'],
+  ])('«Productos» con %s no entra sola a Proveedores', async (headers, row) => {
+    const table = await classify('Productos', headers, row);
+    expect([table.target.key, openOf(table, 'target').length]).toEqual([null, 1]);
   });
 });
 
@@ -101,6 +145,10 @@ describe('títulos de precio y costo que pueden ser otra cosa', () => {
     ['Código, Producto, Cantidad, Costo, Precio con IVA', 'Precio con IVA', 'imports.notice.price_tax'],
     ['Código, Producto, Cantidad, Costo, Precio sin IVA', 'Precio sin IVA', 'imports.notice.price_tax'],
     ['Código, Producto, Cantidad, Costo, Precio IVA incluido', 'Precio IVA incluido', 'imports.notice.price_tax'],
+    ['Código, Producto, Cantidad, Costo, Precio venta c/IVA', 'Precio venta c/IVA', 'imports.notice.price_tax'],
+    ['Código, Producto, Cantidad, Costo, Precio venta s/IVA', 'Precio venta s/IVA', 'imports.notice.price_tax'],
+    ['Código, Producto, Cantidad, Costo, Precio c/u c/IVA', 'Precio c/u c/IVA', 'imports.notice.price_tax'],
+    ['Código, Producto, Cantidad, Costo, Precio + IVA', 'Precio + IVA', 'imports.notice.price_tax'],
   ])('%s: pregunta qué es «%s»', async (headers, column, notice) => {
     const table = await classify('Productos', headers, 'A-1, Martillo, 10, 3000, 30000', 'A-2, Puntilla, 4, 500, 2000');
     expect(table.target.key).toBe('products');

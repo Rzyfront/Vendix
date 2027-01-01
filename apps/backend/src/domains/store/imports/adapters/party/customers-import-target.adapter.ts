@@ -70,6 +70,7 @@ import { CONSENT_TABLE, withdrawConsents } from './customers-existing.writer';
 import {
   canonicalPartyDocument,
   isEmptyValue,
+  deducedPerson,
   isJuridicaPersonType,
   partyPersonType,
   type PartyDocumentFields,
@@ -104,6 +105,7 @@ export const CUSTOMER_DOCUMENT: PartyDocumentFields = {
   number: 'document_number',
   dv: 'verification_digit',
   personType: 'person_type',
+  legalName: 'legal_name',
 };
 
 /** Destination schema; synonyms come from the legacy mapper (single source). */
@@ -113,7 +115,7 @@ export const CUSTOMER_IMPORT_FIELDS: readonly FieldSpec[] = [
   { key: 'full_name', label: 'Nombre completo', type: 'string', required: false, synonyms: syn('full_name'), description: 'Se reparte en nombres y apellidos cuando no vienen por separado.' },
   { key: 'legal_name', label: 'Razón social', type: 'string', required: false, synonyms: syn('legal_name'), max_length: 255, description: 'Obligatoria para personas jurídicas (NIT).' },
   { key: 'person_type', label: 'Tipo de persona', type: 'string', required: false, synonyms: syn('person_type'), examples: ['NATURAL', 'JURIDICA'] },
-  { key: 'document_type', label: 'Tipo de documento', type: 'enum', required: false, synonyms: syn('document_type'), enum_values: [...DOCUMENT_TYPE_CODES], description: 'Sin tipo: NIT para persona jurídica, CC en otro caso.' },
+  { key: 'document_type', label: 'Tipo de documento', type: 'enum', required: false, synonyms: syn('document_type'), enum_values: [...DOCUMENT_TYPE_CODES], description: 'Sin tipo: NIT para persona jurídica o si el número es de un NIT, CC en otro caso.' },
   { key: 'document_number', label: 'Número de documento', type: 'document', required: false, synonyms: syn('document_number'), max_length: 50, examples: ['1020304050', '900.123.456-7'] },
   { key: 'verification_digit', label: 'Dígito de verificación', type: 'string', required: false, synonyms: syn('verification_digit'), max_length: 1 },
   { key: 'email', label: 'Correo', type: 'email', required: false, synonyms: syn('email'), max_length: 255 },
@@ -453,10 +455,11 @@ function customerPersonType(data: Record<string, unknown>): 'JURIDICA' | 'NATURA
  * Alegra, «Nombre tercero» of Siigo). The staging row is never mutated.
  */
 export function withCustomerPerson<R extends { data: Record<string, unknown> }>(row: R): R {
-  const person_type = customerPersonType(row.data);
+  const data = { ...row.data, ...deducedPerson(row.data, CUSTOMER_DOCUMENT) };
+  const person_type = customerPersonType(data);
   if (person_type === null) return row;
-  const named = person_type === 'JURIDICA' && isEmptyValue(row.data.legal_name) && !isEmptyValue(row.data.full_name);
-  return { ...row, data: { ...row.data, person_type, ...(named ? { legal_name: row.data.full_name } : {}) } };
+  const named = person_type === 'JURIDICA' && isEmptyValue(data.legal_name) && !isEmptyValue(data.full_name);
+  return { ...row, data: { ...data, person_type, ...(named ? { legal_name: data.full_name } : {}) } };
 }
 
 /** Street and city, what tells an address from another; `null` when the row does not bring both. */
@@ -1410,9 +1413,7 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     const issues = super.validateRowData(row, scope);
     const data = row.data;
     if (
-      isEmptyValue(data.first_name) &&
-      isEmptyValue(data.full_name) &&
-      isEmptyValue(data.legal_name) &&
+      customerNames(data).length === 0 &&
       isEmptyValue(data.document_number)
     ) {
       issues.push({
@@ -1420,6 +1421,13 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
         code: 'name_or_document_required',
         message: 'Se requiere al menos el nombre o el número de documento.',
         severity: 'error',
+      });
+    } else if (customerNames(data).length === 0) {
+      issues.push({
+        field: 'first_name',
+        code: 'customer_without_name',
+        message: 'Sin nombre: el cliente quedará solo con su documento. Si el archivo trae el nombre en otra columna, elígela como «Nombre completo».',
+        severity: 'warning',
       });
     }
     // A company with a single name column takes it as its legal name (`withCustomerPerson`).

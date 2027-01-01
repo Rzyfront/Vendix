@@ -47,6 +47,8 @@ import {
   parseNumberCell,
   parsePhoneCell,
 } from '../normalize/value-parsers';
+import { WHOLE_NAME_TITLES } from '../../bulk-import/services/bulk-column-mapper.service';
+import { documentTypeFromText } from '../../customers/ai-import/customer-ingest.profile';
 import {
   PosteriorActivityProbe,
   mergeLaterActivity,
@@ -94,6 +96,12 @@ const DOCUMENT_TYPES = [
   'NIT',
 ] as const;
 
+/** «Cédula de ciudadanía» and «C.C.» are `CC`; without a type, `CC` too. What is not a type stays as written, to be told. */
+const documentTypeOf = (data: Record<string, unknown>): string => {
+  const written = text(data.document_type);
+  return documentTypeFromText(written) ?? written?.toUpperCase() ?? 'CC';
+};
+
 /** Contract types the writer can store (`CONTRACT_TYPE_MAP` of the writer). */
 const CONTRACT_TYPES: Readonly<Record<string, string>> = {
   indefinido: 'indefinite',
@@ -126,7 +134,7 @@ const PAYMENT_FREQUENCIES: Readonly<Record<string, string>> = {
 export const EMPLOYEE_IMPORT_FIELDS: readonly FieldSpec[] = [
   { key: 'first_name', label: 'Nombres', type: 'string', required: false, synonyms: ['nombre', 'nombres', 'primer nombre', 'first name'], max_length: 100 },
   { key: 'last_name', label: 'Apellidos', type: 'string', required: false, synonyms: ['apellido', 'apellidos', 'last name'], max_length: 100 },
-  { key: 'full_name', label: 'Nombre completo', type: 'string', required: false, synonyms: ['nombre completo', 'empleado', 'trabajador', 'colaborador', 'full name'], description: 'Si no vienen nombres y apellidos por separado' },
+  { key: 'full_name', label: 'Nombre completo', type: 'string', required: false, synonyms: [...WHOLE_NAME_TITLES, 'nombre completo', 'empleado', 'trabajador', 'colaborador', 'full name'], description: 'Si no vienen nombres y apellidos por separado' },
   { key: 'document_type', label: 'Tipo de documento', type: 'enum', required: false, synonyms: ['tipo documento', 'tipo de documento', 'tipo de identificación', 'tipo id', 'document type'], enum_values: [...DOCUMENT_TYPES], examples: ['CC'], description: 'Si falta, cédula de ciudadanía (CC)' },
   { key: 'document_number', label: 'Número de documento', type: 'document', required: true, synonyms: ['documento', 'número documento', 'numero documento', 'cédula', 'cedula', 'identificación', 'identificacion', 'document number'], max_length: 50 },
   { key: 'hire_date', label: 'Fecha de ingreso', type: 'date', required: false, synonyms: ['fecha ingreso', 'fecha de ingreso', 'fecha contratación', 'fecha contratacion', 'hire date'], description: 'Si falta en un empleado nuevo, se usa la fecha de hoy' },
@@ -553,7 +561,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     };
 
     const rawType = text(data.document_type);
-    const documentType = rawType ? rawType.toUpperCase() : 'CC';
+    const documentType = documentTypeOf(data);
     if (!(DOCUMENT_TYPES as readonly string[]).includes(documentType)) {
       issues.push(issue('document_type', 'invalid', `«${rawType}» no es un tipo de documento válido (CC, CE, TI, PA, PEP, PPT…)`));
     }
@@ -712,7 +720,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     const keyOf = (row: ImportStagingRow): string | null => {
       const number = text(row.data.document_number);
       if (!number) return null;
-      const type = text(row.data.document_type)?.toUpperCase() ?? 'CC';
+      const type = documentTypeOf(row.data);
       return documentKey(type, number);
     };
     const groups = new Map<string, ImportStagingRow[]>();
@@ -967,7 +975,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
         continue;
       }
       const number = text(row.data.document_number);
-      const type = text(row.data.document_type)?.toUpperCase() ?? 'CC';
+      const type = documentTypeOf(row.data);
       const current = number ? existing.get(documentKey(type, number)) ?? null : null;
       const changed =
         (row.action === 'create' && current !== null) ||
@@ -1115,7 +1123,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     const today = await this.today(store_id);
     for (const row of unmatched) {
       const number = text(row.data.document_number);
-      const current = number ? existing.get(documentKey(text(row.data.document_type) ?? 'CC', number)) : undefined;
+      const current = number ? existing.get(documentKey(documentTypeOf(row.data), number)) : undefined;
       // Of another import or of a person: the writer answers the row as in any load.
       if (!current || !own.delete(current.id)) continue;
       const { dto, provided, issues } = this.parse(row.data, null, today);

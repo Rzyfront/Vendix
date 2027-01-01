@@ -39,6 +39,18 @@ export interface EntityColumnProfile {
   primaryUniqueField?: string;
 }
 
+/** One column with the whole name of a person: neither its first name nor its last one. */
+export const WHOLE_NAME_TITLES: readonly string[] = [
+  'nombres y apellidos',
+  'nombre y apellido',
+  'nombre y apellidos',
+  'nombres apellidos',
+  'nombre apellido',
+  'apellidos y nombres',
+  'apellido y nombre',
+  'apellidos nombres',
+];
+
 /**
  * Header profiles with Spanish and English synonyms for every Vex bulk entity (F4, FV8).
  * Keys are canonical internal field names; synonym matching runs through `headerKey`
@@ -206,6 +218,7 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
         first_name: ['nombre', 'nombres', 'primer nombre', 'first name'],
         last_name: ['apellido', 'apellidos', 'last name'],
         full_name: [
+          ...WHOLE_NAME_TITLES,
           'nombre completo',
           'cliente',
           'razon social o nombre',
@@ -217,6 +230,8 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
         document_type: [
           'tipo documento',
           'tipo de documento',
+          'tipo de identificacion',
+          'tipo identificacion',
           'tipo doc',
           'tipo id',
           'document type',
@@ -646,7 +661,7 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
       synonyms: {
         first_name: ['nombre', 'nombres', 'first name'],
         last_name: ['apellido', 'apellidos', 'last name'],
-        full_name: ['nombre completo', 'empleado', 'colaborador', 'full name'],
+        full_name: [...WHOLE_NAME_TITLES, 'nombre completo', 'empleado', 'colaborador', 'full name'],
         document_type: ['tipo documento', 'tipo doc', 'document type'],
         document_number: [
           'numero documento',
@@ -711,6 +726,7 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
       entity: 'memberships',
       synonyms: {
         full_name: [
+          ...WHOLE_NAME_TITLES,
           'nombre completo',
           'socio',
           'miembro',

@@ -1,8 +1,9 @@
-import { normalizeNit } from '@common/utils/nit.util';
+import { computeNitDv, normalizeNit } from '@common/utils/nit.util';
 import type {
   ImportRowIssue,
   ImportStagingRow,
 } from '../../contracts/imports-contract';
+import { COMPANY_NIT, nitWithGluedDv } from '../../match/import-existing.core';
 
 /**
  * Document keys of the party targets (customers, suppliers, members) in the
@@ -28,11 +29,14 @@ export interface PartyDocumentFields {
   dv: string;
   /** Field holding the person type (`NATURAL` / `JURIDICA`), if any. */
   personType?: string;
+  /** Field holding the legal name of a company, if any. */
+  legalName?: string;
 }
 
 /**
  * Type of a document number that comes without type:
- * - `by_person_type`: NIT for a legal person, CC otherwise (customers writer);
+ * - `by_person_type`: NIT for a legal person or a number that says it is one
+ *   ({@link writtenNit}), CC otherwise (customers writer);
  * - `nit_when_hyphenated`: NIT when it carries its DV (`900.123.456-7` or a DV
  *   column), else no type (suppliers keep the type optional);
  * - `none`: no type.
@@ -67,19 +71,58 @@ export const partyPersonType = (value: unknown): 'JURIDICA' | 'NATURAL' | null =
 
 const isJuridica = (value: unknown): boolean => partyPersonType(value) === 'JURIDICA';
 
+/** Shorter than this, `1001-2` is a code of the other system, not a NIT. */
+const MIN_NIT_DIGITS = 6;
+
+/**
+ * The NIT a number without a type says it is, as `number-DV` or bare: a
+ * company one (nine digits from 8 or 9, which no cédula has), also with its
+ * verification digit glued, or any other written with the hyphen of its DV. A
+ * wrong DV is still a NIT: {@link nitDvIssues} tells the person. `null`: it
+ * may be a cédula.
+ */
+export function writtenNit(value: unknown): string | null {
+  const raw = text(value);
+  const digits = raw.replace(/\D/g, '');
+  if (HYPHENATED_NIT.test(raw)) return digits.length > MIN_NIT_DIGITS ? raw : null;
+  if (!/^[\d.\s]+$/.test(raw)) return null;
+  if (COMPANY_NIT.test(digits)) return digits;
+  const body = nitWithGluedDv(digits, null);
+  return body === null ? null : `${body}-${computeNitDv(body)}`;
+}
+
+/**
+ * Who the document of a row is of when the file does not say it: a company, or
+ * a person who wrote the NIT of their cédula. A company takes the only name of
+ * the row as its legal name. Empty when the file already says it, or nothing does.
+ */
+export function deducedPerson(data: Record<string, unknown>, fields: PartyDocumentFields): Record<string, unknown> {
+  if (!fields.personType || partyPersonType(data[fields.personType]) || text(data[fields.type])) return {};
+  const nit = writtenNit(data[fields.number]);
+  if (nit === null) return {};
+  const legal = fields.legalName && text(data[fields.legalName]);
+  if (!legal && !COMPANY_NIT.test(normalizeNit(nit).number)) return { [fields.personType]: 'NATURAL' };
+  const name = text(data.full_name) || [data.first_name, data.last_name].map(text).filter(Boolean).join(' ');
+  return { [fields.personType]: 'JURIDICA', ...(fields.legalName && !legal && name ? { [fields.legalName]: name } : {}) };
+}
+
 /** Canonical document of a row; `untyped` gives the type of a bare number. */
 export function canonicalPartyDocument(
   data: Record<string, unknown>,
   fields: PartyDocumentFields,
   untyped: UntypedDocumentRule,
 ): CanonicalPartyDocument {
-  const rawNumber = text(data[fields.number]);
+  let rawNumber = text(data[fields.number]);
   const rawDv = text(data[fields.dv]);
   let type = text(data[fields.type]).toUpperCase() || null;
   if (!type && rawNumber) {
     if (untyped === 'by_person_type') {
-      type =
-        fields.personType && isJuridica(data[fields.personType]) ? 'NIT' : 'CC';
+      const nit = writtenNit(rawNumber);
+      const person = fields.personType ? partyPersonType(data[fields.personType]) : null;
+      // Of somebody the file calls a natural person, only the hyphen says it is a NIT.
+      const isNit = nit !== null && (person !== 'NATURAL' || HYPHENATED_NIT.test(rawNumber));
+      type = isNit || person === 'JURIDICA' ? 'NIT' : 'CC';
+      if (isNit) rawNumber = nit;
     } else if (
       untyped === 'nit_when_hyphenated' &&
       (HYPHENATED_NIT.test(rawNumber) || /^\d$/.test(rawDv))
@@ -138,7 +181,7 @@ export function withCanonicalDocument(
   untyped: UntypedDocumentRule,
 ): ImportStagingRow {
   const doc = canonicalPartyDocument(row.data, fields, untyped);
-  const data: Record<string, unknown> = { ...row.data };
+  const data: Record<string, unknown> = { ...row.data, ...(untyped === 'by_person_type' ? deducedPerson(row.data, fields) : {}) };
   if (doc.number !== null) data[fields.number] = doc.number;
   if (doc.type !== null && doc.number !== null) data[fields.type] = doc.type;
   if (doc.dv !== null) data[fields.dv] = doc.dv;

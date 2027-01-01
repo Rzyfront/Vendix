@@ -18,6 +18,7 @@ import {
   type MovementKind,
 } from '../../contracts/imports-contract';
 import { UBL_DERIVED_TARGET, UBL_HEADERS } from '../../extract/tabular/xml.extractor';
+import { WHOLE_NAME_TITLES } from '../../../bulk-import/services/bulk-column-mapper.service';
 import { importDefaultMovement } from '../../match/import-existing-choice';
 import { isLongTitle } from '../../normalize/layout-detection';
 import type { NormalizedColumn, NormalizedRow, NormalizedTable } from '../../normalize/normalize.types';
@@ -191,6 +192,9 @@ export function isProductTarget(key: ImportTargetKey): boolean {
   return key === 'products' || IMPORT_TARGET_SPECIALIZES[key] === 'products';
 }
 
+const WHOLE_NAMES: ReadonlySet<string> = new Set(WHOLE_NAME_TITLES.map(headerKey));
+const REACHES_SOMEBODY = /\b(documentos?|cedula|nit|cc|identificacion|rut|telefonos?|tel|cel|celular|movil|whatsapp|correo|e ?mail|cargo|salario|sueldo|clientes?)\b/;
+
 function score(
   spec: CascadeTargetSpec,
   columns: readonly NormalizedColumn[],
@@ -225,6 +229,8 @@ function score(
   // «Unidad de medida» is no size: the table is as known with it as without it.
   const units = new Set<string>();
   const mapping = mapColumnsBySynonyms(headers, synonyms, (header, field) => {
+    // «Nombres y apellidos, Firma» is not a list of customers: it takes a document or a way to reach them.
+    if (field === 'full_name' && WHOLE_NAMES.has(headerKey(header)) && !titles.some((title) => REACHES_SOMEBODY.test(headerKey(title)))) return false;
     const cells = columnCells(byHeader.get(header), rows);
     if (isUnitNotField(header, field, cells)) units.add(header);
     return takesColumn(header, field, titles, cells);
@@ -427,7 +433,11 @@ function partyInSheetName([sheet, ...headers]: readonly string[], live: readonly
  * table; the rest, its headers. `files`: only make it doubt.
  */
 function partyOf(best: RuleCandidate, live: readonly RuleCandidate[], names: readonly string[], files: readonly string[]): RuleCandidate | null | undefined {
+  // «Clientes» with «Tipo de identificación» fits employees as well as customers, or better.
+  if (best.key === 'employees') return partyInSheetName(names, live, best) ?? undefined;
   if (!PARTY_SHEET_NAMES[best.key]) return undefined;
+  // «Productos: Código, Nombre» has no price, and it is still not a list of persons.
+  if (namesGoods(names[0]) && !live.some((c) => isProductTarget(c.key) && isStrongCandidate(c)) && !names.some((name) => Object.values(PARTY_SHEET_NAMES).some((party) => party!.test(headerKey(name))))) return null;
   if (best.key === 'customers' && (isListOfOthers(names[0]) || files.some(isFileOfOthers)) && !names.some((name) => PARTY_SHEET_NAMES.customers!.test(headerKey(name)))) return null;
   const byTitle = partyInSheetName(names, live, best);
   if (byTitle) return byTitle;
