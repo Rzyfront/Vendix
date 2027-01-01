@@ -155,15 +155,22 @@ describe('QuotationListComponent — destination actions', () => {
     component.accept.subscribe(accept);
     component.convert.subscribe(convert);
 
-    const desktopButtons = fixture.nativeElement.querySelectorAll(
-      'app-table button[aria-label^="Ver detalle"]',
+    // En la tabla las acciones van en el menú «⋯»; en la tarjeta, la única queda directa.
+    const desktopMenus = fixture.nativeElement.querySelectorAll(
+      'app-table [data-testid="row-actions-trigger"]',
     ) as NodeListOf<HTMLButtonElement>;
     const mobileButtons = fixture.nativeElement.querySelectorAll(
       'app-item-list button[aria-label^="Ver detalle"]',
     ) as NodeListOf<HTMLButtonElement>;
-    expect(desktopButtons.length).toBe(2);
+    expect(desktopMenus.length).toBe(2);
     expect(mobileButtons.length).toBe(2);
-    [...desktopButtons, ...mobileButtons].forEach((button) => button.click());
+    desktopMenus.forEach((trigger) => {
+      trigger.click();
+      fixture.detectChanges();
+      document.querySelector<HTMLButtonElement>('[data-testid="row-actions-menu"] [aria-label^="Ver detalle"]')!.click();
+      fixture.detectChanges();
+    });
+    mobileButtons.forEach((button) => button.click());
     fixture.detectChanges();
 
     expect(details.map((item) => item.id)).toEqual([3, 4, 3, 4]);

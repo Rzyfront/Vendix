@@ -349,25 +349,37 @@ readonly domains = signal<StoreDomain[]>([]);
       icon: 'shield-check',
       variant: 'success',
       action: (item: StoreDomain) => this.verifyDomain(item),
-      disabled: (row: StoreDomain) => !this.isCustomDomain(row) || row.status === 'active'},
+      disabled: (row: StoreDomain) => !this.isCustomDomain(row) || row.status === 'active',
+      disabledReason: (row: StoreDomain) =>
+        this.isCustomDomain(row)
+          ? 'El dominio ya está activo'
+          : 'Solo aplica a dominios propios'},
     {
       label: 'Provisionar',
       icon: 'refresh-cw',
       variant: 'warning',
       action: (item: StoreDomain) => this.provisionDomain(item),
-      disabled: (row: StoreDomain) => !this.canProvisionDomain(row)},
+      disabled: (row: StoreDomain) => !this.canProvisionDomain(row),
+      disabledReason: (row: StoreDomain) =>
+        !this.isCustomDomain(row)
+          ? 'Solo aplica a dominios propios'
+          : row.status === 'active'
+            ? 'El dominio ya está activo'
+            : 'Primero verifica los DNS del dominio'},
     {
       label: 'Establecer Principal',
       icon: 'star',
       variant: 'ghost',
       action: (item: StoreDomain) => this.setAsPrimary(item),
-      disabled: (row: StoreDomain) => row.is_primary},
+      disabled: (row: StoreDomain) => row.is_primary,
+      disabledReason: 'Ya es el dominio principal'},
     {
       label: 'Eliminar',
       icon: 'trash',
       action: (item: StoreDomain) => this.openDeleteModal(item),
       variant: 'danger',
-      disabled: (row: StoreDomain) => row.is_primary},
+      disabled: (row: StoreDomain) => row.is_primary,
+      disabledReason: 'El dominio principal no se puede eliminar'},
   ];
 
   constructor(

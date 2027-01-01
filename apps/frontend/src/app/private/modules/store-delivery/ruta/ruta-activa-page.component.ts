@@ -419,7 +419,6 @@ import type { Observable } from 'rxjs';
                 [actions]="stopActions"
                 [cardConfig]="stopCardConfig"
                 [rowClass]="stopRowClass"
-                actionsDisplay="buttons"
                 emptyMessage="Tu ruta no tiene paradas."
                 emptyIcon="map-pin"
                 (rowClick)="openStopDetail($event)"

@@ -4,9 +4,9 @@ Verify against source when an input matters: `apps/frontend/src/app/shared/compo
 
 ## ResponsiveDataView inputs/outputs
 
-- Data/table: `data` (current page slice), `columns: TableColumn[]`, `tableSize`, `showHeader`, `striped`, `hoverable`, `bordered`, `compact`, `sortable`, `actionsDisplay: 'buttons' | 'dropdown'`, `rowClass(item, i)`.
+- Data/table: `data` (current page slice), `columns: TableColumn[]`, `tableSize`, `showHeader`, `striped`, `hoverable`, `bordered`, `compact`, `sortable`, `actionsDisplay: 'buttons' | 'dropdown'` (default `'dropdown'`: one `⋯` button per row), `rowClass(item, i)`.
 - Cards: `cardConfig` (required), `itemListSize`, `emptyIcon`.
-- Shared: `actions`, `mobileActions` (mobile-only override; desktop always `actions`), `mobileDirectActionsCount` (default 2), `loading` (alias), `emptyMessage`, `emptyTitle`, `emptyDescription`, `emptyActionText`, `emptyActionIcon`, `showEmptyAction`, `showEmptyClearFilters`, `showEmptyRefresh`.
+- Shared: `actions`, `mobileActions` (mobile-only override; desktop always `actions`), `mobileDirectActionsCount` (default 2, only with `actionsDisplay: 'buttons'`), `loading` (alias), `emptyMessage`, `emptyTitle`, `emptyDescription`, `emptyActionText`, `emptyActionIcon`, `showEmptyAction`, `showEmptyClearFilters`, `showEmptyRefresh`.
 - Multi-selection (opt-in): `selectable`, `rowIdKey` (dot notation), `rowLabelKey` (accessible name of action buttons), `[(selectedIds)]` `Set<string|number>` shared by table and cards (survives breakpoint switch).
 - Outputs: `sort`, `rowClick`, `actionClick`, `emptyActionClick`, `emptyClearFiltersClick`, `emptyRefreshClick`.
 

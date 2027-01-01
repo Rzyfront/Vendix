@@ -131,7 +131,8 @@ export class ResponsiveDataViewComponent {
   readonly bordered = input(false);
   readonly compact = input(false);
   readonly sortable = input(false);
-  readonly actionsDisplay = input<TableActionsDisplay>('buttons');
+  /** `dropdown` (por defecto): un solo botón «⋯» por fila o tarjeta. */
+  readonly actionsDisplay = input<TableActionsDisplay>('dropdown');
 
   // Item List configuration
   readonly cardConfig = input.required<ItemListCardConfig>();
@@ -142,7 +143,7 @@ export class ResponsiveDataViewComponent {
   readonly actions = input<TableAction[]>();
   /** Optional actions for mobile cards; desktop always uses `actions`. */
   readonly mobileActions = input<TableAction[]>();
-  /** Direct action count for mobile cards; the shared default remains two. */
+  /** Direct action count for mobile cards; only applies with `actionsDisplay="buttons"`. */
   readonly mobileDirectActionsCount = input(2);
   readonly rowClass = input<(item: any, index: number) => string | undefined | null>(
     () => undefined

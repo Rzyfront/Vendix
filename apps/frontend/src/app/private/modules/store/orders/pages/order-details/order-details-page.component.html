@@ -2408,45 +2408,11 @@
                           </span>
                         </td>
                         <td class="px-3 py-2.5 text-center">
-                          <div class="flex items-center justify-center gap-1">
-                            @if (
-                              inst.state === "pending" ||
-                              inst.state === "partial" ||
-                              inst.state === "overdue"
-                            ) {
-                              <button
-                                type="button"
-                                (click)="payInstallment(inst)"
-                                class="oi-focus p-1.5 rounded-lg hover:bg-primary/10 text-primary transition-colors"
-                                title="Pagar cuota"
-                                [attr.aria-label]="'Pagar cuota ' + inst.installment_number"
-                              >
-                                <app-icon
-                                  name="credit-card"
-                                  size="14"
-                                ></app-icon>
-                              </button>
-                              @if (isPrivilegedUser()) {
-                                <button
-                                  (click)="
-                                    forgiveInstallment(
-                                      inst.id,
-                                      inst.installment_number
-                                    )
-                                  "
-                                  type="button"
-                                  class="oi-focus p-1.5 rounded-lg hover:bg-red-50 text-red-400 hover:text-red-600 transition-colors"
-                                  title="Condonar cuota"
-                                  [attr.aria-label]="'Condonar cuota ' + inst.installment_number"
-                                >
-                                  <app-icon
-                                    name="x-circle"
-                                    size="14"
-                                  ></app-icon>
-                                </button>
-                              }
-                            }
-                          </div>
+                          <app-row-actions-menu
+                            [actions]="installmentActions"
+                            [item]="inst"
+                            [label]="'cuota ' + inst.installment_number"
+                          />
                         </td>
                       </tr>
                     }
