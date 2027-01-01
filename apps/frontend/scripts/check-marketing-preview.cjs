@@ -68,6 +68,7 @@ for (const page of PAGES) {
     const article = JSON.parse(blocks[0][1]);
     assert.equal(article['@type'], 'Article', `/${page}: JSON-LD is an Article`);
     assert.equal(article.url, `https://vendix.online/${page}`, `/${page}: JSON-LD describes this guide`);
+    assert.equal(article.image, 'https://vendix.online/og-image.png', `/${page}: JSON-LD carries the brand image`);
     for (const role of ['author', 'publisher'])
       assert.ok(article[role]['@id'] === org['@id'] && article[role].name === org.name, `/${page}: ${role} is the Organization of the home`);
   }
