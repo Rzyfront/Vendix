@@ -15,6 +15,7 @@ import { RouterLink } from '@angular/router';
 import { Subscription, switchMap } from 'rxjs';
 
 import {
+  DIAN_REJECTION_HEADLINE,
   DianRejection,
   describeApiFailure,
   formatReason,
@@ -56,6 +57,7 @@ import {
 import type { SelectorOption } from '../../../../../../shared/components/selector/selector.component';
 import type { BadgeVariant } from '../../../../../../shared/components/badge/badge.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { explainSupportRule } from '../../../../../../shared/components/dian/support-document-rules.util';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
@@ -686,7 +688,8 @@ export class SupportDocumentDetailComponent {
   }
 
   describeReason(reason: Parameters<typeof formatReason>[0]): string {
-    return formatReason(reason);
+    const clear = explainSupportRule(reason.code);
+    return clear ? `${clear} (${reason.code})` : formatReason(reason);
   }
 
   openDocument(id: number | null | undefined): void {
@@ -720,8 +723,15 @@ export class SupportDocumentDetailComponent {
       error: (error: unknown) => {
         this.acting.set(false);
         const failure = describeApiFailure(error);
-        this.liveRejection.set(readDianRejection(failure));
-        this.actionError.set(failure.message ?? 'No se pudo emitir el documento a la DIAN.');
+        const rejection = readDianRejection(failure);
+        // El recuadro del rechazo ya explica cada motivo: el texto crudo sobra.
+        const explained = !!rejection?.reasons.length;
+        this.liveRejection.set(
+          rejection && explained ? { ...rejection, headline: DIAN_REJECTION_HEADLINE } : rejection,
+        );
+        this.actionError.set(
+          explained ? null : (failure.message ?? 'No se pudo emitir el documento a la DIAN.'),
+        );
         this.load(id);
       },
     });

@@ -280,6 +280,7 @@
 **/guides/sector-guide.component.spec.ts
 **/home-panel-settings-form/home-panel-settings-form.component.spec.ts
 **/hospitality/reservations/components/folio-panel/folio-panel.component.spec.ts
+**/hospitality/reservations/components/reservation-detail-modal/reservation-detail-modal.component.spec.ts
 **/hospitality/reservations/pages/front-desk-page/front-desk-page.component.spec.ts
 **/housekeeping/components/checkout-clean-suggestion/checkout-clean-suggestion.component.spec.ts
 **/integrations-page/integrations-page.component.spec.ts
@@ -522,6 +523,7 @@
 **/pos/pos.component.order-edit-end.spec.ts
 **/pos/pos.component.settings-read.spec.ts
 **/pos/pos.component.spec.ts
+**/pos/services/lost-charge-ticket.spec.ts
 **/pos/services/pos-api.service.spec.ts
 **/pos/services/pos-cart.service.spec.ts
 **/pos/services/pos-cash-register.service.spec.ts
@@ -716,6 +718,7 @@
 **/restaurant-ops/tables/pages/tables-manage-page/tables-manage-page.positions.spec.ts
 **/restaurant-ops/tables/services/admin-tables-sse.service.spec.ts
 **/restaurant-ops/tables/services/split-account-ticket.service.spec.ts
+**/restaurant-ops/tables/services/tables-confirm-payment.service.spec.ts
 **/restaurant-ops/tables/services/tables-floor-read.service.spec.ts
 **/restaurant-ops/tables/services/tables-informal-notes.service.spec.ts
 **/restaurant-ops/tables/utils/auto-delivery-ui.util.spec.ts
@@ -782,10 +785,12 @@
 **/shared/components/date-range-picker/date-range-picker.component.spec.ts
 **/shared/components/dialog/dialog.service.confirm-choice.spec.ts
 **/shared/components/dian/dian-document-type-card/dian-document-type-card.component.spec.ts
+**/shared/components/dian/dian-enablement-inheritance-panel/dian-enablement-inheritance-panel.component.ui.spec.ts
 **/shared/components/dian/dian-numbering-range-panel/dian-numbering-range-panel.component.spec.ts
 **/shared/components/dian/dian-payroll-enablement/dian-payroll-enablement.component.spec.ts
 **/shared/components/dian/dian-resolution-form/dian-resolution-form.component.spec.ts
 **/shared/components/dian/note-prefix-notice/note-prefix-notice.component.spec.ts
+**/shared/components/dian/support-document-rules.util.spec.ts
 **/shared/components/dropdown/dropdown.component.spec.ts
 **/shared/components/forms/account-mappings-form/account-mappings-form.component.spec.ts
 **/shared/components/forms/dian-config-form/dian-config-form.component.spec.ts

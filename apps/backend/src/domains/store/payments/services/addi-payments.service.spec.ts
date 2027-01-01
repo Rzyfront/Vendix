@@ -879,6 +879,15 @@ describe('AddiPaymentsService (QUI-1406)', () => {
         expect(handler.bookKeptAddiPayment).not.toHaveBeenCalled();
       });
 
+      it('«Addi me la pagó» paga lo que faltaba aunque la contabilidad no cuadre: su ticket se pide', async () => {
+        order.state = 'processing';
+        order.subtotal_amount = 1;
+        cash(50_000);
+        const answer = await service.answerLatePayment(STORE, 70, 'paid', 1);
+        expect(handler.bookKeptAddiPayment).not.toHaveBeenCalled();
+        expect(answer).toMatchObject({ order_id: 40, payment_applied: true });
+      });
+
       it('«Addi me la pagó» con otro cobro en curso: pide resolver ese cobro y no guarda nada', async () => {
         order.state = 'pending_payment';
         cash(200_000, 'pending');

@@ -91,6 +91,50 @@ describe('DianResolutionFormComponent submit (serie interna)', () => {
     expect(resolution_date.value).toBe('2025-03-04');
   });
 
+  // QUI-1510: «Crear resolución» se quedaba apagado al pasar a una serie interna.
+  const switches = [
+    ['support_document', 'support_document', 'support_adjustment_note'],
+    ['invoicing', 'sales_invoice', 'credit_note'],
+    ['invoicing', 'sales_invoice', 'debit_note'],
+  ] as const;
+  for (const [axis, from, to] of switches) {
+    for (const typed of ['', '18760000001234']) {
+      it(`QUI-1510: de ${from} a ${to} ${typed ? 'con' : 'sin'} numero escrito deja crear la serie`, async () => {
+        const { fixture, emitted } = mount(null);
+        spyOn(TestBed.inject(DianConfigApiService), 'checkNotePrefix').and.returnValue(
+          of({ success: true, data: { used_elsewhere: false, suggested_prefix: null } } as any),
+        );
+        const cmp = fixture.componentInstance;
+        const { document_type, resolution_number } = cmp.form.controls;
+        const button = () =>
+          fixture.nativeElement.querySelector('button[type="submit"]') as HTMLButtonElement;
+        fixture.componentRef.setInput('configurationType', axis);
+        fixture.componentRef.setInput('documentType', from);
+        await fixture.whenStable();
+        expect(document_type.value).toBe(from);
+        resolution_number.setValue(typed);
+        await fixture.whenStable();
+
+        document_type.setValue(to);
+        await fixture.whenStable();
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        await fixture.whenStable();
+        expect(resolution_number.valid).toBeTrue();
+        expect(button().disabled).toBeFalse();
+        cmp.submit();
+        expect(emitted.length).toBe(1);
+        expect(emitted[0].document_type).toBe(to);
+        expect(emitted[0].resolution_number).toBe('');
+
+        // De vuelta al documento autorizado, el número vuelve a ser obligatorio.
+        document_type.setValue(from);
+        await fixture.whenStable();
+        expect(resolution_number.hasError('required')).toBeTrue();
+        expect(button().disabled).toBeTrue();
+      });
+    }
+  }
+
   it('QUI-1431: cambia el prefijo sembrado si otra cuenta del NIT lo usa, pero no el escrito a mano', () => {
     const { fixture } = mount(null);
     const cmp = fixture.componentInstance;

@@ -247,6 +247,7 @@ export const SUPPORT_DOCUMENT_REQUEST_EXAMPLE = {
       state_province: 'Bogotá D.C.',
       country_code: 'CO',
       municipality_code: '11001',
+      postal_code: '110111',
     },
   },
   items: [

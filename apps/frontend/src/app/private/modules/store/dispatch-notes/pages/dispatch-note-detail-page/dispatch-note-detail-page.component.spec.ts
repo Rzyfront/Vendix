@@ -1,7 +1,7 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
-import { BehaviorSubject, of } from 'rxjs';
+import { BehaviorSubject, of, throwError } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
@@ -105,9 +105,9 @@ describe('DispatchNoteDetailPageComponent ticket al cobrar y cerrar', () => {
   let service: jasmine.SpyObj<DispatchNotesService>;
 
   beforeEach(() => {
-    tickets = jasmine.createSpyObj<SaleTicketAutoPrintService>('SaleTicketAutoPrintService', ['afterCharge']);
+    tickets = jasmine.createSpyObj<SaleTicketAutoPrintService>('SaleTicketAutoPrintService', ['afterCharge', 'recoverCharge']);
     service = jasmine.createSpyObj<DispatchNotesService>('DispatchNotesService', ['invoice', 'getDispatchNote']);
-    service.invoice.and.returnValue(of({} as DispatchNote));
+    service.invoice.and.returnValue(of({ collects_balance: true } as DispatchNote & { collects_balance: boolean }));
     service.getDispatchNote.and.returnValue(of({} as DispatchNote));
     TestBed.configureTestingModule({
       imports: [DispatchNoteDetailPageComponent],
@@ -140,6 +140,23 @@ describe('DispatchNoteDetailPageComponent ticket al cobrar y cerrar', () => {
   it('«Cobrar y cerrar» pide el ticket de la orden, esperando el pago', () => {
     invoice({});
     expect(tickets.afterCharge).toHaveBeenCalledOnceWith(5, { dispatch: false, awaitPayment: true });
+  });
+
+  it('si otro equipo ya la había cobrado, no pide ticket', () => {
+    service.invoice.and.returnValue(of({ collects_balance: false } as DispatchNote & { collects_balance: boolean }));
+    invoice({});
+    expect(tickets.afterCharge).not.toHaveBeenCalled();
+  });
+
+  it('si se pierde la respuesta del cobro, revisa si la orden quedó pagada', () => {
+    const lost = { status: 504 };
+    service.invoice.and.returnValue(throwError(() => lost));
+    invoice({});
+    expect(tickets.recoverCharge).toHaveBeenCalledOnceWith(lost, 5, {
+      dispatch: false,
+      awaitPayment: true,
+      since: jasmine.any(Number),
+    });
   });
 
   it('«Cerrar» (sin cobro) no pide ticket', () => {

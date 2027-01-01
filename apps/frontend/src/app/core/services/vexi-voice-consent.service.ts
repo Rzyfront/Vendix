@@ -8,7 +8,7 @@ import {
   signal,
   untracked,
 } from '@angular/core';
-import { printChargeTicket } from '../utils/charge-ticket.util';
+import { printChargeTicket, recoverChargeTicket } from '../utils/charge-ticket.util';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { environment } from '../../../environments/environment';
@@ -351,6 +351,7 @@ export class VexiVoiceConsentService {
         this.clearCapture();
       }
     } catch (error) {
+      void recoverChargeTicket(this.injector, error);
       if (generation === this.generation) this.cancel(this.errorMessage(error));
     }
   }

@@ -408,6 +408,7 @@ describe('DianDirectProvider.sendSupportAdjustmentNote — tipo 95 y CUDS del or
     department_code: '11',
     department_name: 'Bogota',
     country_code: 'CO',
+    postal_code: '110221',
     tax_regime: '2',
     tax_responsibilities: ['R-99-PN'],
     person_type: 'NATURAL',
@@ -451,6 +452,7 @@ describe('DianDirectProvider.sendSupportAdjustmentNote — tipo 95 y CUDS del or
           '<s:Envelope xmlns:s="s" xmlns:b="b"><s:Body><b:IsValid>true</b:IsValid><b:StatusCode>00</b:StatusCode><b:StatusDescription>Procesado Correctamente.</b:StatusDescription></s:Body></s:Envelope>',
         timed_out: false,
       }),
+      getNumberingRange: jest.fn().mockResolvedValue({ raw_response: '' }),
     };
     const provider = new DianDirectProvider(
       null as any,
@@ -569,6 +571,100 @@ describe('DianDirectProvider.sendSupportAdjustmentNote — tipo 95 y CUDS del or
       '<sts:InvoiceAuthorization>18764000001234</sts:InvoiceAuthorization>',
     );
     expect(response.cuds).toBe(annexCuds(signed));
+  });
+
+  describe('comprobación previa del documento soporte (QUI-1549)', () => {
+    const document = () =>
+      adjustment({
+        invoice_type: 'support_document',
+        original_invoice_number: undefined,
+        original_invoice_cufe: undefined,
+        original_invoice_issue_date: undefined,
+        control: DS_CONTROL,
+      }) as any;
+    const ranges = (to: string) =>
+      `<s:Envelope xmlns:s="s" xmlns:b="b" xmlns:c="c"><s:Body><GetNumberingRangeResponse><GetNumberingRangeResult><b:OperationCode>100</b:OperationCode><b:ResponseList><c:NumberRangeResponse><c:ResolutionNumber>18764000001234</c:ResolutionNumber><c:Prefix>NASVS</c:Prefix><c:FromNumber>1</c:FromNumber><c:ToNumber>${to}</c:ToNumber><c:ValidDateFrom>2026-01-01</c:ValidDateFrom><c:ValidDateTo>2027-01-01</c:ValidDateTo></c:NumberRangeResponse></b:ResponseList></GetNumberingRangeResult></GetNumberingRangeResponse></s:Body></s:Envelope>`;
+
+    it('con otro número final no firma y dice qué corregir (DSAB12b)', async () => {
+      const { provider, soap, signXml } = makeSendProvider();
+      soap.getNumberingRange.mockResolvedValue({ raw_response: ranges('1000') });
+      await expect(provider.sendSupportDocument(document())).rejects.toThrow(
+        /el número final guardado es 5000 y la DIAN tiene 1000/,
+      );
+      expect(soap.getNumberingRange.mock.calls[0].slice(0, 2)).toEqual([
+        '900123456',
+        '900123456',
+      ]);
+      expect(signXml).not.toHaveBeenCalled();
+      expect(soap.sendBillSync).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['coincide', async () => ({ raw_response: ranges('5000') })],
+      [
+        'la consulta falla',
+        async () => {
+          throw new Error('red caída');
+        },
+      ],
+    ])('envía cuando %s', async (_name, lookup) => {
+      const { provider, soap } = makeSendProvider();
+      soap.getNumberingRange.mockImplementation(lookup);
+      await provider.sendSupportDocument(document());
+      expect(soap.sendBillSync).toHaveBeenCalledTimes(1);
+    });
+
+    it('la comprobación previa detiene lo mismo, sin enviar', async () => {
+      const { provider, soap } = makeSendProvider();
+      soap.getNumberingRange.mockResolvedValue({ raw_response: ranges('1000') });
+      await expect(provider.precheckSupportDocument(document())).rejects.toThrow(
+        /el número final guardado es 5000/,
+      );
+      (provider as any).buildCustomerData.mockResolvedValue({
+        ...seller,
+        postal_code: null,
+      });
+      await expect(provider.precheckSupportDocument(adjustment())).rejects.toThrow(
+        /código postal/,
+      );
+      expect(soap.sendBillSync).not.toHaveBeenCalled();
+    });
+
+    it('consulta la numeración una vez, responda o no, y confirma una diferencia', async () => {
+      const ok = makeSendProvider();
+      ok.soap.getNumberingRange.mockResolvedValue({ raw_response: ranges('5000') });
+      await ok.provider.precheckSupportDocument(document());
+      await ok.provider.sendSupportDocument(document());
+      expect(ok.soap.getNumberingRange).toHaveBeenCalledTimes(1);
+
+      const down = makeSendProvider();
+      down.soap.getNumberingRange.mockRejectedValue(new Error('red caída'));
+      await down.provider.precheckSupportDocument(document());
+      await down.provider.sendSupportDocument(document());
+      expect(down.soap.getNumberingRange).toHaveBeenCalledTimes(1);
+
+      // La DIAN corrigió el rango en su portal: lo guardado no bloquea.
+      const fixed = makeSendProvider();
+      fixed.soap.getNumberingRange
+        .mockResolvedValueOnce({ raw_response: ranges('1000') })
+        .mockResolvedValue({ raw_response: ranges('5000') });
+      await expect(
+        fixed.provider.precheckSupportDocument(document()),
+      ).rejects.toThrow(/5000/);
+      await fixed.provider.precheckSupportDocument(document());
+    });
+
+    it('sin código postal del vendedor residente no usa el nuestro: se detiene', async () => {
+      const { provider, signXml } = makeSendProvider();
+      (provider as any).buildCustomerData.mockResolvedValue({
+        ...seller,
+        postal_code: null,
+      });
+      await expect(provider.sendSupportDocument(document())).rejects.toThrow(
+        /código postal de Proveedor No Obligado/,
+      );
+      expect(signXml).not.toHaveBeenCalled();
+    });
   });
 
   it('un pasaporte con letras va igual en el XML, el CUDS y el QR', async () => {

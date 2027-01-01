@@ -16,7 +16,9 @@
           [variant]="doc.fiscal_outcome === 'uncertain' ? 'warning' : 'danger'"
           [heading]="'DIAN: ' + outcomeLabels[doc.fiscal_outcome]"
         >
-          <span class="break-words">{{ sent.error_message }}</span>
+          @for (reason of rejectionReasons(sent.error_message); track reason) {
+            <p class="break-words">{{ reason }}</p>
+          }
         </app-alert-banner>
       }
 
@@ -129,9 +131,11 @@
                   {{ note.type === 'void' ? 'Anulación' : 'Corrección' }}: {{ note.reason }}
                 </p>
                 @if (noteRejected(note) && note.error_message) {
-                  <p class="break-words" [class.text-destructive]="note.outcome !== 'uncertain'" [class.text-warning]="note.outcome === 'uncertain'">
-                    {{ note.error_message }}
-                  </p>
+                  @for (reason of rejectionReasons(note.error_message); track reason) {
+                    <p class="break-words" [class.text-destructive]="note.outcome !== 'uncertain'" [class.text-warning]="note.outcome === 'uncertain'">
+                      {{ reason }}
+                    </p>
+                  }
                 }
                 @if (note.refund_due) {
                   <p class="font-medium">

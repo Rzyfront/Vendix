@@ -1,6 +1,7 @@
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
-import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
+import { AIToolRegistry, toolPreviewHash } from '../../../ai-engine/tools/ai-tool-registry';
 import { RequestContextService } from '../../../common/context/request-context.service';
+import { VendixWhatsappApprovalsService } from './approvals.service';
 import { APPROVABLE_CHANGES, APPROVAL_READ_TOOL_NAMES } from './approval-changes';
 import { CHOICE, readChoice, readCommand } from './assistant-commands';
 import { CHANNEL_RULES, CHANNEL_RULES_WITH_CHANGES, CONSULT_TOOL_NAMES, consultTools } from './consult-tools';
@@ -414,5 +415,77 @@ describe('aprobar cambios desde el chat', () => {
     expect((await t.say('pagos por confirmar')).interactive.rows[0]).toMatchObject({ id: CHOICE.transfer(3), title: '$45.000' });
     await t.tap(CHOICE.transfer(3));
     expect(t.approvals.proposeTransfer).toHaveBeenCalledWith(WHO, NORTE, 3);
+  });
+
+  it('aplicar un pago comprobado dice que no hay pantalla: el ticket lo saca el equipo que cobró', async () => {
+    const preview = { status: 'ok' as const, target: 'Aplicar el pago', changes: [] };
+    const apply = jest.fn().mockResolvedValue({ applied_to: { order_label: 'Orden 12' } });
+    const service = Object.assign(Object.create(VendixWhatsappApprovalsService.prototype), {
+      checks: { apply },
+      queries: { exactMoney: async () => String },
+      readCheckedPayment: async () => ({ amount: 5000, preview }),
+    });
+    const outcome = await service.applyCheckedPayment(
+      { arguments: { check_id: 9, payment_ref: 'order_payment:10' }, preview_hash: toolPreviewHash(preview) },
+      { permissions: ['store:payments:validate'] },
+      { started: false },
+    );
+    expect(outcome.status).toBe('applied');
+    expect(apply).toHaveBeenCalledWith(9, 'order_payment:10', { unattended: true });
+    // Si la caja recargó la página, ya no lo saca sola: la respuesta dice dónde imprimirlo.
+    expect(outcome.text).toMatch(/el ticket no salió en la caja, imprímelo desde la orden/);
+  });
+
+  describe('cobrar por WhatsApp avisa que el ticket no sale solo', () => {
+    const NOTICE = /El ticket no sale solo desde WhatsApp/;
+    const charge = async (output: object) => {
+      const service = Object.assign(Object.create(VendixWhatsappApprovalsService.prototype), {
+        tools: { get: () => ({ requiresConfirmation: true, preview: () => undefined }) },
+        chat: { assertVexAccess: async () => undefined },
+        recordInVex: jest.fn().mockResolvedValue(undefined),
+        engine: {
+          apply: async (_row: unknown, _user: number, channel: any) => {
+            await channel.onApplied({ args: {}, output: JSON.stringify(output), summary: null });
+            return { status: 'applied', text: '✅ Listo.' };
+          },
+        },
+      });
+      return (await service.applyTool({ action: 'pay_order' }, 1, NORTE, { started: false })).text;
+    };
+
+    it.each([
+      ['orden pagada', { ticket_cobro: { order_id: 7 }, quedo: { saldo_pendiente: 0 } }],
+      ['último abono de la cartera', { ticket_cobro: { order_id: 7, invoice: false }, resultado: { account: { balance: '0' } } }],
+    ])('%s: avisa', async (_case, output) => {
+      expect(await charge(output)).toMatch(NOTICE);
+    });
+
+    it.each([
+      ['abono que deja saldo', { ticket_cobro: { order_id: 7 }, quedo: { saldo_pendiente: 500 } }],
+      ['cartera con saldo', { ticket_cobro: { order_id: 7 }, resultado: { account: { balance: '500' } } }],
+      ['pago por confirmar', { ticket_cobro: { order_id: 7 }, quedo: { saldo_pendiente: 0, cobro_por_confirmar: 500 } }],
+      ['pago en línea por aprobar', { ticket_cobro: { order_id: 7, pending: true } }],
+      ['cambio que no cobra', { summary: 'Cambié el precio.' }],
+    ])('%s: no avisa', async (_case, output) => {
+      expect(await charge(output)).toBe('✅ Listo.');
+    });
+
+    it.each([
+      ['de una reserva', { order_id: 7 }, true],
+      ['sin orden', {}, false],
+    ])('confirmar una transferencia %s', async (_case, data, warns) => {
+      const preview = { status: 'ok' as const, target: 'Confirmar una transferencia', changes: [] };
+      const service = Object.assign(Object.create(VendixWhatsappApprovalsService.prototype), {
+        transfers: { confirm: async () => ({ success: true, data }) },
+        queries: { exactMoney: async () => String },
+        readTransfer: async () => ({ amount: 5000, preview }),
+      });
+      const { text } = await service.applyTransfer(
+        { arguments: { payment_request_id: 3 }, preview_hash: toolPreviewHash(preview) },
+        { permissions: ['store:payment_requests:manage'] },
+        { started: false },
+      );
+      expect(NOTICE.test(text)).toBe(warns);
+    });
   });
 });

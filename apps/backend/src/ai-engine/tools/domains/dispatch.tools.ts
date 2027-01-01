@@ -1579,6 +1579,8 @@ export function createDispatchTools(deps: DispatchToolDeps): RegisteredTool[] {
                       order_id: Number(updated.collected_order_id),
                       await_payment: true,
                       route: 'settle',
+                      // La mercancía ya está en ruta: sin tiquete de despacho.
+                      dispatch: false,
                     },
                   }),
                 next_step:

@@ -14,7 +14,7 @@ describe('Ticket al cobrar en planillas y rutas', () => {
   let http: HttpTestingController;
 
   beforeEach(() => {
-    tickets = jasmine.createSpyObj<SaleTicketAutoPrintService>('SaleTicketAutoPrintService', ['afterCharge']);
+    tickets = jasmine.createSpyObj<SaleTicketAutoPrintService>('SaleTicketAutoPrintService', ['afterCharge', 'recoverCharge']);
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),

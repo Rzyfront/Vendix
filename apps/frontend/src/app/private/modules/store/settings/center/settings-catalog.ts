@@ -719,6 +719,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         former: ['General › Facturación', 'Emisión automática de factura'],
         settings: [
           { id: 'emision-automatica', name: 'Emisión automática', hint: 'Factura al cobrar', keywords: 'factura electrónica pos' },
+          { id: 'envio-documento-soporte', name: 'Documentos soporte', hint: 'Enviarlos a la DIAN al crearlos', keywords: 'envío automático emisión nota de ajuste' },
           { id: 'fallo-emision', name: 'Si la factura falla', hint: 'Qué hacer cuando no se emite', keywords: 'error' },
         ],
       },

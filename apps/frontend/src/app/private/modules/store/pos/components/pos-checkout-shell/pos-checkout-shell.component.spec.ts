@@ -570,7 +570,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     TestBed.configureTestingModule({
       imports: [PosCheckoutShellComponent],
       providers: [
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: () => Promise.resolve() } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: () => Promise.resolve(), recoverLostCharge: () => <T>(charge$: T) => charge$ } },
         // pos-envio-flujo — métodos de envío de la lista de «Pedido».
         { provide: PosShippingService, useValue: { getShippingMethods: () => of(shippingMethodsMock) } },
         {
@@ -5384,7 +5384,7 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
     TestBed.configureTestingModule({
       imports: [PosCheckoutShellComponent],
       providers: [
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: () => Promise.resolve() } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: () => Promise.resolve(), recoverLostCharge: () => <T>(charge$: T) => charge$ } },
         // pos-envio-flujo — métodos de envío de la lista de «Pedido».
         { provide: PosShippingService, useValue: { getShippingMethods: () => of(shippingMethodsMock) } },
         provideRouter([]),
@@ -5568,7 +5568,7 @@ describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)'
     TestBed.configureTestingModule({
       imports: [PosCheckoutShellComponent],
       providers: [
-        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: () => Promise.resolve() } },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: () => Promise.resolve(), recoverLostCharge: () => <T>(charge$: T) => charge$ } },
         // pos-envio-flujo — métodos de envío de la lista de «Pedido».
         { provide: PosShippingService, useValue: { getShippingMethods: () => of(shippingMethodsMock) } },
         provideHttpClient(),

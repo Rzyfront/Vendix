@@ -1814,6 +1814,9 @@ private authFacade = inject(AuthFacade);
     // `Guardar`.
     // Borrador o transferencia por verificar: no hay ticket que esperar; ya impreso, tampoco.
     if (!this.derivedIsPaid() || this.autoPrintedOrderId === this.orderId) {
+      if (this.awaitsTransfer() && this.orderId) {
+        this.saleTicket.trackTransfer(this.orderId, this.orderData()?.transfer_charge ?? this.orderData());
+      }
       this.releaseWithoutReceipt(this.orderId);
       return;
     }
@@ -1829,6 +1832,17 @@ private authFacade = inject(AuthFacade);
 
     this.autoPrintPreflightOrderId = orderId;
     try {
+      // Se perdió la respuesta del primer intento y su ticket ya salió: no se repite.
+      const printed = this.saleTicket.attended(documentId)
+        ? await this.saleTicket.alreadyPrinted(documentId)
+        : null;
+      if (printed) {
+        if (this.orderId === orderId) this.autoPrintedOrderId = orderId;
+        if (printed.dispatched) this.dispatchTicketPrint.discardSale(orderId);
+        this.afterReceipt(orderId, 'automatic');
+        return;
+      }
+
       // QUI-1492 — solo con la tarjeta de fidelidad encendida y un cliente en la venta.
       if (this.loyalty.open() && this.orderData()?.customer?.id) await this.loyalty.saleReady(documentId);
 
@@ -1946,7 +1960,9 @@ private authFacade = inject(AuthFacade);
     if (!this.awaitingFiscalPrint() && this.autoPrintPreflightOrderId !== orderId) return;
     this.autoPrintedOrderId = orderId;
     this.handedOverOrderId = orderId;
-    void this.saleTicket.afterCharge(orderId, { dispatch: false }).finally(() => {
+    // Una venta del POS factura al cobrarse, también con domicilio. De una orden adoptada lo dice la orden.
+    const invoicesNow = this.orderData()?.invoices_now !== false;
+    void this.saleTicket.afterCharge(orderId, { dispatch: false, invoicesNow }).finally(() => {
       if (this.handedOverOrderId === orderId) this.handedOverOrderId = null;
       void this.dispatchTicketPrint.releaseSale(orderId, { afterReceipt: true });
     });

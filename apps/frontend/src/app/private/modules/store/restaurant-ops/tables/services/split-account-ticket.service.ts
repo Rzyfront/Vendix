@@ -1,14 +1,19 @@
 import { DestroyRef, inject, Injectable, Injector } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { catchError, concatMap, EMPTY, firstValueFrom, take, takeWhile, timeout, timer } from 'rxjs';
+import { catchError, concatMap, EMPTY, firstValueFrom, type Observable, take, takeWhile, timeout, timer } from 'rxjs';
 
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DocumentPrintService, type PrintTrigger } from '../../../../../../shared/services/print';
 import { PrintGatewayClientService } from '../../../../../../shared/services/print/print-gateway-client.service';
 import { printFailureMessage } from '../../../../../../shared/services/vendix-print/direct-print.service';
+import { chargeMayBeLost, happenedSince } from '../../../../../../core/utils/request-outcome.util';
 import type { TicketData } from '../../../pos/models/ticket.model';
 import { PosTicketService } from '../../../pos/services/pos-ticket.service';
-import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
+import {
+  PAID_BEFORE_MESSAGE,
+  PRINTED_ELSEWHERE_MESSAGE,
+  SaleTicketAutoPrintService,
+} from '../../../pos/services/sale-ticket-auto-print.service';
 import { accountStatus, money } from '../components/split-account-detail/split-account-view.util';
 import type { SplitAccountPayment, SplitFinancialAccount } from '../interfaces';
 import { TablesService } from './tables.service';
@@ -16,9 +21,18 @@ import { TablesService } from './tables.service';
 const collectedPayments = (account: SplitFinancialAccount): SplitAccountPayment[] =>
   account.payments.filter((p) => ['succeeded', 'captured'].includes(p.state));
 
+/** El último pago recibido de la cuenta es de antes de `since`. Sin fecha no se sabe: `false`. */
+function paidBefore(account: SplitFinancialAccount, since: number): boolean {
+  const dates = collectedPayments(account).flatMap(({ paid_at }) => (paid_at ? [paid_at] : []));
+  return dates.length > 0 && !dates.some((at) => happenedSince(at, since));
+}
+
 /** Sondeo de un pago en línea si el panel que lo inició se cierra: cada 10 s, 15 minutos. */
 const PENDING_POLL_MS = 10_000;
 const PENDING_POLL_TRIES = 90;
+
+/** Se perdió la respuesta de un cobro: la cuenta se lee enseguida y tras cada pausa. */
+const LOST_CHARGE_DELAYS_MS: readonly number[] = [0, 2000, 4000, 8000];
 
 /**
  * El ticket de UNA cuenta de una división. Vive en la raíz para imprimir aunque
@@ -72,11 +86,16 @@ export class SplitAccountTicketService {
 
   /**
    * Un cobro dejó esta cuenta al día: su ticket sale solo, una vez. Las facturas
-   * por cuenta son manuales, así que no se espera a la DIAN. Nunca lanza.
+   * por cuenta son manuales, así que no se espera a la DIAN. `since`: cuándo se pidió un
+   * cobro cuya respuesta se perdió; si ya estaba pagada antes, otro equipo sacó su ticket
+   * y se avisa en vez de repetirlo. `quiet`: sin nadie mirando, si otro equipo ya lo sacó no
+   * se avisa. Nunca lanza.
    */
   async afterCharge(
     orderId: number,
     account: SplitFinancialAccount | null | undefined,
+    since?: number,
+    quiet = false,
   ): Promise<void> {
     try {
       // Los pagos previos a la división (`paid_original`) no son un cobro de ahora.
@@ -91,7 +110,20 @@ export class SplitAccountTicketService {
         if (!(await this.injector.get(DocumentPrintService).readAutoPrint('pos_sale_ticket'))) return;
       } catch (error) {
         this.handled.delete(account.id);
-        this.offerRetry(`Ticket ${account.label}`, error, () => this.afterCharge(orderId, account));
+        this.offerRetry(`Ticket ${account.label}`, error, () => this.afterCharge(orderId, account, since, quiet));
+        return;
+      }
+      if (since !== undefined && paidBefore(account, since)) {
+        this.injector
+          .get(SaleTicketAutoPrintService)
+          .offer(`Ticket ${account.label}`, PAID_BEFORE_MESSAGE, () => this.print(orderId, account));
+        return;
+      }
+      const printer = this.injector.get(SaleTicketAutoPrintService);
+      if (!(await printer.claim(orderId, payments, account.id))) {
+        if (!quiet) {
+          printer.offer(`Ticket ${account.label}`, PRINTED_ELSEWHERE_MESSAGE, () => this.print(orderId, account));
+        }
         return;
       }
 
@@ -105,6 +137,46 @@ export class SplitAccountTicketService {
       }
     } catch (error) {
       console.error('[Ticket al cobrar] Falló el ticket de la cuenta:', error);
+    }
+  }
+
+  /**
+   * Falló el cobro de esta cuenta, pero pudo quedar hecho: la relee y, si quedó al
+   * día, saca su ticket. `since`: cuándo se pidió. Nunca lanza.
+   */
+  async recoverCharge(
+    error: unknown,
+    accountId: number,
+    read: () => Observable<{ source_order_id: number; accounts: SplitFinancialAccount[] } | null>,
+    since = Date.now(),
+  ): Promise<void> {
+    if (!chargeMayBeLost(error)) return;
+    let failed = false;
+    let online: { orderId: number; paymentId: number } | null = null;
+    for (const delay of LOST_CHARGE_DELAYS_MS) {
+      if (delay) await firstValueFrom(timer(delay));
+      try {
+        const split = await firstValueFrom(read());
+        failed = false;
+        const account = split?.accounts.find((a) => a.id === accountId);
+        if (split && account && accountStatus(account) === 'paid') {
+          return await this.afterCharge(split.source_order_id, account, since);
+        }
+        // Quedó un pago en línea por aprobar (el manual lo confirma una persona).
+        const waiting = account?.payments.find(
+          (p) => p.state === 'pending' && !p.can_confirm && happenedSince(p.created_at, since),
+        );
+        online = split && waiting ? { orderId: split.source_order_id, paymentId: waiting.id } : null;
+      } catch (reason) {
+        console.warn('[Ticket al cobrar] No se pudo leer la división:', reason);
+        failed = true;
+      }
+    }
+    if (online) this.trackPending(online.orderId, online.paymentId);
+    else if (failed) {
+      await this.injector
+        .get(SaleTicketAutoPrintService)
+        .offerUncertain('Ticket de la cuenta', () => this.recoverCharge(error, accountId, read, since));
     }
   }
 
@@ -137,7 +209,7 @@ export class SplitAccountTicketService {
       const state = account?.payments.find((p) => p.id === paymentId)?.state;
       if (!state || state === 'pending' || state === 'authorized') continue;
       this.pending.delete(paymentId);
-      if (['succeeded', 'captured'].includes(state)) void this.afterCharge(orderId, account);
+      if (['succeeded', 'captured'].includes(state)) void this.afterCharge(orderId, account, undefined, true);
     }
   }
 

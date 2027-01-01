@@ -1617,8 +1617,11 @@ export class PosPaymentService {
       return this.whenOrderSaved(cartState, orderId, (order) => {
         const blocker = returnedMoneyBlocker(order);
         if (blocker) return throwError(() => new Error(blocker));
+        // Monedero o Wompi con el mismo medio retoman su propio cobro pendiente.
+        const resumes = ['wallet', 'wompi'].includes(paymentRequest.paymentMethod.type);
         const pendingDigital = !hasNewTip && order?.payments?.find((payment) =>
           payment.state === 'pending' &&
+          !(resumes && payment.store_payment_method_id === Number(paymentRequest.paymentMethod.id)) &&
           ['wallet', 'wompi', 'addi'].includes(
             payment.store_payment_method?.system_payment_method?.type ?? '',
           ));
@@ -1690,9 +1693,10 @@ export class PosPaymentService {
         );
     }
 
-    if (((paymentRequest.tip_amount != null && paymentRequest.tip_amount > 0) || previousTipOnOrder) &&
-        (paymentRequest.paymentMethod.type === 'wallet' ||
-          paymentRequest.paymentMethod.type === 'wompi')) {
+    // También sin propina: `/store/payments` no lleva a la pasarela el monedero ni las
+    // credenciales de Wompi, así que ese cobro nunca entraba.
+    if (paymentRequest.paymentMethod.type === 'wallet' ||
+        paymentRequest.paymentMethod.type === 'wompi') {
       return this.processExistingDigitalTip(cartState, paymentRequest, orderId);
     }
 
@@ -1791,12 +1795,6 @@ export class PosPaymentService {
         is_adopted_order: true,
         register_id,
         seller_user_id: user_id,
-        wompi_payment_method:
-          (paymentRequest.paymentMethod?.original as any)?.system_payment_method
-            ?.type === 'wompi'
-            ? paymentRequest.metadata?.wompiPaymentMethod
-            : undefined,
-        wallet_id: paymentRequest.metadata?.walletId,
         cash_received: paymentRequest.cashReceived,
         ...(tableSessionId != null ? { table_session_id: tableSessionId } : {}),
         ...(tableId != null ? { table_id: tableId } : {}),
@@ -1809,9 +1807,20 @@ export class PosPaymentService {
         const data = response?.data ?? response;
         const payment = data?.payment ?? data;
         // El procesador deja la transferencia `pending` hasta verificarla en Pagos.
+        const status = payment?.data?.status ?? payment?.status ?? payment?.state;
         const awaitsTransfer =
-          paymentRequest.paymentMethod.type === 'bank_transfer' &&
-          (payment?.data?.status ?? payment?.status ?? payment?.state) === 'pending';
+          paymentRequest.paymentMethod.type === 'bank_transfer' && status === 'pending';
+        // El servidor responde bien aunque el procesador no haya recibido el dinero.
+        const rejected = payment?.data?.success === false ||
+          ['failed', 'cancelled'].includes(status);
+        if (rejected || (!awaitsTransfer && ['pending', 'authorized'].includes(status))) {
+          return {
+            success: false,
+            message: rejected
+              ? payment?.data?.message || 'El pago no se aprobó y la orden sigue sin cobrar.'
+              : 'El pago quedó pendiente de confirmar. Revisa la orden antes de cobrar otra vez.',
+          };
+        }
         return {
           success: true,
           ...(awaitsTransfer && { awaiting_transfer: true }),

@@ -1,6 +1,7 @@
 import {
   resolveIdentificationType,
 } from '../validators/customer-fiscal-identity.validator';
+import { hasColombianPostalCode } from '../utils/support-document-precheck.util';
 import { dateOnlyString, localDateString } from '../../../../common/utils/store-timezone.util';
 
 /**
@@ -20,6 +21,7 @@ export type SupportGapCode =
   | 'SUPPLIER_NAME_REQUIRED'
   | 'SUPPLIER_ADDRESS_REQUIRED'
   | 'SUPPLIER_MUNICIPALITY_REQUIRED'
+  | 'SUPPLIER_POSTAL_CODE_REQUIRED'
   | 'ITEMS_REQUIRED'
   | 'ITEM_DESCRIPTION_REQUIRED'
   | 'ITEM_QUANTITY_REQUIRED'
@@ -40,6 +42,7 @@ export interface SupportSupplierAddress {
   address_line1?: string | null;
   city?: string | null;
   municipality_code?: string | null;
+  postal_code?: string | null;
 }
 
 export interface SupportSupplierData {
@@ -155,6 +158,18 @@ export function computeSupportGaps(input: {
       code: 'SUPPLIER_MUNICIPALITY_REQUIRED',
       field: 'supplier.municipality_code',
       label: 'El proveedor no tiene municipio (código DIAN)',
+      target: 'supplier',
+    });
+  }
+  // DSAJ08a: solo a un proveedor residente (NIT).
+  if (
+    document_type === '31' &&
+    !hasColombianPostalCode(address?.postal_code)
+  ) {
+    gaps.push({
+      code: 'SUPPLIER_POSTAL_CODE_REQUIRED',
+      field: 'supplier.postal_code',
+      label: 'El proveedor no tiene código postal (6 dígitos)',
       target: 'supplier',
     });
   }

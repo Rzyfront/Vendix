@@ -15,6 +15,7 @@ import {
   WorkflowActionInputError,
   WorkflowNeedsPersonError,
   type WorkflowActionResult,
+  type WorkflowChargeTicket,
 } from '../actions/workflow-action.types';
 import { WorkflowActionsExecutor } from '../workflow-actions.executor';
 import { WorkflowEngineService } from '../workflow-engine.service';
@@ -55,7 +56,7 @@ export type AiToolCallOutcome =
       /** QUI-1215: what a read tool found (handed to the AI, never stored). */
       data?: unknown;
       /** The order a person just charged by approving: their screen prints its ticket. */
-      ticket_cobro?: { order_id: number };
+      ticket_cobro?: WorkflowChargeTicket;
       /** QUI-1547: what a write created, as saved (kept with the call). */
       receipt?: Record<string, unknown>;
       /** QUI-1547: the action already left its own note in the chat. */
