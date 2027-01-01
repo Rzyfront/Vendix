@@ -583,7 +583,12 @@ export const industria: Seccion = {
           { provider_ids: lista('Personas', 'profesionales', 'providers.provider_id') },
           { aviso: 'Quedan solo los de la lista.' },
         ),
-        eliminar: op('DELETE store/service-stations/:id', 'Eliminar la estación'),
+        desactivar: op(
+          'DELETE store/service-stations/:id',
+          'Desactivar la estación',
+          undefined,
+          { aviso: 'No se borra: queda inactiva en la lista. Se activa otra vez al editar su estado.' },
+        ),
       },
     },
     horario_estaciones: horarioDe('Horario de cada estación', 'GET store/service-stations', {

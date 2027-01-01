@@ -79,6 +79,7 @@ export interface Operacion {
       mirar: Mirar,
       datos: Record<string, unknown>,
       actual: unknown,
+      id: string | number | undefined,
     ) => Promise<string | undefined>;
   };
   /** Datos que van en la dirección y no en el envío. */
@@ -112,7 +113,7 @@ export interface Ajuste {
   uno?: PanelRoute;
   /** Con qué dato se identifica cada registro. Sin él, `id`. */
   clave?: string;
-  /** Cómo se llama cada registro para la persona. */
+  /** Cómo se llama cada registro para la persona. Puede ser un dato de `ve`. */
   nombre?: readonly string[];
   /** El detalle no trae su nombre: sale de esta lista. */
   es?: Lista;

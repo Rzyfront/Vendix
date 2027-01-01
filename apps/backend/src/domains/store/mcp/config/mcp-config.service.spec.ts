@@ -23,6 +23,8 @@ import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { StoreDomainsController } from '../../domains/domains.controller';
 import { StoreLegalDocumentsService } from '../../legal-documents/services/store-legal-documents.service';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
+import { canonicalMappingKey } from '../../../../common/services/data/default-account-mappings.data';
+import { mappingConceptLabel } from '../../accounting/account-mappings/account-mapping.service';
 import { McpConfigService } from './mcp-config.service';
 import { realPanel } from './mcp-config.testing';
 import { McpPanelService, type PanelCall, type PanelRoute } from './mcp-panel.service';
@@ -290,7 +292,6 @@ describe('configuración de la tienda por MCP', () => {
     ['facturacion', { ajuste: 'numeraciones', operacion: 'crear', datos: { document_type: 'credit_note' } }],
     ['facturacion', { ajuste: 'numeraciones', operacion: 'editar', id: 1, datos: { range_to: 900 } }],
     ['facturacion', { ajuste: 'numeraciones', operacion: 'archivar', id: 1 }],
-    ['facturacion', { ajuste: 'numeraciones', operacion: 'eliminar', id: 1 }],
     ['facturacion', { ajuste: 'exogena', operacion: 'agregar_formato', id: 2025, datos: { format_code: '1003' } }],
     ['datos', { ajuste: 'impuestos_eliminados', operacion: 'recuperar', id: 1 }],
   ])('si la empresa maneja lo fiscal, no se propone: %s %j', async (seccion, args) => {
@@ -1212,6 +1213,198 @@ describe('configuración de la tienda por MCP', () => {
       const proposal = await preview('facturacion', args);
       expect(proposal).toMatchObject({ status: 'ok', message: expect.stringContaining('todas sus tiendas') });
     }
+  });
+
+  describe('la cuenta contable de un movimiento', () => {
+    const PRINCIPAL = 'payment.received.accounts_receivable';
+    const SIGUE = 'credit_sale.created.accounts_receivable';
+    const SOLO = 'payment.received.cash';
+    const cambiar = (id: string) => ({
+      ajuste: 'cuentas_contables', operacion: 'editar', id, datos: { account_id: 2 },
+    });
+    beforeEach(() => {
+      // Con fila guardada, la ruta devuelve en `description` el nombre de la cuenta.
+      const fila = (mapping_key: string) => ({
+        mapping_key, account_id: 1, account_code: '110505', description: 'Caja general',
+        plan_account_name: 'Caja general',
+      });
+      store['GET store/accounting/account-mappings'] = [
+        fila(PRINCIPAL),
+        { ...fila(SIGUE), follows_key: PRINCIPAL, follows_label: mappingConceptLabel(PRINCIPAL) },
+        fila(SOLO),
+      ];
+      store['GET store/accounting/chart-of-accounts'] = [
+        { id: 1, code: '110505', name: 'Caja general' }, { id: 2, code: '130505', name: 'Clientes' },
+      ];
+      answer_of = { id: 2, code: '130505', name: 'Clientes' };
+    });
+
+    it('los datos de la prueba son un grupo de verdad', () => {
+      expect([PRINCIPAL, SIGUE, SOLO].map(canonicalMappingKey)).toEqual([PRINCIPAL, PRINCIPAL, SOLO]);
+    });
+
+    it('si sigue a otro no se propone, y dice cuál cambiar', async () => {
+      expect(await preview('facturacion', cambiar(SIGUE))).toMatchObject({
+        status: 'error',
+        message: expect.stringMatching(
+          new RegExp(`Usa la misma cuenta que «${mappingConceptLabel(PRINCIPAL)}».*${PRINCIPAL}`),
+        ),
+      });
+      await expect(apply('facturacion', cambiar(SIGUE))).rejects.toThrow('Usa la misma cuenta que');
+      expect(sent.filter(({ route }) => route.startsWith('PUT'))).toEqual([]);
+    });
+
+    it('el principal avisa que cambia todo su grupo; uno suelto no', async () => {
+      expect(await preview('facturacion', cambiar(PRINCIPAL))).toMatchObject({
+        status: 'ok', message: expect.stringContaining('todas las cuentas por cobrar'),
+      });
+      expect((await preview('facturacion', cambiar(SOLO))).message).not.toContain('no solo la de este movimiento');
+    });
+
+    it('la aprobación nombra el movimiento, no la cuenta que tiene hoy', async () => {
+      const titulos = await Promise.all(
+        [PRINCIPAL, SOLO].map(async (id) => (await preview('facturacion', cambiar(id))).target),
+      );
+      expect(titulos).toEqual(
+        [PRINCIPAL, SOLO].map((id) => `Cambiar la cuenta contable de: ${mappingConceptLabel(id)}`),
+      );
+      const { actual } = await read('facturacion', { ajuste: 'cuentas_contables' });
+      expect(actual[1]).toMatchObject({
+        id: SIGUE, movimiento: mappingConceptLabel(SIGUE), account_code: '110505',
+        plan_account_name: 'Caja general', follows_key: PRINCIPAL,
+      });
+      expect(actual[1].description).toBeUndefined();
+    });
+  });
+
+  it('lo que solo se desactiva o se archiva no dice «eliminar»', async () => {
+    store['GET store/service-stations/:id'] = { id: 1, name: 'Silla 1', status: 'active' };
+    expect(
+      await preview('industria', { ajuste: 'estaciones', operacion: 'desactivar', id: 1 }),
+    ).toMatchObject({
+      status: 'ok', target: 'Desactivar la estación: Silla 1', message: expect.stringContaining('No se borra'),
+    });
+    for (const [seccion, ajuste] of [
+      ['industria', 'estaciones'], ['inventario', 'bodegas'], ['facturacion', 'numeraciones'],
+    ]) {
+      expect(await preview(seccion, { ajuste, operacion: 'eliminar', id: 1 })).toMatchObject({
+        status: 'error', message: expect.stringMatching(/se puede: .*(desactivar|archivar)/),
+      });
+    }
+  });
+
+  it('la bodega principal no se desactiva; otra queda inactiva y lo avisa', async () => {
+    const desactivar = { ajuste: 'bodegas', operacion: 'desactivar', id: 1 };
+    const apagar = { ajuste: 'bodegas', operacion: 'editar', id: 1, datos: { is_active: false } };
+    const principal = { id: 1, name: 'Norte', is_active: true, is_default: true };
+    store['GET store/inventory/locations/:id'] = principal;
+    for (const args of [desactivar, apagar]) {
+      expect(await preview('inventario', args)).toMatchObject({
+        status: 'error', message: expect.stringContaining('Deja antes otra como predeterminada'),
+      });
+    }
+    expect(
+      await preview('inventario', { ...apagar, datos: { name: 'Sur' } }),
+    ).toMatchObject({ status: 'ok' });
+    store['GET store/inventory/locations/:id'] = { ...principal, is_default: false };
+    expect(await preview('inventario', desactivar)).toMatchObject({
+      status: 'ok', target: 'Desactivar la bodega: Norte', message: expect.stringContaining('Queda inactiva'),
+    });
+    expect(await preview('inventario', apagar)).toMatchObject({ status: 'ok' });
+  });
+
+  describe('una sola serie de notas activa', () => {
+    const NOTA = {
+      document_type: 'credit_note', resolution_number: 'NC', resolution_date: '2026-01-01', prefix: 'NCB',
+      range_from: 1, range_to: 900, valid_from: '2026-01-01', valid_to: '2028-01-01',
+    };
+    const crear = async (datos: object) =>
+      (await preview('facturacion', { ajuste: 'numeraciones', operacion: 'crear', datos: { ...NOTA, ...datos } })).message;
+    const editar = async (actual: object, datos: object) => {
+      store['GET store/invoicing/resolutions/:id'] = { id: 2, ...NOTA, is_active: false, ...actual };
+      return (await preview('facturacion', { ajuste: 'numeraciones', operacion: 'editar', id: 2, datos })).message;
+    };
+    const APAGA = 'se apagan las demás. Hoy está activa: NCA.';
+    beforeEach(() => {
+      store['GET store/invoicing/resolutions'] = [
+        { id: 1, document_type: 'credit_note', prefix: 'NCA', is_active: true },
+        { id: 2, document_type: 'credit_note', prefix: 'NCB', is_active: false },
+        { id: 3, document_type: 'debit_note', prefix: 'NDA', is_active: true },
+        { id: 4, document_type: 'credit_note', prefix: 'NCZ', is_active: false },
+      ];
+    });
+
+    it('crearla activa dice cuál se apaga', async () => {
+      expect(await crear({})).toContain(APAGA);
+      expect(await crear({ is_active: true })).toContain(APAGA);
+      expect(await crear({ is_active: false })).not.toContain('se apagan');
+    });
+
+    it('activarla o volver nota una activa, también', async () => {
+      expect(await editar({}, { is_active: true })).toContain(APAGA);
+      expect(
+        await editar({ is_active: true, document_type: 'debit_note' }, { document_type: 'credit_note' }),
+      ).toContain(APAGA);
+    });
+
+    it('lo que no apaga ninguna no lo dice', async () => {
+      expect(await editar({}, { range_to: 950 })).not.toContain('se apagan');
+      expect(await editar({ is_active: true }, { range_to: 950 })).not.toContain('se apagan');
+      expect(
+        await editar({ document_type: 'sales_invoice' }, { is_active: true }),
+      ).not.toContain('se apagan');
+    });
+
+    it('sin otra activa, o sin poder ver la lista, no nombra ninguna', async () => {
+      store['GET store/invoicing/resolutions'] = [];
+      expect(await crear({})).toMatch(/se apagan las demás\.$/);
+    });
+  });
+
+  it('quitar un método de pago dice antes que uno ya usado solo se desactiva', async () => {
+    store['GET store/payment-methods/:methodId'] = { id: 8, display_name: 'Nequi' };
+    expect(
+      await preview('pagos', { ajuste: 'metodos_pago', operacion: 'eliminar', id: 8 }),
+    ).toMatchObject({ status: 'ok', message: expect.stringMatching(/Si ya se usó en un pago no se puede quitar.*desactívalo/) });
+  });
+
+  describe('salario mínimo y auxilio de transporte', () => {
+    const cambiar = (datos: object) => ({
+      ajuste: 'parametros_nomina', operacion: 'editar', id: 2026, datos,
+    });
+    beforeEach(() => {
+      store['GET store/payroll/rules/:year'] = { minimum_wage: 1_800_000, transport_subsidy: 249_095 };
+      store['GET store/payroll/rules/:year/legal-minimums'] = { minimum_wage: 1_750_905, transport_subsidy: 249_095 };
+    });
+
+    it.each([
+      [{ minimum_wage: 1_423_500 }, /Salario mínimo.*2026.*\$1\.750\.905/],
+      [{ transport_subsidy: 200_000 }, /Auxilio de transporte.*2026.*\$249\.095/],
+      [{ minimum_wage: '1423500' }, /Salario mínimo/],
+      [{ minimum_wage: null }, /Salario mínimo/],
+      [{ minimum_wage: 1_900_000, transport_subsidy: 0 }, /Auxilio de transporte/],
+    ])('%j es menos que lo legal: no regiría y no se propone', async (datos, message) => {
+      expect(await preview('facturacion', cambiar(datos))).toMatchObject({
+        status: 'error', message: expect.stringMatching(message),
+      });
+      await expect(apply('facturacion', cambiar(datos))).rejects.toThrow(message);
+      expect(sent).toHaveLength(0);
+    });
+
+    it('lo legal o más sí se propone, y otro dato no lo revisa', async () => {
+      expect(await preview('facturacion', cambiar({ minimum_wage: 1_750_905 }))).toMatchObject({ status: 'ok' });
+      expect(await preview('facturacion', cambiar({ transport_subsidy: 300_000 }))).toMatchObject({ status: 'ok' });
+      reads = [];
+      expect(await preview('facturacion', cambiar({ monthly_hours: 210 }))).toMatchObject({ status: 'ok' });
+      expect(reads).not.toContain('GET store/payroll/rules/:year/legal-minimums');
+    });
+
+    it('sin saber el valor legal no se propone', async () => {
+      store['GET store/payroll/rules/:year/legal-minimums'] = undefined;
+      expect(await preview('facturacion', cambiar({ minimum_wage: 2_000_000 }))).toMatchObject({
+        status: 'error', message: expect.stringContaining('No se pudo revisar'),
+      });
+    });
   });
 
   it('se escoge qué roles avisan pagos, por su nombre', async () => {

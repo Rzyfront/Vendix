@@ -253,6 +253,19 @@ describe('StorePaymentMethodsService', () => {
         message: 'Payment method removed from store',
       });
     });
+
+    it('uno ya usado no se quita, y lo dice en español', async () => {
+      jest
+        .spyOn(mockPrismaService.store_payment_methods, 'findFirst')
+        .mockResolvedValue({ ...mockStorePaymentMethod, _count: { payments: 3 } });
+      const remove = jest.spyOn(mockPrismaService.store_payment_methods, 'delete');
+      remove.mockClear();
+
+      await expect(service.removeFromStore(1)).rejects.toThrow(
+        'Ese método de pago ya se usó en 3 pago(s) y no se puede quitar. Desactívalo.',
+      );
+      expect(remove).not.toHaveBeenCalled();
+    });
   });
 
   describe('bank_transfer store availability filtering & validation (QUI-1061)', () => {

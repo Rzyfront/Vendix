@@ -200,7 +200,12 @@ export const pagos: Seccion = {
         }, {
           aviso: enOrden('display_name|system_payment_method.display_name'),
         }),
-        eliminar: op('DELETE store/payment-methods/:methodId', 'Quitar el método de pago'),
+        eliminar: op(
+          'DELETE store/payment-methods/:methodId',
+          'Quitar el método de pago',
+          undefined,
+          { aviso: 'Si ya se usó en un pago no se puede quitar: en ese caso, desactívalo.' },
+        ),
       },
       nota: 'Para usar uno nuevo, mira `metodos_disponibles`. `ordenar` recibe todos, en el orden nuevo: [{"id": 1}, {"id": 2}]. En Transferencia bancaria, `cuentas` son los números de `cuentas_bancarias` que ve el cliente: va la lista completa.',
     },

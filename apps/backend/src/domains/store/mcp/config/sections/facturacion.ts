@@ -12,6 +12,9 @@ import {
   requirementsFor,
   type FiscalDocumentType,
 } from '../../../invoicing/fiscal-document-requirements';
+import { isSingleActiveDocumentType } from '../../../invoicing/utils/resolution-selection.util';
+import { mappingConceptLabel } from '../../../accounting/account-mappings/account-mapping.service';
+import { mappingBalanceGroup } from '../../../../../common/services/data/default-account-mappings.data';
 import { normalizeNit } from '../../../../../common/utils/nit.util';
 import { escribir, leerRuta } from '../mcp-config.text';
 
@@ -195,6 +198,86 @@ async function uvtDeHoy(
     : undefined;
 }
 
+/** De cada nota hay una sola serie activa: activar una apaga las otras. */
+async function seriesQueApaga(
+  mirar: Mirar,
+  datos: Record<string, unknown>,
+  actual: unknown,
+): Promise<string | undefined> {
+  // Al crear no hay registro: sin `is_active`, la ruta la deja activa.
+  const nueva = leerRuta(actual, 'id') === undefined;
+  const tipo_hoy = leerRuta(actual, 'document_type');
+  const activa_hoy = leerRuta(actual, 'is_active') === true;
+  const tipo = String(datos.document_type ?? tipo_hoy ?? 'sales_invoice');
+  const queda_activa = (datos.is_active ?? (nueva || activa_hoy)) === true;
+  const se_activa = nueva || !activa_hoy || tipo !== tipo_hoy;
+  if (!queda_activa || !se_activa || !isSingleActiveDocumentType(tipo)) return undefined;
+  const series = await mirar('GET store/invoicing/resolutions');
+  const activas = (Array.isArray(series) ? series : [])
+    .filter(
+      (serie) =>
+        leerRuta(serie, 'document_type') === tipo &&
+        leerRuta(serie, 'is_active') === true &&
+        leerRuta(serie, 'id') !== leerRuta(actual, 'id'),
+    )
+    .map((serie) => leerRuta(serie, 'prefix|resolution_number'));
+  return `De ese documento solo hay una numeración activa: al quedar activa esta, se apagan las demás.${
+    activas.length ? ` Hoy está activa: ${activas.join(', ')}.` : ''
+  }`;
+}
+const AL_ACTIVAR_UNA_NOTA = {
+  rutas: ['GET store/invoicing/resolutions'] as const,
+  con: seriesQueApaga,
+};
+
+/** Un valor menor se guarda, pero la nómina se calcula con el legal. */
+async function menosQueLoLegal(
+  mirar: Mirar,
+  datos: Record<string, unknown>,
+  _actual: unknown,
+  year: string | number | undefined,
+): Promise<undefined> {
+  const pedidos = Object.entries({
+    minimum_wage: 'Salario mínimo',
+    transport_subsidy: 'Auxilio de transporte',
+  }).filter(([dato]) => dato in datos);
+  if (!pedidos.length) return undefined;
+  const legal = await mirar('GET store/payroll/rules/:year/legal-minimums', {}, { year: year! });
+  if (!legal) {
+    throw new Rechazo('No se pudo revisar el valor legal de ese año. Cámbialo en Nómina › Configuración.');
+  }
+  const menores = pedidos.flatMap(([dato, label]) => {
+    const minimo = Number(leerRuta(legal, dato));
+    return Number(datos[dato]) >= minimo
+      ? []
+      : [`${label} (\`${dato}\`) de ${String(year)}: mínimo $${escribir(minimo)}`];
+  });
+  if (menores.length) {
+    throw new Rechazo(
+      `${menores.join('; ')}. Uno menor no regiría: Vendix calcula la nómina con el valor legal.`,
+    );
+  }
+  return undefined;
+}
+
+/** Los movimientos de un grupo usan la cuenta del principal: solo ahí se cambia. */
+const sigueAOtro = (_datos: unknown, actual: unknown): string | undefined => {
+  const principal = leerRuta(actual, 'follows_key');
+  return principal
+    ? `Usa la misma cuenta que «${String(leerRuta(actual, 'follows_label') ?? principal)}»; cámbiala allí (\`id\`: ${String(principal)}).`
+    : undefined;
+};
+async function cambiaSuGrupo(
+  _mirar: Mirar,
+  _datos: unknown,
+  actual: unknown,
+): Promise<string | undefined> {
+  const grupo = mappingBalanceGroup(String(leerRuta(actual, 'mapping_key')));
+  return grupo
+    ? `Cambia todas las ${grupo.noun}, no solo la de este movimiento: ${grupo.verbs} con la misma cuenta.`
+    : undefined;
+}
+
 const AVISO_DIAN = 'Cambia cómo se envían tus documentos a la DIAN.';
 
 export const facturacion: Seccion = {
@@ -351,6 +434,7 @@ export const facturacion: Seccion = {
         crear: op('POST store/invoicing/resolutions', 'Crear una numeración', NUMERACION, {
           fiscal_propio: true,
           aviso: 'Debe ser igual a la que autorizó la DIAN.',
+          revisa: AL_ACTIVAR_UNA_NOTA,
           no_si: ({ document_type = 'sales_invoice' }) =>
             requirementsFor(document_type as FiscalDocumentType)?.accepts_technical_key
               ? 'Esa numeración lleva la clave técnica de la DIAN, que es un secreto. La persona la crea en Facturación › Numeraciones, o Vendix la trae de la DIAN. Después se puede cambiar por aquí.'
@@ -360,7 +444,11 @@ export const facturacion: Seccion = {
           'PATCH store/invoicing/resolutions/:id',
           'Cambiar la numeración',
           NUMERACION,
-          { fiscal_propio: true, aviso: 'Debe ser igual a la que autorizó la DIAN.' },
+          {
+            fiscal_propio: true,
+            aviso: 'Debe ser igual a la que autorizó la DIAN.',
+            revisa: AL_ACTIVAR_UNA_NOTA,
+          },
         ),
         archivar: op(
           'POST store/invoicing/resolutions/:id/archive',
@@ -368,9 +456,6 @@ export const facturacion: Seccion = {
           { replacement_prefix: 'Prefijo que la reemplaza' },
           { fiscal_propio: true, aviso: 'No se vuelve a usar para facturar.' },
         ),
-        eliminar: op('DELETE store/invoicing/resolutions/:id', 'Eliminar la numeración', undefined, {
-          fiscal_propio: true,
-        }),
       },
     },
     recepcion_documentos: {
@@ -569,7 +654,13 @@ export const facturacion: Seccion = {
             bonus_rate: tarifa('Prima'),
             retention_exempt_threshold: 'Base exenta de retención',
           },
-          { aviso: 'Cambia las nóminas de ese año en toda la empresa.' },
+          {
+            aviso: 'Cambia las nóminas de ese año en toda la empresa.',
+            revisa: {
+              rutas: ['GET store/payroll/rules/:year/legal-minimums'],
+              con: menosQueLoLegal,
+            },
+          },
         ),
       },
       nota: 'El `id` es el año, por ejemplo 2026.',
@@ -617,8 +708,17 @@ export const facturacion: Seccion = {
       label: 'Cuenta contable de cada movimiento',
       lee: 'GET store/accounting/account-mappings',
       clave: 'mapping_key',
-      nombre: ['description|mapping_key'],
-      ve: { account_code: 'Cuenta actual' },
+      nombre: ['movimiento'],
+      ve: {
+        // `description` trae el nombre de la cuenta cuando ya hay una guardada.
+        movimiento: {
+          label: 'Movimiento',
+          leer: (actual) => mappingConceptLabel(String(leerRuta(actual, 'mapping_key'))),
+        },
+        account_code: 'Cuenta actual',
+        plan_account_name: 'Nombre de la cuenta actual',
+        follows_key: 'Usa la misma cuenta que',
+      },
       cambios: {
         editar: op(
           'PUT store/accounting/account-mappings',
@@ -627,6 +727,8 @@ export const facturacion: Seccion = {
           {
             con_id: true,
             exige: ['account_id'],
+            no_si: sigueAOtro,
+            revisa: { rutas: [], con: cambiaSuGrupo },
             cuerpo: ({ account_id }, mapping_key) => ({
               mappings: [{ mapping_key, account_id, origin: 'user' }],
             }),
@@ -634,6 +736,7 @@ export const facturacion: Seccion = {
           },
         ),
       },
+      nota: 'Un movimiento con `follows_key` usa la cuenta de ese otro: se cambia allá.',
     },
     exogena: {
       label: 'Exógena por año',

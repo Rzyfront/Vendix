@@ -43,6 +43,12 @@ const PROVEEDOR: Campos = {
   state: 'Estado',
 };
 
+/** Sin otra principal, el punto de venta seguiría tomando el inventario de esta. */
+const esLaPrincipal = (actual: unknown): string | undefined =>
+  leerRuta(actual, 'is_default') === true
+    ? 'Es la bodega predeterminada de la tienda. Deja antes otra como predeterminada, con `predeterminar`, y después desactiva esta.'
+    : undefined;
+
 export const inventario: Seccion = {
   id: 'inventario',
   label: 'Inventario y compras',
@@ -102,12 +108,22 @@ export const inventario: Seccion = {
         crear: op('POST store/inventory/locations', 'Crear una bodega', BODEGA),
         editar: op('PATCH store/inventory/locations/:id', 'Cambiar la bodega', BODEGA, {
           grupos: ['address'],
+          no_si: ({ is_active }, actual) =>
+            is_active === false ? esLaPrincipal(actual) : undefined,
         }),
         predeterminar: op(
           'PATCH store/inventory/locations/:id/set-default',
           'Dejar como predeterminada la bodega',
         ),
-        eliminar: op('DELETE store/inventory/locations/:id', 'Eliminar la bodega'),
+        desactivar: op(
+          'DELETE store/inventory/locations/:id',
+          'Desactivar la bodega',
+          undefined,
+          {
+            no_si: (_datos, actual) => esLaPrincipal(actual),
+            aviso: 'Queda inactiva, no se borra. Se activa otra vez al editarla.',
+          },
+        ),
       },
     },
     proveedores: {

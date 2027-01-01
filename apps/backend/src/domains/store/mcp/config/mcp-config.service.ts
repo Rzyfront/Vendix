@@ -504,7 +504,12 @@ export class McpConfigService {
       llamada.body = await operacion.completa.con(this.look, llamada.body ?? {});
     }
     await this.check(operacion, llamada);
-    const extra = await operacion.revisa?.con(this.look, Object.fromEntries(given), current);
+    const extra = await operacion.revisa?.con(
+      this.look,
+      Object.fromEntries(given),
+      current,
+      pedido.id,
+    );
 
     const leidas: Leidas = new Map();
     const cambios: ToolPreview['changes'] = [];
@@ -1023,7 +1028,7 @@ function rowsOf(data: unknown): unknown[] | null {
 
 function nameOf(row: unknown, ajuste: Ajuste, id: unknown): string {
   const name = (ajuste.nombre ?? ['name'])
-    .map((path) => escribir(leerRuta(row, path), path.split('|')[0]))
+    .map((path) => escribir(valueOf(row, path, ajuste.ve?.[path] ?? path), path.split('|')[0]))
     .filter(Boolean)
     .join(' · ');
   return name || `${ajuste.label} ${String(id)}`;
