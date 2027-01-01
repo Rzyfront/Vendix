@@ -20,8 +20,15 @@ export type Campo =
       leer?: (actual: unknown) => unknown;
       /** La ruta deja igual los renglones que no van: con qué dato se reconocen. */
       por?: string;
+      /** Se guarda como fracción (0,025) y por aquí va en porcentaje (2,5). */
+      porcentaje?: true;
+      /** Es una decisión de este cambio, no un dato guardado: no tiene antes. */
+      sin_antes?: true;
     };
 export type Campos = Readonly<Record<string, Campo>>;
+
+/** Otra lectura del panel. `undefined` si la persona no la puede ver. */
+export type Mirar = (route: PanelRoute, query?: Record<string, unknown>) => Promise<unknown>;
 
 /** Un cambio: una ruta del panel y los únicos datos que recibe por aquí. */
 export interface Operacion {
@@ -49,6 +56,18 @@ export interface Operacion {
   ) => Record<string, unknown>;
   /** Por qué Vendix no lo haría así. Se dice antes de pedir la aprobación. */
   no_si?: (datos: Record<string, unknown>, actual: unknown) => string | undefined;
+  /**
+   * Lo que depende de otra pantalla: lanza `Rechazo` si no se puede, o devuelve
+   * lo que la persona debe saber. Se repite al aprobar.
+   */
+  revisa?: {
+    rutas: readonly PanelRoute[];
+    con: (
+      mirar: Mirar,
+      datos: Record<string, unknown>,
+      actual: unknown,
+    ) => Promise<string | undefined>;
+  };
   /** Datos que van en la dirección y no en el envío. */
   en_ruta?: readonly string[];
   /** Datos que Vendix pone al aplicar y nadie ve. */
@@ -88,6 +107,8 @@ export interface Ajuste {
   fijo_si?: (actual: unknown) => string | undefined;
   /** Solo lo aprueba el dueño de la tienda. */
   dueno?: true;
+  /** Solo el dueño o un administrador: la regla está en el servicio y no en el permiso. */
+  administra?: true;
   /** Su «antes» trae datos de personas: la IA lo ve solo si la conexión los permite. */
   personal?: true;
   /** Lo que la IA necesita saber para usarlo. */
@@ -111,6 +132,12 @@ export const lista = (label: string, de_lista: Lista, de?: string): Campo => ({
   ...(de ? { de } : {}),
 });
 export const leido = (label: string, de: string): Campo => ({ label, de });
+
+/** Una tarifa que la ruta recibe como fracción. */
+export const tarifa = (label: string): Campo => ({
+  label: `${label} (%)`,
+  porcentaje: true,
+});
 
 /** Renglones con solo estos datos: la lectura trae otros que el envío rechaza. */
 export const filas =
@@ -159,9 +186,9 @@ export function ajustes(
   seccion: string,
   label: string,
   datos: Campos,
-  extra: Partial<Ajuste> & { aviso?: string } = {},
+  extra: Partial<Ajuste> & Pick<Operacion, 'aviso' | 'revisa'> = {},
 ): Ajuste {
-  const { aviso, ...resto } = extra;
+  const { aviso, revisa, ...resto } = extra;
   return {
     label,
     lee: 'GET store/settings',
@@ -173,6 +200,7 @@ export function ajustes(
         seccion,
         datos,
         ...(aviso ? { aviso } : {}),
+        ...(revisa ? { revisa } : {}),
       },
     },
     ...resto,

@@ -152,6 +152,7 @@ export const OPCIONES: Readonly<Record<string, Opciones>> = {
     bill: 'cuenta',
     reservation: 'reserva',
   },
+  vat_calendar_change: { replace: 'reemplazarlos por los nuevos', keep: 'conservarlos' },
   industries: {
     retail: 'comercio',
     restaurant: 'restaurante',

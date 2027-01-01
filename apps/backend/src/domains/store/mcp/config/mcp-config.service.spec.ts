@@ -41,6 +41,8 @@ const as = <T>(work: () => Promise<T>, extra: object = {}) =>
 describe('configuración de la tienda por MCP', () => {
   let store: Record<string, unknown>;
   let sent: { route: PanelRoute; call: PanelCall }[];
+  let reads: PanelRoute[];
+  let answer_of: unknown;
   let config: McpConfigService;
   let real: McpPanelService;
 
@@ -49,6 +51,8 @@ describe('configuración de la tienda por MCP', () => {
   });
   beforeEach(() => {
     sent = [];
+    reads = [];
+    answer_of = { id: 50 };
     store = {
       'GET store/settings': {
         pos: { allow_discount: true, tips: { enabled: false }, secreto_interno: 'x' },
@@ -74,13 +78,14 @@ describe('configuración de la tienda por MCP', () => {
       queryFields: (route: PanelRoute) => real.queryFields(route),
       check: async () => undefined,
       read: async (route: PanelRoute) => {
+        reads.push(route);
         const key = route in store ? route : route.replace('/:id', '');
         const data = store[key];
         return { data: Array.isArray(data) && key !== route ? data[0] : data };
       },
       call: async (route: PanelRoute, call: PanelCall) => {
         sent.push({ route, call });
-        return { id: 50 };
+        return answer_of;
       },
     };
     config = new McpConfigService(panel as never, {} as never, { emit: jest.fn() } as never);
@@ -252,6 +257,194 @@ describe('configuración de la tienda por MCP', () => {
     expect(
       await preview('datos', { ...args, datos: { type: 'taxes', confirmacion: 'ELIMINAR' } }),
     ).toMatchObject({ status: 'ok' });
+  });
+
+  it('vaciar la papelera dice qué y cuánto se borra', async () => {
+    const args = { ajuste: 'papelera', operacion: 'vaciar', datos: { confirmacion: 'ELIMINAR' } };
+    store['GET store/trash'] = {
+      items: [],
+      types: [
+        { label: 'Producto', count: 3, always_kept: false },
+        { label: 'Foto o video', count: 9, always_kept: true },
+      ],
+    };
+    const { message } = (await preview('datos', args)) as { message: string };
+    expect(message).toContain('Producto (3)');
+    expect(message).not.toContain('Foto o video');
+    store['GET store/trash'] = { items: [], types: [] };
+    expect(await preview('datos', args)).toMatchObject({
+      status: 'error', message: expect.stringContaining('no hay nada'),
+    });
+  });
+
+  it('solo reintenta una carga que falló', async () => {
+    store['GET store/bulk-uploads'] = [
+      { id: 1, file_name: 'a.xlsx', status: 'completed' },
+      { id: 2, file_name: 'b.xlsx', status: 'failed' },
+    ];
+    const args = { ajuste: 'cargas', operacion: 'reintentar' };
+    expect(await preview('datos', { ...args, id: 1 })).toMatchObject({ status: 'error' });
+    expect(await preview('datos', { ...args, id: 2 })).toMatchObject({ status: 'ok' });
+  });
+
+  describe('tarifas de retención y de nómina, en porcentaje', () => {
+    const editar = (rate: unknown) => ({
+      ajuste: 'retenciones', operacion: 'editar', id: 1, datos: { rate },
+    });
+    beforeEach(() => {
+      store['GET store/withholding-tax/concepts'] = [
+        { id: 1, code: 'T', name: 'Transporte', rate: '0.025000', applies_to: 'service' },
+      ];
+      store['GET store/payroll/rules/:year'] = { severance_interest_rate: 0.12, minimum_wage: 1750905 };
+    });
+
+    it('«1» es 1 %: así se lee, se aprueba y se guarda', async () => {
+      const { actual, cambios } = await read('facturacion', { ajuste: 'retenciones' });
+      expect(actual[0].rate).toBe(2.5);
+      expect(cambios.editar.datos).toContainEqual(
+        expect.objectContaining({ dato: 'rate', nombre: 'Tarifa (%)', unidad: expect.stringContaining('porcentaje') }),
+      );
+      expect(config.summary((await preview('facturacion', editar(1))) as never)).toContain('• Tarifa (%): 2,5 → 1');
+      await apply('facturacion', editar(1));
+      expect(sent[0].call.body).toMatchObject({ rate: 0.01 });
+    });
+
+    it.each([[0.966, 0.00966], ['11', 0.11], [0, 0], [100, 1]])('%s %% viaja como %s', async (value, rate) => {
+      await apply('facturacion', editar(value));
+      expect(sent[0].call.body).toMatchObject({ rate });
+    });
+
+    it.each([101, -1, 1.23456, 'mucho', null])('%s no es un porcentaje', async (value) => {
+      expect(await preview('facturacion', editar(value))).toMatchObject({
+        status: 'error', message: expect.stringContaining('va en porcentaje'),
+      });
+    });
+
+    it('la misma tarifa no es un cambio', async () => {
+      expect(await preview('facturacion', editar(2.5))).toMatchObject({ message: expect.stringContaining('Ya está así') });
+    });
+
+    it('en nómina también', async () => {
+      const args = { ajuste: 'parametros_nomina', operacion: 'editar', id: 2026, datos: { severance_interest_rate: 1 } };
+      expect(config.summary((await preview('facturacion', args)) as never)).toContain('• Intereses de cesantías (%): 12 → 1');
+      await apply('facturacion', args);
+      expect(sent[0].call.body).toEqual({ severance_interest_rate: 0.01 });
+    });
+  });
+
+  describe('módulos que la tienda no puede tener', () => {
+    const activar = (key: string) => ({
+      ajuste: 'modulos', operacion: 'editar', datos: { [`STORE_ADMIN.${key}`]: true },
+    });
+    const tienda = (general: object, extra: object = {}) => {
+      store['GET store/settings'] = { general, panel_ui: { STORE_ADMIN: { hospitality: false } }, ...extra };
+    };
+
+    it('dice cuál y para qué tipo de negocio es', async () => {
+      tienda({ industries: ['retail'], store_type: 'physical' });
+      expect(await preview('equipo', activar('hospitality'))).toMatchObject({
+        status: 'error', message: expect.stringMatching(/Hotelería es para otro tipo de negocio \(hotel\)/),
+      });
+      expect(await preview('equipo', activar('ecommerce'))).toMatchObject({
+        status: 'error', message: expect.stringContaining('tienda de tipo «física»'),
+      });
+      expect(await preview('equipo', activar('customers'))).toMatchObject({ status: 'ok' });
+    });
+
+    it('un hotel sí la activa, y apagar siempre se puede', async () => {
+      tienda({ industries: ['hospitality'], store_type: 'hybrid' });
+      expect(await preview('equipo', activar('hospitality'))).toMatchObject({ status: 'ok' });
+      tienda({ industries: ['retail'] }, { panel_ui: { STORE_ADMIN: { hospitality: true } } });
+      expect(
+        await preview('equipo', { ...activar('x'), datos: { 'STORE_ADMIN.hospitality': false } }),
+      ).toMatchObject({ status: 'ok' });
+    });
+
+    it('con cocina física no van las comandas en pantalla', async () => {
+      tienda({ industries: ['restaurant'] }, { restaurant: { kitchen_mode: 'physical' } });
+      expect(await preview('equipo', activar('restaurant_ops_kds'))).toMatchObject({
+        status: 'error', message: expect.stringContaining('cocina física'),
+      });
+    });
+  });
+
+  describe('datos fiscales', () => {
+    const editar = (datos: object) => ({ ajuste: 'datos_fiscales', operacion: 'editar', datos });
+    const dian = (enablement_status: string) => {
+      store['GET store/invoicing/dian-config'] = [{ id: 1, environment: 'production', enablement_status }];
+    };
+    beforeEach(() => {
+      store['GET store/settings/fiscal-data'] = { fiscal_data: { nit: '900123456', vat_periodicity: 'bimonthly' } };
+      store['GET store/fiscal/calendar-reminders/preview'] = { pending_obligations: 2, pending_reminders: 4 };
+      dian('enabled');
+    });
+
+    it('avisa antes de aprobar un NIT nuevo con la DIAN activa', async () => {
+      expect(await preview('facturacion', editar({ nit: '901999888' }))).toMatchObject({
+        status: 'ok', message: expect.stringContaining('son del NIT anterior'),
+      });
+      dian('not_started');
+      const { message } = (await preview('facturacion', editar({ nit: '901999888' }))) as { message: string };
+      expect(message).not.toContain('NIT anterior');
+    });
+
+    it('al cambiar la periodicidad del IVA pregunta qué hacer con lo anterior', async () => {
+      const cambio = { vat_periodicity: 'four_monthly' };
+      expect(await preview('facturacion', editar(cambio))).toMatchObject({
+        status: 'error', message: expect.stringContaining('`vat_calendar_change`'),
+      });
+      const decidido = editar({ ...cambio, vat_calendar_change: 'replace' });
+      const proposal = await preview('facturacion', decidido);
+      expect(proposal).toMatchObject({ status: 'ok', message: expect.stringContaining('Se retiran') });
+      expect(config.summary(proposal as never)).toContain('calendario de IVA anterior: reemplazarlos por los nuevos');
+      await apply('facturacion', decidido);
+      expect(sent[0].call.body).toMatchObject({ vat_calendar_change: 'replace' });
+      expect(await preview('facturacion', editar({ vat_calendar_change: 'keep' }))).toMatchObject({ status: 'error' });
+    });
+
+    it('sin nada pendiente no pregunta', async () => {
+      store['GET store/fiscal/calendar-reminders/preview'] = { pending_obligations: 0, pending_reminders: 0 };
+      expect(await preview('facturacion', editar({ vat_periodicity: 'four_monthly' }))).toMatchObject({ status: 'ok' });
+      delete store['GET store/fiscal/calendar-reminders/preview'];
+      expect(await preview('facturacion', editar({ vat_periodicity: 'four_monthly' }))).toMatchObject({
+        status: 'ok', message: expect.stringContaining('se conservan'),
+      });
+    });
+
+    it('cuenta los avisos que devuelve Vendix al guardar', async () => {
+      answer_of = { fiscal_calendar: { message: 'Creamos 3 recordatorios.' }, warnings: [{ message: 'Revisa Config DIAN.' }] };
+      const { resumen } = await apply('facturacion', editar({ nit: '901999888' }));
+      expect(resumen).toMatch(/listo\. Creamos 3 recordatorios\. Revisa Config DIAN\./);
+    });
+  });
+
+  it('Vex, Vexi, la voz y el panel principal: dueño o administrador, antes de proponer', async () => {
+    store['GET store/settings'] = { vex: { enabled: false } };
+    const args = { ajuste: 'vex', operacion: 'editar', datos: { enabled: true } };
+    expect(await preview('ia', args, { is_owner: false, roles: ['manager'] })).toMatchObject({
+      status: 'error', message: expect.stringContaining('dueño o un administrador'),
+    });
+    expect(await preview('ia', args, { is_owner: false, roles: ['admin'] })).toMatchObject({ status: 'ok' });
+  });
+
+  it('muchos permisos se nombran con una sola lectura de la lista', async () => {
+    store['GET store/roles/:id'] = { id: 3, name: 'cajero', is_system_role: false };
+    store['GET store/roles/permissions/available'] = Array.from({ length: 40 }, (_, index) => ({
+      id: index + 1, name: `permiso:${index + 1}`,
+    }));
+    const permission_ids = Array.from({ length: 40 }, (_, index) => index + 1);
+    expect(
+      await preview('equipo', { ajuste: 'roles', operacion: 'agregar_permisos', id: 3, datos: { permission_ids } }),
+    ).toMatchObject({ status: 'ok' });
+    expect(reads.filter((route) => route === 'GET store/roles/permissions/available')).toHaveLength(1);
+  });
+
+  it('busca también donde la ruta no sabe buscar, sin importar las tildes', async () => {
+    store['GET store/roles/permissions/available'] = [
+      { id: 1, name: 'a', description: 'Ver nómina' }, { id: 2, name: 'b', description: 'Ver caja' },
+    ];
+    const { actual } = await read('equipo', { ajuste: 'permisos', buscar: 'NOMINA' });
+    expect(actual.map(({ id }: { id: number }) => id)).toEqual([1]);
   });
 });
 

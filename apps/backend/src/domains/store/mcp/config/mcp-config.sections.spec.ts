@@ -1,3 +1,4 @@
+import { getMetadataStorage } from 'class-validator';
 import { UpdateSettingsDto } from '../../settings/dto/update-settings.dto';
 import { isSecretKey } from '../catalog/mcp-output';
 import { describeField, fieldNames, requiredFields } from './mcp-config.fields';
@@ -118,6 +119,27 @@ describe('fichas de Configuración contra las rutas del panel', () => {
       });
     });
     expect([...new Set(raw)]).toEqual([]);
+  });
+
+  /** Una fracción sin decirlo convierte «1 %» en 100 %. */
+  it('una tarifa de 0 a 1 se escribe en porcentaje', () => {
+    const raw = OPERACIONES.flatMap(({ donde, operacion }) => {
+      const dto = dtoOf(operacion);
+      if (!dto || operacion.seccion) return [];
+      return Object.entries(operacion.datos ?? {})
+        .filter(([path, campo]) => {
+          const rules = getMetadataStorage()
+            .getTargetValidationMetadatas(dto, '', false, false)
+            .filter(({ propertyName }) => propertyName === path);
+          const fraction =
+            rules.some(({ name, constraints }) => name === 'max' && constraints?.[0] === 1) &&
+            // Un entero de 0 a 1 es una cantidad: cuántos caben en la estación.
+            !rules.some(({ name }) => name === 'isInt');
+          return fraction !== (typeof campo !== 'string' && campo.porcentaje === true);
+        })
+        .map(([path]) => `${donde}: ${path}`);
+    });
+    expect(raw).toEqual([]);
   });
 
   it('un registro se escoge por un solo dato de la ruta', () => {

@@ -1,3 +1,7 @@
+import { industryAllowsKey, MODULE_INDUSTRIES } from '../../../../common/access/module-industries';
+import { escribir, leerRuta } from './mcp-config.text';
+import { Rechazo, type Mirar } from './mcp-config.types';
+
 /**
  * Los módulos del menú de la tienda, con el nombre que les da el editor de
  * módulos del panel (`app-modules.constant.ts`). Uno nuevo se agrega en los dos.
@@ -154,3 +158,39 @@ export const MODULOS: Readonly<Record<string, string>> = {
   help_center: 'Ayuda › Centro de Ayuda',
   help_videos: 'Ayuda › Videos de Capacitación',
 };
+
+/** El mismo de `store-type-modules.constant.ts` en el panel. */
+const OCULTOS_POR_TIPO: Readonly<Record<string, readonly string[]>> = {
+  physical: ['ecommerce'],
+  popup: ['ecommerce'],
+  kiosko: ['ecommerce'],
+  online: ['pos', 'settings_cash_registers'],
+};
+
+/** El panel no ofrece un módulo que la tienda no puede tener; aquí se dice cuál y por qué. */
+export async function revisarModulos(
+  mirar: Mirar,
+  datos: Record<string, unknown>,
+  actual: unknown,
+): Promise<undefined> {
+  const nuevos = Object.entries(datos)
+    .filter(([path, value]) => value === true && leerRuta(actual, path) !== true)
+    .map(([path]) => path.split('.').pop()!);
+  if (!nuevos.length) return;
+  const ajustes = await mirar('GET store/settings');
+  const industrias = leerRuta(ajustes, 'general.industries') as string[] | undefined;
+  const tipo = String(leerRuta(ajustes, 'general.store_type') ?? '');
+  const cocina_fisica = leerRuta(ajustes, 'restaurant.kitchen_mode') === 'physical';
+  const motivos = nuevos.flatMap((key) => {
+    if (!industryAllowsKey(key, industrias)) {
+      return `${MODULOS[key]} es para otro tipo de negocio (${escribir(MODULE_INDUSTRIES[key], 'industries')}). Los tipos de negocio se cambian en Negocio, ajuste \`datos\`.`;
+    }
+    if (OCULTOS_POR_TIPO[tipo]?.includes(key)) {
+      return `${MODULOS[key]} no va en una tienda de tipo «${escribir(tipo, 'store_type')}». El tipo de tienda se cambia en Negocio, ajuste \`datos\`.`;
+    }
+    return cocina_fisica && key === 'restaurant_ops_kds'
+      ? `${MODULOS[key]} no va con la cocina física, que imprime las comandas.`
+      : [];
+  });
+  if (motivos.length) throw new Rechazo(`No se puede activar. ${motivos.join(' ')}`);
+}

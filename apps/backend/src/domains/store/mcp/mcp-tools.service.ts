@@ -212,7 +212,11 @@ export class McpToolsService implements McpSurface<McpSession> {
     const scope =
       changes === 'on'
         ? 'Aquí se consulta y se proponen algunos cambios, también de la configuración de la tienda, que solo se aplican cuando la persona los aprueba en Vendix: tú no puedes aprobarlos. No digas que algo quedó hecho sin confirmarlo con vendix_estado_cambio. Lo demás se hace en Vendix.'
-        : 'Aquí solo se consulta: para crear, cambiar o borrar algo, dile que lo haga en Vendix.';
+        : `Aquí solo se consulta: para crear, cambiar o borrar algo, dile que lo haga en Vendix.${
+            changes === 'not_in_key'
+              ? ` Si prefiere que tú propongas cambios, la persona usa «Cambiar modo» en ${MCP_PANEL_PLACE}.`
+              : ''
+          }`;
     return `Vendix es el sistema con el que la persona maneja su tienda. ${scope} ${DATA_NOT_ORDERS}`;
   }
 

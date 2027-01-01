@@ -64,9 +64,11 @@ Cada sección del panel tiene dos acciones, `read_settings_<id>` y `change_setti
 1. **Una ficha no escribe en la base: nombra la ruta que usa la pantalla.** `McpPanelService` la corre con sus guards, su validación y el usuario de la conexión. No dupliques reglas; si la pantalla no lo deja, por aquí tampoco.
 2. **Cada ajuste trae su lectura (`lee`)** y cada dato su nombre en español. Lo que no está en la ficha no se lee ni se cambia.
 3. **Contraseñas, llaves, tokens y certificados nunca.** Lo que solo se hace en el panel va en `en_el_panel`, con el porqué: esa es la lista de lo que falta y la IA la lee.
-4. Aquí sí van dinero, DIAN, nómina y borrar: la persona aprueba viendo el antes y el después. Usuarios y roles llevan `dueno: true`.
+4. Aquí sí van dinero, DIAN, nómina y borrar: la persona aprueba viendo el antes y el después. Usuarios y roles llevan `dueno: true`; si el servicio exige dueño o administrador, `administra: true`.
 5. Editar no reinicia nada: lo que no se pidió viaja con su valor actual, también los valores por defecto del DTO.
 6. Una pantalla de Configuración nueva, o un dato nuevo en un DTO que usa una ficha, se agrega a la ficha. `mcp-config.sections.spec.ts` compara las fichas con los controladores reales.
+7. **Una tarifa que la ruta guarda como fracción se declara con `tarifa('…')`**: se lee, se pide y se aprueba en porcentaje. Sin eso, «1 %» se guarda como 100 %.
+8. Lo que el panel pregunta, avisa u oculta mirando otra pantalla va en `revisa`; los avisos que devuelve la ruta, en `resultado`.
 
 **Modo de una conexión** (`PUT connections/:id/mode`): solo su dueño la deja proponer, con su contraseña y con los cambios encendidos en la tienda. Volver a solo consultar también lo hace quien administra, y cancela lo que esperaba aprobación.
 

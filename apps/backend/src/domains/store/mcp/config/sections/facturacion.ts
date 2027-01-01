@@ -4,12 +4,15 @@ import {
   lista,
   op,
   filas,
+  tarifa,
   type Campos,
+  type Mirar,
   type Seccion, Rechazo } from '../mcp-config.types';
 import {
   requirementsFor,
   type FiscalDocumentType,
 } from '../../../invoicing/fiscal-document-requirements';
+import { normalizeNit } from '../../../../../common/utils/nit.util';
 import { escribir, leerRuta } from '../mcp-config.text';
 
 const CONEXION: Campos = {
@@ -52,7 +55,7 @@ const IMPUESTO: Campos = {
 const CONCEPTO: Campos = {
   code: 'Código',
   name: 'Nombre',
-  rate: 'Tarifa',
+  rate: tarifa('Tarifa'),
   min_uvt_threshold: 'Base mínima (UVT)',
   applies_to: 'Se aplica a',
   supplier_type_filter: 'Tipo de proveedor',
@@ -60,6 +63,76 @@ const CONCEPTO: Campos = {
   account_code: 'Cuenta contable',
   is_active: 'Activo',
 };
+
+/** Lo que el panel pregunta o avisa al guardar los datos fiscales. */
+async function revisarDatosFiscales(
+  mirar: Mirar,
+  datos: Record<string, unknown>,
+  actual: unknown,
+): Promise<string | undefined> {
+  const avisos: string[] = [];
+  const nit = normalizeNit(datos.nit as string).number;
+  const nit_anterior = normalizeNit(leerRuta(actual, 'nit|tax_id') as string).number;
+  if (nit && nit_anterior && nit !== nit_anterior) {
+    const conexiones = await mirar('GET store/invoicing/dian-config');
+    const activa =
+      !Array.isArray(conexiones) ||
+      conexiones.some(
+        (conexion) =>
+          leerRuta(conexion, 'environment') === 'production' &&
+          leerRuta(conexion, 'enablement_status') === 'enabled',
+      );
+    if (activa) {
+      avisos.push(
+        `${Array.isArray(conexiones) ? 'La facturación electrónica está activa' : 'Si la facturación electrónica está activa'}: el certificado y la habilitación de la DIAN son del NIT anterior. Revisa la conexión en Facturación › DIAN.`,
+      );
+    }
+  }
+
+  const decision = datos.vat_calendar_change;
+  const antes = leerRuta(actual, 'vat_periodicity');
+  const cambia = !!datos.vat_periodicity && !!antes && datos.vat_periodicity !== antes;
+  if (!cambia) {
+    if (decision !== undefined) {
+      throw new Rechazo('`vat_calendar_change` solo va cuando cambia cada cuánto se declara IVA.');
+    }
+    return avisos.join(' ') || undefined;
+  }
+  const impacto = await mirar('GET store/fiscal/calendar-reminders/preview', {
+    vat_periodicity: datos.vat_periodicity,
+  });
+  if (impacto === undefined && !decision) {
+    avisos.push('Si quedan obligaciones o recordatorios del calendario de IVA anterior, se conservan.');
+  }
+  const obligaciones = Number(leerRuta(impacto, 'pending_obligations') ?? 0);
+  const recordatorios = Number(leerRuta(impacto, 'pending_reminders') ?? 0);
+  if (obligaciones || recordatorios) {
+    const pendiente = `obligaciones sin empezar: ${obligaciones}; recordatorios: ${recordatorios}`;
+    if (!decision) {
+      throw new Rechazo(
+        `Del calendario de IVA anterior quedan ${pendiente}. Pregúntale a la persona si los reemplaza por los nuevos o los conserva, y envía \`vat_calendar_change\` con \`replace\` o \`keep\`.`,
+      );
+    }
+    avisos.push(
+      decision === 'replace'
+        ? `Se retiran los del calendario de IVA anterior (${pendiente}). Lo presentado o pagado no se toca.`
+        : `Se conservan los del calendario de IVA anterior (${pendiente}), junto a los nuevos.`,
+    );
+  }
+  return avisos.join(' ') || undefined;
+}
+
+/** Los avisos que la ruta devuelve al guardar, como los muestra el panel. */
+function resultadoFiscal(respuesta: unknown): string {
+  const avisos = leerRuta(respuesta, 'warnings');
+  return [
+    'Cambiar los datos fiscales de la tienda: listo.',
+    leerRuta(respuesta, 'fiscal_calendar.message'),
+    ...(Array.isArray(avisos) ? avisos.map((aviso) => leerRuta(aviso, 'message')) : []),
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
 
 const AVISO_DIAN = 'Cambia cómo se envían tus documentos a la DIAN.';
 
@@ -103,10 +176,24 @@ export const facturacion: Seccion = {
             country: 'País',
             municipality_code: 'Código del municipio',
             vat_periodicity: 'Cada cuánto declara IVA',
+            vat_calendar_change: {
+              label: 'Obligaciones y recordatorios del calendario de IVA anterior',
+              sin_antes: true,
+            },
             is_withholding_agent: 'Agente retenedor',
             is_self_withholder: 'Autorretenedor',
           },
-          { aviso: 'Salen en tus facturas desde la próxima. Deben ser iguales a los del RUT.' },
+          {
+            aviso: 'Salen en tus facturas desde la próxima. Deben ser iguales a los del RUT.',
+            revisa: {
+              rutas: [
+                'GET store/invoicing/dian-config',
+                'GET store/fiscal/calendar-reminders/preview',
+              ],
+              con: revisarDatosFiscales,
+            },
+            resultado: resultadoFiscal,
+          },
         ),
       },
     },
@@ -351,17 +438,17 @@ export const facturacion: Seccion = {
             transport_subsidy: 'Auxilio de transporte',
             transport_subsidy_threshold: 'Tope para el auxilio de transporte',
             monthly_hours: 'Horas al mes',
-            health_employee_rate: 'Salud del empleado',
-            health_employer_rate: 'Salud de la empresa',
-            pension_employee_rate: 'Pensión del empleado',
-            pension_employer_rate: 'Pensión de la empresa',
-            sena_rate: 'SENA',
-            icbf_rate: 'ICBF',
-            compensation_fund_rate: 'Caja de compensación',
-            severance_rate: 'Cesantías',
-            severance_interest_rate: 'Intereses de cesantías',
-            vacation_rate: 'Vacaciones',
-            bonus_rate: 'Prima',
+            health_employee_rate: tarifa('Salud del empleado'),
+            health_employer_rate: tarifa('Salud de la empresa'),
+            pension_employee_rate: tarifa('Pensión del empleado'),
+            pension_employer_rate: tarifa('Pensión de la empresa'),
+            sena_rate: tarifa('SENA'),
+            icbf_rate: tarifa('ICBF'),
+            compensation_fund_rate: tarifa('Caja de compensación'),
+            severance_rate: tarifa('Cesantías'),
+            severance_interest_rate: tarifa('Intereses de cesantías'),
+            vacation_rate: tarifa('Vacaciones'),
+            bonus_rate: tarifa('Prima'),
             retention_exempt_threshold: 'Base exenta de retención',
           },
           { aviso: 'Cambia las nóminas de ese año en toda la empresa.' },

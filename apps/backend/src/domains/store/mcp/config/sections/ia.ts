@@ -7,7 +7,7 @@ export const ia: Seccion = {
     vex: ajustes('vex', 'Vex', {
       enabled: 'Vex, tu asistente en el panel',
       floating_avatar: 'Mostrarlo en todas las pantallas',
-    }),
+    }, { administra: true }),
     vex_whatsapp: {
       label: 'Vex por WhatsApp',
       lee: 'GET store/vendix-whatsapp/store',
@@ -30,13 +30,13 @@ export const ia: Seccion = {
         ),
       },
     },
-    vexi: ajustes('vexi', 'Vexi en el panel', { enabled: 'Vexi en el panel' }),
+    vexi: ajustes('vexi', 'Vexi en el panel', { enabled: 'Vexi en el panel' }, { administra: true }),
     vexi_clientes: ajustes('vexi_public', 'Vexi para clientes', {
       enabled: 'Vexi atiende a tus clientes',
-    }),
+    }, { administra: true }),
     voz: ajustes('voice', 'Voz de la tienda', {
       default_mode: 'Voz que usan todos los equipos',
-    }),
+    }, { administra: true }),
     memoria: {
       label: 'Lo que Vex recuerda de tu tienda',
       lee: 'GET store/ai-agents/memory',
@@ -66,6 +66,8 @@ export const ia: Seccion = {
     },
   },
   en_el_panel: {
+    'Crear agentes y cambiar sus instrucciones, horario o herramientas':
+      'Vendix no tiene esos ajustes: los agentes son Vex y Vexi, y usan los permisos de cada persona. Lo que Vex debe tener en cuenta de la tienda se escribe en `memoria`.',
     'Voz de un equipo': 'Se guarda en ese navegador: se cambia desde ese equipo.',
     'Conversaciones e historial': 'Son conversaciones de las personas: se ven en Inteligencia artificial › Uso e historial.',
   },

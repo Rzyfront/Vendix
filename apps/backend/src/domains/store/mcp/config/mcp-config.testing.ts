@@ -21,7 +21,10 @@ export function usedRoutes(): PanelRoute[] {
         Object.values(ajustes).flatMap(({ lee, uno, cambios }) => [
           lee,
           ...(uno ? [uno] : []),
-          ...Object.values(cambios ?? {}).map(({ ruta }) => ruta),
+          ...Object.values(cambios ?? {}).flatMap(({ ruta, revisa }) => [
+            ruta,
+            ...(revisa?.rutas ?? []),
+          ]),
         ]),
       ),
     ]),

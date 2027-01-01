@@ -219,7 +219,12 @@ export class McpConnectionsService {
         consent_version: dto.consent_version,
       },
     });
-    await this.notify(owner, created.name, dto.can_propose === true);
+    await this.notify(
+      owner,
+      'Conectaste una inteligencia artificial',
+      (store) =>
+        `La conexión «${created.name}» ya puede consultar ${store} con tus permisos${dto.can_propose ? ' y proponer cambios que tú apruebas' : ''}.`,
+    );
     return created;
   }
 
@@ -265,7 +270,14 @@ export class McpConnectionsService {
       oldValues: { scopes: row.scopes },
       newValues: { name: row.name, scopes },
     });
-    if (can_propose) await this.notify(owner, row.name, true);
+    if (can_propose) {
+      await this.notify(
+        owner,
+        'Una conexión de inteligencia artificial ya puede proponer cambios',
+        (store) =>
+          `Cambiaste el modo de la conexión «${row.name}»: además de consultar ${store}, ahora puede proponer cambios que tú apruebas.`,
+      );
+    }
     return toView({ ...row, scopes }, owner.user_id, now);
   }
 
@@ -386,11 +398,11 @@ export class McpConnectionsService {
     await this.redis.del(key);
   }
 
-  /** Aviso de seguridad. Nunca lleva la llave ni impide crear la conexión. */
+  /** Aviso de seguridad. Nunca lleva la llave ni impide el cambio. */
   private async notify(
     owner: ApiKeyOwnerScope,
-    name: string,
-    can_propose: boolean,
+    title: string,
+    what: (store: string) => string,
   ): Promise<void> {
     try {
       const [user, store] = await Promise.all([
@@ -407,8 +419,8 @@ export class McpConnectionsService {
       const message = buildNotificationEmail({
         firstName: user.first_name,
         storeName: store?.name ?? null,
-        title: 'Conectaste una inteligencia artificial',
-        body: `La conexión «${name}» ya puede consultar ${store?.name ?? 'tu tienda'} con tus permisos${can_propose ? ' y proponer cambios que tú apruebas' : ''}. Si no fuiste tú, cambia tu contraseña: eso la desconecta.`,
+        title,
+        body: `${what(store?.name ?? 'tu tienda')} Si no fuiste tú, cambia tu contraseña: eso la desconecta.`,
         actionUrl: null,
       });
       await this.email.sendEmail(

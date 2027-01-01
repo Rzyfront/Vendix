@@ -7,6 +7,7 @@ import type {
   RegisteredTool,
   ToolPreview,
 } from '../../../../ai-engine/tools/interfaces/tool.interface';
+import { HOME_PANEL_EDITOR_ROLES } from '../../../../common/access/home-panels';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { flattenValidationMessages } from '../../../../common/validators/bulk-validation.util';
 import { UpdateSettingsDto } from '../../settings/dto/update-settings.dto';
@@ -33,6 +34,7 @@ import {
   type Ajuste,
   type Campo,
   type Campos,
+  type Mirar,
   type Operacion,
   type Seccion,
 } from './mcp-config.types';
@@ -40,6 +42,8 @@ import { McpPanelService, type PanelCall } from './mcp-panel.service';
 import { SECCIONES } from './sections';
 
 type Datos = Record<string, unknown>;
+/** Las listas de nombres que ya se leyeron para esta propuesta. */
+type Leidas = Map<string, Promise<{ data: unknown; total?: number }>>;
 
 interface Pedido {
   ajuste: string;
@@ -231,7 +235,7 @@ export class McpConfigService {
         nombre: ajuste.label,
         se_puede: Object.keys(ajuste.cambios ?? {}),
         ...(ajuste.nota ? { nota: ajuste.nota } : {}),
-        ...(ajuste.dueno ? { aprueba: 'Solo el dueño de la tienda.' } : {}),
+        ...whoApproves(ajuste),
       })),
       solo_en_el_panel: Object.entries(seccion.en_el_panel).map(
         ([tema, motivo]) => ({ tema, motivo }),
@@ -248,6 +252,7 @@ export class McpConfigService {
     const fields = this.visible(ajuste);
     let actual: unknown;
     let total: number | undefined;
+    let sin_buscar: string | undefined;
     if (id !== undefined && id !== '') {
       actual = project(await this.item(ajuste, id as string | number), ajuste, fields);
     } else {
@@ -266,6 +271,18 @@ export class McpConfigService {
       actual = list
         ? list.map((row) => project(row, ajuste, fields))
         : project(answer.data, ajuste, fields);
+      // La ruta no busca: se filtra aquí, y se dice si faltó algo por mirar.
+      if (buscar && !accepted.includes('search')) {
+        if (!Array.isArray(actual)) sin_buscar = 'Este ajuste no es una lista: `buscar` no aplica.';
+        else {
+          if (total !== undefined && total > actual.length) {
+            sin_buscar = `\`buscar\` solo miró esta página: en total hay ${total} sin filtrar. Sigue con \`pagina\`.`;
+          }
+          const wanted = plain(buscar);
+          actual = actual.filter((row) => plain(Object.values(row as Datos)).includes(wanted));
+          total = undefined;
+        }
+      }
     }
     return {
       ajuste: name,
@@ -274,6 +291,7 @@ export class McpConfigService {
       ...(total !== undefined && Array.isArray(actual) && total > actual.length
         ? { total, siguiente: 'Pide la siguiente con `pagina`.' }
         : {}),
+      ...(sin_buscar ? { busqueda: sin_buscar } : {}),
       cambios: Object.fromEntries(
         Object.entries(ajuste.cambios ?? {}).map(([key, operacion]) => [
           key,
@@ -290,7 +308,7 @@ export class McpConfigService {
         ]),
       ),
       ...(ajuste.nota ? { nota: ajuste.nota } : {}),
-      ...(ajuste.dueno ? { aprueba: 'Solo el dueño de la tienda.' } : {}),
+      ...whoApproves(ajuste),
     };
   }
 
@@ -306,6 +324,7 @@ export class McpConfigService {
           dato,
           nombre: labelOf(campo),
           ...(rules || {}),
+          ...(isPercent(campo) ? { unidad: 'porcentaje, de 0 a 100: 1 es 1 %' } : {}),
           ...(operacion.exige?.includes(dato) || operacion.en_ruta?.includes(dato)
             ? { obligatorio: true }
             : operacion.seccion || operacion.completo
@@ -413,7 +432,7 @@ export class McpConfigService {
         );
       }
     } else if (confirmacion !== undefined) datos.confirmacion = confirmacion;
-    const given = flatten(datos, operacion.datos ?? {});
+    const given = percents(flatten(datos, operacion.datos ?? {}), operacion.datos ?? {});
 
     const param = this.idParam(operacion);
     const one = !!param || !!operacion.con_id;
@@ -441,7 +460,9 @@ export class McpConfigService {
     const llamada = this.request(operacion, given, current, param, pedido.id);
     this.assertSent(operacion, llamada);
     await this.check(operacion, llamada);
+    const extra = await operacion.revisa?.con(this.look, Object.fromEntries(given), current);
 
+    const leidas: Leidas = new Map();
     const cambios: ToolPreview['changes'] = [];
     for (const [path, value] of given) {
       const campo = operacion.datos![path];
@@ -453,9 +474,11 @@ export class McpConfigService {
         field: path,
         label: labelOf(campo),
         from:
-          (await this.show(comoNumero(before, value), campo, path)) ||
-          (isEdit(pedido.operacion) && !rowsOf(current) ? 'sin configurar' : ''),
-        to: await this.show(value, campo, path),
+          (await this.show(comoNumero(before, value), campo, path, leidas)) ||
+          (isEdit(pedido.operacion) && !rowsOf(current) && !hasNoBefore(campo)
+            ? 'sin configurar'
+            : ''),
+        to: await this.show(value, campo, path, leidas),
       });
     }
     if (given.some(([path]) => !operacion.en_ruta?.includes(path)) && !cambios.length) {
@@ -469,7 +492,7 @@ export class McpConfigService {
     const name = !one
       ? ''
       : ajuste.es
-        ? await this.named(ajuste.es, pedido.id)
+        ? await this.named(ajuste.es, pedido.id, leidas)
         : nameOf(current, ajuste, pedido.id);
     return {
       ajuste,
@@ -478,9 +501,14 @@ export class McpConfigService {
       titulo: name ? `${operacion.label}: ${name}` : operacion.label,
       cambios,
       aviso:
-        typeof operacion.aviso === 'function'
-          ? operacion.aviso(current)
-          : operacion.aviso,
+        [
+          typeof operacion.aviso === 'function'
+            ? operacion.aviso(current)
+            : operacion.aviso,
+          extra,
+        ]
+          .filter(Boolean)
+          .join(' ') || undefined,
     };
   }
 
@@ -498,7 +526,7 @@ export class McpConfigService {
     if (operacion.completo) {
       for (const [path, campo] of Object.entries(operacion.datos ?? {})) {
         const value = valueOf(current, path, campo);
-        if (value !== undefined) ponerRuta(body, path, value);
+        if (value !== undefined) ponerRuta(body, path, asSent(campo, value));
       }
     } else {
       const touched = operacion.grupos?.filter((group) =>
@@ -507,19 +535,19 @@ export class McpConfigService {
       for (const [path, campo] of Object.entries(operacion.datos ?? {})) {
         if (!touched?.includes(headOf(path))) continue;
         const value = valueOf(current, path, campo);
-        if (value !== undefined && value !== null) ponerRuta(body, path, value);
+        if (value !== undefined && value !== null) ponerRuta(body, path, asSent(campo, value));
       }
     }
     const dto = operacion.seccion || !param ? null : this.dtoOf(operacion);
     for (const name of dto ? defaultedFields(dto) : []) {
       const campo = operacion.datos?.[name];
       const value = campo && valueOf(current, name, campo);
-      if (value !== undefined && value !== null) body[name] = value;
+      if (value !== undefined && value !== null) body[name] = asSent(campo!, value);
     }
     const params: Record<string, string | number> = {};
     for (const [path, value] of given) {
       if (operacion.en_ruta?.includes(path)) params[path] = value as string;
-      else ponerRuta(body, path, value);
+      else ponerRuta(body, path, asSent(operacion.datos![path], value));
     }
     if (param) params[param] = id!;
     return {
@@ -551,7 +579,25 @@ export class McpConfigService {
     if (errors.length) throw new Rechazo(flattenValidationMessages(errors).join('; '));
   }
 
-  private assertOwner({ dueno }: Ajuste): void {
+  /** Otra pantalla, para revisar el cambio. Sin permiso para verla, no se sabe. */
+  private readonly look: Mirar = async (route, query = {}) => {
+    try {
+      return (await this.panel.read(route, { query })).data;
+    } catch (error) {
+      if (error instanceof HttpException && error.getStatus() < 500) return undefined;
+      throw error;
+    }
+  };
+
+  private assertOwner({ dueno, administra }: Ajuste): void {
+    if (
+      administra &&
+      !RequestContextService.getRoles().some((role) => HOME_PANEL_EDITOR_ROLES.includes(role))
+    ) {
+      throw new Rechazo(
+        'Solo el dueño o un administrador de la tienda puede aprobar ese cambio, y esta conexión es de otra persona.',
+      );
+    }
     if (!dueno) return;
     const person = RequestContextService.getContext();
     if (person?.is_owner || person?.roles?.includes('owner')) return;
@@ -667,20 +713,25 @@ export class McpConfigService {
     return undefined;
   }
 
-  private async show(value: unknown, campo: Campo, path: string): Promise<string> {
+  private async show(
+    value: unknown,
+    campo: Campo,
+    path: string,
+    leidas: Leidas,
+  ): Promise<string> {
     if (typeof campo === 'string' || value === undefined || value === null) {
       return escribir(value, path);
     }
     if (campo.lista) {
       const names = await Promise.all(
         (Array.isArray(value) ? value : [value]).map((id) =>
-          this.named(campo.lista!, id),
+          this.named(campo.lista!, id, leidas),
         ),
       );
       return names.join(', ');
     }
     return escribir(
-      campo.dentro ? await this.named_rows(value, campo.dentro) : value,
+      campo.dentro ? await this.named_rows(value, campo.dentro, leidas) : value,
       path,
     );
   }
@@ -688,24 +739,25 @@ export class McpConfigService {
   private async named_rows(
     value: unknown,
     lists: Readonly<Record<string, Lista>>,
+    leidas: Leidas,
   ): Promise<unknown> {
     if (Array.isArray(value)) {
-      return Promise.all(value.map((item) => this.named_rows(item, lists)));
+      return Promise.all(value.map((item) => this.named_rows(item, lists, leidas)));
     }
     if (!esObjeto(value)) return value;
     const entries = Object.entries(value).map(async ([key, item]) => {
       if (!lists[key] || item === null || item === undefined) {
-        return [key, await this.named_rows(item, lists)];
+        return [key, await this.named_rows(item, lists, leidas)];
       }
       const ids = Array.isArray(item) ? item : [item];
-      const names = await Promise.all(ids.map((id) => this.named(lists[key], id)));
+      const names = await Promise.all(ids.map((id) => this.named(lists[key], id, leidas)));
       return [key, names.join(', ')];
     });
     return Object.fromEntries(await Promise.all(entries));
   }
 
   /** Un número interno no le dice nada a quien aprueba: va el nombre, o no va. */
-  private async named(list: Lista, id: unknown): Promise<string> {
+  private async named(list: Lista, id: unknown, leidas: Leidas): Promise<string> {
     const source = fuente(list);
     const names = source.nombre ?? ['name'];
     let row: unknown;
@@ -719,9 +771,13 @@ export class McpConfigService {
     } else {
       row = await this.search(
         async (query) => {
-          const { data, total } = await this.panel.read(source.lee, {
-            query: { ...query, ...source.consulta },
-          });
+          // Ciento cincuenta permisos son una sola lectura de la lista.
+          const key = `${list} ${JSON.stringify(query)}`;
+          const reading =
+            leidas.get(key) ??
+            this.panel.read(source.lee, { query: { ...query, ...source.consulta } });
+          leidas.set(key, reading);
+          const { data, total } = await reading;
           const list_rows = rowsOf(data) ?? [];
           return {
             data: source.dentro
@@ -799,10 +855,54 @@ const labelOf = (campo: Campo): string =>
   typeof campo === 'string' ? campo : campo.label;
 const sourceOf = (path: string, campo: Campo): string =>
   (typeof campo === 'string' ? undefined : campo.de) ?? path;
-const valueOf = (current: unknown, path: string, campo: Campo): unknown =>
-  typeof campo !== 'string' && campo.leer
-    ? campo.leer(current)
-    : leerRuta(current, sourceOf(path, campo));
+const isPercent = (campo: Campo): boolean =>
+  typeof campo !== 'string' && campo.porcentaje === true;
+const hasNoBefore = (campo: Campo): boolean =>
+  typeof campo !== 'string' && campo.sin_antes === true;
+const valueOf = (current: unknown, path: string, campo: Campo): unknown => {
+  const value =
+    typeof campo !== 'string' && campo.leer
+      ? campo.leer(current)
+      : leerRuta(current, sourceOf(path, campo));
+  const empty = value === undefined || value === null || value === '';
+  return isPercent(campo) && !empty ? Math.round(Number(value) * 1e8) / 1e6 : value;
+};
+/** Como lo recibe la ruta: 2,5 % viaja como 0,025. */
+const asSent = (campo: Campo, value: unknown): unknown =>
+  isPercent(campo) && typeof value === 'number' ? Math.round(value * 1e6) / 1e8 : value;
+
+/** Un porcentaje mal escrito se dice en porcentaje, no como lo guarda la ruta. */
+function percents(given: [string, unknown][], campos: Campos): [string, unknown][] {
+  return given.map(([path, value]) => {
+    if (!isPercent(campos[path])) return [path, value];
+    const number = typeof value === 'string' && value.trim() ? Number(value) : value;
+    if (
+      typeof number !== 'number' ||
+      !(number >= 0 && number <= 100) ||
+      // Más decimales no se guardan: se aprobaría algo distinto.
+      Number(number.toFixed(4)) !== number
+    ) {
+      throw new Rechazo(
+        `${labelOf(campos[path])} (\`${path}\`) va en porcentaje, de 0 a 100 y con máximo cuatro decimales: 2.5 es 2,5 %.`,
+      );
+    }
+    return [path, number];
+  });
+}
+
+const whoApproves = ({ dueno, administra }: Ajuste): Datos =>
+  dueno
+    ? { aprueba: 'Solo el dueño de la tienda.' }
+    : administra
+      ? { aprueba: 'Solo el dueño o un administrador de la tienda.' }
+      : {};
+
+/** Para buscar sin que importen las tildes ni las mayúsculas. */
+const plain = (value: unknown): string =>
+  (typeof value === 'string' ? value : JSON.stringify(value))
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
 const headOf = (path: string): string => path.split('.')[0];
 /** De una lista que se cambia por renglones, los mismos que se piden. */
 function sameRows(before: unknown, after: unknown, campo: Campo): unknown {

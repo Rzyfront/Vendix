@@ -113,6 +113,8 @@ export const inventario: Seccion = {
     },
   },
   en_el_panel: {
+    'Aprobación y recepción de compras':
+      'No son ajustes de la tienda: cada orden se aprueba y se recibe en Órdenes › Órdenes de Compra. Quién puede aprobar se decide con los permisos de su rol, en Equipo.',
     'Cuenta bancaria del proveedor':
       'A esa cuenta se le paga: la escribe la persona en Inventario › Proveedores.',
   },

@@ -1,7 +1,18 @@
-import { op, type Seccion } from '../mcp-config.types';
+import { op, Rechazo, type Mirar, type Seccion } from '../mcp-config.types';
 import { leerRuta } from '../mcp-config.text';
 
 const PALABRA = 'ELIMINAR';
+
+/** Es para siempre: la persona ve qué y cuánto se borra antes de aprobar. */
+async function contarPapelera(mirar: Mirar): Promise<string> {
+  const tipos = leerRuta(await mirar('GET store/trash'), 'types');
+  if (!Array.isArray(tipos)) throw new Rechazo('No se pudo ver qué hay en la papelera.');
+  const borrables = tipos.filter((tipo) => leerRuta(tipo, 'always_kept') !== true);
+  if (!borrables.length) throw new Rechazo('En la papelera no hay nada que se pueda borrar.');
+  return `Hoy hay: ${borrables
+    .map((tipo) => `${String(leerRuta(tipo, 'label'))} (${String(leerRuta(tipo, 'count'))})`)
+    .join(', ')}. Lo que otros registros estén usando se queda.`;
+}
 
 export const datos: Seccion = {
   id: 'datos',
@@ -21,6 +32,21 @@ export const datos: Seccion = {
         user_name: 'Quién',
         created_at: 'Cuándo',
       },
+      cambios: {
+        reintentar: op(
+          'POST store/bulk-uploads/jobs/:id/retry',
+          'Reintentar la carga del archivo',
+          undefined,
+          {
+            no_si: (_datos, actual) =>
+              leerRuta(actual, 'status') === 'failed'
+                ? undefined
+                : 'Solo se reintenta una carga que falló.',
+            aviso: 'Sigue con las filas que faltaron y cambia en la tienda lo que trae el archivo.',
+          },
+        ),
+      },
+      nota: 'Solo se reintenta una carga que se detuvo por una falla técnica. Si el archivo tiene errores, la persona lo corrige y lo sube otra vez.',
     },
     importaciones: {
       label: 'Importación inteligente',
@@ -85,6 +111,7 @@ export const datos: Seccion = {
           fijo: { confirmation: PALABRA },
           palabra: PALABRA,
           aviso: 'Borra para siempre lo que hay en la papelera. No se puede recuperar.',
+          revisa: { rutas: ['GET store/trash'], con: contarPapelera },
           resultado: (respuesta) =>
             `Se borraron ${Number(leerRuta(respuesta, 'deleted') ?? 0)} elementos de la papelera.${
               leerRuta(respuesta, 'next') ? ' Quedan más: propón vaciarla otra vez.' : ''

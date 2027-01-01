@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { ajustes, leido, lista, op, type Campos, type Seccion } from '../mcp-config.types';
 import { leerRuta } from '../mcp-config.text';
-import { MODULOS } from '../mcp-config.modules';
+import { MODULOS, revisarModulos } from '../mcp-config.modules';
 
 const PERSONA: Campos = {
   first_name: 'Nombres',
@@ -161,7 +161,10 @@ export const equipo: Seccion = {
       Object.fromEntries(
         Object.entries(MODULOS).map(([key, label]) => [`STORE_ADMIN.${key}`, label]),
       ),
-      { nota: '`true` lo muestra en el menú y `false` lo oculta. El tipo de negocio también esconde módulos.' },
+      {
+        nota: '`true` lo muestra en el menú y `false` lo oculta. Un módulo de otro tipo de negocio no se puede activar.',
+        revisa: { rutas: ['GET store/settings'], con: revisarModulos },
+      },
     ),
     modulo_apps: ajustes('apps', 'Módulo Apps', { enabled: 'Activar Apps' }, { dueno: true }),
     apps: {

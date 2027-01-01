@@ -74,8 +74,13 @@ export class McpConnectionsController {
     );
   }
 
-  /** Solo consultar, o también proponer cambios. Conserva la llave. */
+  /**
+   * Solo consultar, o también proponer cambios. Conserva la llave. Quitar
+   * permisos se puede siempre, también con el plan vencido; darlos con el plan
+   * vencido no sirve de nada: `McpPrincipalService` rechaza cada petición.
+   */
   @Put('connections/:id/mode')
+  @SkipSubscriptionGate()
   @Permissions(MCP_CONNECT_PERMISSION)
   async setMode(
     @Param('id', ParseIntPipe) id: number,

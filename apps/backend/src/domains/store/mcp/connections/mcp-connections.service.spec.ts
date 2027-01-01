@@ -20,6 +20,7 @@ import { CreateMcpConnectionDto } from '../dto/mcp-connections.dto';
 import { MCP_CONSENT_VERSION } from '../mcp.constants';
 import { McpSettingsService } from '../settings/mcp-settings.service';
 import { PERMISSIONS_KEY } from '../../../auth/decorators/permissions.decorator';
+import { SKIP_SUBSCRIPTION_GATE } from '../../subscriptions/decorators/skip-subscription-gate.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { McpConnectionsController } from './mcp-connections.controller';
 import { McpConnectionsService } from './mcp-connections.service';
@@ -149,6 +150,9 @@ describe('conexiones de IA de la tienda', () => {
       expect(scopes()).toEqual(['mcp:read', 'mcp:personal_data', 'mcp:propose']);
       expect(changes.cancelOf).not.toHaveBeenCalled();
       expect(email.sendEmail).toHaveBeenCalledTimes(1);
+      const [, , html] = email.sendEmail.mock.calls[0];
+      expect(html).toContain('Cambiaste el modo de la conexión');
+      expect(html).not.toContain('Conectaste una inteligencia artificial');
 
       await expect(service.setMode(1, { can_propose: false })).resolves.toMatchObject({ can_propose: false });
       expect(scopes()).toEqual(['mcp:read', 'mcp:personal_data']);
@@ -379,6 +383,12 @@ describe('conexiones de IA de la tienda', () => {
       );
     },
   );
+
+  it.each(['setMode', 'revoke'] as const)('con el plan vencido, «%s» sigue sirviendo', (method) => {
+    expect(
+      Reflect.getMetadata(SKIP_SUBSCRIPTION_GATE, McpConnectionsController.prototype[method]),
+    ).toBe(true);
+  });
 
   it('Vendix ve las tiendas que la encendieron o están bloqueadas; al buscar, cualquiera', async () => {
     const stores = {

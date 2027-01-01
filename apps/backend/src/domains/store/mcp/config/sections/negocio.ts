@@ -67,7 +67,7 @@ export const negocio: Seccion = {
     panel_principal: ajustes('home_panel', 'Panel principal', {
       default_panel: 'Panel con el que abre',
       enabled_panels: 'Paneles que se ven',
-    }),
+    }, { administra: true }),
   },
   en_el_panel: {
     'Tema del panel': 'Es de cada persona: lo escoge en su perfil.',
