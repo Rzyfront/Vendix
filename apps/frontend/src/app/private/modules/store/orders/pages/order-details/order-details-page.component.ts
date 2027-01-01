@@ -36,7 +36,7 @@ import {
 } from '../../../../../../core/utils/payment-confirm-permission.util';
 import { PaymentReceiptUploadComponent } from '../../../payment-center/components/payment-receipt-upload/payment-receipt-upload.component';
 import { OrderAutoFinishNoteComponent } from '../../../payment-center/components/order-auto-finish-note/order-auto-finish-note.component';
-import { TransferMarkComponent } from '../../../payment-center/components/transfer-mark/transfer-mark.component';
+import { TransferMarkComponent, TransferMarksStore } from '../../../payment-center/components/transfer-mark/transfer-mark.component';
 import { SaleTicketAutoPrintService, notShippedYet } from '../../../pos/services/sale-ticket-auto-print.service';
 import { NgClass, NgTemplateOutlet, DatePipe } from '@angular/common';
 import {
@@ -92,7 +92,18 @@ import {
   OrderPaymentSealComponent,
   OrderPaymentSealsReader,
 } from '../../../payment-center/components/order-payment-seal/order-payment-seal.component';
-import type { OrderPaymentSeal } from '../../../payment-center/interfaces/payment-center.interface';
+import {
+  PAYMENTS_VIEW_PERMISSION,
+  type OrderPaymentSeal,
+  type TransferMark,
+} from '../../../payment-center/interfaces/payment-center.interface';
+import { OrderPaymentStatusBadgeComponent } from '../../components/order-payment-status-badge/order-payment-status-badge.component';
+import {
+  ORDER_PAYMENT_STATUS_VIEW,
+  orderPaymentStatus,
+  paymentRowStatus,
+  type PaymentRowStatus,
+} from '../../utils/order-payment-status.util';
 import { agreedPaymentLabel, orderChatOrigin } from './order-chat-origin.util';
 import {
   canCorrectOrderSeller,
@@ -1719,6 +1730,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     ReportPaymentLauncherComponent,
     OrderCouponSectionComponent,
     OrderPaymentSealComponent,
+    OrderPaymentStatusBadgeComponent,
     CreditInvoiceModalComponent,
     CustomerHolderCompletionModalComponent,
     OrderItemsEditModalComponent,
@@ -1771,17 +1783,44 @@ export class OrderDetailsPageComponent {
 
   // QUI-1520 — sello de Vendix de esta orden; se vuelve a leer con cada relectura.
   private readonly sealsReader = inject(OrderPaymentSealsReader);
+  private readonly transferMarksStore = inject(TransferMarksStore);
   private readonly paymentSeals = toSignal(
     toObservable(this.order).pipe(switchMap((order) => this.sealsReader.read(order ? [order] : []))),
     { initialValue: new Map<number, OrderPaymentSeal>() as ReadonlyMap<number, OrderPaymentSeal> },
   );
   readonly paymentSeal = computed(() => this.paymentSeals().get(Number(this.order()?.id)) ?? null);
-  /** Fondo y borde de la franja y del «Resumen de pago»; vacío sin sello. */
+  /** Fondo y borde del sello; vacío sin sello. */
   readonly paymentSealTint = computed(() => {
     const seal = this.paymentSeal();
     if (!seal) return '';
     return seal.status === 'validated' ? 'bg-success/10 border-success/25' : 'bg-warning/10 border-warning/25';
   });
+
+  // QUI-1551 — estado de pago de la barra y de cada pago. Las marcas son las mismas que pinta
+  // `app-transfer-mark`: una sola petición por orden, y solo si hay transferencias.
+  private readonly transferMarks = toSignal(
+    toObservable(this.order).pipe(
+      switchMap((order) =>
+        order?.payments?.some((p) => p.store_payment_method?.system_payment_method?.type === 'bank_transfer') &&
+        this.authFacade.hasPermission(PAYMENTS_VIEW_PERMISSION)
+          ? this.transferMarksStore.of(order)
+          : of<TransferMark[]>([]),
+      ),
+    ),
+    { initialValue: [] as TransferMark[] },
+  );
+  readonly paymentStatus = computed(() => orderPaymentStatus(this.order(), this.transferMarks()));
+  /** Color de la barra: manda el sello; sin él, el estado de pago. */
+  readonly paymentStripTint = computed(
+    () => this.paymentSealTint() || ORDER_PAYMENT_STATUS_VIEW[this.paymentStatus()?.kind ?? 'unpaid'].tint,
+  );
+  /** Chip y recuadro de un pago; el sello también tiñe la transferencia de la que habla. */
+  protected paymentRow(payment: Payment): PaymentRowStatus {
+    const row = paymentRowStatus(payment, this.transferMarks());
+    const sealed = !!row.kind && payment.store_payment_method?.system_payment_method?.type === 'bank_transfer';
+    const sealTint = sealed ? this.paymentSealTint() : '';
+    return sealTint ? { ...row, tint: sealTint } : row;
+  }
   /** El mismo tinte por encima del fondo propio de `app-card` (clases literales para Tailwind). */
   readonly paymentSealCardTint = computed(() => {
     const seal = this.paymentSeal();
@@ -7826,34 +7865,6 @@ export class OrderDetailsPageComponent {
     return map[type] || 'bg-gray-100 text-gray-700';
   }
 
-  getPaymentStateClass(state: string): string {
-    const classes: Record<string, string> = {
-      pending: 'bg-yellow-500/20 text-yellow-400',
-      succeeded: 'bg-green-500/20 text-green-400',
-      failed: 'bg-red-500/20 text-red-400',
-      cancelled: 'bg-gray-500/20 text-gray-400',
-      refunded: 'bg-orange-500/20 text-orange-400',
-      authorized: 'bg-blue-500/20 text-blue-400',
-      captured: 'bg-green-500/20 text-green-400',
-      partially_refunded: 'bg-orange-500/20 text-orange-400',
-    };
-    return classes[state] || 'bg-gray-500/20 text-gray-400';
-  }
-
-  getPaymentStateLabel(state: string): string {
-    const labels: Record<string, string> = {
-      pending: 'Pendiente',
-      succeeded: 'Exitoso',
-      failed: 'Fallido',
-      cancelled: 'Cancelado',
-      refunded: 'Reembolsado',
-      authorized: 'Autorizado',
-      captured: 'Capturado',
-      partially_refunded: 'Reembolso Parcial',
-    };
-    return labels[state] || state;
-  }
-
   /** QUI-1406 — lo que hay que saber de un pago con Addi: aprobó otro valor o llegó tarde. */
   addiPaymentNote(payment: Payment): string | null {
     const saved = payment.gateway_response;
@@ -7863,12 +7874,6 @@ export class OrderDetailsPageComponent {
     return ['pending', 'cancelled', 'failed'].includes(payment.state) && saved?.addi?.review
       ? `${saved.addi.message ?? 'Addi aprobó otro valor.'} No se dio por pagado: revísalo con Addi.`
       : null;
-  }
-
-  /** QUI-1406 — Addi lo aprobó tarde y todavía no se sabe si lo paga: no es dinero recibido. */
-  isAddiUnderReview(payment: Payment): boolean {
-    const status = payment.gateway_response?.late_return?.status;
-    return !!status && !['kept', 'returned'].includes(status);
   }
 
   /** QUI-1406 — Addi no confirmó que lo canceló: la tienda dice cómo quedó. */
@@ -8802,6 +8807,9 @@ export class OrderDetailsPageComponent {
 
   // ── QUI-1284 — Vendedor y «Cobrado por» ─────────────────────────────
   readonly sellerName = computed(() => this.order()?.seller?.name?.trim() || null);
+  readonly showSellerCard = computed(
+    () => !!this.sellerName() || this.collectorNames().length > 0 || this.canCorrectSeller(),
+  );
   readonly registeredByName = computed(
     () => this.order()?.registered_by?.name?.trim() || null,
   );

@@ -20,7 +20,9 @@ import { ProviderNamePipe } from '../../../../../../shared/pipes/provider-name/p
 import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { OrderPaymentSealComponent, OrderPaymentSealsReader } from '../../../payment-center/components/order-payment-seal/order-payment-seal.component';
-import type { OrderPaymentSeal } from '../../../payment-center/interfaces/payment-center.interface';
+import { TransferMarksStore } from '../../../payment-center/components/transfer-mark/transfer-mark.component';
+import { OrderPaymentStatusBadgeComponent } from '../../components/order-payment-status-badge/order-payment-status-badge.component';
+import type { OrderPaymentSeal, TransferMark } from '../../../payment-center/interfaces/payment-center.interface';
 import { OrderDetailSseService } from '../../services/order-detail-sse.service';
 import { OrderDetailsPageComponent } from './order-details-page.component';
 import { PanelClockPipe } from '../../../../../../shared/pipes/panel-clock.pipe';
@@ -50,13 +52,18 @@ describe('OrderDetailsPageComponent — sello de pago y orden de las secciones',
     order_id: 50, status: 'validated', payment_ref: 'p-5', score: 96, alert: null, validated_at: '2026-12-29T15:43:00.000Z', ...over,
   });
 
-  async function render(order: Record<string, unknown>, seal: OrderPaymentSeal | null = null) {
+  async function render(
+    order: Record<string, unknown>,
+    seal: OrderPaymentSeal | null = null,
+    { marks = [], canView = true }: { marks?: TransferMark[]; canView?: boolean } = {},
+  ) {
     const dialog = jasmine.createSpyObj('DialogService', ['confirm', 'prompt']);
     dialog.confirm.and.resolveTo(false);
     TestBed.configureTestingModule({
       imports: [OrderDetailsPageComponent],
       providers: [
         { provide: OrderPaymentSealsReader, useValue: { read: () => of(new Map(seal ? [[seal.order_id, seal]] : [])) } },
+        { provide: TransferMarksStore, useValue: { of: () => of(marks) } },
         provideHttpClient(),
         provideHttpClientTesting(),
         provideRouter([]),
@@ -71,7 +78,7 @@ describe('OrderDetailsPageComponent — sello de pago y orden de las secciones',
           provide: AuthFacade,
           useValue: {
             getCurrentUser: () => null,
-            hasPermission: () => true,
+            hasPermission: (permission: string) => canView || permission !== 'store:payments:view',
             isAdmin: () => true,
             isOwner: () => true,
             isRestaurant: () => false,
@@ -113,6 +120,7 @@ describe('OrderDetailsPageComponent — sello de pago y orden de las secciones',
           NgClass,
           NgTemplateOutlet,
           OrderPaymentSealComponent,
+          OrderPaymentStatusBadgeComponent,
           ProviderNamePipe,
           TooltipComponent,
         ],
@@ -160,7 +168,75 @@ describe('OrderDetailsPageComponent — sello de pago y orden de las secciones',
     expect(el.querySelector('[data-testid="order-payment-seal"]')).toBeNull();
     expect(el.querySelector(strip)!.className).toContain('bg-surface');
     expect(page.paymentSealCardTint()).toBe('');
-    expect(text('[data-testid="payment-status-pending"]')).toContain('Pendiente');
+    expect(text('[data-testid="payment-status-pending"]')).toContain('Sin pagar');
+  });
+
+  describe('QUI-1551 — estado de pago en la barra, el chip y el recuadro del monto', () => {
+    const badge = `${strip} [data-testid="order-payment-status"]`;
+    const row = '[data-testid="payment-row"]';
+    const chip = '[data-testid="payment-row-status"]';
+    const pay = (state: string, type: string) => ({
+      id: 5, amount: 20000, state, created_at: '2026-12-29T15:40:00.000Z',
+      store_payment_method: { system_payment_method: { type } },
+    });
+    const mark: TransferMark = {
+      payment_id: 5, ref: 'p-5', validation_state: 'pending', collected: true, bank_connected: false,
+    };
+
+    it('sin pago: color base y «Sin pagar»', async () => {
+      const { el, text } = await render(order({ payments: [], pending_balance: 20000 }));
+      expect(text(badge)).toBe('Sin pagar');
+      expect(el.querySelector(strip)!.className).toContain('bg-surface');
+    });
+
+    it('avisado sin registrar: naranja y «Pago pendiente»', async () => {
+      const { el, text } = await render(order({ payments: [pay('pending', 'wompi')], pending_balance: 20000 }));
+      expect(text(badge)).toBe('Pago pendiente');
+      expect(text(chip)).toBe('Pago pendiente');
+      for (const place of [strip, row]) expect(el.querySelector(place)!.className).toContain('bg-warning/10');
+    });
+
+    it('efectivo o datáfono: azul y solo «Pagado»', async () => {
+      const { el, text } = await render(order({ payments: [pay('succeeded', 'card')], pending_balance: 0 }));
+      expect(text(badge)).toBe('Pagado');
+      expect(text(chip)).toBe('Pagado');
+      for (const place of [strip, row]) expect(el.querySelector(place)!.className).toContain('bg-info/10');
+    });
+
+    it('transferencia: «No validado», con la explicación y el clic al asistente', async () => {
+      const { el, text } = await render(order({ pending_balance: 0 }), null, { marks: [mark] });
+      expect(text(badge)).toBe('Pagado · No validado');
+      expect(text(chip)).toBe('Pagado · No validado');
+      expect(el.querySelector(badge)!.getAttribute('href')).toBe('/admin/payments/assistant');
+      const tip = el.querySelector(badge)!.getAttribute('aria-label');
+      expect(tip).toContain('El pago fue registrado pero no se ha validado con la cuenta bancaria');
+      expect(tip).toContain('Activa la validación automática');
+      expect(tip).toContain('AI Business');
+    });
+
+    it('sin acceso a Pagos no hay enlace ni se afirma que falte validar', async () => {
+      const { el, text } = await render(order({ pending_balance: 0 }), null, { marks: [mark], canView: false });
+      expect(text(badge)).toBe('Pagado');
+      expect(el.querySelector(badge)!.getAttribute('href')).toBeNull();
+    });
+
+    it('con el sello verde no se repite el estado', async () => {
+      const { el } = await render(order({ pending_balance: 0 }), seal(), { marks: [{ ...mark, validation_state: 'validated' }] });
+      expect(el.querySelector(badge)).toBeNull();
+      expect(el.querySelector(row)!.className).toContain('bg-success/10');
+    });
+
+    it('cancelada: sin badge', async () => {
+      const { el } = await render(order({ state: 'cancelled', payments: [] }));
+      expect(el.querySelector(badge)).toBeNull();
+    });
+  });
+
+  it('QUI-1551 — «Producción pendiente» sale una sola vez', async () => {
+    const { el } = await render(order({ production_status: 'pending' }));
+    const pills = [...el.querySelectorAll(`${strip} app-badge`)].filter((pill) => pill.textContent!.includes('Producción pendiente'));
+    expect(pills.length).toBe(1);
+    expect(el.querySelectorAll('[data-testid^="production-status"]').length).toBe(1);
   });
 
   it('Acciones y Resumen de pago van primero; el progreso baja, contraído, antes del vendedor e historial', async () => {

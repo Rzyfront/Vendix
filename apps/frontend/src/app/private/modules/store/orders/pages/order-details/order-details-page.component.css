@@ -515,10 +515,8 @@ span {
 
 /* ── Detalle orden: subgrid Gestión + Historial ───────── */
 
-/* Dos cards hermanas (Gestión de Envío + Historial de la Orden):
-   apiladas en mobile con el historial debajo, 50/50 en PC.
-   Si una de las dos no se renderiza (p. ej. Gestión oculta),
-   la visible ocupa todo el ancho. */
+/* Apiladas en mobile. En PC, Progreso y Vendedor van siempre en la misma fila
+   (50/50, mismo alto contraídas) y las demás (.od-wide) ocupan todo el ancho. */
 .shipping-history-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -530,18 +528,13 @@ span {
   min-width: 0;
 }
 
-.shipping-history-grid > :only-child {
-  grid-column: 1 / -1;
-}
-
 @media (min-width: 1024px) {
   .shipping-history-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: start;
   }
 
-  /* Con un número impar de tarjetas, la última no deja un hueco al lado. */
-  .shipping-history-grid > :last-child:nth-child(odd) {
+  .shipping-history-grid > .od-wide {
     grid-column: 1 / -1;
   }
 }

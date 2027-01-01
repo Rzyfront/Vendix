@@ -405,6 +405,7 @@
 **/orders/utils/order-discount-rows.util.spec.ts
 **/orders/utils/order-dispatch.util.spec.ts
 **/orders/utils/order-net-total.util.spec.ts
+**/orders/utils/order-payment-status.util.spec.ts
 **/orders/utils/order-settlement.util.spec.ts
 **/orders/utils/refund-interest.util.spec.ts
 **/organization-admin/organization-fiscal-menu.spec.ts
