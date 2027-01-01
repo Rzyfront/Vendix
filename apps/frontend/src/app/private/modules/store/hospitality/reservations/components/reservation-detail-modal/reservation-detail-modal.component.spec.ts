@@ -158,7 +158,7 @@ describe('ReservationDetailModalComponent — check-in sin titular', () => {
     expect(form().target()).toEqual(jasmine.objectContaining({ holder: true, guest: null }));
 
     api.listGuests.and.returnValue(of([HOLDER] as unknown as LodgingGuest[]));
-    form().saved.emit({});
+    form().saved.emit(HOLDER);
     await fixture.whenStable();
 
     expect(form().target()).toBeNull();
@@ -188,6 +188,16 @@ describe('ReservationDetailModalComponent — check-in sin titular', () => {
     detail.confirmCheckIn();
     await fixture.whenStable();
     expect(form().target()?.holder).toBeTrue();
+  });
+
+  it('guardar a un acompañante no quita el aviso del titular', async () => {
+    const { fixture, form, notice } = await open('register_holder');
+
+    form().saved.emit({ ...HOLDER, id: 2, is_primary: false });
+    await fixture.whenStable();
+
+    expect(form().target()).toBeNull();
+    expect(notice()).not.toBeNull();
   });
 
   it('desde Recepción («register_holder») abre directo el formulario del titular', async () => {

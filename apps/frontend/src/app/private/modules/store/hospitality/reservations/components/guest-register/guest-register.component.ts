@@ -186,7 +186,7 @@ interface RoomGuests {
     <app-guest-form-modal
       [target]="formTarget()"
       (closed)="formTarget.set(null)"
-      (saved)="onSaved()"
+      (saved)="onSaved($event)"
     />
   `,
 })
@@ -200,8 +200,8 @@ export class GuestRegisterComponent {
   readonly reservation = input.required<LodgingReservation>();
   /** QUI-1544 — each bump opens "Registrar titular": the check-in needs it. */
   readonly holderRequest = input(0);
-  /** QUI-1544 — a guest was saved from the form. */
-  readonly guestSaved = output<void>();
+  /** QUI-1544 — the holder was saved from the form (not a companion). */
+  readonly holderSaved = output<void>();
 
   readonly guests = signal<LodgingGuest[]>([]);
   readonly loading = signal(false);
@@ -331,10 +331,10 @@ export class GuestRegisterComponent {
       });
   }
 
-  onSaved(): void {
+  onSaved(guest: LodgingGuest): void {
     this.formTarget.set(null);
     this.load(this.reservation().id);
-    this.guestSaved.emit();
+    if (guest.is_primary) this.holderSaved.emit();
   }
 
   private load(id: number): void {

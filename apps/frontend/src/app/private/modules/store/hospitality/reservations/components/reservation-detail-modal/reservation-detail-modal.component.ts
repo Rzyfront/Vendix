@@ -388,7 +388,7 @@ const BLOCKED_HOUSEKEEPING = ['out_of_order', 'out_of_service'];
             <app-guest-register
               [reservation]="r"
               [holderRequest]="holderRequest()"
-              (guestSaved)="holderMissing.set(false)"
+              (holderSaved)="holderMissing.set(false)"
             />
           </div>
 
