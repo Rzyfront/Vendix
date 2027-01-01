@@ -38,6 +38,8 @@ describe('InvoiceFlowService — retención pendiente por falta de UVT (R9)', ()
     return { service: service as any, withholdingFlow, lateWithholding };
   };
 
+  afterEach(() => jest.useRealTimers());
+
   const invoice = {
     id: 55,
     organization_id: 1,
@@ -50,6 +52,8 @@ describe('InvoiceFlowService — retención pendiente por falta de UVT (R9)', ()
   };
 
   it('documento soporte sin UVT → la compra queda con la retención pendiente', async () => {
+    // 31-dic-2026, 7:30 p. m. en Colombia: en UTC ya es 2027, pero el año es el de Colombia.
+    jest.useFakeTimers().setSystemTime(new Date('2027-01-01T00:30:00Z'));
     const { service, lateWithholding, withholdingFlow } = build(
       jest
         .fn()
@@ -70,7 +74,7 @@ describe('InvoiceFlowService — retención pendiente por falta de UVT (R9)', ()
       purchase_order_id: 100,
       supplier_id: 7,
       invoice_id: 55,
-      year: new Date().getFullYear(),
+      year: 2026,
       base_amount: 1_000_000,
       iva_amount: 190_000,
     });
