@@ -1,5 +1,65 @@
-import { leido, lista, op, type Campos, type Seccion } from '../mcp-config.types';
+import {
+  leido,
+  lista,
+  op,
+  Rechazo,
+  type Campos,
+  type Mirar,
+  type Seccion,
+} from '../mcp-config.types';
 import { leerRuta } from '../mcp-config.text';
+import { isTicketLogo } from '../../../print-formats/lib/print-logo-size';
+
+/** De qué tamaño sale hoy el logo en cada ticket: el cambio es para todos. */
+async function logoDeHoy(mirar: Mirar): Promise<string | undefined> {
+  const formatos = (await mirar('GET store/print-formats')) as
+    | { format_type: string; name: string; availability?: string }[]
+    | undefined;
+  const hoy: string[] = [];
+  for (const { format_type, name, availability } of formatos ?? []) {
+    if (availability !== 'editable') continue;
+    const detalle = await mirar(
+      'GET store/print-formats/:formatType',
+      {},
+      { formatType: format_type },
+    );
+    const papel = leerRuta(detalle, 'definition.paper') as Parameters<typeof isTicketLogo>[1];
+    if (!detalle || !isTicketLogo(format_type, papel)) continue;
+    // Una plantilla de texto libre tiene su propio logo: esto no la cambia.
+    if (String(leerRuta(detalle, 'definition.custom_template') ?? '').trim()) continue;
+    const mm = leerRuta(detalle, 'definition.logo.size_mm');
+    const medida =
+      leerRuta(detalle, 'definition.logo.position') === 'full'
+        ? 'todo el ancho'
+        : typeof mm === 'number'
+          ? `${mm} mm`
+          : 'sin tamaño escogido';
+    hoy.push(`${name} (${medida})`);
+  }
+  return hoy.length ? `Hoy: ${hoy.join(', ')}.` : undefined;
+}
+
+/** Dónde sale hoy ese documento: es lo que la ruta nueva reemplaza. */
+async function rutaDeHoy(
+  mirar: Mirar,
+  { format_type, cash_register_id = null, kds_id = null }: Record<string, unknown>,
+): Promise<string | undefined> {
+  const rutas = (await mirar('GET store/vendix-print/routes')) as unknown[] | undefined;
+  const actual = rutas?.find(
+    (ruta) =>
+      leerRuta(ruta, 'format_type') === format_type &&
+      (leerRuta(ruta, 'cash_register_id') ?? null) === cash_register_id &&
+      (leerRuta(ruta, 'kds_id') ?? null) === kds_id,
+  );
+  const impresora = leerRuta(actual, 'printer.name');
+  if (!impresora) return undefined;
+  const otras = leerRuta(actual, 'copy_printer_ids');
+  const mas = Array.isArray(otras) && otras.length ? ` y en ${otras.length} más` : '';
+  return `Hoy sale en ${String(impresora)}${mas}.`;
+}
+
+const nombres = (respuesta: unknown, lista_de: string): string[] =>
+  ((leerRuta(respuesta, lista_de) ?? []) as { name: string }[]).map(({ name }) => name);
 
 const RUTA: Campos = {
   format_type: 'Qué se imprime',
@@ -78,7 +138,22 @@ export const plantillas: Seccion = {
           'POST store/print-formats/tickets/logo-size',
           'Cambiar el tamaño del logo en los tickets',
           { preset: 'Tamaño', size_mm: 'Tamaño (mm)' },
-          { aviso: 'Queda el mismo tamaño en todos los tickets de la tienda.' },
+          {
+            aviso: 'Queda el mismo tamaño en todos los tickets de la tienda.',
+            revisa: {
+              rutas: ['GET store/print-formats', 'GET store/print-formats/:formatType'],
+              con: logoDeHoy,
+            },
+            // La ruta responde bien aunque algún ticket no se guarde.
+            resultado: (respuesta) => {
+              const mal = nombres(respuesta, 'failed');
+              const bien = nombres(respuesta, 'updated');
+              if (!bien.length) throw new Rechazo('No cambió el logo de ningún ticket.');
+              return `El logo cambió en: ${bien.join(', ')}.${
+                mal.length ? ` No se pudo en: ${mal.join(', ')}.` : ''
+              }`;
+            },
+          },
         ),
       },
     },
@@ -141,6 +216,7 @@ export const plantillas: Seccion = {
         crear: op('PUT store/vendix-print/routes', 'Poner una ruta de impresión', RUTA, {
           aviso:
             'Si ya había una impresora para eso, la nueva la reemplaza, salvo que se agregue sin quitarla.',
+          revisa: { rutas: ['GET store/vendix-print/routes'], con: rutaDeHoy },
         }),
         eliminar: op('DELETE store/vendix-print/routes/:id', 'Eliminar la ruta de impresión'),
       },

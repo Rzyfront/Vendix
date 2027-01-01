@@ -199,3 +199,13 @@ export function ponerRuta(target: Datos, path: string, value: unknown): void {
   }
   current[last] = value;
 }
+
+/** «Orden actual: Efectivo, Datáfono.»: al ordenar, lo que se reemplaza. */
+export const enOrden =
+  (nombre = 'name') =>
+  (actual: unknown): string => {
+    const names = (Array.isArray(actual) ? actual : [])
+      .map((row) => leerRuta(row, nombre))
+      .filter(Boolean);
+    return names.length ? `Orden actual: ${names.join(', ')}.` : '';
+  };

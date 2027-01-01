@@ -455,7 +455,10 @@ export class McpConfigService {
         );
       }
     } else if (confirmacion !== undefined) datos.confirmacion = confirmacion;
-    const given = percents(flatten(datos, operacion.datos ?? {}), operacion.datos ?? {});
+    const given = percents(
+      flatten(datos, operacion.datos ?? {}, ajuste.nota),
+      operacion.datos ?? {},
+    );
 
     const param = this.idParam(operacion);
     const one = !!param || !!operacion.con_id;
@@ -482,6 +485,9 @@ export class McpConfigService {
 
     const llamada = this.request(operacion, given, current, param, pedido.id);
     this.assertSent(operacion, llamada);
+    if (operacion.completa) {
+      llamada.body = await operacion.completa.con(this.look, llamada.body ?? {});
+    }
     await this.check(operacion, llamada);
     const extra = await operacion.revisa?.con(this.look, Object.fromEntries(given), current);
 
@@ -603,9 +609,9 @@ export class McpConfigService {
   }
 
   /** Otra pantalla, para revisar el cambio. Sin permiso para verla, no se sabe. */
-  private readonly look: Mirar = async (route, query = {}) => {
+  private readonly look: Mirar = async (route, query = {}, params = {}) => {
     try {
-      return (await this.panel.read(route, { query })).data;
+      return (await this.panel.read(route, { query, params })).data;
     } catch (error) {
       if (error instanceof HttpException && error.getStatus() < 500) return undefined;
       throw error;
@@ -992,7 +998,7 @@ function project(row: unknown, ajuste: Ajuste, fields: Campos): Datos {
   return out;
 }
 
-function flatten(datos: Datos, campos: Campos): [string, unknown][] {
+function flatten(datos: Datos, campos: Campos, nota = ''): [string, unknown][] {
   if (/\[(oculto|retirado)\]/.test(JSON.stringify(datos))) {
     throw new Rechazo(
       'Un dato viene tapado en la lectura ([oculto] o [retirado]): no lo devuelvas así. Envía solo lo que cambia, o que la persona lo cambie en Vendix.',
@@ -1020,7 +1026,7 @@ function flatten(datos: Datos, campos: Campos): [string, unknown][] {
         accepted.length
           ? `Se acepta: ${accepted.join(', ')}.`
           : 'Este cambio no recibe datos.'
-      }`,
+      } ${nota}`.trim(),
     );
   }
   return given;

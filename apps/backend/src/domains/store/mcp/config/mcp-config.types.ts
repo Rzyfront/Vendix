@@ -28,7 +28,11 @@ export type Campo =
 export type Campos = Readonly<Record<string, Campo>>;
 
 /** Otra lectura del panel. `undefined` si la persona no la puede ver. */
-export type Mirar = (route: PanelRoute, query?: Record<string, unknown>) => Promise<unknown>;
+export type Mirar = (
+  route: PanelRoute,
+  query?: Record<string, unknown>,
+  params?: Record<string, string | number>,
+) => Promise<unknown>;
 
 /** Un cambio: una ruta del panel y los únicos datos que recibe por aquí. */
 export interface Operacion {
@@ -54,6 +58,11 @@ export interface Operacion {
     id: string | number | undefined,
     actual: unknown,
   ) => Record<string, unknown>;
+  /** Completa el envío con datos de otra pantalla. Se repite al aprobar. */
+  completa?: {
+    rutas: readonly PanelRoute[];
+    con: (mirar: Mirar, cuerpo: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  };
   /** Por qué Vendix no lo haría así. Se dice antes de pedir la aprobación. */
   no_si?: (datos: Record<string, unknown>, actual: unknown) => string | undefined;
   /**

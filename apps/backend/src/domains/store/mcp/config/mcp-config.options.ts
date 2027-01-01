@@ -73,6 +73,13 @@ export const OPCIONES: Readonly<Record<string, Opciones>> = {
     fees: 'honorarios',
     other: 'otros conceptos',
   },
+  booking_duration_mode: { fixed: 'fija (inicio y fin)', free: 'libre (solo inicio)' },
+  booking_prepay_mode: {
+    none: 'nada',
+    full: 'el alquiler completo',
+    partial: 'un abono',
+  },
+  cancel_retention_mode: { all: 'todo', percent: 'un porcentaje', amount: 'un valor' },
   channel: { email: 'correo', whatsapp: 'WhatsApp' },
   configuration_type: {
     invoicing: 'facturación electrónica',
@@ -102,6 +109,10 @@ export const OPCIONES: Readonly<Record<string, Opciones>> = {
   settlement_type: LIQUIDACION,
   generates_transport_cost: LIQUIDACION,
   default_weight_unit: { g: 'gramos', kg: 'kilogramos', lb: 'libras' },
+  deposit_exhausted_policy: {
+    recharge: 'pedir recarga',
+    overflow: 'cobrar el excedente al final',
+  },
   deposit_policy: { none: 'sin anticipo', optional: 'opcional', required: 'obligatorio' },
   detail: { amount: 'el valor', bank: 'el banco', customer: 'el cliente', table: 'la mesa' },
   document_type: {
@@ -175,6 +186,10 @@ export const OPCIONES: Readonly<Record<string, Opciones>> = {
   kitchen_mode: { virtual: 'solo pantalla', physical: 'solo papel', hybrid: 'pantalla y papel' },
   layout_mode: VISTA,
   purchase_layout_mode: VISTA,
+  leftover_policy: {
+    refund_or_credit: 'devolver o dejar como saldo a favor',
+    minimum_spend: 'consumo mínimo (se factura como gastos de reserva)',
+  },
   low_stock_alerts_scope: BODEGAS,
   pos_stock_scope: BODEGAS,
   meal_plan: {
@@ -254,7 +269,9 @@ export const OPCIONES: Readonly<Record<string, Opciones>> = {
     et_462_1: 'servicios del artículo 462-1',
     decreto_1372_1992: 'contratos de construcción de inmueble',
   },
+  rental_billing_mode: { elapsed: 'el tiempo usado', planned: 'el tiempo reservado' },
   rental_block_unit: { minute: 'minutos', hour: 'horas', day: 'días' },
+  rental_charge_timing: { at_end: 'al cerrar la atención', at_start: 'al abrir la atención' },
   rule: {
     next_installment: 'la próxima cuota',
     last_installment: 'la última cuota',

@@ -12,6 +12,7 @@ import {
   type Seccion,
 } from '../mcp-config.types';
 import { leerRuta } from '../mcp-config.text';
+import { STATION_TYPE_RULE_KEYS } from '../../../service-stations/dto/station.dto';
 
 const PANTALLA: Campos = {
   name: 'Nombre',
@@ -140,7 +141,42 @@ const ESTACION: Campos = {
   rental_block_price: 'Precio del bloque',
   rental_tax_category_id: lista('Impuesto del alquiler', 'impuestos'),
   rental_tax_is_inclusive: 'Impuesto incluido',
+  rental_billing_mode: 'Qué tiempo se cobra',
+  rental_charge_timing: 'Cuándo se cobra el alquiler',
+  rental_at_start_same_account: 'El alquiler va en la misma cuenta del consumo',
+  deposit_exhausted_policy: 'Cuando se agota el anticipo',
+  leftover_policy: 'Si sobra anticipo al cerrar',
+  reservation_fee_tax_category_id: lista('Impuesto de los gastos de reserva', 'impuestos'),
+  accumulates_consumption: 'Acumula consumos',
+  booking_only: 'Solo con reserva',
+  booking_duration_mode: 'Duración de la reserva',
+  open_end_block_minutes: 'Minutos que bloquea una reserva sin fin',
+  booking_prepay_mode: 'Qué se paga para reservar',
+  booking_prepay_percent: 'Abono para reservar (%)',
+  booking_prepay_amount: 'Abono para reservar (valor)',
+  hold_minutes: 'Minutos de apartado sin pagar',
+  cancel_refund_hours: 'Horas antes para cancelar con devolución (vacío: sin devolución)',
+  cancel_retention_mode: 'Fuera de plazo se retiene',
+  cancel_retention_value: 'Cuánto se retiene fuera de plazo',
 };
+
+/** Lo que la estación ignoraría o rechazaría después de aprobarlo. */
+function estacionMal(datos: Record<string, unknown>, actual: unknown): string | undefined {
+  const reglas = STATION_TYPE_RULE_KEYS.filter((regla) => regla in datos);
+  if (leerRuta(actual, 'inherits_type_rules') === true && reglas.length) {
+    return 'Esta estación usa las reglas de su tipo y ese cambio no se guardaría. La persona lo desactiva en la estación, o cambia las reglas del tipo, en Reservas › Estaciones.';
+  }
+  if ('cancel_retention_mode' in datos || 'cancel_retention_value' in datos) {
+    const vale = (dato: string) => (dato in datos ? datos[dato] : leerRuta(actual, dato));
+    const modo = vale('cancel_retention_mode') ?? 'all';
+    const valor = Number(vale('cancel_retention_value') ?? 0);
+    if (modo !== 'all' && !(valor > 0)) {
+      return 'Falta cuánto se retiene fuera de plazo (`cancel_retention_value`).';
+    }
+    if (modo === 'percent' && valor > 100) return 'Lo que se retiene no puede pasar de 100 %.';
+  }
+  return undefined;
+}
 
 const PROFESIONAL: Campos = {
   display_name: 'Nombre',
@@ -255,6 +291,7 @@ export const industria: Seccion = {
       default_overbooking_allowance: 'Reservas de más permitidas',
       room_charge_origin: 'Cómo ve el huésped los cargos',
       folio_invoice_verification: 'Revisar la cuenta antes de facturar',
+      guest_email_pre_arrival_hours: 'Horas antes de la llegada para escribirle al huésped',
       booking_hold_minutes: 'Minutos para pagar la reserva en línea',
       payment_resubmit_minutes: 'Minutos para volver a enviar el pago',
       ical_import_interval_minutes: 'Cada cuántos minutos se leen los calendarios',
@@ -401,8 +438,12 @@ export const industria: Seccion = {
       lee: 'GET store/service-stations',
       uno: 'GET store/service-stations/:id',
       cambios: {
-        crear: op('POST store/service-stations', 'Crear una estación', ESTACION),
-        editar: op('PATCH store/service-stations/:id', 'Cambiar la estación', ESTACION),
+        crear: op('POST store/service-stations', 'Crear una estación', ESTACION, {
+          no_si: estacionMal,
+        }),
+        editar: op('PATCH store/service-stations/:id', 'Cambiar la estación', ESTACION, {
+          no_si: estacionMal,
+        }),
         cambiar_servicios: op(
           'PUT store/service-stations/:id/services',
           'Cambiar los servicios de la estación',
@@ -539,6 +580,10 @@ export const industria: Seccion = {
     },
   },
   en_el_panel: {
+    'Ofrecer una estación para que el cliente la reserve':
+      'Crea o une un servicio con su foto, y se revisa viéndolo: Reservas › Estaciones.',
+    'Usar las reglas del tipo de estación':
+      'Cambia muchas reglas a la vez: se ven juntas en Reservas › Estaciones.',
     'Productos de una planta que ya existe':
       'Se reemplaza la lista entera y por aquí no se ve cuáles tiene hoy: Industria › Producción.',
     'Conectar un calendario externo':

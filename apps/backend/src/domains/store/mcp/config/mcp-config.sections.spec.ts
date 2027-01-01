@@ -36,7 +36,7 @@ describe('fichas de Configuración contra las rutas del panel', () => {
   it('cada dato lo recibe su ruta', () => {
     const unknown = OPERACIONES.flatMap(({ donde, operacion }) => {
       const dto = dtoOf(operacion);
-      if (operacion.cuerpo) return [];
+      if (operacion.cuerpo || operacion.completa) return [];
       return Object.keys(operacion.datos ?? {})
         .filter((path) => !operacion.en_ruta?.includes(path))
         .filter(
@@ -140,6 +140,14 @@ describe('fichas de Configuración contra las rutas del panel', () => {
         .map(([path]) => `${donde}: ${path}`);
     });
     expect(raw).toEqual([]);
+  });
+
+  it('cada dato de una estación se puede cambiar o dice por qué no', () => {
+    const { operacion } = OPERACIONES.find(({ donde }) => donde === 'industria.estaciones.editar')!;
+    expect(
+      fieldNames(dtoOf(operacion)!).filter((name) => !(name in operacion.datos!)).sort(),
+      // Están en `en_el_panel`.
+    ).toEqual(['booking_offer', 'inherits_type_rules']);
   });
 
   it('un registro se escoge por un solo dato de la ruta', () => {

@@ -20,6 +20,7 @@ import { ResponseService } from '../../../../common/responses/response.service';
 import { DomainRegistrationGuard } from '../../../../common/services/rate-limit/domain-registration.guard';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { StoreDomainsController } from '../../domains/domains.controller';
+import { StoreLegalDocumentsService } from '../../legal-documents/services/store-legal-documents.service';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { McpConfigService } from './mcp-config.service';
 import { realPanel } from './mcp-config.testing';
@@ -488,6 +489,233 @@ describe('configuración de la tienda por MCP', () => {
     expect(await preview(seccion, { ajuste, operacion: 'editar', datos })).toMatchObject({
       status: 'ok', message: expect.stringContaining(message),
     });
+  });
+
+  describe('cuentas de Transferencia bancaria', () => {
+    const cuenta = (id: number, name: string) => ({
+      id, name, bank_name: 'Banco', account_number: `00${id}`, can_edit: true, image_url: 'https://firma',
+    });
+    const metodo = (custom_config: unknown, type = 'bank_transfer') => ({
+      id: 8, display_name: 'Transferencia', state: 'enabled', custom_config, system_payment_method: { type },
+    });
+    const editar = (cuentas: unknown) => ({
+      ajuste: 'metodos_pago', operacion: 'editar', id: 8, datos: { cuentas },
+    });
+    const agregar = (id: number, datos: object = {}) => ({
+      ajuste: 'metodos_disponibles', operacion: 'agregar', id, datos,
+    });
+    const nueva = {
+      ajuste: 'cuentas_bancarias', operacion: 'crear',
+      datos: { name: 'Nueva', bank_name: 'Banco', account_number: '999' },
+    };
+    const usar = (custom_config: unknown, type?: string) => {
+      store['GET store/payment-methods'] = [metodo(custom_config, type)];
+      store['GET store/payment-methods/:methodId'] = metodo(custom_config, type);
+    };
+    beforeEach(() => {
+      store['GET store/payments/bank-accounts'] = [cuenta(1, 'Ahorros'), cuenta(2, 'Corriente')];
+      store['GET store/payment-methods/available'] = [
+        { id: 3, display_name: 'Transferencia', type: 'bank_transfer', requires_config: true },
+        { id: 4, display_name: 'Datáfono', type: 'voucher', requires_config: true },
+        { id: 5, display_name: 'Wompi', type: 'wompi', requires_config: true, is_gateway: true },
+      ];
+      usar({ accounts: [{ id: 1, bank_name: 'Banco', account_number: '001' }] });
+    });
+
+    it('se agrega con sus cuentas, como las guarda el panel', async () => {
+      const args = agregar(3, { cuentas: [2, 1] });
+      expect(await preview('pagos', args)).toMatchObject({
+        status: 'ok', changes: [{ to: 'Banco Corriente, Banco Ahorros' }],
+      });
+      await apply('pagos', args);
+      expect(sent[0].call.body).toEqual({
+        custom_config: {
+          accounts: [
+            { id: 2, name: 'Corriente', bank_name: 'Banco', account_number: '002' },
+            { id: 1, name: 'Ahorros', bank_name: 'Banco', account_number: '001' },
+          ],
+        },
+      });
+    });
+
+    it.each([
+      ['sin cuentas', 3, {}, /Falta en qué cuentas/],
+      ['una lista vacía', 3, { cuentas: [] }, /al menos una cuenta/],
+      ['una cuenta que no existe', 3, { cuentas: [77] }, /No existe esa cuenta/],
+      ['un método que pide otros datos', 4, {}, /pide datos propios/],
+      ['una pasarela', 5, {}, /Conectores/],
+      ['cuentas en otro método', 4, { cuentas: [1] }, /pide datos propios/],
+    ])('antes de proponer dice qué falta: %s', async (_label, id, datos, message) => {
+      expect(await preview('pagos', agregar(id, datos))).toMatchObject({
+        status: 'error', message: expect.stringMatching(message),
+      });
+    });
+
+    it('al editar muestra las de antes y las de después', async () => {
+      expect((await read('pagos', { ajuste: 'metodos_pago', id: 8 })).actual.cuentas).toEqual([1]);
+      expect(await preview('pagos', editar([1, 2]))).toMatchObject({
+        status: 'ok', changes: [{ from: 'Banco Ahorros', to: 'Banco Ahorros, Banco Corriente' }],
+      });
+      expect(await preview('pagos', editar([1]))).toMatchObject({ message: expect.stringContaining('Ya está así') });
+    });
+
+    it('cambiar solo el nombre no toca las cuentas', async () => {
+      await apply('pagos', { ...editar(undefined), datos: { display_name: 'Otra' } });
+      expect(sent[0].call.body).toEqual({ display_name: 'Otra' });
+    });
+
+    it('no pierde una cuenta escrita a mano ni pone cuentas en Efectivo', async () => {
+      usar({ accounts: [{ legacy: true, bank_name: 'Viejo', account_number: '5' }] });
+      expect(await preview('pagos', editar([1]))).toMatchObject({ message: expect.stringContaining('se perdería') });
+      usar(null, 'cash');
+      expect(await preview('pagos', editar([1]))).toMatchObject({ message: expect.stringContaining('Solo Transferencia') });
+    });
+
+    it.each([
+      ['con cuentas ya escogidas', { accounts: [{ id: 1 }] }, /no la ven todavía.*`cuentas`/],
+      ['sin cuentas escogidas', null, /podrán pagar a esta cuenta/],
+    ])('una cuenta nueva dice si el cliente la verá: %s', async (_label, custom_config, message) => {
+      usar(custom_config);
+      expect(await preview('pagos', nueva)).toMatchObject({ status: 'ok', message: expect.stringMatching(message) });
+    });
+
+    it('sin el método activo tampoco la ven, y un número repetido no se propone', async () => {
+      store['GET store/payment-methods'] = [];
+      expect(await preview('pagos', nueva)).toMatchObject({ message: expect.stringContaining('todavía no la ven') });
+      expect(
+        await preview('pagos', { ...nueva, datos: { ...nueva.datos, account_number: '001' } }),
+      ).toMatchObject({ status: 'error', message: expect.stringContaining('Ya hay una cuenta') });
+    });
+  });
+
+  describe('documentos legales', () => {
+    const documento = {
+      id: 6, title: 'Términos', document_type: 'TERMS_OF_SERVICE', version: '1.0', content: 'Viejo',
+      effective_date: '2026-01-01T00:00:00.000Z', is_active: true,
+    };
+    const cambio = (operacion: string, datos?: object) => ({ ajuste: 'documentos', operacion, id: 6, datos });
+    beforeEach(() => {
+      store['GET store/legal-documents'] = [documento];
+      store['GET store/legal-documents/:id'] = documento;
+    });
+
+    /** Con el servicio de verdad: la ruta acepta más datos de los que guarda. */
+    it('todo lo que se ofrece cambiar queda guardado', async () => {
+      const valores: Record<string, unknown> = {
+        title: 'Nuevo', description: 'Otra', effective_date: '2027-02-01', expiry_date: '2028-02-01',
+      };
+      const update = jest.fn(async () => documento);
+      const service = new StoreLegalDocumentsService(
+        { legal_documents: { findFirst: async () => ({ ...documento }), update } } as never,
+        { logUpdate: jest.fn() } as never,
+        {} as never,
+      );
+      const ofrecidos = Object.keys(
+        SECCIONES.find(({ id }) => id === 'legal')!.ajustes.documentos.cambios!.editar.datos!,
+      );
+      for (const dato of ofrecidos) {
+        update.mockClear();
+        expect(valores).toHaveProperty(dato);
+        await as(() => service.updateDocument(6, 11, { [dato]: valores[dato] }));
+        const { data } = (update.mock.calls as unknown as [{ data: Record<string, unknown> }][])[0][0];
+        expect([dato, data[dato]]).toEqual([dato, expect.anything()]);
+      }
+    });
+
+    it.each([
+      ['el texto', 'editar', { content: 'Nuevo' }, /No se puede cambiar por aquí: content.*versión nueva/],
+      ['el tipo', 'editar', { document_type: 'PRIVACY_POLICY' }, /No se puede cambiar por aquí/],
+      ['la versión', 'editar', { version: '2.0' }, /No se puede cambiar por aquí/],
+      ['quitar una fecha', 'editar', { expiry_date: null }, /no se puede dejar vacía/],
+      ['eliminar uno publicado', 'eliminar', undefined, /Ocúltalo primero/],
+    ])('antes de proponer explica que no se puede: %s', async (_label, operacion, datos, message) => {
+      expect(await preview('legal', cambio(operacion, datos))).toMatchObject({
+        status: 'error', message: expect.stringMatching(message),
+      });
+    });
+
+    it('un texto nuevo va como versión nueva, con otro número', async () => {
+      const crear = (version: string) => ({
+        ajuste: 'documentos', operacion: 'crear',
+        datos: {
+          document_type: 'TERMS_OF_SERVICE', title: 'Términos', version, content: 'Nuevo', effective_date: '2026-12-01',
+        },
+      });
+      expect(await preview('legal', crear('1.0'))).toMatchObject({
+        status: 'error', message: expect.stringContaining('Ya hay una versión 1.0'),
+      });
+      expect(await preview('legal', crear('2.0'))).toMatchObject({
+        status: 'ok', message: expect.stringContaining('Queda publicado'),
+      });
+    });
+  });
+
+  it.each([
+    ['portada', { 'ecommerce.inicio.titulo': 'Hola' }],
+    ['pie_de_pagina', { 'ecommerce.footer.store_info.tagline': 'Hola' }],
+  ])('editar %s avisa que enciende la tienda en línea, solo si está apagada', async (ajuste, datos) => {
+    const args = { ajuste, operacion: 'editar', datos };
+    store['GET store/ecommerce/settings'] = { config: { enabled: false } };
+    expect(await preview('comercio', args)).toMatchObject({
+      status: 'ok', message: expect.stringContaining('queda encendida'),
+    });
+    store['GET store/ecommerce/settings'] = { config: { enabled: true } };
+    expect((await preview('comercio', args)).message).toBeUndefined();
+  });
+
+  it('el logo de los tickets dice de qué tamaño sale hoy y cuáles no se guardaron', async () => {
+    store['GET store/print-formats'] = [
+      { format_type: 'pos_sale_ticket', name: 'Tiquete de venta', availability: 'editable' },
+      { format_type: 'kitchen_ticket', name: 'Comanda', availability: 'editable' },
+    ];
+    store['GET store/print-formats/:formatType'] = {
+      definition: { paper: { format: 'thermal_80' }, logo: { size_mm: 28 } },
+    };
+    const args = { ajuste: 'logo_impreso', operacion: 'editar', datos: { preset: 'large' } };
+    expect(await preview('plantillas', args)).toMatchObject({
+      status: 'ok', message: expect.stringMatching(/Hoy: Tiquete de venta \(28 mm\)\.$/),
+    });
+    answer_of = { updated: [{ name: 'Tiquete de venta' }], skipped: [], failed: [{ name: 'Cierre' }] };
+    expect((await apply('plantillas', args)).resumen).toBe(
+      'El logo cambió en: Tiquete de venta. No se pudo en: Cierre.',
+    );
+    answer_of = { updated: [], skipped: [], failed: [{ name: 'Cierre' }] };
+    expect(await apply('plantillas', args)).toMatchObject({ error_code: 'NOT_APPLIED' });
+  });
+
+  it('una ruta de impresión dice qué impresora reemplaza, y ordenar, el orden de hoy', async () => {
+    store['GET store/vendix-print/agents'] = [{ id: 1, printers: [{ id: 2, name: 'Barra' }] }];
+    store['GET store/vendix-print/routes'] = [
+      { id: 1, format_type: 'bill', cash_register_id: null, kds_id: null, printer: { name: 'Caja' }, copy_printer_ids: [3] },
+    ];
+    expect(
+      await preview('plantillas', {
+        ajuste: 'rutas_impresion', operacion: 'crear', datos: { format_type: 'bill', printer_id: 2 },
+      }),
+    ).toMatchObject({ status: 'ok', message: expect.stringContaining('Hoy sale en Caja y en 1 más.') });
+
+    store['GET store/payment-methods'] = [{ id: 1, display_name: 'Efectivo' }, { id: 2, display_name: 'Datáfono' }];
+    expect(
+      await preview('pagos', {
+        ajuste: 'metodos_pago', operacion: 'ordenar', datos: { methods: [{ id: 2 }, { id: 1 }] },
+      }),
+    ).toMatchObject({ status: 'ok', message: 'Orden actual: Efectivo, Datáfono.' });
+  });
+
+  it('las reglas de una estación: las que siguen su tipo no se proponen, y la retención va completa', async () => {
+    const editar = (datos: object) => ({ ajuste: 'estaciones', operacion: 'editar', id: 1, datos });
+    store['GET store/service-stations/:id'] = { id: 1, name: 'Cancha', inherits_type_rules: true };
+    expect(await preview('industria', editar({ hold_minutes: 30 }))).toMatchObject({
+      status: 'error', message: expect.stringContaining('reglas de su tipo'),
+    });
+    expect(await preview('industria', editar({ name: 'Cancha 1' }))).toMatchObject({ status: 'ok' });
+    store['GET store/service-stations/:id'] = { id: 1, name: 'Cancha', cancel_retention_mode: 'all' };
+    expect(await preview('industria', editar({ cancel_retention_mode: 'percent' }))).toMatchObject({
+      status: 'error', message: expect.stringContaining('Falta cuánto se retiene'),
+    });
+    expect(
+      await preview('industria', editar({ cancel_retention_mode: 'percent', cancel_retention_value: 50 })),
+    ).toMatchObject({ status: 'ok', changes: [{ from: 'todo', to: 'un porcentaje' }, { to: '50' }] });
   });
 
   it('un dato personal en el cambio lo vuelve personal, y la placa no sale en el título', () => {

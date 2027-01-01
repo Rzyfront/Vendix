@@ -1,15 +1,41 @@
-import { op, Rechazo, type Campos, type Seccion } from '../mcp-config.types';
+import { op, Rechazo, type Campos, type Mirar, type Seccion } from '../mcp-config.types';
 import { leerRuta } from '../mcp-config.text';
 
-const DOCUMENTO: Campos = {
-  document_type: 'Tipo',
+/** Lo que se guarda de un documento que ya existe: su texto no cambia. */
+const DATOS_DOCUMENTO: Campos = {
   title: 'Título',
-  version: 'Versión',
-  content: 'Texto',
   description: 'Descripción',
   effective_date: 'Vigente desde',
   expiry_date: 'Vigente hasta',
 };
+
+const DOCUMENTO: Campos = {
+  document_type: 'Tipo',
+  version: 'Versión',
+  content: 'Texto',
+  ...DATOS_DOCUMENTO,
+};
+
+async function versionLibre(
+  mirar: Mirar,
+  { document_type, version }: Record<string, unknown>,
+): Promise<undefined> {
+  const documentos = (await mirar('GET store/legal-documents', { document_type })) as
+    | unknown[]
+    | undefined;
+  if (
+    documentos?.some(
+      (documento) =>
+        leerRuta(documento, 'document_type') === document_type &&
+        leerRuta(documento, 'version') === version,
+    )
+  ) {
+    throw new Rechazo(
+      `Ya hay una versión ${String(version)} de ese documento. Usa otro número de versión.`,
+    );
+  }
+  return undefined;
+}
 
 export const legal: Seccion = {
   id: 'legal',
@@ -22,8 +48,23 @@ export const legal: Seccion = {
       nombre: ['title'],
       ve: { is_active: 'Publicado' },
       cambios: {
-        crear: op('POST store/legal-documents', 'Crear un documento legal', DOCUMENTO),
-        editar: op('PATCH store/legal-documents/:id', 'Cambiar el documento legal', DOCUMENTO),
+        crear: op('POST store/legal-documents', 'Crear un documento legal', DOCUMENTO, {
+          aviso:
+            'Queda publicado. Si ya está vigente, reemplaza la versión publicada de ese documento.',
+          revisa: { rutas: ['GET store/legal-documents'], con: versionLibre },
+        }),
+        editar: op(
+          'PATCH store/legal-documents/:id',
+          'Cambiar los datos del documento legal',
+          DATOS_DOCUMENTO,
+          {
+            // La ruta responde bien, pero deja la fecha que había.
+            no_si: (datos) =>
+              ['effective_date', 'expiry_date'].some((dato) => dato in datos && !datos[dato])
+                ? 'Una fecha se cambia por otra, pero no se puede dejar vacía.'
+                : undefined,
+          },
+        ),
         publicar: op(
           'PATCH store/legal-documents/:id/activate',
           'Publicar el documento legal',
@@ -31,8 +72,14 @@ export const legal: Seccion = {
           { aviso: 'Lo ven tus clientes en la tienda en línea.' },
         ),
         ocultar: op('PATCH store/legal-documents/:id/deactivate', 'Ocultar el documento legal'),
-        eliminar: op('DELETE store/legal-documents/:id', 'Eliminar el documento legal'),
+        eliminar: op('DELETE store/legal-documents/:id', 'Eliminar el documento legal', undefined, {
+          no_si: (_datos, actual) =>
+            leerRuta(actual, 'is_active') === true
+              ? 'Está publicado y así no se puede eliminar. Ocúltalo primero.'
+              : undefined,
+        }),
       },
+      nota: 'El texto, el tipo y la versión de un documento no se cambian. Un texto nuevo se publica como versión nueva: `crear`, con el mismo tipo y otro número de versión.',
     },
     dominios: {
       label: 'Dominios',

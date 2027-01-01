@@ -9,6 +9,13 @@ import {
   type Campos,
   type Seccion,
 } from '../mcp-config.types';
+import { enOrden, leerRuta } from '../mcp-config.text';
+
+/** Esta ruta guarda la tienda en línea encendida, aunque solo cambie un texto. */
+const enciende = (actual: unknown): string =>
+  leerRuta(actual, 'enabled') === true
+    ? ''
+    : 'La tienda en línea está apagada: al aprobar queda encendida y, si no tiene dirección web, se le crea una.';
 
 /** Las reglas de la tienda en línea: una ruta, varias tarjetas del panel. */
 const reglas = (label: string, datos: Campos): Ajuste => ({
@@ -147,7 +154,7 @@ export const comercio: Seccion = {
         editar: op('PATCH store/ecommerce/settings', 'Cambiar la portada de la tienda en línea', {
           'ecommerce.inicio.titulo': leido('Título', 'inicio.titulo'),
           'ecommerce.inicio.parrafo': leido('Texto', 'inicio.parrafo'),
-        }),
+        }, { aviso: enciende }),
       },
     },
     pie_de_pagina: {
@@ -175,7 +182,7 @@ export const comercio: Seccion = {
             'ecommerce.footer.show_powered_by': leido('Mostrar «Hecho con Vendix»', 'footer.show_powered_by'),
           },
           // El pie se guarda entero: lo que no se envíe se perdería.
-          { completo: true },
+          { completo: true, aviso: enciende },
         ),
       },
     },
@@ -193,7 +200,7 @@ export const comercio: Seccion = {
         ),
         ordenar: op('POST store/shipping-methods/reorder', 'Ordenar los métodos de envío', {
           methods: renglones('Orden', { id: 'metodos_envio' }),
-        }),
+        }, { aviso: enOrden() }),
         eliminar: op('DELETE store/shipping-methods/:methodId', 'Quitar el método de envío'),
       },
       nota: 'Para usar uno nuevo, mira `metodos_envio_disponibles`.',

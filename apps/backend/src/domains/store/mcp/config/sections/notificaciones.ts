@@ -7,6 +7,10 @@ const avisos = (audience: 'admin' | 'customer', label: string): Ajuste => ({
   consulta: { audience },
   clave: 'key',
   ve: { description: 'Cuándo sale', channels: 'Por dónde puede salir' },
+  nota:
+    audience === 'admin'
+      ? 'Con cuánto tiempo sale cada uno se cambia en `preferencias`; la cantidad de stock bajo, en Inventario.'
+      : 'Las horas antes de la llegada del huésped se cambian en Industria › Hotelería.',
   cambios: {
     editar: op('PATCH store/notification-flows/:flow_key', 'Cambiar el aviso', {
       enabled: 'Encendido',

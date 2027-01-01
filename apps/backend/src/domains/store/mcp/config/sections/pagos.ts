@@ -1,9 +1,117 @@
-import { ajustes, leido, lista, op, renglones, type Campos, type Seccion } from '../mcp-config.types';
+import {
+  collectBankTransferAccountIds,
+  hasLegacyBankTransferAccount,
+} from '../../../../../common/helpers/bank-account-availability.helper';
+import {
+  ajustes,
+  leido,
+  lista,
+  op,
+  Rechazo,
+  renglones,
+  type Campos,
+  type Mirar,
+  type Operacion,
+  type Seccion,
+} from '../mcp-config.types';
+import { enOrden, leerRuta } from '../mcp-config.text';
+
+/** Las cuentas escogidas en el método. `undefined`: no ha escogido, ofrece todas. */
+const escogidas = (metodo: unknown): number[] | undefined =>
+  Array.isArray(leerRuta(metodo, 'custom_config.accounts'))
+    ? collectBankTransferAccountIds(leerRuta(metodo, 'custom_config'))
+    : undefined;
 
 const METODO: Campos = {
   display_name: 'Nombre',
   min_amount: 'Valor mínimo',
   max_amount: 'Valor máximo',
+  cuentas: {
+    label: 'Cuentas donde te pagan, en orden (solo Transferencia bancaria)',
+    lista: 'cuentas_banco',
+    leer: escogidas,
+  },
+};
+
+const tipoDe = (metodo: unknown) => leerRuta(metodo, 'system_payment_method.type|type');
+
+function cuentasMal(
+  { cuentas }: Record<string, unknown>,
+  metodo: unknown,
+): string | undefined {
+  if (cuentas === undefined) return undefined;
+  if (tipoDe(metodo) !== 'bank_transfer') return 'Solo Transferencia bancaria lleva cuentas.';
+  if (!Array.isArray(cuentas) || !cuentas.length) {
+    return 'Transferencia bancaria lleva al menos una cuenta en `cuentas`, como lista: [1, 2].';
+  }
+  return hasLegacyBankTransferAccount(leerRuta(metodo, 'custom_config'))
+    ? 'El método tiene una cuenta escrita a mano que no está en la lista de cuentas y se perdería. Guárdalo primero en Pagos › Métodos de pago.'
+    : undefined;
+}
+
+/** Lo que Vendix pediría al agregarlo, dicho antes de que la persona apruebe. */
+function faltaParaAgregar(datos: Record<string, unknown>, metodo: unknown): string | undefined {
+  if (leerRuta(metodo, 'is_gateway') === true) {
+    return 'Es una pasarela: la persona la conecta con sus llaves en Conectores › Pagos.';
+  }
+  if (tipoDe(metodo) === 'bank_transfer' && datos.cuentas === undefined) {
+    return 'Falta en qué cuentas te pagan (`cuentas`): los números de `cuentas_bancarias`. Si no hay ninguna, crea primero la cuenta.';
+  }
+  if (tipoDe(metodo) !== 'bank_transfer' && leerRuta(metodo, 'requires_config') === true) {
+    return 'Ese método pide datos propios y por aquí no se escriben: la persona lo agrega en Pagos › Métodos de pago.';
+  }
+  return cuentasMal(datos, metodo);
+}
+
+/** El método guarda los datos de cada cuenta, no solo su número. */
+const CON_CUENTAS: Operacion['completa'] = {
+  rutas: ['GET store/payments/bank-accounts'],
+  con: async (mirar, { cuentas, ...cuerpo }) => {
+    if (!Array.isArray(cuentas)) return cuerpo;
+    const filas = (await mirar('GET store/payments/bank-accounts')) as
+      | Record<string, unknown>[]
+      | undefined;
+    const accounts = [...new Set(cuentas.map(Number))].map((id) => {
+      const cuenta = filas?.find((fila) => fila.id === id);
+      if (!cuenta) throw new Rechazo(`No existe esa cuenta bancaria (${id}) en esta tienda.`);
+      const { can_edit: _editable, image_url: _firma, ...datos } = cuenta;
+      return datos;
+    });
+    return { ...cuerpo, custom_config: { accounts } };
+  },
+};
+
+/** Si el cliente verá esa cuenta: depende del método, no de la cuenta. */
+async function dondeSeOfrece(
+  mirar: Mirar,
+  datos: Record<string, unknown>,
+  cuenta: unknown,
+): Promise<string> {
+  const id = leerRuta(cuenta, 'id');
+  if (id === undefined) {
+    const cuentas = (await mirar('GET store/payments/bank-accounts')) as unknown[] | undefined;
+    if (cuentas?.some((fila) => leerRuta(fila, 'account_number') === datos.account_number)) {
+      throw new Rechazo('Ya hay una cuenta con ese número. Para cambiar sus datos usa `editar`.');
+    }
+  }
+  const metodos = (await mirar('GET store/payment-methods')) as unknown[] | undefined;
+  const revisa = 'Revisa el número.';
+  if (!metodos) return `${revisa} Mira en Pagos si Transferencia bancaria la ofrece.`;
+  const metodo = metodos.find((fila) => tipoDe(fila) === 'bank_transfer');
+  if (!metodo || leerRuta(metodo, 'state') !== 'enabled') {
+    return `${revisa} Tus clientes todavía no la ven: la tienda no tiene activa Transferencia bancaria.`;
+  }
+  const lista_actual = escogidas(metodo);
+  if (!lista_actual) return `${revisa} Tus clientes podrán pagar a esta cuenta.`;
+  if (!lista_actual.includes(Number(id))) {
+    return `${revisa} Tus clientes no la ven todavía: Transferencia bancaria ya tiene escogidas sus cuentas. Para ofrecerla, agrégala en \`cuentas\` de ese método.`;
+  }
+  return `${revisa} Tus clientes pagan a esta cuenta en línea. En caja se siguen viendo los datos anteriores hasta que guardes Transferencia bancaria en Pagos › Métodos de pago.`;
+}
+
+const SE_OFRECE: Operacion['revisa'] = {
+  rutas: ['GET store/payment-methods', 'GET store/payments/bank-accounts'],
+  con: dondeSeOfrece,
 };
 
 const CUENTA: Campos = {
@@ -30,7 +138,10 @@ export const pagos: Seccion = {
         gateway_connected: 'Pasarela conectada',
       },
       cambios: {
-        editar: op('PATCH store/payment-methods/:methodId', 'Cambiar el método de pago', METODO),
+        editar: op('PATCH store/payment-methods/:methodId', 'Cambiar el método de pago', METODO, {
+          no_si: cuentasMal,
+          completa: CON_CUENTAS,
+        }),
         activar: op('PATCH store/payment-methods/:methodId/enable', 'Activar el método de pago'),
         desactivar: op(
           'PATCH store/payment-methods/:methodId/disable',
@@ -40,10 +151,12 @@ export const pagos: Seccion = {
         ),
         ordenar: op('POST store/payment-methods/reorder', 'Ordenar los métodos de pago', {
           methods: renglones('Orden', { id: 'metodos_pago' }),
+        }, {
+          aviso: enOrden('display_name|system_payment_method.display_name'),
         }),
         eliminar: op('DELETE store/payment-methods/:methodId', 'Quitar el método de pago'),
       },
-      nota: 'Para usar uno nuevo, mira `metodos_disponibles`. `ordenar` recibe todos, en el orden nuevo: [{"id": 1}, {"id": 2}].',
+      nota: 'Para usar uno nuevo, mira `metodos_disponibles`. `ordenar` recibe todos, en el orden nuevo: [{"id": 1}, {"id": 2}]. En Transferencia bancaria, `cuentas` son los números de `cuentas_bancarias` que ve el cliente: va la lista completa.',
     },
     metodos_disponibles: {
       label: 'Métodos de pago que se pueden agregar',
@@ -55,8 +168,10 @@ export const pagos: Seccion = {
           'POST store/payment-methods/enable/:systemMethodId',
           'Agregar el método de pago',
           METODO,
+          { no_si: faltaParaAgregar, completa: CON_CUENTAS },
         ),
       },
+      nota: 'Transferencia bancaria necesita `cuentas`: los números de `cuentas_bancarias` donde te pagan.',
     },
     cuentas_bancarias: {
       label: 'Cuentas bancarias donde te pagan',
@@ -66,10 +181,10 @@ export const pagos: Seccion = {
       personal: true,
       cambios: {
         crear: op('POST store/payments/bank-accounts', 'Agregar una cuenta bancaria', CUENTA, {
-          aviso: 'Tus clientes pagarán a esta cuenta. Revisa el número.',
+          revisa: SE_OFRECE,
         }),
         editar: op('PATCH store/payments/bank-accounts/:id', 'Cambiar la cuenta bancaria', CUENTA, {
-          aviso: 'Tus clientes pagarán a esta cuenta. Revisa el número.',
+          revisa: SE_OFRECE,
         }),
         cerrar: op('DELETE store/payments/bank-accounts/:id', 'Quitar la cuenta bancaria'),
       },
@@ -129,6 +244,8 @@ export const pagos: Seccion = {
   en_el_panel: {
     'Llaves de Wompi y otras pasarelas':
       'Son secretos: la persona las escribe en Conectores › Pagos. Por aquí se ve si la pasarela está conectada.',
+    'Agregar Datáfono u otro método que pide datos propios':
+      'Cada uno pide datos distintos: la persona los llena en Pagos › Métodos de pago.',
     'Confirmar pagos sin que nadie los revise':
       'Pide leer y aceptar un aviso de riesgo, en Pagos › Validación automática.',
     'Correo que reenvía los avisos del banco':
