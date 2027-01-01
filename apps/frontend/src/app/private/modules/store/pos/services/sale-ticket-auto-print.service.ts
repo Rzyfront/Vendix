@@ -132,7 +132,7 @@ export const PAID_BEFORE_MESSAGE =
 const STILL_OPEN_MESSAGE =
   'El pago quedó recibido, pero la orden aún no se cierra y su ticket no salió solo.';
 const LOST_APPROVAL_MESSAGE =
-  'No llegó la respuesta. Si aprobaste un cobro, revisa la orden y, si quedó pagada, imprime su ticket.';
+  'No se pudo confirmar el resultado. Si aprobaste un cobro, revisa la orden y, si quedó pagada, imprime su ticket.';
 const NOT_PRINTED_MESSAGE = 'El cobro quedó registrado, pero el ticket no se imprimió.';
 
 /** Una orden en estos estados ya salió (o se anuló): su tiquete de despacho no aplica. */

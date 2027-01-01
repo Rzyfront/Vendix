@@ -233,7 +233,7 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
   });
 
   it('salir con el cobro de una orden guardada en curso no pierde el ticket', () => {
-    const leave = (editingId: number | null, response: object, linkedOrderId?: number) => {
+    const leave = (editingId: number | null, response: object, linkedOrderId?: number, immediateSerials = false) => {
       const response$ = new Subject<object>();
       const onDestroy: Array<() => void> = [];
       const destroyRef = {
@@ -254,7 +254,7 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
         },
         cartWithConfirmedSerials: () => ({ summary: { total: 1000 }, customer: null, items: [], linkedOrderId }),
         resolveChargeRoute: () => ({
-          route: editingId == null ? 'pos_payments' : 'flow_pay', immediateSerials: false, walletMultiInExistingOrder: false,
+          route: editingId == null ? 'pos_payments' : 'flow_pay', immediateSerials, walletMultiInExistingOrder: false,
         }),
       });
       PosPaymentStepComponent.prototype.onCollectorSubmit.call(step, {
@@ -274,9 +274,11 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
     expect(leave(5, { success: false }).afterCharge).not.toHaveBeenCalled();
     // Orden adoptada: el carrito solo conserva `linkedOrderId`.
     const adopted = leave(null, { success: true }, 6);
-    expect(adopted.afterCharge).toHaveBeenCalledOnceWith(6, { invoicesNow: true });
+    expect(adopted.afterCharge).toHaveBeenCalledOnceWith(6, { invoicesNow: false });
     // Si se pierde la respuesta, su ticket también sale.
-    expect(adopted.recoverLostCharge).toHaveBeenCalledOnceWith(6, { invoicesNow: true });
+    expect(adopted.recoverLostCharge).toHaveBeenCalledOnceWith(6, { invoicesNow: false });
+    // Con seriales sí entra como venta del POS, que factura al cobrar.
+    expect(leave(null, { success: true }, 6, true).afterCharge).toHaveBeenCalledOnceWith(6, { invoicesNow: true });
   });
 
   it('V12: con el cupón recalculándose no cobra; con el descuento al día sí', () => {

@@ -1640,13 +1640,19 @@ export class PosPaymentStepComponent implements OnInit {
           .pipe(switchMap(charge))
       : charge();
 
+    // Una orden adoptada no entra como venta del POS, salvo con seriales o monedero
+    // combinado: si se factura al cobrar lo dice la orden.
+    const posSale =
+      sendsTable &&
+      (selectedCart.linkedOrderId == null || immediateSerials || walletMultiInExistingOrder);
+
     // Una orden guardada queda cobrada aunque se salga antes de la respuesta.
     const savedOrderId = editingId ?? selectedCart.linkedOrderId ?? null;
     const charge$ = savedOrderId == null
       ? obs
       : obs.pipe(
-          this.saleTicket.recoverLostCharge(savedOrderId, { invoicesNow: sendsTable }),
-          tap((response) => this.printAfterLeaving(savedOrderId, response, sendsTable)),
+          this.saleTicket.recoverLostCharge(savedOrderId, { invoicesNow: posSale }),
+          tap((response) => this.printAfterLeaving(savedOrderId, response, posSale)),
           finishInBackground(),
         );
 
