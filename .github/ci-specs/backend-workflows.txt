@@ -85,8 +85,8 @@ src/ai-engine/tools/domains/stock-adjust.tools.spec.ts
 src/ai-engine/tools/domains/stock-control.helper.spec.ts
 src/ai-engine/tools/domains/store-list.factory.spec.ts
 src/ai-engine/tools/domains/store-lists.tools.spec.ts
-src/ai-engine/tools/domains/workflow-definition-diff.spec.ts
 src/ai-engine/tools/domains/support-document.tool.spec.ts
+src/ai-engine/tools/domains/workflow-definition-diff.spec.ts
 src/ai-engine/tools/domains/workflows.tools.spec.ts
 src/ai-engine/tools/domains/write-readback.spec.ts
 src/ai-engine/tools/domains/writes.tools.spec.ts
@@ -499,7 +499,6 @@ src/domains/store/orders/orders.service.seller.spec.ts
 src/domains/store/orders/orders.service.shipping-tax.spec.ts
 src/domains/store/orders/orders.service.spec.ts
 src/domains/store/orders/orders.service.titular.spec.ts
-src/domains/store/orders/services/sale-ticket-claim.service.spec.ts
 src/domains/store/orders/purchase-orders/invoice-scanner.ingest.spec.ts
 src/domains/store/orders/purchase-orders/purchase-invoice-ingest.profile.spec.ts
 src/domains/store/orders/purchase-orders/purchase-order-bulk-context.spec.ts
@@ -509,6 +508,7 @@ src/domains/store/orders/purchase-orders/purchase-orders.multi-tax.spec.ts
 src/domains/store/orders/purchase-orders/purchase-orders.service.spec.ts
 src/domains/store/orders/purchase-orders/purchase-orders.uom-config.spec.ts
 src/domains/store/orders/services/order-sse.service.spec.ts
+src/domains/store/orders/services/sale-ticket-claim.service.spec.ts
 src/domains/store/orders/shared/cancellation-refund-split.util.spec.ts
 src/domains/store/orders/shared/credit-interest-return.util.spec.ts
 src/domains/store/orders/shared/order-arithmetic.guard.spec.ts
