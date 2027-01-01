@@ -20,7 +20,7 @@ export type PlainAnswer =
   | 'claims';
 
 /** «Tu dirección», «tu pregunta»: not what the customer buys. */
-const NOT_BOUGHT = `(?:${DATUM}|datos|mensaje|pregunta|duda|interes|preferencia|paciencia|comprension|confianza|casa|zona|ciudad|factura|cuenta|saldo|deuda|puntos|gusto|dia|noche|compras?|pedidos?|orden|ordenes|domicilio|encargo|entrega|envio|citas?|reservas?|reservacion|turno|mesa|cupo|cotizacion|presupuesto|solicitud)`;
+const NOT_BOUGHT = `(?:${DATUM}|datos|mensaje|pregunta|duda|interes|preferencia|paciencia|comprension|confianza|casa|tiempo|zona|ciudad|factura|cuenta|saldo|deuda|puntos|gusto|dia|noche|compras?|pedidos?|orden|ordenes|domicilio|encargo|entrega|envio|citas?|reservas?|reservacion|turno|mesa|cupo|cotizacion|presupuesto|solicitud)`;
 /** The kitchen and the road: said even next to a question, it is already going. */
 const GOING: readonly RegExp[] = [
   /\b(?:en|a) (?:la )?cocina\b/,
@@ -81,7 +81,9 @@ const FAREWELL = new RegExp(`(?<!\\p{L})(?:${FAREWELLS})(?!\\p{L})`, 'gu');
 const COURTESIES = new RegExp(
   [
     FAREWELLS,
-    'hola',
+    'hola|hi|hello',
+    'tomate (?:tu|el) tiempo(?: que necesites)?|(?:con calma|sin afan)(?=[^\\p{L}\\d]*$)|aqui (?:estoy|estamos|te espero|te esperamos)(?=[^\\p{L}\\d]*$)',
+    'que pena(?: contigo| con (?:usted|ustedes))?(?=[^\\p{L}\\d]*(?:$|[,.;!]))',
     'buen[oa]s? (?:dias?|tardes?|noches?)|buenas',
     '(?:muchas |mil )?gracias(?: a (?:ti|usted))?(?: por (?:pagar|escribir|contactar|preferir|avisar|esperar|comunicar|visitar|tu (?:mensaje|interes|paciencia|comprension|confianza))\\p{L}*)?',
     '(?:con|es un|un) (?:mucho )?(?:gusto|placer)|encantad[oa]|que (?:bueno|gusto|alegria)[^,;:]*',
@@ -100,7 +102,7 @@ const COURTESIES = new RegExp(
     .replace(/$/, ')(?!\\p{L})'),
   'gu',
 );
-const AGREES = /(?<!\p{L})(?:todo )?(?:list[oa]|(?<!(?:es|son) )hecho(?! (?:en casa|a mano)(?!\p{L}))|perfecto|excelente|genial|super|de una|vale(?! (?:\$|\d))|ok|okay|de acuerdo|entendido|bueno|buenisimo|(?<=^[^\p{L}]*)(?:muy )?bien|(?<=[,;!.] ?)(?:muy )?bien(?= *(?:[,;.!]|$)))(?!\p{L})/gu;
+const AGREES = /(?<!\p{L})(?:todo )?(?:sure|great|perfect|of course|list[oa]|(?<!(?:es|son) )hecho(?! (?:en casa|a mano)(?!\p{L}))|perfecto|excelente|genial|super|de una|vale(?! (?:\$|\d))|ok|okay|de acuerdo|entendido|bueno|buenisimo|(?<=^[^\p{L}]*)(?:muy )?bien|(?<=[,;!.] ?)(?:muy )?bien(?= *(?:[,;.!]|$)))(?!\p{L})/gu;
 /** A name may stay after them: «¡Hola, Ana María!». */
 const NAME_WORDS = 2;
 

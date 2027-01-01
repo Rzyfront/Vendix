@@ -55,6 +55,8 @@ const STEMS = 'envi|escrib|mand|indi[cq]u?|confirm|c[uo]e?nt|compart|regal|pas|d
 /** They can only be said to the customer: «envíanos», «dime», «me compartes», «¿puedes darnos…». */
 const TO_YOU = new RegExp(
   [
+    // «Solo falta que me digas cómo vas a pagar»
+    `\\bfalta(?:ria)? que (?:me|nos) (?:digas?|cuentes?|confirmes?|des|de|envies?|indiques?|compartas?|regales?|pases?|escribas?|mandes?)\\b`,
     `\\b(?:${STEMS})[aei]n?(?:me|nos)(?:l[oa]s?)?\\b|\\b(?:dime|dinos|dimel[oa]s?|haznos|hazme)(?: (?:llegar|saber))?\\b`,
     '\\b(?:me|nos) (?:envias|escribes|mandas|indicas|confirmas|cuentas|compartes|regalas|pasas|dejas|facilitas|das|dices|ayudas|envie|comparta|indique|confirme|regale)\\b',
     `\\b(?:me|nos) (?:puedes?|podrias?) \\p{L}+[aei]r\\b|\\b(?:puedes?|podrias?) (?:${STEMS})[aei]r(?:me|nos)(?:l[oa]s?)?\\b`,

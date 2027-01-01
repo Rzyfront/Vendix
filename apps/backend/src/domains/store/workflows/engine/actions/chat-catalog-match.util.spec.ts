@@ -132,6 +132,16 @@ describe('QUI-1547 · matchChatCatalog', () => {
     expect(found('pollo apanado', 'Pollo Apanado', 'Pollo Asado')[0]).toBe('Pollo Apanado');
   });
 
+  it('«con» brings the other product too, unless the first one already has it (review r18 n1)', () => {
+    const found = (query: string, ...menu: string[]) => matchChatCatalog(query, menu.map((name, i) => entry(i + 1, name))).map((e) => e.name);
+    const menu = ['Hamburguesa Doble', 'Papas a la Francesa', 'Coca Cola 400 ml', 'Café con Leche', 'Agua con Gas', 'Limonada'];
+    expect(found('Hamburguesa doble con papas y una coca cola', ...menu).slice(0, 3)).toEqual(['Hamburguesa Doble', 'Papas a la Francesa', 'Coca Cola 400 ml']);
+    expect(found('hamburguesa doble con papas', ...menu)).toEqual(['Hamburguesa Doble', 'Papas a la Francesa']);
+    expect(found('café con leche', ...menu)).toEqual(['Café con Leche']);
+    expect(found('agua con gas', ...menu)[0]).toBe('Agua con Gas');
+    expect(found('hamburguesa doble con tocineta', ...menu)).toEqual(['Hamburguesa Doble']);
+  });
+
   it('says nothing matches instead of inventing', () => {
     expect(names('bicicleta')).toEqual([]);
     expect(names('   ')).toEqual([]);

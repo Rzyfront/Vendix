@@ -33,7 +33,7 @@ const OF_AN_OFFER =
   /^(?:cupos?|espacios?|horas?|horarios?|turnos?|citas?|mesas?|disponibilidad|disponibles?|libres?|opcion(?:es)?|siguientes?|est[oa]s|esa|ese|unic[oa]s?|solo|solamente|tambien|ademas|pero|aun|todavia|entonces|claro|si|que|para|personas?|con|en|de|a|y|o|e|u|por|los|las|el|un|una|unos|unas|entre|desde|hasta|momento|ahora|dia|am|pm|lamentablemente)$/;
 /** Of this customer: then it is not an offer any more. */
 const TAKEN =
-  /\b(?:tus?|sus?|ti|usted|contigo|tuy[oa]s?|suy[oa]s?|list[oa]s?|todo|nombre|(?:la|el|esta) (?:cita|reserva|mesa|cupo|turno|espacio) (?:de |para )?(?:ti|usted)|(?!ocupad|comid|bebid)\p{L}{3,}(?:ad|id)[oa]s?)\b/u;
+  /\b(?:tus?|sus?|ti|usted|contigo|tuy[oa]s?|suy[oa]s?|list[oa]s?|todo|nombre|(?:la|el|esta) (?:cita|reserva|mesa|cupo|turno|espacio) (?:de |para )?(?:ti|usted)|(?!ocupad|comid|bebid|sabad)\p{L}{3,}(?:ad|id)[oa]s?)\b/u;
 
 /** «Tenemos la cita mañana a las 3», «ya hay cita»: told of the one they asked for, unless they asked whether there is. */
 const HAS_IT = /\b(?:tenemos|tengo|hay) (?:la|el) |\bya (?:hay|tenemos|tengo)\b|\b(?:hay|tenemos|tengo) (?:una )?(?:cita|reserva|turno)\b(?! (?:disponible|libre))|\b(?:hay|tenemos|tengo) (?:a |de )?[^,;]*\d[^,;]* (?:cita|reserva|turno)$|\bhay (?:cita|reserva|turno)$/;

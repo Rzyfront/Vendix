@@ -97,8 +97,9 @@ import {
 } from './workflow-agent-closing.logic';
 import { plainAnswer } from './workflow-agent-plain-answer.logic';
 import { leftWaiting } from './workflow-agent-sale-data.logic';
+import { Talk, Wish, inPlay, wishOf } from './workflow-agent-aim.logic';
 import { GateContext, GateStop, asksForMore, gateStop, informationOf, summaryOf, talksOfSaved, templateStop } from './workflow-agent-gate.logic';
-import { savedNote } from './actions/chat-sale.util';
+import { REPEATED_WITHIN_MS, savedNote } from './actions/chat-sale.util';
 import {
   AgentTemplate,
   WorkflowAgentTemplatesService,
@@ -187,6 +188,8 @@ const RECORDS_DAYS = 7;
 const MAX_RECORDS = 5;
 /** While one just made is being prepared, «gracias por tu compra» is about it. */
 const JUST_MADE_MS = 3 * 3_600_000;
+/** The same half hour in which creating another one alike goes to a person. */
+const isFresh = ({ created_at }: Pick<ChatRecord, 'created_at'>): boolean => Date.now() - created_at.getTime() < REPEATED_WITHIN_MS;
 
 interface FailedClosing {
   kind: ClosingKind;
@@ -241,6 +244,8 @@ interface TurnState {
   closes: boolean;
   /** Before their last message the customer had given the data of a sale. */
   gaveBefore: boolean;
+  /** What was said since the last thing created in this chat. */
+  talk: Talk;
 }
 
 const lastSaid = (messages: ReadonlyArray<{ role: string; content?: unknown }>): string =>
@@ -260,6 +265,12 @@ function gaveBefore(rows: readonly HistoryRow[]): boolean {
   const since = Date.now() - SAME_SALE_MS;
   const person = rows.reduce((at, row, i) => (row.direction === 'outbound' && row.sent_by_user_id ? i : at), -1);
   return leftWaiting(historyMessages(rows.slice(person + 1).filter((row) => !row.created_at || row.created_at.getTime() >= since)));
+}
+
+/** Review r18 (M1) · `rows` (oldest first) since the last of `records` was made: the talk of today. */
+function talkSince(rows: readonly HistoryRow[], records: readonly ChatRecord[]): Talk {
+  const since = Math.max(Date.now() - SAME_SALE_MS, ...records.map(({ created_at }) => created_at.getTime()));
+  return historyMessages(rows.filter((row) => !row.created_at || row.created_at.getTime() >= since));
 }
 
 const argsOf = (rawArgs: string): Record<string, unknown> => {
@@ -466,8 +477,9 @@ export class WorkflowAgentStepService {
       offered = offered.filter((o) => o.capability.key !== REPLY_TEMPLATE_CAPABILITY);
     }
     const timeZone = await this.storeTimezone(storeId);
+    const records = await this.chatRecords(storeId, conversationId);
     const turn: TurnState = {
-      records: await this.chatRecords(storeId, conversationId),
+      records,
       created: new Set(),
       seen: [],
       failed: null,
@@ -483,6 +495,7 @@ export class WorkflowAgentStepService {
       summary: '',
       closes: !!agent.on_close,
       gaveBefore: gaveBefore([...rows].reverse()),
+      talk: talkSince([...rows].reverse(), records),
     };
     const messages: WorkflowAiRunInput['messages'] = [
       {
@@ -784,6 +797,7 @@ export class WorkflowAgentStepService {
   private hear(turn: TurnState, read: ReturnType<typeof historyMessages>): void {
     turn.heard.push(...read.map((m) => String(m.content ?? '')));
     turn.asked = lastSaid(read) || turn.asked;
+    turn.talk = [...turn.talk, ...read];
     // They wrote again: what was summarised may not be what they want now.
     turn.summary = '';
   }
@@ -882,6 +896,7 @@ export class WorkflowAgentStepService {
         number,
         live: live !== false,
         recent: Date.now() - created_at.getTime() < JUST_MADE_MS,
+        fresh: isFresh({ created_at }),
         saved,
       })),
       ...turn.receipts.filter((receipt) => receipt.number && !receipt.cancelled).map(receiptRecord),
@@ -897,7 +912,12 @@ export class WorkflowAgentStepService {
       today: turn.today,
       closes: turn.closes,
       gaveBefore: turn.gaveBefore,
+      wish: this.wish(turn),
     };
+  }
+
+  private wish(turn: TurnState): Wish {
+    return wishOf(turn.talk);
   }
 
   /** What the system tells when something was done or waits, with what else the AI informs. */
@@ -910,7 +930,7 @@ export class WorkflowAgentStepService {
 
   /** What a stopped text leaves for a person if the AI insists. */
   private unbacked(turn: TurnState, close: WorkflowAgentClose | undefined, stop: GateStop): FailedClosing {
-    const existing = this.liveRecords(turn).length > 0 || this.readOnly(turn).length > 0;
+    const existing = this.concerned(turn).length > 0;
     return {
       kind: stop.kind ?? (close && close !== 'handoff' ? close : 'order'),
       args: {},
@@ -922,6 +942,17 @@ export class WorkflowAgentStepService {
 
   private liveRecords(turn: TurnState): ChatRecord[] {
     return turn.records.filter((record) => record.live !== false);
+  }
+
+  /**
+   * Review r18 (M1) · What already exists and the customer is talking about:
+   * the order of yesterday has nothing to do with the one they want now.
+   */
+  private concerned(turn: TurnState): Array<{ text: string }> {
+    const records = this.liveRecords(turn).map((record) => ({ ...record, fresh: isFresh(record) }));
+    const read = turn.seen.filter((record) => record.read);
+    const kept = new Set<object>(inPlay<Pick<KnownRecord, 'kind' | 'number' | 'fresh' | 'recent'>>([...records, ...read], this.wish(turn), turn.created));
+    return [...records.filter((record) => kept.has(record)), ...this.readOnly({ ...turn, seen: turn.seen.filter((record) => kept.has(record)) })];
   }
 
   /** What a query of this turn returned and was not made in this chat, each one once. */
@@ -938,7 +969,7 @@ export class WorkflowAgentStepService {
 
   /** Told to the AI, once, about the text that did not leave. */
   private correction(turn: TurnState, stop: GateStop, canClose: boolean, canHandOff: boolean): string {
-    const records = [...this.liveRecords(turn), ...this.readOnly(turn)];
+    const records = this.concerned(turn);
     if (stop.payment) return paymentNotSavedNote(canHandOff);
     if (records.length > 0) return nothingChangedNote(records, canHandOff);
     return stop.reason === 'claims' && stop.kind ? falseClaimNote([stop.kind], canClose, canHandOff) : nothingClosedNote(canClose, canHandOff);
@@ -1019,7 +1050,7 @@ export class WorkflowAgentStepService {
     const done = !!turn.pending || turn.receipts.length > 0;
     if (!stop && !silent && !lost && !done && !records.length) return rawArgs;
     if (stop || silent || done) {
-      const kind = lost && !lost.notDone ? lost.kind : turn.pending ? turn.pending.kind : records.length || this.readOnly(turn).length ? null : (stop?.kind ?? null);
+      const kind = lost && !lost.notDone ? lost.kind : turn.pending ? turn.pending.kind : this.concerned(turn).length ? null : (stop?.kind ?? null);
       args.customer_message = this.personText(turn, kind);
     }
     // Who receives the chat reads which order or booking already exists.
@@ -1087,7 +1118,7 @@ export class WorkflowAgentStepService {
   /** «Una persona te confirma», after what this turn did create or, with nothing saved, the summary of the AI. */
   private personText(turn: TurnState, kind: ClosingKind | null): string {
     const person = personConfirmsText(kind);
-    if (turn.summary && !turn.receipts.length && !turn.pending && !this.liveRecords(turn).length && !this.readOnly(turn).length) {
+    if (turn.summary && !turn.receipts.length && !turn.pending && !this.concerned(turn).length) {
       // Too long for the notice: whole lines are left out, never the notice.
       const lines = turn.summary.split('\n');
       while (lines.length && lines.join('\n').length + person.length + 2 > MAX_HANDOFF_MESSAGE) lines.pop();

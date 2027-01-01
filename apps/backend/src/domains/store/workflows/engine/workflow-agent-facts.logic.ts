@@ -246,13 +246,16 @@ export function aheadOfTheOrder(sentence: string, known: readonly KnownRecord[])
 /** «Se está preparando», «se están preparando tus hamburguesas» */
 const BEING_PREPARED = /(?:^[^\p{L}]*(?:(?:claro|ya|list[oa])[^\p{L}]+)*(?:ya )?|\b(?:pedido|orden|comida) (?:ya )?)se (?:esta|estan) (?:ya )?(?:preparando|alistando|empacando|cocinando|despachando)(?= *(?:[.,;!]|$)| (?:tus?|sus?|el pedido|la orden|en (?:la )?cocina|ahora|ya)\b)/gu;
 /** «Ten listos $42.000», «prepara $42.000 en efectivo»: for the one who brings it. */
+const CASH = '(?:efectivo|dinero|plata|billetes?)';
+/** Review r18 (m3) · «Ya puedes alistar el efectivo», «ten listo el efectivo» */
+const GET_THE_CASH = new RegExp(`\\b(?:(?:ten|tenga|tener|mant\\p{L}+) (?:ya |por favor )?(?:list[oa]s?|a (?:la )?mano|prepar\\p{L}+)|(?:alist|prepar)(?:a|e|ar|ando))(?: ya)? (?:(?:el|tu|la|los|su) )?${CASH}(?!\\p{L})`, 'gu');
 const HAVE_IT_READY = new RegExp(`\\b(?:(?:ten|tenga|tener|mant\\p{L}+) (?:ya |por favor )?(?:list[oa]s?|a (?:la )?mano|prepar\\p{L}+)|(?:prepara|prepare|alista|aliste))(?: (?:los|el|la|un total de|el total de|el valor de))* (?:\\$|\\d{1,3}[.,]\\d{3}|\\d+ mil\\b)`, 'gu');
 
 /** Review r17 (m4) · Without any order nothing is being prepared, and nobody comes to charge. */
 export function asIfOrdered(sentence: string, known: readonly KnownRecord[]): boolean {
   if (known.some(({ kind, live }) => kind === 'order' && live)) return false;
   const flat = flatOf(sentence).normalize('NFC');
-  return [BEING_PREPARED, HAVE_IT_READY].some((pattern) => [...flat.matchAll(pattern)].some(({ index }) => !DENIES.test(clauseBefore(flat, index)) && !DEPENDS.test(flat.slice(0, index))));
+  return [BEING_PREPARED, HAVE_IT_READY, GET_THE_CASH].some((pattern) => [...flat.matchAll(pattern)].some(({ index }) => !DENIES.test(clauseBefore(flat, index)) && !DEPENDS.test(flat.slice(0, index))));
 }
 
 const MONEY_NOUN = '(?:pagos?|saldos?|deudas?|cuentas?|valor(?:es)?|cobros?|montos?|dinero|plata)';
@@ -262,8 +265,22 @@ const NOTHING_OWED = new RegExp(
     `(?:no (?:\\p{L}+ ){1,3}?|sin |ningun[oa]? )${MONEY_NOUN} pendientes?|(?:no (?:tienes?|hay|queda|quedan|presentas?|registras?) |sin )(?:(?:ningun[oa]?|mas) )?deudas?|no (?:me |nos |te )?(?:debes?|queda|falta) (?:ya )?nada(?! (?:mas )?(?:pendiente|de|que no)))(?!\\p{L})(?! (?:de|por) (?:entreg|despach|envi|sal|recog|prepar|confirm))`,
   'u',
 );
+/** «Nada por el domicilio», «nada hasta recibir», «nada para reservar»: how it is paid, not that it was. */
+const OF_A_CHARGE = '(?! (?:mas )?(?:por|de|del|extra|adicional|ahora|todavia|aun|hasta|antes|para|en linea|anticipad\\p{L}*)(?!\\p{L}))';
+const ENDS_THERE = '(?= *(?:[.,;:!)]|$))';
+/** Review r18 (m1) · The same with another verb: «no tienes que pagar nada», «no hay saldo», «tu cuenta está en ceros». */
+const OWES_NONE = new RegExp(
+  `\\bno (?:(?:me|nos|te|le) )?(?:tienes?|debes?|hay|necesitas?|falta|queda|toca|hace falta|es necesario) (?:que |por )?(?:pag(?:ar|ues)|cancelar|abonar|consignar|transferir)(?:l[eo]|nos|me)?(?: (?:mas|ya))*(?: nada(?!\\p{L})${OF_A_CHARGE}|${ENDS_THERE})|` +
+    `\\bno (?:(?:me|nos|te|le|se) )?(?:aparec|figur|registr|present|ve|hay|tien|qued|encuentr|encontr|exist)\\p{L}* (?:(?:ya|aqui|ningun[oa]?|algun[oa]?|mas|otr[oa]s?|en el sistema) )*(?:deudas?|saldos?)(?!\\p{L})(?! (?:a favor|disponible|suficiente|de puntos|en (?:nequi|daviplata|tu)))|` +
+    `\\bnada (?:mas )?(?:por|que) pagar(?!\\p{L})${OF_A_CHARGE}|\\bno (?:me|nos) debes(?! (?:que|de))(?: nada)?${ENDS_THERE}|` +
+    `\\b(?:saldos?|cuentas?|deudas?|pendientes?)(?: (?:pendiente|total|actual|es|esta|estan|queda|quedo|quedaron|en|de|a|por|pagar))* ceros?(?!\\p{L})|\\blibres? de (?:deudas?|saldos?)(?!\\p{L})`,
+  'u',
+);
 /** DINERO · Review r14 (m1): it tells the customer that they owe nothing. */
-export const saysNothingOwed = (sentence: string): boolean => NOTHING_OWED.test(plain(sentence).normalize('NFC'));
+export const saysNothingOwed = (sentence: string): boolean => {
+  const flat = plain(sentence).normalize('NFC');
+  return NOTHING_OWED.test(flat) || OWES_NONE.test(flat);
+};
 
 /** «Recibimos tu pago», «tu pago del pedido fue recibido»: only with nothing owed. «Una persona verifica el pago» is still to come. */
 const PAID =
@@ -278,10 +295,10 @@ function stateTold(flat: string, saved: SavedRecord): Told | null {
   let found: Told | null = null;
   let rest = flat;
   // «No tienes nada pendiente»: of the money, not of the kitchen.
-  if (saved.pending !== undefined && NOTHING_OWED.test(flat)) {
+  if (saved.pending !== undefined && (NOTHING_OWED.test(flat) || OWES_NONE.test(flat))) {
     if (!isPaid(saved)) return 'contradicts';
     found = 'agrees';
-    rest = flat.replace(NOTHING_OWED, ' ');
+    rest = flat.replace(NOTHING_OWED, ' ').replace(OWES_NONE, ' ');
   }
   for (const { says, holds, later } of STATE_CLAIMS) {
     for (const match of rest.matchAll(new RegExp(says.source, 'gu'))) {

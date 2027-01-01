@@ -44,8 +44,10 @@ import { SAVED, flatOf, givesFacts, onlyThanks, plainAnswer, saysItIsClosed, say
 import { listsData, requestsData, withBullets, withoutRequests } from './workflow-agent-requests.logic';
 import { BEFORE_MAKING_IT, asksForMoreItems, asksIfRight, givesForMade, onlyTakesItems, putsTogether, repeatsItems, saleKindOf, saysItIsMade } from './workflow-agent-nothing-made.logic';
 import { deniesMoneyOwed, paidTold, thanksForProof, toldOfPaying } from './workflow-agent-paid.logic';
+import { stillLacks } from './workflow-agent-offers.logic';
 import { summaryIn } from './workflow-agent-summary.logic';
-import { gaveEverything, gaveSaleData, nothingMore, refuses, saysItCannot } from './workflow-agent-sale-data.logic';
+import { Wish, inPlay, namesSetAside, wishOf } from './workflow-agent-aim.logic';
+import { asksToWait, gaveEverything, gaveSaleData, nothingMore, refuses, saysItCannot } from './workflow-agent-sale-data.logic';
 
 /**
  * Review r6 of QUI-1547 (M1) · The only gate for what the AI says to a
@@ -75,6 +77,8 @@ export interface GateContext {
   closes?: boolean;
   /** Before the last message the customer had already given the data of a sale. */
   gaveBefore?: boolean;
+  /** What they want, read from the whole talk; absent: from the last two messages. */
+  wish?: Wish;
   /** Today in the store, YYYY-MM-DD. */
   today: string;
 }
@@ -106,8 +110,8 @@ const ABOUT_STATUS =
 /** The customer asks for something new or another thing, or answers what the store asked. */
 export function wantsSomething(asked: string, saidBefore = ''): boolean {
   const flat = plain(asked).replace(ONLY_ASKING, ' ');
-  if (WANTS.test(flat)) return true;
-  return asksCustomer(saidBefore) && !onlyThanks(asked) && !ABOUT_STATUS.test(flat);
+  if (WANTS.test(asksToWait(asked) ? flat.replace(/\b(?:dame|deme)\b/g, ' ') : flat)) return true;
+  return !asksToWait(asked) && asksCustomer(saidBefore) && !onlyThanks(asked) && !ABOUT_STATUS.test(flat);
 }
 
 /** «Quiero el estado de mi pedido», «necesito que me digan cómo va»: they only want to know. */
@@ -196,6 +200,21 @@ function answersAboutStore(sentence: string, ctx: GateContext, existing: boolean
   const parts = flatOf(sentence).split(/[,;:]|\by (?=(?:el|la|los|las)\b|\p{L}+(?:[aei]mos|ando|iendo)\b)/u).map(clean).filter((part) => part && part !== 'claro');
   return parts.some(answers) && parts.every((part) => answers(part) || givesFacts(part));
 }
+
+/**
+ * Review r18 (m2) · «Sí, puedes recogerlo en la tienda. ¿Qué deseas pedir?»: with
+ * nothing created it only says that it can be done, when they asked it or the
+ * text still asks what they want. «Ya puedes recogerlo» is another thing.
+ */
+const MAY_PICK_UP = /^(?:claro )?(?:(?:tambien|si) )*(?:(?:l[oa]s? )?(?:puedes|podrias) (?:(?:pasar|venir) (?:a|por) )?(?:recog|reclam|retir)er?(?:ar)?(?:l[oa]s?)?|(?:l[oa]s? )?(?:puedes|podrias) (?:recoger|reclamar|retirar)|se puede recoger)(?: (?:aqui|directamente|sin problema))*(?: en (?:la tienda|el local|nuestr[oa] \p{L}+|el punto|la sede|el mostrador))?$/u;
+const ASKS_PICK_UP = /\b(?:pued\p{L}*|podria\p{L}*|se puede|hay (?:como|forma)|tienen?)\b[^.!]*\b(?:recog|reclam|retir|pasar por)\p{L}*/u;
+const ASKS_WHAT = /\b(?:que|cual(?:es)?)\b[^?]*\b(?:pedir|ordenar|llevar|comprar|pides|llevas|antoj\p{L}*|provoca)\b/u;
+const mayPickUp = (sentence: string, ctx: GateContext, questions: readonly string[]): boolean =>
+  MAY_PICK_UP.test(onlyWords(sentence)) && ((ASKS_PICK_UP.test(plain(ctx.asked)) && !ctx.gaveBefore) || questions.some((question) => ASKS_WHAT.test(question)));
+
+/** Review r18 (m3) · «Nuestro equipo ya recibió tu solicitud», «recibimos tu solicitud»: someone is on it. */
+const A_REQUEST = '(?:tu|su|la) (?:solicitud|requerimiento)';
+const THEY_HAVE_IT = new RegExp(`\\b(?:equipo|cocina|tienda|restaurante|local|asesor\\p{L}*|encargad[oa]) (?:ya |tambien )*(?:recibio|tiene|tomo|registro|esta (?:con|gestionando|procesando|revisando|atendiendo)) (?:ya )?(?:tu|su|la|el) (?:solicitud|requerimiento|pedido|orden)(?!\\p{L})|\\b(?:recibimos|recibi|tenemos|tengo|hemos recibido|tomamos|registramos|procesamos|gestionamos|estamos (?:gestionando|procesando|atendiendo)) (?:ya )?${A_REQUEST}(?!\\p{L})|\\b${A_REQUEST} (?:ya )?(?:fue|ha sido|quedo|esta) (?:ya )?(?:recibid|registrad|tomad|procesad|en)`, 'u');
 
 // ── What the text says was done ────────────────────────────────────────────
 
@@ -545,6 +564,13 @@ const OTHER_CHARGE =
 const TO_PAY = /\b(?:debes|debe|pagas?|pagarias|pago|transfiere|consigna|a pagar|(?:tienes|tiene|debes) que pagar|debes pagar|por pagar|saldo|faltan?|te (?:sale|cobr\p{L}*)|total)\b/u;
 const OWES = /\b(?:debes|debe|saldo|faltan?|por pagar)\b(?! pagar)/;
 const OF_THE_RECORD = /\b(?:tu|su|el|la|este|esta)\s+(?:pedido|orden|compra|cita|reserva|cotizacion)\b/;
+const DELIVERY = '(?:domicilio|envio|flete|entrega)';
+const INCLUDED = new RegExp(`\\b(?:ya )?(?:con|incluid[oa]s?|incluye(?:ndo)?|sumando)(?: ya)? (?:(?:el|la|tu|su) )?(?:(?:costo|valor) (?:de|del) (?:la )?)?${DELIVERY}(?: (?:ya )?incluid[oa])?(?!\\p{L})|\\b(?:(?:el|la|tu|su) )?${DELIVERY} (?:ya )?incluid[oa](?!\\p{L})`, 'gu');
+/** Review r18 (m1) · DINERO: «son $47.000 con domicilio incluido» is the whole amount, not what the delivery costs. */
+const withoutIncluded = (clause: string): string => {
+  const rest = clause.replace(INCLUDED, ' ');
+  return amountsIn(clause).length === 1 && !OTHER_CHARGE.test(rest) ? rest : clause;
+};
 /** With only these words around the amount, the sentence tells nothing else. */
 const ONLY_THE_AMOUNT =
   /\b(?:ya|claro|list[oa]|perfecto|son|es|vale|cuesta|suma|quedo|queda|en|un|el|la|lo|de|del|por|a|y|que|con|tu|su|este|esta|pedido|orden|compra|cita|reserva|cotizacion|total|valor|saldo|debes|pagas|pagar|tienes|falta|faltan|te|sale|pesos|importe)\b/g;
@@ -581,6 +607,7 @@ function amountTold(sentence: string, ctx: GateContext): 'agrees' | 'contradicts
     !/\b(?:deb|pag|total|saldo)\p{L}*|\bcuanto (?:es|seria|son|serian)\b/u.test(asked);
   const clauses = flat
     .split(/,(?!\d)|;|\s(?:y|pero)\s/)
+    .map(withoutIncluded)
     .filter((clause) => amountsIn(clause).length > 0 && !OTHER_CHARGE.test(clause))
     .filter((clause) => TO_PAY.test(clause) || OF_THE_RECORD.test(clause) || (!ofAProduct && !namesProduct(clause, ctx)));
   if (!clauses.length) return null;
@@ -657,6 +684,8 @@ function onlyOpeningHours(text: string): boolean {
   return told.length > 0 && told.every((flat) => OPENING_HOURS.test(flat));
 }
 
+/** «Tómate tu tiempo»: the customer has not decided yet. */
+const PATIENT = /\btomate (?:tu|el) tiempo\b|\bsin afan\b/;
 /** «Te esperamos», «nos vemos»: next to an hour it is a yes. */
 const AWAITS = /\bte esper(?:o|amos)\b|\bnos vemos\b/;
 
@@ -704,9 +733,26 @@ const REMINDS = /^[^\p{L}]*(?:por favor|recuerda|llega|trae|procura|no olvides|t
 const remindsOnly = (flat: string): boolean =>
   REMINDS.test(flat) && !amountsIn(flat).length && ![...flat.matchAll(CLOCK)].length && withoutDate(flat, undefined, '2000-01-01') !== null;
 
+const wishIn = (ctx: GateContext): Wish =>
+  ctx.wish ?? wishOf([{ role: 'assistant', content: ctx.saidBefore }, { role: 'user', content: ctx.asked }]);
+
+/**
+ * Review r18 (M1) · `ctx` without the records that what the customer wants now
+ * has nothing to do with. DINERO: what is owed is always compared with all of them.
+ */
+function withoutOthers(ctx: GateContext, text: string): GateContext {
+  const known = inPlay(ctx.known, wishIn(ctx), ctx.created);
+  if (known === ctx.known || namesSetAside(text, ctx.known, known)) return ctx;
+  return { ...ctx, known, heard: [ctx.heard, ...ctx.known.map(({ number }) => number)].join('\n') };
+}
+/** «Debes $50.000», «tu saldo es $50.000»: of what they already have. */
+const OF_THE_DEBT = /\b(?:saldo|deudas?|debes(?! (?:que )?pagar))\b/;
+const wrongDebt = (sentence: string, all: GateContext): boolean => OF_THE_DEBT.test(plain(sentence)) && amountTold(sentence, all) === 'contradicts';
+
 /** Why `text` may not reach the customer, or null when it may. */
-export function gateStop(text: string, ctx: GateContext): GateStop | null {
+export function gateStop(text: string, all: GateContext): GateStop | null {
   if (!text) return null;
+  const ctx = withoutOthers(all, text);
   // Review r10 (m4): «👍» alone reads as a yes.
   const whole = /[\p{L}\d]/u.test(text) || !text.trim() ? withBullets(tidy(text)) : '¡Listo!';
   const listed = listsData(whole);
@@ -758,9 +804,10 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
     // Review r11 (m2): «ya puedes pasar por él», «el domiciliario está cerca».
     if (!moved && aheadOfTheOrder(said, ctx.known)) return { kind: 'order', reason: 'claims' };
     if (!ctx.created.size && !proposes && asIfOrdered(said, ctx.known)) return { kind: 'order', reason: 'claims' };
-    const unpaid = deniesDebt(said, ctx);
+    const unpaid = deniesDebt(said, all);
     if (unpaid) return { kind: unpaid.kind, reason: 'claims', payment: true };
-    if (unbackedPayment(said, ctx, whole)) return { kind: about, reason: 'claims', payment: true };
+    if (unbackedPayment(said, all, whole)) return { kind: about, reason: 'claims', payment: true };
+    if (ctx !== all && wrongDebt(said, all)) return { kind: about, reason: 'claims' };
     // Next to a question or a person who checks it, it gives nothing for done.
     if (open && thanksForProof(said, ctx.customerName)) {
       answered = true;
@@ -801,6 +848,16 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
       if (said !== sentence) left.push(sentence.slice(sentence.indexOf('¿')));
       continue;
     }
+    if (nothingMade && mayPickUp(said, ctx, questions)) {
+      answered = true;
+      if (said !== sentence) left.push(sentence.slice(sentence.indexOf('¿')));
+      continue;
+    }
+    // With the data given and nothing else to ask, nobody received anything.
+    const takenOver = THEY_HAVE_IT.exec(plain(said));
+    if (nothingMade && gave && takenOver && !promised && !requests && !stillLacks(questions) && !/\b(?:no|si|cuando|apenas)\b/.test(plain(said).slice(0, takenOver.index))) {
+      return { kind: saleKindOf(said, `${ctx.saidBefore}\n${ctx.asked}`), reason: 'claims' };
+    }
     const acts = actsOf(said, existing);
     // «Cambié tu pedido: …» tells a change that nobody made.
     if (summary.has(sentence.trim()) && !(existing && acts.some((verb) => CHANGES.test(verb)))) {
@@ -813,6 +870,8 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
     }
     const pending = acts.filter((verb) => {
       if (open && WRITES_DOWN.test(verb)) return false;
+      // «La pizza se agotó»: nobody did it.
+      if (/^(?:agot|acab)/.test(verb) && !/\bacab\p{L}* de\b/u.test(plain(said))) return false;
       // Before anything exists the AI may put the order together while it asks.
       if (!existing && ctx.created.size === 0) return !(open && !UNDOES.test(verb) && putsTogether(verb, said)) && !SAVED.test(plain(said));
       return ctx.created.size === 0 || CHANGES.test(verb);
@@ -858,7 +917,7 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   if (wants && existing && !backed && !proposes && !promised && acceptsChange(rest, ctx, open && !onlyExtra)) return { kind: about, reason: 'claims' };
   if (wants && existing && !open && !backed && !givesFacts(rest)) return { kind: about, reason: 'unclear' };
   // «Quiero una pizza» → «¡Con gusto, Ana!» reads as a yes too.
-  if (wants && !open && !backed && plainAnswer(rest) === 'courtesy') return { kind: about, reason: 'unclear' };
+  if (wants && !open && !backed && !PATIENT.test(plain(rest)) && plainAnswer(rest) === 'courtesy') return { kind: about, reason: 'unclear' };
   // The flow closes the sale and the customer just gave their data: whatever it
   // informs, they would wait for something that does not exist.
   // «Quiero una cita mañana» → «Mañana atendemos de 9 a. m. a 6 p. m.»: they still choose the hour.
@@ -895,7 +954,8 @@ const ofTheStore = (flat: string): boolean => /\bnuestr[oa]s?\b/.test(flat) && !
  * was created in an earlier turn proves it too, with the state that is saved,
  * unless the customer is now asking for another thing.
  */
-function toldAsDone(text: string, ctx: GateContext): GateStop | null {
+function toldAsDone(text: string, all: GateContext): GateStop | null {
+  const ctx = withoutOthers(all, text);
   const whole = tidy(text.replace(/[*_~]/g, ''));
   const about = ctx.known.find((record) => record.live)?.kind ?? null;
   const more = asksForMore(ctx.asked, ctx.saidBefore, ctx.known);
@@ -913,9 +973,10 @@ function toldAsDone(text: string, ctx: GateContext): GateStop | null {
   for (const sentence of sentences) {
     const said = withoutRequests(withoutQuestions(sentence));
     if (!/\p{L}{2}/u.test(said)) continue;
-    const unpaid = deniesDebt(said, ctx);
+    const unpaid = deniesDebt(said, all);
     if (unpaid) return { kind: unpaid.kind, reason: 'claims', payment: true };
-    if (unbackedPayment(said, ctx, whole)) return { kind: about, reason: 'claims', payment: true };
+    if (unbackedPayment(said, all, whole)) return { kind: about, reason: 'claims', payment: true };
+    if (ctx !== all && wrongDebt(said, all)) return { kind: about, reason: 'claims' };
     if (!moved && aheadOfTheOrder(said, ctx.known)) return { kind: 'order', reason: 'claims' };
     if (!ctx.created.size && !asksIfRight(questions) && asIfOrdered(said, ctx.known)) return { kind: 'order', reason: 'claims' };
     const flat = plain(said);
@@ -947,7 +1008,7 @@ export function templateStop(values: ReadonlyArray<{ value: string; lines: reado
       if (stop?.reason === 'claims') return stop;
       continue;
     }
-    const stop = wrongFigure(lines, ctx);
+    const stop = wrongFigure(lines, withoutOthers(ctx, text));
     if (stop) return stop;
   }
   return toldAsDone(text, ctx);

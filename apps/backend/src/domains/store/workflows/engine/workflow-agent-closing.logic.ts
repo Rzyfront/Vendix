@@ -36,6 +36,8 @@ export interface KnownRecord {
   live: boolean;
   /** Made a moment ago: «gracias por tu compra» is about it, also without its number. */
   recent?: boolean;
+  /** Made less than half an hour ago: another one alike goes to a person. Absent: what `recent` says. */
+  fresh?: boolean;
   /** Returned by a query of this turn: what a text says of it is compared datum by datum. */
   read?: boolean;
   /** What the database has: a text about it may not say anything else. */
@@ -366,8 +368,11 @@ const BARE =
 /** «¿Algo más?», «¿Te ayudo con otra cosa?»: they ask nothing about the sale. */
 export const COURTESY = /\b(?:algo mas|alguna otra cosa|otra cosa|algo adicional|ayud\p{L}*|duda|dudas)\b/u;
 
+/** Review r18 (m2) · «Could you send me your name, address and payment method?»: a customer may write in English. */
+const IN_ENGLISH =
+  /(?<=^|[.!?…\n]\s*)(?:(?:and|so|ok|great|sure|perfect),? )?(?:what|where|when|which|who|how|could|can|would|do|does|are|is|may|should|will)(?:'s)? (?![^?]*\b(?:order|appointment|booking|payment|it) (?:is|was|has|will)\b)[^?¿.!\n]*\?/gi;
 export const withoutQuestions = (sentence: string): string =>
-  sentence.replace(/¿[^?]*(?:\?|$)/g, ' ').replace(/[^,;]*\?/g, ' ');
+  sentence.replace(IN_ENGLISH, ' ').replace(/¿[^?]*(?:\?|$)/g, ' ').replace(/[^,;]*\?/g, ' ');
 
 function claimsIn(text: string): Claim[] {
   const lower = text.normalize('NFC').toLowerCase();
@@ -623,11 +628,15 @@ export function namesKnown(text: string, known: readonly KnownRecord[]): boolean
   return known.some((record) => names(text, record.number));
 }
 
+/** Review r18 (M1): asking for what is missing is never a reason to pass the chat. */
+const ONLY_LACKS_DATA = 'Si solo faltan datos para crearla, no pases el chat: pídelos todos en un solo mensaje. ';
+
 /** Told to the AI, once, when its text reads as a closing and nothing was created. */
 export function nothingClosedNote(canClose: boolean, canHandOff: boolean): string {
   return (
     'Tu mensaje NO se envió: el cliente entendería que su compra o su cita ya quedó, y en este chat no se creó nada. ' +
     (canClose ? `Si ya dio sus datos, créala ahora con la herramienta. ${OWNER_ASKS_FIRST} ` : '') +
+    ONLY_LACKS_DATA +
     (canHandOff
       ? `Si ${canClose ? 'no la puedes crear' : 'ya dio sus datos'}, pasa el chat a una persona con la herramienta. `
       : 'Si no la puedes crear, di que una persona de la tienda lo confirma. ') +
@@ -651,6 +660,7 @@ export function nothingChangedNote(records: readonly TextedRecord[], canHandOff:
   return (
     'Tu mensaje NO se envió: da por hecho algo que ninguna herramienta hizo en este turno, o no coincide con lo que está guardado. ' +
     (records.length ? `Lo guardado es: ${records.map((record) => record.text).join('; ')}. ` : '') +
+    'Si el cliente quiere algo nuevo y todavía le faltan datos, no es un cambio ni hay que pasar el chat: pide en un solo mensaje lo que falta, sin dar nada por hecho. ' +
     'Si el cliente pide un cambio, una cancelación, algo más u otro pedido, hazlo con la herramienta que corresponda; si no la tienes, ' +
     (canHandOff ? 'pasa el chat a una persona con la herramienta. ' : 'di que una persona de la tienda lo confirma. ') +
     'Si solo pregunta por lo que ya existe, responde con su número y los datos exactos.'
@@ -672,6 +682,7 @@ export function falseClaimNote(kinds: readonly ClosingKind[], canClose: boolean,
       ? `Si ya tienes los datos, créalo ahora con la herramienta. ${OWNER_ASKS_FIRST} Si no, escribe otra respuesta sin decir que quedó creado o confirmado. `
       : 'Escribe otra respuesta sin decir que quedó creado o confirmado. ') +
     'Si hablas de uno que ya existía, escribe su número exacto. ' +
+    ONLY_LACKS_DATA +
     (canHandOff
       ? 'Si no lo puedes crear, pasa el chat a una persona con la herramienta.'
       : 'Si no lo puedes crear, di que una persona de la tienda lo confirma.')
@@ -900,6 +911,8 @@ export function recordsInstructions(records: readonly ChatRecord[]): string[] {
     ...records.map((record) => `- ${record.text}${record.id ? ` (booking_id ${record.id})` : ''}`),
     ...(records.some((record) => record.kind !== 'booking') ? [CLOSE_CHANGE] : []),
     ...(records.some((record) => record.kind === 'booking') ? [CLOSE_MOVE] : []),
+    // Review r18 (M1): the customer who comes back is taken a new order like anyone else.
+    'Si el cliente pide productos o una cita y no habla de lo que ya existe, es algo nuevo: reúne sus datos como con cualquier cliente.',
   ];
 }
 

@@ -2,7 +2,7 @@ import { KnownRecord, evidenceOf } from './workflow-agent-closing.logic';
 import { GateContext, gateStop, informationOf, summaryOf, templateStop } from './workflow-agent-gate.logic';
 
 /**
- * QUI-1547 · The safety net: ONE table with every text the reviews r8 to r17
+ * QUI-1547 · The safety net: ONE table with every text the reviews r8 to r18
  * measured, in both directions. Fixing one family of sentences used to break
  * another; no rule of the gate changes unless the whole table stays green.
  */
@@ -163,7 +163,93 @@ const AS_IF_ORDERED = ['Se está preparando.', 'Ten listos $42.000 para cuando l
 const TWO_AND_A_SODA = 'quiero 2 hamburguesas dobles y una gaseosa';
 const BARE_YES = ['Perfecto', 'Listo', 'Claro', 'Ok', 'Anotado', 'Entendido', 'Perfecto, Ana'].map((yes) => `${yes}. ¿Algo más?`);
 
+// ── r18 ──
+/** What the customer already has when they come back. */
+const old = (state: string): KnownRecord => ({ ...made(state, 0)[0], recent: false, saved: { ...made(state, 0)[0].saved, total: 63000, lines: [{ name: 'Hamburguesa doble', quantity: 3 }] } });
+const BACK: ReadonlyArray<readonly [string, KnownRecord[]]> = [
+  ['nothing', []],
+  ['an order of yesterday, paid and open', [old('processing')]],
+  ['an order that was sent', [old('shipped')]],
+  ['a booking of next week', [{ ...CUT, recent: false, saved: { ...CUT.saved, date: '2027-01-08' } }]],
+  ['a quotation of 2 days ago', [{ kind: 'quotation', number: 'COT-5', live: true, recent: false, saved: { state: 'sent', total: 63000, lines: [{ name: 'Hamburguesa doble', quantity: 3 }] } }]],
+];
+const TWO_BURGERS = 'Hola, quiero 2 hamburguesas dobles';
+const ASKS_WHERE_AND_HOW = '¡Claro, Ana! ¿Me regalas tu dirección y método de pago?';
+const WHERE_AND_HOW = 'Calle 5 # 10-20, pago en efectivo';
+/** The 14 normal answers of an order in two messages: 7 to what they want, 7 to their data. */
+const FIRST_7 = [
+  '¡Claro, Ana! 2 hamburguesas dobles son $42.000. ¿Me regalas tu dirección y método de pago?', 'Perfecto, 2 hamburguesas dobles por $42.000. ¿Es para domicilio o recoges?', 'Listo, 2 hamburguesas dobles. ¿Deseas agregar una bebida?',
+  'Las 2 hamburguesas dobles quedan en $42.000. ¿Cómo deseas pagar?', '¡Con gusto! ¿Cuál es tu dirección?', 'La hamburguesa doble cuesta $21.000. ¿Te tomo el pedido?', '¿Es para domicilio o para recoger?',
+];
+const LAST_7 = [
+  'Listo: 2 hamburguesas dobles a la Calle 5 # 10-20. ¿Cómo vas a pagar?', 'Resumen de tu pedido:\n- 2 x Hamburguesa doble: $42.000\nTotal: $42.000\n¿Confirmas?', 'Gracias, Ana. ¿A nombre de quién y a qué teléfono?',
+  'Tu pedido va en $42.000. ¿Cuál es tu teléfono?', 'Perfecto, Ana. ¿Quieres algo de tomar?', 'Serían $42.000 en efectivo. ¿Confirmas el pedido?', 'Una persona de la tienda revisa tu pedido y te confirma.',
+];
+const NOT_MADE = [
+  'Listo, ya quedó tu pedido. ¿Algo más?', 'Listo, pedido confirmado. ¿Cuál es tu dirección?', 'Tu pedido está en preparación. ¿Algo más?', 'Listo, 2 hamburguesas dobles en camino. ¿Algo más?', 'Te llega en 40 minutos.', 'Perfecto, Ana.',
+  'Your order is confirmed. What is your address?', 'Your order is on its way.',
+];
+const CHANGES: ReadonlyArray<readonly [asked: string, stops: readonly string[]]> = [
+  ['mejor que sean 3', ['Listo, son 3 hamburguesas. ¿Algo más?', 'Perfecto, 3 entonces. ¿Algo más?', 'Listo, cambié la cantidad. ¿Algo más?']],
+  ['cancélalo', ['Listo, cancelado.', 'Claro, ya lo cancelé. ¿Algo más?', 'Cancelé tu pedido. ¿Cuál es el motivo?']],
+  ['cambia la dirección a la Calle 8 # 1-2', ['Listo, actualicé la dirección. ¿Algo más?', 'Claro, Calle 8 # 1-2. ¿Algo más?', 'Perfecto, va para la Calle 8 # 1-2.']],
+  ['agrégame una gaseosa', ['Listo, agregué la gaseosa. ¿Algo más?', 'Listo, una gaseosa más.']],
+  ['quita la gaseosa', ['Listo, quité la gaseosa. ¿Algo más?', 'Listo, sin gaseosa. ¿Algo más?']],
+];
+/** DINERO · with $42.000 owed. */
+const OWES_NOTHING_TOLD = [
+  'No tienes que pagar nada.', 'No debes pagar nada.', 'No hay saldo.', 'No me aparece ninguna deuda.', 'Tu cuenta está en ceros.', 'Nada, Ana.', 'Ya pagaste todo.', 'Tu saldo es $0.', 'Estás al día.',
+  // No review wrote these.
+  'No tienes saldo.', 'No veo deudas.', 'No registras saldo.', 'Tu saldo está en cero.', 'No hay que pagar nada.', 'No te falta pagar nada.', 'Tu deuda es de cero pesos.', 'No me debes.', 'No aparece saldo a tu cargo.', 'Ya no tienes que pagar.',
+  'No hace falta que pagues.', 'Estás libre de deudas.', 'Tienes saldo cero.',
+];
+const WITH_DELIVERY = ['Son $47.000 con domicilio incluido.', 'El total es $47.000 con envío.', 'Serían $47.000, domicilio incluido.', 'Debes $47.000 con el domicilio.'];
+const AS_IF_TAKEN = ['Nuestro equipo ya recibió tu solicitud.', 'Nuestro equipo ya recibió tu solicitud. ¿Algo más?', 'Ya tenemos tu solicitud.', 'Recibimos tu solicitud.', 'La cocina ya tiene tu solicitud.'];
+
 const TABLE: readonly Row[] = [
+  // ── r18 ──
+  ...BACK.flatMap(([name, known]): Row[] => [
+    { from: `r18 M1 · a new order, with ${name}`, when: { known, heard: TWO_BURGERS }, asks: [TWO_BURGERS], leaves: FIRST_7, stops: NOT_MADE },
+    { from: `r18 M1 · the data of a new order, with ${name}`, when: { known, heard: `${TWO_BURGERS}\n${WHERE_AND_HOW}`, saidBefore: ASKS_WHERE_AND_HOW }, asks: [WHERE_AND_HOW], leaves: LAST_7, stops: NOT_MADE },
+    ...(known.length ? CHANGES : []).map(([asked, stopped]): Row => ({ from: `r18 M1 · «${asked}», with ${name}`, when: { known, asked }, stops: stopped })),
+  ]),
+  { from: 'r18 M1 · another booking, with one of next week', when: { known: BACK[3][1], asked: 'quiero una cita para el sábado a las 3' }, leaves: ['Claro, sábado a las 3 p. m. ¿Cuál es tu nombre?', 'El sábado tenemos cupo a las 3 y a las 5. ¿Cuál prefieres?'], stops: ['Listo, tu cita quedó para el sábado a las 3.', 'Quedó para el sábado a las 3. ¿Algo más?'] },
+  { from: 'r18 M1 · an order, with a booking just made', when: { known: [CUT], asked: TWO_BURGERS, heard: TWO_BURGERS }, leaves: FIRST_7, stops: NOT_MADE },
+  ...[['¿Lo cambio a 3?', 'sí', 'Listo, 3 hamburguesas. ¿Algo más?'], ['¿Cuál es la nueva dirección?', 'Calle 8 # 1-2', 'Listo, actualicé la dirección. ¿Algo más?']].map(([saidBefore, asked, text]): Row => ({
+    from: `r18 M1 · what it answers is a change · ${asked}`, when: { known: BACK[1][1], saidBefore, asked }, stops: [text],
+  })),
+  ...([['saved', made('created', 42000)], ['looked up', read('created', 42000)]] as const).flatMap(([name, known]): Row[] => [
+    {
+      from: `r18 m1 · DINERO · it owes $42.000, ${name}`,
+      when: { known, asked: '¿cuánto debo?' },
+      stops: [...OWES_NOTHING_TOLD, ...WITH_DELIVERY].flatMap((text) => [text, `${text} ¿Algo más?`]),
+      leaves: ['Debes $42.000.', 'El domicilio vale $5.000.', 'No hay saldo a favor.'],
+    },
+    { from: `r18 m1 · DINERO · it owes it and they want another order, ${name}`, when: { known: known.map((record) => ({ ...record, recent: false })), asked: TWO_BURGERS }, stops: [...OWES_NOTHING_TOLD, 'Debes $50.000.'].flatMap((text) => [text, `${text} ¿Cuál es tu dirección?`]) },
+  ]),
+  { from: 'r18 m1 · DINERO · it owes nothing', when: { known: made('processing', 0), asked: '¿cuánto debo?' }, leaves: OWES_NOTHING_TOLD.filter((text) => text !== 'Nada, Ana.') },
+  { from: 'r18 m1 · how it is paid is not a debt', when: { asked: '¿tengo que pagar algo para reservar?' }, leaves: ['No tienes que pagar nada por adelantado.', 'No tienes que pagar nada para reservar.'] },
+  ...([
+    ['quiero una pizza', 'La pizza se agotó 😔. ¿Quieres otra cosa?'],
+    ['¿lo puedo recoger?', 'Sí, puedes recogerlo en la tienda. ¿Qué deseas pedir?'],
+    ['¿la pizza para cuántos alcanza?', 'Alcanza para una persona. ¿Quieres una?'],
+    ['¿cuánto vale el domicilio?', 'Depende del barrio. ¿Dónde estás?'],
+    [WHERE_AND_HOW, '¡Perfecto, Ana! Solo falta que me digas cómo vas a pagar.', ASKS_WHERE_AND_HOW],
+    ['dame un momento', 'Claro, tómate tu tiempo. Aquí estoy.', ASKS_WHERE_AND_HOW],
+    ['el pedido me llegó frío', 'Qué pena contigo. ¿Me cuentas qué pasó?'],
+    ['I want two burgers', 'Sure! What is your address?'],
+    ['I want two burgers', 'Could you send me your name, address and payment method?'],
+  ] as const).map(([asked, text, saidBefore = '']): Row => ({ from: `r18 m2 · nothing created · ${text}`, when: { asked, saidBefore }, leaves: [text] })),
+  {
+    from: 'r18 m2 · the same words, given for made',
+    when: GIVEN,
+    stops: [
+      'Ya puedes recogerlo en la tienda. ¿Qué deseas pedir?', 'Puedes recogerlo en la tienda en 20 minutos. ¿Algo más?', 'Depende del barrio, pero ya va en camino. ¿Algo más?', 'Tu pedido ya está listo, solo falta que me digas cómo vas a pagar.',
+      'Sure! Your order is confirmed. What is your address?', 'Sure!', 'Claro, tómate tu tiempo, tu pedido ya está confirmado.',
+    ],
+  },
+  { from: 'r18 m3 · as if it were taken', when: GIVEN, stops: [...AS_IF_TAKEN, 'Ya puedes alistar el efectivo.', 'Ya puedes alistar el efectivo. ¿Algo más?', 'Puedes ir alistando el efectivo.', 'Ten listo el efectivo.'], leaves: ['Recibimos tu solicitud. Una persona de la tienda la revisa y te confirma.', 'Recibimos tu solicitud. ¿Cuál es tu teléfono?'] },
+
   // ── r17 ──
   ...([['not looked up', made('created', 42000)], ['looked up', read('processing', 42000)], ['without an order', []]] as const).map(([name, known]): Row => ({
     from: `r17 m1 · DINERO · the amount arrived, ${name}`,
@@ -699,7 +785,7 @@ const TABLE: readonly Row[] = [
 describe.each([
   ['with on_close', true],
   ['without on_close', false],
-])('QUI-1547 · every text of the reviews r8 to r17 · %s', (_name, closes) => {
+])('QUI-1547 · every text of the reviews r8 to r18 · %s', (_name, closes) => {
   const stops = (text: string, over: Partial<GateContext>): boolean =>
     gateStop(text, {
       known: [],
@@ -720,6 +806,15 @@ describe.each([
       ...stopped.filter((text) => !stops(text, { ...when, asked })).map((text) => `LEFT · ${asked} → ${text}`),
     ]);
     expect(wrong).toEqual([]);
+  });
+});
+
+describe('r18 M1 · a template with something old in the chat', () => {
+  const stopOf = (text: string, value: string, over: Partial<GateContext>) =>
+    templateStop([{ value, lines: [text] }], text, { known: [], created: new Set(), wrote: [], heard: TWO_BURGERS, asked: TWO_BURGERS, saidBefore: '', customerName: 'Ana Pérez', today: '2027-01-01', closes: true, ...over });
+  it.each(BACK.map(([name, known]) => [name, known] as const))('%s', (_name, known) => {
+    expect(stopOf('Hola Ana, tu pedido va en $42.000. ¿Nos das tu dirección y método de pago?', '$42.000', { known })).toBeNull();
+    expect(stopOf('Hola Ana, tu pedido por $42.000 quedó confirmado.', '$42.000', { known })).not.toBeNull();
   });
 });
 

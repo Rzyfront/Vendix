@@ -21,7 +21,7 @@ const DRAFTS =
   'anot|apunt|tom|recib|agreg|anad|adicion|sum|inclu|quit|retir|cambi|modific|actualiz|correg|corrig|ajust|reemplaz|arm|calcul|cotic|cotiz|organi|resum|escog|eleg|elig|seleccion|inici';
 /** They only tell, or say how a product or the store is. */
 const OTHERS =
-  '[cn]ada|pedid|comid|bebid|medid|servid|agotad|incluid|ubicad|acompanad|recomendad|permitid|limitad|pensad|interesad|encantad|invitad|bienvenid|relacionad|necesitad|detallad|calculad|disponib|pendient|cerrad|ocupad';
+  '[cn]ada|sabad|pedid|comid|bebid|medid|servid|agotad|incluid|ubicad|acompanad|recomendad|permitid|limitad|pensad|interesad|encantad|invitad|bienvenid|relacionad|necesitad|detallad|calculad|disponib|pendient|cerrad|ocupad';
 export const DONE = `(?:(?!${DRAFTS}|${OTHERS})\\p{L}+(?:ad|id)[oa]s?|list[oa]s?(?! para)|hech[oa]s?|puest[oa]s?|exitos[oa]s?|activ[oa]s?|pag[oa]|un exito|en (?:firme|(?:el |la |nuestr[oa] )?(?:sistema|agenda|lista|cola|fila|cocina)))(?!\\p{L})`;
 const IS = '(?:esta|estan|quedo|quedaron|queda|quedan|va|van|sigue|se encuentra|aparece|figura|fue|salio|ya|ha sido|han sido|ha quedado|existe|todo)';
 const FILL = '(?: (?:ya|todo|muy|bien|oficialmente|correctamente|exitosamente|debidamente|siendo))*';
@@ -195,6 +195,10 @@ const ITS_MAKING: readonly RegExp[] = [
   /\bsolo (?:queda|quedan|hay|tengo|tenemos)\b/,
   // «Aquí tienes nuestras opciones:»
   new RegExp(`^(?:aqui (?:tienes?|estan?|van?)|est[oa]s son) (?:nuestr[oa]s?|l[oa]s|el|la|algun[oa]s) (?:${INFORMATION}|opciones|productos|promociones|horarios?)\\b`, 'u'),
+  // Review r18 (m2): «La pizza se agotó», «Alcanza para una persona», «Depende del barrio»
+  new RegExp(`^(?:(?:el|la|los|las) (?!${SALE}|cupo)(?:\\p{L}+ ){1,4}?)?(?:ya )?se (?:nos )?(?:agot|acab|termin)(?:o|aron)(?!\\p{L})`, 'u'),
+  /^(?:(?:el|la|los|las|cada) (?:\p{L}+ ){1,4}?)?(?:alcanzan?|rinden?|sirven?) para (?:(?:unas?|unos|como) )?(?:\d+|una?|dos|tres|cuatro|cinco|seis)(?: (?:o|a) (?:\d+|dos|tres|cuatro|cinco|seis))?(?: (?:personas?|porciones|adultos|ninos))?$/u,
+  new RegExp(`^(?:eso |el (?:valor|precio|costo) |la tarifa )?depende (?:de|del) (?:(?:el|la|los|las|tu|cada) )?(?:\\p{L}+ ?){1,4}$`, 'u'),
   // «Lamento mucho lo ocurrido»
   /^(?:mucho )?(?:lo (?:ocurrido|sucedido|que paso)|l[oa]s? (?:demora|molestias?|inconvenientes?|error))\b/,
   // «Solo regálame estos datos:»

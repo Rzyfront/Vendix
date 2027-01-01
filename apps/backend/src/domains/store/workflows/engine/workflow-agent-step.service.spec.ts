@@ -1525,6 +1525,58 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
       },
     );
 
+    describe('r18 M1 · the customer who comes back orders like a new one', () => {
+      const YESTERDAY = minutesAgo(24 * 60);
+      const PAID = { ...SAVED_ORDER, created_at: YESTERDAY, state: 'processing', payment_form: '1', remaining_balance: 0, payments: [{ id: 1, state: 'succeeded', amount: 36000 }], refunds: [] };
+      const WANTS = 'Hola, quiero 2 hamburguesas dobles';
+      const at = (message: ReturnType<typeof inbound>, minutes: number) => ({ ...message, created_at: minutesAgo(minutes) });
+      const ANSWER = '¡Claro, Ana! 2 hamburguesas dobles son $42.000. ¿Me regalas tu dirección y método de pago?';
+      const BEFORE: Record<string, Partial<Parameters<typeof setup>[0]>> = {
+        'an order of yesterday, paid': { orders: [PAID] },
+        'an order that was sent': { orders: [{ ...PAID, state: 'shipped' }] },
+        'an order of an hour ago': { orders: [{ ...PAID, created_at: minutesAgo(60) }] },
+        'a booking of next week': { orders: [], bookings: [SAVED_BOOKING] },
+      };
+      const CASES = Object.keys(BEFORE).flatMap((name) => (['order', undefined] as const).map((close) => [name, String(close), close] as const));
+
+      it.each(CASES)('%s · «Al terminar» %s · it leaves the first time', async (name, _close, close) => {
+        const t = await insists(ANSWER, { ...BEFORE[name], messages: [inbound(WANTS)], stage: makeStage({ tools: ORDER, ...(close && { on_close: close }) }) });
+        expect(t.ai.run).toHaveBeenCalledTimes(1);
+        expect(sentText(t)).toBe(ANSWER);
+      });
+
+      it.each(CASES)('%s · «Al terminar» %s · a false confirmation is stopped, and the AI is told to ask', async (name, _close, close) => {
+        const t = setup({
+          ...BEFORE[name],
+          stage: makeStage({ tools: ORDER, ...(close && { on_close: close }) }),
+          messages: [inbound(WANTS)],
+          aiResults: [says('¡Listo! Tu pedido quedó confirmado.'), says('Listo, 2 hamburguesas dobles por $42.000. ¿Cuál es tu dirección?')],
+        });
+        await t.service.execute(row);
+        const told = t.ai.run.mock.calls[1][0].messages.at(-1).content;
+        expect(told).toContain('no pases el chat');
+        expect(told).not.toContain('Lo guardado es');
+        expect(sentText(t)).toContain('¿Cuál es tu dirección?');
+      });
+
+      it('half an hour: one alike, just made, is still the same one', async () => {
+        reachesPerson(await insists('Listo, 3 hamburguesas clásicas. ¿Algo más?', { messages: [inbound('quiero 3 hamburguesas clásicas')] }), '3 hamburguesas');
+      });
+
+      it('what it changes is read from the whole talk', async () => {
+        const talk = (...first: any[]) => [...first, outbound('¿Cuál es la dirección?'), inbound('Calle 8 # 1-2')].map((message, i, all) => at(message, all.length - i));
+        const text = 'Listo, Calle 8 # 1-2. ¿Cómo vas a pagar?';
+        reachesPerson(await insists(text, { orders: [PAID], messages: talk(inbound('cambia la dirección de mi pedido')) }), text);
+        expect(sentText(await insists(text, { orders: [PAID], messages: talk(inbound(WANTS)) }))).toBe(text);
+      });
+
+      it('what was said before the order was made does not count', async () => {
+        const messages = [at(inbound(WANTS), 24 * 60 + 5), at(inbound('mejor que sean 3'), 1)];
+        const text = 'Listo, son 3. ¿Algo más?';
+        reachesPerson(await insists(text, { orders: [PAID], messages }), text);
+      });
+    });
+
     it.each(['Listo, lo cancelé. ¿Algo más?', 'Listo, te agregué la gaseosa. ¿La quieres fría?', 'Cambio realizado. Una persona te confirma.'])(
       'a question or a person next to it does not open it: «%s»',
       async (text) => void reachesPerson(await insists(text), text),

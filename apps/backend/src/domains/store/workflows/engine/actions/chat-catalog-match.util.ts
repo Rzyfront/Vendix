@@ -240,12 +240,46 @@ function inTurns(lists: readonly ChatCatalogEntry[][]): ChatCatalogEntry[] {
 const hasWhole = (query: string, [first]: readonly ChatCatalogEntry[]): boolean =>
   !!first && matchScore(query, first.name) >= SURE_SCORE;
 
+/** «Hamburguesa con papas» → «papas», unless the best product already has it («Café con Leche»). */
+const sidesOf = (part: string, [best]: readonly ChatCatalogEntry[]): string[] =>
+  normalizeSearchText(part)
+    .split(/\s+con\s+/)
+    .slice(1)
+    .map((side) => side.trim().replace(ASKING, ''))
+    .filter((side) => /\p{L}{3}/u.test(side) && !best?.text.tokens.some((name) => wordSimilarity(matchText(side).tokens[0] ?? '', name) >= CLEAR_WORD))
+    .slice(0, MAX_PARTS);
+
+/** «Papas» → «Papas a la Francesa», never «leche» → «Café con Leche»: it is sold by itself. */
+const soldAlone = (side: string, [first]: readonly ChatCatalogEntry[]): boolean => {
+  const [wanted] = matchText(side).tokens;
+  const [name] = first?.text.tokens ?? [];
+  return !!wanted && !!name && wordSimilarity(wanted, name) >= CLEAR_WORD;
+};
+
+/** The pieces of the query to look up, and how to put together what each one found. */
+function* lookUps(query: string): Generator<string, ChatCatalogEntry[], ChatCatalogEntry[]> {
+  const whole = yield query;
+  const parts = queryParts(query);
+  if (hasWhole(query, whole) && !parts.some(onlyTea) && !sidesOf(query, whole).length) return whole;
+  const lists: ChatCatalogEntry[][] = [];
+  for (const part of parts.length ? parts : [query]) {
+    const found = parts.length ? yield part : whole;
+    lists.push(found);
+    // Review r18 (n1) · «Hamburguesa doble con papas»: no product has both.
+    for (const side of sidesOf(part, found)) {
+      const beside = yield side;
+      if (soldAlone(side, beside)) lists.push(beside);
+    }
+  }
+  return lists.length > 1 ? inTurns(lists) : lists[0];
+}
+
 /** Every product that matches, best first. */
 export function matchChatCatalog(query: string, entries: readonly ChatCatalogEntry[]): ChatCatalogEntry[] {
-  const whole = matchOne(query, entries);
-  const parts = queryParts(query);
-  if (!parts.length || (hasWhole(query, whole) && !parts.some(onlyTea))) return whole;
-  return inTurns(parts.map((part) => matchOne(part, entries)));
+  const steps = lookUps(query);
+  let step = steps.next();
+  while (!step.done) step = steps.next(matchOne(step.value, entries));
+  return step.value;
 }
 
 function matchOne(query: string, entries: readonly ChatCatalogEntry[]): ChatCatalogEntry[] {
@@ -260,12 +294,10 @@ export async function matchBigChatCatalog(
   query: string,
   entries: readonly ChatCatalogEntry[],
 ): Promise<ChatCatalogEntry[]> {
-  const whole = await matchBigOne(query, entries);
-  const parts = queryParts(query);
-  if (!parts.length || (hasWhole(query, whole) && !parts.some(onlyTea))) return whole;
-  const lists: ChatCatalogEntry[][] = [];
-  for (const part of parts) lists.push(await matchBigOne(part, entries));
-  return inTurns(lists);
+  const steps = lookUps(query);
+  let step = steps.next();
+  while (!step.done) step = steps.next(await matchBigOne(step.value, entries));
+  return step.value;
 }
 
 async function matchBigOne(query: string, entries: readonly ChatCatalogEntry[]): Promise<ChatCatalogEntry[]> {

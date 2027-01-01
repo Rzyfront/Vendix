@@ -15,6 +15,9 @@ const A_QUESTION =
 const ASKS_TO_KNOW = /\b(?:precios?|informacion|info|menu|carta|catalogo|horarios?|ubicacion|ubicados|fotos?|opciones|promociones)\b/;
 const LEAVES_IT = /\b(?:lo (?:voy a )?pens\p{L}*|lo pienso|despues|luego|mas tarde|otro dia|por ahora no|solo (?:pregunt|mir|averigu|quer)\p{L}*)\b/u;
 const SAYS_NO = /^[^\p{L}]*no\b/u;
+/** «Dame un momento», «ya te digo»: they have not answered yet. */
+const WAIT_FOR_ME = /\b(?:(?:da(?:me|nos)|deme|espera(?:me)?|espere(?:me)?) (?:un|una|unos|que)|un (?:momento|momentico|minuto|segundo)|(?:ya|ahora|ahorita) (?:te|le|les) (?:digo|confirmo|escribo|mando|envio|paso|aviso)|(?:dejame|deja) (?:ver|pensar|revisar|mirar|preguntar)|ya vuelvo)\b/;
+export const asksToWait = (asked: string): boolean => WAIT_FOR_ME.test(plain(asked));
 const declinesToBuy = (told: string): boolean => SAYS_NO.test(told) || LEAVES_IT.test(told);
 
 /** What an order or a booking is made with, each one a different piece. */
@@ -55,7 +58,7 @@ export function gaveSaleData(asked: string, saidBefore: string): boolean {
   const told = toldIn(asked);
   if (!told) return false;
   if (piecesIn(told) >= ENOUGH_PIECES) return true;
-  if (declinesToBuy(told) || ASKS_TO_KNOW.test(told)) return false;
+  if (WAIT_FOR_ME.test(told) || declinesToBuy(told) || ASKS_TO_KNOW.test(told)) return false;
   const before = plain(saidBefore);
   if (ASKS_A_PIECE.test(before) && (asksCustomer(saidBefore) || /\bdatos\b/.test(before))) return true;
   return asksCustomer(saidBefore) && YES.test(told) && !ASKS_TO_KNOW.test(before);

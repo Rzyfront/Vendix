@@ -29,7 +29,7 @@ const MAX_NOTES = 500;
 /** Separates the name and the phone in the «Contacto» of the notes. */
 const CONTACT_SEPARATOR = ' · ';
 /** A sale of the same chat this recent is the same one, or the one being corrected. */
-const REPEATED_WITHIN_MS = 30 * 60_000;
+export const REPEATED_WITHIN_MS = 30 * 60_000;
 const PHONE = /^\+?\d{8,15}$/;
 
 const money = (value: number): number => Math.round(value * 100) / 100;
