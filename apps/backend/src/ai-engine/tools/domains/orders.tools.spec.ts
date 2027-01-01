@@ -1439,6 +1439,19 @@ describe('orders.tools · contrato T4', () => {
       expect(answer.ticket_cobro).toEqual({ order_id: 301, payment_id: 90, pending: true });
     });
 
+    it('una transferencia que espera al banco manda su pago a seguir', async () => {
+      const { deps, tools } = buildTools();
+      const waiting = { id: 90, state: 'pending', amount: 59500, gateway_response: { metadata: { awaiting_bank: true } } };
+      // El pago que pidió el comensal ya estaba en la orden: releerla no lo muestra como nuevo.
+      deps.ordersService.findOne.mockResolvedValue({ ...PENDING, payments: [waiting] });
+      deps.orderFlowService.payOrder.mockResolvedValue({ payment: { id: 90 }, awaiting_transfer: true });
+
+      const answer = await run(tools, 'pay_order', { order_id: 301, store_payment_method_id: 4 });
+
+      expect(answer.ticket_cobro).toEqual({ order_id: 301, payment_id: 90, awaiting_transfer: true });
+      expect(answer.next_step).toContain('PENDIENTE');
+    });
+
     it('si falla algo después de cobrar, no lo reporta como fallo y manda el ticket', async () => {
       const { deps, tools } = buildTools();
       deps.ordersService.findOne.mockResolvedValue(PENDING);

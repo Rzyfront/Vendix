@@ -174,9 +174,17 @@ export class WorkflowOperationsActions implements WorkflowActionGroup {
       const paid = await ctx.asPublisher(() =>
         this.orderFlow.payOrder(orderId, dto),
       );
+      const charge = paid as { payment?: { id?: number }; awaiting_transfer?: boolean };
       return {
         record_id: returnedId(paid.order, 'Order payment'),
-        ticket_cobro: { order_id: orderId },
+        ticket_cobro: {
+          order_id: orderId,
+          // The transfer waits for the bank: the screen follows it to print once it is validated.
+          ...(charge.awaiting_transfer === true && {
+            payment_id: charge.payment?.id,
+            awaiting_transfer: true as const,
+          }),
+        },
       };
     } catch (error) {
       // El cobro quedó aunque falló un paso posterior: si se diera por fallido, se cobraría otra vez.

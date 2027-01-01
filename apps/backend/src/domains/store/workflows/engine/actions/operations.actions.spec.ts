@@ -314,6 +314,15 @@ describe('WorkflowOperationsActions', () => {
       expectActsAsPublisher();
     });
 
+    it('a transfer waiting for the bank hands its payment to follow', async () => {
+      const b = build();
+      b.orderFlow.payOrder.mockResolvedValueOnce({ order: { id: 40 }, payment: { id: 90 }, awaiting_transfer: true });
+      await expect(run(b, 'vendix.order.register_payment', map)).resolves.toEqual({
+        record_id: 40,
+        ticket_cobro: { order_id: 40, payment_id: 90, awaiting_transfer: true },
+      });
+    });
+
     it('si cobró y falló un paso posterior, queda hecho con aviso y ticket; un rechazo sigue fallando', async () => {
       const b = build();
       b.orderFlow.payOrder.mockRejectedValueOnce(markPaymentApplied(new ConflictException({ message: 'mesa' })));

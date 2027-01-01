@@ -2070,12 +2070,13 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               next_step: partialBlock.next_step,
             });
           }
-          const paid: unknown = await orderFlowService.payOrder(orderId, validated.dto);
+          const paid = (await orderFlowService.payOrder(orderId, validated.dto)) as
+            | { payment?: { id?: number }; awaiting_transfer?: boolean }
+            | undefined;
           // Solo el cobro en línea por pasarela (Wompi, billetera) devuelve el id del pago.
-          const onlineId =
-            validated.dto.payment_type === 'online'
-              ? (paid as { payment?: { id?: number } } | undefined)?.payment?.id
-              : undefined;
+          const onlineId = validated.dto.payment_type === 'online' ? paid?.payment?.id : undefined;
+          // La transferencia espera al banco: el panel la sigue para sacar el ticket al validarse.
+          const transfer = paid?.awaiting_transfer === true;
           const seen = new Set((fresh.payments ?? []).map((p: any) => p.id));
           let paymentId: number | undefined;
           const check = await readOrderBack(orderId, (order) => {
@@ -2100,7 +2101,11 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
             // Para que el panel saque el ticket de este cobro.
             ticket_cobro: onlineId
               ? { order_id: orderId, payment_id: onlineId, pending: true }
-              : { order_id: orderId, payment_id: paymentId },
+              : {
+                  order_id: orderId,
+                  payment_id: (transfer ? paid?.payment?.id : undefined) ?? paymentId,
+                  ...(transfer && { awaiting_transfer: true }),
+                },
             ...check,
             ...(check.verificado && {
               next_step: check.quedo.cobro_por_confirmar
