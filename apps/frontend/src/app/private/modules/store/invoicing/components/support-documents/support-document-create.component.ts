@@ -20,6 +20,7 @@ import {
   Validators,
 } from '@angular/forms';
 
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { describeApiFailure } from '../../utils/invoicing-errors.util';
 import { supportAttachmentProblem } from './support-document-status.util';
 import { SupportDocumentService } from '../../services/support-document.service';
@@ -311,9 +312,16 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
           <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-info/30 bg-info-light p-3 text-sm text-text-primary" role="note" data-testid="new-vendor">
             <span>
               {{ vendor.name || 'El proveedor del documento' }}{{ vendor.document_number ? ' (' + vendor.document_number + ')' : '' }}
-              no está en tus proveedores. Créalo con los datos leídos o elige otro.
+              no está en tus proveedores.
+              {{
+                maySaveSuppliers()
+                  ? 'Créalo con los datos leídos o elige otro.'
+                  : 'Pide a un administrador que lo cree o elige otro.'
+              }}
             </span>
-            <app-button variant="outline" size="sm" [disabled]="submitting()" (clicked)="createVendor()">Crear proveedor</app-button>
+            @if (maySaveSuppliers()) {
+              <app-button variant="outline" size="sm" [disabled]="submitting()" (clicked)="createVendor()">Crear proveedor</app-button>
+            }
           </div>
         } @else if (canCreateSupplier()) {
           <app-button variant="outline" size="sm" [disabled]="submitting()" (clicked)="createVendor()">
@@ -789,6 +797,7 @@ export class SupportDocumentCreateComponent {
   private suppliersService = inject(SuppliersService);
   private currencyService = inject(CurrencyFormatService);
   private toast = inject(ToastService);
+  private readonly auth = inject(AuthFacade);
   private destroyRef = inject(DestroyRef);
 
   // ── Alta manual y corrección (QUI-1382) ──────────────────
@@ -924,9 +933,14 @@ export class SupportDocumentCreateComponent {
       !this.isAdjustment() &&
       !this.emissionResult(),
   );
+  /** El servidor rechaza el alta sin este permiso: los gerentes no lo tienen. */
+  readonly maySaveSuppliers = computed(() =>
+    this.auth.hasPermission('store:inventory:suppliers:create'),
+  );
   readonly canCreateSupplier = computed(() => {
     this.formTick();
     return (
+      this.maySaveSuppliers() &&
       !this.isPoMode() &&
       !this.isAdjustment() &&
       !this.supplierLocked() &&

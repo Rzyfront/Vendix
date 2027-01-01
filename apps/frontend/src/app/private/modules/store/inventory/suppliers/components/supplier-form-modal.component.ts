@@ -510,6 +510,8 @@ export class SupplierFormModalComponent {
     const rest: Record<string, any> = { ...fields };
     if (!rest['document_type']) delete rest['document_type'];
     if (!rest['verification_digit']) delete rest['verification_digit'];
+    // '' no es un correo para el DTO; `null` lo deja sin correo, también al editar.
+    rest['email'] = rest['email'] || null;
     const address = this.buildAddress();
     if (address) rest['address'] = address;
 

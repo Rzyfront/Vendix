@@ -19,8 +19,10 @@ export type SupportDocumentMissingField =
   | 'vendor_name'
   | 'vendor_address'
   | 'vendor_city'
+  | 'vendor_postal_code'
   | 'reference'
   | 'issue_date'
+  | 'due_date'
   | 'lines'
   | 'line_description'
   | 'line_unit_price'
@@ -46,6 +48,8 @@ export interface SupportDocumentScanVendor {
   municipality_code: string | null;
   city_name: string | null;
   department_name: string | null;
+  /** Del último documento de la plataforma; la IA no lo lee. */
+  postal_code: string | null;
   /** Proveedor ya registrado en la tienda con ese documento. */
   existing_supplier: { id: number; name: string } | null;
 }

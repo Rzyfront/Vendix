@@ -36,6 +36,7 @@ export interface SupportScanVendor {
   municipality_code: string | null;
   city_name: string | null;
   department_name: string | null;
+  postal_code: string | null;
   /** Proveedor de la tienda con ese mismo documento. */
   existing_supplier: { id: number; name: string } | null;
 }

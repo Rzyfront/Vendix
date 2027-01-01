@@ -141,5 +141,25 @@ describe('SupplierFormModalComponent — datos fiscales', () => {
     expect('document_type' in emitted[0]).toBeFalse();
     expect('verification_digit' in emitted[0]).toBeFalse();
     expect('address' in emitted[0]).toBeFalse();
+    expect(emitted[0].email).toBeNull();
+  });
+
+  it('un alta precargada sin correo no envía un correo vacío (QUI-1548)', async () => {
+    fixture.componentRef.setInput('prefill', {
+      code: 'PROV-1020304050',
+      name: 'Juana Pérez',
+      email: '',
+      tax_id: '1020304050',
+      document_type: '31',
+    });
+    await open(null);
+    const emitted: any[] = [];
+    component.save.subscribe((v) => emitted.push(v));
+
+    component.onSubmit();
+
+    expect(emitted[0]).toEqual(
+      jasmine.objectContaining({ name: 'Juana Pérez', document_type: '31', email: null }),
+    );
   });
 });

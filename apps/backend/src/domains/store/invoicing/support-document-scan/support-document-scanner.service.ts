@@ -362,10 +362,18 @@ export class SupportDocumentScannerService {
       orderBy: [{ state: 'asc' }, { id: 'asc' }],
       take: 20,
     });
-    const found = rows.find((row) => {
-      const stored = (row.tax_id ?? '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
-      return stored === number || (!!dv && stored === `${number}${dv}`);
-    });
+    const clean = (tax_id: string | null) =>
+      (tax_id ?? '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
+    // Una cédula también puede estar guardada como NIT con su dígito. Sin guion
+    // y con 10 cifras o menos sería igual a la cédula de otra persona.
+    const own_dv = dv ?? (/^\d+$/.test(number) ? computeNitDv(number) : null);
+    const withDv = (tax_id: string | null) =>
+      !!own_dv &&
+      clean(tax_id) === `${number}${own_dv}` &&
+      (!!dv || number.length >= 10 || /-\s*\d\s*$/.test(tax_id ?? ''));
+    const found =
+      rows.find((row) => clean(row.tax_id) === number) ??
+      rows.find((row) => withDv(row.tax_id));
     return found ? { id: found.id, name: found.name } : null;
   }
 
@@ -381,6 +389,7 @@ export class SupportDocumentScannerService {
         vendor_person_type: true,
         vendor_address: true,
         vendor_city_code: true,
+        vendor_postal_code: true,
         vendor_email: true,
         account_code: true,
       },
@@ -431,6 +440,9 @@ export class SupportDocumentScannerService {
             if (!vendor.municipality_code) {
               this.setMunicipality(vendor, previous.vendor_city_code);
             }
+            if (vendor.municipality_code === previous.vendor_city_code) {
+              vendor.postal_code = previous.vendor_postal_code;
+            }
             account_code = account_code || (previous.account_code ?? '');
           }
         } else {
@@ -449,7 +461,8 @@ export class SupportDocumentScannerService {
     const raw_document = obj(data.document);
     const currency = str(raw_document.currency, 10).toUpperCase();
     const foreign = !!currency && currency !== 'COP' && /^[A-Z]{3}$/.test(currency);
-    const read_lines = this.linesOf(data.lines, foreign, warnings);
+    const total = foreign ? null : totalOf(data.total);
+    const read_lines = this.linesOf(data.lines, foreign, total, warnings);
     let lines = read_lines;
     if (foreign) {
       warnings.push(
@@ -488,8 +501,18 @@ export class SupportDocumentScannerService {
       if (!vendor.name) miss('vendor_name', 'El nombre del proveedor');
       if (!vendor.address) miss('vendor_address', 'La dirección del proveedor');
       if (!vendor.municipality_code) miss('vendor_city', 'La ciudad del proveedor');
+      // Solo se le exige al residente, que va con NIT (DSAJ08a).
+      if (
+        !vendor.postal_code &&
+        (!vendor.document_type || vendor.document_type === '31')
+      ) {
+        miss('vendor_postal_code', 'El código postal del proveedor');
+      }
     }
     if (!document.issue_date) miss('issue_date', 'La fecha de la compra');
+    if (document.payment_form === '2' && !document.due_date) {
+      miss('due_date', 'La fecha de vencimiento, porque es a crédito');
+    }
     if (!lines.length) {
       miss('lines', 'Qué se compró y su valor');
     } else {
@@ -511,16 +534,10 @@ export class SupportDocumentScannerService {
         'No pudimos entender el documento. Prueba con una foto más clara o un PDF, pega el texto, o llena los datos a mano.',
       );
     } else {
-      const total = pesos(data.total)?.value ?? 0;
-      const totals = foreign
+      // Con un precio por escribir la suma nunca cuadra: ya se pide.
+      const totals = read_lines.some((l) => l.unit_price === null)
         ? null
-        : checkTotalsConsistency(
-            read_lines.map(
-              (l) => l.quantity * (l.unit_price ?? 0) * (1 + l.tax_rate / 100),
-            ),
-            total,
-            'COP',
-          );
+        : checkTotalsConsistency(read_lines.map(lineTotal), total ?? 0, 'COP');
       if (totals) warnings.push(totals);
       const uncertain = (Array.isArray(data.uncertain) ? data.uncertain : [])
         .map((key) => UNCERTAIN_LABELS[String(key)])
@@ -571,6 +588,7 @@ export class SupportDocumentScannerService {
       municipality_code: null,
       city_name: null,
       department_name: null,
+      postal_code: null,
       existing_supplier: null,
     };
 
@@ -693,6 +711,7 @@ export class SupportDocumentScannerService {
   private linesOf(
     raw: unknown,
     foreign: boolean,
+    total: number | null,
     warnings: string[],
   ): SupportDocumentScanLine[] {
     const rows = (Array.isArray(raw) ? raw : []).map(obj);
@@ -702,16 +721,10 @@ export class SupportDocumentScannerService {
       );
     }
     const odd_rates = new Set<number>();
-    const adjusted: string[] = [];
-    const lines = rows
+    const read = rows
       .slice(0, MAX_LINES)
-      .map((row): SupportDocumentScanLine => {
-        const price = foreign ? null : pesos(row.unit_price);
-        const has_price = !!price && price.value > 0;
-        if (has_price && price.value !== price.read) {
-          adjusted.push(`de ${formatPesos(price.read)} a ${formatPesos(price.value)}`);
-        }
-        const quantity = money(row.quantity);
+      .map((row) => {
+        const quantity = decimal(row.quantity);
         const read_rate = money(row.tax_rate) ?? 0;
         // «0.19» escrito como fracción.
         const rate =
@@ -720,11 +733,40 @@ export class SupportDocumentScannerService {
         return {
           description: str(row.description, 300) || null,
           quantity: quantity !== null && quantity > 0 ? quantity : 1,
-          unit_price: has_price ? price.value : null,
+          price: foreign ? null : pesos(row.unit_price),
           tax_rate: VAT_RATES.has(rate) ? rate : 0,
         };
       })
-      .filter((line) => line.description || line.unit_price !== null);
+      .filter((line) => line.description || (line.price?.read ?? 0) > 0);
+
+    // «950.5» puede ser 950,50 o 950.500: lo decide el total del documento.
+    const as = (reading: 'cents' | 'thousands') => (line: (typeof read)[number]) =>
+      lineTotal({
+        ...line,
+        unit_price: line.price ? (line.price[reading] ?? line.price.value) : null,
+      });
+    const fits = (reading: 'cents' | 'thousands') =>
+      !!total && !checkTotalsConsistency(read.map(as(reading)), total, 'COP');
+    const [cents, thousands] = [fits('cents'), fits('thousands')];
+    const reading = cents === thousands ? null : cents ? 'cents' : 'thousands';
+
+    const adjusted: string[] = [];
+    const unclear: string[] = [];
+    const lines = read.map(({ price, ...line }): SupportDocumentScanLine => {
+      const value =
+        (reading && price?.[reading]) || (price?.value ?? null);
+      if (price && price.read > 0 && value === null) {
+        unclear.push(formatPesos(price.read));
+      } else if (price && value && value !== price.read) {
+        adjusted.push(`de ${formatPesos(price.read)} a ${formatPesos(value)}`);
+      }
+      return { ...line, unit_price: value && value > 0 ? value : null };
+    });
+    if (unclear.length) {
+      warnings.push(
+        `No quedó claro si estos valores van en miles: ${unclear.slice(0, MAX_ADJUSTED_SHOWN).join('; ')}. Escríbelos como aparecen en el documento.`,
+      );
+    }
     if (adjusted.length) {
       const more = adjusted.length - MAX_ADJUSTED_SHOWN;
       warnings.push(
@@ -772,22 +814,67 @@ function money(value: unknown): number | null {
 }
 
 /**
+ * Cantidad: la coma es decimal («0,315 kg»), nunca separador de miles, salvo
+ * que se repita o la siga un punto. «1.500» sí son mil quinientos.
+ */
+function decimal(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  const token = /-?[.,]?\d[\d.,]*/.exec(str(value, 40))?.[0];
+  if (!token) return null;
+  let text = token.replace(/[.,]+$/, '');
+  if (/^-?\d{1,3}(,\d{3})+\.\d+$|^-?\d{1,3}(,\d{3}){2,}$/.test(text)) {
+    text = text.replace(/,/g, '');
+  } else if (/^-?[1-9]\d{0,2}(\.\d{3})+(,\d+)?$/.test(text)) {
+    text = text.replace(/\./g, '');
+  }
+  const parsed = Number(text.replace(',', '.'));
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+interface ReadPesos {
+  read: number;
+  /** Pesos enteros; `null` si no se sabe cuál de las dos lecturas es. */
+  value: number | null;
+  /** Las dos lecturas posibles, solo cuando hay duda. */
+  cents?: number;
+  thousands?: number;
+}
+
+/**
  * Valor leído → pesos enteros. Son centavos de verdad, y se redondean, si el
  * texto trae coma decimal o el valor llega a 1.000: antes de un separador de
- * miles nunca hay más de tres cifras. Lo demás (24.99) es un «24.990» que la
- * IA leyó mal, y se corrige por mil.
+ * miles nunca hay más de tres cifras. Lo demás (24.99) puede ser un «24.990»
+ * que la IA leyó mal o unos centavos: solo tres decimales exactos (24.995) son
+ * miles sin más; el resto lo decide el total.
  */
-function pesos(raw: unknown): { read: number; value: number } | null {
+function pesos(raw: unknown): ReadPesos | null {
   const read = money(raw);
   if (read === null) return null;
-  const cents =
+  const cents = Math.round(read);
+  const repair = repairScannedAmount(read, COP);
+  if (
+    !repair.repaired ||
     Math.abs(read) >= 1000 ||
-    (typeof raw === 'string' && /,\d+\D*$/.test(raw) && !Number.isInteger(read));
+    (typeof raw === 'string' && /,\d+\D*$/.test(raw))
+  ) {
+    return { read, value: cents };
+  }
+  const thousands = repair.value;
   return {
     read,
-    value: Math.round(cents ? read : repairScannedAmount(read, COP).value),
+    value: /\.\d{3}$/.test(String(read)) ? thousands : null,
+    cents,
+    thousands,
   };
 }
+
+const totalOf = (raw: unknown): number | null => pesos(raw)?.value ?? null;
+
+const lineTotal = (line: {
+  quantity: number;
+  unit_price: number | null;
+  tax_rate: number;
+}): number => line.quantity * (line.unit_price ?? 0) * (1 + line.tax_rate / 100);
 
 const formatPesos = (value: number): string =>
   value.toLocaleString('es-CO', { maximumFractionDigits: 2 });

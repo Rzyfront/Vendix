@@ -25,6 +25,7 @@ describe('VendorSupportDocumentFormModalComponent — llenar con IA (QUI-1548)',
       municipality_code: '11001',
       city_name: 'Bogotá',
       department_name: 'Bogotá',
+      postal_code: '110111',
       existing_supplier: null,
       ...vendor,
     },
@@ -95,6 +96,7 @@ describe('VendorSupportDocumentFormModalComponent — llenar con IA (QUI-1548)',
         vendor_nit: '1020304050',
         vendor_person_type: '1',
         vendor_city_code: '11001',
+        vendor_postal_code: '110111',
         invoice_number: 'CC-012',
         issue_date: '2026-12-01',
         account_code: '513595',
@@ -110,6 +112,12 @@ describe('VendorSupportDocumentFormModalComponent — llenar con IA (QUI-1548)',
     const c = setup();
     c.onScanned({ result: scan({ document_type: null }), files: [] });
     expect(c.missingHint()).toBe('Falta: el tipo de documento.');
+  });
+
+  it('pide el código postal cuando la lectura no lo trae', () => {
+    const c = setup();
+    c.onScanned({ result: scan({ postal_code: null }), files: [] });
+    expect(c.missingHint()).toBe('Falta: el código postal.');
   });
 
   it('avisa que una foto no se adjunta', () => {

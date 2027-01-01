@@ -1,5 +1,6 @@
 import { ErrorCodes } from '@common/errors';
 import { AiExtractionService } from '@common/ai-ingest/extraction/ai-extraction.service';
+import { computeNitDv } from '@common/utils/nit.util';
 import type { AiScanFile } from '@common/ai-scan-jobs/interfaces/ai-scan-job.interface';
 import { SupportDocumentScannerService } from './support-document-scanner.service';
 
@@ -117,7 +118,8 @@ describe('SupportDocumentScannerService', () => {
     expect(result.lines).toEqual([
       { description: 'Arreglo de fachada', quantity: 1, unit_price: 800000, tax_rate: 0 },
     ]);
-    expect(result.missing).toEqual([]);
+    // La IA no lee el código postal, y la DIAN lo exige (DSAJ08a).
+    expect(missingOf(result)).toEqual(['vendor_postal_code']);
   });
 
   it('lee el texto pegado sin archivo', async () => {
@@ -147,6 +149,7 @@ describe('SupportDocumentScannerService', () => {
       'vendor_document_number',
       'vendor_address',
       'vendor_city',
+      'vendor_postal_code',
       'issue_date',
       'line_unit_price',
     ]);
@@ -167,7 +170,7 @@ describe('SupportDocumentScannerService', () => {
     }).service.scan([file]);
     expect(result.vendor.document_type).toBeNull();
     expect(result.vendor.document_number).toBe('1020304050');
-    expect(missingOf(result)).toEqual(['vendor_document_type']);
+    expect(missingOf(result)).toEqual(['vendor_document_type', 'vendor_postal_code']);
   });
 
   it('reconoce al proveedor de la tienda y no pide sus datos', async () => {
@@ -202,9 +205,8 @@ describe('SupportDocumentScannerService', () => {
       [84033.613445, 84034],
       ['$ 1.200.000,50', 1200001],
       ['950,40', 950],
-      // Un «24.990» que la IA leyó como decimal.
-      [24.99, 24990],
-      [1.2345, 1234500],
+      // Un «24.995» que la IA leyó como decimal.
+      [24.995, 24995],
     ])('%p se propone como %p y se avisa', async (read, expected) => {
       const { price, warnings } = await priceOf(read, read);
       expect(price).toBe(expected);
@@ -220,6 +222,86 @@ describe('SupportDocumentScannerService', () => {
     ])('%p ya está en pesos: %p sin aviso', async (read, expected) => {
       expect(await priceOf(read, read)).toEqual({ price: expected, warnings: '' });
     });
+  });
+
+  describe('un precio menor de 1.000 con decimales: lo decide el total', () => {
+    const read = async (lines: unknown[], total: unknown) =>
+      build({ ...ANSWER, lines, total }).service.scan([file]);
+    const line = (unit_price: unknown, quantity: unknown = 1, tax_rate = 0) => ({
+      description: 'Fotocopias',
+      quantity,
+      unit_price,
+      tax_rate,
+    });
+
+    it.each([
+      [950.5, 10, 0, 9505, 951],
+      [950.5, 1, 0, 950500, 950500],
+      [24.99, 2, 19, 59476, 24990],
+      [84.033613, 1000, 19, 100000, 84],
+    ])('%p × %p con IVA %p y total %p → %p', async (price, qty, rate, total, expected) => {
+      const result = await read([line(price, qty, rate)], total);
+      expect(result.lines[0].unit_price).toBe(expected);
+      expect(result.warnings.join(' ')).toContain('Ajustamos un precio');
+      expect(missingOf(result)).not.toContain('line_unit_price');
+    });
+
+    it.each([
+      ['sin total', 950.5, null],
+      ['con un total igual de dudoso', 950.5, 950.5],
+      ['con un total que no cuadra con ninguna', 950.5, 40000],
+    ])('%s lo deja vacío y lo pide', async (_case, price, total) => {
+      const result = await read([line(price)], total);
+      expect(result.lines).toHaveLength(1);
+      expect(result.lines[0].unit_price).toBeNull();
+      expect(missingOf(result)).toContain('line_unit_price');
+      expect(result.warnings).toEqual([
+        expect.stringContaining('No quedó claro si estos valores van en miles: 950,5'),
+      ]);
+    });
+  });
+
+  it.each([
+    ['0,315', 0.315],
+    ['1,500', 1.5],
+    ['2,500 kg', 2.5],
+    ['0.315 KGM', 0.315],
+    ['3 m2', 3],
+    ['1.500', 1500],
+    ['1.500,5', 1500.5],
+    ['1,234,567', 1234567],
+    [0.315, 0.315],
+    ['', 1],
+  ])('cantidad %p → %p', async (quantity, expected) => {
+    const result = await build({
+      ...ANSWER,
+      lines: [{ description: 'Café', quantity, unit_price: 20000, tax_rate: 0 }],
+      total: null,
+    }).service.scan([file]);
+    expect(result.lines[0].quantity).toBe(expected);
+  });
+
+  it.each([
+    ['CC', '1020304050', '1020304050-', true],
+    ['CC', '1020304050', '1020304050', true],
+    ['CC', '79123456', '79.123.456-', true],
+    // Sin guion podría ser la cédula de otra persona.
+    ['CC', '79123456', '79123456', false],
+    ['NIT', '79123456', '79123456', true],
+  ])('%s %s frente a la ficha «%s» con dígito: %p', async (type, number, stored, matches) => {
+    const result = await build(
+      { ...ANSWER, vendor: { ...ANSWER.vendor, document_type: type, document_number: number } },
+      { suppliers: [{ id: 7, name: 'Juana', tax_id: `${stored}${computeNitDv(number)}` }] },
+    ).service.scan([file]);
+    expect(!!result.vendor.existing_supplier).toBe(matches);
+  });
+
+  it('a crédito sin vencimiento lo pide', async () => {
+    const result = await build({
+      ...ANSWER,
+      document: { ...ANSWER.document, payment_form: 'credit' },
+    }).service.scan([file]);
+    expect(missingOf(result)).toContain('due_date');
   });
 
   it('busca también entre los proveedores inactivos', async () => {
@@ -266,13 +348,14 @@ describe('SupportDocumentScannerService', () => {
             vendor_person_type: '2',
             vendor_address: 'Calle 10',
             vendor_city_code: '11001',
+            vendor_postal_code: '110111',
             vendor_email: null,
             account_code: '513595',
           },
         },
       );
       const result = await service.scan([file], platform);
-      expect(result.vendor).toMatchObject({ name: 'Juana Pérez', municipality_code: '11001' });
+      expect(result.vendor).toMatchObject({ name: 'Juana Pérez', municipality_code: '11001', postal_code: '110111' });
       expect(result.account?.code).toBe('513595');
       expect(result.missing).toEqual([]);
       expect(prisma.suppliers.findMany).not.toHaveBeenCalled();
@@ -300,7 +383,7 @@ describe('SupportDocumentScannerService', () => {
         ...ANSWER,
         document: { ...ANSWER.document, reference: null },
       }).service.scan([file], platform);
-      expect(missingOf(result)).toEqual(['reference']);
+      expect(missingOf(result)).toEqual(['vendor_postal_code', 'reference']);
     });
 
     it('pide la cuenta contable y no toma a Vendix como proveedor', async () => {

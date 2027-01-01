@@ -4,6 +4,7 @@ import { By } from '@angular/platform-browser';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Subject, of, throwError } from 'rxjs';
 
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { SupportDocumentAiPanelComponent } from '../../../../../../shared/components/support-document-assist/support-document-ai-panel.component';
 import { SupportDocumentCreateComponent } from './support-document-create.component';
 import { SupportDocumentService } from '../../services/support-document.service';
@@ -114,6 +115,7 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
     createSupplier: jasmine.Spy;
   };
 
+  let canCreateSuppliers = true;
   let pendingScan: Subject<SupportDocumentScanResult> | null = null;
 
   const setup = (
@@ -166,6 +168,10 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
         provideZonelessChangeDetection(),
         { provide: SupportDocumentService, useValue: service },
         { provide: SuppliersService, useValue: suppliers },
+        {
+          provide: AuthFacade,
+          useValue: { hasPermission: () => canCreateSuppliers },
+        },
         { provide: SupportDocumentScanService, useValue: { resume: () => pendingScan, forget: () => undefined } },
         {
           provide: ToastService,
@@ -995,6 +1001,7 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
         municipality_code: '11001',
         city_name: 'Bogotá',
         department_name: 'Bogotá',
+        postal_code: null,
         existing_supplier: null,
         ...vendor,
       },
@@ -1064,6 +1071,17 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
       expect(suppliers.updateSupplier).not.toHaveBeenCalled();
       expect(c.form.controls['supplier_id'].value).toBe(44);
       expect(c.newVendor()).toBeNull();
+    });
+
+    it('sin permiso para crear proveedores no ofrece el botón y dice a quién pedirlo', () => {
+      canCreateSuppliers = false;
+      const f = setup(null, null);
+      expect(text(f)).not.toContain('Crear proveedor');
+      f.componentInstance.onScanned({ result: scan(), files: [] });
+      f.detectChanges();
+      expect(text(f)).not.toContain('Crear proveedor');
+      expect(text(f)).toContain('Pide a un administrador que lo cree');
+      canCreateSuppliers = true;
     });
 
     it('lo que no se leyó queda vacío y se pide al crear', () => {
