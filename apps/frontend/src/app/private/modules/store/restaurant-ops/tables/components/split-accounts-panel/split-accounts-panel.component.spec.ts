@@ -883,7 +883,7 @@ describe('SplitAccountsPanelComponent', () => {
       api.getFinancialSplit.and.returnValue(of(groupOf(approved)));
       await component.reload(true);
       await component.reload(true);
-      expect(autoTicket).toHaveBeenCalledOnceWith(41, approved);
+      expect(autoTicket).toHaveBeenCalledOnceWith(41, approved, undefined, true);
     });
 
     it('dos tramos iguales del mismo cobro llevan claves distintas', async () => {

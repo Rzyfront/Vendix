@@ -13,10 +13,10 @@ export class SaleTicketClaimController {
     private readonly responseService: ResponseService,
   ) {}
 
-  /** Mismo permiso que leer la orden: quien cobra ya la relee para imprimir. */
+  /** Mismos permisos que pedir el documento para imprimirlo (`print-formats/resolve-for-document`). */
   @Post(':id/sale-ticket/claim')
   @HttpCode(HttpStatus.OK)
-  @Permissions('store:orders:read')
+  @Permissions('store:pos:access', 'store:orders:read')
   async claim(@Param('id', ParseIntPipe) id: number, @Body() dto: ClaimSaleTicketDto) {
     return this.responseService.success(await this.claims.claim(id, dto));
   }

@@ -39,6 +39,8 @@ const SKILL = 'skills/vendix-permissions/SKILL.md, paso g';
 const REVIEWED_ROUTES = new Set([
   // QUI-1465: anota en Redis, por cinco minutos, qué equipo ya dijo el pago.
   'POST /store/payment-voice/claim',
+  // Anota en Redis, por un día, qué equipo ya sacó el ticket del cobro; reimprimir no lo mira.
+  'POST /store/orders/:id/sale-ticket/claim',
   'POST /store/orders/:orderId/flow/refund/money/preview',
   'POST /store/orders/:orderId/flow/refund/preview',
   'POST /store/orders/bulk/export',
