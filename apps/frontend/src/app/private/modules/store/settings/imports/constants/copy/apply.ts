@@ -185,7 +185,7 @@ export const IMPORT_APPLY_COPY = {
 
   // Listo
   done: 'Importación completada',
-  doneWritten: '¡Listo! Ya están en tu tienda',
+  doneWritten: (written: number): string => (written === 1 ? '¡Listo! Ya está en tu tienda' : '¡Listo! Ya están en tu tienda'),
   partial: 'Se cargó una parte',
   partialUntil: (date: string): string => `Se cargó una parte. Puedes continuar hasta el ${date}`,
   partialForeignUntil: (date: string): string => `Se cargó una parte. Quien la empezó puede continuar hasta el ${date}`,
@@ -298,7 +298,7 @@ export const IMPORT_APPLY_COPY = {
       : `${importThousands(n)} asientos quedaron en «Partidas por clasificar» porque una cuenta dejó de servir después de «Cargar»`,
 
   // The first row to correct, in the main card
-  toFix: (n: number): string => plural(n, 'fila no se cargó', 'filas no se cargaron'),
+  toFix: (n: number): string => plural(n, 'fila por corregir', 'filas por corregir'),
   toFixMore: (n: number): string => plural(n, 'fila más por corregir', 'filas más por corregir'),
   /** Without `stores`, the only one of the import. */
   entriesUnread: (stores?: string): string =>
@@ -318,6 +318,7 @@ export const IMPORT_APPLY_COPY = {
   downloadErrorsError: 'No pudimos descargar los errores; intenta de nuevo',
   downloadImported: 'Descargar lo importado',
   downloadImportedError: 'No pudimos descargar lo importado; intenta de nuevo',
+  toFixHint: 'Se abren en una importación nueva, solo con lo que falta.',
   /** It opens Revisar with those rows, to be corrected and loaded. */
   retryErrors: 'Corregir ahora',
   retryErrorsError: 'No pudimos preparar el reintento; intenta de nuevo',

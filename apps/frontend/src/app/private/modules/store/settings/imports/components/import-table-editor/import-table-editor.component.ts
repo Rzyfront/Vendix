@@ -178,12 +178,12 @@ interface EditingCell {
                       >
                         @if (cell.before !== null && cell.before !== cell.value) {
                           <span class="sr-only">{{ copy.match.beforeLabel }} </span>
-                          <span class="text-text-secondary line-through">{{ show(cell, cell.before) || copy.match.empty }}</span>
+                          <span class="text-text-secondary line-through">{{ showBefore(cell) || copy.match.empty }}</span>
                           <span aria-hidden="true"> → </span>
                           <span class="sr-only">, {{ copy.match.afterLabel }} </span>
                         }
                         @if (cell.value) {
-                          <span [class]="cell.doubt ? 'underline decoration-warning decoration-2 underline-offset-4' : ''">{{ show(cell, cell.value) }}</span>
+                          <span [class]="cell.doubt ? 'underline decoration-warning decoration-2 underline-offset-4' : ''">{{ show(cell) }}</span>
                         } @else {
                           <span [class]="cell.error ? '' : 'text-text-secondary'">{{ copy.emptyCell }}</span>
                         }
@@ -191,15 +191,12 @@ interface EditingCell {
                     }
                     @if (cell.error || cell.doubt || cell.note) {
                       <span
-                        class="mt-1 flex items-start gap-1 text-xs"
-                        [class]="
-                          (cell.error ? 'text-error' : 'text-text-secondary') +
-                          (cell.column.kind === 'text' ? '' : ' justify-end')
-                        "
+                        class="mt-1 block text-xs"
+                        [class]="cell.error ? 'text-error' : 'text-text-secondary'"
                         [id]="noteId(r, c)"
                       >
                         <app-icon
-                          class="mt-0.5 shrink-0"
+                          class="mr-1 inline-block align-[-0.125em]"
                           [name]="cell.error ? 'alert-circle' : cell.doubt ? 'alert-triangle' : 'info'"
                           [class]="!cell.error && cell.doubt ? 'text-warning' : ''"
                           [size]="12"
@@ -297,12 +294,12 @@ interface EditingCell {
                   <dd class="inline break-words font-medium tabular-nums text-text-primary">
                     @if (cell.before !== null && cell.before !== cell.value) {
                       <span class="sr-only">{{ copy.match.beforeLabel }} </span>
-                      <span class="text-text-secondary line-through">{{ show(cell, cell.before) || copy.match.empty }}</span>
+                      <span class="text-text-secondary line-through">{{ showBefore(cell) || copy.match.empty }}</span>
                       <span aria-hidden="true"> → </span>
                       <span class="sr-only">, {{ copy.match.afterLabel }} </span>
                     }
                     <span [class]="cell.doubt ? 'underline decoration-warning decoration-2 underline-offset-4' : ''">{{
-                      show(cell, cell.value) || copy.emptyCell
+                      show(cell) || copy.emptyCell
                     }}</span>
                     @if (cell.error || cell.doubt || cell.note) {
                       <span class="flex items-start gap-1 text-xs font-normal" [class]="cell.error ? 'text-error' : 'text-text-secondary'">
@@ -540,8 +537,13 @@ export class ImportTableEditorComponent {
   }
 
   /** The value as the person reads it; one with an error stays as the file brings it. */
-  show(cell: ImportEditorCell, value: string | null): string {
-    return cell.error || !value ? (value ?? '') : this.figures(cell.column.field, value);
+  show({ column, error, value }: ImportEditorCell): string {
+    return error ? value : this.figures(column.field, value, this.undecided().has(column.ref) ? 'asked' : 'cell');
+  }
+
+  /** What the record says today. */
+  showBefore({ column, before }: ImportEditorCell): string {
+    return this.figures(column.field, before ?? '', 'record');
   }
 
   rowClass(line: ImportEditorRow): string {

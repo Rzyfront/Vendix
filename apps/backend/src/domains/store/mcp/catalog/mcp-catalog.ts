@@ -378,6 +378,7 @@ const GROUPS: Record<McpActionGroup, readonly string[]> = {
     'create_payroll_run',
     'create_pos_payment',
     'create_puc_account',
+    'create_support_document',
     'create_tax_category',
     'delete_crm_segment',
     'delete_crm_tag',
@@ -657,7 +658,7 @@ export const MCP_NOT_HERE: Record<
 > = {
   held: 'Eso se consulta en Vendix.',
   report: 'Ese reporte se abre en Vendix › Reportes.',
-  change: 'Eso se hace en Vendix: esta conexión solo consulta.',
+  change: 'Eso no se consulta: es un cambio. Si la conexión permite proponer cambios, búscalo en `cambios`; si no, la persona le cambia el modo en Vendix o lo hace allá.',
   sensitive: 'Eso se hace en Vendix: esta conexión solo consulta.',
   never: 'Eso se hace en Vendix: no está disponible por esta conexión.',
   subscription: 'Eso se ve en Vendix › Mi suscripción.',

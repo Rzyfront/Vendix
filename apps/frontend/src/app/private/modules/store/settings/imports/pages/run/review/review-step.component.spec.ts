@@ -360,6 +360,8 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
       'No hay registros nuevos por cargar: 40 ya existen · 100 fuera de alcance. Guarda el archivo para conservarlo completo',
     );
     expect(primary().textContent?.trim()).toBe('Guardar archivo');
+    expect(text('.ask')).toContain('Nada nuevo por cargar');
+    expect(text('.ask')).not.toContain('carga cuando quieras');
     const asked: string[] = [];
     fixture.componentInstance.confirmRequested.subscribe((mode) => asked.push(mode));
     primary().click();
@@ -468,6 +470,10 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     const strip = el().querySelector<HTMLElement>('[data-pending="stock"]')!;
     expect(strip.textContent).toContain('La cuenta de inventario no sirve.');
     expect(strip.querySelector('a')!.getAttribute('href')).toBe('/admin/accounting/account-mappings');
+    // Nada por responder ni en rojo, y aun así no carga.
+    expect(text('[data-testid="counters"]')).toBe('1 pendiente por resolver');
+    expect(el().textContent).toContain('Antes de cargar hay que resolver el aviso');
+    expect(el().textContent).not.toContain('Corrige lo que está en rojo');
     primary().click();
     await settle();
     expect(document.activeElement).toBe(strip);
@@ -478,6 +484,38 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     const shown = text('[data-testid="stock-entry"]');
     expect(shown).toContain('por $13.001 en total');
     expect(shown).not.toContain('contra');
+  });
+
+  it('categorías y marcas nuevas: el resumen nombra tres y deja ver todas', async () => {
+    const row = (n: number, noun: string, name: string): ImportReviewRow =>
+      importRowFixture(n, {
+        status: 'warning',
+        issues: [{ field: 'x', code: 'will_create_reference', message: `Se creará la ${noun} «${name}».`, severity: 'warning' }],
+      });
+    server.rows['10'] = [
+      ...['Lácteos', 'Aseo', 'Granos', 'Hogar', 'Lacteos'].map((name, i) => row(i + 2, 'categoría', name)),
+      row(7, 'marca', 'Prueba'),
+    ];
+    await open();
+    expect(text('[data-testid="creates"]')).toBe(
+      'También se crean las categorías «Lácteos», «Aseo», «Granos» y 2 más y la marca «Prueba»',
+    );
+    const all = el().querySelector<HTMLButtonElement>('[data-testid="creates-all"]')!;
+    expect(all.getAttribute('aria-expanded')).toBe('false');
+    all.click();
+    fixture.detectChanges();
+    expect(text('[data-testid="creates"]')).toBe(
+      'También se crean las categorías «Lácteos», «Aseo», «Granos», «Hogar» y «Lacteos» y la marca «Prueba»',
+    );
+    expect(text('[data-testid="creates-all"]')).toBe('Ver menos');
+
+    server.rows['10'] = [row(2, 'categoría', 'Aseo')];
+    const reading = store.refresh();
+    server.view = { ...server.view, revision: 6 };
+    await answerReads();
+    await reading;
+    expect(text('[data-testid="creates"]')).toBe('También se crea la categoría «Aseo»');
+    expect(el().querySelector('[data-testid="creates-all"]')).toBeNull();
   });
 
   it('without_location: dice cuántas filas esperan bodega y en 0 no se ve', async () => {
@@ -923,7 +961,8 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
       server.rows['10'] = [creates(2), creates(3)];
       await open();
       expect(text('[data-testid="creates"]')).toContain('la categoría «Lácteos» y la marca «Prueba»');
-      expect(text('table[role="grid"]')).not.toContain('nueva:');
+      // Esta tabla no trae esas columnas: lo dice también la fila (QUI-1468).
+      expect(text('table[role="grid"]')).toContain('Marca nueva: Prueba');
     });
 
     it('una sola pregunta entre varios módulos dice de cuál es; con un solo módulo no hace falta (u5-55)', async () => {

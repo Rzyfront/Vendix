@@ -73,6 +73,8 @@ const CONTROLLERS: Record<string, string> = {
   InvoiceDraftScanController:
     '../../domains/store/invoicing/invoice-draft-scan/invoice-draft-scan.controller',
   InvoicingController: '../../domains/store/invoicing/invoicing.controller',
+  SupportDocumentScanController:
+    '../../domains/store/invoicing/support-document-scan/support-document-scan.controller',
   PayrollRunsController:
     '../../domains/store/payroll/payroll-runs/payroll-runs.controller',
   WithholdingTaxController:
@@ -85,6 +87,8 @@ const EXPECTED_MODULE_FLOW: Record<string, Record<string, string>> = {
     'POST purchase-orders/:purchaseOrderId/support-document': 'invoicing',
     'POST orders/:orderId/emit': 'invoicing',
     'POST financial-accounts/:accountId/emit': 'invoicing',
+    // Termina un documento soporte que quedó en proceso en la DIAN (QUI-1382).
+    'POST :id/confirm-support': 'invoicing',
     'POST :id/events': 'invoicing',
     'POST :id/issue': 'invoicing',
     // Numera el borrador: gasta consecutivo DIAN (P2-2 de la revisión r1).

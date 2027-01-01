@@ -164,6 +164,8 @@ src/domains/store/mcp/catalog/mcp-output.spec.ts
 src/domains/store/mcp/catalog/mcp-payroll-privacy.spec.ts
 src/domains/store/mcp/changes/mcp-change-rules.spec.ts
 src/domains/store/mcp/changes/mcp-changes.spec.ts
+src/domains/store/mcp/config/mcp-config.sections.spec.ts
+src/domains/store/mcp/config/mcp-config.service.spec.ts
 src/domains/store/mcp/connections/mcp-connections.service.spec.ts
 src/domains/store/mcp/mcp-retired.spec.ts
 src/domains/store/mcp/mcp.protocol.spec.ts

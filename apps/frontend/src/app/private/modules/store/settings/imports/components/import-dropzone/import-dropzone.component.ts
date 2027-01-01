@@ -104,7 +104,7 @@ const isEditable = (target: EventTarget | null): boolean => {
         <app-import-vex pose="hello" class="h-40 md:h-52" />
       }
       <!-- With files already there: the words keep 18rem or take the whole line, and then the buttons go below. -->
-      <div class="flex min-w-0 flex-col gap-1" [class]="compact() ? 'grow basis-72' : ''">
+      <div class="flex min-w-0 flex-col gap-1" [class]="compact() ? 'sm:grow sm:basis-72' : ''">
         @if (dragOver()) {
           <p [class]="titleClasses()">{{ copy.dropOver }}</p>
         } @else if (compact()) {
@@ -185,7 +185,7 @@ export class ImportDropzoneComponent {
     () =>
       'flex h-full cursor-pointer rounded-2xl border-2 border-dashed transition-colors ' +
       (this.compact()
-        ? 'flex-wrap items-center gap-3 px-4 py-3 '
+        ? 'flex-col gap-3 px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center '
         : 'flex-col items-center justify-center gap-4 px-4 py-6 text-center md:py-10 ') +
       (this.dragOver() ? 'border-primary bg-primary/10' : 'border-primary/25 bg-primary/5 hover:bg-primary/10') +
       (this.disabled() ? ' cursor-wait opacity-60' : ''),

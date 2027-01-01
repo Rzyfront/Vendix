@@ -1504,6 +1504,18 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El escáner de facturas no está disponible en este momento. Captura la factura a mano o inténtalo más tarde.',
   INVOICE_DRAFT_SCAN_PLATFORM_FORBIDDEN:
     'El escáner de facturas de la plataforma sólo está disponible para el superadministrador de la plataforma (sin tienda seleccionada).',
+  SUPPORT_DOCUMENT_SCAN_NO_INPUT:
+    'Sube un PDF o una foto, o pega el texto de la compra.',
+  SUPPORT_DOCUMENT_SCAN_TOO_MANY_FILES:
+    'Máximo 3 archivos por lectura. Quita alguno e inténtalo de nuevo.',
+  SUPPORT_DOCUMENT_SCAN_UNSUPPORTED_TYPE:
+    'Formato no soportado. Usa PDF, JPG, PNG o WebP.',
+  SUPPORT_DOCUMENT_SCAN_AI_FAILED:
+    'La IA no pudo leer el documento. Prueba con una foto más nítida, pega el texto o llena los datos a mano.',
+  SUPPORT_DOCUMENT_SCAN_NOT_READY:
+    'La lectura con IA no está disponible en este momento. Llena los datos a mano o inténtalo más tarde.',
+  SUPPORT_DOCUMENT_SCAN_PLATFORM_FORBIDDEN:
+    'Esta lectura solo está disponible para el equipo de Vendix, sin tienda seleccionada.',
   INVOICING_RESOLUTION_006:
     'La identidad fiscal no tiene una entidad contable activa, y una resolución tiene que colgar de una. Actívala antes de crear la resolución.',
   INVOICING_RESOLUTION_007:

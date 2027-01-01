@@ -182,6 +182,8 @@ export interface MeasureColumn {
   decimal?: Separator;
   /** The person wrote this cell. */
   typed?: boolean;
+  /** A number of the workbook: «1,500» is only how Excel shows it, and it has one reading. */
+  native?: boolean;
 }
 
 /**
@@ -216,7 +218,7 @@ export function withStatedUnits(data: Record<string, unknown>, columns: readonly
   const separator = separatorUse(figure)?.separator;
   const decimal = Number(figure.replace(',', '.'));
   // What the file wrote is already read with the answer of the person.
-  if (separator && Number.isFinite(decimal) && (!quantity.decimal || quantity.typed) && !hasFraction(figureOf(data.stock_quantity))) {
+  if (separator && !quantity.native && Number.isFinite(decimal) && (!quantity.decimal || quantity.typed) && !hasFraction(figureOf(data.stock_quantity))) {
     // One alone and without a unit is said («12,375» may be twelve and a bit); many are how Excel shows thousands.
     const lone = use === 'lone' && !quantity.decimal && separator === ',' && !unit;
     const known = quantity.decimal ?? (use === 'lone' ? null : use);
@@ -283,19 +285,24 @@ export function readsDecimal(data: Record<string, unknown>, answer: MeasureAnswe
   return column === 'mixed' ? SEPARATOR_OF[answer.reading as AnswerReading] === separator : answer.reading === 'decimal';
 }
 
+/** The person answered for that unit: the file said it, or they chose it for the rows that say none. */
+const answersFor = (answer: MeasureAnswer, unit: string): boolean => answer.units.has(unit) || answer.fallback === unit;
+/** The units the person answered for, as the catalogue names them. */
+export const answeredUnits = ({ units, fallback }: MeasureAnswer): string[] =>
+  [...units, ...(units.size === 0 && fallback ? [fallback] : [])].map((code) => CATALOG_CODE[code] ?? code);
+
 /** The row says a unit the person already answered it is sold by. */
 export const saysAnswered = (data: Record<string, unknown>, answer: MeasureAnswer): boolean => {
   const { quantity } = statedUnits(data);
-  return !!quantity && answer.units.has(quantity);
+  return !!quantity && answersFor(answer, quantity);
 };
 
 /** The row says a unit a product can be sold by, and it is not one the person answered for: it is loaded by unit. */
 export function unusedMeasure(data: Record<string, unknown>, answer: MeasureAnswer): { quantity: number; unit: string; answered: string[] } | null {
   const { quantity: unit } = statedUnits(data);
   const quantity = figureOf(data.stock_quantity);
-  if (!unit || !quantity || !CATALOG_CODE[unit] || answer.units.has(unit)) return null;
-  const answered = [...answer.units, ...(answer.units.size === 0 && answer.fallback ? [answer.fallback] : [])];
-  return { quantity, unit: CATALOG_CODE[unit], answered: answered.map((code) => CATALOG_CODE[code] ?? code) };
+  if (!unit || !quantity || !CATALOG_CODE[unit] || answersFor(answer, unit)) return null;
+  return { quantity, unit: CATALOG_CODE[unit], answered: answeredUnits(answer) };
 }
 
 /** Measures people write that the inventory cannot be kept in. */
@@ -421,7 +428,7 @@ export function measureRow(
   const stated = statedUnits(data);
   const quantity = readsDecimal(data, answer) ? (stated.decimal as number) : figureOf(data.stock_quantity);
   if (quantity !== null && quantity < 0) return { kind: 'none' };
-  const said = stated.quantity ? (answer.units.has(stated.quantity) ? stated.quantity : null) : hasFraction(quantity) ? answer.fallback : null;
+  const said = stated.quantity ? (answersFor(answer, stated.quantity) ? stated.quantity : null) : hasFraction(quantity) ? answer.fallback : null;
   const unitFor = (alias: string | undefined): UomRef | undefined => (alias ? catalog.get(CATALOG_CODE[alias] ?? '') : undefined);
   const unit = unitFor(said ?? undefined);
   const stock = unit ? catalog.get(baseUnitCodeFor(unit.dimension) ?? '') : undefined;
@@ -784,8 +791,12 @@ export interface MeasureExample {
 
 export interface MeasureCard {
   options: ImportDecisionOption[];
-  /** `kept`: no quantity has decimals anymore, and the answer still says how these rows are loaded. */
-  details: { message: string; rows: number; examples: MeasureExample[]; kept?: true };
+  /**
+   * `examples_by_option`: when there are several ways to sell them, what each one
+   * loads, to see it before saving. `kept`: no quantity has decimals anymore,
+   * and the answer still says how these rows are loaded.
+   */
+  details: { message: string; rows: number; examples: MeasureExample[]; examples_by_option?: Record<string, MeasureExample[]>; kept?: true };
 }
 
 const EXAMPLES = 3;
@@ -863,7 +874,7 @@ export function measureCard(
       .map((e) => `${e.name}: ${measureNumber(e.quantity)} ${e.unit} entran como ${measureNumber(e.stock_quantity)} ${e.stock_unit}.`)
       .join(' ');
   // The same answer, in the same words, while it says all these rows need: it is not asked again.
-  const same = answer && units.every((unit) => answer.units.has(unit)) ? answer : null;
+  const same = answer && units.every((unit) => answersFor(answer, unit)) ? answer : null;
   const mixed = doubtful.length > 0 && statedUnits(doubtful[0].data).column === 'mixed';
   const readings: readonly [AnswerReading | null, string][] = mixed
     ? [
@@ -893,6 +904,7 @@ export function measureCard(
   });
 
   const shown = options.some((o) => o.value === chosen) && chosen !== SOLD_BY_UNIT ? (chosen as string) : without ? null : options[0].value;
+  const ways = options.filter((o) => o.value !== SOLD_BY_UNIT).map((o) => o.value);
   const costUnit = asked.flatMap((candidate) => {
     const result = measureRow(candidate.data, readMeasureAnswer(shown), catalog, candidate.cost);
     return result.kind === 'measure' && result.cost_as_price ? [result.measure.unit] : [];
@@ -912,6 +924,7 @@ export function measureCard(
         (without || unitless ? ' Las cantidades enteras que no dicen su unidad se cargan por unidad.' : ''),
       rows: asked.length,
       examples: shown === null ? [] : examplesOf(sorted, shown, EXAMPLES),
+      ...(ways.length > 1 ? { examples_by_option: Object.fromEntries(ways.map((value) => [value, examplesOf(sorted, value, EXAMPLES)])) } : {}),
       ...(kept ? { kept } : {}),
     },
   };

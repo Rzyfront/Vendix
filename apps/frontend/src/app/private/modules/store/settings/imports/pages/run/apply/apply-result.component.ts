@@ -181,6 +181,9 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
                     @if (fix.more) {
                       <p class="text-xs text-text-secondary">{{ fix.more }}</p>
                     }
+                    @if (canRetry()) {
+                      <p class="text-xs text-text-secondary">{{ copy.toFixHint }}</p>
+                    }
                   </div>
                 </div>
                 @if (canRetry()) {
@@ -554,7 +557,7 @@ export class ApplyResultComponent {
     // The date goes in the title of a partial load: it is what the person has to know first.
     const until = this.continueUntil();
     // Something did reach the store, also with rows left to correct; a count that does not add up celebrates nothing.
-    if (this.kind() === 'done' && this.figures().written > 0 && !this.mismatch()) return this.copy.doneWritten;
+    if (this.kind() === 'done' && this.figures().written > 0 && !this.mismatch()) return this.copy.doneWritten(this.figures().written);
     if (this.kind() !== 'partial' || !until) return titles[this.kind()];
     return this.foreign() ? this.copy.partialForeignUntil(until) : this.copy.partialUntil(until);
   });
@@ -603,7 +606,7 @@ export class ApplyResultComponent {
     return this.copy.continueUndo(importShortDate(formatStoreDate(until, tz), formatStoreDate(new Date(), tz)));
   });
 
-  private readonly figures = computed(() => {
+  readonly figures = computed(() => {
     const view = this.view();
     const outcomes = view?.tally?.total.outcomes;
     return {

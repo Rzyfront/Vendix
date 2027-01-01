@@ -10,6 +10,7 @@ import {
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import {
@@ -33,6 +34,18 @@ import {
   TextareaComponent,
   ToastService,
 } from '../../../../../../../shared/components';
+import { SupportDocumentAiPanelComponent } from '../../../../../../../shared/components/support-document-assist/support-document-ai-panel.component';
+import {
+  SupportDocumentGuideComponent,
+  missingSummary,
+  type SupportDocumentGuideStep,
+} from '../../../../../../../shared/components/support-document-assist/support-document-guide.component';
+import {
+  SUPPORT_SCAN_PLATFORM_PATH,
+  pickSupportFile,
+  unsavedFilesNotice,
+  type SupportDocumentScanOutcome,
+} from '../../../../../../../shared/components/support-document-assist/support-document-scan.service';
 import type { Decimal } from '@money-kernel/decimal';
 import { toDecimal } from '@money-kernel/dian-money';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency';
@@ -97,6 +110,8 @@ interface WithholdingPreview {
     InputComponent,
     ModalComponent,
     SelectorComponent,
+    SupportDocumentAiPanelComponent,
+    SupportDocumentGuideComponent,
     TextareaComponent,
   ],
   templateUrl: './vendor-support-document-form-modal.component.html',
@@ -123,6 +138,12 @@ export class VendorSupportDocumentFormModalComponent {
   readonly saving = signal(false);
   readonly errorMessage = signal<string | null>(null);
   readonly file = signal<File | null>(null);
+  /** Archivo leído con IA que también queda como soporte (QUI-1548). */
+  readonly scannedFile = signal<File | null>(null);
+  readonly scanPath = SUPPORT_SCAN_PLATFORM_PATH;
+  private readonly aiPanel = viewChild(SupportDocumentAiPanelComponent);
+  /** La IA está leyendo: el formulario espera a que termine o se cancele. */
+  readonly reading = computed(() => this.aiPanel()?.scanning() ?? false);
   readonly accountOptions = signal<SelectorOption[]>([]);
   readonly loadingAccounts = signal(false);
   /** `null` mientras no se conocen los vigentes en la fecha de la compra. */
@@ -185,7 +206,9 @@ export class VendorSupportDocumentFormModalComponent {
     vendorDocumentTypeOptions(this.inColombia()),
   );
   readonly documentTypeHelp = computed(() =>
-    this.isNit()
+    !this.value().vendor_document_type
+      ? 'Elige cuál tiene el proveedor.'
+      : this.isNit()
       ? 'El del RUT. A un residente la DIAN solo le acepta NIT: en una persona natural es su cédula.'
       : 'Se declara como no residente en Colombia.',
   );
@@ -279,6 +302,49 @@ export class VendorSupportDocumentFormModalComponent {
     };
   });
 
+  /** Lo que falta en cada paso, en vivo (QUI-1548). */
+  readonly guideSteps = computed<SupportDocumentGuideStep[]>(() => {
+    const v = this.value();
+    const local = v.vendor_country_code === COLOMBIA;
+    const vendor: string[] = [];
+    if (!v.vendor_document_type) vendor.push('el tipo de documento');
+    if (!v.vendor_nit.trim()) vendor.push('el número de documento');
+    if (!v.vendor_name.trim()) vendor.push('el nombre');
+    if (local ? !v.vendor_city_code : !v.vendor_city_name.trim()) {
+      vendor.push('la ciudad');
+    }
+    if (!v.vendor_address.trim()) vendor.push('la dirección');
+    if (this.postalCodeRequired() && !v.vendor_postal_code.trim()) {
+      vendor.push('el código postal');
+    }
+
+    const purchase: string[] = [];
+    if (!v.invoice_number.trim()) purchase.push('la referencia');
+    if (!v.issue_date) purchase.push('la fecha');
+    if (v.items.some((item) => !item.description.trim())) {
+      purchase.push('la descripción');
+    }
+    if (v.items.some((item) => !(Number(item.quantity) > 0))) {
+      purchase.push('la cantidad');
+    }
+    if (v.items.some((item) => !(Number(item.unit_price) > 0))) {
+      purchase.push('el valor unitario');
+    }
+
+    const payment: string[] = [];
+    if (!v.account_code) payment.push('la cuenta contable');
+    if (!v.payment_means_code) payment.push('el medio de pago');
+    if (v.payment_form === PAYMENT_FORM_CREDIT && !v.due_date) {
+      payment.push('la fecha de vencimiento');
+    }
+    return [
+      { title: 'Proveedor', missing: vendor },
+      { title: 'Compra', missing: purchase },
+      { title: 'Pago y contabilidad', missing: payment },
+    ];
+  });
+  readonly missingHint = computed(() => missingSummary(this.guideSteps()));
+
   get items() {
     return this.form.controls.items;
   }
@@ -335,6 +401,72 @@ export class VendorSupportDocumentFormModalComponent {
     this.withholdingIds.update((ids) => ids.filter((other) => other !== id));
   }
 
+  /** Vuelca la propuesta de la IA; se guarda pendiente, como siempre. */
+  onScanned(outcome: SupportDocumentScanOutcome): void {
+    const { result } = outcome;
+    this.attachScannedFile(outcome);
+    if (!result.readable) return;
+    const { vendor, document, account, lines } = result;
+    this.errorMessage.set(null);
+    this.items.clear({ emitEvent: false });
+    for (const line of lines.length ? lines : [null]) {
+      const group = this.itemGroup();
+      if (line) {
+        group.patchValue({
+          description: line.description ?? '',
+          quantity: line.quantity,
+          unit_price: line.unit_price,
+        });
+      }
+      this.items.push(group, { emitEvent: false });
+    }
+    // El país primero: cambiarlo ajusta la ciudad y el tipo de documento.
+    this.form.controls.vendor_country_code.setValue(COLOMBIA);
+    this.form.patchValue({
+      // Sin un tipo que la DIAN acepte se pide, no se supone NIT.
+      vendor_document_type:
+        vendor.document_type === FOREIGN_NIT
+          ? ''
+          : (vendor.document_type ?? (vendor.document_number ? '' : NIT)),
+      vendor_nit: vendor.document_number ?? '',
+      vendor_name: vendor.name ?? '',
+      vendor_person_type: vendor.person_type === 'JURIDICA' ? '1' : '2',
+      vendor_city_code: vendor.municipality_code,
+      vendor_address: vendor.address ?? '',
+      vendor_postal_code: vendor.postal_code ?? '',
+      vendor_email: vendor.email ?? '',
+      invoice_number: document.reference ?? '',
+      issue_date: document.issue_date ?? '',
+      // El servidor entrega conceptos de una sola tarifa.
+      tax_rate: lines[0]?.tax_rate ?? 0,
+      payment_form: document.payment_form ?? PAYMENT_FORM_CASH,
+      due_date: document.due_date ?? '',
+      account_code: account?.code ?? '',
+    });
+  }
+
+  private attachScannedFile(outcome: SupportDocumentScanOutcome): void {
+    const { files } = outcome;
+    const pdf = pickSupportFile(files, (file) => file.type === 'application/pdf');
+    const notice = unsavedFilesNotice(outcome, pdf);
+    if (notice) this.toast.warning(notice);
+    // Una lectura nueva reemplaza el archivo de la anterior, no el elegido a mano.
+    if (pdf || this.scannedFile()) {
+      this.scannedFile.set(pdf);
+      this.file.set(pdf);
+    }
+    if (files.length && !pdf) {
+      this.toast.warning(
+        'Leímos la foto, pero aquí el soporte se adjunta en PDF. Adjúntalo abajo.',
+      );
+    }
+  }
+
+  removeScannedFile(): void {
+    this.scannedFile.set(null);
+    this.file.set(null);
+  }
+
   onFile(file: File): void {
     if (file.type === 'application/pdf') {
       this.file.set(file);
@@ -345,10 +477,12 @@ export class VendorSupportDocumentFormModalComponent {
   }
 
   async submit(): Promise<void> {
-    if (this.saving()) return;
+    if (this.saving() || this.reading()) return;
     if (this.form.invalid) {
       this.form.markAllAsTouched();
-      this.errorMessage.set('Completa los campos obligatorios.');
+      this.errorMessage.set(
+        this.missingHint() || 'Revisa los campos marcados en rojo.',
+      );
       return;
     }
     this.saving.set(true);
@@ -402,6 +536,7 @@ export class VendorSupportDocumentFormModalComponent {
   private open(document: VendorSupportDocument | null): void {
     this.errorMessage.set(null);
     this.file.set(null);
+    this.scannedFile.set(null);
     this.items.clear({ emitEvent: false });
     for (const item of this.itemsOf(document)) {
       this.items.push(this.itemGroup(item), { emitEvent: false });

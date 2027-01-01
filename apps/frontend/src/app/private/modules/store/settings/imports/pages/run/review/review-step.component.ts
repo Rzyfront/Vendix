@@ -95,17 +95,18 @@ import {
 } from '../../../components/import-reread-confirm/import-edits-lost-confirm.component';
 import { ImportTableEditorComponent } from '../../../components/import-table-editor/import-table-editor.component';
 import {
-  IMPORT_CREATES_REFERENCE,
   IMPORT_PANEL_SCREEN,
   IMPORT_WIDE_SCREEN,
   type ImportAddedLine,
   type ImportCellsEdit,
+  importCreatedReference,
 } from '../../../components/import-table-editor/table-editor-model';
 import { ImportVexComponent } from '../../../components/import-vex/import-vex.component';
 import { IMPORT_ACTION_LABELS, IMPORT_COMMON_COPY, IMPORT_TARGET_LABELS, IMPORT_UPLOAD_COPY, importThousands } from '../../../constants/copy/common';
 import { importShortDate } from '../../../constants/copy/history';
 import {
   IMPORT_AI_PAGE_REASONS,
+  IMPORT_CREATES_SHOWN,
   IMPORT_MOVEMENT_LABELS,
   IMPORT_REVIEW_COPY,
   importChoicesOn,
@@ -967,7 +968,20 @@ interface RereadAsk {
                       @if (creates() || ignoredColumns() > 0) {
                         <div class="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-xs text-text-secondary md:px-4">
                           @if (creates(); as text) {
-                            <p data-testid="creates">{{ text }}</p>
+                            <div class="min-w-0">
+                              <p class="break-words" data-testid="creates">{{ text }}</p>
+                              @if (createsMore()) {
+                                <button
+                                  type="button"
+                                  class="rounded-md font-medium text-text-primary underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                                  data-testid="creates-all"
+                                  [attr.aria-expanded]="allNames()"
+                                  (click)="allNames.set(!allNames())"
+                                >
+                                  {{ allNames() ? copy.createsLess : copy.createsAll }}
+                                </button>
+                              }
+                            </div>
                           }
                           @if (ignoredColumns() > 0) {
                             <p data-testid="ignored-columns">{{ copy.ignoredColumns(ignoredColumns()) }}</p>
@@ -1145,12 +1159,12 @@ interface RereadAsk {
               data-testid="counters"
             >
               <app-icon
-                [name]="summary().errors > 0 ? 'alert-circle' : decisionCount() > 0 ? 'help-circle' : 'check-circle'"
+                [name]="summary().errors > 0 ? 'alert-circle' : decisionCount() > 0 ? 'help-circle' : otherBlockers().length > 0 ? 'alert-triangle' : 'check-circle'"
                 [size]="16"
                 class="shrink-0"
                 aria-hidden="true"
               />
-              <span>{{ copy.counters(summary().errors, decisionCount()) }}</span>
+              <span>{{ copy.counters(summary().errors, decisionCount(), otherBlockers().length) }}</span>
             </p>
             @if (aiRun(); as view) {
               <app-import-ai-usage-chip [run]="view" (topupPurchased)="run.refresh()" />
@@ -1695,10 +1709,13 @@ export class ReviewStepComponent {
   readonly question = computed<Question | null>(() => this.questions()[this.questionIndex()] ?? null);
   readonly decisionCount = computed(() => this.questions().length);
   readonly mood = computed(() => {
-    const fix = this.blockers().length > 0 || this.summary().errors > 0;
-    if (this.question()) return { title: '', hint: this.summary().errors > 0 ? this.copy.thenErrorsHint : this.copy.questionsHint };
-    if (fix) return { title: this.copy.fixTitle, hint: this.summary().errors > 0 ? this.copy.errorsHint : this.copy.blockedHint };
-    return { title: this.copy.readyTitle, hint: this.saveOnly() ? this.copy.saveHint : this.copy.readyHint };
+    const errors = this.summary().errors > 0;
+    if (this.question()) return { title: '', hint: errors ? this.copy.thenErrorsHint : this.copy.questionsHint };
+    // A missing column is in red in its table; the other ones are notices.
+    if (this.otherBlockers().some((pending) => !pending.table_id)) return { title: this.copy.fixTitle, hint: this.copy.blockedHint };
+    if (errors || this.blockers().length > 0) return { title: this.copy.fixTitle, hint: this.copy.errorsHint };
+    if (this.saveOnly()) return { title: this.copy.nothingTitle, hint: this.copy.nothingHint };
+    return { title: this.copy.readyTitle, hint: this.copy.readyHint };
   });
 
   readonly decided = computed(() =>
@@ -1865,22 +1882,28 @@ export class ReviewStepComponent {
     const columns = this.review.columns();
     return (columns?.fields ?? []).filter((field) => columns?.required_missing.includes(field.key));
   });
-  /** «También se crean la categoría «Lácteos» y la marca «Prueba»», from the rows on screen. */
-  readonly creates = computed(() => {
-    const page = this.review.rows();
+  /** Categories and brands the rows on screen create, each name once. */
+  private readonly createdNames = computed(() => {
     const byNoun = new Map<string, Set<string>>();
-    for (const row of page?.rows ?? []) {
+    for (const row of this.review.rows()?.rows ?? []) {
       if (row.excluded) continue;
       for (const issue of row.issues) {
-        const noun = issue.code === IMPORT_CREATES_REFERENCE && issue.field ? this.copy.createdNouns[issue.field] : undefined;
-        if (noun && issue.reference) byNoun.set(noun, (byNoun.get(noun) ?? new Set()).add(issue.reference));
+        const created = importCreatedReference(issue);
+        if (created) byNoun.set(created.noun, (byNoun.get(created.noun) ?? new Set()).add(created.name));
       }
     }
-    if (!page || byNoun.size === 0) return '';
-    return this.copy.creates(
-      [...byNoun].map(([noun, names]) => ({ noun, names: [...names] })),
-      this.review.filter() === 'all' && page.total <= page.rows.length,
-    );
+    return [...byNoun].map(([noun, names]) => ({ noun, names: [...names] }));
+  });
+  readonly allNames = signal(false);
+  readonly createsMore = computed(() => this.createdNames().some(({ names }) => names.length > IMPORT_CREATES_SHOWN));
+  /** «También se crean la categoría «Lácteos» y la marca «Prueba»». */
+  readonly creates = computed(() => {
+    const page = this.review.rows();
+    if (!page || this.createdNames().length === 0) return '';
+    return this.copy.creates(this.createdNames(), {
+      everything: this.review.filter() === 'all' && page.total <= page.rows.length,
+      allNames: this.allNames(),
+    });
   });
   readonly ignoredColumns = computed(
     () =>
@@ -2054,6 +2077,12 @@ export class ReviewStepComponent {
     const taken = tables.filter((table) => table.delivery === 'assistant' && !!table.handoff_url);
     // With a purchase and a dispatch note, the one on screen.
     return (taken.find((table) => table.table_id === this.tableId()) ?? taken[0])?.handoff_url ?? null;
+  });
+
+  /** The ones that are not a question: a notice, a permission, an account or a missing column. */
+  readonly otherBlockers = computed(() => {
+    const questions = new Set(this.questions().map((question) => question.key));
+    return this.blockers().filter((pending) => !questions.has(pending.key));
   });
 
   readonly primary = computed<{ kind: 'analyze' | 'save' | 'load' | 'assistant'; label: string }>(() => {

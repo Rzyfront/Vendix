@@ -29,26 +29,31 @@ import type { CascadeFormatOp, CascadeTableInput } from './cascade.types';
 import {
   currentPlanOrBooking,
   hasOwnGoods,
+  hasPersonDocument,
   hasStaffColumn,
   formatSignature,
   headerSignature,
   historyEvidence,
   invoiceColumn,
+  isBusinessName,
+  isCrewFile,
+  isCustomerList,
+  isCustomersFile,
   isHistoryRecord,
   isInvoiceList,
-  isBusinessName,
-  isCustomerList,
   isListOfOthers,
   isListSheet,
   isPastStock,
+  isPlainCode,
   isSupplierDataHeader,
+  isTradeName,
   mayBeList,
   mentionsSupplier,
   namesAnotherRecord,
   namesMoney,
   namesGoods,
   namesRecord,
-  isCrewFile,
+  namesStaff,
   onlyNamesContacts,
   onlyNamesPeople,
   onlyNamesRecords,
@@ -444,7 +449,9 @@ function partyInSheetName([sheet, ...headers]: readonly string[], live: readonly
  * a field only one of the two has. `undefined`: it is not that doubt, the
  * score decides. `null`: nothing tells them apart, or the name says one and
  * the columns are not of it: the person is asked. `names[0]` is the one of the
- * table; the rest, its headers. `files`: only make it doubt.
+ * table; the rest, its headers. `files`: only make it doubt. A plain «Código»
+ * next to the document of a person is of nobody in particular: a program
+ * numbers its customers too, so it does not make them suppliers.
  */
 function partyOf(best: RuleCandidate, live: readonly RuleCandidate[], names: readonly string[], files: readonly string[]): RuleCandidate | null | undefined {
   // «Clientes» with «Tipo de identificación» fits employees as well as customers, or better.
@@ -452,7 +459,7 @@ function partyOf(best: RuleCandidate, live: readonly RuleCandidate[], names: rea
   if (!PARTY_SHEET_NAMES[best.key]) return undefined;
   // «Productos: Código, Nombre» has no price, and it is still not a list of persons.
   if (namesGoods(names[0]) && !live.some((c) => isProductTarget(c.key) && isStrongCandidate(c)) && !names.some((name) => Object.values(PARTY_SHEET_NAMES).some((party) => party!.test(headerKey(name))))) return null;
-  if (best.key === 'customers' && (isListOfOthers(names[0]) || files.some(isFileOfOthers)) && !names.some((name) => PARTY_SHEET_NAMES.customers!.test(headerKey(name)))) return null;
+  if (best.key === 'customers' && (isListOfOthers(names[0]) || files.some((file) => isFileOfOthers(file) && !isNamedLikeOthers(file))) && !names.some((name) => PARTY_SHEET_NAMES.customers!.test(headerKey(name)))) return null;
   const byTitle = partyInSheetName(names, live, best);
   if (byTitle) return byTitle;
   const rival = live.find((c) => c.key !== best.key && PARTY_SHEET_NAMES[c.key]);
@@ -463,24 +470,39 @@ function partyOf(best: RuleCandidate, live: readonly RuleCandidate[], names: rea
   if (named.length === 1) return isStrongCandidate(named[0]) ? named[0] : null;
   if (!isStrongCandidate(best) || !isStrongCandidate(rival)) return undefined;
   const own = PARTY_OWN_FIELDS[best.key]!;
+  const headers = names.slice(1);
+  if (best.key === 'suppliers' && hasPersonDocument(headers) && headers.some(isPlainCode)) return null;
   const identified = named.length === 0 && [...best.columns.values()].includes(own) && best.score - rival.score >= RULE_MIN_MARGIN;
   return identified ? best : null;
 }
 
-/** The words of a file name: «ListaClientes2.xlsx» → «Lista Clientes 2 xlsx». */
-const fileWords = (name: string): string =>
-  name.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([a-zA-Z])(?=\d)/g, '$1 ').replace(/[^\p{L}\d]+/gu, ' ');
+/** The words of a file name, without its extension («listaProveedores2026.xls» → «lista Proveedores 2026»). */
+const wordsOfFile = (name: string): string =>
+  name.replace(/\.[a-z]\w{1,4}$/i, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([a-zA-Z])(?=\d)/g, '$1 ').replace(/[^\p{L}\d,&+]+/gu, ' ').trim();
 /** «contactos.xlsx», «clientes y contactos.xlsx»: the file names nobody else. */
-const isContactsFile = (name: string): boolean => onlyNamesContacts(fileWords(name.replace(/\.\w{2,5}(?=[/\\]|$)/g, '')));
+const isContactsFile = (name: string): boolean => onlyNamesContacts(wordsOfFile(name.replace(/\.\w{2,5}(?=[/\\]|$)/g, '')));
+/** «proveedores.xlsx», «terceros.xlsx», «equipo.xlsx»: others, in words no customer list has. */
+const isFileOfParty = (name: string): boolean => {
+  const words = headerKey(wordsOfFile(name));
+  return /\bterceros?\b/.test(words) || PARTY_SHEET_NAMES.suppliers!.test(words) || isCrewFile(name.replace(/^.*\//, '').replace(/\.\w+$/, ''));
+};
 
 /** «empleados.xlsx», «lista_proveedores.zip»: whoever is in its tables, the file does not say they are customers. */
 const isFileOfOthers = (name: string): boolean => {
-  const words = fileWords(name);
-  if (isCrewFile(name.replace(/^.*\//, '').replace(/\.\w+$/, ''))) return true;
-  // «clientes por vendedor.xlsx» and «clientes y contactos.xlsx» are of customers.
-  if (isContactsFile(name) && PARTY_SHEET_NAMES.customers!.test(headerKey(words))) return false;
-  return isListOfOthers(words.replace(/^(.*\bclientes) por \S+/i, '$1')) || /\b(terceros?)\b/.test(headerKey(words)) || PARTY_SHEET_NAMES.suppliers!.test(headerKey(words));
+  if (isFileOfParty(name)) return true;
+  // «clientes y contactos.xlsx» is of customers: a customer is a contact too.
+  if (isContactsFile(name) && PARTY_SHEET_NAMES.customers!.test(headerKey(wordsOfFile(name)))) return false;
+  // «clientes por vendedor.xlsx», «clientes_vendedor_ana.xlsx» are of customers; each folder of a ZIP is read apart.
+  return name.split('/').map(wordsOfFile).some((part) => !isCustomersFile(part) && isListOfOthers(part.replace(/^(.*\bclientes) por \S+/i, '$1')));
 };
+
+/**
+ * «Ferretería Los Socios.xlsx», «Técnicos del Sur.xlsx»: the name of a business
+ * with a word of a list in it. Without a document it is not a doubt.
+ * «contactos equipo clientes.xlsx» names lists, not a business.
+ */
+const isNamedLikeOthers = (name: string): boolean =>
+  !/\b(clientes|contactos)\b/.test(headerKey(wordsOfFile(name))) && !isFileOfParty(name) && !namesStaff(wordsOfFile(name)) && !name.split('/').some((part) => onlyNamesPeople(wordsOfFile(part)));
 
 /**
  * The titles with «CONTACTOS» read as «Clientes» when the sheet, a column,
@@ -498,7 +520,7 @@ function contactsAsCustomers(input: CascadeTableInput, options: RuleLevelOptions
   const saysOther = (name: string) => (isListOfOthers(name) && !onlyNamesContacts(name)) || PARTY_SHEET_NAMES.suppliers!.test(headerKey(name));
   if (files.some((name) => isFileOfOthers(name) && !isContactsFile(name)) || [...signs, ...others].some(saysOther)) return titles;
   const saysCustomers =
-    [...signs, ...files.map(fileWords)].some((name) => PARTY_SHEET_NAMES.customers!.test(headerKey(name))) || others.some((title) => peopleInTitle(title)?.who === 'customers');
+    [...signs, ...files.map(wordsOfFile)].some((name) => PARTY_SHEET_NAMES.customers!.test(headerKey(name))) || others.some((title) => peopleInTitle(title)?.who === 'customers');
   return saysCustomers ? titles.map((title) => (isContacts(title) ? 'Clientes' : title)) : titles;
 }
 
@@ -686,7 +708,9 @@ function readTable(input: CascadeTableInput, given: RuleLevelOptions): RuleOutco
   const speaks = (name: string, rule: RuleOutcome): boolean => {
     // «Proveedores Unidos SAS», «Precios clientes mayoristas», «CLIENTES» over a
     // «Cargo»: it does not say which of the two they are.
-    if (rule.kind === 'target' && rule.target && PARTY_SHEET_NAMES[rule.target] && (isBusinessName(name) || namesGoods(name) || hasStaffColumn(headers))) return false;
+    // «CLIENTES FERRETERÍA EL PAISA SAS» does.
+    const isBusiness = isBusinessName(name) && peopleInTitle(name)?.who !== 'customers';
+    if (rule.kind === 'target' && rule.target && PARTY_SHEET_NAMES[rule.target] && (isBusiness || namesGoods(name) || hasStaffColumn(headers))) return false;
     if (verdictOf(rule) !== plainly) return rule.kind !== 'target' || !!rule.target || isListOfOthers(name) || Object.values(PARTY_SHEET_NAMES).some((party) => party!.test(headerKey(name)));
     if (rule.kind !== 'target') return false;
     return rule.target ? !!PARTY_SHEET_NAMES[rule.target]?.test(headerKey(name)) : isListOfOthers(name) && onlyNamesPeople(name);
@@ -696,6 +720,7 @@ function readTable(input: CascadeTableInput, given: RuleLevelOptions): RuleOutco
   const settled = isSettled(named.target, tableName(input), headers);
   /** «VENTAS DE ENERO» may be of what is under it; «Distribuciones y Ventas ABC» is a name. */
   const opens = (title: string, rule: RuleOutcome): boolean => {
+    if (isTradeName(title, (word) => verdictOf(readAs(word)) !== plainly)) return false;
     const opening = openingOf(title);
     return !!opening && (opening === headerKey(title) || verdictOf(readAs(opening)) === verdictOf(rule));
   };

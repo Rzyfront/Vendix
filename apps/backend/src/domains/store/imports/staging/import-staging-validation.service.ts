@@ -53,7 +53,7 @@ import type { WalletsOpeningImportTarget } from '../adapters/wallets/wallets-ope
 import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
 import type { ProductsImportTargetAdapter } from '../adapters/products-import-target.adapter';
 import { asksMeasure, countsWithoutUnit, MEASURE_DECISION, needsColumn, readMeasureAnswer, saysAnswered, withStatedUnits, type ColumnDecimal, type MeasureAnswer } from '../adapters/products-measure';
-import { quantityDecimals } from './quantity-decimals';
+import { inheritedDecimals, quantityDecimals } from './quantity-decimals';
 import { withPersonRead } from './staged-person';
 import { comingSubledgers, subledgersPlaces } from '../accounting/subledgers-coming';
 import { saysDataKept } from '../adapters/products-tax-change';
@@ -108,6 +108,7 @@ import {
   rowData,
   tableColumns,
   virtualColumns,
+  isFileNumber,
   writtenTexts,
   type ColumnDecimals,
   type CompiledLayout,
@@ -328,6 +329,7 @@ const MEASURE_NOTICES: ReadonlySet<string> = new Set([
   'measure_cost_as_price',
   'measure_cost_rounded',
   'measure_not_used',
+  'quantity_without_unit',
   'quantity_doubtful',
 ]);
 const REACTIVATE_ISSUE = issue('will_reactivate', 'Se reactivará');
@@ -1240,8 +1242,12 @@ export class ImportStagingValidationService {
     }
     if (retired.size > 0 && !cards.some((card) => card.status === 'open' && !retired.has(card.id))) await this.dropDoubtfulNotice(ctx);
 
+    // «Corregir ahora» and «Dividir» bring some rows of a column that already told it.
+    const told = table.target_key === 'products' ? inheritedDecimals(table.decided_by) : null;
+    const settled = told?.decimal === ',' || told?.decimal === '.' ? String(told.cell) : null;
     for (const { ref, field } of columns) {
       if (!figures.has(ref) || !decimals.get(ref)?.doubt) continue;
+      if (field === 'stock_quantity' && ref === settled) continue;
       const mine = cards.filter((card) => !retired.has(card.id) && decisionColumn(card.suggested) === ref);
       if (mine.some((card) => card.status === 'open' || asksDecimals(card))) continue;
       await this.decisions.ensure(run, {
@@ -1671,7 +1677,7 @@ export class ImportStagingValidationService {
       rows.some((row) => {
         const raw = readRaw(row.raw);
         const values = layoutRow(row.row_ref, raw, ctx.layout, ctx.figures);
-        return !!values && needsColumn(writtenTexts(raw, ctx.layout)[quantity] ?? values[quantity] ?? '');
+        return !!values && !isFileNumber(raw, quantity, ctx.layout) && needsColumn(writtenTexts(raw, ctx.layout)[quantity] ?? values[quantity] ?? '');
       });
     if (unsettled) ctx.decimal = await (ctx.decimal_read ??= quantityDecimals(this.prisma.withoutScope(), ctx.table).then((found) => found?.decimal ?? null));
     return rows.map((row) => this.project(ctx, row));
@@ -1733,7 +1739,7 @@ export class ImportStagingValidationService {
         const ref = entryRef(entry);
         if (!ref) return [];
         const decimal = ctx.layout.parses.find((op) => columnRef(op.col) === ref && !!op.decimal)?.decimal;
-        return [{ field: entry.field, header: entry.header, text: written[ref] ?? values[ref] ?? '', decimal, typed: raw.edits?.[ref] !== undefined }];
+        return [{ field: entry.field, header: entry.header, text: written[ref] ?? values[ref] ?? '', decimal, typed: raw.edits?.[ref] !== undefined, native: isFileNumber(raw, ref, ctx.layout) }];
       }),
       ctx.decimal ?? null,
     );

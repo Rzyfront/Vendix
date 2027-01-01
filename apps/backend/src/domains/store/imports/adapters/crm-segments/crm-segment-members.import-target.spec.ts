@@ -309,9 +309,9 @@ describe('CrmSegmentMembersImportTarget · classification without AI (competing 
     const cases: [string, string[][], ImportTargetKey | null][] = [
       ['Clientes', CUSTOMERS, 'customers'],
       ['Clientes', CUSTOMERS.map((r) => r.slice(0, 4)), 'customers'],
-      // A name that says nothing: a column the rule does not know («Segmento») makes it ask;
-      // only the document and how to reach them, customers (u5-54).
+      // A name that says nothing and a column customers do not know («Segmento»): the person answers (u6-21).
       ['Hoja1', CUSTOMERS, null],
+      // Name, document and contact, and nothing else: customers, without asking (QUI-1469).
       ['Hoja1', CUSTOMERS.map((r) => r.slice(0, 4)), 'customers'],
       ['Hoja1', PRODUCTS, 'products'],
       ['Productos', [['Nombre', 'Precio', 'Segmento'], ['Tuerca', '500', 'Hogar'], ['Perno', '600', 'Obra']], 'products'],

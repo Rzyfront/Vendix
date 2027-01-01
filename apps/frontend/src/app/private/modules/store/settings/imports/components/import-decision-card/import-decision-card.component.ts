@@ -416,9 +416,12 @@ export class ImportDecisionCardComponent {
     };
   });
   /** «12,375 kg = 12.375 g», with its price and its cost: what is confirmed by answering that they are sold by weight. */
-  readonly measured = computed(() =>
-    importIsMeasureDecision(this.decision()) ? (this.listOf('examples') as ImportMeasureExample[]) : [],
-  );
+  readonly measured = computed((): readonly ImportMeasureExample[] => {
+    if (!importIsMeasureDecision(this.decision())) return [];
+    const byOption = this.decision().details?.['examples_by_option'] as Record<string, ImportMeasureExample[]> | undefined;
+    const selected = this.selected();
+    return byOption && selected !== null ? (byOption[selected] ?? []) : (this.listOf('examples') as ImportMeasureExample[]);
+  });
   /** With initial stock to replace; one load alone, already proposed, leaves nothing to pick, nor does not being allowed to revert. */
   readonly stockLoads = computed(() => {
     // Whether this person may void entries (`journal-entries.plan.ts`); a card saved before it was sent does not say.

@@ -38,8 +38,11 @@ const FOUND_NAMES: Readonly<Record<string, readonly [string, string]>> = {
   suppliers: ['proveedor', 'proveedores'],
 };
 
-const listOf = (names: readonly string[]): string => {
-  const shown = names.slice(0, 3).map((name) => `«${name}»`);
+/** Names said before «y 2 más». */
+export const IMPORT_CREATES_SHOWN = 3;
+
+const listOf = (names: readonly string[], all = false): string => {
+  const shown = names.slice(0, all ? undefined : IMPORT_CREATES_SHOWN).map((name) => `«${name}»`);
   const more = names.length - shown.length;
   if (more > 0) return `${shown.join(', ')} y ${more} más`;
   return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} y ${shown[shown.length - 1]}` : shown[0];
@@ -208,10 +211,11 @@ export const IMPORT_REVIEW_COPY = {
   fixTitle: 'Casi listo',
   errorsHint: 'Corrige lo que está en rojo o déjalo por fuera.',
   thenErrorsHint: 'Después corrige lo que está en rojo o déjalo por fuera.',
-  blockedHint: 'Falta resolver lo que ves en los avisos.',
+  blockedHint: 'Antes de cargar hay que resolver el aviso que ves en esta pantalla.',
   readyTitle: 'Todo en orden',
   readyHint: 'Dale una mirada a la tabla y carga cuando quieras.',
-  saveHint: 'Guarda el archivo para conservarlo completo.',
+  nothingTitle: 'Nada nuevo por cargar',
+  nothingHint: 'Puedes guardar el archivo para conservarlo completo.',
   answeredTitle: 'Ya respondiste',
   recognizedTitle: 'Lo que ya reconocí',
   decisionsTitle: (n: number): string => (n === 1 ? 'Te hago una pregunta' : `Te hago ${n} preguntas`),
@@ -375,14 +379,26 @@ export const IMPORT_REVIEW_COPY = {
   /** By the data of the notice (`will_create_reference`). */
   createdNouns: { category_names: 'categoría', brand_name: 'marca' } as Readonly<Record<string, string | undefined>>,
   /** Categories and brands the load creates, once for all the rows on screen. */
-  creates: (groups: readonly { noun: string; names: readonly string[] }[], everything: boolean): string => {
+  creates: (
+    groups: readonly { noun: string; names: readonly string[] }[],
+    { everything, allNames }: { everything: boolean; allNames: boolean },
+  ): string => {
     const parts = groups.map(({ noun, names }) =>
-      names.length === 1 ? `la ${noun} ${listOf(names)}` : `las ${noun}s ${listOf(names)}`,
+      names.length === 1 ? `la ${noun} ${listOf(names)}` : `las ${noun}s ${listOf(names, allNames)}`,
     );
     const all = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} y ${parts[parts.length - 1]}` : parts[0];
     const verb = groups.length === 1 && groups[0].names.length === 1 ? 'se crea' : 'se crean';
     return everything ? `También ${verb} ${all}` : `En estas filas también ${verb} ${all}`;
   },
+  createsAll: 'Ver todos los nombres',
+  createsLess: 'Ver menos',
+  /** In the cell that names it; `whole`: it is all the cell says. */
+  createdNote: (names: readonly string[], whole: boolean): string =>
+    whole
+      ? 'Nueva: se crea al cargar'
+      : names.length === 1
+        ? `Nueva: ${listOf(names)} se crea al cargar`
+        : `Nuevas: ${listOf(names, true)} se crean al cargar`,
   ignoredColumns: (n: number): string =>
     `${plural(n, 'columna no se importa', 'columnas no se importan')}: ${n === 1 ? 'la ves' : 'las ves'} en Columnas`,
   undecidedColumn: 'Elige qué es',
@@ -701,9 +717,11 @@ export const IMPORT_REVIEW_COPY = {
 
   // Bar
   barLabel: 'Pendientes y carga',
-  counters: (errors: number, decisions: number): string =>
+  /** `others`: what keeps it from loading and is not a question, like a permission or an account. */
+  counters: (errors: number, decisions: number, others: number): string =>
     [
       decisions && plural(decisions, 'pregunta por responder', 'preguntas por responder'),
+      others && plural(others, 'pendiente por resolver', 'pendientes por resolver'),
       errors && plural(errors, 'fila con error quedará por fuera', 'filas con error quedarán por fuera'),
     ]
       .filter(Boolean)

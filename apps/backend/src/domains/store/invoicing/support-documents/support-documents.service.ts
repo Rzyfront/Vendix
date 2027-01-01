@@ -110,7 +110,15 @@ export class SupportDocumentsService {
   /** Qué le falta a la ficha del proveedor para emitirle un documento soporte. */
   async supplierReadiness(
     supplier_id: number,
-  ): Promise<{ ready: boolean; missing: SupportGap[] }> {
+  ): Promise<{
+    ready: boolean;
+    missing: SupportGap[];
+    supplier: {
+      name: string;
+      tax_id: string | null;
+      verification_digit: string | null;
+    };
+  }> {
     const supplier = await this.prisma.suppliers.findFirst({
       where: { id: supplier_id },
       select: {
@@ -135,7 +143,12 @@ export class SupportDocumentsService {
       supplier,
       draft: {},
     }).filter((gap) => gap.target === 'supplier');
-    return { ready: missing.length === 0, missing };
+    const { name, tax_id, verification_digit } = supplier;
+    return {
+      ready: missing.length === 0,
+      missing,
+      supplier: { name, tax_id, verification_digit },
+    };
   }
 
   /** Antes de numerar: un proveedor incompleto termina en rechazo de la DIAN. */

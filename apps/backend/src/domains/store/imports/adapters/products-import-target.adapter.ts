@@ -128,8 +128,10 @@ import {
   MEASURE_CODES,
   MEASURE_DECISION,
   SOLD_BY_UNIT,
+  answeredUnits,
   asksMeasure,
   canAskMeasure,
+  countsWithoutUnit,
   doubtfulQuantity,
   howToWrite,
   measureCard,
@@ -1166,6 +1168,18 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
       const counted = (): ImportRowValidation => {
         const other = answer && measurable.has(row.id) ? unusedMeasure(row.data, answer) : null;
         const plain = (): ImportRowValidation => {
+          const count = this.parsers.parseInteger(row.data.stock_quantity) ?? 0;
+          if (answer && count > 0 && measurable.has(row.id) && countsWithoutUnit(row.data)) {
+            const by = answeredUnits(answer);
+            return settle({
+              ...validation,
+              data: row.data,
+              issues: [
+                ...validation.issues,
+                issue('stock_quantity', 'quantity_without_unit', `No dice su unidad: se carga como ${measureNumber(count)} ${count === 1 ? 'unidad' : 'unidades'}. Si se vende por ${by.join(' o ')}, escribe la cantidad con su unidad: «${count} ${by[0]}».`, 'warning'),
+              ],
+            });
+          }
           if (!other || asksMeasure(row.data)) return { ...validation, data: row.data };
           const by = other.answered.join(' o ');
           return settle({

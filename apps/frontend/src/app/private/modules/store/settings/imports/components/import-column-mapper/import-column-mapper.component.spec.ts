@@ -76,6 +76,20 @@ describe('ImportColumnMapper (u5-03a, §14.4 «Columnas», D20)', () => {
     ]);
   });
 
+  it('nada entre el selector y la ventana recorta su lista, tampoco en la última fila', async () => {
+    await open();
+    line('2').querySelector<HTMLButtonElement>('app-selector button')!.click();
+    fixture.detectChanges();
+    const clips: string[] = [];
+    let box: HTMLElement | null = line('2').querySelector<HTMLElement>('app-selector');
+    // El cuerpo de la ventana sí se desplaza: con él se llega al resto de la lista.
+    for (; box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY + box.className); box = box.parentElement) {
+      if (/(hidden|clip)/.test(getComputedStyle(box).overflowY) || box.classList.contains('overflow-hidden')) clips.push(box.className);
+    }
+    expect(box).not.toBeNull();
+    expect(clips).toEqual([]);
+  });
+
   it('si el dato estaba en otra columna, avisa cuál queda sin importar', async () => {
     await open();
     pick('2', 'Nombre');

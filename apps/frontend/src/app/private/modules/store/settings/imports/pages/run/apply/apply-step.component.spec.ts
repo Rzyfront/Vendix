@@ -268,6 +268,8 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(part('count')).toContain('412 filas en tu archivo: 369 creados · 40 ya existían · 3 por corregir');
       expect(part('count')).not.toContain('no cuadra');
       expect(part('reason')).toBe('El precio no es un número válido.');
+      expect(part('to-fix')).toContain('Hoja1 · fila 14');
+      expect(part('to-fix')).toContain('2 filas más por corregir');
 
       button('Descargar errores')!.click();
       http.expectOne(`${RUN}/export/errors`).flush(new Blob(['x']));
@@ -370,6 +372,11 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         await open(done(patch));
         expect(part('references')).toBe(expected);
       }
+    });
+
+    it('si no se cargó nada, no dice que ya está en la tienda', async () => {
+      await open(done({ tally: tallyOf(tableTally(3, { error: 3 })) }));
+      expect(h1()).toBe('Importación completada');
     });
 
     it('muestra cada resultado de una fila (S26a), por tabla y en total', async () => {

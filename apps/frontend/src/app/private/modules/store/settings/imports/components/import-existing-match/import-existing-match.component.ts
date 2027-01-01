@@ -6,6 +6,7 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
 import type { ImportTargetKey } from '../../../../../../../shared/constants/imports-contract';
 import { IMPORT_REVIEW_COPY } from '../../constants/copy/review';
 import type { ImportReviewField, ImportReviewRow } from '../../services/review.api';
+import type { ImportFigureText } from '../import-table-editor/table-editor-model';
 import { importChoosable, importRowChoices } from './existing-choice';
 import { importMatchLink } from './import-record-link';
 
@@ -92,7 +93,7 @@ export class ImportExistingMatchComponent {
   readonly linkTabindex = input<number | null>(null);
 
   /** How the figures of the table look. */
-  readonly figures = input<(field: string, value: string) => string>((_, value) => value);
+  readonly figures = input<ImportFigureText>((_, value) => value);
 
   readonly copy = IMPORT_REVIEW_COPY.match;
 
@@ -144,8 +145,8 @@ export class ImportExistingMatchComponent {
       const label = this.fields().find((field) => field.key === change.field)?.label ?? change.field;
       return {
         label: change.location ? this.copy.inLocation(label, change.location) : label,
-        before: change.before ? this.figures()(change.field, change.before) : this.copy.empty,
-        after: change.after ? this.figures()(change.field, change.after) : this.copy.empty,
+        before: change.before ? this.figures()(change.field, change.before, 'record') : this.copy.empty,
+        after: change.after ? this.figures()(change.field, change.after, 'record') : this.copy.empty,
         cleared: this.changing() && !change.after,
         stock: !!change.high_impact,
       };

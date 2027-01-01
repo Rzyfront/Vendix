@@ -34,7 +34,8 @@ interface FiguresTable {
 
 const COLUMN_DECIMALS: readonly unknown[] = [',', '.', 'both', 'mixed', 'lone'];
 
-function inherited(decided_by: unknown): QuantityDecimals | null {
+/** What a table that took some rows of the column keeps of it. */
+export function inheritedDecimals(decided_by: unknown): QuantityDecimals | null {
   const saved = (decided_by as Record<string, unknown> | null | undefined)?.[QUANTITY_DECIMALS_KEY] as Partial<QuantityDecimals> | null | undefined;
   return saved && typeof saved.cell === 'number' && COLUMN_DECIMALS.includes(saved.decimal) ? (saved as QuantityDecimals) : null;
 }
@@ -89,7 +90,7 @@ export async function quantityDecimals(client: FiguresClient, table: FiguresTabl
   const column = table.target_key === 'products' ? quantityCell(table, 'stock_quantity') : null;
   if (!column) return null;
   const { cell, layout } = column;
-  const from = inherited(table.decided_by);
+  const from = inheritedDecimals(table.decided_by);
   if (from?.cell === cell) return from;
   const out = [...layout.dropped, ...(layout.headerRowRef ? [layout.headerRowRef] : [])];
   const decimal = columnDecimal(await figuresOf(client, table, cell, out));
@@ -100,7 +101,12 @@ export async function quantityDecimals(client: FiguresClient, table: FiguresTabl
 export const withQuantityDecimals = (decided_by: unknown, decimals: QuantityDecimals): Prisma.InputJsonValue =>
   ({ ...(decided_by && typeof decided_by === 'object' ? decided_by : {}), [QUANTITY_DECIMALS_KEY]: { ...decimals } }) as Prisma.InputJsonValue;
 
-/** Different figures with a separator the file wrote in a cell of the rows of a table, and how each one was read. `without`: rows that are not data. */
+/**
+ * Different figures with a separator the file wrote in a cell of the rows of a
+ * table, and how each one was read. Not the numbers of a workbook: Excel shows
+ * them always the same way, which says nothing of how the texts are written.
+ * `without`: rows that are not data.
+ */
 async function figuresOf(client: FiguresClient, table: FiguresTable, cell: number, without: string[]): Promise<{ text: string; value: string }[]> {
   const value = Prisma.sql`raw->'cells'->>${cell}::int`;
   const text = Prisma.sql`coalesce(raw->'file'->>${String(cell)}::text, ${value})`;
@@ -110,6 +116,7 @@ async function figuresOf(client: FiguresClient, table: FiguresTable, cell: numbe
     SELECT DISTINCT ${text} AS text, coalesce(${value}, '') AS value
     FROM import_staging_rows
     WHERE ${tenantSql({ store_id: table.store_id })} AND run_id = ${table.run_id} AND table_id = ${table.id}
-      AND row_ref <> ALL(${without}::text[]) AND ${text} ~ '[.,]'`,
+      AND row_ref <> ALL(${without}::text[]) AND ${text} ~ '[.,]'
+      AND NOT coalesce(raw->'native', '[]'::jsonb) @> to_jsonb(${String(cell)}::text)`,
   );
 }

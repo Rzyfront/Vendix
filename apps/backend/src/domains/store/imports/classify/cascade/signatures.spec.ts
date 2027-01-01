@@ -496,7 +496,9 @@ describe('las filas después de la muestra (u5-58)', () => {
     const headers = column === 'Nombre' ? ['Nombre', 'Cédula', 'Celular'] : ['Nombre', 'Cédula', 'Celular', column];
     const row = (text: string) => (column === 'Nombre' ? [text, '1090000900', '3005550090'] : ['Ana', '1090000900', '3005550090', text]);
     const read = TEXTS.map((text) => [text, after(headers, row(text)).others]);
-    expect(read).toEqual(TEXTS.map((text) => [text, phraseByPhrase(text, phrases)]));
+    // «Carlos Barbero» is a surname: in a name it is a job only when it goes first (QUI-1469).
+    const isSurname = (text: string) => column === 'Nombre' && text === 'Ana barbero de la sede';
+    expect(read).toEqual(TEXTS.map((text) => [text, !isSurname(text) && phraseByPhrase(text, phrases)]));
     expect(new Set(read.map(([, others]) => others))).toEqual(new Set([true, false]));
   });
 

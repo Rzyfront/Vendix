@@ -24,6 +24,7 @@ src/domains/store/imports/adapters/org-adjustments/org-inventory-adjustments.imp
 src/domains/store/imports/adapters/party/party-import-targets.postgres.spec.ts
 src/domains/store/imports/adapters/party/party-import-targets.runner.postgres.spec.ts
 src/domains/store/imports/adapters/products-import-target.adapter.spec.ts
+src/domains/store/imports/adapters/products-measure.postgres.spec.ts
 src/domains/store/imports/adapters/purchases/purchase-orders.import-target.spec.ts
 src/domains/store/imports/adapters/restaurant-import-targets.postgres.spec.ts
 src/domains/store/imports/adapters/rooms/rooms.import-target.spec.ts

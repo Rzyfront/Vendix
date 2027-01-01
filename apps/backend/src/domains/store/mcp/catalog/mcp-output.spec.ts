@@ -17,6 +17,7 @@ describe('lo que recibe una IA externa', () => {
     'email', 'customer_email', 'correo', 'address_line1', 'direccion', 'lat', 'longitud',
     'base_salary', 'net_pay', 'bank_account_number', 'account_holder', 'birthDate',
     'prepaid_medicine_monthly', 'payment_instructions', 'whatsapp_number', 'fiscal_address',
+    'bre_b_key', 'breBKey', 'health_plan',
   ])('oculta %s salvo que la llave lo permita', (key) => {
     expect(hide({ [key]: 'dato' })).toEqual({ [key]: HIDDEN });
     expect(show({ [key]: 'dato' })).toEqual({ [key]: 'dato' });
@@ -27,6 +28,7 @@ describe('lo que recibe una IA externa', () => {
     'document_type', 'has_email', 'payment_method', 'platform', 'unit', 'units', 'created_at',
     'category', 'latest_order', 'average', 'percentage', 'planned_total', 'items_count',
     'average_age', 'by_age', 'open_by_age', 'age_range', 'whatsapp_sales', 'phone_orders',
+    'minimum_wage', 'health_employee_rate', 'health_employer_rate', 'nombre_bodega',
   ])('deja ver %s', (key) => {
     expect(hide({ [key]: 'dato' })).toEqual({ [key]: 'dato' });
   });

@@ -850,6 +850,10 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/superadmin/help-center/help-center-admin.controller.ts#HelpCenterAdminController.uploadImage':
     MEDIA_OR_ATTACHMENT,
+  'domains/store/invoicing/support-document-scan/support-document-scan.controller.ts#SupportDocumentScanController.scanAsync':
+    'Lee el soporte de una sola compra para prellenar el documento soporte; no crea nada.',
+  'domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.controller.ts#VendorSupportDocumentsController.scanAsync':
+    SINGLE_DOC_READER,
   'domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.controller.ts#VendorSupportDocumentsController.uploadPdf':
     MEDIA_OR_ATTACHMENT,
   'domains/superadmin/learning-routes/ai/learning-routes-ai.controller.ts#LearningRoutesAiController.propose':

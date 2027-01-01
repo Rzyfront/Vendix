@@ -51,6 +51,14 @@ export class PayrollRulesController {
     return this.response_service.success(result);
   }
 
+  /** Por debajo de estas cifras, lo guardado no rige. */
+  @Get(':year/legal-minimums')
+  @Permissions('store:payroll:rules:read')
+  async getLegalMinimums(@Param('year', ParseIntPipe) year: number) {
+    const result = await this.payroll_rules_service.getLegalMinimums(year);
+    return this.response_service.success(result);
+  }
+
   @Patch(':year')
   @Permissions('store:payroll:rules:update')
   async updateRulesForYear(

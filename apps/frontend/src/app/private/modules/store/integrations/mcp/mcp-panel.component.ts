@@ -30,6 +30,7 @@ import { MCP_CHANGES_ROUTE } from '../mcp-changes/mcp-changes.service';
 import { McpActivityModalComponent } from './mcp-activity-modal.component';
 import { McpCreateModalComponent } from './mcp-create-modal.component';
 import { McpGuideComponent } from './mcp-guide.component';
+import { McpModeModalComponent } from './mcp-mode-modal.component';
 import {
   type McpConnection,
   type McpConnectionCreated,
@@ -65,6 +66,7 @@ const allowsText = ({ can_propose, personal_data }: McpConnection): string => {
     McpActivityModalComponent,
     McpCreateModalComponent,
     McpGuideComponent,
+    McpModeModalComponent,
     ResponsiveDataViewComponent,
     SecretOnceModalComponent,
     ToggleComponent,
@@ -130,7 +132,7 @@ const allowsText = ({ can_propose, personal_data }: McpConnection): string => {
             <div class="min-w-0 flex-1">
               <p class="text-sm font-semibold text-text-primary">Cambios por aprobar</p>
               <p class="text-xs text-text-secondary">
-                {{ s.changes_enabled ? 'Los que propone tu inteligencia artificial.' : 'Apagado en esta tienda.' }}
+                {{ s.changes_enabled ? 'Tu inteligencia artificial los propone, también de la configuración. Tú apruebas cada uno.' : 'Apagado en esta tienda. Ábrelo para encenderlo.' }}
               </p>
             </div>
             <app-button size="sm" variant="outline" (clicked)="openChanges()">Abrir</app-button>
@@ -155,6 +157,11 @@ const allowsText = ({ can_propose, personal_data }: McpConnection): string => {
         subtitle="Pégala en tu programa. Nadie de Vendix te la va a pedir."
         label="Llave"
         [secret]="secret()"
+      />
+      <app-mcp-mode-modal
+        [(connection)]="changingMode"
+        [changesEnabled]="s.changes_enabled"
+        (changed)="onModeChanged($event)"
       />
       <app-mcp-activity-modal [(connection)]="viewing" />
     } @else if (error()) {
@@ -187,6 +194,7 @@ export class McpPanelComponent {
   /** The new key, only while its window is open. */
   readonly secret = signal('');
   readonly viewing = signal<McpConnection | null>(null);
+  readonly changingMode = signal<McpConnection | null>(null);
 
   /** Vendix lets this store use it. */
   protected readonly available = computed(() => {
@@ -268,6 +276,14 @@ export class McpPanelComponent {
       action: (row: McpConnection) => this.viewing.set(row),
     },
     {
+      label: 'Cambiar modo',
+      icon: 'sliders',
+      variant: 'secondary',
+      // Somebody else's can only go back to consulting.
+      show: (row: McpConnection) => row.status === 'active' && (row.is_mine || row.can_propose),
+      action: (row: McpConnection) => this.changingMode.set(row),
+    },
+    {
       label: 'Desconectar',
       icon: 'ban',
       variant: 'danger',
@@ -326,6 +342,11 @@ export class McpPanelComponent {
 
   onCreated({ secret }: McpConnectionCreated): void {
     this.secret.set(secret);
+    this.reloadConnections();
+  }
+
+  onModeChanged({ can_propose }: McpConnection): void {
+    this.toast.success(can_propose ? 'Ya puede proponer cambios' : 'Ahora solo consulta');
     this.reloadConnections();
   }
 

@@ -98,9 +98,10 @@ export interface ImportColumnChoice {
         @if (moved(); as field) {
           <p class="text-xs text-text-secondary" role="status">{{ copy.columnDuplicate(field) }}</p>
         }
-        <div class="overflow-hidden rounded-2xl border border-border">
+        <!-- Without «overflow-hidden»: it would cut the list of each selector in the last rows. -->
+        <div class="rounded-2xl border border-border">
           <div
-            class="columns-row hidden bg-surface-secondary px-4 py-2 text-xs font-semibold text-text-secondary md:grid"
+            class="columns-row hidden rounded-t-2xl bg-surface-secondary px-4 py-2 text-xs font-semibold text-text-secondary md:grid"
             aria-hidden="true"
           >
             <span>{{ copy.columnsHead.file }}</span>
@@ -111,7 +112,7 @@ export interface ImportColumnChoice {
           </div>
           <ul class="divide-y divide-border">
             @for (line of lines(); track line.key) {
-              <li class="px-3 py-2.5 md:px-4" [class.bg-warning/5]="line.state === 'open'" [attr.data-column]="line.column">
+              <li class="px-3 py-2.5 last:rounded-b-2xl md:px-4" [class.bg-warning/5]="line.state === 'open'" [attr.data-column]="line.column">
                 <div class="columns-row grid items-center gap-x-3 gap-y-1">
                   <p class="truncate text-sm font-semibold text-text-primary" [attr.title]="line.header">
                     {{ line.header }}
