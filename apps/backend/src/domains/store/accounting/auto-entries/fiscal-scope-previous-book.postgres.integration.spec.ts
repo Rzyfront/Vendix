@@ -1,6 +1,7 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { colombiaToday } from '@common/services/official-fiscal-resolver';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
@@ -1026,8 +1027,10 @@ describeDestructiveE2E('Libro anterior de la tienda tras pasar a la organizació
       ['con ese mes ya cerrado en el libro anterior, su lado queda hoy y no se pierde', true],
     ])('si el gasto va al mes pasado: %s', async (_case, closed) => {
       const { shop, from, to, approve } = await settle();
-      const today = new Date();
-      const chosen = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 0));
+      // El mes pasado en Colombia, como decide «hoy» el producto: en UTC, el último
+      // día del mes desde las 7 p. m. ya es el mes siguiente.
+      const [year, month] = colombiaToday().split('-').map(Number);
+      const chosen = new Date(Date.UTC(year, month - 1, 0));
       if (closed) {
         await db.fiscal_periods.create({
           data: {
