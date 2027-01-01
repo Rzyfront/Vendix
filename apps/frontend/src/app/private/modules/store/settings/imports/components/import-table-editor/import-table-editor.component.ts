@@ -180,15 +180,12 @@ interface EditingCell {
                     }
                     @if (cell.error || cell.note) {
                       <span
-                        class="mt-1 flex items-start gap-1 text-xs"
-                        [class]="
-                          (cell.error ? 'text-error' : 'text-text-secondary') +
-                          (cell.column.kind === 'text' ? '' : ' justify-end')
-                        "
+                        class="mt-1 block text-xs"
+                        [class]="cell.error ? 'text-error' : 'text-text-secondary'"
                         [id]="noteId(r, c)"
                       >
                         <app-icon
-                          class="mt-0.5 shrink-0"
+                          class="mr-1 inline-block align-[-0.125em]"
                           [name]="cell.error ? 'alert-circle' : 'info'"
                           [size]="12"
                           aria-hidden="true"
