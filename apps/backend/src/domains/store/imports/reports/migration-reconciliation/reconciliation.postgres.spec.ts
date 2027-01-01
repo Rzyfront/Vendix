@@ -843,6 +843,8 @@ describeDestructiveE2E('u6-13 · informe de cuadre contra el sistema anterior (P
     // The parts Vendix shared a book out in are never one against the other.
     expect((await sharedRecords(db(), store.store_id, tables.map((table) => ({ ...table, file: 'whole' })), 1_000)).rows).toEqual([]);
 
+    // What the other cases left expires by the clock: only what this one reads is counted.
+    (report as any).repeats.entries.clear();
     const seen = await as(store, () => report.group(first.public_id, others.map((job) => job.public_id)));
     expect(line(seen, 'customers')).toMatchObject({ missing_rows: 0 });
     const read = jest.spyOn((report as any).repeats, 'get');
