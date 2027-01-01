@@ -180,8 +180,27 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
         ],
       }),
     ]);
-    expect(cell(1, 3).querySelector('.line-through')!.textContent).toBe('45000');
-    expect(cell(1, 3).textContent).toContain('48000');
+    expect(cell(1, 3).querySelector('.line-through')!.textContent).toBe('$45.000');
+    expect(cell(1, 3).textContent).toContain('$48.000');
+  });
+
+  it('el dinero y las cantidades se leen con sus miles; se corrige el valor tal cual y el código no se toca', async () => {
+    const cells = ['48000', '12.5', '1.000', '28000', 'abc'].map((value, i) => ({ column: String(i), value }));
+    show([importRowFixture(2, { cells })]);
+    const fields = ['base_price', 'cost_price', 'base_price', 'sku', 'stock_quantity'];
+    fixture.componentRef.setInput(
+      'tableColumns',
+      importColumnsFixture({
+        columns: cells.map(({ column }, i) => ({ column, header: `C${i}`, samples: [], field: fields[i], decided_by: 'rule' })),
+      }),
+    );
+    fixture.detectChanges();
+    const shown = [1, 2, 3, 4, 5].map((c) => cell(1, c).textContent!.trim());
+    // «1.000» puede ser mil o uno: se muestra como vino.
+    expect(shown).toEqual(['$48.000', '$12,5', '1.000', '28000', 'abc']);
+    cell(1, 1).focus();
+    await press('Enter');
+    expect((fixture.nativeElement.querySelector('[data-editor]') as HTMLInputElement).value).toBe('48000');
   });
 
   it('excluir, incluir y Alt+↓', async () => {

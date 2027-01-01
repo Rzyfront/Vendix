@@ -18,7 +18,6 @@ import { StoreSettingsFacade } from '../../../../../../../../core/store/store-se
 import { AlertBannerComponent } from '../../../../../../../../shared/components/alert-banner/alert-banner.component';
 import { ButtonComponent } from '../../../../../../../../shared/components/button/button.component';
 import { EmptyStateComponent } from '../../../../../../../../shared/components/empty-state/empty-state.component';
-import { ExpandableCardComponent } from '../../../../../../../../shared/components/expandable-card/expandable-card.component';
 import { IconComponent } from '../../../../../../../../shared/components/icon/icon.component';
 import {
   type ScrollableTab,
@@ -29,7 +28,6 @@ import {
   type SelectorOption,
 } from '../../../../../../../../shared/components/selector/selector.component';
 import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
-import { VexFabClearDirective } from '../../../../../../../../shared/components/vex-floating-avatar/vex-fab-clear.directive';
 import { importMovementEnabled } from '../../../../../../../../shared/constants/import-decisions';
 import {
   IMPORT_TARGET_KEYS,
@@ -43,6 +41,7 @@ import {
 } from '../../../../../../../../shared/constants/imports-contract';
 import { CurrencyFormatService } from '../../../../../../../../shared/pipes/currency';
 import { formatStoreDate, formatStoreDateTime } from '../../../../../../../../shared/utils/date.util';
+import { ImportActionBarComponent } from '../../../components/import-action-bar/import-action-bar.component';
 import { ImportColumnMapperComponent, type ImportColumnChoice } from '../../../components/import-column-mapper/import-column-mapper.component';
 import {
   ImportDecisionCardComponent,
@@ -57,21 +56,30 @@ import { importChoiceLabel } from '../../../components/import-existing-match/imp
 import { ImportRowChoiceComponent } from '../../../components/import-existing-match/import-row-choice.component';
 import { ImportFilesPanelComponent } from '../../../components/import-files-panel/import-files-panel.component';
 import { ImportFilterPillsComponent } from '../../../components/import-filter-pills/import-filter-pills.component';
+import { ImportModulesOverviewComponent } from '../../../components/import-modules-overview/import-modules-overview.component';
 import { ImportTableEditorComponent } from '../../../components/import-table-editor/import-table-editor.component';
-import { IMPORT_WIDE_SCREEN, type ImportCellsEdit } from '../../../components/import-table-editor/table-editor-model';
-import { IMPORT_TARGET_LABELS, IMPORT_UPLOAD_COPY, importThousands } from '../../../constants/copy/common';
+import {
+  IMPORT_CREATES_REFERENCE,
+  IMPORT_WIDE_SCREEN,
+  type ImportCellsEdit,
+} from '../../../components/import-table-editor/table-editor-model';
+import { ImportVexComponent } from '../../../components/import-vex/import-vex.component';
+import { IMPORT_COMMON_COPY, IMPORT_TARGET_LABELS, IMPORT_UPLOAD_COPY, importThousands } from '../../../constants/copy/common';
 import { importShortDate } from '../../../constants/copy/history';
 import { IMPORT_MOVEMENT_LABELS, IMPORT_REVIEW_COPY, importChoicesOn, importOptionLabel } from '../../../constants/copy/review';
 import { IMPORT_TARGET_ICONS } from '../../../constants/import-target-icons';
 import type { ImportMissingPermission, ImportReviewRow } from '../../../services/review.api';
+import { canDiscardImport } from '../../../state/import-run-screen';
 import { ImportRunStore } from '../../../state/import-run.store';
 import { ImportBulkValueModalComponent } from './bulk-value-modal.component';
 import {
+  type ImportModuleCard,
   importColumnHeader,
   importDecisionTextOf,
   importDetectedText,
   importIsActionDecision,
   importIsColumnDecision,
+  importModuleCards,
   importModulesAcrossFiles,
   importPendingAnalysis,
   importReviewSummary,
@@ -108,10 +116,20 @@ interface ActionCard {
   runs: { public_id: string; number: number; rows: number }[];
 }
 
+/** One thing to answer: a card, an action or the columns of a table. */
+interface Question {
+  key: string;
+  action?: ActionCard;
+  card?: { decision: ImportDecisionView; text: { title: string; name: string } };
+  columns?: PendingColumns;
+}
+
 /**
  * Screen «Revisar» for Excel and CSV (ODD §14.4, §14.5, §18.4): what each
  * file brings, what is pending, and the rows with the repeated ones in sight.
- * Zones follow the fixed order of §14.4 and an empty one is not painted.
+ * The rows are the center of the screen; beside them, one question at a time
+ * and what was already answered. With several modules, a card per module comes
+ * first and each one opens its table. An empty zone is not painted.
  *
  * Where others join: u5-03 puts the document header above «Módulo», the page
  * viewer beside the table and «Dividir» in the files; the choices for the
@@ -126,34 +144,55 @@ interface ActionCard {
     AlertBannerComponent,
     ButtonComponent,
     EmptyStateComponent,
-    ExpandableCardComponent,
     IconComponent,
+    ImportActionBarComponent,
     ImportBulkValueModalComponent,
     ImportChoiceForAllComponent,
     ImportColumnMapperComponent,
     ImportDecisionCardComponent,
     ImportFilesPanelComponent,
     ImportFilterPillsComponent,
+    ImportModulesOverviewComponent,
     ImportRowChoiceComponent,
     ImportTableEditorComponent,
+    ImportVexComponent,
     RouterLink,
     ScrollableTabsComponent,
     SelectorComponent,
-    VexFabClearDirective,
   ],
   providers: [ReviewStore],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
     <div class="flex flex-col gap-3 md:gap-4">
-      <!-- 1 · Heading and draft -->
-      <header class="flex flex-wrap items-center justify-between gap-2">
-        <h1 tabindex="-1" class="text-lg font-bold text-text-primary focus:outline-none md:text-xl">
-          {{ copy.title }}
-        </h1>
+      <!-- 1 · What the file brings and until when it is kept -->
+      <header class="flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
+        <div class="flex min-w-0 flex-col gap-1">
+          <h1 tabindex="-1" class="text-xl font-bold tracking-tight text-text-primary focus:outline-none md:text-2xl">
+            {{ title() }}
+          </h1>
+          @if (summaryItems().length > 0) {
+            <dl class="flex flex-wrap gap-x-4 gap-y-1 text-sm text-text-secondary" [attr.aria-label]="copy.summaryLabel">
+              @for (item of summaryItems(); track item.key) {
+                <div class="flex flex-wrap items-baseline gap-x-1" [attr.data-summary]="item.key">
+                  <dt class="order-2">{{ item.label }}</dt>
+                  <dd class="contents">
+                    <strong class="order-1 font-bold tabular-nums text-text-primary">{{ thousands(item.count) }}</strong>
+                    @if (item.hint) {
+                      <span class="order-3">({{ item.hint }})</span>
+                    }
+                  </dd>
+                </div>
+              }
+            </dl>
+          }
+        </div>
         <div class="flex flex-wrap items-center gap-2">
           @if (!expiresSoon()) {
-            <p class="text-xs text-text-secondary" data-testid="expires">{{ copy.savedUntil(expiresText()) }}</p>
+            <p class="flex items-center gap-1.5 text-xs text-text-secondary" data-testid="expires">
+              <app-icon name="clock" [size]="12" aria-hidden="true" />
+              {{ copy.savedUntil(expiresText()) }}
+            </p>
           }
           @if (!review.readOnly() && review.view()?.can_extend) {
             <app-button variant="outline" size="sm" (clicked)="review.extend()">
@@ -168,52 +207,15 @@ interface ActionCard {
           {{ copy.expiresSoon(expiresText()) }}
         </app-alert-banner>
       }
-
-      <!-- What the file leaves -->
-      @if (summaryItems().length > 0) {
-        <dl class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5" [attr.aria-label]="copy.summaryLabel">
-          @for (item of summaryItems(); track item.key) {
-            <div class="rounded-2xl border border-border bg-surface p-3" [attr.data-summary]="item.key">
-              <dt class="text-xs font-semibold text-text-secondary">{{ item.label }}</dt>
-              <dd class="text-lg font-bold text-text-primary">
-                {{ thousands(item.count) }}
-                @if (item.hint) {
-                  <span class="block text-xs font-normal text-text-secondary">{{ item.hint }}</span>
-                }
-              </dd>
-            </div>
-          }
-        </dl>
-      }
       @if (nothingToLoad() && !allOut()) {
-        <p class="flex items-start gap-1.5 text-sm text-text-primary" role="status" data-testid="nothing-to-load">
+        <p
+          class="flex items-start gap-2 rounded-xl border border-primary/25 bg-primary/10 p-3 text-sm text-text-primary"
+          role="status"
+          data-testid="nothing-to-load"
+        >
           <app-icon name="info" [size]="16" class="mt-0.5 shrink-0" aria-hidden="true" />
           {{ nothingText() }}
         </p>
-      }
-      @for (module of sameNameModules(); track module) {
-        <p class="text-xs text-text-secondary" data-testid="same-name">
-          {{ copy.sameNameAcrossFiles(targetLabels[module]) }}
-        </p>
-      }
-      @if (stock(); as entry) {
-        <div class="flex flex-col gap-1 text-xs text-text-secondary" data-testid="stock-entry">
-          @if (entry.entries) {
-            <p class="text-text-primary">{{ entry.entries }}</p>
-          }
-          @for (line of entry.counts; track $index) {
-            <p class="text-text-primary" data-testid="stock-count">{{ line }}</p>
-          }
-          @if (entry.withoutCost) {
-            <p>{{ entry.withoutCost }}</p>
-          }
-          @if (entry.withoutLocation) {
-            <p class="flex items-center gap-1.5 text-warning" data-testid="without-location">
-              <app-icon name="alert-triangle" [size]="12" aria-hidden="true" />
-              {{ entry.withoutLocation }}
-            </p>
-          }
-        </div>
       }
 
       <!-- 2 · One strip per reason -->
@@ -272,20 +274,6 @@ interface ActionCard {
         </div>
       }
 
-      <!-- 3 · Files -->
-      <app-import-files-panel
-        [sources]="review.view()?.sources ?? []"
-        [tables]="review.view()?.tables ?? []"
-        [localFiles]="localFiles()"
-        [modules]="moduleOptions"
-        [busy]="review.saving()"
-        [readOnly]="review.readOnly()"
-        (filesAdded)="run.addFiles($event)"
-        (removeSource)="run.removeSource($event)"
-        (removeLocal)="run.removeFile($event)"
-        (importSheet)="review.setTarget($event.table_id, $event.target)"
-      />
-
       @if (allOut()) {
         <app-empty-state
           icon="ban"
@@ -300,155 +288,151 @@ interface ActionCard {
         />
       }
 
-      <!-- 5 · Open decisions -->
-      @if (decisionCount() > 0) {
-        <section class="flex flex-col gap-2" aria-labelledby="import-decisions-title">
-          <h2 id="import-decisions-title" class="text-sm font-semibold text-text-primary">
-            {{ copy.decisionsTitle(decisionCount()) }}
-          </h2>
-          @for (card of actionCards(); track card.id) {
-            <div
-              tabindex="-1"
-              class="flex flex-col gap-2 rounded-2xl border border-warning/25 bg-surface p-3 focus:outline-none md:p-4"
-              [attr.data-pending]="'decision:' + card.id"
-            >
-              <h3 class="flex items-start gap-2 text-sm font-semibold text-text-primary">
-                <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
-                <span>{{ card.title }}</span>
-              </h3>
-              @for (other of card.runs; track other.public_id) {
-                <a
-                  class="w-fit text-xs font-semibold text-primary-on-tint underline underline-offset-2"
-                  [routerLink]="['/admin/settings/imports', other.public_id]"
-                  >{{ copy.openImport(other.number) }} · {{ copy.rowsRead(other.rows) }}</a
-                >
-              }
-              @if (card.canRetry && !review.readOnly()) {
-                <div>
-                  <app-button
-                    variant="outline"
-                    size="sm"
-                    [loading]="run.busy() === 'analyze'"
-                    (clicked)="run.analyze()"
-                    >{{ copy.retryAnalysis }}</app-button
-                  >
-                </div>
-              }
-            </div>
-          }
-          @for (card of openCards(); track card.decision.id) {
-            <app-import-decision-card
-              [attr.data-pending]="'decision:' + card.decision.id"
-              [decision]="card.decision"
-              [title]="card.text.title"
-              [busy]="review.saving()"
-              [readOnly]="review.readOnly()"
-              (answer)="onDecide(card.decision, $event)"
-            />
-          }
-          @for (group of pendingColumns(); track group.table_id) {
-            <div
-              tabindex="-1"
-              class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-surface p-3 focus:outline-none md:p-4"
-              [attr.data-pending]="'columns:' + group.table_id"
-            >
-              <h3 class="flex min-w-0 items-start gap-2 text-sm font-semibold text-text-primary">
-                <app-icon name="help-circle" [size]="16" class="mt-0.5 shrink-0" aria-hidden="true" />
-                <span>{{ group.text }}</span>
-              </h3>
-              @if (!review.readOnly()) {
-                <div class="flex flex-wrap gap-2">
-                  @if (group.ignorable.length > 0) {
-                    <app-button
-                      variant="ghost"
-                      size="sm"
-                      [loading]="review.saving()"
-                      (clicked)="review.ignoreColumns(group.table_id, group.ignorable)"
-                      >{{ group.ignorable.length === 1 ? copy.ignoreColumn : copy.ignoreColumns }}</app-button
-                    >
-                  }
-                  <app-button variant="outline" size="sm" (clicked)="openColumns(group.table_id, group.first)">{{
-                    copy.chooseColumns
-                  }}</app-button>
-                </div>
-              }
-            </div>
-          }
-        </section>
-      }
-
-      <!-- 6 · Decisions already taken -->
-      @if (decided().length > 0) {
-        <app-expandable-card [(expanded)]="decidedOpen">
-          <span slot="header" class="flex items-center gap-2 text-sm text-text-primary">
-            <app-icon name="check-circle" [size]="16" class="text-success" aria-hidden="true" />
-            {{ copy.decidedTitle(decided().length, decidedByVendix()) }}
-          </span>
-          <ul class="flex flex-col gap-2">
-            @for (line of decided(); track line.decision.id) {
-              <li>
-                @if (reopened() === line.decision.id) {
-                  <app-import-decision-card
-                    [attr.data-pending]="'decision:' + line.decision.id"
-                    [decision]="line.decision"
-                    [title]="line.text.title"
-                    [busy]="review.saving()"
-                    (answer)="onDecide(line.decision, $event)"
-                  />
+      <div class="layout" [class.layout--table]="!!review.table()">
+        <!-- 3 · One question at a time -->
+        <section class="ask flex min-w-0 flex-col gap-3" [attr.aria-labelledby]="question() ? 'import-decisions-title' : null">
+          @if (!allOut() && !review.readOnly()) {
+            <div class="flex items-center gap-3 rounded-2xl border border-primary/25 bg-primary/10 px-4 py-3">
+              <app-import-vex pose="checklist" class="h-16" [animated]="false" />
+              <div class="min-w-0">
+                @if (question()) {
+                  <h2 id="import-decisions-title" class="text-sm font-bold text-text-primary md:text-base">
+                    {{ copy.decisionsTitle(decisionCount()) }}
+                  </h2>
                 } @else {
-                  <div class="flex flex-wrap items-center justify-between gap-2 text-sm text-text-primary">
-                    <span>{{ line.text.name }}: {{ line.option }}</span>
-                    @if (!review.readOnly()) {
+                  <p class="text-sm font-bold text-text-primary md:text-base">{{ mood().title }}</p>
+                }
+                <p class="text-xs text-text-secondary md:text-sm">{{ mood().hint }}</p>
+              </div>
+            </div>
+          }
+          @for (item of question() ? [question()!] : []; track item.key) {
+            @if (questions().length > 1) {
+              <div class="flex items-center justify-between gap-2">
+                <p class="text-xs font-semibold text-text-secondary" data-testid="question-of">
+                  {{ copy.questionOf(questionIndex() + 1, questions().length) }}
+                </p>
+                <div class="flex gap-1">
+                  <app-button variant="ghost" size="xsm" [ariaLabel]="copy.questionPrevious" (clicked)="ask(-1)">
+                    <app-icon slot="icon" name="chevron-left" [size]="16" />
+                  </app-button>
+                  <app-button variant="ghost" size="xsm" [ariaLabel]="copy.questionNext" (clicked)="ask(1)">
+                    <app-icon slot="icon" name="chevron-right" [size]="16" />
+                  </app-button>
+                </div>
+              </div>
+            }
+            @if (item.action; as card) {
+              <div
+                tabindex="-1"
+                class="flex flex-col gap-2 rounded-2xl border border-warning/25 bg-surface p-4 focus:outline-none"
+                [attr.data-pending]="item.key"
+              >
+                <h3 class="flex items-start gap-2 text-sm font-semibold text-text-primary">
+                  <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+                  <span>{{ card.title }}</span>
+                </h3>
+                @for (other of card.runs; track other.public_id) {
+                  <a
+                    class="w-fit text-xs font-semibold text-primary-on-tint underline underline-offset-2"
+                    [routerLink]="['/admin/settings/imports', other.public_id]"
+                    >{{ copy.openImport(other.number) }} · {{ copy.rowsRead(other.rows) }}</a
+                  >
+                }
+                @if (card.canRetry && !review.readOnly()) {
+                  <div>
+                    <app-button
+                      variant="outline"
+                      size="sm"
+                      [loading]="run.busy() === 'analyze'"
+                      (clicked)="run.analyze()"
+                      >{{ copy.retryAnalysis }}</app-button
+                    >
+                  </div>
+                }
+              </div>
+            } @else if (item.card; as card) {
+              <app-import-decision-card
+                [attr.data-pending]="item.key"
+                [decision]="card.decision"
+                [title]="card.text.title"
+                [busy]="review.saving()"
+                [readOnly]="review.readOnly()"
+                (answer)="onDecide(card.decision, $event)"
+              />
+            } @else if (item.columns; as group) {
+              <div
+                tabindex="-1"
+                class="flex flex-col gap-3 rounded-2xl border border-border bg-surface p-4 focus:outline-none"
+                [attr.data-pending]="item.key"
+              >
+                <h3 class="flex min-w-0 items-start gap-2 text-sm font-semibold text-text-primary">
+                  <app-icon name="help-circle" [size]="16" class="mt-0.5 shrink-0" aria-hidden="true" />
+                  <span>{{ group.text }}</span>
+                </h3>
+                @if (!review.readOnly()) {
+                  <div class="flex flex-wrap gap-2">
+                    @if (group.ignorable.length > 0) {
                       <app-button
                         variant="ghost"
                         size="sm"
-                        [attr.data-change]="line.decision.id"
-                        [ariaLabel]="copy.changeOf(line.text.name)"
-                        (clicked)="reopen(line.decision)"
-                        >{{ copy.change }}</app-button
+                        [loading]="review.saving()"
+                        (clicked)="review.ignoreColumns(group.table_id, group.ignorable)"
+                        >{{ group.ignorable.length === 1 ? copy.ignoreColumn : copy.ignoreColumns }}</app-button
                       >
                     }
+                    <app-button variant="outline" size="sm" (clicked)="openColumns(group.table_id, group.first)">{{
+                      copy.chooseColumns
+                    }}</app-button>
                   </div>
                 }
-              </li>
+              </div>
             }
-          </ul>
-        </app-expandable-card>
-      }
+          }
+        </section>
 
-      <!-- 7 · One tab per table -->
-      @if (tabs().length > 1) {
-        <app-scrollable-tabs
-          size="sm"
-          [tabs]="tabs()"
-          [activeTab]="review.table()?.table_id ?? ''"
-          [ariaLabel]="copy.tablesLabel"
-          [panelId]="panelId"
-          (tabChange)="review.openTable($event)"
-        />
-      }
-
-      @if (review.table(); as table) {
+        <!-- 4 · The modules of the file, or the rows of the open one -->
+        @if (overview()) {
+          <app-import-modules-overview class="rows-zone min-w-0" [cards]="modules()" (opened)="openModule($event)" />
+        } @else if (review.table(); as table) {
         <section
-          class="flex flex-col gap-3"
+          tabindex="-1"
+          class="rows-zone min-w-0 overflow-hidden rounded-2xl border border-border bg-surface focus:outline-none"
           [id]="panelId"
           [attr.role]="tabs().length > 1 ? 'tabpanel' : null"
           [attr.aria-label]="tableName()"
         >
-          @for (notice of notices(); track notice.text) {
-            <p class="flex items-start gap-1.5 text-xs text-text-secondary" data-testid="notice">
-              <app-icon [name]="notice.icon" [size]="12" class="mt-0.5 shrink-0" aria-hidden="true" />
-              <span>{{ notice.text }}</span>
-            </p>
+          @if (modules().length > 1) {
+            <div class="border-b border-border px-2 py-2 md:px-3">
+              <app-button variant="ghost" size="sm" data-testid="all-modules" (clicked)="closeModule()">
+                <app-icon slot="icon" name="arrow-left" [size]="14" />
+                {{ copy.overview.back }}
+              </app-button>
+            </div>
           }
-
-          <!-- 9 · Bar of the table -->
-          <div class="flex flex-wrap items-end gap-2">
+          @if (tabs().length > 1) {
+            <app-scrollable-tabs
+              class="block border-b border-border px-3 pt-3 md:px-4"
+              size="sm"
+              [tabs]="tabs()"
+              [activeTab]="review.table()?.table_id ?? ''"
+              [ariaLabel]="copy.tablesLabel"
+              [panelId]="panelId"
+              (tabChange)="review.openTable($event)"
+            />
+          }
+          <div class="flex flex-wrap items-center gap-2 p-3 md:p-4">
+            <app-import-filter-pills
+              class="mr-auto"
+              [pills]="review.filters()"
+              [active]="review.filter()"
+              (activeChange)="review.setFilter($event)"
+            />
             @for (key of [table.table_id + ':' + review.refused()]; track key) {
               <app-selector
-                class="w-full sm:w-56"
+                class="min-w-0 flex-1 sm:w-40 sm:flex-none"
                 size="sm"
-                [label]="copy.module"
+                [ariaLabel]="copy.module"
                 [placeholder]="copy.modulePlaceholder"
                 [options]="moduleChoices"
                 [value]="table.target"
@@ -457,9 +441,9 @@ interface ActionCard {
               />
               @if (movements().length > 1) {
                 <app-selector
-                  class="w-full sm:w-72"
+                  class="min-w-0 flex-1 sm:w-56 sm:flex-none"
                   size="sm"
-                  [label]="copy.movement"
+                  [ariaLabel]="copy.movement"
                   [placeholder]="copy.movementPlaceholder"
                   [options]="movements()"
                   [value]="movement()"
@@ -475,11 +459,21 @@ interface ActionCard {
               </app-button>
             }
           </div>
+          @if (notices().length > 0) {
+            <ul class="flex flex-col gap-1 px-3 pb-3 md:px-4">
+              @for (notice of notices(); track notice.text) {
+                <li class="flex items-start gap-1.5 text-xs text-text-secondary" data-testid="notice">
+                  <app-icon [name]="notice.icon" [size]="12" class="mt-0.5 shrink-0" aria-hidden="true" />
+                  <span>{{ notice.text }}</span>
+                </li>
+              }
+            </ul>
+          }
           @for (missing of missingColumns(); track missing.key) {
             <div
               tabindex="-1"
-              class="flex flex-wrap items-center gap-2 text-sm focus:outline-none"
-              [class]="saveOnly() ? 'text-text-secondary' : 'text-error'"
+              class="mx-3 mb-3 flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2 text-sm focus:outline-none md:mx-4"
+              [class]="saveOnly() ? 'border-border text-text-secondary' : 'border-error/25 bg-error/5 text-error'"
               [attr.data-pending]="saveOnly() ? null : 'required:' + table.table_id"
               data-testid="missing-column"
             >
@@ -493,17 +487,11 @@ interface ActionCard {
             </div>
           }
 
-          <!-- 10 · Filters -->
-          <app-import-filter-pills
-            [pills]="review.filters()"
-            [active]="review.filter()"
-            (activeChange)="review.setFilter($event)"
-          />
           @if (review.errorGroups().length > 0 && !review.readOnly()) {
-            <ul class="flex flex-col gap-2" [attr.aria-label]="copy.errorsLabel">
+            <ul class="flex max-h-40 flex-col gap-2 overflow-y-auto px-3 pb-3 md:px-4" [attr.aria-label]="copy.errorsLabel">
               @for (group of review.errorGroups(); track group.key) {
                 <li
-                  class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-error/25 bg-error/5 p-2 text-xs text-text-primary"
+                  class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-error/25 bg-error/5 py-2 pl-3 pr-2 text-sm text-text-primary"
                 >
                   <span class="min-w-0">{{ copy.errorGroup(group.count, group.message) }}</span>
                   @if (group.column !== null || group.field === null) {
@@ -530,9 +518,8 @@ interface ActionCard {
             </ul>
           }
 
-          <!-- 11 · Rows -->
           @if (review.rowsFailed()) {
-            <app-alert-banner tone="token" variant="danger" icon="alert-circle">
+            <app-alert-banner class="mx-3 mb-3 md:mx-4" tone="token" variant="danger" icon="alert-circle">
               {{ copy.loadError }}
               <div bannerActions class="mt-2">
                 <app-button variant="outline" size="sm" (clicked)="review.retryRows()">{{ copy.retry }}</app-button>
@@ -557,6 +544,7 @@ interface ActionCard {
               >
                 @if (choosable() && !review.readOnly()) {
                   <app-import-choice-for-all
+                    class="mx-3 md:mx-4"
                     choiceForAll
                     [table]="table"
                     [busy]="review.saving()"
@@ -575,52 +563,154 @@ interface ActionCard {
                   />
                 </ng-template>
               </app-import-table-editor>
-              @if (ignoredColumns() > 0) {
-                <p class="text-xs text-text-secondary" data-testid="ignored-columns">
-                  {{ copy.ignoredColumns(ignoredColumns()) }}
-                </p>
+              @if (creates() || ignoredColumns() > 0) {
+                <div class="flex flex-wrap gap-x-4 gap-y-1 px-3 py-3 text-sm text-text-secondary md:px-4">
+                  @if (creates(); as text) {
+                    <p data-testid="creates">{{ text }}</p>
+                  }
+                  @if (ignoredColumns() > 0) {
+                    <p data-testid="ignored-columns">{{ copy.ignoredColumns(ignoredColumns()) }}</p>
+                  }
+                </div>
               }
             } @else if (page.rows.length === 0) {
-              <p class="py-6 text-center text-sm text-text-secondary">
+              <p class="px-4 py-10 text-center text-sm text-text-secondary">
                 {{ review.filter() === 'all' ? copy.noRowsAtAll : copy.noRows }}
               </p>
             }
           } @else if (table.target && !review.rowsFailed()) {
-            <div class="h-40 w-full rounded-2xl bg-text-secondary/10 motion-safe:animate-pulse" aria-hidden="true"></div>
+            <div class="mx-3 mb-3 h-64 rounded-xl bg-text-secondary/10 md:mx-4 motion-safe:animate-pulse" aria-hidden="true"></div>
           }
         </section>
-      }
+        }
+
+        <!-- 5 · What was answered, the stock and the files -->
+        <div class="more flex min-w-0 flex-col gap-4">
+          @if (decided().length > 0) {
+            <section class="rounded-2xl border border-border bg-surface p-4" aria-labelledby="import-decided-title">
+              <h2 id="import-decided-title" class="flex items-center gap-2 text-sm font-semibold text-text-primary">
+                <app-icon name="check-circle" [size]="16" class="text-success" aria-hidden="true" />
+                {{ decidedByVendix() ? copy.recognizedTitle : copy.answeredTitle }}
+              </h2>
+              <ul class="mt-2 flex max-h-80 flex-col divide-y divide-border overflow-y-auto">
+                @for (line of decided(); track line.decision.id) {
+                  <li class="py-2 last:pb-0">
+                    @if (reopened() === line.decision.id) {
+                      <app-import-decision-card
+                        [attr.data-pending]="'decision:' + line.decision.id"
+                        [decision]="line.decision"
+                        [title]="line.text.title"
+                        [busy]="review.saving()"
+                        (answer)="onDecide(line.decision, $event)"
+                      />
+                    } @else {
+                      <div class="flex items-center justify-between gap-2 text-sm">
+                        <span class="min-w-0">
+                          <span class="block text-xs text-text-secondary">{{ line.text.name }}</span>
+                          <span class="block font-medium text-text-primary">{{ line.option }}</span>
+                        </span>
+                        @if (!review.readOnly()) {
+                          <app-button
+                            class="shrink-0"
+                            variant="ghost"
+                            size="sm"
+                            [attr.data-change]="line.decision.id"
+                            [ariaLabel]="copy.changeOf(line.text.name)"
+                            (clicked)="reopen(line.decision)"
+                            >{{ copy.change }}</app-button
+                          >
+                        }
+                      </div>
+                    }
+                  </li>
+                }
+              </ul>
+            </section>
+          }
+          @if (stock(); as entry) {
+            <div
+              class="flex flex-col gap-1 rounded-2xl border border-border bg-surface p-4 text-sm text-text-secondary"
+              data-testid="stock-entry"
+            >
+              @if (entry.entries) {
+                <p class="text-text-primary">{{ entry.entries }}</p>
+              }
+              @for (line of entry.counts; track $index) {
+                <p class="text-text-primary" data-testid="stock-count">{{ line }}</p>
+              }
+              @if (entry.withoutCost) {
+                <p>{{ entry.withoutCost }}</p>
+              }
+              @if (entry.withoutLocation) {
+                <p class="flex items-start gap-1.5 text-warning" data-testid="without-location">
+                  <app-icon name="alert-triangle" [size]="14" class="mt-0.5 shrink-0" aria-hidden="true" />
+                  {{ entry.withoutLocation }}
+                </p>
+              }
+            </div>
+          }
+          @for (module of sameNameModules(); track module) {
+            <p class="text-xs text-text-secondary" data-testid="same-name">
+              {{ copy.sameNameAcrossFiles(targetLabels[module]) }}
+            </p>
+          }
+          <app-import-files-panel
+            [sources]="review.view()?.sources ?? []"
+            [tables]="review.view()?.tables ?? []"
+            [localFiles]="localFiles()"
+            [modules]="moduleOptions"
+            [busy]="review.saving()"
+            [readOnly]="review.readOnly()"
+            (filesAdded)="run.addFiles($event)"
+            (removeSource)="run.removeSource($event)"
+            (removeLocal)="run.removeFile($event)"
+            (importSheet)="review.setTarget($event.table_id, $event.target)"
+          />
+
+        </div>
+      </div>
 
       <p class="sr-only" role="status" data-testid="saved">{{ review.announcement() }}</p>
 
-      <!-- Fixed bar -->
       @if (!review.readOnly() && !allOut()) {
-        <div
-          appVexFabClear
-          class="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface py-3"
-          role="group"
-          [attr.aria-label]="copy.barLabel"
-        >
-          <p class="text-xs text-text-secondary" aria-live="polite" data-testid="counters">
+        <app-import-action-bar role="group" [attr.aria-label]="copy.barLabel">
+          <p
+            class="w-full text-sm font-medium sm:mr-auto sm:w-auto"
+            [class]="summary().errors > 0 ? 'text-error' : 'text-text-secondary'"
+            aria-live="polite"
+            data-testid="counters"
+          >
             {{ copy.counters(summary().errors, decisionCount()) }}
           </p>
-          <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-            @if (blockers().length > 0 || summary().errors > 0) {
-              <app-button variant="ghost" size="sm" (clicked)="nextPending()">
-                <app-icon slot="icon" name="arrow-right" [size]="14" />
-                {{ copy.nextPending }}
-              </app-button>
-            }
-            <app-button
-              class="flex-1 sm:flex-none"
-              variant="primary"
-              [fullWidth]="true"
-              [loading]="run.busy() === 'analyze'"
-              data-testid="primary"
-              (clicked)="onPrimary()"
-              >{{ primary().label }}</app-button
-            >
-          </div>
+          @if (canDiscard()) {
+            <app-button variant="ghost" size="sm" (clicked)="run.discardOpen.set(true)">
+              <app-icon slot="icon" name="trash-2" [size]="14" />
+              {{ common.discard }}
+            </app-button>
+          }
+          @if (blockers().length > 0 || summary().errors > 0) {
+            <app-button class="ml-auto sm:ml-0" variant="outline" size="sm" (clicked)="nextPending()">
+              <app-icon slot="icon" name="arrow-right" [size]="14" />
+              {{ copy.nextPending }}
+            </app-button>
+          }
+          <app-button
+            class="w-full sm:w-auto"
+            variant="primary"
+            [fullWidth]="true"
+            customClasses="!h-11"
+            [loading]="run.busy() === 'analyze'"
+            data-testid="primary"
+            (clicked)="onPrimary()"
+            >{{ primary().label }}</app-button
+          >
+        </app-import-action-bar>
+      } @else if (canDiscard()) {
+        <div class="flex justify-end">
+          <app-button variant="ghost" size="sm" (clicked)="run.discardOpen.set(true)">
+            <app-icon slot="icon" name="trash-2" [size]="14" />
+            {{ common.discard }}
+          </app-button>
         </div>
       }
     </div>
@@ -643,6 +733,36 @@ interface ActionCard {
       (applied)="applyValue($event)"
     />
   `,
+  styles: `
+    /* Questions first on a phone and for the keyboard; from a wide screen on, beside a large table. */
+    .layout {
+      display: grid;
+      gap: 1rem;
+      align-items: start;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: 'ask' 'rows' 'more';
+    }
+
+    .ask {
+      grid-area: ask;
+    }
+
+    .rows-zone {
+      grid-area: rows;
+    }
+
+    .more {
+      grid-area: more;
+    }
+
+    @media (min-width: 1280px) {
+      .layout--table {
+        grid-template-columns: minmax(0, 1fr) 20rem;
+        grid-template-rows: auto 1fr;
+        grid-template-areas: 'rows ask' 'rows more';
+      }
+    }
+  `,
 })
 export class ReviewStepComponent {
   readonly run = inject(ImportRunStore);
@@ -659,6 +779,7 @@ export class ReviewStepComponent {
   readonly confirmRequested = output<'load' | 'save_only'>();
 
   readonly copy = IMPORT_REVIEW_COPY;
+  readonly common = IMPORT_COMMON_COPY;
   readonly targetLabels = IMPORT_TARGET_LABELS;
   readonly thousands = importThousands;
   readonly panelId = 'import-review-table';
@@ -690,6 +811,20 @@ export class ReviewStepComponent {
   readonly summary = computed(() => {
     const view = this.review.view();
     return importReviewSummary({ tables: view?.tables ?? [], missing_permissions: view?.missing_permissions });
+  });
+
+  /** «Encontré 8 productos». */
+  readonly title = computed(() => {
+    const tables = this.review.tables();
+    const rows = tables.reduce((sum, table) => sum + table.counts.total, 0);
+    if (rows === 0) return this.copy.title;
+    if (this.modules().length > 1) return this.copy.foundModules(rows, this.modules().length);
+    return tables.length > 1 ? this.copy.foundIn(rows, tables.length) : this.copy.found(rows, tables[0].target);
+  });
+
+  readonly canDiscard = computed(() => {
+    const view = this.review.view();
+    return !!view && canDiscardImport(view);
   });
 
   readonly summaryItems = computed<SummaryItem[]>(() => {
@@ -850,9 +985,27 @@ export class ReviewStepComponent {
     });
   });
 
-  readonly decisionCount = computed(
-    () => this.openCards().length + this.actionCards().length + this.pendingColumns().length,
+  /** Everything to answer, in the order it is solved; the screen shows one at a time. */
+  readonly questions = computed<Question[]>(() => [
+    ...this.actionCards().map((action) => ({ key: `decision:${action.id}`, action })),
+    ...this.openCards().map((card) => ({ key: `decision:${card.decision.id}`, card })),
+    ...this.pendingColumns().map((columns) => ({ key: `columns:${columns.table_id}`, columns })),
+  ]);
+  /** The question asked for; the first one while nobody asks for another, or once it is answered. */
+  private readonly asked = signal<string | null>(null);
+  readonly questionIndex = computed(() =>
+    Math.max(
+      0,
+      this.questions().findIndex((question) => question.key === this.asked()),
+    ),
   );
+  readonly question = computed<Question | null>(() => this.questions()[this.questionIndex()] ?? null);
+  readonly decisionCount = computed(() => this.questions().length);
+  readonly mood = computed(() => {
+    if (this.question()) return { title: '', hint: this.copy.questionsHint };
+    if (this.blockers().length > 0 || this.summary().errors > 0) return { title: this.copy.fixTitle, hint: this.copy.fixHint };
+    return { title: this.copy.readyTitle, hint: this.copy.readyHint };
+  });
 
   readonly decided = computed(() =>
     this.decisions()
@@ -864,7 +1017,6 @@ export class ReviewStepComponent {
       })),
   );
   readonly decidedByVendix = computed(() => this.decided().every((line) => line.decision.chosen_by === 'suggested'));
-  readonly decidedOpen = signal(false);
   /** Decision whose card «Cambiar» opened in its place. */
   readonly reopened = signal<string | null>(null);
 
@@ -879,6 +1031,25 @@ export class ReviewStepComponent {
           .map((decision) => decision.column as string),
       ),
   );
+
+  // ─── Modules ──────────────────────────────────────────────────────────────
+
+  readonly modules = computed<ImportModuleCard[]>(() => {
+    const view = this.review.view();
+    const columns = this.review.allColumns();
+    const tables = this.review.tables();
+    const missing = tables.filter((table) => !this.saveOnly() && (columns[table.table_id]?.required_missing.length ?? 0) > 0);
+    return importModuleCards(tables, {
+      sources: view?.sources ?? [],
+      missing: new Set(missing.map((table) => table.table_id)),
+      asking: new Set(this.open().flatMap((decision) => (decision.table_id ? [decision.table_id] : []))),
+      missing_permissions: view?.missing_permissions ?? [],
+    });
+  });
+  /** The person went into a table. */
+  private readonly inTable = signal(false);
+  /** Several kinds of data: first one card for each, and the tables when one is opened. */
+  readonly overview = computed(() => this.modules().length > 1 && !this.inTable());
 
   // ─── Table ────────────────────────────────────────────────────────────────
 
@@ -972,6 +1143,23 @@ export class ReviewStepComponent {
     const columns = this.review.columns();
     return (columns?.fields ?? []).filter((field) => columns?.required_missing.includes(field.key));
   });
+  /** «También se crean la categoría «Lácteos» y la marca «Prueba»», from the rows on screen. */
+  readonly creates = computed(() => {
+    const page = this.review.rows();
+    const byNoun = new Map<string, Set<string>>();
+    for (const row of page?.rows ?? []) {
+      if (row.excluded) continue;
+      for (const issue of row.issues) {
+        const [, noun, name] = (issue.code === IMPORT_CREATES_REFERENCE && /^Se creará la (\S+) «(.+)»/.exec(issue.message)) || [];
+        if (noun) byNoun.set(noun, (byNoun.get(noun) ?? new Set()).add(name));
+      }
+    }
+    if (!page || byNoun.size === 0) return '';
+    return this.copy.creates(
+      [...byNoun].map(([noun, names]) => ({ noun, names: [...names] })),
+      this.review.filter() === 'all' && page.total <= page.rows.length,
+    );
+  });
   readonly ignoredColumns = computed(
     () =>
       (this.review.columns()?.columns ?? []).filter(
@@ -1059,14 +1247,48 @@ export class ReviewStepComponent {
     this.goTo(all[index]);
   }
 
+  openModule(card: ImportModuleCard): void {
+    // Already in one of its tables: that one stays open.
+    if (!card.tables.includes(this.review.table()?.table_id ?? '')) this.review.openTable(card.tables[0]);
+    this.inTable.set(true);
+    this.afterRender(() => this.host.nativeElement.querySelector<HTMLElement>(`#${this.panelId}`)?.focus());
+  }
+
+  /** Back to the cards, on the one it came from. */
+  closeModule(): void {
+    const table = this.review.table()?.table_id ?? '';
+    const from = this.modules().find((card) => card.tables.includes(table));
+    this.inTable.set(false);
+    this.afterRender(() => this.find('data-module', from?.key ?? '')?.focus());
+  }
+
+  private showTable(tableId: string): void {
+    this.review.openTable(tableId);
+    this.inTable.set(true);
+  }
+
+  /** Another question, without answering this one. */
+  ask(step: 1 | -1): void {
+    const all = this.questions();
+    if (all.length === 0) return;
+    const next = all[(this.questionIndex() + step + all.length) % all.length];
+    this.showPending(next.key);
+  }
+
   private goTo(pending: { key: string; table_id?: string }): void {
-    if (pending.table_id) this.review.openTable(pending.table_id);
+    if (pending.table_id) this.showTable(pending.table_id);
     if (pending.key.startsWith('rows:')) {
       this.review.setFilter('error');
       this.wantsError.set(true);
       return;
     }
-    this.afterRender(() => this.focusPending(pending.key));
+    this.showPending(pending.key);
+  }
+
+  /** The question has to be on screen before it takes the focus. */
+  private showPending(key: string): void {
+    if (this.questions().some((question) => question.key === key)) this.asked.set(key);
+    this.afterRender(() => this.focusPending(key));
   }
 
   private focusPending(key: string): void {
@@ -1083,15 +1305,16 @@ export class ReviewStepComponent {
     this.reopened.set(null);
     this.review.announcement.set(this.copy.saved(this.textOf(decision).name, importOptionLabel(decision, answer.value)));
     if (decision.kind === 'duplicate' && answer.value === 'review' && decision.table_id) {
-      this.review.openTable(decision.table_id);
+      this.showTable(decision.table_id);
       this.review.setFilter('warning');
     }
     const [next] = this.openCards();
-    if (!next) this.decidedOpen.set(true);
-    this.afterRender(() => {
-      if (next) this.focusPending(`decision:${next.decision.id}`);
-      else (this.find('data-change', decision.id)?.querySelector<HTMLElement>('button') ?? this.heading())?.focus();
-    });
+    if (next) this.showPending(`decision:${next.decision.id}`);
+    else {
+      this.afterRender(() =>
+        (this.find('data-change', decision.id)?.querySelector<HTMLElement>('button') ?? this.heading())?.focus(),
+      );
+    }
   }
 
   reopen(decision: ImportDecisionView): void {

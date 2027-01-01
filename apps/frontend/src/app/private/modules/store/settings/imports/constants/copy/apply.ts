@@ -71,8 +71,11 @@ export const IMPORT_APPLY_COPY = {
   savingTitle: 'Guardando tu archivo',
   progressLabel: 'Avance de la carga',
   queued: 'Esperando a que termine otra importación de esta tienda',
+  doneOf: (done: number, total: number): string =>
+    `${importThousands(done)} de ${plural(total, 'registro', 'registros')}`,
+  moduleOf: (done: number, total: number): string => `${importThousands(done)} de ${importThousands(total)}`,
   tablesLabel: 'Lo que se está cargando',
-  tableState: { done: 'cargado', current: 'cargando' },
+  tableState: { done: 'cargado', current: 'cargando', waiting: 'en espera' },
   tableAnnouncement: (module: string): string => `Cargando ${module}`,
   created: (n: number): string => plural(n, 'creado', 'creados'),
   updated: (n: number): string => plural(n, 'actualizado', 'actualizados'),
@@ -111,6 +114,8 @@ export const IMPORT_APPLY_COPY = {
   continueError: 'No pudimos continuar la carga; intenta de nuevo',
   back: 'Volver',
   newImport: 'Nueva importación',
+  /** The module the records went to; it only opens it. */
+  seeModule: { products: 'Ver mis productos', customers: 'Ver mis clientes' },
   retryOf: (n: number): string => `Reintento de la importación #${n}`,
   summaryOnly:
     'Detalle resumido: pasados 7 días solo guardamos qué se cargó, cuándo y quién, sin los datos de las filas',

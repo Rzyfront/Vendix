@@ -668,6 +668,11 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     for (const example of ['Tu lista de productos en Excel', 'La exportación de tu sistema anterior']) {
       expect(step().textContent).toContain(example);
     }
+    const bring = step().querySelector('[aria-labelledby="import-bring-title"]')!;
+    expect(bring.textContent).toContain('Productos');
+    expect(bring.textContent).toContain('Clientes');
+    // Proveedores todavía no se carga: no se promete.
+    expect(bring.textContent).not.toContain('Proveedores');
     const card = step().querySelector('app-expandable-card')!;
     expect(card.textContent).toContain('¿Vienes de otro sistema?');
     expect(card.querySelector('[slot=actions]')).toBeNull();

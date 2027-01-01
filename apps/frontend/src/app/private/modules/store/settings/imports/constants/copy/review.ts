@@ -1,6 +1,7 @@
 import type {
   ImportDecisionView,
   ImportRowChoice,
+  ImportTargetKey,
   ImportUnsupportedKind,
   MovementKind,
 } from '../../../../../../../shared/constants/imports-contract';
@@ -14,8 +15,68 @@ const plural = (n: number, one: string, many: string): string => `${importThousa
 /** The phase lets the person choose what to do with the repeated ones; before, they are only shown. */
 export const importChoicesOn = (): boolean => IMPORT_ENABLED_SCOPE.existing_choices.some((choice) => choice !== 'keep');
 
+/** What the title counts when everything goes to one module. */
+const FOUND_NAMES: Readonly<Record<string, readonly [string, string]>> = {
+  products: ['producto', 'productos'],
+  customers: ['cliente', 'clientes'],
+  suppliers: ['proveedor', 'proveedores'],
+};
+
+const listOf = (names: readonly string[]): string => {
+  const shown = names.slice(0, 3).map((name) => `«${name}»`);
+  const more = names.length - shown.length;
+  if (more > 0) return `${shown.join(', ')} y ${more} más`;
+  return shown.length > 1 ? `${shown.slice(0, -1).join(', ')} y ${shown[shown.length - 1]}` : shown[0];
+};
+
+/** «El valor de «Cantidad» no es un número entero.» → «Usa un número entero»: the cell already says which data it is. */
+export function importCellError(message: string): string {
+  const type = /^El valor de «.+» no es (.+)\.$/.exec(message)?.[1];
+  if (!type) return message;
+  if (type === 'un número entero') return 'Usa un número entero';
+  if (type === 'un número' || type === 'un valor monetario') return 'Escribe solo números';
+  return type === 'válido' ? 'Este dato no es válido' : `Escribe ${type}`;
+}
+
 export const IMPORT_REVIEW_COPY = {
   title: 'Revisa lo que encontramos',
+  found: (rows: number, target: ImportTargetKey | null): string => {
+    const [one, many] = FOUND_NAMES[target ?? ''] ?? ['registro', 'registros'];
+    return `Encontré ${plural(rows, one, many)}`;
+  },
+  foundIn: (rows: number, tables: number): string =>
+    `Encontré ${plural(rows, 'registro', 'registros')} en ${tables} tablas`,
+  foundModules: (rows: number, modules: number): string =>
+    `Encontré ${plural(rows, 'registro', 'registros')} en ${modules} módulos`,
+
+  // One card per module, when the file brings several
+  overview: {
+    label: 'Lo que encontramos, por módulo',
+    hint: 'Toca cualquiera para revisarlo.',
+    back: 'Ver todos los módulos',
+    records: (n: number): string => plural(n, 'registro', 'registros'),
+    parts: ({ create, update, kept }: { create: number; update: number; kept: number }): string =>
+      [
+        create && plural(create, 'nuevo', 'nuevos'),
+        update && plural(update, 'se actualiza', 'se actualizan'),
+        kept && plural(kept, 'ya existe', 'ya existen'),
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    state: (
+      state: 'ready' | 'nothing_new' | 'question' | 'errors' | 'column' | 'blocked' | 'undecided',
+      errors: number,
+    ): string =>
+      ({
+        ready: 'Listo',
+        nothing_new: 'Nada nuevo por cargar',
+        question: 'Falta tu respuesta',
+        errors: `${importThousands(errors)} por corregir`,
+        column: 'Falta elegir una columna',
+        blocked: 'Sin permiso para cargarlo',
+        undecided: 'Falta decir qué datos tiene',
+      })[state],
+  },
 
   // Draft
   savedUntil: (when: string): string => `Borrador guardado hasta el ${when}`,
@@ -124,9 +185,17 @@ export const IMPORT_REVIEW_COPY = {
   useTemplate: 'Usar Carga con plantilla',
 
   // Decisions
+  questionOf: (n: number, total: number): string => `Pregunta ${n} de ${total}`,
+  questionPrevious: 'Pregunta anterior',
+  questionNext: 'Pregunta siguiente',
+  questionsHint: 'Lo demás ya lo reconocí.',
+  fixTitle: 'Casi listo',
+  fixHint: 'Corrige lo que está en rojo o déjalo por fuera.',
+  readyTitle: 'Todo en orden',
+  readyHint: 'Dale una mirada a la tabla y carga cuando quieras.',
+  answeredTitle: 'Ya respondiste',
+  recognizedTitle: 'Lo que ya reconocí',
   decisionsTitle: (n: number): string => (n === 1 ? 'Necesitamos 1 decisión' : `Necesitamos ${n} decisiones`),
-  decidedTitle: (n: number, allByVendix: boolean): string =>
-    `${plural(n, 'decisión tomada', 'decisiones tomadas')}${allByVendix ? ' por Vendix' : ''}`,
   change: 'Cambiar',
   changeOf: (what: string): string => `Cambiar ${what}`,
   saveDecision: 'Guardar decisión',
@@ -180,8 +249,11 @@ export const IMPORT_REVIEW_COPY = {
   doubtfulFormat: 'Hay columnas con un formato dudoso: revísalas en Columnas',
 
   // Columns
-  columnsModalTitle: 'Columnas',
-  columnsModalSubtitle: 'Elige a qué dato corresponde cada columna de tu archivo',
+  columnsModalTitle: 'Así entendí tu archivo',
+  columnsModalSubtitle: (known: number, total: number): string =>
+    `Reconocí ${known} de ${plural(total, 'columna', 'columnas')}. Cambia la que no esté bien`,
+  columnsHead: { file: 'En tu archivo', sample: 'Ejemplo', field: 'En Vendix' },
+  columnState: { used: 'Se importa', out: 'No se importa', open: 'Falta elegir' },
   columnSamples: (samples: readonly string[]): string => (samples.length ? samples.join(' · ') : 'Sin datos en las primeras filas'),
   columnSelect: (header: string): string => `Dato de la columna «${header}»`,
   columnPlaceholder: 'Elige un dato',
@@ -194,7 +266,7 @@ export const IMPORT_REVIEW_COPY = {
   filtersLabel: 'Filtrar filas',
   filters: {
     all: 'Todas',
-    error: 'Con error',
+    error: 'Por corregir',
     warning: 'Con dudas',
     create: 'Nuevos',
     update: 'Se actualizan',
@@ -212,6 +284,15 @@ export const IMPORT_REVIEW_COPY = {
   rowActions: 'Acciones',
   noRows: 'No hay filas con este filtro',
   noRowsAtAll: 'Esta tabla no tiene filas',
+  /** Categories and brands the load creates, once for all the rows on screen. */
+  creates: (groups: readonly { noun: string; names: readonly string[] }[], everything: boolean): string => {
+    const parts = groups.map(({ noun, names }) =>
+      names.length === 1 ? `la ${noun} ${listOf(names)}` : `las ${noun}s ${listOf(names)}`,
+    );
+    const all = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} y ${parts[parts.length - 1]}` : parts[0];
+    const verb = groups.length === 1 && groups[0].names.length === 1 ? 'se crea' : 'se crean';
+    return everything ? `También ${verb} ${all}` : `En estas filas también ${verb} ${all}`;
+  },
   ignoredColumns: (n: number): string =>
     `${plural(n, 'columna no se importa', 'columnas no se importan')}: ${n === 1 ? 'la ves' : 'las ves'} en Columnas`,
   undecidedColumn: 'Elige qué es',
@@ -336,7 +417,12 @@ export const IMPORT_REVIEW_COPY = {
   // Bar
   barLabel: 'Pendientes y carga',
   counters: (errors: number, decisions: number): string =>
-    [plural(errors, 'error', 'errores'), plural(decisions, 'decisión', 'decisiones')].join(' · '),
+    [
+      decisions && plural(decisions, 'pregunta por responder', 'preguntas por responder'),
+      errors && plural(errors, 'fila con error quedará por fuera', 'filas con error quedarán por fuera'),
+    ]
+      .filter(Boolean)
+      .join(' · ') || 'Sin pendientes',
   nextPending: 'Siguiente pendiente',
   load: (n: number): string => (n > 0 ? `Cargar ${plural(n, 'registro', 'registros')}` : 'Cargar registros'),
   saveFile: 'Guardar archivo',

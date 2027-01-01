@@ -59,6 +59,13 @@ describe('ImportColumnMapper (u5-03a, §14.4 «Columnas», D20)', () => {
     );
   });
 
+  it('dice cuántas reconoció y el estado de cada una', async () => {
+    await open();
+    expect(fixture.nativeElement.textContent).toContain('Reconocí 1 de 3 columnas');
+    const states = ['0', '1', '2'].map((column) => line(column).querySelector('[data-state]')!.textContent!.trim());
+    expect(states).toEqual(['Se importa', 'No se importa', 'Falta elegir']);
+  });
+
   it('se mapea a mano o se deja sin importar', async () => {
     await open();
     pick('2', 'SKU');

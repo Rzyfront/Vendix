@@ -49,6 +49,7 @@ import {
 } from '../../components/import-status-badge/import-status-badge';
 import { ImportRevertDialogComponent } from '../../components/import-revert-dialog/import-revert-dialog.component';
 import { ImportStatusBadgeComponent } from '../../components/import-status-badge/import-status-badge.component';
+import { ImportVexComponent } from '../../components/import-vex/import-vex.component';
 import {
   IMPORT_COMMON_COPY,
   IMPORT_DUPLICATE_VIA_LABELS,
@@ -161,6 +162,7 @@ export interface ImportHistoryItem {
     ImportOriginBadgeComponent,
     ImportRevertDialogComponent,
     ImportStatusBadgeComponent,
+    ImportVexComponent,
     ListSearchBarComponent,
     LoadDetailModalComponent,
     OriginalFileModalComponent,
@@ -171,6 +173,7 @@ export interface ImportHistoryItem {
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block w-full' },
   template: `
+    <h1 class="sr-only">{{ copy.listName }}</h1>
     <div class="stats-container sticky top-header-tabs z-20 bg-background md:static md:bg-transparent">
       <app-stats
         [title]="copy.statMonth"
@@ -225,7 +228,9 @@ export interface ImportHistoryItem {
           <p class="mb-3 text-xs text-text-secondary" role="status">{{ copy.inProgress }}</p>
         }
         @if (failed()) {
+          <app-import-vex pose="sorry" class="mx-auto mt-4 flex h-40 justify-center" />
           <app-empty-state
+            class="with-vex"
             mode="error"
             icon="alert-circle"
             [title]="copy.errorTitle"
@@ -242,7 +247,9 @@ export interface ImportHistoryItem {
               (clearFilters)="clearAll()"
             />
           } @else {
+            <app-import-vex pose="hello" class="mx-auto mt-4 flex h-40 justify-center" />
             <app-empty-state
+              class="with-vex"
               icon="history"
               [title]="copy.emptyTitle"
               [showActionButton]="false"
@@ -314,6 +321,12 @@ export interface ImportHistoryItem {
     }
     @if (loadId(); as id) {
       <app-import-load-detail-modal [loadId]="id" (closed)="loadId.set(null)" />
+    }
+  `,
+  styles: `
+    /* Vex takes the place of the icon. */
+    .with-vex ::ng-deep .empty-state-icon {
+      display: none;
     }
   `,
 })

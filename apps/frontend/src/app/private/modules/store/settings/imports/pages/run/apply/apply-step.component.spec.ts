@@ -27,7 +27,7 @@ import { IMPORT_APPLY_COPY, IMPORT_CONFIRM_COPY, IMPORT_ORIGINAL_COPY } from '..
 import { ImportProgressSse } from '../../../services/import-progress.sse';
 import { ImportRunStore } from '../../../state/import-run.store';
 import { importRunViewFixture, importSourceFixture } from '../../../state/import-run.testing';
-import { importReviewProviders, importTableFixture } from '../review/review.testing';
+import { importCountsFixture, importReviewProviders, importTableFixture } from '../review/review.testing';
 import { nextApplyProgress, recallApplyProgress, rememberApplyProgress } from './apply-progress';
 import { IMPORT_ENTRIES_RECHECK_MS } from './apply-result.component';
 import { ApplyStepComponent } from './apply-step.component';
@@ -166,8 +166,9 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
   const button = (label: string, scope: ParentNode = el()): HTMLButtonElement | undefined =>
     Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).find((b) => clean(b).includes(label));
   const solids = (): string[] =>
-    Array.from(el().querySelectorAll('app-button[variant="primary"]')).map((node) => clean(node));
-  const stats = (): string[] => Array.from(el().querySelectorAll('app-stats')).map(clean);
+    Array.from(el().querySelectorAll('button.vx-btn--solid')).map((node) => clean(node));
+  const stats = (): string[] =>
+    Array.from(el().querySelectorAll('[data-testid="stat"]')).map((stat) => Array.from(stat.children).map(clean).join(''));
 
   // ─── Listo ────────────────────────────────────────────────────────────────
 
@@ -467,6 +468,28 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(button('Descargar archivo original')).toBeDefined();
     });
 
+    it('ofrece ver cada lista en la que se cargó algo, y solo esas', async () => {
+      const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+      const both = [importTableFixture(), importTableFixture({ table_id: '11', target: 'customers' })];
+      const links = (): string[] => Array.from(el().querySelectorAll('[data-testid="see-module"]')).map(clean);
+      await open(
+        done({ tables: both, tally: tallyOf(tableTally(5, { created: 5 }), tableTally(3, { created: 3 }, { table_id: '11', label: 'Clientes' })) }),
+      );
+      expect(links()).toEqual(['Ver mis productos', 'Ver mis clientes']);
+      expect(solids()).toEqual(['Ver mis productos']);
+      button('Ver mis clientes')!.click();
+      expect(navigate).toHaveBeenCalledOnceWith(['/admin/customers/all']);
+      fixture.destroy();
+      await open(
+        done({ tables: both, tally: tallyOf(tableTally(5, { existing: 5 }), tableTally(3, { created: 3 }, { table_id: '11', label: 'Clientes' })) }),
+      );
+      expect(links()).toEqual(['Ver mis clientes']);
+      fixture.destroy();
+      await open(done({ tables: both, tally: tallyOf(tableTally(5, { existing: 5 })), counters: importRunViewFixture().counters }));
+      expect(links()).toEqual([]);
+      expect(solids()).toEqual(['Ver historial']);
+    });
+
     it('con una lista de origen, la primaria vuelve a ella; sin ella, al historial', async () => {
       const navigate = spyOn(router, 'navigate').and.resolveTo(true);
       store.setEntry({ return: '/admin/products?page=2' });
@@ -529,6 +552,48 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       await emit({ percent: 80, target: 'customers' });
       expect(state('Productos')).toBe('done');
       expect(state('Clientes')).toBe('current');
+    });
+
+    describe('avance por módulo', () => {
+      const two = [
+        importTableFixture({ counts: importCountsFixture({ total: 10, create: 10 }) }),
+        importTableFixture({ table_id: '11', target: 'customers', counts: importCountsFixture({ total: 4, create: 4 }) }),
+      ];
+      const counts = (): string[] => Array.from(el().querySelectorAll('[data-testid="module-count"]')).map(clean);
+      const wrote = (created: number): ImportRunView['counters'] => ({ ...importRunViewFixture().counters, created });
+
+      it('cada uno dice cuántos lleva de los suyos; los demás, cuántos son', async () => {
+        await open(loading({ tables: two }));
+        expect(counts()).toEqual(['10', '4']);
+        await emit({ counters: wrote(6) });
+        expect(counts()).toEqual(['6 de 10', '4']);
+        expect(part('done-of')).toBe('6 de 14 registros');
+        // El aviso trae el final de Productos y el comienzo de Clientes a la vez.
+        await emit({ target: 'customers', counters: wrote(11) });
+        expect(state('Productos')).toBe('done');
+        expect(counts()).toEqual(['10', '1 de 4']);
+      });
+
+      it('si se abre con la carga a medias no inventa cuántos lleva ese módulo', async () => {
+        await open(loading({ tables: two, counters: wrote(6) }));
+        await emit({ counters: wrote(7) });
+        expect(state('Productos')).toBe('current');
+        expect(counts()).toEqual(['10', '4']);
+      });
+
+      it('un módulo que vuelve tampoco lo sabe', () => {
+        const view = { public_id: 'imp_test_1', revision: 5 };
+        const planned = (): number => 10;
+        const at = (target: 'products' | 'customers', created: number) => progress({ target, counters: wrote(created) });
+        let now = nextApplyProgress({ ...recallApplyProgress(view), base: 0 }, view, at('products', 5), planned);
+        expect(now.base).toBe(0);
+        now = nextApplyProgress(now, view, at('customers', 9), planned);
+        expect(now.base).toBe(9);
+        now = nextApplyProgress(now, view, at('products', 12), planned);
+        expect(now.current).toBe('products');
+        expect(now.done).toEqual(['customers']);
+        expect(now.base).toBeNull();
+      });
     });
 
     it('al terminar pasa sola a Listo y el foco queda en su título', async () => {
@@ -1014,7 +1079,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
 
     it('el avance del deshacer no hereda el de la carga', () => {
       const load = { public_id: 'imp_test_1', revision: 5, status: 'applying' as const };
-      rememberApplyProgress(load, { percent: 100, current: 'products', done: [] });
+      rememberApplyProgress(load, { percent: 100, current: 'products', done: [], base: null });
       expect(recallApplyProgress({ ...load, status: 'reverting' }).percent).toBe(0);
     });
   });
