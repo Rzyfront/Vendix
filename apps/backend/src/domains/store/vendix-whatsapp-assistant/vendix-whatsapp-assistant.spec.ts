@@ -433,4 +433,57 @@ describe('aprobar cambios desde el chat', () => {
     expect(outcome.status).toBe('applied');
     expect(apply).toHaveBeenCalledWith(9, 'order_payment:10', { unattended: true });
   });
+
+  describe('cobrar por WhatsApp avisa que el ticket no sale solo', () => {
+    const NOTICE = /El ticket no sale solo desde WhatsApp/;
+    const charge = async (output: object) => {
+      const service = Object.assign(Object.create(VendixWhatsappApprovalsService.prototype), {
+        tools: { get: () => ({ requiresConfirmation: true, preview: () => undefined }) },
+        chat: { assertVexAccess: async () => undefined },
+        recordInVex: jest.fn().mockResolvedValue(undefined),
+        engine: {
+          apply: async (_row: unknown, _user: number, channel: any) => {
+            await channel.onApplied({ args: {}, output: JSON.stringify(output), summary: null });
+            return { status: 'applied', text: '✅ Listo.' };
+          },
+        },
+      });
+      return (await service.applyTool({ action: 'pay_order' }, 1, NORTE, { started: false })).text;
+    };
+
+    it.each([
+      ['orden pagada', { ticket_cobro: { order_id: 7 }, quedo: { saldo_pendiente: 0 } }],
+      ['último abono de la cartera', { ticket_cobro: { order_id: 7, invoice: false }, resultado: { account: { balance: '0' } } }],
+    ])('%s: avisa', async (_case, output) => {
+      expect(await charge(output)).toMatch(NOTICE);
+    });
+
+    it.each([
+      ['abono que deja saldo', { ticket_cobro: { order_id: 7 }, quedo: { saldo_pendiente: 500 } }],
+      ['cartera con saldo', { ticket_cobro: { order_id: 7 }, resultado: { account: { balance: '500' } } }],
+      ['pago por confirmar', { ticket_cobro: { order_id: 7 }, quedo: { saldo_pendiente: 0, cobro_por_confirmar: 500 } }],
+      ['pago en línea por aprobar', { ticket_cobro: { order_id: 7, pending: true } }],
+      ['cambio que no cobra', { summary: 'Cambié el precio.' }],
+    ])('%s: no avisa', async (_case, output) => {
+      expect(await charge(output)).toBe('✅ Listo.');
+    });
+
+    it.each([
+      ['de una reserva', { order_id: 7 }, true],
+      ['sin orden', {}, false],
+    ])('confirmar una transferencia %s', async (_case, data, warns) => {
+      const preview = { status: 'ok' as const, target: 'Confirmar una transferencia', changes: [] };
+      const service = Object.assign(Object.create(VendixWhatsappApprovalsService.prototype), {
+        transfers: { confirm: async () => ({ success: true, data }) },
+        queries: { exactMoney: async () => String },
+        readTransfer: async () => ({ amount: 5000, preview }),
+      });
+      const { text } = await service.applyTransfer(
+        { arguments: { payment_request_id: 3 }, preview_hash: toolPreviewHash(preview) },
+        { permissions: ['store:payment_requests:manage'] },
+        { started: false },
+      );
+      expect(NOTICE.test(text)).toBe(warns);
+    });
+  });
 });
