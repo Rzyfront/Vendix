@@ -99,7 +99,7 @@ describe('Ticket cuando se pierde la respuesta del cobro', () => {
     for (const [run, answer] of finish) {
       run();
       expect(options()).toEqual({ deskDeposit: true, since: jasmine.any(Number) });
-      expect(await find(['/77', answer({ order_id: 61, status: 'completed' })])).toEqual({ orderIds: [61] });
+      expect(await find(['/77', answer({ order_id: 61, status: 'completed', updated_at: before })])).toEqual({ orderIds: [61], doneAt: before });
       expect(await find(['/77', answer({ order_id: 61, status: 'confirmed' })])).toBeNull();
     }
   });

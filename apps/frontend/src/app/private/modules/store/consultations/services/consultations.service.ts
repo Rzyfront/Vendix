@@ -53,10 +53,10 @@ export class ConsultationsService {
             error,
             () =>
               this.http
-                .get<{ data?: { booking?: { status?: string; order_id?: number | null } } }>(`${this.apiUrl}/${bookingId}`)
+                .get<{ data?: { booking?: { status?: string; order_id?: number | null; updated_at?: string } } }>(`${this.apiUrl}/${bookingId}`)
                 .pipe(
                   map(({ data }) =>
-                    data?.booking?.status === 'completed' ? { orderIds: [data.booking.order_id] } : null,
+                    data?.booking?.status === 'completed' ? { orderIds: [data.booking.order_id], doneAt: data.booking.updated_at } : null,
                   ),
                 ),
             { deskDeposit: true, since },

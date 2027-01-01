@@ -8,6 +8,7 @@ describe('ConsultationsService.getConsultationContext', () => {
           id: 77,
           order_id: 61,
           status: 'completed',
+          updated_at: '2027-01-02T15:00:00.000Z',
           customer_id: 5,
           product: { id: 3, name: 'Consulta', is_consultation: true, consultation_template_id: null },
           customer: { id: 5, first_name: 'Ana', last_name: 'Prueba' },
@@ -24,6 +25,6 @@ describe('ConsultationsService.getConsultationContext', () => {
       { getValues: jest.fn().mockResolvedValue([]) } as never,
     );
     const { booking } = await service.getConsultationContext(77);
-    expect(booking).toMatchObject({ id: 77, status: 'completed', order_id: 61 });
+    expect(booking).toMatchObject({ id: 77, status: 'completed', order_id: 61, updated_at: '2027-01-02T15:00:00.000Z' });
   });
 });

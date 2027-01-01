@@ -244,6 +244,7 @@ export class ConsultationsService {
         start_time: booking.start_time,
         end_time: booking.end_time,
         status: booking.status,
+        updated_at: booking.updated_at,
         checked_in_at: booking.checked_in_at,
         notes: booking.notes,
         internal_notes: booking.internal_notes,

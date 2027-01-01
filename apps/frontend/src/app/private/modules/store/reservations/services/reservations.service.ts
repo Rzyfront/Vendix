@@ -410,7 +410,10 @@ export class ReservationsService {
             error,
             () =>
               this.getReservation(id).pipe(
-                map(({ status, order_id }) => (status === 'completed' ? { orderIds: [order_id] } : null)),
+                // El anticipo pudo recibirse otro día: cuenta cuándo se completó.
+                map(({ status, order_id, updated_at }) =>
+                  status === 'completed' ? { orderIds: [order_id], doneAt: updated_at } : null,
+                ),
               ),
             { deskDeposit: true, since },
           ),
