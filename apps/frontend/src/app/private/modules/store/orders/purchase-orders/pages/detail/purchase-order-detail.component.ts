@@ -16,9 +16,11 @@ import {
   ButtonComponent,
   CardComponent,
   IconComponent,
+  RowActionsMenuComponent,
   SpinnerComponent,
   StickyHeaderComponent,
   StickyHeaderActionButton,
+  TableAction,
   StickyHeaderBadgeColor,
   ToastService,
   DialogService,
@@ -154,6 +156,7 @@ interface ReceiveLine {
     ButtonComponent,
     CardComponent,
     IconComponent,
+    RowActionsMenuComponent,
     SpinnerComponent,
     StickyHeaderComponent,
     PoPaymentModalComponent,
@@ -637,18 +640,11 @@ interface ReceiveLine {
                             </td>
                             <td class="py-2 text-right">
                               <!-- QUI-713: tras la recepción la cuota queda 'materialized' y sigue pendiente; QUI-714: con abono queda 'partial' -->
-                              @if (schedule.status === 'planned' || schedule.status === 'materialized' || schedule.status === 'partial') {
-                                <button
-                                  type="button"
-                                  class="inline-flex items-center justify-center w-7 h-7 rounded-md text-primary hover:bg-primary/10 transition-colors"
-                                  (click)="payInstallment(schedule)"
-                                  [attr.aria-label]="'Pagar cuota ' + (i + 1)"
-                                  [attr.title]="'Pagar esta cuota'"
-                                  data-testid="po-pay-installment"
-                                >
-                                  <app-icon name="dollar-sign" [size]="14" />
-                                </button>
-                              }
+                              <app-row-actions-menu
+                                [actions]="scheduleActions"
+                                [item]="schedule"
+                                [label]="'cuota ' + (i + 1)"
+                              />
                             </td>
                           </tr>
                         }
@@ -1494,6 +1490,16 @@ export class StorePurchaseOrderDetailComponent {
    * acá para que el modal no reciba un string que el input rechace en silencio
    * y termine mostrando el campo vacío.
    */
+  protected readonly scheduleActions: TableAction[] = [
+    {
+      label: 'Pagar',
+      icon: 'dollar-sign',
+      show: (schedule: PoPaymentSchedule) =>
+        ['planned', 'materialized', 'partial'].includes(schedule.status),
+      action: (schedule: PoPaymentSchedule) => this.payInstallment(schedule),
+    },
+  ];
+
   payInstallment(schedule: PoPaymentSchedule): void {
     this.paymentModalView.set('pay');
     this.paymentModalPreset.set({

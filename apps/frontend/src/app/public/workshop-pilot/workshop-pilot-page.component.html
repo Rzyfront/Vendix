@@ -1,0 +1,66 @@
+<a class="skip-link" [routerLink]="[]" fragment="workshop-content">Saltar al contenido</a>
+<header class="guide-header">
+  <a routerLink="/" class="guide-brand"
+    ><picture class="contents"><source type="image/webp" srcset="/vlogo-128.webp" /><img src="/vlogo-128.png" alt="" width="32" height="32" /></picture>Vendix</a
+  >
+  <nav aria-label="Navegación principal">
+    <a routerLink="/pricing">Planes y precios</a>
+    <a routerLink="/ayuda">Centro de ayuda</a>
+  </nav>
+</header>
+<main id="workshop-content" class="guide-content">
+  <p class="guide-category">Programa piloto</p>
+  <h1>Estamos construyendo Vendix para talleres: súmate al piloto</h1>
+  <p class="guide-intro">
+    Queremos diseñar la parte de talleres con talleres reales. Si tienes un taller de motos, autos,
+    celulares u otros equipos, cuéntanos cómo trabajas hoy: tu opinión define qué construimos primero.
+  </p>
+  <div class="workshop-ctas">
+    <a class="workshop-cta workshop-cta--primary" [href]="whatsappUrl" target="_blank" rel="noopener"
+      >Quiero participar en el piloto de talleres</a
+    >
+  </div>
+
+  <section class="article-section" aria-labelledby="disenando">
+    <h2 id="disenando">Qué estamos diseñando</h2>
+    <ul>
+      @for (item of designing; track item) {
+        <li>{{ item }}</li>
+      }
+    </ul>
+    <p class="workshop-note">
+      Todavía no está disponible en Vendix. Es un programa piloto, con cupos limitados y sin fecha de
+      lanzamiento comprometida.
+    </p>
+  </section>
+
+  <section class="article-section" aria-labelledby="como-funciona">
+    <h2 id="como-funciona">Cómo funciona el piloto</h2>
+    <ol>
+      @for (step of steps; track step) {
+        <li>{{ step }}</li>
+      }
+    </ol>
+    <p>Escribirnos no crea una cuenta ni es una prueba del producto.</p>
+  </section>
+
+  <section class="article-section" aria-labelledby="preguntas">
+    <h2 id="preguntas">Qué te vamos a preguntar</h2>
+    <ul>
+      @for (question of questions; track question) {
+        <li>{{ question }}</li>
+      }
+    </ul>
+    <p>No te pedimos placas, IMEI ni datos de tus clientes.</p>
+  </section>
+
+  <section class="article-section" aria-labelledby="hoy">
+    <h2 id="hoy">¿Vendes repuestos o accesorios?</h2>
+    <p>
+      Para eso Vendix ya te sirve hoy: punto de venta, inventario y cotizaciones, en una sola cuenta.
+    </p>
+    <div class="workshop-ctas">
+      <a class="workshop-cta" routerLink="/soluciones/software-pos">Conoce el POS e inventario de Vendix</a>
+    </div>
+  </section>
+</main>

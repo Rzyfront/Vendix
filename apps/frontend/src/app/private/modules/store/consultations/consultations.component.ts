@@ -9,6 +9,8 @@ import { extractApiErrorMessage } from '../../../../core/utils/api-error-handler
 import { CardComponent } from '../../../../shared/components/card/card.component';
 import { BadgeComponent, BadgeVariant } from '../../../../shared/components/badge/badge.component';
 import { TooltipComponent } from '../../../../shared/components/tooltip/tooltip.component';
+import { RowActionsMenuComponent } from '../../../../shared/components/row-actions-menu/row-actions-menu.component';
+import type { TableAction } from '../../../../shared/components/table/table.component';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { arrivalActionLabel, industryAllowsArrival } from '../reservations/utils/booking-industry-actions.util';
 import { PanelClockPipe } from '../../../../shared/pipes/panel-clock.pipe';
@@ -16,7 +18,7 @@ import { PanelClockPipe } from '../../../../shared/pipes/panel-clock.pipe';
 @Component({
   selector: 'app-consultations',
   standalone: true,
-  imports: [PanelClockPipe, IconComponent, CardComponent, BadgeComponent, TooltipComponent],
+  imports: [PanelClockPipe, IconComponent, CardComponent, BadgeComponent, TooltipComponent, RowActionsMenuComponent],
   template: `
     <div class="p-4 sm:p-6">
       <!-- Header -->
@@ -200,42 +202,11 @@ import { PanelClockPipe } from '../../../../shared/pipes/panel-clock.pipe';
                     </app-badge>
                   </td>
                   <td class="px-4 py-3 text-right">
-                    @if (c.status === 'confirmed' && !c.checked_in_at && arrivalAllowed()) {
-                      <app-tooltip content="Registrar llegada del paciente" position="top" size="sm">
-                        <button class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-white"
-                                style="background: var(--color-warning)"
-                                (click)="doCheckIn(c.id)">
-                          <app-icon name="log-in" [size]="14"></app-icon> {{ arrivalLabel() }}
-                        </button>
-                      </app-tooltip>
-                    }
-                    @if (c.status === 'confirmed' && (c.checked_in_at || !arrivalAllowed())) {
-                      <app-tooltip content="Iniciar la consulta" position="top" size="sm">
-                        <button class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-white"
-                                style="background: var(--color-info)"
-                                (click)="doStart(c.id)">
-                          <app-icon name="play" [size]="14"></app-icon> Iniciar
-                        </button>
-                      </app-tooltip>
-                    }
-                    @if (c.status === 'in_progress') {
-                      <app-tooltip content="Abrir panel de atencion" position="top" size="sm">
-                        <button class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium text-white"
-                                style="background: var(--color-primary)"
-                                (click)="goToAttend(c.id)">
-                          <app-icon name="stethoscope" [size]="14"></app-icon> Atender
-                        </button>
-                      </app-tooltip>
-                    }
-                    @if (c.status === 'completed') {
-                      <app-tooltip content="Ver detalle de la consulta" position="top" size="sm">
-                        <button class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium"
-                                style="color: var(--color-text-muted); background: var(--color-surface-secondary)"
-                                (click)="goToAttend(c.id)">
-                          <app-icon name="eye" [size]="14"></app-icon> Ver
-                        </button>
-                      </app-tooltip>
-                    }
+                    <app-row-actions-menu
+                      [actions]="rowActions"
+                      [item]="c"
+                      [label]="c.customer.first_name + ' ' + c.customer.last_name"
+                    />
                   </td>
                 </tr>
               }
@@ -298,6 +269,40 @@ export class ConsultationsComponent {
     this.selectedDate.set(input.value);
     this.loadConsultations();
   }
+
+  /** Acciones de cada consulta según su estado. */
+  protected readonly rowActions: TableAction[] = [
+    {
+      label: () => this.arrivalLabel(),
+      icon: 'log-in',
+      tooltip: 'Registrar llegada del paciente',
+      show: (c: ConsultationBooking) =>
+        c.status === 'confirmed' && !c.checked_in_at && this.arrivalAllowed(),
+      action: (c: ConsultationBooking) => this.doCheckIn(c.id),
+    },
+    {
+      label: 'Iniciar',
+      icon: 'play',
+      tooltip: 'Iniciar la consulta',
+      show: (c: ConsultationBooking) =>
+        c.status === 'confirmed' && (!!c.checked_in_at || !this.arrivalAllowed()),
+      action: (c: ConsultationBooking) => this.doStart(c.id),
+    },
+    {
+      label: 'Atender',
+      icon: 'stethoscope',
+      tooltip: 'Abrir panel de atención',
+      show: (c: ConsultationBooking) => c.status === 'in_progress',
+      action: (c: ConsultationBooking) => this.goToAttend(c.id),
+    },
+    {
+      label: 'Ver',
+      icon: 'eye',
+      tooltip: 'Ver detalle de la consulta',
+      show: (c: ConsultationBooking) => c.status === 'completed',
+      action: (c: ConsultationBooking) => this.goToAttend(c.id),
+    },
+  ];
 
   doCheckIn(bookingId: number) {
     this.consultationsService.checkIn(bookingId)

@@ -2,7 +2,6 @@
 <div
   class="item-list-container"
   [ngClass]="getSizeClasses()"
-  (click)="closeMenu()"
 >
   <!-- Loading State -->
   @if (loading()) {
@@ -260,39 +259,17 @@
               <div class="footer-actions-wrap relative">
                 <!-- Tamaño de antes en todos los niveles de la interfaz (QUI-1229). -->
                 <div class="footer-actions flex gap-2" data-ui-fixed>
-                  @if (actionsDisplay() === 'buttons') {
-                    <!-- First configured visible actions -->
-                    @for (
-                      action of getDirectActions(item);
-                      track action
-                    ) {
-                      @if (action.tooltipComponent) {
-                        <app-tooltip
-                          [content]="getActionTooltip(action, item)"
-                          [color]="getActionTooltipColor(action, item)"
-                          position="top"
-                          size="sm">
-                          <button
-                            class="footer-action-btn"
-                            [ngClass]="[
-                              getActionVariant(action, item),
-                              isActionDisabled(action, item) ? 'action-disabled' : '',
-                              action.showLabel ? 'action-labeled' : '',
-                            ]"
-                            [disabled]="isActionDisabled(action, item)"
-                            [attr.aria-label]="getActionAccessibleName(action, item)"
-                            (click)="executeAction(action, item, $event)"
-                          >
-                            <app-icon
-                              [name]="getActionIcon(action, item) || 'circle'"
-                              [size]="18"
-                            ></app-icon>
-                            @if (action.showLabel) {
-                              <span>{{ getActionLabel(action, item) }}</span>
-                            }
-                          </button>
-                        </app-tooltip>
-                      } @else {
+                  <!-- Acciones directas -->
+                  @for (
+                    action of getDirectActions(item);
+                    track action
+                  ) {
+                    @if (action.tooltipComponent) {
+                      <app-tooltip
+                        [content]="getActionTooltip(action, item)"
+                        [color]="getActionTooltipColor(action, item)"
+                        position="top"
+                        size="sm">
                         <button
                           class="footer-action-btn"
                           [ngClass]="[
@@ -301,7 +278,6 @@
                             action.showLabel ? 'action-labeled' : '',
                           ]"
                           [disabled]="isActionDisabled(action, item)"
-                          [title]="getActionTooltip(action, item)"
                           [attr.aria-label]="getActionAccessibleName(action, item)"
                           (click)="executeAction(action, item, $event)"
                         >
@@ -313,52 +289,42 @@
                             <span>{{ getActionLabel(action, item) }}</span>
                           }
                         </button>
-                      }
-                    }
-                  }
-                  <!-- More (Vertical) Menu Trigger Button -->
-                  @if (getMenuActions(item).length > 0) {
-                    <button
-                      class="footer-action-btn card-menu-button"
-                      (click)="toggleMenu(i, $event)"
-                      type="button"
-                      title="Acciones"
-                      [attr.aria-label]="getMenuTriggerAccessibleName(item)"
-                    >
-                      <app-icon name="more-horizontal" [size]="18"></app-icon>
-                    </button>
-                  }
-                </div>
-                <!-- Dropdown Menu for overflow actions -->
-                @if (activeMenuIndex === i && getMenuActions(item).length > 0) {
-                  <div
-                    class="card-menu-dropdown"
-                    (click)="$event.stopPropagation()"
-                  >
-                    @for (action of getMenuActions(item); track action) {
+                      </app-tooltip>
+                    } @else {
                       <button
-                        class="menu-item"
+                        class="footer-action-btn"
                         [ngClass]="[
-                          getMenuItemVariant(action, item),
-                          isActionDisabled(action, item)
-                            ? 'menu-item-disabled'
-                            : '',
+                          getActionVariant(action, item),
+                          isActionDisabled(action, item) ? 'action-disabled' : '',
+                          action.showLabel ? 'action-labeled' : '',
                         ]"
                         [disabled]="isActionDisabled(action, item)"
+                        [title]="getActionTooltip(action, item)"
                         [attr.aria-label]="getActionAccessibleName(action, item)"
                         (click)="executeAction(action, item, $event)"
                       >
-                        @if (getActionIcon(action, item)) {
-                          <app-icon
-                            [name]="getActionIcon(action, item)"
-                            [size]="14"
-                          ></app-icon>
+                        <app-icon
+                          [name]="getActionIcon(action, item) || 'circle'"
+                          [size]="18"
+                        ></app-icon>
+                        @if (action.showLabel) {
+                          <span>{{ getActionLabel(action, item) }}</span>
                         }
-                        <span>{{ getActionLabel(action, item) }}</span>
                       </button>
                     }
-                  </div>
-                }
+                  }
+                  <!-- Las demás, en un solo «⋯» -->
+                  @if (getMenuActions(item); as menu) {
+                    @if (menu.length > 0) {
+                      <app-row-actions-menu
+                        [actions]="menu"
+                        [item]="item"
+                        [label]="getRowLabel(item)"
+                        (executed)="actionClick.emit({ action: $event, item })"
+                      />
+                    }
+                  }
+                </div>
               </div>
             </div>
           }

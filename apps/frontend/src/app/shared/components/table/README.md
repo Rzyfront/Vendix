@@ -14,7 +14,8 @@ Tabla de datos con columnas configurables, ordenamiento, acciones y responsivida
 | --------------- | --------------- | ---------------------------- | ------------------------- |
 | `data`          | `any[]`         | `[]`                         | Array de elementos        |
 | `columns`       | `TableColumn[]` | `[]`                         | Definicion de columnas    |
-| `actions`       | `TableAction[]` | -                            | Acciones por fila         |
+| `actions`       | `TableAction[]` | -                            | Acciones por fila, en un solo boton «⋯» con menu |
+| `actionsDisplay` | `'buttons' \| 'dropdown'` | `'dropdown'`        | `dropdown`: un boton «⋯» por fila (`app-row-actions-menu`). `buttons`: un boton por accion |
 | `size`          | `TableSize`     | `md`                         | Tamanio: `sm`, `md`, `lg` |
 | `loading`       | `boolean`       | `false`                      | Estado de carga           |
 | `emptyMessage`  | `string`        | `'No hay datos disponibles'` | Mensaje vacio             |
@@ -30,13 +31,11 @@ Tabla de datos con columnas configurables, ordenamiento, acciones y responsivida
 
 ### `rowLabelKey` — por que existe
 
-Los botones de accion son iconos con `title`. El `title` da nombre accesible
-(«Eliminar»), pero **no dice de que fila**: sobre 15 filas un lector de pantalla
-anuncia «Eliminar» quince veces, y «Eliminar» es destructivo. Con
-`rowLabelKey="name"` el nombre accesible pasa a «Eliminar: Estandar DIAN».
+Sin ella, sobre 15 filas un lector de pantalla anuncia «Acciones» quince veces y
+**no dice de que fila**. Con `rowLabelKey="name"` el boton se llama «Acciones de
+Estandar DIAN» y cada opcion «Eliminar: Estandar DIAN».
 
-Sin declararla, el nombre accesible es la etiqueta sola — lo mismo que ya
-derivaba del `title` —, asi que ningun consumidor existente cambia.
+Sin declararla, el nombre accesible es la etiqueta sola.
 
 ## Outputs
 
@@ -76,12 +75,21 @@ interface TableAction {
   variant?: "primary" | "secondary" | "danger" | "ghost" | "success" | "warning" | "info" | "gaming" | "royal" | "muted" | ((item: any) => string);
   disabled?: (item: any) => boolean;
   show?: (item: any) => boolean;
+  tooltip?: string | ((item: any) => string); // Linea pequena bajo la etiqueta, en el menu
+  disabledReason?: string | ((item: any) => string); // Motivo que se lee cuando esta deshabilitada
 }
 ```
 
+### Menu de la fila
+
+- Una fila sin acciones visibles no pinta boton.
+- Las acciones `danger` van al final, tras un separador y en rojo.
+- Una accion deshabilitada se ve con su motivo: `disabledReason`, luego `tooltip`, luego un texto generico.
+- Si una tabla pinta sus propias celdas, usa `app-row-actions-menu` con `[actions]` e `[item]`; no escribas botones sueltos.
+
 ### Action Variants
 
-Los botones de accion usan un estilo glassmorphism pastel con gradientes suaves basados en variables CSS del tema. Si el tema cambia, los colores se adaptan automáticamente.
+En el menu solo `danger` cambia el color de la opcion. Con `actionsDisplay="buttons"`, los botones usan un estilo glassmorphism pastel con gradientes suaves basados en variables CSS del tema. Si el tema cambia, los colores se adaptan automáticamente.
 
 | Variant     | Color base                | Estilo                                        |
 | ----------- | ------------------------- | --------------------------------------------- |

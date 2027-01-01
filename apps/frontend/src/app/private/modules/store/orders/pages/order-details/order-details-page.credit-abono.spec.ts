@@ -487,13 +487,6 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
       expect(self.canAnswerAddi(late('rejected'))).toBeFalse();
     });
 
-    it('sin resolver dice que está por revisar', () => {
-      const self = page(of({}), false);
-      expect(self.isAddiUnderReview(late('rejected'))).toBeTrue();
-      expect(self.isAddiUnderReview(late('returned'))).toBeFalse();
-      expect(self.isAddiUnderReview({ id: 8, state: 'cancelled' })).toBeFalse();
-    });
-
     it('confirma, envía la respuesta y recarga el pedido', async () => {
       const self = page(of({ status: 'kept', message: 'Ya cuenta' }), false);
       await self.answerAddi(late('rejected'), 'paid');

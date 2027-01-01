@@ -82,6 +82,13 @@ export class OrderPaymentSealComponent {
   private readonly auth = inject(AuthFacade);
 
   readonly seal = input.required<OrderPaymentSeal>();
+  /**
+   * Visual tone of the fraud pill (`possible_fraud`):
+   * - `default`: soft amber pill (orders list).
+   * - `danger`: soft red pill (order details payment card and strip dropdown, QUI-1551).
+   * - `on-danger`: high-contrast surface pill on the strong red strip (desktop, QUI-1551).
+   */
+  readonly appearance = input<'default' | 'danger' | 'on-danger'>('default');
 
   readonly canOpen = computed(() => this.auth.hasPermission(PAYMENTS_VIEW_PERMISSION));
   readonly fraud = computed(() => this.seal().status === 'possible_fraud');
@@ -102,11 +109,16 @@ export class OrderPaymentSealComponent {
     const detail = this.detail();
     return `${this.label()}${detail ? `, ${detail}` : ''}. Ver el análisis del pago`;
   });
-  readonly pill = computed(
-    () =>
-      'inline-flex min-h-6 max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold leading-tight ' +
-      (this.fraud()
-        ? 'border-warning/25 bg-warning/15 text-amber-700'
-        : 'border-success/25 bg-success/15 text-green-700'),
-  );
+  readonly pill = computed(() => {
+    const base = 'inline-flex min-h-6 max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold leading-tight ';
+    if (!this.fraud()) return base + 'border-success/25 bg-success/15 text-green-700';
+    switch (this.appearance()) {
+      case 'danger':
+        return base + 'border-error/40 bg-error/15 text-red-700';
+      case 'on-danger':
+        return base + 'border-red-200 bg-red-50 text-red-700';
+      default:
+        return base + 'border-warning/25 bg-warning/15 text-amber-700';
+    }
+  });
 }

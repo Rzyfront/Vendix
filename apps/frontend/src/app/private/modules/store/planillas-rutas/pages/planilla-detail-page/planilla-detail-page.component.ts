@@ -370,7 +370,6 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_ca
               [columns]="stopColumns"
               [actions]="stopActions"
               [cardConfig]="stopCardConfig"
-              actionsDisplay="buttons"
               emptyMessage="Esta ruta no tiene paradas."
               emptyIcon="map-pin"
               (rowClick)="openStopDetail($event)"

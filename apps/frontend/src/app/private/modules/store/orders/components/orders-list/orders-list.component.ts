@@ -851,9 +851,6 @@ export class OrdersListComponent {
     const core = [this.sendAction, this.printAction, this.cancelAction];
     return [...core, ...this.actions.filter((action) => !core.includes(action))];
   });
-  readonly mobileDirectActionsCount = computed(() =>
-    Math.min(4, this.mobileActions().length),
-  );
 
   // Card configuration for mobile
   // T10 B3 — cardConfig ahora es computed. detailKeys incluye Mesa solo

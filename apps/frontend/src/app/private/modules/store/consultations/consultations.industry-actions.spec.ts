@@ -40,25 +40,35 @@ describe('ConsultationsComponent — llegada según la industria', () => {
     TestBed.overrideComponent(ConsultationsComponent, { add: { schemas: [NO_ERRORS_SCHEMA] } });
     const fixture = TestBed.createComponent(ConsultationsComponent);
     fixture.detectChanges();
-    return { c: fixture.componentInstance, text: (fixture.nativeElement as HTMLElement).textContent ?? '' };
+    const host = fixture.nativeElement as HTMLElement;
+    // En la tabla la acción vive en el menú «⋯» de la fila.
+    host.querySelector<HTMLButtonElement>('table [data-testid="row-actions-trigger"]')!.click();
+    fixture.detectChanges();
+    const menu = document.querySelector('[data-testid="row-actions-menu"]')?.textContent ?? '';
+    return { c: fixture.componentInstance, text: host.textContent ?? '', menu };
   };
 
   it('tienda 106 (retail, restaurant, service): «Registrar llegada», nunca «Check-in»', () => {
-    const { c, text } = render(['retail', 'restaurant', 'service']);
+    const { c, text, menu } = render(['retail', 'restaurant', 'service']);
     expect(c.arrivalAllowed()).toBeTrue();
+    expect(menu).toContain('Registrar llegada');
+    expect(menu).not.toContain('Iniciar');
     expect(text).toContain('Registrar llegada');
     expect(text).not.toContain('Check-in');
     expect(text).not.toContain('check-in');
   });
 
   it('con hotelería conserva «Check-in»', () => {
-    const { text } = render(['hospitality']);
+    const { text, menu } = render(['hospitality']);
     expect(text).toContain('Check-in');
+    expect(menu).toContain('Check-in');
   });
 
   it('sin servicios ni hotelería no hay acción de llegada y la consulta confirmada se inicia directo', () => {
-    const { c, text } = render(['retail', 'restaurant']);
+    const { c, text, menu } = render(['retail', 'restaurant']);
     expect(c.arrivalAllowed()).toBeFalse();
+    expect(menu).toContain('Iniciar');
+    expect(menu).not.toContain('Registrar llegada');
     expect(text).not.toContain('Check-in');
     expect(text).not.toContain('Registrar llegada');
     expect(text).toContain('Iniciar');

@@ -125,8 +125,24 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
     harness.fixture.debugElement.query(By.directive(ResponsiveDataViewComponent)).componentInstance;
   /** The mobile cards always paint; the table waits for the viewport. */
   const cards = (): HTMLElement[] => Array.from(root().querySelectorAll<HTMLElement>('app-item-list .item-card'));
-  const labelled = (label: string, scope: ParentNode = root()): HTMLButtonElement | null =>
-    scope.querySelector<HTMLButtonElement>(`app-item-list button[aria-label="${label}"]`);
+  const menus = (): HTMLButtonElement[] =>
+    Array.from(root().querySelectorAll<HTMLButtonElement>('app-item-list [data-testid="row-actions-trigger"]'));
+  /** La acción de una tarjeta: el botón directo si es la única, o la opción de su menú «⋯» (que queda abierto). */
+  const labelled = (label: string): HTMLButtonElement | null => {
+    const direct = root().querySelector<HTMLButtonElement>(`app-item-list button[aria-label="${label}"]`);
+    if (direct) return direct;
+    for (const trigger of menus()) {
+      trigger.click();
+      harness.detectChanges();
+      const option = document.querySelector<HTMLButtonElement>(
+        `[data-testid="row-actions-menu"] [role="menuitem"][aria-label="${label}"]`,
+      );
+      if (option) return option;
+      trigger.click();
+      harness.detectChanges();
+    }
+    return null;
+  };
   const buttonByText = (text: string): HTMLButtonElement | undefined =>
     Array.from(root().querySelectorAll('button')).find((button) => button.textContent?.trim() === text);
   const stats = (): string[] =>
@@ -313,7 +329,8 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
       permissions.push('store:imports:archive:read');
       page().load();
       await answer(historyRequest(), [importRow({ status: 'ready' }), loadRow()]);
-      expect(root().querySelectorAll('app-item-list button[aria-label^="Archivo original"]').length).toBe(0);
+      expect(labelled(LABEL)).toBeNull();
+      expect(menus().length).toBe(0);
     });
   });
 
@@ -333,7 +350,8 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
     it('solo sale en las filas que el servidor lo permite, con su nombre completo', async () => {
       await open([draft(), importRow({ key: 'import:x', public_id: 'x', number: 123, status: 'ready' }), loadRow()]);
       expect(labelled('Descartar importación #124')).not.toBeNull();
-      expect(root().querySelectorAll('app-item-list button[aria-label^="Descartar"]').length).toBe(1);
+      // Las otras dos solo ofrecen «Ver», como botón directo.
+      expect(menus().length).toBe(1);
     });
 
     it('pide confirmación; «Volver» no descarta y «Descartar» sí, y refresca la lista', async () => {

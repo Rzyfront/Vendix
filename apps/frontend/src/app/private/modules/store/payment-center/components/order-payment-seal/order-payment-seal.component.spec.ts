@@ -29,9 +29,10 @@ describe('Sello de pago de la orden (QUI-1520)', () => {
     });
   });
 
-  const render = (seal: OrderPaymentSeal): HTMLElement => {
+  const render = (seal: OrderPaymentSeal, appearance?: 'default' | 'danger' | 'on-danger'): HTMLElement => {
     const fixture = TestBed.createComponent(OrderPaymentSealComponent);
     fixture.componentRef.setInput('seal', seal);
+    if (appearance) fixture.componentRef.setInput('appearance', appearance);
     fixture.detectChanges();
     return fixture.nativeElement.querySelector('[data-testid="order-payment-seal"]');
   };
@@ -44,12 +45,20 @@ describe('Sello de pago de la orden (QUI-1520)', () => {
     expect(el.getAttribute('href')).toBe('/admin/payments/detail/p-70');
   });
 
-  it('posible estafa: ámbar, con puntaje, y abre el pago', () => {
+  it('posible estafa: ámbar por defecto y rojo en danger / on-danger (QUI-1551)', () => {
     const el = render(fraud);
     expect(text(el)).toBe('Posible estafa · Validar pago · Puntaje 12/100');
     expect(el.className).toContain('bg-warning/15');
     expect(el.className).not.toContain('success');
     expect(el.getAttribute('href')).toBe('/admin/payments/detail/p-71');
+
+    const danger = render(fraud, 'danger');
+    expect(danger.className).toContain('bg-error/15');
+    expect(danger.className).toContain('text-red-700');
+
+    const onDanger = render(fraud, 'on-danger');
+    expect(onDanger.className).toContain('bg-red-50');
+    expect(onDanger.className).toContain('text-red-700');
   });
 
   it('un puntaje de cero se muestra; sin puntaje no se inventa: dice el motivo', () => {
