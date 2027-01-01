@@ -69,6 +69,7 @@ export interface SplitAccountSummary {
     state: string;
     payment_method_name: string | null;
     created_at: string | null;
+    paid_at: string | null;
     can_confirm: boolean;
     next_action: unknown;
     /** QUI-1351 — comprobante de ESTE pago (cada cuenta tiene los suyos). */
@@ -839,6 +840,7 @@ export class SplitOrderService {
           p.store_payment_method?.system_payment_method?.display_name ??
           null,
         created_at: p.created_at ? new Date(p.created_at).toISOString() : null,
+        paid_at: p.paid_at ? new Date(p.paid_at).toISOString() : null,
         can_confirm:
           p.state === 'pending' &&
           p.store_payment_method?.system_payment_method?.processing_mode ===

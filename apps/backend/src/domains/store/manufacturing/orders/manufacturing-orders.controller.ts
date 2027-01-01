@@ -21,6 +21,10 @@ import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { ManufacturingOrdersService } from './manufacturing-orders.service';
 import {
+  ProductionListUser,
+  ProductionOrdersListService,
+} from './production-orders-list.service';
+import {
   BatchDocumentUser,
   ManufacturingBatchDocumentService,
 } from './batch-document/manufacturing-batch-document.service';
@@ -28,6 +32,7 @@ import {
   CompleteManufacturingOrderDto,
   CreateManufacturingOrderDto,
   ManufacturingOrderQueryDto,
+  ProductionOrdersListQueryDto,
   UpdateManufacturingOrderDto,
 } from '../dto';
 import { IndustryModuleGuard } from '../../../../common/guards/industry-module.guard';
@@ -51,6 +56,7 @@ export class ManufacturingOrdersController {
     private readonly productionOrders: ProductionOrdersService,
     private readonly productionSse: ProductionSseService,
     private readonly batchDocument: ManufacturingBatchDocumentService,
+    private readonly ordersList: ProductionOrdersListService,
   ) {}
 
   /**
@@ -97,6 +103,28 @@ export class ManufacturingOrdersController {
   @Permissions('store:manufacturing:orders:read')
   async findAll(@Query() query: ManufacturingOrderQueryDto) {
     const result = await this.ordersService.findAll(query);
+    return this.responseService.paginated(
+      result.data,
+      result.total,
+      result.page,
+      result.limit,
+      'Órdenes de producción obtenidas exitosamente',
+    );
+  }
+
+  /**
+   * QUI-1532 — the single list of «Órdenes de producción»: kitchen and plant
+   * orders. Either read permission opens it and each one only adds its own
+   * orders (`readableProductionSites`). Static path, declared before `:id`.
+   */
+  @Get('all')
+  @IndustryModule('manufacturing_orders', 'restaurant_ops_production')
+  @Permissions('store:manufacturing:orders:read', 'store:production_orders:read')
+  async findAllSites(
+    @Query() query: ProductionOrdersListQueryDto,
+    @Req() req: Request & { user?: ProductionListUser },
+  ) {
+    const result = await this.ordersList.findAll(query, req.user);
     return this.responseService.paginated(
       result.data,
       result.total,

@@ -24,6 +24,8 @@ const DENIAL_MESSAGES: Record<
     `Tu plan ${planName} no incluye Vex en los editores de diseño de apps, páginas y flujos. Para diseñar con Vex, cambia a un plan que lo incluya${options}.`,
   auto_accounting: (planName, options) =>
     `Tu plan ${planName} no incluye la contabilidad automática. Puedes seguir registrando tus asientos a mano; para que se generen solos, cambia a un plan que la incluya${options}.`,
+  auto_payment_validation: (planName, options) =>
+    `Tu plan ${planName} no incluye la validación automática de pagos con IA. Puedes seguir usando «Solo indicador»; para que Vendix valide los pagos solo, cambia a un plan que la incluya${options}.`,
 };
 
 /**
@@ -103,6 +105,40 @@ export class PlanFeatureGateService {
   }
 
   /**
+   * QUI-1522, STRICT variant for features that move money: only an explicit
+   * `true` grants. No plan, an undefined switch or a failure resolving the
+   * plan answer `false`. Never throws.
+   */
+  async isGranted(
+    feature: PlanFeature,
+    storeId: number | null | undefined,
+  ): Promise<boolean> {
+    const { switches } = await this.resolveSwitches([feature], storeId);
+    return switches?.[PLAN_FEATURE_SWITCH[feature]] === true;
+  }
+
+  /** Same 403 as `assertIncludes`, with the strict rule of `isGranted`. */
+  async assertGranted(
+    feature: PlanFeature,
+    storeId: number | null | undefined,
+  ): Promise<void> {
+    const { switches, current } = await this.resolveSwitches([feature], storeId);
+    if (switches?.[PLAN_FEATURE_SWITCH[feature]] === true) return;
+    await this.deny(feature, storeId, current);
+  }
+
+  /** Names of the plans on sale that include the feature, without repeating cycles. */
+  async planNamesWith(feature: PlanFeature): Promise<string[]> {
+    return this.offerNames(await this.denialFor(feature, null));
+  }
+
+  private offerNames(denial: PlanModuleDenial): string[] {
+    return [
+      ...new Set(denial.required_plans.map((offer) => offer.name).filter(Boolean)),
+    ];
+  }
+
+  /**
    * Several switches with ONE plan lookup: throws the 403 of the first
    * feature, in the given order, whose switch is off (QUI-1094: «Diseñar con
    * Vex» in workflows needs `ai_workflow_nodes` and `vex_editor`). Same
@@ -118,10 +154,16 @@ export class PlanFeatureGateService {
       (candidate) => switches?.[PLAN_FEATURE_SWITCH[candidate]] === false,
     );
     if (!feature) return;
+    await this.deny(feature, storeId, current);
+  }
+
+  private async deny(
+    feature: PlanFeature,
+    storeId: number | null | undefined,
+    current: CurrentPlan | null,
+  ): Promise<never> {
     const denial = await this.denialFor(feature, current);
-    const names = [
-      ...new Set(denial.required_plans.map((offer) => offer.name).filter(Boolean)),
-    ];
+    const names = this.offerNames(denial);
     const options = names.length ? `: ${names.join(' · ')}` : '';
     this.logger.log(
       `PLAN_FEATURE_BLOCKED feature=${feature} store=${storeId} plan=${current?.code ?? 'n/a'}`,

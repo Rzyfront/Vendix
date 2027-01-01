@@ -339,6 +339,8 @@ export interface ResolvedChatAgent {
 const VEX_AGENT_KEY = 'vex';
 /** «Detener» from any process reaches the running turn within this time. */
 const TURN_WATCH_MS = 1_000;
+/** Longest a spoken answer is watched for a «callar» from another process. */
+const VOICE_WATCH_MAX_MS = 30 * 60_000;
 /** Every N watch ticks the running turn re-reads the person's access. */
 const TURN_ACCESS_TICKS = 15;
 /** A turn whose browser never opened the stream starts on its own. */
@@ -1753,6 +1755,14 @@ export class AIChatService {
     return { stopped: true, ...(await waiting) };
   }
 
+  /** QUI-1541 · Silences the voice of that turn; its text goes on. */
+  async silenceTurn(id: number, streamId?: string): Promise<void> {
+    await this.requireTurnOwner(id);
+    if (!streamId || this.streamReplay.silence(streamId, id)) return;
+    // Another process speaks (blue/green), or that turn is still starting.
+    await this.turnJournal?.markSilence(id, streamId);
+  }
+
   /** The person saw how that turn ended: its notice goes away everywhere. */
   async markTurnSeen(id: number, streamId?: string): Promise<void> {
     const owner = await this.requireTurnOwner(id);
@@ -2131,6 +2141,7 @@ export class AIChatService {
       : null;
     // Batch id stamped on the persisted reply (`continuation_batch_id`), if any.
     let narratedBatchId: string | null = null;
+    const spoken: { voice?: VexiSpeechTurn } = {};
     try {
       yield* this.runValidatedMessageStream(
         conversationId,
@@ -2150,9 +2161,14 @@ export class AIChatService {
         speechSignal,
         turn,
         halt,
+        (voice) => {
+          spoken.voice = voice;
+        },
       );
     } finally {
       watch?.stop();
+      // QUI-1541: a turn that failed halfway leaves nobody closing its voice.
+      spoken.voice?.close?.();
       if (halt.notice) turn?.cutBy(halt.notice);
       // Released whenever the turn did not narrate the batch: it failed before
       // persisting, or it was cut before the model said or proposed anything.
@@ -2222,6 +2238,32 @@ export class AIChatService {
     };
   }
 
+  /**
+   * QUI-1541 · The voice silenced from another process. It goes on after the
+   * turn ends, because its last audio may still be playing and being charged.
+   */
+  private watchSilence(
+    conversationId: number,
+    streamId: string,
+    voice: VexiSpeechTurn,
+  ): void {
+    const journal = this.turnJournal;
+    if (!journal) return;
+    const until = Date.now() + VOICE_WATCH_MAX_MS;
+    let checking = false;
+    const check = async () => {
+      if (voice.isOver() || Date.now() > until) return clearInterval(timer);
+      if (checking) return;
+      checking = true;
+      if (await journal.silenceRequested(conversationId, streamId))
+        voice.abort();
+      checking = false;
+    };
+    const timer = setInterval(() => void check(), TURN_WATCH_MS);
+    timer.unref?.();
+    void check();
+  }
+
   /** What the person can do right now, read from the database. */
   private async currentAccess(): Promise<{
     active: boolean;
@@ -2286,6 +2328,16 @@ export class AIChatService {
     }
   }
 
+  /** Waits for `next` and meanwhile hands over the audio that gets ready. */
+  private async *speakWhile<T>(
+    voice: VexiSpeechTurn | null,
+    next: Promise<T>,
+  ): AsyncGenerator<ChatStreamFrame, T> {
+    return typeof voice?.during === 'function'
+      ? yield* voice.during(next)
+      : await next;
+  }
+
   private async *runValidatedMessageStream(
     conversationId: number,
     streamId: string,
@@ -2304,6 +2356,7 @@ export class AIChatService {
     speechSignal: AbortSignal | undefined = signal,
     turnHandle?: ChatTurnHandle,
     halt: TurnHalt = {},
+    onVoice?: (voice: VexiSpeechTurn) => void,
   ): AsyncGenerator<ChatStreamFrame> {
 
     // Contrato con el frontend: la salida de una continuación es una fila
@@ -2342,12 +2395,15 @@ export class AIChatService {
       voice = await this.speech.openTurn(streamStartedAt, {
         agentKey: voiceGate.agentKey,
         meter: voiceGate.meter,
+        chargeWhenHeard: true,
       });
       const turn = voice;
+      onVoice?.(turn);
       for (const cut of new Set([signal, speechSignal])) {
         if (cut?.aborted) turn.abort();
         else cut?.addEventListener('abort', () => turn.abort(), { once: true });
       }
+      this.watchSilence(conversationId, streamId, turn);
 
       if (!plannedFirstTurnGreeting) {
         // `previous` es lo que hacía falta para que la rotación existiera de
@@ -2436,7 +2492,8 @@ export class AIChatService {
       emittedGreeting = plannedFirstTurnGreeting;
       yield { type: 'text', content: `${emittedGreeting}\n\n` };
       if (voice) {
-        voice.push(emittedGreeting);
+        // Same text that is saved: «Escuchar» must cut it the same way.
+        voice.push(`${emittedGreeting}\n\n`);
         const drained =
           typeof voice.drainOrdered === 'function'
             ? voice.drainOrdered()
@@ -2649,7 +2706,7 @@ export class AIChatService {
       const serverResumes = !!turnHandle && agentKey === VEX_AGENT_KEY;
       const resumesCapped =
         serverResumes && resumesInARow(conversation, intent) >= MAX_PLAN_RESUMES;
-      let step = await agentStream.next();
+      let step = yield* this.speakWhile(voice, agentStream.next());
       // `done` is held back instead of forwarded in place. The agent's last
       // act is the loop's `done`, but the pending-confirmation frame is only
       // known once the generator returns — and both the SSE controller and the
@@ -2663,7 +2720,7 @@ export class AIChatService {
         if (vexTurn) this.collectVexFrame(vexTurn, chunk);
         // Out of automatic turns: the closing text below replaces this frame.
         if (chunk.type === 'plan_continue' && resumesCapped) {
-          step = await agentStream.next();
+          step = yield* this.speakWhile(voice, agentStream.next());
           continue;
         }
         if (chunk.type === 'text' && chunk.content) {
@@ -2677,20 +2734,13 @@ export class AIChatService {
             totalTokens = chunk.usage.totalTokens;
           }
           doneChunk = chunk;
-          step = await agentStream.next();
+          step = yield* this.speakWhile(voice, agentStream.next());
           continue;
         }
         yield chunk;
-        // Whatever finished synthesizing while the model was producing this
-        // chunk. Non-blocking on purpose: a caption must never wait on audio.
-        if (voice) {
-          const drained =
-            typeof voice.drainOrdered === 'function'
-              ? voice.drainOrdered()
-              : voice.drain();
-          for (const frame of drained) yield frame;
-        }
-        step = await agentStream.next();
+        // Audio is handed over as it gets ready, also during a slow tool.
+        // A caption never waits on it.
+        step = yield* this.speakWhile(voice, agentStream.next());
       }
 
       const result = step.value;

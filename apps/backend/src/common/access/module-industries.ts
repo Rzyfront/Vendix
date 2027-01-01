@@ -122,6 +122,7 @@ export const MODULE_INDUSTRIES: Readonly<Record<string, ModuleIndustryRule>> = {
   marketing: 'all',
   marketing_promotions: 'all',
   marketing_coupons: 'all',
+  marketing_loyalty: 'all',
   marketing_anuncios: 'all',
   marketing_email_templates: 'all',
   marketing_social_sales: 'all',
@@ -341,6 +342,8 @@ export const LEGACY_INDUSTRY_GATED_KEYS: readonly string[] = [
   'hospitality_reservations',
   'hospitality_rates',
   'restaurant_ops',
+  // QUI-1532: left the «Restaurante» group, whose rule used to hide it.
+  'restaurant_ops_production',
   'memberships',
   'orders_reservations',
   'orders_service_stations',

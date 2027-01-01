@@ -47,6 +47,7 @@ import { type PlanModuleFamily } from '../../shared/constants/plan-modules';
 import { canUserAccessDashboard } from '../utils/dashboard-access.util';
 import {
   LANDING_MODULES,
+  LANDING_SUBMODULES,
   hideMenuItems,
   orderMenuItems,
   panelOfMenu,
@@ -212,6 +213,7 @@ const CRM_PERMISSION_ROUTES = new Set([
 ]);
 
 export const APPS_CATALOG_ROUTE = '/admin/apps';
+const LOYALTY_ROUTE = '/admin/marketing/loyalty';
 
 /**
  * Why a module is not on screen. Ordered from structural (the store simply
@@ -243,6 +245,8 @@ export interface ModuleVisibilityDiagnosis {
   detail: string;
   /** Route where the current user can lift the block, or `null` if they cannot. */
   fixPath: string | null;
+  /** Vendix has not opened it for this store: it is not even listed. */
+  unlisted?: true;
 }
 
 /**
@@ -339,14 +343,18 @@ export class MenuFilterService {
     equal: (a, b) => JSON.stringify(a) === JSON.stringify(b),
   });
   /** T99: same saved orders, but without one the first screen does not follow the menu. */
-  private readonly landingOrder = computed(() => this.resolveOrder(LANDING_MODULES));
+  private readonly landingOrder = computed(() => this.resolveOrder(LANDING_MODULES, LANDING_SUBMODULES));
   private readonly panelOrder$ = toObservable(this.panelOrder);
 
-  private resolveOrder(modules?: readonly string[]) {
+  private resolveOrder(
+    modules?: readonly string[],
+    inside?: Readonly<Record<string, readonly string[]>>,
+  ) {
     return resolvePanelOrder(
       savedPanelOrder(this.authFacade.userSettings?.()?.config),
       savedPanelOrder(this.authFacade.storeSettings?.()),
       modules,
+      inside,
     );
   }
 
@@ -355,7 +363,7 @@ export class MenuFilterService {
     () => {
       const config = this.authFacade.userSettings?.()?.config;
       return {
-        STORE_ADMIN: savedPanelHidden(config, 'STORE_ADMIN'),
+        STORE_ADMIN: savedPanelHidden(config, 'STORE_ADMIN', this.authFacade.storeIndustries?.()),
         ORG_ADMIN: savedPanelHidden(config, 'ORG_ADMIN'),
       };
     },
@@ -379,7 +387,7 @@ export class MenuFilterService {
   private readonly authorizationGates$ = toObservable(
     computed(
       () =>
-        `${this.canManageUsers()}|${this.storeHasPqrs()}|${this.scheduledOrdersEnabled()}|${this.attendanceOn()}|${this.canConfigureAiAgents()}|${this.canAccessDashboard()}|${this.canOpenAppsCatalog()}|${this.orgStoresFiscalSetupMarker()}`,
+        `${this.canManageUsers()}|${this.storeHasPqrs()}|${this.scheduledOrdersEnabled()}|${this.attendanceOn()}|${this.canConfigureAiAgents()}|${this.canAccessDashboard()}|${this.canOpenAppsCatalog()}|${this.loyaltyOffered()}|${this.orgStoresFiscalSetupMarker()}`,
     ),
   );
 
@@ -460,6 +468,7 @@ export class MenuFilterService {
     Marketing: 'marketing',
     Promociones: 'marketing_promotions',
     Cupones: 'marketing_coupons',
+    Fidelidad: 'marketing_loyalty',
     Anuncios: 'marketing_anuncios',
 
     // STORE_ADMIN - Analíticas (padre + submódulos)
@@ -481,21 +490,20 @@ export class MenuFilterService {
     // Restaurant Operations (Fase I) — padre + 5 submódulos.
     // Los subitems se mapean con su propia key para que el toggle
     // "Módulos del Panel" pueda prender/apagar cada submódulo de forma
-    // granular. El padre "Operaciones de Restaurante" mapea al key padre
+    // granular. El padre "Restaurante" mapea al key padre
     // para que el sidebar renderice el grupo cuando la industria lo permita.
-    'Operaciones de Restaurante': 'restaurant_ops',
+    Restaurante: 'restaurant_ops',
     Recetas: 'restaurant_ops_recipes',
-    Producción: 'restaurant_ops_production',
     Comandas: 'restaurant_ops_kds',
     Mesas: 'restaurant_ops_tables',
     Cartas: 'restaurant_ops_menus',
 
-    // Manufactura (MVP) — padre + 3 submódulos. Visible solo cuando la
-    // industria incluye `manufacturing` (INDUSTRY_HIDDEN_MODULES).
-    Manufactura: 'manufacturing',
+    // Producción (QUI-1532) — manufactura y restaurante. Las entradas llevan
+    // sus claves en el ítem; aquí quedan para las búsquedas por etiqueta.
+    Producción: ['manufacturing', 'restaurant_ops_production'],
     Fórmulas: 'manufacturing_formulas',
-    'Órdenes de producción': 'manufacturing_orders',
-    Planta: 'manufacturing_settings',
+    'Órdenes de producción': ['manufacturing_orders', 'restaurant_ops_production'],
+    Plantas: 'manufacturing_settings',
 
     // Memberships (Membership Suite) — padre + 3 submódulos. El padre
     // "Zona Fit" mapea al key padre para que el sidebar renderice el grupo
@@ -760,7 +768,7 @@ export class MenuFilterService {
           // DT-17: same default as AuthFacade.fiscalScope and the selectors.
           const fiscalScope: OrganizationFiscalScope = resolveFiscalScope(organization);
           const visible = this.filterItemsRecursive(
-            menuItems,
+            menuItems.map((item) => this.withIndustryKey(item, hiddenByIndustries)),
             effectiveModules,
             operatingScope,
             fiscalScope,
@@ -1144,11 +1152,7 @@ export class MenuFilterService {
     const keys = this.moduleKeysFor(item);
     if (!keys.length) return 'user_panel_ui';
     const settings = this.authFacade.storeSettings();
-    const industries: string[] = settings?.general?.industries?.length
-      ? settings.general.industries
-      : this.authFacade.userIndustries()?.length
-        ? this.authFacade.userIndustries()
-        : ['retail'];
+    const industries = this.sessionIndustries();
     const hiddenByIndustries = getModulesHiddenByIndustries(industries);
     if (keys.every((key) => hiddenByIndustries.includes(key))) return 'industry';
     const storePanel = settings?.panel_ui?.STORE_ADMIN as Record<string, boolean> | undefined;
@@ -1306,12 +1310,21 @@ export class MenuFilterService {
             this.isModuleKeyVisible(key, visibleModules) &&
             this.applyAccessGate([key], true, 'sidebar', item.route),
         );
-        if (openKeys.length) {
-          filtered.push({
-            ...item,
-            _locked: locked,
-          });
-        }
+        if (!openKeys.length) return filtered;
+        const children = item.children?.length
+          ? this.filterItemsRecursive(
+              item.children,
+              visibleModules,
+              operatingScope,
+              fiscalScope,
+              activeFiscalAreas,
+              fallbackModuleKeys,
+              userPermissions,
+            )
+          : item.children;
+        // A group with nothing the person can open inside is an empty header.
+        if (item.children?.length && !children?.length) return filtered;
+        filtered.push({ ...item, ...(children && { children }), _locked: locked });
         return filtered;
       }
 
@@ -1482,7 +1495,7 @@ export class MenuFilterService {
    */
   diagnose(menuItem: MenuItem): ModuleVisibilityDiagnosis {
     const settings = this.authFacade.storeSettings();
-    const moduleKeys = this.moduleKeysFor(menuItem);
+    let moduleKeys = this.moduleKeysFor(menuItem);
     const fiscalScope = this.authFacade.fiscalScope();
     const activeFiscalAreas = this.authFacade.activeFiscalAreas();
 
@@ -1618,12 +1631,13 @@ export class MenuFilterService {
     // key-driven layer — there is nothing to look up.
     if (moduleKeys.length) {
       // ─── 4. Industry ───────────────────────────────────────────────
-      const industries: string[] = settings?.general?.industries?.length
-        ? settings.general.industries
-        : this.authFacade.userIndustries()?.length
-          ? this.authFacade.userIndustries()
-          : ['retail'];
+      const industries = this.sessionIndustries();
       const hiddenByIndustries = getModulesHiddenByIndustries(industries);
+      // An entry that gathers several modules: the key one layer closes never
+      // opens it in the next ones, as in the sidebar (Case 1b).
+      const keepOpen = (closed: (key: string) => boolean) => {
+        if (menuItem.panelUiAnyOf) moduleKeys = moduleKeys.filter((key) => !closed(key));
+      };
       if (moduleKeys.every((key) => hiddenByIndustries.includes(key))) {
         return {
           visible: false,
@@ -1632,6 +1646,7 @@ export class MenuFilterService {
           fixPath: '/admin/settings/general',
         };
       }
+      keepOpen((key) => hiddenByIndustries.includes(key));
 
       // ─── 5. Store-wide panel_ui ────────────────────────────────────
       // A key explicitly `false` in store_settings.panel_ui.STORE_ADMIN is off
@@ -1650,6 +1665,7 @@ export class MenuFilterService {
           fixPath: STORE_MODULES_ROUTE,
         };
       }
+      keepOpen((key) => storePanelMap?.[key] === false);
 
       const hiddenBySettings = this.hiddenBySettings(settings);
       if (moduleKeys.every((key) => hiddenBySettings.includes(key))) {
@@ -1745,6 +1761,15 @@ export class MenuFilterService {
         detail:
           'Necesitas el permiso de gestión de usuarios (o ser propietario o administrador) para entrar aquí.',
         fixPath: null,
+      };
+    }
+    if (menuItem.route === LOYALTY_ROUTE && !this.loyaltyOffered()) {
+      return {
+        visible: false,
+        blockedBy: 'permission',
+        detail: 'Este módulo no está disponible en tu tienda.',
+        fixPath: null,
+        unlisted: true,
       };
     }
     if (menuItem.route === '/admin/pqrs' && this.storeHasPqrs() === false) {
@@ -1865,6 +1890,9 @@ export class MenuFilterService {
     if (item.route === '/admin/reports/attendance' && !this.attendanceOn()) {
       return false;
     }
+    if (item.route === LOYALTY_ROUTE && !this.loyaltyOffered()) {
+      return false;
+    }
     if (item.route === '/admin/settings/ai-agents' && !this.canConfigureAiAgents()) {
       return false;
     }
@@ -1933,6 +1961,8 @@ export class MenuFilterService {
       // Fiscal setup entries borrow the key of the module they set up
       // (`invoicing`, `settings`); they are never that module's canonical item.
       if (!item.fiscalSetupPermissions && this.moduleKeysFor(item).includes(moduleKey)) return item;
+      // QUI-1532: its own key still names it where another one decides.
+      if (item.panelUiIndustryFallback && item.panelUiKey === moduleKey) return item;
       if (item.children?.length) {
         const found = this.findItemByModuleKey(item.children, moduleKey);
         if (found) return found;
@@ -2452,6 +2482,11 @@ export class MenuFilterService {
     );
   }
 
+  /** QUI-1492 · Vendix offers the loyalty card store by store. */
+  private loyaltyOffered(): boolean {
+    return this.accessGate.loyaltyAvailable?.() === true;
+  }
+
   /** QUI-1375 · A store that does not keep attendance has no attendance report. */
   private attendanceOn(): boolean {
     return this.authFacade.storeSettings()?.attendance?.enabled === true;
@@ -2504,8 +2539,44 @@ export class MenuFilterService {
     });
   }
 
+  /** Industries of the store in session; `retail` when nothing says otherwise. */
+  private sessionIndustries(): string[] {
+    const settings = this.authFacade.storeSettings();
+    if (settings?.general?.industries?.length) return settings.general.industries;
+    const fromLogin = this.authFacade.userIndustries();
+    return fromLogin?.length ? fromLogin : ['retail'];
+  }
+
+  /**
+   * QUI-1532: an entry with `panelUiIndustryFallback` in a store whose
+   * industries lack its own key answers to the fallback one. `panelUiKey` stays
+   * so `permissionAnyOf` keeps reading the person's own switch.
+   */
+  private withIndustryKey(item: MenuItem, hiddenByIndustries: readonly string[]): MenuItem {
+    const fallback = item.panelUiIndustryFallback;
+    const own = item.panelUiKey;
+    const resolved =
+      fallback && own && !item.panelUiAnyOf && hiddenByIndustries.includes(own)
+        ? { ...item, panelUiAnyOf: [fallback] }
+        : item;
+    return resolved.children?.some((child) => child.panelUiIndustryFallback)
+      ? {
+          ...resolved,
+          children: resolved.children.map((child) => this.withIndustryKey(child, hiddenByIndustries)),
+        }
+      : resolved;
+  }
+
+  /** `withIndustryKey` for one entry, with the store in session. */
+  private inSessionIndustry(item: MenuItem): MenuItem {
+    return item.panelUiIndustryFallback && !item.panelUiAnyOf
+      ? this.withIndustryKey(item, getModulesHiddenByIndustries(this.sessionIndustries()))
+      : item;
+  }
+
   /** Normalizes `moduleKeyMap`'s `string | string[] | undefined` to an array. */
-  private moduleKeysFor(item: MenuItem): string[] {
+  private moduleKeysFor(entry: MenuItem): string[] {
+    const item = this.inSessionIndustry(entry);
     if (item.panelUiAnyOf?.length) return this.anyOfKeysFor(item);
     // apps-f4: `panelUiOptOut` items (the pre-F4 `alwaysVisible` ones) got
     // their real `panelUiKey` for the access gate and, since QUI-1213, for
@@ -2523,7 +2594,8 @@ export class MenuFilterService {
   }
 
   /** Keys the apps-f4 access gate evaluates: the explicit key wins. */
-  private gateKeysFor(item: MenuItem): string[] {
+  private gateKeysFor(entry: MenuItem): string[] {
+    const item = this.inSessionIndustry(entry);
     if (item.panelUiAnyOf?.length) return this.anyOfKeysFor(item);
     return item.panelUiKey ? [item.panelUiKey] : this.labelKeysFor(item);
   }

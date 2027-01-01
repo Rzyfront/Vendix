@@ -61,6 +61,7 @@ import { AIChatModule } from './ai-chat/ai-chat.module';
 import { VendixWhatsappAssistantModule } from './vendix-whatsapp-assistant/vendix-whatsapp-assistant.module';
 import { VexiModule } from './vexi/vexi.module';
 import { VexModule } from './vex/vex.module';
+import { DispatchCouriersModule } from './dispatch-couriers/dispatch-couriers.module';
 import { DispatchNotesModule } from './dispatch-notes/dispatch-notes.module';
 import { DispatchRoutesModule } from './dispatch-routes/dispatch-routes.module';
 import { CarrierModule } from './carrier/carrier.module';
@@ -73,6 +74,7 @@ import { CommissionsModule } from './commissions/commissions.module';
 import { PaymentLinksModule } from './payment-links/payment-links.module';
 import { PaymentRequestsModule } from './payment-requests/payment-requests.module';
 import { PaymentValidationModule } from './payment-validation/payment-validation.module';
+import { ReportedPaymentsModule } from './reported-payments/reported-payments.module';
 import { PaymentCheckToolsModule } from './payment-check-tools/payment-check-tools.module';
 import { PaymentVoiceModule } from './payment-voice/payment-voice.module';
 import { CustomerQueueModule } from './customer-queue/customer-queue.module';
@@ -99,6 +101,7 @@ import { ProductionOrdersModule } from './production/production.module';
 import { ManufacturingModule } from './manufacturing/manufacturing.module';
 import { KitchenFireModule } from './kitchen-fire/kitchen-fire.module';
 import { TablesModule } from './tables/tables.module';
+import { TrashModule } from './trash/trash.module';
 import { MenusModule } from './menus/menus.module';
 import { MembershipPlansModule } from './membership-plans/membership-plans.module';
 import { MembershipsModule } from './memberships/memberships.module';
@@ -189,6 +192,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     VendixWhatsappAssistantModule,
     VexiModule,
     VexModule,
+    DispatchCouriersModule,
     DispatchNotesModule,
     DispatchRoutesModule,
     CarrierModule,
@@ -202,6 +206,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     PaymentRequestsModule,
     // QUI-1197 — módulo Pagos + asistente de validación de pagos.
     PaymentValidationModule,
+    ReportedPaymentsModule,
     PaymentCheckToolsModule,
     PaymentVoiceModule,
     CustomerQueueModule,
@@ -228,6 +233,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     ManufacturingModule,
     KitchenFireModule,
     TablesModule,
+    TrashModule,
     MenusModule,
     MembershipPlansModule,
     MembershipsModule,

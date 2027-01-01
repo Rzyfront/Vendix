@@ -2,6 +2,7 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { RegisteredTool, ToolPreview } from '../interfaces/tool.interface';
 import { readBack } from './read-back';
+import type { ChargeTicketRef } from '../../../domains/store/payment-validation/contracts/payment-check.contract';
 import { PaymentsService } from '../../../domains/store/payments/payments.service';
 import { StorePaymentMethodsService } from '../../../domains/store/payments/services/store-payment-methods.service';
 import {
@@ -144,6 +145,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
     result: any,
     context: Record<string, any>,
     text: { done: string; pending: string; onFailure: string },
+    orderId?: number,
   ): Promise<{ error: string } | Record<string, unknown>> {
     const charge = result?.data ?? result;
     const status = charge?.status;
@@ -155,22 +157,47 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
         ),
       };
     }
-    return {
-      resumen: status === 'pending' || status === 'authorized' ? text.pending : text.done,
-      resultado: withoutGatewayData(charge),
-      ...(await readBack(
-        async () =>
-          charge?.transactionId
-            ? paymentsService.getSavedPayment(charge.transactionId, buildUser(context))
-            : null,
-        (saved) => ({
+    // Para que el panel saque el ticket: solo con el pago releído.
+    let ticket: ChargeTicketRef | undefined;
+    const waiting = status === 'pending' || status === 'authorized';
+    const check = await readBack(
+      async () =>
+        charge?.transactionId
+          ? paymentsService.getSavedPayment(charge.transactionId, buildUser(context))
+          : null,
+      (saved) => {
+        // Solo se sigue lo que aprueba la pasarela. Una transferencia o un contra entrega
+        // también quedan pendientes, pero su ticket lo saca quien los verifica.
+        const online = waiting && (saved.method_type === 'wompi' || saved.method_type === 'wallet');
+        const transfer = waiting && saved.method_type === 'bank_transfer';
+        ticket = {
+          order_id: saved.order_id,
+          payment_id: saved.id,
+          ...(online && { pending: true as const }),
+          ...(transfer && { awaiting_transfer: true as const }),
+        };
+        return {
           estado: saved.state,
           monto: saved.amount,
           order_id: saved.order_id,
           orden: saved.order_number,
-        }),
-        'get_order',
-      )),
+        };
+      },
+      'get_order',
+    );
+    // No se pudo releer: el panel revisa la orden y solo imprime si quedó pagada.
+    if (!ticket && orderId) {
+      ticket = {
+        order_id: orderId,
+        ...(charge?.paymentId && { payment_id: Number(charge.paymentId) }),
+        ...(waiting && { awaiting_transfer: true as const }),
+      };
+    }
+    return {
+      resumen: waiting ? text.pending : text.done,
+      resultado: withoutGatewayData(charge),
+      ...(ticket && { ticket_cobro: ticket }),
+      ...check,
     };
   }
 
@@ -518,7 +545,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
               done: `Cobro de $${args.amount} aplicado a la orden #${orderId} vía ${methodName}`,
               pending: `Cobro de $${args.amount} registrado en la orden #${orderId} vía ${methodName}, PENDIENTE: el dinero todavía no está confirmado`,
               onFailure: 'La orden sigue sin ese cobro. Revisa el medio de pago antes de reintentar.',
-            });
+            }, orderId);
             if (typeof answer.error === 'string') return answer.error;
             return JSON.stringify({ order_id: orderId, medio: methodName, ...answer });
           }
@@ -666,7 +693,7 @@ export function createPaymentTools(deps: PaymentToolDeps): RegisteredTool[] {
               `Reembolso de pago ${paymentId}`,
               refundChannel.method_type === 'wallet'
                 ? `Este pago se hizo con la billetera del cliente y se devuelve desde su orden ${refundChannel.order_number} para que el saldo vuelva a la billetera: usa preview_refund con order_id ${refundChannel.order_id} y luego refund_order con refund_method "store_credit".`
-                : `Este pago es de mostrador (caja) y se devuelve desde su orden ${refundChannel.order_number} para que quede el movimiento de caja: usa preview_refund con order_id ${refundChannel.order_id} y luego refund_order. Si el producto no vuelve, se hace en el detalle de esa orden con «Devolver solo dinero».`,
+                : `Este pago es de mostrador (caja) y se devuelve desde su orden ${refundChannel.order_number} para que quede el movimiento de caja: usa preview_refund con order_id ${refundChannel.order_id} y luego refund_order. Si el producto no vuelve, se hace en el detalle de esa orden con «Procesar Reembolso»: «Devolver el dinero» y, si no es todo, «Una parte».`,
             );
           }
           const result = await paymentsService.getPaymentStatus(

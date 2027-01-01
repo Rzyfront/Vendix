@@ -41,6 +41,12 @@ export interface BookingRequestCheck {
    * assigned (a POS sale skips the ones its earlier lines already booked).
    */
   isProviderFree?: (providerId: number) => Promise<boolean>;
+  /**
+   * QUI-1516 — a service with active professionals is refused when none of them
+   * is free, instead of being booked without one. A service without
+   * professionals is still booked.
+   */
+  requireFreeProvider?: boolean;
   /** QUI-1123 pulido: the booking being rescheduled does not collide with itself. */
   excludeBookingId?: number;
 }
@@ -127,7 +133,10 @@ export class BookingRequestValidator {
         }
         // Ticket A r2: every guide of the package is busy over its days.
         if (planAgenda && !resolvedProviderId) throw new ConflictException(SLOT_UNAVAILABLE_MESSAGE);
-        // Providers exist but none is free: the availability check below rejects.
+        if (input.requireFreeProvider && !resolvedProviderId) {
+          throw new ConflictException(SLOT_UNAVAILABLE_MESSAGE);
+        }
+        // Without `requireFreeProvider` the booking is written without a professional.
       }
       // No providers configured at all: no provider validation (fallback).
     }

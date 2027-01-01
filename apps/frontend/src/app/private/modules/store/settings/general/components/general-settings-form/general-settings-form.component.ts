@@ -37,6 +37,7 @@ import {
   STORE_SLUG_READONLY_HELPER_TEXT,
   storeSlugFormatValidator,
 } from '../../../../../../../shared/utils/store-slug.util';
+import { AccessGateService } from '../../../../../../../core/services/access-gate.service';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import {
   StoreSlugStatus,
@@ -149,6 +150,8 @@ export class GeneralSettingsForm implements OnInit {
   readonly slugStatusChange = output<StoreSlugStatus>();
 
   private readonly auth = inject(AuthFacade);
+  /** QUI-1492: solo se conoce la de la tienda actual; en la organización sigue oculta. */
+  protected readonly loyaltyAvailable = inject(AccessGateService).loyaltyAvailable;
 
   /**
    * QUI-1003 (P2.3 r2) — sólo el dueño o un administrador cambian el slug, como

@@ -116,7 +116,7 @@ console.log('ok SEO-TECH-02 portada comercial');
 // o con token reciben /noindex/index.html; las indexables siguen con la shell normal.
 const STORE_HOSTS = ['tienda-demo.vendix.online', 'mesura.beauty'];
 const storeNoindex = ['/cart', '/cart/', '/checkout', '/account', '/account/orders/42', '/wishlist', '/pedido/0b6f5c1e', '/order/0b6f5c1e',
-  '/factura/abc', '/preconsulta/abc', '/pagar/abc', '/seguimiento-servicio/AbC_d-123', '/pre-registro/abc', '/calificar-estadia/abc',
+  '/factura/abc', '/preconsulta/abc', '/pagar/abc', '/fidelidad', '/fidelidad/abc', '/seguimiento-servicio/AbC_d-123', '/pre-registro/abc', '/calificar-estadia/abc',
   '/hotel/reserva/7', '/flujos/abc', '/flujos/seguimiento/abc', '/firmar/abc', '/estacion/abc', '/fila', '/fila/volver', '/book/12',
   '/pqr', '/pqr/consultar/T-1', '/reset-password', '/auth/login', '/admin/settings/general/venta', '/super-admin', '/repartos/pool', '/onboarding'];
 const storeIndexable = ['/', '/catalog', '/catalog/aceite-1.5l', '/productos/labial-rojo', '/products/x', '/producto/x', '/novedades', '/new',

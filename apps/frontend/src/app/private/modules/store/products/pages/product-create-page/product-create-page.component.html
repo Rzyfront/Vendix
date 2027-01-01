@@ -1182,7 +1182,7 @@
               </app-setting-toggle>
 
               <!-- CTA Producción: el stock de un insumo en lote se produce,
-                   no se compra. Guía al módulo Operaciones › Producción. -->
+                   no se compra. Guía a Producción › Órdenes de producción. -->
               @if (productForm.get("is_batch_produced")?.value) {
                 <div
                   class="md:col-span-2 w-full rounded-xl border border-border bg-bg p-4 flex flex-col sm:flex-row sm:items-center gap-3 mt-1"
@@ -1196,7 +1196,7 @@
                     <p class="text-sm text-text-secondary">
                       Este insumo se produce por lote en
                       <span class="font-semibold text-text-primary"
-                        >Operaciones › Producción</span
+                        >Producción › Órdenes de producción</span
                       >.
                     </p>
                   </div>
@@ -1212,7 +1212,7 @@
               }
             }
 
-            <!-- Dónde se produce: Cocina (Producción) o Planta. Solo con
+            <!-- Dónde se produce: Cocina o Planta. Solo con
                  manufactura; obligatorio si la tienda también es restaurante. -->
             @if (showProductionSite()) {
               <div
@@ -2930,10 +2930,18 @@
 
               @if (showKdsDeliveryField()) {
                 <app-selector
-                  [label]="kdsDeliveryText().label"
+                  label="Entrega por KDS"
                   formControlName="kds_delivery"
                   [options]="kdsDeliveryOptions"
-                  [tooltipText]="kdsDeliveryText().tooltip"
+                  tooltipText="Para productos que no se preparan (agua, gaseosa): si llegan al KDS como «Por entregar» para marcarlos «Entregar». «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario."
+                ></app-selector>
+              }
+              @if (showPaperDeliveryField()) {
+                <app-selector
+                  label="Incluir en la comanda"
+                  formControlName="paper_delivery"
+                  [options]="kdsDeliveryOptions"
+                  tooltipText="Para productos que no se preparan (agua, gaseosa): si salen al final de la comanda, en «Para entregar». «Según la tienda» sigue el ajuste de la tienda. En un preparado solo aplica cuando se vende de su inventario."
                 ></app-selector>
               }
               @if (showKdsStationField()) {
@@ -2959,10 +2967,18 @@
 
               @if (showKdsDeliveryField()) {
                 <app-selector
-                  [label]="kdsDeliveryText().label"
+                  label="Entrega por KDS"
                   formControlName="kds_delivery"
                   [options]="kdsDeliveryOptions"
-                  [tooltipText]="kdsDeliveryText().tooltip"
+                  tooltipText="Para productos que no se preparan (agua, gaseosa): si llegan al KDS como «Por entregar» para marcarlos «Entregar». «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario."
+                ></app-selector>
+              }
+              @if (showPaperDeliveryField()) {
+                <app-selector
+                  label="Incluir en la comanda"
+                  formControlName="paper_delivery"
+                  [options]="kdsDeliveryOptions"
+                  tooltipText="Para productos que no se preparan (agua, gaseosa): si salen al final de la comanda, en «Para entregar». «Según la tienda» sigue el ajuste de la tienda. En un preparado solo aplica cuando se vende de su inventario."
                 ></app-selector>
               }
               @if (showKdsStationField()) {
@@ -3356,10 +3372,18 @@
           -->
           @if (showKdsDeliveryField()) {
             <app-selector
-              [label]="kdsDeliveryText().label"
+              label="Entrega por KDS"
               formControlName="kds_delivery"
               [options]="kdsDeliveryOptions"
-              [tooltipText]="kdsDeliveryText().tooltip"
+              tooltipText="Para productos que no se preparan (agua, gaseosa): si llegan al KDS como «Por entregar» para marcarlos «Entregar». «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario."
+            ></app-selector>
+          }
+          @if (showPaperDeliveryField()) {
+            <app-selector
+              label="Incluir en la comanda"
+              formControlName="paper_delivery"
+              [options]="kdsDeliveryOptions"
+              tooltipText="Para productos que no se preparan (agua, gaseosa): si salen al final de la comanda, en «Para entregar». «Según la tienda» sigue el ajuste de la tienda. En un preparado solo aplica cuando se vende de su inventario."
             ></app-selector>
           }
           @if (showKdsStationField()) {
@@ -3385,10 +3409,18 @@
 
           @if (showKdsDeliveryField()) {
             <app-selector
-              [label]="kdsDeliveryText().label"
+              label="Entrega por KDS"
               formControlName="kds_delivery"
               [options]="kdsDeliveryOptions"
-              [tooltipText]="kdsDeliveryText().tooltip"
+              tooltipText="Para productos que no se preparan (agua, gaseosa): si llegan al KDS como «Por entregar» para marcarlos «Entregar». «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario."
+            ></app-selector>
+          }
+          @if (showPaperDeliveryField()) {
+            <app-selector
+              label="Incluir en la comanda"
+              formControlName="paper_delivery"
+              [options]="kdsDeliveryOptions"
+              tooltipText="Para productos que no se preparan (agua, gaseosa): si salen al final de la comanda, en «Para entregar». «Según la tienda» sigue el ajuste de la tienda. En un preparado solo aplica cuando se vende de su inventario."
             ></app-selector>
           }
           @if (showKdsStationField()) {

@@ -19,6 +19,13 @@ import {
   requiresPosAutoEmit,
 } from '../../../../../../../shared/services/print/pos-auto-print-policy';
 import {
+  DISPATCH_TICKET_PRINT_OPTIONS,
+  dispatchTicketSettings,
+  effectiveTicketPrint,
+} from '../../../../../../../shared/services/print/dispatch-ticket-autoprint';
+import { SETTINGS_CENTER_ROUTE } from '../../../center/settings-center.constant';
+import { openGroupIds } from '../../../center/settings-open-groups';
+import {
   CALIBRATION_MAX_PRINTABLE_MM,
   CalibrationRollFormat,
   buildCalibrationBodyHtml,
@@ -47,6 +54,27 @@ const PAPER_FORMAT_OPTIONS: SelectorOption[] = [
   { value: 'custom', label: 'Personalizado (en mm)' },
 ];
 
+/** Enlace a Industria → Despachos, solo si la persona puede abrir esa página. */
+@Component({
+  selector: 'app-dispatch-settings-link',
+  standalone: true,
+  imports: [RouterLink],
+  template: `
+    @if (open().has('despachos')) {
+      <a
+        [routerLink]="route"
+        [queryParams]="{ ajuste: 'tiquete-despacho' }"
+        class="font-medium underline"
+      >Cambiar en Industria → Despachos</a>
+    }
+  `,
+})
+class DispatchSettingsLinkComponent {
+  readonly route = `${SETTINGS_CENTER_ROUTE}/industria/despachos`;
+  /** La misma regla que gobierna la página. */
+  readonly open = openGroupIds();
+}
+
 /** Cast helper — PAPER_GEOMETRY is keyed by a closed set, but the
  *  editor dropdown also exposes `custom`. Unknown keys fall through to
  *  the defaults below. */
@@ -65,7 +93,15 @@ function lookupGeometry(format: PrintPaperFormat) {
 @Component({
   selector: 'app-print-paper-panel',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, IconComponent, ButtonComponent, SelectorComponent],
+  imports: [
+    CommonModule,
+    FormsModule,
+    RouterLink,
+    IconComponent,
+    ButtonComponent,
+    SelectorComponent,
+    DispatchSettingsLinkComponent,
+  ],
   template: `
     <section class="vendix-subpanel">
       <h4 class="text-xs font-bold uppercase tracking-wider text-text-secondary mb-2">
@@ -318,6 +354,10 @@ function lookupGeometry(format: PrintPaperFormat) {
             />
           </div>
           @if (formatType() === 'dispatch_ticket') {
+            <p class="mt-2 text-xs text-text-secondary" data-testid="shipping-ticket-print">
+              Envíos a domicilio: <strong>{{ shippingTicketPrint() }}</strong>.
+              <app-dispatch-settings-link />
+            </p>
             <div class="mt-3 space-y-1">
               <div class="flex items-start gap-2">
                 <input
@@ -340,7 +380,7 @@ function lookupGeometry(format: PrintPaperFormat) {
                 id="print-format-auto-print-after-pos-sale-description"
                 class="pl-6 text-xs text-text-tertiary"
               >
-                Incluye mostrador, recogida, domicilios y mesas. Requiere pago completo; no imprime abonos ni pagos pendientes.
+                {{ shippingDecided() ? 'Incluye mostrador, recogida y mesas.' : 'Incluye mostrador, recogida, domicilios y mesas.' }} Requiere pago completo; no imprime abonos ni pagos pendientes.
               </p>
               <p
                 id="print-format-auto-print-after-pos-sale-note"
@@ -396,6 +436,17 @@ export class PrintPaperPanelComponent {
       isPaperAutoPrintOn(this.formatType(), this.definition().paper?.auto_print),
   );
 
+  /** En envíos manda Industria → Despachos: aquí solo se muestra y se enlaza. */
+  private readonly ticketSettings = computed(() =>
+    dispatchTicketSettings(this.storeSettings.settings()),
+  );
+  /** La tienda eligió cuándo sale en envíos: la casilla ya no los gobierna. */
+  readonly shippingDecided = computed(() => this.ticketSettings().choice !== null);
+  readonly shippingTicketPrint = computed(() => {
+    const value = effectiveTicketPrint(this.ticketSettings(), this.autoPrintChecked());
+    return DISPATCH_TICKET_PRINT_OPTIONS.find((option) => option.value === value)?.label ?? '';
+  });
+
   /** Geometría efectiva (kernel) del borrador: única fuente de mínimos. */
   readonly geometry = computed(() => resolvePrintGeometry(this.definition().paper));
   readonly isRoll = computed(() => this.geometry().is_roll);
@@ -437,7 +488,9 @@ export class PrintPaperPanelComponent {
       case 'pos_electronic_invoice':
         return 'Se imprime tras una venta POS pagada cuando la factura electrónica se emite.';
       case 'dispatch_ticket':
-        return 'Se imprime al completar un despacho elegible; imprimir tras ventas POS pagadas es opcional para este formato.';
+        return this.shippingDecided()
+          ? 'En ventas de mostrador y recogida.'
+          : 'Se imprime al completar un despacho elegible; imprimir tras ventas POS pagadas es opcional para este formato.';
       case 'kitchen_ticket':
         return 'Se imprime en cocina física después de enviar el pedido.';
       default:

@@ -133,4 +133,34 @@ describe('SuppliersService fiscal data (document_type, verification_digit, addre
     expect(scopedAddresses.create).not.toHaveBeenCalled();
     expect(unscopedAddresses.update).not.toHaveBeenCalled();
   });
+
+  describe('completePostalCode (QUI-1549)', () => {
+    const sent = { ...address, postal_code: '050021' };
+    const supplier = (addresses: unknown) => ({
+      id: 1,
+      organization_id: 2,
+      address_id: 77,
+      addresses,
+    });
+
+    it('fills only the missing postal code of the same address', async () => {
+      const { service, unscopedAddresses } = build(
+        supplier({ id: 77, ...address, postal_code: null }),
+      );
+      await service.completePostalCode(1, sent as any);
+      expect(unscopedAddresses.update).toHaveBeenCalledWith({
+        where: { id: 77, organization_id: 2 },
+        data: { postal_code: '050021' },
+      });
+    });
+
+    it.each([
+      ['already has one', { ...address, postal_code: '050001' }],
+      ['has another address', { ...address, address_line1: 'Otra', postal_code: null }],
+    ])('leaves the card untouched when it %s', async (_name, current) => {
+      const { service, unscopedAddresses } = build(supplier({ id: 77, ...current }));
+      await service.completePostalCode(1, sent as any);
+      expect(unscopedAddresses.update).not.toHaveBeenCalled();
+    });
+  });
 });

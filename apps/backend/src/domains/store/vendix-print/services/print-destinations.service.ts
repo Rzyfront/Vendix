@@ -4,6 +4,11 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { parseKitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-correction-document.util';
 import {
+  kitchenDetailCorrectionDocumentId,
+  loadKitchenDetailChanges,
+  parseKitchenDetailCorrectionDocumentId,
+} from '../../kitchen-fire/kitchen-detail-correction.util';
+import {
   kitchenPaperItems,
   loadKitchenPaper,
   paperItemOfLine,
@@ -23,6 +28,7 @@ import {
 } from '../../kitchen-fire/kitchen-auto-fire.util';
 import { loadAutoDeliveryStore } from '../../kitchen-fire/auto-delivery.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
+import { parseDispatchTicketDocumentId } from '../../print-formats/lib/dispatch-ticket-document.util';
 import {
   ALL_ROUTE_FORMATS,
   BROWSER_AGENT,
@@ -149,7 +155,12 @@ export const copyKey = (key: string, printerId: number) => `${key}|c${printerId}
 export const sheetKey = (key: string) => key.replace(/\|c\d+$/, '');
 
 const ITEMS = {
-  select: { id: true, status: true, product: { select: { kds_id: true } } },
+  select: {
+    id: true,
+    order_item_id: true,
+    status: true,
+    product: { select: { kds_id: true } },
+  },
 } as const;
 
 const isLive = (item: { status: string }) =>
@@ -412,9 +423,17 @@ export class PrintDestinationsService {
     // QUI-1484 — la hoja «Cancelado» va como una corrección: a la impresora de la original.
     const cancelled = parseKitchenCancelledDocumentId(document_id);
     const correction = cancelled ?? parseKitchenCorrectionDocumentId(document_id);
+    // QUI-1512 — cambió una nota o «Para llevar»: también, a la de la original.
+    const detail = parseKitchenDetailCorrectionDocumentId(document_id);
     const station = parseKitchenStationDocumentId(document_id);
-    const ticketId = correction?.ticketId ?? station?.ticketId ?? Number(document_id);
-    if (!isDbId(ticketId) || (station && !isDbId(station.kdsId))) throw notFound();
+    const ticketId = correction?.ticketId ?? detail?.ticketId ?? station?.ticketId ?? Number(document_id);
+    if (
+      !isDbId(ticketId) ||
+      (station && !isDbId(station.kdsId)) ||
+      (detail && (!isDbId(detail.eventId) || (detail.kdsId !== null && !isDbId(detail.kdsId))))
+    ) {
+      throw notFound();
+    }
 
     const ticket = await this.prisma.kitchen_tickets.findFirst({
       where: { id: ticketId },
@@ -436,6 +455,8 @@ export class PrintDestinationsService {
     let sheets: { document_id: string; kds_id: number }[];
     if (station) {
       sheets = [{ document_id, kds_id: station.kdsId }];
+    } else if (detail?.kdsId) {
+      sheets = [{ document_id, kds_id: detail.kdsId }];
     } else if (!separates) {
       sheets = [{ document_id, kds_id: ticket.kds_id }];
     } else if (correction) {
@@ -444,6 +465,43 @@ export class PrintDestinationsService {
         (i) => i.id === kitchenTicketItemId,
       );
       sheets = [{ document_id, kds_id: kitchenItemStationId(item ?? {}, ticket.kds_id) }];
+    } else if (detail) {
+      // Cada área recibe solo sus cambios; la nota de la orden, todas las que tienen algo.
+      const changes = await loadKitchenDetailChanges(this.prisma, {
+        event_id: detail.eventId,
+        store_id: ticket.store_id,
+        order_id: ticket.order_id,
+      });
+      if (!changes) throw notFound();
+      const changed = new Set(changes.lines.map((line) => line.order_item_id));
+      // Misma regla que la cola: con «Entregas automáticas» el plato queda entregado
+      // al enviarse, pero va en el papel.
+      const showsDelivered =
+        changes.order_note != null &&
+        (await loadAutoDeliveryStore(this.prisma, ticket.store_id)) != null;
+      const items = [
+        ...(
+          await this.prisma.kitchen_tickets.findMany({
+            where: { order_id: ticket.order_id },
+            select: { items: ITEMS },
+          })
+        ).flatMap((t) => t.items),
+        ...kitchenPaperItems(paper?.sends ?? []),
+      ].filter(
+        (i) =>
+          changed.has(i.order_item_id) ||
+          (changes.order_note &&
+            (showsDelivered
+              ? isLive(i) || i.status === 'delivered'
+              : isLive(i) && !i.order_item?.delivered_at)),
+      );
+      const areas = new Set<number>(items.map((i) => kitchenItemStationId(i, ticket.kds_id)));
+      sheets = [...(areas.size > 0 ? areas : [ticket.kds_id])]
+        .sort((a, b) => a - b)
+        .map((kds_id) => ({
+          document_id: kitchenDetailCorrectionDocumentId(ticket.id, detail.eventId, kds_id),
+          kds_id,
+        }));
     } else {
       // Automática: solo las áreas con platos en ESTA ronda. Manual: todas las
       // de la orden, como la hoja completa que se reimprime hoy.
@@ -500,7 +558,7 @@ export class PrintDestinationsService {
         source_id: ticket.id,
         cash_register_id: null,
         title: [
-          `${cancelled ? 'Cancelado de comanda' : correction ? 'Corrección de comanda' : 'Comanda'} ${number}`,
+          `${cancelled ? 'Cancelado de comanda' : correction || detail ? 'Corrección de comanda' : 'Comanda'} ${number}`,
           stations.get(sheet.kds_id)?.name,
         ]
           .filter(Boolean)
@@ -508,7 +566,7 @@ export class PrintDestinationsService {
         targets: targetsOf(
           decidePrint({
             route:
-              (correction && (await this.originalRoute(ticket.id, sheet.kds_id))) ||
+              ((correction || detail) && (await this.originalRoute(ticket.id, sheet.kds_id))) ||
               (await routeOf(sheet.kds_id)),
             general,
             paper: 'roll',
@@ -579,8 +637,13 @@ export class PrintDestinationsService {
     general: GeneralPrintAgent[],
     user_id: number | null,
   ): Promise<PrintDestination> {
-    const id = Number(request.document_id);
-    if (!isDbId(id)) throw notFound();
+    // El tiquete de una remisión (`<orden>:note:<remisión>`) sale como el de su orden.
+    const dispatched =
+      request.format_type === 'dispatch_ticket'
+        ? parseDispatchTicketDocumentId(request.document_id)
+        : null;
+    const id = dispatched?.orderId ?? Number(request.document_id);
+    if (!isDbId(id) || (dispatched && !isDbId(dispatched.noteId))) throw notFound();
 
     let orderId: number | null = null;
     let registerId: number | null = null;

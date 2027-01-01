@@ -39,6 +39,8 @@ const SKILL = 'skills/vendix-permissions/SKILL.md, paso g';
 const REVIEWED_ROUTES = new Set([
   // QUI-1465: anota en Redis, por cinco minutos, qué equipo ya dijo el pago.
   'POST /store/payment-voice/claim',
+  // Anota en Redis, por un día, qué equipo ya sacó el ticket del cobro; reimprimir no lo mira.
+  'POST /store/orders/:id/sale-ticket/claim',
   'POST /store/orders/:orderId/flow/refund/money/preview',
   'POST /store/orders/:orderId/flow/refund/preview',
   'POST /store/orders/bulk/export',
@@ -49,6 +51,8 @@ const REVIEWED_ROUTES = new Set([
   'POST /store/dispatch-notes/from-orders/validate',
   'POST /store/promotions/validate-code',
   'POST /store/promotions/quote-automatic',
+  // QUI-1492: cuántos sellos daría la venta; no crea ni aparta nada.
+  'POST /store/loyalty/preview',
   'POST /store/accounting/bank-reconciliation/transactions/import/preview',
   'POST /store/print-formats/:formatType/preview',
   'POST /store/print-formats/render',
@@ -76,6 +80,11 @@ const REVIEWED_ROUTES = new Set([
   'POST /store/kds/voice',
   // Fija un embudo solo para la persona que lo pide.
   'PUT /store/customers/crm/pipelines/pin',
+  // QUI-1519: avisar un pago no cobra ni mueve caja o saldo. El permiso de ver solo abre
+  // la cuenta: el servicio exige el ajuste de la tienda, apagado de fábrica, y un rol elegido.
+  'POST /store/orders/:orderId/reported-payments',
+  'PATCH /store/orders/:orderId/reported-payments/:paymentId',
+  'DELETE /store/orders/:orderId/reported-payments/:paymentId',
 ]);
 
 /** DELETE que solo descartan un borrador o quitan una etiqueta. */
@@ -87,6 +96,8 @@ const REVIEWED_DELETES = new Set([
   // Solo su autor y antes de cargar: un archivo o una fila escrita a mano.
   'DELETE /store/imports/:public_id/sources/:source_id',
   'DELETE /store/imports/:public_id/tables/:table_id/rows/:row_ref',
+  // QUI-1519: retira un aviso que caja no ha registrado; queda en el historial de la orden.
+  'DELETE /store/orders/:orderId/reported-payments/:paymentId',
 ]);
 
 describe('guard de CI · catálogo de permisos (QUI-1393)', () => {

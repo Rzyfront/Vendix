@@ -7,6 +7,7 @@ import { DispatchNotesService } from '../../../dispatch-notes/services/dispatch-
 import { FleetService } from '../../../fleet/services/fleet.service';
 import { LocationsService } from '../../../inventory/services/locations.service';
 import { PlanillasRutasService } from '../../../planillas-rutas/services/planillas-rutas.service';
+import { DispatchTicketPrintService } from '../../../dispatch-ticket/services/dispatch-ticket-print.service';
 import type { Order } from '../../interfaces/order.interface';
 import { GenerateDispatchWizardComponent } from './generate-dispatch-wizard.component';
 
@@ -25,9 +26,11 @@ describe('GenerateDispatchWizardComponent — la orden se relee con la ventana a
     const getByOrder = jasmine.createSpy('getByOrder').and.returnValue(sent);
     const createFromOrder = jasmine.createSpy().and.returnValue(of({ id: 1, dispatch_number: 'R-1' }));
     const toast = jasmine.createSpyObj('ToastService', ['warning', 'success', 'error']);
+    const printOnDispatch = jasmine.createSpy('printOnDispatch').and.resolveTo(undefined);
     TestBed.configureTestingModule({
       imports: [GenerateDispatchWizardComponent],
       providers: [
+        { provide: DispatchTicketPrintService, useValue: { printOnDispatch } },
         provideZonelessChangeDetection(),
         { provide: DispatchNotesService, useValue: { createFromOrder, getByOrder } },
         { provide: PlanillasRutasService, useValue: {} },
@@ -46,7 +49,15 @@ describe('GenerateDispatchWizardComponent — la orden se relee con la ventana a
       fixture.detectChanges();
     };
     fixture.componentRef.setInput('isOpen', true);
-    return { wizard: fixture.componentInstance, show, toast, createFromOrder, getByOrder };
+    return {
+      wizard: fixture.componentInstance,
+      fixture,
+      show,
+      toast,
+      createFromOrder,
+      getByOrder,
+      printOnDispatch,
+    };
   }
 
   it('conserva paso, cantidades y notas; otra orden empieza de nuevo', () => {
@@ -126,6 +137,54 @@ describe('GenerateDispatchWizardComponent — la orden se relee con la ventana a
       .toEqual([{ order_item_id: 7, dispatched_quantity: 1 }]);
   });
 
+  it('de 10, con 4 remitidas y 2 reembolsadas, propone 4; la reembolsada completa no sale', () => {
+    const { wizard, show } = open(of([note([7, 4])]));
+    show(1, [{ ...chair, quantity: 10, refunded_qty: 2 }, { ...table, refunded_qty: 1 }]);
+    expect(wizard.quantities()).toEqual({ 7: 4 });
+  });
+
+  it('lo entregado que ya volvió no cuenta como remitido', () => {
+    const sent = {
+      dispatch_note_items: [{ sales_order_item_id: 7, dispatched_quantity: 6, returned_quantity: 2 }],
+    } as DispatchNote;
+    const { wizard, show } = open(of([sent]));
+    show(1, [{ ...chair, quantity: 10, refunded_qty: 2 }]);
+    expect(wizard.quantities()).toEqual({ 7: 4 });
+  });
+
+  it('salir mientras genera no deja la confirmada sin tiquete, y lo pide una sola vez', () => {
+    for (const status of ['confirmed', 'draft']) {
+      TestBed.resetTestingModule();
+      const { wizard, fixture, show, createFromOrder, printOnDispatch } = open();
+      const answer = new Subject<object>();
+      createFromOrder.and.returnValue(answer);
+      const generated = jasmine.createSpy('generated');
+      wizard.generated.subscribe(generated);
+      show(1);
+      wizard.submit();
+      fixture.destroy();
+      answer.next({ id: 9, dispatch_number: 'R-9', status });
+      expect(generated).not.toHaveBeenCalled();
+      expect(printOnDispatch.calls.count()).toBe(status === 'confirmed' ? 1 : 0);
+    }
+  });
+
+  it('avisa si la remisión quedó en borrador o confirmada, para que solo la confirmada despache', () => {
+    for (const status of ['draft', 'confirmed']) {
+      TestBed.resetTestingModule();
+      const { wizard, show, toast, createFromOrder } = open();
+      createFromOrder.and.returnValue(of({ id: 1, dispatch_number: 'R-1', status }));
+      const generated = jasmine.createSpy('generated');
+      wizard.generated.subscribe(generated);
+      show(1);
+      wizard.submit();
+      expect(generated).toHaveBeenCalledOnceWith({ id: 1, status });
+      expect(toast.success).toHaveBeenCalledOnceWith(
+        status === 'draft' ? 'Remisión R-1 guardada en borrador' : 'Remisión R-1 generada exitosamente',
+      );
+    }
+  });
+
   it('QUI-1460: mientras lee lo remitido no deja enviar; si no se puede leer, usa la orden', () => {
     const sent = new Subject<DispatchNote[]>();
     const { wizard, show } = open(sent);
@@ -148,6 +207,12 @@ describe('GenerateDispatchWizardComponent — la orden se relee con la ventana a
     expect(toast.error).toHaveBeenCalledOnceWith('«Silla» ya está completo');
     expect(wizard.itemRows()).toEqual([]);
     expect(wizard.hasDispatchableItems()).toBeFalse();
+  });
+
+  it('un ítem libre no se propone: no cabe en una remisión', () => {
+    const { wizard, show } = open();
+    show(1, [chair, { ...table, product_id: null }]);
+    expect(Object.keys(wizard.quantities())).toEqual(['7']);
   });
 
   it('una línea cancelada o quitada sale de la remisión', () => {

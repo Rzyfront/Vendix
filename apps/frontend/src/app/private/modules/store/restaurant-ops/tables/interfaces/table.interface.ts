@@ -186,14 +186,18 @@ export interface TableSessionOrder {
   order_promotions?: Array<{ discount_amount: number | string }>;
   /** QUI-1210: some payment of the order is settled (boolean, no amounts). */
   has_settled_payment?: boolean;
-  /** QUI-1507: cocina física, productos que van en la comanda sin prepararse y faltan por enviar. */
+  /** QUI-1507: cocina física e híbrida, productos que van en la comanda sin prepararse y faltan por enviar. */
   kitchen_paper_pending_item_ids?: number[];
   /** QUI-1507: comandas ya enviadas con esos productos. */
   kitchen_paper_ticket_ids?: number[];
   /** QUI-1488: la cuenta espera que Pagos verifique su transferencia. */
   awaiting_transfer?: boolean;
+  /** QUI-1519: hay pagos avisados que caja no ha registrado. Ausente para el rol cocina. */
+  has_reported_payments?: boolean;
   /** QUI-1440: lo entregado se cancela, se reembolsa o no admite cambios. Ausente para cocina. */
   delivered_cancel?: 'available' | 'charged' | 'invoiced' | 'locked';
+  /** QUI-1492: el código puesto en la cuenta. Ausente sin código y para el rol cocina. */
+  coupon?: { code: string; is_reward: boolean } | null;
   /** QUI-1343: lo que falta por cobrar. Ausente para el rol cocina. */
   balance_due?: number;
   /** Propina ya incluida en `grand_total`. Ausente para el rol cocina. */
@@ -226,6 +230,8 @@ export interface TableSessionCustomerRef {
   id: number;
   first_name: string;
   last_name: string;
+  /** QUI-1492: es la ficha compartida «Consumidor final». Ausente si no lo es. */
+  is_final_consumer?: boolean;
 }
 
 export interface TableSessionOrderItem {
@@ -573,6 +579,7 @@ export interface SplitAccountPayment {
   state: string;
   payment_method_name: string | null;
   created_at: string | null;
+  paid_at?: string | null;
   can_confirm: boolean;
   next_action: SplitPaymentNextAction | unknown;
   /** QUI-1351 — comprobante de este pago. */
@@ -667,6 +674,8 @@ export interface SplitAccountPaymentResult {
     nextAction?: SplitPaymentNextAction | null;
   };
   split: SplitResult;
+  /** `false`: el pago ya estaba confirmado (otro equipo). */
+  payment_confirmation_applied?: boolean;
 }
 
 /**
@@ -735,7 +744,10 @@ export interface PayTableSessionResult {
     id: number;
     amount: number;
     change?: number;
+    status?: string;
   };
+  /** Varios medios: un elemento por tramo. */
+  payments?: Array<{ id?: number; status?: string }>;
 }
 
 /**
@@ -797,6 +809,8 @@ export interface PaymentPendingView {
   awaiting_bank?: boolean;
   /** QUI-1488 — en Pagos marcaron que no llegó y no hay un comprobante nuevo. */
   bank_rejected?: boolean;
+  /** QUI-1519 — lo avisó un mesero o el cliente; caja aún no lo registra. */
+  reported?: { source: 'staff' | 'diner'; by_name: string | null } | null;
   /** QUI-1351 — comprobante del pago, con quién lo subió y cuándo. */
   has_receipt?: boolean;
   receipt_uploaded_at?: string | Date | null;
@@ -827,6 +841,10 @@ export interface ConfirmTablePaymentResult {
   state: 'succeeded' | 'pending';
   payment_id: number;
   awaiting_transfer?: boolean;
+  /** `false`: otro equipo ya lo había confirmado. */
+  payment_confirmation_applied?: boolean;
+  /** Ya estaba confirmado, y aquí falló antes sin saberse si entró: cuándo se pidió esa vez. */
+  lost_since?: number;
 }
 
 /**

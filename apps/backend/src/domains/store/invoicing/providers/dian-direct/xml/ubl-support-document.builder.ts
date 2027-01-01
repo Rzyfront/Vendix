@@ -17,8 +17,12 @@ import {
   localTimeString,
 } from '../../../../../../common/utils/store-timezone.util';
 
+/**
+ * Literal exacto de la regla DSAD03 (anexo v1.1), con minúsculas y punto final:
+ * es el de la ejemplificación oficial de la DIAN. No es el título del anexo.
+ */
 const SUPPORT_DOCUMENT_PROFILE_ID =
-  'DIAN 2.1: Documento Soporte en adquisiciones efectuadas a sujetos no obligados a expedir factura de venta o documento equivalente';
+  'DIAN 2.1: documento soporte en adquisiciones efectuadas a no obligados a facturar.';
 
 /** Literal exigido en la nota (NSAD03): el del documento soporte se rechaza. */
 const SUPPORT_ADJUSTMENT_PROFILE_ID =
@@ -100,6 +104,8 @@ export class UblSupportDocumentBuilder {
         code: '1',
         description: 'Por operación',
       },
+      // DSAZ13 (rechazo): cada ítem declara el nombre del estándar.
+      UBL_CONSTANTS.ITEM_IDENTIFICATION_SCHEME_NAME,
     );
 
     return doc.end({ prettyPrint: true });
@@ -214,6 +220,8 @@ export class UblSupportDocumentBuilder {
       {
         line_element: 'CreditNoteLine',
         quantity_element: 'CreditedQuantity',
+        // NSAZ12 (rechazo): mismo nombre del estándar que el documento soporte.
+        item_scheme_name: UBL_CONSTANTS.ITEM_IDENTIFICATION_SCHEME_NAME,
       },
     );
 

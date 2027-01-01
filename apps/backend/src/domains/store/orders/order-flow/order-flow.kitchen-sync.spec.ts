@@ -39,6 +39,7 @@ describe('OrderFlowService — sincronía cancelado/entregado orden↔cocina', (
         findMany: jest.fn().mockResolvedValue(opts.ticketRows ?? [{ status: 'cancelled' }]),
         update: jest.fn().mockResolvedValue({}),
       },
+      dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
       inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
       audit_logs: {
         findFirst: jest.fn().mockResolvedValue(null),

@@ -50,6 +50,7 @@ import {
   type PaymentLeg,
   type PaymentMode,
   type PaymentSubmit,
+  type PresetPaymentLeg,
   type WompiSlice,
 } from './payment-collector.model';
 
@@ -138,6 +139,8 @@ interface MultiLegRowValue {
     StoreUserSelectComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  // Un aviso de pago que llega tarde no pisa lo que la persona ya tocó (QUI-1519).
+  host: { '(click)': 'personTouched = true', '(input)': 'personTouched = true' },
   templateUrl: './payment-collector.component.html',
   styleUrl: './payment-collector.component.scss',
 })
@@ -243,6 +246,13 @@ export class PaymentCollectorComponent implements OnInit {
    * abrir. Si no está entre los disponibles, se usa el de siempre.
    */
   readonly preferredMethod = input<{ id: string; bankAccountId?: number | null } | null>(null);
+  /**
+   * QUI-1519 — pagos avisados con los que abre el cobro (métodos, montos,
+   * referencia y cuenta). Se ponen una vez por apertura ({@link paymentResetKey});
+   * desde ahí manda la persona. Si llegan o cambian después de que tocó algo, se
+   * ofrecen con «Usar lo avisado». Lo que no se avisó queda como «Falta».
+   */
+  readonly presetLegs = input<readonly PresetPaymentLeg[]>([]);
 
   // ── Capability inputs (undefined → context default) ────────────────────
   // NOTE: signal inputs cannot be `private` (NG1053), and because a parent
@@ -267,6 +277,13 @@ export class PaymentCollectorComponent implements OnInit {
    * step, and the submit carries `noCharge: true` with no payment method.
    */
   readonly allowNoCharge = input<boolean>(false);
+  /**
+   * QUI-1528: a discount covers the whole sale. While the total is $0 the
+   * collector asks for no method or amount either, but the submit carries a
+   * direct method with `amount: 0`: the sale has value, so the server records
+   * its $0 payment.
+   */
+  readonly allowZeroPayment = input<boolean>(false);
 
   // ── Outputs ────────────────────────────────────────────────────────────
   readonly submit = output<PaymentSubmit>();
@@ -583,11 +600,44 @@ export class PaymentCollectorComponent implements OnInit {
 
   // ── Stepped sub-wizard (presentation only; drives `layout==='stepped'`) ──
   /**
-   * QUI-1160: nothing to charge (allowed by the parent and a $0 total, tip
-   * included). No mode, no method, no amount: a single «Sin costo» step.
+   * QUI-1528: method that records the $0 payment of a fully discounted sale:
+   * cash, or another method settled at the counter (transfer last). Never a
+   * gateway, Wallet or cash on delivery; `null` keeps the normal charge.
+   */
+  readonly zeroPaymentMethod = computed<PaymentMethod | null>(() => {
+    if (!this.allowZeroPayment() || this.effectiveTotal() > 0) return null;
+    const direct = this.resolvedMethods().filter(
+      (m) => (m.processingMode ?? 'DIRECT') === 'DIRECT',
+    );
+    for (const type of [
+      PaymentMethodType.CASH,
+      PaymentMethodType.CARD,
+      PaymentMethodType.VOUCHER,
+      PaymentMethodType.BANK_TRANSFER,
+    ]) {
+      const method = direct.find((m) => m.type === type);
+      if (method) return method;
+    }
+    return null;
+  });
+  /**
+   * Nothing to charge: a sale without value (QUI-1160) or one fully covered by
+   * a discount (QUI-1528), with a $0 total, tip included. No mode, no method,
+   * no amount: a single step.
    */
   readonly noChargeActive = computed<boolean>(
-    () => this.allowNoCharge() && this.effectiveTotal() <= 0,
+    () =>
+      (this.allowNoCharge() && this.effectiveTotal() <= 0) || this.zeroPaymentMethod() !== null,
+  );
+  /** Short name of the no-charge step: «Sin costo» is only for a sale without value. */
+  readonly noChargeTitle = computed<string>(() =>
+    this.zeroPaymentMethod() ? 'Descuento total' : 'Sin costo',
+  );
+  /** What the cashier reads instead of the payment methods. */
+  readonly noChargeMessage = computed<string>(() =>
+    this.zeroPaymentMethod()
+      ? 'El descuento cubre toda la compra: no hay nada que cobrar.'
+      : 'Sin costo: no hay nada que cobrar.',
   );
   /** When credit is exposed, sub-step 0 is the "Forma de pago" (mode) picker. */
   readonly hasModoStep = computed<boolean>(
@@ -600,7 +650,7 @@ export class PaymentCollectorComponent implements OnInit {
     this.noChargeActive() ? 0 : this.modoOffset() + 1,
   );
   readonly subSteps = computed<StepsLineItem[]>(() => {
-    if (this.noChargeActive()) return [{ label: 'Sin costo' }];
+    if (this.noChargeActive()) return [{ label: this.noChargeTitle() }];
     const modo: StepsLineItem[] = this.hasModoStep() ? [{ label: 'Forma de pago' }] : [];
     if (this.mode() === 'credito') return [...modo, { label: 'Plan de crédito' }];
     return [...modo, { label: 'Método' }, { label: 'Monto' }];
@@ -1275,6 +1325,27 @@ export class PaymentCollectorComponent implements OnInit {
     effect(() => {
       this.legsTarget();
       untracked(() => this.rebalanceLegs());
+    });
+
+    // QUI-1519: los pagos avisados, antes que el método por defecto.
+    effect(() => {
+      const opening = `${this.context()}:${this.paymentResetKey()}`;
+      const legs = this.presetLegs();
+      const ready = this.resolvedMethods().length > 0;
+      if (!legs.length) {
+        untracked(() => this.presetOffered.set(false));
+        return;
+      }
+      if (!ready || this.mode() !== 'contado' || this.noChargeActive()) return;
+      untracked(() => {
+        const content = JSON.stringify(legs);
+        const first = this.presetAppliedTo !== opening;
+        if (!first && content === this.presetSeen) return;
+        this.presetAppliedTo = opening;
+        this.presetSeen = content;
+        if (first && !this.personTouched) this.applyPresetLegs(legs);
+        else this.presetOffered.set(true);
+      });
     });
 
     // Método ya elegido al abrir (y tras cada reinicio), si el padre lo pide.
@@ -2096,6 +2167,66 @@ export class PaymentCollectorComponent implements OnInit {
     });
   }
 
+  /** Apertura en la que ya se pusieron los pagos avisados. */
+  private presetAppliedTo: string | null = null;
+  /** Los últimos avisos puestos u ofrecidos: recargar la cuenta no los ofrece otra vez. */
+  private presetSeen = '';
+  /** La persona ya tocó o escribió algo en esta apertura. */
+  protected personTouched = false;
+  /** Hay pagos avisados que no se pusieron, para no cambiar lo que la persona llenó. */
+  readonly presetOffered = signal(false);
+
+  /** «Usar lo avisado»: reemplaza lo que hay en el cobro; la propina no cambia. */
+  usePresets(): void {
+    this.presetOffered.set(false);
+    this.multiEnabled.set(false);
+    this.legsForm.clear();
+    this.amountOverrideControl.setValue(null);
+    this.applyPresetLegs(this.presetLegs());
+  }
+
+  /** Un aviso va como pago único; varios, o uno que no cubre el total, como tramos. */
+  private applyPresetLegs(presets: readonly PresetPaymentLeg[]): void {
+    const known: Array<{ method: PaymentMethod; preset: PresetPaymentLeg }> = [];
+    for (const preset of presets) {
+      const method = this.legMethodById(preset.storePaymentMethodId);
+      if (!method || !this.isAmountEditableMethod(method) || !(preset.amount > 0)) continue;
+      // Solo cabe un tramo en efectivo: varios avisos en efectivo se suman.
+      const cash =
+        method.type === PaymentMethodType.CASH
+          ? known.find((row) => row.method.type === PaymentMethodType.CASH)
+          : undefined;
+      if (cash) cash.preset = { ...cash.preset, amount: cash.preset.amount + preset.amount };
+      else known.push({ method, preset });
+    }
+    const [first] = known;
+    if (!first) return;
+    const coversAll = this.sameOnScreen(first.preset.amount, this.effectiveTotal());
+    if (known.length === 1 && (coversAll || this.config().allowAmountOverride || !this.config().allowMultiTender)) {
+      this.selectMethod(first.method, { advance: false, bankAccountId: first.preset.bankAccountId });
+      this.referenceControl.setValue(first.preset.reference ?? '');
+      if (!coversAll && this.config().allowAmountOverride && first.preset.amount < this.effectiveTotal()) {
+        this.amountOverrideControl.setValue(first.preset.amount);
+      }
+      return;
+    }
+    this.multiEnabled.set(true);
+    this.legsForm.clear();
+    for (const { method, preset } of known.slice(0, this.maxMultiLegs)) {
+      const group = this.createLegGroup({
+        method,
+        storePaymentMethodId: preset.storePaymentMethodId,
+        amount: preset.amount,
+      });
+      const account = this.legAccountsOf(method).find((row) => row.id === preset.bankAccountId);
+      if (account) group.controls.bankAccountId.setValue(account.id);
+      group.controls.reference.setValue(preset.reference ?? '');
+      // Lo avisado no se reparte solo si cambia el total: la pantalla dice cuánto falta o sobra.
+      group.controls.amountEdited.setValue(true);
+      this.legsForm.push(group);
+    }
+  }
+
   /** Seed leg 1 with the live total (cash preferred, received pre-filled). */
   private seedFirstLeg(): void {
     if (this.legsForm.length > 0) return;
@@ -2338,6 +2469,8 @@ export class PaymentCollectorComponent implements OnInit {
     if (this.flashTimeout) clearTimeout(this.flashTimeout);
     this.flashSection.set(null);
     this.flashMessage.set('');
+    this.personTouched = false;
+    this.presetOffered.set(false);
     this.selectedMethod.set(null);
     this.preferredCreditType.set('installments');
     // 5a2 — salir del modo multi y destruir sus controles (fuera del contexto
@@ -2410,6 +2543,19 @@ export class PaymentCollectorComponent implements OnInit {
   private buildSubmit(): PaymentSubmit {
     const base = this.effectiveBase();
     const customerId = this.customer()?.id ?? null;
+
+    // QUI-1528: a fully discounted sale records a $0 payment with its method.
+    const zeroMethod = this.zeroPaymentMethod();
+    if (zeroMethod) {
+      return {
+        storePaymentMethodId: Number(zeroMethod.id) || null,
+        methodType: zeroMethod.type,
+        amount: 0,
+        mode: 'contado',
+        customerId,
+        method: zeroMethod,
+      };
+    }
 
     // QUI-1160: a $0 sale finishes without a payment method.
     if (this.noChargeActive()) {

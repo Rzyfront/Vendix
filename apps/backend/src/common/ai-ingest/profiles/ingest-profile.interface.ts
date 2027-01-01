@@ -12,6 +12,7 @@ export type IngestProfileKey =
   | 'products'
   | 'purchase_invoice'
   | 'sales_invoice_draft'
+  | 'support_document'
   | 'members'
   | 'inventory_count'
   | 'route_sheet'

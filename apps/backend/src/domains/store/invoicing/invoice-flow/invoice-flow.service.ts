@@ -1,3 +1,4 @@
+import { ORDER_REFERENCE_SELECT, invoiceXmlNote } from '../../print-formats/lib/order-reference';
 import {
   adjustPayable,
   PracticedRow,
@@ -19,6 +20,7 @@ import {
   StoredTechnicalKey,
   TechnicalKeyVaultService,
 } from '../../../../common/services/technical-key-vault.service';
+import { hasColombianPostalCode } from '../utils/support-document-precheck.util';
 import { RESOLUTION_PUBLIC_SELECT } from '../utils/technical-key.util';
 import {
   VendixHttpException,
@@ -27,6 +29,7 @@ import {
 } from 'src/common/errors';
 import { buildTaxBreakdown } from 'src/common/interfaces/tax-breakdown.interface';
 import {
+  InvoiceProviderAdapter,
   ProviderInvoiceData,
   ProviderInvoiceTax,
   ProviderResponse,
@@ -91,6 +94,9 @@ import { supportDocumentIva } from '../../withholding-tax/practiced-withholding-
 import { LateWithholdingService } from '../../withholding-tax/late-withholding.service';
 import { AccountingEntryFailureService } from '../../accounting/auto-entries/accounting-entry-failure.service';
 import { SUPPORT_SETTLEMENT_KEY } from '../support-documents/support-document-settlement.constants';
+import { discountPurchaseInTx } from '../../accounts-payable/utils/ap-purchase-discount.util';
+import type { PurchaseDueTerms } from '../../accounts-payable/utils/ap-due-date.util';
+import { lockPurchaseOrderRow } from '../../orders/purchase-orders/purchase-order-row-lock';
 import {
   WithholdingLine,
   WithholdingRoleValue,
@@ -625,6 +631,7 @@ const ONE_CENT = '0.01';
  */
 
 const INVOICE_INCLUDE = {
+  order: { select: ORDER_REFERENCE_SELECT },
   invoice_items: true,
   invoice_taxes: true,
   // `accounting_entity_id`: quién es HOY el dueño de la numeración (QUI-1451).
@@ -2031,6 +2038,77 @@ export class InvoiceFlowService {
   }
 
   /**
+   * QUI-1421 — la compra cuya deuda cambia este documento soporte o su nota, ya
+   * bloqueada: antes que la retención tardía y la cuenta, igual que los pagos.
+   *
+   * `null` si el documento no viene de una compra, o si es de los anteriores a
+   * QUI-1421 y tiene su propia cuenta por pagar: esa se sigue ajustando.
+   */
+  private async lockSupportPurchase(
+    tx: Prisma.TransactionClient,
+    accepted: any,
+    is_note: boolean,
+  ): Promise<{ id: number; due_terms?: PurchaseDueTerms } | null> {
+    const document = is_note
+      ? await tx.invoices.findFirst({
+          where: {
+            id: accepted.related_invoice_id,
+            organization_id: accepted.organization_id,
+          },
+          select: { id: true, purchase_order_id: true },
+        })
+      : accepted;
+    if (!document?.purchase_order_id) return null;
+    const own_payable = await tx.accounts_payable.findFirst({
+      where: {
+        organization_id: accepted.organization_id,
+        source_type: 'support_document',
+        source_id: document.id,
+      },
+      select: { id: true },
+    });
+    if (own_payable) return null;
+    const id = Number(document.purchase_order_id);
+    return { id, due_terms: await lockPurchaseOrderRow(tx, id) };
+  }
+
+  /**
+   * QUI-1421 — la deuda de una compra es una sola y nace al recibirla. Su
+   * documento soporte solo le descuenta lo retenido; la nota de ajuste, lo que
+   * devuelve menos la retención que deja sin efecto. Devuelve la parte que bajó
+   * una deuda ya castigada.
+   */
+  private async discountSupportFromPurchase(
+    tx: Prisma.TransactionClient,
+    document: any,
+    is_note: boolean,
+    purchase: { id: number; due_terms?: PurchaseDueTerms },
+  ): Promise<number> {
+    const withheld = new Prisma.Decimal(document.withholding_amount ?? 0);
+    const number = document.invoice_number ?? '';
+    const { written_off, in_favor } = await discountPurchaseInTx(tx, {
+      purchase_order_id: purchase.id,
+      amount: is_note
+        ? new Prisma.Decimal(document.total_amount ?? 0).minus(withheld)
+        : withheld,
+      method: is_note ? 'adjustment_note' : 'withholding',
+      reference: document.invoice_number ?? null,
+      notes: is_note
+        ? `Nota de ajuste ${number}`
+        : `Retención del documento soporte ${number}`,
+      date: document.issue_date ? new Date(document.issue_date) : new Date(),
+      user_id: this.getContext().user_id ?? null,
+      due_terms: purchase.due_terms,
+    });
+    if (in_favor > 0) {
+      this.logger.warn(
+        `Support document #${document.id}: ${in_favor} exceeds what purchase order #${purchase.id} still owes`,
+      );
+    }
+    return written_off;
+  }
+
+  /**
    * La nota de ajuste baja la cuenta por pagar de la compra que corrige; no
    * crea una deuda nueva.
    */
@@ -2264,6 +2342,7 @@ export class InvoiceFlowService {
           WHERE id = ${settlement_id}
           FOR UPDATE`;
         if (!row || row.resolved_at) return null;
+        const purchase = await this.lockSupportPurchase(tx, accepted, is_note);
 
         const { batches, late } = is_note
           ? await this.includeLateWithholding(
@@ -2288,7 +2367,14 @@ export class InvoiceFlowService {
           tx,
         );
         let written_off_amount = 0;
-        if (is_note) {
+        if (purchase) {
+          written_off_amount = await this.discountSupportFromPurchase(
+            tx,
+            updated,
+            is_note,
+            purchase,
+          );
+        } else if (is_note) {
           const applied = await this.applyAdjustmentToAccountsPayable(
             tx,
             updated,
@@ -2302,7 +2388,12 @@ export class InvoiceFlowService {
           where: { id: settlement_id },
           data: { resolved_at: new Date() },
         });
-        return { updated, withholding_breakdown, written_off_amount };
+        return {
+          updated,
+          withholding_breakdown,
+          written_off_amount,
+          purchase_order_id: is_note ? undefined : purchase?.id,
+        };
         // Espera a que terminen los pagos que tengan la cuenta bloqueada.
       },
       { maxWait: 10_000, timeout: 30_000 },
@@ -2311,6 +2402,7 @@ export class InvoiceFlowService {
     await this.emitAccepted(settled.updated, true, {
       withholding_breakdown: settled.withholding_breakdown,
       written_off_amount: settled.written_off_amount,
+      purchase_order_id: settled.purchase_order_id,
       tracking_id,
     });
     return settled.updated;
@@ -5427,6 +5519,12 @@ export class InvoiceFlowService {
       supplier_snapshot = this.currentSupplierSnapshot(settled);
       invoice = { ...settled, ...supplier_snapshot };
     }
+    const supplier_address = is_support_document
+      ? await this.completedSupplierAddress(invoice)
+      : null;
+    if (supplier_address) {
+      invoice = { ...invoice, customer_address: supplier_address };
+    }
     if (invoice.status === 'rejected') {
       await this.assertResendWindowOpen(invoice);
       await this.assertFiscalDocumentEmittable(invoice, {
@@ -5768,7 +5866,8 @@ export class InvoiceFlowService {
       // en apariencia, "Valor del CUFE no está calculado correctamente" de
       // vuelta, y el consecutivo autorizado ya gastado.
       technical_key: resolution_technical_key || undefined,
-      notes: invoice.notes || undefined,
+      // QUI-1536 — la nota (texto libre, fuera del CUFE) lleva el código de la orden.
+      notes: invoiceXmlNote(invoice),
       order_reference: invoice.related_invoice?.invoice_number,
       original_invoice_number: invoice.related_invoice?.invoice_number,
       original_invoice_cufe: invoice.related_invoice?.cufe || undefined,
@@ -5844,6 +5943,16 @@ export class InvoiceFlowService {
       );
     }
     const dian_configuration_id = await pending.dian_configuration_id;
+    if (is_support_document) {
+      const settled = await this.precheckSupport(provider, provider_data, invoice);
+      if (settled) return settled;
+    }
+    if (supplier_address) {
+      await this.prisma.invoices.updateMany({
+        where: { id, status: 'validated' },
+        data: { customer_address: supplier_address as Prisma.InputJsonValue },
+      });
+    }
     if (invoice.invoice_type === 'credit_note' || invoice.invoice_type === 'debit_note') {
       // Keep the parent lock/transaction wholly before fiscal-ledger writes and
       // provider I/O; timeout/retry evidence must retain the durable reservation.
@@ -5856,6 +5965,9 @@ export class InvoiceFlowService {
       user_id: this.getContext().user_id,
       ...(is_support_document && invoice.status === 'rejected'
         ? { allow_corrected_payload: true }
+        : {}),
+      ...(is_support_document && invoice.status === 'validated'
+        ? { allow_corrected_unsent: true }
         : {}),
     });
 
@@ -6225,8 +6337,10 @@ export class InvoiceFlowService {
     is_support_document: boolean,
     extra: {
       withholding_breakdown: WithholdingLine[];
-      /** Lo que la nota le bajó a una cuenta por pagar ya castigada. */
+      /** Lo que el documento le bajó a una cuenta por pagar ya castigada. */
       written_off_amount?: number;
+      /** Compra que ya registró inventario, IVA y proveedor al recibirse. */
+      purchase_order_id?: number;
       tracking_id?: string;
     },
   ): Promise<void> {
@@ -6256,6 +6370,7 @@ export class InvoiceFlowService {
         supplier_id: updated.supplier_id,
         expense_account_code: updated.expense_account_code ?? undefined,
         written_off_amount: extra.written_off_amount || undefined,
+        purchase_order_id: extra.purchase_order_id,
         customer: updated.customer
           ? {
               id: updated.customer.id,
@@ -6641,12 +6756,12 @@ export class InvoiceFlowService {
     attempt: UnconfirmedSupportAttempt,
     status: StatusResponse,
   ) {
-    // Un reenvío sin respuesta seguía como «rechazado»: pasa a «en proceso» con
-    // los datos de ese envío. Así nadie lo corrige mientras se contabiliza y, si
-    // el proceso se corta, se puede volver a confirmar.
-    if (invoice.status === 'rejected') {
+    // Un envío sin respuesta seguía como «validado» o «rechazado»: pasa a «en
+    // proceso» con los datos de ese envío. Así nadie lo corrige mientras se
+    // contabiliza y, si el proceso se corta, se puede volver a confirmar.
+    if (invoice.status === 'rejected' || invoice.status === 'validated') {
       const moved = await this.prisma.invoices.updateMany({
-        where: { id: invoice.id, status: 'rejected' },
+        where: { id: invoice.id, status: invoice.status },
         data: {
           status: 'sent',
           send_status: 'sending',
@@ -6728,7 +6843,7 @@ export class InvoiceFlowService {
     invoice: any,
   ): Promise<UnconfirmedSupportAttempt | null> {
     if (!this.isSupportDocumentType(invoice.invoice_type)) return null;
-    if (invoice.status === 'rejected') {
+    if (invoice.status === 'rejected' || invoice.status === 'validated') {
       const transmission =
         await this.fiscal_ledger.findInvoiceTransmission(invoice);
       const cuds = transmission?.cuds || invoice.cufe;
@@ -6847,6 +6962,68 @@ export class InvoiceFlowService {
       'El documento cambió mientras se enviaba. Recárgalo y vuelve a enviarlo.',
       { invoice_id: invoice.id },
     );
+  }
+
+  /**
+   * Comprueba el documento antes de registrar el envío, para que corregir lo que
+   * falle no choque con un intento anterior. Si ya hubo uno sin respuesta se
+   * pregunta por él: aceptado, se devuelve; no recibido, queda para corregir.
+   */
+  private async precheckSupport(
+    provider: InvoiceProviderAdapter,
+    provider_data: DianProviderInvoiceData,
+    invoice: any,
+  ): Promise<any | null> {
+    try {
+      await provider.precheckSupportDocument?.(provider_data);
+      return null;
+    } catch (error) {
+      if (!(error instanceof VendixHttpException)) {
+        // Un fallo técnico lo repite y lo clasifica el envío.
+        this.logger.warn(
+          `Precheck of support document #${invoice.id} failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        return null;
+      }
+      if (
+        invoice.status === 'validated' &&
+        (await this.unconfirmedSupportAttempt(invoice))
+      ) {
+        const confirmed = await this.confirmSupportDocument(invoice.id).catch(
+          (cause: Error) => {
+            this.logger.warn(
+              `Support document #${invoice.id} not confirmed: ${cause?.message}`,
+            );
+            return null;
+          },
+        );
+        if (confirmed?.outcome === 'accepted') return confirmed.invoice;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * La dirección de la ficha para un documento que no llegó a la DIAN y guardó una
+   * copia sin código postal; `null` si no hace falta o la ficha tampoco lo tiene.
+   */
+  private async completedSupplierAddress(
+    invoice: any,
+  ): Promise<Record<string, unknown> | null> {
+    const current = invoice.supplier?.addresses;
+    if (
+      invoice.status !== 'validated' ||
+      !hasColombianPostalCode(current?.postal_code) ||
+      hasColombianPostalCode(invoice.customer_address?.postal_code)
+    ) {
+      return null;
+    }
+    const attempt = await this.fiscal_ledger.findInvoiceTransmission(invoice);
+    return !attempt || this.fiscal_ledger.failedWithoutKey(invoice, attempt)
+      ? current
+      : null;
   }
 
   /** El reenvío lleva los datos que el proveedor tiene hoy en su ficha. */

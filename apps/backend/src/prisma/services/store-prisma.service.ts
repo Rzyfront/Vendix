@@ -176,6 +176,7 @@ export class StorePrismaService extends BasePrismaService {
     // FV6 fix1: centros de costo, `store_id` propio y NO nullable.
     'cost_centers',
     'dispatch_notes',
+    'dispatch_couriers',
     'employee_stores',
     'accounts_receivable',
     'payment_agreements',
@@ -2310,6 +2311,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get dispatch_note_items() {
     return this.scoped_client.dispatch_note_items;
+  }
+
+  get dispatch_couriers() {
+    return this.scoped_client.dispatch_couriers;
   }
 
   // Dispatch Routes (Planillas) models

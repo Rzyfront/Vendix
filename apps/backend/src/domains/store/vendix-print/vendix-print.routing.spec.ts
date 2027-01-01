@@ -102,6 +102,51 @@ describe('Vendix Print — reglas de destino', () => {
       expect(browser_documents).toEqual([]);
     });
 
+    describe('QUI-1512 — cambió una nota o «Para llevar»', () => {
+      const changed = (payload: any, barStatus = 'in_preparation') => {
+        t.db.tables.kitchen_tickets = [];
+        ticket(TICKET, [
+          { ...item(1, null), order_item_id: 101 },
+          { ...item(2, BARRA, barStatus), order_item_id: 102 },
+        ]);
+        t.db.add('order_events', {
+          id: 7, store_id: STORE, order_id: 50, event_type: 'kitchen_corrected', payload,
+        });
+        t.route(STORE, 'kitchen_ticket', cocina, { kds_id: COCINA });
+        t.route(STORE, 'kitchen_ticket', barra, { kds_id: BARRA });
+        return send({ document_id: '70:correction:details:7' });
+      };
+
+      it('la corrección va solo al área del plato', async () => {
+        await changed({ lines: [{ order_item_id: 102, note: { before: null, after: 'sin hielo' } }] });
+        expect(sent()).toEqual([['70:correction:details:7:12', 'Barra']]);
+      });
+
+      it('la nota de la orden llega a todas las áreas con platos', async () => {
+        await changed({ lines: [], order_note: { before: null, after: 'todo junto' } });
+        expect(sent()).toEqual([
+          ['70:correction:details:7:11', 'Cocina'],
+          ['70:correction:details:7:12', 'Barra'],
+        ]);
+      });
+
+      // El plato queda entregado al enviarse, pero cocina apenas lo prepara.
+      it.each([
+        ['con «Entregas automáticas», también a las de platos ya entregados', true, ['11', '12']],
+        ['sin ellas, un área con todo entregado no la recibe', false, ['11']],
+      ])('nota de la orden %s', async (_label, auto_delivery, areas) => {
+        t.db.tables.store_settings = [{
+          id: 1, store_id: STORE, settings: { restaurant: { kitchen_mode: 'physical', auto_delivery } },
+        }];
+        t.db.add('stores', { id: STORE, store_id: STORE, industries: ['restaurant'] });
+        await changed(
+          { lines: [], order_note: { before: null, after: 'alergia al maní' } },
+          'delivered',
+        );
+        expect(sent().map(([id]) => id)).toEqual(areas.map((a) => `70:correction:details:7:${a}`));
+      });
+    });
+
     it('física con regla general: una sola hoja, como hoy', async () => {
       t.route(STORE, 'kitchen_ticket', cocina);
       await send();
@@ -335,6 +380,13 @@ describe('Vendix Print — reglas de destino', () => {
       await print('dispatch_note', '80');
       expect(sent()).toEqual([['50', 'Barra'], ['80', 'Barra']]);
       expect(t.db.rows('print_jobs').map((j) => j.title)).toEqual(['Despacho ORD-50', 'Remisión REM-8']);
+    });
+
+    it('el tiquete de una remisión recién creada va a la misma impresora y conserva su id', async () => {
+      t.route(STORE, 'dispatch_ticket', barra);
+      await print('dispatch_ticket', '50:note:80');
+      expect(sent()).toEqual([['50:note:80', 'Barra']]);
+      expect(t.db.rows('print_jobs')[0]).toMatchObject({ title: 'Despacho ORD-50', source_id: 50 });
     });
 
     it('el cierre sale en la impresora de su propia caja', async () => {

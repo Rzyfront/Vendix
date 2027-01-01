@@ -45,12 +45,16 @@
  *   - `auto_accounting_enabled`: column; automatic journal entries of the
  *     business flows (sales, production, payments...). Manual accounting is
  *     never affected.
+ *   - `auto_payment_validation_enabled`: column; automatic validation of
+ *     payments with AI (QUI-1522). STRICT: only `true` grants it; `false`,
+ *     `null` or a plan that cannot be resolved do not.
  */
 export const PLAN_SWITCH_KEYS = [
   'electronic_emission_enabled',
   'ai_workflow_nodes_enabled',
   'vex_editor_enabled',
   'auto_accounting_enabled',
+  'auto_payment_validation_enabled',
 ] as const;
 
 export type PlanSwitchKey = (typeof PLAN_SWITCH_KEYS)[number];
@@ -59,12 +63,17 @@ export type PlanSwitchKey = (typeof PLAN_SWITCH_KEYS)[number];
 export type PlanSwitches = Record<PlanSwitchKey, boolean | null>;
 
 /** Features gated by a QUI-1092 switch (emission keeps its own gate). */
-export type PlanFeature = 'ai_workflow_nodes' | 'vex_editor' | 'auto_accounting';
+export type PlanFeature =
+  | 'ai_workflow_nodes'
+  | 'vex_editor'
+  | 'auto_accounting'
+  | 'auto_payment_validation';
 
 export const PLAN_FEATURE_SWITCH: Readonly<Record<PlanFeature, PlanSwitchKey>> = {
   ai_workflow_nodes: 'ai_workflow_nodes_enabled',
   vex_editor: 'vex_editor_enabled',
   auto_accounting: 'auto_accounting_enabled',
+  auto_payment_validation: 'auto_payment_validation_enabled',
 };
 
 /**
@@ -375,6 +384,12 @@ export const PLAN_MODULE_FAMILIES: readonly PlanModuleFamily[] = [
     name: 'Contabilidad automática',
     value: 'Cada venta, compra, pago y producción genera su asiento contable sin que lo registres a mano.',
     keys: ['auto_accounting'],
+  },
+  {
+    id: 'auto_payment_validation',
+    name: 'Validación automática de pagos con IA',
+    value: 'Vendix compara cada transferencia con el aviso del banco, revisa el comprobante con IA y valida el pago solo.',
+    keys: ['auto_payment_validation'],
   },
 ];
 

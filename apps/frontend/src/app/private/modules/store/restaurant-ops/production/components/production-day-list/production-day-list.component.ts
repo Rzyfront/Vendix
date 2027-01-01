@@ -479,7 +479,7 @@ export class ProductionDayListComponent {
     () =>
       this.detailBaseInput() ??
       (this.routeData['detailBase'] as string | undefined) ??
-      '/admin/restaurant-ops/production/orders',
+      '/admin/manufacturing/kitchen/orders',
   );
   readonly activeBase = computed<string | null>(() => {
     const input = this.activeBaseInput();
@@ -488,7 +488,7 @@ export class ProductionDayListComponent {
     if (fromRoute !== undefined) return fromRoute;
     // Embedded without route data: restaurant-ops default.
     return this.routeData['detailBase'] === undefined
-      ? '/admin/restaurant-ops/production/active'
+      ? '/admin/manufacturing/kitchen/active'
       : null;
   });
   readonly manageInline: boolean = this.routeData['manageInline'] !== false;

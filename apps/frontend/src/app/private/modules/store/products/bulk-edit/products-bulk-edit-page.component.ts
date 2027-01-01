@@ -77,6 +77,7 @@ import {
   type StickyHeaderActionButton,
 } from '../../../../../shared/components/index';
 import { KdsStationsService } from '../../restaurant-ops/kds/services';
+import { KitchenTicketPrintService } from '../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import {
   UomService,
   type UnitOfMeasure,
@@ -201,6 +202,7 @@ export class ProductsBulkEditPageComponent {
   private readonly brandsService = inject(BrandsService);
   private readonly priceTierCache = inject(PriceTierCacheService);
   private readonly kdsStationsService = inject(KdsStationsService);
+  private readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
   private readonly plantsService = inject(ManufacturingPlantsService);
   private readonly officialFiscal = inject(StoreOfficialFiscalService);
   private readonly toastService = inject(ToastService);
@@ -353,6 +355,7 @@ export class ProductsBulkEditPageComponent {
     targetType: this.targetType(),
     industries: this.industries(),
     currentTypes: this.currentTypes(),
+    kitchenMode: this.kitchenTicketPrint.kitchenMode(),
   }));
 
   readonly typeOptions = computed(() =>
@@ -526,6 +529,7 @@ export class ProductsBulkEditPageComponent {
     priceTiers: this.priceTierOptions(),
     kdsStations: this.kdsFilterOptions(),
     hasKitchen: this.industries().includes('restaurant'),
+    kitchenMode: this.kitchenTicketPrint.kitchenMode(),
   }));
 
   /** Nombres de lo que el diff trae como id o código. */
@@ -1594,6 +1598,7 @@ const REQUIRED_WHEN_ACTIVE: ReadonlySet<BulkEditableFieldKey> = new Set([
   'plan_price_mode',
   'kds_id',
   'kds_delivery',
+  'paper_delivery',
   'sale_uoms',
 ]);
 
@@ -1834,8 +1839,8 @@ export function coerceBulkEditValue(
       ) {
         return null;
       }
-      // QUI-1278 — «Entrega por KDS»: Según la tienda → null, Sí/No → boolean.
-      if (field.key === 'kds_delivery') {
+      // «Entrega por KDS» e «Incluir en la comanda»: Según la tienda → null, Sí/No → boolean.
+      if (field.key === 'kds_delivery' || field.key === 'paper_delivery') {
         if (raw === 'yes') return true;
         if (raw === 'no') return false;
         return raw === 'inherit' ? null : undefined;

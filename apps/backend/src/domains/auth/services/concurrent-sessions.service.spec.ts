@@ -100,6 +100,21 @@ describe('ConcurrentSessionsService (QUI-1093)', () => {
     });
   });
 
+  it('QUI-1531: el plan de regalo amplía el tope mientras dura', async () => {
+    const { service, prisma } = build({ limit: 1, active: [session(1)] });
+    const plan = { base_price: 60_000, billing_cycle: 'monthly', max_concurrent_sessions: 1 };
+    prisma.store_subscriptions.findUnique.mockResolvedValue({
+      state: 'active',
+      plan,
+      paid_plan: plan,
+      reward_plan: { ...plan, base_price: 100_000, max_concurrent_sessions: null },
+      reward_plan_until: new Date(Date.now() + 86_400_000),
+    });
+    await expect(
+      service.assertCanOpen({ actor: cashier, storeId: STORE_ID }),
+    ).resolves.toEqual({ closed: [] });
+  });
+
   describe('plan con tope 1', () => {
     it('entra el primer usuario cuando no hay sesiones activas', async () => {
       const { service } = build({ limit: 1, active: [] });

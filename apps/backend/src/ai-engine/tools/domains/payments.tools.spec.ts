@@ -295,7 +295,7 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
           }),
           getSavedPayment: jest
             .fn()
-            .mockResolvedValue({ state: status, amount: 85000, order_id: 412, order_number: 'ORD-412' }),
+            .mockResolvedValue({ id: 90, state: status, amount: 85000, order_id: 412, order_number: 'ORD-412' }),
         },
         storePaymentMethodsService: { findOne: jest.fn().mockResolvedValue(CASH_METHOD) },
       });
@@ -304,6 +304,50 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
       );
       expect(answer.resumen).toMatch(text);
       expect(answer.quedo).toMatchObject({ estado: status, monto: 85000 });
+      expect(answer.ticket_cobro).toEqual({ order_id: 412, payment_id: 90 });
+    });
+
+    it.each([
+      ['wompi', true],
+      ['wallet', true],
+      // Piden `await` igual que la pasarela, pero los verifica una persona y ahí sale su ticket.
+      ['bank_transfer', false],
+      ['cash_on_delivery', false],
+    ])('un cobro pendiente con «%s»: en seguimiento = %s', async (method_type, followed) => {
+      const { tools } = buildTools({
+        paymentsService: {
+          processPayment: jest.fn().mockResolvedValue({
+            data: { success: true, status: 'pending', transactionId: 'TX-1', nextAction: { type: 'await' } },
+          }),
+          getSavedPayment: jest
+            .fn()
+            .mockResolvedValue({ id: 90, state: 'pending', amount: 85000, order_id: 412, order_number: 'ORD-412', method_type }),
+        },
+        storePaymentMethodsService: { findOne: jest.fn().mockResolvedValue(CASH_METHOD) },
+      });
+      const answer = JSON.parse(await getTool(tools, 'create_pos_payment').handler!(EXISTING_ARGS, CONTEXT));
+      expect(answer.ticket_cobro).toEqual({
+        order_id: 412,
+        payment_id: 90,
+        ...(followed && { pending: true }),
+        ...(method_type === 'bank_transfer' && { awaiting_transfer: true }),
+      });
+    });
+
+    it.each([
+      ['succeeded', { order_id: 412, payment_id: 90 }],
+      ['pending', { order_id: 412, payment_id: 90, awaiting_transfer: true }],
+    ])('si no se pudo releer el cobro «%s», el panel igual sabe qué orden revisar', async (status, ticket) => {
+      const { tools } = buildTools({
+        paymentsService: {
+          processPayment: jest.fn().mockResolvedValue({ data: { success: true, status, transactionId: 'TX-1', paymentId: 90 } }),
+          getSavedPayment: jest.fn().mockRejectedValue(new Error('db down')),
+        },
+        storePaymentMethodsService: { findOne: jest.fn().mockResolvedValue(CASH_METHOD) },
+      });
+      const answer = JSON.parse(await getTool(tools, 'create_pos_payment').handler!(EXISTING_ARGS, CONTEXT));
+      expect(answer.verificado).toBe(false);
+      expect(answer.ticket_cobro).toEqual(ticket);
     });
 
     it('un cobro rechazado por el medio no se presenta como aplicado', async () => {
@@ -320,6 +364,7 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
         await getTool(tools, 'create_pos_payment').handler!(EXISTING_ARGS, CONTEXT),
       );
       expect(answer.error).toMatch(/no entró: Fondos insuficientes/);
+      expect(answer.ticket_cobro).toBeUndefined();
       expect(answer.resumen).toBeUndefined();
     });
 
@@ -630,6 +675,9 @@ describe('payments.tools · O-30 create_pos_payment / O-31 get_payment_status / 
       expect(preview.message).toContain('ORD-40');
       expect(preview.message).toContain('order_id 40');
       expect(preview.message).toContain('refund_order');
+      // QUI-1520: el detalle ya no tiene «Devolver solo dinero».
+      expect(preview.message).toContain('«Procesar Reembolso»');
+      expect(preview.message).not.toContain('Devolver solo dinero');
     });
 
     it('QUI-1397: un pago con billetera se manda a su orden, con el saldo de vuelta a la billetera', async () => {

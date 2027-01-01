@@ -1,7 +1,11 @@
+import { HttpClient } from '@angular/common/http';
+import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { RegisterPrepayDialogComponent } from './register-prepay-dialog.component';
 import { ReservationsService } from '../../../services/reservations.service';
+import { ConsultationsService } from '../../../../consultations/services/consultations.service';
+import { SaleTicketAutoPrintService } from '../../../../pos/services/sale-ticket-auto-print.service';
 import { PaymentMethodsService } from '../../../../settings/payments/services/payment-methods.service';
 import { ToastService } from '../../../../../../../shared/components';
 import { BookingPrepay } from '../../../interfaces/reservation.interface';
@@ -93,5 +97,71 @@ describe('RegisterPrepayDialogComponent — rango del anticipo (QUI-1166)', () =
       request_id: 'req-1',
     });
     expect(prepayPayment).not.toHaveBeenCalled();
+  });
+});
+
+describe('ReservationsService — ticket al registrar el pago de una reserva', () => {
+  const setup = (posted: object, booking$ = of({ data: { id: 77, order_id: 88 } })) => {
+    const ticket = jasmine.createSpyObj('ticket', { afterCharge: Promise.resolve(), offer: undefined });
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: HttpClient,
+          useValue: { get: () => booking$, post: () => of({ data: posted }), patch: () => of({ data: posted }) },
+        },
+        { provide: SaleTicketAutoPrintService, useValue: ticket },
+      ],
+    });
+    return { service: TestBed.inject(ReservationsService), ticket };
+  };
+  const pay = { store_payment_method_id: 4 } as never;
+  const settle = () => new Promise((resolve) => setTimeout(resolve));
+
+  it('«Registrar pago» pide el ticket de la orden cobrada; el anticipo no', () => {
+    const { service, ticket } = setup({ order_id: 88 }, throwError(() => new Error('no se relee')));
+    service.registerBookingDeposit(77, {} as never).subscribe();
+    expect(ticket.afterCharge).not.toHaveBeenCalled();
+    service.registerPrepayPayment(77, pay).subscribe();
+    expect(ticket.afterCharge).toHaveBeenCalledOnceWith(88, {});
+  });
+
+  it('antes de la visita el cobro no factura: el ticket no espera la factura', () => {
+    const { service, ticket } = setup({ order_id: 88, invoice: false });
+    service.registerPrepayPayment(77, pay).subscribe();
+    expect(ticket.afterCharge).toHaveBeenCalledOnceWith(88, { invoice: false });
+  });
+
+  it('«Completar» pide el ticket solo si el anticipo pagó la orden', () => {
+    const paid = setup({ id: 77, order_id: 88, deposit_order_id: 88 });
+    paid.service.completeReservation(77).subscribe();
+    expect(paid.ticket.afterCharge).toHaveBeenCalledOnceWith(88);
+
+    TestBed.resetTestingModule();
+    const other = setup({ id: 77, order_id: 88 });
+    other.service.completeReservation(77).subscribe();
+    expect(other.ticket.afterCharge).not.toHaveBeenCalled();
+  });
+
+  it('completar la consulta también', () => {
+    const { ticket } = setup({ deposit_order_id: 88 });
+    TestBed.inject(ConsultationsService).complete(77).subscribe();
+    expect(ticket.afterCharge).toHaveBeenCalledOnceWith(88);
+  });
+
+  it('un cobro repetido responde sin la orden: se relee la reserva', async () => {
+    const { service, ticket } = setup({});
+    service.registerPrepayPayment(77, pay).subscribe();
+    await settle();
+    expect(ticket.afterCharge).toHaveBeenCalledOnceWith(88);
+    expect(ticket.offer).not.toHaveBeenCalled();
+  });
+
+  it('si tampoco se puede releer la reserva, avisa con opción de reimprimir', async () => {
+    const { service, ticket } = setup({}, throwError(() => new Error('sin red')));
+    service.registerPrepayPayment(77, pay).subscribe();
+    await settle();
+    expect(ticket.afterCharge).not.toHaveBeenCalled();
+    expect(ticket.offer).toHaveBeenCalledTimes(1);
   });
 });

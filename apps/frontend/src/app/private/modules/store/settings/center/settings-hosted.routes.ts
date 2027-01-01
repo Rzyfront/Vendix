@@ -137,6 +137,10 @@ export const SETTINGS_HOSTED_ROUTES: Routes = [
   }),
   fields('transferencias'),
   page({
+    path: 'avisos-pago',
+    loadComponent: () => import('./editors/reported-payments.editor').then((c) => c.ReportedPaymentsEditor),
+  }),
+  page({
     path: 'validacion-pagos',
     loadComponent: () =>
       import('../../payment-center/pages/payment-assistant-page/payment-assistant-page.component').then(
@@ -246,6 +250,10 @@ export const SETTINGS_HOSTED_ROUTES: Routes = [
     // The single history of the importer and the template loads (u5-05, K16).
     loadComponent: () =>
       import('../imports/pages/history/history-page.component').then((c) => c.ImportHistoryPageComponent),
+  }),
+  page({
+    path: 'papelera',
+    loadComponent: () => import('../trash/trash-page.component').then((c) => c.TrashPageComponent),
   }),
   page({
     path: 'documentos-legales',

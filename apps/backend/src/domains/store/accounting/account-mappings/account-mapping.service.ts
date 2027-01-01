@@ -12,6 +12,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { readLoyaltyPlatform } from '../../loyalty/settings/loyalty-platform';
 
 export { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
 import {
@@ -226,6 +227,7 @@ export const MAPPING_EVENT_LABELS: Record<string, string> = {
   'layaway.cancelled': 'Plan separe cancelado',
   'layaway.completed': 'Plan separe completado',
   'layaway.payment': 'Pago plan separe',
+  'loyalty.credit_granted': 'Premio de la tarjeta de sellos',
   'lodging.folio_payment': 'Pago de folio hotelero',
   'lodging.folio_settlement': 'Cruce de anticipos de factura de folio hotelero',
   'lodging.folio_sale': 'Venta de folio hotelero sin factura electrónica',
@@ -305,9 +307,10 @@ function splitMappingKey(key: string): { event: string; role: string } {
  */
 export function buildMappingKeyCatalog(
   is_platform = false,
+  with_loyalty = false,
 ): MappingKeyCatalogEntry[] {
   // L11/L12: the same key set Mapeos and the fiscal coverage use.
-  return mappingKeysForOrganization(is_platform).map((key) => {
+  return mappingKeysForOrganization(is_platform, with_loyalty).map((key) => {
     const def = DEFAULT_ACCOUNT_MAPPINGS[key];
     const { event, role } = splitMappingKey(key);
     const eventLabel = MAPPING_EVENT_LABELS[event] ?? event;
@@ -344,9 +347,20 @@ export class AccountMappingService {
     return organization?.is_platform === true;
   }
 
+  /** QUI-1492 — Vendix offers the loyalty card to a store of this organization. */
+  private async hasLoyalty(org_id: number): Promise<boolean> {
+    const db = this.prisma.withoutScope();
+    const { enabled, all_stores, stores } = await readLoyaltyPlatform(db);
+    if (!enabled || all_stores) return enabled;
+    return (await db.stores.count({ where: { organization_id: org_id, id: { in: stores } } })) > 0;
+  }
+
   /** `/keys`: the catalog of the keys that apply to this organization. */
   async getMappingKeyCatalog(org_id: number): Promise<MappingKeyCatalogEntry[]> {
-    return buildMappingKeyCatalog(await this.isPlatformOrganization(org_id));
+    return buildMappingKeyCatalog(
+      await this.isPlatformOrganization(org_id),
+      await this.hasLoyalty(org_id),
+    );
   }
 
   private getContext() {
@@ -1178,6 +1192,7 @@ export class AccountMappingService {
     // the IVA self-withholding keys for nobody (same set as the fiscal coverage).
     const all_keys = mappingKeysForOrganization(
       await this.isPlatformOrganization(org_id),
+      await this.hasLoyalty(org_id),
     ).filter(
       (key) => !prefix || key.startsWith(prefix),
     );

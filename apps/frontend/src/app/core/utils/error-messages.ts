@@ -251,6 +251,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   ECOM_CHECKOUT_001: 'Error en el proceso de compra.',
   ECOM_CHECKOUT_002: 'Método de pago inválido.',
   ECOM_CHECKOUT_003: 'Método de envío inválido.',
+  ECOM_CHECKOUT_006:
+    'Tu pedido se está procesando. Espera unos segundos y vuelve a intentar.',
   ECOM_CHECKOUT_PENDING_SHIPPING_001:
     'Esta tienda no recibe pedidos por WhatsApp. Marca tu ubicación en el mapa para calcular el envío.',
   // Ecommerce checkout — validación cliente de dirección de envío
@@ -879,8 +881,77 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
   LOYALTY_NOT_AVAILABLE:
     'La tarjeta de fidelidad no está disponible para esta tienda.',
+  LOYALTY_PROGRAM_NOT_FOUND: 'Esa tarjeta de fidelidad no existe en esta tienda.',
+  LOYALTY_PROGRAM_NOT_OWNER: 'Solo la tienda que creó la tarjeta puede cambiarla.',
+  LOYALTY_PROGRAM_STATE:
+    'La tarjeta de fidelidad cambió de estado. Vuelve a abrir la pantalla.',
+  LOYALTY_STORE_HAS_PROGRAM: 'Esa tienda ya tiene una tarjeta de fidelidad.',
+  LOYALTY_RULES_INVALID: 'Revisa las reglas de la tarjeta de fidelidad.',
+  LOYALTY_STORE_ITEMS_MISSING:
+    'Falta elegir los productos equivalentes de cada tienda.',
+  LOYALTY_SHARE_FORBIDDEN:
+    'Necesitas permiso para configurar la fidelidad en las dos tiendas.',
+  LOYALTY_REWARD_VARIANT_IN_USE:
+    'Esa presentación es un premio de la tarjeta de fidelidad. Cambia el premio primero.',
+  LOYALTY_ADJUST_NOT_ALLOWED: 'No se pudo corregir el avance de esta tarjeta.',
+  LOYALTY_CARD_NOT_FOUND:
+    'Esta tarjeta no está disponible. Actívala de nuevo en la tienda.',
+  LOYALTY_CARD_STORE_LEFT:
+    'Esta tienda ya no tiene esta tarjeta. Los premios ganados se reclaman en las otras sedes de la promoción.',
+  LOYALTY_TERMS_CHANGED:
+    'Las condiciones de la tarjeta cambiaron. Léelas de nuevo y vuelve a activarla.',
+  LOYALTY_ENROLL_BUSY:
+    'Hay muchas activaciones en este momento. Espera un minuto e intenta de nuevo.',
+  LOYALTY_CARD_CUSTOMER_REQUIRED:
+    'Varios clientes tienen ese celular. Elige de quién es la tarjeta.',
+  LOYALTY_WALLET_NOT_AVAILABLE:
+    'Por ahora no se puede guardar en la billetera. Tu tarjeta sigue en este enlace.',
+  LOYALTY_WALLET_FAILED:
+    'No pudimos conectar con la billetera. Tu tarjeta sigue en este enlace; intenta de nuevo en unos minutos.',
   LOYALTY_ENCRYPTION_KEY_MISSING:
     'No se pudo proteger el dato de la tarjeta de fidelidad: falta una clave del servidor. Reporta este caso a soporte.',
+  LOYALTY_ISSUER_NOT_FOUND:
+    'Ese emisor de billetera no existe.',
+  LOYALTY_ISSUER_KEY_INVALID:
+    'Ese archivo no es una clave de cuenta de servicio de Google. Descárgalo de nuevo en formato JSON.',
+  LOYALTY_ISSUER_CHECK_FAILED:
+    'La prueba del emisor falló. Revisa el motivo e inténtalo otra vez.',
+  LOYALTY_ISSUER_REVOKED:
+    'Google rechazó la clave de este emisor. Sube una clave nueva.',
+  LOYALTY_ISSUER_ACTIVE_EXISTS:
+    'Ya hay otro emisor activo para esa organización. Desactívalo primero.',
+  LOYALTY_ISSUER_HAS_PASSES:
+    'Este emisor ya tiene tarjetas guardadas: su ID no se puede cambiar. Crea otro emisor.',
+  LOYALTY_ISSUER_CHANGED:
+    'Otra persona cambió este emisor. Vuelve a abrirlo e inténtalo otra vez.',
+  LOYALTY_REWARD_NOT_FOUND:
+    'No se encontró ese premio.',
+  LOYALTY_REWARD_TAKEN:
+    'Este premio ya se usó en otra venta.',
+  LOYALTY_REWARD_EXPIRED:
+    'Este premio venció. Quítalo de la venta para poder cobrarla.',
+  LOYALTY_REWARD_VOID:
+    'Este premio ya no vale: se devolvió la compra con la que se ganó.',
+  LOYALTY_REWARD_OTHER_CUSTOMER:
+    'Este premio es de otro cliente. Elige en la venta al dueño de la tarjeta.',
+  LOYALTY_REWARD_NOT_YOURS:
+    'Este premio es de otra persona. Solo puede usarlo el dueño de la tarjeta.',
+  LOYALTY_REWARD_SIGN_IN:
+    'Entra con tu cuenta, o muestra tu tarjeta una vez en la caja, para usar tus premios en línea.',
+  LOYALTY_REWARD_SAME_SALE:
+    'Este premio se ganó con esta misma compra. Se puede usar en la próxima.',
+  LOYALTY_REWARD_STORE:
+    'Este premio no se puede usar en esta sede.',
+  LOYALTY_REWARD_CARD_BLOCKED:
+    'La tarjeta de fidelidad de este cliente está bloqueada.',
+  LOYALTY_REWARD_CARD_REQUIRED:
+    'Escanea la tarjeta del cliente para usar el premio.',
+  LOYALTY_REWARD_STORE_CREDIT:
+    'Este premio es saldo a favor: se usa como medio de pago.',
+  LOYALTY_REWARD_PRODUCT_MISSING:
+    'Agrega a la venta el producto del premio.',
+  LOYALTY_NOTICE_TEMPLATE_INVALID:
+    'Esa plantilla de WhatsApp no sirve para los avisos de la tarjeta.',
   MCP_UNAUTHORIZED: 'La llave de la conexión no es válida.',
   MCP_DISABLED:
     'La conexión con inteligencias artificiales está apagada en esta tienda.',
@@ -923,6 +994,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Esta orden no admite remisión en su estado actual. Revísala antes de despacharla.',
   DSP_ORDER_CONCURRENT_001:
     'Otra persona acaba de despachar esta orden. Revisa su remisión antes de volver a enviarla.',
+  DSP_COURIER_FIND_001: 'Ese nombre ya no está en la lista. Actualiza la pantalla.',
+  DSP_COURIER_DUP_001: 'Ese nombre ya está guardado.',
+  DSP_COURIER_NAME_001: 'Escribe un nombre con letras o números.',
+  DSP_COURIER_MERGE_001: 'Elige otro nombre para unirlo.',
 
   // ICA Municipal Tax
   ICA_RATE_NOT_FOUND: 'No se encontró tarifa ICA para el municipio.',
@@ -967,11 +1042,18 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CRM_INBOX_009: 'El cliente de esta conversación ya se está creando. Espera un momento.',
   CRM_INBOX_010: 'Esa plantilla no está aprobada y activa. Elige otra de la lista o revisa su estado en Plantillas.',
   CRM_INBOX_011: 'Completa todos los datos de la plantilla antes de enviarla.',
+  // QUI-1524: fotos y documentos desde la Bandeja.
+  CRM_INBOX_012: 'WhatsApp no admite ese archivo. Envía una foto JPG, PNG o WebP, un video MP4, un audio, un sticker WebP o un documento PDF, Word, Excel, PowerPoint o TXT.',
+  CRM_INBOX_013: 'El archivo es muy pesado. Las fotos van hasta 5 MB, los videos y audios hasta 16 MB, los documentos hasta 100 MB y los stickers hasta 500 KB.',
+  CRM_INBOX_014: 'No encontramos el archivo adjunto. Vuelve a elegirlo y envíalo de nuevo.',
+  CRM_INBOX_015: 'El texto que acompaña un archivo admite hasta 1.024 caracteres. Acórtalo.',
   CRM_CHAT_ORDER_001: 'Selecciona mensajes escritos por el cliente en esta conversación de WhatsApp.',
   CRM_CHAT_ORDER_002: 'Estos mensajes ya generaron una orden.',
   CRM_CHAT_ORDER_003: 'La forma de pago elegida ya no está disponible en la tienda. Elige otra.',
   CRM_CHAT_ORDER_004: 'No se pudo crear la orden. Intenta de nuevo.',
   CRM_CHAT_ORDER_005: 'El punto de venta está fuera del horario de atención.',
+  CRM_CHAT_BOOKING_001: 'El servicio elegido ya no se puede reservar en la tienda.',
+  CRM_CHAT_BOOKING_002: 'Ya hay una reserva parecida. Confirma si quieres crear otra.',
   CRM_PROFILE_007:
     'WhatsApp aún no permite escribir por usuario. Podrás escribirle cuando te escriba primero o si agregas su teléfono.',
   // Rejections a customer meets when booking a station online.
@@ -1046,6 +1128,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
   AI_TOPUP_009: 'No encontramos esa recarga.',
   AI_TOPUP_010:
     'Otra persona cambió esta recarga. Revisa los valores actuales y vuelve a guardar.',
+  AI_TOPUP_011: 'La facturación de las recargas de IA está apagada.',
+  AI_TOPUP_012: 'La factura de esa recarga ya no espera esa decisión.',
+  REWARD_001: 'La tienda no tiene una suscripción activa.',
+  REWARD_002: 'No se puede dar esa recompensa a esta tienda.',
   SUBSCRIPTION_007:
     'Tu suscripción está vencida; algunas funciones de IA están limitadas.',
   SUBSCRIPTION_008: 'Suscripción suspendida por falta de pago.',
@@ -1117,9 +1203,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   DIAN_CONFIG_003:
     'Esta configuración no puede heredar la habilitación del software.',
   DIAN_CONFIG_004:
-    'El PIN guardado no coincide con el del software ya habilitado. Revisa el PIN e inténtalo de nuevo.',
+    'El PIN guardado no coincide con el del software ya habilitado. Corrígelo en Configuración DIAN › «Ajustar» › «Credenciales», guarda e inténtalo de nuevo.',
   DIAN_CONFIG_005:
     'En producción el Software ID y el Test Set ID deben tener el formato que entrega la DIAN. Cópialos de nuevo desde el portal de habilitación.',
+  DIAN_CONFIG_006:
+    'Falta el Test Set ID del software. Cópialo del portal de la DIAN en Configuración DIAN › «Ajustar» › «Credenciales», guarda y vuelve a heredar.',
   DIAN_CERT_001: 'El archivo de certificado es inválido.',
   DIAN_CERT_002: 'La contraseña del certificado es incorrecta.',
   DIAN_CERT_003: 'El certificado digital está vencido. Debes renovarlo.',
@@ -1412,6 +1500,18 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El escáner de facturas no está disponible en este momento. Captura la factura a mano o inténtalo más tarde.',
   INVOICE_DRAFT_SCAN_PLATFORM_FORBIDDEN:
     'El escáner de facturas de la plataforma sólo está disponible para el superadministrador de la plataforma (sin tienda seleccionada).',
+  SUPPORT_DOCUMENT_SCAN_NO_INPUT:
+    'Sube un PDF o una foto, o pega el texto de la compra.',
+  SUPPORT_DOCUMENT_SCAN_TOO_MANY_FILES:
+    'Máximo 3 archivos por lectura. Quita alguno e inténtalo de nuevo.',
+  SUPPORT_DOCUMENT_SCAN_UNSUPPORTED_TYPE:
+    'Formato no soportado. Usa PDF, JPG, PNG o WebP.',
+  SUPPORT_DOCUMENT_SCAN_AI_FAILED:
+    'La IA no pudo leer el documento. Prueba con una foto más nítida, pega el texto o llena los datos a mano.',
+  SUPPORT_DOCUMENT_SCAN_NOT_READY:
+    'La lectura con IA no está disponible en este momento. Llena los datos a mano o inténtalo más tarde.',
+  SUPPORT_DOCUMENT_SCAN_PLATFORM_FORBIDDEN:
+    'Esta lectura solo está disponible para el equipo de Vendix, sin tienda seleccionada.',
   INVOICING_RESOLUTION_006:
     'La identidad fiscal no tiene una entidad contable activa, y una resolución tiene que colgar de una. Actívala antes de crear la resolución.',
   INVOICING_RESOLUTION_007:
@@ -1687,6 +1787,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   MFG_PLANT_ACCESS_DENIED: 'No tienes acceso a esta planta. Pide que te asignen a ella.',
   MFG_PLANT_USERS_FORBIDDEN:
     'Solo el dueño o un administrador pueden asignar personas a una planta.',
+  MFG_PLANT_CODE_DUPLICATE: 'Ya hay una planta con ese código. Escribe otro.',
+  MFG_PLANT_INVALID_PRODUCT:
+    'Una planta solo puede producir productos por lote o con fórmula activa. Revisa la lista de «Qué produce».',
   MFG_PLANT_INVALID_USER:
     'Solo puedes dar acceso a la planta a personas activas del equipo de la tienda.',
 
@@ -1722,8 +1825,6 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El plato cambió de estado. Actualiza cocina.',
   KITCHEN_TICKET_INVALID_STATE:
     'No se puede realizar esta transición en el estado actual del ticket de cocina.',
-  KITCHEN_TICKET_NO_RECIPE:
-    'Este plato no tiene una receta activa: adjunta una receta antes de iniciar la preparación.',
   KITCHEN_TICKET_CANNOT_REVERT:
     'El ticket está en su estado inicial y no se puede revertir.',
   KITCHEN_TICKET_REVERT_ORDER_FINISHED:
@@ -1804,6 +1905,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Confirma que aceptas el riesgo de la validación automática. Si no ves la pregunta, recarga la página.',
   PAYVAL_AUTO_REQUIRES_ASSISTANT:
     'Activa el asistente de validación antes de elegir la validación automática.',
+  PAYVAL_AUTO_REQUIRES_AI:
+    'La validación automática requiere IA. Para apagar la IA, vuelve primero a «Solo indicador».',
   PAYVAL_DISCLAIMER_REQUIRED:
     'Lee y acepta el aviso de responsabilidad para usar la validación automática. Si no lo ves, recarga la página.',
   PAYVAL_SOURCE_NOT_FOUND:
@@ -1823,6 +1926,16 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PAYVAL_HOLD_ASSISTANT_OFF:
     'Enciende el asistente y el correo de avisos en esa tienda antes de enviarle el aviso.',
   PAYVAL_INSIGHTS_STORE_DENIED: 'No tienes permiso para ver los pagos de esa sede.',
+  REPORTED_PAYMENT_FORBIDDEN_001:
+    'Tu rol no puede avisar pagos en esta tienda. Pídele a caja que lo registre.',
+  REPORTED_PAYMENT_NOT_ALLOWED_001:
+    'Esta cuenta no recibe avisos de pago.',
+  REPORTED_PAYMENT_CLOSED_001:
+    'Caja ya registró o retiró este aviso. Actualiza la cuenta.',
+  REPORTED_PAYMENT_LIMIT_001:
+    'Esta cuenta ya tiene 5 avisos de pago por registrar. Espera a que caja registre uno.',
+  REPORTED_PAYMENT_RECEIPT_REQUIRED_001:
+    'Sube el comprobante para avisar el pago.',
   PAYVAL_RECEIPT_DINER_TOO_LARGE:
     'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.',
   PAYVAL_RECEIPT_DINER_NOT_PENDING:
@@ -2300,6 +2413,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   BUDGET_CANNOT_CLOSE: 'Solo se pueden cerrar presupuestos activos.',
   INTERCOMPANY_TRANSACTION_NOT_FOUND:
     'No encontramos la transacción entre empresas. Puede que se haya eliminado.',
+
+  // Papelera de reciclaje (QUI-1530)
+  TRASH_ITEM_NOT_FOUND: 'Ese elemento ya no está en la papelera.',
+  TRASH_ITEM_IN_USE:
+    'No se puede eliminar porque otros registros lo están usando.',
 };
 
 export const EMPTY_CART_MESSAGE = 'El carrito está vacío.';

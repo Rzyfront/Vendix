@@ -7,16 +7,19 @@ import { LoyaltyAdminComponent } from './loyalty-admin.component';
 import { LoyaltyAdminService } from './loyalty-admin.service';
 
 const STORE = { store_id: 7, name: 'Sol', organization_name: 'Org', enabled: false, allowed: false };
-const OFF = { enabled: false, all_stores: false, google: false };
+const OFF = { enabled: false, all_stores: false, google: false, mute_reward_ready: false, mute_reward_expiring: false };
+const HEALTH = { late_sales: 3, unbalanced_cards: 0, google: null };
 
 describe('Súper administrador · tarjeta de fidelidad (QUI-1492)', () => {
   let api: jasmine.SpyObj<LoyaltyAdminService>;
   let dialog: jasmine.SpyObj<DialogService>;
 
-  async function mount() {
-    api = jasmine.createSpyObj<LoyaltyAdminService>('LoyaltyAdminService', ['platform', 'update', 'stores', 'setAllowed']);
-    api.platform.and.returnValue(of(OFF));
+  async function mount(platform = OFF) {
+    api = jasmine.createSpyObj<LoyaltyAdminService>('LoyaltyAdminService', ['platform', 'update', 'stores', 'setAllowed', 'issuers', 'health']);
+    api.platform.and.returnValue(of(platform));
+    api.health.and.returnValue(of(HEALTH));
     api.update.and.returnValue(of({}));
+    api.issuers.and.returnValue(of([]));
     api.setAllowed.and.returnValue(of({}));
     api.stores.and.returnValue(of({ stores: [STORE], total: 1 }));
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
@@ -54,6 +57,43 @@ describe('Súper administrador · tarjeta de fidelidad (QUI-1492)', () => {
     await page.turn(switchOf(page, 'enabled'), true);
     expect(api.update).toHaveBeenCalledOnceWith({ enabled: true });
     expect(page.platform()).toEqual({ ...OFF, enabled: true });
+  });
+
+  it('apagada no revisa nada; encendida muestra cómo va, y Google solo si está encendido', async () => {
+    let page = (await mount()).nativeElement as HTMLElement;
+    expect(api.health).not.toHaveBeenCalled();
+    expect(page.querySelector('[data-testid="loyalty-health"]')).toBeNull();
+
+    TestBed.resetTestingModule();
+    const fixture = await mount({ ...OFF, enabled: true });
+    page = fixture.nativeElement as HTMLElement;
+    const section = () => page.querySelector('[data-testid="loyalty-health"]')!.textContent!;
+    expect(section()).toContain('siguen sin revisar');
+    expect(section()).toContain('coinciden con el historial de cada tarjeta');
+    expect(section()).not.toContain('Google');
+
+    api.health.and.returnValue(of({ ...HEALTH, google: { waiting: 4, stuck: 1, limited: 0 } }));
+    fixture.componentInstance.check();
+    await fixture.whenStable();
+    expect(section()).toContain('Fallaron varias veces');
+  });
+
+  it('si la revisión falla, lo dice y el resto de la pantalla sigue', async () => {
+    const fixture = await mount({ ...OFF, enabled: true });
+    api.health.and.returnValue(throwError(() => new Error('red')));
+    fixture.componentInstance.check();
+    await fixture.whenStable();
+    const page = fixture.nativeElement as HTMLElement;
+    expect(page.querySelector('[data-testid="loyalty-health"] [role="alert"]')).not.toBeNull();
+    expect(page.textContent).toContain('Sol');
+  });
+
+  it('silencia un aviso sin tocar lo demás', async () => {
+    const { componentInstance: page } = await mount();
+    dialog.confirm.and.resolveTo(true);
+    await page.turn(switchOf(page, 'mute_reward_ready'), true);
+    expect(api.update).toHaveBeenCalledOnceWith({ mute_reward_ready: true });
+    expect(page.platform()).toEqual({ ...OFF, mute_reward_ready: true });
   });
 
   it('permitir en todas vuelve a leer la lista', async () => {

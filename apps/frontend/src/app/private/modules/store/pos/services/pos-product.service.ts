@@ -12,6 +12,8 @@ import {
   InventorySettings,
 } from '../../../../../core/models/store-settings.interface';
 import { PriceTier, ProductPriceTierOverride } from '../../price-tiers/interfaces';
+import type { VariantsPrice } from '../../products/interfaces/product.interface';
+import type { PosProductSort } from './pos-product-sort-preference.service';
 import { requiresRegisterScopedLookup } from '../utils/register-stock-gate.util';
 import {
   StockSourcingSuggestionQuery,
@@ -51,6 +53,8 @@ export interface Product {
   is_on_sale?: boolean;
   sale_price?: number | null;
   active_promotion?: ActiveProductPromotion | null;
+  /** QUI-1535 — precio de la variante más barata; `from`: las hay más caras. */
+  variants_price?: VariantsPrice | null;
   allow_pos_price_override?: boolean;
   category: string;
   category_id?: number | null;
@@ -301,6 +305,11 @@ export interface SearchFilters {
    * destacados en la tienda, la grilla queda ordenada por ventas.
    */
   best_selling_first?: boolean;
+  /**
+   * QUI-1527 — orden que aplica el backend a todo lo filtrado. Con
+   * `best_selling_first` ordena solo el resto (orden por defecto).
+   */
+  sort_by?: PosProductSort;
 }
 
 /**
@@ -559,7 +568,7 @@ export class PosProductService {
       query.ids = filters.ids.join(',');
     }
 
-    // Orden por defecto de la grilla (destacados → más vendidos). Se serializa
+    // «Destacados y más vendidos» de la grilla (destacados → más vendidos). Se serializa
     // como string: el DTO del backend lo lee crudo con `@Transform`, así que
     // `'false'` se respeta como falso en vez de coaccionarse a `true`.
     if (filters.featured_first !== undefined) {
@@ -568,6 +577,10 @@ export class PosProductService {
 
     if (filters.best_selling_first !== undefined) {
       query.best_selling_first = filters.best_selling_first ? 'true' : 'false';
+    }
+
+    if (filters.sort_by) {
+      query.sort_by = filters.sort_by;
     }
 
     const params = this.buildParams(query);
@@ -629,6 +642,19 @@ export class PosProductService {
         };
       }),
       catchError((error: unknown) => {
+        // QUI-1527: un servidor sin `sort_by` (pantallas publicadas antes que
+        // él) lo rechaza con 400. Mejor la grilla en su orden que sin productos.
+        if (
+          filters.sort_by &&
+          error instanceof HttpErrorResponse &&
+          error.status === 400
+        ) {
+          return this.searchProducts(
+            { ...filters, sort_by: undefined },
+            page,
+            pageSize,
+          );
+        }
         console.error('PosProductService Error:', error);
         // E.1 review fix — `HttpErrorResponse` TAMBIÉN tiene `message`+`status`
         // y el guard de abajo lo dejaba pasar crudo ("Http failure response
@@ -906,6 +932,7 @@ export class PosProductService {
         is_on_sale: product.is_on_sale ?? false,
         sale_price: product.sale_price != null ? Number(product.sale_price) : null,
         active_promotion: activePromotion,
+        variants_price: product.variants_price ?? null,
         allow_pos_price_override: product.allow_pos_price_override === true,
         cost: product.cost_price ? parseFloat(product.cost_price) : undefined,
         category:

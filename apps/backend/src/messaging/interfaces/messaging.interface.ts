@@ -6,21 +6,24 @@
  * `social_channels`, decrypts its token in memory and routes to a provider.
  */
 
-export type MessagingChannel = 'whatsapp' | 'sms' | 'email';
+export type MessagingChannel = 'whatsapp' | 'sms' | 'email' | 'loyalty_card';
 
 export type MessagingProviderName =
   | 'meta_cloud'
   | 'sns_sms'
   | 'ses_email'
+  | 'loyalty_card'
   | 'console';
 
-export type MessagingMediaType = 'image' | 'document' | 'audio' | 'video';
+export type MessagingMediaType = 'image' | 'document' | 'audio' | 'video' | 'sticker';
 
 export interface OutboundMedia {
   type: MessagingMediaType;
   /** Public or presigned URL Meta can download. */
   url: string;
   filename?: string;
+  /** Audio in mono Ogg/Opus shown as a voice note (QUI-1524). */
+  voice?: boolean;
 }
 
 export interface OutboundTemplate {
@@ -103,6 +106,8 @@ export interface OutboundMessage {
    * the store inbox, never duplicated.
    */
   crm_message_id?: number;
+  /** Campaign the message belongs to: its benefit is what a card receives (QUI-1492). */
+  campaign_id?: number;
   /** QUI-1198: campaign name shown as the origin of the email in the inbox. */
   campaign_name?: string | null;
 }
@@ -122,6 +127,10 @@ export type MessagingErrorCode =
   | 'INVALID_REQUEST'
   | 'CHANNEL_NOT_CONFIGURED'
   | 'TIMEOUT'
+  | 'LOYALTY_OFF'
+  | 'BENEFIT_ENDED'
+  | 'CARD_CLOSED'
+  | 'CARD_NOT_ELIGIBLE'
   | 'PROVIDER_ERROR'
   | 'UNKNOWN';
 

@@ -5,6 +5,12 @@ import { OrdersService } from '../orders.service';
 import { PriceResolverService } from '../../products/services/price-resolver.service';
 import { PRODUCT_COUPON_CASES, burger, productCouponValidation } from '../../../../testing/product-coupon.fixture';
 import { splitLineForPartialCancel } from '../order-flow/utils/partial-cancel.util';
+import { claimLoyaltyRewardInTx } from '../../loyalty/rewards/loyalty-reward-claim.util';
+
+jest.mock('../../loyalty/rewards/loyalty-reward-claim.util', () => ({
+  ...jest.requireActual('../../loyalty/rewards/loyalty-reward-claim.util'),
+  claimLoyaltyRewardInTx: jest.fn().mockResolvedValue(true),
+}));
 
 const ORDER_ID = 100;
 const VERSION = '2026-10-25T10:00:00.000Z';
@@ -568,14 +574,14 @@ describe('OrderItemChangesService (QUI-650)', () => {
     const soda = (over: Record<string, any> = {}) =>
       mkLine(1, {
         quantity: 3, total_price: 30, skip_kds: false,
-        products: { id: 11, name: 'Gaseosa', product_type: 'physical', track_inventory: false, kds_delivery: true },
+        products: { id: 11, name: 'Gaseosa', product_type: 'physical', track_inventory: false, paper_delivery: true },
         ...over,
       });
     const lower = async (o: { mode?: string; task?: any; printed?: boolean } = {}) => {
       const emitter = { emit: jest.fn() };
       const ctx = build([soda()], {}, emitter);
       ctx.db.store_settings.findFirst.mockResolvedValue({
-        settings: { restaurant: { kitchen_mode: 'physical', kds_delivery_mode: o.mode ?? 'selected' } },
+        settings: { restaurant: { kitchen_mode: 'physical', paper_delivery_mode: o.mode ?? 'selected' } },
       });
       ctx.db.stores.findFirst = jest.fn().mockResolvedValue({ industries: ['restaurant'] });
       ctx.db.order_events.findMany.mockImplementation(async ({ where }: any) =>
@@ -619,6 +625,120 @@ describe('OrderItemChangesService (QUI-650)', () => {
     it('con «No», o si aún no había salido, no imprime nada', async () => {
       expect((await lower({ mode: 'off' })).result.kitchen.correction_document_ids).toBeUndefined();
       expect((await lower({ printed: false })).result.kitchen.correction_document_ids).toBeUndefined();
+    });
+  });
+
+  describe('QUI-1512 — nota y «Para llevar»', () => {
+    const setup = (lines: any[] = [mkLine(1), mkLine(2)], printed = false) => {
+      const emitter = { emit: jest.fn() };
+      const ctx: any = build(lines, { notes: null }, emitter);
+      ctx.db.order_items.updateMany = jest.fn().mockResolvedValue({ count: 1 });
+      ctx.db.kitchen_ticket_items = { findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn() };
+      ctx.kitchen.emitTicketUpdatedEvent = jest.fn().mockResolvedValue(undefined);
+      ctx.kitchen.activeTicketIdsOfOrder = jest.fn().mockResolvedValue([90, 91]);
+      ctx.history = {
+        snapshot: jest.fn().mockResolvedValue(null),
+        recordChanges: jest.fn().mockResolvedValue(undefined),
+        record: jest.fn().mockResolvedValue({ id: 7 }),
+      };
+      ctx.service.orderHistoryService = ctx.history;
+      if (printed) {
+        const task = { kitchen_ticket_id: 90, status: 'printed', error_code: null, claim_id: null };
+        ctx.db.store_settings.findFirst.mockResolvedValue({
+          settings: { restaurant: { kitchen_mode: 'physical', kitchen_auto_fire: { enabled: true } } },
+        });
+        ctx.db.stores.findFirst = jest.fn().mockResolvedValue({ industries: ['restaurant'] });
+        ctx.db.kitchen_tickets = {
+          findMany: jest.fn().mockResolvedValue([
+            { id: 90, table_id: null, items: [{ order_item_id: 1, status: 'in_preparation' }] },
+          ]),
+        };
+        ctx.db.kitchen_print_tasks = {
+          findMany: jest.fn().mockResolvedValue([task]),
+          findFirst: jest.fn().mockResolvedValue(task),
+          createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        };
+      }
+      return { ctx, emitter };
+    };
+    const dto = { details: [{ order_item_id: 1, notes: 'bien asado', is_takeaway: true }] };
+
+    it('solo guarda la nota y la marca: ni precios, ni totales, ni inventario, ni entrega', async () => {
+      const { ctx } = setup();
+      const preview = await ctx.service.preview(ORDER_ID, dto);
+      expect(preview).toMatchObject({ can_apply: true, lines: [] });
+      expect(preview.totals.after).toEqual(preview.totals.before);
+
+      await applyV(ctx, dto);
+      expect(ctx.db.order_items.updateMany.mock.calls.map(([a]: any) => [a.where.id, a.data])).toEqual([
+        [1, { notes: 'bien asado', updated_at: expect.any(Date) }],
+        [1, { is_takeaway: true, updated_at: expect.any(Date) }],
+      ]);
+      expect(ctx.db.order_items.update).not.toHaveBeenCalled();
+      expect(ctx.orderFlow.recalcOrderTotalsFromActiveLinesInTx).not.toHaveBeenCalled();
+      expect(ctx.promotionEngine.quoteDiscounts).not.toHaveBeenCalled();
+      expect(ctx.stockLevel.reserveStock).not.toHaveBeenCalled();
+      expect(ctx.kitchen.fireOrderItemsInTx).not.toHaveBeenCalled();
+    });
+
+    it('si ya estaba impresa, sale la hoja de corrección con el antes y el ahora', async () => {
+      const { ctx, emitter } = setup(undefined, true);
+      await applyV(ctx, dto);
+      expect(ctx.history.record.mock.calls[0][1]).toMatchObject({
+        type: 'kitchen_corrected',
+        payload: {
+          lines: [{
+            order_item_id: 1,
+            note: { before: 'sin sal', after: 'bien asado' },
+            takeaway: { before: false, after: true },
+          }],
+        },
+      });
+      expect(ctx.db.kitchen_print_tasks.createMany.mock.calls[0][0].data[0]).toMatchObject({
+        kind: 'correction', document_id: '90:correction:details:7',
+      });
+      expect(emitter.emit).toHaveBeenCalledWith('kitchen.print_requested', expect.anything());
+    });
+
+    it('la nota de la orden se guarda y se puede borrar', async () => {
+      const { ctx } = setup();
+      await applyV(ctx, { order_notes: 'todo sin sal' });
+      expect(ctx.db.orders.update.mock.calls[0][0].data).toMatchObject({ notes: 'todo sin sal' });
+    });
+
+    it('la nota de la orden llega a las pantallas de cocina abiertas; una de línea no las recorre', async () => {
+      const { ctx } = setup();
+      await applyV(ctx, { order_notes: 'alergia al maní' });
+      expect(ctx.kitchen.activeTicketIdsOfOrder).toHaveBeenCalledWith(ORDER_ID);
+      expect(ctx.kitchen.emitTicketUpdatedEvent.mock.calls).toEqual([[90], [91]]);
+
+      const line = setup().ctx;
+      await applyV(line, dto);
+      expect(line.kitchen.activeTicketIdsOfOrder).not.toHaveBeenCalled();
+    });
+
+    it('un producto nuevo nace con su nota y «Para llevar»', async () => {
+      const { ctx } = setup([mkLine(1)]);
+      ctx.db.products.findMany.mockResolvedValue([{
+        id: 50, name: 'Limonada', product_type: 'physical', is_sellable: true, state: 'active',
+        base_price: 40, track_inventory: false, product_variants: [], price_unit_quantity: null,
+      }]);
+      await applyV(ctx, { add: [{ product_id: 50, quantity: 1, notes: 'sin hielo', is_takeaway: true }] });
+      expect(ctx.db.order_items.create.mock.calls[0][0].data).toMatchObject({
+        notes: 'sin hielo', is_takeaway: true,
+      });
+    });
+
+    it('rechaza lo que no cambia nada, la línea que se quita y la que no existe', async () => {
+      const { ctx } = setup();
+      const errorCode = ErrorCodes.ORD_ITEM_CHANGES_INVALID_001.code;
+      for (const bad of [
+        { details: [{ order_item_id: 1, notes: 'sin sal', is_takeaway: false }] },
+        { details: [{ order_item_id: 1, notes: 'x' }], remove: [{ order_item_id: 1 }] },
+        { details: [{ order_item_id: 99, notes: 'x' }] },
+      ]) {
+        await expect(ctx.service.preview(ORDER_ID, bad)).rejects.toMatchObject({ errorCode });
+      }
     });
   });
 
@@ -1331,6 +1451,23 @@ describe('OrderItemChangesService (QUI-650)', () => {
     expect(p.totals.after.discount).toBe(12.5); // 2.5 de la línea restante + 10 manual
     await applyV(ctx, { remove: [{ order_item_id: 1 }], reason: 'motivo ok' });
     expect(ctx.orderFlow.recalcOrderTotalsFromActiveLinesInTx).toHaveBeenCalledWith(ctx.db, expect.anything(), ORDER_ID, { discountOverride: 12.5 });
+  });
+
+  it.each([['premio', 71], ['cupón normal', undefined]])('QUI-1492) %s: un premio queda apartado con su nuevo descuento antes de tocar los productos', async (_name, loyalty_reward_id) => {
+    const ctx = build([mkLine(1, { discount_amount: 5 }), mkLine(2, { discount_amount: 5 })], { discount_amount: 10, coupon_code: 'C', coupon_id: 1 });
+    ctx.coupons.validate.mockResolvedValue({ coupon_id: 1, discount_amount: 6, loyalty_reward_id });
+    const claim = jest.mocked(claimLoyaltyRewardInTx);
+    claim.mockClear();
+    await applyV(ctx, { remove: [{ order_item_id: 1 }], reason: 'motivo ok' });
+    expect(claim).toHaveBeenCalledTimes(loyalty_reward_id ? 1 : 0);
+    if (!loyalty_reward_id) return;
+    expect(claim).toHaveBeenCalledWith(
+      ctx.db,
+      expect.objectContaining({ coupon_id: 1, order_id: ORDER_ID, discount_gross: 6, settled: false }),
+    );
+    expect(claim.mock.invocationCallOrder[0]).toBeLessThan(
+      ctx.orderFlow.cancelOrderItemInTx.mock.invocationCallOrder[0],
+    );
   });
 
   it('R3-6a) coupon_uses.discount_applied de ESTA orden sigue al nuevo descuento del cupón', async () => {

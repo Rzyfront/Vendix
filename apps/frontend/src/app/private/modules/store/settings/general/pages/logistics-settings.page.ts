@@ -76,7 +76,7 @@ import { GeneralSettingsStore } from '../services/general-settings.store';
               enable_dispatch_to_pool: true
             }
           "
-          (settingsChange)="store.onSectionChange('dispatch', $event)" />
+          (settingsChange)="store.onDispatchChange($event)" />
       </app-settings-section>
 
       <!-- Reparto (tarifa por defecto del repartidor) -->

@@ -95,6 +95,10 @@ describe('PaymentTimeoutCleanupJob', () => {
           },
         },
       );
+      // QUI-1533: el pedido de WhatsApp que registró la tienda no vence, como el de caja.
+      expect(where.AND).toContainEqual({ NOT: { channel: 'whatsapp', created_by_user_id: { not: null } } });
+      // QUI-1543: pago por acordar por WhatsApp (sin fila de pago) tampoco vence.
+      expect(where.AND).toContainEqual({ NOT: { channel: 'whatsapp', payments: { none: {} } } });
       // Lo que ya filtraba sigue igual.
       expect(where.state).toBe('pending_payment');
       expect(where.channel).toEqual({ not: 'pos' });
@@ -193,6 +197,16 @@ describe('PaymentTimeoutCleanupJob', () => {
           },
         ],
       });
+    });
+
+    it('QUI-1492: un pedido de $0 por un premio de fidelidad no se cancela; ningún otro de $0 queda por fuera', async () => {
+      const { job, prisma } = buildJob();
+
+      await job.handlePendingPaymentTimeout();
+
+      const where = prisma.orders.findMany.mock.calls[0][0].where;
+      expect(where.AND).toContainEqual({ NOT: { grand_total: { lte: 0 }, loyalty_rewards: { some: {} } } });
+      expect(where.AND.filter((rule: any) => rule.NOT?.grand_total)).toHaveLength(2);
     });
 
     it('PR #1683 P2-4: un pedido de $0 con productos (cupón del 100 %) se sigue tomando como antes', async () => {

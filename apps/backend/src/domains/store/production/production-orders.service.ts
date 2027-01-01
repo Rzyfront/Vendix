@@ -46,7 +46,11 @@ import {
   type SaleLineForPlan,
 } from './production-order-lines.util';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
-import { findPlantLocations } from '../manufacturing/plants/plant-resolution.util';
+import {
+  findDefaultPlantId,
+  findPlantLocations,
+} from '../manufacturing/plants/plant-resolution.util';
+import { OrderSequenceService } from '../manufacturing/orders/order-sequence.service';
 import { ProductionSessionsService } from './sessions/production-sessions.service';
 import {
   ProductionAttribution,
@@ -148,6 +152,29 @@ const RESTART_BLOCKED_SALE_STATES = ['cancelled', 'refunded', 'finished'];
 
 /** Tamaño de página por defecto y máximo de la lista del día (S20). */
 const PRODUCTION_DAY_PAGE_MAX = 500;
+
+const ORDER_LIST_INCLUDE = {
+  product: {
+    select: { id: true, name: true, sku: true, stock_unit: true },
+  },
+  recipe: {
+    select: {
+      id: true,
+      is_active: true,
+      status: true,
+      yield_quantity: true,
+      yield_unit: true,
+      waste_percent: true,
+    },
+  },
+  product_variant: { select: { id: true, name: true } },
+  sale_order: { select: { order_number: true } },
+} satisfies Prisma.production_ordersInclude;
+
+/** The scoped client is untyped: this is what the list reads. */
+type OrderListRow = Prisma.production_ordersGetPayload<{
+  include: typeof ORDER_LIST_INCLUDE;
+}>;
 
 type DayCursorRow = { due_date: Date | null; id: number };
 
@@ -261,6 +288,8 @@ export class ProductionOrdersService {
     // Sesión de producción del día: atribuye el consumo a la jornada del
     // operador. Opcional solo para los specs que construyen el servicio a mano.
     private readonly sessions?: ProductionSessionsService,
+    // QUI-1532: consecutive (OP-…) of the manual kitchen orders.
+    private readonly sequences?: OrderSequenceService,
   ) {}
 
   /**
@@ -499,23 +528,36 @@ export class ProductionOrdersService {
       recipe.yield_unit,
     );
 
-    const created = await this.prisma.production_orders.create({
-      data: {
-        store_id,
-        product_id: dto.product_id,
-        recipe_id: dto.recipe_id,
-        planned_qty: new Prisma.Decimal(dto.planned_qty),
-        status: 'draft',
-        // Born in Producción: never listed by Planta.
-        production_site: 'kitchen',
-        // S1: the order is born knowing what it must consume (consumed_qty = 0).
-        lines: {
-          create: plannedLinesCreate(
-            computeRequirements(recipe, Number(dto.planned_qty)),
-          ),
-        },
+    // QUI-1532: made in the chosen plant, else in the only active one the user
+    // reaches (the form has nothing to ask). With several and none chosen, it is
+    // born without plant and `complete()` makes it in the default one.
+    if (dto.plant_id != null) await this.assertOrderPlant(store_id, dto.plant_id);
+    const plant_id = dto.plant_id ?? (await this.onlyActivePlant(store_id));
+
+    const data: Prisma.production_ordersUncheckedCreateInput = {
+      store_id,
+      product_id: dto.product_id,
+      recipe_id: dto.recipe_id,
+      planned_qty: new Prisma.Decimal(dto.planned_qty),
+      status: 'draft',
+      // A kitchen order: its detail and actions are the ones of this service.
+      production_site: 'kitchen',
+      ...(plant_id != null && { plant_id }),
+      // S1: the order is born knowing what it must consume (consumed_qty = 0).
+      lines: {
+        create: plannedLinesCreate(
+          computeRequirements(recipe, Number(dto.planned_qty)),
+        ),
       },
-    });
+    };
+    const sequences = this.sequences;
+    const created = sequences
+      ? await this.prisma.$transaction(async (tx: Prisma.TransactionClient) =>
+          tx.production_orders.create({
+            data: { ...data, order_number: await sequences.next(tx, store_id) },
+          }),
+        )
+      : await this.prisma.production_orders.create({ data });
 
     if (dto.notes) {
       // Persist notes via the dedicated update endpoint to keep the create
@@ -524,6 +566,48 @@ export class ProductionOrdersService {
 
     this.emitUpdated(created);
     return created;
+  }
+
+  /**
+   * The only active plant the user reaches, `null` with none or several. Same
+   * rule as `ManufacturingPlantsService.resolveForOrder`, without its errors.
+   */
+  private async onlyActivePlant(store_id: number): Promise<number | null> {
+    const access = await resolvePlantAccess(this.plantAccessReader);
+    const plants: Array<{ id: number }> = await this.prisma.manufacturing_plants.findMany({
+      where: { store_id, is_active: true, ...plantAccessWhere(access, 'id') },
+      select: { id: true },
+      take: 2,
+    });
+    return plants.length === 1 ? plants[0].id : null;
+  }
+
+  /**
+   * QUI-1532: a kitchen order without plant is shown as made in the default
+   * plant, so it works with that plant's locations. `null` for Planta (it
+   * resolves its own locations) and in stores without active plants.
+   */
+  private async defaultKitchenPlant(
+    order: unknown,
+    options?: CompleteProductionOptions,
+  ): Promise<number | null> {
+    const { store_id, production_site } = order as {
+      store_id: number;
+      production_site?: string | null;
+    };
+    if (options?.sourceModule === 'manufacturing' || production_site === 'plant') return null;
+    return findDefaultPlantId(this.prisma, store_id);
+  }
+
+  /** The plant of a kitchen order: of this store, active and one of the user's. */
+  private async assertOrderPlant(store_id: number, plant_id: number): Promise<void> {
+    const plant = await this.prisma.manufacturing_plants.findFirst({
+      where: { id: plant_id, store_id },
+      select: { is_active: true },
+    });
+    if (!plant) throw new VendixHttpException(ErrorCodes.MFG_PLANT_NOT_FOUND);
+    if (!plant.is_active) throw new VendixHttpException(ErrorCodes.MFG_PLANT_INACTIVE);
+    assertPlantAccess(await resolvePlantAccess(this.plantAccessReader), plant_id);
   }
 
   // -------------------------------------------------------------------- find
@@ -553,7 +637,9 @@ export class ProductionOrdersService {
     const skip = (page - 1) * limit;
 
     const where: Prisma.production_ordersWhereInput = {
-      ...(site && { AND: [productionSiteWhere(site)] }),
+      ...(site && {
+        AND: [productionSiteWhere(site), ...(await this.kitchenAccessWhere(site))],
+      }),
       ...(status && { status }),
       ...(product_id && { product_id }),
       ...(recipe_id && { recipe_id }),
@@ -571,45 +657,56 @@ export class ProductionOrdersService {
         skip,
         take: limit,
         orderBy: { [sort_by]: sort_order === 'asc' ? 'asc' : 'desc' },
-        include: {
-          product: {
-            select: { id: true, name: true, sku: true, stock_unit: true },
-          },
-          recipe: {
-            select: {
-              id: true,
-              is_active: true,
-              status: true,
-              yield_quantity: true,
-              yield_unit: true,
-              waste_percent: true,
-            },
-          },
-          product_variant: { select: { id: true, name: true } },
-          sale_order: { select: { order_number: true } },
-        },
+        include: ORDER_LIST_INCLUDE,
       }),
       this.prisma.production_orders.count({ where }),
     ]);
 
-    const liveRecipes = await this.loadLiveRecipesForProducts(
-      store_id,
-      data.map((row) => row.product_id),
-    );
-
+    const rows = await this.withRecipeState<OrderListRow>(store_id, data);
     return {
-      data: data.map(({ sale_order, ...row }) => ({
+      data: rows.map(({ sale_order, ...row }) => ({
         ...row,
         sale_order_number: sale_order?.order_number ?? null,
-        production_recipe_state: this.recipeStateForOrder(liveRecipes, {
-          product_id: row.product_id,
-          product_variant_id:
-            (row as { product_variant_id?: number | null }).product_variant_id ?? null,
-          recipe: row.recipe as { is_active?: boolean | null; status?: string | null } | null,
-        }),
       })),
       total,
     };
+  }
+
+  /**
+   * QUI-1532: kitchen orders a user assigned to plants may open, the same rule
+   * as `findOne`: the ones of those plants and the ones without plant.
+   */
+  private async kitchenAccessWhere(
+    site?: ProductionSite,
+  ): Promise<Prisma.production_ordersWhereInput[]> {
+    if (site !== 'kitchen') return [];
+    const access = await resolvePlantAccess(this.plantAccessReader);
+    return access.restricted ? [{ OR: [plantAccessWhere(access), { plant_id: null }] }] : [];
+  }
+
+  /** Adds `production_recipe_state` to rows already read, in a single query. */
+  async withRecipeState<
+    T extends {
+      product_id: number;
+      product_variant_id?: number | null;
+      recipe?: { is_active?: boolean | null; status?: string | null } | null;
+    },
+  >(
+    store_id: number,
+    rows: T[],
+  ): Promise<Array<T & { production_recipe_state: ProductionRecipeState }>> {
+    const liveRecipes = await this.loadLiveRecipesForProducts(
+      store_id,
+      rows.map((row) => row.product_id),
+    );
+    return rows.map((row) => ({
+      ...row,
+      production_recipe_state: this.recipeStateForOrder(liveRecipes, {
+        product_id: row.product_id,
+        product_variant_id: row.product_variant_id ?? null,
+        recipe: row.recipe,
+      }),
+    }));
   }
 
   /** Cast: checking the scoped delegate against the minimal shape is very slow for tsc. */
@@ -637,6 +734,7 @@ export class ProductionOrdersService {
             preparation_time_minutes: true,
           },
         },
+        plant: { select: { id: true, name: true } },
         product_variant: { select: { id: true, name: true } },
         recipe: {
           select: {
@@ -667,8 +765,8 @@ export class ProductionOrdersService {
     if (!order) {
       throw new VendixHttpException(ErrorCodes.PRODUCTION_ORDER_NOT_FOUND);
     }
-    // QUI-1013 fase 2: a Planta order (with plant) is only reachable by the
-    // users of that plant. Kitchen orders (no plant) are not affected.
+    // QUI-1013 fase 2: an order with plant (Planta or, since QUI-1532, kitchen)
+    // is only reachable by the users of that plant. Without plant, by anyone.
     const orderPlantId = (order as { plant_id?: number | null }).plant_id ?? null;
     if (orderPlantId != null) {
       assertPlantAccess(await resolvePlantAccess(this.plantAccessReader), orderPlantId);
@@ -824,11 +922,10 @@ export class ProductionOrdersService {
     // que ya estaba en curso: su consumo se atribuye a la sesión de quien la
     // termina (inventory_transactions.production_session_id).
     const productionSessionId = await this.assertProductionSession();
+    const ownPlantId = (order as { plant_id?: number | null }).plant_id ?? null;
+    const plantId = ownPlantId ?? (await this.defaultKitchenPlant(order, options));
     // El consumo va a la sesión del día de la planta que produce la orden.
-    const attribution = await this.attributeProduction(
-      productionSessionId,
-      (order as { plant_id?: number | null }).plant_id,
-    );
+    const attribution = await this.attributeProduction(productionSessionId, plantId);
 
     // Stock columns (stock_levels.quantity_on_hand,
     // inventory_cost_layers.quantity_remaining) are Int. The produced quantity
@@ -924,10 +1021,7 @@ export class ProductionOrdersService {
     // QUI-1013: an order made in a plant works with that plant's locations
     // when the caller did not choose them (restaurant endpoint, sale-linked
     // orders). Planta passes its own (plant → settings → none) resolution.
-    const plantLocations = await findPlantLocations(
-      this.prisma,
-      (order as { plant_id?: number | null }).plant_id,
-    );
+    const plantLocations = await findPlantLocations(this.prisma, plantId);
     const inputLocationId =
       options?.inputLocationId ?? plantLocations?.input_location_id ?? undefined;
     // The plant-only rules (shortage judged in the input location, add-ons
@@ -1174,7 +1268,7 @@ export class ProductionOrdersService {
       // 1b'''. QUI-1013: this delivery with its date (plant reports add these
       // rows by period). Before the lines accumulate it: an order produced
       // before the table existed carries its previous totals over first.
-      await recordProductionOutput(tx as unknown as OutputWriter, order as unknown as OutputOrderSnapshot, {
+      await recordProductionOutput(tx as unknown as OutputWriter, { ...order, plant_id: plantId } as unknown as OutputOrderSnapshot, {
         producedQty,
         actualCost: totalConsumedCost,
         consumptions: lineConsumptions,
@@ -1198,6 +1292,8 @@ export class ProductionOrdersService {
           produced_at: new Date(),
           updated_at: new Date(),
           ...(attachedRecipeId != null && { recipe_id: attachedRecipeId }),
+          // QUI-1532: keeps the plant that made it, even if the default changes.
+          ...(ownPlantId == null && plantId != null && { plant_id: plantId }),
           // Una orden iniciada sin sesión (p. ej. por un pedido programado)
           // queda ligada a la jornada de quien la produce.
           ...(attribution.production_session_id != null &&
@@ -1747,8 +1843,17 @@ export class ProductionOrdersService {
         (order as { product_variant_id?: number | null }).product_variant_id ?? null,
       recipe: order.recipe as { is_active?: boolean | null; status?: string | null } | null,
     });
+    // QUI-1532: an order without plant belongs to the default one, as in the list.
+    const plant =
+      (order as { plant?: { id: number; name: string } | null }).plant ??
+      (await this.prisma.manufacturing_plants.findFirst({
+        where: { store_id, is_active: true },
+        orderBy: [{ is_default: 'desc' }, { id: 'asc' }],
+        select: { id: true, name: true },
+      }));
     return {
       ...order,
+      plant,
       lines: supplyLines,
       can_restart,
       production_recipe_state,
@@ -1974,21 +2079,35 @@ export class ProductionOrdersService {
     const local = resolveLocalDateRange(range, timezone);
     const naive = resolveLocalDateOnlyRange(range, timezone);
 
-    // QUI-1013 fase 2: on Planta, a user assigned to plants only sees those
-    // plants; asking for another plant is a 403, not an empty day.
+    // QUI-1013 fase 2 (and QUI-1532 in the kitchen): a user assigned to plants
+    // only sees those plants; asking for another one is a 403, not an empty day.
     let accessWhere: Prisma.production_ordersWhereInput = {};
-    if (site === 'plant') {
-      const access = await resolvePlantAccess(this.plantAccessReader);
-      if (plant_id != null) assertPlantAccess(access, plant_id);
-      else accessWhere = plantAccessWhere(access);
+    let kitchenAccess: Prisma.production_ordersWhereInput[] = [];
+    if (site && plant_id != null) {
+      assertPlantAccess(await resolvePlantAccess(this.plantAccessReader), plant_id);
+    } else if (site === 'plant') {
+      accessWhere = plantAccessWhere(await resolvePlantAccess(this.plantAccessReader));
+    } else {
+      kitchenAccess = await this.kitchenAccessWhere(site);
     }
+    // QUI-1532: a kitchen order without plant belongs to the default plant.
+    const withoutPlantToo =
+      site === 'kitchen' &&
+      plant_id != null &&
+      (await findDefaultPlantId(this.prisma, store_id)) === plant_id;
 
     const dayWhere: Prisma.production_ordersWhereInput = {
       status: { not: 'cancelled' },
       // QUI-1013: a plant's production session only sees that plant's orders.
-      ...(plant_id != null ? { plant_id } : accessWhere),
+      ...(plant_id != null && !withoutPlantToo ? { plant_id } : accessWhere),
       // Each screen sees only its own orders (Producción `kitchen`, Planta `plant`).
-      ...(site && { AND: [productionSiteWhere(site)] }),
+      ...(site && {
+        AND: [
+          productionSiteWhere(site),
+          ...kitchenAccess,
+          ...(withoutPlantToo ? [{ OR: [{ plant_id }, { plant_id: null }] }] : []),
+        ],
+      }),
       OR: [
         { order_id: { not: null }, due_date: { gte: local.startDate, lte: local.endDate } },
         { order_id: null, due_date: { gte: naive.startDate, lte: naive.endDate } },

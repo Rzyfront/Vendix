@@ -82,7 +82,7 @@ describe('AutoEntryService · autorretención (r14 H1)', () => {
       .mockResolvedValue([
         { account_code: '413505', description: 'Revenue', debit_amount: 0, credit_amount: 1000 },
       ]);
-    return { service, create, recordSkip };
+    return { service, create, recordSkip, scoped };
   };
 
   const self_line = (over: Record<string, unknown> = {}) =>
@@ -547,6 +547,41 @@ describe('AutoEntryService · autorretención (r14 H1)', () => {
       const net = await post({ ...taxes, is_adjustment_note });
       expect(net('support_document.accepted.vat_deductible')).toBe(190 * sign);
       expect(net('support_document.accepted.expense')).toBe(1080 * sign);
+    });
+
+    it('QUI-1421: de una compra solo asienta la retención, no repite compra ni IVA', async () => {
+      const purchase = { ...taxes, purchase_order_id: 3, withholding_amount: 40 };
+      const net = await post(purchase);
+      expect(net('support_document.accepted.accounts_payable')).toBe(40);
+      expect(net('support_document.accepted.withholding_payable')).toBe(-40);
+      expect(net('support_document.accepted.expense')).toBe(0);
+      expect(net('support_document.accepted.vat_deductible')).toBe(0);
+      // Con la cuenta castigada, esa parte sale del ingreso del castigo.
+      const forgiven = await post({ ...purchase, written_off_amount: 40 });
+      expect(forgiven('support_document.accepted.accounts_payable')).toBe(0);
+      expect(forgiven('ap.write_off.other_income')).toBe(40);
+    });
+
+    it('QUI-1421: de una compra y sin retención no crea asiento ni queda pendiente', async () => {
+      const { service, create, scoped } = build();
+      const updateMany = jest.fn();
+      Object.assign(scoped.invoices, { updateMany });
+      Object.assign(scoped, { fiscal_transmissions: { updateMany } });
+      await expect(
+        service.onSupportDocumentAccepted({
+          invoice_id: 8,
+          organization_id: 1,
+          subtotal: 1000,
+          tax_amount: 0,
+          total: 1000,
+          purchase_order_id: 3,
+        }),
+      ).resolves.toBeNull();
+      expect(create).not.toHaveBeenCalled();
+      expect(updateMany).toHaveBeenCalledWith({
+        where: { id: 8, organization_id: 1 },
+        data: { accounting_status: 'not_applicable' },
+      });
     });
 
     it('la nota sobre una deuda castigada revierte el ingreso, no Proveedores otra vez', async () => {

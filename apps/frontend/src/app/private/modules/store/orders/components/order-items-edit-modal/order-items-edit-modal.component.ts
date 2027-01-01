@@ -29,6 +29,7 @@ import {
   ToastService,
 } from '../../../../../../shared/components';
 import { isEmptiedOrder } from '../../utils/emptied-order.util';
+import { bookingNoteText } from '../../../../../../shared/utils/booking-note.util';
 import type { IconName } from '../../../../../../shared/components/icon/icons.registry';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { ReasonChipsComponent } from '../../../../../../shared/components/reason-chips/reason-chips.component';
@@ -94,6 +95,12 @@ export interface OrderItemDraftLine {
   kitchen_status_label: string;
   /** Línea nueva creada con "+" sobre una línea que ya estaba en cocina/entregada. */
   from_locked: boolean;
+  /** Nota de la línea, tal como la escribe la persona. */
+  note: string;
+  original_note: string;
+  /** Se empaca para llevar. */
+  takeaway: boolean;
+  original_takeaway: boolean;
 }
 
 export interface ChipView {
@@ -127,9 +134,8 @@ export const UNKNOWN_OUTCOME_MESSAGE =
 export const RELOAD_FAILED_MESSAGE =
   'No pudimos recargar la orden. Cierra esta ventana y vuelve a abrir el detalle antes de reintentar.';
 
-const MAX_RESULTS = 20;
-/** Productos precargados en el buscador al abrir el modal, sin término. */
-const SUGGESTED_RESULTS = 5;
+/** Productos por lote, con o sin texto; «Ver más» trae el siguiente. */
+const RESULTS_PAGE_SIZE = 20;
 const SEARCH_DEBOUNCE_MS = 300;
 
 const round2 = (value: number): number => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
@@ -192,6 +198,8 @@ export class OrderItemsEditModalComponent {
 
   readonly isOpen = model<boolean>(false);
   readonly order = input.required<Order>();
+  /** QUI-1512 — «Para llevar» solo tiene sentido en un restaurante. */
+  readonly restaurant = input(false);
   readonly saved = output<Order>();
   /** La orden se recargó (o no se pudo recargar: `null`) y la página debería refrescarse. */
   readonly orderReloaded = output<Order | null>();
@@ -201,8 +209,18 @@ export class OrderItemsEditModalComponent {
   readonly searchTerm = signal('');
   readonly searching = signal(false);
   readonly searchResults = signal<Product[]>([]);
+  readonly loadingMore = signal(false);
+  /** Lo último que llegó: de ahí sigue «Ver más». */
+  private readonly loadedPage = signal({ term: '', page: 1, hasMore: false });
+  readonly hasMoreResults = computed(
+    () => this.loadedPage().hasMore && this.loadedPage().term === this.searchTerm().trim(),
+  );
   readonly expandedProductId = signal<number | null>(null);
   readonly reason = signal('');
+  readonly itemNoteMaxLength = 200;
+  readonly orderNoteMaxLength = 500;
+  /** Nota general de la orden en edición. */
+  readonly orderNote = signal('');
   readonly cancellationTypes = signal<Record<number, ItemCancellationType>>({});
   readonly conflictMessage = signal<string | null>(null);
   /** Tras un resultado desconocido y una recarga fallida no se permite reintentar (evita duplicar líneas). */
@@ -224,9 +242,14 @@ export class OrderItemsEditModalComponent {
     error: string | null;
   } | null>(null);
 
-  private readonly search$ = new Subject<string>();
+  private readonly search$ = new Subject<{ term: string; page: number }>();
   private readonly refreshPreview$ = new Subject<void>();
   private newKeySeq = 0;
+
+  /** La que había al abrir: si la orden se refresca detrás, no cuenta como cambio. */
+  private readonly originalOrderNote = signal('');
+  /** Una orden sin ítems activos sigue en otra: su nota no se cambia desde aquí. */
+  readonly canEditOrderNote = computed(() => !isEmptiedOrder(this.currentOrder()));
 
   /** Líneas anuladas: solo lectura, no bloquean el guardado. */
   readonly cancelledLines = computed(() =>
@@ -273,17 +296,38 @@ export class OrderItemsEditModalComponent {
         product_id: l.product_id as number,
         ...(l.product_variant_id != null ? { product_variant_id: l.product_variant_id } : {}),
         quantity: l.quantity,
+        ...(l.note.trim() ? { notes: l.note.trim() } : {}),
+        ...(l.takeaway ? { is_takeaway: true } : {}),
       }));
+    const details = lines
+      .filter((l) => l.existing && !l.removed)
+      .map((l) => ({
+        order_item_id: l.existing!.id,
+        ...(l.note.trim() !== l.original_note ? { notes: l.note.trim() || null } : {}),
+        ...(l.takeaway !== l.original_takeaway ? { is_takeaway: l.takeaway } : {}),
+      }))
+      .filter((d) => 'notes' in d || 'is_takeaway' in d);
+    const orderNote = this.orderNote().trim();
     const dto: ItemChangesDto = {};
     if (add.length) dto.add = add;
     if (update.length) dto.update = update;
     if (remove.length) dto.remove = remove;
+    if (details.length) dto.details = details;
+    if (this.canEditOrderNote() && orderNote !== this.originalOrderNote()) {
+      dto.order_notes = orderNote || null;
+    }
     return dto;
   });
   private readonly changeKey = computed(() => JSON.stringify(this.changeSet()));
   readonly hasChanges = computed(() => {
     const c = this.changeSet();
-    return !!(c.add?.length || c.update?.length || c.remove?.length);
+    return !!(
+      c.add?.length ||
+      c.update?.length ||
+      c.remove?.length ||
+      c.details?.length ||
+      c.order_notes !== undefined
+    );
   });
   readonly hasRemovals = computed(() => !!this.changeSet().remove?.length);
 
@@ -387,31 +431,52 @@ export class OrderItemsEditModalComponent {
       }
     });
 
-    // Mismo motor y filtros que el POS (`buildProductFilters`): con término
-    // manda el rank de la búsqueda inteligente; sin término se precargan los
-    // primeros SUGGESTED_RESULTS en el orden de la grilla del POS
-    // (destacados → más vendidos). Solo vendibles: nunca insumos puros.
+    // Mismo motor y filtros que el POS (`buildProductFilters`), con o sin
+    // texto de menor a mayor precio (QUI-1535). Solo vendibles: nunca insumos
+    // puros.
     this.search$
       .pipe(
         debounceTime(SEARCH_DEBOUNCE_MS),
-        tap(() => this.searching.set(true)),
-        switchMap((term) =>
+        tap(({ page }) => {
+          this.searching.set(page === 1);
+          this.loadingMore.set(page > 1);
+        }),
+        switchMap(({ term, page }) =>
           this.productsService
             .getProducts({
               state: ProductState.ACTIVE,
               include_variants: true,
               is_sellable: true,
-              ...(term
-                ? { search: term, limit: MAX_RESULTS }
-                : { limit: SUGGESTED_RESULTS, featured_first: true, best_selling_first: true }),
+              sort_by: 'price_asc',
+              page,
+              limit: RESULTS_PAGE_SIZE,
+              ...(term ? { search: term } : {}),
             })
-            .pipe(catchError(() => of(null))),
+            .pipe(
+              map((response) => ({ term, page, response })),
+              catchError(() => of({ term, page, response: null })),
+            ),
         ),
         takeUntilDestroyed(),
       )
-      .subscribe((response) => {
+      .subscribe(({ term, page, response }) => {
         this.searching.set(false);
-        if (response) this.searchResults.set(response.data ?? []);
+        this.loadingMore.set(false);
+        if (!response) {
+          if (page > 1) this.toastService.error('No se pudieron cargar más productos. Intenta de nuevo.');
+          return;
+        }
+        const found = response.data ?? [];
+        this.searchResults.update((shown) => {
+          if (page === 1) return found;
+          const ids = new Set(shown.map((product) => product.id));
+          return [...shown, ...found.filter((product) => !ids.has(product.id))];
+        });
+        this.loadedPage.set({
+          term,
+          page,
+          hasMore: page < (response.pagination?.totalPages ?? 1),
+        });
       });
 
     // Preview dinámico: debounce ante cambios, switchMap cancela el request anterior.
@@ -450,6 +515,9 @@ export class OrderItemsEditModalComponent {
       : (order.order_items ?? []).filter((i) => !i.cancelled_at);
     this.draft.set(items.map((item) => this.fromExisting(item)));
     this.reason.set('');
+    const orderNote = (order.notes ?? '').trim();
+    this.originalOrderNote.set(orderNote);
+    this.orderNote.set(orderNote);
     this.cancellationTypes.set({});
     this.conflictMessage.set(null);
     this.reloadFailed.set(false);
@@ -458,7 +526,8 @@ export class OrderItemsEditModalComponent {
     this.searchResults.set([]);
     this.expandedProductId.set(null);
     this.saving.set(false);
-    this.search$.next('');
+    this.loadedPage.set({ term: '', page: 1, hasMore: false });
+    this.search$.next({ term: '', page: 1 });
   }
 
   private fromExisting(item: OrderItem): OrderItemDraftLine {
@@ -470,6 +539,9 @@ export class OrderItemsEditModalComponent {
       !!last && last.status !== 'delivered' && last.status !== 'cancelled' && last.status !== 'expired';
     const inKitchen = item.inventory_consumed_at_fire === true || liveKds;
     const quantity = Number(item.quantity) || 1;
+    // La reserva guardada en la nota la conserva el servidor (QUI-1152).
+    const note = (bookingNoteText(item.notes) ?? '').trim();
+    const takeaway = item.is_takeaway === true;
     return {
       key: `e-${item.id}`,
       existing: item,
@@ -490,6 +562,10 @@ export class OrderItemsEditModalComponent {
       kitchen_ticket_number: last?.kitchen_ticket?.daily_number ?? null,
       kitchen_status_label: last ? (KDS_STATUS_ES[last.status] ?? last.status) : 'enviado',
       from_locked: false,
+      note,
+      original_note: note,
+      takeaway,
+      original_takeaway: takeaway,
     };
   }
 
@@ -532,13 +608,26 @@ export class OrderItemsEditModalComponent {
     }
   }
 
-  private addToNewLine(source: OrderItemDraftLine): void {
-    const same = this.draft().find(
+  /**
+   * Línea nueva a la que se suma otra unidad del mismo producto. Una que ya tiene
+   * nota o «Para llevar» no sirve: la unidad agregada heredaría lo que nadie pidió.
+   */
+  private plainNewLine(
+    productId: number | null,
+    variantId: number | null,
+  ): OrderItemDraftLine | undefined {
+    return this.draft().find(
       (l) =>
         !l.existing &&
-        l.product_id === source.product_id &&
-        l.product_variant_id === source.product_variant_id,
+        l.product_id === productId &&
+        l.product_variant_id === variantId &&
+        !l.note.trim() &&
+        !l.takeaway,
     );
+  }
+
+  private addToNewLine(source: OrderItemDraftLine): void {
+    const same = this.plainNewLine(source.product_id, source.product_variant_id);
     if (same) {
       this.patchLine(same.key, same.quantity + 1);
       return;
@@ -556,12 +645,26 @@ export class OrderItemsEditModalComponent {
       kitchen_ticket_number: null,
       kitchen_status_label: '',
       from_locked: true,
+      note: '',
+      original_note: '',
+      takeaway: false,
+      original_takeaway: false,
     };
     this.draft.update((lines) => [...lines, line]);
   }
 
   private patchLine(key: string, quantity: number): void {
     this.draft.update((lines) => lines.map((l) => (l.key === key ? { ...l, quantity } : l)));
+  }
+
+  setNote(line: OrderItemDraftLine, note: string): void {
+    this.draft.update((lines) => lines.map((l) => (l.key === line.key ? { ...l, note } : l)));
+  }
+
+  toggleTakeaway(line: OrderItemDraftLine): void {
+    this.draft.update((lines) =>
+      lines.map((l) => (l.key === line.key ? { ...l, takeaway: !l.takeaway } : l)),
+    );
   }
 
   setCancellationType(line: OrderItemDraftLine, type: ItemCancellationType): void {
@@ -575,7 +678,13 @@ export class OrderItemsEditModalComponent {
   onSearchInput(term: string): void {
     this.searchTerm.set(term);
     this.expandedProductId.set(null);
-    this.search$.next((term ?? '').trim());
+    this.search$.next({ term: (term ?? '').trim(), page: 1 });
+  }
+
+  loadMoreResults(): void {
+    if (!this.hasMoreResults() || this.loadingMore()) return;
+    const { term, page } = this.loadedPage();
+    this.search$.next({ term, page: page + 1 });
   }
 
   hasVariants(product: Product): boolean {
@@ -595,9 +704,37 @@ export class OrderItemsEditModalComponent {
     this.addProduct(product, null);
   }
 
-  /** Precio base mostrado en el resultado (variante o producto). */
-  priceOf(product: Product, variant?: ProductVariant | null): number {
-    return resolveBaseUnitPrice(product, variant);
+  /**
+   * Precio de venta del resultado, con impuesto y promoción vigente: el mismo
+   * por el que viene ordenada la lista (QUI-1535). Con variantes, la fila del
+   * producto lleva el de la más barata.
+   */
+  priceOf(product: Product, variant: ProductVariant | null = null): number {
+    if (!variant && product.variants_price) return product.variants_price.price;
+    const price = this.finalUnitPrice(product, variant, resolveBaseUnitPrice(product, variant));
+    const promo = product.active_promotion;
+    if (!promo || promo.is_quantity_tiered) return price;
+    if (!variant) return Math.min(price, Number(promo.promotional_price));
+    const off =
+      promo.type === 'percentage'
+        ? (price * (Number(promo.discount_percentage) || 0)) / 100
+        : Number(promo.discount_amount) || 0;
+    const cap = Number(promo.max_discount_amount) || Infinity;
+    return round2(Math.max(0, price - Math.min(off, cap)));
+  }
+
+  /**
+   * Precio de la línea nueva: con promoción solo si es un porcentaje simple,
+   * que vale igual con cualquier cantidad. Un monto fijo, un tope o una compra
+   * mínima dependen del total, y ese lo calcula el servidor.
+   */
+  private linePrice(product: Product, variant: ProductVariant | null, basePrice: number): number {
+    const promo = product.active_promotion;
+    const plainPercentage =
+      promo?.type === 'percentage' && !promo.max_discount_amount && !promo.min_purchase_amount;
+    return plainPercentage
+      ? this.priceOf(product, variant)
+      : this.finalUnitPrice(product, variant, basePrice);
   }
 
   variantName(variant: ProductVariant): string {
@@ -625,9 +762,7 @@ export class OrderItemsEditModalComponent {
     if (this.hasVariants(product) && !variant) return;
 
     const variantId = variant?.id ?? null;
-    const same = this.draft().find(
-      (l) => !l.existing && l.product_id === product.id && l.product_variant_id === variantId,
-    );
+    const same = this.plainNewLine(product.id, variantId);
     if (same) {
       this.patchLine(same.key, same.quantity + 1);
       return;
@@ -642,7 +777,7 @@ export class OrderItemsEditModalComponent {
       variant_sku: variant?.sku ?? null,
       variant_label: variant ? this.variantName(variant) : '',
       image_url: variant?.image_url || product.image_url || null,
-      display_price: this.finalUnitPrice(product, variant, price),
+      display_price: this.linePrice(product, variant, price),
       base_price: price,
       quantity: 1,
       original_quantity: 0,
@@ -653,6 +788,10 @@ export class OrderItemsEditModalComponent {
       kitchen_ticket_number: null,
       kitchen_status_label: '',
       from_locked: false,
+      note: '',
+      original_note: '',
+      takeaway: false,
+      original_takeaway: false,
     };
     this.draft.update((lines) => [...lines, line]);
   }

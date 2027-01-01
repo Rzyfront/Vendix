@@ -367,7 +367,7 @@ describe('Acceso a Configuración por rol', () => {
     expect(await industry('manufacturing')).toContain('pedidos-programados');
 
     expect(retail).toEqual(jasmine.arrayContaining(['despachos', 'reparto']));
-    for (const hidden of ['reservas', 'equipo-servicio', 'despachos', 'reparto']) {
+    for (const hidden of ['reservas', 'equipo-servicio', 'reparto']) {
       expect(both).withContext(hidden).not.toContain(hidden);
     }
     const service = await industry('service');
@@ -376,14 +376,36 @@ describe('Acceso a Configuración por rol', () => {
     expect(await industry('restaurant', 'retail')).toContain('despachos');
   });
 
-  it('QUI-1514 · en cocina física, qué incluir en la comanda está en «Cocina»; con pantalla, donde siempre', async () => {
+  it('un restaurante abre Despachos y sus platos, sin el resto del módulo de despacho', async () => {
+    const open = async (...industries: string[]) => accessOf({ role: 'owner', industries });
+    const restaurant = await open('restaurant');
+    expect(groupIds(restaurant)).toEqual(jasmine.arrayContaining(['despachos', 'despacho-platos']));
+    expect(groupIds(restaurant)).not.toContain('reparto');
+    expect(groupIds(restaurant)).not.toContain('envios');
+    // Destino de «Cambiar en Industria → Despachos».
+    expect(entryIds(restaurant)).toContain('tiquete-despacho');
+    const industria = restaurant.sections.find((section) => section.id === 'industria')!;
+    expect(settingsTabRoute('industria', settingsTabOf(industria.groups.find((g) => g.id === 'despachos')!).id))
+      .toContain('despachos');
+
+    const retail = groupIds(await open('retail'));
+    expect(retail).toContain('despachos');
+    expect(retail).not.toContain('despacho-platos');
+
+    const gym = groupIds(await open('gym'));
+    expect(gym).not.toContain('despachos');
+    expect(gym).not.toContain('despacho-platos');
+  });
+
+  it('QUI-1514 · qué incluir en la comanda está en «Cocina» si se imprime; en Virtual no (QUI-1518)', async () => {
     const kitchen = async (kitchenMode?: Person['kitchenMode'], industries = ['restaurant']) =>
       groupIds(await accessOf({ role: 'owner', industries, kitchenMode }));
 
     const physical = await kitchen('physical');
     expect(physical).toEqual(jasmine.arrayContaining(['cocina', 'comanda-en-papel']));
     expect(physical).not.toContain('pantallas-cocina');
-    for (const mode of [undefined, 'virtual', 'hybrid'] as const) {
+    expect(await kitchen('hybrid')).toEqual(jasmine.arrayContaining(['comanda-en-papel', 'pantallas-cocina']));
+    for (const mode of [undefined, 'virtual'] as const) {
       const withScreen = await kitchen(mode);
       expect(withScreen).withContext(`${mode}`).toContain('pantallas-cocina');
       expect(withScreen).withContext(`${mode}`).not.toContain('comanda-en-papel');

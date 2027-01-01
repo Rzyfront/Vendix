@@ -38,6 +38,7 @@ const DEFAULTS: { readonly [S in DraftSection]: Partial<NonNullable<StoreSetting
     hybrid_printing: { print_trigger: 'manual', screen_only_kds_ids: [] },
     kitchen_auto_fire: { enabled: false },
     kds_delivery_mode: 'off',
+    paper_delivery_mode: 'off',
     kds_voice_enabled: false,
   },
   operations: { default_preparation_time_minutes: 15, ticket_closing_hour: 3 },
@@ -54,7 +55,7 @@ const DEFAULTS: { readonly [S in DraftSection]: Partial<NonNullable<StoreSetting
 };
 
 /** Blocks the server merges key by key; the others are replaced whole. */
-const MERGED_BY_SERVER: ReadonlySet<DraftSection> = new Set(['restaurant']);
+const MERGED_BY_SERVER: ReadonlySet<DraftSection> = new Set(['restaurant', 'dispatch']);
 
 /**
  * QUI-1228 (P8) · Unsaved changes of a page of Industria over the same store
@@ -74,6 +75,8 @@ export class StoreSettingsDraft {
   private readonly invalid = signal<ReadonlySet<string>>(new Set());
   /** What is being saved now; `null` = nothing. */
   private sent: Partial<Record<DraftSection, Block>> | null = null;
+  /** As the page found it. */
+  private opened: StoreSettings | null = null;
 
   readonly loading = signal(true);
   readonly error = signal<string | null>(null);
@@ -100,12 +103,19 @@ export class StoreSettingsDraft {
     this.loading.set(true);
     this.error.set(null);
     try {
-      this.stored.set(await this.read());
+      const settings = await this.read();
+      this.opened ??= settings;
+      this.stored.set(settings);
     } catch (error) {
       this.error.set(parseApiError(error).userMessage);
     } finally {
       this.loading.set(false);
     }
+  }
+
+  /** What the store had saved when the page opened; saving in between does not change it. */
+  openedValue<S extends DraftSection>(section: S, key: keyof NonNullable<StoreSettings[S]> & string): unknown {
+    return (this.opened?.[section] as Block | undefined)?.[key];
   }
 
   update<S extends DraftSection>(section: S, patch: Partial<NonNullable<StoreSettings[S]>>): void {

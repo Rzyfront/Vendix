@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { isCounterSale, saleLane, type SaleLaneOrder } from '../orders/shared/sale-lane.util';
 import { VendixHttpException } from '../../../common/errors';
 import {
   type KitchenAutoFireSource,
@@ -7,7 +8,7 @@ import {
 import { normalizeKitchenMode, resolveHybridPrintPolicyFrom } from './kitchen-mode.util';
 import { kitchenRoundDocumentId } from './kitchen-station-document.util';
 import { kitchenCorrectionDocumentId } from './kitchen-correction-document.util';
-import type { KitchenPaper } from './kitchen-paper.util';
+import { isHybridPaper, type KitchenPaper } from './kitchen-paper.util';
 
 /**
  * QUI-1484 — «Enviar a cocina al pedir» (`restaurant.kitchen_auto_fire`). Regla
@@ -99,12 +100,11 @@ export async function awaitKitchenAutoFire(
  * ¿Esta orden de caja va a cocina apenas se guarda, sin cobrar? Un domicilio
  * espera el cobro y una estación de servicio se envía a mano.
  */
-export const goesToKitchenOnSave = (order: {
-  channel?: string | null;
+export const goesToKitchenOnSave = (order: SaleLaneOrder & {
   delivery_type?: string | null;
   service_session_id?: number | null;
 }): boolean =>
-  order.channel === 'pos' &&
+  isCounterSale(order) &&
   order.delivery_type !== 'home_delivery' &&
   order.service_session_id == null;
 
@@ -119,8 +119,9 @@ export function requestKitchenPrint(
   }
 }
 
-/** Origen que decide si un pedido ya guardado va solo a cocina, según su canal. */
-export function autoFireSourceOf(channel: string | null | undefined): KitchenAutoFireSource | null {
+/** Origen que decide si un pedido ya guardado va solo a cocina, según quién lo atiende. */
+export function autoFireSourceOf(order: SaleLaneOrder): KitchenAutoFireSource | null {
+  const channel = saleLane(order);
   if (channel === 'pos') return 'counter';
   if (channel === 'whatsapp') return 'delivery_chat';
   return channel === 'ecommerce' || channel === 'marketplace' ? 'online' : null;
@@ -254,7 +255,7 @@ export async function loadRestaurantSettings(client: any, store_id: number): Pro
 /**
  * Pedido de caja con la caja apagada en «Ajustar por origen»: la comanda la
  * imprime el equipo que cobra, como antes. Solo consulta si la caja está apagada.
- * Los pedidos del chat, Vex y los flujos también se guardan con canal `pos`: por
+ * Los pedidos del chat, Vex y los flujos también son del carril de caja: por
  * eso lo que envía el servidor (`from_server`) no pasa por esta pregunta.
  */
 async function printsAtCounter(
@@ -268,13 +269,15 @@ async function printsAtCounter(
     where: { id: order_id, store_id },
     select: {
       channel: true,
+      created_by_user_id: true,
       service_session_id: true,
       fulfillment_schedule: { select: { id: true } },
       table_sessions: { take: 1, select: { id: true } },
     },
   });
   return (
-    order?.channel === 'pos' &&
+    order != null &&
+    isCounterSale(order) &&
     order.service_session_id == null &&
     order.fulfillment_schedule == null &&
     order.table_sessions.length === 0
@@ -376,7 +379,7 @@ export async function queueCorrectionInTx(
 }
 
 /**
- * QUI-1507 — cocina física: una línea que solo va en papel queda con menos
+ * QUI-1507 — una línea que va en la hoja sin prepararse queda con menos
  * unidades (cancelar una parte o «Modificar productos»). `paper` se lee ANTES de
  * bajar la cantidad. Se corrige lo que ya pudo salir; una hoja en cola saldrá con
  * la cantidad nueva. `null` = ninguna hoja dice de más.
@@ -405,11 +408,28 @@ export async function correctPaperLineInTx(
     },
     select: { kitchen_ticket_id: true, status: true, error_code: true, claim_id: true },
   });
+  // QUI-1518 — en híbrida la comanda puede no haber salido («Al preparar», «Solo si la pides»).
+  const printed = isHybridPaper(args.paper!)
+    ? new Set(
+        (
+          await tx.kitchen_tickets.findMany({
+            where: {
+              store_id: args.store_id,
+              id: { in: sends.map((send) => send.ticket_id) },
+              OR: [{ auto_printed_at: { not: null } }, { manual_printed_at: { not: null } }],
+            },
+            select: { id: true },
+          })
+        ).map((ticket) => ticket.id),
+      )
+    : null;
   // Sin fila en la cola la imprimió una pantalla.
   const onPaper = sends.filter((send) => {
     const own = tasks.filter((task) => task.kitchen_ticket_id === send.ticket_id);
-    return own.length === 0 || own.some(comandaMayBeOnPaper);
+    if (own.length > 0) return own.some(comandaMayBeOnPaper);
+    return !printed || printed.has(send.ticket_id);
   });
+  if (onPaper.length === 0) return null;
   const before = onPaper.reduce((total, send) => total + send.quantity, 0);
   if (before <= args.keep) return null;
   const { ticket_id } = onPaper[onPaper.length - 1];

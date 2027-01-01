@@ -32,6 +32,15 @@ import { AiPoolRatesAdminService } from './services/ai-pool-rates-admin.service'
 import { StorePlanActivationController } from './controllers/store-plan-activation.controller';
 import { StorePlanActivationService } from './services/store-plan-activation.service';
 import { StorePlanActivationCatalogService } from './services/store-plan-activation-catalog.service';
+import {
+  RewardsController,
+  StoreCouponController,
+} from './rewards/rewards.controller';
+import { RewardsService } from './rewards/rewards.service';
+import { RewardNoticesService } from './rewards/reward-notices.service';
+import { StoreCouponService } from './rewards/store-coupon.service';
+import { EmailModule } from '../../../email/email.module';
+import { VendixWhatsappModule } from '../../../vendix-whatsapp/vendix-whatsapp.module';
 import { PlatformGatewayModule } from './gateway/gateway.module';
 import { SubscriptionFiscalModule } from './fiscal/subscription-fiscal.module';
 
@@ -40,6 +49,8 @@ import { SubscriptionFiscalModule } from './fiscal/subscription-fiscal.module';
     PrismaModule,
     ResponseModule,
     NotificationsModule,
+    EmailModule,
+    VendixWhatsappModule,
     PlatformGatewayModule,
     SubscriptionFiscalModule,
     BullModule.registerQueue({ name: 'subscription-payment-retry' }),
@@ -60,6 +71,8 @@ import { SubscriptionFiscalModule } from './fiscal/subscription-fiscal.module';
     AiTopupAdminController,
     AiPoolRatesAdminController,
     StorePlanActivationController,
+    RewardsController,
+    StoreCouponController,
   ],
   providers: [
     PlansService,
@@ -74,6 +87,9 @@ import { SubscriptionFiscalModule } from './fiscal/subscription-fiscal.module';
     AiPoolRatesAdminService,
     StorePlanActivationService,
     StorePlanActivationCatalogService,
+    RewardsService,
+    RewardNoticesService,
+    StoreCouponService,
   ],
   exports: [
     PlansService,

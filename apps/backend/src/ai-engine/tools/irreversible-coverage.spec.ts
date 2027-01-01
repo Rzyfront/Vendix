@@ -212,6 +212,7 @@ describe('irreversible-coverage · REQUIRED_IRREVERSIBLE (R3-A)', () => {
     'promote_dian_to_production',
     'upload_dian_certificate',
     'create_invoice_from_order',
+    'create_support_document',
     'approve_payroll',
     'approve_settlement',
     'approve_declaration',

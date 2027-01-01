@@ -170,6 +170,13 @@ describe('panel-ui-merge.util', () => {
       expect(newKeys.STORE_ADMIN).toContain('orders');
     });
 
+    it('no anuncia la fidelidad: Vendix la ofrece tienda por tienda (QUI-1492)', () => {
+      const defaults = { ...sampleDefaults, STORE_ADMIN: { ...storeAdminDefaults, marketing_loyalty: true } };
+      const newKeys = computeNewPanelUiKeys(defaults, {}, ['owner']);
+      expect(newKeys.STORE_ADMIN).toContain('orders');
+      expect(newKeys.STORE_ADMIN).not.toContain('marketing_loyalty');
+    });
+
     it('retorna arrays vacíos para roles no privilegiados', () => {
       const newKeys = computeNewPanelUiKeys(
         sampleDefaults,

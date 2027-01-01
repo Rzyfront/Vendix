@@ -1,4 +1,4 @@
-import { itemHasActiveRecipe, type KitchenTicket, type KitchenTicketItem } from '../interfaces';
+import type { KitchenTicket, KitchenTicketItem } from '../interfaces';
 import {
   KDS_DELIVERABLE_DEFAULTS,
   kdsDelivers,
@@ -169,9 +169,8 @@ export function dishProgress(ticket: KitchenTicket | null | undefined): KdsItemP
 
 /**
  * ¿Se puede tocar este plato para marcarlo o desmarcarlo? En un ticket
- * pendiente el toque también lo inicia, así que rige el mismo bloqueo que
- * «Iniciar»: todos los platos con receta activa. Una línea «Por entregar» no se
- * prepara: se marca lista sin iniciar nada (QUI-1366).
+ * pendiente el toque también lo inicia, con o sin receta (QUI-1521). Una línea
+ * «Por entregar» no se prepara: se marca lista sin iniciar nada (QUI-1366).
  */
 export function canToggleDish(
   ticket: KitchenTicket | null | undefined,
@@ -181,12 +180,6 @@ export function canToggleDish(
 ): boolean {
   if (!ticket || !isOpenTicket(ticket)) return false;
   if (autoDelivery && item.status === 'delivered') return true;
-  if (ticket.status === 'pending' && item.is_delivery_only !== true) {
-    const startable = (ticket.items ?? []).every(
-      (it) => it.is_delivery_only === true || itemHasActiveRecipe(it),
-    );
-    if (!startable) return false;
-  }
   return item.status === 'pending' || item.status === 'in_preparation' || item.status === 'ready';
 }
 

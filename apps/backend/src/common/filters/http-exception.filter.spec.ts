@@ -1,8 +1,9 @@
-import { HttpStatus } from '@nestjs/common';
+import { HttpException, HttpStatus } from '@nestjs/common';
 import { ThrottlerException } from '@nestjs/throttler';
 import { Prisma } from '@prisma/client';
 import { AllExceptionsFilter } from './http-exception.filter';
 import { ErrorCodes, VendixHttpException } from '../errors';
+import { markPaymentApplied } from '../errors/mark-payment-applied.util';
 
 function makeHost() {
   const res: any = {
@@ -460,5 +461,52 @@ describe('AllExceptionsFilter — bot de monitoreo (QUI-1010)', () => {
     new AllExceptionsFilter(sink).catch(new Error('boom'), host as any);
     expect(res.statusCode).toBe(500);
     expect(res.body.error_code).toBeDefined();
+  });
+});
+
+describe('AllExceptionsFilter — el cobro ya había entrado', () => {
+  const filter = new AllExceptionsFilter();
+  let consoleError: jest.SpyInstance;
+
+  beforeEach(() => {
+    consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+  afterEach(() => consoleError.mockRestore());
+
+  const respond = (exception: unknown) => {
+    const { host, res } = makeHost();
+    filter.catch(exception, host as any);
+    return res;
+  };
+
+  it('P2002 marcado: mismo status y código, más details.payment_applied', () => {
+    const error = new Prisma.PrismaClientKnownRequestError('dup', {
+      code: 'P2002',
+      clientVersion: 'test',
+      meta: { target: ['email'] },
+    });
+    const res = respond(markPaymentApplied(error));
+
+    expect(res.statusCode).toBe(HttpStatus.CONFLICT);
+    expect(res.body.error_code).toBe(ErrorCodes.SYS_DUPLICATE_001.code);
+    expect(res.body.details).toEqual({ field: 'correo electrónico', payment_applied: true });
+  });
+
+  it('Error común marcado: 500 con el detalle; sin marca no lo pone', () => {
+    const res = respond(markPaymentApplied(new Error('boom')));
+    expect(res.statusCode).toBe(HttpStatus.INTERNAL_SERVER_ERROR);
+    expect(res.body.error_code).toBe('SYS_INTERNAL_001');
+    expect(res.body.details).toEqual({ payment_applied: true });
+
+    expect(respond(markPaymentApplied(new Error('boom'), 7)).body.details).toEqual({ payment_applied: true, order_id: 7 });
+    expect(respond(markPaymentApplied(new Error('boom'), null, true)).body.details).toEqual({ payment_applied: true, shipped_now: true });
+    expect(respond(new Error('boom')).body.details).toBeUndefined();
+  });
+
+  it('HttpException con body string conserva su mensaje', () => {
+    const res = respond(markPaymentApplied(new HttpException('No se pudo', HttpStatus.CONFLICT)));
+    expect(res.statusCode).toBe(HttpStatus.CONFLICT);
+    expect(res.body.message).toBe('No se pudo');
+    expect(res.body.details).toEqual({ payment_applied: true });
   });
 });

@@ -50,6 +50,16 @@ export interface DirectPrintRequest {
    * servidor rechaza esta, vuelve sin trabajos en vez de `null`: las demás sí van.
    */
   silent?: boolean;
+  /**
+   * Qué hecho pide el papel (p. ej. `dispatch:55`): dos hechos distintos del mismo
+   * documento son dos hojas, aunque lleguen seguidos.
+   */
+  occasion?: string;
+  /**
+   * Identificador fijo de una salida automática: con el mismo entra una sola vez en
+   * la cola, aunque la pidan otro equipo o una pantalla recargada.
+   */
+  onceId?: string;
 }
 
 /** Un documento que arma la pantalla, ya listo y con las medidas de su papel. */
@@ -63,6 +73,8 @@ export interface LocalPrintRequest {
   widthMm: number;
   printableWidthMm: number;
   contentWidthMm: number;
+  /** Sale solo: no pregunta dónde imprimir. */
+  automatic?: boolean;
 }
 
 export interface DirectPrintResult {
@@ -153,11 +165,19 @@ export class DirectPrintService {
     const trigger = request.automatic ? 'auto' : 'manual';
     const document_id = String(request.documentId);
     const notices = request.notices ?? [];
-    const key = [trigger, format, document_id, ...notices].join('|');
+    const key = [trigger, format, document_id, ...notices, request.occasion]
+      .filter(Boolean)
+      .join('|');
     // La comanda automática va sin identificador: entra una sola vez aunque la
     // pidan varias pantallas. Cada envío a cocina es un ticket nuevo.
-    const request_id =
-      request.automatic && format === 'kitchen_ticket' ? undefined : this.requestId(key);
+    // Igual el tiquete automático de una remisión: sale una vez, también entre equipos.
+    const once =
+      request.automatic &&
+      (format === 'kitchen_ticket' ||
+        (format === 'dispatch_ticket' && document_id.includes(':note:')));
+    const request_id = once
+      ? undefined
+      : ((request.automatic && request.onceId) || this.requestId(key));
     const sent = await this.deliver(key, () =>
       firstValueFrom(
         this.api
@@ -198,7 +218,7 @@ export class DirectPrintService {
   async sendLocal(request: LocalPrintRequest): Promise<DirectPrintResult | null> {
     const certificate = isCertificate(request.document) ? request.document : null;
     if (!(await this.live.printsDirect(localRouteFormat(request.document)))) return null;
-    const where = await this.whereToPrint({ automatic: false });
+    const where = await this.whereToPrint({ automatic: request.automatic === true });
     if (where !== 'point') return this.notSent(where);
     // La hora impresa cambia entre dos toques; lo demás del papel, no.
     const paper = request.html.replace(/\d{1,2}:\d{2}(:\d{2})?/g, '');

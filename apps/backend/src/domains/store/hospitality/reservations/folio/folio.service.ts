@@ -170,6 +170,7 @@ export class LodgingFolioService {
             },
             lodging_deposit: { select: { id: true } },
             transaction_id: true,
+            gateway_response: true,
           },
           orderBy: { id: 'asc' },
         },
@@ -260,6 +261,7 @@ export class LodgingFolioService {
             p.store_payment_method?.system_payment_method?.display_name ||
             'Pago',
         paid_at: p.paid_at ?? p.created_at,
+        collected_online: isCollectedOnline(folio.id, p),
       })),
       subtotal: Number(order.subtotal_amount),
       tax_amount: Number(order.tax_amount),
@@ -1610,4 +1612,22 @@ function onlinePaymentPrefix(folio_id: number): string {
 
 function isOnlinePaymentTransaction(folio_id: number, transaction_id: string | null): boolean {
   return !!transaction_id?.startsWith(onlinePaymentPrefix(folio_id));
+}
+
+/**
+ * Pagado en línea por el huésped: nadie del personal recibió ese dinero. La
+ * reserva web que confirmó recepción (transferencia) no cuenta.
+ */
+function isCollectedOnline(
+  folio_id: number,
+  payment: { transaction_id: string | null; gateway_response: unknown },
+): boolean {
+  const source = (
+    payment.gateway_response as { lodging_folio?: { collected_online?: boolean; method?: string } } | null
+  )?.lodging_folio;
+  if (source?.collected_online === true) return true;
+  return (
+    isOnlinePaymentTransaction(folio_id, payment.transaction_id) &&
+    ['wompi_link', 'addi'].includes(source?.method ?? 'wompi_link')
+  );
 }

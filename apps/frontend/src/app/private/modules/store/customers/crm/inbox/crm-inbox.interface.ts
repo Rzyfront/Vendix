@@ -104,6 +104,13 @@ export interface CrmConversation {
   ad_referred_at?: string | null;
   /** Only on list rows. */
   last_message_preview?: CrmLastMessagePreview | null;
+  /** QUI-1545 · Last person who answered from the inbox. Only on list rows. */
+  attending_user?: CrmPerson | null;
+  /**
+   * QUI-1545 · Until when «Orden creada» shows: 8 h after the newest order of the
+   * open 24 h window, or when that window closes. Only on list rows.
+   */
+  order_mark_expires_at?: string | null;
   /** QUI-1215 · State of the AI agent of a flow on this chat; null when none attends it. */
   agent_state?: CrmAgentStateView | null;
   /** QUI-1215 · Actions the AI asked permission for and nobody decided yet. */
@@ -158,7 +165,17 @@ export interface CrmMessageMedia {
   type: string | null;
   mime: string | null;
   filename: string | null;
+  /** Original file, by signed URL. */
   url: string | null;
+  /** QUI-1524 · Signed URL that saves the original with its name instead of showing it. */
+  download_url?: string | null;
+  /**
+   * QUI-1524 · Small still picture of a photo or sticker. Null in older
+   * messages and in other files: use `url`. An animated sticker only moves in `url`.
+   */
+  thumb_url?: string | null;
+  /** Size of the original file; null in older messages. */
+  size_bytes?: number | null;
   error: string | null;
 }
 
@@ -392,7 +409,7 @@ export interface CrmConversationsPage {
 }
 
 /** Tabs of the inbox list. */
-export type InboxFilter = 'all' | 'unassigned' | 'mine' | 'open' | 'closed';
+export type InboxFilter = 'all' | 'unread' | 'unassigned' | 'mine' | 'open' | 'closed';
 
 /** Channel, origin, delivery and date filters of the inbox list. */
 export interface InboxAdvancedFilters {
@@ -420,6 +437,8 @@ export interface CrmConversationsQuery {
   date_to?: string;
   /** QUI-1215 · AI attention filter. */
   ai?: CrmAiFilter;
+  /** QUI-1537 · Only chats with unread messages. */
+  unread?: true;
   page?: number;
   limit?: number;
 }
@@ -463,9 +482,24 @@ export interface CrmInboxTemplates {
   templates: CrmInboxTemplate[];
 }
 
+/** QUI-1524 · What a person can attach to a WhatsApp message. */
+export type CrmAttachmentType = 'image' | 'video' | 'audio' | 'document' | 'sticker';
+
+/** File stored by `POST :id/attachments`, ready to be sent. */
+export interface CrmUploadedAttachment {
+  type: CrmAttachmentType;
+  key: string;
+  filename: string;
+  mime: string;
+  size_bytes: number;
+  url: string | null;
+}
+
 export interface SendCrmMessageRequest {
+  /** With an attachment, its caption. */
   body?: string;
   template?: CrmTemplateInput;
+  attachments?: Pick<CrmUploadedAttachment, 'type' | 'key' | 'filename' | 'mime'>[];
   client_request_id: string;
 }
 

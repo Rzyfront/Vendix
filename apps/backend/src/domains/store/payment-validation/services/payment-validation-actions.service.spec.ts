@@ -1,6 +1,7 @@
 import { mockRequestContext } from 'src/testing/prisma-mock';
 import { ErrorCodes } from 'src/common/errors/error-codes';
 import { VendixHttpException } from 'src/common/errors/vendix-http.exception';
+import { PaymentMatchingService } from './payment-matching.service';
 import { PaymentValidationActionsService } from './payment-validation-actions.service';
 
 jest.mock('../../orders/order-flow/order-flow.service', () => ({
@@ -181,7 +182,7 @@ describe('PaymentValidationActionsService.validate', () => {
       paymentId: 10,
       manualValidation: true,
     });
-    expect(result).toMatchObject({ payment_ref: 'order_payment:10', status: 'validated', notice_id: null });
+    expect(result).toMatchObject({ payment_ref: 'order_payment:10', status: 'validated', notice_id: null, order_id: 910, payment_id: 10 });
     expect(state.uses).toHaveLength(0);
     expect(state.records[0]).toMatchObject({
       store_id: 100,
@@ -223,6 +224,42 @@ describe('PaymentValidationActionsService.validate', () => {
     });
   });
 
+  it('aplicado sin pantalla (WhatsApp), el aviso lleva la orden para que imprima el equipo que cobró', async () => {
+    const { service, events } = build();
+    await service.validate('order_payment:10', { notice_id: 1, unattended: true });
+    expect(events.emit).toHaveBeenCalledWith(
+      'payment_validation.confirmed',
+      expect.objectContaining({ source: 'manual', ticket: { order_id: 910, payment_id: 10 } }),
+    );
+  });
+
+  it('QUI-1520: verificar una transferencia ya cobrada refresca su orden; un cobro nuevo no lo repite', async () => {
+    const payment = { ...loaded(), collected: true, collected_state: 'pending' } as any;
+    const collected = build({ payment });
+    // Con el candado puesto se relee dentro de la transacción.
+    jest.spyOn(PaymentMatchingService.prototype, 'loadMatchablePayment').mockResolvedValue(payment);
+    collected.prisma.$queryRaw ??= jest.fn().mockResolvedValue([]);
+    await collected.service.validate('order_payment:10');
+    expect(collected.events.emit).toHaveBeenCalledWith('order.payments_changed', { store_id: 100, order_id: 910 });
+    expect(collected.orderFlow.confirmPayment).not.toHaveBeenCalled();
+
+    const fresh = build();
+    await fresh.service.validate('order_payment:10');
+    expect(fresh.events.emit).not.toHaveBeenCalledWith('order.payments_changed', expect.anything());
+  });
+
+  it('QUI-1520: «No llegó» sobre lo ya cobrado refresca su orden, sin tocar el cobro', async () => {
+    const payment = { ...loaded(), collected: true, collected_state: 'pending' } as any;
+    const t = build({ payment });
+    jest.spyOn(PaymentMatchingService.prototype, 'loadMatchablePayment').mockResolvedValue(payment);
+    await t.service.reject('order_payment:10', { reason: 'No aparece en el banco' });
+    expect(t.events.emit.mock.calls).toEqual([
+      ['payment_validation.collected_changed', { store_id: 100, payment_ref: 'order_payment:10', status: 'not_arrived' }],
+      ['order.payments_changed', { store_id: 100, order_id: 910 }],
+    ]);
+    expect(t.orderFlow.rejectManualPayment).not.toHaveBeenCalled();
+  });
+
   it('si el aviso falla, el pago queda validado igual; si el cobro falla, no se avisa', async () => {
     const ok = build();
     ok.events.emit.mockImplementation(() => {
@@ -259,9 +296,19 @@ describe('PaymentValidationActionsService.validate', () => {
     const { service, orderFlow, requests } = build({
       payment: loaded({ ref: 'payment_request:7', source_type: 'payment_request', source_id: 7, order_id: null }),
     });
-    await service.validate('payment_request:7');
+    const result = await service.validate('payment_request:7');
     expect(requests.confirm).toHaveBeenCalledWith(7, { bankVerified: true });
     expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+    // Un anticipo sin orden no tiene a qué sacarle ticket.
+    expect(result).not.toHaveProperty('order_id');
+  });
+
+  it('cobro para reservar: devuelve la orden que la solicitud dejó pagada', async () => {
+    const { service, requests } = build({
+      payment: loaded({ ref: 'payment_request:7', source_type: 'payment_request', source_id: 7, order_id: null }),
+    });
+    requests.confirm.mockResolvedValue({ data: { order_id: 412, await_payment: true } });
+    expect(await service.validate('payment_request:7')).toMatchObject({ order_id: 412, await_payment: true });
   });
 
   it('con aviso: reserva el uso ANTES de confirmar, guarda puntaje y eventos', async () => {
@@ -568,6 +615,23 @@ describe('PaymentValidationActionsService.validate · carreras y montos (ronda 1
     });
     expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
     expect(state.uses).toHaveLength(0);
+  });
+
+  it('pago de mesa cobrado cuyo efecto posterior falló: la respuesta sigue diciendo que no factura', async () => {
+    const { service, prisma, orderFlow } = build({ payment: loaded({ at_table: true, awaiting_bank: true }) });
+    orderFlow.confirmPayment.mockRejectedValue(new Error('proyección a la mesa'));
+    prisma.payments.findFirst.mockResolvedValue({ state: 'succeeded' });
+    await expect(service.validate('order_payment:10')).resolves.toMatchObject({ order_id: expect.any(Number), payment_id: 10, invoice: false });
+  });
+
+  it('pago de mesa que valida el asistente y cuyo efecto posterior falló: el ticket no espera factura', async () => {
+    const { service, orderFlow, prisma, events } = build({ payment: loaded({ at_table: true, awaiting_bank: true }) });
+    orderFlow.confirmPayment.mockImplementation(async (_id: number, options: any) => {
+      await options.automatic.guard(prisma);
+      throw new Error('proyección a la mesa');
+    });
+    await service.validateAutomatically('order_payment:10', 1, async () => ({ score: 95 }) as any);
+    expect(events.emit.mock.calls.at(-1)[1]).toMatchObject({ ticket: { payment_id: 10, invoice: false } });
   });
 
   it('QUI-1488: el pago por QR de un comensal se valida aunque cubra solo su parte de la mesa', async () => {

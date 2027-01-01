@@ -6,6 +6,8 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
 import { acknowledgementPrompt, PaymentActionsService } from './payment-actions.service';
 import { PaymentCenterService } from './payment-center.service';
+import { PaymentRequestsService } from '../../payment-requests/services/payment-requests.service';
+import { SaleTicketAutoPrintService } from '../../pos/services/sale-ticket-auto-print.service';
 
 describe('PaymentActionsService (QUI-1197)', () => {
   let service: PaymentActionsService;
@@ -13,6 +15,10 @@ describe('PaymentActionsService (QUI-1197)', () => {
   let dialog: jasmine.SpyObj<DialogService>;
   let toast: jasmine.SpyObj<ToastService>;
   const item = { ref: 'order_payment:10', amount: 50000, source_type: 'order_payment' as const };
+  const origin = { type: 'order', id: 7, number: 'ORD-7', order_id: 7, payment_request_id: null, layaway_plan_id: null, reservation_id: null };
+  let afterCharge: jasmine.Spy;
+  let recoverCharge: jasmine.Spy;
+  let recoverTicket: jasmine.Spy;
 
   const untrusted = () =>
     throwError(
@@ -27,9 +33,14 @@ describe('PaymentActionsService (QUI-1197)', () => {
     api = jasmine.createSpyObj<PaymentCenterService>('PaymentCenterService', ['validate', 'reject', 'revert', 'linkNotice', 'discardNotice']);
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm', 'prompt']);
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning', 'info']);
+    afterCharge = jasmine.createSpy('afterCharge').and.resolveTo();
+    recoverCharge = jasmine.createSpy('recoverCharge').and.resolveTo();
+    recoverTicket = jasmine.createSpy('recoverTicket');
     TestBed.configureTestingModule({
       providers: [
         PaymentActionsService,
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge, recoverCharge } },
+        { provide: PaymentRequestsService, useValue: { recoverTicket } },
         { provide: PaymentCenterService, useValue: api },
         { provide: DialogService, useValue: dialog },
         { provide: ToastService, useValue: toast },
@@ -43,6 +54,64 @@ describe('PaymentActionsService (QUI-1197)', () => {
     dialog.confirm.and.resolveTo(false);
     expect(await service.validate(item, 4)).toBeFalse();
     expect(api.validate).not.toHaveBeenCalled();
+  });
+
+  it('verificar o enlazar la transferencia de una orden pide su ticket una vez', async () => {
+    const ok = of({ payment_ref: item.ref, status: 'validated' as const, notice_id: 4, score: 90, explanation: 'x', warning: null, order_id: 7, payment_id: 10 });
+    dialog.confirm.and.resolveTo(true);
+    api.validate.and.returnValue(ok);
+    await service.validate({ ...item, origin });
+    expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: 10 });
+
+    afterCharge.calls.reset();
+    api.linkNotice.and.returnValue(ok);
+    await service.linkNotice({ id: 4, amount: 50000 } as never, { ...item, origin });
+    expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: 10 });
+  });
+
+  it('no pide ticket si no se verificó o si ya estaba cobrado, aunque la fila esté vieja', async () => {
+    dialog.confirm.and.resolveTo(false);
+    await service.validate({ ...item, origin });
+    dialog.confirm.and.resolveTo(true);
+    api.validate.and.returnValue(throwError(() => new Error('red')));
+    await service.validate({ ...item, origin });
+    api.validate.and.returnValue(of({ payment_ref: item.ref, status: 'validated', notice_id: null, score: null, explanation: null, warning: null }));
+    await service.validate({ ...item, origin, collected: true });
+    // Otro equipo la cobró después de cargar la lista: el servidor responde sin orden.
+    await service.validate({ ...item, origin, collected: false });
+    expect(afterCharge).not.toHaveBeenCalled();
+  });
+
+  it('si se pierde la respuesta al verificar o enlazar, revisa la orden o la reserva cobrada', async () => {
+    const lost = new HttpErrorResponse({ status: 504 });
+    dialog.confirm.and.resolveTo(true);
+    api.validate.and.returnValue(throwError(() => lost));
+    api.linkNotice.and.returnValue(throwError(() => lost));
+    await service.validate({ ...item, origin });
+    await service.linkNotice({ id: 4, amount: 50000 } as never, { ...item, origin });
+    expect(recoverCharge.calls.allArgs()).toEqual([
+      [lost, 7, { paymentId: 10, since: jasmine.any(Number) }],
+      [lost, 7, { paymentId: 10, since: jasmine.any(Number) }],
+    ]);
+
+    await service.validate({ ...item, ref: 'payment_request:3' });
+    expect(recoverTicket).toHaveBeenCalledOnceWith(3, lost, jasmine.any(Number));
+
+    // Verificar el pago de una mesa no emite la factura: el ticket no la espera.
+    await service.validate({ ...item, origin, at_table: true });
+    expect(recoverCharge.calls.mostRecent().args[2]).toEqual({ paymentId: 10, invoice: false, since: jasmine.any(Number) });
+
+    // Lo ya cobrado sacó su ticket al venderse.
+    recoverCharge.calls.reset();
+    await service.validate({ ...item, origin, collected: true });
+    expect(recoverCharge).not.toHaveBeenCalled();
+  });
+
+  it('un «cobro para reservar» pide el ticket de la orden que devuelve el servidor', async () => {
+    dialog.confirm.and.resolveTo(true);
+    api.validate.and.returnValue(of({ payment_ref: 'payment_request:3', status: 'validated', notice_id: null, score: null, explanation: null, warning: null, order_id: 7, await_payment: true, invoice: false }));
+    await service.validate({ ...item, ref: 'payment_request:3', origin: { ...origin, order_id: null } });
+    expect(afterCharge).toHaveBeenCalledOnceWith(7, { paymentId: undefined, awaitPayment: true, invoice: false });
   });
 
   it('validate with a notice sends it and reports success', async () => {

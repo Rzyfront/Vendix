@@ -1,15 +1,18 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { isCounterSale } from '../../orders/shared/sale-lane.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { NotificationsService } from '../../notifications/notifications.service';
+import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
+import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
 import { DUPLICATE_SOURCE_REASON } from '../contracts/notice-source.contract';
 import { NoticeCandidate, ResolvedAssistantSettings } from '../payment-validation.types';
 import { isPendingByRecord, lastDigits, LoadedPayment, PaymentMatchingService } from '../services/payment-matching.service';
 import { amountRangeForNotice } from '../services/payment-scoring';
 import { PaymentValidationActionsService } from '../services/payment-validation-actions.service';
 import { AmountRange, hasTransferOutsideOrders, PAID_STATES, surelyNotTransfer } from './collected-transfers';
-import { AnalysisFact, AutoDecision, AutoNotice, checkReceipt, decideAutoValidation, rowsOfReceipt } from './payment-auto-rules';
+import { AnalysisFact, AutoDecision, AutoNotice, checkReceipt, decideAutoValidation, PLAN_NOT_INCLUDED, rowsOfReceipt } from './payment-auto-rules';
 import { storeScopedTx } from './store-scoped-tx';
 
 interface Evaluation {
@@ -30,27 +33,57 @@ const UNPAID_STATES = ['pending', 'cancelled'];
 /** Pasado este tiempo, una transferencia ya cobrada sin su aviso la revisa una persona. */
 const COLLECTED_SWEEP_MS = 24 * 60 * 60_000;
 
+/** La pausa se avisa si dura: un fallo de lectura o un cambio de plan en curso no alarman. */
+const PAUSE_NOTICE_AFTER_MS = 30 * 60_000;
+
+type PauseCause = 'plan' | 'ai_off' | 'ai_balance';
+
+const PAUSE_TEXT: Record<PauseCause, string> = {
+  plan: 'Tu plan no incluye la validación automática con IA. Tus ajustes se conservan y vuelve sola cuando tu plan la incluya.',
+  ai_off: 'Requiere la IA encendida. Enciéndela en Pagos, en la pestaña del asistente, para que vuelva a validar.',
+  ai_balance: 'Requiere IA y no hay saldo disponible. Sigue sola cuando vuelva el saldo.',
+};
+
 /**
  * QUI-1449 — validación automática de pagos (en pruebas). Solo decide y
  * delega: confirmar, reservar el aviso y dejar el registro lo hace
  * `PaymentValidationActionsService` con los mismos efectos que validar a mano.
+ *
+ * QUI-1522: solo trabaja si el plan de la tienda la incluye y con IA
+ * disponible. Si falta alguna no valida nada y no cambia los ajustes: el
+ * barrido lo mira otra vez cada minuto y retoma solo cuando vuelve.
  */
 @Injectable()
 export class PaymentAutoValidationService {
   private readonly logger = new Logger(PaymentAutoValidationService.name);
+  /** Tiendas en pausa vistas por este proceso: desde cuándo, y si ya se avisó. */
+  private readonly paused = new Map<number, { cause: PauseCause; since: number; told: boolean }>();
 
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly matching: PaymentMatchingService,
     private readonly actions: PaymentValidationActionsService,
     private readonly notifications: NotificationsService,
+    private readonly plan: PlanFeatureGateService,
+    private readonly pool: AiPoolService,
   ) {}
+
+  /** ¿El plan de la tienda del contexto incluye la automática? Ante la duda, no. */
+  planAllows(): Promise<boolean> {
+    return this.plan.isGranted('auto_payment_validation', RequestContextService.getStoreId());
+  }
+
+  private async aiAvailable(): Promise<boolean> {
+    const storeId = RequestContextService.getStoreId();
+    return !!storeId && (await this.pool.check(storeId)).allowed;
+  }
 
   /** Por qué un pago «Por validar» no se validó solo. `null` con la opción apagada. */
   async explain(ref: string): Promise<AutoDecision | null> {
     const settings = await this.matching.getSettings();
     if (!settings.enabled || settings.mode !== 'auto') return null;
-    const { decision } = await this.evaluate(this.prisma, this.matching, ref);
+    if (!(await this.planAllows())) return PLAN_NOT_INCLUDED;
+    const { decision } = await this.evaluate(this.prisma, this.matching, ref, await this.aiAvailable());
     return decision.status === 'off' ? null : decision;
   }
 
@@ -59,6 +92,12 @@ export class PaymentAutoValidationService {
     const settings = await this.matching.getSettings();
     const since = settings.auto_enabled_at;
     if (!settings.enabled || settings.mode !== 'auto' || !since) return 0;
+    const cause = await this.pauseCause(settings);
+    if (cause) {
+      await this.notifyPaused(cause);
+      return 0;
+    }
+    this.paused.delete(RequestContextService.getStoreId() as number);
     const collectedSince = new Date(Math.max(since.getTime(), Date.now() - COLLECTED_SWEEP_MS));
     const pending = (await this.matching.loadPendingPayments({ from: collectedSince })).filter(
       (payment) => payment.source_type !== 'payment_request' && payment.registered_at.getTime() >= since.getTime(),
@@ -79,11 +118,60 @@ export class PaymentAutoValidationService {
     return validated;
   }
 
+  private async pauseCause(settings: ResolvedAssistantSettings): Promise<PauseCause | null> {
+    if (!(await this.planAllows())) return 'plan';
+    if (!settings.ai_enabled) return 'ai_off';
+    return (await this.aiAvailable()) ? null : 'ai_balance';
+  }
+
+  /**
+   * Avisa una vez por causa que la automática quedó en pausa. Si después volvió
+   * a validar, una pausa nueva se avisa otra vez. Nunca frena el barrido.
+   */
+  private async notifyPaused(cause: PauseCause): Promise<void> {
+    const storeId = RequestContextService.getStoreId() as number;
+    let pause = this.paused.get(storeId);
+    if (pause?.cause !== cause) {
+      pause = { cause, since: Date.now(), told: false };
+      this.paused.set(storeId, pause);
+    }
+    if (pause.told || Date.now() - pause.since < PAUSE_NOTICE_AFTER_MS) return;
+    try {
+      const last = await this.prisma.payment_validation_records.findFirst({
+        where: { store_id: storeId, validation_source: 'assistant', validated_at: { not: null } },
+        orderBy: { validated_at: 'desc' },
+        select: { id: true },
+      });
+      const key = `payment_auto_paused:${cause}:${last?.id ?? 0}`;
+      const sent = await this.prisma.notifications.findFirst({
+        where: { store_id: storeId, type: 'payment_auto_validated', data: { path: ['pause_key'], equals: key } },
+        select: { id: true },
+      });
+      if (!sent) {
+        await this.notifications.createAndBroadcast(
+          storeId,
+          'payment_auto_validated',
+          'La validación automática de pagos está en pausa',
+          `${PAUSE_TEXT[cause]} Mientras tanto, una persona valida cada pago.`,
+          { route: '/admin/payments/assistant', pause_key: key },
+          { dedupe_key: key, rethrow: true },
+        );
+      }
+      pause.told = true;
+    } catch (error) {
+      // Sin avisar todavía: la vuelta siguiente lo intenta otra vez.
+      this.logger.warn(`PAYVAL_AUTO pause notification failed store=${storeId}: ${(error as Error)?.message}`);
+    }
+  }
+
   /** `true` solo si ESTA llamada validó el pago. */
   async validateOne(ref: string): Promise<boolean> {
     const storeId = RequestContextService.getStoreId();
     if (!storeId) return false;
-    const first = await this.evaluate(this.prisma, this.matching, ref);
+    // El plan y el saldo se miran por pago y fuera de la transacción: pueden perderse durante el barrido.
+    if (!(await this.planAllows())) return false;
+    const aiAvailable = await this.aiAvailable();
+    const first = await this.evaluate(this.prisma, this.matching, ref, aiAvailable);
     if (first.decision.status !== 'ready' || !first.candidate) return false;
     const noticeId = first.candidate.notice_id;
     let accepted: NoticeCandidate;
@@ -93,7 +181,7 @@ export class PaymentAutoValidationService {
         // o espera a esta validación, o esta ya la encuentra apagada.
         await tx.$queryRaw`SELECT id FROM payment_assistant_settings WHERE store_id = ${storeId} FOR SHARE`;
         const db = storeScopedTx(tx, storeId);
-        const again = await this.evaluate(db, new PaymentMatchingService(db), ref);
+        const again = await this.evaluate(db, new PaymentMatchingService(db), ref, aiAvailable);
         if (again.decision.status !== 'ready' || again.candidate?.notice_id !== noticeId) {
           throw new NoLongerEligible(again.decision.reasons.map((reason) => reason.code).join(','));
         }
@@ -114,7 +202,12 @@ export class PaymentAutoValidationService {
   }
 
   /** Reúne los hechos y decide. `db` es el cliente de la tienda o la transacción acotada a ella. */
-  private async evaluate(db: StorePrismaService, matching: PaymentMatchingService, ref: string): Promise<Evaluation> {
+  private async evaluate(
+    db: StorePrismaService,
+    matching: PaymentMatchingService,
+    ref: string,
+    aiAvailable: boolean,
+  ): Promise<Evaluation> {
     const storeId = RequestContextService.getStoreId() as number;
     const settings = await matching.getSettings();
     const payment = await matching.loadMatchablePayment(ref);
@@ -134,6 +227,7 @@ export class PaymentAutoValidationService {
     const balance = await this.actions.orderBalance(payment, db);
     const decision = decideAutoValidation({
       settings,
+      ai_available: aiAvailable,
       payment,
       still_pending:
         !reserved &&
@@ -307,7 +401,7 @@ export class PaymentAutoValidationService {
       },
       select: {
         id: true, amount: true, state: true, created_at: true, paid_at: true, bank_account_id: true, store_payment_method_id: true,
-        gateway_response: true, orders: { select: { channel: true } },
+        gateway_response: true, orders: { select: { channel: true, created_by_user_id: true } },
       },
     });
     const twins = others.filter((other) => {
@@ -324,7 +418,8 @@ export class PaymentAutoValidationService {
       // La venta directa del POS no guarda `paid_at`: se cobró al crearse.
       const minutesBefore = (date: Date) => (at - date.getTime()) / 60_000;
       const settledEarlier =
-        other.orders?.channel === 'pos' &&
+        other.orders != null &&
+        isCounterSale(other.orders) &&
         PAID_STATES.includes(other.state) &&
         minutesBefore(other.paid_at ?? other.created_at ?? occurredAt) > settings.pos_window_minutes;
       return !settledEarlier;

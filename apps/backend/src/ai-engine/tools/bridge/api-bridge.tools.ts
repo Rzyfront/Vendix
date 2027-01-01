@@ -26,6 +26,13 @@ import type { QuickCloseRow } from '../../../domains/store/dispatch-routes/utils
 import { VexiAttachmentsService } from '../../../domains/store/vexi/vexi-attachments.service';
 import { isAgentAbort } from '../../tasks/agent-deadline';
 import {
+  CHARGED_BUT_FAILED_NEXT_STEP,
+  CHARGED_BUT_FAILED_SUMMARY,
+  bridgeChargeTickets,
+  failedChargeTickets,
+  paymentWasApplied,
+} from './bridge-charge-tickets';
+import {
   buildMultipartBody,
   callerDomainScope,
   internalApiBase,
@@ -1237,6 +1244,26 @@ export function createApiBridgeTools({
           );
 
           if (!response.ok) {
+            // El cobro quedó aunque falló algo después: cuenta como aplicado,
+            // para que nadie cobre de nuevo y la pantalla saque el ticket.
+            const errorBody = parseJson(responseBody);
+            if (paymentWasApplied(errorBody)) {
+              const charged = failedChargeTickets(
+                `${method} ${entry.path}`,
+                requestPath(args.path),
+                args.body,
+                errorBody,
+              );
+              return JSON.stringify({
+                applied: true,
+                payment_applied: true,
+                ...(charged.length > 0 && { tickets_cobro: charged }),
+                summary: CHARGED_BUT_FAILED_SUMMARY,
+                detail: responseBody.slice(0, 800),
+                next_step: CHARGED_BUT_FAILED_NEXT_STEP,
+              });
+            }
+
             // The endpoint's own message is forwarded verbatim: it is the only
             // party that knows which field was wrong, and paraphrasing it would
             // send the model guessing at a second attempt.
@@ -1281,8 +1308,16 @@ export function createApiBridgeTools({
                 ? 'eliminé'
                 : 'actualicé';
 
+          const tickets_cobro = bridgeChargeTickets(
+            `${method} ${entry.path}`,
+            requestPath(args.path),
+            responseBody,
+            args.body,
+          );
+
           return JSON.stringify({
             applied: true,
+            ...(tickets_cobro.length > 0 && { tickets_cobro }),
             summary: appliedName
               ? `Listo, ${appliedVerb} «${appliedName}».`
               : `Listo, lo ${appliedVerb}.`,
@@ -1316,6 +1351,14 @@ export function createApiBridgeTools({
       },
     },
   ];
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
 }
 
 /** JSON request parts. `DELETE` never carries a body in this API. */

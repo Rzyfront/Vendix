@@ -23,7 +23,9 @@ import {
   SendCrmMessageDto,
 } from './dto/crm-conversations.dto';
 import { isActiveStoreStaff } from '../shared/crm-access';
+import { CRM_CAPTIONLESS_TYPES, CRM_CAPTION_MAX_LENGTH, resolveOutboundMedia } from './crm-message-attachments';
 import { resolveInboxTemplate } from './crm-inbox-template-send';
+import { attendingPeople, orderMarkExpirations } from './crm-inbox-row-marks';
 import { whatsappFailureText } from './whatsapp-failure-text';
 import {
   emailStatusWhere,
@@ -49,7 +51,7 @@ import {
 
 /** QUI-1218 · Business document a message carries (payment link, quotation, order). */
 export interface CrmBusinessRef {
-  business_ref_type: 'payment_request' | 'quotation' | 'order';
+  business_ref_type: 'payment_request' | 'quotation' | 'order' | 'booking';
   business_ref_id: number;
 }
 
@@ -66,6 +68,25 @@ export interface CrmAutomaticSender {
   origin_name: string | null;
   /** `wa_agent` (the AI of the flow) or another stable key. */
   origin_key?: string;
+}
+
+/** QUI-1524 · Name of a downloaded file that came without one. */
+const MEDIA_LABELS: Record<string, string> = {
+  image: 'Foto',
+  sticker: 'Sticker',
+  video: 'Video',
+  audio: 'Audio',
+  voice: 'Audio',
+};
+/** What the signed URLs of the chat last (the default of `S3Service.signUrl`). */
+const MEDIA_URL_TTL_SECONDS = 24 * 60 * 60;
+
+/** «pedido.xlsx», or «Foto.jpg» without a name; `bin` is how an unknown type is stored. */
+function mediaDownloadName(media: Record<string, unknown>, key: string): string {
+  if (typeof media.filename === 'string' && media.filename) return media.filename;
+  const label = MEDIA_LABELS[String(media.type)] ?? 'Documento';
+  const extension = /\.([a-z0-9]{1,5})$/i.exec(key)?.[1];
+  return extension && extension !== 'bin' ? `${label}.${extension}` : label;
 }
 
 const PROVIDER_BY_CHANNEL: Record<string, string> = {
@@ -171,15 +192,24 @@ export class CrmConversationsService {
       rows.map((row) => this.lastMessage(row.id)),
     );
     const ids = rows.map((row) => row.id);
-    const [agents, pending] = await Promise.all([
+    const openWindows = rows.flatMap(({ id, channel, last_inbound_at }) =>
+      channel === 'whatsapp' && last_inbound_at && this.messaging.isWindowOpen(last_inbound_at)
+        ? [{ id, last_inbound_at }]
+        : [],
+    );
+    const [agents, pending, attending, ordered] = await Promise.all([
       this.agentStates(viewer.store_id, rows),
       this.pendingActions(viewer.store_id, ids),
+      attendingPeople(this.prisma, ids),
+      orderMarkExpirations(this.prisma, openWindows),
     ]);
     const data = rows.map((row, index) => ({
       ...this.toConversation(row),
       agent_state: agents.get(row.id) ?? null,
       pending_actions: pending.get(row.id) ?? 0,
       last_message_preview: previews[index],
+      attending_user: attending.get(row.id) ?? null,
+      order_mark_expires_at: ordered.get(row.id) ?? null,
     }));
     return { data, total, page, limit };
   }
@@ -280,8 +310,29 @@ export class CrmConversationsService {
     const conversation = await this.findVisible(viewer, id);
     const body = dto.body?.trim() || null;
     const provider = PROVIDER_BY_CHANNEL[conversation.channel];
-    if ((!body && !dto.template) || !provider) {
+    const attachment = dto.attachments?.[0];
+    if ((!body && !dto.template && !attachment) || !provider) {
       throw new VendixHttpException(ErrorCodes.CRM_INBOX_005);
+    }
+    if (attachment && (dto.template || conversation.channel !== 'whatsapp')) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_INBOX_012,
+        dto.template
+          ? 'Una plantilla no lleva archivos adjuntos. Envíalos en otro mensaje.'
+          : 'Los archivos solo se envían por WhatsApp.',
+      );
+    }
+    // WhatsApp drops the text of these files: better to say it than to lose it.
+    if (attachment && CRM_CAPTIONLESS_TYPES.includes(attachment.type) && body) {
+      throw new VendixHttpException(
+        ErrorCodes.CRM_INBOX_012,
+        attachment.type === 'sticker'
+          ? 'Un sticker no lleva texto. Envíalo en otro mensaje.'
+          : 'Un audio no lleva texto. Envíalo en otro mensaje.',
+      );
+    }
+    if (attachment && body && body.length > CRM_CAPTION_MAX_LENGTH) {
+      throw new VendixHttpException(ErrorCodes.CRM_INBOX_015);
     }
     if (dto.template && conversation.channel !== 'whatsapp') {
       throw new VendixHttpException(
@@ -304,6 +355,10 @@ export class CrmConversationsService {
     const templateVariables = dto.template
       ? await resolveInboxTemplate(this.prisma, this.s3, dto.template)
       : undefined;
+    // QUI-1524: only a file uploaded for this conversation, already stored.
+    const media = attachment
+      ? await resolveOutboundMedia(this.s3, viewer.store_id, id, attachment)
+      : null;
 
     const key = `crm:inbox:send:${viewer.store_id}:${id}:${dto.client_request_id}`;
     const duplicate = await this.claimSend(key);
@@ -323,6 +378,8 @@ export class CrmConversationsService {
           template_name: dto.template?.name ?? null,
           template_language: dto.template?.language ?? null,
           template_variables: templateVariables,
+          // The queue signs the link right before sending; only the key is stored.
+          ...(media ? { media: [media] } : {}),
           provider,
           sent_by_user_id: viewer.user_id,
           created_at: now,
@@ -622,6 +679,38 @@ export class CrmConversationsService {
     return { id, unread_count: 0 };
   }
 
+  /**
+   * QUI-1537 · «Marcar todo como leído»: every unread WhatsApp chat the list
+   * shows with these filters, also the pages not loaded yet. Email and SMS
+   * chats stay as they are. Only the count of Vendix changes: the customer
+   * gets no read receipt.
+   */
+  async markAllRead(query: CrmConversationsQueryDto): Promise<{ updated: number }> {
+    const viewer = this.viewer();
+    const where: Prisma.crm_conversationsWhereInput = {
+      AND: [
+        await this.listWhere(viewer, query),
+        { channel: 'whatsapp', unread_count: { gt: 0 } },
+      ],
+    };
+    // The live event makes each inbox re-read its list, and who receives it
+    // depends on the assignee: one per assignee is enough.
+    const toNotify = await this.prisma.crm_conversations.findMany({
+      where,
+      select: { id: true, store_id: true, assigned_user_id: true, status: true },
+      distinct: ['assigned_user_id'],
+    });
+    if (toNotify.length === 0) return { updated: 0 };
+    const { count } = await this.prisma.crm_conversations.updateMany({
+      where,
+      data: { unread_count: 0 },
+    });
+    await Promise.all(
+      toNotify.map((row) => this.publishConversation(row, row.status)),
+    );
+    return { updated: count };
+  }
+
   async close(id: number) {
     const conversation = await this.findVisible(this.viewer(), id);
     if (conversation.status === 'closed') return this.toConversation(conversation);
@@ -764,10 +853,11 @@ export class CrmConversationsService {
     return this.agentState.pendingActionsCount(storeId, ids);
   }
 
+  /** A loyalty card is not a chat: nobody answers it (QUI-1492). */
   private visibility(
     viewer: InboxViewer,
   ): Prisma.crm_conversationsWhereInput {
-    return inboxVisibility(viewer);
+    return { ...inboxVisibility(viewer), channel: { not: 'loyalty_card' } };
   }
 
   private async listWhere(
@@ -776,6 +866,11 @@ export class CrmConversationsService {
   ): Promise<Prisma.crm_conversationsWhereInput> {
     const and: Prisma.crm_conversationsWhereInput[] = [this.visibility(viewer)];
     if (query.status) and.push({ status: query.status });
+    // QUI-1537 · «No leídas» lists exactly what its counter in `stats()` counts.
+    if (query.unread) {
+      and.push({ unread_count: { gt: 0 } });
+      if (!query.status) and.push({ status: { not: 'closed' } });
+    }
     // QUI-1215 · «Atendidos por IA»: chats a flow attended, or in one AI state.
     if (query.ai === 'attended') {
       and.push({ agent_state: { is: { definition_id: { not: null } } } });
@@ -1038,11 +1133,22 @@ export class CrmConversationsService {
       media.map(async (item) => {
         const value = (item ?? {}) as Record<string, unknown>;
         const key = typeof value.s3_key === 'string' ? value.s3_key : null;
+        const thumbKey = typeof value.thumb_key === 'string' ? value.thumb_key : null;
         return {
           type: value.type ?? null,
           mime: value.mime ?? null,
           filename: value.filename ?? null,
           url: key ? ((await this.s3.signUrl(key)) ?? null) : null,
+          // QUI-1524: the storage has no CORS for reading, so the browser can only
+          // save the file (and keep its name) if the URL itself says «attachment».
+          download_url: key
+            ? await this.s3.getPresignedUrl(key, MEDIA_URL_TTL_SECONDS, {
+                downloadName: mediaDownloadName(value, key),
+              })
+            : null,
+          // QUI-1524: null in older messages and in files without a thumbnail.
+          thumb_url: thumbKey ? ((await this.s3.signUrl(thumbKey)) ?? null) : null,
+          size_bytes: typeof value.size_bytes === 'number' ? value.size_bytes : null,
           error: value.error ?? null,
         };
       }),
@@ -1138,7 +1244,7 @@ export class CrmConversationsService {
   }
 
   private publishConversation(
-    conversation: ConversationRow,
+    conversation: Pick<ConversationRow, 'id' | 'store_id' | 'assigned_user_id'>,
     status: string,
   ): Promise<void> {
     return this.events.publish({

@@ -13,7 +13,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { SUPPORT_ADJUSTMENT_ENTRY_SOURCE } from './support-document-entry';
 import { AutoEntryService, AutoEntryLine, ExpenseEventKind, SupportDocumentAmounts } from './auto-entry.service';
-import type { CreditSaleLifecycleEvent, EmployeeAdvanceMoneyEvent, EmployeeAdvanceStep, WalletCreditPart } from './auto-entry.service';
+import type { CreditSaleLifecycleEvent, EmployeeAdvanceMoneyEvent, EmployeeAdvanceStep, LoyaltyCreditEntryData, WalletCreditPart } from './auto-entry.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { FiscalGateService } from '../../../../common/services/fiscal-gate.service';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
@@ -142,6 +142,8 @@ export class AccountingEventsListener {
     customer?: { id: number; name?: string; tax_id?: string };
     /** Platform document: `invoice_id` is a `fiscal_transmissions.id`. */
     platform_transmission?: boolean;
+    /** Income of this sale when it is not the one of any invoice. */
+    revenue_mapping_key?: string;
     /** The emitter already books this document elsewhere (reason code). */
     skip_auto_entry?: string;
   }) {
@@ -201,6 +203,7 @@ export class AccountingEventsListener {
         user_id: event.user_id,
         customer: event.customer,
         platform_transmission: event.platform_transmission,
+        revenue_mapping_key: event.revenue_mapping_key,
       });
       this.logger.log(
         `Auto-entry created for invoice.accepted #${event.invoice_id}`,
@@ -238,6 +241,7 @@ export class AccountingEventsListener {
     expense_account_code?: string;
     tax_breakdown?: TaxBreakdownItem[];
     written_off_amount?: number;
+    purchase_order_id?: number;
     user_id?: number;
   }) {
     try {
@@ -272,6 +276,7 @@ export class AccountingEventsListener {
         expense_account_code: event.expense_account_code,
         tax_breakdown: event.tax_breakdown,
         written_off_amount,
+        purchase_order_id: event.purchase_order_id,
       });
       this.logger.log(
         `Auto-entry created for support_document.accepted #${event.invoice_id}`,
@@ -435,6 +440,55 @@ export class AccountingEventsListener {
     } catch (error) {
       this.logger.error(
         `Failed to create auto-entry for platform_invoice.payment_received #${event.evidence_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
+  /**
+   * platform_invoice.payment_refunded — el dinero de ese cobro volvió al
+   * cliente (DR 1305, CR caja/bancos). Mismo contrato que el cobro.
+   */
+  @OnEvent('platform_invoice.payment_refunded')
+  async handlePlatformInvoicePaymentRefunded(event: {
+    organization_id: number;
+    accounting_entity_id: number;
+    evidence_id: number;
+    transmission_id?: number;
+    document_number: string;
+    amount: number;
+    payment_method: string;
+    paid_at: string;
+    reference?: string | null;
+    user_id?: number | null;
+  }) {
+    try {
+      if (
+        !(await this.isFlowEnabled(
+          undefined,
+          'payments',
+          event.organization_id,
+        ))
+      )
+        return;
+      await this.auto_entry_service.onPlatformInvoicePaymentRefunded({
+        organization_id: event.organization_id,
+        accounting_entity_id: event.accounting_entity_id,
+        evidence_id: event.evidence_id,
+        transmission_id: event.transmission_id,
+        document_number: event.document_number,
+        amount: Number(event.amount),
+        payment_method: event.payment_method,
+        paid_at: event.paid_at,
+        reference: event.reference,
+        user_id: event.user_id,
+      });
+      this.logger.log(
+        `Auto-entry created for platform_invoice.payment_refunded #${event.evidence_id}`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for platform_invoice.payment_refunded #${event.evidence_id}: ${error.message}`,
         error.stack,
       );
     }
@@ -3354,6 +3408,38 @@ export class AccountingEventsListener {
     } catch (error) {
       this.logger.error(
         `Failed to create auto-entry for wallet.credited wallet #${event.wallet_id} movement #${event.wallet_transaction_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
+  /** QUI-1492 — premio de la tarjeta de sellos en saldo a favor. */
+  @OnEvent('loyalty.credit_granted')
+  async handleLoyaltyCreditGranted(event: LoyaltyCreditEntryData) {
+    await this.postLoyaltyCredit('loyalty.credit_granted', event, (data) =>
+      this.auto_entry_service.onLoyaltyCreditGranted(data),
+    );
+  }
+
+  /** QUI-1492 — se devolvió la compra y el premio salió de la billetera. */
+  @OnEvent('loyalty.credit_reverted')
+  async handleLoyaltyCreditReverted(event: LoyaltyCreditEntryData) {
+    await this.postLoyaltyCredit('loyalty.credit_reverted', event, (data) =>
+      this.auto_entry_service.onLoyaltyCreditReverted(data),
+    );
+  }
+
+  private async postLoyaltyCredit(
+    name: string,
+    event: LoyaltyCreditEntryData,
+    post: (data: LoyaltyCreditEntryData) => Promise<unknown>,
+  ): Promise<void> {
+    try {
+      if (!(await this.isFlowEnabled(event.store_id, 'wallet', event.organization_id))) return;
+      await post({ ...event, amount: Number(event.amount) });
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for ${name} reward #${event.reward_id}: ${error.message}`,
         error.stack,
       );
     }

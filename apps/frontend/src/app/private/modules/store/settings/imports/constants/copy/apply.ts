@@ -71,8 +71,11 @@ export const IMPORT_APPLY_COPY = {
   savingTitle: 'Guardando tu archivo',
   progressLabel: 'Avance de la carga',
   queued: 'Esperando a que termine otra importación de esta tienda',
+  doneOf: (done: number, total: number): string =>
+    `${importThousands(done)} de ${plural(total, 'registro', 'registros')}`,
+  moduleOf: (done: number, total: number): string => `${importThousands(done)} de ${importThousands(total)}`,
   tablesLabel: 'Lo que se está cargando',
-  tableState: { done: 'cargado', current: 'cargando' },
+  tableState: { done: 'cargado', current: 'cargando', waiting: 'en espera' },
   tableAnnouncement: (module: string): string => `Cargando ${module}`,
   created: (n: number): string => plural(n, 'creado', 'creados'),
   updated: (n: number): string => plural(n, 'actualizado', 'actualizados'),
@@ -93,7 +96,8 @@ export const IMPORT_APPLY_COPY = {
   approvalText: 'Esta tienda exige aprobar los ajustes de inventario. La carga sigue sola cuando se aprueben',
 
   // Listo
-  done: 'Importación completada',
+  done: (written: number): string =>
+    written === 0 ? 'Importación completada' : written === 1 ? '¡Listo! Ya está en tu tienda' : '¡Listo! Ya están en tu tienda',
   partial: 'Se cargó una parte',
   partialUntil: (date: string): string => `Se cargó una parte. Puedes continuar hasta el ${date}`,
   partialForeignUntil: (date: string): string => `Se cargó una parte. Quien la empezó puede continuar hasta el ${date}`,
@@ -111,6 +115,8 @@ export const IMPORT_APPLY_COPY = {
   continueError: 'No pudimos continuar la carga; intenta de nuevo',
   back: 'Volver',
   newImport: 'Nueva importación',
+  /** The module the records went to; it only opens it. */
+  seeModule: { products: 'Ver mis productos', customers: 'Ver mis clientes', suppliers: 'Ver mis proveedores' },
   retryOf: (n: number): string => `Reintento de la importación #${n}`,
   summaryOnly:
     'Detalle resumido: pasados 7 días solo guardamos qué se cargó, cuándo y quién, sin los datos de las filas',
@@ -183,7 +189,9 @@ export const IMPORT_APPLY_COPY = {
   downloadErrorsError: 'No pudimos descargar los errores; intenta de nuevo',
   downloadImported: 'Descargar lo importado',
   downloadImportedError: 'No pudimos descargar lo importado; intenta de nuevo',
-  retryErrors: 'Reintentar filas con error',
+  toFix: (n: number): string => plural(n, 'fila por corregir', 'filas por corregir'),
+  toFixHint: 'Se abren en una importación nueva, solo con lo que falta.',
+  retryErrors: 'Corregir ahora',
   retryErrorsError: 'No pudimos preparar el reintento; intenta de nuevo',
   errorsFile: (n: number): string => `importacion-${n}-errores.xlsx`,
   importedFile: (n: number): string => `importacion-${n}.xlsx`,

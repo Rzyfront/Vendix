@@ -11,6 +11,7 @@ import {
   DEFAULT_ERROR_MESSAGE,
   ERROR_MESSAGES,
 } from '../../../../../../../app/core/utils/error-messages';
+import { mayHaveCharged } from '../../../../../../core/utils/request-outcome.util';
 import {
   Table,
   BulkCreateTablesDto,
@@ -440,10 +441,10 @@ export class TablesService {
   addItems(
     sessionId: number,
     items: TableSessionAddItem[],
-  ): Observable<TableSession> {
+  ): Observable<TableSession & { loyalty_reward_released?: boolean }> {
     const dto: AddItemsToTableSessionDto = { items };
     return this.http
-      .post<ApiResponse<TableSession>>(
+      .post<ApiResponse<TableSession & { loyalty_reward_released?: boolean }>>(
         `${this.apiUrl}/store/table-sessions/${sessionId}/add-items`,
         dto,
       )
@@ -516,9 +517,9 @@ export class TablesService {
       /** QUI-1333 — cantidad de la línea que se vio (idempotencia). */
       expected_quantity?: number;
     },
-  ): Observable<TableSession & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: boolean }> {
+  ): Observable<TableSession & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: boolean; loyalty_reward_released?: boolean }> {
     return this.http
-      .post<ApiResponse<TableSession & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: boolean }>>(
+      .post<ApiResponse<TableSession & { kitchen_correction_document_ids?: string[]; item_cancel_stale?: boolean; loyalty_reward_released?: boolean }>>(
         `${this.apiUrl}/store/table-sessions/${sessionId}/items/${orderItemId}/cancel`,
         body,
       )
@@ -830,9 +831,9 @@ export class TablesService {
   assignCustomer(
     sessionId: number,
     customerId: number | null,
-  ): Observable<TableSession> {
+  ): Observable<TableSession & { loyalty_reward_released?: boolean }> {
     return this.http
-      .patch<ApiResponse<TableSession>>(
+      .patch<ApiResponse<TableSession & { loyalty_reward_released?: boolean }>>(
         `${this.apiUrl}/store/table-sessions/${sessionId}/customer`,
         { customer_id: customerId },
       )
@@ -895,26 +896,49 @@ export class TablesService {
    *
    * The session REMAINS OPEN — staff can confirm multiple payments in
    * sequence until the order's grand_total is fully covered.
+   *
+   * `onMayHaveCharged`: falló, pero el pago pudo quedar confirmado. El error que
+   * recibe la pantalla es solo un texto y no lo dice.
    */
   confirmPayment(
     sessionId: number,
     paymentId: number,
     payload: { tip_amount?: number } = {},
+    onMayHaveCharged?: () => void,
   ): Observable<ConfirmTablePaymentResult> {
     const body: { tip_amount?: number } = {};
     if (payload.tip_amount != null && payload.tip_amount > 0) {
       body.tip_amount = payload.tip_amount;
     }
+    const since = Date.now();
     return this.http
       .post<ApiResponse<ConfirmTablePaymentResult>>(
         `${this.apiUrl}/store/table-sessions/${sessionId}/payments/${paymentId}/confirm`,
         body,
       )
       .pipe(
-        map((res) => res.data),
+        // El reintento de una confirmación propia cuya respuesta se perdió pudo ser la que
+        // entró: `lost_since` deja saberlo por la fecha del pago. Un rechazo no confirmó nada.
+        tap({
+          error: (error: unknown) => {
+            if (!mayHaveCharged(error)) return;
+            if (!this.unknownConfirmations.has(paymentId)) this.unknownConfirmations.set(paymentId, since);
+            onMayHaveCharged?.();
+          },
+        }),
+        map((res) => {
+          const lost_since = this.unknownConfirmations.get(paymentId);
+          this.unknownConfirmations.delete(paymentId);
+          return lost_since !== undefined && res.data?.payment_confirmation_applied === false
+            ? { ...res.data, lost_since }
+            : res.data;
+        }),
         catchError(this.handleError),
       );
   }
+
+  /** Pagos cuya confirmación falló en este equipo sin saberse si entró → cuándo se pidió. */
+  private readonly unknownConfirmations = new Map<number, number>();
 
   // ─── Table checkout (POS payment against an open table) ──────────────
 
@@ -929,8 +953,13 @@ export class TablesService {
    * table-close path (the backend re-derives the authoritative totals, but
    * the validator demands the two numbers), so we forward the order's
    * current `subtotal_amount` / `grand_total`.
+   *
+   * `onMayHaveCharged`: ver `confirmPayment`.
    */
-  payTableSession(payload: PayTableSessionDto): Observable<PayTableSessionResult> {
+  payTableSession(
+    payload: PayTableSessionDto,
+    onMayHaveCharged?: () => void,
+  ): Observable<PayTableSessionResult> {
     // Cobro multimétodo: con 2+ tramos se envía `payments[]` tal cual y se
     // OMITEN las claves escalares de método (el backend prefiere
     // `payments[]`). Con uno, el body escalar es idéntico al actual.
@@ -981,6 +1010,11 @@ export class TablesService {
         body,
       )
       .pipe(
+        tap({
+          error: (error: unknown) => {
+            if (mayHaveCharged(error)) onMayHaveCharged?.();
+          },
+        }),
         map((res) => res.data),
         catchError(this.handleError),
       );

@@ -15,6 +15,7 @@ import { ContractDetailComponent } from './contracts/pages/contract-detail/contr
 import { ContractsService } from './contracts/services/contracts.service';
 import { DispatchNotesBulkPageComponent } from './dispatch-notes/bulk/dispatch-notes-bulk-page.component';
 import { DispatchNoteListComponent } from './dispatch-notes/components/dispatch-note-list/dispatch-note-list.component';
+import { DispatchTicketPrintService } from './dispatch-ticket/services/dispatch-ticket-print.service';
 import { DispatchNotePrintService } from './dispatch-notes/services/dispatch-note-print.service';
 import { DispatchNotesService } from './dispatch-notes/services/dispatch-notes.service';
 import { AdminReviewsService } from './customers/reviews/services/reviews.service';
@@ -50,7 +51,6 @@ import { OrdersListPageComponent } from './manufacturing/orders/pages/orders-lis
 import {
   ManufacturingFormulasService,
   ManufacturingOrdersService,
-  ManufacturingPlantsService,
 } from './manufacturing/services';
 import { ProductionOrdersListPageComponent } from './restaurant-ops/production/pages/production-orders-list-page/production-orders-list-page.component';
 import {
@@ -105,7 +105,7 @@ const LISTS: Array<{
   { name: 'transferencias de la organización', path: '/admin/inventory/transfers', component: OrgTransfersComponent, service: OrgTransfersService, method: 'list', url: { status: 'in_transit', alert: 'with_alert' }, query: { status: 'in_transit', with_alert: true }, extra: [[OrgInventoryService, { getLocations: () => EMPTY }]] },
   { name: 'producción', path: '/admin/restaurant-ops/production', component: ProductionOrdersListPageComponent, service: ProductionOrdersService, method: 'listPaginated', url: { status: 'in_progress' }, query: { status: 'in_progress' }, extra: [[ProductionSseService, { listen: () => undefined }], [ProductionSessionService, { plants: signal([]) }], [StoreSettingsFacade, {}]] },
   { name: 'fórmulas', path: '/admin/manufacturing/formulas', component: FormulasListPageComponent, service: ManufacturingFormulasService, method: 'listPaginated', url: { status: 'active' }, query: { status: 'active' } },
-  { name: 'órdenes de manufactura', path: '/admin/manufacturing/orders', component: OrdersListPageComponent, service: ManufacturingOrdersService, method: 'listPaginated', url: { status: 'draft', product_id: '4', due_start: '2026-12-01' }, query: { status: 'draft', product_id: 4, date_from: '2026-12-01' }, extra: [[ManufacturingFormulasService, { listProducts: () => EMPTY }], [ManufacturingPlantsService, { list: () => EMPTY }], [ProductionSseService, { listen: () => undefined }]] },
+  { name: 'órdenes de manufactura', path: '/admin/manufacturing/orders', component: OrdersListPageComponent, service: ManufacturingOrdersService, method: 'listAll', url: { status: 'draft', product_id: '4', due_start: '2026-12-01' }, query: { status: 'draft', product_id: 4, date_from: '2026-12-01' }, extra: [[ManufacturingFormulasService, { listProducts: () => EMPTY }], [ProductionOrdersService, {}], [ProductionSessionService, { plants: signal([]), refresh: () => of(null) }], [ProductionSseService, { listen: () => undefined }], [StoreSettingsFacade, {}]] },
   { name: 'tarifas', path: '/admin/price-tiers', component: PriceTiersListPageComponent, service: PriceTiersService, method: 'listPaginated', url: { is_active: 'false', kind: 'sale_unit' }, query: { is_active: false, kind: 'sale_unit' }, extra: [[PriceTierCacheService, {}]] },
   { name: 'planes', path: '/admin/memberships/plans', component: MembershipPlansListPageComponent, service: MembershipPlansService, method: 'listPaginated', url: { is_active: 'true' }, query: { is_active: true }, extra: [[MembershipsService, { listPaginated: () => EMPTY }]] },
 ];
@@ -127,7 +127,7 @@ describe('Los filtros se conservan al volver del detalle', () => {
           provideZonelessChangeDetection(),
           { provide: Router, useValue: router },
           { provide: ActivatedRoute, useValue: { queryParamMap: of(convertToParamMap({})) } },
-          ...[ContractsService, DispatchNotePrintService, MemberBulkScannerService, DialogService, ToastService, CurrencyFormatService].map(
+          ...[ContractsService, DispatchNotePrintService, DispatchTicketPrintService, MemberBulkScannerService, DialogService, ToastService, CurrencyFormatService].map(
             (provide) => ({ provide, useValue: { loadCurrency: () => undefined, format: String } }),
           ),
           {
@@ -383,6 +383,7 @@ describe('«Volver» conserva los filtros de la lista (QUI-1372)', () => {
       services: [
         [DispatchNotesService, { getDispatchNotes: () => EMPTY }],
         [DispatchNotePrintService, {}],
+        [DispatchTicketPrintService, {}],
         [CurrencyFormatService, { loadCurrency: () => undefined }],
       ],
     },

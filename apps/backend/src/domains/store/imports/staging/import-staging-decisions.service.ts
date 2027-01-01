@@ -12,7 +12,7 @@ import {
   type ImportRunStatus,
   type NeedsInputReason,
 } from '../contracts/imports-contract';
-import type { StagingRunRecord } from './staging.types';
+import { importDecisionKey, type StagingRunRecord } from './staging.types';
 
 /** A decision card the staging writes (§14.5). Ids, keys and counts only. */
 export interface StagingDecisionDraft {
@@ -122,7 +122,7 @@ export class ImportStagingDecisionsService {
     const out: Partial<Record<ImportDecisionKind, string>> = {};
     for (const d of await this.list(runId, tableId)) {
       const value = valueOf(d.chosen);
-      if (d.status === 'resolved' && value) out[d.kind as ImportDecisionKind] = value;
+      if (d.status === 'resolved' && value) out[importDecisionKey(d.kind, decisionColumn(d.suggested)) as ImportDecisionKind] = value;
     }
     return out;
   }

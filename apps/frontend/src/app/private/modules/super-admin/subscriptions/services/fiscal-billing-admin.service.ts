@@ -84,6 +84,8 @@ export interface PlatformInvoicePayment {
   reference: string | null;
   notes: string | null;
   journal_entry_id: number | null;
+  /** Día (YYYY-MM-DD) en que se devolvió el dinero de este pago. */
+  refunded_at?: string | null;
   created_at: string;
 }
 
@@ -93,7 +95,7 @@ export interface ListPlatformInvoicesQuery {
   limit?: number;
   status?: string;
   q?: string;
-  collection_status?: 'overdue' | 'pending' | 'partial' | 'paid';
+  collection_status?: 'overdue' | 'pending' | 'partial' | 'paid' | 'refunded';
   document_type?: PlatformInvoiceDocumentTypeFilter;
 }
 

@@ -48,6 +48,7 @@ describe('CheckoutComponent — horas de la reserva en el payload (QUI-1090 F3-1
     h.getBookingKey = CheckoutComponent.prototype.getBookingKey.bind(h);
     h.isBookingMap = (CheckoutComponent.prototype as any).isBookingMap.bind(h);
     h.migrateLegacyPendingBooking = () => null;
+    h.settleOnNext = () => undefined;
     return h;
   };
   const selected = (h: any): BookingSelection[] => Array.from(h.bookingSelections().values());

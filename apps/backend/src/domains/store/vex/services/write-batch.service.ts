@@ -402,7 +402,7 @@ export class WriteBatchService {
 
     const toolName = this.registry.canonicalName(String(step?.tool ?? ''));
     const tool: RegisteredTool | undefined = this.registry.get(toolName);
-    if (!tool) {
+    if (!tool || this.registry.isDomainHidden(tool.domain)) {
       return refuse(
         'unknown_tool',
         `La herramienta "${step?.tool}" no existe (${where}). No propuse el lote.`,

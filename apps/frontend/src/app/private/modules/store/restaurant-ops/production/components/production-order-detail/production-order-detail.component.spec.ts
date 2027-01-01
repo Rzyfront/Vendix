@@ -89,6 +89,14 @@ describe('ProductionOrderDetailComponent — S3 supplies table', () => {
     expect(text()).not.toContain('Sin desglose de consumo');
   });
 
+  it('QUI-1532: says the plant of the order, and nothing in a store without plants', async () => {
+    await render(orderOf({ plant: { id: 4, name: 'Norte' } }));
+    expect(root().querySelector('[data-testid="order-plant"]')?.textContent?.trim()).toBe('Planta: Norte');
+
+    await render(orderOf({ plant: null }));
+    expect(root().querySelector('[data-testid="order-plant"]')).toBeNull();
+  });
+
   it('shows planned and consumed like the day panel: es-CO, up to 4 decimals', async () => {
     await render(
       orderOf({

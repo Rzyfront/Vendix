@@ -19,6 +19,7 @@ import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pi
 import { isGroupPackage, isMultiDayPlan, planDaysOf } from '../../../../../../shared/utils/service-rules.util';
 import { isBookedPlan } from '../../../../../../shared/utils/plan-quote.util';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
+import { mayHaveCharged } from '../../../../../../core/utils/request-outcome.util';
 import { StationDepositLegendComponent } from '../../../../../../shared/components/station-deposit-legend/station-deposit-legend.component';
 import { stationDepositLegend } from '../../../../../../shared/utils/station-deposit-legend.util';
 import { ReservationsService } from '../../services/reservations.service';
@@ -2297,7 +2298,9 @@ export class ReservationFormModalComponent {
               // The booking exists: say so, and leave the charge for "Registrar pago" in its detail.
               error: (err) => {
                 this.toastService.warning(
-                  `Reserva creada, pero el cobro no se registró: ${extractApiErrorMessage(err)}. Regístralo desde el detalle de la reserva.`,
+                  mayHaveCharged(err)
+                    ? 'Reserva creada, pero no se sabe si el cobro quedó registrado. Revisa el detalle de la reserva antes de cobrar otra vez.'
+                    : `Reserva creada, pero el cobro no se registró: ${extractApiErrorMessage(err)}. Regístralo desde el detalle de la reserva.`,
                 );
                 this.emitCreated(booking);
               },

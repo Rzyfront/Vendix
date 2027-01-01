@@ -101,6 +101,7 @@ const EMAIL_SENDERS_OUTSIDE_FLOWS: Record<string, string> = {
   'domains/store/workflows/engine/actions/connectors.actions.ts': 'workflow action configured by the store',
   'domains/store/workflows/tracking/workflow-tracking-links.service.ts': 'workflow tracking link configured by the store',
   'domains/superadmin/subscriptions/fiscal/platform-delivery.service.ts': 'platform (Vendix) fiscal delivery, not a store notice',
+  'domains/superadmin/subscriptions/rewards/reward-notices.service.ts': 'Vendix subscription reward mail, sent by a super admin (QUI-1531)',
   'domains/superadmin/workflows-ops/workflows-ops-alerts.service.ts': 'platform operations alert, not a store notice',
   'domains/support/notifications/support-notifications.service.ts': 'platform support tickets, not a store notice',
   // Outside domains/ too. Vendix billing mail goes to the organization

@@ -267,6 +267,8 @@ const R = {
     'API keys: credenciales de integración, solo owner/admin (odd flujos-ai-business §5.5).',
   EXTERNAL_AI_CONNECTION:
     'Conectar una IA externa saca datos de la tienda: nace para owner/admin, y el dueño se lo da a quien quiera (QUI-1385).',
+  TRASH_OWNER_ADMIN:
+    'Papelera de reciclaje (QUI-1530): elimina para siempre; por decisión de negocio, solo owner/admin.',
   RECEIVED_MATCH_HISTORY:
     'Documentos recibidos: las asignaciones modifican historial comercial; solo owner/admin (seed, managerPermissions).',
   RECEIVED_ORG_ADMIN:
@@ -488,6 +490,8 @@ export const NO_BASE_ROLE_ALLOWLIST: Record<string, AllowlistEntry> = {
     since: '2026-12-23',
     reason: R.STORE_SECURITY_OWNER_ADMIN,
   },
+  'store:trash:delete': { since: '2026-12-30', reason: R.TRASH_OWNER_ADMIN },
+  'store:trash:read': { since: '2026-12-30', reason: R.TRASH_OWNER_ADMIN },
   'store:users:create': { since: SNAPSHOT, reason: R.STORE_USERS_OWNER_ADMIN },
   'store:users:read': { since: SNAPSHOT, reason: R.STORE_USERS_OWNER_ADMIN },
   'store:users:update': { since: SNAPSHOT, reason: R.STORE_USERS_OWNER_ADMIN },

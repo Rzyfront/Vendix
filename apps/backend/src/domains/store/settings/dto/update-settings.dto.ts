@@ -41,6 +41,7 @@ import {
   BankReconciliationSettingsDto,
   PaymentVoiceSettingsDto,
   TransferVerificationSettingsDto,
+  ReportedPaymentsSettingsDto,
   CrmSettingsDto,
 } from './settings-schemas.dto';
 import { VOICE_MODES, type VoiceMode } from '../interfaces/store-settings.interface';
@@ -280,7 +281,7 @@ export class UpdateSettingsDto {
     description:
       'Reservations sub-form: how booking flows behave. Today only ' +
       '`allow_direct_reschedule` is exposed; the rest (reminders, ' +
-      'confirmation, check_in) is consumed by background jobs and not ' +
+      'confirmation) is consumed by background jobs and not ' +
       'yet editable from the UI.',
   })
   @IsOptional()
@@ -341,6 +342,12 @@ export class UpdateSettingsDto {
   @ValidateNested()
   @Type(() => TransferVerificationSettingsDto)
   transfer_verification?: TransferVerificationSettingsDto;
+
+  @ApiProperty({ type: ReportedPaymentsSettingsDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ReportedPaymentsSettingsDto)
+  reported_payments?: ReportedPaymentsSettingsDto;
 
   @ApiProperty({ type: ProductOptionsSettingsDto, required: false })
   @IsOptional()

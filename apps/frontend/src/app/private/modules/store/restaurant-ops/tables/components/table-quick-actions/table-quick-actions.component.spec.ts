@@ -1,3 +1,4 @@
+import { SaleTicketAutoPrintService } from '../../../../pos/services/sale-ticket-auto-print.service';
 import { OverlayContainer } from '@angular/cdk/overlay';
 import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
@@ -16,6 +17,7 @@ import type { FirePreview } from '../../../kds/interfaces';
 import { KitchenTicketPrintService } from '../../../kds/services/kitchen-ticket-print.service';
 import type { PaymentPendingView, PayTableSessionResult, SplitResult, Table, TableSession, TableSessionOrderItem } from '../../interfaces';
 import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
+import { LoyaltyCounterService } from '../../../../loyalty-counter/loyalty-counter.service';
 import { TablesService } from '../../services/tables.service';
 import { TableAccountWindowsComponent } from '../table-account-windows/table-account-windows.component';
 import type { TablePaymentSubmit } from '../table-payment-modal/table-payment-modal.component';
@@ -65,8 +67,10 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
   let dialog: jasmine.SpyObj<DialogService>;
   let router: { navigate: jasmine.Spy; url: string };
   let finishScreen: jasmine.Spy;
+  let saleTicket: jasmine.SpyObj<SaleTicketAutoPrintService>;
   let permissions: ReturnType<typeof signal<string[]>>;
   let lastEvent: ReturnType<typeof signal<unknown>>;
+  let settings: ReturnType<typeof signal<object>>;
   let changed: number;
   let finished: number;
   let leaving: number;
@@ -86,15 +90,19 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
     dialog = jasmine.createSpyObj('DialogService', ['confirm', 'confirmChoice']);
     router = { navigate: jasmine.createSpy('navigate').and.resolveTo(true), url: '/admin/restaurant-ops/tables' };
     finishScreen = jasmine.createSpy('finish');
+    saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['afterCharge', 'trackTransfer']);
     permissions = signal([
       'store:table_sessions:read', 'store:table_sessions:update', 'store:pos:access', 'store:orders:read',
       'store:tables:update', 'store:kitchen_fire:read', 'store:kitchen_fire:create',
     ]);
+    settings = signal<object>({ restaurant: { enable_table_checkout: true } });
     await TestBed.configureTestingModule({
       imports: [TableQuickActionsComponent],
       providers: [
         provideZonelessChangeDetection(),
+        { provide: LoyaltyCounterService, useValue: { open: () => false } },
         { provide: TablesService, useValue: api },
+        { provide: SaleTicketAutoPrintService, useValue: saleTicket },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: dialog },
         { provide: Router, useValue: router },
@@ -109,7 +117,7 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
         { provide: LodgingReservationsService, useValue: {} },
         {
           provide: StoreSettingsFacade,
-          useValue: { settings: signal({ restaurant: { enable_table_checkout: true } }) },
+          useValue: { settings },
         },
         {
           provide: AuthFacade,
@@ -332,6 +340,28 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
     });
   });
 
+  describe('QUI-1519: la tienda no cobra en la mesa', () => {
+    beforeEach(() => {
+      settings.set({ restaurant: { enable_table_checkout: false } });
+      api.getSession.and.returnValue(of(session({}, { has_reported_payments: true })));
+    });
+
+    it('quien maneja caja registra lo avisado desde el menú, en el cobro de la orden', async () => {
+      permissions.update((own) => [...own, 'store:cash_registers:movements']);
+      await open();
+      expect(ids()).toContain('register-payment');
+      host.choose('register-payment');
+      expect(leaving).toBe(1);
+      expect(router.navigate).toHaveBeenCalledOnceWith(['/admin/orders', 30], { queryParams: { pagar: 1 } });
+    });
+
+    it('el mesero no lo ve', async () => {
+      await open();
+      expect(ids()).toContain('view-order');
+      expect(ids()).not.toContain('register-payment');
+    });
+  });
+
   it('si otra persona cobró con el menú abierto, avisa y no abre el cobro', async () => {
     await open();
     api.getSession.and.returnValue(of(PAID));
@@ -401,7 +431,9 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
       jasmine.objectContaining({
         table_session_id: 7, store_payment_method_id: 3, total_amount: 20000, expected_amount_due: 20000,
       }),
+      jasmine.any(Function),
     );
+    expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(session().order_id);
     expect(api.closeSession).toHaveBeenCalledOnceWith(7);
     expect(finished).toBe(1);
     expect(changed).toBeGreaterThan(0);
@@ -417,8 +449,20 @@ describe('TableQuickActionsComponent (QUI-1389)', () => {
     api.payTableSession.and.returnValue(throwError(() => 'La cuenta cambió'));
     host.onPay(PAYMENT);
     expect(toast.error).toHaveBeenCalledOnceWith('La cuenta cambió');
+    expect(saleTicket.afterCharge).not.toHaveBeenCalled();
     expect(api.closeSession).not.toHaveBeenCalled();
     expect(host.busy()).toBeFalse();
+  });
+
+  it('si se pierde la respuesta del cobro, el ticket se pide igual', async () => {
+    await open();
+    host.choose('pay');
+    api.payTableSession.and.callFake((_payload, lost) => {
+      lost?.();
+      return throwError(() => 'Error del servidor');
+    });
+    host.onPay(PAYMENT);
+    expect(saleTicket.afterCharge).toHaveBeenCalledOnceWith(session().order_id, { uncertain: true, since: jasmine.any(Number) });
   });
 
   it('mientras se decide si cerrar tras cobrar, está ocupado; «No cerrar» termina en el plano', async () => {

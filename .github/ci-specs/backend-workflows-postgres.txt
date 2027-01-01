@@ -7,6 +7,7 @@ src/common/services/fiscal-scope-transfer.postgres.integration.spec.ts
 src/common/services/operating-scope-migration.postgres.integration.spec.ts
 src/domains/auth/strategies/jwt.strategy.postgres.integration.spec.ts
 src/domains/ecommerce/catalog/catalog-copy.postgres.integration.spec.ts
+src/domains/ecommerce/loyalty/ecommerce-loyalty.postgres.integration.spec.ts
 src/domains/platform-crm/platform-crm-links.postgres.integration.spec.ts
 src/domains/store/accounting/auto-entries/fiscal-scope-previous-book.postgres.integration.spec.ts
 src/domains/store/accounting/auto-entries/intercompany-stock-transfer.postgres.integration.spec.ts
@@ -30,8 +31,17 @@ src/domains/store/inventory/shared/services/oversell-available.postgres.integrat
 src/domains/store/inventory/shared/services/stock-batch.postgres.integration.spec.ts
 src/domains/store/invoicing/invoice-flow/invoice-order-lock.postgres.integration.spec.ts
 src/domains/store/layaway/layaway-accounting.postgres.integration.spec.ts
+src/domains/store/loyalty/campaigns/loyalty-campaigns.postgres.integration.spec.ts
+src/domains/store/loyalty/evaluator/loyalty-evaluator.postgres.integration.spec.ts
 src/domains/store/loyalty/ledger/loyalty-ledger.postgres.integration.spec.ts
 src/domains/store/loyalty/loyalty.postgres.integration.spec.ts
+src/domains/store/loyalty/notices/loyalty-notices.postgres.integration.spec.ts
+src/domains/store/loyalty/passes/google/google-pass.postgres.integration.spec.ts
+src/domains/store/loyalty/passes/passes.postgres.integration.spec.ts
+src/domains/store/loyalty/programs/loyalty-programs.postgres.integration.spec.ts
+src/domains/store/loyalty/results/loyalty-results.postgres.integration.spec.ts
+src/domains/store/loyalty/rewards/loyalty-credit.postgres.integration.spec.ts
+src/domains/store/loyalty/rewards/loyalty-reward-use.postgres.integration.spec.ts
 src/domains/store/memberships/membership-renewal-accounting.postgres.integration.spec.ts
 src/domains/store/orders/item-changes/emptied-order.postgres.integration.spec.ts
 src/domains/store/orders/order-flow/services/credit-interest-return.postgres.integration.spec.ts
@@ -52,6 +62,7 @@ src/domains/store/tables/floor-map-lines.postgres.integration.spec.ts
 src/domains/store/tables/table-charge-lock.postgres.integration.spec.ts
 src/domains/store/tables/table-reprice-lock.postgres.integration.spec.ts
 src/domains/store/tables/tables-order.postgres.integration.spec.ts
+src/domains/store/trash/trash.postgres.integration.spec.ts
 src/domains/store/vendix-whatsapp-assistant/vendix-whatsapp-assistant.postgres.integration.spec.ts
 src/domains/store/workflows/engine/workflow-postgres.integration.spec.ts
 src/domains/store/workflows/gates/approval-gate.postgres.integration.spec.ts

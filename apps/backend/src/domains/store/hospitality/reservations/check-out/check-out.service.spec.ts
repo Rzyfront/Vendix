@@ -196,7 +196,7 @@ function build(
     invoicing as any,
     cashSessions as any,
   );
-  return { service, prisma, tx, folios, fiscal, receivables, events, state, pdf, cashSessions };
+  return { service, prisma, tx, folios, fiscal, receivables, events, state, pdf, cashSessions, history };
 }
 
 const VERIFIER = { permissions: [{ name: 'store:lodging:folio:verify', status: 'active' }] };
@@ -358,6 +358,21 @@ describe('LodgingCheckOutService (H3.7)', () => {
     expect(fiscal.emitForOrder).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['a la empresa: anota que antes era del huésped', 77, [{ from_customer_id: 9, to_customer_id: 77 }]],
+    ['al huésped: no anota ningún cambio', undefined, []],
+  ])('QUI-1492 — factura %s', async (_name, bill_to_customer_id, changes) => {
+    const { service, tx, history } = build();
+
+    await service.checkOut(7, { store_payment_method_id: 2, bill_to_customer_id, request_id: REQUEST }, DESK);
+
+    const events = (history.record.mock.calls as unknown as Array<[unknown, { type: string; payload?: unknown }]>)
+      .filter(([, event]) => event.type === 'customer_changed');
+    expect(events.map(([, event]) => event.payload)).toEqual(changes);
+    // En la misma transacción que cambia el cliente.
+    expect(events.every(([client]) => client === tx)).toBe(true);
+  });
+
   it('el crédito exige una empresa distinta del huésped y de la tienda', async () => {
     const { service } = build();
 
@@ -382,6 +397,14 @@ describe('LodgingCheckOutService (H3.7)', () => {
     expect(folios.registerPayment).not.toHaveBeenCalled();
     expect(tx.lodging_folios.updateMany).not.toHaveBeenCalled();
     expect(result.invoice).toMatchObject({ invoice_id: 120 });
+    // Con esta marca la pantalla no repite el ticket.
+    expect(result).toMatchObject({ already_checked_out: true });
+  });
+
+  it('la primera salida no lleva la marca de repetida', async () => {
+    const { service } = build();
+    const result = await service.checkOut(7, { store_payment_method_id: 2, request_id: REQUEST }, DESK);
+    expect(result).not.toHaveProperty('already_checked_out');
   });
 
   it('un check-out repetido reintenta la MISMA factura si falló', async () => {
@@ -399,8 +422,9 @@ describe('LodgingCheckOutService (H3.7)', () => {
   it('el doble clic que pierde el cierre no emite', async () => {
     const { service, fiscal, receivables, events } = build({ closeCount: 0 });
 
-    await service.checkOut(7, { store_payment_method_id: 2, request_id: REQUEST }, DESK);
+    const result = await service.checkOut(7, { store_payment_method_id: 2, request_id: REQUEST }, DESK);
 
+    expect(result).toMatchObject({ already_checked_out: true });
     expect(events.emit).not.toHaveBeenCalledWith('lodging.reservation.checked_out', expect.anything());
     expect(fiscal.emitForOrder).not.toHaveBeenCalled();
     expect(receivables.createCreditSaleFromEvent).not.toHaveBeenCalled();

@@ -520,6 +520,40 @@ describe('PaymentsService credit_sale.created emission (QUI-540)', () => {
     await expect(transaction.mock.results[0].value).resolves.toBeDefined();
   });
 
+  it.each([
+    ['fiar una orden guardada cierra sus avisos y lo deja en el historial', null, 1],
+    ['en la cuenta de una mesa siguen abiertos', 10, 0],
+  ])('QUI-1519: %s', async (_name, tableSessionOrderId, closed) => {
+    const updateMany = jest.fn().mockResolvedValue({ count: 1 });
+    const base = makeTx();
+    const tx = new Proxy({}, {
+      get: (_t, model: string) => (model === 'payments' ? { updateMany, findMany: jest.fn().mockResolvedValue([]) } : base[model]),
+    });
+    arrange(jest.fn(async (cb: any) => cb(tx)));
+    const adopted = await (service as any).createOrUpdateOrderFromPos();
+    (service as any).createOrUpdateOrderFromPos.mockResolvedValue({
+      ...adopted,
+      tableSessionOrderId,
+      reportedPayments: [{
+        id: 61, state: 'pending', amount: 100000, store_payment_method_id: 2,
+        gateway_response: { reported_payment: { source: 'staff', by_user_id: 9, by_name: 'M', at: 'x' } },
+      }],
+    });
+
+    await service.processPosPayment(buildDto(), posUser);
+
+    const cancelled = updateMany.mock.calls.filter(([args]) => args.where.id === 61);
+    expect(cancelled).toHaveLength(closed);
+    if (!closed) return;
+    expect(cancelled[0][0]).toMatchObject({ where: { state: 'pending' }, data: { state: 'cancelled' } });
+    const recorded = orderHistory.record.mock.calls.find(([, event]) => event.type === 'payment_cancelled');
+    // Jest no compara un `Proxy` por igualdad: se exige la misma transacción por identidad.
+    expect(recorded?.[0]).toBe(tx);
+    expect(recorded?.[1]).toMatchObject({
+      orderId: 10, paymentId: 61, payload: { reported: true, registered_as_payment_id: null },
+    });
+  });
+
   it('no emite credit_sale.created si el $transaction rechaza', async () => {
     const boom = new Error('tx-rolled-back-QUI-540');
     const transaction = jest.fn(async (cb: any) => {

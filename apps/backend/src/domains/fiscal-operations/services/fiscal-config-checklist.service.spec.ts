@@ -1,3 +1,4 @@
+import { colombiaToday } from '@common/services/official-fiscal-resolver';
 import { FiscalConfigChecklistService } from './fiscal-config-checklist.service';
 
 describe('FiscalConfigChecklistService', () => {
@@ -50,7 +51,7 @@ describe('FiscalConfigChecklistService', () => {
       uvt_values: { findMany: jest.fn().mockResolvedValue([]) },
       official_uvt_values: {
         findFirst: jest.fn().mockResolvedValue({
-          year: new Date().getFullYear(),
+          year: Number(colombiaToday().slice(0, 4)),
           value_cop: '49799',
         }),
       },
@@ -111,7 +112,7 @@ describe('FiscalConfigChecklistService', () => {
   });
 
   it('sin la UVT del año avisa que está usando la anterior (QUI-1207)', async () => {
-    const year = new Date().getFullYear();
+    const year = Number(colombiaToday().slice(0, 4));
     const { service } = createService({
       unscoped: {
         official_uvt_values: {

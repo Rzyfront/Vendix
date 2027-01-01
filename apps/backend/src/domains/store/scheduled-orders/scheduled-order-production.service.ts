@@ -237,7 +237,7 @@ export class ScheduledOrderProductionService implements OnModuleInit {
       });
       if (!delivered) return this.confirmWithoutKitchen(schedule, store_id);
       if (delivered.paper_only) {
-        // QUI-1507 — cocina física: salió el papel; lo demás del envío, como hoy.
+        // QUI-1507, QUI-1518 — cocina física o híbrida: salió el papel; lo demás del envío, como hoy.
         const confirmed = await this.confirmWithoutKitchen(schedule, store_id).catch((error) => {
           if (isNothingToSend(error)) return { schedule };
           throw error;

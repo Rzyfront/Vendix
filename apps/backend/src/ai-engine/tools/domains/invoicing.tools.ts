@@ -19,6 +19,8 @@ import { pageParameters, pageRows } from '../tool-page';
 import { resolveDianPartyTaxScheme } from '../../../domains/store/invoicing/providers/dian-direct/constants/dian-tax-codes';
 import { toDianTaxLevelCode } from '../../../domains/store/invoicing/providers/dian-direct/constants/dian-tax-level-codes';
 import { givenArg } from '../tool-args.validator';
+import type { SupportDocumentsService } from '../../../domains/store/invoicing/support-documents/support-documents.service';
+import { createSupportDocumentTool } from './support-document.tool';
 import { readBack } from './read-back';
 
 export interface InvoicingToolDeps {
@@ -35,6 +37,11 @@ export interface InvoicingToolDeps {
    * the services still enforce it at apply time.
    */
   planEmissionGate?: EmissionPlanGate;
+  /** QUI-1548: ficha del proveedor y cuentas del documento soporte. */
+  supportDocuments?: Pick<
+    SupportDocumentsService,
+    'supplierReadiness' | 'assertSupplierReady' | 'formOptions'
+  >;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1377,6 +1384,9 @@ export function createInvoicingTools(
         });
       },
     },
+
+    // ─── QUI-1548: create_support_document ─────────────────────────────
+    createSupportDocumentTool(deps),
 
     // ─── F-36: get_production_readiness ────────────────────────────────
     {

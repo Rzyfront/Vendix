@@ -210,7 +210,13 @@ describe('BrowserSpeechService (QUI-1298)', () => {
 
       const pending = service.speak('Nuevo pedido para la mesa 4');
       await Promise.resolve();
+      // Pedida pero aún sin sonar: «habla», y todavía no se oye.
+      expect(service.speaking()).toBeTrue();
+      expect(service.isAudible()).toBeFalse();
+      (spokenUtterances[0] as unknown as { onstart: () => void }).onstart();
+      expect(service.isAudible()).toBeTrue();
       service.stop();
+      expect(service.isAudible()).toBeFalse();
 
       const res = await pending;
       expect(res).toEqual({ ok: false, reason: 'cancelled' });

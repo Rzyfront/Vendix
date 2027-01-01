@@ -29,11 +29,12 @@ describe('JournalEntryFlowService.void', () => {
   };
 
   it('voids the entry and posts its reversal with swapped lines', async () => {
+    const year = new Date().getFullYear();
     const tx: any = {
       accounting_entries: {
         update: jest.fn().mockResolvedValue({ ...entry, status: 'voided' }),
-        findFirst: jest.fn().mockResolvedValue({ entry_number: 'AE-2026-000041' }),
-        create: jest.fn().mockResolvedValue({ id: 41, entry_number: 'AE-2026-000042' }),
+        findFirst: jest.fn().mockResolvedValue({ entry_number: `AE-${year}-000041` }),
+        create: jest.fn().mockResolvedValue({ id: 41, entry_number: `AE-${year}-000042` }),
       },
       accounting_entry_lines: { createMany: jest.fn().mockResolvedValue({ count: 2 }) },
       bank_reconciliation_matches: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -52,7 +53,6 @@ describe('JournalEntryFlowService.void', () => {
       () => service.void(40),
     );
 
-    const year = new Date().getFullYear();
     expect(tx.accounting_entries.update).toHaveBeenCalledWith({
       where: { id: 40 },
       data: { status: 'voided' },

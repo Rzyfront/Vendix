@@ -6,6 +6,7 @@ import {
   effect,
   inject,
   input,
+  output,
   signal,
   untracked,
 } from '@angular/core';
@@ -185,7 +186,7 @@ interface RoomGuests {
     <app-guest-form-modal
       [target]="formTarget()"
       (closed)="formTarget.set(null)"
-      (saved)="onSaved()"
+      (saved)="onSaved($event)"
     />
   `,
 })
@@ -197,6 +198,10 @@ export class GuestRegisterComponent {
   private readonly countryNames = new Intl.DisplayNames(['es'], { type: 'region' });
 
   readonly reservation = input.required<LodgingReservation>();
+  /** QUI-1544 — each bump opens "Registrar titular": the check-in needs it. */
+  readonly holderRequest = input(0);
+  /** QUI-1544 — the holder was saved from the form (not a companion). */
+  readonly holderSaved = output<void>();
 
   readonly guests = signal<LodgingGuest[]>([]);
   readonly loading = signal(false);
@@ -245,6 +250,9 @@ export class GuestRegisterComponent {
         this.load(id);
       });
     });
+    effect(() => {
+      if (this.holderRequest() > 0) untracked(() => this.openForm(true, null));
+    });
   }
 
   /** H8.1 — gets the online check-in link, copies it and shows it to share. */
@@ -282,12 +290,11 @@ export class GuestRegisterComponent {
   }
 
   add(roomId: number | null): void {
-    this.formTarget.set({
-      reservation: this.reservation(),
-      guest: null,
-      holder: !this.hasHolder(),
-      room_id: roomId,
-    });
+    this.openForm(!this.hasHolder(), roomId);
+  }
+
+  private openForm(holder: boolean, roomId: number | null): void {
+    this.formTarget.set({ reservation: this.reservation(), guest: null, holder, room_id: roomId });
   }
 
   edit(guest: LodgingGuest): void {
@@ -324,9 +331,10 @@ export class GuestRegisterComponent {
       });
   }
 
-  onSaved(): void {
+  onSaved(guest: LodgingGuest): void {
     this.formTarget.set(null);
     this.load(this.reservation().id);
+    if (guest.is_primary) this.holderSaved.emit();
   }
 
   private load(id: number): void {

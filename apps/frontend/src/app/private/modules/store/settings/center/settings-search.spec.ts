@@ -108,6 +108,8 @@ describe('Buscador de Configuración', () => {
     'Revisar la cuenta antes de facturar': 'revisar-cuenta',
     'Pedir una calificación privada': 'correos-huesped',
     'Whatsapp Checkout': 'pedido-whatsapp',
+    'Enviar al cliente a WhatsApp al terminar': 'pedido-whatsapp',
+    'Pedido por WhatsApp': 'pedido-whatsapp',
     'Permitir reseñas': 'resenas',
     'Mostrar variantes': 'variantes-linea',
     'Cantidad máxima por item': 'maximo-producto',
@@ -141,6 +143,13 @@ describe('Buscador de Configuración', () => {
     expect(ids('caja por defecto')[0]).toBe('caja-defecto');
     expect(ids('no se presentó')).toContain('horas-hotel');
     expect(ids('reservas de más')[0]).toBe('reservas-de-mas');
+  });
+
+  it('el envío de documentos soporte se encuentra como lo llama la gente (QUI-1511)', () => {
+    for (const query of ['soporte', 'documento soporte', 'documentos soporte', 'enviar documento soporte']) {
+      expect(ids(query)[0]).withContext(query).toBe('envio-documento-soporte');
+    }
+    expect(ids('soporte')).toContain('soporte-pago');
   });
 
   it('«pagos» abre Métodos de pago', () => {

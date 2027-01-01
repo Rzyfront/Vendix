@@ -8,6 +8,14 @@ export function isOrderSource(message: CrmMessage): boolean {
   return message.direction === 'inbound' && message.channel === 'whatsapp';
 }
 
+/** QUI-1529 · A note of the team: it helps the AI, it is never part of the order. */
+export function isInternalNote(message: CrmMessage): boolean {
+  return message.channel === 'internal_note' && !message.is_automatic;
+}
+
+export const canChooseForOrder = (message: CrmMessage): boolean =>
+  isOrderSource(message) || isInternalNote(message);
+
 export function mediaOf(message: CrmMessage): string[] {
   return [...new Set((message.media ?? []).map((media) => media.type || 'other'))];
 }

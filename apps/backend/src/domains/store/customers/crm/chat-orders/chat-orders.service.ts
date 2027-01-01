@@ -3,6 +3,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
+import { localDateString, resolveStoreTimezoneOrDefault } from '../../../../../common/utils/store-timezone.util';
 import { geoNamesMatch } from '../../../../../common/utils/geo-name.util';
 import { UNREADABLE_EDIT_BODY } from '../../../../public/meta-whatsapp/inbound/whatsapp-message-edit';
 import { AIEngineService } from '../../../../../ai-engine/ai-engine.service';
@@ -24,13 +25,17 @@ import { NEVER_SELLABLE_WHERE } from '../../../products/services/product-usage-n
 import { ScheduleValidationService } from '../../../settings/schedule-validation.service';
 import { CrmConversationsService } from '../conversations/crm-conversations.service';
 import { resolveInboxViewer } from '../conversations/crm-inbox-viewer';
+import { assertWhatsappMessages, ChatBookingsService, variantLabel } from './chat-bookings.service';
 import {
   buildExtractionInput,
   CHAT_ORDER_APP_KEY,
+  ChatOrderCalendar,
   ChatOrderExtraction,
+  ChatOrderNote,
   ChatOrderSource,
   emptyExtraction,
   ExtractedLine,
+  INTERNAL_NOTES_PROMPT,
   readExtraction,
 } from './chat-order-extraction.util';
 import {
@@ -83,24 +88,6 @@ interface CatalogProduct {
   variants: CatalogVariant[];
 }
 
-/** «Roja / M» from the name of the variant or, without one, its attributes. */
-function variantLabel(variant: {
-  name: string | null;
-  sku: string;
-  attributes: Prisma.JsonValue;
-}): string {
-  if (variant.name?.trim()) return variant.name.trim();
-  const attributes = variant.attributes;
-  if (attributes && typeof attributes === 'object' && !Array.isArray(attributes)) {
-    const values = Object.values(attributes).filter(
-      (value): value is string | number =>
-        typeof value === 'string' || typeof value === 'number',
-    );
-    if (values.length) return values.join(' / ');
-  }
-  return variant.sku;
-}
-
 /**
  * Only what «Crear orden» of the POS sends. Everything about charging, tables,
  * other orders or another seller is left out: this lane creates an unpaid
@@ -148,14 +135,17 @@ export class ChatOrdersService {
     private readonly productOptions: ProductOptionsService,
     private readonly ai: AIEngineService,
     private readonly schedule: ScheduleValidationService,
+    private readonly bookings: ChatBookingsService,
     @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   async draft(conversationId: number, dto: DraftChatOrderDto, user: ChatOrderUser) {
     this.assertAllowed();
     const { store_id } = resolveInboxViewer();
-    await this.assertWhatsapp(conversationId);
     const messages = await this.selectedMessages(conversationId, dto.message_ids);
+    const notes = await this.selectedNotes(conversationId, dto.note_ids ?? []);
+    const timezone = await resolveStoreTimezoneOrDefault(this.prisma, store_id);
+    const today = localDateString(new Date(), timezone);
 
     const sources: ChatOrderSource[] = [];
     const skipped: Array<{ message_id: number; types: string[] }> = [];
@@ -182,14 +172,19 @@ export class ChatOrdersService {
     }
 
     const [reading, methods, orders] = await Promise.all([
-      this.read(sources),
+      this.read(sources, { today, dayOf: (date) => localDateString(date, timezone) }, notes),
       this.paymentOptions(store_id, user),
       findChatOrders(this.prisma, store_id, conversationId, firstDate(messages)),
     ]);
     const { extraction, status } = reading;
-    const [lines, area] = await Promise.all([
+    const [lines, area, booking] = await Promise.all([
       extraction.lines.length ? this.matchLines(store_id, extraction.lines) : [],
       extraction.delivery.address ? this.storeArea(store_id, extraction.delivery.city) : null,
+      this.bookings.propose(extraction.reservation, {
+        conversation_id: conversationId,
+        since: firstDate(messages),
+        today,
+      }),
     ]);
 
     return {
@@ -209,13 +204,17 @@ export class ChatOrdersService {
         store_payment_method_id: matchPaymentMethod(payment.method, methods)?.id ?? null,
       })),
       order_note: extraction.order_note,
+      order_note_phrase: extraction.order_note_phrase,
+      today,
+      reservation: booking.reservation,
+      booking_options: booking.options,
+      existing_bookings: booking.existing,
     };
   }
 
   async create(conversationId: number, dto: CreateChatOrderDto, user: ChatOrderUser) {
     this.assertAllowed();
     const { store_id } = resolveInboxViewer();
-    await this.assertWhatsapp(conversationId);
     const messages = await this.selectedMessages(conversationId, dto.message_ids);
     const first_message_at = firstDate(messages);
 
@@ -318,42 +317,50 @@ export class ChatOrdersService {
     }
   }
 
-  /** The inbox's own visibility rule: a hidden conversation answers 404. */
-  private async assertWhatsapp(conversationId: number): Promise<void> {
-    const conversation = await this.conversations.findOne(conversationId);
-    if (conversation.channel !== 'whatsapp') {
-      throw new VendixHttpException(ErrorCodes.CRM_CHAT_ORDER_001);
-    }
+  private selectedMessages(conversationId: number, ids: number[]) {
+    return assertWhatsappMessages(this.prisma, this.conversations, conversationId, ids);
   }
 
-  /** Exactly the selected ones, all of them received in this conversation. */
-  private async selectedMessages(conversationId: number, ids: number[]) {
-    const messages = await this.prisma.crm_messages.findMany({
+  /**
+   * QUI-1529 · Notes the team wrote in this conversation. The automatic lines
+   * («Orden creada…») share the channel and are not notes of a person.
+   */
+  private async selectedNotes(conversationId: number, ids: number[]): Promise<ChatOrderNote[]> {
+    if (!ids.length) return [];
+    const notes = await this.prisma.crm_messages.findMany({
       where: {
         id: { in: ids },
         conversation_id: conversationId,
-        direction: 'inbound',
-        channel: 'whatsapp',
+        channel: 'internal_note',
+        is_automatic: false,
       },
       orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
-      select: { id: true, body: true, media: true, created_at: true },
+      select: { id: true, body: true, created_at: true },
     });
-    if (messages.length !== ids.length) {
+    if (notes.length !== ids.length) {
       throw new VendixHttpException(ErrorCodes.CRM_CHAT_ORDER_001);
     }
-    return messages;
+    return notes.flatMap(({ id, body, created_at }) => {
+      const text = body?.trim().slice(0, MAX_SOURCE_TEXT);
+      return text ? [{ note_id: id, text, created_at }] : [];
+    });
   }
 
   /** One AI call with only the selected texts. Any failure opens the form empty. */
   private async read(
     sources: ChatOrderSource[],
+    calendar: ChatOrderCalendar,
+    notes: ChatOrderNote[],
   ): Promise<{ extraction: ChatOrderExtraction; status: ChatOrderAiStatus }> {
     if (!sources.length) return { extraction: emptyExtraction(), status: 'no_text' };
     try {
       const response = await this.ai.run(
         CHAT_ORDER_APP_KEY,
         {},
-        [{ role: 'user', content: buildExtractionInput(sources) }],
+        [
+          ...(notes.length ? [{ role: 'system' as const, content: INTERNAL_NOTES_PROMPT }] : []),
+          { role: 'user', content: buildExtractionInput(sources, calendar, notes) },
+        ],
         { deadlineMs: Date.now() + AI_DEADLINE_MS },
       );
       if (!response.success || !response.content?.trim()) {
@@ -361,7 +368,7 @@ export class ChatOrdersService {
         return { extraction: emptyExtraction(), status: 'unavailable' };
       }
       return {
-        extraction: readExtraction(parseAiJson(response.content), sources),
+        extraction: readExtraction(parseAiJson(response.content), sources, calendar, notes),
         status: 'ok',
       };
     } catch (error) {
@@ -438,7 +445,9 @@ export class ChatOrdersService {
       phrase: line.phrase,
       message_id: line.message_id,
       product_text: line.product,
-      variant_text: line.variant,
+      // Without a variant of the store this text is written in the order.
+      variant_text: line.said_variant,
+      internal_note: line.internal_note,
       quantity: line.quantity,
       note: line.note,
       status,

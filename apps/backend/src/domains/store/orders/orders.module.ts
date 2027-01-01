@@ -17,6 +17,8 @@ import { SettingsModule } from '../settings/settings.module';
 import { ShippingModule } from '../shipping/shipping.module';
 import { DispatchNotesModule } from '../dispatch-notes/dispatch-notes.module';
 import { DispatchRoutesModule } from '../dispatch-routes/dispatch-routes.module';
+import { VendixPrintModule } from '../vendix-print/vendix-print.module';
+import { DispatchTicketQueueService } from '../vendix-print/services/dispatch-ticket-queue.service';
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
 import { StockValidatorService } from '../inventory/shared/services/stock-validator.service';
 import { SellableStockAllocator } from '../inventory/shared/services/sellable-stock-allocator.service';
@@ -24,6 +26,8 @@ import { InventoryAdjustmentsModule } from '../inventory/adjustments/inventory-a
 import { InventoryAdjustmentsService } from '../inventory/adjustments/inventory-adjustments.service';
 import { InventoryTransactionsService } from '../inventory/transactions/inventory-transactions.service';
 import { OrderEtaService } from './services/order-eta.service';
+import { SaleTicketClaimController } from './sale-ticket-claim.controller';
+import { SaleTicketClaimService } from './services/sale-ticket-claim.service';
 import { OrderShippingTaxRepairService } from './services/order-shipping-tax-repair.service';
 import { PurchaseOrdersModule } from './purchase-orders/purchase-orders.module';
 import { PromotionsModule } from '../promotions/promotions.module';
@@ -77,6 +81,8 @@ import { ServiceAllocationModule } from '../reservations/service-allocation.modu
     ShippingModule,
     DispatchNotesModule,
     DispatchRoutesModule,
+    // El tiquete de la remisión que confirma el asistente de IA. No importa órdenes: sin ciclo.
+    VendixPrintModule,
     // QUI-1412: reprogramar en lote. No importa órdenes: sin ciclo.
     ScheduledOrdersModule,
     PurchaseOrdersModule,
@@ -101,6 +107,7 @@ import { ServiceAllocationModule } from '../reservations/service-allocation.modu
     OrdersBulkController,
     OrdersBulkEditController,
     OrderItemChangesController,
+    SaleTicketClaimController,
   ],
   providers: [
     OrdersService,
@@ -114,6 +121,7 @@ import { ServiceAllocationModule } from '../reservations/service-allocation.modu
     SellableStockAllocator,
     InventoryTransactionsService,
     OrderEtaService,
+    SaleTicketClaimService,
     // Carril B - B3: hub tipado de eventos de orden para SSE.
     OrderSseService,
     // B5: reparación de la copia del impuesto del envío.
@@ -143,6 +151,7 @@ export class OrdersModule implements OnModuleInit {
     private readonly ordersBulkService: OrdersBulkService,
     private readonly adjustmentsService: InventoryAdjustmentsService,
     private readonly returnDecisionService: ReturnDecisionService,
+    private readonly dispatchTickets: DispatchTicketQueueService,
   ) {}
 
   onModuleInit(): void {
@@ -159,6 +168,7 @@ export class OrdersModule implements OnModuleInit {
         dispatchNotesService: this.dispatchNotesService,
         sessionsService: this.sessionsService,
         orderFlowService: this.orderFlowService,
+        dispatchTickets: this.dispatchTickets,
         refundFlowService: this.refundFlowService,
         stockValidatorService: this.stockValidatorService,
         ordersBulkService: this.ordersBulkService,
@@ -174,6 +184,7 @@ export class OrdersModule implements OnModuleInit {
       createOrderWriteTools({
         orderFlowService: this.orderFlowService,
         dispatchNotesService: this.dispatchNotesService,
+        dispatchTickets: this.dispatchTickets,
       }),
     );
   }

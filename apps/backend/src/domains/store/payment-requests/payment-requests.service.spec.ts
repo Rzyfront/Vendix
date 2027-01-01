@@ -321,6 +321,31 @@ describe('PaymentRequestsService', () => {
       expect(result.data.confirmed_by_user_id).toBe(3);
     });
 
+    const confirmPurpose = async (purpose: string, booking?: { order_id: number | null; status: string }) => {
+      const row = { id: 5, store_id: 7, purpose, amount: 100, paid_at: new Date() };
+      prisma.payment_requests.findFirst
+        .mockResolvedValueOnce({ id: 5, status: 'awaiting_confirmation' })
+        .mockResolvedValueOnce(row);
+      tx.payment_requests.updateMany.mockResolvedValue({ count: 1 });
+      tx.payment_requests.findFirst = jest.fn().mockResolvedValue(row);
+      prisma.bookings = { findFirst: jest.fn().mockResolvedValue(booking) };
+      return ((await service.confirm(5)) as any).data;
+    };
+
+    it('confirm de un cobro para reservar devuelve la orden que se paga', async () => {
+      const data = await confirmPurpose('service_rental:9', { order_id: 412, status: 'pending' });
+      expect(data).toMatchObject({ order_id: 412, await_payment: true, invoice: false });
+      expect(prisma.bookings.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 9 } }));
+    });
+
+    it.each([
+      ['otro motivo', 'service_deposit', { order_id: 412, status: 'pending' }],
+      ['reserva cancelada', 'service_rental:9', { order_id: 412, status: 'cancelled' }],
+      ['reserva sin asistencia', 'service_rental:9', { order_id: 412, status: 'no_show' }],
+    ])('confirm sin orden pagada (%s) no devuelve order_id', async (_name, purpose, booking) => {
+      expect(await confirmPurpose(purpose, booking)).not.toHaveProperty('order_id');
+    });
+
     it('confirm without an open session (register on) is rejected with the gate code and pays nothing', async () => {
       sessions.assertSessionForSales.mockRejectedValue(new VendixHttpException(ErrorCodes.CASH_SESSION_REQUIRED_001));
       prisma.payment_requests.findFirst.mockResolvedValue({ id: 5, status: 'awaiting_confirmation' });

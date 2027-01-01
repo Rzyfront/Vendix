@@ -88,6 +88,8 @@ export interface PaymentCenterItem {
   validation_source?: PaymentValidator | null;
   /** QUI-1488 · The money was already charged: verifying it does not move it. */
   collected?: boolean;
+  /** Pago de una mesa: verificarlo no emite la factura. */
+  at_table?: boolean;
   /** The store receives notices from its bank; without them the mark reads «Sin verificar». */
   bank_connected?: boolean;
   has_receipt: boolean;
@@ -273,6 +275,13 @@ export interface ValidateResult {
   score: number | null;
   explanation: string | null;
   warning: string | null;
+  /** La orden que este cobro dejó pagada, para sacar su ticket. */
+  order_id?: number;
+  payment_id?: number;
+  /** El pago de la orden se registra después de responder. */
+  await_payment?: boolean;
+  /** `false`: este cobro no emite la factura. */
+  invoice?: boolean;
 }
 
 export interface StoreBankAccount {
@@ -310,6 +319,19 @@ export interface TransferMark {
   validation_state: PaymentValidationState;
   collected: boolean;
   bank_connected: boolean;
+}
+
+/** QUI-1520 · Vendix seal of an order (`orders/seals`); an order without one is shown as always. */
+export interface OrderPaymentSeal {
+  order_id: number;
+  status: 'validated' | 'possible_fraud';
+  /** Payment the seal leads to. */
+  payment_ref: string;
+  /** 0-100; null without a bank notice to score it, or when the score did not weigh the alert. */
+  score: number | null;
+  /** Why the receipt is doubted; null on the green seal. */
+  alert: 'reused' | 'scheduled' | 'altered' | null;
+  validated_at: string | null;
 }
 
 /** Why an order with its payment validated is still open (`orders/:id/auto-finish`, QUI-1489). */

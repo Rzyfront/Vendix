@@ -32,10 +32,15 @@ import {
   AI_TOPUP_RECONCILE_BATCH,
   AI_TOPUP_RECONCILE_MIN_AGE_MS,
   AI_TOPUP_REFERENCE_PREFIX,
+  AI_TOPUP_REWARD_METHOD,
   AiTopupPaymentMethod,
   AiTopupReversalReason,
 } from '../config/ai-topup.config';
 import { AiTopupOffer, AiTopupOffersService } from './ai-topup-offers.service';
+import {
+  AiTopupInvoiceQueueService,
+  AiTopupInvoiceView,
+} from './ai-topup-invoice-queue.service';
 import {
   AiTopupBetterPlan,
   AiTopupPlanAdviceService,
@@ -90,7 +95,7 @@ export interface AiTopupView {
   created_at: Date;
   failure_reason: string | null;
   validity_days: number;
-  payment_method: AiTopupPaymentMethod;
+  payment_method: AiTopupPaymentMethod | typeof AI_TOPUP_REWARD_METHOD;
   /** What Wompi says was used: CARD, PSE, NEQUI... (null until known). */
   gateway_payment_method: string | null;
   /** Credited, but its time is over: what was left is worth zero. */
@@ -122,6 +127,9 @@ export interface AiTopupCheckout {
 
 /** A purchase; `checkout` only while a window payment is left to finish. */
 export type AiTopupPurchaseView = AiTopupView & { checkout?: AiTopupCheckout };
+
+/** A top-up of the history, with its electronic invoice if it has one. */
+export type AiTopupHistoryView = AiTopupView & { invoice: AiTopupInvoiceView | null };
 
 export type AiTopupOfferView = AiTopupOffer & { better_plan: AiTopupBetterPlan | null };
 
@@ -224,7 +232,8 @@ type GatewayOutcome = { method?: string | null } & (
  *    whatever closed that row, an approval for its exact amount credits it.
  *    Money that came in is never lost.
  * Neither uses the subscription invoice pipeline: a top-up never touches
- * invoices, subscription state, periods or commissions.
+ * subscription invoices, state, periods or commissions. Its own electronic
+ * invoice is only noted here, with the credit (QUI-1502).
  *
  * R23 (when to draw from top-ups) is decided by the AI pool, not here: the
  * pool calls `getActiveBalance` / `consume` only while the plan window is at
@@ -241,6 +250,7 @@ export class AiTopupService {
     private readonly wompiClientFactory: WompiClientFactory,
     private readonly offers: AiTopupOffersService,
     private readonly planAdvice: AiTopupPlanAdviceService,
+    private readonly invoices: AiTopupInvoiceQueueService,
     @Optional() private readonly alerts?: PlatformAlertService,
   ) {}
 
@@ -377,7 +387,7 @@ export class AiTopupService {
     storeId: number,
     query: { page: number; limit: number },
     now: Date = new Date(),
-  ): Promise<{ items: AiTopupView[]; total: number }> {
+  ): Promise<{ items: AiTopupHistoryView[]; total: number }> {
     const where = {
       store_id: storeId,
       state: { in: ['pending', 'paid', 'reversed'] },
@@ -391,7 +401,12 @@ export class AiTopupService {
       }),
       this.prisma.store_ai_topups.count({ where }),
     ]);
-    return { items: rows.map((r) => this.toView(r as TopupRow, now)), total };
+    const invoices = await this.invoices.viewsFor(rows.map((r) => r.id));
+    const items = rows.map((r) => ({
+      ...this.toView(r as TopupRow, now),
+      invoice: invoices.get(r.id) ?? null,
+    }));
+    return { items, total };
   }
 
   /**
@@ -780,7 +795,7 @@ export class AiTopupService {
         const row = (await tx.store_ai_topups.findUnique({
           where: { id: topupId },
         })) as TopupRow;
-        if (row.state === 'reversed') return { row, changed: false };
+        if (row.state === 'reversed') return { row, changed: false, invoiceDue: false };
         if (row.state !== 'paid') {
           throw new VendixHttpException(ErrorCodes.AI_TOPUP_004, undefined, {
             state: row.state,
@@ -814,11 +829,13 @@ export class AiTopupService {
             },
           },
         })) as TopupRow;
-        return { row: updated, changed: true };
+        const invoiceDue = await this.invoices.returned(tx, topupId, now);
+        return { row: updated, changed: true, invoiceDue };
       },
     );
 
     const row = result.row;
+    if (result.invoiceDue) this.invoices.announce(topupId);
     if (result.changed) {
       const msg =
         `topupId=${row.id} storeId=${row.store_id} reason=${input.reason} ` +
@@ -1440,21 +1457,31 @@ export class AiTopupService {
         // R28: the days sold run from the moment Wompi took the money, not from
         // when we happened to notice it. Clamped to [row creation, now].
         const paidAt = this.clampPaidAt(outcome.paidAt, row.created_at, now);
-        const credited = await this.prisma.store_ai_topups.updateMany({
-          where: creditable,
-          data: {
-            state: 'paid',
-            gateway_transaction_id: outcome.transactionId,
-            purchased_at: paidAt,
-            expires_at: new Date(
-              paidAt.getTime() + row.validity_days * DAY_MS,
-            ),
-            failure_reason: othersInProcess ? AI_TOPUP_RECHECK_OWED : null,
-            ...method,
-            updated_at: now,
+        const invoiceVat = await this.invoices.vatOfSale();
+        const credited = await this.prisma.$transaction(
+          async (tx: Prisma.TransactionClient) => {
+            const result = await tx.store_ai_topups.updateMany({
+              where: creditable,
+              data: {
+                state: 'paid',
+                gateway_transaction_id: outcome.transactionId,
+                purchased_at: paidAt,
+                expires_at: new Date(
+                  paidAt.getTime() + row.validity_days * DAY_MS,
+                ),
+                failure_reason: othersInProcess ? AI_TOPUP_RECHECK_OWED : null,
+                ...method,
+                updated_at: now,
+              },
+            });
+            if (result.count > 0 && invoiceVat) {
+              await this.invoices.owe(tx, row.id, invoiceVat, now);
+            }
+            return result;
           },
-        });
+        );
         if (credited.count > 0) {
+          if (invoiceVat) this.invoices.announce(row.id);
           this.logger.log(
             `AI_TOPUP_CREDITED topupId=${row.id} storeId=${row.store_id} tokens=${row.tokens_purchased} txn=${outcome.transactionId}`,
           );
@@ -1640,7 +1667,7 @@ export class AiTopupService {
           ? row.failure_reason
           : null,
       validity_days: row.validity_days,
-      payment_method: row.payment_method as AiTopupPaymentMethod,
+      payment_method: row.payment_method as AiTopupView['payment_method'],
       gateway_payment_method: row.gateway_payment_method,
       expired,
       awaiting_payment: this.isAwaitingPayment(row),

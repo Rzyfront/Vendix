@@ -34,6 +34,10 @@ export function customerDocumentHint(autoEmit: boolean): string | null {
 /** Generic DIAN Consumidor final document: it never identifies a buyer. */
 const FINAL_CONSUMER_DOCUMENT = '222222222222';
 
+/** The record shared by every sale without an identified customer. */
+export const isFinalConsumerDocument = (number: string | null | undefined): boolean =>
+  (number ?? '').replace(/\D/g, '') === FINAL_CONSUMER_DOCUMENT;
+
 /** What the customer form holds, as far as the electronic invoice cares. */
 export interface ElectronicInvoiceCustomerData {
   personType?: string | null;
@@ -56,7 +60,7 @@ export function missingElectronicInvoiceData(
 ): string[] {
   const missing: string[] = [];
   const number = (data.documentNumber ?? '').trim();
-  if (!number || number.replace(/\D/g, '') === FINAL_CONSUMER_DOCUMENT) {
+  if (!number || isFinalConsumerDocument(number)) {
     missing.push('el número de documento');
   } else if (!data.documentType?.trim()) {
     missing.push('el tipo de documento');

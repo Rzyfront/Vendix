@@ -9,8 +9,13 @@ import { ExpandableCardComponent } from '../../../../../../../shared/components/
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { importFormatEnabled } from '../../../../../../../shared/constants/import-decisions';
-import type { ImportFormatClass, ImportSourceView } from '../../../../../../../shared/constants/imports-contract';
+import {
+  type ImportFormatClass,
+  type ImportSourceView,
+  importTargetEnabled,
+} from '../../../../../../../shared/constants/imports-contract';
 import { downloadBlob } from '../../../../../../../shared/utils/download-blob.util';
+import { ImportActionBarComponent } from '../../components/import-action-bar/import-action-bar.component';
 import { ImportDropzoneComponent } from '../../components/import-dropzone/import-dropzone.component';
 import { ImportProgressBarComponent } from '../../components/import-progress-bar/import-progress-bar.component';
 import {
@@ -91,6 +96,7 @@ const shortDate = (iso: string): string => {
     DropdownComponent,
     ExpandableCardComponent,
     IconComponent,
+    ImportActionBarComponent,
     ImportDropzoneComponent,
     ImportProgressBarComponent,
     ImportPasteTextModalComponent,
@@ -99,11 +105,9 @@ const shortDate = (iso: string): string => {
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
-    <div class="flex flex-col gap-3 md:gap-4">
-      <h1 tabindex="-1" class="text-lg font-bold text-text-primary focus:outline-none md:text-xl">
-        {{ copy.title }}
-      </h1>
-
+    <h1 tabindex="-1" class="sr-only">{{ copy.title }}</h1>
+    <div class="grid gap-4 lg:grid-cols-3 lg:gap-5">
+      <div class="flex min-w-0 flex-col gap-3 lg:col-span-2">
       @if (hint(); as target) {
         <div>
           @if (canEdit()) {
@@ -131,87 +135,64 @@ const shortDate = (iso: string): string => {
 
       @if (canEdit()) {
         <app-import-dropzone
+          [class]="lines().length === 0 ? 'flex-1' : ''"
+          [compact]="lines().length > 0"
           [disabled]="store.busy() === 'create'"
           [pasteEnabled]="!pasteOpen()"
           (filesSelected)="store.addFiles($event)"
-        />
-      }
-
-      @if (lines().length === 0) {
-        <ul class="flex flex-col gap-1 text-xs text-text-secondary sm:flex-row sm:gap-4">
-          @for (example of examples; track example) {
-            <li>{{ example }}</li>
-          }
-        </ul>
-      }
-
-      <div class="flex flex-wrap items-start gap-2">
-        @if (canEdit()) {
-          <app-button variant="outline" size="sm" (clicked)="pasteOpen.set(true)">
-            <app-icon slot="icon" name="clipboard" [size]="14" />
-            {{ copy.pasteText }}
-          </app-button>
-          @if (photosOn) {
-            <span class="md:hidden">
-              <app-button variant="outline" size="sm" (clicked)="openCamera()">
-                <app-icon slot="icon" name="camera" [size]="14" />
+        >
+          <ng-container dropzoneActions>
+            <app-button
+              variant="outline"
+              [size]="lines().length > 0 ? 'sm' : 'md'"
+              [customClasses]="lines().length > 0 ? 'bg-surface' : '!h-11 !text-sm w-full bg-surface'"
+              (clicked)="pasteOpen.set(true)"
+            >
+              <app-icon slot="icon" name="clipboard" [size]="16" />
+              {{ copy.pasteText }}
+            </app-button>
+            @if (photosOn) {
+              <app-button class="md:hidden" variant="outline" size="sm" (clicked)="openCamera()">
+                <app-icon slot="icon" name="camera" [size]="16" />
                 {{ copy.takePhoto }}
               </app-button>
-            </span>
-            <input
-              #camera
-              type="file"
-              accept="image/*"
-              capture="environment"
-              class="hidden"
-              tabindex="-1"
-              aria-hidden="true"
-              (change)="onCamera($event)"
-            />
-          }
-        }
-        @if (directTemplate(); as template) {
-          <app-button variant="outline" size="sm" (clicked)="download(template)">
-            <app-icon slot="icon" name="download" [size]="14" />
-            {{ copy.downloadTemplate }}
-          </app-button>
-        } @else if (showTemplateMenu()) {
-          <app-dropdown align="left">
-            <span dropdown-trigger class="inline-flex items-center gap-1.5 font-medium">
-              <app-icon name="download" [size]="14" aria-hidden="true" />
-              {{ copy.downloadTemplate }}
-              <app-icon name="chevron-down" [size]="14" aria-hidden="true" />
-            </span>
-            @for (template of templates; track template.target) {
-              <button
-                dropdown-item
-                type="button"
-                role="menuitem"
-                class="block w-full px-3 py-2 text-left text-sm text-text-primary transition-colors hover:bg-primary/10 focus-visible:bg-primary/10 focus-visible:outline-none"
-                (click)="download(template)"
-              >
-                {{ templateLabel(template) }}
-              </button>
             }
-          </app-dropdown>
+          </ng-container>
+        </app-import-dropzone>
+        @if (photosOn) {
+          <input
+            #camera
+            type="file"
+            accept="image/*"
+            capture="environment"
+            class="hidden"
+            tabindex="-1"
+            aria-hidden="true"
+            (change)="onCamera($event)"
+          />
         }
-      </div>
+      }
 
       @if (lines().length > 0) {
+        <h2 class="mt-1 text-sm font-semibold text-text-primary">{{ copy.filesTitle(lines().length) }}</h2>
         <ul class="flex flex-col gap-2" [attr.aria-label]="copy.title">
           @for (line of lines(); track line.key) {
-            <li class="rounded-xl border border-border bg-surface p-3">
-              <div class="flex items-center gap-2">
-                <app-icon
-                  [name]="line.error ? 'alert-circle' : line.icon"
-                  [size]="16"
-                  [class]="line.error ? 'text-error' : 'text-text-secondary'"
+            <li
+              class="rounded-2xl border bg-surface p-3 md:p-4"
+              [class]="line.error ? 'border-error/25' : 'border-border'"
+            >
+              <div class="flex items-center gap-3">
+                <span
+                  class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                  [class]="line.error ? 'bg-error/10 text-error' : 'bg-primary/10 text-primary-on-tint'"
                   aria-hidden="true"
-                />
-                <span class="min-w-0 flex-1 truncate text-sm text-text-primary">
-                  {{ line.name }}
+                >
+                  <app-icon [name]="line.error ? 'alert-circle' : line.icon" [size]="18" />
+                </span>
+                <span class="flex min-w-0 flex-1 flex-col">
+                  <span class="truncate text-sm font-semibold text-text-primary">{{ line.name }}</span>
                   @if (line.size) {
-                    <span class="text-xs text-text-secondary"> · {{ line.size }}</span>
+                    <span class="text-xs text-text-secondary">{{ line.size }}</span>
                   }
                 </span>
                 @if (line.uploading) {
@@ -235,10 +216,10 @@ const shortDate = (iso: string): string => {
                 }
               </div>
               @if (line.error) {
-                <p class="mt-1 pl-6 text-xs text-error">{{ line.error }}</p>
+                <p class="mt-2 text-sm text-error">{{ line.error }}</p>
                 @if (line.openImport; as open) {
                   <a
-                    class="ml-6 mt-1 inline-flex min-h-8 items-center gap-1 rounded text-xs font-medium text-text-primary underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                    class="mt-1 inline-flex min-h-8 items-center gap-1 rounded text-xs font-medium text-text-primary underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
                     [routerLink]="[importsRoute, open.public_id]"
                   >
                     {{ copy.openImport(open.number) }}
@@ -246,7 +227,7 @@ const shortDate = (iso: string): string => {
                 }
               }
               @if (line.noAi) {
-                <p class="mt-1 pl-6 text-xs text-text-secondary">
+                <p class="mt-2 text-xs text-text-secondary">
                   {{ copy.noAiPlan }}
                 </p>
               }
@@ -286,14 +267,10 @@ const shortDate = (iso: string): string => {
         }
       }
 
-      <app-expandable-card>
-        <span slot="header" class="text-sm font-semibold text-text-primary">{{ copy.otherSystemTitle }}</span>
-        <p class="text-sm text-text-secondary">{{ copy.otherSystemBody }}</p>
-      </app-expandable-card>
-
       @if (analyzeCount() > 0) {
-        <div class="flex justify-end">
+        <app-import-action-bar>
           <app-button
+            class="sm:ml-auto"
             variant="primary"
             [fullWidth]="true"
             customClasses="sm:w-auto"
@@ -303,8 +280,78 @@ const shortDate = (iso: string): string => {
             {{ copy.analyze(analyzeCount()) }}
             <app-icon name="arrow-right" [size]="16" class="ml-1" aria-hidden="true" />
           </app-button>
-        </div>
+        </app-import-action-bar>
       }
+      </div>
+
+      <aside class="flex min-w-0 flex-col gap-3">
+        <section class="rounded-2xl border border-border bg-surface p-4" aria-labelledby="import-bring-title">
+          <h2 id="import-bring-title" class="text-sm font-semibold text-text-primary">{{ copy.bringTitle }}</h2>
+          <ul class="mt-3 flex flex-col gap-3">
+            @for (item of bring; track item.target) {
+              <li class="flex items-center gap-3">
+                <span
+                  class="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary-on-tint"
+                  aria-hidden="true"
+                >
+                  <app-icon [name]="targetIcon(item.target)" [size]="18" />
+                </span>
+                <span class="flex min-w-0 flex-col">
+                  <span class="text-sm font-semibold text-text-primary">{{ targetLabel(item.target) }}</span>
+                  <span class="text-xs text-text-secondary">{{ item.text }}</span>
+                </span>
+              </li>
+            }
+          </ul>
+          @if (lines().length === 0) {
+            <ul class="mt-4 flex flex-col gap-1 border-t border-border pt-3 text-xs text-text-secondary">
+              @for (example of examples; track example) {
+                <li class="flex items-center gap-1.5">
+                  <app-icon name="check" [size]="12" class="text-primary" aria-hidden="true" />
+                  {{ example }}
+                </li>
+              }
+            </ul>
+          }
+        </section>
+
+        @if (directTemplate() || showTemplateMenu()) {
+          <section class="rounded-2xl border border-primary/25 bg-primary/10 p-4">
+            <h2 class="text-sm font-semibold text-text-primary">{{ copy.noFileTitle }}</h2>
+            <p class="mb-3 mt-1 text-sm text-text-secondary">{{ copy.noFileBody }}</p>
+            @if (directTemplate(); as template) {
+              <app-button variant="outline" size="sm" customClasses="bg-surface" (clicked)="download(template)">
+                <app-icon slot="icon" name="download" [size]="14" />
+                {{ copy.downloadTemplate }}
+              </app-button>
+            } @else {
+              <app-dropdown align="left">
+                <span dropdown-trigger class="inline-flex items-center gap-1.5 font-semibold">
+                  <app-icon name="download" [size]="14" aria-hidden="true" />
+                  {{ copy.downloadTemplate }}
+                  <app-icon name="chevron-down" [size]="14" aria-hidden="true" />
+                </span>
+                @for (template of templates; track template.target) {
+                  <button
+                    dropdown-item
+                    type="button"
+                    role="menuitem"
+                    class="block w-full px-3 py-2 text-left text-sm text-text-primary transition-colors hover:bg-primary/10 focus-visible:bg-primary/10 focus-visible:outline-none"
+                    (click)="download(template)"
+                  >
+                    {{ templateLabel(template) }}
+                  </button>
+                }
+              </app-dropdown>
+            }
+          </section>
+        }
+
+        <app-expandable-card>
+          <span slot="header" class="text-sm font-semibold text-text-primary">{{ copy.otherSystemTitle }}</span>
+          <p class="text-sm text-text-secondary">{{ copy.otherSystemBody }}</p>
+        </app-expandable-card>
+      </aside>
     </div>
 
     @if (canEdit()) {
@@ -326,6 +373,7 @@ export class NewImportComponent {
   readonly examples = IMPORT_UPLOAD_COPY.examples
     .filter((example) => importFormatEnabled(example.format))
     .map((example) => example.text);
+  readonly bring = IMPORT_UPLOAD_COPY.bring.filter((item) => importTargetEnabled(item.target));
   readonly photosOn = PHOTO_EXTENSIONS.some((extension) => importFormatEnabled(extension));
   readonly pasteOpen = signal(false);
 

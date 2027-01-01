@@ -45,13 +45,14 @@
  */
 
 import { HttpClient } from '@angular/common/http';
-import { Injectable, inject, signal } from '@angular/core';
+import { Injectable, Injector, inject, signal } from '@angular/core';
 import { Observable, concatMap, from, of, toArray } from 'rxjs';
 import { catchError, map, tap } from 'rxjs/operators';
 
 import { environment } from '../../../../../../environments/environment';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
+import { DispatchTicketPrintService } from '../../dispatch-ticket/services/dispatch-ticket-print.service';
 import {
   EMPTY_BULK_ORDERS_PREVIEW,
   IDLE_BULK_ORDERS_PROGRESS,
@@ -94,6 +95,7 @@ interface ApiEnvelope<T> {
 @Injectable({ providedIn: 'root' })
 export class OrdersBulkService {
   private readonly http = inject(HttpClient);
+  private readonly injector = inject(Injector);
   private readonly apiUrl = environment.apiUrl;
 
   private readonly progressState = signal<BulkOrdersProgress>(
@@ -240,6 +242,7 @@ export class OrdersBulkService {
           )
           .pipe(
             map((res) => res.data),
+            tap((result) => this.printConfirmed(result)),
             catchError((err: unknown) =>
               of(this.fallback(batch, err, 'assign-route')),
             ),
@@ -312,6 +315,7 @@ export class OrdersBulkService {
           )
           .pipe(
             map((res) => res.data),
+            tap((result) => this.printConfirmed(result)),
             catchError((err: unknown) =>
               of(this.fallback(batch, err, change.action)),
             ),
@@ -321,6 +325,14 @@ export class OrdersBulkService {
       toArray(),
       map((parts) => mergeResults(parts)),
     );
+  }
+
+  /** Las remisiones que la acción confirmó sacan su tiquete de despacho. */
+  private printConfirmed(result: BulkOrdersResult): void {
+    const notes = (result?.results ?? []).flatMap((row) =>
+      (row.dispatch_note_ids ?? []).map((id) => ({ id, order_id: row.id })),
+    );
+    if (notes.length) void this.injector.get(DispatchTicketPrintService).printConfirmed(notes);
   }
 
   /** Documentos que ya existen; hasta `MAX_BULK_ORDERS_IDS` órdenes. */

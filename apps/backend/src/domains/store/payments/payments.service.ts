@@ -1,3 +1,4 @@
+import { isCounterSale } from '../orders/shared/sale-lane.util';
 import {
   readSellerCodePolicy,
   ORDER_SELLER_SELECT,
@@ -133,7 +134,15 @@ import type { WithholdingResolution } from '../withholding-tax/withholding-flow.
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { buildWithholdingAccountRole } from '@common/interfaces/withholding-breakdown.interface';
 import { resolveTransferVerification } from '../payment-validation/transfer-verification.settings';
-import { cancelRejectedAwaitedTransfers } from '../payment-validation/awaited-transfer.util';
+import {
+  closedReportPayload,
+  isReportedPayment,
+  reportedMark,
+  settleReportsWithPayments,
+  type OpenReport,
+} from '../reported-payments/reported-payment.util';
+import { assertCanConfirmTablePayments } from './utils/payment-confirm-permission.util';
+import { cancelRejectedAwaitedTransfers, isRejectedAwaitedTransfer } from '../payment-validation/awaited-transfer.util';
 import { requestAutoDelivery } from '../kitchen-fire/auto-delivery.util';
 import {
   awaitKitchenAutoFire,
@@ -199,6 +208,11 @@ import type { ChargeLineTaxes } from './interfaces/charge-line-taxes.interface';
 import { buildOrderSaleTaxPayload } from './utils/order-sale-tax-payload.util';
 import { mergeOrderNote, resolvePosOrderNote } from './utils/pos-order-note.util';
 import { couponDiscountByLine } from '../coupons/coupon-line-discount.util';
+import type { RewardSaleLine } from '../loyalty/rewards/loyalty-reward.rules';
+import {
+  claimLoyaltyRewardInTx,
+  releaseLoyaltyRewardInTx,
+} from '../loyalty/rewards/loyalty-reward-claim.util';
 import { promotionDiscountByLine } from '../promotions/promotion-line-discount.util';
 import {
   loadCategoryIdsByProduct,
@@ -294,6 +308,20 @@ import {
  * el alias local porque el resto del servicio lo referencia por este nombre.
  */
 type PosTierSnapshot = TierSnapshot;
+
+interface PosCouponInfo {
+  coupon_id: number | null;
+  coupon_code: string | null;
+  discount_amount: number;
+  kept_inactive?: true;
+  /**
+   * Cupón por línea: primero las que la mesa ya tenía guardadas y luego las de
+   * `dto.items`. Ausente = entre toda la venta.
+   */
+  discount_by_item?: number[];
+  /** QUI-1492 — es un premio de fidelidad: se aparta antes de cobrar. */
+  loyalty_reward_id?: number;
+}
 
 /**
  * ADR-03 (P1, CP-pos-exclusive-tax-double-charge) — discriminante de
@@ -538,10 +566,10 @@ export class PaymentsService {
     try {
       const order = await this.prisma.orders.findFirst({
         where: { id: order_id, store_id },
-        select: { state: true, channel: true, service_session_id: true },
+        select: { state: true, channel: true, created_by_user_id: true, service_session_id: true },
       });
       // Con un abono la orden todavía no pasa a `processing`.
-      if (order?.state !== 'processing' || order.channel !== 'pos') return;
+      if (order?.state !== 'processing' || !isCounterSale(order)) return;
       if (order.service_session_id != null) return;
       requestKitchenAutoFire(this.eventEmitter, { store_id, order_id, source });
     } catch (error) {
@@ -968,19 +996,23 @@ export class PaymentsService {
     const payment = await this.prisma.payments.findFirst({
       where: { transaction_id: paymentId },
       select: {
+        id: true,
         state: true,
         amount: true,
         order_id: true,
         orders: { select: { order_number: true, store_id: true } },
+        store_payment_method: { select: { system_payment_method: { select: { type: true } } } },
       },
     });
     if (!payment) return null;
     await this.validateUserAccess(user, payment.orders.store_id);
     return {
+      id: payment.id,
       state: payment.state,
       amount: Number(payment.amount),
       order_id: payment.order_id,
       order_number: payment.orders.order_number,
+      method_type: payment.store_payment_method?.system_payment_method?.type ?? null,
     };
   }
 
@@ -1251,6 +1283,7 @@ export class PaymentsService {
     paymentId: number,
     user: any,
   ): Promise<{
+    order_id: number;
     state: string;
     transactionId: string | null;
     alreadyConfirmed: boolean;
@@ -1269,6 +1302,7 @@ export class PaymentsService {
     paymentId: number,
     user: any,
   ): Promise<{
+    order_id: number;
     state: string;
     transactionId: string | null;
     alreadyConfirmed: boolean;
@@ -1307,6 +1341,7 @@ export class PaymentsService {
     ];
     if (terminal.includes(payment.state)) {
       return {
+        order_id: payment.order_id,
         state: payment.state,
         transactionId: payment.transaction_id,
         alreadyConfirmed: true,
@@ -1366,6 +1401,7 @@ export class PaymentsService {
       const reference = payment.gateway_reference || payment.transaction_id;
       if (!reference) {
         return {
+          order_id: payment.order_id,
           state: payment.state,
           transactionId: payment.transaction_id,
           alreadyConfirmed: false,
@@ -1397,6 +1433,7 @@ export class PaymentsService {
         `confirmPosWompiPayment: no Wompi transaction found for paymentId=${paymentId} ref=${payment.gateway_reference}`,
       );
       return {
+        order_id: payment.order_id,
         state: payment.state,
         transactionId: payment.transaction_id,
         alreadyConfirmed: false,
@@ -1419,6 +1456,7 @@ export class PaymentsService {
     });
 
     return {
+      order_id: payment.order_id,
       state: updated?.state ?? mappedState ?? payment.state,
       transactionId: updated?.transaction_id ?? payment.transaction_id,
       alreadyConfirmed: false,
@@ -2129,6 +2167,36 @@ export class PaymentsService {
           lineDepositEvents,
         ))!;
         const order = orderCreation.order;
+        // QUI-1492 — el premio se aparta antes de tocar cocina, inventario o dinero: de
+        // dos cajas con el mismo premio, la segunda se detiene sin dejar nada guardado.
+        const loyaltyCoupon =
+          orderCreation.couponInfo?.loyalty_reward_id != null
+            ? orderCreation.couponInfo
+            : null;
+        const holdLoyaltyReward = (settled: boolean) =>
+          claimLoyaltyRewardInTx(tx, {
+            coupon_id: loyaltyCoupon!.coupon_id!,
+            order_id: order.id,
+            user_id: user?.id ?? null,
+            discount_gross: loyaltyCoupon!.discount_amount,
+            settled,
+          });
+        if (loyaltyCoupon) {
+          await holdLoyaltyReward(false);
+        } else if (
+          orderCreation.previousCouponId != null &&
+          orderCreation.previousCouponId !== orderCreation.couponInfo?.coupon_id &&
+          (await releaseLoyaltyRewardInTx(tx, { order_id: order.id })) > 0 &&
+          orderCreation.tableSessionOrderId != null
+        ) {
+          await tx.orders.update({
+            where: { id: order.id },
+            data: {
+              coupon_id: orderCreation.couponInfo?.coupon_id ?? null,
+              coupon_code: orderCreation.couponInfo?.coupon_code ?? null,
+            },
+          });
+        }
         if (replacedSale) {
           await this.creditSaleReplacement!.linkInTx(tx, replacedSale, order);
         }
@@ -2275,7 +2343,9 @@ export class PaymentsService {
         // con retención o una venta que reemplaza a otra se cobra y se verifica después.
         // Si el comensal ya dejó un pago por confirmar, cobrar la mesa lo reemplaza: con
         // los dos pendientes no se podría verificar ninguno.
+        // QUI-1528 — un cobro de $0 (cupón del 100 %) no trae transferencia que esperar.
         awaitTransfer =
+          directPayable > 0 &&
           !partialPlan &&
           !noChargeSale &&
           !!createPosPaymentDto.requires_payment &&
@@ -2362,12 +2432,7 @@ export class PaymentsService {
           orderCreation.promotionsSnapshot ?? [];
         const appliedPromotionDetails =
           orderCreation.appliedPromotions ?? [];
-        const couponInfo: {
-          coupon_id: number | null;
-          coupon_code: string | null;
-          discount_amount: number;
-          kept_inactive?: true;
-        } = orderCreation.couponInfo ?? {
+        const couponInfo: PosCouponInfo = orderCreation.couponInfo ?? {
           coupon_id: null as number | null,
           coupon_code: null as string | null,
           discount_amount: 0,
@@ -2906,7 +2971,7 @@ export class PaymentsService {
         // fire de arriba ya los envió en su mismo ticket; sin platos se envían
         // aquí. No toca inventario. Un pedido programado espera la agenda.
         let kdsDeliveryTicketIds: number[] = [];
-        // QUI-1507 — cocina física: cuántos productos salieron solo en papel.
+        // QUI-1507 — cuántos productos salieron en la hoja sin prepararse.
         let paperItemCount = 0;
         if (
           !createPosPaymentDto.is_draft &&
@@ -2985,6 +3050,18 @@ export class PaymentsService {
           // The prior payments may not be in `total_paid` (gateway payments).
           if (tableBalanceDue != null) {
             await syncOrderBalanceFromPayments(tx, order.id);
+          }
+          // QUI-1519: cada pago hereda el comprobante del aviso que registra. En la mesa
+          // los que no se usaron se anulan al saldar la cuenta; en una orden guardada, aquí,
+          // salvo que sea un abono.
+          if (payment) {
+            await this.closeReportedPayments(
+              tx,
+              order,
+              orderCreation.reportedPayments,
+              payment.leg_payments?.length ? payment.leg_payments : [payment],
+              awaitTransfer || (orderCreation.tableSessionOrderId == null && !partialPlan),
+            );
           }
           if (
             orderCreation.tableSessionOrderId != null &&
@@ -3078,6 +3155,10 @@ export class PaymentsService {
               organizationId: order.stores?.organization_id,
             },
           );
+          // QUI-1519: fiar la orden guardada también cierra sus avisos; en la mesa siguen abiertos.
+          if (orderCreation.tableSessionOrderId == null) {
+            await this.closeReportedPayments(tx, order, orderCreation.reportedPayments, [], true);
+          }
         }
 
         // 3. Update inventory only when product is physically delivered
@@ -3618,6 +3699,18 @@ export class PaymentsService {
               );
             }
           }
+        }
+
+        // QUI-1492 — ya entró el dinero, quedó en $0 o es a crédito (el producto se
+        // entrega): el premio queda usado. Lo que espera confirmación sigue apartado.
+        if (
+          loyaltyCoupon &&
+          !createPosPaymentDto.is_draft &&
+          (noChargeSale ||
+            !createPosPaymentDto.requires_payment ||
+            (payment?.state === 'succeeded' && !awaitTransfer))
+        ) {
+          await holdLoyaltyReward(true);
         }
 
         // 6. Send confirmation if required
@@ -4290,7 +4383,7 @@ export class PaymentsService {
         // otra vez. Lo del chat lo pide quien crea esa orden, con su propio origen.
         const kitchen_auto_fire =
           !createPosPaymentDto.chat_origin &&
-          goesToKitchenOnSave({ channel: 'pos', delivery_type: createPosPaymentDto.delivery_type })
+          goesToKitchenOnSave({ channel: 'pos', created_by_user_id: null, delivery_type: createPosPaymentDto.delivery_type })
             ? await awaitKitchenAutoFire(this.eventEmitter, {
                 store_id: ctxStoreId,
                 order_id: result.order.id,
@@ -4317,7 +4410,8 @@ export class PaymentsService {
       if (result.success) {
         // Create invoice data request for anonymous/CF sales.
         // QUI-1160: a sale with nothing to charge produces no electronic
-        // invoice, so it offers no invoice-data link either.
+        // invoice, so it offers no invoice-data link either. QUI-1528: neither
+        // does a sale whose lines a discount left in $0 (request is `null`).
         if (
           !createPosPaymentDto.customer_id &&
           result.order?.id &&
@@ -4325,11 +4419,13 @@ export class PaymentsService {
         ) {
           try {
             const invoiceDataRequest =
-              await this.invoiceDataRequestsService.createRequest(
+              await this.invoiceDataRequestsService.createRequestIfBillable(
                 createPosPaymentDto.store_id,
                 Number(result.order.id),
               );
-            result.order.invoice_data_token = invoiceDataRequest.token;
+            if (invoiceDataRequest) {
+              result.order.invoice_data_token = invoiceDataRequest.token;
+            }
           } catch (err) {
             this.logger.error(
               `Failed to create invoice data request: ${err.message}`,
@@ -5236,28 +5332,38 @@ export class PaymentsService {
     lineGross: ReadonlyArray<number | null> = [],
     /** Promoción que le tocó a cada línea de `dto.items`; `null` = sin ubicar. */
     linePromotion: ReadonlyArray<number | null> = [],
-  ): Promise<{
-    coupon_id: number | null;
-    coupon_code: string | null;
-    discount_amount: number;
-    kept_inactive?: true;
-    /** Cupón por índice de `dto.items`; ausente = entre toda la venta. */
-    discount_by_item?: number[];
-  }> {
+    /**
+     * QUI-1492 — líneas que la cuenta de la mesa ya tenía guardadas. Un premio también
+     * puede descontar una de ellas; los demás cupones no las miran, como siempre.
+     */
+    savedLines: ReadonlyArray<RewardSaleLine> = [],
+  ): Promise<PosCouponInfo> {
     // Un código que resultó ser una PROMOCIÓN ya se cotizó en el motor de
     // promociones (`calculatePosPromotionQuote`): aquí no es cupón.
     if ((await this.resolveCodePromotionId(dto)) != null) {
       return { coupon_id: null, coupon_code: null, discount_amount: 0 };
     }
 
-    let code = (dto.coupon_code || '').trim();
+    // Los códigos se guardan en mayúsculas, como al aplicarlo desde el detalle.
+    let code = (dto.coupon_code || '').trim().toUpperCase();
     let orderCouponId: number | null = null;
-    if (existingOrderId != null && (code || dto.coupon_id != null)) {
+    let orderCustomerId: number | null = null;
+    // `coupon_code: null` = la persona quitó el cupón. Si solo no llegó, el premio que la
+    // orden ya tiene se conserva (QUI-1492); los demás cupones siguen como siempre.
+    if (existingOrderId != null && (dto.coupon_code !== null || dto.coupon_id != null)) {
       const existing = await this.prisma.orders.findFirst({
         where: { id: existingOrderId },
-        select: { coupon_id: true },
+        select: {
+          coupon_id: true,
+          customer_id: true,
+          coupon: { select: { code: true, loyalty_reward_id: true } },
+        },
       });
       orderCouponId = existing?.coupon_id ?? null;
+      orderCustomerId = existing?.customer_id ?? null;
+      if (!code && dto.coupon_id == null && existing?.coupon?.loyalty_reward_id != null) {
+        code = existing.coupon.code;
+      }
     }
 
     // QUI-783 round 2 — fallback: si el frontend manda `coupon_id` pero no
@@ -5322,6 +5428,9 @@ export class PaymentsService {
           // sobre 500 g regalaba la venta entera.
           return {
             product_id: item.product_id as number,
+            variant_id: item.product_variant_id ?? null,
+            quantity: Number(item.quantity || 0),
+            weight: item.weight == null ? null : Number(item.weight),
             category_id: item.category_id,
             category_ids: item.category_ids,
             line_total:
@@ -5363,17 +5472,28 @@ export class PaymentsService {
         // being off in the inner ValidationPipe-less call path.
         store_id: dto.store_id,
       } as any;
-      const validation = keepOpts
-        ? await this.couponsService.validate(validateDto, keepOpts)
-        : await this.couponsService.validate(validateDto);
+      const validation = await this.couponsService.validate(validateDto, {
+        ...keepOpts,
+        loyalty: {
+          customer_id:
+            dto.customer_id ?? (dto.customer_alias ? null : orderCustomerId),
+          items: [...savedLines, ...cartItems],
+        },
+      });
 
       const discount = this.roundMoney(
         Math.min(validation.discount_amount || 0, remainingSubtotal),
       );
+      // Solo el premio se cotizó también sobre las líneas ya guardadas.
+      const quotedSaved = validation.loyalty_reward_id != null ? savedLines.length : 0;
       const byItem = couponDiscountByLine(
         validation.discount_by_line,
-        dto.items?.length ?? 0,
-        (itemIndex) => couponLines[itemIndex]?.index,
+        savedLines.length + (dto.items?.length ?? 0),
+        (itemIndex) => {
+          if (itemIndex < quotedSaved) return itemIndex;
+          const line = couponLines[itemIndex - quotedSaved];
+          return line && savedLines.length + line.index;
+        },
       );
 
       return {
@@ -5381,6 +5501,9 @@ export class PaymentsService {
         coupon_code: validation.code,
         discount_amount: discount,
         ...(byItem ? { discount_by_item: byItem } : {}),
+        ...(validation.loyalty_reward_id != null
+          ? { loyalty_reward_id: validation.loyalty_reward_id }
+          : {}),
         ...(validation.kept_inactive ? { kept_inactive: true as const } : {}),
       };
     } catch (error) {
@@ -7168,7 +7291,9 @@ export class PaymentsService {
     hasSerialized: boolean;
     promotionsSnapshot: any[];
     appliedPromotions: any[];
-    couponInfo: { coupon_id: number | null; coupon_code: string | null; discount_amount: number; kept_inactive?: true };
+    couponInfo: PosCouponInfo;
+    /** El cupón que la cuenta traía antes de este cobro. */
+    previousCouponId: number | null;
     // Plan KDS fire-flows (B6): the auto-fire result captured inside the
     // table close-out, so the caller (`processPosPayment`) can surface it
     // in the response (`kitchen_fire`), flip `hasKitchenItems`, and emit
@@ -7199,6 +7324,8 @@ export class PaymentsService {
     tableBalanceDue: number | null;
     // QUI-1488 — the diner already left a payment to confirm on this check.
     tableHasDinerPayment: boolean;
+    /** QUI-1519: avisos de pago vigentes de la cuenta. */
+    reportedPayments: OpenReport[];
     // Regla de negocio (owner, 2026-09-28) — ver comentario en el `return`.
     discount_already_applied_to_lines: boolean;
   }> {
@@ -7282,12 +7409,19 @@ export class PaymentsService {
         amount: true,
         withheld_amount: true,
         gateway_response: true,
+        gateway_reference: true,
+        receipt_s3_key: true,
         receipt_uploaded_at: true,
+        store_payment_method_id: true,
       },
     });
     const pendingPayments = checkPayments.filter((payment: any) => payment.state === 'pending');
     const priorPayments = checkPayments.filter((payment: any) => payment.state !== 'pending');
     assertNoTransferAwaited(pendingPayments);
+    // QUI-1519: lo que avisó un mesero lo registra caja; avisar no da permiso de cobro.
+    if (pendingPayments.some((payment: any) => isReportedPayment(payment) && reportedMark(payment)?.source === 'staff')) {
+      assertCanConfirmTablePayments();
+    }
     const hasPriorPayments = priorPayments.length > 0;
     const priorSettled = getPaidTowardSale({
       ...session.order,
@@ -7540,6 +7674,14 @@ export class PaymentsService {
       session.order_id ?? null,
       newItems.map((item) => this.posLineGross(item)),
       tablePromotion.slice(existingItems.length),
+      existingItems.map((item, index) => ({
+        product_id: item.product_id,
+        variant_id: item.product_variant_id ?? null,
+        quantity: Number(item.quantity || 0),
+        weight: item.weight == null ? null : Number(item.weight),
+        line_total: this.posLineGross(item),
+        promotion_discount: tablePromotion[index] ?? 0,
+      })),
     );
     const totalGrossDiscount = this.roundMoney(
       promotionQuote.total_discount + couponInfo.discount_amount,
@@ -7560,7 +7702,7 @@ export class PaymentsService {
       couponDiscountByLine(
         couponInfo.discount_by_item,
         tableLineCount,
-        (dtoIndex) => existingItems.length + dtoIndex,
+        (index) => index,
       ),
     );
     const retaxResult = await this.retaxMergedPosOrderItemsForTableClose(
@@ -7653,6 +7795,11 @@ export class PaymentsService {
         discount_amount: totalDiscount,
         grand_total: grandTotal,
         shipping_cost: shippingCost,
+        // QUI-1492 — el premio queda en la orden de la mesa: así se conserva, se suelta
+        // y se devuelve igual que en las demás ventas.
+        ...(couponInfo.loyalty_reward_id != null
+          ? { coupon_id: couponInfo.coupon_id, coupon_code: couponInfo.coupon_code }
+          : {}),
         // GAP-6 — propina persistida aparte (no entra a subtotal/tax).
         // carril D / D3: tip_amount + metadatos (tip_type, tip_value,
         // tip_waiter_id). Los metadatos quedan en NULL si no llegaron.
@@ -7814,12 +7961,19 @@ export class PaymentsService {
       promotionsSnapshot: promotionQuote.order_promotions_snapshot ?? [],
       appliedPromotions: promotionQuote.applied_promotions ?? [],
       couponInfo,
+      previousCouponId: session.order?.coupon_id ?? null,
       kitchenFire,
       closedSessionId,
       tableSessionOrderId: session.order_id,
       tableBalanceDue: balanceDue,
+      // QUI-1519: un aviso no cuenta. Este cobro lo cierra, y su transferencia espera
+      // al banco igual que la que nadie avisó.
       tableHasDinerPayment: pendingPayments.some(
-        (payment: any) => payment.gateway_response?.table_session_id != null,
+        (payment: any) => payment.gateway_response?.table_session_id != null && !isReportedPayment(payment),
+      ),
+      // El que Pagos rechazó ya se anuló arriba: no respalda ningún pago.
+      reportedPayments: pendingPayments.filter(
+        (payment: any) => isReportedPayment(payment) && !isRejectedAwaitedTransfer(payment),
       ),
       // Regla de negocio (owner, 2026-09-28): `orders.tax_amount` ya salió
       // post-descuento y `orders.discount_amount` ya es BASE-only (ver
@@ -8581,6 +8735,28 @@ export class PaymentsService {
     );
   }
 
+  /** QUI-1519 — cierra los avisos que este cobro registra o reemplaza y lo deja en el historial. */
+  private async closeReportedPayments(
+    tx: any,
+    order: { id: number; store_id: number; stores?: { organization_id?: number | null } | null },
+    reports: OpenReport[] | undefined,
+    payments: Parameters<typeof settleReportsWithPayments>[2],
+    closeRest: boolean,
+  ): Promise<void> {
+    if (!reports?.length) return;
+    for (const { report, registeredAs } of await settleReportsWithPayments(tx, reports, payments, closeRest)) {
+      await this.orderHistory?.record(tx, {
+        orderId: order.id,
+        storeId: order.store_id,
+        organizationId: order.stores?.organization_id ?? undefined,
+        type: 'payment_cancelled',
+        paymentId: report.id,
+        amount: Number(report.amount),
+        payload: closedReportPayload(registeredAs),
+      });
+    }
+  }
+
   private async createOrUpdateOrderFromPos(
     tx: any,
     dto: CreatePosPaymentDto,
@@ -8676,6 +8852,7 @@ export class PaymentsService {
             shipping_cost: true,
             shipping_rate_id: true,
             customer_id: true,
+            coupon_id: true,
             shipping_tax_rate_id: true,
             shipping_tax_name: true,
             shipping_tax_type: true,
@@ -8684,9 +8861,24 @@ export class PaymentsService {
             shipping_tax_is_inclusive: true,
             active_financial_split_id: true,
             stores: { select: { organization_id: true } },
+            payments: {
+              where: { state: 'pending' },
+              select: {
+                id: true,
+                state: true,
+                amount: true,
+                store_payment_method_id: true,
+                gateway_response: true,
+                gateway_reference: true,
+                receipt_s3_key: true,
+                receipt_uploaded_at: true,
+              },
+            },
           },
         })
       : null;
+    // QUI-1519: los avisos de la orden guardada los cierra este cobro.
+    const savedOrderReports: OpenReport[] = (existingOrder?.payments ?? []).filter(isReportedPayment);
     if (dto.order_id != null && !existingOrder) {
       // Identical response for missing and cross-store ids: no tenant leak.
       throw new VendixHttpException(ErrorCodes.ORD_FIND_001);
@@ -8700,6 +8892,8 @@ export class PaymentsService {
           `La orden ${orderLabel} no está pendiente de cobro. Actualiza la lista de órdenes antes de intentarlo de nuevo.`,
         );
       }
+      // Igual que «Registrar pago»: avisar no da permiso de cobro.
+      if (savedOrderReports.length) assertCanConfirmTablePayments();
       const claimed = await tx.orders.updateMany({
         where: {
           id: existingOrder.id,
@@ -9148,7 +9342,8 @@ export class PaymentsService {
             ? { seller_user_id: dto.resolved_seller_user_id }
             : {}),
           state: dto.is_draft ? 'draft' : 'created',
-          channel: 'pos', // POS orders are assigned 'pos' channel
+          // QUI-1533: la que nace de un chat de la Bandeja dice que vino de WhatsApp.
+          channel: dto.chat_origin ? 'whatsapp' : 'pos',
           subtotal_amount: calculatedSubtotal,
           tax_amount: calculatedTaxAmount,
           discount_amount: totalDiscount,
@@ -9535,6 +9730,7 @@ export class PaymentsService {
           promotionsSnapshot: promotionQuote.order_promotions_snapshot,
           appliedPromotions: promotionQuote.applied_promotions,
           couponInfo,
+          previousCouponId: existingOrder?.coupon_id ?? null,
           // Plan KDS fire-flows (B6): the fresh-sale path does NOT fire here;
           // its auto-fire runs later in `processPosPayment` (B5). Keep the
           // shape aligned with the table close-out branch so the caller can
@@ -9555,6 +9751,7 @@ export class PaymentsService {
           closedSessionId: null as number | null,
           // La venta retail no tiene orden vinculada a sesión de mesa.
           tableSessionOrderId: null as number | null,
+          reportedPayments: savedOrderReports,
           // Regla de negocio (owner, 2026-09-28): sólo la orden fresca pasa
           // por `retaxPosOrderItemsAfterDiscount` (ver `retaxResult` arriba).
           // Una orden ADOPTADA (`existingOrder`, carrito editado desde el

@@ -21,6 +21,8 @@ export type { PlayerCue };
 
 const YOUTUBE = 'https://www.youtube-nocookie.com';
 const VIMEO = 'https://player.vimeo.com';
+const WIDE_RATIO = 16 / 9;
+const TALL_RATIO = 9 / 16;
 /** Cuánto se espera a que un video incrustado arranque antes de pedir un toque. */
 const START_MS = 5000;
 /** Cuánto se espera a que YouTube o Vimeo respondan: hay redes que los bloquean. */
@@ -36,6 +38,11 @@ const ANSWER_MS = 10_000;
   standalone: true,
   imports: [VideoPlayerComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    '[class.lv-fit]': 'fit()',
+    '[class.lv-turn]': 'turn()',
+    '[style.--video-ratio]': 'fit() ? ratio() : null',
+  },
   template: `
     @if (!loom() || turn()) {
       <app-video-player
@@ -43,6 +50,7 @@ const ANSWER_MS = 10_000;
         [videoSource]="source()"
         [externalId]="video().external_id"
         [autoplay]="loom()"
+        [fill]="fit()"
       />
     } @else if (video().thumbnail_url) {
       <img class="block w-full aspect-video rounded-2xl object-cover" [src]="video().thumbnail_url" alt="" />
@@ -55,6 +63,8 @@ const ANSWER_MS = 10_000;
   `,
   styles: `
     :host { display: block; position: relative; min-width: 0; }
+    :host(.lv-fit) { aspect-ratio: var(--video-ratio); }
+    :host(.lv-fit) app-video-player { position: absolute; inset: 0; }
     .lv-broken {
       position: absolute;
       inset: 0 0 auto;
@@ -77,6 +87,8 @@ export class LearningVideoComponent {
   readonly playing = input(false);
   readonly muted = input(false);
   readonly cue = input<PlayerCue>({ at: 0, nonce: 0 });
+  /** Toma la forma real del video (ancho ÷ alto). El editor sigue con el cuadro 16:9. */
+  readonly fit = input(false);
 
   readonly time = output<{ seconds: number; duration: number }>();
   readonly ended = output<void>();
@@ -84,6 +96,8 @@ export class LearningVideoComponent {
   readonly failed = output<void>();
   /** La persona lo reprodujo antes de que le tocara. */
   readonly requested = output<void>();
+  /** Se supo la forma del video: ancho ÷ alto. */
+  readonly shape = output<number>();
 
   protected readonly source = computed(() => this.video().video_source as VideoSourceType);
   protected readonly loom = computed(() => this.source() === 'LOOM');
@@ -95,10 +109,16 @@ export class LearningVideoComponent {
 
   /** No cargó en su último intento. */
   protected readonly broken = signal(false);
+  protected readonly ratio = signal(WIDE_RATIO);
+  private readonly youtubeId = computed(() =>
+    this.fit() && this.source() === 'YOUTUBE' ? youtubeIdOf(this.video()) : null,
+  );
   private ready = false;
   /** Se le pidió arrancar y todavía no ha contestado. */
   private asked = false;
   private frameDuration = 0;
+  private frameWidth = 0;
+  private frameHeight = 0;
   private frameState: 'playing' | 'paused' | 'idle' = 'idle';
   private startTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -130,7 +150,22 @@ export class LearningVideoComponent {
       this.element();
       untracked(() => this.sync());
     });
+    effect((onCleanup) => {
+      const id = this.youtubeId();
+      if (!id) return;
+      const asking = new AbortController();
+      void isShort(id, asking.signal).then((short) => {
+        if (short && !asking.signal.aborted) this.measure(TALL_RATIO, 1);
+      });
+      onCleanup(() => asking.abort());
+    });
     inject(DestroyRef).onDestroy(() => this.clearStart());
+  }
+
+  private measure(width: number, height: number): void {
+    if (!this.fit() || !(width > 0) || !(height > 0)) return;
+    this.ratio.set(width / height);
+    this.shape.emit(width / height);
   }
 
   // ── Archivo propio ────────────────────────────────────────────────────────
@@ -138,6 +173,9 @@ export class LearningVideoComponent {
   private bindElement(element: HTMLVideoElement, signal: AbortSignal): void {
     const on = (name: string, handler: () => void) =>
       element.addEventListener(name, () => this.turn() && handler(), { signal });
+    const measure = () => this.measure(element.videoWidth, element.videoHeight);
+    element.addEventListener('loadedmetadata', measure, { signal });
+    measure();
     on('timeupdate', () =>
       this.time.emit({ seconds: element.currentTime, duration: element.duration || 0 }),
     );
@@ -161,6 +199,8 @@ export class LearningVideoComponent {
   private bindFrame(frame: HTMLIFrameElement, source: VideoSourceType, signal: AbortSignal): void {
     this.ready = false;
     this.frameState = 'idle';
+    this.frameWidth = 0;
+    this.frameHeight = 0;
     const origin = source === 'YOUTUBE' ? YOUTUBE : VIMEO;
     const greet = () =>
       source === 'YOUTUBE'
@@ -176,9 +216,12 @@ export class LearningVideoComponent {
         if (!this.ready) {
           this.ready = true;
           this.broken.set(false);
-          if (source === 'VIMEO')
+          if (source === 'VIMEO') {
             for (const value of ['play', 'pause', 'ended', 'timeupdate'])
               this.post({ method: 'addEventListener', value });
+            if (this.fit())
+              for (const method of ['getVideoWidth', 'getVideoHeight']) this.post({ method });
+          }
           if (this.turn()) this.seek(this.cue().at);
           this.sync();
         }
@@ -207,6 +250,13 @@ export class LearningVideoComponent {
   }
 
   private onVimeo(message: Record<string, unknown>): void {
+    const { method, value } = message;
+    if (typeof value === 'number') {
+      if (method === 'getVideoWidth') this.frameWidth = value;
+      if (method === 'getVideoHeight') this.frameHeight = value;
+      this.measure(this.frameWidth, this.frameHeight);
+      return;
+    }
     const { seconds, duration } = (message['data'] ?? {}) as Record<string, unknown>;
     if (typeof duration === 'number') this.frameDuration = duration;
     switch (message['event']) {
@@ -347,6 +397,33 @@ export class LearningVideoComponent {
   private clearStart(): void {
     if (this.startTimer) clearTimeout(this.startTimer);
     this.startTimer = null;
+  }
+}
+
+function youtubeIdOf(video: LearningVideo): string | null {
+  const id =
+    video.external_id ||
+    /(?:youtu\.be\/|[?&]v=|\/(?:embed|shorts|v)\/)([\w-]{11})/.exec(video.video_url)?.[1];
+  return id && /^[\w-]{11}$/.test(id) ? id : null;
+}
+
+/**
+ * El marco de YouTube no dice la forma del video. Su ficha pública sí, pero solo si se
+ * pregunta por la dirección de Short. Sin respuesta, se queda horizontal.
+ */
+async function isShort(id: string, signal: AbortSignal): Promise<boolean> {
+  try {
+    const page = encodeURIComponent(`https://www.youtube.com/shorts/${id}`);
+    const response = await fetch(`https://www.youtube.com/oembed?format=json&url=${page}`, {
+      signal,
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+    });
+    if (!response.ok) return false;
+    const { width, height } = (await response.json()) as { width?: number; height?: number };
+    return !!width && !!height && height > width;
+  } catch {
+    return false;
   }
 }
 

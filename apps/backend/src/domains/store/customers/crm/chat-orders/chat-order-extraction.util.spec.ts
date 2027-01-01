@@ -54,7 +54,7 @@ describe('QUI-1312 · lectura de los mensajes', () => {
     expect(result.delivery.address).toBeNull();
     expect(result.delivery.type).toBeNull();
     expect(result.payments).toEqual([]);
-    expect(result.customer).toEqual({ name: null, document: null, phone: null, email: null, phrase: null });
+    expect(result.customer).toEqual({ name: null, document: null, phone: null, email: null, phrase: null, phone_phrase: null });
   });
 
   it('la nota y la variante de la línea también salen de los mensajes', () => {
@@ -154,6 +154,81 @@ describe('QUI-1312 · lectura de los mensajes', () => {
     const prompt = /\$prompt\$([\s\S]+)\$prompt\$/.exec(migration)![1];
     expect(prompt).toContain('te abono 50 mil');
     expect(seed).toContain(prompt);
+    const reservations = readFileSync(
+      join(__dirname, '../../../../../../prisma/migrations/20270630100000_crm_chat_order_reservation_prompt/migration.sql'),
+      'utf8',
+    );
+    const added = /\$prompt\$([\s\S]+)\$prompt\$/.exec(reservations)![1];
+    expect(added).toContain('llámame al');
+    expect(seed).toContain(prompt + added);
+  });
+
+  describe('QUI-1516 · reserva', () => {
+    const message = 'Quiero una mesa en la terraza para el viernes a las 8:00 p. m. para 4 personas';
+    const said = {
+      service: 'mesa', date: '2026-12-25', time: '20:00', people: 4, place: 'terraza', note: null, phrase: message,
+    };
+
+    it('lee fecha, hora, personas y lugar con su frase', () => {
+      const result = readExtraction({ reservation: said }, sources(message));
+      expect(result.reservation).toEqual({
+        ...said,
+        phrases: { service: message, date: message, time: message, people: message, place: message },
+      });
+      expect(result.unconfirmed).toEqual([]);
+    });
+
+    it('cada dato trae la frase de su mensaje, también si otro nombró otro día', () => {
+      const result = readExtraction(
+        { reservation: { ...said, date: '2027-01-02', people: 6, place: 'mesa 5', phrase: 'Quiero una mesa para el viernes a las 8:00 p. m.' } },
+        sources('Quiero una mesa para el viernes a las 8:00 p. m.', 'mejor el 2 de enero', 'seremos 6', 'en la mesa 5'),
+      );
+      expect(result.unconfirmed).toEqual([]);
+      expect(result.reservation).toMatchObject({
+        date: '2027-01-02',
+        phrases: {
+          date: 'mejor el 2 de enero',
+          time: 'Quiero una mesa para el viernes a las 8:00 p. m.',
+          people: 'seremos 6',
+          place: 'en la mesa 5',
+        },
+      });
+    });
+
+    it('«mañana» se cuenta desde el día en que se envió el mensaje', () => {
+      const text = 'una mesa para mañana';
+      const calendar = { today: '2026-12-24', dayOf: () => '2026-12-23' };
+      const on = (date: string) =>
+        readExtraction({ reservation: { phrase: text, date } }, sources(text), calendar).reservation?.date;
+      expect(on('2026-12-24')).toBe('2026-12-24');
+      expect(on('2026-12-25')).toBeNull();
+    });
+
+    it('sin las palabras del cliente no hay reserva', () => {
+      expect(readExtraction({ reservation: { ...said, phrase: 'reservar un salón' } }, sources(message)).reservation).toBeNull();
+      expect(readExtraction({ reservation: null }, sources(message)).reservation).toBeNull();
+    });
+
+    it('lo que nadie escribió queda vacío y se dice', () => {
+      const result = readExtraction(
+        { reservation: { ...said, date: '2026-12-24', time: '21:00', people: 6 } },
+        sources(message),
+      );
+      expect(result.reservation).toMatchObject({ date: null, time: null, people: null, place: 'terraza' });
+      expect(result.unconfirmed).toEqual([
+        'Reserva: fecha jueves, 24 de diciembre', 'Reserva: hora 9:00 p. m.', 'Reserva: personas 6',
+      ]);
+    });
+
+    it('pedido y reserva en el mismo mensaje se leen los dos', () => {
+      const text = `${message} y dos hamburguesas`;
+      const result = readExtraction(
+        { lines: [{ phrase: 'dos hamburguesas', product: 'hamburguesa', quantity: 2 }], reservation: said },
+        sources(text),
+      );
+      expect(result.lines).toHaveLength(1);
+      expect(result.reservation?.people).toBe(4);
+    });
   });
 
   it('nunca falla con una respuesta rara y corrige cantidades imposibles', () => {
@@ -182,5 +257,72 @@ describe('QUI-1312 · lectura de los mensajes', () => {
     expect(JSON.parse(buildExtractionInput(texts))).toEqual({
       messages: texts.map(({ message_id, text }) => ({ message_id, text })),
     });
+  });
+});
+
+describe('QUI-1529 · notas internas como contexto', () => {
+  const texts = sources('una de 45', 'y una 1.5');
+  const notes = ['es una salchipapa grande', 'es una Coca-Cola'].map((text, index) => ({
+    note_id: 11 + index, text, created_at: at,
+  }));
+  const fries = { phrase: 'una de 45', message_id: 1, product: 'Salchipapa', quantity: 1 };
+  const coke = { phrase: 'una 1.5', message_id: 2, product: 'Coca-Cola', quantity: 1, variant: '1.5' };
+
+  it('la nota dice el producto y queda como origen, no como texto del pedido', () => {
+    const { lines, unconfirmed } = readExtraction({ lines: [fries, coke] }, texts, undefined, notes);
+    expect(lines).toEqual([
+      expect.objectContaining({
+        phrase: 'una de 45', message_id: 1, product: 'Salchipapa', note: null,
+        internal_note: 'es una salchipapa grande',
+      }),
+      expect.objectContaining({
+        phrase: 'una 1.5', message_id: 2, product: 'Coca-Cola', variant: '1.5', said_variant: '1.5',
+        internal_note: 'es una Coca-Cola',
+      }),
+    ]);
+    expect(unconfirmed).toEqual([]);
+  });
+
+  it('la variante que solo dice la nota sirve para buscar, pero no para escribirla', () => {
+    const read = (variant: string) =>
+      readExtraction({ lines: [{ ...fries, variant }] }, texts, undefined, notes).lines[0];
+    expect(read('grande')).toMatchObject({ variant: 'grande', said_variant: null });
+    expect(read('45 grande')).toMatchObject({ variant: '45 grande', said_variant: '45' });
+    expect(readExtraction({ lines: [{ ...fries, variant: 'grande' }] }, texts).lines[0].variant).toBeNull();
+  });
+
+  it('una nota sola no crea líneas ni se copia en notas o adiciones', () => {
+    const result = readExtraction(
+      {
+        lines: [
+          { phrase: 'es una Coca-Cola', message_id: 12, product: 'Coca-Cola', quantity: 1 },
+          { ...fries, note: 'salchipapa de 45', additions: ['salchipapa grande'] },
+        ],
+        order_note: 'salchipapa de 45',
+      },
+      texts, undefined, notes,
+    );
+    expect(result.lines).toHaveLength(1);
+    expect(result.lines[0]).toMatchObject({ note: null, additions: [] });
+    expect(result.order_note).toBeNull();
+    expect(result.unconfirmed).toContain('Coca-Cola');
+  });
+
+  it('viajan aparte de los mensajes; sin notas la entrada es la misma de siempre', () => {
+    const later = new Date(at.getTime() + 60_000);
+    const input = JSON.parse(
+      buildExtractionInput(
+        [texts[0], { ...texts[1], created_at: later }],
+        undefined,
+        [notes[0], { ...notes[1], created_at: later }],
+      ),
+    );
+    expect(input.messages).toHaveLength(2);
+    expect(input.internal_notes).toEqual([
+      { note_id: 11, text: 'es una salchipapa grande', after_message_id: 1 },
+      { note_id: 12, text: 'es una Coca-Cola', after_message_id: 2 },
+    ]);
+    expect(buildExtractionInput(texts, undefined, [])).toBe(buildExtractionInput(texts));
+    expect(buildExtractionInput(texts)).not.toContain('internal_notes');
   });
 });

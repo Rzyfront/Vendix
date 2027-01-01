@@ -52,10 +52,10 @@ export interface SettingsGroupDef {
   readonly queryParams?: Readonly<Record<string, string>>;
   /** The screen shows these settings only to stores of this industry. */
   readonly industry?: SettingsIndustry;
-  /** The screen shows these settings only when the kitchen works on paper (`kitchen_mode: 'physical'`). */
+  /** The screen shows these settings only when the kitchen prints (`kitchen_mode` `'physical'` or `'hybrid'`). */
   readonly paperKitchen?: boolean;
-  /** The screen shows these settings only to industries that have this module. */
-  readonly industryModule?: string;
+  /** The screen shows these settings only to industries that have this module (a list: any of them). */
+  readonly industryModule?: string | readonly string[];
   /** Module the person needs, when `menu` is an entry that gathers several. */
   readonly openModule?: string;
   /** The screen shows these settings only to the owner. */
@@ -677,6 +677,19 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         ],
       },
       {
+        id: 'avisos-pago',
+        label: 'Avisos de pago',
+        hosted: true,
+        menu: GENERAL,
+        route: `${SETTINGS_CENTER_ROUTE}/pagos/avisos-pago`,
+        settings: [
+          {
+            id: 'avisar-pagos', name: 'Los meseros pueden avisar pagos', hint: 'Caja los recibe y los registra',
+            keywords: 'mesero comprobante notificar mesa caja rol',
+          },
+        ],
+      },
+      {
         id: 'validacion-pagos',
         label: 'Validación de pagos',
         hosted: true,
@@ -706,6 +719,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         former: ['General › Facturación', 'Emisión automática de factura'],
         settings: [
           { id: 'emision-automatica', name: 'Emisión automática', hint: 'Factura al cobrar', keywords: 'factura electrónica pos' },
+          { id: 'envio-documento-soporte', name: 'Documentos soporte', hint: 'Enviarlos a la DIAN al crearlos', keywords: 'envío automático emisión nota de ajuste' },
           { id: 'fallo-emision', name: 'Si la factura falla', hint: 'Qué hacer cuando no se emite', keywords: 'error' },
         ],
       },
@@ -974,8 +988,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             labels: ['Permitir reservas sin iniciar sesión'],
           },
           {
-            id: 'pedido-whatsapp', name: 'Pedido por WhatsApp', hint: 'Terminar la compra en el chat', keywords: 'checkout número',
-            labels: ['Whatsapp Checkout', 'Número de WhatsApp'],
+            id: 'pedido-whatsapp', name: 'Enviar al cliente a WhatsApp al terminar', hint: 'Con su pedido ya hecho', keywords: 'pedido por checkout número',
+            labels: ['Enviar al cliente a WhatsApp al terminar', 'Whatsapp Checkout', 'Número de WhatsApp'],
           },
           {
             id: 'soporte-pago', name: 'Comprobante obligatorio', hint: 'En pagos por transferencia', keywords: 'soporte',
@@ -1158,7 +1172,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       },
       {
         // QUI-1514: on paper there is no «Comandas» in the menu, so «Pantallas de
-        // cocina» does not open; there this choice is one more row of «Cocina».
+        // cocina» does not open; this choice is one more row of «Cocina».
+        // QUI-1518: hybrid prints too, and there it is apart from the KDS one.
         id: 'comanda-en-papel',
         label: 'Cocina',
         tab: RESTAURANT_TAB,
@@ -1208,7 +1223,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             labels: [
               'Configuración de KDS', 'Vista del tablero', 'Tamaño de los tickets', 'Voz del tablero',
               'Qué anunciar', 'Enviar al KDS productos que no se preparan',
-              'Incluir en la comanda productos que no se preparan', 'Estaciones que imprimen',
+              'Estaciones que imprimen',
               'Usar voz en el KDS de esta tienda', 'Esta pantalla',
               'Pedir confirmación al cambiar el estado de un ticket',
             ],
@@ -1327,7 +1342,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
       },
       {
         id: 'manufactura',
-        label: 'Manufactura',
+        label: 'Producción',
         hosted: true,
         namesSection: true,
         menu: '/admin/manufacturing/settings',
@@ -1335,7 +1350,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         former: ['Manufactura › Planta'],
         settings: [
           {
-            id: 'planta', name: 'Plantas y producción', hint: 'Bodegas, lote y costeo', keywords: 'fábrica',
+            id: 'planta', name: 'Plantas y producción', hint: 'Bodegas, lote y costeo', keywords: 'fábrica manufactura',
             labels: [
               'Plantas de producción', 'Bodegas por defecto', 'Bodega de insumos', 'Bodega de producto terminado',
               'Costeo y lotes', 'Método de costeo', 'Exigir lote en el producto terminado',
@@ -1386,7 +1401,8 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         menu: GENERAL,
         route: LOGISTICA,
         fragment: 'section-dispatch',
-        industryModule: 'dispatch',
+        // También restaurantes: les quedan encendidos el tiquete y los platos al despachar.
+        industryModule: ['dispatch', 'restaurant_ops'],
         former: ['General › Logística', 'Despacho y Logística'],
         settings: [
           {
@@ -1397,6 +1413,22 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
               'Crear remisión con ruta de despacho', 'Entrega completa', 'Enviar a despacho',
             ],
           },
+          { id: 'metodo-despacho', name: 'Método predeterminado', hint: 'Se salta la pregunta de cómo despachar', keywords: 'despachar entrega completa remisión' },
+          { id: 'tiquete-despacho', name: 'Imprimir tiquete de despacho', hint: 'Al vender, al despachar o ambos', keywords: 'impresión automática domicilio envío' },
+          { id: 'domiciliarios-rapidos', name: 'Domiciliarios rápidos', hint: 'Nombres de quien lleva los despachos', keywords: 'domiciliario repartidor mensajero' },
+        ],
+      },
+      {
+        id: 'despacho-platos',
+        label: 'Despachos',
+        tab: DISPATCH_TAB,
+        hosted: true,
+        menu: GENERAL,
+        route: LOGISTICA,
+        fragment: 'section-dispatch',
+        industry: 'restaurant',
+        settings: [
+          { id: 'entregar-platos', name: 'Entregar los platos al despachar', hint: 'Los marca como entregados', keywords: 'cocina kds despacho' },
         ],
       },
       {
@@ -1602,7 +1634,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
   {
     id: 'datos',
     label: 'Datos',
-    hint: 'Historial de cargas',
+    hint: 'Cargas y papelera',
     icon: 'database',
     groups: [
       {
@@ -1628,6 +1660,23 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
             name: 'Importación inteligente',
             hint: 'Trae tus datos de un archivo',
             keywords: 'importar excel csv productos clientes proveedores existencias',
+          },
+        ],
+      },
+      {
+        // QUI-1530: owner and admin only; it deletes for good.
+        id: 'papelera',
+        label: 'Papelera de reciclaje',
+        hosted: true,
+        menu: GENERAL,
+        route: `${SETTINGS_CENTER_ROUTE}/datos/papelera`,
+        permissionAnyOf: ['store:trash:read'],
+        settings: [
+          {
+            id: 'papelera-reciclaje',
+            name: 'Papelera de reciclaje',
+            hint: 'Lo eliminado: verlo y borrarlo para siempre',
+            keywords: 'basura borrados archivados eliminar definitivamente vaciar productos clientes',
           },
         ],
       },

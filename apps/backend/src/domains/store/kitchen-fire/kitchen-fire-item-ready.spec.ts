@@ -295,6 +295,12 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
     }
   });
 
+  it('QUI-1518: una hoja que solo va en papel (sin productos) no llega al tablero', async () => {
+    const t = build('delivered', []);
+    await t.service.emitTicketUpdatedEvent(40);
+    expect(t.events()).toEqual([]);
+  });
+
   // QUI-1396 — dos pantallas tocan el mismo ticket: la segunda no repite nada.
   describe('dos toques a la vez', () => {
     /** La otra pantalla commitea entre la lectura y el cambio de esta. */
@@ -578,6 +584,18 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
       // Un fallo al avisar no tumba el cierre, que ya quedó guardado.
       t.prisma.kitchen_tickets.findMany.mockRejectedValue(new Error('db'));
       await expect(t.service.emitOpenDeliveryTicketsOfOrder(7)).resolves.toBeUndefined();
+    });
+
+    it('QUI-1512: la nota de la orden se reenvía a los tickets que siguen en pantalla', async () => {
+      const t = build('ready', [beer(1, 'ready')]);
+      expect(await t.service.activeTicketIdsOfOrder(7)).toEqual([40]);
+      expect(t.prisma.kitchen_tickets.findMany.mock.calls[0][0].where).toEqual({
+        order_id: 7,
+        status: { in: ['pending', 'in_preparation', 'ready'] },
+      });
+      // Un fallo al leerlos no tumba la nota, que ya quedó guardada.
+      t.prisma.kitchen_tickets.findMany.mockRejectedValue(new Error('db'));
+      expect(await t.service.activeTicketIdsOfOrder(7)).toEqual([]);
     });
 
     it('si la entrega falla, el tablero se entera de que quedó lista', async () => {

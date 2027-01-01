@@ -30,7 +30,7 @@
       }
 
       @if (noChargeActive()) {
-        <div class="pf-status pf-status--ok"><app-icon name="check" [size]="16" /><span>Sin costo: no hay nada que cobrar.</span></div>
+        <div class="pf-status pf-status--ok"><app-icon name="check" [size]="16" /><span>{{ noChargeMessage() }}</span></div>
       } @else if (mode() === 'credito') {
         <div class="pf-credit" [class.pc-flash-target]="flashSection() === 'credit'">
           @if (!customer()) {
@@ -231,16 +231,20 @@
             <section class="pc-card">
               <div class="pc-section-title">
                 <app-icon name="gift" [size]="20" class="pc-section-icon" />
-                <h3 class="pc-section-label">Sin costo</h3>
+                <h3 class="pc-section-label">{{ noChargeTitle() }}</h3>
               </div>
               <p class="text-sm text-text-secondary">
-                No hay nada que cobrar: la venta se finaliza sin medio de pago.
+                @if (zeroPaymentMethod()) {
+                  {{ noChargeMessage() }}
+                } @else {
+                  No hay nada que cobrar: la venta se finaliza sin medio de pago.
+                }
               </p>
             </section>
           } @else {
             <button type="button" class="pc-panel-collapsed" (click)="expandAmount()">
               <span class="sw-check"><app-icon name="check" [size]="16" /></span>
-              <span class="sw-label">Sin costo: nada que cobrar</span>
+              <span class="sw-label">{{ noChargeTitle() }}: nada que cobrar</span>
               <span class="sw-edit"><app-icon name="pencil" [size]="16" /></span>
             </button>
           }
@@ -827,6 +831,16 @@
 
         <!-- Datos propios de cada ventana: vendedor, cupón, lo ya pagado, avisos. -->
         <ng-content select="[paymentHeader]" />
+
+        @if (presetOffered() && mode() === 'contado' && !noChargeActive()) {
+          <!-- QUI-1519 — llegó un aviso con el cobro ya empezado: decide la persona. -->
+          <div class="flex items-center justify-between gap-2 rounded-2xl border border-primary/25 bg-primary/10 p-3"
+            role="status" data-testid="preset-offer">
+            <span class="min-w-0 text-sm text-text-primary">Hay pagos avisados que no están en este cobro.</span>
+            <button type="button" class="min-h-11 shrink-0 px-2 text-sm font-semibold text-primary-on-tint underline"
+              (click)="usePresets()">Usar lo avisado</button>
+          </div>
+        }
 
         @if (installmentOptions().length > 0) {
           <label class="pc-cols-field">

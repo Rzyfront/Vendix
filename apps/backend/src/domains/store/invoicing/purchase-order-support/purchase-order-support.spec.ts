@@ -21,6 +21,7 @@ const supplier = (over: Record<string, unknown> = {}) => ({
     address_line1: 'Cra 1 # 2-3',
     city: 'Bogotá',
     municipality_code: '11001',
+    postal_code: '110111',
   },
   ...over,
 });
@@ -335,11 +336,11 @@ describe('PurchaseOrderSupportDocumentService (QUI-684)', () => {
   describe('precarga (GET support-document-draft)', () => {
     it.each([
       ['immediate', 'unpaid', null, '1'],
-      ['partial', 'partial', new Date('2026-12-05T12:00:00Z'), '2'],
-      ['deferred', 'unpaid', new Date('2026-12-05T12:00:00Z'), '2'],
-      ['installments', 'unpaid', new Date('2026-12-05T12:00:00Z'), '2'],
+      ['partial', 'partial', new Date('2026-12-05T00:00:00Z'), '2'],
+      ['deferred', 'unpaid', new Date('2026-12-05T00:00:00Z'), '2'],
+      ['installments', 'unpaid', new Date('2026-12-05T00:00:00Z'), '2'],
       [null, 'paid', null, '1'],
-      [null, 'unpaid', new Date('2026-12-05T12:00:00Z'), '2'],
+      [null, 'unpaid', new Date('2026-12-05T00:00:00Z'), '2'],
     ])(
       'payment_plan=%s payment_status=%s (due %s) -> payment_form %s',
       async (plan, status, due, expected) => {
@@ -661,6 +662,7 @@ describe('PurchaseOrderSupportDocumentService (QUI-684)', () => {
         'SUPPLIER_TAX_ID_REQUIRED',
         'SUPPLIER_ADDRESS_REQUIRED',
         'SUPPLIER_MUNICIPALITY_REQUIRED',
+        'SUPPLIER_POSTAL_CODE_REQUIRED',
         'ITEM_DESCRIPTION_REQUIRED',
         'ITEM_UNIT_PRICE_REQUIRED',
       ]);

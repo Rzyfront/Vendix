@@ -8,6 +8,7 @@ import {
   DialogService,
   ToastService,
 } from '../../../../../../../shared/components';
+import { SupportDocumentScanService } from '../../../../../../../shared/components/support-document-assist/support-document-scan.service';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import type {
   VendorSupportAdjustmentPreview,
@@ -38,7 +39,7 @@ const doc = (
   vendor_city_code: '05001',
   vendor_city_name: 'Medellín',
   vendor_address: 'Calle 1 # 2-3',
-  vendor_postal_code: null,
+  vendor_postal_code: '050021',
   vendor_email: null,
   invoice_number: 'CC-1',
   issue_date: '2026-12-01T00:00:00.000Z',
@@ -188,6 +189,7 @@ describe('Documento soporte de la plataforma', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: FiscalBillingAdminService, useValue: api },
+        { provide: SupportDocumentScanService, useValue: { resume: () => null } },
         {
           provide: SuperadminFiscalService,
           useValue: {
@@ -743,7 +745,7 @@ describe('Documento soporte de la plataforma', () => {
       const form = await openForm(null);
       await form.submit();
       expect(api.saveVendorSupportDocument).not.toHaveBeenCalled();
-      expect(form.errorMessage()).toBe('Completa los campos obligatorios.');
+      expect(form.errorMessage()).toContain('Falta: el número de documento, el nombre');
     });
 
     it('fuera de Colombia pide la ciudad escrita y no el municipio', async () => {
@@ -781,6 +783,18 @@ describe('Documento soporte de la plataforma', () => {
       controls.vendor_country_code.setValue('US');
       controls.vendor_postal_code.setValue('SW1A 1AA');
       expect(controls.vendor_postal_code.valid).toBeTrue();
+    });
+
+    it('exige el código postal a un residente y no a un no residente (QUI-1549)', async () => {
+      const form = await openForm(doc({ vendor_postal_code: null }));
+      const { controls } = form.form;
+      expect(form.postalCodeRequired()).toBeTrue();
+      expect(controls.vendor_postal_code.invalid).toBeTrue();
+      controls.vendor_document_type.setValue('41');
+      expect(form.postalCodeRequired()).toBeFalse();
+      expect(controls.vendor_postal_code.valid).toBeTrue();
+      controls.vendor_document_type.setValue('31');
+      expect(controls.vendor_postal_code.invalid).toBeTrue();
     });
 
     it('ofrece solo los documentos que la DIAN admite según la residencia', async () => {

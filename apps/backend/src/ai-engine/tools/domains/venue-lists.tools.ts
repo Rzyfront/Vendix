@@ -279,13 +279,16 @@ export function createProductionPlantTools(
     one: 'planta',
     many: 'plantas',
     feminine: true,
-    gate: () => moduleGate.blockFor('manufacturing_settings'),
+    // Same two modules as the plants controller: manufacturing or restaurant.
+    gate: async () =>
+      (await moduleGate.blockFor('manufacturing_settings')) &&
+      (await moduleGate.blockFor('restaurant_ops_production')),
     load: () => plantsService.findAll({ include_inactive: true }),
     name: (row) => row.name,
     read: {
       tool: 'list_production_plants',
       description:
-        'Lista las plantas de producción: de qué bodega toman insumos, a cuál entregan lo terminado y quién responde. Úsala para «¿qué plantas tengo?» o «¿quién maneja la planta norte?». No la uses para bodegas comunes (get_inventory_locations). Requiere el módulo de manufactura. Devuelve cada planta, cuántos productos fabrica y cuál es la principal.',
+        'Lista las plantas de producción: de qué bodega toman insumos, a cuál entregan lo terminado y quién responde. Úsala para «¿qué plantas tengo?» o «¿quién maneja la planta norte?». No la uses para bodegas comunes (get_inventory_locations). Requiere una tienda de manufactura o restaurante. Devuelve cada planta, cuántos productos fabrica y cuál es la principal.',
       permissions: ['store:manufacturing:settings:read'],
       synonyms: ['plantas de producción', 'fábricas', 'plantas de manufactura'],
       isActive: (row) => row.is_active !== false,
@@ -303,7 +306,7 @@ export function createProductionPlantTools(
     },
     save: {
       tool: 'save_production_plants',
-      description: `Crea plantas de producción o cambia su nombre, bodega de insumos, bodega de terminados y si siguen activas. Úsala para «crea la planta Norte» o «que la planta entregue en la bodega central». No la uses para el responsable ni el acceso de las personas, que se asignan en Manufactura › Configuración. Requiere las dos bodegas al crear; con órdenes en curso no se desactiva. ${SAVE_RULES}`,
+      description: `Crea plantas de producción o cambia su nombre, bodega de insumos, bodega de terminados y si siguen activas. Úsala para «crea la planta Norte» o «que la planta entregue en la bodega central». No la uses para el responsable ni el acceso de las personas, que se asignan en Producción › Plantas. Requiere las dos bodegas al crear; con órdenes en curso no se desactiva. ${SAVE_RULES}`,
       createPermission: 'store:manufacturing:settings:update',
       updatePermission: 'store:manufacturing:settings:update',
       synonyms: ['crear planta de producción', 'cambiar bodega de la planta', 'desactivar planta'],

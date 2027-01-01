@@ -41,6 +41,9 @@ import {
 // interfaces del dominio junto al resto de DTOs de remisión.
 // ============================================================================
 
+/** Remisión entregada; `already_dispatched`: la orden ya se había despachado. */
+export type DeliveredFromOrder = DispatchNote & { already_dispatched: boolean };
+
 /**
  * Body para `POST /store/dispatch-notes/from-orders`. Mirror del backend
  * `CreateFromOrdersBatchDto`.
@@ -228,6 +231,22 @@ export class DispatchNotesService {
   }
 
   /**
+   * «Entrega completa» en una sola operación: platos, remisión y entrega. Repetirla
+   * no crea otra remisión (`already_dispatched`).
+   */
+  deliverFromOrder(orderId: number, dto: { courier_name?: string }): Observable<DeliveredFromOrder> {
+    return this.http
+      .post<{ data: DeliveredFromOrder }>(
+        `${this.apiUrl}/store/dispatch-notes/from-order/${orderId}/deliver`,
+        dto,
+      )
+      .pipe(
+        map((r) => r.data),
+        tap(() => this.invalidateCache()),
+      );
+  }
+
+  /**
    * QUI-1023 — corrige el domiciliario de una remisión entregada/facturada.
    * `null` (o vacío) borra el nombre.
    */
@@ -251,7 +270,8 @@ export class DispatchNotesService {
     );
   }
 
-  invoice(id: number): Observable<DispatchNote> {
+  /** `collects_balance`: esta llamada cobra el saldo de la orden (contra entrega). */
+  invoice(id: number): Observable<DispatchNote & { collects_balance?: boolean }> {
     return this.http.post<any>(`${this.apiUrl}/store/dispatch-notes/${id}/invoice`, {}).pipe(
       map((r) => r.data || r),
       tap(() => this.invalidateCache()),

@@ -31,6 +31,7 @@ import { WithholdingTaxService } from '../../withholding-tax/services/withholdin
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
+import { PosRewardHoldService } from './pos-reward-hold.service';
 import { PosStationBookingService } from './pos-station-booking.service';
 import { PLAN_PAX_LOCKED_MESSAGE, PLAN_PAX_MIN_MESSAGE, planLinePax } from '../utils/plan-pax.util';
 import { PosPreCuentaPrintService } from './pos-pre-cuenta-print.service';
@@ -4408,6 +4409,17 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
     });
   });
 
+  it('QUI-1492: mientras se pone el premio de la tarjeta no se cobra', () => {
+    const pending = signal(true);
+    setItems([line(1, 6000)]);
+    TestBed.inject(PosRewardHoldService).watch(pending);
+    expect(service.couponChecking()).toBeTrue();
+    expect(service.couponBlocksCharge()).toBeTrue();
+    pending.set(false);
+    expect(service.couponChecking()).toBeFalse();
+    expect(service.couponBlocksCharge()).toBeFalse();
+  });
+
   it('agregar un producto después del cupón: 6.000 → 17.900 descuenta 1.790 y cobra 16.110', () => {
     setItems([line(1, 6000)]);
     applyTen();
@@ -4540,6 +4552,7 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
     applyTen();
     const { items, cart_subtotal } = lastRequest();
     expect(items.map((i: any) => i.line_total)).toEqual([10000, 11900, 108000, 11900]);
+    expect(items.map((i: any) => i.variant_id)).toEqual([null, 8, null, null]);
     expect(cart_subtotal).toBe(141800);
     expect(items[2]).toEqual(jasmine.objectContaining({ applied_price_tier_id: 6, unit_price: 54000, quantity: 2 }));
     expect(summary().total).toBe(127620);
@@ -4793,6 +4806,44 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
     expect(lastRequest().items.map((item: any) => [item.line_total, item.promotion_discount]))
       .toEqual([[22000, 4400], [8000, undefined]]);
     expect(lastRequest().cart_subtotal).toBe(25600);
+  });
+
+  describe('QUI-1492: el servidor rechaza el código de un premio', () => {
+    const rejectReward = (error_code: string, message: string) =>
+      validateCoupon.and.returnValue(
+        throwError(() => new HttpErrorResponse({ status: 409, error: { error_code, message } })),
+      );
+
+    it('al escribir uno ya usado, dice en qué orden está', () => {
+      setItems([line(1, 22000)]);
+      rejectReward('LOYALTY_REWARD_TAKEN', 'Este premio ya está en la orden #1042.');
+      let message = '';
+      service.applyCode('premio').subscribe({ error: (e: Error) => (message = e.message) });
+      expect(message).toBe('Este premio ya está en la orden #1042.');
+      expect(service.getAppliedCoupon()).toBeNull();
+    });
+
+    const changes: Array<[string, string, string, () => void]> = [
+      ['quitar el producto', 'LOYALTY_REWARD_PRODUCT_MISSING', 'Agrega a la venta el producto del premio.',
+        () => setItems([line(2, 8000)])],
+      ['cambiar de cliente', 'LOYALTY_REWARD_OTHER_CUSTOMER',
+        'Este premio es de otro cliente. Elige en la venta al dueño de la tarjeta.',
+        () => service.setCustomer({ id: 77, first_name: 'Luis' } as any).subscribe()],
+    ];
+    for (const [name, code, message, change] of changes) {
+      it(`con el premio puesto, ${name} lo quita, dice por qué y deja cobrar`, () => {
+        setItems([line(1, 22000), line(2, 8000)]);
+        applyTen();
+        rejectReward(code, message);
+        change();
+        TestBed.tick();
+        settle();
+        expect(service.getAppliedCoupon()).toBeNull();
+        expect(toast.warning).toHaveBeenCalledOnceWith(message, 'Se quitó el código DIEZ');
+        expect(toast.error).not.toHaveBeenCalled();
+        expect(service.couponBlocksCharge()).toBeFalse();
+      });
+    }
   });
 
   it('un cupón de valor fijo nunca descuenta más que lo que dejan las promociones', () => {
@@ -6240,6 +6291,9 @@ describe('PosCartService — carrito aparte (QUI-1312)', () => {
     const cart = TestBed.inject(PosCartService);
     TestBed.tick();
     expect(cart.cartState().items).toEqual([]);
+    // QUI-1492: tampoco espera el premio que se pone en la venta de la caja.
+    TestBed.inject(PosRewardHoldService).watch(() => true);
+    expect(cart.couponChecking()).toBeFalse();
     cart.clearCart().subscribe();
     TestBed.tick();
     expect(localStorage.getItem(KEY)).toBe(saved);

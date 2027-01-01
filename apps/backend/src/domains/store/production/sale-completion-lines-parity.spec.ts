@@ -71,6 +71,7 @@ function world(opts: { addonsConsumedAt?: Date | null; addonClaimCount?: number;
     $queryRaw: jest.fn(async () => [{ id: 77, state: 'processing' }]),
   };
   const prisma: any = {
+    manufacturing_plants: { findFirst: jest.fn(async () => null) },
     ...outputLogTx(),
     production_order_lines: lines,
     production_orders: { findFirst: jest.fn(async () => order), findMany: jest.fn(async () => []), count: jest.fn(async () => 0), aggregate: jest.fn() },

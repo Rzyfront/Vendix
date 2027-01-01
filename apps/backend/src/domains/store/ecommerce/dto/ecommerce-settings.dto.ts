@@ -557,7 +557,7 @@ export class EcommerceCheckoutDto {
 
   @ApiPropertyOptional({
     example: false,
-    description: 'Enable WhatsApp checkout',
+    description: 'Send the buyer to the store WhatsApp once the order is placed',
   })
   @IsOptional()
   @IsBoolean()

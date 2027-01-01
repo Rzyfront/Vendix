@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { INDUSTRY_MODULE_KEY } from '../decorators/industry-module.decorator';
 import { IndustryModuleGuard } from '../guards/industry-module.guard';
 import { MODULE_INDUSTRIES } from './module-industries';
+import { DispatchCouriersController } from '../../domains/store/dispatch-couriers/dispatch-couriers.controller';
 import { DispatchNotesController } from '../../domains/store/dispatch-notes/dispatch-notes.controller';
 import { DispatchRoutesController } from '../../domains/store/dispatch-routes/dispatch-routes.controller';
 import { RouteFlowController } from '../../domains/store/dispatch-routes/route-flow/route-flow.controller';
@@ -31,6 +32,7 @@ import { KdsSessionsController } from '../../domains/store/kds/sessions/kds-sess
 import { KitchenFireController } from '../../domains/store/kitchen-fire/kitchen-fire.controller';
 import { FormulasController } from '../../domains/store/manufacturing/formulas/formulas.controller';
 import { ManufacturingOrdersController } from '../../domains/store/manufacturing/orders/manufacturing-orders.controller';
+import { ManufacturingPlantsController } from '../../domains/store/manufacturing/plants/manufacturing-plants.controller';
 import { ManufacturingSettingsController } from '../../domains/store/manufacturing/settings/manufacturing-settings.controller';
 import { MembershipAccessController } from '../../domains/store/membership-access/membership-access.controller';
 import { MembershipPlansController } from '../../domains/store/membership-plans/membership-plans.controller';
@@ -51,7 +53,8 @@ import { TableSessionsController } from '../../domains/store/tables/table-sessio
 import { TablesController } from '../../domains/store/tables/tables.controller';
 
 // A removed decorator or guard on any admin controller fails this spec.
-const EXPECTED: Array<[string, new (...args: any[]) => unknown, string]> = [
+const EXPECTED: Array<[string, new (...args: any[]) => unknown, string | string[]]> = [
+  ['DispatchCouriersController', DispatchCouriersController, 'orders_dispatch_notes'],
   ['DispatchNotesController', DispatchNotesController, 'orders_dispatch_notes'],
   ['DispatchRoutesController', DispatchRoutesController, 'orders_dispatch_routes'],
   ['RouteFlowController', RouteFlowController, 'orders_dispatch_routes'],
@@ -79,9 +82,10 @@ const EXPECTED: Array<[string, new (...args: any[]) => unknown, string]> = [
   ['KdsController', KdsController, 'restaurant_ops_kds'],
   ['KdsSessionsController', KdsSessionsController, 'restaurant_ops_kds'],
   ['KitchenFireController', KitchenFireController, 'restaurant_ops_kds'],
-  ['FormulasController', FormulasController, 'manufacturing_formulas'],
+  ['FormulasController', FormulasController, ['manufacturing_formulas', 'restaurant_ops_production']],
   ['ManufacturingOrdersController', ManufacturingOrdersController, 'manufacturing_orders'],
-  ['ManufacturingSettingsController', ManufacturingSettingsController, 'manufacturing_settings'],
+  ['ManufacturingSettingsController', ManufacturingSettingsController, ['manufacturing_settings', 'restaurant_ops_production']],
+  ['ManufacturingPlantsController', ManufacturingPlantsController, ['manufacturing_settings', 'restaurant_ops_production']],
   ['MembershipAccessController', MembershipAccessController, 'memberships_access'],
   ['MembershipPlansController', MembershipPlansController, 'memberships_plans'],
   ['MemberBulkScannerController', MemberBulkScannerController, 'memberships_members'],
@@ -103,8 +107,8 @@ const EXPECTED: Array<[string, new (...args: any[]) => unknown, string]> = [
 
 describe('IndustryModule on admin controllers', () => {
   it.each(EXPECTED)('%s declares %s', (_name, controller, key) => {
-    expect(Reflect.getMetadata(INDUSTRY_MODULE_KEY, controller)).toBe(key);
-    expect(MODULE_INDUSTRIES).toHaveProperty(key);
+    expect(Reflect.getMetadata(INDUSTRY_MODULE_KEY, controller)).toEqual(key);
+    for (const one of [key].flat()) expect(MODULE_INDUSTRIES).toHaveProperty(one);
     expect(Reflect.getMetadata('__guards__', controller)).toContain(
       IndustryModuleGuard,
     );

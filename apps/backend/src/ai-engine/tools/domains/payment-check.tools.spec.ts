@@ -116,6 +116,13 @@ describe('apply_payment_check', () => {
     expect(out.data.message).toContain('Revisa la mesa o la orden');
   });
 
+  it('entrega al panel la orden cobrada para sacar su ticket', async () => {
+    const t = build();
+    t.checks.apply.mockResolvedValue({ ...CONFIRMED, applied_to: MESA, ticket_cobro: { order_id: 412, payment_id: 5 } });
+    const out = JSON.parse(await t.apply.handler!({ check_id: 9, payment_ref: MESA.payment_ref }, {}));
+    expect(out.data.ticket_cobro).toEqual({ order_id: 412, payment_id: 5 });
+  });
+
   it('si otro lo usó antes, lo dice y no lo da por hecho', async () => {
     const t = build();
     t.checks.apply.mockRejectedValue(new VendixHttpException(ErrorCodes.PAYVAL_NOTICE_ALREADY_USED));

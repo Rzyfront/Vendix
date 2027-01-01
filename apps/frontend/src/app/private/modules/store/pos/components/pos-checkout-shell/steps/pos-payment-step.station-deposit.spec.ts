@@ -153,6 +153,20 @@ describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () =
     expect(step.depositModalOpen()).toBeFalse();
   });
 
+  it('la venta a crédito dice si era una orden guardada: de eso depende su ticket', () => {
+    const sell = (editingId: number | null, linkedOrderId: number | null) => {
+      const { step } = makeStep([]);
+      step.cartState().linkedOrderId = linkedOrderId;
+      step.editingOrderId = () => editingId;
+      step.paymentService.processCreditSaleWithTerms = () => of({ success: true, order: { id: 55 } });
+      step.onCollectorSubmit(creditSubmit);
+      return step.paymentCompleted.emit.calls.mostRecent().args[0];
+    };
+    expect(sell(null, null)).toEqual(jasmine.objectContaining({ isCreditSale: true, isSavedOrder: false }));
+    expect(sell(5, null).isSavedOrder).toBeTrue();
+    expect(sell(null, 5).isSavedOrder).toBeTrue();
+  });
+
   it('closing the modal without a deposit sends nothing and explains why', () => {
     const { step, charge, toastService } = makeStep([freeLine]);
     step.onCollectorSubmit(cash);

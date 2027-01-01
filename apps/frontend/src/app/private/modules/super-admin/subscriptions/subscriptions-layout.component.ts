@@ -29,6 +29,7 @@ export class SubscriptionsLayoutComponent {
     { id: 'partners', route: 'partners', label: 'Partners', shortLabel: 'Partners', icon: 'users' },
     { id: 'promotional', route: 'promotional', label: 'Promos', icon: 'tag' },
     { id: 'active', route: 'active', label: 'Suscripciones', shortLabel: 'Activas', icon: 'credit-card' },
+    { id: 'rewards', route: 'rewards', label: 'Recompensas', icon: 'gift' },
     { id: 'dunning', route: 'dunning', label: 'Cobranza', shortLabel: 'Cobro', icon: 'alert-triangle' },
     { id: 'payouts', route: 'payouts', label: 'Pagos', icon: 'banknote' },
     { id: 'ai-rates', route: 'ai-rates', label: 'Equivalencias de IA', shortLabel: 'IA', icon: 'sparkles' },

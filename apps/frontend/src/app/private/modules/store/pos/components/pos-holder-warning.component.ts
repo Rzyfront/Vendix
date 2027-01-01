@@ -9,6 +9,9 @@
  *    completion modal, saves to the customer and re-checks) and «Seguir como
  *    Consumidor final» (dismisses the warning for this sale).
  *
+ * On phones and tablets it takes its own space above the sale footer; only from `lg`
+ * up does it float. It never covers a button.
+ *
  * It does not touch the cart, the charge or the payment logic.
  */
 
@@ -45,7 +48,7 @@ import { InvoicingService } from '../../invoicing/services/invoicing.service';
       <div
         [class]="inline()
           ? 'mb-3 rounded-xl border border-yellow-300 bg-yellow-50 p-3'
-          : 'fixed bottom-24 left-3 right-3 z-40 mx-auto max-w-md rounded-xl border border-yellow-300 bg-yellow-50 p-3 shadow-lg lg:bottom-6 lg:left-auto lg:right-[430px] lg:mx-0'"
+          : 'mx-3 my-2 rounded-xl border border-yellow-300 bg-yellow-50 p-3 lg:fixed lg:bottom-6 lg:right-[430px] lg:z-40 lg:m-0 lg:max-w-md lg:shadow-lg'"
         role="status"
         aria-live="polite"
       >

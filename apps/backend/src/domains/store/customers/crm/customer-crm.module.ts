@@ -6,6 +6,7 @@ import { createCrmTagTools } from '../../../../ai-engine/tools/domains/crm-tags.
 import { createCrmSegmentTools } from '../../../../ai-engine/tools/domains/crm-segments.tools';
 import { createCrmPipelineTools } from '../../../../ai-engine/tools/domains/crm-pipeline.tools';
 import { createCrmTaskCampaignTools } from '../../../../ai-engine/tools/domains/crm-tasks-campaigns.tools';
+import { createLoyaltyCampaignTools } from '../../../../ai-engine/tools/domains/loyalty-campaign.tools';
 import { createCrmInsightTools } from '../../../../ai-engine/tools/domains/crm-insights.tools';
 import { createVexWaTemplateDesignTools } from '../../../../ai-engine/tools/domains/vex-wa-template-design.tools';
 import { CustomersService } from '../customers.service';
@@ -225,6 +226,11 @@ export class CustomerCrmModule implements OnModuleInit {
         segmentQueryService: this.segmentQueryService,
         customersService,
         crmPipelineService: this.crmPipelineService,
+      }),
+      // QUI-1492: aparece solo donde Vendix ofrece la fidelidad (área `loyalty`).
+      ...createLoyaltyCampaignTools({
+        crmCampaignsService: this.crmCampaignsService,
+        crmSegmentsService: this.crmSegmentsService,
       }),
       // QUI-1132 (S4): herramientas de «Diseñar con Vex» (solo en el chat del editor).
       ...createVexWaTemplateDesignTools({

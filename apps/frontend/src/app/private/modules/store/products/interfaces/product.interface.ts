@@ -31,6 +31,8 @@ export enum ServicePricingType {
 
 export interface Product {
   id: number;
+  /** Al guardar: premios de fidelidad sin reclamar de las variantes que se quitaron. */
+  loyalty_notice?: string;
   store_id: number;
   // category_id removed
   brand_id?: number;
@@ -110,6 +112,8 @@ export interface Product {
   kds_id?: number | null;
   /** QUI-1278 — entrega por KDS: null = según la tienda, true = sí, false = no. */
   kds_delivery?: boolean | null;
+  /** QUI-1518 — en la comanda impresa: null = según la tienda, true = sí, false = no. */
+  paper_delivery?: boolean | null;
   online_purchase_url?: string | null;
   online_purchase_qr_code?: string | null;
   online_purchase_domain_id?: number | null;
@@ -122,6 +126,18 @@ export interface Product {
     | 'ecommerce_domain_not_active';
   online_purchase_status_message?: string;
   final_price: number;
+  /** Promoción automática vigente (`GET /store/products`), con impuesto. */
+  active_promotion?: {
+    type?: string;
+    promotional_price: number;
+    discount_percentage?: number;
+    discount_amount?: number;
+    max_discount_amount?: number | null;
+    min_purchase_amount?: number | null;
+    is_quantity_tiered?: boolean;
+  } | null;
+  /** QUI-1535 — precio de la variante más barata; `from`: las hay más caras. */
+  variants_price?: VariantsPrice | null;
   // Multi-tarifa (Phase 4): per-product tier overrides.
   // Packaging (units-per-package) now lives on the price tier / override,
   // not on the product.
@@ -284,6 +300,8 @@ export interface ProductVariant {
   kds_id?: number | null;
   /** QUI-1278 — entrega por KDS: null = según la tienda, true = sí, false = no. */
   kds_delivery?: boolean | null;
+  /** QUI-1518 — en la comanda impresa: null = según la tienda, true = sí, false = no. */
+  paper_delivery?: boolean | null;
   image_id?: number;
   /**
    * Subcuenta PUC propia de la variante. GANA sobre la del producto padre,
@@ -491,6 +509,8 @@ export interface CreateProductDto {
   kds_id?: number | null;
   /** QUI-1278 — entrega por KDS: null = según la tienda, true = sí, false = no. */
   kds_delivery?: boolean | null;
+  /** QUI-1518 — en la comanda impresa: null = según la tienda, true = sí, false = no. */
+  paper_delivery?: boolean | null;
   // ===== Restaurant Suite toggles (Fase B) =====
   /** Naturaleza de uso. Ausente = venta (default de la columna). */
   usage_nature?: ProductUsageNature;
@@ -702,6 +722,8 @@ export interface CreateProductVariantDto {
   kds_id?: number | null;
   /** QUI-1278 — entrega por KDS: null = según la tienda, true = sí, false = no. */
   kds_delivery?: boolean | null;
+  /** QUI-1518 — en la comanda impresa: null = según la tienda, true = sí, false = no. */
+  paper_delivery?: boolean | null;
   /**
    * Subcuenta PUC propia de la variante. GANA sobre la del producto padre.
    * `null` ⇒ hereda del producto.
@@ -721,6 +743,13 @@ export interface StockByLocationDto {
 }
 
 // Query DTOs
+/** Con impuesto; `price` incluye la promoción vigente. */
+export interface VariantsPrice {
+  price: number;
+  regular_price: number;
+  from: boolean;
+}
+
 export interface ProductQueryDto {
   page?: number;
   limit?: number;
@@ -765,6 +794,11 @@ export interface ProductQueryDto {
    * directamente por ventas.
    */
   best_selling_first?: boolean;
+  /**
+   * QUI-1535 — de menor a mayor precio de venta (el que muestra la fila), sobre
+   * todo el conjunto filtrado y también con búsqueda. Sin precio, al final.
+   */
+  sort_by?: 'price_asc';
 }
 
 // Respuestas paginadas

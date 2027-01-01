@@ -126,17 +126,63 @@ describe('KDS — plato por plato', () => {
     expect(toggled).toEqual([1, 2, 1]);
   });
 
-  it('tarjeta: pendiente se puede marcar salvo que falte una receta; cerrado, nunca', () => {
+  it('tarjeta: pendiente se puede marcar con o sin receta; cerrado, nunca', () => {
     const count = (t: KitchenTicket) =>
       all(render(KdsTicketCardComponent, t).fixture.nativeElement, 'kds-item-toggle').length;
     const pending = dish(1, { status: 'pending' });
     const noRecipe = dish(2, { status: 'pending', product: { id: 302, name: 'Sin receta' } });
 
     expect(count(ticket([pending, dish(3, { status: 'pending' })], 'pending'))).toBe(2);
-    expect(count(ticket([pending, noRecipe], 'pending'))).toBe(0);
+    expect(count(ticket([pending, noRecipe], 'pending'))).toBe(2);
     for (const status of ['delivered', 'cancelled', 'expired'] as const) {
       expect(count(ticket([dish(1, { status: 'ready' })], status))).toBe(0);
     }
+  });
+
+  it('QUI-1521: un plato sin receta se inicia desde la tarjeta y el detalle; «Sin receta» solo informa', () => {
+    const t = ticket(
+      [dish(1, { status: 'pending', product: { id: 301, name: 'Ajiaco' } })],
+      'pending',
+    );
+    for (const type of [KdsTicketCardComponent, KdsTicketDetailModalComponent]) {
+      const { fixture } = render<KdsTicketCardComponent | KdsTicketDetailModalComponent>(type, t);
+      const started = jasmine.createSpy('startClicked');
+      fixture.componentInstance.startClicked.subscribe(started);
+      const isCard = type === KdsTicketCardComponent;
+      const root: ParentNode = isCard ? fixture.nativeElement : document;
+      const start = Array.from(root.querySelectorAll<HTMLButtonElement>('button')).find(
+        (b) => b.textContent?.trim() === 'Iniciar',
+      )!;
+      expect(start.disabled).toBeFalse();
+      start.click();
+      expect(started).toHaveBeenCalledTimes(1);
+      if (isCard) {
+        expect(root.textContent).not.toContain('Falta receta');
+        expect(root.textContent).not.toContain('Crear receta');
+      }
+      fixture.destroy();
+    }
+  });
+
+  it('QUI-1521: el atraso se ve aunque el plato no tenga receta', () => {
+    const late = ticket([dish(1, { product: { id: 301, name: 'Ajiaco' } })]);
+    const { fixture } = render(KdsTicketCardComponent, late);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('Vencido');
+    expect(all(el, 'kds-item-no-recipe').length).toBe(0);
+
+    fixture.componentRef.setInput('ticket', { ...late, fired_at: new Date().toISOString() });
+    fixture.detectChanges();
+    expect(all(el, 'kds-item-no-recipe')[0].textContent).toContain('Sin receta');
+  });
+
+  it('un solo plato vivo: la tarjeta no muestra marca por plato (Rafael 31-dic)', () => {
+    const count = (t: KitchenTicket) =>
+      all(render(KdsTicketCardComponent, t).fixture.nativeElement, 'kds-item-toggle').length;
+    expect(count(ticket([dish(1)], 'in_preparation'))).toBe(0);
+    expect(count(ticket([dish(1)], 'pending'))).toBe(0);
+    expect(count(ticket([dish(1), dish(2, { status: 'cancelled' })], 'in_preparation'))).toBe(0);
+    expect(count(ticket([dish(1), dish(2)], 'in_preparation'))).toBe(2);
   });
 
   it('ticket listo: la tarjeta no desmarca, el detalle sí', () => {

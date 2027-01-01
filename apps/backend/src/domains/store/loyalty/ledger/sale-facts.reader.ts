@@ -24,8 +24,10 @@ type Tx = Prisma.TransactionClient;
 export interface LoyaltySale extends Omit<LoyaltySaleFacts, 'lines'> {
   source: LoyaltySource;
   store_id: number;
-  /** El cliente que tenía la venta cuando se pagó. */
+  /** El cliente que tenía la venta cuando se pagó, o el de la tarjeta que se activó desde ella. */
   customer_id: number | null;
+  /** Los cobros que siguen vigentes; el último es `paid_at`. */
+  payment_dates: Date[];
   /** El cliente se inscribió desde el enlace de esta misma compra. */
   enrolled_from_sale: boolean;
   lines: Array<
@@ -86,6 +88,10 @@ async function readOrder(tx: Tx, source: LoyaltySource): Promise<LoyaltySale | n
         select: {
           product_id: true,
           variant_id: true,
+          coupons: {
+            where: { applies_to: 'SPECIFIC_PRODUCTS' },
+            select: { store_id: true, coupon_products: { select: { product_id: true } } },
+          },
           program_version: {
             select: {
               store_items: {
@@ -96,7 +102,10 @@ async function readOrder(tx: Tx, source: LoyaltySource): Promise<LoyaltySale | n
           },
         },
       },
-      loyalty_card_orders: { select: { card: { select: { account: { select: { customer_id: true } } } } } },
+      loyalty_card_orders: {
+        orderBy: { card_id: 'asc' },
+        select: { card: { select: { account: { select: { customer_id: true } } } } },
+      },
     },
   });
   if (!order) return null;
@@ -120,12 +129,13 @@ async function readOrder(tx: Tx, source: LoyaltySource): Promise<LoyaltySale | n
     ? await creditPaidTowardSale(tx, { ...order, payments }, abonos.lost)
     : getPaidTowardSale({ ...order, payments }).toNumber();
   const unpaid = Number(order.grand_total) - paid;
-  const paid_at = latest([
+  const payment_dates = [
     ...settled
       .filter((payment) => !missing.has(payment.id))
       .map((payment) => payment.paid_at ?? payment.created_at),
     ...(abonos?.dates ?? []),
-  ]);
+  ].filter((date): date is Date => date != null);
+  const paid_at = latest(payment_dates);
 
   let balance_due: number;
   if (abonos) {
@@ -142,10 +152,19 @@ async function readOrder(tx: Tx, source: LoyaltySource): Promise<LoyaltySale | n
   }
 
   // El producto del premio en esta sede: el que se ganó o su equivalente.
-  const reward_units = order.loyalty_rewards.map((reward) => [
-    reward,
-    ...reward.program_version.store_items.filter((row) => row.store_id === order.store_id),
-  ]);
+  // Si después se borró su presentación, solo el cupón recuerda qué se descontó.
+  const reward_units = order.loyalty_rewards.map((reward) => {
+    const options = [
+      reward,
+      ...reward.program_version.store_items.filter((row) => row.store_id === order.store_id),
+    ].map(({ product_id, variant_id }) => ({ product_id, variant_id }));
+    const discounted = reward.coupons
+      .filter((coupon) => coupon.store_id === order.store_id)
+      .flatMap((coupon) => coupon.coupon_products)
+      .filter(({ product_id }) => !options.some((row) => row.product_id === product_id))
+      .map(({ product_id }) => ({ product_id, variant_id: null }));
+    return [...options, ...discounted];
+  });
   const net = netAmounts(order);
   // Primero la línea que quedó en $0: la misma hamburguesa puede ir pagada en otra.
   const rewarded = new Set<number>();
@@ -186,19 +205,17 @@ async function readOrder(tx: Tx, source: LoyaltySource): Promise<LoyaltySale | n
     : 0;
   const undelivered = Math.round((unpaid - already_out) * 100) / 100;
 
-  const enrolled_from_sale = order.loyalty_card_orders.some(
-    (row) => order.customer_id != null && row.card.account.customer_id === order.customer_id,
-  );
+  const card_holders = order.loyalty_card_orders.map((row) => row.card.account.customer_id);
+  const customer_id = await loyaltyCustomer(tx, order, paid_at, card_holders);
   return {
     source,
     store_id: order.store_id,
-    customer_id: enrolled_from_sale
-      ? order.customer_id
-      : await customerAtPayment(tx, order, paid_at),
-    enrolled_from_sale,
+    customer_id,
+    enrolled_from_sale: customer_id != null && card_holders.includes(customer_id),
     void: UNPAID_STATES.includes(order.state),
     balance_due: Math.round(balance_due * 100) / 100,
     paid_at,
+    payment_dates,
     lines,
     // Sin saldo y aun así con dinero de menos: lo que una ruta no entregó o, a
     // crédito, lo que una nota o una cuota condonada dejó de cobrar.
@@ -278,6 +295,26 @@ async function readAbonos(
 }
 
 /**
+ * De quién son los sellos. Una tarjeta sin confirmar se enlaza a la compra sin ponerle
+ * cliente (el celular pudo ser de otra persona): suma por ese enlace. Si la venta tiene
+ * un cliente identificado, manda él; uno sin celular ni tarjeta es solo un nombre.
+ */
+async function loyaltyCustomer(
+  tx: Tx,
+  order: { id: number; customer_id: number | null },
+  paid_at: Date | null,
+  card_holders: number[],
+): Promise<number | null> {
+  if (order.customer_id != null && card_holders.includes(order.customer_id)) return order.customer_id;
+  const at_payment = await customerAtPayment(tx, order, paid_at);
+  if (card_holders.length === 0 || at_payment == null) return card_holders[0] ?? at_payment;
+  const only_a_name = await tx.users.count({
+    where: { id: at_payment, OR: [{ phone: null }, { phone: '' }], loyalty_accounts: { none: {} } },
+  });
+  return only_a_name > 0 ? card_holders[0] : at_payment;
+}
+
+/**
  * Ponerle un cliente a una venta ya pagada no da sello: se mira quién estaba al
  * pagar. `payments.customer_id` no sirve, casi ningún cobro lo guarda; el historial
  * de la orden sí anota cada cambio.
@@ -327,6 +364,7 @@ async function readLayaway(tx: Tx, source: LoyaltySource): Promise<LoyaltySale |
     void: plan.state === 'cancelled' || plan.state === 'defaulted',
     balance_due: completed ? lost : Number(plan.total_amount),
     paid_at: completed ? plan.completed_at : null,
+    payment_dates: completed && plan.completed_at ? [plan.completed_at] : [],
     lines: plan.layaway_items.map((item) => ({
       product_id: item.product_id,
       variant_id: item.product_variant_id,

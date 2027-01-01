@@ -14,6 +14,7 @@ import { PanelHistoryService } from '../../../../../../../shared/services/panel-
 import { LodgingReservationsService } from '../../../../hospitality/reservations/services/lodging-reservations.service';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
+import { SaleTicketAutoPrintService } from '../../../../pos/services/sale-ticket-auto-print.service';
 import { KitchenTicketsService } from '../../../kds/services';
 import { KdsSseService } from '../../../kds/services/kds-sse.service';
 import { KitchenTicketPrintService } from '../../../kds/services/kitchen-ticket-print.service';
@@ -24,6 +25,7 @@ import { TableFloorMapComponent } from '../../components/table-floor-map/table-f
 import { TableQuickActionsComponent } from '../../components/table-quick-actions/table-quick-actions.component';
 import { Table } from '../../interfaces';
 import { AdminTablesSseService } from '../../services/admin-tables-sse.service';
+import { LoyaltyCounterService } from '../../../../loyalty-counter/loyalty-counter.service';
 import { TablesService } from '../../services/tables.service';
 import { TablesFloorPageComponent } from './tables-floor-page.component';
 
@@ -66,6 +68,7 @@ describe('TablesFloorPageComponent · «⋯» en el plano', () => {
       deferBlockBehavior: DeferBlockBehavior.Playthrough,
       providers: [
         provideZonelessChangeDetection(),
+        { provide: LoyaltyCounterService, useValue: { open: () => false } },
         provideRouter([]),
         {
           provide: AuthFacade,
@@ -105,6 +108,7 @@ describe('TablesFloorPageComponent · «⋯» en el plano', () => {
         },
         { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: signal(false) } },
         { provide: KitchenTicketsService, useValue: {} },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: () => Promise.resolve() } },
         { provide: PosTicketService, useValue: {} },
         { provide: StoreOrdersService, useValue: {} },
         { provide: LodgingReservationsService, useValue: {} },

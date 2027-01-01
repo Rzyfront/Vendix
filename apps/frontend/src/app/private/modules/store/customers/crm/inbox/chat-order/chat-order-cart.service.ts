@@ -65,6 +65,9 @@ export interface ChatOrderPricedLine {
 /** What the server accepts as the note of an item. */
 const MAX_ITEM_NOTE = 500;
 
+/** Products per page of the search; «Ver más» brings the next one. */
+const SEARCH_PAGE_SIZE = 12;
+
 /** How the product is captured: by units, by its sale unit or by weight. */
 type Capture = 'unit' | 'measured' | 'weight';
 
@@ -181,17 +184,24 @@ export class ChatOrderCartService {
     }
   }
 
-  async search(query: string): Promise<Product[]> {
-    const page = await firstValueFrom(
+  /** From the cheapest to the most expensive, as every list that adds to an order. */
+  async search(query: string, page = 1): Promise<{ products: Product[]; hasMore: boolean }> {
+    const found = await firstValueFrom(
       this.productService.searchProducts(
-        { query, pos_optimized: true, include_stock: true, exclude_plans: true },
-        1,
-        12,
+        {
+          query,
+          pos_optimized: true,
+          include_stock: true,
+          exclude_plans: true,
+          sort_by: 'price_asc',
+        },
+        page,
+        SEARCH_PAGE_SIZE,
       ),
     );
-    this.searchNeedsRegister.set(await this.needsRegister(page.products));
-    this.remember(page.products);
-    return page.products;
+    if (page === 1) this.searchNeedsRegister.set(await this.needsRegister(found.products));
+    this.remember(found.products);
+    return { products: found.products, hasMore: page < found.totalPages };
   }
 
   /**

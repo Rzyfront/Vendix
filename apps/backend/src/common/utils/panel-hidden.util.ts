@@ -75,7 +75,13 @@ export function resolvePanelHidden(
     if (moduleHidden) result.modules.push(key);
 
     const hiddenChildren = children.filter((child) => isHidden(requested.submodules[key], child));
-    if (hiddenChildren.length) result.submodules[key] = hiddenChildren;
+    // QUI-1532: una lista vacía de «Producción» junto a Restaurante oculto dice que
+    // la persona ya la vio en su nuevo lugar y quiere tenerla a la vista.
+    const keepsProduction =
+      key === 'manufacturing' &&
+      !!requested.submodules[key] &&
+      isHidden(requested.modules, 'restaurant_ops');
+    if (hiddenChildren.length || keepsProduction) result.submodules[key] = hiddenChildren;
 
     // Un grupo solo se ve si le queda algo adentro.
     if (!moduleHidden && (!children.length || hiddenChildren.length < children.length)) visible++;

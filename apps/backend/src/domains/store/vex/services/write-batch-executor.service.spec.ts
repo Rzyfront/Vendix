@@ -211,6 +211,41 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
   const approve = (h: ReturnType<typeof build>, stepIds = ['s1', 's2', 's3']) =>
     run(() => h.service.approve({ batchId: 'b1', userId: USER, stepIds }));
 
+  it('devuelve los cobros de los pasos aplicados para sacar sus tickets, y solo a quien aprobó', async () => {
+    const toolOutputs = {
+      tool1: { summary: 'Listo', ticket_cobro: { order_id: 41, await_payment: true } },
+      tool2: { data: { ticket_cobro: { order_id: 42 } } },
+      tool3: { ticket_cobro: { order_id: 43 } },
+    };
+    const result = await approve(build({ toolOutputs, behaviors: { tool3: 'fail' } }));
+    expect(result.tickets_cobro).toEqual([{ order_id: 41, await_payment: true }, { order_id: 42 }]);
+
+    // Cerrar una planilla por la API cobra varias órdenes en un solo paso.
+    const route = { tool1: { applied: true, tickets_cobro: [{ order_id: 51 }, { order_id: 52 }], data: '{}' } };
+    expect((await approve(build({ toolOutputs: route }))).tickets_cobro).toEqual([{ order_id: 51 }, { order_id: 52 }]);
+
+    expect(await approve(build())).not.toHaveProperty('tickets_cobro');
+    expect(await approve(build({ toolOutputs, claimCount: 0 }))).not.toHaveProperty('tickets_cobro');
+  });
+
+  it('guarda los cobros en su paso: con la respuesta perdida, el panel los lee del lote', async () => {
+    const h = build({ toolOutputs: { tool2: { ticket_cobro: { order_id: 42 } } } });
+    await approve(h);
+    const saved = finalWrite(h).data.steps;
+    expect(saved[1].tickets_cobro).toEqual([{ order_id: 42 }]);
+    expect(saved[0]).not.toHaveProperty('tickets_cobro');
+  });
+
+  it('un paso que cobró y quedó sin verificar también entrega su ticket', async () => {
+    const h = build({
+      behaviors: { tool1: 'landed_then_conflict' },
+      toolOutputs: { tool1: { ticket_cobro: { order_id: 41 } } },
+    });
+    expect((await approve(h)).tickets_cobro).toEqual([{ order_id: 41 }]);
+    expect(statuses(h)[0]).toBe('unknown');
+    expect(finalWrite(h).data.steps[0].tickets_cobro).toEqual([{ order_id: 41 }]);
+  });
+
   /** The finalize write: the only update that carries a summary. */
   const finalWrite = (h: ReturnType<typeof build>) => {
     const calls = h.updateMany.mock.calls.filter((c: any[]) => c[0].data?.summary);

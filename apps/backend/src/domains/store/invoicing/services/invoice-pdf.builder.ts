@@ -6,6 +6,7 @@ import { PDFDocument } from '@common/pdf/pdfkit';
 import { amountToSpanishWords } from '@common/utils/amount-in-words.util';
 import { assertSafeTimezone } from '@common/utils/store-timezone.util';
 import { PrintFormat } from '../../settings/interfaces/store-settings.interface';
+import { shippingAddressAlreadyPrinted } from '../../print-formats/lib/order-shipping-address';
 import { resolvePrintGeometry } from '../../print-formats/lib/print-geometry';
 import {
   exactPdfLogoX,
@@ -86,9 +87,19 @@ export interface InvoicePdfData {
   customer_address?: string;
   customer_email?: string;
 
+  // QUI-1526 — envío del pedido, informativo; ausente sin envío.
+  shipping_name?: string;
+  shipping_address?: string;
+  shipping_address_line1?: string;
+  shipping_address_line2?: string;
+  shipping_city?: string;
+  shipping_phone?: string;
+
   // Factura
   invoice_number: string;
   invoice_type: string;
+  /** QUI-1536 — «Orden POS: #…»; ausente si no nace de una orden. */
+  order_reference?: string;
   issue_date: string;
   due_date?: string;
   payment_date?: string;
@@ -527,6 +538,7 @@ export class InvoicePdfBuilder {
         // --- Customer Info ---
         doc.moveDown(0.5);
         this.drawCustomerInfo(doc, L, data);
+        this.drawShippingInfo(doc, L, data);
 
         doc.moveDown(0.5);
         this.drawHorizontalLine(doc, L);
@@ -1068,6 +1080,10 @@ export class InvoicePdfBuilder {
       .fontSize(this.fs(L, 9))
       .text(date_parts.join(L.roll ? '\n' : '  |  '), L.margin, doc.y + 4, center);
 
+    if (data.order_reference) {
+      doc.text(data.order_reference, L.margin, doc.y + 2, center);
+    }
+
     if (data.currency_note) {
       doc.text(data.currency_note, L.margin, doc.y + 2, center);
     }
@@ -1190,6 +1206,33 @@ export class InvoicePdfBuilder {
       doc.text(`Email: ${data.customer_email}`, L.margin, y3, {
         width: L.content,
       });
+    }
+  }
+
+  /**
+   * QUI-1526 — bloque informativo; sin envío no pinta nada. Si el bloque del
+   * cliente ya trae la misma dirección, queda solo el teléfono (ese bloque no lo lleva).
+   */
+  private static drawShippingInfo(
+    doc: PDFKit.PDFDocument,
+    L: PdfLayout,
+    data: InvoicePdfData,
+  ): void {
+    if (!data.shipping_address_line1) return;
+    const addressPrinted = shippingAddressAlreadyPrinted(data, data.customer_address ?? '');
+    if (addressPrinted && !data.shipping_phone) return;
+
+    doc.moveDown(0.5);
+    this.drawSectionTitle(doc, L, 'DATOS DE ENVIO');
+    doc.font('Helvetica').fontSize(this.fs(L, 9));
+    const rows: Array<[string, string | undefined]> = [
+      ['Entregar a', data.shipping_name],
+      ['Direccion', addressPrinted ? undefined : data.shipping_address],
+      ['Telefono', data.shipping_phone],
+    ];
+    for (const [label, value] of rows) {
+      if (!value) continue;
+      doc.text(`${label}: ${value}`, L.margin, doc.y + 1, { width: L.content });
     }
   }
 

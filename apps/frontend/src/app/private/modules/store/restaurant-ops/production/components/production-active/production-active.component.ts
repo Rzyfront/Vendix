@@ -506,7 +506,7 @@ export class ProductionActiveComponent {
   private readonly routeData = this.route.snapshot.data;
   readonly detailBase: string =
     (this.routeData['detailBase'] as string | undefined) ??
-    '/admin/restaurant-ops/production/orders';
+    '/admin/manufacturing/kitchen/orders';
   readonly listBase: string | null =
     (this.routeData['listBase'] as string | undefined) ?? null;
   readonly manageInline: boolean = this.routeData['manageInline'] !== false;

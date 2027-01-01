@@ -229,6 +229,15 @@ describe('ManufacturingOrdersService', () => {
       });
     });
 
+    it('QUI-1532: una orden de cocina no se alcanza por id aunque tenga consecutivo', async () => {
+      await service.findOne(1);
+      expect(prisma.production_orders.findFirst.mock.calls[0][0].where).toEqual({
+        id: 1,
+        order_number: { not: null },
+        AND: [productionSiteWhere('plant')],
+      });
+    });
+
     it('un id inexistente (o de restaurante) devuelve MFG_ORDER_NOT_FOUND', async () => {
       prisma.production_orders.findFirst.mockResolvedValue(null);
       await expect(service.findOne(1)).rejects.toMatchObject({

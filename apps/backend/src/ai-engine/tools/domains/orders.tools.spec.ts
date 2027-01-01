@@ -1,6 +1,6 @@
 import { toolNextStep } from '../tool-error-guide';
 import { normalizeToolResult } from '../tool-result.normalizer';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { order_channel_enum, order_state_enum } from '@prisma/client';
 import { SORTABLE_COLUMNS } from '../../../domains/store/orders/orders.service';
 import {
@@ -63,6 +63,9 @@ describe('orders.tools · contrato T4', () => {
         deliverOrder: jest.fn(),
         deliverOrderItem: jest.fn(),
         confirmDelivery: jest.fn(),
+      } as any,
+      dispatchTickets: {
+        printShipped: jest.fn().mockResolvedValue({}),
       } as any,
       refundFlowService: {
         previewRefund: jest.fn(),
@@ -1404,6 +1407,8 @@ describe('orders.tools · contrato T4', () => {
       });
 
       expect(answer.cobro).toEqual({ order_id: 301 });
+      // Con esto el panel saca el ticket del cobro.
+      expect(answer.ticket_cobro).toEqual({ order_id: 301, payment_id: 1 });
       expect(answer.quedo).toEqual({
         numero: 'ORD260800301',
         estado: 'processing',
@@ -1418,6 +1423,50 @@ describe('orders.tools · contrato T4', () => {
           payment_type: 'direct',
         }),
       );
+    });
+
+    it('un cobro por pasarela por confirmar manda el pago a seguir', async () => {
+      const { deps, tools } = buildTools();
+      deps.ordersService.findOne.mockResolvedValue(PENDING);
+      deps.orderFlowService.payOrder.mockResolvedValue({ payment: { id: 90 } });
+
+      const answer = await run(tools, 'pay_order', {
+        order_id: 301,
+        store_payment_method_id: 4,
+        payment_type: 'online',
+      });
+
+      expect(answer.ticket_cobro).toEqual({ order_id: 301, payment_id: 90, pending: true });
+    });
+
+    it('una transferencia que espera al banco manda su pago a seguir', async () => {
+      const { deps, tools } = buildTools();
+      const waiting = { id: 90, state: 'pending', amount: 59500, gateway_response: { metadata: { awaiting_bank: true } } };
+      // El pago que pidió el comensal ya estaba en la orden: releerla no lo muestra como nuevo.
+      deps.ordersService.findOne.mockResolvedValue({ ...PENDING, payments: [waiting] });
+      deps.orderFlowService.payOrder.mockResolvedValue({ payment: { id: 90 }, awaiting_transfer: true });
+
+      const answer = await run(tools, 'pay_order', { order_id: 301, store_payment_method_id: 4 });
+
+      expect(answer.ticket_cobro).toEqual({ order_id: 301, payment_id: 90, awaiting_transfer: true });
+      expect(answer.next_step).toContain('PENDIENTE');
+    });
+
+    it('si falla algo después de cobrar, no lo reporta como fallo y manda el ticket', async () => {
+      const { deps, tools } = buildTools();
+      deps.ordersService.findOne.mockResolvedValue(PENDING);
+      deps.orderFlowService.payOrder.mockRejectedValue(
+        new ConflictException({ message: 'x', details: { payment_applied: true } }),
+      );
+
+      const answer = await run(tools, 'pay_order', {
+        order_id: 301,
+        store_payment_method_id: 4,
+      });
+
+      expect(answer.error).toBeUndefined();
+      expect(answer.ticket_cobro).toEqual({ order_id: 301 });
+      expect(answer.summary).toContain('No lo cobres otra vez');
     });
 
     it('un cobro en línea sin confirmar no se da por pagado', async () => {
@@ -1666,6 +1715,22 @@ describe('orders.tools · contrato T4', () => {
       expect(deps.orderFlowService.shipOrder).toHaveBeenCalledWith(
         301,
         expect.objectContaining({ tracking_number: 'GUIA-1' }),
+      );
+    });
+
+    it('encola el tiquete de la orden y avisa si no salió', async () => {
+      const { deps, tools } = buildTools();
+      deps.ordersService.findOne.mockResolvedValue({ ...PROCESSING, state: 'processing' });
+      deps.orderFlowService.shipOrder.mockResolvedValue({});
+      deps.dispatchTickets.printShipped.mockResolvedValue({
+        unprinted_ticket_orders: ['ORD260800301'],
+      });
+
+      const answer = await run(tools, 'ship_order', { order_id: 301 });
+
+      expect(deps.dispatchTickets.printShipped).toHaveBeenCalledWith(301);
+      expect(answer.tiquete_despacho).toContain(
+        'La orden quedó despachada, pero falta imprimir el tiquete de despacho de ORD260800301.',
       );
     });
 

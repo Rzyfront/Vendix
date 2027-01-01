@@ -149,6 +149,13 @@ const MODEL_ENTRIES: Entry[] = [
   entry('order', 'document.reference_document_number', 'Documento referenciado', 'ORD-1002'),
   entry('order', 'document.shipping_carrier', 'Transportadora', 'Coordinadora'),
   entry('order', 'document.shipping_tracking_number', 'Número de guía', '77221144'),
+  entry('order', 'document.order_reference', 'Orden de origen de la factura', 'Orden POS: #ORD2612080001'),
+  entry('order', 'document.shipping_name', 'Envío: entregar a (alias)', 'Carlos'),
+  entry('order', 'document.shipping_address', 'Envío: dirección completa', 'Carrera 15 # 88-64, Apto 301, Bogotá D.C.'),
+  entry('order', 'document.shipping_address_line1', 'Envío: dirección', 'Carrera 15 # 88-64'),
+  entry('order', 'document.shipping_address_line2', 'Envío: complemento', 'Apto 301'),
+  entry('order', 'document.shipping_city', 'Envío: ciudad', 'Bogotá D.C.'),
+  entry('order', 'document.shipping_phone', 'Envío: teléfono', '3001234567'),
   entry('order', 'document.origin_location', 'Bodega de origen', 'Bodega Central'),
   entry('order', 'document.destination_location', 'Bodega de destino', 'Tienda Norte'),
   entry('order', 'document.table_number', 'Número de mesa', 'Mesa 04'),
@@ -345,6 +352,16 @@ const TAX_ROW = ['name', 'rate', 'base_amount', 'base_formatted', 'tax_amount', 
 /** Only the POS ticket and the contract quotation say the tax type of each row. */
 const TYPED_TAX_ROW = [...TAX_ROW, 'tax_type'] as const;
 
+/** QUI-1526 — envío del pedido (`print-formats/lib/order-shipping-address.ts`). */
+const ORDER_SHIPPING = [
+  'shipping_name',
+  'shipping_address',
+  'shipping_address_line1',
+  'shipping_address_line2',
+  'shipping_city',
+  'shipping_phone',
+] as const;
+
 /** `fiscal-document-print.mapper.ts` (`mapFiscalDocumentToPrintData`). */
 const FISCAL_MAPPER: FilledFields = {
   store: STORE_FISCAL_ISSUER,
@@ -380,6 +397,7 @@ const FORMAT_FILLED_FIELDS: Record<string, FilledFields> = {
       // `cashier_name` se llena solo con la función de vendedor encendida: no se
       // ofrece como variable para no cambiar la muestra de los tiquetes guardados.
       'seller_name',
+      ...ORDER_SHIPPING,
     ],
     totals: [
       ...STANDARD_TOTALS,
@@ -403,15 +421,15 @@ const FORMAT_FILLED_FIELDS: Record<string, FilledFields> = {
   },
   pos_electronic_invoice: {
     ...FISCAL_MAPPER,
-    document: [...FISCAL_MAPPER.document, 'cashier_name', 'seller_name', 'table_number'],
+    document: [...FISCAL_MAPPER.document, 'cashier_name', 'seller_name', 'table_number', 'order_reference', ...ORDER_SHIPPING],
     totals: [...FISCAL_MAPPER.totals, ...withFormatted('tip_amount', 'total_paid'), 'tip_outside_total'],
   },
-  fiscal_electronic_invoice: FISCAL_MAPPER,
+  fiscal_electronic_invoice: { ...FISCAL_MAPPER, document: [...FISCAL_MAPPER.document, 'order_reference', ...ORDER_SHIPPING] },
   credit_note: { ...FISCAL_MAPPER, document: [...FISCAL_MAPPER.document, 'reference_document_number'] },
   fiscal_credit_note: { ...FISCAL_MAPPER, document: [...FISCAL_MAPPER.document, 'reference_document_number'] },
   sales_order_invoice: {
     store: STORE_WITH_RNT,
-    document: [...DOCUMENT_BASE, 'channel', 'internal_notes'],
+    document: [...DOCUMENT_BASE, 'channel', 'internal_notes', ...ORDER_SHIPPING],
     totals: [...STANDARD_TOTALS, ...withFormatted('tip_amount')],
     items: PRICED_ROW,
     taxes: TAX_ROW,

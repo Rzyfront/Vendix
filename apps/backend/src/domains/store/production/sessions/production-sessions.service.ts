@@ -139,13 +139,18 @@ export class ProductionSessionsService {
     const plants = await this.prisma.manufacturing_plants.findMany({
       where: { store_id: storeId, is_active: true, ...plantAccessWhere(plantAccess, 'id') },
       orderBy: { id: 'asc' },
-      select: { id: true, name: true, is_default: true },
+      select: { id: true, name: true, code: true, is_default: true },
     });
     const defaultId = plants.find((p) => p.is_default)?.id ?? plants[0]?.id ?? null;
     return {
       default_plant_id: defaultId,
       requires_plant_choice: plants.length > 1,
-      plants: plants.map((p) => ({ id: p.id, name: p.name, is_default: p.id === defaultId })),
+      plants: plants.map((p) => ({
+        id: p.id,
+        name: p.name,
+        code: p.code,
+        is_default: p.id === defaultId,
+      })),
     };
   }
 

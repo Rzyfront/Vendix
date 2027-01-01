@@ -10,6 +10,10 @@ import { VendixHttpException, ErrorCodes } from '@common/errors';
 import { tryResolveTenantFiscalIdentity } from '@common/helpers/fiscal-identity.helper';
 import { BillingProfileDto } from '../dto/billing-profile.dto';
 import {
+  acquirerAddressCandidates,
+  missingAcquirerData,
+} from '../types/acquirer-fiscal-data';
+import {
   AcquirerAddressCandidate,
   DianAcquirerAddressSource,
   classifyAcquirerAddressType,
@@ -613,7 +617,7 @@ export class SubscriptionBillingProfileService {
     }
 
     const resolved = resolveAcquirerAddress({
-      candidates: this.toAcquirerCandidates(
+      candidates: acquirerAddressCandidates(
         (org.addresses ?? []) as BillingProfileAddressRow[],
       ),
       store_address: null,
@@ -651,6 +655,39 @@ export class SubscriptionBillingProfileService {
           }
         : null,
     };
+  }
+
+  /**
+   * Lo que la emisión va a exigir y falta, con la MISMA regla del emisor
+   * (`missingAcquirerData`). `evaluateEmitReadiness` no alcanza para saberlo: si
+   * no hay razón social juzga el nombre de la organización, y el emisor no lo
+   * acepta en su lugar.
+   */
+  async missingForEmission(organizationId: number): Promise<string[]> {
+    const org = await this.prisma.withoutScope().organizations.findUnique({
+      where: { id: organizationId },
+      select: {
+        tax_id: true,
+        document_type: true,
+        legal_name: true,
+        email: true,
+        addresses: {
+          orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
+          take: BILLING_ADDRESS_CANDIDATE_LIMIT,
+          select: {
+            address_line1: true,
+            address_line2: true,
+            city: true,
+            state_province: true,
+            country_code: true,
+            postal_code: true,
+            municipality_code: true,
+            type: true,
+          },
+        },
+      },
+    });
+    return missingAcquirerData(org);
   }
 
   /**
@@ -711,53 +748,11 @@ export class SubscriptionBillingProfileService {
     // el emisor luego rechaza — justo la divergencia que este espejo evita.
     return (
       resolveAcquirerAddress({
-        candidates: this.toAcquirerCandidates(
+        candidates: acquirerAddressCandidates(
           (org.addresses ?? []) as BillingProfileAddressRow[],
         ),
         store_address: null,
       }) !== null
     );
-  }
-
-  /**
-   * Fila de `addresses` → candidato de la cascada.
-   *
-   * Existe porque los dos contratos NO comparten nombres: la tabla guarda
-   * `address_line1` / `city` / `municipality_code`, y el resolvedor lee
-   * `address_line` / `city_name` / `city_code`. Un `as AcquirerAddressCandidate`
-   * sobre la fila cruda compila —el cast es explícito, TypeScript lo acepta— y
-   * produce en tiempo de ejecución un candidato con los TRES campos en
-   * `undefined`.
-   *
-   * `hasAnyAddressData` descarta entonces cada fila, la cascada devuelve `null`
-   * y `isComplete` responde `false` para TODA organización, incluso una con su
-   * dirección fiscal perfecta. Las consecuencias no eran cosméticas: `locked`
-   * quedaba siempre `false`, así que el checkout se creía autorizado a
-   * reescribir un NIT del que el módulo fiscal del cliente ya es dueño, y el
-   * perfil se volvía a exigir en cada compra.
-   *
-   * Traducir en un solo sitio es lo que impide que el próximo llamador repita
-   * el cast.
-   */
-  private toAcquirerCandidates(
-    rows: BillingProfileAddressRow[],
-  ): AcquirerAddressCandidate[] {
-    return rows.map((row) => ({
-      type: row.type,
-      address_line: [row.address_line1, row.address_line2]
-        .filter(Boolean)
-        .join(' '),
-      city_code: row.municipality_code ?? undefined,
-      city_name: row.city,
-      // El departamento se DERIVA del municipio, que es su prefijo Divipola.
-      // Resolverlo por nombre descartaría una fila con código bueno y
-      // departamento mal escrito.
-      department_code: row.municipality_code
-        ? row.municipality_code.slice(0, 2)
-        : undefined,
-      department_name: row.state_province ?? undefined,
-      country_code: row.country_code,
-      postal_code: row.postal_code ?? undefined,
-    }));
   }
 }

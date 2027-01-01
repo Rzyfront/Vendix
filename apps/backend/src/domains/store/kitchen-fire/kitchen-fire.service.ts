@@ -58,7 +58,15 @@ import {
   normalizeKdsDeliveryMode,
   DELIVERY_REOPENED_ACTION,
 } from './kds-delivery.util';
-import { loadKitchenPaper, pendingPaperOf, type KitchenPaper } from './kitchen-paper.util';
+import {
+  isHybridPaper,
+  loadKitchenPaper,
+  pendingPaperOf,
+  placeHybridPaper,
+  stationPrintsPaper,
+  type KitchenPaper,
+  type KitchenPaperRecord,
+} from './kitchen-paper.util';
 import { loadAutoDeliveryStore, requestAutoDelivery } from './auto-delivery.util';
 import {
   loadRestaurantSettings,
@@ -77,7 +85,7 @@ import {
 } from './kitchen-table-note.util';
 import { stripTicketItemBookingMarkers } from './kitchen-ticket-item-notes.util';
 import type { UomRef } from '../../../common/money-kernel/uom-conversion';
-import { costLayerUnits } from '../inventory/shared/helpers/cost-layer-units.helper';
+import { restockLeafAtCost } from '../inventory/shared/helpers/restock-at-sold-cost.helper';
 import { ACTIVE_SERVICE_SESSION_STATUSES } from '../service-sessions/utils/session-status.util';
 import {
   ConsumptionLine,
@@ -267,9 +275,7 @@ const KITCHEN_TICKET_INCLUDE = {
           // base + una por variante). Los lectores de solo-lectura resuelven
           // por par `(product_id, product_variant_id)` con caída a la base;
           // el include lleva `product_variant_id` para que esa resolución sea
-          // en memoria, sin re-consultar `recipes` por línea. `startPreparation`
-          // NO usa este snapshot: re-lee la tabla fresca (plan recetas-kds
-          // paso 2) para liberar tickets creados antes de reactivar/crear.
+          // en memoria, sin re-consultar `recipes` por línea.
           recipes: {
             select: { id: true, is_active: true, product_variant_id: true },
           },
@@ -322,7 +328,7 @@ export interface FireOrderItemsResult {
   skipped_item_ids: number[];
   cogs_total: number;
   consumed_line_count: number;
-  /** QUI-1507 — cocina física: solo salió papel; ningún estado cambió. */
+  /** QUI-1507 — solo salió papel; ningún estado cambió. */
   paper_only?: true;
   /**
    * docs/plans/no-overselling-stock-guard-plan.md step 9 — present ONLY when
@@ -344,8 +350,9 @@ export interface KdsDeliverySendResult {
   /** Ajustes de la tienda leídos aquí, para que quien llama no los lea otra vez. */
   settings?: unknown;
   /**
-   * QUI-1507 — cocina física: líneas que solo van en la hoja. No están en
-   * `orderItemIds`: no dejan la orden esperando ni cambian su entrega.
+   * QUI-1507 — líneas que salen en la hoja sin prepararse. No dejan la orden
+   * esperando ni cambian su entrega. En híbrida una línea puede estar también en
+   * `orderItemIds`: va a la pantalla y al papel, cada una por su ajuste (QUI-1518).
    */
   paperItemIds?: number[];
 }
@@ -1013,9 +1020,8 @@ export class KitchenFireService {
     //
     // Restaurant Suite — Fase K Gap 3: a `prepared` product with NO
     // active recipe is still fireable — the kitchen can cook it by
-    // hand without deducting ingredient stock. The hard guard moves
-    // to `startPreparation` (it refuses to advance a ticket that
-    // contains a recipe-less item). At fire time we partition into:
+    // hand without deducting ingredient stock, and the ticket advances
+    // like any other (QUI-1521). At fire time we partition into:
     //   - `preparedItems`: items with an active recipe (BOM explodes,
     //     stock is consumed, COGS recognized).
     //   - `recipeLessItems`: items with NO active recipe (no BOM, no
@@ -1321,6 +1327,8 @@ export class KitchenFireService {
         });
         await this.signTicketPayload(others);
         for (const other of others) {
+          // QUI-1507 — una hoja sin platos no es un ticket para ningún tablero.
+          if (other.items?.length === 0) continue;
           this.pushKitchenEvent(store_id, {
             type: 'ticket.created',
             ticket: other,
@@ -2218,12 +2226,18 @@ export class KitchenFireService {
 
     // QUI-1507 — en papel, lo elegido que no se prepara va al final de esta hoja.
     // Un reenvío repite platos: no lleva lo que nadie ha pedido enviar.
-    const paperItems =
-      isPhysicalKitchen && !preComputed.historyExtras?.resend
-        ? pendingPaperOf(await this.lockKitchenPaper(tx, store_id, order.id), {
-            allowScheduled: true,
-          })
-        : [];
+    const paper =
+      kitchenMode !== 'virtual' && !preComputed.historyExtras?.resend
+        ? await this.lockKitchenPaper(tx, store_id, order.id, { restaurant })
+        : null;
+    let paperItems = pendingPaperOf(paper, { allowScheduled: true });
+    // QUI-1518 — híbrida: si ninguna estación de este envío imprime, sale aparte.
+    let looseItems: KitchenPaperRecord[] = [];
+    if (paper && paperItems.length > 0 && isHybridPaper(paper)) {
+      const placed = placeHybridPaper(paper, paperItems, comandas, defaultKds.id);
+      if (!placed) looseItems = paperItems;
+      paperItems = placed ?? [];
+    }
 
     // Historial de orden: un `kitchen_fired` por fire (cubre las N estaciones),
     // en el MISMO tx que creó los tickets. Cubre el fire manual y los
@@ -2250,6 +2264,12 @@ export class KitchenFireService {
       fromServer: preComputed.fromServer,
     });
     ticketIds.push(...delivery.createdTicketIds);
+    if (paper && looseItems.length > 0) {
+      const sheet = await this.createPaperSheetInTx(tx, store_id, order.id, paper, looseItems, {
+        fromServer: preComputed.fromServer,
+      });
+      if (sheet) ticketIds.push(sheet);
+    }
 
     // QUI-1484 — la comanda sale sola: queda en la cola con este mismo envío.
     await queueComandasInTx(tx, {
@@ -3841,6 +3861,8 @@ export class KitchenFireService {
       });
       await this.signTicketPayload(allTickets);
       for (const ticket of allTickets) {
+        // QUI-1507 — una hoja sin platos no es un ticket para ningún tablero.
+        if (ticket.items?.length === 0) continue;
         this.pushKitchenEvent(store_id, {
           type: 'ticket.created',
           ticket,
@@ -3906,12 +3928,32 @@ export class KitchenFireService {
       /** QUI-1484 — ver `FireOrderItemsOptions.fromServer`. */
       fromServer?: boolean;
       /**
-       * QUI-1507 — cocina física: saca en papel lo que falte. Solo lo piden los
+       * QUI-1507 — física e híbrida: saca en papel lo que falte. Solo lo piden los
        * envíos de verdad; al agregar a una mesa espera a «Enviar a cocina». Con
        * `orderItemIds`, solo esas líneas.
        */
       paper?: true | { orderItemIds: number[] };
     } = {},
+  ): Promise<KdsDeliverySendResult> {
+    // QUI-1518 — dos ajustes sin relación: primero la pantalla, después el papel.
+    const sent = await this.sendKdsLinesInTx(tx, store_id, orderId, opts);
+    if (!opts.paper) return sent;
+    const only = opts.paper === true ? {} : opts.paper;
+    return this.sendPaperInTx(tx, store_id, orderId, { ...opts, ...only }, sent);
+  }
+
+  /** La parte de la pantalla: filas «Por entregar» en el tablero de su estación. */
+  private async sendKdsLinesInTx(
+    tx: Prisma.TransactionClient,
+    store_id: number,
+    orderId: number,
+    opts: {
+      joinTicketIds?: number[];
+      orderItemIds?: number[];
+      allowScheduled?: boolean;
+      dryRun?: boolean;
+      onlyScheduled?: boolean;
+    },
   ): Promise<KdsDeliverySendResult> {
     const empty: KdsDeliverySendResult = {
       createdTicketIds: [],
@@ -3934,11 +3976,7 @@ export class KitchenFireService {
             await tx.$executeRaw`SELECT pg_advisory_xact_lock(${store_id}::int, hashtext(${`kds-delivery:${orderId}`})::int)`;
           },
     });
-    if (!pending) {
-      if (!opts.paper) return empty;
-      const only = opts.paper === true ? {} : opts.paper;
-      return this.sendPaperInTx(tx, store_id, orderId, { ...opts, ...only }, empty);
-    }
+    if (!pending) return empty;
     const { settings, tableId, lines } = pending;
 
     const defaultKds = await client.kds.findFirst({
@@ -4044,14 +4082,6 @@ export class KitchenFireService {
         kdsIds: createdKdsIds,
         extras: { kds_delivery: true },
       });
-      await queueComandasInTx(tx, {
-        store_id,
-        order_id: orderId,
-        restaurant: (settings as { restaurant?: unknown } | null)?.restaurant,
-        tickets: result.createdTicketIds.map((id, at) => ({ id, kds_id: createdKdsIds[at] })),
-        requested_by: RequestContextService.getUserId(),
-        from_server: opts.fromServer,
-      });
     }
     return result;
   }
@@ -4072,9 +4102,8 @@ export class KitchenFireService {
   }
 
   /**
-   * QUI-1507 — envío sin ningún plato en cocina física: solo sale la hoja. El
-   * ticket es el soporte del papel: sin platos, ya cerrado y sin consecutivo, así
-   * ningún conteo, vencimiento ni cierre lo toma por trabajo de cocina.
+   * QUI-1507 — envío sin ningún plato: lo elegido para el papel sale en su propia
+   * hoja. `sent` es lo que ya fue a la pantalla en este mismo envío.
    */
   private async sendPaperInTx(
     tx: Prisma.TransactionClient,
@@ -4086,25 +4115,82 @@ export class KitchenFireService {
       dryRun?: boolean;
       fromServer?: boolean;
     },
-    empty: KdsDeliverySendResult,
+    sent: KdsDeliverySendResult,
   ): Promise<KdsDeliverySendResult> {
     const paper = opts.dryRun
-      ? await loadKitchenPaper(tx, store_id, orderId, { settings: empty.settings })
-      : await this.lockKitchenPaper(tx, store_id, orderId, empty.settings);
+      ? await loadKitchenPaper(tx, store_id, orderId, { settings: sent.settings })
+      : await this.lockKitchenPaper(tx, store_id, orderId, sent.settings);
     const paperItems = pendingPaperOf(paper, opts);
-    if (paperItems.length === 0) return empty;
-    const result = { ...empty, paperItemIds: paperItems.map((item) => item.order_item_id) };
+    if (!paper || paperItems.length === 0) return sent;
+    const result = { ...sent, paperItemIds: paperItems.map((item) => item.order_item_id) };
     if (opts.dryRun) return result;
-    const station = await tx.kds.findFirst({
+    const sheet = await this.createPaperSheetInTx(tx, store_id, orderId, paper, paperItems, opts);
+    if (!sheet) return sent;
+    return { ...result, createdTicketIds: [...sent.createdTicketIds, sheet] };
+  }
+
+  private defaultStation(
+    tx: Prisma.TransactionClient,
+    store_id: number,
+  ): Promise<{ id: number } | null> {
+    return tx.kds.findFirst({
       where: { store_id, is_default: true, is_active: true },
       select: { id: true },
     });
-    if (!station) return empty;
+  }
+
+  /**
+   * QUI-1518 — híbrida: la hoja sale en una estación que imprima. Primero la de
+   * los productos, luego la de por defecto y luego cualquier otra.
+   */
+  private async paperStation(
+    tx: Prisma.TransactionClient,
+    store_id: number,
+    paper: KitchenPaper,
+    paperItems: readonly KitchenPaperRecord[],
+  ): Promise<{ id: number } | null> {
+    const byDefault = await this.defaultStation(tx, store_id);
+    if (!isHybridPaper(paper)) return byDefault;
+    const active: Array<{ id: number }> = await tx.kds.findMany({
+      where: { store_id, is_active: true },
+      orderBy: { id: 'asc' },
+      select: { id: true },
+    });
+    const printing = active.filter((kds) => stationPrintsPaper(paper, kds.id));
+    const ids = new Set(paperItems.map((item) => item.order_item_id));
+    const own = new Set(
+      paper.lines
+        .filter((line) => ids.has(line.id))
+        .map((line) => line.products?.kds_id ?? byDefault?.id),
+    );
+    return (
+      printing.find((kds) => own.has(kds.id)) ??
+      printing.find((kds) => kds.id === byDefault?.id) ??
+      printing[0] ??
+      byDefault
+    );
+  }
+
+  /**
+   * El ticket es el soporte del papel: sin platos, ya cerrado y sin consecutivo ni
+   * día, así ningún tablero, conteo, vencimiento ni cierre lo toma por trabajo de
+   * cocina. `null` = la tienda no tiene estación.
+   */
+  private async createPaperSheetInTx(
+    tx: Prisma.TransactionClient,
+    store_id: number,
+    orderId: number,
+    paper: KitchenPaper,
+    paperItems: KitchenPaperRecord[],
+    opts: { fromServer?: boolean },
+  ): Promise<number | null> {
+    const station = await this.paperStation(tx, store_id, paper, paperItems);
+    if (!station) return null;
     const ticket = await tx.kitchen_tickets.create({
       data: {
         store_id,
         order_id: orderId,
-        table_id: paper!.tableId,
+        table_id: paper.tableId,
         kds_id: station.id,
         status: 'delivered',
         fired_at: new Date(),
@@ -4125,12 +4211,12 @@ export class KitchenFireService {
     await queueComandasInTx(tx, {
       store_id,
       order_id: orderId,
-      restaurant: (paper!.settings as { restaurant?: unknown } | null)?.restaurant,
+      restaurant: (paper.settings as { restaurant?: unknown } | null)?.restaurant,
       tickets: [{ id: ticket.id, kds_id: station.id }],
       requested_by: RequestContextService.getUserId(),
       from_server: opts.fromServer,
     });
-    return { ...result, createdTicketIds: [ticket.id] };
+    return ticket.id;
   }
 
   /** QUI-1278 — SSE `ticket.created` de los tickets «Por entregar», tras el commit. */
@@ -4180,14 +4266,22 @@ export class KitchenFireService {
   ): Promise<FireOrderItemsResult | null> {
     const store_id = RequestContextService.getContext()?.store_id;
     if (!store_id) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
-    // Con la tienda en «No» ni siquiera se abre la transacción.
+    // Con los dos ajustes en «No» ni siquiera se abre la transacción.
     const settingsRow = await this.prisma.store_settings.findFirst({
       where: { store_id },
       select: { settings: true },
     });
-    const rawMode = (settingsRow?.settings as { restaurant?: { kds_delivery_mode?: unknown } } | null)
-      ?.restaurant?.kds_delivery_mode;
-    if (normalizeKdsDeliveryMode(rawMode) === 'off') return null;
+    const modes = (
+      settingsRow?.settings as {
+        restaurant?: { kds_delivery_mode?: unknown; paper_delivery_mode?: unknown };
+      } | null
+    )?.restaurant;
+    if (
+      normalizeKdsDeliveryMode(modes?.kds_delivery_mode) === 'off' &&
+      normalizeKdsDeliveryMode(modes?.paper_delivery_mode) === 'off'
+    ) {
+      return null;
+    }
     const afterCommit: Array<() => void> = [];
     const sent = await this.prisma.$transaction(
       async (tx) => {
@@ -4198,7 +4292,7 @@ export class KitchenFireService {
           paper: true,
         });
         // En papel no cambia ningún estado: quien envía decide el resto (QUI-1507).
-        if (r.createdTicketIds.length > 0 && !r.paperItemIds && opts.withinTx) {
+        if (r.orderItemIds.length > 0 && opts.withinTx) {
           await opts.withinTx(tx, afterCommit);
         }
         return r;
@@ -4218,12 +4312,12 @@ export class KitchenFireService {
       kitchen_ticket_id: sent.createdTicketIds[0],
       kitchen_ticket_ids: sent.createdTicketIds,
       order_id: orderId,
-      fired_item_ids: sent.paperItemIds ?? sent.orderItemIds,
+      fired_item_ids: [...new Set([...sent.orderItemIds, ...(sent.paperItemIds ?? [])])],
       skipped_item_ids: [],
       cogs_total: 0,
       consumed_line_count: 0,
     };
-    if (sent.paperItemIds) return { ...result, paper_only: true };
+    if (sent.orderItemIds.length === 0) return { ...result, paper_only: true };
     // QUI-1458: el pedido se envió sin platos (no hay `kitchen.fired` que avise).
     requestAutoDelivery(this.eventEmitter, {
       store_id,
@@ -4867,7 +4961,7 @@ export class KitchenFireService {
    * tienda que `getTicketForStore`. El ticket completo se lee una sola vez,
    * después del cambio, que es el que se responde y se difunde.
    */
-  private async getTicketHeadForStore(ticketId: number, opts: { items?: boolean } = {}) {
+  private async getTicketHeadForStore(ticketId: number) {
     const store_id = RequestContextService.getContext()?.store_id;
     if (!store_id) {
       throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
@@ -4878,12 +4972,6 @@ export class KitchenFireService {
         id: true,
         kds_id: true,
         status: true,
-        items: opts.items
-          ? {
-              select: { id: true, product_id: true, product_variant_id: true, is_delivery_only: true },
-              orderBy: { id: 'asc' },
-            }
-          : false,
       },
     });
     if (!ticket) {
@@ -4943,79 +5031,6 @@ export class KitchenFireService {
     return ticket;
   }
 
-  /**
-   * Ids de `kitchen_ticket_items` del ticket cuyo par (producto, variante)
-   * NO tiene receta activa en la tabla FRESCA `recipes` (misma regla
-   * exacta→base→null que `fireOrderItems` / `prepareFireContext`). Única
-   * fuente del guard `KITCHEN_TICKET_NO_RECIPE`; lo usa `startPreparation`.
-   */
-  private async findRecipeLessTicketItemIds(ticket: {
-    items?: Array<{
-      id: number;
-      product_id: number | null;
-      product_variant_id?: number | null;
-    }> | null;
-  }): Promise<number[]> {
-    const recipeLessItemIds: number[] = [];
-    // Recetas-por-variante (paso 5): el guard es por par (producto, variante),
-    // no por producto — `.some(is_active)` dejaba pasar una línea cuya variante
-    // no tiene receta mientras OTRA variante sí la tuviera (y no distingue la
-    // base heredada de la exacta). Un único `findMany` sobre la tabla fresca
-    // (sin N+1 por línea) y resolución en memoria con la misma regla del fire.
-    const ticketProductIds = [
-      ...new Set(
-        (ticket.items ?? [])
-          .map((i) => i.product_id)
-          .filter((v): v is number => v != null),
-      ),
-    ];
-    type FreshRecipeRow = {
-      id: number;
-      product_id: number;
-      product_variant_id: number | null;
-      is_active: boolean;
-    };
-    const freshRecipes =
-      ticketProductIds.length > 0
-        ? ((await this.prisma.recipes.findMany({
-            where: { product_id: { in: ticketProductIds }, is_active: true },
-            select: {
-              id: true,
-              product_id: true,
-              product_variant_id: true,
-              is_active: true,
-            },
-          })) as FreshRecipeRow[])
-        : [];
-    const exactRecipeByPair = new Map<string, FreshRecipeRow>();
-    const baseRecipeByProduct = new Map<number, FreshRecipeRow>();
-    for (const r of freshRecipes) {
-      if (r.is_active !== true) continue;
-      if (r.product_variant_id != null) {
-        exactRecipeByPair.set(
-          this.recipeKey(r.product_id, r.product_variant_id),
-          r,
-        );
-      } else {
-        baseRecipeByProduct.set(r.product_id, r);
-      }
-    }
-    for (const item of ticket.items ?? []) {
-      if (!item.product_id) continue;
-      const hasActiveRecipe =
-        this.resolveRecipeForVariant(
-          exactRecipeByPair,
-          baseRecipeByProduct,
-          item.product_id,
-          item.product_variant_id ?? null,
-        ) != null;
-      if (!hasActiveRecipe) {
-        recipeLessItemIds.push(item.id);
-      }
-    }
-    return recipeLessItemIds;
-  }
-
   // ---------------------------------------------------------------- mutations
   /**
    * pending → in_preparation. Cascades item status, used by the KDS
@@ -5033,20 +5048,8 @@ export class KitchenFireService {
    *   imprime. Otros llamadores (p. ej. herramientas de IA) no la consumen.
    */
   async startPreparation(ticketId: number, opts: { claimAutoPrint?: boolean } = {}) {
-    const { ticket, store_id } = await this.getTicketHeadForStore(ticketId, {
-      items: true,
-    });
+    const { ticket, store_id } = await this.getTicketHeadForStore(ticketId);
 
-    // QUI-1396 — las recetas se leen a la vez que el turno; si el turno no deja
-    // actuar, ese es el error que se muestra.
-    const recipeLess =
-      ticket.status === 'pending'
-        ? this.findRecipeLessTicketItemIds({
-            // QUI-1278 — una línea «Por entregar» no se prepara ni pide receta.
-            items: (ticket.items ?? []).filter((it) => it.is_delivery_only !== true),
-          })
-        : null;
-    recipeLess?.catch(() => undefined);
     // QUI-XXX — station-lock guard. Si el turno abierto de la KDS del ticket
     // lo posée otro operador y todavía está fresco (<5min sin `last_seen_at`),
     // el helper lanza KDS_STATION_LOCKED antes de cualquier mutación de
@@ -5095,38 +5098,8 @@ export class KitchenFireService {
       );
     }
 
-    // Restaurant Suite — Fase K Gap 3: the ticket may contain
-    // `prepared` items with no active recipe (allowed to fire, see
-    // `fireOrderItems`). The operator can still mark them as
-    // delivered/cancelled directly, but moving the ticket into
-    // `in_preparation` is blocked because the kitchen would have
-    // nothing to deduct stock from. We check every product on the
-    // ticket against the recipes table. ONLY this transition is gated:
-    // `markReady`, `markDelivered` and `cancelTicket` never check recipes,
-    // so a stuck ticket can always be delivered/cancelled without re-fire.
-    //
-    // Plan recetas-kds paso 2 ("una sola verdad"): resolve against the FRESH
-    // `recipes` table (`is_active=true`, exact→base→null per
-    // `(product_id, product_variant_id)` via `recipeKey` /
-    // `resolveRecipeForVariant` — the same rule as `fireOrderItems` /
-    // `prepareFireContext`), NOT the `product.recipes[]` snapshot carried by
-    // `KITCHEN_TICKET_INCLUDE`. A ticket fired while its recipe was inactive
-    // (or missing) is released by retrying `start` as soon as the recipe is
-    // reactivated/created — no re-fire needed and no refresh endpoint: the
-    // board just retries `POST /tickets/:id/start`, which re-reads here.
-    const recipeLessItemIds = (await recipeLess) ?? [];
-    if (recipeLessItemIds.length > 0) {
-      throw new VendixHttpException(
-        ErrorCodes.KITCHEN_TICKET_NO_RECIPE,
-        undefined,
-        {
-          ticket_id: ticketId,
-          recipe_less_item_ids: recipeLessItemIds,
-          hint: 'Adjunta una receta activa al plato antes de iniciar la preparación, o cocínalo manualmente y márcalo como entregado.',
-        },
-      );
-    }
-
+    // QUI-1521 — la receta no condiciona el avance: los insumos y el costo ya se
+    // descontaron (o no, si el plato no tiene receta) al enviar a cocina.
     const started = await this.claimTicketTransition(
       ticketId,
       store_id,
@@ -5247,7 +5220,16 @@ export class KitchenFireService {
       for (const t of tickets) {
         if (!shouldAutoPrintTicket(policy, event, t.kds_id)) continue;
         const res = await this.prisma.kitchen_tickets.updateMany({
-          where: { id: t.id, store_id, auto_printed_at: null },
+          where: {
+            id: t.id,
+            store_id,
+            auto_printed_at: null,
+            // QUI-1518 — híbrida: lo que solo está «Por entregar» en la pantalla no
+            // es una comanda. Sin renglones es la hoja de lo elegido para el papel.
+            ...(policy.enabled && {
+              OR: [{ items: { none: {} } }, { items: { some: { is_delivery_only: false } } }],
+            }),
+          },
           data: { auto_printed_at: new Date() },
         });
         if (res.count === 1) claimed.push(t.id);
@@ -5304,12 +5286,6 @@ export class KitchenFireService {
       return (await this.getTicketForStore(ticketId)).ticket;
     }
 
-    // Guard de receta (`findRecipeLessTicketItemIds`) deliberadamente NO
-    // aplicado aquí: `markDelivered` rechaza `pending` (KITCHEN_TICKET_NOT_READY)
-    // y `OrderFlowService.deliverOrderItem` exige `ready` para un `prepared`,
-    // así que `pending → ready` es hoy la ÚNICA salida de un plato sin receta
-    // hacia la entrega. Cerrarla dejaría el plato atascado (solo cancelable)
-    // hasta que exista una entrega directa desde `pending` para esos tickets.
     return (
       (await this.completeTicketReady(ticketId, store_id, ticket.kds_id)) ??
       // Otra pantalla lo cambió a la vez: se responde según el estado vigente,
@@ -5986,13 +5962,11 @@ export class KitchenFireService {
             const locationId = await this.stockLevelManager.getDefaultLocationForProduct(
               ct.product_id, ct.product_variant_id ?? undefined, tx,
             );
-            const returned = await this.stockLevelManager.updateStock({
+            await restockLeafAtCost(tx, this.stockLevelManager, ct.organization_id, unitCost, {
               product_id: ct.product_id,
               variant_id: ct.product_variant_id ?? undefined,
               location_id: locationId,
               quantity_change: quantity,
-              movement_type: 'return',
-              movement_unit_cost: unitCost > 0 ? unitCost : undefined,
               reason: `REUSO-INSUMO: ticket KDS #${ticketId}, ítem #${orderItemId}`,
               source_module: 'kitchen_ticket_cancellation',
               create_movement: true,
@@ -6002,17 +5976,6 @@ export class KitchenFireService {
               // by exactly `quantity`, not floor the whole location to zero.
               allow_negative: true,
               afterCommit,
-            }, tx);
-            await tx.inventory_cost_layers.create({
-              data: {
-                organization_id: ct.organization_id,
-                product_id: ct.product_id,
-                product_variant_id: ct.product_variant_id,
-                location_id: locationId,
-                quantity_remaining: costLayerUnits(returned?.stock_level?.quantity_on_hand, quantity),
-                unit_cost: new Prisma.Decimal(unitCost),
-                received_at: new Date(),
-              },
             });
           }
         }
@@ -6335,6 +6298,8 @@ export class KitchenFireService {
   ): Promise<void> {
     try {
       const { ticket, store_id } = await this.getTicketForStore(ticketId);
+      // QUI-1518 — una hoja que solo va en papel no es un ticket para ningún tablero.
+      if (ticket.items?.length === 0) return;
       this.requestCancelledPrint(store_id, ticket);
       const lines = ticket.items ?? [];
       const dishes = lines.filter((it) => it.is_delivery_only !== true);
@@ -6371,6 +6336,27 @@ export class KitchenFireService {
       this.logger.warn(
         `Failed to emit ticket.updated for ticket ${ticketId}: ${(err as Error).message}`,
       );
+    }
+  }
+
+  /**
+   * QUI-1512 — tickets de la orden que siguen en pantalla. La nota general va en
+   * todos: al cambiarla se reenvía cada uno con `emitTicketUpdatedEvent`. Llamar
+   * tras el commit; nunca lanza.
+   */
+  async activeTicketIdsOfOrder(orderId: number): Promise<number[]> {
+    try {
+      const tickets = await this.prisma.kitchen_tickets.findMany({
+        where: { order_id: orderId, status: { in: ['pending', 'in_preparation', 'ready'] } },
+        orderBy: { id: 'asc' },
+        select: { id: true },
+      });
+      return tickets.map((ticket) => ticket.id);
+    } catch (err) {
+      this.logger.warn(
+        `No se pudieron leer los tickets en pantalla de la orden ${orderId}: ${(err as Error).message}`,
+      );
+      return [];
     }
   }
 

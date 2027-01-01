@@ -315,6 +315,7 @@ describe('InvoiceFlowService support documents', () => {
       configuration_type: 'support_document',
     });
     expect(fiscalLedger.ensureInvoiceTransmission).toHaveBeenCalledWith({
+      allow_corrected_unsent: true,
       invoice: expect.objectContaining({
         id: 100,
         invoice_type: 'support_document',
@@ -1256,7 +1257,7 @@ describe('InvoiceFlowService support documents', () => {
       const findFirst = jest.fn().mockImplementation(async ({ where }: any) =>
         where.id === 501
           ? buildIncidentInvoice({ id: 501, status: 'draft' })
-          : buildIncidentInvoice({ id: 502, status: 'validated' }),
+          : buildIncidentInvoice({ id: 502, status: 'validated', order: { order_number: 'ORD2612300001', channel: 'pos' } }),
       );
       const update = jest.fn().mockImplementation(async ({ where, data }: any) => ({
         ...buildIncidentInvoice({ id: where.id, status: 'validated' }),
@@ -1296,6 +1297,8 @@ describe('InvoiceFlowService support documents', () => {
 
       expect(provider.sendInvoice).toHaveBeenCalledWith(
         expect.objectContaining({
+          // QUI-1536 — la nota del XML lleva el código de la orden de origen.
+          notes: 'Orden POS: #ORD2612300001',
           customer_tax_id: '800214345',
           // El snapshot trae el CÓDIGO DIAN ('31'); `resolveAcquirerIdentity`
           // lo normaliza al LITERAL canónico ('NIT') antes de que

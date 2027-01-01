@@ -36,7 +36,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     // is hidden by INDUSTRY_HIDDEN_MODULES for retail/manufacturing/service
     // stores; visible only when the store's industry includes `restaurant`.
     // Industry gating runs upstream in MenuFilterService.getModulesHiddenByIndustries.
-    label: 'Operaciones de Restaurante',
+    label: 'Restaurante',
     orderKey: 'restaurant_ops',
     icon: 'utensils-crossed',
     children: [
@@ -53,12 +53,6 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/restaurant-ops/kds',
       },
       {
-        label: 'Producción',
-        orderKey: 'restaurant_ops_production',
-        icon: 'chef-hat',
-        route: '/admin/restaurant-ops/production',
-      },
-      {
         label: 'Recetas',
         orderKey: 'restaurant_ops_recipes',
         icon: 'book-open',
@@ -73,32 +67,40 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     ],
   },
   {
-    // Manufactura (MVP). Hidden by INDUSTRY_HIDDEN_MODULES for every
-    // industry except `manufacturing`. Labels map to panel_ui keys via
-    // MenuFilterService ('Manufactura' → manufacturing, 'Fórmulas' →
-    // manufacturing_formulas, 'Órdenes de producción' → manufacturing_orders,
-    // 'Planta' → manufacturing_settings).
-    label: 'Manufactura',
+    // QUI-1532: one «Producción» for manufacturing and restaurants. It keeps the
+    // keys both had, so saved menus and roles stay as they were: the group and
+    // the orders show with either; Fórmulas and Plantas follow their own key,
+    // and the one of the restaurant only where the industry has no other.
+    label: 'Producción',
     orderKey: 'manufacturing',
     icon: 'factory',
+    panelUiAnyOf: ['manufacturing', 'restaurant_ops_production'],
     children: [
-      {
-        label: 'Fórmulas',
-        orderKey: 'manufacturing_formulas',
-        icon: 'flask-conical',
-        route: '/admin/manufacturing/formulas',
-      },
       {
         label: 'Órdenes de producción',
         orderKey: 'manufacturing_orders',
         icon: 'clipboard-list',
         route: '/admin/manufacturing/orders',
+        panelUiAnyOf: ['manufacturing_orders', 'restaurant_ops_production'],
+        panelUiOneSwitch: true,
       },
       {
-        label: 'Planta',
+        label: 'Fórmulas',
+        orderKey: 'manufacturing_formulas',
+        icon: 'flask-conical',
+        route: '/admin/manufacturing/formulas',
+        panelUiKey: 'manufacturing_formulas',
+        panelUiIndustryFallback: 'restaurant_ops_production',
+        permissionAnyOf: ['store:manufacturing:formulas:read'],
+      },
+      {
+        label: 'Plantas',
         orderKey: 'manufacturing_settings',
-        icon: 'settings',
+        icon: 'warehouse',
         route: '/admin/manufacturing/settings',
+        panelUiKey: 'manufacturing_settings',
+        panelUiIndustryFallback: 'restaurant_ops_production',
+        permissionAnyOf: ['store:manufacturing:settings:read'],
       },
     ],
   },
@@ -649,6 +651,13 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         orderKey: 'marketing_coupons',
         icon: 'circle',
         route: '/admin/marketing/coupons',
+      },
+      {
+        // Solo se ve si Vendix la ofrece a la tienda (`loyaltyAvailable`).
+        label: 'Fidelidad',
+        orderKey: 'marketing_loyalty',
+        icon: 'circle',
+        route: '/admin/marketing/loyalty',
       },
       {
         label: 'Anuncios',

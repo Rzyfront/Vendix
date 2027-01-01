@@ -10,12 +10,15 @@ import { WorkflowActionContext, WorkflowActionInputError } from './workflow-acti
 
 const PERMISSIONS = ['store:orders:create', 'store:accounts_receivable:payment'];
 
+/** `started` event of a request born from a WhatsApp message. */
+const CHAT_EVENT = { payload: { conversation_id: 31 } };
+
 describe('WorkflowSalesActions (QUI-1225 F1)', () => {
   let seen: Array<Record<string, unknown> | undefined>;
   const snapshot = () => {
     seen.push(RequestContextService.getContext() as unknown as Record<string, unknown>);
   };
-  const prisma = {
+  const prisma: Record<string, any> = {
     products: { findFirst: jest.fn() },
     store_settings: {
       findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }),
@@ -23,6 +26,9 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
     product_variants: { findFirst: jest.fn() },
     store_users: { findFirst: jest.fn() },
     orders: { findFirst: jest.fn() },
+    workflow_instance_events: { findFirst: jest.fn() },
+    workflow_instances: { findFirst: jest.fn() },
+    withoutScope: () => prisma,
   };
   const orders = { create: jest.fn(), applyOrderCoupon: jest.fn() };
   const receivables = { registerPayment: jest.fn() };
@@ -118,7 +124,30 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
     );
   });
 
+  /** The request `id` was started by a message of a WhatsApp chat. */
+  const fromChat = (id: number) =>
+    prisma.workflow_instance_events.findFirst.mockImplementation(async ({ where }) =>
+      where.instance_id === id ? CHAT_EVENT : null,
+    );
+
   describe('vendix.order.create (Vender)', () => {
+    it('QUI-1533: inside a WhatsApp chat, the order and the quotation come from WhatsApp', async () => {
+      fromChat(9);
+      await run('vendix.order.create', { product_id: '7', quantity: '1' });
+      await run('vendix.quotation.create', { product_id: '7', quantity: '1' });
+      expect(orders.create.mock.calls[0][0]).toMatchObject({ channel: 'whatsapp' });
+      expect(quotations.create.mock.calls[0][0]).toMatchObject({ channel: 'whatsapp' });
+    });
+
+    it('QUI-1533: a subflow of a WhatsApp chat also sells from WhatsApp', async () => {
+      fromChat(3);
+      prisma.workflow_instances.findFirst.mockImplementation(async ({ where }) => ({
+        parent_instance_id: where.id === 9 ? 3 : null,
+      }));
+      await run('vendix.order.create', { product_id: '7', quantity: '1' });
+      expect(orders.create.mock.calls[0][0]).toMatchObject({ channel: 'whatsapp' });
+    });
+
     it('sells one line at the shelf price as the publisher, through the orders service', async () => {
       const result = await run('vendix.order.create', {
         product_id: '7',
@@ -275,6 +304,17 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
       expect(receivables.registerPayment).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['credit_sale', { ticket_cobro: { order_id: 71, invoice: false } }],
+      ['order', { ticket_cobro: { order_id: 71, invoice: false } }],
+      ['manual', {}],
+    ])('a %s receivable says which order it charged only when it is a sale', async (source_type, ticket) => {
+      receivables.registerPayment.mockResolvedValueOnce({ payment: { id: 901 }, ar: { id: 40, source_type, source_id: 71 } });
+      await expect(
+        run('vendix.receivable.register_payment', { receivable_id: '40', amount: '1000', payment_method: 'cash' }),
+      ).resolves.toEqual({ record_id: 901, ...ticket });
+    });
+
     it('fails with the domain message when the store requires an open cash session', async () => {
       const noSession = new Error('Debes abrir una sesión de caja');
       receivables.registerPayment.mockRejectedValueOnce(noSession);
@@ -368,6 +408,12 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
       await expect(run('vendix.quotation.convert_to_order', { quotation_id: '601' })).rejects.toThrow(
         'returned no id',
       );
+    });
+
+    it('QUI-1533: inside a WhatsApp chat, the order comes from WhatsApp', async () => {
+      fromChat(9);
+      await run('vendix.quotation.convert_to_order', { quotation_id: '601' });
+      expect(quotations.convertToOrder).toHaveBeenCalledWith(601, { channel: 'whatsapp' });
     });
 
     it('rejects an empty id and lets a domain error propagate', async () => {

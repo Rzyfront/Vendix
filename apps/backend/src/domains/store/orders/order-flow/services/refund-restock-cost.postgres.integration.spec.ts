@@ -455,6 +455,117 @@ describeDestructiveE2E('Costo de lo que se devuelve y reabastece (QUI-1419)', ()
     expect(restocked.map((event) => event.total_cost)).toEqual([6000]);
   });
 
+  /**
+   * Como dueño de un restaurante, quiero que los insumos de un plato devuelto regresen por
+   * el costo con el que salieron, para que existencias, valoración y contabilidad coincidan
+   * aunque el insumo haya cambiado de precio entre la venta y la devolución.
+   */
+  describe('insumos de un plato', () => {
+    /** Plato cocinado con una unidad del insumo por porción. */
+    async function cook(shop: Shop, ingredient: Item, portions: number, is_paid: boolean) {
+      const dish = await addProduct(shop, 0, 0);
+      await db.products.update({
+        where: { id: dish.product_id },
+        data: { product_type: 'prepared', track_inventory: false },
+      });
+      const total = portions * 5000;
+      const order = await db.orders.create({
+        data: {
+          store_id: shop.storeId, order_number: `P-${run}-${++sequence}`,
+          state: is_paid ? 'finished' : 'processing', channel: 'pos', subtotal_amount: total,
+          grand_total: total, total_paid: is_paid ? total : 0, remaining_balance: is_paid ? 0 : total,
+          order_items: {
+            create: [{
+              ...dish, product_name: 'Plato', quantity: portions, unit_price: 5000, total_price: total,
+              inventory_consumed_at_fire: true, delivered_at: new Date(),
+            }],
+          },
+        } as any,
+        include: { order_items: true },
+      });
+      const line = order.order_items[0].id;
+      if (is_paid) {
+        const method = await db.store_payment_methods.create({
+          data: { store_id: shop.storeId, system_payment_method_id: cashMethodId },
+        });
+        await db.payments.create({
+          data: {
+            order_id: order.id, amount: total, currency: 'COP', state: 'succeeded',
+            store_payment_method_id: method.id,
+          },
+        });
+      }
+      await as(shop, () =>
+        prisma.$transaction((tx) =>
+          stock.updateStock(
+            {
+              product_id: ingredient.product_id, location_id: shop.locationId,
+              quantity_change: -portions, movement_type: 'consumption' as any, reason: 'Cocina',
+              create_movement: true, order_item_id: line, user_id: userId,
+            },
+            tx as any,
+          ),
+        ),
+      );
+      return { id: order.id, item: line };
+    }
+
+    beforeAll(() => {
+      (refunds as any).kitchenFireService = {
+        cancelTicketItemsForRefund: async () => ({ cancelledTicketIds: [], updatedTicketIds: [] }),
+      };
+    });
+    afterAll(() => {
+      (refunds as any).kitchenFireService = undefined;
+    });
+
+    // Quedan 1 a 3.000 y 1 a 5.000 (promedio 4.000); vuelve una que salió a 3.000.
+    const MATCHING = { units: 3, units_with_cost: 3, value: 11000, layers_value: 11000 };
+
+    it('devuelto en dinero: vuelve por el costo con el que salió', async () => {
+      const shop = await openShop();
+      const rice = await addProduct(shop, 2, 3000);
+      const sale = await cook(shop, rice, 1, true);
+      await buyOne(shop, rice, 5000);
+      await giveBack(shop, sale, 1);
+      expect(await books(shop, rice)).toEqual(MATCHING);
+    });
+
+    it('entrega reversada sin cobrar: vuelve por el costo con el que salió', async () => {
+      const shop = await openShop();
+      const rice = await addProduct(shop, 2, 3000);
+      const sale = await cook(shop, rice, 1, false);
+      await buyOne(shop, rice, 5000);
+      await as(shop, () =>
+        orderFlow.cancelDeliveredOrderItem(sale.id, sale.item, 'el cliente lo devolvió', 'restock'),
+      );
+      expect(await books(shop, rice)).toEqual(MATCHING);
+    });
+
+    it('en dos reembolsos: las cifras coinciden después de cada uno', async () => {
+      const shop = await openShop();
+      const rice = await addProduct(shop, 4, 3000);
+      const sale = await cook(shop, rice, 2, true);
+      await buyOne(shop, rice, 6000);
+      await giveBack(shop, sale, 1);
+      expect(await books(shop, rice)).toEqual({
+        units: 4, units_with_cost: 4, value: 15000, layers_value: 15000,
+      });
+      await giveBack(shop, sale, 1);
+      expect(await books(shop, rice)).toEqual({
+        units: 5, units_with_cost: 5, value: 18000, layers_value: 18000,
+      });
+    });
+
+    it('con PEPS repone la capa una sola vez', async () => {
+      const shop = await openShop({ inventory: { costing_method: 'fifo' } });
+      const rice = await addProduct(shop, 4, 3000);
+      const sale = await cook(shop, rice, 2, true);
+      await giveBack(shop, sale, 2);
+      expect(await books(shop, rice)).toMatchObject({ units: 4, units_with_cost: 4, layers_value: 12000 });
+    });
+  });
+
   describe('por remisión', () => {
     const notes = new DispatchNoteEventsListener(prisma, stock, commit, undefined, events);
     let booked: Array<[string, number]> = [];

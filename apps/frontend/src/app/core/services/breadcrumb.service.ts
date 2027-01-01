@@ -916,25 +916,6 @@ export class BreadcrumbService {
       icon: 'book-open',
     },
     {
-      path: '/admin/restaurant-ops/production',
-      title: 'Producción',
-      parent: 'Restaurante',
-      icon: 'chef-hat',
-    },
-    // QUI-996: shared "Lista de producción" and "Producción activa" (QUI-1002).
-    {
-      path: '/admin/restaurant-ops/production/day',
-      title: 'Lista de producción',
-      parent: 'Producción',
-      icon: 'clipboard-list',
-    },
-    {
-      path: '/admin/restaurant-ops/production/active',
-      title: 'Producción activa',
-      parent: 'Producción',
-      icon: 'flame',
-    },
-    {
       path: '/admin/restaurant-ops/kds',
       title: 'Cocina (KDS)',
       parent: 'Restaurante',
@@ -1066,29 +1047,35 @@ export class BreadcrumbService {
       icon: 'eye',
     },
 
-    // Manufactura (MVP)
+    // Producción (QUI-1532)
+    {
+      path: '/admin/manufacturing',
+      title: 'Producción',
+      parent: 'Tienda',
+      icon: 'factory',
+    },
     {
       path: '/admin/manufacturing/formulas',
       title: 'Fórmulas',
-      parent: 'Manufactura',
+      parent: 'Producción',
       icon: 'factory',
     },
     {
       path: '/admin/manufacturing/formulas/new',
       title: 'Nueva fórmula',
-      parent: 'Manufactura',
+      parent: 'Producción',
       icon: 'factory',
     },
     {
       path: '/admin/manufacturing/formulas/:id/edit',
       title: 'Editar fórmula',
-      parent: 'Manufactura',
+      parent: 'Producción',
       icon: 'factory',
     },
     {
       path: '/admin/manufacturing/orders',
       title: 'Órdenes de producción',
-      parent: 'Manufactura',
+      parent: 'Producción',
       icon: 'factory',
     },
     // QUI-996: static paths that would otherwise match '/admin/manufacturing/orders/:id'.
@@ -1107,25 +1094,49 @@ export class BreadcrumbService {
     {
       path: '/admin/manufacturing/orders/new',
       title: 'Nueva orden de producción',
-      parent: 'Manufactura',
+      parent: 'Producción',
       icon: 'factory',
     },
     {
       path: '/admin/manufacturing/orders/:id/edit',
       title: 'Editar orden de producción',
-      parent: 'Manufactura',
+      parent: 'Producción',
       icon: 'factory',
     },
     {
       path: '/admin/manufacturing/orders/:id',
       title: 'Detalle de orden de producción',
-      parent: 'Manufactura',
+      parent: 'Producción',
       icon: 'factory',
     },
     {
       path: '/admin/manufacturing/settings',
-      title: 'Planta',
-      parent: 'Manufactura',
+      title: 'Plantas',
+      parent: 'Producción',
+      icon: 'factory',
+    },
+    {
+      path: '/admin/manufacturing/kitchen/day',
+      title: 'Lista de producción',
+      parent: 'Órdenes de producción',
+      icon: 'clipboard-list',
+    },
+    {
+      path: '/admin/manufacturing/kitchen/active',
+      title: 'Producción activa',
+      parent: 'Órdenes de producción',
+      icon: 'flame',
+    },
+    {
+      path: '/admin/manufacturing/kitchen/new',
+      title: 'Nueva orden de producción',
+      parent: 'Órdenes de producción',
+      icon: 'factory',
+    },
+    {
+      path: '/admin/manufacturing/kitchen/orders/:id',
+      title: 'Detalle de orden de producción',
+      parent: 'Órdenes de producción',
       icon: 'factory',
     },
 
@@ -1289,6 +1300,12 @@ export class BreadcrumbService {
       title: 'Cupones',
       parent: 'Marketing',
       icon: 'ticket',
+    },
+    {
+      path: '/admin/marketing/loyalty',
+      title: 'Fidelidad',
+      parent: 'Marketing',
+      icon: 'award',
     },
     {
       path: '/admin/marketing/anuncios',

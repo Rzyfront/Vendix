@@ -164,6 +164,14 @@ export interface PaymentLeg {
   method?: { label?: string };
 }
 
+/** QUI-1519 — lo que alguien avisó que pagó: el cobro abre con esto ya puesto. */
+export interface PresetPaymentLeg {
+  storePaymentMethodId: number;
+  amount: number;
+  reference?: string | null;
+  bankAccountId?: number | null;
+}
+
 export interface PaymentSubmit {
   /** Store payment method row id, or `null` when a manual method was chosen. */
   storePaymentMethodId: number | null;

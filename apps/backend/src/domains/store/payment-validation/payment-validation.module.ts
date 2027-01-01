@@ -18,6 +18,7 @@ import { EmailSignatureVerifierService } from './inbound/email-signature-verifie
 import { PaymentMatchingService } from './services/payment-matching.service';
 import { PaymentValidationActionsService } from './services/payment-validation-actions.service';
 import { PaymentCenterQueryService } from './services/payment-center-query.service';
+import { OrderPaymentSealService } from './services/order-payment-seal.service';
 import { PaymentNoticesQueryService } from './services/payment-notices-query.service';
 import { PaymentNoticeRawService } from './services/payment-notice-raw.service';
 import { PaymentAssistantSettingsService } from './services/payment-assistant-settings.service';
@@ -49,6 +50,7 @@ import { PaymentAiController } from './ai/payment-ai.controller';
 import { PaymentReceiptReuseService } from './ai/payment-receipt-reuse.service';
 import { PaymentAutoValidationService } from './auto/payment-auto-validation.service';
 import { PaymentAutoValidationJob } from './auto/payment-auto-validation.job';
+import { AutoValidatedTicketListener } from './auto/auto-validated-ticket.listener';
 import { PaymentNoticeSourcesController } from './controllers/payment-notice-sources.controller';
 import { PaymentNoticeSourcesService } from './sources/payment-notice-sources.service';
 import { PaymentNoticeHoldsService } from './sources/payment-notice-holds.service';
@@ -123,6 +125,7 @@ import { PaymentInsightsModule } from './insights/payment-insights.module';
     PaymentAssistantTestService,
     PaymentBankGuideService,
     PaymentCenterQueryService,
+    OrderPaymentSealService,
     PaymentNoticesQueryService,
     PaymentNoticeRawService,
     PaymentAssistantSettingsService,
@@ -145,6 +148,7 @@ import { PaymentInsightsModule } from './insights/payment-insights.module';
     // QUI-1449: validación automática (en pruebas, apagada por defecto).
     PaymentAutoValidationService,
     PaymentAutoValidationJob,
+    AutoValidatedTicketListener,
     PaymentDisclaimerService,
     // QUI-1488: transferencias que no aparecen en el banco.
     UnseenTransfersJob,

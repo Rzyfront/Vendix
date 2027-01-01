@@ -197,6 +197,7 @@ describe('ProductsService', () => {
     $transaction: jest.fn(),
     // `addImage` locks the product row to serialize concurrent additions.
     $queryRaw: jest.fn().mockResolvedValue([]),
+    $executeRaw: jest.fn().mockResolvedValue(0),
   };
 
   const mockVariantService = {
@@ -769,6 +770,15 @@ describe('ProductsService', () => {
       await expect(
         apply({ production_site: 'kitchen', production_plant_id: 4 }),
       ).resolves.toMatchObject({ production_plant_id: null });
+    });
+
+    it('QUI-1532: guardar un producto de cocina no le quita la planta; cambiarlo a cocina sí', async () => {
+      industries(['restaurant', 'manufacturing']);
+      const dto = { is_batch_produced: true, production_site: 'kitchen' };
+      expect(await apply(dto, dto)).not.toHaveProperty('production_plant_id');
+      expect(await apply(dto, { ...dto, production_site: 'plant' })).toMatchObject({
+        production_plant_id: null,
+      });
     });
   });
 
@@ -1405,6 +1415,63 @@ describe('ProductsService', () => {
         }
       },
     );
+  });
+
+  describe('QUI-1492 — quitar una presentación que es premio de fidelidad', () => {
+    const large = { id: 7, name: 'Grande', sku: 'CAFE-G', image_id: null, product_images: null };
+    const small = { ...large, id: 8, name: 'Pequeño', sku: 'CAFE-P' };
+    const save = (lean = true) => {
+      const existing = {
+        id: 1, store_id: 1, name: 'Café', sku: 'CAFE', base_price: 9000, usage_nature: 'sale', is_ingredient: false,
+        is_sellable: true, state: ProductState.ACTIVE, stock_levels: [], product_variants: [large, small],
+        product_images: [], _count: { product_variants: 2, product_images: 0, reviews: 0 },
+      };
+      const prisma = mockPrismaService as any;
+      prisma.products.findFirst.mockResolvedValue(existing);
+      prisma.products.update.mockResolvedValue(existing);
+      prisma.product_variants.findMany.mockResolvedValue([large, small]);
+      prisma.product_variants.findFirst.mockResolvedValue(small);
+      prisma.stock_levels.aggregate = jest.fn().mockResolvedValue({ _sum: { quantity_on_hand: 0 } });
+      prisma.stock_levels.deleteMany = jest.fn().mockResolvedValue({ count: 0 });
+      prisma.stock_reservations.findFirst.mockResolvedValue(null);
+      prisma.$transaction.mockImplementation((callback: (tx: unknown) => unknown) => callback(prisma));
+      return service.update(1, { variants: [{ id: 8, sku: 'CAFE-P', name: 'Pequeño' }] } as UpdateProductDto, {
+        lean, skip_embedding_event: true,
+      });
+    };
+    const offered = [{ platform: { enabled: true, all_stores: true }, blocked: [] }];
+
+    it('si es el premio de hoy, lo dice y no borra nada', async () => {
+      mockPrismaService.$queryRaw
+        .mockResolvedValueOnce([{ variant_id: 7, store_id: 1, owner_store_id: 1, is_current: true, is_owner: true, cards: 0 }])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce(offered);
+      await expect(save()).rejects.toMatchObject({
+        errorCode: 'LOYALTY_REWARD_VARIANT_IN_USE',
+        message: expect.stringContaining('«Grande» es el premio de tu tarjeta de fidelidad'),
+      });
+      expect(mockPrismaService.product_variants.delete).not.toHaveBeenCalled();
+    });
+
+    it('si quedan premios sin reclamar, guarda y dice cuántos', async () => {
+      mockPrismaService.$queryRaw
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ variant_id: 7, store_id: 1, owner_store_id: 1, earned: true, rewards: 2 }])
+        .mockResolvedValueOnce(offered);
+      jest.spyOn(service, 'findOne').mockResolvedValue({ id: 1 } as never);
+      await expect(save(false)).resolves.toEqual({
+        id: 1,
+        loyalty_notice:
+          'Quedan 2 premios de fidelidad sin reclamar de «Grande». Los clientes los siguen viendo con ese nombre y en la caja descuentan lo que valían al ganarlos.',
+      });
+      expect(mockPrismaService.product_variants.delete).toHaveBeenCalledWith({ where: { id: 7 } });
+    });
+
+    it('si ya nadie la necesita, suelta la referencia y guarda', async () => {
+      await save();
+      expect(mockPrismaService.$executeRaw).toHaveBeenCalledTimes(3);
+      expect(mockPrismaService.product_variants.delete).toHaveBeenCalledWith({ where: { id: 7 } });
+    });
   });
 
   describe('QUI-1209 — registro del cambio de impuesto', () => {
@@ -2079,6 +2146,7 @@ describe('ProductsService', () => {
                   limit,
                   featured,
                   Promise.resolve(catalog.length),
+                  Infinity,
                 )),
               );
             }
@@ -2106,6 +2174,225 @@ describe('ProductsService', () => {
         expect(full[0]).not.toHaveProperty('skip');
         expect(result.data.map((p: any) => p.id)).toEqual([9, 5]);
         expect(result.meta.total).toBe(900);
+      });
+    });
+
+    describe('QUI-1527 — orden de los productos del POS', () => {
+      const day = (n: number) => new Date(2026, 0, n);
+      const iva19 = (is_inclusive: boolean) => [
+        {
+          is_inclusive,
+          tax_categories: { is_inclusive, tax_rates: [{ rate: 0.19, is_inclusive }] },
+        },
+      ];
+      // Precio de tarjeta: 1=3000 · 2=1190 (IVA encima) · 3=1000 (IVA incluido)
+      // · 4=500 (su variante más barata) · 5=800 (oferta) · 6=3000 (más nuevo).
+      const catalog: any[] = [
+        { id: 1, name: 'Ñame', base_price: 3000, created_at: day(1) },
+        { id: 2, name: 'arroz', base_price: 1000, created_at: day(2), product_tax_assignments: iva19(false) },
+        { id: 3, name: 'Árbol', base_price: 1000, created_at: day(3), product_tax_assignments: iva19(true) },
+        {
+          id: 4, name: 'Zapato', base_price: 9000, created_at: day(4),
+          product_variants: [{ id: 41, price_override: 7000 }, { id: 42, price_override: 500 }],
+        },
+        { id: 5, name: 'Talla 10', base_price: 5000, is_on_sale: true, sale_price: 800, created_at: day(5) },
+        { id: 6, name: 'Talla 2', base_price: 3000, created_at: day(6), is_featured: true },
+      ].map((row) => ({ is_featured: false, stock_levels: [], ...row }));
+
+      let rank: Map<number, number>;
+      // Se restauran uno a uno: `restoreAllMocks` borraría los mocks comunes.
+      const spies: jest.SpyInstance[] = [];
+      const spyOnService = (method: string) => {
+        const spy = jest.spyOn(service as any, method);
+        spies.push(spy);
+        return spy;
+      };
+      const matches = (row: any, where: any): boolean =>
+        Object.entries(where ?? {}).every(([key, rule]: any) => {
+          if (key === 'AND') return [rule].flat().every((w: any) => matches(row, w));
+          if (key === 'NOT') return [rule].flat().every((w: any) => !matches(row, w));
+          if (key === 'OR') return rule.some((w: any) => matches(row, w));
+          if (key === 'id') return rule.in.includes(row.id);
+          if (key === 'is_featured') return row.is_featured === rule;
+          return true;
+        });
+
+      beforeEach(() => {
+        rank = new Map();
+        spyOnService('resolveBestSellingRank')
+          .mockImplementation(async () => rank);
+        // El where propio del POS (vendible, estado…) no es de este bloque.
+        spyOnService('buildProductWhere').mockReturnValue({});
+        mockPrismaService.stores.findUnique.mockResolvedValue({ default_location_id: 1 });
+        mockPrismaService.products.count.mockImplementation(async ({ where }: any) =>
+          catalog.filter((row) => matches(row, where)).length,
+        );
+        mockPrismaService.products.findMany.mockImplementation(
+          async ({ where, orderBy, skip = 0, take }: any) => {
+            const rows = catalog.filter((row) => matches(row, where));
+            if (orderBy) rows.sort((a, b) => b.id - a.id);
+            return rows.slice(skip, take ? skip + take : undefined);
+          },
+        );
+        mockCacheManager.get.mockResolvedValue(null);
+        mockCacheManager.set.mockClear();
+      });
+      afterEach(() => {
+        spies.splice(0).forEach((spy) => spy.mockRestore());
+        mockPrismaService.products.findMany.mockReset();
+        mockPrismaService.products.count.mockReset();
+      });
+
+      const list = async (query: any, limit = 2) => {
+        const ids: number[] = [];
+        for (let page = 1; page <= Math.ceil(catalog.length / limit); page++) {
+          const res = await service.findAll({ page, limit, pos_optimized: true, ...query });
+          ids.push(...res.data.map((row: any) => row.id));
+        }
+        return ids;
+      };
+      const featuredOrder = { featured_first: true, best_selling_first: true, sort_by: 'price_asc' };
+
+      it.each([
+        ['price_asc', [4, 5, 3, 2, 6, 1]],
+        ['price_desc', [6, 1, 2, 3, 5, 4]],
+        ['name_asc', [3, 2, 1, 6, 5, 4]],
+        ['name_desc', [4, 5, 6, 1, 2, 3]],
+        ['newest', [6, 5, 4, 3, 2, 1]],
+      ])('%s ordena todo el catálogo y no solo cada página', async (sort_by, expected) => {
+        expect(await list({ sort_by })).toEqual(expected);
+      });
+
+      it('más vendidos: primero los que más venden y luego los más recientes', async () => {
+        rank = new Map([[2, 0], [5, 1]]);
+        expect(await list({ sort_by: 'best_selling' })).toEqual([2, 5, 6, 4, 3, 1]);
+      });
+
+      it('más vendidos no se pierde en catálogos muy grandes', async () => {
+        rank = new Map([[2, 0], [5, 1]]);
+        mockPrismaService.products.count.mockResolvedValue(20_000);
+        expect(await list({ sort_by: 'best_selling' })).toEqual([2, 5, 6, 4, 3, 1]);
+      });
+
+      it('destacados y más vendidos: el resto va de menor a mayor precio', async () => {
+        rank = new Map([[1, 0]]);
+        expect(await list(featuredOrder)).toEqual([6, 1, 4, 5, 3, 2]);
+      });
+
+      it('destacados y más vendidos en una tienda sin ventas: destacados → menor precio', async () => {
+        expect(await list(featuredOrder)).toEqual([6, 4, 5, 3, 2, 1]);
+      });
+
+      it('sin sort_by el resto sigue por los más recientes (otras pantallas no cambian)', async () => {
+        rank = new Map([[1, 0]]);
+        expect(await list({ featured_first: true, best_selling_first: true })).toEqual([6, 1, 5, 4, 3, 2]);
+      });
+
+      it('la promoción vigente cuenta: ordena por el precio que muestra la tarjeta', async () => {
+        spyOnService('loadListingPromotions').mockResolvedValue([{ id: 9 }]);
+        const engine = (service as any).promotionEngine;
+        const original = engine.findActiveAutoPromotionsForProducts;
+        engine.findActiveAutoPromotionsForProducts = jest.fn(async (inputs: any[]) =>
+          new Map(
+            inputs
+              .filter((input) => input.product_id === 1)
+              .map((input) => [1, { promotional_price: input.unit_price / 10 }]),
+          ),
+        );
+        try {
+          expect(await list({ sort_by: 'price_asc' })).toEqual([1, 4, 5, 3, 2, 6]);
+        } finally {
+          engine.findActiveAutoPromotionsForProducts = original;
+        }
+      });
+
+      it('con búsqueda el orden elegido manda sobre la relevancia y no pierde resultados', async () => {
+        spyOnService('resolveSmartSearchFor')
+          .mockResolvedValue({ path: 'trigram', smartAllowed: true });
+        const ranked = spyOnService('searchIdsRankedTrigram')
+          .mockResolvedValue({ pageIds: [1, 2, 4], total: 3 });
+        const res = await service.findAll({
+          page: 1, limit: 2, pos_optimized: true, search: 'zapato', sort_by: 'price_asc',
+        } as any);
+        expect(res.data.map((row: any) => row.id)).toEqual([4, 2]);
+        expect(res.meta.total).toBe(3);
+        expect(ranked).toHaveBeenCalledWith(expect.objectContaining({ skip: 0 }));
+      });
+
+      it('la página 2 reusa el orden de la primera; la primera siempre recalcula', async () => {
+        mockCacheManager.get.mockResolvedValue({ ids: [1, 2, 3, 4, 5, 6], total: 6 });
+        const page = async (n: number) =>
+          (await service.findAll({ page: n, limit: 2, pos_optimized: true, sort_by: 'price_asc' } as any))
+            .data.map((row: any) => row.id);
+        expect(await page(1)).toEqual([4, 5]);
+        expect(await page(2)).toEqual([3, 4]);
+      });
+
+      it('QUI-1535: los productos sin precio van al final, también al ordenar de mayor a menor', async () => {
+        const free = { id: 7, name: 'Sin precio', base_price: 0, created_at: day(7), is_featured: false, stock_levels: [] };
+        catalog.push(free);
+        try {
+          expect(await list({ sort_by: 'price_asc' })).toEqual([4, 5, 3, 2, 6, 1, 7]);
+          expect(await list({ sort_by: 'price_desc' })).toEqual([6, 1, 2, 3, 5, 4, 7]);
+        } finally {
+          catalog.pop();
+        }
+      });
+
+      it.each([{ pos_optimized: true }, { include_variants: true }])(
+        'QUI-1535: con variantes devuelve el precio por el que ordena, con promoción (%j)',
+        async (mode) => {
+          const engine = (service as any).promotionEngine;
+          const original = engine.findActiveAutoPromotionsForProducts;
+          spyOnService('loadListingPromotions').mockResolvedValue([{ id: 1 }]);
+          engine.findActiveAutoPromotionsForProducts = jest.fn(async (inputs: any[]) =>
+            new Map(inputs.filter((p) => p.product_id === 4)
+              .map((p) => [4, { promotional_price: p.unit_price / 2 }])),
+          );
+          try {
+            const res = await service.findAll({ page: 1, limit: 10, sort_by: 'price_asc', ...mode } as any);
+            const row = (id: number): any => res.data.find((product: any) => product.id === id);
+            expect(res.data[0].id).toBe(4);
+            expect(row(4).variants_price).toEqual({ price: 250, regular_price: 500, from: true });
+            expect(row(1).variants_price).toBeNull();
+          } finally {
+            engine.findActiveAutoPromotionsForProducts = original;
+          }
+        },
+      );
+
+      it('QUI-1535: por encima del tope, los sin precio también van al final y no se repite ni falta ninguno', async () => {
+        const rows = [
+          ...[10, 20, 30].map((base_price, i) => ({ id: i + 1, base_price })),
+          { id: 8, base_price: 0 },
+          { id: 9, base_price: 0 },
+        ];
+        const inSegment = (where: any) =>
+          rows.filter((row) =>
+            where.AND[1].base_price.gt === 0 ? row.base_price > 0 : row.base_price <= 0,
+          );
+        mockPrismaService.products.count.mockImplementation(async ({ where }: any) => inSegment(where).length);
+        mockPrismaService.products.findMany.mockImplementation(async ({ where, skip, take }: any) =>
+          inSegment(where).slice(skip, skip + take),
+        );
+        const seen: number[] = [];
+        for (const skip of [0, 2, 4]) {
+          seen.push(...(await (service as any).resolveCheapestPageIds({}, skip, 2)));
+        }
+        expect(seen).toEqual([1, 2, 3, 8, 9]);
+      });
+
+      it('un catálogo por encima del tope se ordena en la base, sin leerlo entero', async () => {
+        mockPrismaService.products.count.mockResolvedValue(10_001);
+        await service.findAll({ page: 1, limit: 2, pos_optimized: true, sort_by: 'price_asc' } as any);
+        const [ids, page] = mockPrismaService.products.findMany.mock.calls.map(([args]: any) => args);
+        expect(mockPrismaService.products.findMany).toHaveBeenCalledTimes(2);
+        expect(page.where.id.in).toHaveLength(2);
+        expect(ids).toMatchObject({
+          select: { id: true },
+          take: 2,
+          orderBy: [{ base_price: 'asc' }, { created_at: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],
+        });
       });
     });
 

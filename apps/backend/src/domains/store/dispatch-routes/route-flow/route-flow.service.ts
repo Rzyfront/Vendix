@@ -261,6 +261,8 @@ interface PartialSettlePlan {
 interface AppliedSettle {
   updated_stop: SettleStopRecord;
   deliveredEventPayload: DeliveredNotePayload | null;
+  /** Tickets de cocina entregados al confirmar un borrador en la parada. */
+  kitchen_ticket_ids: number[];
 }
 
 /** A validated settle of ONE stop, ready to be written in a transaction. */
@@ -509,6 +511,19 @@ export interface ConfirmedNotePayload {
   store_id: number;
   sales_order_id: number | null;
   order_id: number | null;
+  /** Tableros por poner al día: no viaja en el evento. */
+  kitchen_ticket_ids?: number[];
+  /** Reposición anexa: no lleva platos ni tiquete de la orden. No viaja en el evento. */
+  annexed?: boolean;
+}
+
+/** Remisiones de órdenes que se acaban de confirmar: la pantalla imprime su tiquete. */
+export function confirmedOrderNotes(
+  payloads: ReadonlyArray<ConfirmedNotePayload>,
+): Array<{ id: number; order_id: number }> {
+  return payloads.flatMap(({ dispatch_note_id: id, order_id, annexed }) =>
+    order_id != null && !annexed ? [{ id, order_id }] : [],
+  );
 }
 
 /**
@@ -522,6 +537,18 @@ export interface ConfirmableNote {
   status: string;
   sales_order_id: number | null;
   order_id: number | null;
+  reason?: string | null;
+  related_dispatch_id?: number | null;
+}
+
+/** Lo que hay que saber de una parada para poner al día su orden. */
+interface ReconcilableStop {
+  dispatch_note_id: number;
+  dispatch_note?: {
+    order_id?: number | null;
+    reason?: string | null;
+    related_dispatch_id?: number | null;
+  } | null;
 }
 
 @Injectable()
@@ -530,18 +557,29 @@ export class RouteFlowService {
    * Order the route must reconcile for this stop, or null. A $0 replacement
    * annexed to the original order (QUI-1127 fase 2) never moves that order.
    */
-  private async reconcilableOrderId(stop: {
-    dispatch_note_id: number;
-    dispatch_note?: {
-      order_id?: number | null;
-      reason?: string | null;
-      related_dispatch_id?: number | null;
-    } | null;
-  }): Promise<number | null> {
+  private async reconcilableOrderId(stop: ReconcilableStop): Promise<number | null> {
     const oid = stop.dispatch_note?.order_id;
     if (typeof oid !== 'number') return null;
     if (await this.isAnnexedReplacementStop(stop)) return null;
     return oid;
+  }
+
+  /**
+   * Las órdenes de estas paradas van en una ruta que ya salió: cada una se pone
+   * al día una vez, después del commit. Las reposiciones anexas no mueven la orden.
+   */
+  async reconcileOrdersOnRoad(
+    stops: ReadonlyArray<ReconcilableStop>,
+    store_id: number,
+  ): Promise<void> {
+    const order_ids = new Set<number>();
+    for (const stop of stops) {
+      const order_id = await this.reconcilableOrderId(stop);
+      if (typeof order_id === 'number') order_ids.add(order_id);
+    }
+    for (const order_id of order_ids) {
+      await this.orderFlowService.reconcileOrderFromDispatch(order_id, store_id);
+    }
   }
 
   /** Cheap prefilter on the loaded note, then the exact query. */
@@ -737,8 +775,24 @@ export class RouteFlowService {
     store_id: number,
   ): Promise<ConfirmedNotePayload[]> {
     const payloads: ConfirmedNotePayload[] = [];
-    for (const note of notes) {
-      if (note.status !== 'draft') continue;
+    const drafts = notes.filter((note) => note.status === 'draft');
+    const served_orders = new Set<number>();
+    for (const note of drafts) {
+      // Los borradores de una orden entregan sus platos a la vez: uno repartido
+      // entre dos remisiones de esta planilla sale completo.
+      let kitchen_ticket_ids: number[] = [];
+      if (note.order_id == null || !served_orders.has(note.order_id)) {
+        const together = drafts
+          .filter((other) => note.order_id != null && other.order_id === note.order_id && other.id !== note.id)
+          .map((other) => other.id);
+        kitchen_ticket_ids = await this.dispatchNoteFlow.deliverDraftDishesInTx(tx, {
+          id: note.id,
+          order_id: note.order_id,
+          store_id,
+          ...(together.length > 0 && { together }),
+        });
+        if (note.order_id != null) served_orders.add(note.order_id);
+      }
       await tx.dispatch_notes.update({
         where: { id: note.id },
         data: {
@@ -754,6 +808,8 @@ export class RouteFlowService {
         store_id,
         sales_order_id: note.sales_order_id,
         order_id: note.order_id,
+        kitchen_ticket_ids,
+        annexed: note.reason === 'replacement_shipment' && note.related_dispatch_id != null,
       });
     }
     return payloads;
@@ -765,9 +821,14 @@ export class RouteFlowService {
    * note's 'confirmed' status already persisted. No-op for an empty list.
    */
   emitConfirmedNotes(payloads: ReadonlyArray<ConfirmedNotePayload>): void {
-    for (const payload of payloads) {
+    for (const { kitchen_ticket_ids, annexed: _annexed, ...payload } of payloads) {
       this.eventEmitter.emit('dispatch_note.confirmed', payload);
+      this.announceKitchen(kitchen_ticket_ids);
     }
+  }
+
+  private announceKitchen(ticket_ids: number[] | undefined): void {
+    if (ticket_ids?.length) void this.dispatchNoteFlow.announceKitchen(ticket_ids);
   }
 
   /**
@@ -910,13 +971,15 @@ export class RouteFlowService {
       // reservation to consume. If all notes already arrive confirmed, no-op.
       // Reuses the SAME mechanism as route create/addStops.
       // Units with serial never leave without saying which ones they are.
+      // Una parada liberada ya no va en esta ruta: su remisión sigue como estaba.
+      const leaving = updated_route.stops.filter(isActiveStop);
       await assignMissingSerials(
         tx,
         this.dispatchNoteFlow,
-        await findMissingSerialLines(tx, updated_route.stops, 'leaving'),
+        await findMissingSerialLines(tx, leaving, 'leaving'),
         item_serials,
       );
-      const notes: ConfirmableNote[] = updated_route.stops
+      const notes: ConfirmableNote[] = leaving
         .map((stop) => stop.dispatch_note)
         .filter((note): note is NonNullable<typeof note> => !!note);
       confirmedEventPayloads = await this.confirmDraftNotesInTx(
@@ -947,19 +1010,13 @@ export class RouteFlowService {
     // state). The route is now `dispatched` (OPEN) holding confirmed notes, so
     // the reconciler derives `processing → shipped` and caps there. Single
     // source of truth: no direct `orders.state` write from the route.
-    const dispatchedOrderIds: number[] = [];
-    for (const stop of updated.stops) {
-      const oid = await this.reconcilableOrderId(stop);
-      if (typeof oid === 'number' && !dispatchedOrderIds.includes(oid)) {
-        dispatchedOrderIds.push(oid);
-      }
-    }
-    for (const order_id of dispatchedOrderIds) {
-      await this.orderFlowService.reconcileOrderFromDispatch(order_id, store_id);
-    }
+    await this.reconcileOrdersOnRoad(updated.stops, store_id);
 
     this.logger.log(`Planilla #${id} despachada con ${updated.stops.length} paradas`);
-    return this.withDerivedStopPrepaid(updated);
+    return {
+      ...this.withDerivedStopPrepaid(updated),
+      confirmed_dispatch_notes: confirmedOrderNotes(confirmedEventPayloads),
+    };
   }
 
   /**
@@ -1039,9 +1096,24 @@ export class RouteFlowService {
       await assertExpectedDriverInTx(tx, id, store_id, opts);
       return this.applySettleInTx(tx, prepared);
     });
+    this.announceKitchen(applied.kitchen_ticket_ids);
     await this.emitSettleSideEffects(prepared, applied.deliveredEventPayload);
     emitCarrierRouteUpdated(this.eventEmitter, store_id, route, 'stop_updated');
-    return applied.updated_stop;
+    const collected_order_id = this.collectedOrderId(prepared);
+    return collected_order_id == null
+      ? applied.updated_stop
+      : { ...applied.updated_stop, collected_order_id };
+  }
+
+  /**
+   * Orden en la que la parada registra dinero recibido (no la retención sola):
+   * con ella la pantalla saca el ticket de venta.
+   */
+  private collectedOrderId(plan: PreparedStopSettle): number | null {
+    const order_id = plan.stop.dispatch_note.order_id;
+    return plan.paymentInput && plan.paymentInput.amount > 0 && order_id != null
+      ? order_id
+      : null;
   }
 
   /**
@@ -1769,7 +1841,16 @@ export class RouteFlowService {
     // delivered too (stock leaves for the whole note; the return brings back
     // the restocked units).
     let deliveredEventPayload: DeliveredNotePayload | null = null;
+    let kitchen_ticket_ids: number[] = [];
     if (dto.result === 'delivered' || dto.result === 'partial') {
+      // Una remisión que salió en borrador se confirma aquí: entrega sus platos.
+      if (stop.dispatch_note.status === 'draft') {
+        kitchen_ticket_ids = await this.dispatchNoteFlow.deliverDraftDishesInTx(tx, {
+          id: stop.dispatch_note.id,
+          order_id: stop.dispatch_note.order_id ?? null,
+          store_id: plan.store_id,
+        });
+      }
       deliveredEventPayload = await this.markDispatchNoteDeliveredInTx(
         tx,
         stop.dispatch_note as any,
@@ -1811,6 +1892,7 @@ export class RouteFlowService {
     return {
       updated_stop,
       deliveredEventPayload,
+      kitchen_ticket_ids,
     };
   }
 
@@ -2406,6 +2488,8 @@ export class RouteFlowService {
     id: number,
     items: ReadonlyArray<AtomicStopItem>,
     extraWrites?: (tx: Prisma.TransactionClient) => Promise<void>,
+    /** Salida opcional: se llena con las órdenes en las que entró dinero. */
+    collected_order_ids?: Set<number>,
   ): Promise<Array<{ stop_id: number; result: string }>> {
     const store_id = this.getStoreId();
     const user_id = RequestContextService.getContext()?.user_id;
@@ -2503,6 +2587,9 @@ export class RouteFlowService {
     for (let i = 0; i < plans.length; i++) {
       const plan = plans[i];
       if (plan.kind === 'settle') {
+        const order_id = this.collectedOrderId(plan);
+        if (order_id != null) collected_order_ids?.add(order_id);
+        this.announceKitchen(delivered[i]?.kitchen_ticket_ids);
         try {
           await this.emitSettleSideEffects(
             plan,
@@ -3810,9 +3897,16 @@ export class RouteFlowService {
     ]);
     clearTimeout(timer);
 
+    const collected_order_ids = new Set<number>();
+    for (const plan of plans) {
+      const order_id =
+        plan.kind === 'settle' ? this.collectedOrderId(plan) : null;
+      if (order_id != null) collected_order_ids.add(order_id);
+    }
     return {
       already_closed: false,
       route: this.withDerivedStopPrepaid(result.updated),
+      collected_order_ids: [...collected_order_ids],
     };
   }
 
@@ -3831,6 +3925,7 @@ export class RouteFlowService {
     for (let i = 0; i < plans.length; i++) {
       const plan = plans[i];
       if (plan.kind === 'release') continue;
+      this.announceKitchen(applied[i]?.kitchen_ticket_ids);
       const payload = applied[i]?.deliveredEventPayload ?? null;
       await this.emitSettleSideEffects(
         plan,

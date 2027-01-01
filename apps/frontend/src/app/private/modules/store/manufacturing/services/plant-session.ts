@@ -4,6 +4,7 @@ import { ActivatedRoute, Router } from '@angular/router';
 import { map } from 'rxjs/operators';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { activeStoreId } from '../../../../../core/utils/store-scoped-cache';
+import { ProductionSessionService } from '../../restaurant-ops/production/services/production-session.service';
 import { ManufacturingPlant } from '../interfaces';
 import { ManufacturingPlantsService } from './manufacturing-plants.service';
 import {
@@ -22,8 +23,8 @@ import {
  * group the day by plant.
  */
 export interface PlantSession {
-  /** Active plants of the store (empty outside Planta). */
-  readonly plants: Signal<ManufacturingPlant[]>;
+  /** Active plants of the store. */
+  readonly plants: Signal<ReadonlyArray<{ id: number; name: string }>>;
   /** `true` once the plants are known: load the day only after it. */
   readonly ready: Signal<boolean>;
   /** Plant to filter by, or `null` for the whole store. */
@@ -42,7 +43,8 @@ export interface PlantSession {
 
 /**
  * Must run in an injection context (field initializer). `enabled` is false for
- * the restaurant screens, which have no plants and make no request.
+ * the kitchen screens (QUI-1532): they make no request, show the whole store
+ * and only follow the plant chosen in «Órdenes de producción» (`?plant_id=`).
  */
 export function injectPlantSession(enabled: boolean): PlantSession {
   const route = inject(ActivatedRoute);
@@ -50,6 +52,7 @@ export function injectPlantSession(enabled: boolean): PlantSession {
   const auth = inject(AuthFacade);
   const destroyRef = inject(DestroyRef);
 
+  const session = inject(ProductionSessionService);
   const plants = signal<ManufacturingPlant[]>([]);
   const ready = signal(!enabled);
   const storageKey = plantSessionStorageKey(activeStoreId(auth));
@@ -72,8 +75,17 @@ export function injectPlantSession(enabled: boolean): PlantSession {
       });
   }
 
+  const kitchenPlant = (): number | null => {
+    const id = Number(queryPlant());
+    if (!Number.isInteger(id) || id <= 0) return null;
+    // Until the session answers, the link is trusted; the server checks access.
+    return !session.loaded() || session.plants().some((p) => p.id === id) ? id : null;
+  };
   const selection = computed(() =>
-    resolveSessionPlantSelection(plants(), queryPlant(), stored()),
+    enabled ? resolveSessionPlantSelection(plants(), queryPlant(), stored()) : kitchenPlant(),
+  );
+  const options = computed<ReadonlyArray<{ id: number; name: string }>>(() =>
+    enabled ? plants() : session.plants(),
   );
   const plantId = computed(() => {
     const value = selection();
@@ -92,12 +104,12 @@ export function injectPlantSession(enabled: boolean): PlantSession {
   };
 
   return {
-    plants: plants.asReadonly(),
+    plants: options,
     ready: ready.asReadonly(),
     plantId,
-    plantName: computed(() => plants().find((p) => p.id === plantId())?.name ?? null),
+    plantName: computed(() => options().find((p) => p.id === plantId())?.name ?? null),
     allPlants,
-    showPicker: computed(() => plants().length > 1),
+    showPicker: computed(() => options().length > 1),
     select,
     selectFrom(event: Event): void {
       const raw = (event.target as HTMLSelectElement).value;

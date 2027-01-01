@@ -30,6 +30,7 @@ import { CouponsModule } from '../../store/coupons/coupons.module';
 import { MenusModule } from '../../store/menus/menus.module';
 import { StorefrontSharedModule } from '../shared/storefront-shared.module';
 
+import { LoyaltyModule } from '../../store/loyalty/loyalty.module';
 import { ScheduledOrdersModule } from '../../store/scheduled-orders/scheduled-orders.module';
 import { ProductOptionsModule } from '../../store/product-options/product-options.module';
 @Module({
@@ -37,6 +38,8 @@ import { ProductOptionsModule } from '../../store/product-options/product-option
     PrismaModule,
     // Pedidos programados: agendamiento del checkout. Sin ciclo.
     ScheduledOrdersModule,
+    // QUI-1492: la tarjeta de fidelidad de quien compra. Sin ciclo.
+    LoyaltyModule,
     ProductOptionsModule,
     CartModule,
     // MenuAvailabilityCheckerService enforces strict carta schedule at checkout.

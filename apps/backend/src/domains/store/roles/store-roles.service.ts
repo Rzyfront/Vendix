@@ -435,7 +435,7 @@ export class StoreRolesService {
       where: {
         name: { startsWith: 'store:' },
         status: 'active',
-        ...(await hideLoyaltyPermissions(this.prisma)),
+        ...(await hideLoyaltyPermissions(this.prisma, RequestContextService.getContext()?.store_id)),
       },
       orderBy: { name: 'asc' },
     });

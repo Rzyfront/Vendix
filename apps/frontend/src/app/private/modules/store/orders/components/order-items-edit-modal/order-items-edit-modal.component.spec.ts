@@ -22,6 +22,7 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
   let ordersService: jasmine.SpyObj<StoreOrdersService>;
   let toast: jasmine.SpyObj<ToastService>;
   let ticketPrint: jasmine.SpyObj<KitchenTicketPrintService>;
+  let getProducts: jasmine.Spy;
 
   const totals = (grand: number) => ({
     subtotal: grand,
@@ -105,6 +106,7 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
     ]);
     ordersService.previewItemChanges.and.returnValue(of(previewOf()));
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']);
+    getProducts = jasmine.createSpy('getProducts').and.returnValue(of({ data: [] }));
     ticketPrint = jasmine.createSpyObj('KitchenTicketPrintService', ['printAfterFire', 'printCorrection']);
     await TestBed.configureTestingModule({
       imports: [OrderItemsEditModalComponent],
@@ -113,7 +115,7 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
         { provide: StoreOrdersService, useValue: ordersService },
         { provide: ToastService, useValue: toast },
         { provide: KitchenTicketPrintService, useValue: ticketPrint },
-        { provide: ProductsService, useValue: { getProducts: () => of({ data: [] }) } },
+        { provide: ProductsService, useValue: { getProducts } },
       ],
     })
       .overrideComponent(OrderItemsEditModalComponent, {
@@ -147,6 +149,178 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
     component.increment(component.draft()[0]);
     await settle(fixture);
     expect(component.canSave()).toBeTrue();
+  });
+
+  /**
+   * QUI-1535 · Como cajero, al agregar productos a una orden quiero ver primero
+   * los de menor precio, porque es lo que la gente más busca.
+   */
+  describe('QUI-1535 — productos de menor a mayor precio', () => {
+    const lastQuery = () => getProducts.calls.mostRecent().args[0];
+    const pageOf = (ids: number[], totalPages: number) =>
+      of({ data: ids.map((id) => ({ id })), pagination: { totalPages } });
+
+    it('la lista general y la búsqueda se piden por menor precio', async () => {
+      const { fixture, component } = create();
+      await settle(fixture);
+      expect(lastQuery()).toEqual(jasmine.objectContaining({ sort_by: 'price_asc', page: 1 }));
+      expect(lastQuery().search).toBeUndefined();
+      expect(lastQuery().featured_first).toBeUndefined();
+
+      component.onSearchInput('cafe');
+      await settle(fixture);
+      expect(lastQuery()).toEqual(
+        jasmine.objectContaining({ search: 'cafe', sort_by: 'price_asc', page: 1 }),
+      );
+    });
+
+    it('«Ver más» suma el siguiente lote sin repetir y desaparece al terminar', async () => {
+      const { fixture, component } = create();
+      getProducts.and.returnValue(pageOf([1, 2], 2));
+      component.onSearchInput('cafe');
+      await settle(fixture);
+      expect(component.hasMoreResults()).toBeTrue();
+
+      getProducts.and.returnValue(pageOf([2, 3], 2));
+      component.loadMoreResults();
+      await settle(fixture);
+      expect(lastQuery()).toEqual(jasmine.objectContaining({ search: 'cafe', page: 2 }));
+      expect(component.searchResults().map((product) => product.id)).toEqual([1, 2, 3]);
+      expect(component.hasMoreResults()).toBeFalse();
+    });
+
+    it('con otro texto escrito, «Ver más» no mezcla resultados del anterior', async () => {
+      const { fixture, component } = create();
+      getProducts.and.returnValue(pageOf([1], 2));
+      component.onSearchInput('cafe');
+      await settle(fixture);
+      component.searchTerm.set('cafe con leche');
+      expect(component.hasMoreResults()).toBeFalse();
+    });
+
+    it('muestra el precio de venta: con impuesto y con la promoción vigente', () => {
+      const { component } = create();
+      const product = { id: 1, base_price: 1000, final_price: 1190 } as unknown as Product;
+      expect(component.priceOf(product)).toBe(1190);
+      expect(
+        component.priceOf({ ...product, active_promotion: { promotional_price: 595 } }),
+      ).toBe(595);
+    });
+  });
+
+  describe('QUI-1535 — precio de las variantes y de la línea nueva', () => {
+    const variant = { id: 11, sku: 'S', final_price: 1000 };
+    const shirt = (promo: object | null) =>
+      ({
+        id: 1,
+        name: 'Camiseta',
+        base_price: 5000,
+        final_price: 5000,
+        product_variants: [variant],
+        variants_price: { price: 500, regular_price: 1000, from: true },
+        active_promotion: promo,
+      }) as unknown as Product;
+    const half = { type: 'percentage', discount_percentage: 50, promotional_price: 2500 };
+
+    it('la fila lleva el de la más barata; la variante y su línea, la misma promoción', () => {
+      const { component } = create();
+      const product = shirt(half);
+      expect(component.priceOf(product)).toBe(500);
+      expect(component.priceOf(product, product.product_variants![0])).toBe(500);
+      component.addProduct(product, product.product_variants![0]);
+      expect(component.draft().at(-1)!.display_price).toBe(500);
+    });
+
+    it('un monto fijo depende del total: la línea conserva el precio de lista', () => {
+      const { component } = create();
+      const product = shirt({ type: 'fixed_amount', discount_amount: 300, promotional_price: 4700 });
+      expect(component.priceOf(product, product.product_variants![0])).toBe(700);
+      component.addProduct(product, product.product_variants![0]);
+      expect(component.draft().at(-1)!.display_price).toBe(1000);
+    });
+
+    it('si «Ver más» falla, avisa y conserva lo que ya se ve', async () => {
+      const { fixture, component } = create();
+      getProducts.and.returnValue(of({ data: [{ id: 1 }], pagination: { totalPages: 2 } }));
+      component.onSearchInput('cafe');
+      await settle(fixture);
+      getProducts.and.returnValue(throwError(() => new Error('sin red')));
+      component.loadMoreResults();
+      await settle(fixture);
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(component.searchResults().length).toBe(1);
+      expect(component.hasMoreResults()).toBeTrue();
+    });
+  });
+
+  describe('QUI-1512 — nota y «Para llevar»', () => {
+    it('viajan solo las líneas que cambiaron, también en cocina o entregadas', () => {
+      const { component } = create();
+      component.setNote(component.draft()[1], '  sin cebolla ');
+      component.toggleTakeaway(component.draft()[2]);
+      expect(component.changeSet()).toEqual({
+        details: [
+          { order_item_id: 2, notes: 'sin cebolla' },
+          { order_item_id: 3, is_takeaway: true },
+        ],
+      });
+      expect(component.hasChanges()).toBeTrue();
+      component.setNote(component.draft()[1], '');
+      component.toggleTakeaway(component.draft()[2]);
+      expect(component.hasChanges()).toBeFalse();
+    });
+
+    it('borrar la nota la manda vacía; al quitar la línea no viaja', () => {
+      const order = buildOrder();
+      order.order_items![0].notes = 'con hielo';
+      const { component } = create(order);
+      expect(component.draft()[0].note).toBe('con hielo');
+      component.setNote(component.draft()[0], '');
+      expect(component.changeSet()).toEqual({ details: [{ order_item_id: 1, notes: null }] });
+      component.remove(component.draft()[0]);
+      expect(component.changeSet()).toEqual({ remove: [{ order_item_id: 1 }] });
+    });
+
+    it('un producto nuevo lleva su nota y su marca, sin copiar las de la línea de origen', () => {
+      const order = buildOrder();
+      Object.assign(order.order_items![1], { notes: 'bien asada', is_takeaway: true });
+      const { component } = create(order);
+      component.increment(component.draft()[1]);
+      const added = component.draft()[3];
+      expect([added.note, added.takeaway]).toEqual(['', false]);
+      component.setNote(added, 'sin salsa');
+      component.toggleTakeaway(component.draft()[3]);
+      expect(component.changeSet()).toEqual({
+        add: [{ product_id: 11, quantity: 1, notes: 'sin salsa', is_takeaway: true }],
+      });
+    });
+
+    it('agregar otra vez el mismo producto no hereda la nota ni «Para llevar»', () => {
+      const { component } = create();
+      const burger = { id: 30, name: 'Hamburguesa', base_price: 20000 } as unknown as Product;
+      component.addProduct(burger, null);
+      component.setNote(component.draft().at(-1)!, 'sin cebolla');
+      component.toggleTakeaway(component.draft().at(-1)!);
+      component.addProduct(burger, null);
+      component.addProduct(burger, null);
+      expect(component.changeSet().add).toEqual([
+        { product_id: 30, quantity: 1, notes: 'sin cebolla', is_takeaway: true },
+        { product_id: 30, quantity: 2 },
+      ]);
+      // «+» en la línea marcada sí suma a esa misma línea.
+      component.increment(component.draft().at(-2)!);
+      expect(component.changeSet().add![0].quantity).toBe(2);
+    });
+
+    it('nota de la orden: solo viaja si cambió', () => {
+      const { component } = create({ ...buildOrder(), notes: 'todo junto' } as Order);
+      expect(component.orderNote()).toBe('todo junto');
+      expect(component.hasChanges()).toBeFalse();
+      component.orderNote.set('por tiempos');
+      expect(component.changeSet()).toEqual({ order_notes: 'por tiempos' });
+      component.orderNote.set(' ');
+      expect(component.changeSet()).toEqual({ order_notes: null });
+    });
   });
 
   it('removing a kitchen line sends remove and shows the ticket-cancel message from the preview', async () => {

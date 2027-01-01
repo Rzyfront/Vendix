@@ -21,6 +21,7 @@ import { BadgeComponent } from '../../../../../../shared/components/badge/badge.
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { ServiceSessionDetailsComponent } from '../../../components/service-session-details/service-session-details.component';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { RescheduleModalComponent } from '../../../../store/reservations/components/reschedule-modal/reschedule-modal.component';
 import { parseVariantAttributes } from '../../../../../../shared/utils';
@@ -59,6 +60,7 @@ import {
 })
 export class OrderDetailComponent implements OnInit, OnDestroy {
   private destroyRef = inject(DestroyRef);
+  private readonly authFacade = inject(AuthFacade);
   readonly order = signal<OrderDetail | null>(null);
 
   /** Saldo por pagar de la orden (total − pagado). */
@@ -69,6 +71,8 @@ export class OrderDetailComponent implements OnInit, OnDestroy {
   });
   readonly is_loading = signal(true);
   readonly is_new_order = signal(false);
+  /** Nombre de la cuenta para el mensaje al WhatsApp de la tienda (QUI-1543). */
+  readonly buyerName = computed(() => this.authFacade.userName() ?? '');
 
   // Wompi callback state
   readonly verifyingWompiPayment = signal(false);

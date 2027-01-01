@@ -29,6 +29,7 @@ import { ImportApplyLockService } from '../apply/import-apply-lock.service';
 import { ImportApplyTransactions } from '../apply/import-apply.ports';
 import { ImportApplyRepository, type ImportApplyDb } from '../apply/import-apply.repository';
 import { ImportRevertInterruptedPages, type ImportRevertAdoption } from '../revert/import-revert-interrupted';
+import { quantityDecimals, withQuantityDecimals, type QuantityDecimals } from '../staging/quantity-decimals';
 import { STOCK_HISTORY_KEY } from '../staging/staging.types';
 import { nextImportRunNumber } from './import-run-number';
 import { ImportRunTransitionHooks } from './import-run-hooks';
@@ -105,6 +106,14 @@ function retryContext(value: unknown): Prisma.InputJsonValue | undefined {
   if (!context) return undefined;
   const { confirm: _confirm, ...rest } = context;
   return rest as Prisma.InputJsonValue;
+}
+
+/** What a retried table keeps of `decided_by`: a kardex is still one with only its failed rows, and a list still a list (§18.3). */
+function retryDecidedBy(value: unknown, decimals: QuantityDecimals | null): { decided_by?: Prisma.InputJsonValue } {
+  const history = record(value)?.[STOCK_HISTORY_KEY];
+  const kept: Record<string, unknown> = typeof history === 'boolean' ? { [STOCK_HISTORY_KEY]: history } : {};
+  if (decimals) return { decided_by: withQuantityDecimals(kept, decimals) };
+  return Object.keys(kept).length ? { decided_by: kept as Prisma.InputJsonValue } : {};
 }
 
 /**
@@ -415,10 +424,8 @@ export class ImportRunControlService {
               layout: table.layout,
               layout_ops: (table.layout_ops ?? undefined) as Prisma.InputJsonValue | undefined,
               atomicity: table.atomicity,
-              // A kardex is still one with only its failed rows, and a list still a list (§18.3).
-              ...(typeof record(table.decided_by)?.[STOCK_HISTORY_KEY] === 'boolean'
-                ? { decided_by: { [STOCK_HISTORY_KEY]: record(table.decided_by)![STOCK_HISTORY_KEY] as boolean } }
-                : {}),
+              // Its rows are some of the column: they are read as the whole one told.
+              ...retryDecidedBy(table.decided_by, await quantityDecimals(tx, table)),
               apply_order: table.apply_order,
               status: 'ready',
               row_count: count,

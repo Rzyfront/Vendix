@@ -495,7 +495,7 @@ export class SplitAccountPaymentService {
       store_id,
       user_id,
     );
-    await this.prisma.$transaction(async (tx: any) => {
+    const applied = await this.prisma.$transaction(async (tx: any) => {
       if (cashSession)
         await this.lockOpenCashSession(tx, cashSession.id, store_id);
       await this.lockedAccount(tx, orderId, accountId);
@@ -524,7 +524,7 @@ export class SplitAccountPaymentService {
           'SPLIT_PAYMENT_METHOD',
         );
       }
-      if (RECEIVED.includes(payment.state)) return;
+      if (RECEIVED.includes(payment.state)) return false;
       if (payment.state !== 'pending')
         this.reject('El pago ya terminó y no puede confirmarse.');
       const claimed = await tx.payments.updateMany({
@@ -539,7 +539,7 @@ export class SplitAccountPaymentService {
       });
       // Lost the compare-and-set: another confirmation already owns the
       // transition and the movement.
-      if (claimed.count !== 1) return;
+      if (claimed.count !== 1) return false;
       if (cashSession) {
         await this.movements.recordSaleMovement(
           cashSession.id,
@@ -554,9 +554,14 @@ export class SplitAccountPaymentService {
           tx,
         );
       }
+      return true;
     });
     const effectsPending = await this.reconcileAfterRegistered(paymentId);
-    return this.response(orderId, paymentId, effectsPending);
+    return {
+      ...(await this.response(orderId, paymentId, effectsPending)),
+      // Otro equipo ya lo había confirmado y sacó su ticket.
+      ...(applied ? {} : { payment_confirmation_applied: false }),
+    };
   }
 
   /**

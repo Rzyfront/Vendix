@@ -21,6 +21,7 @@ import { CANCEL_REASON_PRESETS } from '../../../../../../shared/constants/cancel
 import { DialogService, ToastService, ResponsiveDataViewComponent, TableAction } from '../../../../../../shared/components/index';
 import { ItemListComponent } from '../../../../../../shared/components/item-list/item-list.component';
 import { TableComponent } from '../../../../../../shared/components/table/table.component';
+import { OrderPaymentSealsReader } from '../../../payment-center/components/order-payment-seal/order-payment-seal.component';
 import { Order, OrderState } from '../../interfaces/order.interface';
 import { OrderDispatchFlowComponent } from '../order-dispatch-flow/order-dispatch-flow.component';
 import type { DispatchMethod } from '../dispatch-method-selector-modal/dispatch-method-selector-modal.component';
@@ -51,7 +52,7 @@ describe('OrdersListComponent semantic mobile actions', () => {
         { provide: StoreOrdersService, useValue: service },
         // Los inyecta el flujo de «Enviar» al abrirse.
         { provide: RepartosService, useValue: {} }, { provide: DispatchNotesService, useValue: {} },
-        { provide: StoreSettingsFacade, useValue: { dispatch: signal(null) } },
+        { provide: StoreSettingsFacade, useValue: { dispatch: signal(null), settings: signal(null) } },
         { provide: OrderPrintService, useValue: print },
         { provide: KitchenTicketsService, useValue: { fireOrderItems: jasmine.createSpy('fireOrderItems').and.returnValue(NEVER) } },
         { provide: KitchenTicketPrintService, useValue: { printAfterFire: jasmine.createSpy('printAfterFire') } },
@@ -83,6 +84,26 @@ describe('OrdersListComponent semantic mobile actions', () => {
   it('V8: los títulos de la tabla están en español', () => {
     expect(component.columns().map((column) => column.label)).toEqual([
       'Orden', 'Cliente', 'Canal', 'Estado', 'Neto actual', 'Saldo', 'Fecha',
+    ]);
+  });
+
+  it('QUI-1520: la orden con sello se tiñe y muestra la columna «Pago»; las demás siguen igual', async () => {
+    const seal = { payment_ref: 'p', score: 12, alert: null, validated_at: null };
+    const read = spyOn(TestBed.inject(OrderPaymentSealsReader), 'read').and.returnValue(of(new Map([
+      [12, { ...seal, order_id: 12, status: 'validated' as const }],
+      [13, { ...seal, order_id: 13, status: 'possible_fraud' as const }],
+    ])));
+    component.orders.set([order(), { ...order(), id: 13 } as Order, { ...order(), id: 14 } as Order]);
+    await fixture.whenStable();
+
+    expect(read).toHaveBeenCalled();
+    expect(component.columns().map((column) => column.label)).toEqual([
+      'Orden', 'Cliente', 'Canal', 'Estado', 'Pago', 'Neto actual', 'Saldo', 'Fecha',
+    ]);
+    expect(component.columns().find((column) => column.key === 'payment_seal')?.template).toBeDefined();
+    expect(component.cardConfig().extraTemplate).toBeDefined();
+    expect([12, 13, 14].map((id) => component.rowClassFn({ id }, 0))).toEqual([
+      'order-row--validated', 'order-row--fraud', undefined,
     ]);
   });
 

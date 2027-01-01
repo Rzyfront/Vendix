@@ -5,8 +5,7 @@ import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { InventorySerialNumbersService } from '../../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { SerialNumberEnforcementService } from '../../../inventory/serial-numbers/serial-number-enforcement.service';
-import { costLayerUnits } from '../../../inventory/shared/helpers/cost-layer-units.helper';
-import { restockAtSoldCost } from '../../../inventory/shared/helpers/restock-at-sold-cost.helper';
+import { restockAtSoldCost, restockLeafAtCost } from '../../../inventory/shared/helpers/restock-at-sold-cost.helper';
 import { replacementNoteOf } from '../../shared/booked-sale-cost.util';
 import { addReturnedCosts, returnedTotal, type CostExit } from '../../shared/cost-exit';
 import { returnedLeafCost, returnedParts } from '../../shared/returned-parts.util';
@@ -710,34 +709,17 @@ export class ReturnDecisionService {
       const location_id = await this.stockLevels.getDefaultLocationForProduct(
         leaf.product_id, leaf.product_variant_id ?? undefined, tx,
       );
-      const moved = await this.stockLevels.updateStock(
-        {
-          product_id: leaf.product_id,
-          variant_id: leaf.product_variant_id ?? undefined,
-          location_id,
-          quantity_change: quantity,
-          movement_type: 'return',
-          movement_unit_cost: unit_cost > 0 ? unit_cost : undefined,
-          reason,
-          source_module: 'return_decision',
-          user_id,
-          create_movement: true,
-          validate_availability: false,
-          afterCommit: after.stock,
-        },
-        tx,
-      );
-      // `updateStock(return)` no recrea la capa de costo.
-      await tx.inventory_cost_layers.create({
-        data: {
-          organization_id: order.stores.organization_id,
-          product_id: leaf.product_id,
-          product_variant_id: leaf.product_variant_id,
-          location_id,
-          quantity_remaining: costLayerUnits(moved?.stock_level?.quantity_on_hand, quantity),
-          unit_cost: new Prisma.Decimal(unit_cost),
-          received_at: new Date(),
-        },
+      await restockLeafAtCost(tx, this.stockLevels, order.stores.organization_id, unit_cost, {
+        product_id: leaf.product_id,
+        variant_id: leaf.product_variant_id ?? undefined,
+        location_id,
+        quantity_change: quantity,
+        reason,
+        source_module: 'return_decision',
+        user_id,
+        create_movement: true,
+        validate_availability: false,
+        afterCommit: after.stock,
       });
       returned_cost += quantity * unit_cost;
       addReturnedCosts(exits, parts.map((part) => part.exit), by_part.map((cost) => cost * quantity));

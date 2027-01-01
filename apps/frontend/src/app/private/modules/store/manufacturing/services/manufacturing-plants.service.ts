@@ -7,6 +7,7 @@ import {
   CreateManufacturingPlantDto,
   ManufacturingPlant,
   ManufacturingPlantManager,
+  PlantProduct,
   UpdateManufacturingPlantDto,
 } from '../interfaces';
 import { ApiResponse, handleManufacturingError } from './manufacturing-api.util';
@@ -42,6 +43,16 @@ export class ManufacturingPlantsService {
       .pipe(
         map((res) => res.data ?? []),
         catchError((e) => handleManufacturingError(e)),
+      );
+  }
+
+  /** QUI-1532 — everything the store produces, with the plant that makes each one. */
+  producibleProducts(): Observable<PlantProduct[]> {
+    return this.http
+      .get<ApiResponse<PlantProduct[]>>(`${this.apiUrl}${this.basePath}/products`)
+      .pipe(
+        map((res) => res.data ?? []),
+        catchError((e) => handleManufacturingError(e, 'No se pudieron cargar los productos')),
       );
   }
 

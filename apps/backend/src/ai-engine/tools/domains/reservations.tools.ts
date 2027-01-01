@@ -1242,7 +1242,7 @@ export function createReservationsTools(
       version: '1',
       domain: 'reservations',
       description:
-        'Cambia el estado de una reserva: confirmar, iniciar, cancelar, completar, marcar que no asistió o registrar su llegada. Úsala para «confirma la cita de Ana» o «ya llegó el cliente». No la uses para cambiar fecha u hora (reschedule_booking) ni para crear una reserva (manage_bookings). Requiere que leas antes get_booking, porque cada cambio parte de un estado válido; confirmar exige el abono pedido si la reserva lo tiene, y registrar llegada solo aplica a reservas confirmadas en tiendas de servicios u hotel. Al iniciar una reserva libre sin estación puedes asignar o cambiar quién atiende con provider_id. Devuelve el estado anterior y el nuevo.',
+        'Cambia el estado de una reserva: confirmar, iniciar, cancelar, completar, marcar que no asistió o registrar su llegada. Úsala para «confirma la cita de Ana» o «ya llegó el cliente». No la uses para cambiar fecha u hora (reschedule_booking) ni para crear una reserva (manage_bookings). Requiere que leas antes get_booking, porque cada cambio parte de un estado válido; confirmar exige el abono pedido si la reserva lo tiene, y registrar llegada solo aplica a reservas confirmadas en tiendas de servicios u hotel. El check-in de una habitación de hotel no se activa en la configuración: se hace en Recepción, con la reserva confirmada y el titular registrado en Huéspedes. Al iniciar una reserva libre sin estación puedes asignar o cambiar quién atiende con provider_id. Devuelve el estado anterior y el nuevo.',
       parameters: {
         type: 'object',
         properties: {
@@ -1462,6 +1462,8 @@ export function createReservationsTools(
                   }
                 : {}),
             },
+            // Al completar, el anticipo pagó la orden: el panel saca su ticket.
+            ...(after?.deposit_order_id && { ticket_cobro: { order_id: after.deposit_order_id } }),
             ...(await readSavedBooking(bookingId)),
           });
         } catch (error: any) {

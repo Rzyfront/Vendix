@@ -14,6 +14,7 @@ import { NotificationsSseService } from '../../store/notifications/notifications
 describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
   let receiptUploads: any;
   let eventEmitter: any;
+  let reportedPayments: { report: jest.Mock; correct: jest.Mock; withdraw: jest.Mock };
   let service: EcommerceTablesService;
   let prismaMock: any;
   let tablesService: any;
@@ -114,6 +115,11 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
 
     receiptUploads = { uploadForDiner: jest.fn().mockResolvedValue({}) };
     eventEmitter = { emit: jest.fn() };
+    reportedPayments = {
+      report: jest.fn().mockResolvedValue({ payment_id: 9 }),
+      correct: jest.fn().mockResolvedValue(undefined),
+      withdraw: jest.fn().mockResolvedValue(undefined),
+    };
     service = new EcommerceTablesService(
       prismaMock as any,
       tablesService as any,
@@ -132,6 +138,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       {} as any, // webhookHandler
       receiptUploads as any,
       eventEmitter as any,
+      reportedPayments as any,
     );
   });
 
@@ -208,7 +215,10 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       prismaMock.order_items = { findMany: jest.fn().mockResolvedValue([]) };
       const bill = await service.getBill(TOKEN);
       expect(bill.pending_payments).toEqual([
-        { payment_id: 8, amount: 106000, method_type: 'bank_transfer', has_receipt: true, awaiting_bank: false, bank_rejected: false },
+        {
+          payment_id: 8, amount: 106000, method_type: 'bank_transfer', has_receipt: true, awaiting_bank: false, bank_rejected: false,
+          store_payment_method_id: null, method_name: null, reference: null, editable: false,
+        },
       ]);
     });
 
@@ -284,6 +294,49 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       expect(result.session_id).toBeUndefined();
       expect(tablesService.update).not.toHaveBeenCalled();
       expect(tableSessionsService.openTableSessionPublic).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('QUI-1492: orden a nombre de un cliente por una tarjeta sin confirmar', () => {
+    const card = (holder_name: string | null) => ({ card: { holder_name, account: { customer_id: 9 } } });
+    const seen = async (loyalty_card_orders: object[], customer_id: number | null = 9) => {
+      mockTableFound();
+      setBehavior('menu_only');
+      tablesService.getActiveSession.mockResolvedValue({ id: SESSION_ID, order_id: ORDER_ID });
+      prismaMock.orders.findFirst.mockImplementation(async ({ select }: any) =>
+        select.loyalty_card_orders
+          ? { loyalty_card_orders }
+          : { customer_id },
+      );
+      prismaMock.users = {
+        findFirst: jest.fn().mockResolvedValue({ first_name: 'Guardado', last_name: 'Reservado' }),
+      };
+      return (await service.resolveByToken(TOKEN)).customer;
+    };
+
+    it('en la mesa se ve el nombre que escribió, no el guardado', async () => {
+      expect(await seen([card('Ana Prueba')])).toEqual({ id: 9, name: 'Ana' });
+    });
+
+    it('si la orden sigue sin cliente, se ve igual', async () => {
+      expect(await seen([card('Ana Prueba')], null)).toEqual({ id: 9, name: 'Ana' });
+      expect(await seen([], null)).toBeNull();
+    });
+
+    it('solo cuenta la tarjeta del cliente que tiene hoy la orden', async () => {
+      await seen([]);
+      const asked = prismaMock.orders.findFirst.mock.calls.find(([args]: any) => args.select?.loyalty_card_orders);
+      expect(asked[0].select.loyalty_card_orders.where).toEqual({
+        card: { confirmed_at: null, account: { customer_id: 9 } },
+      });
+    });
+
+    it('si eliminó la tarjeta, «Cliente»', async () => {
+      expect(await seen([card(null)])).toEqual({ id: 9, name: 'Cliente' });
+    });
+
+    it('sin tarjeta, el primer nombre de siempre', async () => {
+      expect(await seen([])).toEqual({ id: 9, name: 'Guardado' });
     });
   });
 
@@ -726,7 +779,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       arrange({ payments: [voided] });
       await expect(service.getBill(TOKEN)).resolves.toMatchObject({ total_paid: 0, balance_due: TOTAL });
       await pay();
-      expect(prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(TOTAL);
+      expect(reportedPayments.report.mock.calls[0][1].amount).toBe(TOTAL);
     });
 
     it.each([
@@ -741,15 +794,17 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       (service as any).storePaymentMethodsService.findOne.mockResolvedValue({ id: 1, state: 'enabled', system_payment_method: { type } });
       await expect(service.getBill(TOKEN)).resolves.toMatchObject({ suggested_tip: { amount: 6000, total_with_tip: TOTAL + 6000 } });
       await pay();
-      const { data } = prismaMock.payments.create.mock.calls[0][0];
+      const [orderId, data, , actor] = reportedPayments.report.mock.calls[0];
+      expect(orderId).toBe(ORDER_ID);
       expect(data.amount).toBe(TOTAL);
-      expect(data.gateway_response.suggested_tip).toBe(tip);
+      expect(actor).toMatchObject({ source: 'diner' });
+      expect(actor.extra.suggested_tip).toBe(tip);
     });
 
     it('pago parcial en línea: solo puede pagar lo que falta', async () => {
       arrange({ payments: [{ state: 'succeeded', amount: 50000 }] });
       await pay();
-      expect(prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(10000);
+      expect(reportedPayments.report.mock.calls[0][1].amount).toBe(10000);
     });
 
     describe('QUI-1488: el mesero confirmó una transferencia y falta el banco', () => {
@@ -769,6 +824,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
           ).rejects.toMatchObject({ errorCode: 'POS_TABLE_AWAITING_TRANSFER_001' });
         }
         expect(prismaMock.payments.create).not.toHaveBeenCalled();
+        expect(reportedPayments.report).not.toHaveBeenCalled();
       });
 
       it('por una parte: solo puede pagar el resto', async () => {
@@ -778,13 +834,13 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
         ).rejects.toMatchObject({ errorCode: 'POS_TABLE_AWAITING_TRANSFER_001' });
         await expect(service.getBill(TOKEN)).resolves.toMatchObject({ balance_due: TOTAL, payable_amount: 20000 });
         await pay();
-        expect(prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(20000);
+        expect(reportedPayments.report.mock.calls[0][1].amount).toBe(20000);
       });
 
       it('si Pagos la rechazó, puede volver a pagar', async () => {
         arrange({ payments: [awaited(TOTAL, { bank_rejected_at: '2026-12-29T10:00:00.000Z' })] });
         await pay();
-        expect(prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(TOTAL);
+        expect(reportedPayments.report.mock.calls[0][1].amount).toBe(TOTAL);
       });
 
       it('la cuenta le dice al celular cuál espera al banco', async () => {
@@ -808,6 +864,99 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
     it('orden a crédito: conserva los abonos que no están en los pagos', async () => {
       arrange({ payment_form: '2', total_paid: 20000, remaining_balance: 40000 });
       await expect(service.getBill(TOKEN)).resolves.toMatchObject({ total_paid: 20000, balance_due: 40000 });
+    });
+
+    describe('QUI-1519: el comensal avisa su pago con comprobante', () => {
+      const FILE = { buffer: Buffer.from('x') } as Express.Multer.File;
+      const reported = (amount: number, receipt = true) => ({
+        id: 5, state: 'pending', amount, receipt_uploaded_at: receipt ? new Date() : null,
+        gateway_response: { table_session_id: SESSION_ID, reported_payment: { source: 'diner', by_user_id: null, by_name: null, at: 'x' } },
+      });
+      const method = (type: string) =>
+        (service as any).storePaymentMethodsService.findOne.mockResolvedValue({
+          id: 1, state: 'enabled', system_payment_method: { type, processing_mode: 'DIRECT' },
+        });
+      const allowAttempts = () => jest.spyOn(service as any, 'assertDinerReceiptAttempts').mockResolvedValue(undefined);
+
+      it.each(['bank_transfer', 'card', 'voucher', 'paypal'])('%s: el aviso viaja con su archivo y su parte del total', async (type) => {
+        arrange({});
+        method(type);
+        allowAttempts();
+        await expect(
+          service.payTable(TOKEN, { store_payment_method_id: 1, amount: 20000, idempotency_key: 'k-1' } as any, undefined, FILE),
+        ).resolves.toEqual({ payment_id: 9, state: 'pending' });
+        expect(reportedPayments.report).toHaveBeenCalledWith(
+          ORDER_ID, expect.objectContaining({ store_payment_method_id: 1, amount: 20000, idempotency_key: 'k-1' }), FILE,
+          expect.objectContaining({ source: 'diner' }),
+        );
+        expect(prismaMock.payments.create).not.toHaveBeenCalled();
+      });
+
+      it('lo que ya avisó con comprobante no se paga otra vez', async () => {
+        arrange({ payments: [reported(40000)] });
+        await expect(service.getBill(TOKEN)).resolves.toMatchObject({ balance_due: TOTAL, payable_amount: 20000 });
+        await expect(
+          service.payTable(TOKEN, { store_payment_method_id: 1, amount: TOTAL } as any),
+        ).rejects.toMatchObject({ errorCode: 'REPORTED_PAYMENT_NOT_ALLOWED_001' });
+      });
+
+      it('si la red repite el envío, responde con el aviso que ya quedó', async () => {
+        const row = reported(TOTAL);
+        const sent = {
+          ...row, store_payment_method_id: 1,
+          gateway_response: { ...row.gateway_response, reported_payment: { ...row.gateway_response.reported_payment, request_key: 'k-1' } },
+        };
+        arrange({ payments: [sent] });
+        method('bank_transfer');
+        for (const amount of [TOTAL, undefined]) {
+          await expect(
+            service.payTable(TOKEN, { store_payment_method_id: 1, amount, idempotency_key: 'k-1' } as any, undefined, FILE),
+          ).resolves.toEqual({ payment_id: 5, state: 'pending' });
+        }
+        expect(reportedPayments.report).not.toHaveBeenCalled();
+        await expect(
+          service.payTable(TOKEN, { store_payment_method_id: 1, amount: TOTAL, idempotency_key: 'k-2' } as any, undefined, FILE),
+        ).rejects.toMatchObject({ errorCode: 'REPORTED_PAYMENT_NOT_ALLOWED_001' });
+      });
+
+      it('lo avisado que no llegó al banco se puede volver a pagar', async () => {
+        const row = reported(TOTAL);
+        const gateway_response = {
+          ...row.gateway_response, metadata: { bank_rejected_at: new Date(Date.now() + 1000).toISOString() },
+        };
+        arrange({ payments: [{ ...row, gateway_response }] });
+        await expect(service.getBill(TOKEN)).resolves.toMatchObject({ payable_amount: TOTAL });
+      });
+
+      it('pedir que cobren en efectivo no le impide pagar en línea', async () => {
+        arrange({ payments: [reported(TOTAL, false)] });
+        await expect(service.getBill(TOKEN)).resolves.toMatchObject({ payable_amount: TOTAL });
+      });
+
+      it('corrige y retira solo si la tienda cobra desde la mesa', async () => {
+        arrange({});
+        const dto = { store_payment_method_id: 1, amount: 10000 };
+        await service.correctReportedPayment(TOKEN, 5, dto);
+        expect(reportedPayments.correct).toHaveBeenCalledWith(ORDER_ID, 5, dto, undefined, 'diner');
+        await service.withdrawReportedPayment(TOKEN, 5);
+        expect(reportedPayments.withdraw).toHaveBeenCalledWith(ORDER_ID, 5, 'diner');
+        (service as any).getQrSettings.mockResolvedValue({ enable_table_checkout: false });
+        await expect(service.withdrawReportedPayment(TOKEN, 5)).rejects.toMatchObject({ errorCode: 'TABLE_INVALID_STATUS' });
+      });
+
+      it('ofrece los métodos encendidos y dice cuáles piden comprobante', async () => {
+        arrange({});
+        const row = (id: number, type: string, state = 'enabled') => ({
+          id, state, display_name: type, system_payment_method: { type, name: type, processing_mode: 'DIRECT' },
+        });
+        (service as any).storePaymentMethodsService.getEnabledForStore = jest.fn().mockResolvedValue([
+          row(1, 'cash'), row(2, 'bank_transfer'), row(3, 'card'), row(4, 'wompi'), row(5, 'wallet'), row(6, 'voucher', 'disabled'),
+        ]);
+        const methods = await service.getTablePaymentMethods(TOKEN);
+        expect(methods.map(({ type, requires_receipt }) => [type, requires_receipt])).toEqual([
+          ['cash', false], ['bank_transfer', true], ['card', true], ['wompi', false],
+        ]);
+      });
     });
 
     it('QUI-1360: a crédito con una cuota condonada, solo se le cobra lo que aún debe', async () => {

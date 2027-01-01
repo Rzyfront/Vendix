@@ -1,3 +1,4 @@
+import type { ChargeTicketRef } from '../../../../../core/utils/charge-ticket.util';
 import { InstanceComment } from './workflow-ops.interfaces';
 import { WorkflowFieldDef } from '../../../../../shared/workflows/contract/workflow-contract';
 
@@ -260,6 +261,8 @@ export interface AiToolCallDecision {
   status: AiToolCallStatus;
   error?: string;
   record_id?: number | null;
+  /** Venta que quedó cobrada al aprobar. */
+  ticket_cobro?: ChargeTicketRef;
   [key: string]: unknown;
 }
 

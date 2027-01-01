@@ -259,6 +259,7 @@ export class PlatformInvoicingPersistenceService {
       global_discount_amount: (meta['global_discount_amount'] as number) ?? 0,
       operation_type: (meta['operation_type'] as string) ?? '10',
       counterpart_account_code: (meta['counterpart_account_code'] as string | null) ?? null,
+      revenue_mapping_key: (meta['revenue_mapping_key'] as string | undefined) ?? null,
       resolution_id: (meta['resolution_id'] as number | null) ?? null,
       issue_date: (meta['issue_date'] as string | null) ?? null,
     };
@@ -301,6 +302,8 @@ export interface PlatformInvoiceSnapshotPayload {
    * `subscription-fiscal.service.ts` al emitir el journal entry.
    */
   counterpart_account_code?: string | null;
+  /** Mapping key del ingreso, si la venta tiene la suya (`createPlatformInvoice`). */
+  revenue_mapping_key?: string | null;
   /** Resolución DIAN que numeró el documento (si vino explícita del operador). */
   resolution_id?: number | null;
   /** Fecha de emisión (YYYY-MM-DD). */

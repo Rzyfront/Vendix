@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { STAFF_WHATSAPP_WHERE } from '../domains/store/orders/shared/sale-lane.util';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { syncDenormalizedProductStock } from '../domains/store/inventory/shared/helpers/sync-product-stock.helper';
 import {
@@ -8,6 +9,7 @@ import {
   lockStockLevel,
 } from '../domains/store/inventory/shared/helpers/stock-lock.helper';
 import { OrderHistoryService } from '../domains/store/orders/order-history/order-history.service';
+import { releaseLoyaltyRewardInTx } from '../domains/store/loyalty/rewards/loyalty-reward-claim.util';
 import { OrderLineBookingsService } from '../domains/store/reservations/order-line-bookings.service';
 import {
   PRODUCTION_SALE_CANCELLED_EVENT,
@@ -83,6 +85,10 @@ export class PaymentTimeoutCleanupJob {
                 },
               },
             },
+            // QUI-1492: un pedido de $0 por un premio de fidelidad tampoco espera
+            // un pago: lo acepta o lo cancela la tienda. Con cualquier otro cupón
+            // se sigue cancelando.
+            { NOT: { grand_total: { lte: 0 }, loyalty_rewards: { some: {} } } },
             // Datáfono (`voucher`): se paga al recibir o recoger, así que el
             // pago pendiente no es un checkout abandonado. Sin esto la orden
             // se cancelaba a las 2 h, antes de que la tienda la entregara.
@@ -141,6 +147,17 @@ export class PaymentTimeoutCleanupJob {
                 },
               },
             },
+            // QUI-1519 — con un pago avisado hay un comprobante por revisar: decide caja.
+            ...(['staff', 'diner'] as const).map((source) => ({
+              NOT: {
+                payments: {
+                  some: {
+                    state: 'pending' as const,
+                    gateway_response: { path: ['reported_payment', 'source'], equals: source },
+                  },
+                },
+              },
+            })),
             // QUI-1311: una orden que quedó sin ítems activos no se cierra
             // sola; la tienda decide entre cancelarla y modificarla. Espejo de
             // `isEmptiedOrder`, en positivo: `refunded_qty` nulo haría que un
@@ -161,6 +178,12 @@ export class PaymentTimeoutCleanupJob {
                 },
               ],
             },
+            // QUI-1533: el pedido de WhatsApp que registró la tienda espera su pago
+            // como cualquier venta de caja: no es un checkout abandonado.
+            { NOT: STAFF_WHATSAPP_WHERE },
+            // QUI-1543: el pago se acuerda con la tienda por WhatsApp, así que el
+            // pedido nace sin fila de `payments`: tampoco es un checkout abandonado.
+            { NOT: { channel: 'whatsapp', payments: { none: {} } } },
           ],
           // checkout-whatsapp-location-fallback (Paso 1): órdenes con envío
           // por asignar (`pending_shipping_assignment`) se crean SIN fila de
@@ -180,6 +203,7 @@ export class PaymentTimeoutCleanupJob {
           id: true,
           order_number: true,
           store_id: true,
+          coupon_id: true,
           stores: { select: { organization_id: true } },
         },
         take: 50, // Process in batches
@@ -272,7 +296,7 @@ export class PaymentTimeoutCleanupJob {
   /**
    * Cancel a stale order within a transaction:
    * 1. Release active stock reservations and restore stock levels
-   * 2. Cancel the order
+   * 2. Cancel the order, and give its loyalty reward back (QUI-1492)
    * 3. Cancel its bookings: station/professional allocations and plan seats go
    *    back (QUI-1151); a booking with a deposit is kept, its allocation released
    * 4. Cancel any pending payments
@@ -281,6 +305,7 @@ export class PaymentTimeoutCleanupJob {
     id: number;
     order_number: string;
     store_id: number;
+    coupon_id?: number | null;
     stores?: { organization_id: number | null } | null;
   }) {
     await this.prisma.$transaction(async (tx) => {
@@ -345,6 +370,8 @@ export class PaymentTimeoutCleanupJob {
           updated_at: new Date(),
         },
       });
+
+      if (order.coupon_id != null) await releaseLoyaltyRewardInTx(tx, { order_id: order.id });
 
       // Plan order-truth-and-invoice-tz (Step 6) — job en background, sin
       // actor HTTP: source explícito 'job'. `fromState` es literal porque el

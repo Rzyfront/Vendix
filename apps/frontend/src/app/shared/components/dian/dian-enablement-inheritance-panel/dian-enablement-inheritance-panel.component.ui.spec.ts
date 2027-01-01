@@ -87,6 +87,7 @@ describe('DianEnablementInheritancePanelComponent (UI)', () => {
     expect(t).toContain(LEGAL);
     expect(t).toContain(`saldrán a nombre del NIT ${NIT}, dueño del software`);
     expect(t).toContain('producción');
+    expect(t).toContain('Se usará el PIN del software que tengas guardado');
   });
 
   it('keeps the button disabled until the checkbox is checked, then POSTs and emits inherited', async () => {
@@ -122,6 +123,7 @@ describe('DianEnablementInheritancePanelComponent (UI)', () => {
     f.componentInstance.inherit();
     f.detectChanges();
     expect(text(f)).toContain('El PIN guardado no coincide con el del software ya habilitado');
+    expect(text(f)).toContain('«Ajustar» › «Credenciales»');
     expect(emitted.length).toBe(0);
   });
 });

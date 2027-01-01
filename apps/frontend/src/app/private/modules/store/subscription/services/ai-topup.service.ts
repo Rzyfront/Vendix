@@ -4,6 +4,7 @@ import { Observable } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import type { WompiWidgetConfig } from '../../../../../core/services/wompi-checkout.service';
 import { ApiResponse } from '../interfaces/store-subscription.interface';
+import type { BillingProfile } from './store-subscription.service';
 
 /**
  * Cuotas de IA T7 / QUI-1475 — paid AI token top-ups.
@@ -38,9 +39,20 @@ export interface AiTopupOffer {
 
 /** `checkout`: Wompi's window (PSE, Nequi...). */
 export type AiTopupPaymentMethod = 'card' | 'checkout';
+/** QUI-1531 — given by Vendix as a reward: nothing was charged. */
+export const AI_TOPUP_REWARD_METHOD = 'reward';
 
 /** `reversed`: paid, then voided/refunded/charged back (tokens no longer count). */
 export type AiTopupState = 'pending' | 'paid' | 'failed' | 'reversed';
+
+/** QUI-1502 — Vendix's invoice of a top-up. `in_process`: still being issued. */
+export interface AiTopupInvoice {
+  status: 'in_process' | 'issued' | 'credited';
+  number: string | null;
+  credit_note_number: string | null;
+}
+
+export type AiTopupDocument = 'invoice' | 'credit_note';
 
 export interface AiTopup {
   id: number;
@@ -55,7 +67,7 @@ export interface AiTopup {
   created_at: string;
   failure_reason: string | null;
   validity_days: number;
-  payment_method: AiTopupPaymentMethod;
+  payment_method: AiTopupPaymentMethod | typeof AI_TOPUP_REWARD_METHOD;
   gateway_payment_method: string | null;
   expired: boolean;
   /** Window payment not finished yet: nothing was charged. */
@@ -65,6 +77,8 @@ export interface AiTopup {
   idempotency_key: string;
   /** Wompi's window, only while the payment is left to finish. */
   checkout?: WompiWidgetConfig;
+  /** Only in the history; `null` when Vendix does not invoice it. */
+  invoice?: AiTopupInvoice | null;
 }
 
 export interface AiTopupBalance {
@@ -77,6 +91,8 @@ export interface AiTopupSummary {
   saved_card: { brand: string | null; last4: string | null } | null;
   balance: AiTopupBalance;
   topups: AiTopup[];
+  /** Vendix invoices top-ups and this store's billing data is incomplete. */
+  billing_data_required?: boolean;
 }
 
 export interface AiTopupHistoryPage {
@@ -86,6 +102,11 @@ export interface AiTopupHistoryPage {
 
 /** Backend error when the subscription has no chargeable saved card. */
 export const AI_TOPUP_NO_CARD_ERROR = 'AI_TOPUP_001';
+/** The billing data is missing or wrong: nothing was charged. */
+export const AI_TOPUP_BILLING_DATA_ERRORS: readonly string[] = [
+  'SUBSCRIPTION_FISCAL_001',
+  'SUBSCRIPTION_FISCAL_002',
+];
 const UNANSWERED_KEY = 'vendix.ai-topup.unanswered';
 const UNANSWERED_ID_KEY = 'vendix.ai-topup.unanswered-id';
 
@@ -129,6 +150,7 @@ export class AiTopupService {
     idempotencyKey: string,
     offer: Pick<AiTopupOffer, 'code' | 'version'>,
     paymentMethod: AiTopupPaymentMethod,
+    billingProfile?: BillingProfile,
   ): Observable<ApiResponse<AiTopup>> {
     return this.http.post<ApiResponse<AiTopup>>(this.baseUrl, {
       idempotency_key: idempotencyKey,
@@ -136,6 +158,15 @@ export class AiTopupService {
       offer_version: offer.version,
       payment_method: paymentMethod,
       return_url: this.returnUrl(),
+      ...(billingProfile ? { billing_profile: billingProfile } : {}),
+    });
+  }
+
+  /** PDF of the invoice of a top-up, or of the credit note of a returned one. */
+  downloadDocument(id: number, document: AiTopupDocument): Observable<Blob> {
+    return this.http.get(`${this.baseUrl}/${id}/invoice/pdf`, {
+      params: { document },
+      responseType: 'blob',
     });
   }
 
@@ -233,5 +264,6 @@ export function aiTopupMethodLabel(
   topup: Pick<AiTopup, 'payment_method' | 'gateway_payment_method'>,
 ): string {
   if (topup.payment_method === 'card') return 'Tarjeta guardada';
+  if (topup.payment_method === AI_TOPUP_REWARD_METHOD) return 'Recompensa de Vendix';
   return GATEWAY_METHOD_LABELS[topup.gateway_payment_method ?? ''] ?? 'PSE, Nequi u otro medio';
 }

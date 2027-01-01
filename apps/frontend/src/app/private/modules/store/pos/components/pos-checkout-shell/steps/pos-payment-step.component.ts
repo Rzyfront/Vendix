@@ -13,7 +13,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Observable, Subscription, finalize, firstValueFrom, switchMap } from 'rxjs';
+import { Observable, Subscription, finalize, firstValueFrom, switchMap, tap } from 'rxjs';
 
 import {
   SpinnerComponent,
@@ -55,6 +55,7 @@ import { CartState } from '../../../models/cart.model';
 import { PosCartService } from '../../../services/pos-cart.service';
 import { PosRestaurantIntegrationService } from '../../../services/pos-restaurant-integration.service';
 import { extractApiError } from '../../../../../../../shared/utils/http-error.util';
+import { finishInBackground } from '../../../../../../../core/utils/finish-in-background.util';
 import { isTipPolicyActive } from '../../../../../../../core/utils/tip-policy.util';
 import { isOnscreenKeypadEnabled } from '../../../../../../../core/utils/onscreen-keypad.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
@@ -85,6 +86,7 @@ import {
 import { PosSaleReplacementService } from '../../../services/pos-sale-replacement.service';
 import { PosSaleReplacementNoticeComponent } from '../../pos-sale-replacement-notice.component';
 import { PosSellerCodeService } from '../../../services/pos-seller-code.service';
+import { SaleTicketAutoPrintService } from '../../../services/sale-ticket-auto-print.service';
 import { PosSellerCodeFieldComponent } from '../../pos-seller-code-field/pos-seller-code-field.component';
 import { PosCashRegisterService } from '../../../services/pos-cash-register.service';
 import { CartItem } from '../../../models/cart.model';
@@ -98,6 +100,7 @@ import { MultiSelectorOption } from '../../../../../../../shared/components/mult
 import { SavedSaleTotals, savedSaleTotals } from '../../../utils/saved-sale-totals.util';
 import { randomUuid } from '../../../../../../../shared/utils/random-uuid.util';
 import { panelClock } from '../../../../../../../shared/utils/panel-reading.util';
+import { PosLoyaltyComponent } from '../../pos-loyalty/pos-loyalty.component';
 
 /**
  * Cobro multimétodo de contado: traduce los tramos del collector al DTO del
@@ -195,6 +198,7 @@ export function isAdoptedOrEditedOrder(
     DepositPaymentModalComponent,
     PosSellerCodeFieldComponent,
     PosSaleReplacementNoticeComponent,
+    PosLoyaltyComponent,
   ],
   templateUrl: './pos-payment-step.component.html',
   styleUrl: './pos-payment-step.component.scss',
@@ -332,6 +336,13 @@ export class PosPaymentStepComponent implements OnInit {
   protected readonly replacesCreditSale = computed(
     () =>
       !this.isAnonymous() && !this.isAlias() && this.saleReplacement.matches(this.cartState()),
+  );
+  protected readonly loyaltyAllowed = computed(
+    () =>
+      this.editingOrderId() == null &&
+      this.sessionId() == null &&
+      this.reservationContext() == null &&
+      this.cartState()?.linkedOrderId == null,
   );
   private readonly paymentService = inject(PosPaymentService);
   private readonly serialNumbersService = inject(SerialNumbersService);
@@ -726,6 +737,8 @@ export class PosPaymentStepComponent implements OnInit {
   private wompiPaymentDbId: number | null = null;
   /** Montos guardados de la venta que espera a Wompi, para la confirmación. */
   private wompiSaleTotals: SavedSaleTotals = {};
+  private wompiOrderId: number | null = null;
+  private readonly saleTicket = inject(SaleTicketAutoPrintService);
   readonly wompiPollingState = signal<{
     active: boolean;
     attempts: number;
@@ -865,7 +878,56 @@ export class PosPaymentStepComponent implements OnInit {
       Number(summary.discountAmount ?? 0) === 0
     );
   });
-  /** True while the collector is on the «Sin costo» step (nothing to charge). */
+  /**
+   * QUI-1528: a coupon or discount leaves a new counter sale in $0. It finishes
+   * without asking for a method or amount and records a $0 payment. An open
+   * table bill is excluded (the table may owe more than this cart), and so are
+   * saved orders, which finish from their detail.
+   */
+  readonly allowZeroPayment = computed<boolean>(() => {
+    const cart = this.cartState();
+    const summary = cart?.summary;
+    if (!cart || !summary || cart.items.length === 0) return false;
+    return (
+      this.autoExecute() &&
+      this.checkoutIntent() !== 'delivery' &&
+      this.editingOrderId() == null &&
+      cart.linkedOrderId == null &&
+      this.sessionId() == null &&
+      Number(summary.total) === 0 &&
+      Number(summary.subtotal) > 0
+    );
+  });
+  /**
+   * QUI-1528: why a $0 total is not finished here and where it closes. A saved
+   * order closes with «Finalizar Orden» in its detail, and an open table bill
+   * with «Cerrar mesa»; products not saved in that bill do not say what it owes,
+   * so the hint does not send the cashier to close it. A home delivery closes
+   * through its dispatch: no hint.
+   */
+  private readonly zeroTotalHint = computed<string | null>(() => {
+    const cart = this.cartState();
+    if (!cart || cart.items.length === 0) return null;
+    if (this.checkoutIntent() === 'delivery') return null;
+    const saved = this.editingOrderId() != null || cart.linkedOrderId != null;
+    if (this.sessionId() != null) {
+      if (!saved) return 'La mesa tiene una cuenta abierta: no se puede finalizar en $0 desde aquí';
+      return cart.hasUnsavedChanges
+        ? 'La cuenta queda en $0: guárdala y ciérrala con «Cerrar mesa» en Mesas'
+        : 'La cuenta queda en $0: ciérrala con «Cerrar mesa» en Mesas';
+    }
+    if (saved) {
+      if (this.tableId() != null) return null;
+      return cart.hasUnsavedChanges
+        ? 'La orden queda en $0: guárdala y ciérrala con «Finalizar Orden» en su detalle'
+        : 'La orden queda en $0: ciérrala con «Finalizar Orden» en su detalle';
+    }
+    // Fully discounted, but no direct method can record the $0 payment.
+    return this.allowZeroPayment() && !this.noCharge() && !this.awaitingDefaultMethod()
+      ? 'Para finalizar en $0, activa Efectivo u otro medio de pago directo en la tienda'
+      : null;
+  });
+  /** True while the collector has nothing to charge («Sin costo» or full discount). */
   readonly noCharge = computed<boolean>(() => this.collector()?.noChargeActive() ?? false);
   /**
    * Base de la propina, la misma del servidor según a dónde va el cobro. La
@@ -932,7 +994,9 @@ export class PosPaymentStepComponent implements OnInit {
     const partial = c?.isPartialPayment() ?? false;
     let hint: string | null = null;
     if (c && !c.canSubmit()) {
-      if (c.mode() === 'credito') {
+      if (total === 0 && this.zeroTotalHint()) {
+        hint = this.zeroTotalHint();
+      } else if (c.mode() === 'credito') {
         hint = !c.customer() ? 'Selecciona un cliente para vender a crédito' : null;
       } else if (c.bankAccountHint()) {
         hint = c.bankAccountHint();
@@ -946,6 +1010,9 @@ export class PosPaymentStepComponent implements OnInit {
       return { label: 'Crear venta a crédito', disabled: disabledByState, hint, kind: 'credit' };
     }
     if (reservation) {
+      if (c?.noChargeActive()) {
+        return { label: 'Reservar y finalizar', disabled: disabledByState, hint, kind: 'reserve' };
+      }
       return partial
         ? { label: `Reservar y cobrar anticipo ${fmt(paid)}`, disabled: disabledByState, hint, kind: 'reserve-deposit' }
         : { label: `Reservar y cobrar ${fmt(total)}`, disabled: disabledByState, hint, kind: 'reserve' };
@@ -1573,7 +1640,23 @@ export class PosPaymentStepComponent implements OnInit {
           .pipe(switchMap(charge))
       : charge();
 
-    obs.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    // Una orden adoptada no entra como venta del POS, salvo con seriales o monedero
+    // combinado: si se factura al cobrar lo dice la orden.
+    const posSale =
+      sendsTable &&
+      (selectedCart.linkedOrderId == null || immediateSerials || walletMultiInExistingOrder);
+
+    // Una orden guardada queda cobrada aunque se salga antes de la respuesta.
+    const savedOrderId = editingId ?? selectedCart.linkedOrderId ?? null;
+    const charge$ = savedOrderId == null
+      ? obs
+      : obs.pipe(
+          this.saleTicket.recoverLostCharge(savedOrderId, { invoicesNow: posSale }),
+          tap((response) => this.printAfterLeaving(savedOrderId, response, posSale)),
+          finishInBackground(),
+        );
+
+    charge$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: (response) => {
           // CP-POS-MODAL-SCOPE-001 / Phase F.11 — flowPayOrder's response
           // shape (PayOrderResponse) does NOT carry a top-level `success`
@@ -1616,6 +1699,12 @@ export class PosPaymentStepComponent implements OnInit {
                 ...(ticketPayments ? { payments: ticketPayments } : {}),
                 // Al cobrar una orden guardada la señal viene fuera de la orden (QUI-1488).
                 ...((response as { awaiting_transfer?: boolean }).awaiting_transfer ? { awaiting_transfer: true } : {}),
+                // El desglose del tiquete no lleva los ids: la confirmación sigue esta transferencia.
+                ...(response.awaiting_transfer || response.order?.awaiting_transfer
+                  ? { transfer_charge: { payment: response.payment, payments: response.payments } }
+                  : {}),
+                // Una orden adoptada no factura al cobrar: al cerrar la ventana no se espera su factura.
+                ...(posSale ? {} : { invoices_now: false }),
               },
               payment: response.payment,
               // QUI-576 — retención sufrida: explica Total vs lo cobrado.
@@ -1662,6 +1751,23 @@ export class PosPaymentStepComponent implements OnInit {
         },
       });
   }
+
+  /**
+   * La respuesta llegó con la pantalla ya cerrada: nadie abre la confirmación,
+   * que es la que imprime, y el ticket sale desde aquí. `posSale`: se cobró como venta
+   * del POS, que factura al cobrar aunque lleve domicilio.
+   */
+  private printAfterLeaving(orderId: number, response: PosSalePaymentResponse, posSale: boolean): void {
+    if (!this.destroyRef.destroyed || response.success === false) return;
+    const paymentId = response.payment?.id;
+    if (response.nextAction && response.nextAction.type !== 'none') {
+      if (typeof paymentId === 'number') this.saleTicket.trackPending(orderId, paymentId);
+      return;
+    }
+    void this.saleTicket.afterCharge(orderId, { invoicesNow: posSale });
+    if (response.awaiting_transfer || response.order?.awaiting_transfer) this.saleTicket.trackTransfer(orderId, response);
+  }
+
   /**
    * Desglose por método para el tiquete local. Prefiere `response.payments`
    * (contrato del backend: misma forma que `payment`, solo presente si se
@@ -1743,6 +1849,8 @@ export class PosPaymentStepComponent implements OnInit {
     if (this.gateStationDeposit(submit)) return;
 
     this.processing.set(true);
+    // Se mira antes de cobrar: al responder, el carrito ya puede haber cambiado.
+    const isSavedOrder = isAdoptedOrEditedOrder(this.editingOrderId(), this.cartState()!.linkedOrderId);
 
     // QUI-1159 — libre y cuotas viajan por el mismo endpoint con su
     // `credit_type`: el abono inicial (y la cuenta de destino si fue
@@ -1775,6 +1883,7 @@ export class PosPaymentStepComponent implements OnInit {
             order: response.order,
             message: response.message,
             isCreditSale: true,
+            isSavedOrder,
             fulfillment: this.fulfillment(),
             tableId: this.tableId(),
           });
@@ -1820,6 +1929,7 @@ export class PosPaymentStepComponent implements OnInit {
     if (!nextAction) return;
 
     this.wompiSaleTotals = savedSaleTotals(response?.order);
+    this.wompiOrderId = response?.order?.id ?? response?.data?.order?.id ?? null;
     this.wompiPaymentId =
       response?.payment?.transaction_id ||
       response?.transactionId ||
@@ -1828,6 +1938,11 @@ export class PosPaymentStepComponent implements OnInit {
 
     const dbId = response?.payment?.id ?? response?.data?.payment?.id ?? null;
     this.wompiPaymentDbId = typeof dbId === 'number' ? dbId : null;
+
+    // Si se cierra la ventana o se agota la espera, el ticket sale al aprobarse.
+    if (this.wompiOrderId && this.wompiPaymentDbId && nextAction.type !== 'none') {
+      this.saleTicket.trackPending(this.wompiOrderId, this.wompiPaymentDbId);
+    }
 
     switch (nextAction.type) {
       case 'redirect':
@@ -1987,6 +2102,8 @@ export class PosPaymentStepComponent implements OnInit {
     this.wompiAwaitingPayment.set(false);
     this.wompiAwaitingMessage.set('');
     this.processing.set(false);
+    // La confirmación que abre este evento no trae la orden: no imprime.
+    void this.saleTicket.afterCharge(this.wompiOrderId);
     this.paymentCompleted.emit({
       success: true,
       message: 'Pago con Wompi procesado correctamente',

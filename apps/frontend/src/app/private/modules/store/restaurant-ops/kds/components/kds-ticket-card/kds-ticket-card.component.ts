@@ -11,7 +11,6 @@ import { ButtonComponent } from '../../../../../../../shared/components/button/b
 import { BadgeComponent, type BadgeVariant } from '../../../../../../../shared/components/badge/badge.component';
 import { kitchenStatusVariant } from '../../../../../../../shared/utils/status-tone.util';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
-import { AlertBannerComponent } from '../../../../../../../shared/components/alert-banner/alert-banner.component';
 import { TableNotePillComponent } from '../../../../../../../shared/components/table-note-pill/table-note-pill.component';
 import { KdsElapsedComponent } from '../kds-elapsed/kds-elapsed.component';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
@@ -41,7 +40,6 @@ import {
 } from '../../utils/kds-deliverable-types';
 import {
   itemHasActiveRecipe,
-  itemInactiveRecipeId,
   KitchenTicket,
   KitchenTicketItem,
 } from '../../interfaces';
@@ -70,7 +68,6 @@ import { AppImageDirective } from '../../../../../../../shared/directives/app-im
     ButtonComponent,
     BadgeComponent,
     IconComponent,
-    AlertBannerComponent,
     TableNotePillComponent,
     KdsElapsedComponent,
   ],
@@ -165,21 +162,6 @@ export class KdsTicketCardComponent {
   /** QUI-1327 — toque en un plato: marcarlo listo o desmarcarlo. */
   readonly toggleItemClicked = output<KitchenTicketItem>();
   readonly cancelClicked = output<KitchenTicket>();
-  /**
-   * Emitted from the per-dish "Crear receta" CTA shown on items without an
-   * active recipe. The board deep-links to `recipes/new?product_id=…` so the
-   * operator can attach a recipe to the exact dish that is blocking the
-   * ticket. Stops propagation in the template so it never opens the modal.
-   */
-  readonly createRecipeClicked = output<KitchenTicketItem>();
-  /**
-   * Restaurant Suite — paso 4 recetas-kds: "Ver receta / Reactivarla" para
-   * un plato cuya receta existe pero está INACTIVA (ver
-   * `itemInactiveRecipeId`). El board deep-linkea a `recipes/:id/edit`
-   * donde el operador la reactiva; distinto CTA que `createRecipeClicked`,
-   * que va a `recipes/new` con el par de la línea.
-   */
-  readonly viewRecipeClicked = output<KitchenTicketItem>();
   /**
    * Restaurant Suite — Fase K Gap 4: emitted on click of the card
    * body (NOT the actions footer). The board opens the detail
@@ -298,35 +280,10 @@ export class KdsTicketCardComponent {
     () => this.ticket().status === 'in_preparation',
   );
 
-  // ─── Restaurant Suite — recipe readiness (per dish, blocking) ──────
-  /**
-   * True when at least one dish on the ticket has no active recipe. The
-   * backend `startPreparation` guard rejects the `in_preparation`
-   * transition for such tickets (`KITCHEN_TICKET_NO_RECIPE`); we surface
-   * the block proactively here instead of waiting for the failed click.
-   */
-  readonly hasRecipeLessItem = computed(() =>
-    (this.ticket().items ?? []).some(
-      (it) => !it.is_delivery_only && !itemHasActiveRecipe(it),
-    ),
-  );
-
-  /** A ticket is startable only when every dish has an active recipe. */
-  readonly canStart = computed(() => !this.hasRecipeLessItem());
-
-  /** Per-dish recipe presence — drives the "Sin receta" badge + CTA. */
+  /** QUI-1521 — marca informativa «Sin receta»; nunca condiciona los botones. */
   itemHasRecipe(item: KitchenTicketItem): boolean {
     // QUI-1278 — una línea de entrega no lleva receta: nunca es «Sin receta».
     return item.is_delivery_only === true || itemHasActiveRecipe(item);
-  }
-
-  /**
-   * Id de la receta inactiva que bloquea el plato (misma regla
-   * exacta→base→null que `itemHasRecipe`, sobre inactivas). `null` = no hay
-   * nada que reactivar, solo queda "Crear receta".
-   */
-  inactiveRecipeIdFor(item: KitchenTicketItem): number | null {
-    return itemInactiveRecipeId(item);
   }
 
   // ─── Restaurant Suite — per-dish urgency ───────────────────────────
@@ -391,8 +348,19 @@ export class KdsTicketCardComponent {
    */
   canToggleItem(item: KitchenTicketItem): boolean {
     return (
-      this.ticket().status !== 'ready' && canToggleDish(this.ticket(), item, this.autoDelivery())
+      this.ticket().status !== 'ready' &&
+      this.hasSeveralDishes() &&
+      canToggleDish(this.ticket(), item, this.autoDelivery())
     );
+  }
+
+  /**
+   * Con un solo plato vivo no hay marca por plato: la fila entera es el plato y
+   * un toque por error cierra el ticket completo (Rafael, 31-dic). Desde dos
+   * platos sí se marcan uno por uno.
+   */
+  private hasSeveralDishes(): boolean {
+    return (this.ticket().items ?? []).filter((it) => it.status !== 'cancelled').length >= 2;
   }
 
   /** R48 — línea «Por entregar» sin despachar dentro de una comanda con platos. */
@@ -421,14 +389,6 @@ export class KdsTicketCardComponent {
   onDeliverItem(item: KitchenTicketItem): void {
     if (this.isDeliverLocked(item) || !this.canDeliverItem(item)) return;
     this.deliverItemClicked.emit(item);
-  }
-
-  onCreateRecipe(item: KitchenTicketItem): void {
-    this.createRecipeClicked.emit(item);
-  }
-
-  onViewRecipe(item: KitchenTicketItem): void {
-    this.viewRecipeClicked.emit(item);
   }
 
   onCardClick(): void {

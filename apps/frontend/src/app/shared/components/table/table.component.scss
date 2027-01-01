@@ -1099,6 +1099,24 @@ tr.order-row--new {
   animation: order-flash 1s ease-in-out 5;
 }
 
+/* QUI-1520: orden pagada y validada por Vendix, o con posible estafa. El tinte va
+   como imagen para convivir con el fondo del hover y el parpadeo de fila nueva. */
+tr.order-row--validated {
+  --order-seal-rgb: var(--color-success-rgb);
+}
+
+tr.order-row--fraud {
+  --order-seal-rgb: var(--color-warning-rgb);
+}
+
+tr:is(.order-row--validated, .order-row--fraud) {
+  background-image: linear-gradient(rgba(var(--order-seal-rgb), 0.08), rgba(var(--order-seal-rgb), 0.08));
+
+  > td:first-child {
+    box-shadow: inset 3px 0 0 rgb(var(--order-seal-rgb));
+  }
+}
+
 // Tema oscuro: solo ajustes componentes-específicos no cubiertos por el bloque
 // global de styles.scss (que ya invierte las escalas neutral/info/success/warning/error).
 // Se eliminó el bloque de .status-badge (redundante: duplicaba la inversión de escalas).

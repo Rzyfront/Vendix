@@ -15,6 +15,8 @@ import { settingsMovedGuard } from '../../private/modules/store/settings/center/
 import { manageUsersGuard } from '../../core/guards/manage-users.guard';
 import { aiAgentsSettingsGuard } from '../../core/guards/vexi-settings.guard';
 import { vexAccessGuard } from '../../core/guards/vex-access.guard';
+import { loyaltyGuard } from '../../core/guards/loyalty.guard';
+import type { LoyaltyComponent } from '../../private/modules/store/marketing/loyalty/loyalty.component';
 import { storeDashboardGuard } from '../../core/guards/store-dashboard.guard'; // QUI-418
 import { HomePanelService } from '../../private/modules/store/dashboard/home-panels/home-panel.service';
 import {
@@ -45,6 +47,7 @@ import {
   LEGACY_WHATSAPP_TEMPLATES_REDIRECTS,
 } from '../../private/modules/store/settings/templates/templates-legacy-redirects';
 import { BULK_UPLOADS_LEGACY_REDIRECT } from '../../private/modules/store/settings/imports/imports-legacy-redirect';
+import { formerKitchenProductionRoutes } from '../../private/modules/store/restaurant-ops/production/routes/former-production.routes';
 
 /** `admin/vex` y `admin/vex/c/:id`: misma ruta, el id llega como parámetro. */
 export function vexRouteMatcher(segments: UrlSegment[]): UrlMatchResult | null {
@@ -807,6 +810,15 @@ export const storeAdminRoutes: Routes = [
             ],
           },
           {
+            path: 'loyalty',
+            canActivate: [loyaltyGuard],
+            canDeactivate: [(page: LoyaltyComponent | null) => page?.canLeave() ?? true],
+            loadComponent: () =>
+              import('../../private/modules/store/marketing/loyalty/loyalty.component').then(
+                (c) => c.LoyaltyComponent,
+              ),
+          },
+          {
             path: 'anuncios',
             loadChildren: () =>
               import('../../private/modules/store/marketing/anuncios/anuncios.routes').then(
@@ -1273,8 +1285,7 @@ export const storeAdminRoutes: Routes = [
             '../../private/modules/store/price-tiers/routes/price-tiers.routes'
           ).then((m) => m.priceTiersRoutes),
       },
-      // Restaurant Ops (Phase B — Recipes, Phase C — Production,
-      // Phase F — KDS). The root /admin/restaurant-ops keeps Recipes as
+      // Restaurante (Recetas, KDS, Mesas, Cartas). The root /admin/restaurant-ops keeps Recipes as
       // the default child so the existing deep-links still work.
       {
         path: 'restaurant-ops',
@@ -1291,13 +1302,8 @@ export const storeAdminRoutes: Routes = [
                 '../../private/modules/store/restaurant-ops/recipes/routes/recipes.routes'
               ).then((m) => m.recipesRoutes),
           },
-          {
-            path: 'production',
-            loadChildren: () =>
-              import(
-                '../../private/modules/store/restaurant-ops/production/routes/production.routes'
-              ).then((m) => m.productionOrdersRoutes),
-          },
+          // QUI-1532: the production of the restaurant lives in «Producción».
+          { path: 'production', children: formerKitchenProductionRoutes },
           {
             path: 'kds',
             loadChildren: () =>
@@ -1321,11 +1327,15 @@ export const storeAdminRoutes: Routes = [
           },
         ],
       },
-      // Manufactura (MVP: Fórmulas, Órdenes de producción, Planta). Hidden by
-      // INDUSTRY_HIDDEN_MODULES for every industry except `manufacturing`.
-      // Panel_ui keys: manufacturing (parent) · manufacturing_formulas ·
-      // manufacturing_orders · manufacturing_settings. The root
-      // /admin/manufacturing defaults to Fórmulas.
+      // Producción (QUI-1532): orders of the plant and the kitchen, Fórmulas and
+      // Plantas. The kitchen screens hang from `/admin/manufacturing/kitchen`.
+      {
+        path: 'manufacturing/kitchen',
+        loadChildren: () =>
+          import(
+            '../../private/modules/store/restaurant-ops/production/routes/production.routes'
+          ).then((m) => m.productionOrdersRoutes),
+      },
       {
         path: 'manufacturing',
         loadChildren: () =>

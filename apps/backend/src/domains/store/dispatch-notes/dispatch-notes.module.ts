@@ -25,6 +25,9 @@ import { PurchaseOrdersModule } from '../orders/purchase-orders/purchase-orders.
 // (and clear the COD balance) from a standalone remisión delivered/invoiced.
 // Acyclic: OrderFlowModule does NOT import DispatchNotesModule (nor transitively
 // via Prisma/Response/CashRegisters/Settings/Serials/OrderStockCommit).
+import { DispatchCouriersModule } from '../dispatch-couriers/dispatch-couriers.module';
+import { KitchenFireModule } from '../kitchen-fire/kitchen-fire.module';
+import { OrderHistoryModule } from '../orders/order-history/order-history.module';
 import { OrderFlowModule } from '../orders/order-flow/order-flow.module';
 // ADR-15 §4 (CP-pos-exclusive-tax-double-charge, unificación
 // remisión-gateway) — `DispatchNotesController` llama `PrintGatewayService`
@@ -56,6 +59,10 @@ import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-
     OrderStockCommitModule,
     PurchaseOrdersModule,
     OrderFlowModule,
+    // Despacho rápido: tableros, historial y nombres de domiciliario.
+    KitchenFireModule,
+    OrderHistoryModule,
+    DispatchCouriersModule,
     // Async purchase-receipt OCR scanner. BullMQ root is already configured
     // globally (embeddings/ai-generation); each domain only registers its own
     // queue. Producer: DispatchNotesService.enqueueReceiptScan; consumer:

@@ -83,6 +83,12 @@ export function mergePanelUiSoft(
 }
 
 /**
+ * Módulos que Vendix ofrece tienda por tienda: mientras no se ofrezcan no se ven, así
+ * que no se anuncian como nuevos.
+ */
+const UNANNOUNCED_PANEL_KEYS: ReadonlySet<string> = new Set(['marketing_loyalty']);
+
+/**
  * Calcula los `new_keys` por app_type: keys que existen en `defaults` pero
  * que NO están en `panel_ui_seen_keys[app_type]` del usuario. Sirve para
  * mostrar el badge "Nuevo" en el menú lateral cuando se agregan módulos
@@ -138,7 +144,9 @@ export function computeNewPanelUiKeys(
         ? Object.keys(persistedPanelUi[appType])
         : [];
     const seenSet = new Set([...seenForApp, ...persistedForApp]);
-    result[appType] = Object.keys(defaultKeys).filter((k) => !seenSet.has(k));
+    result[appType] = Object.keys(defaultKeys).filter(
+      (k) => !seenSet.has(k) && !UNANNOUNCED_PANEL_KEYS.has(k),
+    );
   }
 
   return result;

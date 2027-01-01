@@ -65,6 +65,7 @@ describe('Pantallas de módulo con la barra de Configuración', () => {
       const page = create(PlantSettingsPageComponent, [
         { provide: ManufacturingSettingsService, useValue: { get: () => of(stored), update: () => answer } },
         { provide: ManufacturingPlantsService, useValue: { list: () => of([]) } },
+        { provide: AuthFacade, useValue: { storeIndustries: signal(['manufacturing']) } },
         { provide: InventoryService, useValue: { getLocations: () => of({ data: [] }) } },
         { provide: DialogService, useValue: {} },
       ]);

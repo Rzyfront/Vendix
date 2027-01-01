@@ -224,6 +224,20 @@ describe('PlanFormComponent: Límites de Flujos (P7.1)', () => {
     });
   });
 
+  it('QUI-1522: «Validación automática de pagos con IA» arranca apagada, carga lo guardado y se envía', () => {
+    const fresh = setup(null);
+    expect(fresh.form.controls.auto_payment_validation_enabled.value).toBeFalse();
+    fresh.form.patchValue({ code: 'nuevo', name: 'Nuevo' });
+    fresh.onSubmit();
+    expect((service.createPlan.calls.mostRecent().args[0] as Record<string, unknown>)['auto_payment_validation_enabled']).toBeFalse();
+
+    TestBed.resetTestingModule();
+    const cmp = setup('7', stored({ auto_payment_validation_enabled: true }));
+    expect(cmp.form.controls.auto_payment_validation_enabled.value).toBeTrue();
+    cmp.onSubmit();
+    expect((service.updatePlan.calls.mostRecent().args[1] as Record<string, unknown>)['auto_payment_validation_enabled']).toBeTrue();
+  });
+
   describe('PR A planes: impuesto, términos y plan de API', () => {
     it('un plan nuevo arranca exento, sin términos y sin plan de API, y los envía', () => {
       const cmp = setup(null);

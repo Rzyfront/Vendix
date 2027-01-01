@@ -64,6 +64,7 @@ const switchedOff = (modules: Modules): Modules =>
             appType="STORE_ADMIN"
             preview
             [appsEnabled]="appsEnabled()"
+            [loyaltyAvailable]="loyaltyAvailable()"
             [value]="value()"
             [hiddenByIndustry]="hiddenByIndustry()"
             [hiddenByStoreType]="hiddenByStoreType()"
@@ -99,6 +100,7 @@ export class ModulesEditor {
 
   protected readonly value = computed(() => this.store.value<Modules>(MODULES, {}));
   protected readonly appsEnabled = computed(() => this.store.value<boolean>('apps.enabled', false));
+  protected readonly loyaltyAvailable = this.accessGate.loyaltyAvailable;
   /** Same rule as the menu, so the preview offers what the store will really have. */
   protected readonly hiddenByIndustry = computed(() => {
     const industries = this.store.value<StoreIndustry[]>('general.industries', []);

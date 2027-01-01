@@ -304,6 +304,7 @@ export function getDefaultStoreSettings(): StoreSettings {
         marketing: true,
         marketing_promotions: true,
         marketing_coupons: true,
+        marketing_loyalty: true,
         marketing_anuncios: true,
         marketing_email_templates: true,
         marketing_social_sales: true,
@@ -450,7 +451,7 @@ export function getDefaultStoreSettings(): StoreSettings {
     // Fiscal data - legal/tax identity (empty defaults; populated by wizard)
     fiscal_data: {},
 
-    // Reservations - Booking reminders, confirmation, and check-in
+    // Reservations - Booking reminders and confirmation
     reservations: {
       reminders: [
         { time_before: '24h', channels: ['email', 'push'], enabled: true },
@@ -462,12 +463,6 @@ export function getDefaultStoreSettings(): StoreSettings {
         channels: ['email', 'push'],
         auto_cancel_if_unconfirmed: false,
         cancel_after: '12h',
-      },
-      check_in: {
-        enabled: false,
-        allow_customer_check_in: true,
-        allow_staff_check_in: true,
-        notify_provider_on_check_in: true,
       },
       // Appointment redesign phase 2: whether customers can reschedule
       // directly. Default true preserves the legacy 1-click reschedule UX;
@@ -584,6 +579,8 @@ export function getDefaultStoreSettings(): StoreSettings {
       // QUI-1505 — cocina entrega todo menos lo de mesa, como siempre.
       kds_deliverable_types: { ...KDS_DELIVERABLE_DEFAULTS },
       kds_delivery_mode: 'off',
+      // QUI-1518 — apagado: la comanda de papel solo lista platos.
+      paper_delivery_mode: 'off',
       // QUI-1313 — apagado: cerrar/liberar una mesa con saldo sigue como hoy.
       block_close_without_payment: false,
       // QUI-1321 — apagado: el modal de agregar productos a la mesa sigue
@@ -751,6 +748,12 @@ export function getPersistableDefaultStoreSettings(): StoreSettings {
 export function mergeStoreSettingsWithDefaults(raw: unknown): StoreSettings {
   const source = isPlainObject(raw) ? { ...raw } : {};
   delete source.app;
+  // QUI-1544 — `reservations.check_in` was a switch nothing ever read. Stores
+  // that saved it must not show it: Vex took it for what blocked the check-in.
+  if (isPlainObject(source.reservations)) {
+    const { check_in: _unused, ...reservations } = source.reservations;
+    source.reservations = reservations;
+  }
 
   return deepMergeSettings(
     getPersistableDefaultStoreSettings() as unknown as SettingsRecord,

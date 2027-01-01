@@ -82,6 +82,11 @@ export const PARALLEL_READS: ReadonlySet<string> = new Set([
   'list_promotions',
   'list_coupons',
   'validate_coupon',
+  'get_loyalty_program',
+  'get_loyalty_results',
+  'find_loyalty_card',
+  'explain_loyalty_sale',
+  'list_expiring_loyalty_rewards',
   'list_quotations',
   'get_quotation',
   // Productos, inventario y compras

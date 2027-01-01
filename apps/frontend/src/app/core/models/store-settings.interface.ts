@@ -58,7 +58,7 @@ export interface StoreSettings {
    */
   services?: any;
   /**
-   * Reservations sub-section (reminders, confirmation, check_in, and
+   * Reservations sub-section (reminders, confirmation, and
    * the operator-facing `allow_direct_reschedule` toggle). Mirrors
    * `store_settings.settings.reservations.*` on the backend.
    *
@@ -82,6 +82,8 @@ export interface StoreSettings {
   bank_reconciliation?: { enabled?: boolean; allow_reopen?: boolean };
   /** QUI-1488 — transferencias por verificar. Ausente = cerrar la venta y alertar a los 10 minutos. */
   transfer_verification?: { on_charge?: 'close' | 'wait'; alert_minutes?: number };
+  /** QUI-1519 — quién del equipo puede avisar pagos a caja (roles por nombre). Ausente = apagado. */
+  reported_payments?: { enabled?: boolean; roles?: string[] };
   /** QUI-1465 — anuncio de pagos en voz alta. Ausente = apagado. */
   payment_voice?: PaymentVoiceSettings;
   /** QUI-967 — Panel Principal de la tienda. Sin clave = Resumen (tiendas existentes). */
@@ -548,6 +550,18 @@ export interface DispatchSettings {
   enable_dispatch_with_remision?: boolean;
   enable_dispatch_direct_delivery?: boolean;
   enable_dispatch_to_pool?: boolean;
+  /**
+   * Al despachar se entregan los platos. Ausente o `null`: encendido en cocina
+   * física, apagado en las demás. No guardar el valor resuelto si nadie lo tocó.
+   */
+  deliver_dishes_on_dispatch?: boolean | null;
+  /**
+   * Cuándo se imprime solo el tiquete de despacho. Ausente o `null`: la venta
+   * sigue `paper.auto_print`; el despacho, encendido solo en cocina física.
+   */
+  ticket_print?: 'never' | 'on_sale' | 'on_dispatch' | 'both' | null;
+  /** Método con que abre «Despachar». Ausente, `null` o inactivo: preguntar. */
+  default_method?: 'ask' | 'direct' | 'with-note' | 'to-dispatch' | null;
 }
 
 /**
@@ -706,9 +720,15 @@ export interface RestaurantSettings {
   >;
   /**
    * QUI-1278 — products that are not prepared (water, soda) reach the KDS as
-   * «Por entregar». Missing/null resolves to `'off'`. Virtual kitchen only.
+   * «Por entregar». Missing/null resolves to `'off'`. Kitchens with screen only.
    */
   kds_delivery_mode?: KdsDeliveryMode;
+  /**
+   * QUI-1518 — products that are not prepared are printed on the paper ticket,
+   * under «Para entregar». Missing/null resolves to `'off'`. Kitchens that print
+   * only (physical and hybrid); independent from `kds_delivery_mode`.
+   */
+  paper_delivery_mode?: KdsDeliveryMode;
 }
 
 /**

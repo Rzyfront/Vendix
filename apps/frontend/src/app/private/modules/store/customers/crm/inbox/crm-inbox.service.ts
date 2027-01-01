@@ -1,11 +1,14 @@
-import { Injectable, inject, signal } from '@angular/core';
+import { Injectable, Injector, inject, signal } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, map, tap } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import type { CreateCustomerRequest } from '../../models/customer.model';
+import { printChargeTicket, recoverChargeTicket } from '../../../../../../core/utils/charge-ticket.util';
+import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
 import {
   CrmAgentPendingAction,
   CrmAgentStateView,
+  CrmAttachmentType,
   CrmConversation,
   CrmConversationStats,
   CrmConversationsPage,
@@ -20,10 +23,13 @@ import {
   CrmQuickReply,
   CrmQuickReplyInput,
   CrmQuotationShareResult,
+  CrmUploadedAttachment,
   SendCrmMessageRequest,
 } from './crm-inbox.interface';
 import type {
   ChatOrderDraft,
+  CreateChatBookingRequest,
+  CreateChatBookingResult,
   CreateChatOrderRequest,
   CreateChatOrderResult,
 } from './chat-order/chat-order.interface';
@@ -45,17 +51,22 @@ interface PaginationMeta {
 @Injectable({ providedIn: 'root' })
 export class CrmInboxService {
   private readonly http = inject(HttpClient);
+  private readonly injector = inject(Injector);
   readonly baseUrl = `${environment.apiUrl}/store/customers/crm/conversations`;
 
-  list(query: CrmConversationsQuery): Observable<CrmConversationsPage> {
+  private toParams(query: CrmConversationsQuery): HttpParams {
     let params = new HttpParams();
     for (const [key, value] of Object.entries(query)) {
       if (value !== undefined && value !== null && value !== '') {
         params = params.set(key, String(value));
       }
     }
+    return params;
+  }
+
+  list(query: CrmConversationsQuery): Observable<CrmConversationsPage> {
     return this.http
-      .get<ApiResponse<CrmConversation[]>>(this.baseUrl, { params })
+      .get<ApiResponse<CrmConversation[]>>(this.baseUrl, { params: this.toParams(query) })
       .pipe(
         map((response) => {
           const meta = (response.meta ?? {}) as Partial<PaginationMeta>;
@@ -109,6 +120,20 @@ export class CrmInboxService {
       .pipe(map((response) => response.data));
   }
 
+  /** QUI-1524 · Stores the file; it goes out when its key travels in `send`. */
+  uploadAttachment(
+    id: number,
+    type: CrmAttachmentType,
+    file: File,
+  ): Observable<CrmUploadedAttachment> {
+    const form = new FormData();
+    form.append('type', type);
+    form.append('file', file, file.name);
+    return this.http
+      .post<ApiResponse<CrmUploadedAttachment>>(`${this.baseUrl}/${id}/attachments`, form)
+      .pipe(map((response) => response.data));
+  }
+
   /** QUI-1337 · Approved templates, with the customer's data already filled. */
   templates(id: number): Observable<CrmInboxTemplates> {
     return this.http
@@ -134,6 +159,17 @@ export class CrmInboxService {
       .post<
         ApiResponse<{ id: number; unread_count: number }>
       >(`${this.baseUrl}/${id}/read`, {})
+      .pipe(map((response) => response.data));
+  }
+
+  /** QUI-1537 · Every unread WhatsApp chat of the filtered list, loaded or not. */
+  markAllRead(query: CrmConversationsQuery): Observable<{ updated: number }> {
+    return this.http
+      .post<ApiResponse<{ updated: number }>>(
+        `${this.baseUrl}/read-all`,
+        {},
+        { params: this.toParams(query) },
+      )
       .pipe(map((response) => response.data));
   }
 
@@ -231,7 +267,15 @@ export class CrmInboxService {
         `${this.baseUrl}/${id}/agent/pending-actions/${instanceId}/${encodeURIComponent(callKey)}/confirm`,
         {},
       )
-      .pipe(map((response) => response.data));
+      .pipe(
+        map((response) => response.data),
+        // Si la acción aprobada cobró, sale el ticket aunque se cierre el chat.
+        tap({
+          next: (data) => void printChargeTicket(this.injector, data),
+          error: (error: unknown) => void recoverChargeTicket(this.injector, error),
+        }),
+        finishInBackground(),
+      );
   }
 
   rejectPendingAction(
@@ -257,10 +301,11 @@ export class CrmInboxService {
   }
 
   /** QUI-1312 · Reads only the given messages and proposes the order; creates nothing. */
-  orderDraft(id: number, messageIds: number[]): Observable<ChatOrderDraft> {
+  orderDraft(id: number, messageIds: number[], noteIds: number[] = []): Observable<ChatOrderDraft> {
     return this.http
       .post<ApiResponse<ChatOrderDraft>>(`${this.baseUrl}/${id}/order-draft`, {
         message_ids: messageIds,
+        ...(noteIds.length ? { note_ids: noteIds } : {}),
       })
       .pipe(map((response) => response.data));
   }
@@ -269,6 +314,13 @@ export class CrmInboxService {
   createOrder(id: number, data: CreateChatOrderRequest): Observable<CreateChatOrderResult> {
     return this.http
       .post<ApiResponse<CreateChatOrderResult>>(`${this.baseUrl}/${id}/orders`, data)
+      .pipe(map((response) => response.data));
+  }
+
+  /** QUI-1516 · Creates the reservation the person reviewed, through the agenda. */
+  createBooking(id: number, data: CreateChatBookingRequest): Observable<CreateChatBookingResult> {
+    return this.http
+      .post<ApiResponse<CreateChatBookingResult>>(`${this.baseUrl}/${id}/bookings`, data)
       .pipe(map((response) => response.data));
   }
 }

@@ -907,9 +907,12 @@ describe('SplitAccountPaymentService', () => {
       cashEnabled();
       pendingCash();
       sessions.getActiveSession.mockResolvedValue({ id: 50 });
-      await service.confirm(100, 11, 2, {});
-      await service.confirm(100, 11, 2, {});
+      const first = await service.confirm(100, 11, 2, {});
+      const second = await service.confirm(100, 11, 2, {});
       expect(movements).toHaveLength(1);
+      // El segundo equipo no repite el ticket.
+      expect(first).not.toHaveProperty('payment_confirmation_applied');
+      expect(second).toMatchObject({ payment_confirmation_applied: false });
     });
 
     it('doble confirm concurrente: pierde el compare-and-set y no crea otro movimiento', async () => {

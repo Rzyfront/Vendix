@@ -484,6 +484,9 @@
   }
   }
 
+  <!-- QUI-1492: oferta de la tarjeta de fidelidad, en el flujo de la página -->
+  <app-loyalty-offer-banner [path]="current_path()" [atTable]="table_context.isActive()" />
+
   <!-- Main Content -->
   <main class="ecommerce-main">
     <router-outlet></router-outlet>
@@ -582,17 +585,11 @@
     [cart]="cart()"
     [isAuthenticated]="is_authenticated()"
     [requiresRegistration]="cart_bar_requires_registration()"
-    [whatsappEnabled]="cart_bar_whatsapp_enabled()"
-    [whatsappBusy]="cart_bar_whatsapp_busy()"
     [showTaxes]="cart_bar_show_taxes()"
     [maxQuantity]="max_quantity_per_item()"
     [showOnDesktop]="cart_bar_on_desktop()"
     (checkout)="onMiniBarCheckout()"
-    (whatsapp)="onCartBarWhatsapp()"
   />
-  }
-  @if (cart_bar_whatsapp_enabled() && !on_cart_page()) {
-  <app-whatsapp-direct-checkout />
   }
 </div>
 
@@ -942,6 +939,12 @@
       <p>No tienes que pagar nada más. ¡Buen provecho!</p>
     </div>
   </div>
+  } @else if (payment_notice(); as notice) {
+  <app-table-payment-notice-form
+    [initialMethodId]="notice.methodId"
+    [payment]="notice.payment"
+    (sent)="onNoticeSent()"
+    (cancelled)="payment_notice.set(null)" />
   } @else if (!choosing_other_method() && table_context.paymentPending(); as pending) {
   <div class="pay-status pay-status--pending">
     <app-icon name="hourglass" size="22"></app-icon>
@@ -958,10 +961,14 @@
       } @else {
       <strong>Esperando que caja confirme tu pago</strong>
       <p>Le avisamos al equipo. Te avisaremos cuando validen el pago.</p>
+      @if (can_pay_rest()) {
+      <p>Faltan {{ table_payable_amount() | currency }} de la cuenta.</p>
+      }
       }
     </div>
   </div>
-  @if (table_context.manualPaymentPending()) {
+  <app-table-payment-notices (edit)="editNotice($event)" (withdraw)="withdrawNotice($event)" />
+  @if (can_upload_receipt()) {
   <app-table-receipt-upload [paymentId]="pending.payment_id" />
   }
   @if (can_pay_rest()) {

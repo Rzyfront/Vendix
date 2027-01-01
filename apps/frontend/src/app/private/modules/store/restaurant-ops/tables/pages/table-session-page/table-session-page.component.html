@@ -246,6 +246,32 @@
           </section>
         </app-card>
 
+        <!-- QUI-1492 — sellos y premio del cliente de la cuenta. -->
+        @if (loyalty.open() && showsLoyalty()) {
+          <app-loyalty-panel
+            [customer]="loyaltyCustomer()"
+            [lines]="loyaltyLines()"
+            [discounts]="loyaltyDiscounts()"
+            [orderId]="session()?.order_id ?? null"
+            [appliedCode]="session()?.order?.coupon?.code ?? null"
+            [split]="hasFinancialSplit()"
+            [busy]="loyaltyBusy() || isAddingItems()"
+            [allowUse]="canUseLoyaltyReward()"
+            [note]="loyaltyNote()"
+            (use)="onUseLoyaltyReward($event)"
+            (remove)="onRemoveLoyaltyReward()"
+          />
+        }
+
+        <!-- QUI-1519 — el mesero avisa el pago a caja; solo si la tienda lo permite. -->
+        @if (!isClosed()) {
+          <app-report-payment-launcher
+            [orderId]="session()?.order_id ?? null"
+            [refreshKey]="reportsKey()"
+            (changed)="onPaymentReceiptChanged()"
+          />
+        }
+
         <!-- ── Items (Main Area) ────────────────────────────────────── -->
         <div class="items-column">
           <app-card [padding]="false" [responsivePadding]="true" [showHeader]="true">
@@ -556,6 +582,12 @@
               </span>
             }
           </div>
+          @if (reporterOf(payment); as who) {
+            <span class="pending-payment-cashier" data-testid="payment-reporter">
+              <app-icon name="bell-ring" [size]="12"></app-icon>
+              Avisó {{ who }}
+            </span>
+          }
           @if (payment.awaiting_bank) {
             <!-- QUI-1488 — ya se confirmó aquí: la cuenta se salda al verificarla. -->
             <span class="pending-payment-cashier" data-testid="awaiting-bank">
@@ -629,6 +661,10 @@
     }
     <div slot="footer" class="modal-footer-actions">
       <app-button variant="outline" size="md" (clicked)="isPendingPaymentsOpen.set(false)">Cerrar</app-button>
+      @if (hasReports() && canRegisterReports() && !chargeBlockedReason()) {
+        <!-- QUI-1519 — abre el cobro con lo avisado: se confirma o se cambia. -->
+        <app-button variant="outline" size="md" (clicked)="registerReports()">Registrar pago</app-button>
+      }
     </div>
   </app-modal>
 

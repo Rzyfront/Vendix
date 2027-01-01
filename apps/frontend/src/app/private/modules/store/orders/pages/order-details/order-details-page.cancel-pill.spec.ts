@@ -18,6 +18,7 @@ import { IconComponent } from '../../../../../../shared/components/icon/icon.com
 import { TooltipComponent } from '../../../../../../shared/components/tooltip/tooltip.component';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { ProviderNamePipe } from '../../../../../../shared/pipes/provider-name/provider-name.pipe';
+import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { OrderDetailSseService } from '../../services/order-detail-sse.service';
 import { OrderDetailsPageComponent, orderEventActorLabel } from './order-details-page.component';
@@ -85,7 +86,8 @@ describe('OrderDetailsPageComponent — píldora «Cancelar» del ítem', () => 
             tipPolicy: () => null,
           },
         },
-        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, canPrintTickets: () => false } },
+        { provide: SaleTicketAutoPrintService, useValue: { checkPending: () => Promise.resolve() } },
+        { provide: KitchenTicketPrintService, useValue: { isPhysicalKitchen: () => false, isHybridKitchen: () => false, canPrintTickets: () => false } },
         {
           provide: OrderDetailSseService,
           useValue: { connect: () => undefined, disconnect: () => undefined, lastRelevantEvent: signal(null), kitchenChange: signal(0) },

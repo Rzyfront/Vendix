@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { SALE_LANE_SQL } from '../orders/shared/sale-lane.util';
 import { CASH_INCOME_PAYMENT_STATES } from '../analytics/analytics-metrics.contract';
 
 /**
@@ -138,7 +139,8 @@ export function orderSeller(order: {
 /** `null` mientras el pago no se ha recibido (pendiente, fallido, anulado). */
 export function paymentCollector(
   payment: PaymentForCollector,
-  channel: string | null | undefined,
+  /** Quién la atiende (`saleLane`), no de dónde vino. */
+  lane: string | null | undefined,
 ): PaymentCollector | null {
   if (!CASH_INCOME_PAYMENT_STATES.some((state) => state === payment.state)) return null;
   const person =
@@ -146,7 +148,7 @@ export function paymentCollector(
   if (person) {
     return { kind: 'user', user_id: person.id, name: personName(person) };
   }
-  return isOnlinePayment(payment, channel)
+  return isOnlinePayment(payment, lane)
     ? { kind: 'online', user_id: null, name: COLLECTOR_ONLINE_LABEL }
     : { kind: 'unrecorded', user_id: null, name: COLLECTOR_UNRECORDED_LABEL };
 }
@@ -166,11 +168,12 @@ export function receivableCollector(
 /** Mismo criterio que {@link onlinePaymentSql}: si cambia uno, cambia el otro. */
 function isOnlinePayment(
   payment: PaymentForCollector,
-  channel: string | null | undefined,
+  /** Quién la atiende (`saleLane`), no de dónde vino. */
+  lane: string | null | undefined,
 ): boolean {
   const type = payment.store_payment_method?.system_payment_method?.type ?? null;
   if (type === 'wompi' || type === 'paypal' || type === 'addi') return true;
-  if (type === 'wallet' && channel != null && channel !== 'pos') return true;
+  if (type === 'wallet' && lane != null && lane !== 'pos') return true;
   const response = asRecord(payment.gateway_response);
   return (
     ['wompi', 'addi'].includes(String(asRecord(response?.service_rental)?.method)) ||
@@ -248,7 +251,7 @@ export function orderPeopleJoins(storeId: number): Prisma.Sql {
 
 const onlinePaymentSql = Prisma.sql`(
   COALESCE(sys.type::text IN ('wompi', 'paypal', 'addi'), FALSE)
-  OR COALESCE(sys.type::text = 'wallet' AND o.channel::text <> 'pos', FALSE)
+  OR COALESCE(sys.type::text = 'wallet' AND ${SALE_LANE_SQL} <> 'pos', FALSE)
   OR COALESCE(p.gateway_response #>> '{service_rental,method}' IN ('wompi', 'addi'), FALSE)
   OR COALESCE(p.gateway_response #>> '{service_deposit,collected_online}' = 'true', FALSE)
   OR COALESCE(p.gateway_response #>> '{lodging_folio,source}' = 'online_reservation_payment', FALSE)

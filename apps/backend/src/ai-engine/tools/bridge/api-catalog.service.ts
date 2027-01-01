@@ -46,7 +46,12 @@ const SWAGGER_API_OPERATION_METADATA = 'swagger/apiOperation';
  */
 const SWAGGER_API_MODEL_PROPERTIES = 'swagger/apiModelProperties';
 
-const NOT_FOR_AGENTS = /^store\/integrations\/mcp\/changes(\/|$)/;
+/**
+ * Rutas que ninguna IA alcanza por el puente genérico. La fidelidad trae enlaces,
+ * códigos y emisores: Vex la usa solo con sus herramientas (`loyalty.tools.ts`).
+ */
+const NOT_FOR_AGENTS =
+  /^(?:store\/integrations\/mcp\/changes|(?:store|superadmin|ecommerce|public)\/loyalty)(?:\/|$)/;
 
 /** Verbs the bridge can execute. Anything else is not catalogued. */
 export type CatalogMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';

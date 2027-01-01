@@ -10,7 +10,7 @@ import {
 } from 'class-validator';
 
 /** El valor tal como llegó: la conversión implícita volvería `true` a "false". */
-const Raw = (key: string) =>
+export const Raw = (key: string) =>
   Transform(({ obj }: { obj: Record<string, unknown> }) => obj[key]);
 
 export class UpdateLoyaltyPlatformDto {
@@ -28,6 +28,16 @@ export class UpdateLoyaltyPlatformDto {
   @IsOptional()
   @IsBoolean()
   google?: boolean;
+
+  @Raw('mute_reward_ready')
+  @IsOptional()
+  @IsBoolean()
+  mute_reward_ready?: boolean;
+
+  @Raw('mute_reward_expiring')
+  @IsOptional()
+  @IsBoolean()
+  mute_reward_expiring?: boolean;
 }
 
 export class UpdateLoyaltyStoreDto {

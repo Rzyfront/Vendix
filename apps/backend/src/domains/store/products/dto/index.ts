@@ -39,6 +39,7 @@ import {
   type CatalogKdsDelivery,
   type CatalogUse,
 } from '../services/product-catalog-filters.util';
+import { PRODUCT_SORTS, type ProductSort } from '../services/product-sort.util';
 
 // Los 6 enums espejo del catálogo se declaran en `./product-enums` (módulo hoja).
 // Se importan aquí para que las clases de este archivo los usen en `@IsEnum(...)`,
@@ -880,6 +881,14 @@ export class CreateProductDto {
   @IsBoolean()
   kds_delivery?: boolean | null;
 
+  /**
+   * QUI-1518 — «Incluir en la comanda» (papel) de un producto que no se prepara.
+   * null = según la tienda (por defecto), true = Sí, false = No.
+   */
+  @IsOptional()
+  @IsBoolean()
+  paper_delivery?: boolean | null;
+
   // Consultation-specific fields
   @IsOptional()
   @IsBoolean()
@@ -1577,6 +1586,14 @@ export class UpdateProductDto {
   @IsBoolean()
   kds_delivery?: boolean | null;
 
+  /**
+   * QUI-1518 — «Incluir en la comanda» (papel) de un producto que no se prepara.
+   * null = según la tienda (por defecto), true = Sí, false = No.
+   */
+  @IsOptional()
+  @IsBoolean()
+  paper_delivery?: boolean | null;
+
   // Consultation-specific fields
   @IsOptional()
   @IsBoolean()
@@ -1985,6 +2002,18 @@ export class ProductQueryDto {
   @QueryBoolean()
   @IsBoolean()
   best_selling_first?: boolean;
+
+  /**
+   * QUI-1527 — orden del listado, sobre todo el conjunto filtrado. Solo, manda
+   * también con búsqueda, categoría o marca. Con `best_selling_first`
+   * («Destacados y más vendidos» del POS) ordena el RESTO, detrás de los que
+   * se anteponen. El precio es el que muestra la fila del producto (con
+   * variantes, el menor de ellas); sin precio, al final (QUI-1535).
+   * Ausente → el orden no cambia. Con `barcode` no aplica.
+   */
+  @IsOptional()
+  @IsIn(PRODUCT_SORTS)
+  sort_by?: ProductSort;
 
   // Hidrata una selección concreta de productos (los que el usuario marcó en el
   // stack de edición masiva), aceptando `?ids=1&ids=2` o `?ids=1,2`.

@@ -12,8 +12,7 @@ import {
   surplusReturnedWithPayment,
 } from '../../../payments/utils/credit-payment-legs.util';
 import { tracksNonCashPayments } from '../../../cash-registers/movements/cash-movement-policy.util';
-import { costLayerUnits } from '../../../inventory/shared/helpers/cost-layer-units.helper';
-import { restockAtSoldCost } from '../../../inventory/shared/helpers/restock-at-sold-cost.helper';
+import { restockAtSoldCost, restockLeafAtCost } from '../../../inventory/shared/helpers/restock-at-sold-cost.helper';
 import {
   addReturnedCost,
   addReturnedCosts,
@@ -59,11 +58,13 @@ import {
 import { formatMoneyEs } from '../../../service-stations/station-booking-charge.util';
 import { RefundCoverageService } from './refund-coverage.service';
 import { cashCancellationNotes } from '../../shared/emptied-order.util';
+import { releaseReturnedLoyaltyRewardInTx } from '../../../loyalty/rewards/loyalty-reward-claim.util';
 import { StockLevelManager } from '../../../inventory/shared/services/stock-level-manager.service';
 import { resolveRefundStockUnits } from '../../../products/services/packaging.util';
 import { CreateRefundDto, PreviewRefundDto } from '../dto/create-refund.dto';
 import { RefundPayoutChannel } from '../dto/resolve-refund.dto';
 import { lockOrderLifecycle } from '../order-lifecycle-lock.util';
+import { unitsNeverOut } from '../../../inventory/shared/helpers/partially-dispatched-lines.helper';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { SettingsService } from '../../../settings/settings.service';
 import { SessionsService } from '../../../cash-registers/sessions/sessions.service';
@@ -2584,6 +2585,26 @@ export class RefundFlowService {
 
         // 5. Update order state only if full refund
         if (calculation.is_full_refund) {
+          // El reembolso de un combo no suelta lo apartado de las unidades que nunca
+          // salieron: con la orden reembolsada y sin remisiones por entregar, sobra.
+          if (
+            !stockFailure &&
+            order.order_items.some((line) => line.products?.is_combo === true) &&
+            (await tx.dispatch_notes.count({
+              where: {
+                order_id: orderId,
+                direction: 'outbound',
+                status: { in: ['draft', 'confirmed'] },
+              },
+            })) === 0
+          ) {
+            await this.stockLevelManager.releaseReservationsByReference(
+              'order',
+              orderId,
+              'cancelled',
+              tx,
+            );
+          }
           await tx.orders.update({
             where: { id: orderId },
             data: {
@@ -2640,6 +2661,9 @@ export class RefundFlowService {
             },
           },
         });
+
+        // QUI-1492 — vuelve el premio solo si volvió el producto que entregó.
+        if (order.coupon_id) await releaseReturnedLoyaltyRewardInTx(tx, orderId);
 
         // B25 — reparto del monto entre los pagos (lanza REFUND_ALLOCATION_MISMATCH
         // si queda monto sin asignar: rollback del refund completo).
@@ -3116,12 +3140,73 @@ export class RefundFlowService {
     const backByRoute = await this.unitsAlreadyBackByRoute(tx, {
       orderId, storeId, refundId, items, orderItems,
     });
+    // Una línea remitida en parte figura entregada: lo que nunca salió de la tienda
+    // no vuelve al inventario, solo suelta su apartado (o se da de baja si se dañó).
+    const neverOut = await unitsNeverOut(tx, {
+      order_id: orderId,
+      refund: {
+        id: refundId,
+        units: new Map(items.map((item) => [item.order_item_id, Number(item.quantity)])),
+      },
+      lines: items.flatMap((item) => {
+        const line = orderItems.find((oi) => oi.id === item.order_item_id);
+        if (
+          !line?.products ||
+          stockByCancelCore.has(line.id) ||
+          line.products.is_combo === true ||
+          (line.products.product_type === 'prepared' && line.skip_kds !== true)
+        ) {
+          return [];
+        }
+        const back = backByRoute.get(line.id) ?? { restocked: 0, discarded: 0 };
+        return [{
+          id: line.id,
+          quantity: line.quantity,
+          returning: Number(item.quantity) - back.restocked - back.discarded,
+        }];
+      }),
+    });
     for (const item of items) {
       // QUI-1210 S4 — the cancel core below owns this line's stock.
       if (stockByCancelCore.has(item.order_item_id)) continue;
       const orderItem = orderItems.find(
         (oi) => oi.id === item.order_item_id,
       );
+      const inStore = neverOut.get(item.order_item_id) ?? 0;
+      const inStoreStock =
+        inStore > 0
+          ? Math.round(
+              ((stockUnitsByOrderItem.get(item.order_item_id) ?? item.quantity) * inStore) /
+                item.quantity,
+            )
+          : 0;
+      if (inStore > 0 && orderItem?.products) {
+        if (item.inventory_action === 'write_off' && item.location_id) {
+          await this.writeOffReservedLine(tx, orderId, {
+            product_id: orderItem.products.id,
+            variant_id: orderItem.product_variants?.id,
+            location_id: item.location_id,
+            quantity_change: -inStoreStock,
+            movement_type: 'damage',
+            reason: `Refund write-off #${refundId}: ${reason}`,
+            user_id: userId,
+            order_item_id: orderItem.id,
+            create_movement: true,
+          });
+        } else {
+          await this.stockLevelManager.releaseReservationQuantity(
+            'order',
+            orderId,
+            orderItem.products.id,
+            orderItem.product_variants?.id,
+            inStoreStock,
+            'cancelled',
+            tx,
+          );
+        }
+        const undelivered = undeliveredCancels.find((line) => line.orderItemId === orderItem.id);
+        if (undelivered) undelivered.reservationReleased = true;
+      }
       if (item.inventory_action === 'no_return') {
         if (orderItem?.products?.product_type === 'prepared' && orderItem.skip_kds !== true) {
           await this.queueEarlierDishParts(tx, { line: orderItem, refundId, organizationId, postCommit });
@@ -3170,7 +3255,7 @@ export class RefundFlowService {
       // QUI-1376 — units that came back with the delivery route already moved
       // stock and serials when it closed: only the rest moves here.
       const back = backByRoute.get(item.order_item_id) ?? { restocked: 0, discarded: 0 };
-      const units = item.quantity - back.restocked - back.discarded;
+      const units = item.quantity - back.restocked - back.discarded - inStore;
       const refundItemId = refundItemIdByOrderItem.get(item.order_item_id);
       if (
         item.inventory_action === 'restock' &&
@@ -4328,35 +4413,17 @@ export class RefundFlowService {
             ct.product_variant_id ?? undefined,
             tx,
           );
-        const returned = await this.stockLevelManager.updateStock(
-          {
-            product_id: ct.product_id,
-            variant_id: ct.product_variant_id ?? undefined,
-            location_id: locationId,
-            quantity_change: reverseQty,
-            movement_type: 'return',
-            movement_unit_cost: unitCost > 0 ? unitCost : undefined,
-            reason:
-              `Refund #${refundId} restock plato (orden #${orderId} ítem #${orderItemId})` +
-              (motivo ? `: ${motivo}` : ''),
-            source_module: 'dish_refund',
-            create_movement: true,
-            validate_availability: false,
-          },
-          tx,
-        );
-        // updateStock(return) restores quantity/value snapshots but no cost
-        // layer — recreate it at the historical cost (cancelOrderItem canon).
-        await tx.inventory_cost_layers.create({
-          data: {
-            organization_id: organizationId,
-            product_id: ct.product_id,
-            product_variant_id: ct.product_variant_id,
-            location_id: locationId,
-            quantity_remaining: costLayerUnits(returned?.stock_level?.quantity_on_hand, reverseQty),
-            unit_cost: new Prisma.Decimal(unitCost),
-            received_at: new Date(),
-          },
+        await restockLeafAtCost(tx, this.stockLevelManager, organizationId, unitCost, {
+          product_id: ct.product_id,
+          variant_id: ct.product_variant_id ?? undefined,
+          location_id: locationId,
+          quantity_change: reverseQty,
+          reason:
+            `Refund #${refundId} restock plato (orden #${orderId} ítem #${orderItemId})` +
+            (motivo ? `: ${motivo}` : ''),
+          source_module: 'dish_refund',
+          create_movement: true,
+          validate_availability: false,
         });
         reversedLeaves.push({
           product_id: ct.product_id,
@@ -5436,6 +5503,7 @@ export class RefundFlowService {
     const order = await this.prisma.orders.findFirst({
       where: { id: orderId },
       select: {
+        coupon_id: true,
         id: true,
         store_id: true,
         // Paso 5: estado + cliente + piernas de pago para los side-effects
@@ -5845,6 +5913,7 @@ export class RefundFlowService {
           } else if (itemlessOrder) {
             await addReturnedChargeToBalance(tx, itemlessOrder, refundId);
           }
+          if (order.coupon_id) await releaseReturnedLoyaltyRewardInTx(tx, orderId);
           const returnedCharge = owed && refund.payment_id != null
             ? await settleReturnedCharge(
                 tx,

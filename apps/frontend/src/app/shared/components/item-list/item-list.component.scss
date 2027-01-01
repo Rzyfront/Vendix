@@ -852,6 +852,20 @@
   animation: order-flash 1s ease-in-out 5;
 }
 
+/* QUI-1520: orden pagada y validada por Vendix, o con posible estafa. */
+.item-card.order-row--validated {
+  --order-seal-rgb: var(--color-success-rgb);
+}
+
+.item-card.order-row--fraud {
+  --order-seal-rgb: var(--color-warning-rgb);
+}
+
+.item-card:is(.order-row--validated, .order-row--fraud) {
+  background-image: linear-gradient(rgba(var(--order-seal-rgb), 0.08), rgba(var(--order-seal-rgb), 0.08));
+  border-left: 3px solid rgb(var(--order-seal-rgb));
+}
+
 // Progress ring (donut) shown in detail fields with progressTransform
 .detail-progress {
   position: relative;

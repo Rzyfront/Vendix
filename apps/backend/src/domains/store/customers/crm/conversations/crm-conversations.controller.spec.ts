@@ -20,7 +20,9 @@ describe('CrmConversationsController · permisos', () => {
     ['findOne', 'store:crm_inbox:read'],
     ['messages', 'store:crm_inbox:read'],
     ['markRead', 'store:crm_inbox:read'],
+    ['markAllRead', 'store:crm_inbox:read'],
     ['send', 'store:crm_inbox:manage'],
+    ['uploadAttachment', 'store:crm_inbox:manage'],
     ['addNote', 'store:crm_inbox:manage'],
     ['close', 'store:crm_inbox:manage'],
     ['reopen', 'store:crm_inbox:manage'],
@@ -43,7 +45,11 @@ describe('CrmConversationsController · nota interna (QUI-1254 r1 H2)', () => {
   it('pasa el client_request_id de la nota al servicio para no guardarla dos veces', async () => {
     const service = { addNote: jest.fn().mockResolvedValue({ id: 801 }) };
     const response = { created: jest.fn((data: unknown) => ({ data })) };
-    const controller = new CrmConversationsController(service as never, response as never);
+    const controller = new CrmConversationsController(
+      service as never,
+      response as never,
+      {} as never,
+    );
 
     await controller.addNote(1, { body: 'nota', client_request_id: 'req-note-0001' });
     await controller.addNote(1, { body: 'nota sin id' });

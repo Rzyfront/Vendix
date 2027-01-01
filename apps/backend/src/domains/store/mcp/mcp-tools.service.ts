@@ -29,6 +29,7 @@ import {
   proposableTool,
 } from './changes/mcp-change-rules';
 import type { McpSession } from './auth/mcp-principal.service';
+import { configActionTitle, McpConfigService } from './config/mcp-config.service';
 import {
   MCP_DIRECT_ACTIONS,
   MCP_DIRECT_TITLES,
@@ -57,6 +58,8 @@ const PROPOSE = 'vendix_proponer_cambio';
 const CHANGE_STATUS = 'vendix_estado_cambio';
 
 const SEARCH_RESULTS = 8;
+/** Aparte, para que la configuración no desplace una consulta del negocio. */
+const CONFIG_RESULTS = 3;
 const TITLE_MAX = 80;
 const UNAVAILABLE = 'Vendix no pudo responder en este momento. Intenta de nuevo.';
 const HAS_CREDENTIAL = /vdx_(?:live|test|mcp|mcpat|mcprt)_/;
@@ -89,7 +92,7 @@ const OWN_TOOLS: readonly McpToolDefinition[] = [
     name: SEARCH,
     title: 'Buscar consultas',
     description:
-      'Busca qué más se puede consultar en Vendix (caja, cartera, contabilidad, reservas, mesas, clientes…) y devuelve el nombre de cada consulta y los datos que pide. Úsala cuando ninguna de las otras sirva y luego llama a vendix_consultar.',
+      'Busca qué más se puede consultar en Vendix (caja, cartera, contabilidad, reservas, mesas, clientes, configuración de la tienda…) y devuelve el nombre de cada consulta y los datos que pide. Úsala cuando ninguna de las otras sirva y luego llama a vendix_consultar.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -208,8 +211,12 @@ export class McpToolsService implements McpSurface<McpSession> {
   instructions({ changes }: McpSession): string {
     const scope =
       changes === 'on'
-        ? 'Aquí se consulta y se proponen algunos cambios, que solo se aplican cuando la persona los aprueba en Vendix: tú no puedes aprobarlos. No digas que algo quedó hecho sin confirmarlo con vendix_estado_cambio. Lo demás se hace en Vendix.'
-        : 'Aquí solo se consulta: para crear, cambiar o borrar algo, dile que lo haga en Vendix.';
+        ? 'Aquí se consulta y se proponen algunos cambios, también de la configuración de la tienda, que solo se aplican cuando la persona los aprueba en Vendix: tú no puedes aprobarlos. No digas que algo quedó hecho sin confirmarlo con vendix_estado_cambio. Lo demás se hace en Vendix.'
+        : `Aquí solo se consulta: para crear, cambiar o borrar algo, dile que lo haga en Vendix.${
+            changes === 'not_in_key'
+              ? ` Si prefiere que tú propongas cambios, la persona usa «Cambiar modo» en ${MCP_PANEL_PLACE}.`
+              : ''
+          }`;
     return `Vendix es el sistema con el que la persona maneja su tienda. ${scope} ${DATA_NOT_ORDERS}`;
   }
 
@@ -220,9 +227,11 @@ export class McpToolsService implements McpSurface<McpSession> {
     private readonly limits: McpLimitsService,
     private readonly activity: McpActivityService,
     private readonly changes: McpChangesService,
+    private readonly config: McpConfigService,
   ) {}
 
   async listTools(session: McpSession): Promise<McpToolDefinition[]> {
+    await this.registry.loadHiddenDomains?.(session.context);
     const direct = MCP_DIRECT_ACTIONS.flatMap((name) => {
       const tool = this.allowed(session, name);
       return tool
@@ -253,6 +262,7 @@ export class McpToolsService implements McpSurface<McpSession> {
     const call = unwrap(name, args);
     let answer: Answer;
     try {
+      await this.registry.loadHiddenDomains?.(session.context);
       answer = await this.answer(session, name, call);
     } catch (error) {
       this.logger.error(
@@ -355,18 +365,33 @@ export class McpToolsService implements McpSurface<McpSession> {
     if (text.length < 2 || text.length > 200) {
       return fail('Escribe en `texto` qué necesitas saber.', 'INVALID_ARGS');
     }
-    const queries = this.rank(
-      text,
-      mcpClassifiedActions().flatMap((name) => this.allowed(session, name) ?? []),
-    );
+    const settings = this.settings(session);
+    const queries = [
+      ...this.rank(
+        text,
+        mcpClassifiedActions().flatMap((name) => this.allowed(session, name) ?? []),
+      ),
+      ...this.rank(
+        text,
+        settings.filter(({ name }) => McpConfigService.isRead(name)),
+        CONFIG_RESULTS,
+      ),
+    ];
     const changes =
       session.changes === 'on'
-        ? this.rank(
-            text,
-            Object.keys(MCP_CHANGES).flatMap(
-              (name) => this.proposable(session, name) ?? [],
+        ? [
+            ...this.rank(
+              text,
+              Object.keys(MCP_CHANGES).flatMap(
+                (name) => this.proposable(session, name) ?? [],
+              ),
             ),
-          )
+            ...this.rank(
+              text,
+              settings.filter(({ name }) => McpConfigService.isChange(name)),
+              CONFIG_RESULTS,
+            ),
+          ]
         : [];
     const describe = (tool: RegisteredTool, datos: unknown) => ({
       accion: tool.name,
@@ -384,7 +409,15 @@ export class McpToolsService implements McpSurface<McpSession> {
       text: JSON.stringify({
         consultas: queries.map((tool) => describe(tool, tool.parameters)),
         ...(changes.length
-          ? { cambios: changes.map((tool) => describe(tool, proposableParameters(tool))) }
+          ? { cambios: changes.map((tool) =>
+                // Los de Configuración ya declaran solo lo que aceptan.
+                describe(
+                  tool,
+                  McpConfigService.isChange(tool.name)
+                    ? tool.parameters
+                    : proposableParameters(tool),
+                ),
+              ) }
           : {}),
         siguiente:
           next.join(' ') ||
@@ -393,13 +426,24 @@ export class McpToolsService implements McpSurface<McpSession> {
     };
   }
 
-  private rank(text: string, tools: RegisteredTool[]): RegisteredTool[] {
+  /** Lecturas y cambios de Configuración que esta persona puede usar. */
+  private settings({ context }: McpSession): RegisteredTool[] {
+    return this.config.registry
+      .getAll()
+      .filter((tool) => holdsToolPermissions(tool, context.permissions ?? []));
+  }
+
+  private rank(
+    text: string,
+    tools: RegisteredTool[],
+    limit = SEARCH_RESULTS,
+  ): RegisteredTool[] {
     const byName = new Map(tools.map((tool) => [tool.name, tool]));
     const documents = tools.map((tool) => this.document(tool));
     const scores = localToolScores(text, documents);
     return localToolRanking(text, documents)
       .filter((name) => (scores.get(name) ?? 0) > 0)
-      .slice(0, SEARCH_RESULTS)
+      .slice(0, limit)
       .map((name) => byName.get(name)!);
   }
 
@@ -461,7 +505,25 @@ export class McpToolsService implements McpSurface<McpSession> {
   }
 
   private async query(session: McpSession, call: Call): Promise<Answer> {
-    const { action, args, desde, lista } = call;
+    const { action, args } = call;
+    if (McpConfigService.isRead(action)) {
+      const tool = this.config.registry.get(action);
+      return tool &&
+        holdsToolPermissions(tool, session.context.permissions ?? [])
+        ? this.run(session, call, this.config.registry)
+        : refuse(
+            'Tu usuario no tiene permiso para ver eso en Vendix.',
+            'PERMISSION_DENIED',
+          );
+    }
+    if (McpConfigService.isChange(action)) {
+      return refuse(
+        session.changes === 'on'
+          ? `Eso es un cambio: proponlo con ${PROPOSE}.`
+          : MCP_NOT_HERE.change,
+        'NOT_ALLOWED',
+      );
+    }
     const group = mcpActionGroup(action);
     if (!group) {
       return refuse(
@@ -498,7 +560,14 @@ export class McpToolsService implements McpSurface<McpSession> {
         'PERMISSION_DENIED',
       );
     }
+    return this.run(session, call, this.registry);
+  }
 
+  private async run(
+    session: McpSession,
+    { action, args, desde, lista }: Call,
+    registry: AIToolRegistry,
+  ): Promise<Answer> {
     const result = await withTimeout(
       RequestContextService.runIsolated(
         {
@@ -506,7 +575,7 @@ export class McpToolsService implements McpSurface<McpSession> {
           hide_payroll_people: !session.personal_data,
           external_ai: true,
         },
-        () => this.registry.executeToolResult(action, args),
+        () => registry.executeToolResult(action, args),
       ),
     );
     if (result.status !== 'ok') {
@@ -569,6 +638,7 @@ export class McpToolsService implements McpSurface<McpSession> {
       !tool.requiresConfirmation &&
       !tool.clientSide &&
       !tool.orgPanelOnly &&
+      !this.registry.isDomainHidden?.(tool.domain, context) &&
       (tool.access === 'public' ||
         (!!tool.requiredPermissions?.length &&
           holdsToolPermissions(tool, context.permissions ?? [])))
@@ -617,6 +687,7 @@ function unwrap(name: string, args: Record<string, unknown>): Call {
 /** Nombre para el registro: solo uno conocido, nunca texto de la IA. */
 function actionLabel(action: string): string {
   return mcpActionGroup(action) ||
+    configActionTitle(action) ||
     [...OWN_TOOLS, ...CHANGE_TOOLS].some((t) => t.name === action)
     ? action
     : 'desconocida';
@@ -643,6 +714,8 @@ export function mcpActionTitle(
   action: string,
   proposal = false,
 ): string {
+  const setting = configActionTitle(action);
+  if (setting) return proposal ? `Propuso: cambiar ${setting}` : setting;
   // Proponer no es hacer: el nombre del cambio, solo, se lee como ya hecho.
   if (proposal) {
     const change = mcpActionGroup(action) ? registry.get(action) : undefined;

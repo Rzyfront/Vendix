@@ -44,6 +44,15 @@ export const LANDING_MODULES: readonly string[] = [
   'settings',
 ];
 
+/**
+ * QUI-1542 · Same rule inside a module, only where it differs from the menu:
+ * whoever has nothing but Ayuda still starts in Soporte. It is also the order an
+ * older saved list was made with, so what that list lacks keeps its place.
+ */
+export const LANDING_SUBMODULES: Readonly<Record<string, readonly string[]>> = {
+  help: ['help_support', 'help_pqrs', 'help_center', 'help_learning_routes', 'help_videos'],
+};
+
 const asRecord = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -77,22 +86,36 @@ export function savedPanelOrder(container: unknown): Partial<PanelOrder> | null 
 /**
  * Complete order: the person's, then the store's, then the recommended one.
  * Decided list by list, so whoever only sorted the modules keeps following the
- * store inside each one. `modules` is the order nobody saved: the menu's, or
- * `LANDING_MODULES` for the first screen.
+ * store inside each one. `modules` and `inside` are the order nobody saved: the
+ * menu's, or `LANDING_MODULES` and `LANDING_SUBMODULES` for the first screen.
  */
-export function resolvePanelOrder(user: unknown, store: unknown, modules = MENU_MODULES): PanelOrder {
+export function resolvePanelOrder(
+  user: unknown,
+  store: unknown,
+  modules = MENU_MODULES,
+  inside: Readonly<Record<string, readonly string[]>> = {},
+): PanelOrder {
   const sources = [asRecord(user), asRecord(store)];
-  const resolve = (recommended: readonly string[], read: (source: Record<string, unknown>) => unknown) => {
+  const resolve = (
+    recommended: readonly string[],
+    read: (source: Record<string, unknown>) => unknown,
+    neighbors = recommended,
+  ) => {
     for (const source of sources) {
       const list = source && savedList(read(source), recommended);
-      if (list) return withMissing(list, recommended);
+      if (list) return withMissing(list, neighbors);
     }
     return [...recommended];
   };
 
   const submodules: Record<string, string[]> = {};
   for (const { key, children } of RECOMMENDED_PANEL_ORDER) {
-    if (children) submodules[key] = resolve(children, (source) => asRecord(source['submodules'])?.[key]);
+    if (children)
+      submodules[key] = resolve(
+        inside[key] ?? children,
+        (source) => asRecord(source['submodules'])?.[key],
+        LANDING_SUBMODULES[key],
+      );
   }
   return {
     modules: resolve(modules, (source) => source['modules']),
@@ -176,12 +199,41 @@ export const panelEntryKey = (item: MenuItem): string | undefined => item.orderK
 export const panelOfMenu = (items: readonly MenuItem[]): HideablePanel =>
   items.some((item) => item.hideKey) ? 'ORG_ADMIN' : 'STORE_ADMIN';
 
+/**
+ * QUI-1532: whoever had hidden the «Producción» of Restaurante, or that whole
+ * group, keeps its orders hidden where they live now. A store of manufactura
+ * already had them there, so nothing changes. What is saved since then says it
+ * itself (`panelHiddenToSave`): with a `manufacturing` list the group rule is over.
+ */
+function withProductionInItsModule(
+  modules: unknown,
+  children: Record<string, unknown>,
+  industries: readonly string[],
+): Record<string, unknown> {
+  if (industries.includes('manufacturing')) return children;
+  const restaurant = children['restaurant_ops'];
+  const own = children['manufacturing'];
+  const hidProduction = Array.isArray(restaurant) && restaurant.includes('restaurant_ops_production');
+  const hidGroup = Array.isArray(modules) && modules.includes('restaurant_ops') && !Array.isArray(own);
+  if (!hidProduction && !hidGroup) return children;
+  return { ...children, manufacturing: [...(Array.isArray(own) ? own : []), 'manufacturing_orders'] };
+}
+
+/** What «Mi panel» sends: no empty lists, except the one that keeps «Producción» in sight with Restaurante hidden. */
+export function panelHiddenToSave({ modules, submodules }: PanelOrder): PanelOrder {
+  const lists = Object.fromEntries(Object.entries(submodules).filter(([, keys]) => keys.length));
+  return {
+    modules,
+    submodules: modules.includes('restaurant_ops') ? { manufacturing: [], ...lists } : lists,
+  };
+}
+
 /** What the person hid from their own menu (`user_settings.config`), always complete and without keys that no longer exist. */
-export function savedPanelHidden(config: unknown, panel: HideablePanel): PanelOrder {
+export function savedPanelHidden(config: unknown, panel: HideablePanel, industries: readonly string[] = []): PanelOrder {
   const saved = asRecord(asRecord(asRecord(config)?.[PANEL_HIDDEN_KEY])?.[panel]);
   const nodes = HIDEABLE_PANEL_NODES[panel];
   const known = (value: unknown, keys: readonly string[]) => (Array.isArray(value) ? keys.filter((key) => value.includes(key)) : []);
-  const children = asRecord(saved?.['submodules']) ?? {};
+  const children = withProductionInItsModule(saved?.['modules'], asRecord(saved?.['submodules']) ?? {}, industries);
   return {
     modules: known(saved?.['modules'], nodes.map((node) => node.key)),
     submodules: Object.fromEntries(

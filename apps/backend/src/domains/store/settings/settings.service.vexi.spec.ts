@@ -101,6 +101,16 @@ describe('SettingsService — vexi.voice_engine obsoleto (T16)', () => {
     });
   });
 
+  it('Despachos: guardar un ajuste conserva los demás, y `false` queda elegido', async () => {
+    stored.dispatch = { order_state_update_mode: 'live', ticket_print: 'both' };
+    await service.updateSettings({ dispatch: { deliver_dishes_on_dispatch: false } } as any);
+    expect(stored.dispatch).toMatchObject({
+      order_state_update_mode: 'live',
+      ticket_print: 'both',
+      deliver_dishes_on_dispatch: false,
+    });
+  });
+
   it('«Permitir reabrir» no apaga la conciliación nueva, ni al revés (QUI-1330)', async () => {
     stored = { bank_reconciliation: { enabled: true } };
     await service.updateSettings({ bank_reconciliation: { allow_reopen: false } } as any);

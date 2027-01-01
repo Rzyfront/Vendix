@@ -43,13 +43,14 @@ function matches(row: Row | null | undefined, where: Row | undefined): boolean {
       return (value ?? []).some((item: Row) => matches(item, condition.some));
     }
     if ('in' in condition) return condition.in.includes(value);
+    if ('notIn' in condition) return !condition.notIn.includes(value);
     if ('gte' in condition || 'lte' in condition) {
       return (
         (condition.gte === undefined || value >= condition.gte) &&
         (condition.lte === undefined || value <= condition.lte)
       );
     }
-    if ('not' in condition) return value !== condition.not;
+    if ('not' in condition) return (value ?? null) !== condition.not;
     if ('lt' in condition) return value < condition.lt;
     if ('gt' in condition) return value > condition.gt;
     if ('contains' in condition) {
@@ -89,6 +90,19 @@ function scopedTable(rows: Row[], people: Map<number, Row>) {
         .map(hydrate),
     ),
     count: jest.fn(async ({ where }: Row = {}) => visible(where).length),
+    /** By `conversation_id` with the `_max` of one field, as the row marks ask. */
+    groupBy: jest.fn(async ({ where, _max }: Row) => {
+      const field = Object.keys(_max)[0];
+      const groups = new Map<number, unknown>();
+      for (const row of visible(where)) {
+        const max = groups.get(row.conversation_id) as never;
+        if (max === undefined || row[field] > max) groups.set(row.conversation_id, row[field]);
+      }
+      return [...groups].map(([conversation_id, value]) => ({
+        conversation_id,
+        _max: { [field]: value },
+      }));
+    }),
     updateMany: jest.fn(async ({ where, data }: Row) => {
       const targets = visible(where);
       targets.forEach((row) => Object.assign(row, data));
@@ -97,6 +111,7 @@ function scopedTable(rows: Row[], people: Map<number, Row>) {
     create: jest.fn(async ({ data }: Row) => {
       const row = {
         id: rows.length ? Math.max(...rows.map((r) => r.id)) + 1 : 1,
+        is_automatic: false, // column default
         ...data,
         store_id: store(),
       };
@@ -302,7 +317,14 @@ function setup(agentState?: Record<string, jest.Mock>) {
   };
   const s3 = {
     signUrl: jest.fn(async (key: string) => `https://signed.example/${key}`),
-    getPresignedUrl: jest.fn(async (key: string) => `https://signed.example/${key}`),
+    getPresignedUrl: jest.fn(
+      async (key: string, _ttl?: number, _options?: { downloadName?: string }) =>
+        `https://signed.example/${key}`,
+    ),
+    headObjectMeta: jest.fn<Promise<Row | null>, [string]>(async () => ({
+      contentType: 'image/jpeg',
+      contentLength: 2048,
+    })),
   };
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
   const smsSpend = { assertAvailable: jest.fn().mockResolvedValue(undefined) };
@@ -328,7 +350,7 @@ function setup(agentState?: Record<string, jest.Mock>) {
     smsSpend as never,
     agentState as never,
   );
-  return { service, prisma, outbound, events, live, redis, redisStore, audit, smsSpend };
+  return { service, prisma, outbound, events, live, redis, redisStore, audit, smsSpend, s3 };
 }
 
 /** Owner and admin carry `assign`; seller (employee) and cashier do not. */
@@ -527,6 +549,18 @@ describe('CrmConversationsService', () => {
       expect(await ids({ status: 'closed' })).toEqual([4]);
     });
 
+    it('QUI-1492: los envíos a la tarjeta de fidelidad no están en la Bandeja', async () => {
+      const { service, prisma } = setup();
+      as('ownerA');
+      const before = [await service.list({}), await service.stats()];
+      prisma.crm_conversations.rows.push(
+        conversation({ id: 90, store_id: STORE_A, channel: 'loyalty_card', contact_address: 'loyalty:7', unread_count: 1 }),
+      );
+      expect([await service.list({}), await service.stats()]).toEqual(before);
+      expect((await service.list({ q: 'loyalty' })).data).toEqual([]);
+      await expect(service.findOne(90)).rejects.toBeInstanceOf(VendixHttpException);
+    });
+
     it('r10 H1: «Sin asignar» lista exactamente lo que cuenta su contador', async () => {
       const { service } = setup();
       as('ownerA');
@@ -539,6 +573,139 @@ describe('CrmConversationsService', () => {
       as('ownerA');
       const { data } = await service.list({ assigned: String(SELLER_A) });
       expect(data[0].last_message_preview).toMatchObject({ text: '[image]', direction: 'inbound' });
+    });
+
+    describe('QUI-1545 · «Atendiendo» y «Orden creada» en la lista', () => {
+      const ago = (hours: number) => new Date(Date.now() - hours * HOUR);
+      const add = (ctx: ReturnType<typeof setup>, data: Row) => {
+        const rows = ctx.prisma.crm_messages.rows as Row[];
+        rows.push({
+          id: Math.max(...rows.map((row) => row.id)) + 1,
+          store_id: STORE_A,
+          conversation_id: 2,
+          direction: 'outbound',
+          channel: 'whatsapp',
+          status: 'sent',
+          body: 'x',
+          is_automatic: false,
+          created_at: new Date(),
+          ...data,
+        });
+      };
+      const inbound = (hours: number): Row => ({
+        direction: 'inbound',
+        status: 'received',
+        created_at: ago(hours),
+      });
+      const order = (hours: number, id = 77): Row => ({
+        channel: 'internal_note',
+        is_automatic: true,
+        business_ref_type: 'order',
+        business_ref_id: id,
+        created_at: ago(hours),
+      });
+      const row = async (ctx: ReturnType<typeof setup>, id = 2) =>
+        (await ctx.service.list({})).data.find((item) => item.id === id)!;
+
+      beforeEach(() => as('ownerA'));
+
+      it('muestra a la última persona que respondió, sin cambiar al responsable', async () => {
+        const ctx = setup();
+        expect((await row(ctx, 1)).attending_user).toBeNull();
+        await ctx.service.send(1, { body: 'Hola', client_request_id: 'a-1' });
+        expect((await row(ctx, 1)).attending_user?.id).toBe(OWNER_A);
+        as('sellerA');
+        await ctx.service.send(1, { body: 'Sigo yo', client_request_id: 'a-2' });
+        const last = await row(ctx, 1);
+        expect(last.attending_user).toEqual(
+          expect.objectContaining({ first_name: `User${SELLER_A}`, last_name: 'Test' }),
+        );
+        expect(last.assigned_user?.id).toBe(SELLER_A);
+      });
+
+      it.each([
+        ['la IA o un flujo', { is_automatic: true, origin: 'flow' }],
+        ['una campaña, aunque lleve quién la creó', { sent_by_user_id: OWNER_A, campaign_id: 3 }],
+        ['un aviso de otro módulo', { sent_by_user_id: OWNER_A, origin: 'direct' }],
+        ['una plantilla automática o un envío sin persona', { sent_by_user_id: null }],
+        ['una nota interna', { sent_by_user_id: OWNER_A, channel: 'internal_note' }],
+        ['un mensaje que no salió', { sent_by_user_id: OWNER_A, status: 'failed' }],
+        ['un correo que rebotó', { sent_by_user_id: OWNER_A, channel: 'email', status: 'bounced' }],
+      ])('no cuenta %s', async (_name, data) => {
+        const ctx = setup();
+        add(ctx, data);
+        expect((await row(ctx)).attending_user).toBeNull();
+        // Nor does it hide the person who had already answered.
+        const answered = setup();
+        add(answered, { sent_by_user_id: SELLER_A });
+        add(answered, data);
+        expect((await row(answered)).attending_user?.id).toBe(SELLER_A);
+      });
+
+      it('marca el chat apenas se crea la orden, una sola vez aunque haya varias', async () => {
+        const ctx = setup();
+        expect((await row(ctx)).order_mark_expires_at).toBeNull();
+        for (const id of [77, 78]) {
+          await ctx.service.addSystemNote(2, `Orden ${id}`, {
+            business_ref_type: 'order',
+            business_ref_id: id,
+          });
+        }
+        expect((await row(ctx)).order_mark_expires_at).not.toBeNull();
+        expect((await row(ctx, 1)).order_mark_expires_at).toBeNull();
+      });
+
+      it('sigue marcado si el cliente escribe después sin que la ventana se cierre', async () => {
+        const ctx = setup();
+        // The window opened 28 h ago and never closed: 28 → 6 → 1.
+        [inbound(28), order(7), inbound(6), inbound(1)].forEach((data) => add(ctx, data));
+        expect((await row(ctx)).order_mark_expires_at).not.toBeNull();
+      });
+
+      it('dura 8 horas desde la orden, aunque la ventana de 24 h siga abierta', async () => {
+        const ctx = setup();
+        [inbound(9), order(7.9), inbound(1)].forEach((data) => add(ctx, data));
+        const left = (await row(ctx)).order_mark_expires_at!.getTime() - Date.now();
+        expect(left / HOUR).toBeCloseTo(0.1, 2);
+
+        const old = setup();
+        [inbound(9), order(8), inbound(1)].forEach((data) => add(old, data));
+        expect(await row(old)).toMatchObject({ window_open: true, order_mark_expires_at: null });
+      });
+
+      it('una orden nueva renueva las 8 horas', async () => {
+        const ctx = setup();
+        [inbound(9), order(7), order(2, 78), inbound(1)].forEach((data) => add(ctx, data));
+        const left = (await row(ctx)).order_mark_expires_at!.getTime() - Date.now();
+        expect(left / HOUR).toBeCloseTo(6, 2);
+      });
+
+      it('termina antes si la ventana se cierra antes', async () => {
+        const ctx = setup();
+        const chat = (ctx.prisma.crm_conversations.rows as Row[]).find((item) => item.id === 2)!;
+        chat.last_inbound_at = ago(22);
+        [inbound(22), order(1)].forEach((data) => add(ctx, data));
+        const left = (await row(ctx)).order_mark_expires_at!.getTime() - Date.now();
+        expect(left / HOUR).toBeCloseTo(2, 2);
+      });
+
+      it('una orden de la ventana anterior no cuenta', async () => {
+        const ctx = setup();
+        [inbound(30), order(7), inbound(1)].forEach((data) => add(ctx, data));
+        expect((await row(ctx)).order_mark_expires_at).toBeNull();
+        // Created with no window open at all.
+        const closed = setup();
+        [order(7), inbound(1)].forEach((data) => add(closed, data));
+        expect((await row(closed)).order_mark_expires_at).toBeNull();
+      });
+
+      it('con la ventana cerrada, u otra referencia que no es orden, no hay marca', async () => {
+        const ctx = setup();
+        add(ctx, { ...order(2), conversation_id: 4 });
+        add(ctx, { ...order(0), business_ref_type: 'booking' });
+        expect((await row(ctx, 4)).order_mark_expires_at).toBeNull();
+        expect((await row(ctx)).order_mark_expires_at).toBeNull();
+      });
     });
 
     it('detalle con la ventana de 24 h', async () => {
@@ -561,6 +728,68 @@ describe('CrmConversationsService', () => {
       const second = await service.messages(1, { limit: 2, before_id: 101 });
       expect(second.data.map((m) => m.id)).toEqual([100]);
       expect(second.meta).toEqual({ has_more: false, next_before_id: null });
+    });
+
+    it('QUI-1524: la foto lleva su miniatura firmada y el tamaño del original', async () => {
+      const { service, prisma } = setup();
+      as('ownerA');
+      Object.assign(prisma.crm_messages.rows.find((r: Row) => r.id === 101)!, {
+        media: [{ type: 'image', s3_key: 'org/store/crm/a.jpg', thumb_key: 'org/store/crm/thumb_a.webp', size_bytes: 184320 }],
+      });
+      const { data } = await service.messages(1, {});
+      const [media] = data.find((m) => m.id === 101)!.media;
+      expect(media).toMatchObject({
+        url: 'https://signed.example/org/store/crm/a.jpg',
+        thumb_url: 'https://signed.example/org/store/crm/thumb_a.webp',
+        size_bytes: 184320,
+      });
+      expect(media).not.toHaveProperty('thumb_key');
+    });
+
+    it('QUI-1524: un mensaje viejo (sin miniatura ni tamaño) conserva su enlace', async () => {
+      const { service } = setup();
+      as('ownerA');
+      const { data } = await service.messages(1, {});
+      expect(data.find((m) => m.id === 101)!.media[0]).toMatchObject({
+        url: 'https://signed.example/org/store/crm/a.jpg',
+        thumb_url: null,
+        size_bytes: null,
+      });
+    });
+
+    it('QUI-1524: un documento lleva su tamaño, sin miniatura', async () => {
+      const { service, prisma } = setup();
+      as('ownerA');
+      Object.assign(prisma.crm_messages.rows.find((r: Row) => r.id === 101)!, {
+        media: [{ type: 'document', filename: 'lista.pdf', s3_key: 'org/store/crm/b.pdf', size_bytes: 900 }],
+      });
+      const { data } = await service.messages(1, {});
+      expect(data.find((m) => m.id === 101)!.media[0]).toMatchObject({ thumb_url: null, size_bytes: 900 });
+    });
+
+    it('QUI-1524: cada archivo lleva un enlace que lo descarga con su nombre', async () => {
+      const { service, prisma, s3 } = setup();
+      s3.getPresignedUrl.mockImplementation(async (key: string, _ttl?: number, options?: { downloadName?: string }) =>
+        `https://signed.example/${key}?download=${options?.downloadName}`);
+      as('ownerA');
+      Object.assign(prisma.crm_messages.rows.find((r: Row) => r.id === 101)!, {
+        media: [
+          { type: 'document', filename: 'pedido.xlsx', s3_key: 'org/store/crm/1.bin' },
+          { type: 'image', s3_key: 'org/store/crm/2.jpg' },
+          { type: 'document', s3_key: 'org/store/crm/3.bin' },
+          { type: 'audio', error: 'download_failed' },
+        ],
+      });
+      const { data } = await service.messages(1, {});
+      const { media } = data.find((m) => m.id === 101)!;
+      expect(media.map((m) => m.download_url)).toEqual([
+        'https://signed.example/org/store/crm/1.bin?download=pedido.xlsx',
+        'https://signed.example/org/store/crm/2.jpg?download=Foto.jpg',
+        'https://signed.example/org/store/crm/3.bin?download=Documento',
+        null,
+      ]);
+      // The one to look at stays without «attachment».
+      expect(media[0].url).toBe('https://signed.example/org/store/crm/1.bin');
     });
 
     it('QUI-1517: un mensaje editado lleva cuándo se editó y lo que decía antes', async () => {
@@ -865,6 +1094,163 @@ describe('CrmConversationsService', () => {
         source: 'http:crm/enviar-mensaje',
       });
       expect(prisma.crm_conversations.rows.find((c) => c.id === 4)).toMatchObject({ status: 'open', closed_at: null });
+    });
+
+    describe('QUI-1524 · fotos, documentos y notas de voz', () => {
+      const keyOf = (storeId: number, conversationId: number, name = 'foto.jpg') =>
+        `organizations/org-1/stores/tienda-${storeId}/crm/whatsapp-media/outbound/${conversationId}/${name}`;
+      const photo = { type: 'image' as const, key: keyOf(STORE_A, 1), filename: 'foto.jpg' };
+
+      it('foto con pie: guarda la clave (no el enlace), la encola una vez y la devuelve firmada', async () => {
+        const { service, prisma, outbound } = setup();
+        as('ownerA');
+        const dto = { body: ' Mira ', attachments: [photo], client_request_id: 'req-00001524' };
+        const message = await service.send(1, dto);
+        const row = prisma.crm_messages.rows.find((r) => r.id === message.id)!;
+        expect(row).toMatchObject({ body: 'Mira', status: 'queued' });
+        expect(row.media).toEqual([
+          { type: 'image', mime: 'image/jpeg', filename: 'foto.jpg', s3_key: photo.key, size_bytes: 2048 },
+        ]);
+        expect(message.media[0]).toMatchObject({
+          type: 'image',
+          url: `https://signed.example/${photo.key}`,
+        });
+
+        await expect(service.send(1, dto)).resolves.toMatchObject({ id: message.id, duplicate: true });
+        expect(outbound.enqueue).toHaveBeenCalledTimes(1);
+      });
+
+      it('documento sin texto: sale con su nombre', async () => {
+        const { service, prisma, s3 } = setup();
+        s3.headObjectMeta.mockResolvedValue({ contentType: 'application/pdf', contentLength: 9 });
+        as('ownerA');
+        const message = await service.send(1, {
+          attachments: [{ type: 'document', key: keyOf(STORE_A, 1, 'c.pdf'), filename: 'Cotización 5.pdf' }],
+          client_request_id: 'req-00001525',
+        });
+        const row = prisma.crm_messages.rows.find((r) => r.id === message.id)!;
+        expect(row.body).toBeNull();
+        expect(row.media[0]).toMatchObject({ type: 'document', filename: 'Cotización 5.pdf' });
+      });
+
+      it('video: sale como video, y no con un archivo que no lo es', async () => {
+        const { service, prisma, s3 } = setup();
+        as('ownerA');
+        const video = { type: 'video' as const, key: keyOf(STORE_A, 1, 'v.mp4'), filename: 'v.mp4' };
+        await expect(
+          service.send(1, { attachments: [video], client_request_id: 'req-00001530' }),
+        ).rejects.toMatchObject({ errorCode: 'CRM_INBOX_012' });
+        s3.headObjectMeta.mockResolvedValue({ contentType: 'video/mp4', contentLength: 9 });
+        const message = await service.send(1, {
+          body: 'Así funciona',
+          attachments: [video],
+          client_request_id: 'req-00001531',
+        });
+        const row = prisma.crm_messages.rows.find((r) => r.id === message.id)!;
+        expect(row).toMatchObject({ body: 'Así funciona', media: [{ type: 'video', mime: 'video/mp4' }] });
+      });
+
+      it('nota de voz: sale como tal y sin texto; con texto se explica y no sale', async () => {
+        const { service, prisma, outbound, s3 } = setup();
+        s3.headObjectMeta.mockResolvedValue({ contentType: 'audio/ogg; codecs=opus', contentLength: 9 });
+        as('ownerA');
+        const audio = { type: 'audio' as const, key: keyOf(STORE_A, 1, 'n.ogg'), filename: 'nota-de-voz.ogg' };
+        await expect(
+          service.send(1, { body: 'Hola', attachments: [audio], client_request_id: 'req-00001532' }),
+        ).rejects.toMatchObject({
+          errorCode: 'CRM_INBOX_012',
+          message: expect.stringContaining('Un audio no lleva texto'),
+        });
+        expect(outbound.enqueue).not.toHaveBeenCalled();
+
+        const message = await service.send(1, { attachments: [audio], client_request_id: 'req-00001533' });
+        const row = prisma.crm_messages.rows.find((r) => r.id === message.id)!;
+        expect(row).toMatchObject({ body: null, status: 'queued' });
+        expect(row.media).toEqual([
+          {
+            type: 'audio',
+            mime: 'audio/ogg; codecs=opus',
+            filename: 'nota-de-voz.ogg',
+            s3_key: audio.key,
+            size_bytes: 9,
+            voice: true,
+          },
+        ]);
+        expect(outbound.enqueue).toHaveBeenCalledTimes(1);
+      });
+
+      it('sticker: sale como sticker y sin texto; con texto se explica y no sale', async () => {
+        const { service, prisma, outbound, s3 } = setup();
+        s3.headObjectMeta.mockResolvedValue({ contentType: 'image/webp', contentLength: 9 });
+        as('ownerA');
+        const sticker = { type: 'sticker' as const, key: keyOf(STORE_A, 1, 's.webp'), filename: 's.webp' };
+        await expect(
+          service.send(1, { body: 'Hola', attachments: [sticker], client_request_id: 'req-00001535' }),
+        ).rejects.toMatchObject({
+          errorCode: 'CRM_INBOX_012',
+          message: expect.stringContaining('sticker no lleva texto'),
+        });
+        expect(outbound.enqueue).not.toHaveBeenCalled();
+
+        const message = await service.send(1, { attachments: [sticker], client_request_id: 'req-00001536' });
+        const row = prisma.crm_messages.rows.find((r) => r.id === message.id)!;
+        expect(row).toMatchObject({ body: null, media: [{ type: 'sticker', mime: 'image/webp' }] });
+        expect(outbound.enqueue).toHaveBeenCalledTimes(1);
+      });
+
+      it('un audio que no es Ogg/Opus sale como audio normal', async () => {
+        const { service, prisma, s3 } = setup();
+        s3.headObjectMeta.mockResolvedValue({ contentType: 'audio/mpeg', contentLength: 9 });
+        as('ownerA');
+        const message = await service.send(1, {
+          attachments: [{ type: 'audio', key: keyOf(STORE_A, 1, 'a.mp3'), filename: 'a.mp3' }],
+          client_request_id: 'req-00001534',
+        });
+        const row = prisma.crm_messages.rows.find((r) => r.id === message.id)!;
+        expect(row.media[0]).not.toHaveProperty('voice');
+      });
+
+      it('fuera de la ventana de 24 h no sale: CRM_WINDOW_CLOSED', async () => {
+        const { service, outbound, s3 } = setup();
+        as('ownerA');
+        await expect(
+          service.send(4, {
+            attachments: [{ ...photo, key: keyOf(STORE_A, 4) }],
+            client_request_id: 'req-00001526',
+          }),
+        ).rejects.toMatchObject({ errorCode: 'CRM_WINDOW_CLOSED' });
+        expect(s3.headObjectMeta).not.toHaveBeenCalled();
+        expect(outbound.enqueue).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['de otra tienda', { key: keyOf(STORE_B, 1) }, 'CRM_INBOX_014'],
+        ['de otra conversación', { key: keyOf(STORE_A, 2) }, 'CRM_INBOX_014'],
+        ['de otra carpeta de la tienda', { key: `organizations/org-1/stores/tienda-${STORE_A}/receipts/a.jpg` }, 'CRM_INBOX_014'],
+        ['que no es del tipo que dice', { type: 'document' as const }, 'CRM_INBOX_012'],
+      ])('rechaza un archivo %s', async (_name, overrides, errorCode) => {
+        const { service, prisma, outbound } = setup();
+        as('ownerA');
+        await expect(
+          service.send(1, { attachments: [{ ...photo, ...overrides }], client_request_id: 'req-00001527' }),
+        ).rejects.toMatchObject({ errorCode });
+        expect(prisma.crm_messages.rows).toHaveLength(4);
+        expect(outbound.enqueue).not.toHaveBeenCalled();
+      });
+
+      it('rechaza un archivo que no terminó de subir, un pie muy largo y un adjunto con plantilla', async () => {
+        const { service, s3 } = setup();
+        as('ownerA');
+        const base = { attachments: [photo], client_request_id: 'req-00001528' };
+        await expect(service.send(1, { ...base, body: 'a'.repeat(1025) })).rejects.toMatchObject({
+          errorCode: 'CRM_INBOX_015',
+        });
+        await expect(
+          service.send(1, { ...base, template: { name: 'recordatorio', language: 'es_CO', variables: ['Ana'] } }),
+        ).rejects.toMatchObject({ errorCode: 'CRM_INBOX_012' });
+        s3.headObjectMeta.mockResolvedValue(null);
+        await expect(service.send(1, base)).rejects.toMatchObject({ errorCode: 'CRM_INBOX_014' });
+      });
     });
 
     describe('QUI-1337 · la plantilla se valida antes de llamar a WhatsApp', () => {
@@ -1232,6 +1618,67 @@ describe('CrmConversationsService', () => {
       as('sellerA');
       await expect(service.markRead(1)).resolves.toEqual({ id: 1, unread_count: 0 });
       expect(prisma.crm_conversations.rows[0].unread_count).toBe(0);
+    });
+
+    describe('QUI-1537 · no leídas y marcar todo como leído', () => {
+      const withUnread = () => {
+        const context = setup();
+        context.prisma.crm_conversations.rows.push(
+          conversation({ id: 7, store_id: STORE_A, assigned_user_id: OTHER_SELLER_A, unread_count: 4 }),
+          conversation({ id: 8, store_id: STORE_A, channel: 'email', contact_address: 'ana@example.com', unread_count: 1 }),
+          conversation({ id: 9, store_id: STORE_A, status: 'closed', unread_count: 1 }),
+        );
+        const unread = () =>
+          Object.fromEntries(
+            context.prisma.crm_conversations.rows
+              .filter((row: Row) => row.unread_count > 0)
+              .map((row: Row) => [row.id, row.unread_count]),
+          );
+        return { ...context, unread };
+      };
+
+      it('«No leídas» lista lo mismo que cuenta su contador', async () => {
+        const { service } = withUnread();
+        as('ownerA');
+        const { data, total } = await service.list({ unread: 'true' });
+        expect(data.map((row) => row.id).sort()).toEqual([1, 7, 8]);
+        expect(total).toBe((await service.stats()).unread);
+      });
+
+      it('al marcar una como leída sale de «No leídas»', async () => {
+        const { service } = withUnread();
+        as('ownerA');
+        await service.markRead(7);
+        const { data } = await service.list({ unread: 'true' });
+        expect(data.map((row) => row.id)).not.toContain(7);
+      });
+
+      it('limpia WhatsApp y deja igual los correos y la otra tienda', async () => {
+        const { service, unread, events, outbound } = withUnread();
+        as('ownerA');
+        await expect(service.markAllRead({})).resolves.toEqual({ updated: 3 });
+        expect(unread()).toEqual({ 8: 1, 50: 7 });
+        expect(events.publish).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'crm.conversation', store_id: STORE_A, assigned_user_id: SELLER_A }),
+        );
+        expect(outbound.enqueue).not.toHaveBeenCalled();
+      });
+
+      it('respeta los filtros de la lista', async () => {
+        const { service, unread } = withUnread();
+        as('ownerA');
+        await expect(service.markAllRead({ assigned: String(SELLER_A) })).resolves.toEqual({ updated: 1 });
+        expect(unread()).toEqual({ 7: 4, 8: 1, 9: 1, 50: 7 });
+        await expect(service.markAllRead({ channel: 'email' })).resolves.toEqual({ updated: 0 });
+        expect(unread()).toEqual({ 7: 4, 8: 1, 9: 1, 50: 7 });
+      });
+
+      it('el vendedor solo marca las asignadas a él', async () => {
+        const { service, unread } = withUnread();
+        as('sellerA');
+        await expect(service.markAllRead({})).resolves.toEqual({ updated: 1 });
+        expect(unread()).toEqual({ 7: 4, 8: 1, 9: 1, 50: 7 });
+      });
     });
 
     it('cerrar y reabrir', async () => {

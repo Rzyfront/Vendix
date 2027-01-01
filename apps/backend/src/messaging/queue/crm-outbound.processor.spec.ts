@@ -100,6 +100,54 @@ describe('CrmOutboundProcessor', () => {
     });
   });
 
+  describe('QUI-1524 · files sent from the inbox', () => {
+    const media = [
+      { type: 'document', mime: 'application/pdf', filename: 'c.pdf', s3_key: 'org/c.pdf', size_bytes: 9 },
+    ];
+
+    it('signs the stored key right before sending, with the text as caption', async () => {
+      const s3 = { getPresignedUrl: jest.fn().mockResolvedValue('https://signed/c.pdf') };
+      const { processor, messaging } = setup(row({ media }), undefined, s3);
+      await processor.process(job());
+      expect((messaging.send as jest.Mock).mock.calls[0][0]).toMatchObject({
+        body: 'Hola',
+        media: [{ type: 'document', url: 'https://signed/c.pdf', filename: 'c.pdf' }],
+      });
+    });
+
+    it('a voice note reaches the provider marked as one', async () => {
+      const s3 = { getPresignedUrl: jest.fn().mockResolvedValue('https://signed/n.ogg') };
+      const note = { type: 'audio', mime: 'audio/ogg; codecs=opus', s3_key: 'org/n.ogg', voice: true };
+      const { processor, messaging } = setup(row({ body: null, media: [note] }), undefined, s3);
+      await processor.process(job());
+      const sent = (messaging.send as jest.Mock).mock.calls[0][0];
+      expect(sent.media).toEqual([{ type: 'audio', url: 'https://signed/n.ogg', voice: true }]);
+      expect(sent.body).toBeUndefined();
+    });
+
+    it('never sends the caption alone when the link cannot be signed: the job retries', async () => {
+      const s3 = { getPresignedUrl: jest.fn().mockRejectedValue(new Error('no credentials')) };
+      const { processor, prisma, messaging } = setup(row({ media }), undefined, s3);
+      await expect(processor.process(job())).rejects.toThrow('no credentials');
+      expect(prisma.crm_messages.updateMany).not.toHaveBeenCalled();
+      expect(messaging.send).not.toHaveBeenCalled();
+    });
+
+    it('the last attempt without a link marks it failed and tells the inbox', async () => {
+      jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+      const s3 = { getPresignedUrl: jest.fn().mockRejectedValue(new Error('no credentials')) };
+      const { processor, prisma, messaging, events } = setup(row({ media }), undefined, s3);
+      await processor.process(job(4));
+      expect(prisma.crm_messages.updateMany).toHaveBeenCalledTimes(1);
+      expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith({
+        where: { id: 77, status: 'queued' },
+        data: expect.objectContaining({ status: 'failed', error_code: 'MEDIA_UNAVAILABLE' }),
+      });
+      expect(events.publish).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed' }));
+      expect(messaging.send).not.toHaveBeenCalled();
+    });
+  });
+
   it('publishes nothing when the guarded update changed no row', async () => {
     const { processor, prisma, events } = setup();
     prisma.crm_messages.updateMany
@@ -812,6 +860,40 @@ describe('CrmOutboundProcessor', () => {
       const recent = setup(message('2026-10-28T14:55:00Z') as never, undefined, s3);
       await recent.processor.process(job(), 'tok');
       expect(s3.getPresignedUrl).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('QUI-1492 · tarjeta de fidelidad', () => {
+    const card = (overrides: Record<string, unknown> = {}) =>
+      row({
+        channel: 'loyalty_card',
+        provider: 'loyalty_card',
+        campaign_id: 30,
+        campaign: { name: 'Doble sello', status: 'sending' },
+        conversation: { id: 3, contact_address: 'loyalty:7', last_inbound_at: null, assigned_user_id: null },
+        ...overrides,
+      });
+
+    it('un domingo se entrega sin esperar el horario legal, y la Bandeja no se entera', async () => {
+      freezeDate('2026-11-01T15:00:00Z');
+      const { processor, messaging, events } = setup(card());
+      const task = job();
+      await processor.process(task, 'tok');
+      expect(task.moveToDelayed).not.toHaveBeenCalled();
+      expect((messaging.send as jest.Mock).mock.calls[0][0]).toMatchObject({
+        channel: 'loyalty_card', to: 'loyalty:7', campaign_id: 30,
+      });
+      expect(events.publish).not.toHaveBeenCalled();
+    });
+
+    it('un intento que se cortó se termina; en los demás canales sigue sin repetirse', async () => {
+      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const onCard = setup(card({ status: 'sending' }));
+      await onCard.processor.process(job());
+      expect(onCard.messaging.send).toHaveBeenCalledTimes(1);
+      const chat = setup(row({ status: 'sending' }));
+      await chat.processor.process(job());
+      expect(chat.messaging.send).not.toHaveBeenCalled();
     });
   });
 });

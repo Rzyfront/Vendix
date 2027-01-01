@@ -6,6 +6,7 @@ import { CRM_TAGS_DISCOVERY_QUERIES_ES } from './domains/crm-tags.discovery.es';
 import { CRM_INSIGHTS_DISCOVERY_QUERIES_ES } from './domains/crm-insights.discovery.es';
 import { HELP_DISCOVERY_QUERIES_ES } from './domains/help.discovery.es';
 import { CRM_TASKS_CAMPAIGNS_DISCOVERY_QUERIES_ES } from './domains/crm-tasks-campaigns.discovery.es';
+import { LOYALTY_DISCOVERY_QUERIES_ES } from './domains/loyalty.discovery.es';
 import { BULK_IMPORT_DISCOVERY_QUERIES_ES } from './domains/bulk-import.discovery.es';
 import { STORE_LISTS_DISCOVERY_QUERIES_ES } from './domains/store-lists.discovery.es';
 
@@ -467,6 +468,16 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Quiero abrir el mes contable de julio, verifique que no se solape',
     'Oe, monte el periodo del segundo semestre, con nombre que no exista',
     'Cree el periodo fiscal para poder contabilizar, del 1 al 31',
+  ],
+  create_support_document: [
+    'hazme un documento soporte para Juan por 300 mil de aseo',
+    'le pagué a un señor que no factura, sácame el documento soporte',
+    'tengo una cuenta de cobro del plomero, regístrala como documento soporte',
+    'necesito el documento soporte de la compra a ese proveedor sin factura',
+    'crea un soporte de compra a no obligado a facturar por el transporte',
+    'pásame esta cuenta de cobro a documento soporte, pero déjala en borrador',
+    'quiero soportar el pago al contador que me pasó cuenta de cobro',
+    'genera el documento soporte de la cotización que aceptamos',
   ],
   create_invoice_from_order: [
     'Tengo un pedido listo, sáqueme la factura de una vez',
@@ -3689,6 +3700,7 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
   ...CRM_SEGMENTS_DISCOVERY_QUERIES_ES,
   ...CRM_PIPELINE_DISCOVERY_QUERIES_ES,
   ...CRM_TASKS_CAMPAIGNS_DISCOVERY_QUERIES_ES,
+  ...LOYALTY_DISCOVERY_QUERIES_ES,
   // QUI-1137: CRM insights (segment proposals, opportunity analysis).
   ...CRM_INSIGHTS_DISCOVERY_QUERIES_ES,
   ...DOCUMENTS_DISCOVERY_QUERIES_ES,

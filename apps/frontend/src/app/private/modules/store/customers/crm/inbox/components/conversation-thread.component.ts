@@ -35,11 +35,18 @@ import {
 import { MessageComposerComponent } from './message-composer.component';
 import { EmailMessageCardComponent } from './email-message-card.component';
 import { MessageCampaignComponent } from './message-campaign.component';
+import { MessageMediaComponent } from './message-media.component';
+import { MediaViewerComponent } from './media-viewer.component';
+import { MediaView, isStickerOnly } from './message-media.utils';
 import { AgentStatusChipComponent } from './agent-status-chip.component';
 import { AgentPendingActionsComponent } from './agent-pending-actions.component';
 import { ConversationCustomerComponent } from './conversation-customer.component';
 import { ChatOrderModalComponent } from '../chat-order/chat-order-modal.component';
-import { MAX_ORDER_MESSAGES, isOrderSource } from '../chat-order/chat-order-messages.utils';
+import {
+  MAX_ORDER_MESSAGES,
+  canChooseForOrder,
+  isInternalNote,
+} from '../chat-order/chat-order-messages.utils';
 
 /** How long a finger rests on a message to start selecting. */
 const LONG_PRESS_MS = 450;
@@ -67,6 +74,8 @@ export type ThreadAction =
     MessageComposerComponent,
     EmailMessageCardComponent,
     MessageCampaignComponent,
+    MessageMediaComponent,
+    MediaViewerComponent,
     AgentStatusChipComponent,
     AgentPendingActionsComponent,
     ConversationCustomerComponent,
@@ -203,7 +212,7 @@ export type ThreadAction =
                   (click)="runFromMenu('read', menu)"
                 >
                   <app-icon name="check-check" [size]="16"></app-icon>
-                  Marcar leído
+                  Marcar como leído
                 </button>
               }
               @if (canPauseAgent()) {
@@ -286,7 +295,7 @@ export type ThreadAction =
                   (click)="action.emit('read')"
                 >
                   <app-icon name="check-check" [size]="12"></app-icon>
-                  <span>Marcar leído</span>
+                  <span>Marcar como leído</span>
                 </button>
               }
               @if (canPauseAgent()) {
@@ -464,9 +473,33 @@ export type ThreadAction =
                   </div>
                 </div>
               } @else if (message.channel === 'internal_note') {
-                <div class="my-2 flex justify-center">
+                <div
+                  class="my-2 flex justify-center"
+                  [class.crm-selectable]="canSelect(message)"
+                  [class.crm-selected]="isSelected(message.id)"
+                  [attr.data-message-id]="message.id"
+                  (pointerdown)="onPress($event, message)"
+                  (pointermove)="onPressMove($event)"
+                  (pointerup)="cancelPress()"
+                  (pointercancel)="cancelPress()"
+                  (contextmenu)="onContextMenu($event, message)"
+                  (click)="onMessageClick($event, message)"
+                >
+                  @if (canSelect(message)) {
+                    <!-- QUI-1529: context for the AI, never part of the order. -->
+                    <input
+                      type="checkbox"
+                      class="crm-select-box mr-2 mt-3 h-4 w-4 shrink-0 accent-[var(--color-primary)]"
+                      [class.crm-select-box--on]="selecting()"
+                      data-testid="select-note"
+                      aria-label="Usar esta nota interna para entender los mensajes de la orden"
+                      [checked]="isSelected(message.id)"
+                      (click)="$event.stopPropagation()"
+                      (change)="toggleSelected(message.id)"
+                    />
+                  }
                   <div
-                    class="w-full max-w-xl rounded-2xl border border-dashed border-warning/25 bg-warning/10 px-4 py-3"
+                    class="w-full min-w-0 max-w-xl rounded-2xl border border-dashed border-warning/25 bg-warning/10 px-4 py-3"
                   >
                     <div
                       class="mb-1 flex items-center gap-1 text-xs font-semibold text-warning"
@@ -523,14 +556,9 @@ export type ThreadAction =
                     />
                   }
                   <div
-                    class="max-w-xs rounded-2xl border px-3 py-2 sm:max-w-md"
-                    [class]="
-                      message.direction === 'outbound'
-                        ? message.status === 'failed' || message.status === 'bounced'
-                          ? 'border-error/25 bg-error/10'
-                          : 'border-primary/25 bg-primary/10'
-                        : 'border-[var(--color-border)] bg-surface'
-                    "
+                    class="min-w-0 max-w-xs rounded-2xl sm:max-w-md"
+                    [class]="bubbleClass(message)"
+                    data-testid="message-bubble"
                   >
                     @if (message.campaign; as campaign) {
                       <app-crm-message-campaign class="mb-1" [campaign]="campaign"></app-crm-message-campaign>
@@ -543,40 +571,21 @@ export type ThreadAction =
                         Plantilla {{ message.template_name }}
                       </p>
                     }
+                    @for (media of message.media; track $index) {
+                      <app-crm-message-media
+                        class="mt-1 block"
+                        [media]="media"
+                        [locked]="selecting() && canSelect(message)"
+                        (view)="viewing.set($event)"
+                      ></app-crm-message-media>
+                    }
                     @if (message.body) {
                       <p
                         class="whitespace-pre-wrap break-words text-sm text-[var(--color-text-primary)]"
+                        [class.mt-1]="message.media.length > 0"
                       >
                         {{ message.body }}
                       </p>
-                    }
-                    @for (media of message.media; track $index) {
-                      @if (media.url) {
-                        @if (media.type === 'image') {
-                          <a [href]="media.url" target="_blank" rel="noopener">
-                            <img
-                              [src]="media.url"
-                              [alt]="media.filename || 'Imagen adjunta'"
-                              class="mt-1 max-h-60 rounded-xl"
-                              loading="lazy"
-                            />
-                          </a>
-                        } @else {
-                          <a
-                            [href]="media.url"
-                            target="_blank"
-                            rel="noopener"
-                            class="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-primary underline"
-                          >
-                            <app-icon name="file-text" [size]="12"></app-icon>
-                            {{ media.filename || 'Archivo adjunto' }}
-                          </a>
-                        }
-                      } @else {
-                        <p class="mt-1 text-xs text-[var(--color-text-secondary)]">
-                          [{{ media.type || 'adjunto' }} no disponible]
-                        </p>
-                      }
                     }
                     @if (message.edited_at && message.body_before_edit && isEditOpen(message.id)) {
                       <p
@@ -664,7 +673,12 @@ export type ThreadAction =
             <app-icon name="x" [size]="16"></app-icon>
           </button>
           <span class="min-w-0 flex-1 text-sm text-[var(--color-text-primary)]" aria-live="polite" data-testid="selection-count">
-            {{ selectedIds().length === 1 ? '1 mensaje' : selectedIds().length + ' mensajes' }}
+            {{ selectionLabel() }}
+            @if (onlyNotes()) {
+              <span class="block text-xs text-[var(--color-text-secondary)]" data-testid="only-notes">
+                Elige también un mensaje del cliente.
+              </span>
+            }
           </span>
           <button
             type="button"
@@ -676,8 +690,9 @@ export type ThreadAction =
           </button>
           <button
             type="button"
-            class="inline-flex h-10 shrink-0 items-center gap-1 rounded-full bg-primary px-4 text-sm font-semibold text-[var(--color-text-on-primary)] hover:opacity-90"
+            class="inline-flex h-10 shrink-0 items-center gap-1 rounded-full bg-primary px-4 text-sm font-semibold text-[var(--color-text-on-primary)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
             data-testid="create-order-from-chat"
+            [disabled]="onlyNotes()"
             (click)="orderOpen.set(true)"
           >
             <app-icon name="shopping-bag" [size]="14"></app-icon>
@@ -709,6 +724,10 @@ export type ThreadAction =
             </button>
           </p>
         }
+      }
+
+      @if (viewing(); as view) {
+        <app-crm-media-viewer [view]="view" (closed)="viewing.set(null)"></app-crm-media-viewer>
       }
 
       <app-crm-message-composer
@@ -848,9 +867,31 @@ export class ConversationThreadComponent {
   private readonly toast = inject(ToastService);
   protected readonly selectedIds = signal<number[]>([]);
   protected readonly selecting = computed(() => this.selectedIds().length > 0);
+  /** QUI-1529 · Internal notes chosen as context. */
+  private readonly selectedNotes = computed(() => {
+    const ids = this.selectedIds();
+    return this.messages().filter((message) => isInternalNote(message) && ids.includes(message.id))
+      .length;
+  });
+  /** A note explains a message: alone it is not an order. */
+  protected readonly onlyNotes = computed(
+    () => this.selecting() && this.selectedNotes() === this.selectedIds().length,
+  );
+  protected readonly selectionLabel = computed(() => {
+    const notes = this.selectedNotes();
+    const messages = this.selectedIds().length - notes;
+    return [
+      messages || !notes ? (messages === 1 ? '1 mensaje' : `${messages} mensajes`) : '',
+      notes ? (notes === 1 ? '1 nota interna' : `${notes} notas internas`) : '',
+    ]
+      .filter(Boolean)
+      .join(' y ');
+  });
   protected readonly orderOpen = signal(false);
   /** QUI-1517 · Edited messages showing what they said before. */
   private readonly openEdits = signal<number[]>([]);
+  /** QUI-1524 · Photo, video or PDF open in full screen. */
+  protected readonly viewing = signal<MediaView | null>(null);
   private press: { timer: ReturnType<typeof setTimeout>; x: number; y: number } | null = null;
   /** The click that ends a long press must not undo it. */
   private pressed = false;
@@ -929,6 +970,7 @@ export class ConversationThreadComponent {
         this.orderOpen.set(false);
         this.selectedIds.set([]);
         this.openEdits.set([]);
+        this.viewing.set(null);
       });
     });
     inject(DestroyRef).onDestroy(() => this.cancelPress());
@@ -965,7 +1007,7 @@ export class ConversationThreadComponent {
   }
 
   protected canSelect(message: CrmMessage): boolean {
-    return this.canCreateOrder() && isOrderSource(message);
+    return this.canCreateOrder() && canChooseForOrder(message);
   }
 
   protected isSelected(id: number): boolean {
@@ -977,7 +1019,7 @@ export class ConversationThreadComponent {
     if (ids.includes(id)) {
       this.selectedIds.set(ids.filter((value) => value !== id));
     } else if (ids.length >= MAX_ORDER_MESSAGES) {
-      this.toast.info(`Puedes elegir hasta ${MAX_ORDER_MESSAGES} mensajes.`);
+      this.toast.info(`Puedes elegir hasta ${MAX_ORDER_MESSAGES} entre mensajes y notas.`);
     } else {
       this.selectedIds.set([...ids, id]);
     }
@@ -1028,6 +1070,16 @@ export class ConversationThreadComponent {
     if (!this.selecting() || !this.canSelect(message)) return;
     event.preventDefault();
     this.toggleSelected(message.id);
+  }
+
+  protected bubbleClass(message: CrmMessage): string {
+    if (message.direction !== 'outbound') {
+      return isStickerOnly(message) ? '' : 'border px-3 py-2 border-[var(--color-border)] bg-surface';
+    }
+    if (message.status === 'failed' || message.status === 'bounced') {
+      return 'border px-3 py-2 border-error/25 bg-error/10';
+    }
+    return isStickerOnly(message) ? '' : 'border px-3 py-2 border-primary/25 bg-primary/10';
   }
 
   protected isEditOpen(id: number): boolean {

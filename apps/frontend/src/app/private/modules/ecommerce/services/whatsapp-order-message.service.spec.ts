@@ -15,20 +15,22 @@ import {
  */
 describe('WhatsappOrderMessageService — líneas del pedido', () => {
   let service: WhatsappOrderMessageService;
+  let checkout: { whatsapp_checkout?: boolean; whatsapp_number?: string };
 
   beforeEach(() => {
+    checkout = { whatsapp_checkout: true, whatsapp_number: '+57 300 111 2233' };
     TestBed.configureTestingModule({
       providers: [
         {
           provide: TenantFacade,
           useValue: {
             getCurrentDomainConfig: () => ({
-              customConfig: { branding: { name: 'Roku' } },
+              customConfig: { branding: { name: 'Roku' }, ecommerce: { checkout } },
             }),
           },
         },
         { provide: CurrencyFormatService, useValue: { format: (v: number) => `$${v}` } },
-        { provide: ToastService, useValue: { success: () => undefined, warning: () => undefined } },
+        { provide: ToastService, useValue: {} },
       ],
     });
     service = TestBed.inject(WhatsappOrderMessageService);
@@ -71,7 +73,37 @@ describe('WhatsappOrderMessageService — líneas del pedido', () => {
   });
 
   it('saludo · con nombre saluda con el nombre; sin nombre, saludo genérico', () => {
-    expect(service.buildText(order([]), { customerName: 'Carla Ruiz' }).startsWith('Hola, soy *Carla Ruiz*! Acabo de comprar en *Roku*')).toBeTrue();
-    expect(service.buildText(order([])).startsWith('Hola! Acabo de comprar en *Roku*')).toBeTrue();
+    expect(service.buildText(order([]), { customerName: 'Carla Ruiz' }).startsWith('Hola, soy *Carla Ruiz*! Ya hice mi pedido en *Roku*')).toBeTrue();
+    expect(service.buildText(order([])).startsWith('Hola! Ya hice mi pedido en *Roku*')).toBeTrue();
+  });
+
+  it('QUI-1543 · lleva número, productos, entrega, forma de pago y total, y va al chat de la tienda', () => {
+    const url = service.chatUrl(
+      { ...order([{ name: 'Tampico', variant_sku: null, quantity: 2, total_price: 2300 }]), shipping_cost: 5000 },
+      {
+        contactPhone: '3001234567',
+        deliveryLines: ['*Entrega:* Domicilio', '*Dirección:* Calle 1 #2-3, Medellín'],
+        payment: 'Transferencia (pendiente)',
+      },
+    );
+    expect(url.startsWith('https://wa.me/573001112233?text=')).toBeTrue();
+    const text = decodeURIComponent(url.split('?text=')[1]);
+    for (const part of ['*Pedido:* ORD-1', 'Tampico x2', '*Entrega:* Domicilio', 'Calle 1 #2-3, Medellín', '*Envío:* $5000', '*Forma de pago:* Transferencia (pendiente)', '*Total:* $51150']) {
+      expect(text).withContext(part).toContain(part);
+    }
+  });
+
+  it('QUI-1543 · sin tarifa de envío lo dice y no presenta el total como final', () => {
+    const text = service.buildText(order([]), { pendingShipping: true });
+    expect(text).toContain('*Envío:* por definir con la tienda');
+    expect(text).toContain('*Total (sin envío):*');
+  });
+
+  it('QUI-1543 · apagada o sin número no envía a nadie', () => {
+    expect(service.enabled()).toBeTrue();
+    checkout.whatsapp_number = '';
+    expect(service.enabled()).toBeFalse();
+    checkout = { whatsapp_checkout: false, whatsapp_number: '3001112233' };
+    expect(service.enabled()).toBeFalse();
   });
 });

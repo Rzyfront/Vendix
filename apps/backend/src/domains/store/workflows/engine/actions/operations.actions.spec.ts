@@ -1,3 +1,5 @@
+import { ConflictException } from '@nestjs/common';
+import { markPaymentApplied } from '@common/errors/mark-payment-applied.util';
 import { RequestContextService } from '@common/context/request-context.service';
 import { WorkflowVendixActionName } from '@common/workflows/contract';
 import { WorkflowOperationsActions } from './operations.actions';
@@ -301,6 +303,7 @@ describe('WorkflowOperationsActions', () => {
       const b = build();
       await expect(run(b, 'vendix.order.register_payment', map)).resolves.toEqual({
         record_id: 40,
+        ticket_cobro: { order_id: 40 },
       });
       expect(b.orderFlow.payOrder).toHaveBeenCalledWith(40, {
         store_payment_method_id: 6,
@@ -309,6 +312,27 @@ describe('WorkflowOperationsActions', () => {
         payment_reference: 'REF-1',
       });
       expectActsAsPublisher();
+    });
+
+    it('a transfer waiting for the bank hands its payment to follow', async () => {
+      const b = build();
+      b.orderFlow.payOrder.mockResolvedValueOnce({ order: { id: 40 }, payment: { id: 90 }, awaiting_transfer: true } as never);
+      await expect(run(b, 'vendix.order.register_payment', map)).resolves.toEqual({
+        record_id: 40,
+        ticket_cobro: { order_id: 40, payment_id: 90, awaiting_transfer: true },
+      });
+    });
+
+    it('si cobró y falló un paso posterior, queda hecho con aviso y ticket; un rechazo sigue fallando', async () => {
+      const b = build();
+      b.orderFlow.payOrder.mockRejectedValueOnce(markPaymentApplied(new ConflictException({ message: 'mesa' })));
+      await expect(run(b, 'vendix.order.register_payment', map)).resolves.toEqual({
+        record_id: 40,
+        ticket_cobro: { order_id: 40 },
+        warnings: [expect.stringContaining('El cobro quedó registrado')],
+      });
+      b.orderFlow.payOrder.mockRejectedValueOnce(new ConflictException({ message: 'caja cerrada' }));
+      await expect(run(b, 'vendix.order.register_payment', map)).rejects.toThrow();
     });
 
     it('rejects a missing amount without calling the service', async () => {

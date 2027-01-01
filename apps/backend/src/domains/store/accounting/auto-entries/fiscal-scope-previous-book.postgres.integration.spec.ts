@@ -1,6 +1,7 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { colombiaToday } from '@common/services/official-fiscal-resolver';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
@@ -1026,8 +1027,10 @@ describeDestructiveE2E('Libro anterior de la tienda tras pasar a la organizació
       ['con ese mes ya cerrado en el libro anterior, su lado queda hoy y no se pierde', true],
     ])('si el gasto va al mes pasado: %s', async (_case, closed) => {
       const { shop, from, to, approve } = await settle();
-      const today = new Date();
-      const chosen = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 0));
+      // El mes pasado en Colombia, como decide «hoy» el producto: en UTC, el último
+      // día del mes desde las 7 p. m. ya es el mes siguiente.
+      const [year, month] = colombiaToday().split('-').map(Number);
+      const chosen = new Date(Date.UTC(year, month - 1, 0));
       if (closed) {
         await db.fiscal_periods.create({
           data: {
@@ -1063,6 +1066,44 @@ describeDestructiveE2E('Libro anterior de la tienda tras pasar a la organizació
       expect(await balances(from, [SEVERANCE, PAYABLE])).toEqual([0, -5_000_000]);
       expect(await balances(to, [SEVERANCE, RECEIVABLE])).toEqual([0, 5_000_000]);
       expect(await pending(shop)).toEqual([]);
+    });
+
+    /**
+     * QUI-1419 — como contador, quiero que el lado del traslado que espera por mes cerrado
+     * conserve su día, para que no aparezca en el mes en que lo reintento.
+     */
+    it('con ese mes y el actual cerrados en el libro anterior, su lado espera con el día de hoy', async () => {
+      const { shop, from, approve } = await settle();
+      const today = new Date();
+      const chosen = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 0));
+      await db.fiscal_periods.updateMany({
+        where: { accounting_entity_id: from },
+        data: { status: 'closed' },
+      });
+      await db.fiscal_periods.create({
+        data: {
+          organization_id: shop.organization_id,
+          accounting_entity_id: from,
+          name: 'Mes pasado',
+          start_date: new Date(Date.UTC(chosen.getUTCFullYear(), chosen.getUTCMonth(), 1)),
+          end_date: chosen,
+          status: 'closed',
+        },
+      });
+      const local_day = () =>
+        new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
+      const before = local_day();
+      await approve(chosen);
+
+      const waiting = await db.accounting_entry_failures.findFirstOrThrow({
+        where: {
+          organization_id: shop.organization_id,
+          source_type: 'settlement.carried_out',
+          resolved_at: null,
+        },
+      });
+      const { entry_date } = waiting.event_payload as { entry_date?: string };
+      expect([before, local_day()]).toContain(entry_date?.slice(0, 10));
     });
   });
 

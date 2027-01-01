@@ -27,7 +27,7 @@ import { IMPORT_APPLY_COPY, IMPORT_CONFIRM_COPY, IMPORT_ORIGINAL_COPY } from '..
 import { ImportProgressSse } from '../../../services/import-progress.sse';
 import { ImportRunStore } from '../../../state/import-run.store';
 import { importRunViewFixture, importSourceFixture } from '../../../state/import-run.testing';
-import { importReviewProviders, importTableFixture } from '../review/review.testing';
+import { importCountsFixture, importReviewProviders, importTableFixture } from '../review/review.testing';
 import { nextApplyProgress, recallApplyProgress, rememberApplyProgress } from './apply-progress';
 import { IMPORT_ENTRIES_RECHECK_MS } from './apply-result.component';
 import { ApplyStepComponent } from './apply-step.component';
@@ -166,8 +166,9 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
   const button = (label: string, scope: ParentNode = el()): HTMLButtonElement | undefined =>
     Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).find((b) => clean(b).includes(label));
   const solids = (): string[] =>
-    Array.from(el().querySelectorAll('app-button[variant="primary"]')).map((node) => clean(node));
-  const stats = (): string[] => Array.from(el().querySelectorAll('app-stats')).map(clean);
+    Array.from(el().querySelectorAll('button.vx-btn--solid')).map((node) => clean(node));
+  const stats = (): string[] =>
+    Array.from(el().querySelectorAll('[data-testid="stat"]')).map((stat) => Array.from(stat.children).map(clean).join(''));
 
   // ─── Listo ────────────────────────────────────────────────────────────────
 
@@ -177,19 +178,25 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         { table_id: '10', source_id: 1, file_name: 'a.xlsx', locator: 'Hoja1', row_number: 14, outcome: 'error', failure_code: 'price_invalid', reason: 'El precio no es un número válido.' },
       ];
       await open(done());
-      expect(h1()).toBe('Importación completada');
+      expect(h1()).toBe('¡Listo! Ya están en tu tienda');
       expect(stats()[0]).toContain('Creados369');
       expect(stats()[1]).toContain('Ya existían40');
       expect(stats()[2]).toContain('Por corregir3');
       expect(part('count')).toContain('412 filas en tu archivo: 369 creados · 40 ya existían · 3 por corregir');
       expect(part('count')).not.toContain('no cuadra');
       expect(part('reason')).toBe('El precio no es un número válido.');
+      expect(part('to-fix')).toContain('3 filas por corregir');
 
       button('Descargar errores')!.click();
       http.expectOne(`${RUN}/export/errors`).flush(new Blob(['x']));
       button('Descargar archivo original')!.click();
       http.expectOne(`${RUN}/sources/1/original`).flush(new Blob(['x']));
       expect(downloaded).toEqual(['importacion-123-errores.xlsx', 'productos_siigo.xlsx']);
+    });
+
+    it('si no se cargó nada, no dice que ya está en la tienda', async () => {
+      await open(done({ tally: tallyOf(tableTally(3, { error: 3 })) }));
+      expect(h1()).toBe('Importación completada');
     });
 
     it('muestra cada resultado de una fila (S26a), por tabla y en total', async () => {
@@ -375,7 +382,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(h1()).toBe('Se cargó una parte. Quien la empezó puede continuar hasta el 31 dic. 2099');
       expect(part('subtitle')).not.toContain('Al continuar');
       expect(solids()).toEqual(['Ver historial']);
-      expect(button('Reintentar filas con error')).toBeUndefined();
+      expect(button('Corregir ahora')).toBeUndefined();
     });
 
     it('si no se puede continuar, dice el motivo del servidor', async () => {
@@ -445,16 +452,16 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(part('notice')).toContain('La importación de origen no guardó su archivo original');
     });
 
-    it('«Reintentar filas con error» abre la nueva; si ya hay una, solo su enlace', async () => {
+    it('«Corregir ahora» abre la nueva; si ya hay una, solo su enlace', async () => {
       const navigate = spyOn(router, 'navigate').and.resolveTo(true);
       await open(done());
-      button('Reintentar filas con error')!.click();
+      button('Corregir ahora')!.click();
       http.expectOne(`${RUN}/retry-errors`).flush(ok({ public_id: 'imp_2', number: 124 }));
       expect(navigate).toHaveBeenCalledOnceWith(['/admin/settings/imports', 'imp_2']);
       fixture.destroy();
       await open(done({ retries: [{ public_id: 'imp_2', number: 124, rows: 3, text: '3 reintentadas en la importación #124' }] }));
       expect(part('retry')).toBe('3 reintentadas en la importación #124');
-      expect(button('Reintentar filas con error')).toBeUndefined();
+      expect(button('Corregir ahora')).toBeUndefined();
     });
 
     it('pasados 7 días: detalle resumido, con recuento y sin descargas de filas ni reintento', async () => {
@@ -463,8 +470,30 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(part('count')).toContain('412 filas');
       expect(button('Descargar errores')).toBeUndefined();
       expect(button('Descargar lo importado')).toBeUndefined();
-      expect(button('Reintentar filas con error')).toBeUndefined();
+      expect(button('Corregir ahora')).toBeUndefined();
       expect(button('Descargar archivo original')).toBeDefined();
+    });
+
+    it('ofrece ver cada lista en la que se cargó algo, y solo esas', async () => {
+      const navigate = spyOn(router, 'navigate').and.resolveTo(true);
+      const both = [importTableFixture(), importTableFixture({ table_id: '11', target: 'customers' })];
+      const links = (): string[] => Array.from(el().querySelectorAll('[data-testid="see-module"]')).map(clean);
+      await open(
+        done({ tables: both, tally: tallyOf(tableTally(5, { created: 5 }), tableTally(3, { created: 3 }, { table_id: '11', label: 'Clientes' })) }),
+      );
+      expect(links()).toEqual(['Ver mis productos', 'Ver mis clientes']);
+      expect(solids()).toEqual(['Ver mis productos']);
+      button('Ver mis clientes')!.click();
+      expect(navigate).toHaveBeenCalledOnceWith(['/admin/customers/all']);
+      fixture.destroy();
+      await open(
+        done({ tables: both, tally: tallyOf(tableTally(5, { existing: 5 }), tableTally(3, { created: 3 }, { table_id: '11', label: 'Clientes' })) }),
+      );
+      expect(links()).toEqual(['Ver mis clientes']);
+      fixture.destroy();
+      await open(done({ tables: both, tally: tallyOf(tableTally(5, { existing: 5 })), counters: importRunViewFixture().counters }));
+      expect(links()).toEqual([]);
+      expect(solids()).toEqual(['Ver historial']);
     });
 
     it('con una lista de origen, la primaria vuelve a ella; sin ella, al historial', async () => {
@@ -531,6 +560,48 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(state('Clientes')).toBe('current');
     });
 
+    describe('avance por módulo', () => {
+      const two = [
+        importTableFixture({ counts: importCountsFixture({ total: 10, create: 10 }) }),
+        importTableFixture({ table_id: '11', target: 'customers', counts: importCountsFixture({ total: 4, create: 4 }) }),
+      ];
+      const counts = (): string[] => Array.from(el().querySelectorAll('[data-testid="module-count"]')).map(clean);
+      const wrote = (created: number): ImportRunView['counters'] => ({ ...importRunViewFixture().counters, created });
+
+      it('cada uno dice cuántos lleva de los suyos; los demás, cuántos son', async () => {
+        await open(loading({ tables: two }));
+        expect(counts()).toEqual(['10', '4']);
+        await emit({ counters: wrote(6) });
+        expect(counts()).toEqual(['6 de 10', '4']);
+        expect(part('done-of')).toBe('6 de 14 registros');
+        // El aviso trae el final de Productos y el comienzo de Clientes a la vez.
+        await emit({ target: 'customers', counters: wrote(11) });
+        expect(state('Productos')).toBe('done');
+        expect(counts()).toEqual(['10', '1 de 4']);
+      });
+
+      it('si se abre con la carga a medias no inventa cuántos lleva ese módulo', async () => {
+        await open(loading({ tables: two, counters: wrote(6) }));
+        await emit({ counters: wrote(7) });
+        expect(state('Productos')).toBe('current');
+        expect(counts()).toEqual(['10', '4']);
+      });
+
+      it('un módulo que vuelve tampoco lo sabe', () => {
+        const view = { public_id: 'imp_test_1', revision: 5 };
+        const planned = (): number => 10;
+        const at = (target: 'products' | 'customers', created: number) => progress({ target, counters: wrote(created) });
+        let now = nextApplyProgress({ ...recallApplyProgress(view), base: 0 }, view, at('products', 5), planned);
+        expect(now.base).toBe(0);
+        now = nextApplyProgress(now, view, at('customers', 9), planned);
+        expect(now.base).toBe(9);
+        now = nextApplyProgress(now, view, at('products', 12), planned);
+        expect(now.current).toBe('products');
+        expect(now.done).toEqual(['customers']);
+        expect(now.base).toBeNull();
+      });
+    });
+
     it('al terminar pasa sola a Listo y el foco queda en su título', async () => {
       await open(loading());
       await emit({ status: 'completed' });
@@ -538,7 +609,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       await settle();
       fixture.detectChanges();
       await settle();
-      expect(h1()).toBe('Importación completada');
+      expect(h1()).toBe('¡Listo! Ya están en tu tienda');
       document.body.appendChild(el());
       await answerRows();
       el().remove();
@@ -704,7 +775,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
         [{ status: 'partially_reverted', replaced_by }, 'Saldos iniciales reemplazados por la importación #131'],
         [{ status: 'reverted' }, 'Deshiciste esta importación'],
         [{ status: 'partially_reverted' }, 'Deshiciste una parte'],
-        [{ status: 'completed', replaced_by }, 'Importación completada'],
+        [{ status: 'completed', replaced_by }, '¡Listo! Ya están en tu tienda'],
       ];
       for (const [patch, title] of cases) {
         store.reset();
@@ -869,7 +940,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
     it('un deshacer que se detuvo sin cambiar nada lo dice con su motivo y deja intentar de nuevo', async () => {
       await open(loaded());
       await latest(status({ status: 'failed', stop: 'lock_wait_exhausted', unrecognised: 2 }));
-      expect(h1()).toBe('Importación completada');
+      expect(h1()).toBe('¡Listo! Ya están en tu tienda');
       expect(part('revert-summary')).toBe('No se deshizo ningún registro');
       expect(part('revert-stop')).toContain('otra importación ocupaba la tienda');
       expect(part('revert-unrecognised')).toContain('2 filas quedan para revisar a mano');
@@ -1014,7 +1085,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
 
     it('el avance del deshacer no hereda el de la carga', () => {
       const load = { public_id: 'imp_test_1', revision: 5, status: 'applying' as const };
-      rememberApplyProgress(load, { percent: 100, current: 'products', done: [] });
+      rememberApplyProgress(load, { percent: 100, current: 'products', done: [], base: null });
       expect(recallApplyProgress({ ...load, status: 'reverting' }).percent).toBe(0);
     });
   });

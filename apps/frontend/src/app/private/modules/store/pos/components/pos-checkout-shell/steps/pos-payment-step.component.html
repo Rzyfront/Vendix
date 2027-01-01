@@ -11,6 +11,13 @@
     [askWithoutSeller]="askSellerWithoutOwner()"
     [disabled]="isProcessing()"
   ></app-pos-seller-code-field>
+  @if (!isAnonymous() && !isAlias()) {
+    <!-- Una orden guardada se cobra como quedó: el premio se pone antes, al editarla. -->
+    <app-pos-loyalty
+      [disabled]="isProcessing() || wompiAwaitingPayment()"
+      [allowUse]="loyaltyAllowed()"
+    />
+  }
   <!-- Bloque de RECOLECCIÓN de pago delegado al collector headless. La
        orquestación (cliente, caja, horario, polling Wompi POST-submit) vive en
        este step; el fulfillment/mesa los provee el paso Entrega por input. -->
@@ -34,6 +41,7 @@
       [tipPolicy]="tipPolicy()"
       [allowMultiTender]="true"
       [allowNoCharge]="allowNoCharge()"
+      [allowZeroPayment]="allowZeroPayment()"
       [paymentResetKey]="paymentResetKey()"
       (submit)="onCollectorSubmit($event)"
       (methodSelected)="onCollectorMethodSelected($event)"

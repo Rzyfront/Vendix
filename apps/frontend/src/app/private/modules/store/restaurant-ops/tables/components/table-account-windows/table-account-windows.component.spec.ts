@@ -7,8 +7,10 @@ import { of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { DialogService, ToastService } from '../../../../../../../shared/components';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import { StoreOrdersService } from '../../../../orders/services/store-orders.service';
 import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
+import { SaleTicketAutoPrintService } from '../../../../pos/services/sale-ticket-auto-print.service';
 import { KdsSseService, KitchenTicketsService } from '../../../kds/services';
 import { LIVE_RELOAD_WINDOW_MS } from '../../account/table-account-actions.base';
 import type { Table, TableSession } from '../../interfaces';
@@ -87,6 +89,7 @@ describe('TableAccountWindowsComponent: otro equipo cambia la cuenta con una ven
         provideHttpClientTesting(),
         { provide: TablesService, useValue: api },
         { provide: ToastService, useValue: toast },
+        { provide: SaleTicketAutoPrintService, useValue: { afterCharge: () => Promise.resolve() } },
         { provide: PosTicketService, useValue: {} },
         { provide: KitchenTicketsService, useValue: {} },
         { provide: KdsSseService, useValue: { tickets: signal([]), connect: () => {}, refreshSnapshot: () => Promise.resolve([]) } },
@@ -94,6 +97,7 @@ describe('TableAccountWindowsComponent: otro equipo cambia la cuenta con una ven
           lastEvent: sseEvent, connect: () => {}, disconnect: () => {},
           currentSeq: () => received, accountChangeSeq: () => itemsSeq(),
         } },
+        { provide: CurrencyFormatService, useValue: { format: (v: number) => `$${v}` } },
         { provide: StoreSettingsFacade, useValue: { settings: signal({ restaurant: { enable_table_checkout: true } }) } },
         { provide: AuthFacade, useValue: { isHospitality: () => false, userPermissions: () => [], userRoles: () => [] } },
         { provide: DialogService, useValue: {} },

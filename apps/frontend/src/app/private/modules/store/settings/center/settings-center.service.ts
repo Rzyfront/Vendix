@@ -118,10 +118,18 @@ export class SettingsCenterService {
     const isOwner = this.authFacade.isOwner();
     if (group.ownerOnly && !isOwner) return false;
     if (group.industry === 'restaurant' && !this.authFacade.isRestaurant()) return false;
-    if (group.paperKitchen && this.authFacade.storeSettings()?.restaurant?.kitchen_mode !== 'physical') return false;
+    if (group.paperKitchen) {
+      const mode = this.authFacade.storeSettings()?.restaurant?.kitchen_mode;
+      if (mode !== 'physical' && mode !== 'hybrid') return false;
+    }
     if (group.industry === 'hospitality' && !this.authFacade.isHospitality()) return false;
     if (group.industry === 'gym' && !this.authFacade.isGym()) return false;
-    if (group.industryModule && !this.menuFilter.industryAllowsModule(group.industryModule)) return false;
+    if (
+      group.industryModule &&
+      ![group.industryModule].flat().some((key) => this.menuFilter.industryAllowsModule(key))
+    ) {
+      return false;
+    }
     if (group.openModule && !this.menuFilter.openAnyOfKeys([group.openModule]).length) return false;
     if (group.permissionAnyOf && !this.holdsAny(group.permissionAnyOf)) return false;
     if (

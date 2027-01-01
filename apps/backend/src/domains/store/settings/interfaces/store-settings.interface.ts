@@ -670,6 +670,9 @@ export interface StoreSettings {
   // Transferencias por verificar (QUI-1488): sin clave = cerrar la venta y verificar después
   transfer_verification?: TransferVerificationSettings;
 
+  // Avisos de pago de los meseros (QUI-1519): sin clave = apagado
+  reported_payments?: ReportedPaymentsSettings;
+
   // Compras a cuotas (QUI-1453): sin clave = vencen a los 30 días. Se guarda por
   // `PUT store/purchase-due-rule`, no por el PATCH de ajustes.
   purchases?: PurchasesSettings;
@@ -684,6 +687,13 @@ export interface StoreSettings {
 
   // Legacy: Mantener por compatibilidad temporal (redundante con branding)
   app?: AppSettings;
+}
+
+/** QUI-1519 — «Los meseros pueden avisar pagos». No da permiso de cobro. */
+export interface ReportedPaymentsSettings {
+  enabled?: boolean;
+  /** Nombres de los roles que pueden avisar. */
+  roles?: string[];
 }
 
 export interface PurchasesSettings {
@@ -1183,7 +1193,7 @@ export interface BusinessHours {
 }
 
 // ============================================================================
-// RESERVATIONS - Booking reminders, confirmation, and check-in settings
+// RESERVATIONS - Booking reminders and confirmation settings
 // ============================================================================
 export interface BookingReminderRule {
   time_before: string; // '30m' | '1h' | '2h' | '24h' | '48h' | '1w'
@@ -1199,17 +1209,9 @@ export interface BookingConfirmationSettings {
   cancel_after: string;
 }
 
-export interface BookingCheckInSettings {
-  enabled: boolean;
-  allow_customer_check_in: boolean;
-  allow_staff_check_in: boolean;
-  notify_provider_on_check_in: boolean;
-}
-
 export interface ReservationsSettings {
   reminders: BookingReminderRule[];
   confirmation: BookingConfirmationSettings;
-  check_in: BookingCheckInSettings;
   /**
    * When true (default), customers can reschedule a booking directly from
    * the ecommerce portal in a single click — the booking moves to the new
@@ -1508,6 +1510,12 @@ export interface RestaurantSettings {
    */
   kds_delivery_mode?: KdsDeliveryMode;
   /**
+   * QUI-1518 — «Incluir en la comanda productos que no se preparan» (absent/null
+   * => 'off'). Paper only, physical and hybrid kitchens; unrelated to
+   * `kds_delivery_mode`. Read only via `kitchen-fire/kds-delivery.util.ts`.
+   */
+  paper_delivery_mode?: KdsDeliveryMode;
+  /**
    * QUI-1313 — «No permitir cerrar mesa sin pago» (absent/null => off). When
    * on, closing a table session or freeing its table is rejected while its
    * order still has a balance to collect. Read via
@@ -1801,7 +1809,26 @@ export interface DispatchSettings {
   enable_dispatch_with_remision?: boolean;
   enable_dispatch_direct_delivery?: boolean;
   enable_dispatch_to_pool?: boolean;
+
+  // Despacho rápido. Sin valor en los defaults a propósito: ausente o `null` es
+  // «la tienda no ha elegido» y lo que rige depende del modo de cocina actual.
+  /**
+   * Al despachar se entregan los platos. Sin elegir: encendido en cocina
+   * física, apagado en las demás. Se lee con `resolveDeliverDishesPolicy`.
+   */
+  deliver_dishes_on_dispatch?: boolean | null;
+  /**
+   * Cuándo se imprime solo el tiquete de despacho. Sin elegir: la venta sigue
+   * el `paper.auto_print` de `dispatch_ticket`; el despacho, encendido solo en
+   * cocina física.
+   */
+  ticket_print?: DispatchTicketPrint | null;
+  /** Método con que abre «Despachar». Sin elegir o inactivo: preguntar. */
+  default_method?: DispatchDefaultMethod | null;
 }
+
+export type DispatchTicketPrint = 'never' | 'on_sale' | 'on_dispatch' | 'both';
+export type DispatchDefaultMethod = 'ask' | 'direct' | 'with-note' | 'to-dispatch';
 
 /**
  * Venta cruzada antes de pagar (QUI-1138). Productos puntuales y/o categorías

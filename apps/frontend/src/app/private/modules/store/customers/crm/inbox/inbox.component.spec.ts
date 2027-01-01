@@ -7,7 +7,7 @@ import {
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
 import { Subject, of, throwError } from 'rxjs';
-import { ToastService } from '../../../../../../shared/components';
+import { DialogService, ToastService } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { CrmInboxService } from './crm-inbox.service';
@@ -209,6 +209,7 @@ describe('InboxComponent AI agent state', () => {
   let signals: Subject<CrmStreamSignal>;
   let toast: { error: jasmine.Spy; success: jasmine.Spy; info: jasmine.Spy };
   let inbox: Record<string, jasmine.Spy>;
+  let dialog: { confirm: jasmine.Spy };
 
   async function settle(): Promise<void> {
     fixture.detectChanges();
@@ -240,7 +241,9 @@ describe('InboxComponent AI agent state', () => {
       markRead: jasmine.createSpy('markRead').and.returnValue(of({ id: 1, unread_count: 0 })),
       pauseAgent: jasmine.createSpy('pauseAgent'),
       resumeAgent: jasmine.createSpy('resumeAgent'),
+      markAllRead: jasmine.createSpy('markAllRead').and.returnValue(of({ updated: 2 })),
     };
+    dialog = { confirm: jasmine.createSpy('confirm').and.resolveTo(true) };
     TestBed.configureTestingModule({
       imports: [InboxComponent],
       providers: [
@@ -255,6 +258,7 @@ describe('InboxComponent AI agent state', () => {
         },
         { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap({ c: '1' }) } } },
         { provide: ToastService, useValue: toast },
+        { provide: DialogService, useValue: dialog },
         { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
         {
           provide: AuthFacade,
@@ -349,6 +353,49 @@ describe('InboxComponent AI agent state', () => {
     expect(component['busy']()).toBeNull();
   });
 
+  it('QUI-1537: marking a row as read clears its badge without blocking the open chat', async () => {
+    component['conversations'].set([chatA, { ...chatB, unread_count: 3 }]);
+    const done = component['markRead'](2, false, false);
+    expect(component['busy']()).toBeNull();
+    await done;
+    expect(inbox['markRead']).toHaveBeenCalledWith(2);
+    expect(row(2)?.unread_count).toBe(0);
+    expect(component['selected']()?.id).toBe(1);
+  });
+
+  it('QUI-1537: in «No leídas» the chat marked as read leaves the list', async () => {
+    const unreadB = { ...chatB, unread_count: 3 };
+    inbox['list'].and.returnValue(of({ data: [unreadB], total: 1, page: 1, totalPages: 1 }));
+    component['filter'].set('unread');
+    await settle();
+    expect(inbox['list'].calls.mostRecent().args[0]).toEqual(jasmine.objectContaining({ unread: true }));
+    expect(row(2)).toBeDefined();
+    inbox['list'].and.returnValue(of({ data: [], total: 0, page: 1, totalPages: 1 }));
+    await component['markRead'](2, false, false);
+    expect(row(2)).toBeUndefined();
+  });
+
+  it('QUI-1537: «Marcar todo como leído» tells its scope, uses the filters and re-reads the list', async () => {
+    component['filter'].set('mine');
+    await settle();
+    inbox['list'].calls.reset();
+    await component['markAllRead']();
+    const message = dialog.confirm.calls.mostRecent().args[0].message as string;
+    expect(message).toContain('cumplen los filtros');
+    expect(message).toContain('no reciben ningún aviso');
+    expect(inbox['markAllRead']).toHaveBeenCalledWith(jasmine.objectContaining({ assigned: 'me' }));
+    expect(toast.success).toHaveBeenCalledWith('2 conversaciones marcadas como leídas');
+    expect(inbox['list']).toHaveBeenCalledTimes(1);
+    expect(component['markingAll']()).toBeFalse();
+  });
+
+  it('QUI-1537: without filters it says all of them, and cancelling marks nothing', async () => {
+    dialog.confirm.and.resolveTo(false);
+    await component['markAllRead']();
+    expect(dialog.confirm.calls.mostRecent().args[0].message).toContain('todas las conversaciones de WhatsApp');
+    expect(inbox['markAllRead']).not.toHaveBeenCalled();
+  });
+
   it('a failed pause shows an error toast and frees the buttons', async () => {
     inbox['pauseAgent'].and.returnValue(throwError(() => new Error('boom')));
     component['onAction']('agent-pause');
@@ -380,11 +427,15 @@ describe('InboxComponent customer of the conversation', () => {
     window_open: true,
     window_expires_at: null,
     last_message_preview: { text: 'Hola', direction: 'inbound' } as CrmConversation['last_message_preview'],
+    attending_user: { id: 5, first_name: 'Rafael', last_name: 'Martínez' },
+    order_mark_expires_at: '2099-01-01T00:00:00.000Z',
   };
   const other: CrmConversation = { ...unknown, id: 9, contact_address: '+573009998877' };
   const linked: CrmConversation = {
     ...unknown,
     last_message_preview: undefined,
+    attending_user: undefined,
+    order_mark_expires_at: undefined,
     customer: { id: 90, first_name: 'Laura', last_name: 'Gómez' },
   };
 
@@ -493,6 +544,9 @@ describe('InboxComponent customer of the conversation', () => {
     const rows = component['conversations']();
     expect(rows.find((row) => row.id === 2)?.customer?.id).toBe(90);
     expect(rows.find((row) => row.id === 2)?.last_message_preview?.text).toBe('Hola');
+    // QUI-1545: the detail does not bring them; the row keeps its own.
+    expect(rows.find((row) => row.id === 2)?.attending_user?.id).toBe(5);
+    expect(rows.find((row) => row.id === 2)?.order_mark_expires_at).toBe('2099-01-01T00:00:00.000Z');
     expect(rows.find((row) => row.id === 9)?.customer).toBeNull();
   });
 
@@ -606,16 +660,16 @@ describe('InboxComponent compact header (QUI-1338)', () => {
     expect(texts()).toEqual(['12 abiertas', '1 mía', '5 sin leer']);
   });
 
-  it('the figures that filtered keep filtering, and «sin leer» stays informative', async () => {
+  it('every figure filters the list, also «sin leer» (QUI-1537)', async () => {
     await setup();
-    expect(header().figures.map((figure) => figure.clickable)).toEqual([true, true, true, false]);
-    for (const id of ['open', 'unassigned', 'mine'] as const) {
+    expect(header().figures.map((figure) => figure.clickable)).toEqual([true, true, true, true]);
+    for (const id of ['open', 'unassigned', 'mine', 'unread'] as const) {
       fixture.componentInstance['onFigure'](id);
       await settle();
       expect(fixture.componentInstance['filter']()).toBe(id);
       expect(header().figures.filter((figure) => figure.active).map((figure) => figure.id)).toEqual([id]);
     }
-    expect(list).toHaveBeenCalledTimes(4);
+    expect(list).toHaveBeenCalledTimes(5);
   });
 
   it('the figures follow the live events', async () => {
@@ -624,6 +678,84 @@ describe('InboxComponent compact header (QUI-1338)', () => {
     signals.next({ kind: 'resync' } as CrmStreamSignal);
     await settle(450);
     expect(texts()).toEqual(['13 abiertas', '4 sin asignar', '1 mía', '6 sin leer']);
+  });
+
+  describe('QUI-1545: live rows after the first 50', () => {
+    let ordered: Set<number>;
+    let down: boolean;
+    const limits = () => list.calls.allArgs().map(([q]) => [q.page, q.limit]);
+    const marked = () =>
+      fixture.componentInstance['conversations']()
+        .filter((c) => c.order_mark_expires_at)
+        .map((c) => c.id);
+    const event = (id: number) =>
+      signals.next({ kind: 'event', event: { conversation_id: id } } as unknown as CrmStreamSignal);
+
+    /** 70 chats on the server, 60 loaded with «Cargar más». */
+    beforeEach(async () => {
+      await setup();
+      ordered = new Set();
+      down = false;
+      list.and.callFake(({ page, limit }: { page: number; limit: number }) => {
+        if (down && page > 1) return throwError(() => new Error('down'));
+        const all = Array.from(
+          { length: 70 },
+          (_, i) => ({
+            id: i + 1,
+            order_mark_expires_at: ordered.has(i + 1) ? '2099-01-01T00:00:00.000Z' : null,
+          }) as CrmConversation,
+        );
+        return of({
+          data: all.slice((page - 1) * limit, page * limit),
+          total: 70,
+          page,
+          totalPages: Math.ceil(70 / limit),
+        });
+      });
+      await fixture.componentInstance.reloadList();
+      await fixture.componentInstance['loadMore']();
+      await fixture.componentInstance['loadMore']();
+      list.calls.reset();
+    });
+
+    it('an order in chat 55 marks its row without reloading', async () => {
+      ordered.add(55);
+      event(55);
+      await settle(450);
+      expect(limits()).toEqual([[1, 50], [2, 50]]);
+      expect(marked()).toEqual([55]);
+      expect(fixture.componentInstance['conversations']().length).toBe(60);
+    });
+
+    it('an event of the first 50 reads one page only, also after a deep refresh', async () => {
+      event(55);
+      await settle(450);
+      list.calls.reset();
+      ordered.add(3);
+      event(3);
+      await settle(450);
+      expect(limits()).toEqual([[1, 50]]);
+      expect(marked()).toEqual([3]);
+    });
+
+    it('after a reconnection every loaded row is read again', async () => {
+      ordered.add(58);
+      signals.next({ kind: 'resync' });
+      await settle(450);
+      expect(marked()).toEqual([58]);
+    });
+
+    it('if the other pages fail, the next refresh tries again', async () => {
+      ordered.add(55);
+      down = true;
+      event(55);
+      await settle(450);
+      expect(marked()).toEqual([]);
+      down = false;
+      event(3);
+      await settle(450);
+      expect(marked()).toEqual([55]);
+    });
   });
 
   it('figures that did not load read «—», never 0', async () => {

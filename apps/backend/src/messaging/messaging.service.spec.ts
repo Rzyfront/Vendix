@@ -7,13 +7,17 @@ import { ChannelEncryptionService } from '../domains/store/integrations/channels
 import { SendResult } from './interfaces/messaging.interface';
 import { SnsSmsMessagingProvider } from './providers/sns-sms.provider';
 import { SesEmailMessagingProvider } from './providers/ses-email.provider';
+import { LoyaltyCardChannelRegistry } from './queue/loyalty-card-channel.registry';
 import { SmsSpendService } from './spend/sms-spend.service';
 import { MessagingPricesService } from './pricing/messaging-prices.service';
 
 const PLAIN_TOKEN = 'EAAG-plain-token';
 const HOUR = 60 * 60 * 1000;
 
-function createService(env: Record<string, string | undefined> = {}) {
+function createService(
+  env: Record<string, string | undefined> = {},
+  cards?: LoyaltyCardChannelRegistry,
+) {
   const config = {
     get: jest.fn(
       (key: string) =>
@@ -110,6 +114,7 @@ function createService(env: Record<string, string | undefined> = {}) {
     sesEmail,
     smsSpend as unknown as SmsSpendService,
     eventEmitter as never,
+    cards,
   );
   return {
     service,
@@ -735,6 +740,37 @@ describe('MessagingService', () => {
       });
       expect(result.status).toBe('sent');
       expect(metaCloud.send).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('QUI-1492 · tarjeta de fidelidad', () => {
+    const message = {
+      store_id: 10, channel: 'loyalty_card' as const, to: 'loyalty:7', body: 'Doble sello', customer_id: 3,
+      idempotency_key: '77', marketing: true, campaign_id: 30,
+    };
+
+    it('entrega el beneficio a esa tarjeta, sin tocar a ningún proveedor ni depender del envío de prueba', async () => {
+      const cards = new LoyaltyCardChannelRegistry();
+      const deliver = jest.fn().mockResolvedValue({ status: 'sent', provider: 'loyalty_card', retryable: false });
+      cards.register({ deliver } as never);
+      const { service, metaCloud, snsSms, sesEmail } = createService({ MESSAGING_DRY_RUN: 'true' }, cards);
+      expect(await service.send(message as never)).toMatchObject({ status: 'sent', provider: 'loyalty_card' });
+      expect(deliver).toHaveBeenCalledWith({ campaign_id: 30, store_id: 10, account_id: 7 });
+      for (const provider of [metaCloud, snsSms, sesEmail]) expect(provider.send).not.toHaveBeenCalled();
+    });
+
+    it('sin la función, o sin saber de qué campaña o tarjeta es, falla sin entregar', async () => {
+      expect(await createService().service.send(message as never)).toMatchObject({
+        status: 'failed', error_code: 'CHANNEL_NOT_CONFIGURED',
+      });
+      const cards = new LoyaltyCardChannelRegistry();
+      const deliver = jest.fn();
+      cards.register({ deliver } as never);
+      const { service } = createService({}, cards);
+      for (const wrong of [{ to: '+573001234567' }, { campaign_id: undefined }]) {
+        expect(await service.send({ ...message, ...wrong } as never)).toMatchObject({ status: 'failed' });
+      }
+      expect(deliver).not.toHaveBeenCalled();
     });
   });
 });

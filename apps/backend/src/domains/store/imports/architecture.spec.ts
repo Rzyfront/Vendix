@@ -397,6 +397,8 @@ const TRANSACTIONAL: Record<string, string> = {
     SALES_DOC,
   'domains/store/layaway/layaway.controller.ts#LayawayController.modifyInstallments':
     SALES_DOC,
+  'domains/store/loyalty/sales/loyalty-sales.controller.ts#LoyaltySalesController.preview':
+    CART,
   'domains/store/manufacturing/formulas/formulas.controller.ts#FormulasController.create':
     BOM_DOC,
   'domains/store/manufacturing/formulas/formulas.controller.ts#FormulasController.replaceItems':
@@ -614,6 +616,8 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/customers/crm/conversations/crm-conversations.controller.ts#CrmConversationsController.send':
     SINGLE_RECORD,
+  'domains/store/customers/crm/conversations/crm-conversations.controller.ts#CrmConversationsController.uploadAttachment':
+    MEDIA_OR_ATTACHMENT,
   'domains/store/customers/crm/data-sheet/customer-data-sheet.controller.ts#CustomerDataSheetController.upload':
     MEDIA_OR_ATTACHMENT,
   'domains/store/customers/crm/pipeline/crm-pipeline.controller.ts#CrmPipelineController.uploadAttachment':
@@ -670,6 +674,14 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/invoicing/resolutions/resolutions.controller.ts#ResolutionsController.update':
     SINGLE_RECORD,
+  'domains/store/loyalty/loyalty.controller.ts#LoyaltyController.create':
+    SINGLE_RECORD,
+  'domains/store/loyalty/loyalty.controller.ts#LoyaltyController.estimate':
+    READ_ONLY,
+  'domains/store/loyalty/loyalty.controller.ts#LoyaltyController.share':
+    SINGLE_RECORD,
+  'domains/store/loyalty/loyalty.controller.ts#LoyaltyController.update':
+    SINGLE_RECORD,
   'domains/store/manufacturing/plants/manufacturing-plants.controller.ts#ManufacturingPlantsController.create':
     SINGLE_RECORD,
   'domains/store/manufacturing/plants/manufacturing-plants.controller.ts#ManufacturingPlantsController.update':
@@ -689,6 +701,14 @@ const NOT_BULK: Record<string, string> = {
   'domains/store/orders/purchase-orders/purchase-orders.controller.ts#PurchaseOrdersController.addAttachment':
     MEDIA_OR_ATTACHMENT,
   'domains/ecommerce/tables/ecommerce-tables.controller.ts#EcommerceTablesController.uploadReceipt':
+    PAYMENT_PROOF,
+  'domains/ecommerce/tables/ecommerce-tables.controller.ts#EcommerceTablesController.correctPayment':
+    PAYMENT_PROOF,
+  'domains/ecommerce/tables/ecommerce-tables.controller.ts#EcommerceTablesController.pay':
+    PAYMENT_PROOF,
+  'domains/store/reported-payments/reported-payments.controller.ts#ReportedPaymentsController.correct':
+    PAYMENT_PROOF,
+  'domains/store/reported-payments/reported-payments.controller.ts#ReportedPaymentsController.report':
     PAYMENT_PROOF,
   'domains/store/payment-validation/controllers/payment-notice-sources.controller.ts#PaymentNoticeSourcesController.update':
     SINGLE_RECORD,
@@ -830,6 +850,10 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/superadmin/help-center/help-center-admin.controller.ts#HelpCenterAdminController.uploadImage':
     MEDIA_OR_ATTACHMENT,
+  'domains/store/invoicing/support-document-scan/support-document-scan.controller.ts#SupportDocumentScanController.scanAsync':
+    'Lee el soporte de una sola compra para prellenar el documento soporte; no crea nada.',
+  'domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.controller.ts#VendorSupportDocumentsController.scanAsync':
+    SINGLE_DOC_READER,
   'domains/superadmin/invoicing/vendor-support-documents/vendor-support-documents.controller.ts#VendorSupportDocumentsController.uploadPdf':
     MEDIA_OR_ATTACHMENT,
   'domains/superadmin/learning-routes/ai/learning-routes-ai.controller.ts#LearningRoutesAiController.propose':
@@ -1249,6 +1273,10 @@ describe('Guardarraíl R7 · casos sintéticos', () => {
  * Nest; un provider inyectado por token sin import con valor no se ve aquí.
  */
 const ANALYSIS_ALLOWED_OUTSIDE: Record<string, string> = {
+  // QUI-1469: las señas de la cascada (classify/cascade/signatures.ts) usan los
+  // MISMOS sinónimos de encabezado que las cargas masivas de hoy.
+  'domains/store/bulk-import/services/bulk-column-mapper.service.ts':
+    'Diccionario de encabezados (BULK_ENTITY_PROFILES): el importador solo lee sus sinónimos; el archivo no inyecta nada ni usa Prisma ni E/S.',
   'domains/store/notifications/notifications-sse.service.ts':
     'Transporte SSE del progreso (import.progress al usuario que inició); no escribe datos de negocio.',
   'domains/store/subscriptions/services/ai-pool.service.ts':

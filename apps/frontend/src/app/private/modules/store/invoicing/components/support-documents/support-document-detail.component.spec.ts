@@ -364,7 +364,7 @@ describe('SupportDocumentDetailComponent — acciones según el estado', () => {
         status: 422,
         error: {
           error_code: 'INVOICING_PROVIDER_004',
-          message: 'rechazo',
+          message: 'La DIAN rechazó el documento — FAB10a: texto crudo',
           details: { invoice_id: 100, dian_errors: [{ code: 'FAB10a', message: 'Valor del CUDS incorrecto' }] },
         },
       })),
@@ -374,6 +374,7 @@ describe('SupportDocumentDetailComponent — acciones según el estado', () => {
     fixture.detectChanges();
 
     expect(text(fixture)).toContain('FAB10a');
+    expect(text(fixture)).not.toContain('texto crudo');
   });
 
   it('el PDF se ofrece en el documento soporte y en su nota de ajuste', () => {

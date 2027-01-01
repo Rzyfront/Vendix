@@ -9,7 +9,7 @@ import {
 } from '@common/workflows/contract';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { receivablePaymentMethod } from '../actions/sales.actions';
-import type { WorkflowActionResult } from '../actions/workflow-action.types';
+import type { WorkflowActionResult, WorkflowChargeTicket } from '../actions/workflow-action.types';
 import { WorkflowActionsExecutor } from '../workflow-actions.executor';
 import { WorkflowEngineService } from '../workflow-engine.service';
 import {
@@ -42,6 +42,8 @@ export type AiToolCallOutcome =
       repeated?: boolean;
       /** QUI-1215: what a read tool found (handed to the AI, never stored). */
       data?: unknown;
+      /** The order a person just charged by approving: their screen prints its ticket. */
+      ticket_cobro?: WorkflowChargeTicket;
     }
   | { status: 'pending_approval'; call_key: string }
   | { status: 'rejected'; call_key: string }
@@ -650,6 +652,7 @@ export class WorkflowCapabilityToolsService {
       status: 'done',
       record_id: result.record_id,
       ...(result.data !== undefined && { data: result.data }),
+      ...(mode === 'ask' && result.ticket_cobro && { ticket_cobro: result.ticket_cobro }),
     };
   }
 

@@ -1,6 +1,7 @@
 import {
   resolveIdentificationType,
 } from '../validators/customer-fiscal-identity.validator';
+import { hasColombianPostalCode } from '../utils/support-document-precheck.util';
 import { dateOnlyString, localDateString } from '../../../../common/utils/store-timezone.util';
 
 /**
@@ -20,6 +21,7 @@ export type SupportGapCode =
   | 'SUPPLIER_NAME_REQUIRED'
   | 'SUPPLIER_ADDRESS_REQUIRED'
   | 'SUPPLIER_MUNICIPALITY_REQUIRED'
+  | 'SUPPLIER_POSTAL_CODE_REQUIRED'
   | 'ITEMS_REQUIRED'
   | 'ITEM_DESCRIPTION_REQUIRED'
   | 'ITEM_QUANTITY_REQUIRED'
@@ -40,6 +42,7 @@ export interface SupportSupplierAddress {
   address_line1?: string | null;
   city?: string | null;
   municipality_code?: string | null;
+  postal_code?: string | null;
 }
 
 export interface SupportSupplierData {
@@ -155,6 +158,18 @@ export function computeSupportGaps(input: {
       code: 'SUPPLIER_MUNICIPALITY_REQUIRED',
       field: 'supplier.municipality_code',
       label: 'El proveedor no tiene municipio (código DIAN)',
+      target: 'supplier',
+    });
+  }
+  // DSAJ08a: solo a un proveedor residente (NIT).
+  if (
+    document_type === '31' &&
+    !hasColombianPostalCode(address?.postal_code)
+  ) {
+    gaps.push({
+      code: 'SUPPLIER_POSTAL_CODE_REQUIRED',
+      field: 'supplier.postal_code',
+      label: 'El proveedor no tiene código postal (6 dígitos)',
       target: 'supplier',
     });
   }
@@ -367,10 +382,10 @@ export function derivePayment(
     SupportPoInput,
     'payment_plan' | 'payment_status' | 'payment_due_date' | 'payment_schedules'
   >,
-  timezone: string,
 ): { payment_form: '1' | '2' | null; due_date: string | null } {
+  // QUI-1421 — fecha sin hora (medianoche UTC): pasarla a hora local la corría un día.
   const dueFromHeader = po.payment_due_date
-    ? localDateString(po.payment_due_date, timezone)
+    ? dateOnlyString(po.payment_due_date)
     : null;
   const schedules = po.payment_schedules ?? [];
   const lastSchedule = schedules.length
@@ -418,7 +433,7 @@ export function buildSupportDraft(
     });
   }
 
-  const { payment_form, due_date } = derivePayment(po, timezone);
+  const { payment_form, due_date } = derivePayment(po);
   return {
     issue_date: localDateString(now, timezone),
     due_date,

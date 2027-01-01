@@ -9,6 +9,8 @@ import { defaultAgentState } from '../../../store/customers/crm/agent/crm-agent-
 import { silenceReason } from '../../../store/workflows/inbound/workflow-whatsapp-trigger.service';
 import { S3PathHelper } from '../../../../common/helpers/s3-path.helper';
 
+const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports, @typescript-eslint/no-unsafe-assignment -- sharp 0.35 types are ESM-only (export default) but CJS runtime exports the function
+
 const TOKEN = 'EAAG-plain-token';
 const PHONE_NUMBER_ID = '106540352242922';
 const FROM = '+573001234567';
@@ -78,6 +80,7 @@ function setup(payloadName: string, overrides: { eventStatus?: string } = {}) {
       findMany: jest.fn().mockResolvedValue([]),
       findFirst: jest.fn().mockResolvedValue(null),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      count: jest.fn().mockResolvedValue(0),
     },
     // QUI-1379: avisos a destinatarios externos (ninguno, salvo que el test lo diga).
     notice_recipient_deliveries: {
@@ -847,6 +850,33 @@ describe('MetaWhatsappInboundService', () => {
         body: 'Son $12.000',
         body_before_edit: 'Son $10.000',
       });
+      // QUI-1537: fixing an old text is not an answer.
+      expect(prisma.crm_conversations.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1537: an edit that arrives before its message clears nothing; the message does', async () => {
+      const early = setup('smb-message-echo-text');
+      editEvent(early.prisma, textEdit('Son $12.000'), { echo: true });
+      await early.service.processEvent(99, defaults);
+      expect(early.prisma.crm_messages.create).toHaveBeenCalled();
+      expect(early.prisma.crm_conversations.updateMany).not.toHaveBeenCalled();
+
+      const { service, prisma } = setup('smb-message-echo-text');
+      prisma.crm_messages.findUnique.mockResolvedValue(
+        stored({
+          direction: 'outbound',
+          created_at: new Date(1761900160 * 1000),
+          edited_at: new Date(1761900160 * 1000),
+        }),
+      );
+      await service.processEvent(99, defaults);
+      expect(prisma.crm_messages.count.mock.calls[0][0].where.created_at).toEqual({
+        gte: new Date(1761900100 * 1000),
+      });
+      expect(prisma.crm_conversations.updateMany).toHaveBeenCalledWith({
+        where: { id: 3, unread_count: { gt: 0 } },
+        data: { unread_count: 0 },
+      });
     });
   });
 
@@ -1000,6 +1030,172 @@ describe('MetaWhatsappInboundService', () => {
             s3_key: expectedKey,
           },
         ],
+      });
+    });
+
+    describe('QUI-1524 · thumbnail and size', () => {
+      const FOLDER =
+        'organizations/org-7/stores/tienda-10/crm/whatsapp-media';
+      const THUMB_KEY = `${FOLDER}/thumb_1003383421387256.webp`;
+
+      function mockFile(file: Buffer, mime_type: string) {
+        fetchSpy
+          .mockResolvedValueOnce({
+            ok: true,
+            json: async () => ({
+              url: 'https://lookaside.example/file',
+              mime_type,
+              file_size: file.length,
+            }),
+          })
+          .mockResolvedValueOnce({
+            ok: true,
+            arrayBuffer: async () => new Uint8Array(file).buffer,
+          });
+      }
+
+      /** Same fixture, as another kind of file. */
+      async function receive(type: string, mime: string, file: Buffer) {
+        const context = setup('message-image');
+        const event =
+          await context.prisma.social_webhook_events.findUnique();
+        const message = event.payload.entry[0].changes[0].value.messages[0];
+        message[type] = { id: message.image.id, mime_type: mime };
+        if (type !== 'image') delete message.image;
+        message.type = type;
+        mockFile(file, mime);
+        await context.service.processEvent(99, defaults);
+        const uploads = (context.s3.uploadFile as jest.Mock).mock.calls;
+        return {
+          uploads,
+          media:
+            context.prisma.crm_messages.create.mock.calls[0][0].data.media[0],
+        };
+      }
+
+      /** Random pixels: the hardest picture to compress. */
+      function noise(width: number, height: number) {
+        return sharp({
+          create: {
+            width,
+            height,
+            channels: 3,
+            background: '#808080',
+            noise: { type: 'gaussian', mean: 128, sigma: 60 },
+          },
+        });
+      }
+
+      it('a photo gets a light WebP of 320 px next to the original', async () => {
+        const photo = await noise(1600, 1200).jpeg().toBuffer();
+
+        const { media, uploads } = await receive('image', 'image/jpeg', photo);
+
+        expect(media).toMatchObject({
+          s3_key: `${FOLDER}/1003383421387256.jpg`,
+          thumb_key: THUMB_KEY,
+          size_bytes: photo.length,
+        });
+        expect(uploads).toHaveLength(2);
+        const [thumbnail, key, mime] = uploads[1];
+        expect([key, mime]).toEqual([THUMB_KEY, 'image/webp']);
+        expect(thumbnail.length).toBeLessThan(50 * 1024);
+        expect(await sharp(thumbnail).metadata()).toMatchObject({
+          format: 'webp',
+          width: 320,
+          height: 240,
+        });
+      });
+
+      it('a phone photo saved sideways comes out upright', async () => {
+        const photo = await noise(800, 400)
+          .withMetadata({ orientation: 6 })
+          .jpeg()
+          .toBuffer();
+
+        const { uploads } = await receive('image', 'image/jpeg', photo);
+
+        expect(await sharp(uploads[1][0]).metadata()).toMatchObject({
+          width: 160,
+          height: 320,
+        });
+      });
+
+      it('a sticker keeps its transparent background', async () => {
+        const sticker = await sharp({
+          create: {
+            width: 512,
+            height: 512,
+            channels: 4,
+            background: { r: 255, g: 0, b: 0, alpha: 0 },
+          },
+        })
+          .webp()
+          .toBuffer();
+
+        const { media, uploads } = await receive(
+          'sticker',
+          'image/webp',
+          sticker,
+        );
+
+        expect(media).toMatchObject({
+          type: 'sticker',
+          thumb_key: THUMB_KEY,
+          size_bytes: sticker.length,
+        });
+        expect(await sharp(uploads[1][0]).metadata()).toMatchObject({
+          width: 320,
+          height: 320,
+          hasAlpha: true,
+        });
+      });
+
+      it.each([
+        ['document', 'application/pdf'],
+        ['audio', 'audio/ogg; codecs=opus'],
+        ['video', 'video/mp4'],
+      ])('a %s keeps its size, without thumbnail', async (type, mime) => {
+        const { media, uploads } = await receive(
+          type,
+          mime,
+          Buffer.from('file'),
+        );
+
+        expect(media).toMatchObject({ type, size_bytes: 4 });
+        expect(media).not.toHaveProperty('thumb_key');
+        expect(uploads).toHaveLength(1);
+      });
+
+      it('a photo that cannot be read is stored without thumbnail', async () => {
+        const { media } = await receive(
+          'image',
+          'image/jpeg',
+          Buffer.from('not a photo'),
+        );
+
+        expect(media).toMatchObject({
+          s3_key: `${FOLDER}/1003383421387256.jpg`,
+          size_bytes: 11,
+        });
+        expect(media).not.toHaveProperty('thumb_key');
+        expect(media).not.toHaveProperty('error');
+      });
+
+      it('a thumbnail S3 refuses does not lose the message', async () => {
+        const { service, prisma, s3 } = setup('message-image');
+        (s3.uploadFile as jest.Mock)
+          .mockImplementationOnce(async (_file, key) => key)
+          .mockRejectedValueOnce(new Error('SlowDown'));
+        mockFile(await noise(400, 400).jpeg().toBuffer(), 'image/jpeg');
+
+        await service.processEvent(99, defaults);
+
+        const [media] =
+          prisma.crm_messages.create.mock.calls[0][0].data.media;
+        expect(s3.uploadFile).toHaveBeenCalledTimes(2);
+        expect(media.s3_key).toBe(`${FOLDER}/1003383421387256.jpg`);
+        expect(media).not.toHaveProperty('thumb_key');
       });
     });
 
@@ -1479,7 +1675,7 @@ describe('MetaWhatsappInboundService', () => {
     }
 
     describe('smb_message_echoes', () => {
-      it('stores the echo as an outbound sent message without touching unread or the 24h window', async () => {
+      it('stores the echo as an outbound sent message without touching the 24h window', async () => {
         const { service, prisma, events } = setupWith(
           fixture('smb-message-echo-text'),
         );
@@ -1577,6 +1773,70 @@ describe('MetaWhatsappInboundService', () => {
         expect(silenceReason({}, chat(5))).toBe('human_replied');
         expect(silenceReason({}, chat(121))).toBeNull();
         expect(silenceReason({ silence: { after_human_reply: 'until_resumed' } }, chat(600))).toBe('human_replied');
+      });
+
+      describe('QUI-1537 · unread badge', () => {
+        const echoAt = new Date(1761900100 * 1000);
+
+        it('the echo leaves the chat read and sends nothing to Meta', async () => {
+          const { service, prisma, messaging } = setupWith(fixture('smb-message-echo-text'));
+
+          await service.processEvent(99, defaults);
+
+          expect(prisma.crm_conversations.updateMany).toHaveBeenCalledWith({
+            where: { id: 3, unread_count: { gt: 0 } },
+            data: { unread_count: 0 },
+          });
+          expect(fetchSpy).not.toHaveBeenCalled();
+          expect(messaging.toResolvedChannel).not.toHaveBeenCalled();
+        });
+
+        it('what the customer wrote after the echo stays unread', async () => {
+          const { service, prisma } = setupWith(fixture('smb-message-echo-text'));
+          prisma.crm_messages.count.mockResolvedValue(1);
+
+          await service.processEvent(99, defaults);
+
+          expect(prisma.crm_messages.count).toHaveBeenCalledWith({
+            where: { conversation_id: 3, direction: 'inbound', created_at: { gte: echoAt } },
+          });
+          // Only lowers: with 0 or 1 unread the row does not match.
+          expect(prisma.crm_conversations.updateMany).toHaveBeenCalledWith({
+            where: { id: 3, unread_count: { gt: 1 } },
+            data: { unread_count: 1 },
+          });
+        });
+
+        it('the message and the badge are saved together, so a retry does both', async () => {
+          const { service, prisma, events } = setupWith(fixture('smb-message-echo-text'));
+          prisma.crm_conversations.updateMany.mockRejectedValue(new Error('db down'));
+
+          await expect(service.processEvent(99, defaults)).rejects.toThrow('db down');
+
+          expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+          expect(events.publish).not.toHaveBeenCalled();
+        });
+
+        it('a customer message that arrives late, older than the echo, does not count', async () => {
+          const { service, prisma } = setup('message-text');
+          prisma.crm_messages.findFirst.mockResolvedValue({ id: 700 });
+
+          await service.processEvent(99, defaults);
+
+          expect(prisma.crm_messages.findFirst).toHaveBeenCalledWith({
+            where: {
+              conversation_id: 3,
+              direction: 'outbound',
+              webhook_event_id: { not: null },
+              created_at: { gt: new Date(1761900000 * 1000) },
+            },
+            select: { id: true },
+          });
+          expect(prisma.crm_messages.create).toHaveBeenCalled();
+          expect(prisma.crm_conversations.update.mock.calls[0][0].data).not.toHaveProperty(
+            'unread_count',
+          );
+        });
       });
 
       it('keeps the newest last_message_at when the echo is older', async () => {

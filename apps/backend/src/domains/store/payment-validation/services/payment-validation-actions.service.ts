@@ -16,8 +16,10 @@ import {
   assertWithinCreditBalance,
   withCreditReceivable,
 } from '../../payments/utils/order-balance-sync.util';
+import { ORDER_PAYMENTS_CHANGED_EVENT } from '../../orders/services/order-sse.service';
 import { PaymentRequestsService } from '../../payment-requests/payment-requests.service';
 import { PAYMENT_CONFIRMED_EVENT, type PaymentConfirmedEvent } from '../contracts/payment-events.contract';
+import { emitCollectedChanged } from './collected-changed.util';
 import {
   NoticeCandidate,
   parseValidatableRef,
@@ -32,7 +34,7 @@ import { scoreCandidate } from './payment-scoring';
 import { lockVerification } from './verification-lock.util';
 import { storeScopedTx } from '../auto/store-scoped-tx';
 import { BlockedAttemptRecorder } from '../blocked/blocked-attempt.recorder';
-import type { PaymentCheckChannel } from '../contracts/payment-check.contract';
+import type { ChargeTicketRef, PaymentCheckChannel } from '../contracts/payment-check.contract';
 import { OrderAutoFinishService } from '../auto-finish/order-auto-finish.service';
 
 export interface ValidatePaymentInput {
@@ -43,6 +45,8 @@ export interface ValidatePaymentInput {
   acknowledge_warnings?: boolean;
   /** QUI-1462: consulta desde la que se aplica. Solo para el registro de intentos frenados. */
   check?: { channel: PaymentCheckChannel; check_id: number; receipt_sha256: string | null };
+  /** Se aplicó sin pantalla (WhatsApp): el ticket lo saca el equipo que cobró la transferencia. */
+  unattended?: boolean;
 }
 
 const REASON_MIN = 3;
@@ -168,8 +172,10 @@ export class PaymentValidationActionsService {
 
     const noteOrder = await this.orderNoter(ctx, parsed, 'manual', input.check?.channel);
     let postCommitWarning: string | null = null;
+    // La orden que este cobro dejó pagada, para que el panel saque su ticket.
+    let charged: Partial<ChargeTicketRef> = {};
     try {
-      await this.confirm(payment, undefined, noteOrder);
+      charged = await this.confirm(payment, undefined, noteOrder);
     } catch (error) {
       // Carrera perdida: el confirmador rechazó ANTES de su commit porque otro
       // actor ya cobró, validó o canceló. Esta llamada no confirmó nada: se
@@ -189,6 +195,14 @@ export class PaymentValidationActionsService {
         // solo vería «ya no está pendiente»).
         this.logger.warn(`[validate] ${ref} cobrado; efecto posterior falló: ${(error as Error).message}`);
         postCommitWarning = (error as { errorCode?: string }).errorCode ?? 'POST_COMMIT_EFFECT_FAILED';
+        if (payment.source_type === 'order_payment') {
+          charged = {
+            order_id: payment.order_id as number,
+            payment_id: payment.source_id,
+            // La cuenta de la mesa sigue abierta: este pago no factura.
+            ...(payment.at_table && { invoice: false as const }),
+          };
+        }
       } else if (confirmed === false) {
         if (claim) await this.releaseClaim(ctx.storeId, input.notice_id as number, claim);
         throw error;
@@ -204,7 +218,13 @@ export class PaymentValidationActionsService {
 
     const scored = await this.finishValidated(ctx, ref, parsed, payment, input, claim, suggested);
     if (claim) await this.blocked?.resolveMissingNotice({ payment_ref: ref });
-    await this.emitConfirmed(ctx.storeId, payment, claim ? (input.notice_id as number) : null, 'manual');
+    await this.emitConfirmed(
+      ctx.storeId,
+      payment,
+      claim ? (input.notice_id as number) : null,
+      'manual',
+      input.unattended ? charged : undefined,
+    );
 
     return {
       payment_ref: ref,
@@ -214,6 +234,7 @@ export class PaymentValidationActionsService {
       score: scored?.score ?? null,
       explanation: scored?.explanation ?? null,
       warning: postCommitWarning,
+      ...charged,
     };
   }
 
@@ -309,6 +330,7 @@ export class PaymentValidationActionsService {
 
     const noteOrder = await this.orderNoter(ctx, parsed, 'assistant');
     let scored: NoticeCandidate | null = null;
+    let charged: Partial<ChargeTicketRef> = {};
     try {
       const apply = async (tx: any) => {
         await this.lockNotice(tx, ctx.storeId, noticeId);
@@ -339,16 +361,24 @@ export class PaymentValidationActionsService {
           await apply(tx);
         });
       } else {
-        await this.confirm(payment, apply);
+        charged = await this.confirm(payment, apply);
       }
     } catch (error) {
       // Tras el commit puede fallar un efecto secundario (proyección a mesa). El
       // registro propio, escrito en esa transacción, dice si el cobro quedó hecho.
       if (!scored || !(await this.wasValidatedByAssistant(ctx.storeId, parsed, noticeId))) throw error;
       this.logger.warn(`[auto] ${ref} cobrado; efecto posterior falló: ${(error as Error).message}`);
+      if (!payment.collected) {
+        charged = {
+          order_id: payment.order_id ?? undefined,
+          payment_id: payment.source_id,
+          // La cuenta de la mesa sigue abierta: este pago no factura.
+          ...(payment.at_table && { invoice: false as const }),
+        };
+      }
     }
     await this.auditValidated(ctx, ref, parsed, noticeId, scored, 'assistant');
-    await this.emitConfirmed(ctx.storeId, payment, noticeId, 'assistant');
+    await this.emitConfirmed(ctx.storeId, payment, noticeId, 'assistant', charged);
     return scored as unknown as NoticeCandidate;
   }
 
@@ -422,7 +452,7 @@ export class PaymentValidationActionsService {
     const parsed = parseValidatableRef(ref);
     const payment = await this.assertPendingValidation(parsed.source_type, parsed.source_id, ref);
     const ctx = this.context();
-    if (payment.collected) return this.markNotArrived(ctx, ref, parsed, reason);
+    if (payment.collected) return this.markNotArrived(ctx, payment, parsed, reason);
 
     if (payment.source_type === 'order_payment') {
       await this.orderFlowService.rejectManualPayment(
@@ -473,10 +503,11 @@ export class PaymentValidationActionsService {
    */
   private async markNotArrived(
     ctx: ActionContext,
-    ref: string,
+    payment: LoadedPayment,
     parsed: { source_type: PaymentSourceType; source_id: number },
     reason: string,
   ) {
+    const ref = payment.ref;
     await this.prisma.$transaction(async (tx: any) => {
       await this.lockCollected(tx, ctx.storeId, ref, false);
       const record = await this.saveRecord(
@@ -494,6 +525,7 @@ export class PaymentValidationActionsService {
       );
       if (record) await this.addEvent(ctx, record.id, 'not_arrived', reason, { payment_ref: ref }, tx);
     });
+    emitCollectedChanged(this.events, this.logger, { store_id: ctx.storeId, payment_ref: ref, status: 'not_arrived' });
     await this.audit.log({
       userId: ctx.userId,
       storeId: ctx.storeId,
@@ -504,6 +536,7 @@ export class PaymentValidationActionsService {
       newValues: { status: 'rejected', reason },
       metadata: { payment_ref: ref, source_type: parsed.source_type, money_unchanged: true },
     });
+    this.refreshOrder(ctx.storeId, payment);
     return { payment_ref: ref, status: 'rejected' as const, reason };
   }
 
@@ -712,6 +745,7 @@ export class PaymentValidationActionsService {
     payment: LoadedPayment,
     noticeId: number | null,
     source: PaymentConfirmedEvent['source'],
+    { order_id, ...charged }: Partial<ChargeTicketRef> = {},
   ): Promise<void> {
     if (!this.events) return;
     try {
@@ -733,10 +767,26 @@ export class PaymentValidationActionsService {
         source,
         notice_id: noticeId,
         occurred_at: new Date().toISOString(),
+        ...(order_id ? { ticket: { order_id, ...charged } } : {}),
       };
       this.events.emit(PAYMENT_CONFIRMED_EVENT, event);
     } catch (error) {
       this.logger.warn(`[confirmed] ${payment.ref} sin anunciar: ${(error as Error)?.message}`);
+    }
+    this.refreshOrder(storeId, payment);
+  }
+
+  /**
+   * QUI-1520: lo que se cobra ahora ya avisa por su cobro. Verificar lo ya cobrado, o
+   * marcarlo «No llegó», no mueve dinero ni estado: sin esto, la orden abierta y Ventas
+   * no se enteran.
+   */
+  private refreshOrder(storeId: number, payment: LoadedPayment): void {
+    if (!payment.collected || payment.order_id == null) return;
+    try {
+      this.events?.emit(ORDER_PAYMENTS_CHANGED_EVENT, { store_id: storeId, order_id: payment.order_id });
+    } catch (error) {
+      this.logger.warn(`[refresh] ${payment.ref} sin refrescar la orden: ${(error as Error)?.message}`);
     }
   }
 
@@ -870,7 +920,7 @@ export class PaymentValidationActionsService {
     payment: LoadedPayment,
     guard?: (tx: any) => Promise<void>,
     onConfirmed?: (tx: any) => Promise<void>,
-  ): Promise<void> {
+  ): Promise<Partial<ChargeTicketRef>> {
     if (payment.source_type === 'order_payment') {
       const result: any = await this.orderFlowService.confirmPayment(payment.order_id as number, {
         source: guard ? 'job' : 'http',
@@ -882,9 +932,15 @@ export class PaymentValidationActionsService {
       if (result?.payment_confirmation_applied === false) {
         throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
       }
-      return;
+      return {
+        order_id: payment.order_id as number,
+        payment_id: payment.source_id,
+        ...(result?.invoice === false && { invoice: false as const }),
+      };
     }
-    await this.paymentRequestsService.confirm(payment.source_id, { bankVerified: true });
+    const confirmed: any = await this.paymentRequestsService.confirm(payment.source_id, { bankVerified: true });
+    const { order_id, await_payment, invoice } = confirmed?.data ?? {};
+    return order_id ? { order_id, await_payment, ...(invoice === false && { invoice }) } : {};
   }
 
   private async lockNotice(tx: any, storeId: number, noticeId: number): Promise<LockedNotice> {

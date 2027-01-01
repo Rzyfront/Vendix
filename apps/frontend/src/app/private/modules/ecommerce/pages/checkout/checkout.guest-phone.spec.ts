@@ -14,6 +14,7 @@ import { CartService } from '../../services/cart.service';
 import { CatalogService } from '../../services/catalog.service';
 import { CheckoutService } from '../../services/checkout.service';
 import { EcommerceBookingService } from '../../services/ecommerce-booking.service';
+import { EcommerceProductOptionsService } from '../../services/ecommerce-product-options.service';
 import { GeocodingService } from '../../services/geocoding.service';
 import { GeolocationService } from '../../services/geolocation.service';
 import { TableContextService } from '../../services/table-context.service';
@@ -44,7 +45,7 @@ describe('CheckoutComponent — teléfono de la dirección nueva', () => {
     const services: Type<unknown>[] = [
       ActivatedRoute, Router, ToastService, CurrencyFormatService, WompiService, AuthFacade,
       AccountService, CartService, CatalogService, CheckoutService, EcommerceBookingService,
-      GeocodingService, GeolocationService, TableContextService,
+      GeocodingService, GeolocationService, TableContextService, EcommerceProductOptionsService,
     ];
     TestBed.configureTestingModule({
       imports: [CheckoutComponent],

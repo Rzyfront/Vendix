@@ -493,6 +493,9 @@ describe('RouteSheetScannerService', () => {
 
       expect(result.planilla_pdf_key).toBe('s3/key/planilla.jpg');
       expect(result.settled).toHaveLength(2);
+      expect(result.collected_order_ids).toEqual([]);
+      // El lote llena el conjunto de órdenes cobradas que recibe.
+      expect(routeFlowMock.settleStopsAtomically.mock.calls[0][3]).toBeInstanceOf(Set);
       expect(result.skipped).toHaveLength(0);
       expect(result.errors).toHaveLength(0);
       expect(dispatchRoutesMock.findOne).toHaveBeenCalledWith(ROUTE_ID);

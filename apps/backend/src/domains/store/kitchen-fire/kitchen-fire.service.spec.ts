@@ -116,9 +116,9 @@ describe('KitchenFireService.cancelTicket — stock disposition by KDS stage', (
     );
     expect(stock.updateStock).toHaveBeenCalledWith(expect.objectContaining({
       product_id: 400, quantity_change: 2, movement_type: 'return',
-      allow_negative: true,
+      allow_negative: true, movement_unit_cost: 5, restores_cost: true,
     }), tx);
-    expect(tx.inventory_cost_layers.create).toHaveBeenCalledTimes(1);
+    expect(tx.inventory_cost_layers.create).not.toHaveBeenCalled();
     expect(accounting.onPreparedDishDisposition).toHaveBeenCalledWith(expect.objectContaining({
       disposition: 'reuse', total_cost: 10,
     }));
@@ -2675,12 +2675,9 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
   });
 
   // --------------------------------------------------------------------------
-  // Plan recetas-kds paso 2 — `startPreparation` re-resuelve contra la tabla
-  // FRESCA (`is_active=true`, exacta→base→null por par): un ticket atascado se
-  // libera tras reactivar/crear sin re-fire; entregar/cancelar nunca se
-  // bloquean por falta de receta (solo `pending → in_preparation` se bloquea).
+  // QUI-1521 — la receta no condiciona el avance de la comanda en el KDS.
   // --------------------------------------------------------------------------
-  describe('paso 2 — startPreparation contra recetas frescas (desatascar ticket)', () => {
+  describe('QUI-1521 — la comanda avanza con o sin receta', () => {
     const makeTicketItem = (
       id: number,
       productId: number,
@@ -2689,8 +2686,6 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
       id,
       product_id: productId,
       product_variant_id: variantId,
-      // Snapshot viejo del ticket: la receta figuraba inactiva al firear.
-      // `startPreparation` debe IGNORARLO y mandar la tabla fresca.
       product: {
         recipes: [{ id: 7, is_active: false, product_variant_id: null }],
       },
@@ -2751,84 +2746,19 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
       );
     };
 
-    it('libera el ticket atascado tras reactivar: el snapshot viejo decía inactiva pero la tabla fresca manda', async () => {
+    it('un plato sin receta pasa a «En preparación» sin consultar recetas', async () => {
       prismaMock.kitchen_tickets.findFirst.mockResolvedValue(
-        makeTicket('pending', [makeTicketItem(11, 50)]),
+        makeTicket('pending', [makeTicketItem(11, 50), makeTicketItem(12, 51, 6)]),
       );
-      // Tabla FRESCA: la receta se reactivó DESPUÉS del fire.
-      prismaMock.recipes.findMany.mockResolvedValue([
-        { id: 7, product_id: 50, product_variant_id: null, is_active: true },
-      ]);
+      prismaMock.recipes.findMany.mockResolvedValue([]);
       setupStartTx();
 
       const result = await service.startPreparation(555);
 
-      expect(prismaMock.recipes.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { product_id: { in: [50] }, is_active: true },
-        }),
-      );
-      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
       expect(result).toMatchObject({ id: 555 });
-    });
-
-    it('conserva KITCHEN_TICKET_NO_RECIPE con recipe_less_item_ids + hint cuando de verdad no hay activa', async () => {
-      prismaMock.kitchen_tickets.findFirst.mockResolvedValue(
-        makeTicket('pending', [makeTicketItem(11, 50)]),
-      );
-      prismaMock.recipes.findMany.mockResolvedValue([]);
-
-      const err = await service.startPreparation(555).catch((e) => e);
-      expect(err).toMatchObject({ errorCode: 'KITCHEN_TICKET_NO_RECIPE' });
-      const body = (err as any).getResponse?.() ?? {};
-      expect(body.details).toMatchObject({
-        ticket_id: 555,
-        recipe_less_item_ids: [11],
-      });
-      expect(body.details.hint).toMatch(/receta activa/);
-      expect(prismaMock.$transaction).not.toHaveBeenCalled();
-    });
-
-    it('variante disparada sin product_variant_id resuelve la receta base', async () => {
-      prismaMock.kitchen_tickets.findFirst.mockResolvedValue(
-        makeTicket('pending', [makeTicketItem(11, 50, null)]),
-      );
-      prismaMock.recipes.findMany.mockResolvedValue([
-        { id: 7, product_id: 50, product_variant_id: null, is_active: true },
-      ]);
-      setupStartTx();
-
-      await service.startPreparation(555);
-
       expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
-    });
-
-    it('variante sin receta propia cae a la base (compatibilidad pre-variantes)', async () => {
-      prismaMock.kitchen_tickets.findFirst.mockResolvedValue(
-        makeTicket('pending', [makeTicketItem(11, 50, 6)]),
-      );
-      prismaMock.recipes.findMany.mockResolvedValue([
-        { id: 7, product_id: 50, product_variant_id: null, is_active: true },
-      ]);
-      setupStartTx();
-
-      await service.startPreparation(555);
-
-      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
-    });
-
-    it('variante con receta exacta propia pasa aunque solo exista esa', async () => {
-      prismaMock.kitchen_tickets.findFirst.mockResolvedValue(
-        makeTicket('pending', [makeTicketItem(11, 50, 5)]),
-      );
-      prismaMock.recipes.findMany.mockResolvedValue([
-        { id: 8, product_id: 50, product_variant_id: 5, is_active: true },
-      ]);
-      setupStartTx();
-
-      await service.startPreparation(555);
-
-      expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+      expect(prismaMock.recipes.findMany).not.toHaveBeenCalled();
+      expect(stockLevelManager.updateStock).not.toHaveBeenCalled();
     });
 
     it('entregar/cancelar nunca se bloquean por falta de receta', async () => {
@@ -2873,10 +2803,7 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
       expect(prismaMock.recipes.findMany).not.toHaveBeenCalled();
     });
 
-    it('markReady desde pending NO aplica el guard de receta: es la única salida del plato sin receta hacia la entrega', async () => {
-      // `markDelivered` rechaza `pending` y `deliverOrderItem` exige `ready`
-      // para un `prepared`: si `ready` también bloqueara, el plato quedaría
-      // atascado (solo cancelable).
+    it('markReady desde pending sigue disponible para un plato sin receta', async () => {
       prismaMock.kitchen_tickets.findFirst.mockResolvedValue(
         makeTicket('pending', [makeTicketItem(11, 50)]),
       );

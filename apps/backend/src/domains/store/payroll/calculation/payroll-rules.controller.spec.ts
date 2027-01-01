@@ -21,6 +21,7 @@ const EXPECTED: Record<string, string[]> = {
   'GET available-updates': ['store:payroll:rules:read'],
   'POST :year/apply-defaults': ['store:payroll:rules:update'],
   'GET :year': ['store:payroll:rules:read'],
+  'GET :year/legal-minimums': ['store:payroll:rules:read'],
   'PATCH :year': ['store:payroll:rules:update'],
 };
 

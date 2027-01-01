@@ -1,3 +1,4 @@
+import { PLAN_NOT_INCLUDED } from '../auto/payment-auto-rules';
 import { RequestContextService } from '@common/context/request-context.service';
 import { PaymentCenterQueryService } from './payment-center-query.service';
 
@@ -53,6 +54,7 @@ describe('PaymentCenterQueryService', () => {
     receipt_s3_key: 'receipts/secret-key.png',
     receipt_uploaded_at: new Date('2027-03-01T10:00:00Z'),
     channel: 'ecommerce',
+    lane: 'ecommerce',
     reference: 'TRX-1',
     order_state: 'pending_payment',
     created_at: new Date('2027-03-01T09:00:00Z'),
@@ -194,6 +196,15 @@ describe('PaymentCenterQueryService', () => {
       const json = JSON.stringify(out);
       expect(json).not.toContain('12345678901234');
       expect(json).not.toContain('secret-key');
+    });
+
+    it('dice si el pago es de una mesa: verificarlo no emite la factura', async () => {
+      raw.$queryRaw.mockImplementation(async (q: any) =>
+        /COUNT\(\*\)/.test(q.text) ? [{ total: 2n }] : [orderRow({ at_table: true }), orderRow({ source_id: 12 })],
+      );
+      const out = await run(() => service.list({}));
+      expect(dataQuery().sql).toMatch(/table_session_id[\s\S]+AS at_table FROM u/);
+      expect(out.data.map((item: any) => item.at_table)).toEqual([true, false]);
     });
 
     it('exige tienda en el contexto', async () => {
@@ -342,6 +353,13 @@ describe('PaymentCenterQueryService', () => {
       });
       // Con la automática apagada no se nombra.
       expect((await run(() => service.detail('order_payment:11'))).auto_validation).toBeNull();
+    });
+
+    it('QUI-1522: si el plan no la incluye dice eso, no que falta aceptar el aviso', async () => {
+      raw.$queryRaw.mockResolvedValue([orderRow()]);
+      disclaimer.isAccepted.mockResolvedValue(false);
+      auto.explain.mockResolvedValueOnce(PLAN_NOT_INCLUDED);
+      expect((await run(() => service.detail('order_payment:11'))).auto_validation).toEqual(PLAN_NOT_INCLUDED);
     });
 
     it('404 cuando el pago no es de la tienda', async () => {

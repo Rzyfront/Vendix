@@ -353,6 +353,30 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
       expect(await received(check.orderId)).toBe(TOTAL);
     });
 
+    it('QUI-1519: «Cobrar» con un aviso también espera al banco; el rechazado no respalda nada', async () => {
+      const check = await openCheck();
+      const report = (metadata: object) =>
+        db.payments.create({
+          data: {
+            order_id: check.orderId, amount: 40_000, state: 'pending', store_payment_method_id: transferMethodId,
+            gateway_response: {
+              table_session_id: check.sessionId, metadata,
+              reported_payment: { source: 'staff', by_user_id: userId, by_name: 'M', at: new Date().toISOString() },
+            } as Prisma.InputJsonObject,
+          },
+        });
+      const open = await report({});
+      const rejected = await report({ bank_rejected_at: new Date().toISOString() });
+      const applied: any = await asStaff(() =>
+        db.$transaction((tx) => payments.applyPosPaymentToTableSession(
+          tx, { table_session_id: check.sessionId, expected_amount_due: TOTAL }, { id: userId }, storeId,
+        )),
+      );
+      expect(applied.tableHasDinerPayment).toBe(false);
+      expect(applied.reportedPayments.map((payment: { id: number }) => payment.id)).toEqual([open.id]);
+      expect((await db.payments.findUniqueOrThrow({ where: { id: rejected.id } })).state).toBe('cancelled');
+    });
+
     describe('el comensal pagó con el QR y el mesero toca «Confirmar»', () => {
       beforeEach(() => {
         settings = { transfer_verification: { on_charge: 'wait' } };
@@ -617,7 +641,9 @@ describeDestructiveE2E('Cobro de una mesa contra Postgres real (QUI-1343)', () =
           settings = on_charge ? { transfer_verification: { on_charge } } : {};
           const check = await openCheck();
           const transfer = await dinerTransfer(check);
-          expect(await confirm(check, transfer.id)).toEqual({ state: 'succeeded', payment_id: transfer.id });
+          expect(await confirm(check, transfer.id)).toEqual({
+            state: 'succeeded', payment_id: transfer.id, order_id: check.orderId,
+          });
           expect(await received(check.orderId)).toBe(TOTAL);
         }
       });

@@ -1004,6 +1004,7 @@ describe('DispatchNoteEventsListener — handleDelivered → sello de order_item
         updateMany: jest.fn().mockResolvedValue({ count: pending.length }),
       },
       kitchen_ticket_items: { findMany: jest.fn().mockResolvedValue([]) },
+      inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
     };
     orderFlowMock = {
       reconcileKitchenAfterDispatch: jest.fn().mockResolvedValue(undefined),
@@ -1042,12 +1043,92 @@ describe('DispatchNoteEventsListener — handleDelivered → sello de order_item
       order_id: 7777,
     } as any);
 
-  it('(q) orden completa: sella TODA línea sin entregar, incluida la que nunca viajó en la remisión', async () => {
+  it('(despacho rápido) la remisión parcial entregada no marca el plato que sigue en cocina', async () => {
+    const line = (id: number, product_id: number) => ({
+      id, product_id, product_variant_id: null, quantity: 1,
+      refunded_qty: null, cancelled_at: null, delivered_at: null,
+    });
+    const soda = {
+      status: 'delivered',
+      dispatch_note_items: [
+        { sales_order_item_id: 11, product_id: 1, product_variant_id: null, dispatched_quantity: 1 },
+      ],
+    };
+    const order = { delivery_type: 'home_delivery', order_items: [line(11, 1), line(12, 99)] };
+    arrange(order.order_items, [soda]);
+    prismaMock.refund_items = { findMany: jest.fn().mockResolvedValue([]) };
+    prismaMock.orders.findFirst.mockImplementation(async ({ where }: any) =>
+      where.state ? order : null,
+    );
+
+    await fire();
+
+    expect(prismaMock.order_items.updateMany.mock.calls[0][0].where.id.in).toEqual([11]);
+  });
+
+  it('(despacho rápido) al anular libera la línea que llevaba la remisión, no la del mismo producto', async () => {
+    arrange([], []);
+    const line = (id: number) => ({
+      id, product_id: 1, product_variant_id: null, inventory_committed: true,
+    });
+    prismaMock.orders.findFirst.mockResolvedValue({ order_items: [line(11), line(12), line(13)] });
+
+    await (listener as any).releaseCommittedOrderItems({
+      ...note,
+      dispatch_note_items: [{ ...note.dispatch_note_items[0], sales_order_item_id: 12 }],
+    });
+    expect(prismaMock.order_items.updateMany.mock.calls[0][0].where.id.in).toEqual([12]);
+
+    // Remisión antigua sin vínculo: por producto, como antes.
+    await (listener as any).releaseCommittedOrderItems(note);
+    expect(prismaMock.order_items.updateMany.mock.calls[1][0].where.id.in).toEqual([11]);
+
+    // Línea partida: otra remisión entregada todavía tiene unidades de la 12 afuera.
+    prismaMock.dispatch_notes.findMany.mockResolvedValue([
+      { id: 9, dispatch_note_items: [{ sales_order_item_id: 12, dispatched_quantity: 4 }] },
+    ]);
+    prismaMock.inventory_transactions = {
+      findMany: jest.fn().mockResolvedValue([
+        { order_item_id: 12, notes: 'Despacho remisión #9' },
+      ]),
+    };
+    await (listener as any).releaseCommittedOrderItems({
+      ...note,
+      dispatch_note_items: [{ ...note.dispatch_note_items[0], sales_order_item_id: 12 }],
+    });
+    expect(prismaMock.order_items.updateMany).toHaveBeenCalledTimes(2);
+
+    // La que se anula no cuenta como salida, aunque aún figure entregada.
+    const own = (notes: string, quantity_change: number) => ({
+      order_item_id: 12, product_id: 1, notes, quantity_change,
+    });
+    prismaMock.dispatch_notes.findMany.mockResolvedValue([
+      { id: note.id, status: 'delivered', dispatch_note_items: [{ sales_order_item_id: 12, dispatched_quantity: 4 }] },
+    ]);
+    const voidLine = () =>
+      (listener as any).releaseCommittedOrderItems({
+        ...note,
+        dispatch_note_items: [{ ...note.dispatch_note_items[0], sales_order_item_id: 12 }],
+      });
+    prismaMock.inventory_transactions.findMany.mockResolvedValue([own(`Despacho remisión #${note.id}`, -4)]);
+    await voidLine();
+    expect(prismaMock.order_items.updateMany).toHaveBeenCalledTimes(3);
+
+    // El cierre sacó las otras 6: la línea conserva su marca.
+    prismaMock.inventory_transactions.findMany.mockResolvedValue([
+      own(`Despacho remisión #${note.id}`, -4),
+      own('Order completed', -6),
+    ]);
+    await voidLine();
+    expect(prismaMock.order_items.updateMany).toHaveBeenCalledTimes(3);
+  });
+
+  it('(q) orden sin nada por remitir: sella TODA línea sin entregar, incluida la que nunca viajó en la remisión', async () => {
     arrange(
       [
         { id: 11, product_id: 1, product_variant_id: null },
-        // Plato preparado que no va en la remisión: si la orden salió completa,
-        // el cliente lo recibió igual.
+        // No va en la remisión, pero la orden ya estaba enviada (el doble no la
+        // devuelve en preparación): el cliente lo recibió igual.
         { id: 12, product_id: 99, product_variant_id: null },
       ],
       [{ status: 'delivered' }],
@@ -1119,6 +1200,22 @@ describe('DispatchNoteEventsListener — handleDelivered → sello de order_item
 
     const arg = prismaMock.order_items.updateMany.mock.calls[0][0];
     expect(arg.where.id.in).toEqual([11]);
+  });
+
+  it('(despacho rápido) parcial con el mismo plato repetido: la línea ya entregada no marca a la otra', async () => {
+    // La 11 ya quedó sellada al despachar; sigue pendiente la 12, del mismo producto.
+    arrange(
+      [{ id: 12, product_id: 1, product_variant_id: null }],
+      [{ status: 'delivered' }, { status: 'confirmed' }],
+    );
+    prismaMock.dispatch_notes.findFirst.mockResolvedValue({
+      ...note,
+      dispatch_note_items: [{ ...note.dispatch_note_items[0], sales_order_item_id: 11 }],
+    });
+
+    await fire();
+
+    expect(prismaMock.order_items.updateMany).not.toHaveBeenCalled();
   });
 
   it('(C.2) logs only stamped lines without a kitchen ticket, not linked lines', async () => {
@@ -1536,6 +1633,8 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
         { id: 1, product_id: 72, product_variant_id: null, quantity: 2, stock_units_consumed: 100 },
       ]),
     };
+    const reconcileOrderFromDispatch = jest.fn();
+    Object.assign(listener, { orderFlowService: { reconcileOrderFromDispatch } });
 
     await listener.handleVoided({
       dispatch_note_id: note.id,
@@ -1550,6 +1649,8 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
       (c: any[]) => [c[0].product_id, c[0].quantity_change, c[0].movement_type],
     );
     expect(reversed).toEqual([[72, -2, 'stock_out']]);
+    // Solo al anular puede volver la orden a preparación.
+    expect(reconcileOrderFromDispatch).toHaveBeenCalledWith(7777, note.store_id, { note_voided: true });
   });
 
   /** QUI-1419 — el asiento lleva el día del hecho aunque se contabilice después. */

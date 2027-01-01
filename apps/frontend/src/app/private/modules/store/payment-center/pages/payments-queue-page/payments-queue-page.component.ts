@@ -32,6 +32,7 @@ import {
   PaymentCenterItem,
   rowNoticeId,
 } from '../../interfaces/payment-center.interface';
+import { ReportedPaymentsQueueComponent } from '../../../reported-payments/components/reported-payments-queue.component';
 import { PaymentActionsService } from '../../services/payment-actions.service';
 import { PaymentDisclaimerComponent } from '../../components/payment-disclaimer/payment-disclaimer.component';
 import { PaymentAssistantService } from '../../services/payment-assistant.service';
@@ -69,6 +70,7 @@ export function isBatchValidatable(item: PaymentCenterItem): boolean {
     EmptyStateComponent,
     IconComponent,
     PaymentDisclaimerComponent,
+    ReportedPaymentsQueueComponent,
     RouterLink,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -253,11 +255,14 @@ export class PaymentsQueuePageComponent implements OnInit {
     let withWarning = 0;
     const failures: string[] = [];
     for (const item of items) {
+      const since = Date.now();
       try {
         const result = await firstValueFrom(this.api.validate(item.ref, { notice_id: item.match!.notice_id }));
+        this.paymentActions.ticketAfterValidate(item, result);
         validated += 1;
         if (result?.warning) withWarning += 1;
       } catch (error) {
+        this.paymentActions.recoverLostValidation(item, error, since);
         failures.push(`${originLabel(item)}: ${extractApiErrorMessage(error) || 'no se pudo verificar'}`);
       }
     }

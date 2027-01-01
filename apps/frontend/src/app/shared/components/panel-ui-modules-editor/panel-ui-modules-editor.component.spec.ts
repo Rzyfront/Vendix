@@ -47,7 +47,7 @@ describe('PanelUiModulesEditorComponent (QUI-1392)', () => {
   it('las tarjetas y la vista previa siguen el orden recomendado cuando nadie guardó otro (T99)', async () => {
     const recommended = [
       'Panel Principal', 'Punto de Venta', 'Órdenes', 'Productos', 'Clientes', 'Inventario', 'Despacho', 'Finanzas',
-      'Apps', 'Marketing', 'Zona Fit', 'Manufactura', 'Hotelería', 'Operaciones de Restaurante', 'Documentos', 'Flujos',
+      'Apps', 'Marketing', 'Zona Fit', 'Producción', 'Hotelería', 'Restaurante', 'Documentos', 'Flujos',
       'Reportes', 'Analíticas', 'Ayuda', 'Configuración',
     ];
     await setup({ preview: true, order: resolvePanelOrder(null, null) });
@@ -284,6 +284,14 @@ describe('panelModulesTree', () => {
       .filter((module) => !module.retired)
       .map((module) => module.key);
     expect(expected.filter((key) => !keys.includes(key))).toEqual([]);
+  });
+
+  it('Fidelidad solo tiene interruptor si Vendix la ofrece a la tienda; lo demás no cambia (QUI-1492)', () => {
+    for (const apps of [true, false]) {
+      const keys = (loyalty: boolean) => panelModulesTree('STORE_ADMIN', apps, loyalty).flatMap(keysInside);
+      expect(keys(true)).toContain('marketing_loyalty');
+      expect(keys(false)).toEqual(keys(true).filter((key) => key !== 'marketing_loyalty'));
+    }
   });
 
   it('con Apps apagado, «Tienda en línea» vuelve a ser una sola tarjeta', () => {

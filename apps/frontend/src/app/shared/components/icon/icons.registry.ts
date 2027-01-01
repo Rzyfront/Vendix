@@ -280,11 +280,13 @@ import {
   LayoutList,
   Split,
   Square,
+  Sticker,
   StickyNote,
   Pin,
   NotebookPen,
   Table,
   Utensils,
+  Coffee,
   OctagonX,
   // Lucide icons used as Lucide names (added by full audit):
   ArrowDown,
@@ -364,6 +366,7 @@ import {
   // Un nombre no registrado no rompe el build ni la consola — degrada en
   // silencio a un icono equivocado, que es por qué sobrevivió al deploy.
   Mic,
+  MicOff,
   AudioLines,
   Captions,
   CaptionsOff,
@@ -476,6 +479,7 @@ export const ICON_REGISTRY: Record<string, LucideIconData> = {
 
   // Modo voz de Vexi / Vex
   mic: Mic,
+  'mic-off': MicOff,
   'audio-lines': AudioLines,
   captions: Captions,
   'captions-off': CaptionsOff,
@@ -774,11 +778,13 @@ export const ICON_REGISTRY: Record<string, LucideIconData> = {
   'layout-list': LayoutList,
   'split': Split,
   'square': Square,
+  sticker: Sticker,
   'sticky-note': StickyNote,
   pin: Pin,
   'notebook-pen': NotebookPen,
   'table': Table,
   'utensils': Utensils,
+  coffee: Coffee,
   'x-octagon': OctagonX,
 
   // Lucide icons used by app code (full-audit registration):

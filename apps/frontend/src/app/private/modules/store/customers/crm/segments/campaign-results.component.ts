@@ -15,7 +15,7 @@ import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CampaignRecipient, CampaignResult, CrmCampaignDetail } from '../shared/crm-segments.interface';
 import { formatDateTime } from '../shared/crm.utils';
 import { CampaignContentComponent } from './campaign-content.component';
-import { CAMPAIGN_RECIPIENT_META, customerName } from './segments.utils';
+import { CAMPAIGN_CHANNEL_COPY, CAMPAIGN_RECIPIENT_META, customerName } from './segments.utils';
 
 interface Figure {
   /** `null`: every recipient. */
@@ -74,7 +74,12 @@ interface Figure {
       </div>
 
       <div class="flex flex-col gap-1 text-xs text-[var(--color-text-secondary)]">
-        @if (campaign().channel === 'sms') {
+        @if (campaign().channel === 'loyalty_card') {
+          <p data-testid="campaign-return-rule">
+            «Volvieron» cuenta a quienes compraron con su tarjeta en los 7 días siguientes a recibir el beneficio. Si
+            recibieron dos campañas, cuenta para la última.
+          </p>
+        } @else if (campaign().channel === 'sms') {
           <p data-testid="campaign-sms-limits">
             Los SMS no informan si fueron leídos, y Vendix no recibe las respuestas por SMS: no se sabe quién contestó.
           </p>
@@ -146,9 +151,12 @@ interface Figure {
               @if (row.failure_reason || row.error_code) {
                 <p class="text-xs text-[var(--color-error)]">{{ row.failure_reason || row.error_code }}</p>
               }
+              @if (row.notice_note) {
+                <p class="text-xs text-[var(--color-text-secondary)]" data-testid="campaign-notice-note">{{ row.notice_note }}</p>
+              }
               @if (row.replied_at) {
                 <p class="rounded-xl bg-[var(--color-surface-muted)] px-3 py-2 text-xs text-[var(--color-text-secondary)]" data-testid="campaign-reply">
-                  <strong class="text-[var(--color-text-primary)]">Contestó</strong> · {{ dateTime(row.replied_at) }}
+                  <strong class="text-[var(--color-text-primary)]">{{ copy().reply.badge }}</strong> · {{ dateTime(row.replied_at) }}
                   @if (row.reply_text) {
                     <span class="mt-0.5 block whitespace-pre-line break-words text-sm text-[var(--color-text-primary)]">{{ row.reply_text }}</span>
                   }
@@ -225,22 +233,25 @@ export class CampaignResultsComponent {
   /** Recipient whose message is open. */
   protected readonly shown = signal<number | null>(null);
 
+  protected readonly copy = computed(() => CAMPAIGN_CHANNEL_COPY[this.campaign().channel]);
+
   protected readonly figures = computed<Figure[]>(() => {
-    const { channel, metrics, recipients_total } = this.campaign();
+    const { metrics, recipients_total } = this.campaign();
     const rate = (value: number) =>
       metrics.sent > 0 && value > 0 ? `${Math.round((value / metrics.sent) * 100)} %` : undefined;
+    const copy = this.copy();
     const replied = metrics.replied ?? 0;
     const rows: Figure[] = [
       { result: null, label: 'Destinatarios', value: recipients_total },
-      { result: 'sent', label: 'Enviados', value: metrics.sent },
+      { result: 'sent', label: copy.sent.figure, value: metrics.sent },
       { result: 'delivered', label: 'Entregados', value: metrics.delivered, rate: rate(metrics.delivered) },
       {
         result: 'read',
-        label: channel === 'email' ? 'Aperturas' : 'Leídos',
+        label: copy.read.figure,
         value: metrics.read,
         rate: rate(metrics.read),
       },
-      { result: 'replied', label: 'Contestaron', value: replied, rate: rate(replied) },
+      { result: 'replied', label: copy.reply.figure, value: replied, rate: rate(replied) },
       { result: 'failed', label: 'Fallidos', value: metrics.failed, bad: metrics.failed > 0 },
       { result: 'pending', label: 'En proceso', value: metrics.queued },
       { result: 'opted_out', label: 'Se dieron de baja', value: metrics.opted_out },
@@ -249,8 +260,11 @@ export class CampaignResultsComponent {
       (row) =>
         // «En proceso» goes away when it ends, unless the person is looking at it.
         (row.result !== 'pending' || row.value > 0 || this.result() === 'pending') &&
+        // On the card, being there is all there is: one figure says it.
+        (row.result !== 'delivered' || copy.arrivals || row.value > 0) &&
         // An SMS tells neither reads nor answers: a 0 would read as a real figure.
-        ((row.result !== 'read' && row.result !== 'replied') || channel !== 'sms' || row.value > 0),
+        (row.result !== 'read' || copy.reads || row.value > 0) &&
+        (row.result !== 'replied' || copy.replies || row.value > 0),
     );
   });
 
@@ -291,7 +305,8 @@ export class CampaignResultsComponent {
   protected status(row: CampaignRecipient) {
     // An unknown state never breaks the list: it reads as its raw value.
     const meta = CAMPAIGN_RECIPIENT_META[row.status] ?? { label: row.status, variant: 'neutral' as const };
-    return row.status === 'read' && this.campaign().channel === 'email' ? { ...meta, label: 'Abierto' } : meta;
+    if (row.status === 'read') return { ...meta, label: this.copy().read.badge };
+    return row.status === 'sent' ? { ...meta, label: this.copy().sent.badge } : meta;
   }
 
   /** When it reached the state it shows. */

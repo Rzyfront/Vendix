@@ -1100,6 +1100,23 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
       await expect(service.transition(21, { action: 'close' } as any)).resolves.toMatchObject({ status: 'closed' });
     });
 
+    it('el anticipo se aplicó y luego se rechaza el cierre: el error lo dice', async () => {
+      jest.spyOn(service, 'findOne')
+        .mockResolvedValueOnce({ ...session, deposit: { settled_at: null, balance: 100000 } } as any)
+        .mockResolvedValue({ ...session, deposit: { settled_at: new Date(), balance: 0 } } as any);
+      prisma.service_sessions.findFirst.mockResolvedValue({ deposit_on_order: true });
+      jest.spyOn(service, 'getSettlement').mockResolvedValue({ leftover: 0, to_collect: 0 } as any);
+      jest.spyOn(service, 'settle').mockResolvedValue({ applied: 100000 } as any);
+      tx.orders.findFirst.mockResolvedValue({ remaining_balance: 50000 });
+
+      await expect(service.transition(21, { action: 'close' } as any)).rejects.toMatchObject({
+        response: expect.objectContaining({
+          error_code: 'STATION_006',
+          details: expect.objectContaining({ payment_applied: true, order_id: session.order_id }),
+        }),
+      });
+    });
+
     it('QUI-1366 — al cerrar reenvía a la barra lo que quedó por entregar; pausar no', async () => {
       const emitOpenDeliveryTicketsOfOrder = jest.fn().mockResolvedValue(undefined);
       (service as any).kitchenFire = { emitOpenDeliveryTicketsOfOrder };
@@ -2817,6 +2834,22 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
     });
 
     const dto = { request_id: 'settle-1' } as any;
+
+    it.each([
+      ['un anticipo recibido por el personal', { service_deposit: {} }, undefined],
+      ['un anticipo en línea', { service_deposit: { collected_online: true } }, true],
+      ['un cobro de caja posterior, que ya sacó su ticket', { change: 0 }, true],
+      ['un pago en línea posterior al anticipo', { transaction: { status: 'APPROVED' } }, true],
+    ])('el último pago es %s: dice si no lleva ticket', async (_name, gateway_response, no_ticket) => {
+      const { order } = buildOrderTx([{ name: 'Cerveza', gross: 250000 }]);
+      wireLedger(order, 400000);
+      (prisma as any).payments = {
+        ...(prisma as any).payments,
+        findFirst: jest.fn().mockResolvedValue({ gateway_response }),
+      };
+      const result: any = await service.settle(30, dto);
+      expect(result.no_ticket).toBe(no_ticket);
+    });
 
     it('consumo de 250.000 con anticipo de 400.000 (consumo mínimo): suma "Gastos de reserva" por 150.000 y la factura queda en 400.000', async () => {
       const { tx, items, order } = buildOrderTx([{ name: 'Cerveza', gross: 250000 }]);

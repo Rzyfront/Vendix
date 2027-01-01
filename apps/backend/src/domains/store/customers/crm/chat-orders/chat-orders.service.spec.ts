@@ -11,7 +11,7 @@ import { CreatePosPaymentDto } from '../../../payments/dto/create-pos-payment.dt
 import { PRODUCT_NOT_PLAN_WHERE } from '../../../products/services/product-plan.util';
 import { matchPaymentMethod } from './chat-order-payment.util';
 import { ChatOrdersService } from './chat-orders.service';
-import { CreateChatOrderDto } from './dto/chat-orders.dto';
+import { CreateChatOrderDto, DraftChatOrderDto } from './dto/chat-orders.dto';
 
 const at = new Date('2026-12-23T15:00:00Z');
 const user = { id: 4, organization_id: 1, roles: ['cashier'] };
@@ -34,12 +34,12 @@ const ANSWER = {
 
 const variant = (id: number, name: string) => ({ id, name, sku: `V${id}`, attributes: null });
 
-function setup(options: { messages?: any[]; events?: any[]; channel?: string } = {}) {
+function setup(options: { messages?: any[]; notes?: any[]; events?: any[]; channel?: string } = {}) {
   const messages = options.messages ?? MESSAGES;
   const prisma = {
     crm_messages: {
       findMany: jest.fn(async ({ where }: any) =>
-        messages.filter((message) => where.id.in.includes(message.id)),
+        (where.channel === 'internal_note' ? options.notes ?? [] : messages).filter((message) => where.id.in.includes(message.id)),
       ),
     },
     addresses: {
@@ -82,6 +82,9 @@ function setup(options: { messages?: any[]; events?: any[]; channel?: string } =
     canBypassScheduleCheck: jest.fn(async () => false),
     validateBusinessHours: jest.fn(async (): Promise<any> => ({ isWithinBusinessHours: true })),
   };
+  const bookings = {
+    propose: jest.fn(async (reservation: unknown, _context: unknown): Promise<any> => ({ existing: [], options: null, reservation })),
+  };
   const service = new ChatOrdersService(
     prisma as any,
     conversations as any,
@@ -89,8 +92,9 @@ function setup(options: { messages?: any[]; events?: any[]; channel?: string } =
     productOptions as any,
     ai as any,
     schedule as any,
+    bookings as any,
   );
-  return { service, prisma, conversations, payments, productOptions, ai, schedule };
+  return { service, prisma, conversations, payments, productOptions, ai, schedule, bookings };
 }
 
 const asUser = <T>(run: () => Promise<T>, permissions = PERMISSIONS) =>
@@ -150,6 +154,36 @@ describe('QUI-1312 · ChatOrdersService', () => {
       expect(sent).not.toContain('Hamburguesa Clásica');
       expect(ai.run).toHaveBeenCalledTimes(1);
       expect(payments.processPosPayment).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1516: la IA recibe el día de cada mensaje y la reserva leída va a la propuesta', async () => {
+      const messages = [
+        { ...MESSAGES[0], body: 'Quiero una mesa para el viernes a las 8:00 p. m. para 4 personas' },
+        { ...MESSAGES[1], body: 'llámame al 300 000 0000' },
+      ];
+      const { service, ai, bookings } = setup({ messages });
+      ai.run.mockResolvedValue({
+        success: true,
+        content: JSON.stringify({
+          lines: [],
+          customer: { phone: '300 000 0000' },
+          reservation: {
+            service: 'mesa', date: '2026-12-25', time: '20:00', people: 4,
+            phrase: 'una mesa para el viernes a las 8:00 p. m. para 4 personas',
+          },
+        }),
+      });
+      const draft = await asUser(() => service.draft(5, { message_ids: [1, 2] }, user));
+      const sent = JSON.parse((ai.run.mock.calls[0][2] as any)[0].content);
+      expect(sent.messages[0].sent_on).toBe('miercoles 2026-12-23');
+      expect(sent.today).toContain(draft.today);
+      expect(bookings.propose).toHaveBeenCalledWith(
+        expect.objectContaining({ service: 'mesa', date: '2026-12-25', time: '20:00', people: 4 }),
+        { conversation_id: 5, since: MESSAGES[0].created_at, today: draft.today },
+      );
+      expect(draft.existing_bookings).toEqual([]);
+      expect(draft.reservation).toMatchObject({ date: '2026-12-25' });
+      expect(draft.customer).toMatchObject({ phone: '300 000 0000', phone_phrase: 'llámame al 300 000 0000' });
     });
 
     it('una edición ilegible no se manda a la IA y se avisa que no se leyó', async () => {
@@ -267,6 +301,84 @@ describe('QUI-1312 · ChatOrdersService', () => {
       expect(await asUser(() => service.create(5, body(), user).catch(code), rest)).toBe('AUTH_PERM_001');
       expect(ai.run).not.toHaveBeenCalled();
       expect(payments.processPosPayment).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('notas internas como contexto (QUI-1529)', () => {
+    const messages = [
+      { id: 1, body: 'una de 45', media: null, created_at: at },
+      { id: 2, body: 'y una 1.5', media: null, created_at: at },
+    ];
+    const notes = [
+      { id: 11, body: 'ES UNA SALCHIPAPA', created_at: at },
+      { id: 12, body: 'es una coca cola', created_at: at },
+    ];
+    const withNotes = () => {
+      const all = setup({ messages, notes });
+      all.prisma.products.findMany.mockResolvedValue([
+        { id: 40, name: 'Salchipapa', product_variants: [] },
+        { id: 41, name: 'Coca-Cola 1.5 L', product_variants: [] },
+        { id: 42, name: 'Hamburguesa', product_variants: [] },
+      ]);
+      return all;
+    };
+    const answer = (...lines: unknown[]) => ({ success: true, content: JSON.stringify({ lines }) });
+
+    it('«una de 45» y «y una 1.5» con sus notas proponen Salchipapa y Coca-Cola', async () => {
+      const { service, ai, prisma } = withNotes();
+      ai.run.mockResolvedValue(
+        answer(
+          { phrase: 'una de 45', message_id: 1, product: 'salchipapa', quantity: 1, variant: null },
+          { phrase: 'una 1.5', message_id: 2, product: 'coca cola', quantity: 1, variant: '1.5' },
+        ),
+      );
+      const draft = await asUser(() =>
+        service.draft(5, { message_ids: [1, 2], note_ids: [11, 12] }, user),
+      );
+      expect(
+        draft.lines.map((line) => [line.phrase, line.status, line.candidates[0].product_id, line.internal_note, line.note]),
+      ).toEqual([
+        ['una de 45', 'sure', 40, 'ES UNA SALCHIPAPA', null],
+        ['una 1.5', 'sure', 41, 'es una coca cola', null],
+      ]);
+      expect(draft.order_note).toBeNull();
+      expect(prisma.crm_messages.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: { id: { in: [11, 12] }, conversation_id: 5, channel: 'internal_note', is_automatic: false },
+        }),
+      );
+      const [rules, input] = ai.run.mock.calls[0][2] as any[];
+      expect(rules).toMatchObject({ role: 'system', content: expect.stringContaining('Nota interna del asesor') });
+      expect(input.role).toBe('user');
+      expect(JSON.parse(input.content).internal_notes).toHaveLength(2);
+    });
+
+    it('sin notas la IA recibe lo mismo de siempre', async () => {
+      const { service, ai, prisma } = withNotes();
+      ai.run.mockResolvedValue(answer());
+      await asUser(() => service.draft(5, { message_ids: [1, 2] }, user));
+      const sent = ai.run.mock.calls[0][2] as any[];
+      expect(sent).toHaveLength(1);
+      expect(sent[0].role).toBe('user');
+      expect(sent[0].content).not.toContain('internal_notes');
+      expect(prisma.crm_messages.findMany).toHaveBeenCalledTimes(1);
+    });
+
+    it('rechaza una nota que no es de esta conversación sin llamar a la IA', async () => {
+      const { service, ai } = withNotes();
+      await expect(
+        asUser(() => service.draft(5, { message_ids: [1], note_ids: [11, 99] }, user)),
+      ).rejects.toMatchObject({ errorCode: 'CRM_CHAT_ORDER_001' });
+      expect(ai.run).not.toHaveBeenCalled();
+    });
+
+    it('las notas son opcionales y no reemplazan los mensajes', async () => {
+      const errors = async (value: object) =>
+        (await validate(plainToInstance(DraftChatOrderDto, value))).map(({ property }) => property);
+      expect(await errors({ message_ids: [1] })).toEqual([]);
+      expect(await errors({ message_ids: [1], note_ids: [11] })).toEqual([]);
+      expect(await errors({ message_ids: [1], note_ids: [11, 11] })).toEqual(['note_ids']);
+      expect(await errors({ message_ids: [], note_ids: [11] })).toEqual(['message_ids']);
     });
   });
 

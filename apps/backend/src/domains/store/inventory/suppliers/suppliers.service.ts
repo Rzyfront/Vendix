@@ -33,6 +33,7 @@ import {
   apDaysOverdue,
   apDueWindow,
 } from '../../accounts-payable/utils/ap-due-window.util';
+import { hasColombianPostalCode } from '../../invoicing/utils/support-document-precheck.util';
 import { fullyWrittenOffOrders } from '../../accounts-payable/utils/ap-order-payable.util';
 
 @Injectable()
@@ -141,6 +142,35 @@ export class SuppliersService {
       select: { id: true },
     });
     return row?.id ?? null;
+  }
+
+  /**
+   * Completa el código postal que le falta a la ficha con el de la MISMA
+   * dirección. Nunca cambia un dato que la tienda ya guardó.
+   */
+  async completePostalCode(
+    id: number,
+    address?: SupplierAddressDto,
+  ): Promise<void> {
+    if (!address || !hasColombianPostalCode(address.postal_code)) return;
+    const supplier = await this.findOne(id);
+    const current = supplier.addresses;
+    if (!current) {
+      await this.update(id, { address });
+      return;
+    }
+    const text = (value?: string | null) => (value ?? '').trim().toLowerCase();
+    if (
+      text(current.postal_code) ||
+      text(current.address_line1) !== text(address.address_line1) ||
+      text(current.municipality_code) !== text(address.municipality_code)
+    ) {
+      return;
+    }
+    await this.prisma.withoutScope().addresses.update({
+      where: { id: current.id, organization_id: supplier.organization_id },
+      data: { postal_code: address.postal_code },
+    });
   }
 
   async findAll(query: SupplierQueryDto) {
@@ -896,7 +926,7 @@ export class SuppliersService {
 
       return tx.suppliers.update({
         where: { id },
-        data: { state: supplier_state_enum.archived },
+        data: { state: supplier_state_enum.archived, updated_at: new Date() },
       });
     });
   }

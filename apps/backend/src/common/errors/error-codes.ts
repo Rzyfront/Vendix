@@ -6201,6 +6201,13 @@ export const ErrorCodes = {
     devMessage:
       'A production DIAN configuration requires Software ID and TestSetId with the UUID shape issued by the DIAN portal',
   },
+  /** Ni la tienda ni la habilitación de origen tienen TestSetId: sin él no se puede emitir. */
+  DIAN_CONFIG_006: {
+    code: 'DIAN_CONFIG_006',
+    httpStatus: 422,
+    devMessage:
+      'The DIAN enablement cannot be inherited yet: this configuration has no TestSetId and production emission requires one',
+  },
   DIAN_CERT_001: {
     code: 'DIAN_CERT_001',
     httpStatus: 400,
@@ -7570,6 +7577,26 @@ export const ErrorCodes = {
     devMessage:
       'Otra persona acaba de despachar esta orden. Revisa su remisión antes de volver a enviarla.',
   },
+  DSP_COURIER_FIND_001: {
+    code: 'DSP_COURIER_FIND_001',
+    httpStatus: 404,
+    devMessage: 'Ese nombre ya no está en la lista. Actualiza la pantalla.',
+  },
+  DSP_COURIER_DUP_001: {
+    code: 'DSP_COURIER_DUP_001',
+    httpStatus: 409,
+    devMessage: 'Ese nombre ya está guardado.',
+  },
+  DSP_COURIER_NAME_001: {
+    code: 'DSP_COURIER_NAME_001',
+    httpStatus: 400,
+    devMessage: 'Escribe un nombre con letras o números.',
+  },
+  DSP_COURIER_MERGE_001: {
+    code: 'DSP_COURIER_MERGE_001',
+    httpStatus: 400,
+    devMessage: 'Elige otro nombre para unirlo.',
+  },
   DSP_ORDER_DELIVERY_001: {
     code: 'DSP_ORDER_DELIVERY_001',
     httpStatus: 400,
@@ -7831,11 +7858,196 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'La tarjeta de fidelidad no está disponible para esta tienda.',
   },
+  LOYALTY_PROGRAM_NOT_FOUND: {
+    code: 'LOYALTY_PROGRAM_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Esa tarjeta de fidelidad no existe en esta tienda.',
+  },
+  LOYALTY_PROGRAM_NOT_OWNER: {
+    code: 'LOYALTY_PROGRAM_NOT_OWNER',
+    httpStatus: 403,
+    devMessage: 'Solo la tienda que creó la tarjeta puede cambiarla.',
+  },
+  LOYALTY_PROGRAM_STATE: {
+    code: 'LOYALTY_PROGRAM_STATE',
+    httpStatus: 409,
+    devMessage: 'La tarjeta de fidelidad cambió de estado. Vuelve a abrir la pantalla.',
+  },
+  LOYALTY_STORE_HAS_PROGRAM: {
+    code: 'LOYALTY_STORE_HAS_PROGRAM',
+    httpStatus: 409,
+    devMessage: 'Esa tienda ya tiene una tarjeta de fidelidad.',
+  },
+  LOYALTY_RULES_INVALID: {
+    code: 'LOYALTY_RULES_INVALID',
+    httpStatus: 400,
+    devMessage: 'Revisa las reglas de la tarjeta de fidelidad.',
+  },
+  LOYALTY_STORE_ITEMS_MISSING: {
+    code: 'LOYALTY_STORE_ITEMS_MISSING',
+    httpStatus: 400,
+    devMessage: 'Falta elegir los productos equivalentes de cada tienda.',
+  },
+  LOYALTY_SHARE_FORBIDDEN: {
+    code: 'LOYALTY_SHARE_FORBIDDEN',
+    httpStatus: 403,
+    devMessage: 'Necesitas permiso para configurar la fidelidad en las dos tiendas.',
+  },
+  LOYALTY_REWARD_VARIANT_IN_USE: {
+    code: 'LOYALTY_REWARD_VARIANT_IN_USE',
+    httpStatus: 409,
+    devMessage: 'Esa presentación es un premio de la tarjeta de fidelidad. Cambia el premio primero.',
+  },
+  LOYALTY_ADJUST_NOT_ALLOWED: {
+    code: 'LOYALTY_ADJUST_NOT_ALLOWED',
+    httpStatus: 409,
+    devMessage: 'No se pudo corregir el avance de esta tarjeta.',
+  },
+  LOYALTY_CARD_NOT_FOUND: {
+    code: 'LOYALTY_CARD_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'La tarjeta no existe, se dio de baja o es de otra tienda.',
+  },
+  LOYALTY_CARD_STORE_LEFT: {
+    code: 'LOYALTY_CARD_STORE_LEFT',
+    httpStatus: 404,
+    devMessage: 'Esta tienda ya no tiene esa tarjeta: sus premios se reclaman en las demás sedes.',
+  },
+  LOYALTY_TERMS_CHANGED: {
+    code: 'LOYALTY_TERMS_CHANGED',
+    httpStatus: 409,
+    devMessage: 'Las condiciones de la tarjeta cambiaron desde que se abrió la página.',
+  },
+  LOYALTY_ENROLL_BUSY: {
+    code: 'LOYALTY_ENROLL_BUSY',
+    httpStatus: 429,
+    devMessage: 'Demasiadas activaciones seguidas o una en curso con el mismo celular.',
+  },
+  LOYALTY_CARD_CUSTOMER_REQUIRED: {
+    code: 'LOYALTY_CARD_CUSTOMER_REQUIRED',
+    httpStatus: 409,
+    devMessage: 'Varios clientes de la tienda tienen ese celular: hay que elegir de quién es la tarjeta.',
+  },
+  LOYALTY_WALLET_NOT_AVAILABLE: {
+    code: 'LOYALTY_WALLET_NOT_AVAILABLE',
+    httpStatus: 403,
+    devMessage: 'Esta tienda no tiene activa la billetera para guardar la tarjeta.',
+  },
+  LOYALTY_WALLET_FAILED: {
+    code: 'LOYALTY_WALLET_FAILED',
+    httpStatus: 503,
+    devMessage: 'La billetera no respondió o no aceptó la tarjeta. El pase queda en la cola.',
+  },
   LOYALTY_ENCRYPTION_KEY_MISSING: {
     code: 'LOYALTY_ENCRYPTION_KEY_MISSING',
     httpStatus: 500,
     devMessage:
       'LOYALTY_ENCRYPTION_KEY is not set (at least 32 characters): refusing to protect or read loyalty data',
+  },
+  LOYALTY_ISSUER_NOT_FOUND: {
+    code: 'LOYALTY_ISSUER_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Ese emisor de billetera no existe.',
+  },
+  LOYALTY_ISSUER_KEY_INVALID: {
+    code: 'LOYALTY_ISSUER_KEY_INVALID',
+    httpStatus: 400,
+    devMessage: 'Ese archivo no es una clave de cuenta de servicio de Google. Descárgalo de nuevo en formato JSON.',
+  },
+  LOYALTY_ISSUER_CHECK_FAILED: {
+    code: 'LOYALTY_ISSUER_CHECK_FAILED',
+    httpStatus: 422,
+    devMessage: 'La prueba del emisor falló. Revisa el motivo e inténtalo otra vez.',
+  },
+  LOYALTY_ISSUER_REVOKED: {
+    code: 'LOYALTY_ISSUER_REVOKED',
+    httpStatus: 409,
+    devMessage: 'Google rechazó la clave de este emisor. Sube una clave nueva.',
+  },
+  LOYALTY_ISSUER_ACTIVE_EXISTS: {
+    code: 'LOYALTY_ISSUER_ACTIVE_EXISTS',
+    httpStatus: 409,
+    devMessage: 'Ya hay otro emisor activo para esa organización. Desactívalo primero.',
+  },
+  LOYALTY_ISSUER_HAS_PASSES: {
+    code: 'LOYALTY_ISSUER_HAS_PASSES',
+    httpStatus: 409,
+    devMessage: 'Este emisor ya tiene tarjetas guardadas: su ID no se puede cambiar. Crea otro emisor.',
+  },
+  LOYALTY_ISSUER_CHANGED: {
+    code: 'LOYALTY_ISSUER_CHANGED',
+    httpStatus: 409,
+    devMessage: 'Otra persona cambió este emisor. Vuelve a abrirlo e inténtalo otra vez.',
+  },
+  LOYALTY_REWARD_NOT_FOUND: {
+    code: 'LOYALTY_REWARD_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'No se encontró ese premio.',
+  },
+  LOYALTY_REWARD_TAKEN: {
+    code: 'LOYALTY_REWARD_TAKEN',
+    httpStatus: 409,
+    devMessage: 'Este premio ya se usó en otra venta.',
+  },
+  LOYALTY_REWARD_EXPIRED: {
+    code: 'LOYALTY_REWARD_EXPIRED',
+    httpStatus: 409,
+    devMessage: 'Este premio venció. Quítalo de la venta para poder cobrarla.',
+  },
+  LOYALTY_REWARD_VOID: {
+    code: 'LOYALTY_REWARD_VOID',
+    httpStatus: 409,
+    devMessage: 'Este premio ya no vale: se devolvió la compra con la que se ganó.',
+  },
+  LOYALTY_REWARD_OTHER_CUSTOMER: {
+    code: 'LOYALTY_REWARD_OTHER_CUSTOMER',
+    httpStatus: 422,
+    devMessage: 'Este premio es de otro cliente. Elige en la venta al dueño de la tarjeta.',
+  },
+  LOYALTY_REWARD_NOT_YOURS: {
+    code: 'LOYALTY_REWARD_NOT_YOURS',
+    httpStatus: 422,
+    devMessage: 'Este premio es de otra persona. Solo puede usarlo el dueño de la tarjeta.',
+  },
+  LOYALTY_REWARD_SIGN_IN: {
+    code: 'LOYALTY_REWARD_SIGN_IN',
+    httpStatus: 403,
+    devMessage: 'Entra con tu cuenta, o muestra tu tarjeta una vez en la caja, para usar tus premios en línea.',
+  },
+  LOYALTY_REWARD_SAME_SALE: {
+    code: 'LOYALTY_REWARD_SAME_SALE',
+    httpStatus: 422,
+    devMessage: 'Este premio se ganó con esta misma compra. Se puede usar en la próxima.',
+  },
+  LOYALTY_REWARD_STORE: {
+    code: 'LOYALTY_REWARD_STORE',
+    httpStatus: 422,
+    devMessage: 'Este premio no se puede usar en esta sede.',
+  },
+  LOYALTY_REWARD_CARD_BLOCKED: {
+    code: 'LOYALTY_REWARD_CARD_BLOCKED',
+    httpStatus: 409,
+    devMessage: 'La tarjeta de fidelidad de este cliente está bloqueada.',
+  },
+  LOYALTY_REWARD_CARD_REQUIRED: {
+    code: 'LOYALTY_REWARD_CARD_REQUIRED',
+    httpStatus: 422,
+    devMessage: 'Esta tienda pide escanear la tarjeta del cliente para usar el premio.',
+  },
+  LOYALTY_REWARD_STORE_CREDIT: {
+    code: 'LOYALTY_REWARD_STORE_CREDIT',
+    httpStatus: 422,
+    devMessage: 'Este premio es saldo a favor: se usa como medio de pago.',
+  },
+  LOYALTY_REWARD_PRODUCT_MISSING: {
+    code: 'LOYALTY_REWARD_PRODUCT_MISSING',
+    httpStatus: 422,
+    devMessage: 'Agrega a la venta el producto del premio.',
+  },
+  LOYALTY_NOTICE_TEMPLATE_INVALID: {
+    code: 'LOYALTY_NOTICE_TEMPLATE_INVALID',
+    httpStatus: 422,
+    devMessage: 'Esa plantilla de WhatsApp no sirve para los avisos de la tarjeta.',
   },
 
   // MCP (Model Context Protocol)
@@ -8012,6 +8224,17 @@ export const ErrorCodes = {
     code: 'BULK_JOB_NO_HANDLER',
     httpStatus: 500,
     devMessage: 'No hay procesador registrado para este tipo de carga.',
+  },
+  // Papelera de reciclaje (QUI-1530).
+  TRASH_ITEM_NOT_FOUND: {
+    code: 'TRASH_ITEM_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'Ese elemento ya no está en la papelera.',
+  },
+  TRASH_ITEM_IN_USE: {
+    code: 'TRASH_ITEM_IN_USE',
+    httpStatus: 409,
+    devMessage: 'No se puede eliminar porque otros registros lo están usando.',
   },
   // Importador universal: run, análisis y cancelación (odd/tasks/importador-universal.md T0.5).
   IMPORT_RUN_NOT_FOUND: {
@@ -8370,6 +8593,40 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage:
       'The platform invoice draft scan requires a super-admin context without store',
+  },
+
+  // QUI-1548 — lectura con IA del soporte de una compra (documento soporte).
+  SUPPORT_DOCUMENT_SCAN_NO_INPUT: {
+    code: 'SUPPORT_DOCUMENT_SCAN_NO_INPUT',
+    httpStatus: 400,
+    devMessage: 'No file or text provided for the support document scan',
+  },
+  SUPPORT_DOCUMENT_SCAN_TOO_MANY_FILES: {
+    code: 'SUPPORT_DOCUMENT_SCAN_TOO_MANY_FILES',
+    httpStatus: 400,
+    devMessage: 'Too many files — the support document scanner accepts up to 3',
+  },
+  SUPPORT_DOCUMENT_SCAN_UNSUPPORTED_TYPE: {
+    code: 'SUPPORT_DOCUMENT_SCAN_UNSUPPORTED_TYPE',
+    httpStatus: 400,
+    devMessage: 'Unsupported file type — only JPEG, PNG, WebP and PDF are accepted',
+  },
+  SUPPORT_DOCUMENT_SCAN_AI_FAILED: {
+    code: 'SUPPORT_DOCUMENT_SCAN_AI_FAILED',
+    httpStatus: 502,
+    devMessage: 'AI support document extraction failed',
+  },
+  SUPPORT_DOCUMENT_SCAN_NOT_READY: {
+    code: 'SUPPORT_DOCUMENT_SCAN_NOT_READY',
+    httpStatus: 409,
+    devMessage:
+      'The support document AI application is missing, inactive or has no vision model linked',
+  },
+  SUPPORT_DOCUMENT_SCAN_PLATFORM_FORBIDDEN: {
+    code: 'SUPPORT_DOCUMENT_SCAN_PLATFORM_FORBIDDEN',
+    httpStatus: 403,
+    devMessage:
+      'The platform support document scan requires a super-admin context without store',
   },
 
   // Monitoring
@@ -8993,6 +9250,28 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'The AI top-up size was changed by someone else',
   },
+  AI_TOPUP_011: {
+    code: 'AI_TOPUP_011',
+    httpStatus: 409,
+    devMessage: 'AI top-up invoicing is off or cannot be turned on as asked',
+  },
+  AI_TOPUP_012: {
+    code: 'AI_TOPUP_012',
+    httpStatus: 409,
+    devMessage: 'The invoice of the AI top-up is no longer waiting for that decision',
+  },
+
+  // Rewards given by Vendix (QUI-1531)
+  REWARD_001: {
+    code: 'REWARD_001',
+    httpStatus: 409,
+    devMessage: 'La tienda no tiene una suscripción activa',
+  },
+  REWARD_002: {
+    code: 'REWARD_002',
+    httpStatus: 409,
+    devMessage: 'No se puede dar esa recompensa a esta tienda',
+  },
 
   // Partner / reseller
   PARTNER_001: {
@@ -9423,6 +9702,12 @@ export const ErrorCodes = {
   PAYVAL_RECEIPT_TOO_LARGE: { code: 'PAYVAL_RECEIPT_TOO_LARGE', httpStatus: 400, devMessage: 'El comprobante supera los 10 MB. Comprime la imagen o el PDF e inténtalo de nuevo.' },
   PAYVAL_RECEIPT_PAYMENT_VOID: { code: 'PAYVAL_RECEIPT_PAYMENT_VOID', httpStatus: 409, devMessage: 'Este pago está anulado y no recibe comprobante.' },
   PAYVAL_RECEIPT_CONFLICT: { code: 'PAYVAL_RECEIPT_CONFLICT', httpStatus: 409, devMessage: 'El comprobante cambió mientras subías el tuyo. Recarga e inténtalo de nuevo.' },
+  // QUI-1519 — avisos de pago del mesero o del comensal.
+  REPORTED_PAYMENT_FORBIDDEN_001: { code: 'REPORTED_PAYMENT_FORBIDDEN_001', httpStatus: 403, devMessage: 'Tu rol no puede avisar pagos en esta tienda. Pídele a caja que lo registre.' },
+  REPORTED_PAYMENT_NOT_ALLOWED_001: { code: 'REPORTED_PAYMENT_NOT_ALLOWED_001', httpStatus: 409, devMessage: 'Esta cuenta no recibe avisos de pago.' },
+  REPORTED_PAYMENT_CLOSED_001: { code: 'REPORTED_PAYMENT_CLOSED_001', httpStatus: 409, devMessage: 'Caja ya registró o retiró este aviso. Actualiza la cuenta.' },
+  REPORTED_PAYMENT_LIMIT_001: { code: 'REPORTED_PAYMENT_LIMIT_001', httpStatus: 409, devMessage: 'Esta cuenta ya tiene 5 avisos de pago por registrar. Espera a que caja registre uno.' },
+  REPORTED_PAYMENT_RECEIPT_REQUIRED_001: { code: 'REPORTED_PAYMENT_RECEIPT_REQUIRED_001', httpStatus: 400, devMessage: 'Sube el comprobante para avisar el pago.' },
   // QUI-1351 — comprobante que sube el comensal desde su mesa.
   PAYVAL_RECEIPT_DINER_TOO_LARGE: { code: 'PAYVAL_RECEIPT_DINER_TOO_LARGE', httpStatus: 400, devMessage: 'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.' },
   PAYVAL_RECEIPT_DINER_NOT_PENDING: { code: 'PAYVAL_RECEIPT_DINER_NOT_PENDING', httpStatus: 409, devMessage: 'Este pago ya no está pendiente: no necesitas subir el comprobante.' },
@@ -9439,6 +9724,8 @@ export const ErrorCodes = {
   // QUI-1449 — validación automática (en pruebas).
   PAYVAL_AUTO_ACK_REQUIRED: { code: 'PAYVAL_AUTO_ACK_REQUIRED', httpStatus: 409, devMessage: 'Confirma que aceptas el riesgo de la validación automática. Si no ves la pregunta, recarga la página.' },
   PAYVAL_AUTO_REQUIRES_ASSISTANT: { code: 'PAYVAL_AUTO_REQUIRES_ASSISTANT', httpStatus: 409, devMessage: 'Activa el asistente de validación antes de elegir la validación automática.' },
+  // QUI-1522 — la automática valida con la comparación de datos y la IA juntas.
+  PAYVAL_AUTO_REQUIRES_AI: { code: 'PAYVAL_AUTO_REQUIRES_AI', httpStatus: 409, devMessage: 'La validación automática requiere IA. Para apagar la IA, vuelve primero a «Solo indicador».' },
   // QUI-1464 — aviso de responsabilidad del asistente.
   PAYVAL_DISCLAIMER_REQUIRED: { code: 'PAYVAL_DISCLAIMER_REQUIRED', httpStatus: 409, devMessage: 'Lee y acepta el aviso de responsabilidad para usar la validación automática. Si no lo ves, recarga la página.' },
   PAYVAL_AI_UNAVAILABLE: { code: 'PAYVAL_AI_UNAVAILABLE', httpStatus: 409, devMessage: 'Mejorar precisión con IA estará disponible en una próxima versión.' },
@@ -10668,7 +10955,7 @@ export const ErrorCodes = {
     code: 'PRODUCTION_SITE_REQUIRED',
     httpStatus: 422,
     devMessage:
-      'Elige dónde se produce: la tienda es restaurante y manufactura, y un producto producido por lote debe decir si va a Cocina (Producción) o a Planta.',
+      'Elige dónde se produce: la tienda es restaurante y manufactura, y un producto producido por lote debe decir si va a Cocina o a Planta.',
   },
   PRODUCTION_SITE_PLANT_INVALID: {
     code: 'PRODUCTION_SITE_PLANT_INVALID',
@@ -10774,6 +11061,16 @@ export const ErrorCodes = {
     code: 'MFG_PLANT_NAME_DUPLICATE',
     httpStatus: 409,
     devMessage: 'Ya existe una planta con ese nombre',
+  },
+  MFG_PLANT_CODE_DUPLICATE: {
+    code: 'MFG_PLANT_CODE_DUPLICATE',
+    httpStatus: 409,
+    devMessage: 'Ya existe una planta con ese código',
+  },
+  MFG_PLANT_INVALID_PRODUCT: {
+    code: 'MFG_PLANT_INVALID_PRODUCT',
+    httpStatus: 422,
+    devMessage: 'Uno de los productos elegidos no se produce en esta tienda',
   },
   MFG_PLANT_INVALID_MANAGER: {
     code: 'MFG_PLANT_INVALID_MANAGER',
@@ -11369,17 +11666,6 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'El ticket ya está listo para entregar',
   },
-  // Restaurant Suite — Fase K Gap 3: the ticket contains a `prepared`
-  // product with no active recipe; advancing to in_preparation is
-  // blocked because the kitchen would have no BOM to deduct stock
-  // from. The ticket must remain in `pending` until the operator
-  // attaches a recipe (or the operator cooks it manually and marks
-  // it delivered directly).
-  KITCHEN_TICKET_NO_RECIPE: {
-    code: 'KITCHEN_TICKET_NO_RECIPE',
-    httpStatus: 422,
-    devMessage: 'El ticket contiene un plato sin receta activa; no se puede iniciar la preparación',
-  },
   // Restaurant Suite — reversa de estado del ticket (KDS "un paso atrás"):
   // el ticket ya está en su estado inicial (`pending`) y no existe un
   // estado previo al que retroceder.
@@ -11973,6 +12259,30 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'Completa todos los datos de la plantilla antes de enviarla.',
   },
+  // QUI-1524: fotos, videos y documentos desde la Bandeja.
+  CRM_INBOX_012: {
+    code: 'CRM_INBOX_012',
+    httpStatus: 422,
+    devMessage:
+      'WhatsApp no admite ese archivo. Envía una foto JPG, PNG o WebP, un video MP4, un audio, un sticker WebP o un documento PDF, Word, Excel, PowerPoint o TXT.',
+  },
+  CRM_INBOX_013: {
+    code: 'CRM_INBOX_013',
+    httpStatus: 413,
+    devMessage:
+      'El archivo es muy pesado. Las fotos van hasta 5 MB, los videos y audios hasta 16 MB, los documentos hasta 100 MB y los stickers hasta 500 KB.',
+  },
+  // La key no existe o no se subió para esta conversación.
+  CRM_INBOX_014: {
+    code: 'CRM_INBOX_014',
+    httpStatus: 422,
+    devMessage: 'No encontramos el archivo adjunto. Vuelve a elegirlo y envíalo de nuevo.',
+  },
+  CRM_INBOX_015: {
+    code: 'CRM_INBOX_015',
+    httpStatus: 422,
+    devMessage: 'El texto que acompaña un archivo admite hasta 1.024 caracteres. Acórtalo.',
+  },
   // QUI-1215: el estado de la IA de los flujos no está conectado en este proceso.
   CRM_AGENT_UNAVAILABLE: {
     code: 'CRM_AGENT_UNAVAILABLE',
@@ -12228,6 +12538,18 @@ export const ErrorCodes = {
     code: 'CRM_CHAT_ORDER_005',
     httpStatus: 422,
     devMessage: 'El punto de venta está fuera del horario de atención.',
+  },
+  // QUI-1516: reserva desde los mensajes seleccionados.
+  CRM_CHAT_BOOKING_001: {
+    code: 'CRM_CHAT_BOOKING_001',
+    httpStatus: 422,
+    devMessage: 'El servicio elegido ya no se puede reservar en la tienda.',
+  },
+  // `details.bookings`: las que se parecen a la que se quiere crear.
+  CRM_CHAT_BOOKING_002: {
+    code: 'CRM_CHAT_BOOKING_002',
+    httpStatus: 409,
+    devMessage: 'Ya hay una reserva parecida. Confirma si quieres crear otra.',
   },
   CRM_CHAT_QUOTE_001: {
     code: 'CRM_CHAT_QUOTE_001',

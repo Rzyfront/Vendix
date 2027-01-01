@@ -669,7 +669,14 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
           ).map((entry) => Number(entry.total_debit));
 
         const assumed = await cook();
+        // El arroz sube de 600 a 900: los 10 que vuelven entran por los 600 con que salieron.
+        const rice_level = { product_id: rice, location_id: shop.locationId };
+        await db.stock_levels.updateMany({ where: rice_level, data: { cost_per_unit: 900 } });
         await decide(assumed.sale, [line(assumed.sale.items[0], 'customer_assumes', 'restock')]);
+        const level = await db.stock_levels.findFirstOrThrow({ where: rice_level });
+        expect(level.quantity_on_hand).toBe(1000);
+        expect(Number(level.cost_per_unit)).toBe(897);
+        await db.stock_levels.updateMany({ where: rice_level, data: { cost_per_unit: 600 } });
         expect(costs).toMatchObject([{ movement: 'returned', total_cost: 6000 }]);
         await as(shop, () => books.onReturnDecisionCost(costs[0]));
         expect(await returnedOf(costs[0].decision_id)).toEqual([6000]);

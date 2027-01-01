@@ -133,6 +133,7 @@ function build(o: Opts = {}) {
     invoices: [],
     order_events: [],
     inventory_transactions: [],
+    dispatch_notes: [],
     store_settings: [],
   };
   const table = (name: string) => ({

@@ -13,17 +13,24 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { ToastService } from '../../../../../../shared/components/index';
+import type { DispatchNote } from '../../../dispatch-notes/interfaces/dispatch-note.interface';
 import type { Order } from '../../interfaces/order.interface';
 import { OrderDispatchFlowService } from '../../services/order-dispatch-flow.service';
 import { StoreOrdersService } from '../../services/store-orders.service';
 import {
+  DRAFT_NOTE_SAVED,
+  NOTE_GENERATED,
   canSendOrder,
+  generatedNoteMessage,
   isMissingShippingAddress,
-  shipAfterDispatchNote,
+  presetDispatchMethod,
   showDispatchError,
 } from '../../utils/order-dispatch.util';
 import { CourierNameModalComponent } from '../courier-name-modal/courier-name-modal.component';
+import { DispatchBlockedModalComponent } from '../dispatch-blocked-modal/dispatch-blocked-modal.component';
 import {
   DispatchMethod,
   DispatchMethodSelectorModalComponent,
@@ -42,6 +49,7 @@ import { ShippingAddressModalComponent } from '../shipping-address-modal/shippin
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     CourierNameModalComponent,
+    DispatchBlockedModalComponent,
     DispatchMethodSelectorModalComponent,
     GenerateDispatchWizardComponent,
     ShippingAddressModalComponent,
@@ -59,6 +67,8 @@ import { ShippingAddressModalComponent } from '../shipping-address-modal/shippin
     <app-courier-name-modal
       [isOpen]="flow.showCourierNameModal()"
       (isOpenChange)="flow.showCourierNameModal.set($event)"
+      [orderNumber]="order().order_number"
+      [notice]="flow.deliveryNotice()"
       [hint]="deliveryHint()"
       (confirmed)="flow.onCourierNameConfirmed($event)"
       (closed)="flow.onCourierNameClosed()"
@@ -71,6 +81,11 @@ import { ShippingAddressModalComponent } from '../shipping-address-modal/shippin
       (requestAddress)="flow.onDispatchNeedsAddress()"
       (closed)="flow.showDispatchModal.set(false)"
     ></app-generate-dispatch-wizard>
+
+    <app-dispatch-blocked-modal
+      [block]="flow.dispatchBlock()"
+      (closed)="flow.dispatchBlock.set(null)"
+    ></app-dispatch-blocked-modal>
 
     @if (flow.showShippingAddressModal()) {
       <app-shipping-address-modal
@@ -90,6 +105,8 @@ export class OrderDispatchFlowComponent implements OnInit {
   private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
   private readonly orders = inject(StoreOrdersService);
+  private readonly settings = inject(StoreSettingsFacade);
+  private readonly auth = inject(AuthFacade);
 
   /** Fila que se tocó en el listado. */
   readonly order = input.required<Order>();
@@ -101,7 +118,7 @@ export class OrderDispatchFlowComponent implements OnInit {
   protected readonly flow = inject(OrderDispatchFlowService).connect({
     orderId: () => String(this.order().id),
     completed: () => undefined,
-    noteGenerated: (id) => this.shipWithNote(id),
+    noteGenerated: (note) => this.shipWithNote(note),
     deliveryFailed: (error) =>
       showDispatchError(
         { toast: this.toast, router: this.router },
@@ -111,7 +128,7 @@ export class OrderDispatchFlowComponent implements OnInit {
     addressAssigned: () => this.continueWithAddress(),
   });
 
-  /** Leyendo la orden o marcándola enviada: aún no hay que cerrar. */
+  /** Leyendo o releyendo la orden: aún no hay que cerrar. */
   private readonly working = signal(true);
   private readonly busy = computed(() => this.working() || this.flow.isDispatchFlowOpen());
   private chosenMethod: DispatchMethod | null = null;
@@ -161,6 +178,17 @@ export class OrderDispatchFlowComponent implements OnInit {
   }
 
   private start(order: Order): void {
+    const blockedByKitchen = order.available_actions?.some(
+      ({ code, enabled, reason }) =>
+        code === 'dispatch_order' && !enabled && reason === 'ORDER_HAS_PENDING_KITCHEN_ITEMS',
+    );
+    if (blockedByKitchen) {
+      if (this.flow.showOrderKitchenBlock(order, this.auth.isRestaurant())) return;
+      this.toast.warning(
+        'Entrega o cancela los platos pendientes de cocina antes de despachar toda la orden.',
+      );
+      return;
+    }
     if (!canSendOrder(order)) {
       this.toast.warning(
         `La orden ${order.order_number} ya no se puede enviar. Actualizamos el listado.`,
@@ -178,7 +206,8 @@ export class OrderDispatchFlowComponent implements OnInit {
 
   private dispatch(): void {
     const methods = this.methods();
-    if (methods.length === 1) this.chooseMethod(methods[0]);
+    const preset = presetDispatchMethod(methods, this.settings.dispatch());
+    if (preset) this.chooseMethod(preset);
     else this.flow.dispatchOrder(methods);
   }
 
@@ -188,41 +217,28 @@ export class OrderDispatchFlowComponent implements OnInit {
     else this.dispatch();
   }
 
-  /** Igual que el detalle: con la remisión creada, la orden queda enviada. */
-  private shipWithNote(noteId: number): void {
-    const order = this.flow.fullDispatchOrder() as Order;
-    const ship$ = shipAfterDispatchNote(this.orders, String(order.id), order.state);
-    if (!ship$) {
-      this.announceNote('Remisión generada', noteId);
+  /** Igual que el detalle: el servidor pone la orden al día; aquí se relee y se dice. */
+  private shipWithNote({ id: noteId, status }: Pick<DispatchNote, 'id' | 'status'>): void {
+    if (status === 'draft') {
+      this.announceNote(DRAFT_NOTE_SAVED, noteId);
       return;
     }
+    const finish = (message: string) => {
+      this.announceNote(message, noteId);
+      this.working.set(false);
+    };
     this.working.set(true);
-    // Sin `takeUntilDestroyed`: salir del listado no debe cortar el cambio de estado.
-    ship$.subscribe({
-      next: () => {
-        this.announceNote('Orden despachada y marcada como enviada', noteId);
-        this.working.set(false);
-      },
-      error: (error: Error) => {
-        this.announceNote(
-          error?.message ||
-            'Remisión creada. No se pudo marcar la orden como enviada automáticamente.',
-          noteId,
-          'warning',
-        );
-        this.working.set(false);
-      },
+    // Sin `takeUntilDestroyed`: salir del listado no debe callar cómo quedó.
+    this.orders.getOrderById(String(this.order().id)).subscribe({
+      next: (order) => finish(generatedNoteMessage(order)),
+      error: () => finish(NOTE_GENERATED),
     });
   }
 
-  private announceNote(
-    description: string,
-    noteId: number,
-    variant: 'success' | 'warning' = 'success',
-  ): void {
+  private announceNote(description: string, noteId: number): void {
     this.toast.show({
       description,
-      variant,
+      variant: 'success',
       duration: 8000,
       action: {
         label: 'Ver remisión',

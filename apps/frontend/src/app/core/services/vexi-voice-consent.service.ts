@@ -1,4 +1,14 @@
-import { DestroyRef, Injectable, effect, inject, signal } from '@angular/core';
+import {
+  DestroyRef,
+  Injectable,
+  Injector,
+  computed,
+  effect,
+  inject,
+  signal,
+  untracked,
+} from '@angular/core';
+import { printChargeTicket, recoverChargeTicket } from '../utils/charge-ticket.util';
 import { HttpClient } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { environment } from '../../../environments/environment';
@@ -31,10 +41,19 @@ type ConsentState =
   | 'applied'
   | 'unavailable';
 
+const IN_COURSE: readonly ConsentState[] = [
+  'preparing',
+  'reading',
+  'ready',
+  'recording',
+  'submitting',
+];
+
 /** Local to a confirmation control. Dedicated audio never enters NgRx or a chat turn. */
 @Injectable()
 export class VexiVoiceConsentService {
   private readonly http = inject(HttpClient);
+  private readonly injector = inject(Injector);
   private readonly safety = inject(VexiVoiceSafetyService);
   private readonly pipeline = inject(VexiVoicePipelineService);
   private readonly realtime = inject(VexiRealtimeService);
@@ -66,6 +85,12 @@ export class VexiVoiceConsentService {
         this.cancel(
           'Se interrumpió la sesión. Solicita otro código o usa Aprobar.',
         );
+    });
+    const in_course = computed(() => IN_COURSE.includes(this.state()));
+    effect((onCleanup) => {
+      if (!in_course()) return;
+      untracked(() => this.safety.holdForConsent());
+      onCleanup(() => this.safety.releaseConsent());
     });
     if (typeof window !== 'undefined') {
       const blur = () =>
@@ -308,6 +333,7 @@ export class VexiVoiceConsentService {
           form,
         ),
       );
+      void printChargeTicket(this.injector, result.data.output);
       callback?.({
         context: binding.context,
         confirmationToken: binding.proposal.confirmationToken,
@@ -325,6 +351,7 @@ export class VexiVoiceConsentService {
         this.clearCapture();
       }
     } catch (error) {
+      void recoverChargeTicket(this.injector, error);
       if (generation === this.generation) this.cancel(this.errorMessage(error));
     }
   }
