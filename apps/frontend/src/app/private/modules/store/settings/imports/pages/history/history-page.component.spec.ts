@@ -24,7 +24,6 @@ import { ImportHistoryPageComponent, type ImportHistoryItem } from './history-pa
 
 const HISTORY = `${environment.apiUrl}/store/imports/history`;
 const LOADS = `${environment.apiUrl}/store/bulk-uploads`;
-const YEAR = new Date().getFullYear();
 
 const importRow = (over: Record<string, unknown> = {}): ImportHistoryRow =>
   ({
@@ -33,7 +32,7 @@ const importRow = (over: Record<string, unknown> = {}): ImportHistoryRow =>
     number: 124,
     public_id: 'run-124',
     log_id: null,
-    created_at: `${YEAR}-01-05T03:00:00.000Z`,
+    created_at: '2026-01-05T03:00:00.000Z',
     user_name: 'Ana Ruiz',
     is_me: true,
     files: [{ name: 'productos_siigo.xlsx', chat_attachment: null }],
@@ -80,6 +79,8 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
   let permissions: string[];
 
   beforeEach(async () => {
+    // Solo la fecha queda fija (sin `install`): `settle` usa temporizadores reales.
+    jasmine.clock().mockDate(new Date('2026-12-31T17:00:00Z'));
     permissions = ['store:imports:use'];
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'info']);
     TestBed.configureTestingModule({
@@ -101,7 +102,10 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
     router = TestBed.inject(Router);
   });
 
-  afterEach(() => http.verify({ ignoreCancelled: true }));
+  afterEach(() => {
+    jasmine.clock().uninstall();
+    http.verify({ ignoreCancelled: true });
+  });
 
   const root = (): HTMLElement => harness.fixture.nativeElement;
   const historyRequest = (): TestRequest => http.expectOne((req) => req.url === HISTORY);
@@ -238,7 +242,7 @@ describe('Historial (u5-05, §14.7 · fila u5-05 de §14.13)', () => {
       data: {
         id: 31, upload_type: 'customers', file_name: 'clientes.xlsx', total_rows: 230, successful_rows: 228,
         created_rows: null, failed_rows: 2, skipped_rows: 0, status: 'partial', result_reference: null,
-        user_name: 'Luis', created_at: `${YEAR}-01-05T03:00:00.000Z`,
+        user_name: 'Luis', created_at: '2026-01-05T03:00:00.000Z',
       },
     });
     await settle();
