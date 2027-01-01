@@ -103,6 +103,38 @@ const expectAsked = (table: CascadeTableResult) => {
   expect(table.decisions.filter((d) => d.status === 'open').map((d) => d.kind)).toEqual(['target']);
 };
 
+describe('QUI-1471 · el nombre de la hoja dice que no son productos, clientes ni proveedores', () => {
+  asToday();
+
+  it.each([
+    ['Plan de cuentas', 'Código, Nombre'],
+    ['Balance', 'Código, Nombre, Valor'],
+    ['Bancos', 'Nombre, Valor'],
+    ['Gastos', 'Nombre, Valor'],
+    ['Gastos', 'Fecha, Descripción, Valor'],
+    ['Gastos 2025', 'Nombre, Valor'],
+    ['Categorías', 'Código, Nombre'],
+    ['Vendedores', 'Código, Nombre'],
+    ['Marcas', 'Nombre'],
+    ['Pedidos', 'Pedido, Fecha, Cliente, Correo, Teléfono, Estado'],
+    ['Cartera', 'Cliente, NIT, Teléfono, Saldo'],
+  ])('«%s»: %s → se pregunta a dónde va', async (sheet, headers) => {
+    const table = await today(sheet, headers);
+    expect(table).toMatchObject({ status: 'classified', target: { key: null } });
+    expect(table.decisions.find((d) => d.kind === 'target')?.status).toBe('open');
+  });
+
+  it.each([
+    ['Productos', 'Código, Nombre, Valor', 'products'],
+    ['Proveedores', 'Código, Nombre', 'suppliers'],
+    ['Clientes', 'Cliente, NIT, Teléfono', 'customers'],
+    ['Marcas', 'SKU, Nombre, Precio', 'products'],
+    ['Balance de inventario', 'SKU, Nombre, Precio', 'products'],
+  ])('«%s»: %s → %s, como siempre', async (sheet, headers, key) => {
+    expect((await today(sheet, headers)).target?.key).toBe(key);
+  });
+});
+
 beforeEach(() => ask.mockReset().mockRejectedValue(new Error('no AI for the archive')));
 
 /** One table for each kind of §18.3, with the headers its module would have liked. */

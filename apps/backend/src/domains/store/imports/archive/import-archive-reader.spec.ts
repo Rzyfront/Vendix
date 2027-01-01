@@ -178,6 +178,48 @@ describe('Índice de una fila archivada (u6-02)', () => {
 
   const hmac = (value: string) => importDocumentHmac(owner.secret, 4, value);
 
+  describe('QUI-1471 · número y total de las hojas de otros sistemas', () => {
+    const read = (kind: string, headers: string[], row: string[]) => new ImportArchiveIndexer(headers, [row], false, owner, kind).read(row);
+
+    it.each<[string, string[], string[], string | null]>([
+      ['purchases_history', ['Fecha', 'Factura proveedor', 'Proveedor', 'Total'], ['2025-01-02', 'FE-9981', 'Granos Andinos', '100'], 'FE-9981'],
+      ['purchases_history', ['No. factura del proveedor', 'NIT', 'Total'], ['9981', '900123456', '100'], '9981'],
+      ['credit_notes', ['Número', 'Fecha', 'Cliente', 'Total'], ['NC-12', '2025-01-02', 'Ana', '100'], 'NC-12'],
+      ['credit_notes', ['Factura', 'Número', 'Total'], ['FV-120', 'NC-12', '100'], 'NC-12'],
+      ['credit_notes', ['Factura', 'Nota crédito', 'Total'], ['FV-120', 'NC-12', '100'], 'NC-12'],
+      ['credit_notes', ['Factura', 'Total'], ['FV-120', '100'], 'FV-120'],
+      ['historical_sales', ['No. documento', 'NIT', 'Total'], ['10452', '900123456', '100'], '10452'],
+      ['historical_sales', ['Pedido', 'Factura', 'Total'], ['881', 'FV-120', '100'], 'FV-120'],
+      ['historical_sales', ['Pedido', 'Total'], ['881', '100'], '881'],
+      // The supplier under that header, and the document of a person, are never in clear.
+      ['purchases_history', ['Factura proveedor', 'Total'], ['Granos Andinos', '100'], null],
+      ['purchases_history', ['Factura proveedor', 'NIT'], ['900123456', '900123456'], null],
+      ['historical_sales', ['No. documento', 'Cliente', 'Total'], ['52123456', 'Ana', '100'], null],
+      ['historical_sales', ['No. documento', 'NIT', 'Total'], ['52123456', '', '100'], null],
+      ['historical_sales', ['Tipo documento', 'No. documento', 'NIT empresa', 'NIT'], ['CC', '52123456', '900123456', '900123457'], null],
+    ])('%s · %j · %j: el número es %j', (kind, headers, row, number) => {
+      expect(read(kind, headers, row).document_number).toBe(number);
+    });
+
+    it('un «No. documento» sin el NIT en la fila sigue siendo el documento de la persona', () => {
+      expect(read('historical_sales', ['No. documento', 'NIT', 'Total'], ['52123456', '', '100']).document_hmac).toBe(hmac('52123456'));
+    });
+
+    it.each<[string, string[], string[], string | null]>([
+      ['historical_sales', ['Costo total', 'Total venta'], ['600', '1000'], '1000.0000'],
+      ['historical_sales', ['Total bruto', 'IVA', 'Total'], ['840', '160', '1000'], '1000.0000'],
+      ['historical_sales', ['Neto', 'Total con IVA'], ['840', '1000'], '1000.0000'],
+      ['historical_sales', ['Total descuento', 'Valor total factura'], ['5', '1000'], '1000.0000'],
+      ['historical_sales', ['Utilidad total', 'Valor'], ['400', '1000'], '1000.0000'],
+      ['historical_sales', ['Neto a pagar'], ['1000'], '1000.0000'],
+      // Nobody shows the cost of a sale as what it was worth; the one of a purchase is.
+      ['historical_sales', ['Costo total'], ['600'], null],
+      ['purchases_history', ['Costo total'], ['600'], '600.0000'],
+    ])('%s · %j · %j: el total es %j', (kind, headers, row, total) => {
+      expect(read(kind, headers, row).total).toBe(total);
+    });
+  });
+
   it.each<[string[], string[], string | null]>([
     // Headers, row, whose document can be searched.
     [['NIT', 'Razón social', 'Documento representante legal'], ['900123456', 'Acme', '52123456'], '900123456'],

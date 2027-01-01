@@ -58,6 +58,7 @@ const ERROR_TEXTS: Readonly<Record<string, string>> = {
   tax_not_approved: 'Cambiar el impuesto de un producto lo aprueba el dueño o el contador.',
   variant_not_allowed: 'A ese producto no se le pueden agregar variantes ahora.',
   variant_repeated: 'El producto ya tiene esa variante con otro SKU.',
+  variant_product_data_kept: 'La marca, la categoría o el impuesto de la fila son del producto, no de la variante, y no cambiaron.',
   incomplete_address: 'Falta la dirección o la ciudad.',
   record_busy: 'Otra operación estaba usando ese registro.',
   page_time_exhausted: 'La fila no se alcanzó a cargar: vuelve a intentarlo.',
@@ -170,6 +171,7 @@ const FIX_TEXTS: Readonly<Record<string, string>> = {
   lodging_product: 'Cámbialos allí y deja la fila por fuera.',
   variant_not_allowed: 'Revisa ese producto en tu tienda, o escribe la fila como un producto aparte.',
   variant_repeated: 'Escribe el SKU que ya tiene o corrige la variante.',
+  variant_product_data_kept: 'Cámbialos en el producto.',
   other_store_conflict: 'Revisa sus datos en la otra tienda y vuelve a cargar la fila.',
   writer_rejected: 'Revisa sus datos y vuelve a cargar la fila.',
   customer_exists: 'Corrige el documento si es otra persona.',
@@ -248,9 +250,9 @@ export const importRowIssueText = (code: unknown): string | null =>
 /** Clear text of the code of a row; `null` when its result says it all. */
 export function importOutcomeReasonText(outcome: ImportRowOutcome, code: string | null): string | null {
   if (outcome === 'out_of_scope') {
-    const kind =
-      (IMPORT_UNSUPPORTED_LABELS as Readonly<Record<string, string>>)[code ?? ''] ??
-      (IMPORT_DEFERRED_LABELS as Readonly<Record<string, string>>)[code ?? ''];
+    const consulted = (IMPORT_UNSUPPORTED_LABELS as Readonly<Record<string, string>>)[code ?? ''];
+    if (consulted) return `${consulted}: se guarda solo para consulta.`;
+    const kind = (IMPORT_DEFERRED_LABELS as Readonly<Record<string, string>>)[code ?? ''];
     return kind ? `${kind}: todavía no se carga aquí.` : 'Todavía no se carga aquí.';
   }
   if (outcome === 'unchanged' && code === IMPORT_STOCK_NOT_LOADED) return 'El producto quedó como estaba: su inventario no se pudo cambiar.';

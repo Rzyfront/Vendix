@@ -201,7 +201,7 @@ describeTwoStores('Archivo histórico · consulta · Postgres (u6-04)', () => {
       const [first] = (await search(w, `/${sets[0]}/entries`).expect(200)).body.data;
       expect(first).toEqual({
         row_number: 2, entry_date: '2025-03-01', document_number: 'FV-1031', total: '186000', state: 'archive_only', provisional: false, state_text: 'Solo consulta',
-        reason: 'historical_sales', detail: 'Ventas históricas: todavía no se carga aquí.', result: { outcome: 'out_of_scope', with_other_rows: false },
+        reason: 'historical_sales', detail: 'Ventas históricas: se guarda solo para consulta.', result: { outcome: 'out_of_scope', with_other_rows: false },
         entity: null, entity_id: null, third_party: 'Ferretería Sol', source_state: null, content_note: null,
       });
     });

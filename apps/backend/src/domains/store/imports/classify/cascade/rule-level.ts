@@ -42,6 +42,7 @@ import {
   isSupplierDataHeader,
   mayBeList,
   mentionsSupplier,
+  namesAnotherRecord,
   namesGoods,
   namesRecord,
   isCrewFile,
@@ -710,8 +711,23 @@ function isSettled(target: ImportTargetKey | null, sheet: string, headers: reado
   return namesGoods(sheet) || hasOwnGoods(headers) ? 'goods' : null;
 }
 
-/** {@link ruleLevel} by the columns and the name of the sheet. */
+/** Modules whose few required columns («Nombre», «Código», «Valor») any other sheet has too. */
+const LOOSE_TARGETS: ReadonlySet<ImportTargetKey> = new Set(['suppliers', 'customers', 'products', 'services', 'menu_items', 'inventory_adjustments', 'org_inventory_adjustments']);
+
+/**
+ * {@link ruleByColumns}, unless the sheet says its rows are something else
+ * («Gastos», «Plan de cuentas», «Marcas»): then the person says where it goes.
+ * The export of another system is what its profile says.
+ */
 function ruleByName(input: CascadeTableInput, options: RuleLevelOptions): RuleOutcome {
+  const rule = ruleByColumns(input, options);
+  if (rule.kind !== 'target' || !rule.target || rule.profile || !LOOSE_TARGETS.has(rule.target) || !input.table) return rule;
+  if (!namesAnotherRecord(tableName(input), input.table.columns.map((c) => c.header))) return rule;
+  return { kind: 'target', target: null, decided_by: null, confidence: null, columns: new Map(), exact: new Set(), format_ops: [], candidates: rule.candidates, undecided: true };
+}
+
+/** {@link ruleLevel} by the columns and the name of the sheet. */
+function ruleByColumns(input: CascadeTableInput, options: RuleLevelOptions): RuleOutcome {
   const formatSig = formatSignature(input.format, input.head_text) ?? ublSignature(input);
   if (formatSig) {
     if (formatSig.outcome === 'unsupported')

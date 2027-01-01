@@ -89,7 +89,7 @@ describeTwoStores('Archivo histórico · Excel · Postgres (u6-04)', () => {
       expect(res.headers['cache-control']).toBe('no-store');
       const { rows } = await sheetOf(res.body);
       expect(rows[0]).toEqual(['Fila', 'Estado', 'Detalle', ...SALES]);
-      expect(rows.slice(1)).toEqual(sales(1_200).map((cells, i) => [i + 2, 'Solo consulta', 'Ventas históricas: todavía no se carga aquí.', ...cells]));
+      expect(rows.slice(1)).toEqual(sales(1_200).map((cells, i) => [i + 2, 'Solo consulta', 'Ventas históricas: se guarda solo para consulta.', ...cells]));
 
       // Encrypted, under the prefix S3 empties in 4 days; nothing is left on the disk of the worker.
       const key = importArchiveExportKey(h.a, data.export_id);

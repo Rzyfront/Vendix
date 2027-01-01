@@ -962,6 +962,27 @@ const MOVEMENT_SHEET_NAME = /\b(salidas?|entradas?|traslados?|historial|historic
 const LIST_SHEET_NAME =
   /^(productos?|articulos?|clientes?|proveedores|terceros|catalogo|inventarios?|existencias|stock|precios|lista|medios|formas)\b/;
 
+/** Sheets of accounts, expenses, balances or orders: their rows are never a product, a person or stock. */
+const BOOKKEEPING_SHEET_NAME =
+  /\b(plan(es)? (unico )?de cuentas?|puc|cuentas|gastos?|egresos|cartera|cuentas? por (cobrar|pagar)|cxc|cxp|pedidos|balances?( general)?|saldos( iniciales)?|bancos?)\b/;
+/** Sheets that list something of the products, or who sells: with a code or a price of their own they may be the products. */
+const AUXILIARY_SHEET_NAME = /^(listado de |lista de )?(las |los )?(marcas?|categorias?|subcategorias?|lineas|grupos|familias|vendedor(es|as)|asesor(es|as))( (de|del) (los |las |la )?(productos?|articulos?|tienda|inventario))?( \d{1,4})?$/;
+
+/**
+ * The name of the sheet says its rows are something else: «Gastos: Nombre,
+ * Valor» are not products, nor «Plan de cuentas: Código, Nombre» suppliers.
+ * The columns alone fit, so the person is asked instead. A sheet of stock is
+ * called «Balance» too: its SKU or its stock say so.
+ */
+export function namesAnotherRecord(sheetName: string, headers: readonly string[]): boolean {
+  const sheet = headerKey(sheetName);
+  if (LIST_SHEET_NAME.test(sheet)) return false;
+  const h = new HeaderSet(headers);
+  const coded = h.has('sku', 'existencia', 'existencias', 'stock');
+  if (BOOKKEEPING_SHEET_NAME.test(sheet)) return !((coded || namesGoods(sheet)) && /\b(balances?|saldos)\b/.test(sheet));
+  return AUXILIARY_SHEET_NAME.test(sheet) && !identifiesProduct(h);
+}
+
 /** The sheet (or the file, when it has no sheets) is called as a list: «Productos», «Inventario». */
 export function isListSheet(sheetName: string | undefined): boolean {
   return LIST_SHEET_NAME.test(headerKey(sheetName ?? ''));

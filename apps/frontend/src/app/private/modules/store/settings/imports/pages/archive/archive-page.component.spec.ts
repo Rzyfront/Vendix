@@ -41,7 +41,7 @@ const entry = (over: Partial<ImportArchiveListEntry> = {}): ImportArchiveListEnt
   provisional: false,
   state_text: 'Solo consulta',
   reason: 'historical_sales',
-  detail: 'Ventas históricas: todavía no se carga aquí.',
+  detail: 'Ventas históricas: se guarda solo para consulta.',
   entity: null,
   entity_id: null,
   third_party: 'Laura Gómez',

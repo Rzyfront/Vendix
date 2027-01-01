@@ -326,12 +326,18 @@ const COMMERCIAL =
   / (factura|facturas|fact|comprobante|recibo|pedido|orden|remision|consecutivo|cotizacion|tiquete|ticket|poliza|cheque|docnum|invoice|folio|nota (credito|debito)|documento (de )?(soporte|equivalente|interno|externo|contable|referencia)) /;
 /** «Customer Invoice Number»: it names a person, and is the number of the invoice. */
 const INVOICE_NUMBER = / (customer|client)s? invoice( (number|num|no|nro))? $/;
+/** «Factura proveedor», «No. factura del proveedor»: it names the supplier, and is the number of the invoice they gave. */
+const SUPPLIER_INVOICE = /^ ((numero|num|nro|no|n) (de )?(la )?)?factura (de |del )?proveedor( (numero|num|nro|no))? $/;
+/** The number of a sale or a purchase, before the one of its order. */
+const INVOICE_FIRST = / (factura|facturas|fact|invoice|docnum|tiquete|ticket|documento equivalente) /;
+/** «Nota crédito», «No. nota»: the number of the note, before the invoice it is about. */
+const NOTE = / nota (credito|debito) |^ ((numero|num|nro|no|n) (de )?(la )?)?nota $/;
 /** A column about the document, not its number. */
 const NOT_A_NUMBER = / (fecha|date|valor|total|subtotal|monto|importe|saldo|estado|tipo|clase|cliente|proveedor|nombre|descripcion|observacion|observaciones|concepto|iva|impuesto|vence|vencimiento|dias|cantidad|forma|medio) /;
 /** «Documento externo»: whoever fills it in may put the invoice or the document of a person. */
 const COMMERCIAL_DOCUMENT = / documento (de )?(externo|interno|referencia) /;
 /** What already happened in the previous system: in these sheets a bare «Número» is the one of the document. */
-const HISTORY_KINDS: ReadonlySet<string> = new Set(['historical_sales', 'purchases_history', 'payments_history', 'quotes']);
+const HISTORY_KINDS: ReadonlySet<string> = new Set(['historical_sales', 'purchases_history', 'payments_history', 'quotes', 'credit_notes']);
 const NUMBER_ABBREVIATED = '(numero|num|nro|no|n)';
 const MOVEMENT = '(venta|compra|pago|abono|transaccion|operacion|movimiento)';
 /** «Número de venta», «No. venta», «Id compra», «Venta No.». */
@@ -340,6 +346,8 @@ const MOVEMENT_NUMBER = new RegExp(`^ ((${NUMBER_ABBREVIATED}|id|codigo|cod) (de
 const MOVEMENT_ALONE = /^ (venta|compra) $/;
 /** «Número», «No.», «Nro», «#». */
 const NUMBER_ALONE = new RegExp(`^ ${NUMBER_ABBREVIATED} $`);
+/** «No. documento», of an invoice as much as of a person: only the document of its third party in another column tells them apart. */
+const DOCUMENT_NUMBER = new RegExp(`^ ${NUMBER_ABBREVIATED} (de |del )?documento $`);
 /** «Prefijo» next to the number: «FV» and «120» are «FV-120». */
 const PREFIX_COLUMN = /^ (prefijo|serie)( (de )?(la )?(factura|venta|compra|documento|comprobante))? $/;
 const PREFIX_VALUE = /^[a-z]{1,6}\d{0,3}$/i;
@@ -347,6 +355,11 @@ const DATE = / (fecha|date|fec|docdate) /;
 const OTHER_DATE = / (vence|vencimiento|vto|due|nacimiento|cumpleanos|ingreso|retiro|corte|creacion|actualizacion|modificacion|ultima|ultimo|caducidad|pago) /;
 const TOTAL = / (total|neto|doctotal) /;
 const PART_OF_TOTAL = / (tax|sub|subtotal|iva|impuesto|impuestos|descuento|descuentos|retencion|retenciones|unidades|cantidad|items|costo unitario|dias) /;
+/** What the document is worth, said whole: «Total», «Total venta», «Valor total factura», «Total con IVA». */
+const DOCUMENT_TOTAL =
+  /^ (((valor|vr|vlr|monto|importe) )?(gran )?total( (general|final))?( (de )?(la )?(venta|compra|factura|documento|comprobante|recibo|nota|cotizacion))?( (con|mas) (iva|impuestos?)| (iva|impuestos?) incluidos?)?( (cop|pesos))?|doctotal|total facturado|(valor|vr|vlr|neto) (de )?(la )?factura) $/;
+/** «Costo total», «Total bruto», «Utilidad total»: they say «total», and are not what the document is worth. */
+const NOT_THE_TOTAL = / (costos?|coste|bruto|bruta|base|utilidad|ganancia|margen) /;
 const AMOUNT = / (valor|monto|importe|saldo|precio total|amount) /;
 /** What the index itself takes for a header ({@link maskArchiveColumns}). */
 const HEADER_WORDS = [COMMERCIAL, DATE, TOTAL, AMOUNT, IDENTITY];
@@ -533,6 +546,8 @@ export class ImportArchiveIndexer {
   private readonly number: number | null;
   /** Its header says «documento»: figures alone do not prove that it is of an invoice. */
   private readonly doubtful: boolean;
+  /** With the number under «No. documento», the columns that say who the third party is: without them in the row, it may be of that person. */
+  private readonly identified: number[];
   /** «Prefijo», apart from the number. */
   private readonly prefix: number | null;
   /** Columns that name somebody («Código cliente»): their figures are of that person. */
@@ -580,8 +595,11 @@ export class ImportArchiveIndexer {
     this.date = date === null ? null : { at: date, order: semantics(date).date_order ?? 'dmy' };
 
     const total = first(
-      (h) => has(h, TOTAL) && !has(h, PART_OF_TOTAL) && !has(h, DATE),
-      (h) => has(h, AMOUNT) && !has(h, NOT_AN_AMOUNT),
+      (h) => DOCUMENT_TOTAL.test(words(h)),
+      (h) => has(h, TOTAL) && !has(h, PART_OF_TOTAL) && !has(h, DATE) && !has(h, NOT_THE_TOTAL),
+      (h) => has(h, AMOUNT) && !has(h, NOT_AN_AMOUNT) && !has(h, NOT_THE_TOTAL),
+      // What a purchase cost is what it was worth.
+      (h) => kind === 'purchases_history' && / (costo|coste) /.test(words(h)) && has(h, TOTAL) && !has(h, PART_OF_TOTAL),
     );
     this.total = total === null ? null : { at: total, rendered: semantics(total).decimal_separator === '.' };
 
@@ -589,15 +607,25 @@ export class ImportArchiveIndexer {
     const named = all.filter((at) => headerSemantic(headers[at]) === 'document' || has(headers[at], OTHER_IDENTITY));
     const sure = named.filter((at) => has(headers[at], IDENTITY));
     const somebody = (at: number) => has(headers[at], SOMEBODY_ELSE);
-    const isNumber = (h: string) => has(h, COMMERCIAL) && (has(h, INVOICE_NUMBER) || ![NOT_A_NUMBER, IDENTITY, PERSON, PERSON_ABBREVIATED, SOMEBODY_ELSE].some((words) => has(h, words)));
+    const isNumber = (h: string) => has(h, COMMERCIAL) && (has(h, INVOICE_NUMBER) || SUPPLIER_INVOICE.test(words(h)) || ![NOT_A_NUMBER, IDENTITY, PERSON, PERSON_ABBREVIATED, SOMEBODY_ELSE].some((words) => has(h, words)));
+    // «No. documento» next to the NIT of the customer is the one of the invoice; alone, or with its «Tipo documento», of a person.
+    const identified = sure.filter((at) => !somebody(at));
+    const mayBeInvoice = identified.length > 0 && !headers.some((h) => has(h, / tipo (de )?(documento|identificacion|id) /));
     const numberOf = (h: string) => headerKey(h.replace(/#/g, ' numero '));
     const history = HISTORY_KINDS.has(kind ?? '');
-    const commercial = first(isNumber);
+    const isBare = (h: string) => NUMBER_ALONE.test(` ${numberOf(h)} `);
+    const commercial =
+      kind === 'credit_notes'
+        ? first((h) => NOTE.test(words(h)) && ![NOT_A_NUMBER, PERSON].some((other) => has(h, other)), (h) => isNumber(h) && !has(h, INVOICE_FIRST)) ?? (headers.some(isBare) ? null : first(isNumber))
+        : kind === 'historical_sales' || kind === 'purchases_history'
+          ? first((h) => isNumber(h) && has(h, INVOICE_FIRST), isNumber)
+          : first(isNumber);
     const ofMovement = commercial === null && history
       ? first((h) => MOVEMENT_NUMBER.test(` ${numberOf(h)} `), (h) => total !== null && h !== headers[total] && MOVEMENT_ALONE.test(words(h)))
       : null;
-    const bare = commercial === null && ofMovement === null && history ? first((h) => NUMBER_ALONE.test(` ${numberOf(h)} `)) : null;
+    const bare = commercial === null && ofMovement === null && history ? first(isBare, (h) => mayBeInvoice && DOCUMENT_NUMBER.test(` ${numberOf(h)} `)) : null;
     this.number = commercial ?? ofMovement ?? bare;
+    this.identified = this.number !== null && named.includes(this.number) && !sure.includes(this.number) ? identified : [];
     this.prefix = history && this.number !== null ? first((h) => PREFIX_COLUMN.test(words(h))) : null;
     // «Documento» may be of a person or of an invoice, also next to a NIT: each value decides.
     const maybe = named.filter((at) => !sure.includes(at) && !isNumber(headers[at]));
@@ -632,7 +660,9 @@ export class ImportArchiveIndexer {
 
   read(cells: readonly string[]): ArchiveRowIndex {
     const cell = (at: number): string => archiveText(cells[at] ?? '').trim();
+    const ofInvoice = this.identified.some((at) => canonicalImportDocument(cell(at)) !== null);
     const documents = this.documents
+      .filter((at) => !(ofInvoice && at === this.number))
       .map(cell)
       .filter((value) => !VOUCHER.test(value))
       .map((value) => ({ value, key: canonicalImportDocument(value) }))
