@@ -14,6 +14,7 @@ import {
   take,
   takeWhile,
   tap,
+  timeout,
   timer,
 } from 'rxjs';
 
@@ -84,6 +85,8 @@ export interface AfterChargeOptions {
   shippedNow?: boolean;
   /** Solo si `paymentId` fue el último en entrar: si otro completó la orden después, el ticket es suyo. */
   ifLast?: boolean;
+  /** Sin nadie mirando (un pago en seguimiento): si otro equipo ya sacó el ticket, no se avisa. */
+  quiet?: boolean;
   /** Quedó contra entrega: la venta está confirmada, aunque falte cobrarla. */
   cashOnDelivery?: boolean;
 }
@@ -138,6 +141,9 @@ const AWAIT_DELIVERY_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 8000];
 const PENDING_POLL_MS = 10_000;
 const PENDING_POLL_TRIES = 90;
 
+/** Sin respuesta del servidor en este tiempo, el ticket sale igual. */
+const CLAIM_TIMEOUT_MS = 5_000;
+
 /** Una impresión que no termina no detiene a las siguientes más de esto. */
 const PRINT_QUEUE_TIMEOUT_MS = 30_000;
 
@@ -145,6 +151,8 @@ const UNCERTAIN_MESSAGE =
   'No se pudo revisar si la orden quedó cobrada. Revísala antes de cobrar otra vez.';
 export const PAID_BEFORE_MESSAGE =
   'La orden ya estaba pagada antes de este cobro. Si falta su ticket, reimprímelo.';
+export const PRINTED_ELSEWHERE_MESSAGE =
+  'Otro equipo ya sacó el ticket de este cobro. Si falta, reimprímelo.';
 const STILL_OPEN_MESSAGE =
   'El pago quedó recibido, pero la orden aún no se cierra y su ticket no salió solo.';
 const LOST_APPROVAL_MESSAGE =
@@ -217,6 +225,7 @@ export class SaleTicketAutoPrintService {
           paymentId: payment_id,
           awaitPayment: true,
           ifLast: true,
+          quiet: true,
           ...(invoice === false && { invoice }),
         });
       });
@@ -313,6 +322,13 @@ export class SaleTicketAutoPrintService {
       return false;
     }
 
+    // Dos equipos pueden ver aprobado el mismo pago: el servidor le da el ticket a uno solo.
+    if (enabled && !(await this.claim(id, settledPaymentsKey(order)))) {
+      if (!options.quiet) this.offerExplicit(id, PRINTED_ELSEWHERE_MESSAGE);
+      // El otro equipo no sabe que este cobro despachó la orden.
+      return dispatch && !!shippedNow && (await this.printDispatchTicket(id, order, shippedNow));
+    }
+
     try {
       // Sin ningún formato que salga solo, no se espera, no se consulta ni se avisa nada.
       if (enabled) {
@@ -324,6 +340,18 @@ export class SaleTicketAutoPrintService {
       this.offerReprint(id, error);
     }
     return dispatch && (await this.printDispatchTicket(id, order, shippedNow));
+  }
+
+  /** Este equipo imprime el ticket del cobro; `false` si ya lo sacó otro. Ante una falla, imprime. */
+  async claim(orderId: number, payments: string, accountId?: number | null): Promise<boolean> {
+    try {
+      return await firstValueFrom(
+        this.orders.claimSaleTicket(orderId, payments, accountId).pipe(timeout(CLAIM_TIMEOUT_MS)),
+      );
+    } catch (error) {
+      console.warn('[Ticket al cobrar] No se pudo apartar el ticket:', error);
+      return true;
+    }
   }
 
   /** Este equipo ya atendió un cobro de la orden. */
@@ -478,10 +506,14 @@ export class SaleTicketAutoPrintService {
     }
   }
 
+  /** Solo el que cobró esta persona: el cliente pudo iniciar el suyo por su cuenta. */
   private trackLostOnline(id: number, order: Order, since: number, { invoice }: AfterChargeOptions): void {
+    const userId = this.auth.userId();
     for (const payment of order.payments ?? []) {
       if (
         payment.state === 'pending' &&
+        !!userId &&
+        payment.collected_by_user_id === userId &&
         payment.store_payment_method?.system_payment_method?.type === 'wompi' &&
         happenedSince(payment.created_at, since) &&
         !this.pending.has(Number(payment.id))
@@ -508,7 +540,14 @@ export class SaleTicketAutoPrintService {
       this.pending.delete(paymentId);
       // El saldo puede bajar un instante después de que el pago quede aprobado.
       if (state === 'succeeded' || state === 'captured') {
-        void this.afterCharge(id, { paymentId, awaitPayment: true, ...(invoice === false && { invoice }) });
+        // Si otro equipo cobra el resto mientras se relee, el ticket es suyo.
+        void this.afterCharge(id, {
+          paymentId,
+          awaitPayment: true,
+          ifLast: true,
+          quiet: true,
+          ...(invoice === false && { invoice }),
+        });
       }
     }
   }

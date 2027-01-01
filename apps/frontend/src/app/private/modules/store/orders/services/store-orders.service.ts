@@ -597,6 +597,16 @@ export class StoreOrdersService {
     return this.postOnlineAbono('discard-wompi-payment', paymentId);
   }
 
+  /** Pide imprimir el ticket de un cobro. `false`: otro equipo ya lo está sacando. */
+  claimSaleTicket(orderId: number, payments: string, accountId?: number | null): Observable<boolean> {
+    return this.http
+      .post<{ data?: { claimed?: boolean } }>(`${this.apiUrl}/store/orders/${orderId}/sale-ticket/claim`, {
+        payments,
+        ...(accountId && { account_id: accountId }),
+      })
+      .pipe(map((response) => response.data?.claimed !== false));
+  }
+
   /** QUI-1406 — cómo quedó una compra que Addi aprobó tarde y no confirmó haber cancelado. */
   answerAddiLatePayment(
     paymentId: number,

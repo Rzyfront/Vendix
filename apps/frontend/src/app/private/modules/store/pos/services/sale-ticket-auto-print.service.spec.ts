@@ -35,6 +35,7 @@ const paidOrder = (overrides: Record<string, unknown> = {}) => ({
 describe('SaleTicketAutoPrintService', () => {
   let service: SaleTicketAutoPrintService;
   let getOrderById: jasmine.Spy;
+  let claimSaleTicket: jasmine.Spy;
   let readAutoPrint: jasmine.Spy;
   let resolveAndPrint: jasmine.Spy;
   let getFiscalStatus: jasmine.Spy;
@@ -74,6 +75,7 @@ describe('SaleTicketAutoPrintService', () => {
     autoEmit.set({ pos: true, ecommerce: false });
     stateMode.set('on_close');
     getOrderById = jasmine.createSpy('getOrderById').and.returnValue(of(paidOrder()));
+    claimSaleTicket = jasmine.createSpy('claimSaleTicket').and.returnValue(of(true));
     readAutoPrint = jasmine.createSpy('readAutoPrint').and.resolveTo(true);
     resolveAndPrint = jasmine.createSpy('resolveAndPrint').and.resolveTo({ documents: 1, copies: 1 });
     getFiscalStatus = jasmine.createSpy('getFiscalStatus').and.returnValue(of({ state: 'pending' }));
@@ -88,7 +90,7 @@ describe('SaleTicketAutoPrintService', () => {
 
     TestBed.configureTestingModule({
       providers: [
-        { provide: StoreOrdersService, useValue: { getOrderById } },
+        { provide: StoreOrdersService, useValue: { getOrderById, claimSaleTicket } },
         { provide: DocumentPrintService, useValue: { readAutoPrint, resolveAndPrint } },
         {
           provide: PrintGatewayClientService,
@@ -393,6 +395,7 @@ describe('SaleTicketAutoPrintService', () => {
       amount: '100',
       state,
       created_at: new Date().toISOString(),
+      collected_by_user_id: 11,
       store_payment_method: { id: 1, system_payment_method: { type, display_name: type } },
     });
     const waiting = { total_paid: '0', remaining_balance: '100' };
@@ -403,6 +406,79 @@ describe('SaleTicketAutoPrintService', () => {
     load({ payments: [online('succeeded')] });
     await tick(10_000);
     expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+  });
+
+  it('Wompi con la respuesta perdida: no sigue el pago que el cliente inició solo', async () => {
+    const payment = (state: string) => ({
+      id: 8, amount: '100', state, created_at: new Date().toISOString(), collected_by_user_id: null,
+      store_payment_method: { id: 1, system_payment_method: { type: 'wompi', display_name: 'Wompi' } },
+    });
+    load({ total_paid: '0', remaining_balance: '100', payments: [payment('pending')] });
+    await charge({ uncertain: true, since: Date.now() });
+    for (const ms of [2000, 4000, 8000]) await tick(ms);
+    load({ payments: [payment('succeeded')] });
+    await tick(10_000);
+    expect(resolveAndPrint).not.toHaveBeenCalled();
+  });
+
+  describe('dos equipos ven aprobado el mismo pago', () => {
+    /** El servidor ya le dio el ticket a otro equipo. */
+    const takenElsewhere = () => claimSaleTicket.and.returnValue(of(false));
+
+    it('«Verificar pago» cuando el otro ya lo sacó: no imprime, y ofrece reimprimir', async () => {
+      takenElsewhere();
+      await charge({ invoice: false });
+      expect(claimSaleTicket).toHaveBeenCalledOnceWith(7, '1|', undefined);
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+      const notice = toast.show.calls.mostRecent().args[0];
+      expect(notice.description).toContain('Otro equipo ya sacó el ticket');
+      notice.action.onClick();
+      await settle();
+      expect(resolveAndPrint).toHaveBeenCalledOnceWith(jasmine.objectContaining({ trigger: 'explicit' }));
+    });
+
+    it('el equipo que seguía el pago no imprime ni avisa', async () => {
+      takenElsewhere();
+      load({ payments: [{ id: 8, amount: '100', state: 'succeeded' }] });
+      service.trackPending(7, 8);
+      await tick(10_000);
+      expect(claimSaleTicket).toHaveBeenCalledTimes(1);
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+      expect(toast.show).not.toHaveBeenCalled();
+    });
+
+    it('si el otro cobró el resto después, el ticket es suyo', async () => {
+      const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+      load({
+        payments: [
+          { id: 8, amount: '50', state: 'succeeded', paid_at: at(0) },
+          { id: 9, amount: '50', state: 'succeeded', paid_at: at(1000) },
+        ],
+      });
+      service.trackPending(7, 8);
+      await tick(10_000);
+      expect(claimSaleTicket).not.toHaveBeenCalled();
+      expect(resolveAndPrint).not.toHaveBeenCalled();
+    });
+
+    it('si el servidor falla o no responde, el ticket sale', async () => {
+      claimSaleTicket.and.returnValue(throwError(() => new Error('red')));
+      await charge();
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+
+      claimSaleTicket.and.returnValue(new Subject());
+      load({ payments: [{ id: 2, amount: '100', state: 'succeeded' }] });
+      await charge();
+      expect(resolveAndPrint).toHaveBeenCalledTimes(1);
+      await tick(5_000);
+      expect(resolveAndPrint).toHaveBeenCalledTimes(2);
+    });
+
+    it('con la impresión automática apagada no aparta el ticket', async () => {
+      readAutoPrint.and.resolveTo(false);
+      await charge();
+      expect(claimSaleTicket).not.toHaveBeenCalled();
+    });
   });
 
   it('pedir otra vez el ticket de un cobro ya atendido espera a que termine de salir', async () => {

@@ -58,7 +58,8 @@ describe('SplitAccountTicketService', () => {
     printer = jasmine.createSpyObj('DocumentPrintService', ['print', 'readAutoPrint']);
     printer.readAutoPrint.and.resolveTo(true);
     printer.print.and.resolveTo(undefined as never);
-    saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['offer', 'enqueue', 'offerUncertain']);
+    saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['offer', 'enqueue', 'offerUncertain', 'claim']);
+    saleTicket.claim.and.resolveTo(true);
     saleTicket.enqueue.and.callFake((job) => job());
     tables = jasmine.createSpyObj('TablesService', ['getFinancialSplit']);
     const tickets = jasmine.createSpyObj('PosTicketService', ['generateTicketHTML']);
@@ -81,6 +82,15 @@ describe('SplitAccountTicketService', () => {
     await service.afterCharge(41, account());
     await service.afterCharge(41, account());
     expect(printer.readAutoPrint).toHaveBeenCalledWith('pos_sale_ticket');
+    expect(printer.print).toHaveBeenCalledTimes(1);
+  });
+
+  it('si otro equipo ya sacó el ticket de la cuenta, no lo repite y ofrece reimprimir', async () => {
+    saleTicket.claim.and.resolveTo(false);
+    await service.afterCharge(41, account());
+    expect(saleTicket.claim).toHaveBeenCalledOnceWith(41, '11', 902);
+    expect(printer.print).not.toHaveBeenCalled();
+    await saleTicket.offer.calls.mostRecent().args[2]();
     expect(printer.print).toHaveBeenCalledTimes(1);
   });
 
