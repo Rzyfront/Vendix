@@ -648,7 +648,7 @@ export function createLodgingTools(deps: LodgingToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'lodging',
       description:
-        'Envía por correo el enlace de pre check-in a las llegadas confirmadas de una fecha que aún no lo completaron. Úsala para «mándale el pre check-in a las llegadas de mañana». No la uses para campañas o promociones (send_crm_campaign) ni para las citas de servicios (manage_bookings). Requiere la tienda en línea del hotel activa, una fecha que no haya pasado (por defecto mañana) y huéspedes con correo. La persona ve la lista y confirma antes de enviar. Devuelve cuántos correos salieron, cuáles no, y las reservas sin correo. El check-in de una habitación de hotel no se activa en la configuración: se hace en Recepción, con la reserva confirmada y el titular registrado en Huéspedes.',
+        'Envía por correo el enlace de pre check-in a las llegadas confirmadas de una fecha que aún no lo completaron. Úsala para «mándale el pre check-in a las llegadas de mañana». No la uses para campañas o promociones (send_crm_campaign) ni para las citas de servicios (manage_bookings). Requiere la tienda en línea del hotel activa, una fecha que no haya pasado (por defecto mañana) y huéspedes con correo. La persona ve la lista y confirma antes de enviar. Devuelve cuántos correos salieron, cuáles no, y las reservas sin correo.',
       parameters: {
         type: 'object',
         properties: {

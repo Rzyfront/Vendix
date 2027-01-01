@@ -155,6 +155,8 @@ describe('ReservationDetailModalComponent — check-in sin titular', () => {
     expect(detail.pending()).toBe('check_in');
     expect(notice().nativeElement.textContent.trim()).toBe(HOLDER_MISSING_MESSAGE);
     expect(toast.error).not.toHaveBeenCalled();
+    // El panel ya lo dice: no se repite en una notificación.
+    expect(toast.info).not.toHaveBeenCalled();
     expect(form().target()).toEqual(jasmine.objectContaining({ holder: true, guest: null }));
 
     api.listGuests.and.returnValue(of([HOLDER] as unknown as LodgingGuest[]));

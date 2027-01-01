@@ -786,7 +786,6 @@ export class ReservationDetailModalComponent {
     this.holderMissing.set(true);
     this.activeTab.set('guests');
     this.holderRequest.update((n) => n + 1);
-    this.toastService.info(HOLDER_MISSING_MESSAGE);
   }
 
   confirmCheckIn(): void {
