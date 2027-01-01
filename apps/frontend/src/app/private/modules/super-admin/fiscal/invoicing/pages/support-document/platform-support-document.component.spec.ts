@@ -8,6 +8,7 @@ import {
   DialogService,
   ToastService,
 } from '../../../../../../../shared/components';
+import { SupportDocumentScanService } from '../../../../../../../shared/components/support-document-assist/support-document-scan.service';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import type {
   VendorSupportAdjustmentPreview,
@@ -188,6 +189,7 @@ describe('Documento soporte de la plataforma', () => {
         provideHttpClient(),
         provideHttpClientTesting(),
         { provide: FiscalBillingAdminService, useValue: api },
+        { provide: SupportDocumentScanService, useValue: { resume: () => null } },
         {
           provide: SuperadminFiscalService,
           useValue: {
@@ -743,7 +745,7 @@ describe('Documento soporte de la plataforma', () => {
       const form = await openForm(null);
       await form.submit();
       expect(api.saveVendorSupportDocument).not.toHaveBeenCalled();
-      expect(form.errorMessage()).toBe('Completa los campos obligatorios.');
+      expect(form.errorMessage()).toContain('Falta: el número de documento, el nombre');
     });
 
     it('fuera de Colombia pide la ciudad escrita y no el municipio', async () => {
