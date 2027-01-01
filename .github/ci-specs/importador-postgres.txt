@@ -12,6 +12,7 @@ src/domains/store/imports/adapters/bookings/bookings-opening.runner.postgres.spe
 src/domains/store/imports/adapters/crm-segments/crm-segment-members.import-target.spec.ts
 src/domains/store/imports/adapters/crm-segments/crm-segment-members.review.postgres.spec.ts
 src/domains/store/imports/adapters/crm-segments/crm-segment-members.runner.postgres.spec.ts
+src/domains/store/imports/adapters/employees.import-target.spec.ts
 src/domains/store/imports/adapters/expenses/expenses-opening.runner.postgres.spec.ts
 src/domains/store/imports/adapters/interrupted-import-targets.postgres.spec.ts
 src/domains/store/imports/adapters/inventory-adjustments.import-target.spec.ts
@@ -22,6 +23,7 @@ src/domains/store/imports/adapters/locations/locations.postgres.spec.ts
 src/domains/store/imports/adapters/org-adjustments/org-inventory-adjustments.import-target.spec.ts
 src/domains/store/imports/adapters/party/party-import-targets.postgres.spec.ts
 src/domains/store/imports/adapters/party/party-import-targets.runner.postgres.spec.ts
+src/domains/store/imports/adapters/products-import-target.adapter.spec.ts
 src/domains/store/imports/adapters/purchases/purchase-orders.import-target.spec.ts
 src/domains/store/imports/adapters/restaurant-import-targets.postgres.spec.ts
 src/domains/store/imports/adapters/rooms/rooms.import-target.spec.ts
@@ -68,3 +70,4 @@ src/domains/store/imports/runs/import-run-control.service.spec.ts
 src/domains/store/imports/runs/import-year-split.service.spec.ts
 src/domains/store/imports/split/import-split.load.postgres.spec.ts
 src/domains/store/imports/split/import-split.service.spec.ts
+src/domains/store/imports/staging/import-run-view.postgres.spec.ts

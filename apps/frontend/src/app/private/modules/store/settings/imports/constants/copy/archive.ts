@@ -149,7 +149,8 @@ export const IMPORT_ARCHIVE_COPY = {
   notFoundTitle: 'No encontramos nada con esa búsqueda',
   notFoundNumber: (kind: string): string =>
     `Hay registros guardados sin número. Busca por el nombre del ${who(kind)}, su documento, la fecha o el total.`,
-  notFoundDocument: 'Escribe el documento completo, o busca por número, nombre, fecha o total.',
+  notFoundDocument:
+    'Escribe el documento completo de la persona. Si buscas una factura, escribe también su prefijo, como «FV-10482», o busca por nombre, fecha o total.',
   /** What was typed is a date outside the ones of «Filtrar». */
   notFoundPeriod: (typed: string, period: string): string =>
     `Buscaste ${typed} y en «Filtrar» elegiste «${period}»: ninguna fecha cumple las dos. Cambia una de las dos.`,
