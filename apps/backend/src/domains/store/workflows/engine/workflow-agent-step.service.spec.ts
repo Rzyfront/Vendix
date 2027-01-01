@@ -311,7 +311,6 @@ describe('QUI-1215 B · WorkflowAgentStepService («Responder con IA»)', () => 
     const stage = makeStage({ tools: [{ capability: 'vendix.customer.orders_status', mode: 'auto' }] });
     const t = setup({
       stage,
-      toolOutcome: { status: 'done', record_id: null, data: { orders: [{ order_number: 'ORD-1' }] } },
       aiResults: [
         {
           status: 'success',
