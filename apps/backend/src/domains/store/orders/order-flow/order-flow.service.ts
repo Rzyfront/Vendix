@@ -19698,7 +19698,6 @@ export class OrderFlowService {
         unless_returned: true,
       });
     if (transaction) await claimReward(transaction);
-    else await this.prisma.$transaction(claimReward);
 
     // Idempotencia: si ya hay un `coupon_uses` para esta orden, no
     // hacemos nada. La UNIQUE implícita `(order_id, coupon_id)` no está
@@ -19716,7 +19715,10 @@ export class OrderFlowService {
       where: { order_id: orderId, coupon_id: order.coupon_id },
       select: { id: true },
     });
-    if (existing) return;
+    if (existing) {
+      if (!transaction) await this.prisma.$transaction(claimReward);
+      return;
+    }
 
     // El cupón pudo haber sido desactivado o cambiado por el operador
     // entre el editor y el cobro. Re-leemos su estado actual bajo el
@@ -19850,8 +19852,14 @@ export class OrderFlowService {
         );
       }
     };
+    // El premio queda usado junto con el cupón: si este se rechaza, sigue apartado.
     if (transaction) await write(transaction);
-    else await this.prisma.$transaction(write);
+    else {
+      await this.prisma.$transaction(async (tx) => {
+        await claimReward(tx);
+        await write(tx);
+      });
+    }
 
     // CP-POS-CREAR-EDITAR-COBRAR-001 — Round 3.5 MAJOR.
     // Audit row AFTER commit (no antes — un fallo del `updateMany` ya

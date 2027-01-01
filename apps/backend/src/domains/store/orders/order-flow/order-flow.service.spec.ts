@@ -11706,6 +11706,30 @@ describe('OrderFlowService.commitCouponUseForOrder — cupón desactivado (QUI-6
     expect(tx.coupon_uses.create).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['ya estaba agotado', { max_uses: 1, current_uses: 1 }, 1, 0],
+    ['se agotó en otra caja al mismo tiempo', { max_uses: 1, current_uses: 0 }, 0, 1],
+  ])('si el cupón %s, el premio de fidelidad no queda usado por su cuenta', async (_case, coupon, count, transactions) => {
+    const { tx, service } = buildCommit(coupon);
+    const order: string[] = [];
+    const inner = {
+      ...tx,
+      coupons: {
+        ...tx.coupons,
+        // Lo primero que lee el reclamo del premio.
+        findFirst: jest.fn(async () => { order.push('premio'); return { loyalty_reward_id: null, store_id: 4 }; }),
+        updateMany: jest.fn(async () => { order.push('cupón'); return { count }; }),
+      },
+    };
+    tx.$transaction = jest.fn((run: any) => run(inner));
+    await expect((service as any).commitCouponUseForOrder(70)).rejects.toMatchObject({
+      errorCode: 'ORD_EDIT_COUPON_COMMIT_001',
+    });
+    // Nunca en una transacción propia: la que falla deshace las dos cosas.
+    expect(tx.$transaction).toHaveBeenCalledTimes(transactions);
+    expect(order).toEqual(transactions ? ['premio', 'cupón'] : []);
+  });
+
   it('persiste customer_id, descuenta promociones apiladas en BRUTO (sin restar bruto de base) y es idempotente', async () => {
     const { tx, service } = buildCommit({ max_uses: 1, current_uses: 0 });
     // Ítem base 1000 + IVA 19% (190, bruto 1190): promo 50% (595 bruto) +
