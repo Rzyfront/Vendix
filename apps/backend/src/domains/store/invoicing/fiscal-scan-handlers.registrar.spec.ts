@@ -18,7 +18,7 @@ describe('fiscal scan handler registrars', () => {
     const registry = new AiScanHandlerRegistry();
     const hab = { scanHabilitationFromFiles: jest.fn().mockResolvedValue('H') };
     const res = { scanResolutionFromFiles: jest.fn().mockResolvedValue('R') };
-    new FiscalScanHandlersRegistrar(registry, hab as any, res as any, {} as any).onModuleInit();
+    new FiscalScanHandlersRegistrar(registry, hab as any, res as any, {} as any, {} as any).onModuleInit();
 
     await expect(
       registry.get('dian_habilitation')!({ files, params: {}, context: ctx, reportProgress }),
@@ -39,6 +39,7 @@ describe('fiscal scan handler registrars', () => {
       {} as any,
       {} as any,
       draft as any,
+      {} as any,
     ).onModuleInit();
 
     await expect(
@@ -86,6 +87,34 @@ describe('fiscal scan handler registrars', () => {
     });
   });
 
+  it('registers support_document_draft; only the exact context opens the platform rail', async () => {
+    const registry = new AiScanHandlerRegistry();
+    const support = { scan: jest.fn().mockResolvedValue('S') };
+    new FiscalScanHandlersRegistrar(
+      registry,
+      {} as any,
+      {} as any,
+      {} as any,
+      support as any,
+    ).onModuleInit();
+    const handler = registry.get('support_document_draft')!;
+
+    await expect(
+      handler({ files, params: { text: 'aseo', context: 'platform' }, context: ctx, reportProgress }),
+    ).resolves.toBe('S');
+    expect(support.scan).toHaveBeenCalledWith(files, {
+      text: 'aseo',
+      context: 'platform',
+      job_context: ctx,
+      reportProgress,
+    });
+    await handler({ files, params: { context: 'PLATFORM' }, context: ctx });
+    expect(support.scan).toHaveBeenLastCalledWith(
+      files,
+      expect.objectContaining({ text: null, context: 'store' }),
+    );
+  });
+
   it('registers rut and delegates', async () => {
     const registry = new AiScanHandlerRegistry();
     const rut = { scanRutFromFiles: jest.fn().mockResolvedValue('RUT') };
@@ -96,12 +125,12 @@ describe('fiscal scan handler registrars', () => {
     expect(rut.scanRutFromFiles).toHaveBeenCalledWith(files, { reportProgress });
   });
 
-  it('both registrars together cover the 4 kinds without duplicates', () => {
+  it('both registrars together cover the 5 kinds without duplicates', () => {
     const registry = new AiScanHandlerRegistry();
-    new FiscalScanHandlersRegistrar(registry, {} as any, {} as any, {} as any).onModuleInit();
+    new FiscalScanHandlersRegistrar(registry, {} as any, {} as any, {} as any, {} as any).onModuleInit();
     new RutScanHandlerRegistrar(registry, {} as any).onModuleInit();
     expect(
-      ['rut', 'dian_habilitation', 'dian_resolution', 'invoice_draft'].every((k) =>
+      ['rut', 'dian_habilitation', 'dian_resolution', 'invoice_draft', 'support_document_draft'].every((k) =>
         registry.get(k as any),
       ),
     ).toBe(true);

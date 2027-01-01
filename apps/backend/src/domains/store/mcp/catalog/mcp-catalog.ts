@@ -378,6 +378,7 @@ const GROUPS: Record<McpActionGroup, readonly string[]> = {
     'create_payroll_run',
     'create_pos_payment',
     'create_puc_account',
+    'create_support_document',
     'create_tax_category',
     'delete_crm_segment',
     'delete_crm_tag',
