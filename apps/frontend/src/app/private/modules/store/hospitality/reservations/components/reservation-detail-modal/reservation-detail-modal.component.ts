@@ -31,6 +31,7 @@ import { LodgingUnitsService } from '../../../rooms/services/units.service';
 import {
   checkInDoneMessage,
   countNights,
+  HOLDER_MISSING_MESSAGE,
   LodgingOnlinePayment,
   LodgingReservation,
   LodgingReservationRoom,
@@ -58,8 +59,17 @@ import { DepositPanelComponent } from '../deposit-panel/deposit-panel.component'
 import { CheckOutModalComponent } from '../check-out-modal/check-out-modal.component';
 import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
-/** Step a list opens the detail on (U1 check-in/out and account tab, U8 cancel). */
-export type DetailStartStep = 'check_in' | 'check_out' | 'cancel' | 'account' | null;
+/**
+ * Step a list opens the detail on (U1 check-in/out and account tab, U8 cancel).
+ * `register_holder` is the check-in step with the holder's form open (QUI-1544).
+ */
+export type DetailStartStep =
+  | 'check_in'
+  | 'register_holder'
+  | 'check_out'
+  | 'cancel'
+  | 'account'
+  | null;
 
 /** `cancel_room` cancels one room of a multi-room reservation (H1.5). */
 type PendingAction = 'cancel' | 'no_show' | 'cancel_room' | 'check_in' | null;
@@ -189,6 +199,14 @@ const BLOCKED_HOUSEKEEPING = ['out_of_order', 'out_of_service'];
           }
           @if (pending() === 'check_in') {
             <div class="space-y-3" data-testid="check-in-panel">
+              @if (holderMissing()) {
+                <p
+                  class="rounded-lg bg-warning/10 px-3 py-2 font-medium text-text-primary"
+                  data-testid="check-in-holder-missing"
+                >
+                  {{ holderMissingMessage }}
+                </p>
+              }
               @for (room of unassignedRooms(); track room.id) {
                 <app-selector
                   [formControl]="unitControl(room.id)"
@@ -367,7 +385,11 @@ const BLOCKED_HOUSEKEEPING = ['out_of_order', 'out_of_service'];
           </div>
 
           <div [class.hidden]="activeTab() !== 'guests'" data-testid="reservation-tab-guests">
-            <app-guest-register [reservation]="r" />
+            <app-guest-register
+              [reservation]="r"
+              [holderRequest]="holderRequest()"
+              (holderSaved)="holderMissing.set(false)"
+            />
           </div>
 
           <div [class.hidden]="activeTab() !== 'keys'" data-testid="reservation-tab-keys">
@@ -561,6 +583,11 @@ export class ReservationDetailModalComponent {
   private readonly picks = signal(0);
   /** "La 101 está sucia. ¿Hacer check-in de todos modos?" once the server asked. */
   readonly dirtyWarning = signal('');
+  /** QUI-1544 — the check-in waits for the holder's data. */
+  readonly holderMissing = signal(false);
+  /** Bumped to open "Registrar titular" in the guest register. */
+  readonly holderRequest = signal(0);
+  protected readonly holderMissingMessage = HOLDER_MISSING_MESSAGE;
   readonly reasonControl = new FormControl('', {
     nonNullable: true,
     validators: [Validators.maxLength(500)],
@@ -731,6 +758,7 @@ export class ReservationDetailModalComponent {
     }
     this.unitControls.set(controls);
     this.dirtyWarning.set('');
+    this.holderMissing.set(false);
     this.pending.set('check_in');
     this.unitsByRoom.set({});
     for (const room of this.unassignedRooms()) {
@@ -753,6 +781,13 @@ export class ReservationDetailModalComponent {
     }
   }
 
+  /** QUI-1544 — keeps the check-in step open and asks for the holder's data. */
+  private requestHolder(): void {
+    this.holderMissing.set(true);
+    this.activeTab.set('guests');
+    this.holderRequest.update((n) => n + 1);
+  }
+
   confirmCheckIn(): void {
     const reservation = this.reservation();
     if (!reservation || !this.checkInReady()) return;
@@ -768,8 +803,12 @@ export class ReservationDetailModalComponent {
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: ({ reservation: updated, dirtyWarning }) => {
+        next: ({ reservation: updated, dirtyWarning, holderMissing }) => {
           this.saving.set(false);
+          if (holderMissing) {
+            this.requestHolder();
+            return;
+          }
           if (!updated) {
             this.dirtyWarning.set(dirtyWarning ?? '');
             return;
@@ -798,6 +837,7 @@ export class ReservationDetailModalComponent {
     this.pending.set(null);
     this.reservation.set(null);
     this.due.set(null);
+    this.holderRequest.set(0);
     this.reservationsService
       .get(id)
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -805,7 +845,10 @@ export class ReservationDetailModalComponent {
         next: (reservation) => {
           this.reservation.set(reservation);
           this.loading.set(false);
-          if (step === 'check_in' && this.canCheckIn()) this.startCheckIn();
+          if ((step === 'check_in' || step === 'register_holder') && this.canCheckIn()) {
+            this.startCheckIn();
+            if (step === 'register_holder') this.requestHolder();
+          }
           if (step === 'check_out' && reservation.status === 'checked_in') {
             this.checkOutOpen.set(true);
           }

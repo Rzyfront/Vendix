@@ -336,7 +336,7 @@ export function readDianRejection(failure: ApiFailure): DianRejection | null {
  * dos fuentes se leen identicas: cambiar el copy en un sitio las cambia en los
  * dos, que es justo lo que evita que el panel persistido se desvie del vivo.
  */
-const DIAN_REJECTION_HEADLINE =
+export const DIAN_REJECTION_HEADLINE =
   ERROR_MESSAGES['INVOICING_PROVIDER_004'] ?? DEFAULT_ERROR_MESSAGE;
 
 /**

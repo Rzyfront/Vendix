@@ -344,6 +344,7 @@ src/domains/store/inventory/shared/services/stock-level-manager-negative-availab
 src/domains/store/inventory/shared/services/stock-level-manager-release-all-claim.spec.ts
 src/domains/store/inventory/shared/services/stock-level-manager-release-by-id.spec.ts
 src/domains/store/inventory/shared/services/stock-level-manager.service.spec.ts
+src/domains/store/inventory/suppliers/suppliers.service.fiscal-data.spec.ts
 src/domains/store/inventory/suppliers/suppliers.service.summary.spec.ts
 src/domains/store/invoicing/credit-notes/credit-note-refund-options.util.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.b1-partial-kernel.spec.ts

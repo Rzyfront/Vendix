@@ -295,4 +295,38 @@ describe('DianAxisDetailComponent · set de documento soporte', () => {
     expect(api.getFiscalReadiness).toHaveBeenCalledTimes(2);
     expect(panel().form.controls.support_documents.value).toBe(7);
   });
+
+  it('QUI-1510: la serie de notas se muestra como interna, sin número de resolución DIAN', () => {
+    const row = {
+      prefix: 'SEDS',
+      range_from: 1,
+      range_to: 100,
+      current_number: 0,
+      valid_from: '2026-01-01T00:00:00.000Z',
+      valid_to: '2027-01-01T00:00:00.000Z',
+      is_active: true,
+      technical_key_set: false,
+    };
+    const axis = {
+      ...READINESS.data.axes[0],
+      resolutions: [
+        { ...row, id: 1, document_type: 'support_document', resolution_number: '18760000777' },
+        {
+          ...row,
+          id: 2,
+          prefix: 'NASVE',
+          document_type: 'support_adjustment_note',
+          resolution_number: 'INTERNA-NASVE',
+        },
+      ],
+    };
+    api.getFiscalReadiness.and.returnValue(of({ data: { axes: [axis] } }) as any);
+    fixture.componentInstance.reload();
+    fixture.detectChanges();
+
+    expect(text()).toContain('resolución 18760000777');
+    expect(text()).toContain('NASVE1–100');
+    expect(text()).toContain('serie interna');
+    expect(text()).not.toContain('INTERNA-NASVE');
+  });
 });
