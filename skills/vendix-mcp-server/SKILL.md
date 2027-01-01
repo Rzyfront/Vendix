@@ -27,6 +27,7 @@ Todo vive en `apps/backend/src/domains/store/mcp/`:
 | `mcp-tools.service.ts` | Listar, buscar y ejecutar; registra antes de entregar |
 | `guide/mcp-guide.ts` | Guía por programa, con llave o iniciando sesión, según lo que acepte |
 | `changes/` | Proponer, aprobar y avisar un cambio. `mcp-change-rules.ts` es la lista cerrada |
+| `config/` | Toda la Configuración de la tienda (QUI-1550). Una ficha por sección en `sections/` |
 | `../change-approvals/change-engine.ts` | Preparar, resumir y aplicar una sola vez. Lo comparte el WhatsApp de Vendix |
 | `limits/`, `activity/`, `settings/`, `connections/` | Cupos en Redis, registro, interruptores y API del panel |
 
@@ -51,10 +52,23 @@ Todo vive en `apps/backend/src/domains/store/mcp/`:
 3. **Al aprobar se lee todo otra vez:** llave, persona, permisos, interruptores, plan, reglas y vista previa. Si algo cambió, no se aplica.
    Repetir una propuesta devuelve la misma solo si la vista previa no cambió; si cambió, la vieja queda `superseded`. Una fila más de 5 minutos en `executing` se muestra `unknown`.
 4. **El resumen lo escribe Vendix**, con todos los datos. Uno que no se puede mostrar completo no se propone. Una lista se muestra elemento por elemento, nunca solo cuántos son.
-5. **Dinero, facturas, nómina, borrar, quitar o anular no van aquí**, aunque la acción sea de las permitidas: se miran los datos (`refusedArgs`, `assertChangeData`), al proponer y al aprobar.
+5. **Dinero, facturas, nómina, borrar, quitar o anular no van en `MCP_CHANGES`**, aunque la acción sea de las permitidas: se miran los datos (`refusedArgs`, `assertChangeData`), al proponer y al aprobar.
 6. **Proponer no es hacer.** La actividad dice «Propuso: …» y muestra el estado del cambio (`change_status`), también a quien administra. El vínculo va en `mcp_activity.params._change_id`. Actividad y cambios se borran a los 12 meses.
 
 Para permitir un cambio nuevo: debe estar en el grupo `change` del catálogo, tener `preview` y confirmación; agrégalo a `MCP_CHANGES` con **cada** dato que acepta y su etiqueta (`TOLD` si el resumen ya lo dice), marca `personal` si el «antes» trae datos personales y escribe el caso en `mcp-change-rules.spec.ts`. Si cambias el motor, corre también las pruebas de `vendix-whatsapp-assistant/`, sin editarlas.
+
+## Configuración de la tienda
+
+Cada sección del panel tiene dos acciones, `read_settings_<id>` y `change_settings_<id>`, hechas desde su ficha `config/sections/<id>.ts`. Viven en un registro propio de `McpConfigService`: Vex y Vexi no las ven.
+
+1. **Una ficha no escribe en la base: nombra la ruta que usa la pantalla.** `McpPanelService` la corre con sus guards, su validación y el usuario de la conexión. No dupliques reglas; si la pantalla no lo deja, por aquí tampoco.
+2. **Cada ajuste trae su lectura (`lee`)** y cada dato su nombre en español. Lo que no está en la ficha no se lee ni se cambia.
+3. **Contraseñas, llaves, tokens y certificados nunca.** Lo que solo se hace en el panel va en `en_el_panel`, con el porqué: esa es la lista de lo que falta y la IA la lee.
+4. Aquí sí van dinero, DIAN, nómina y borrar: la persona aprueba viendo el antes y el después. Usuarios y roles llevan `dueno: true`.
+5. Editar no reinicia nada: lo que no se pidió viaja con su valor actual, también los valores por defecto del DTO.
+6. Una pantalla de Configuración nueva, o un dato nuevo en un DTO que usa una ficha, se agrega a la ficha. `mcp-config.sections.spec.ts` compara las fichas con los controladores reales.
+
+**Modo de una conexión** (`PUT connections/:id/mode`): solo su dueño la deja proponer, con su contraseña y con los cambios encendidos en la tienda. Volver a solo consultar también lo hace quien administra, y cancela lo que esperaba aprobación.
 
 ## Inicio de sesión (OAuth 2.1)
 
