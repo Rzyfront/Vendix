@@ -10,10 +10,12 @@ import {
   ChatLine,
   ChatSaleContact,
   ChatSaleLine,
+  SaidInSale,
   chatLinesOf,
   chatSaleContact,
   chatSaleLines,
   chatSaleNotes,
+  contactText,
   recentSameSale,
   refusePricedOptions,
 } from './chat-sale.util';
@@ -260,7 +262,13 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
       const { conversationId, contact } = await this.chatContact(ctx, input);
       const sale = await this.chatSale(ctx, lines, 'order', said);
       const shown = { delivery_type: delivery ?? null, delivery_address: address ?? null, payment_method: payment ?? null };
-      const repeated = await this.repeatedSale(ctx, 'order', conversationId, sale);
+      const deliveryText =
+        delivery === 'home_delivery' ? 'Domicilio' : delivery === 'pickup' ? 'Recoge en la tienda' : null;
+      const agreed = { Entrega: deliveryText, Dirección: address, 'Medio de pago': payment, Nota: said };
+      const repeated = await this.repeatedSale(ctx, 'order', conversationId, sale, {
+        contact: saidContact(input),
+        notes: agreed,
+      });
       if (repeated) return repeated;
       const total = saleTotal(sale);
       const dto = validated(CreateOrderDto, {
@@ -272,9 +280,9 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
             : {}),
         ...(delivery && { delivery_type: delivery }),
         ...chatSaleNotes([
-          ['Entrega', delivery === 'home_delivery' ? 'Domicilio' : delivery === 'pickup' ? 'Recoge en la tienda' : null],
+          ['Entrega', deliveryText],
           ['Dirección', address],
-          ['Contacto', [contact.name, contact.phone].filter(Boolean).join(' · ')],
+          ['Contacto', contactText(contact)],
           ['Medio de pago', payment],
           ['Nota', said],
         ]),
@@ -324,7 +332,11 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
       await this.assertStoreCustomer(customerId, 'de la cotización');
       const { conversationId, contact } = await this.chatContact(ctx, input);
       const sale = await this.chatSale(ctx, lines, 'quotation', said);
-      const repeated = await this.repeatedSale(ctx, 'quotation', conversationId, sale);
+      const repeated = await this.repeatedSale(ctx, 'quotation', conversationId, sale, {
+        // The quotation of a linked customer does not keep the contact.
+        contact: customerId === undefined ? saidContact(input) : {},
+        notes: { Nota: said },
+      });
       if (repeated) return repeated;
       const dto = validated(CreateQuotationDto, {
         channel: 'whatsapp',
@@ -332,7 +344,7 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
         ...(customerId !== undefined && { customer_id: customerId }),
         ...(validUntil && { valid_until: validUntil }),
         ...chatSaleNotes([
-          ['Contacto', customerId === undefined ? [contact.name, contact.phone].filter(Boolean).join(' · ') : null],
+          ['Contacto', customerId === undefined ? contactText(contact) : null],
           ['Nota', said],
         ]),
         items: sale.map(({ item }) => item),
@@ -371,12 +383,17 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     kind: 'order' | 'quotation',
     conversationId: number | null,
     sale: ChatSaleLine[],
+    said: SaidInSale,
   ): Promise<WorkflowActionResult | null> {
-    const found = await recentSameSale(this.prisma, kind, ctx.instance.store_id, conversationId, sale);
+    const found = await recentSameSale(this.prisma, kind, ctx.instance.store_id, conversationId, sale, said);
     if (!found) return null;
     return {
       record_id: found.id,
-      receipt: { ...chatReceipt(kind, found.number, found.grand_total, sale), already_created: true },
+      receipt: {
+        ...chatReceipt(kind, found.number, found.grand_total, sale),
+        already_created: true,
+        message: 'Ya existía: no se creó otro. Si el cliente quiere uno más igual, pasa el chat a una persona.',
+      },
       noted: true,
     };
   }
@@ -390,10 +407,7 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
       ctx.instance.store_id,
       ctx.instance.id,
     );
-    const contact = await chatSaleContact(this.prisma, ctx.instance.store_id, conversationId, {
-      name: input.text('contact_name', 100),
-      phone: input.text('contact_phone', 30),
-    });
+    const contact = await chatSaleContact(this.prisma, ctx.instance.store_id, conversationId, saidContact(input));
     return { conversationId, contact };
   }
 
@@ -633,6 +647,11 @@ function saleTicketOf(result: unknown): Pick<WorkflowActionResult, 'ticket_cobro
 function paymentOf(result: unknown): unknown {
   return (result as { payment?: unknown } | null)?.payment ?? null;
 }
+
+const saidContact = (input: ReturnType<typeof actionInputs>): { name?: string; phone?: string } => ({
+  name: input.text('contact_name', 100),
+  phone: input.text('contact_phone', 30),
+});
 
 const saleTotal = (sale: readonly ChatSaleLine[]): number =>
   Math.round(sale.reduce((sum, line) => sum + line.item.total_price, 0) * 100) / 100;

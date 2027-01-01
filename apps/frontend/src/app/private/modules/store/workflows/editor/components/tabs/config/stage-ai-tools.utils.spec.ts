@@ -197,6 +197,12 @@ describe('stage-ai-tools.utils (QUI-1225)', () => {
       expect(withAgentClose(AGENT, 'handoff').tools).toEqual([{ capability: 'vendix.whatsapp.handoff', mode: 'auto' }]);
     });
 
+    it('a way that creates something leaves calls to look up several products; a cap already written stays', () => {
+      expect(withAgentClose(AGENT, 'order').max_tool_calls).toBe(10);
+      expect(withAgentClose({ ...AGENT, max_tool_calls: 3 }, 'order').max_tool_calls).toBe(3);
+      expect(withAgentClose(AGENT, 'handoff').max_tool_calls).toBeUndefined();
+    });
+
     it('keeps «Pide permiso» where the person put it, except in the hand-off', () => {
       const agent = withAgentClose(
         {

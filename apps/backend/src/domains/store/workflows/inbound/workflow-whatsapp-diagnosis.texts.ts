@@ -28,6 +28,7 @@ const REASON_ES: Record<string, string> = {
   sent: 'se envió la respuesta',
   template_sent: 'se envió una plantilla aprobada',
   closing_failed: 'no se pudo crear lo que pidió el cliente',
+  person_promised: 'la IA le dijo al cliente que una persona le confirma',
   tool_handoff: 'la IA decidió pasarlo a una persona',
   tool_end_turn: 'la IA decidió terminar su turno',
 };

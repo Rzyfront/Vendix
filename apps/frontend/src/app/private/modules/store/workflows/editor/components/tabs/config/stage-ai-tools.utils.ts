@@ -276,11 +276,15 @@ const CLOSE_HELPERS: Partial<Record<WorkflowAgentClose, readonly string[]>> = {
   quotation: ['vendix.catalog.search_products'],
 };
 
+/** Calls a turn needs to look up several products and still create what closes the chat. */
+const CLOSE_TOOL_CALLS = 10;
+
 /**
  * Chooses how the AI closes and turns on the tools it needs. One that was off
  * (or missing) gets «La usa sola»; one the person already set to «Pide
  * permiso» stays so, except the hand-off, which never waits. What creates
- * something else is turned off.
+ * something else is turned off. A way that creates something raises the call cap,
+ * unless the person already wrote one.
  */
 export function withAgentClose(agent: WorkflowAgentDef, close: WorkflowAgentClose | undefined): WorkflowAgentDef {
   const { on_close: _previous, ...rest } = agent;
@@ -297,5 +301,6 @@ export function withAgentClose(agent: WorkflowAgentDef, close: WorkflowAgentClos
       tools = tools.map((t) => (t === current ? { ...t, mode: 'auto' } : t));
     }
   }
-  return { ...rest, tools, on_close: close };
+  const creates = close !== 'handoff' && agent.max_tool_calls === undefined;
+  return { ...rest, tools, on_close: close, ...(creates && { max_tool_calls: CLOSE_TOOL_CALLS }) };
 }

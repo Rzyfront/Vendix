@@ -26,6 +26,8 @@ export interface ChatLine {
 }
 
 const MAX_NOTES = 500;
+/** Separates the name and the phone in the «Contacto» of the notes. */
+const CONTACT_SEPARATOR = ' · ';
 /** An identical order of the same chat this recent is the same order. */
 const REPEATED_WITHIN_MS = 30 * 60_000;
 const PHONE = /^\+?\d{8,15}$/;
@@ -204,8 +206,16 @@ export async function chatSaleContact(
   };
 }
 
+/** «Ana · +573001112233», as it is written in the notes of the sale. */
+export const contactText = (contact: ChatSaleContact): string =>
+  [contact.name, contact.phone].filter(Boolean).join(CONTACT_SEPARATOR);
+
+/** What the notes of a sale of the chat say, one per line. */
+export const SALE_NOTE_LABELS = ['Entrega', 'Dirección', 'Contacto', 'Medio de pago', 'Nota'] as const;
+export type SaleNoteLabel = (typeof SALE_NOTE_LABELS)[number];
+
 /** The agreement of the chat as the notes of the sale; whole in `internal` when it is long. */
-export function chatSaleNotes(parts: Array<[label: string, value: string | null | undefined]>): {
+export function chatSaleNotes(parts: Array<[label: SaleNoteLabel, value: string | null | undefined]>): {
   notes?: string;
   internal_notes?: string;
 } {
@@ -222,20 +232,79 @@ interface RecentSale {
   id: number;
   number: string;
   grand_total: unknown;
-  items: Array<{ product_id: number | null; product_variant_id: number | null; quantity: unknown }>;
+  notes: string | null;
+  internal_notes: string | null;
+  items: Array<{
+    product_id: number | null;
+    product_variant_id: number | null;
+    quantity: unknown;
+    notes?: string | null;
+  }>;
+}
+
+/** What the customer said this time besides the products; absent: nothing new. */
+export interface SaidInSale {
+  contact: { name?: string; phone?: string };
+  notes: Partial<Record<Exclude<SaleNoteLabel, 'Contacto'>, string | null>>;
+}
+
+/** The same words: capitals, accents and punctuation do not make another address. */
+const sameWords = (value: string | null | undefined): string =>
+  (value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+const samePhone = (value: string | null | undefined): string => (value ?? '').replace(/\D/g, '').slice(-10);
+
+/** One line of the notes `chatSaleNotes` wrote. */
+function savedNote(sale: RecentSale, label: SaleNoteLabel): string {
+  const cut = sale.notes?.endsWith('…') && sale.internal_notes;
+  const text = (cut ? sale.internal_notes : sale.notes) ?? '';
+  const next = SALE_NOTE_LABELS.join('|');
+  return new RegExp(`(?:^|\\n)${label}: ([\\s\\S]*?)(?=\\n(?:${next}): |$)`).exec(text)?.[1] ?? '';
+}
+
+/** What the customer says now and the sale already created does not have. */
+function changedIn(sale: RecentSale, lines: readonly ChatSaleLine[], said: SaidInSale): string[] {
+  const changed: string[] = [];
+  if (linesKey(sale.items, true) !== linesKey(lines.map((l) => l.item), true)) changed.push('notas de los productos');
+  for (const [label, value] of Object.entries(said.notes) as Array<[SaleNoteLabel, string | null | undefined]>) {
+    if (value?.trim() && sameWords(value) !== sameWords(savedNote(sale, label))) changed.push(label.toLowerCase());
+  }
+  const contact = savedNote(sale, 'Contacto');
+  const { name, phone } = said.contact;
+  const savedName = contact.split(CONTACT_SEPARATOR)[0];
+  if (
+    (name?.trim() && sameWords(name) !== sameWords(savedName)) ||
+    (phone?.trim() && samePhone(phone) !== samePhone(contact.split(CONTACT_SEPARATOR).at(-1)))
+  ) {
+    changed.push('contacto');
+  }
+  return changed;
 }
 
 const linesKey = (
-  items: ReadonlyArray<{ product_id?: number | null; product_variant_id?: number | null; quantity: unknown }>,
+  items: ReadonlyArray<{
+    product_id?: number | null;
+    product_variant_id?: number | null;
+    quantity: unknown;
+    notes?: string | null;
+  }>,
+  withNotes: boolean,
 ): string =>
   items
-    .map((i) => `${i.product_id ?? ''}:${i.product_variant_id ?? ''}:${Number(i.quantity)}`)
+    .map((i) => `${i.product_id ?? ''}:${i.product_variant_id ?? ''}:${Number(i.quantity)}${withNotes ? `:${sameWords(i.notes)}` : ''}`)
     .sort()
     .join('|');
 
 /**
  * The same order or quotation already created in this chat a moment ago: a
- * customer that answers «sí, gracias» must not get a second one.
+ * customer that answers «sí, gracias» must not get a second one. With the same
+ * products but another address, note or contact it is neither that one nor
+ * surely a new one: a person decides, so nothing the customer said is lost.
  */
 export async function recentSameSale(
   prisma: StorePrismaService,
@@ -243,6 +312,7 @@ export async function recentSameSale(
   storeId: number,
   conversationId: number | null,
   lines: readonly ChatSaleLine[],
+  said: SaidInSale,
 ): Promise<RecentSale | null> {
   if (!conversationId) return null;
   const marks = (await prisma.crm_messages.findMany({
@@ -258,28 +328,48 @@ export async function recentSameSale(
   })) as Array<{ business_ref_id: number | null }>;
   if (!marks.length) return null;
   const where = { store_id: storeId, id: { in: marks.map((m) => Number(m.business_ref_id)) } };
-  const items = { select: { product_id: true, product_variant_id: true, quantity: true } };
+  const items = { select: { product_id: true, product_variant_id: true, quantity: true, notes: true } };
+  const notes = { notes: true, internal_notes: true };
   const recent: RecentSale[] =
     kind === 'order'
       ? (
           await prisma.orders.findMany({
             where: { ...where, state: { notIn: ['cancelled', 'refunded'] } },
             orderBy: { id: 'desc' },
-            select: { id: true, order_number: true, grand_total: true, order_items: items },
+            select: { id: true, order_number: true, grand_total: true, ...notes, order_items: items },
           })
-        ).map((row) => ({ id: row.id, number: row.order_number, grand_total: row.grand_total, items: row.order_items }))
+        ).map((row) => ({
+          id: row.id,
+          number: row.order_number,
+          grand_total: row.grand_total,
+          notes: row.notes,
+          internal_notes: row.internal_notes,
+          items: row.order_items,
+        }))
       : (
           await prisma.quotations.findMany({
             where: { ...where, status: { notIn: ['rejected', 'expired', 'cancelled'] } },
             orderBy: { id: 'desc' },
-            select: { id: true, quotation_number: true, grand_total: true, quotation_items: items },
+            select: { id: true, quotation_number: true, grand_total: true, ...notes, quotation_items: items },
           })
         ).map((row) => ({
           id: row.id,
           number: row.quotation_number,
           grand_total: row.grand_total,
+          notes: row.notes,
+          internal_notes: row.internal_notes,
           items: row.quotation_items,
         }));
-  const wanted = linesKey(lines.map((l) => l.item));
-  return recent.find((sale) => linesKey(sale.items) === wanted) ?? null;
+  const wanted = linesKey(lines.map((l) => l.item), false);
+  const alike = recent
+    .filter((sale) => linesKey(sale.items, false) === wanted)
+    .map((sale) => ({ sale, changed: changedIn(sale, lines, said) }));
+  if (!alike.length) return null;
+  const same = alike.find(({ changed }) => !changed.length);
+  if (same) return same.sale;
+  const what = kind === 'order' ? 'el pedido' : 'la cotización';
+  throw new WorkflowNeedsPersonError(
+    `en este chat ya existe ${what} ${alike[0].sale.number} con los mismos productos, pero ahora cambia: ${alike[0].changed.join(', ')}. ` +
+      `Una persona de la tienda debe revisar si es otro o si se corrige el que ya existe.`,
+  );
 }

@@ -96,8 +96,9 @@ const DONE = 'cread|registrad|confirmad|generad|agendad|realizad|ingresad|proces
 const SUBJECTS: readonly ClaimSubject[] = [
   {
     kind: 'order',
-    noun: '(?:pedido|orden|compra|domicilio|encargo)',
-    done: `(?:${DONE}|reservad|montad|enviad|pasad|despachad|${SOFT_DONE})[oa]s?`,
+    // «Tu pedido de información» is a question, not an order.
+    noun: '(?:pedido|orden|compra|domicilio|encargo)(?!\\s+de\\s+(?:informaci[oó]n|ayuda|contacto))',
+    done: `(?:${DONE}|reservad|montad|enviad|pasad|despachad|preparad|alistad|empacad|${SOFT_DONE})[oa]s?`,
     underway: true,
   },
   {
@@ -126,6 +127,14 @@ const PRESENT = '(?:queda|esta|sigue|se encuentra|va|ya)';
 const FILL = '(?:\\s+(?:ya|todo|muy|bien|casi|siendo|oficialmente|correctamente|exitosamente|debidamente))*';
 const UNDERWAY =
   '(?:en preparacion|en proceso(?! de)|en cocina|en camino|en marcha|list[oa](?! para (?:confirmar|crear|registrar|enviar|procesar|que)\\b))';
+/** «Está siendo preparado», «lo estamos preparando»: it is already being made. */
+const MAKING = '(?:preparando|alistando|empacando|cocinando|despachando|enviando)';
+/** Only said to be true while nothing is asked: «Estoy registrando tu pedido, ¿cuál es tu dirección?». */
+const WRITING = '(?:creando|registrando|procesando|generando|agendando|reservando|confirmando)';
+const MOVED = '(?:entro|paso|llego) a (?:la )?cocina|salio (?:para|hacia)|ya salio(?=\\s*(?:[.,;!]|y\\b|$))';
+/** «Tu cita quedó para mañana a las 3». */
+const WHEN =
+  '(?:hoy|manana|pasado|el|la|las|este|esta|lunes|martes|miercoles|jueves|viernes|sabado|domingo|\\d{1,2})';
 const YOURS = '(?:tu|su|el|la|un|una|esta|este)\\s+(?:nuev[oa]\\s+)?';
 /** First person in the past: the accent tells it from «para que confirme». */
 const I_DID =
@@ -137,7 +146,13 @@ const I_DID =
 const WE_DO = '(?:creamos|registramos|generamos|agendamos)';
 const I_TOOK =
   '(?:anoté|apunté|tomé|recibí|recibimos|anotamos|apuntamos|(?:he|hemos) (?:anotado|apuntado|tomado|recibido))';
-const I_SENT = '(?:envié|mandé|pasé|enviamos|(?:he|hemos) (?:enviado|mandado|pasado))';
+const I_SENT = '(?:envié|mandé|pasé|(?:he|hemos) (?:enviado|mandado|pasado))';
+const WE_SEND = '(?:enviamos|mandamos|pasamos|envío|mando|paso)';
+const TO_KITCHEN = '\\s+a\\s+(?:la\\s+)?(?:cocina|preparación)';
+const I_CONFIRM = '(?:confirmo|confirmamos)';
+const WE_ARE = '(?:estoy|estamos|están|sigo|seguimos)\\s+(?:ya\\s+)?';
+const WE_STARTED =
+  '(?:(?:empecé|comencé|empezamos|comenzamos)\\s+(?:a\\s+(?:preparar|alistar|hacer)|con)|ya\\s+(?:preparamos|alistamos|despachamos)|despaché)';
 
 /** Something else the sentence says is done: the invoice, the payment… */
 const OTHER =
@@ -184,17 +199,27 @@ function happens(flat: string, verb: number, end: number, now: boolean): boolean
   return !DEPENDS.test(clause) && !(now && DEPENDS_AFTER.test(flat.slice(end)));
 }
 
+/** How the whole text reads around one sentence. */
+interface ClaimTone {
+  /** «Anoté tu pedido» confirms nothing: a question, a person or a missing fact follows. */
+  soft: boolean;
+  /** It asks the customer something about the sale. */
+  asks: boolean;
+}
+
 /** What one sentence (already without its questions) gives for done. */
-function claimsOf(sentence: string, soft: boolean): Claim[] {
+function claimsOf(sentence: string, { soft, asks }: ClaimTone): Claim[] {
   const flat = plain(sentence);
   const claims: Claim[] = [];
-  const isSoft = (verb: string) => soft && new RegExp(`(?:${SOFT_DONE})[oa]s?$`).test(verb);
+  const isSoft = (verb: string) => soft && new RegExp(`(?:(?:${SOFT_DONE})[oa]s?|${WRITING})$`).test(verb);
 
   for (const { kind, noun, done, underway } of SUBJECTS) {
-    const state = underway ? `|(?<state>(?:(?:${PAST}|${PRESENT})${FILL}\\s+)?${UNDERWAY})` : '';
+    const state = underway
+      ? `|(?<state>(?:(?:${PAST}|${PRESENT})${FILL}\\s+)?${UNDERWAY}|(?:se\\s+)?(?:esta|sigue|va)${FILL}\\s+(?:${MAKING}|${WRITING})|${MOVED})`
+      : '';
     // «Tu pedido para Ana quedó confirmado»
     const nounFirst = new RegExp(
-      `\\b${noun}\\b(?<gap>.{0,80}?)(?<![\\p{L}])(?:(?<past>${PAST}${FILL}\\s+${done})|(?<present>${PRESENT}${FILL}\\s+${done})${state})(?![\\p{L}])`,
+      `\\b${noun}\\b(?<gap>.{0,80}?)(?<![\\p{L}])(?:(?<past>${PAST}${FILL}\\s+${done}|quedo${FILL}\\s+para\\s+${WHEN})|(?<present>${PRESENT}${FILL}\\s+${done}|queda${FILL}\\s+para\\s+${WHEN})${state})(?![\\p{L}])`,
       'u',
     );
     for (const match of matchesOf(nounFirst, flat)) {
@@ -235,33 +260,41 @@ function claimsOf(sentence: string, soft: boolean): Claim[] {
       }
     }
     // In the first person the accents count, so it reads the sentence as written.
-    const mine: Array<[verbs: string, after: string, now: boolean]> = [
-      [I_DID, '', false],
-      [WE_DO, '', true],
-      [I_SENT, '\\s+a\\s+(?:la\\s+)?cocina', false],
-      ...(soft ? [] : [[I_TOOK, '', false] as [string, string, boolean]]),
+    const mine: Array<{ verbs: string; after?: string; now?: boolean; underway?: boolean; when?: boolean }> = [
+      { verbs: I_DID },
+      { verbs: WE_DO, now: true },
+      { verbs: I_SENT, after: TO_KITCHEN },
+      { verbs: WE_SEND, after: TO_KITCHEN, now: true },
+      { verbs: I_TOOK, when: !soft },
+      // «Te confirmo tu pedido: 2 hamburguesas» repeats the order when it asks if it is right.
+      { verbs: `${I_CONFIRM}(?!\\s+el\\s+domicilio)`, now: true, when: !asks },
+      { verbs: `${WE_ARE}${MAKING}`, now: true, underway: true },
+      { verbs: `${WE_ARE}${WRITING}`, now: true, underway: true, when: !soft },
+      { verbs: WE_STARTED, now: true, underway: true },
     ];
-    for (const [verbs, after, now] of mine) {
+    for (const { verbs, after = '', now = false, underway: going = false, when = true } of mine) {
+      if (!when) continue;
       const pattern = new RegExp(
         `(?<![\\p{L}])${verbs}(?:\\s+(?:ya|correctamente|exitosamente|con éxito))?\\s+${YOURS}${noun}(?![\\p{L}])${after}`,
         'u',
       );
       for (const match of matchesOf(pattern, sentence)) {
-        if (happens(flat, match.index, match.index + match[0].length, now)) claims.push({ kind, creation: true });
+        if (happens(flat, match.index, match.index + match[0].length, now)) claims.push({ kind, creation: !going });
       }
     }
   }
   if (claims.length) return claims;
 
   // «Tu pedido llega en 40 minutos»
-  const arrives = /\b(?:tu|su) (?:pedido|orden|domicilio)\b[^,;]{0,40}?\b(?:llega (?:en|a las|hoy)|sale para|sale en \d+ min)/.exec(flat);
-  if (!soft && arrives && happens(flat, arrives.index, arrives.index + arrives[0].length, true)) {
+  const arrives = ARRIVES.map((pattern) => pattern.exec(flat)).find(Boolean);
+  if (!asks && arrives && !(soft && /\bfaltan?\b/.test(flat)) && happens(flat, arrives.index, arrives.index + arrives[0].length, true)) {
     return [{ kind: 'order', creation: false }];
   }
   // «Te agendé para mañana», «Quedaste agendada para hoy»
   const booked =
     /(?<!\p{L})te (?:(?:he|hemos) (?:agendado|reservado|programado)|agendé|reservé|programé)(?!\p{L})/u.exec(sentence) ??
-    /\b(?:quedas|quedaste|estas)\s+(?:ya\s+)?(?:agendad|reservad|programad)[oa]\b/.exec(flat);
+    /\b(?:quedas|quedaste|estas)\s+(?:ya\s+)?(?:agendad|reservad|programad)[oa]\b/.exec(flat) ??
+    new RegExp(`\\b(?:quedas|quedaste)\\s+(?:ya\\s+)?para\\s+${WHEN}\\b`).exec(flat);
   if (booked && happens(flat, booked.index, booked.index + booked[0].length, false)) {
     return [{ kind: 'booking', creation: true }];
   }
@@ -272,19 +305,34 @@ function claimsOf(sentence: string, soft: boolean): Claim[] {
   return bare && !new RegExp(`\\b${OTHER}\\b`).test(flat) ? [{ kind: null, creation: true }] : [];
 }
 
+/** «Tu pedido llega en 40 minutos», «En 30 minutos llega tu pedido», «Te llega en 30 minutos». */
+const ARRIVES: readonly RegExp[] = [
+  /\b(?:tu|su) (?:pedido|orden|domicilio)\b[^,;]{0,40}?\b(?:(?:llega|llegara|esta llegando|estara llegando) (?:en|a las|hoy|pronto|aprox|como|mas o menos)|sale para|sale en \d+ min|estara list[oa] (?:en|a las))/,
+  /\bya (?:lo|la) (?:estoy|estamos|estan) (?:preparando|alistando|empacando|cocinando|despachando|enviando)\b/,
+  /\b(?:llega|llegara|sale|saldra) (?:tu|su) (?:pedido|orden|domicilio)\b/,
+  /^(?!.*\b(?:normalmente|generalmente|suele|promedio|domicilios?|envios?)\b).*?\b(?:te llega(?:ra)? en (?:unos )?\d+|en (?:unos )?\d+ (?:min\w*|horas?) (?:te llega|llegara|lo tienes))\b/,
+];
+
 const BARE =
   /^(?:(?:ya|todo|listo|lista|perfecto|excelente)\s+)*(?:(?:queda|quedo|esta|fue)\s+(?:todo\s+|ya\s+)?)?(?:confirmad|agendad|registrad|cread|reservad)[oa]s?(?:\s+(?:con exito|correctamente|exitosamente|para\s.*))?$/;
+
+/** «¿Algo más?», «¿Te ayudo con otra cosa?»: they ask nothing about the sale. */
+const COURTESY = /\b(?:algo mas|alguna otra cosa|otra cosa|algo adicional|ayud\p{L}*|duda|dudas)\b/u;
+
+const withoutQuestions = (sentence: string): string =>
+  sentence.replace(/¿[^?]*(?:\?|$)/g, ' ').replace(/[^,;]*\?/g, ' ');
 
 function claimsIn(text: string): Claim[] {
   const lower = text.normalize('NFC').toLowerCase();
   const flat = plain(lower);
-  const asks = (flat.match(/[^.!?\n]*\?/g) ?? []).some((question) => ASKS.test(question));
-  const soft = asks || PERSON_FINISHES.test(flat) || /\bfaltan?\b/.test(flat);
+  const questions = flat.match(/[^.!?\n]*\?/g) ?? [];
+  const soft = questions.some((question) => ASKS.test(question)) || PERSON_FINISHES.test(flat) || /\bfaltan?\b/.test(flat);
+  const asks = questions.some((question) => !COURTESY.test(question));
   return lower
     .split(/(?<=[.!?…])\s+|\n+/)
     .flatMap((sentence) =>
       // «Tu pedido quedó creado, ¿algo más?»: only the question is left out.
-      claimsOf(sentence.replace(/¿[^?]*(?:\?|$)/g, ' ').replace(/[^,;]*\?/g, ' '), soft),
+      claimsOf(withoutQuestions(sentence), { soft, asks }),
     );
 }
 
@@ -310,6 +358,79 @@ export function unprovenClosings(text: string, proof: ClosingProof): ClosingKind
   return [...new Set(unproven.map(({ kind }) => kind ?? 'order'))];
 }
 
+/** «¿Está bien?», «¿Listo?»: after «una persona te confirma» the customer has nothing left to give. */
+const ASSENT =
+  /^[^\p{L}]*(?:(?:te parece|esta|todo)(?: bien)?|vale|listo|ok|okay|de acuerdo|si|bueno|correcto)[^\p{L}]*$/u;
+const DATUM =
+  '(?:nombre|apellido|direccion|barrio|telefono|celular|numero|correo|cedula|documento|talla|color|sabor|tamano|cantidad|hora|horario|fecha|dia|pago|comprobante|opcion|variante|servicio|producto|cual|cuales|cuantos?|cuantas?|donde|como)';
+const TELL_ME = new RegExp(
+  `\\b(?:(?:envia|escribe|manda|indica|confirma|cuenta|comparte|regala|da|pasa)(?:me|nos)|dime|dinos|dame|danos|elige|escoge|necesito|necesitamos|falta|faltan|faltaria)\\b(?:[\\s:,]+\\p{L}+){0,4}?[\\s:,]+${DATUM}\\b`,
+  'u',
+);
+const TELL_ME_WHAT =
+  /\b(?:(?:indica|confirma|cuenta|escribe)(?:me|nos)|dime|dinos) (?:que|si)\b(?! (?:mas )?(?:necesitas|tienes|algo))/;
+/** «Tengo libre a las 4 o a las 5»: the customer chooses. */
+const OFFERS = /\b(?:tengo|tenemos|hay|queda|quedan)\b[^.!?\n]*(?:\ba las? \d|\b\d{1,2}(?::\d\d)?\s*(?:am|pm|a\. ?m|p\. ?m))/;
+
+/**
+ * The text leaves the customer something to answer. `promised`: it also says
+ * that a person finishes, so «¿está bien?» is not a question any more.
+ */
+export function asksCustomer(text: string, promised = false): boolean {
+  const flat = plain(text);
+  const questions = (flat.match(/[^.!?\n]*\?/g) ?? []).map((question) => question.slice(question.lastIndexOf('¿') + 1));
+  if (questions.some((question) => !COURTESY.test(question) && !(promised && ASSENT.test(question)))) return true;
+  return TELL_ME.test(flat) || TELL_ME_WHAT.test(flat) || (!promised && OFFERS.test(flat));
+}
+
+const PERSON =
+  '(?:una persona|alguien|(?:un|una|el|la|nuestr[oa]s?) (?:asesor(?:a|es|as)?|companer[oa]s?|encargad[oa]|agente|vendedora?|humano)|(?:el|nuestro|todo el) equipo|la tienda)';
+const OF_THE_SALE =
+  '(?:tus?|sus?|(?:el|la) (?:pedido|orden|domicilio|reserva|cita|turno|cotizacion|solicitud|envio|disponibilidad|valor|precio|total|costo))';
+const FINISH =
+  '(?:(?:confirm|revis|valid|verific|complet|contact|llam|ayud|avis|termin|finaliz|gestion|coordin|comunic|tom|continu)(?:a|an|ara|aran|e|en|ar|ando)|(?:escrib|respond|atiend|atend)(?:e|en|a|an|era|eran|ira|iran|er|ir|iendo))';
+const PROMISES: readonly RegExp[] = [
+  // «Una persona te lo confirma», «Una persona va a confirmarte», «Un asesor revisa tu pedido»
+  new RegExp(`\\b${PERSON}\\b[^.!?\\n]{0,80}?\\b(?:te|le|lo|la|se)\\s+(?:(?:lo|la|va a|estara|puede)\\s+)*${FINISH}\\b`),
+  new RegExp(`\\b${PERSON}\\b[^.!?\\n]{0,80}?\\b${FINISH}(?:te|le|lo|la|telo|tela)\\b`),
+  new RegExp(`\\b${PERSON}\\b[^.!?\\n]{0,80}?\\b${FINISH}\\s+${OF_THE_SALE}\\b`),
+  new RegExp(`\\b${PERSON}\\b[^.!?\\n]{0,80}?\\bse (?:pondra|pondran|pone|ponen) en contacto\\b`),
+  // «Pronto te contactará un asesor»
+  new RegExp(`\\b(?:te|le|lo|la)\\s+${FINISH}\\b(?:\\s+\\p{L}+){0,3}?\\s+${PERSON}\\b`, 'u'),
+  // «Te paso con un asesor»
+  new RegExp(
+    `\\b(?:paso|pasare|pasamos|v(?:oy|amos) a pasar(?:te|lo|la)?|comunico|comunicare|comunicamos|transfiero|transferimos|conecto|remito|dejo|dejamos)\\b[^.!?\\n]{0,50}?\\b(?:con|a|al|en manos de)\\s+(?:${PERSON}|equipo|asesor)\\b`,
+  ),
+  // «Te confirmaremos», «En un momento te confirmamos»
+  /\bte (?:l[oa] )?(?:confirmaremos|contactaremos|escribiremos|llamaremos|confirmare|contactare)\b/,
+  /\b(?:en (?:un momento|un rato|breve|unos minutos|minutos|seguida)|enseguida|pronto|mas tarde|ahora|ya mismo)\b[^.!?\n]*\bte (?:l[oa] )?(?:confirmamos|contactamos|escribimos|llamamos|confirmo)\b/,
+  /\bte (?:l[oa] )?(?:confirmamos|contactamos|escribimos|llamamos|confirmo)\b[^.!?\n]*\b(?:en (?:un momento|un rato|breve|unos minutos|minutos|seguida)|enseguida|pronto|mas tarde|ya mismo|por este chat)\b/,
+  // «Tu pedido será confirmado por una persona», «queda pendiente de confirmación»
+  new RegExp(`\\b(?:confirmad|revisad|validad)[oa]s? por ${PERSON}\\b`),
+  /\b(?:queda|quedo|dejo|dejamos)\b[^.!?\n]{0,40}?\bpendientes? (?:de|por) (?:confirm|revis|valid|aprob)/,
+];
+/** Only offered («si prefieres, una persona te ayuda»), denied or asked for. */
+const NOT_PROMISED =
+  /\b(?:si|en caso de(?: que)?|cuando (?:quieras|necesites|prefieras|pagues)|siempre que|puedo|podemos|podria|escribe(?:me|nos)? para que)\b[^,;]*$|\b(?:no|nunca)\s*$/;
+
+/** The customer reads that a person of the store will finish or write to them. */
+export function promisesPerson(text: string): boolean {
+  return withoutQuestionsOf(plain(text)).some((sentence) =>
+    PROMISES.some((pattern) => {
+      for (const match of matchesOf(pattern, sentence)) {
+        // «Si prefieres, una persona te ayuda»: the condition may come before the comma.
+        const before = sentence.slice(0, match.index);
+        const offered = /^[^\p{L}]*(?:si|en caso|cuando (?:quieras|necesites|prefieras|pagues))\b/u.test(before);
+        if (!offered && !NOT_PROMISED.test(before)) return true;
+      }
+      return false;
+    }),
+  );
+}
+
+const withoutQuestionsOf = (flat: string): string[] =>
+  flat.split(/(?<=[.!?…])\s+|\n+/).map((sentence) => withoutQuestions(sentence));
+
 const KIND_TEXT: Readonly<Record<ClosingKind, { noun: string; article: string; created: string }>> = {
   order: { noun: 'pedido', article: 'el pedido', created: 'creado' },
   booking: { noun: 'reserva', article: 'la reserva', created: 'creada' },
@@ -317,7 +438,7 @@ const KIND_TEXT: Readonly<Record<ClosingKind, { noun: string; article: string; c
 };
 
 /** Told to the AI, once, when its text confirms something that does not exist. */
-export function falseClaimNote(kinds: readonly ClosingKind[], canClose: boolean): string {
+export function falseClaimNote(kinds: readonly ClosingKind[], canClose: boolean, canHandOff = false): string {
   const what = kinds.map((kind) => KIND_TEXT[kind].article).join(' ni ');
   return (
     `Tu mensaje NO se envió: da por hecho ${what}, y ninguna herramienta lo ha creado en esta conversación. ` +
@@ -325,7 +446,9 @@ export function falseClaimNote(kinds: readonly ClosingKind[], canClose: boolean)
       ? 'Si ya tienes los datos, créalo ahora con la herramienta. Si no, escribe otra respuesta sin decir que quedó creado o confirmado. '
       : 'Escribe otra respuesta sin decir que quedó creado o confirmado. ') +
     'Si hablas de uno que ya existía, escribe su número exacto. ' +
-    'Si no lo puedes crear, di que una persona de la tienda lo confirma.'
+    (canHandOff
+      ? 'Si no lo puedes crear, pasa el chat a una persona con la herramienta.'
+      : 'Si no lo puedes crear, di que una persona de la tienda lo confirma.')
   );
 }
 
@@ -349,6 +472,9 @@ interface ReceiptLine {
 export function receiptText(receipt: Record<string, unknown>): string {
   const kind = (['order', 'booking', 'quotation'] as const).find((k) => k === receipt.kind) ?? 'order';
   const { noun, created } = KIND_TEXT[kind];
+  if (receipt.already_created) {
+    return `Tu ${noun}${receipt.number ? ` ${String(receipt.number)}` : ''} ya estaba ${created}. Total: ${money(receipt.total)}`;
+  }
   const number = receipt.number ? ` ${String(receipt.number)}` : '';
   const lines = Array.isArray(receipt.lines) ? (receipt.lines as ReceiptLine[]) : [];
   const detail = lines.map(
@@ -406,6 +532,14 @@ export function failedClosingSummary(
     ...(lines.length ? ['Lo que pidió:', ...lines] : []),
     ...data,
     'El cliente ya sabe que una persona le confirma.',
+  ].join('\n');
+}
+
+/** Note for the team when the AI told the customer that a person follows. */
+export function promisedSummary(text: string): string {
+  return [
+    'La IA le dijo al cliente que una persona le confirma y no creó nada. Revisa la conversación y respóndele.',
+    `Último mensaje de la IA: «${text}»`,
   ].join('\n');
 }
 

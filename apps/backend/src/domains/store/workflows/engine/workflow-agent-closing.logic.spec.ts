@@ -1,11 +1,13 @@
 import {
   ClosingKind,
   ClosingProof,
+  asksCustomer,
   claimedClosings,
   closingInstructions,
   evidenceOf,
   failedClosingSummary,
   personConfirmsText,
+  promisesPerson,
   receiptText,
   unprovenClosings,
 } from './workflow-agent-closing.logic';
@@ -47,6 +49,25 @@ describe('QUI-1547 · claimedClosings', () => {
     ['Se creó tu pedido.', 'order'],
     ['Ana, tu pedido llega en 40 minutos.', 'order'],
     ['Queda confirmada tu cita para el lunes.', 'booking'],
+    // Review r2 of the PR (M2): in the present, and by when it arrives.
+    ['Ya estamos preparando tu pedido, llega en 30 minutos', 'order'],
+    ['Estamos preparando tu pedido', 'order'],
+    ['Tu pedido está siendo preparado', 'order'],
+    ['Tu pedido se está preparando.', 'order'],
+    ['Ya pasamos tu pedido a cocina', 'order'],
+    ['Mandamos tu orden a la cocina.', 'order'],
+    ['Tu pedido ya entró a cocina.', 'order'],
+    ['En 30 minutos llega tu pedido', 'order'],
+    ['¡Gracias Ana! En 30 minutos te llega.', 'order'],
+    ['Tu pedido te llega en 30 minutos.', 'order'],
+    ['Empezamos a preparar tu pedido.', 'order'],
+    ['Listo Ana, ya lo estamos preparando.', 'order'],
+    ['Tu pedido estará listo en 20 minutos.', 'order'],
+    ['Te confirmo tu pedido: 2 hamburguesas. Total 40.000', 'order'],
+    ['Te confirmo tu pedido: 2 hamburguesas. ¿Algo más?', 'order'],
+    ['Tu cita quedó para mañana a las 3', 'booking'],
+    ['Quedaste para el lunes a las 3.', 'booking'],
+    ['Estamos agendando tu cita.', 'booking'],
   ])('«%s» gives an %s for done', (text, kind) => {
     expect(claimedClosings(text)).toEqual([kind]);
   });
@@ -77,6 +98,15 @@ describe('QUI-1547 · claimedClosings', () => {
     'Registré tu dirección para el domicilio.',
     'Tu pago quedó confirmado.',
     'Los domicilios llegan en 40 minutos.',
+    // Review r2 of the PR (M2, NIT): a question, a condition or another thing.
+    'Te confirmo tu pedido: 2 hamburguesas. Total 40.000. ¿Está bien?',
+    'Estoy registrando tu pedido, ¿cuál es tu dirección?',
+    'Pasamos tu pedido a cocina cuando recibamos el pago.',
+    'Te confirmo el domicilio: cuesta $5.000.',
+    'Aún no estamos preparando tu pedido.',
+    'Recibimos tu pedido de información.',
+    'Normalmente te llega en 40 minutos.',
+    'Tu pedido quedó pendiente.',
     personConfirmsText('order'),
     personConfirmsText(null),
   ])('«%s» does not', (text) => {
@@ -89,6 +119,55 @@ describe('QUI-1547 · claimedClosings', () => {
     expect(unprovenClosings('¡Confirmado!', proof(['order']))).toEqual([]);
     expect(unprovenClosings('Tu pedido quedó creado.', proof(['order']))).toEqual([]);
     expect(unprovenClosings('Tu pedido quedó creado.', proof(['booking']))).toEqual(['order']);
+  });
+});
+
+/** Review r2 of the PR (M1): who finishes what the AI did not create. */
+describe('QUI-1547 · a person is promised, or the customer is asked', () => {
+  it.each([
+    'Una persona de la tienda te confirma el pedido.',
+    'Una persona te lo confirma en un momento.',
+    'Listo Ana, un asesor va a confirmarte el pedido.',
+    'No te preocupes, alguien del equipo revisa tu pedido.',
+    'Nuestro equipo te contactará pronto.',
+    'Te paso con un asesor.',
+    'Voy a pasar tu pedido a una persona de la tienda.',
+    'Pronto te contactará un asesor.',
+    'Un encargado se pondrá en contacto contigo.',
+    'La tienda te confirma tu pedido.',
+    'En un momento te confirmamos.',
+    'Te confirmaremos tu cita por este chat.',
+    'Tu pedido será confirmado por una persona.',
+    'Tu pedido queda pendiente de confirmación.',
+    personConfirmsText('order'),
+  ])('«%s» promises a person', (text) => expect(promisesPerson(text)).toBe(true));
+
+  it.each([
+    '¿Quieres que una persona te confirme?',
+    'Si prefieres, una persona te ayuda.',
+    'Nuestro equipo valida los pagos de lunes a viernes.',
+    'Te confirmamos que sí tenemos domicilio.',
+    'La camisa cuesta $50.000.',
+    'Tu pedido ORD-9 va en camino.',
+  ])('«%s» does not', (text) => expect(promisesPerson(text)).toBe(false));
+
+  it.each([
+    '¿La quieres en talla M o L?',
+    'Envíanos tu nombre, dirección y pedido.',
+    'Cuéntame qué deseas pedir.',
+    'Me falta tu dirección de entrega.',
+    'Esa hora ya está ocupada. Tengo libre a las 4 o a las 5.',
+    '¿Está bien?',
+  ])('«%s» asks the customer', (text) => expect(asksCustomer(text)).toBe(true));
+
+  it.each(['¡Gracias por escribirnos!', 'No lo pude registrar. ¿Algo más?', 'Necesito que una persona lo revise.', ''])(
+    '«%s» asks nothing',
+    (text) => expect(asksCustomer(text)).toBe(false),
+  );
+
+  it('after a promise only a question for data counts', () => {
+    expect(asksCustomer('Una persona te confirma, ¿está bien?', true)).toBe(false);
+    expect(asksCustomer('Una persona te confirma. ¿Cuál es tu dirección?', true)).toBe(true);
   });
 });
 
@@ -137,6 +216,12 @@ describe('QUI-1547 · fixed texts', () => {
     });
     expect(text).toBe(
       'Tu pedido ORD-15 quedó creado.\n• 2 x Hamburguesa (sin cebolla)\nTotal: $42.000\nEl costo del envío no está incluido.',
+    );
+  });
+
+  it('one that already existed is not told as a new one', () => {
+    expect(receiptText({ kind: 'order', number: 'ORD-15', total: 42000, already_created: true })).toBe(
+      'Tu pedido ORD-15 ya estaba creado. Total: $42.000',
     );
   });
 

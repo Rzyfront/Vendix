@@ -180,9 +180,11 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
           id: 700,
           order_number: 'ORD-700',
           grand_total: '23000',
+          notes: 'Entrega: Domicilio\nDirección: Calle 10 # 5-20\nContacto: Ana WA · +573001112233\nMedio de pago: Nequi',
+          internal_notes: null,
           order_items: [
-            { product_id: 8, product_variant_id: null, quantity: '1' },
-            { product_id: 7, product_variant_id: null, quantity: '2' },
+            { product_id: 8, product_variant_id: null, quantity: '1', notes: null },
+            { product_id: 7, product_variant_id: null, quantity: '2', notes: 'Sin cebolla' },
           ],
         },
       ]);
@@ -247,6 +249,36 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
       // Another quantity is another order.
       await run('vendix.order.create', { items: [{ product_id: 7, quantity: 5 }] });
       expect(orders.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('the same data written another way is still the same order', async () => {
+      marks = [{ business_ref_id: 700 }];
+      await expect(
+        run('vendix.order.create', {
+          items: ITEMS,
+          contact_name: 'ana wa',
+          contact_phone: '300 111 2233',
+          delivery_address: 'calle 10 #5-20',
+          payment_method: 'nequi',
+        }),
+      ).resolves.toMatchObject({ record_id: 700 });
+    });
+
+    it.each([
+      ['another address', { items: ITEMS, delivery_address: 'Calle 9' }, /dirección/],
+      ['another contact', { items: ITEMS, contact_name: 'Luis' }, /contacto/],
+      ['another phone', { items: ITEMS, contact_phone: '3009998877' }, /contacto/],
+      ['another payment', { items: ITEMS, payment_method: 'Efectivo' }, /medio de pago/],
+      ['picking it up', { items: ITEMS, delivery_type: 'pickup' }, /entrega/],
+      ['a new note', { items: ITEMS, notes: 'para mi vecino' }, /nota/],
+      ['another note of a product', { items: [{ ...ITEMS[0], notes: 'con cebolla' }, ITEMS[1]] }, /notas de los productos/],
+    ])('the same products with %s: a person decides, never «done» (review r2 M3)', async (_name, map, message) => {
+      marks = [{ business_ref_id: 700 }];
+      const failed = run('vendix.order.create', map);
+      await expect(failed).rejects.toBeInstanceOf(WorkflowNeedsPersonError);
+      await expect(failed).rejects.toThrow(message);
+      await expect(failed).rejects.toThrow('ORD-700');
+      expect(orders.create).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -324,8 +356,8 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
             quotation_number: 'COT-600',
             grand_total: '23000',
             quotation_items: [
-              { product_id: 7, product_variant_id: null, quantity: 2 },
-              { product_id: 8, product_variant_id: null, quantity: 1 },
+              { product_id: 7, product_variant_id: null, quantity: 2, notes: 'sin cebolla' },
+              { product_id: 8, product_variant_id: null, quantity: 1, notes: null },
             ],
           },
         ]),
@@ -334,6 +366,26 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
         record_id: 600,
         receipt: { kind: 'quotation', number: 'COT-600', already_created: true },
       });
+      expect(quotations.create).not.toHaveBeenCalled();
+    });
+
+    it('the same quotation with another note goes to a person', async () => {
+      marks = [{ business_ref_id: 600 }];
+      prisma.quotations = {
+        findMany: jest.fn(async () => [
+          {
+            id: 600,
+            quotation_number: 'COT-600',
+            grand_total: '20000',
+            notes: 'Contacto: Ana WA · +573001112233',
+            internal_notes: null,
+            quotation_items: [{ product_id: 7, product_variant_id: null, quantity: 2, notes: null }],
+          },
+        ]),
+      };
+      await expect(
+        run('vendix.quotation.create', { items: [{ product_id: 7, quantity: 2 }], notes: 'para el sábado' }),
+      ).rejects.toBeInstanceOf(WorkflowNeedsPersonError);
       expect(quotations.create).not.toHaveBeenCalled();
     });
 

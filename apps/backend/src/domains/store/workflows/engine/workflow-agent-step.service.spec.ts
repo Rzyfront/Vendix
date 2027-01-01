@@ -1020,6 +1020,140 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
     expect(sentText(t)).toBe('¿La quieres en talla M o L?');
   });
 
+  describe('review r2 M1: what the AI did not create always reaches a person', () => {
+    const stage = (over: Partial<WorkflowAgentDef> = {}) => makeStage({ tools: ORDER, on_close: 'order', ...over });
+    const handedOff = (t: ReturnType<typeof setup>) => {
+      const last = t.tools.call.mock.calls.at(-1)[0];
+      expect(last.tool.capability.key).toBe('vendix.whatsapp.handoff');
+      expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+      expect(t.settled[0].outcome).toBe('handoff');
+      return JSON.parse(last.rawArgs);
+    };
+    const PROMISE = 'Gracias Ana. Una persona de la tienda te confirma el pedido.';
+
+    it('A: the corrected text promises a person: the chat goes to one, with that text', async () => {
+      const t = setup({
+        stage: stage(),
+        aiResults: [says('Tu pedido quedó confirmado.'), says(PROMISE)],
+        toolOutcome: { status: 'done', record_id: 31 },
+      });
+      await t.service.execute(row);
+      expect(handedOff(t)).toMatchObject({ customer_message: PROMISE, summary: expect.stringContaining('no pudo crear el pedido') });
+    });
+
+    it('A: it promises a person from the start, without trying anything', async () => {
+      const t = setup({ stage: stage(), aiResults: [says(PROMISE)], toolOutcome: { status: 'done', record_id: 31 } });
+      await t.service.execute(row);
+      expect(handedOff(t).summary).toContain(PROMISE);
+      expect(t.settled[0].reason).toBe('person_promised');
+    });
+
+    it.each([
+      ['promises a person', PROMISE],
+      ['gives up', 'Gracias por escribirnos.'],
+      ['says nothing', ''],
+    ])('B: the data was wrong and the AI %s: the chat goes with what was asked', async (_name, text) => {
+      const t = setup({
+        stage: stage(),
+        aiResults: [calls('order__create', ITEMS), says(text)],
+        toolOutcomes: [{ status: 'failed', error: 'Falta la dirección.', fixable: true }, { status: 'done', record_id: 31 }],
+      });
+      t.prisma.products = { findMany: jest.fn().mockResolvedValue([{ id: 7, name: 'Hamburguesa' }]) };
+      await t.service.execute(row);
+      const args = handedOff(t);
+      expect(args.summary).toContain('Falta la dirección.');
+      expect(args.summary).toContain('• 2 x Hamburguesa');
+    });
+
+    it('B: corrected and created in the same turn: nothing to hand off', async () => {
+      const t = setup({
+        stage: stage(),
+        aiResults: [calls('order__create', ITEMS), calls('order__create', ITEMS), says('Tu pedido quedó creado.')],
+        toolOutcomes: [{ status: 'failed', error: 'x', fixable: true }, { status: 'done', record_id: 801 }],
+      });
+      await t.service.execute(row);
+      expect(sentText(t)).toBe('Tu pedido quedó creado.');
+      expect(t.settled[0].outcome).toBe('replied');
+    });
+
+    it('B: a booking whose customer could not be registered goes to a person', async () => {
+      const t = setup({
+        stage: makeStage({ tools: auto('vendix.customer.create', 'vendix.whatsapp.handoff'), on_close: 'booking' }),
+        publisherPermissions: ['store:customers:create', 'store:crm_inbox:assign', 'store:crm_inbox:manage'],
+        aiResults: [calls('customer__create', { first_name: 'Ana' }), says('Gracias Ana.')],
+        toolOutcomes: [{ status: 'failed', error: 'Falta el correo.', fixable: true }, { status: 'done', record_id: 31 }],
+      });
+      await t.service.execute(row);
+      expect(handedOff(t).summary).toContain('no pudo crear la reserva');
+    });
+
+    it('B: ending the turn in silence does not lose it either', async () => {
+      const t = setup({
+        stage: stage({ tools: [...ORDER, ...auto('vendix.whatsapp.end_turn')] }),
+        aiResults: [calls('order__create', ITEMS), calls('whatsapp__end_turn')],
+        toolOutcomes: [{ status: 'failed', error: 'x', fixable: true }, { status: 'done', record_id: 31 }],
+      });
+      await t.service.execute(row);
+      handedOff(t);
+    });
+
+    it('C: with the cap spent only the hand-off is still offered, and it works', async () => {
+      const t = setup({
+        stage: stage({ max_tool_calls: 1 }),
+        aiResults: [calls('order__create', ITEMS), calls('whatsapp__handoff', { summary: 'Ana' })],
+        toolOutcomes: [{ status: 'failed', error: 'x', fixable: true }, { status: 'done', record_id: 31 }],
+      });
+      await t.service.execute(row);
+      const second = t.ai.run.mock.calls[1][0];
+      expect(second.toolChoice).toBe('auto');
+      expect(second.tools.map((tool: any) => tool.function.name)).toEqual(['whatsapp__handoff']);
+      handedOff(t);
+    });
+
+    it('C: with the cap spent the AI only writes that a person confirms: the chat goes to one', async () => {
+      const t = setup({
+        stage: stage({ max_tool_calls: 1 }),
+        aiResults: [calls('order__create', ITEMS), says(PROMISE)],
+        toolOutcomes: [{ status: 'failed', error: 'x', fixable: true }, { status: 'done', record_id: 31 }],
+      });
+      await t.service.execute(row);
+      handedOff(t);
+    });
+
+    it('without the hand-off tool the text goes out and the team gets a note', async () => {
+      const t = setup({ aiResults: [says(PROMISE)] });
+      await t.service.execute(row);
+      expect(sentText(t)).toBe(PROMISE);
+      expect(t.conversations.addSystemNote).toHaveBeenCalledWith(31, expect.stringContaining(PROMISE));
+    });
+
+    it('an order that was created keeps its answer, also if a person confirms the shipping', async () => {
+      const text = 'Tu pedido ORD-801 quedó creado. Una persona te confirma el valor del envío.';
+      const t = setup({
+        stage: stage(),
+        aiResults: [calls('order__create', ITEMS), says(text)],
+        toolOutcome: { status: 'done', record_id: 801, noted: true },
+      });
+      await t.service.execute(row);
+      expect(sentText(t)).toBe(text);
+    });
+
+    it('M3: the one that already existed is not told as a new one', async () => {
+      const t = setup({
+        stage: stage(),
+        aiResults: [calls('order__create', ITEMS), says('Tu segundo pedido quedó creado.'), says('Ya tienes creado tu pedido ORD-700.')],
+        toolOutcome: {
+          status: 'done',
+          record_id: 700,
+          noted: true,
+          receipt: { kind: 'order', number: 'ORD-700', total: 20000, already_created: true },
+        },
+      });
+      await t.service.execute(row);
+      expect(sentText(t)).toBe('Ya tienes creado tu pedido ORD-700.');
+    });
+  });
+
   it('an order that waits for approval is never told as created', async () => {
     const t = setup({
       stage: makeStage({
