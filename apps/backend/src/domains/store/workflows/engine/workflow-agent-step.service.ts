@@ -553,8 +553,11 @@ export class WorkflowAgentStepService {
     for (;;) {
       round += 1;
       await lock.renew();
-      // QUI-1547: with the cap spent the AI may still pass the chat to a person.
-      const usable = calls < toolCap ? offered : offered.filter((o) => this.isHandoff(o));
+      // QUI-1547: with the cap spent the AI may still pass the chat to a person,
+      // or reply with an approved template when the 24-hour window is closed.
+      const overCap = (o: OfferedCapabilityTool) =>
+        this.isHandoff(o) || (!windowOpen && o.capability.key === REPLY_TEMPLATE_CAPABILITY);
+      const usable = calls < toolCap ? offered : offered.filter(overCap);
       const allowTools = usable.length > 0 && round < maxRounds;
       const input: WorkflowAiRunInput = {
         appKey: WORKFLOW_WA_AGENT_APP_KEY,
@@ -577,9 +580,10 @@ export class WorkflowAgentStepService {
       // QUI-1547: what was created (or failed) before the AI stopped is still told.
       if (result.status !== 'success' && (turn.failed || turn.attempt || turn.pending || turn.receipts.length > 0) && !(result.status !== 'skipped_quota' && result.retryable)) {
         const lost = turn.failed ?? turn.attempt;
-        return lost
-          ? this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, lost, spent())
-          : this.reply(loaded, chat, cap, seenMessage, this.systemText(turn, ''), spent());
+        if (lost) return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, lost, spent());
+        const sent = await this.reply(loaded, chat, cap, seenMessage, this.systemText(turn, ''), spent());
+        if (sent.outcome === 'window_closed') await this.leaveNote(chat.id, NOT_TOLD_NOTE);
+        return sent;
       }
       if (result.status === 'skipped_quota') {
         return { outcome: 'limit', reason: 'no_tokens', tokens, tool_calls: calls };
@@ -611,9 +615,12 @@ export class WorkflowAgentStepService {
         // Created, moved, cancelled or waiting for approval: the system writes it,
         // so no quantity, total, date or «ya quedó» of the AI reaches the customer.
         if (turn.pending || turn.receipts.length > 0) {
-          return turn.attempt && !turn.pending
-            ? this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, turn.attempt, spent())
-            : this.reply(loaded, chat, cap, seenMessage, this.systemText(turn, said), spent());
+          if (turn.attempt && !turn.pending) {
+            return this.handOffClosing(loaded, chat, offered, cap, seenMessage, turn, turn.attempt, spent());
+          }
+          const sent = await this.reply(loaded, chat, cap, seenMessage, this.systemText(turn, said), spent());
+          if (sent.outcome === 'window_closed') await this.leaveNote(chat.id, NOT_TOLD_NOTE);
+          return sent;
         }
         const text = said;
         const stop = gateStop(text, this.gateContext(turn));
@@ -664,7 +671,7 @@ export class WorkflowAgentStepService {
         let claimed = false;
         /** What the customer reads of the template. */
         let templateSaid = '';
-        if (calls >= toolCap && !(tool && this.isHandoff(tool))) {
+        if (calls >= toolCap && !(tool && overCap(tool))) {
           outcome = {
             status: 'failed',
             error: 'Se alcanzó el tope de llamadas a herramientas de este turno.',
@@ -679,7 +686,7 @@ export class WorkflowAgentStepService {
           };
         } else if (isReply) {
           calls += 1;
-          const ready = this.templateArgs(turn, templates, rawArgs);
+          const ready = this.templateArgs(turn, templates, rawArgs, tool.fixed);
           if ('stop' in ready) {
             // Review r16 (M1): like a text that is not true, it is told once; then a person follows.
             const made = turn.receipts.length > 0 || turn.created.size > 0;
@@ -766,6 +773,11 @@ export class WorkflowAgentStepService {
           if (outcome.status === 'done') {
             if (this.lostClosing(turn, templateSaid)) await this.leaveNote(chat.id, promisedSummary(templateSaid));
             return { outcome: 'replied', reason: 'template_sent', message_id: outcome.record_id, ...spent() };
+          }
+          // Review r21 (M5): a template in «Pide permiso» mode waits for approval
+          // and IS this turn's reply: end the turn without another AI round or handoff.
+          if (outcome.status === 'pending_approval') {
+            return { outcome: 'no_reply', reason: 'template_pending_approval', ...spent() };
           }
         }
         if (tool) this.trackClosing(turn, agent.on_close, tool.capability.key, argsOf(rawArgs), outcome);
@@ -1000,8 +1012,9 @@ export class WorkflowAgentStepService {
     turn: TurnState,
     templates: readonly AgentTemplate[],
     rawArgs: string,
+    fixed?: Readonly<Record<string, unknown>>,
   ): { args: Record<string, unknown>; text: string } | { error: string } | { stop: GateStop } {
-    const args = argsOf(rawArgs);
+    const args = { ...argsOf(rawArgs), ...(fixed ?? {}) };
     const name = String(args.template ?? '').trim();
     const language = String(args.language ?? '').trim();
     const named = templates.filter((t) => t.name === name);

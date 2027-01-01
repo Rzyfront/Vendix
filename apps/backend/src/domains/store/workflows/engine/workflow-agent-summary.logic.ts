@@ -32,6 +32,8 @@ const MOVES = /\b(?:marchan?|salen?|saldran?|llegan?|llegaran?|vienen?|preparamo
 /** «Estado: en preparación», «Pago: recibido» */
 const ITS_STATE = /\bestado\b|\ben (?:preparacion|proceso|camino|marcha|ruta)\b|\bpago\b.*\brecibid[oa]\b/;
 const HAPPENED = /\p{L}{2,}(?:ó|aron|ieron)(?!\p{L})/u;
+/** «Resumen de lo que pidió»: the customer's verb, not the store confirming anything. */
+const CUSTOMER_ASKED = /(?<!\p{L})lo que (?:usted |tu )?(?:pidi[oó]|solicit[oó]|eligi[oó]|escogi[oó]|indic[oó]|seleccion[oó]|escribi[oó]|mencion[oó]|prefiri[oó]|orden[oó])(?!\p{L})/gu;
 
 const TOTAL = /^[^\p{L}\d]*(?:(?:el|valor) )?total\b/u;
 
@@ -48,7 +50,7 @@ function hasState(text: string, { heard, questions }: Around, heading: boolean):
   if (saysItIsMade(text, questions) || saysItIsGoing(text)) return true;
   const flat = withoutNames(flatOf(text).replace(/\s+/g, ' ').trim(), heard);
   if (ITS_STATE.test(flat) || IT_IS.test(flat.replace(/^[^\p{L}\d]+/u, ''))) return true;
-  if (heading && (MOVES.test(flat) || HAPPENED.test(text.toLowerCase()))) return true;
+  if (heading && (MOVES.test(flat) || HAPPENED.test(text.toLowerCase().replace(CUSTOMER_ASKED, ' ')))) return true;
   return [...flat.matchAll(EACH_DONE)].some(
     ({ 0: word, index }) => heading || !/(?:ad|id)[oa]s?$/.test(word) || OF_A_SALE.test(word) || SAYS_HOW_IT_IS.test(flat.slice(0, index)),
   );

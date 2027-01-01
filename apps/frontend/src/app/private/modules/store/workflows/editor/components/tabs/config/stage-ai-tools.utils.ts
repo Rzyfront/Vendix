@@ -66,6 +66,7 @@ export interface AiToolsContext {
  */
 export function offersTool(capability: WorkflowCapability, context: AiToolsContext = {}): boolean {
   if (context.conversation && !capability.ai.conversation) return false;
+  if (capability.ai.conversation_only && !context.conversation) return false;
   const chatCustomerRead = capability.kind === 'read' && capability.scope_input !== null;
   return capability.ai.enabled && (!chatCustomerRead || context.conversation === true);
 }

@@ -461,7 +461,8 @@ export class WorkflowsModule implements OnModuleInit {
           );
         },
         chatFilterNames: async (kind, ids) => {
-          const store_id = RequestContextService.getContext()?.store_id;
+          const ctx = RequestContextService.getContext();
+          const store_id = ctx?.store_id;
           if (!store_id) return new Map();
           const where = { store_id, id: { in: ids } };
           const select = { id: true, name: true };
@@ -472,10 +473,14 @@ export class WorkflowsModule implements OnModuleInit {
                 user: { select: { id: true, first_name: true, last_name: true } },
               },
             });
+            // Review r21 (m11): never expose staff full names to an external AI with personal_data disabled.
+            const hidePeople = ctx.hide_payroll_people === true;
             return new Map(
               rows.map(({ user }) => [
                 user.id,
-                `${user.first_name ?? ''} ${user.last_name ?? ''}`.trim(),
+                hidePeople
+                  ? `Usuario #${user.id}`
+                  : `${user.first_name ?? ''} ${user.last_name ?? ''}`.trim(),
               ]),
             );
           }

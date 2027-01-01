@@ -2025,5 +2025,59 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
       await t.service.execute(row);
       expect(t.ai.run.mock.calls[0][0].tools).toBeUndefined();
     });
+
+    it('review r21 (M5): reply_template in ask mode ends the turn cleanly without handoff or free-text double send', async () => {
+      const askStage = makeStage({ tools: [{ capability: 'vendix.whatsapp.reply_template', mode: 'ask' }] });
+      const t = setup({
+        stage: askStage,
+        templates: [TEMPLATE],
+        aiResults: [answer({ 'body.0': 'Ana' }), says('Una persona confirmará.')],
+        toolOutcome: { status: 'pending_approval', call_key: 'k1' },
+      });
+      await t.service.execute(row);
+      expect(t.ai.run).toHaveBeenCalledTimes(1);
+      expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+      expect(t.agentState.claimReply).not.toHaveBeenCalled();
+      expect(t.settled[0]).toMatchObject({ outcome: 'no_reply', reason: 'template_pending_approval' });
+    });
+
+    it('review r21 (M7): reply_template honors tool.fixed for template and language', async () => {
+      const fixedStage = makeStage({
+        tools: [{ capability: 'vendix.whatsapp.reply_template', mode: 'auto', fixed: { template: 'saludo_pedido', language: 'es_CO' } }],
+      });
+      const t = setup({
+        stage: fixedStage,
+        templates: [TEMPLATE],
+        aiResults: [calls('whatsapp__reply_template', { values: { 'body.0': 'Ana' } })],
+        toolOutcome: { status: 'done', record_id: 951 },
+      });
+      await t.service.execute(row);
+      expect(t.tools.call).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(t.tools.call.mock.calls[0][0].rawArgs)).toEqual({
+        template: 'saludo_pedido',
+        language: 'es_CO',
+        values: { 'body.0': 'Ana' },
+      });
+      expect(t.settled[0]).toMatchObject({ outcome: 'replied', reason: 'template_sent', message_id: 951 });
+    });
+
+    it('review r21 (m2): reply_template can still run when max_tool_calls is spent outside the 24h window', async () => {
+      const cappedStage = makeStage({
+        max_tool_calls: 1,
+        tools: [...auto('vendix.catalog.search_products'), ...auto('vendix.whatsapp.reply_template')],
+      });
+      const t = setup({
+        stage: cappedStage,
+        templates: [TEMPLATE],
+        windowOpen: [false],
+        aiResults: [
+          calls('catalog__search_products', { query: 'hamburguesa' }),
+          answer({ 'body.0': 'Ana' }),
+        ],
+        toolOutcome: { status: 'done', record_id: 952, data: { products: [] } },
+      });
+      await t.service.execute(row);
+      expect(t.settled[0]).toMatchObject({ outcome: 'replied', reason: 'template_sent', message_id: 952 });
+    });
   });
 });

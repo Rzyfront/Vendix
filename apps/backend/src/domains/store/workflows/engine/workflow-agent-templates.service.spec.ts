@@ -2,6 +2,7 @@ import * as advertising from '../../../../messaging/advertising-window';
 import {
   WorkflowAgentTemplatesService,
   filledTemplateText,
+  sentTemplateValues,
   templateParameters,
   templateText,
 } from './workflow-agent-templates.service';
@@ -64,5 +65,53 @@ describe('QUI-1547 · WorkflowAgentTemplatesService', () => {
     const templates = await service.list(3, null);
     expect(prisma.crm_conversations.findFirst).not.toHaveBeenCalled();
     expect(templates.flatMap((t) => t.fields.map((f) => f.value))).toEqual(['', '', '', '']);
+  });
+
+  it('review r21 (M6): unlinked WhatsApp contact who sent BAJA does not get MARKETING templates', async () => {
+    const rows = [row('promo', 'MARKETING'), row('saludo')];
+    const { service, prisma } = setup(rows, CHAT);
+    (prisma as any).crm_messages = {
+      findMany: jest.fn(async () => [{ body: 'BAJA', origin_key: 'whatsapp_keyword', sent_at: new Date(), created_at: new Date() }]),
+    };
+    const names = (await service.list(3, 31)).map((t) => t.name);
+    expect(names).toEqual(['saludo']);
+  });
+
+  it('review r21 (m3): renders and reads carousel card body variables', () => {
+    const design = {
+      name: 'carrusel',
+      language: 'es_CO',
+      category: 'UTILITY' as const,
+      body: { text: 'Hola {{1}}' },
+      buttons: [],
+      carousel: {
+        cards: [
+          { header: { format: 'IMAGE' as const }, body: { text: 'Total {{1}}' }, buttons: [] },
+          { header: { format: 'IMAGE' as const }, body: { text: 'Envío {{1}}' }, buttons: [] },
+        ],
+      },
+    };
+    const tpl = {
+      name: 'carrusel',
+      language: 'es_CO',
+      design,
+      fields: [
+        { key: 'body.0', label: 'Variable 1', example: '', value: '' },
+        { key: 'card.0.body.0', label: 'Tarjeta 1, variable 1', example: '', value: '' },
+        { key: 'card.1.body.0', label: 'Tarjeta 2, variable 1', example: '', value: '' },
+      ],
+    };
+    const rendered = filledTemplateText(tpl, [
+      { key: 'body.0', value: 'Ana' },
+      { key: 'card.0.body.0', value: '$50.000' },
+      { key: 'card.1.body.0', value: 'Gratis' },
+    ]);
+    expect(rendered).toBe('Hola Ana\nTarjeta 1: Total $50.000\nTarjeta 2: Envío Gratis');
+    expect(
+      templateText(
+        design,
+        sentTemplateValues({ variables: ['Ana'], carousel: [{ body: ['$50.000'] }, { body: ['Gratis'] }] }),
+      ),
+    ).toBe(rendered);
   });
 });

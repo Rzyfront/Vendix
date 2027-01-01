@@ -20,6 +20,7 @@ import { CancelBookingDto } from '../../../reservations/dto/cancel-booking.dto';
 import { RescheduleBookingDto } from '../../../reservations/dto/reschedule-booking.dto';
 import { conversationOfInstance, startedFromWhatsappChat } from '../../inbound/workflow-whatsapp-conversation';
 import { WorkflowAssignmentService } from '../workflow-assignment.service';
+import { REPEATED_WITHIN_MS } from './chat-sale.util';
 import {
   WorkflowActionContext,
   WorkflowActionGroup,
@@ -258,6 +259,19 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
       ? await conversationOfInstance(this.prisma.withoutScope() as never, ctx.instance.store_id, ctx.instance.id)
       : null;
     if (conversationId) {
+      if (this.prisma.products?.findFirst) {
+        const activeService = await ctx.asPublisher(() =>
+          this.prisma.products.findFirst({
+            where: { id: dto.product_id, store_id: ctx.instance.store_id, state: 'active' },
+            select: { id: true },
+          }),
+        );
+        if (!activeService) {
+          throw new WorkflowActionInputError(
+            `El servicio #${dto.product_id} no está activo en el catálogo de esta tienda.`,
+          );
+        }
+      }
       const repeated = await ctx.asPublisher(() => this.repeatedBooking(ctx, conversationId, dto));
       if (repeated) return repeated;
     }
@@ -319,37 +333,60 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
       where: {
         store_id: storeId,
         id: { in: marks.map((mark) => Number(mark.business_ref_id)) },
-        product_id: dto.product_id,
         // One day of slack: «today» of the store may still be yesterday in UTC.
         date: { gte: new Date(new Date(Date.now() - DAY_MS).toISOString().slice(0, 10)) },
         status: { notIn: ['cancelled', 'no_show', 'completed'] },
       },
       orderBy: { id: 'desc' },
-      select: { id: true, booking_number: true, provider_id: true, product_variant_id: true, date: true, start_time: true },
+      select: {
+        id: true,
+        booking_number: true,
+        product_id: true,
+        provider_id: true,
+        product_variant_id: true,
+        date: true,
+        start_time: true,
+        created_at: true,
+      },
     })) as Array<{
       id: number;
       booking_number: string;
+      product_id?: number;
       provider_id: number | null;
       product_variant_id: number | null;
       date: Date;
       start_time: string;
+      created_at?: Date | null;
     }>;
     if (!alive.length) return null;
     const dayOf = (date: Date) => date.toISOString().slice(0, 10);
+    const sameProduct = (booking: { product_id?: number }) =>
+      booking.product_id === undefined || booking.product_id === dto.product_id;
     const same = alive.find(
       (booking) =>
+        sameProduct(booking) &&
         dayOf(booking.date) === dayOf(new Date(dto.date)) &&
         booking.start_time === dto.start_time &&
         booking.product_variant_id === (dto.product_variant_id ?? null),
     );
     if (!same) {
-      const [live] = alive;
+      const live =
+        alive.find((booking) => sameProduct(booking)) ??
+        alive.find(
+          (booking) =>
+            booking.created_at && Date.now() - new Date(booking.created_at).getTime() <= REPEATED_WITHIN_MS,
+        );
+      if (!live) return null;
+      const otherService = live.product_id !== undefined && live.product_id !== dto.product_id;
       throw new WorkflowNeedsPersonError(
-        `en este chat ya existe la reserva ${live.booking_number} de ese servicio para el ${dayOf(live.date)} a las ${live.start_time}, ` +
-          `y ahora pide el ${dayOf(new Date(dto.date))} a las ${dto.start_time}. No se creó otra: una persona de la tienda debe mover la que ya existe o confirmar que es aparte.`,
+        otherService
+          ? `en este chat ya existe la reserva reciente ${live.booking_number} para el ${dayOf(live.date)} a las ${live.start_time}, ` +
+              `y ahora pide otro servicio. No se creó otra: una persona de la tienda debe confirmar si la reemplaza o si es aparte.`
+          : `en este chat ya existe la reserva ${live.booking_number} de ese servicio para el ${dayOf(live.date)} a las ${live.start_time}, ` +
+              `y ahora pide el ${dayOf(new Date(dto.date))} a las ${dto.start_time}. No se creó otra: una persona de la tienda debe mover la que ya existe o confirmar que es aparte.`,
       );
     }
-    if (dto.provider_id !== undefined && same.provider_id !== null && same.provider_id !== dto.provider_id) {
+    if (dto.provider_id !== undefined && same.provider_id !== dto.provider_id) {
       throw new WorkflowNeedsPersonError(
         `en este chat ya existe la reserva ${same.booking_number} para ese servicio y esa hora, con otra persona que atiende. ` +
           'Una persona de la tienda debe revisar si es otra o si se corrige la que ya existe.',

@@ -15,8 +15,9 @@ const DELIVERY: Record<string, string> = { home_delivery: 'Domicilio', pickup: '
 /** «2 x Hamburguesa (sin cebolla)»; the server adds the name to each line. */
 function lineText(line: unknown): string {
   if (!isRecord(line)) return String(line);
-  const name = typeof line['name'] === 'string' ? line['name'] : `Producto #${line['product_id']}`;
-  const note = typeof line['notes'] === 'string' && line['notes'] ? ` (${line['notes']})` : '';
+  const rawName = typeof line['name'] === 'string' ? line['name'].trim() : '';
+  const name = rawName || `Producto #${line['product_id']}`;
+  const note = typeof line['notes'] === 'string' && line['notes'].trim() ? ` (${line['notes'].trim()})` : '';
   return `${line['quantity'] ?? 1} x ${name}${note}`;
 }
 
@@ -40,5 +41,6 @@ export function aiCallArgs(capability: string, args: Record<string, unknown> | n
       }
       if (key === 'delivery_type') return { key, label: 'Entrega', value: DELIVERY[String(value)] ?? String(value) };
       return { key, label, value: isRecord(value) || Array.isArray(value) ? JSON.stringify(value) : String(value) };
-    });
+    })
+    .filter((arg) => arg.value.trim() !== '');
 }

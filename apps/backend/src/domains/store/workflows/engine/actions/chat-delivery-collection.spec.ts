@@ -179,4 +179,25 @@ describe('QUI-1547 · from the chat to the route sheet: who delivers has to coll
     await actions.handlers['vendix.order.create']!(ctx({ ...DELIVERY, delivery_type: 'pickup', delivery_address: undefined }));
     expect(saved).toMatchObject({ delivery_type: 'pickup', grand_total: 42000, remaining_balance: 0 });
   });
+
+  it('review r21 (M4): a fixed-product WhatsApp delivery still sets unpaid_delivery and keeps address/payment/contact', async () => {
+    await actions.handlers['vendix.order.create']!(
+      ctx({
+        product_id: 8,
+        quantity: 2,
+        contact_name: 'Ana Pérez',
+        delivery_type: 'home_delivery',
+        delivery_address: 'Calle 5 # 10-20, barrio Centro',
+        payment_method: 'Efectivo al recibir',
+      }),
+    );
+    expect(saved).toMatchObject({
+      delivery_type: 'home_delivery',
+      channel: 'whatsapp',
+      grand_total: 42000,
+      total_paid: 0,
+      remaining_balance: 42000,
+    });
+    expect(saved.notes).toContain('Calle 5 # 10-20');
+  });
 });

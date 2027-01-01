@@ -14,10 +14,10 @@ const THE = '(?:tus?|sus?|el|la|est[ea]|es[ea])';
 const THEIRS = `(?:${THE} (?:\\p{L}+ )?${MONEY_IN}|(?:(?:tus|sus|los|el total de) )?importe)(?!\\p{L})`;
 const SOFTLY = '(?:(?:ya|bien|aqui|correctamente|exitosamente|con exito|claro|nos|se|me) )*';
 const CHECKED = '(?:confirmad|aprobad|verificad|validad|acreditad)[oa]s?';
-const IS_IN = `(?:${CHECKED}|(?:recibid|registrad|procesad|aplicad|reflejad)[oa]s?|exitos[oa]|list[oa])`;
+const IS_IN = `(?:${CHECKED}|(?:recibid|registrad|procesad|aplicad|reflejad|realizad|completad|efectuad)[oa]s?|exitos[oa]|list[oa])`;
 /** Review r17 (m1): an amount asks for the plural, «ya nos llegaron los $42.000». */
 const CAME = '(?:llego|llegaron|entro|entraron|ingreso|ingresaron|cayo|cayeron)';
-const SHOWED = '(?:acredito|acreditaron|reflejo|reflejaron|registro|registraron|confirmo|confirmaron|aprobo|aprobaron)';
+const SHOWED = '(?:acredito|acreditaron|reflejo|reflejaron|registro|registraron|confirmo|confirmaron|aprobo|aprobaron|realizo|realizaron|completo|completaron|efectuo|efectuaron|proceso|procesaron)';
 const THE_AMOUNT = '(?:tus|sus|los) importe';
 const ENDS = '(?= *(?:[.,;!]|$))';
 /** «Está correcto», «coincide con el total»: reviewing it is not seeing the money. */
@@ -129,7 +129,7 @@ const pastOf = (text: string): string =>
   text
     .normalize('NFC')
     .toLowerCase()
-    .replace(/(?<!\p{L})(confirm|registr|aprob|valid|acredit)[éó](?!\p{L})/gu, '$1ado')
+    .replace(/(?<!\p{L})(confirm|registr|aprob|valid|acredit|realiz|complet|efectu|proces)[éó](?!\p{L})/gu, '$1ado')
     .replace(/(?<!\p{L})verifi(?:qué|có)(?!\p{L})/gu, 'verificado');
 
 /** What `sentence` (without its questions) gives for paid, or null. `paying`: the customer was talking of their payment. */

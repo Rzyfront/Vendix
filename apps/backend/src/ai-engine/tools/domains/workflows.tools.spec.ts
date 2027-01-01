@@ -303,6 +303,7 @@ describe('workflows_list', () => {
       key: 'compras',
       name: 'Compras',
       status: 'active',
+      trigger_priority: null,
       published_version: 3,
       has_draft: true,
     });

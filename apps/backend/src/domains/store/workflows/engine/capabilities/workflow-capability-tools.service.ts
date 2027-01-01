@@ -37,6 +37,7 @@ import {
 import { CHAT_CUSTOMER_ERROR, ChatCallCheck, checkChatCall } from './chat-customer.guard';
 import { conversationOfInstance } from '../../inbound/workflow-whatsapp-conversation';
 import { WorkflowWhatsappPendingSignal } from '../../inbound/workflow-whatsapp-pending.signal';
+import { repliesCap } from '../workflow-agent-step.logic';
 
 /** History entries of the AI tool calls (append-only timeline). */
 export const AI_TOOL_EVENT = {
@@ -234,6 +235,38 @@ export class WorkflowCapabilityToolsService {
       );
       if (!check.ok) return { status: 'failed', error: CHAT_CUSTOMER_ERROR, refused: 'not_chat_customer' };
       map = check.map;
+      // Review r21 (M4): a WhatsApp chat flow with a fixed product still goes
+      // through the chat sale path (unpaid_delivery, delivery/contact/payment,
+      // sellable catalog and 30-min deduplication).
+      if (
+        (cap.key === 'vendix.order.create' || cap.key === 'vendix.quotation.create') &&
+        map['items'] === undefined &&
+        map['product_id'] !== undefined
+      ) {
+        const productId = Number(map['product_id']);
+        const quantity = Number(map['quantity']);
+        const rawVariant = map['product_variant_id'];
+        const variantId =
+          rawVariant === undefined || rawVariant === null || rawVariant === '' ? undefined : Number(rawVariant);
+        if (!Number.isInteger(productId) || productId <= 0 || !Number.isInteger(quantity) || quantity <= 0) {
+          return {
+            status: 'failed',
+            error: 'product_id y quantity deben ser números enteros mayores que cero.',
+            refused: 'invalid_args',
+          };
+        }
+        if (variantId !== undefined && (!Number.isInteger(variantId) || variantId <= 0)) {
+          return {
+            status: 'failed',
+            error: 'product_variant_id debe ser un número entero mayor que cero.',
+            refused: 'invalid_args',
+          };
+        }
+        map = {
+          ...map,
+          items: [{ product_id: productId, quantity, ...(variantId !== undefined && { product_variant_id: variantId }) }],
+        };
+      }
     }
     if (
       cap.key === 'vendix.receivable.register_payment' &&
@@ -498,7 +531,7 @@ export class WorkflowCapabilityToolsService {
         'ask',
       );
       if (cap.key === 'vendix.whatsapp.reply_template' && outcome.status === 'done' && !outcome.repeated) {
-        await this.countReply(instance);
+        await this.countReply(instance, stageKey);
       }
       return outcome;
     } finally {
@@ -507,10 +540,18 @@ export class WorkflowCapabilityToolsService {
   }
 
   /** The approved template already left: it only counts against the cap (best effort). */
-  private async countReply(instance: WorkflowInstanceRow): Promise<void> {
+  private async countReply(instance: WorkflowInstanceRow, stageKey: string): Promise<void> {
     try {
       const conversationId = await conversationOfInstance(this.prisma as never, instance.store_id, instance.id);
-      if (conversationId) await this.agentState?.countReply(instance.store_id, conversationId);
+      if (!conversationId) return;
+      let cap: number | undefined;
+      const version = await this.prisma.workflow_versions.findFirst({
+        where: { id: instance.version_id, store_id: instance.store_id },
+        select: { definition: true },
+      });
+      const stage = version ? findStage(version.definition as WorkflowDefinitionV1, stageKey) : undefined;
+      if (stage?.agent) cap = repliesCap(stage.agent);
+      await this.agentState?.countReply(instance.store_id, conversationId, cap);
     } catch (e) {
       this.logger.warn(`Reply of request ${instance.id} not counted: ${(e as Error)?.message}`);
     }

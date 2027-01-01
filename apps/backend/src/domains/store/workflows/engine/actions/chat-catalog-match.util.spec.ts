@@ -176,4 +176,12 @@ describe('QUI-1547 · matchChatCatalog', () => {
     expect(queryAlternatives('gaseosas')).toContain('refresco');
     expect(queryAlternatives('gaseosa')).toContain('bebida');
   });
+
+  it('review r21 (m8): handles -es plurals in synonyms', () => {
+    expect(queryAlternatives('celulares')).toContain('smartphone');
+    expect(queryAlternatives('pantalones')).toContain('jean');
+    expect(queryAlternatives('televisores')).toContain('tv');
+    expect(queryAlternatives('computadores')).toContain('laptop');
+    expect(queryAlternatives('pasteles')).toContain('torta');
+  });
 });

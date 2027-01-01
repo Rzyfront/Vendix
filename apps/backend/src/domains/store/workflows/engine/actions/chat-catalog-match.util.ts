@@ -78,7 +78,11 @@ const CATEGORY_SCORE = MIN_CANDIDATE_SCORE;
 const ONE_WORD_SCORE = 20;
 const CLEAR_WORD = 0.75;
 
-const singular = (word: string): string => (word.length > 3 ? word.replace(/s$/, '') : word);
+const singular = (word: string): string => {
+  if (word.length <= 3) return word;
+  if (word.length > 4 && /[aeiou][rlnjd]es$/.test(word)) return word.slice(0, -2);
+  return word.replace(/s$/, '');
+};
 const wordsKey = (text: string): string => text.split(' ').map(singular).join(' ');
 
 /** «Uñas»: without its ñ it is the article «unas». */

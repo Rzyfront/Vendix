@@ -5195,8 +5195,15 @@ export class OrdersService {
         id: orderId,
         store_id: storeId,
         total_paid: 0,
-        remaining_balance: { gt: 0 },
-        OR: [{ payment_form: null }, { payment_form: { not: '2' } }],
+        AND: [
+          { OR: [{ payment_form: null }, { payment_form: { not: '2' } }] },
+          {
+            OR: [
+              { remaining_balance: { gt: 0 } },
+              { delivery_type: 'home_delivery', grand_total: 0 },
+            ],
+          },
+        ],
       },
       data: { remaining_balance: grandTotal },
     });

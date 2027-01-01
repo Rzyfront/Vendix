@@ -1,5 +1,5 @@
 import { ClosingKind, DEPENDS, KnownRecord, SavedRecord, names, plain } from './workflow-agent-closing.logic';
-import { flatOf, withoutCourtesy } from './workflow-agent-plain-answer.logic';
+import { REASSURES, flatOf, withoutCourtesy } from './workflow-agent-plain-answer.logic';
 
 /**
  * Review r8 of QUI-1547 (M1) · What a sentence says of a saved record, datum by
@@ -7,7 +7,7 @@ import { flatOf, withoutCourtesy } from './workflow-agent-plain-answer.logic';
  * around them do not matter. Pure: nothing here reads the database.
  */
 
-export const words = (text: string): string[] => plain(text).match(/\p{L}+|\d+/gu) ?? [];
+export const words = (text: string): string[] => plain(text).match(/\p{L}+|\d+(?:\/\d+)?/gu) ?? [];
 const singular = (word: string): string => word.replace(/s$/, '');
 export const sameWord = (a: string, b: string): boolean =>
   singular(a) === singular(b) || (a.length > 4 && b.length > 4 && a.replace(/es$/, '') === b.replace(/es$/, ''));
@@ -28,11 +28,11 @@ export const KIND_WORDS: Readonly<Record<ClosingKind, RegExp>> = {
 };
 export const IN_A_WHILE =
   /\b(?:en|de) (?:(?:unos|aproximadamente|menos de|como|maximo|mas o menos) )*(?:\d+|una|media|dos)(?: ?(?:a|-|o|y) ?\d+)? ?(?:min\p{L}*|horas?)\b/gu;
-/** «Va por la 80» is a street, not an hour. */
-export const CLOCK = /\b(?:a )?(?:las (?=(?:[01]?\d|2[0-4])\b)|la (?=1\b))(\d{1,2})(?:[:.](\d\d))?(?: ?(am|pm)\b| (?:de|en|por) la (manana|tarde|noche)\b)?|\b(\d{1,2})[:.](\d\d)(?: ?(am|pm)\b)?|\b(\d{1,2}) ?(am|pm)\b/g;
-const WEEKDAYS = ['domingo', 'lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado'];
+/** «Va por la 80» is a street, not an hour; «45.000» is money, not `45:00`. */
+export const CLOCK = /\b(?:a )?(?:las (?=(?:[01]?\d|2[0-4])\b)|la (?=1\b))(\d{1,2})(?:[:.]([0-5]\d)(?!\d))?(?: ?(am|pm)\b| (?:de|en|por) la (manana|tarde|noche)\b)?|\b([01]?\d|2[0-4])[:.]([0-5]\d)(?!\d)(?: ?(am|pm)\b)?|\b([01]?\d|2[0-4]) ?(am|pm)\b/g;
+export const WEEKDAYS = ['domingo', 'lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado'];
 const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
-export const MONEY = /\$\s?(\d{1,3}(?:[.,]\d{3})+|\d+)(?:[.,]\d{1,2}(?!\d))?|\btotal(?: es)?(?: de)?:? ?(\d{1,3}(?:[.,]\d{3})+|\d{4,})/g;
+export const MONEY = /\$\s?(\d{1,3}(?:[.,]\d{3})+|\d+)(?:[.,]\d{1,2}(?!\d))?|\b(?:total|valor)(?: es)?(?: de)?:? ?(\d{1,3}(?:[.,]\d{3})+|\d{4,})/g;
 
 /** «A las 3» is 15:00 or 03:00; with «pm» only 15:00. */
 export function sameTime(saved: string, match: RegExpMatchArray): boolean {
@@ -48,6 +48,9 @@ export function sameTime(saved: string, match: RegExpMatchArray): boolean {
 const addDays = (day: string, days: number): string =>
   new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 
+/** «1/2 pollo», «1/4 libra»: a fraction before a product/unit, never a calendar date. */
+const FRACTION_NEXT = /^(?:de|del|a|al|en|para|por|y|o|es|fue|esta|quedo|ya|am|pm)$/;
+
 /** Takes the saved date out of the sentence; null when it gives another one. */
 export function withoutDate(flat: string, saved: string | undefined, today: string): string | null {
   let wrong = false;
@@ -58,7 +61,11 @@ export function withoutDate(flat: string, saved: string | undefined, today: stri
   const day = saved ? new Date(`${saved}T00:00:00Z`) : null;
   const out = flat
     .replace(/\b\d{4}-\d\d-\d\d\b/g, (said) => check(said === saved))
-    .replace(/\b(\d{1,2})\/(\d{1,2})(?:\/\d{2,4})?\b/g, (_all, d: string, m: string) => check(day?.getUTCDate() === Number(d) && day.getUTCMonth() + 1 === Number(m)))
+    .replace(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/g, (all, d: string, m: string, y: string | undefined, at: number, whole: string) => {
+      const nextWord = whole.slice(at + all.length).match(/^\s+(\p{L}{3,})/u)?.[1];
+      if (!y && Number(d) < Number(m) && Number(m) <= 8 && nextWord && !FRACTION_NEXT.test(nextWord)) return all;
+      return check(day?.getUTCDate() === Number(d) && day.getUTCMonth() + 1 === Number(m));
+    })
     .replace(new RegExp(`\\b(\\d{1,2}) de (${MONTHS.join('|')})\\b(?: (?:de|del) \\d{4})?`, 'g'), (_all, d: string, m: string) =>
       check(day?.getUTCDate() === Number(d) && MONTHS[day.getUTCMonth()] === m),
     )
@@ -111,7 +118,7 @@ export interface ToldRecord {
 }
 
 const NEVER_HAPPENED = ['cancelled', 'refunded', 'rejected', 'expired', 'no_show'];
-const OVER = [...NEVER_HAPPENED, 'delivered', 'finished', 'completed', 'converted'];
+export const OVER = [...NEVER_HAPPENED, 'delivered', 'finished', 'completed', 'converted'];
 const ARRIVED = ['delivered', 'finished', 'completed'];
 const LEFT = ['shipped', 'arriving', 'sent', 'accepted', 'converted', ...ARRIVED];
 const MADE = ['processing', 'in_progress', 'attending', 'arriving', 'pending_delivery', 'shipped', ...ARRIVED];
@@ -273,7 +280,7 @@ const OWES_NONE = new RegExp(
   `\\bno (?:(?:me|nos|te|le) )?(?:tienes?|debes?|hay|necesitas?|falta|queda|toca|hace falta|es necesario) (?:que |por )?(?:pag(?:ar|ues)|cancelar|abonar|consignar|transferir)(?:l[eo]|nos|me)?(?: (?:mas|ya))*(?: nada(?!\\p{L})${OF_A_CHARGE}|${ENDS_THERE})|` +
     `\\bno (?:(?:me|nos|te|le|se) )?(?:aparec|figur|registr|present|ve|hay|tien|qued|encuentr|encontr|exist)\\p{L}* (?:(?:ya|aqui|ningun[oa]?|algun[oa]?|mas|otr[oa]s?|en el sistema) )*(?:deudas?|saldos?)(?!\\p{L})(?! (?:a favor|disponible|suficiente|de puntos|en (?:nequi|daviplata|tu)))|` +
     `\\bnada (?:mas )?(?:por|que) pagar(?!\\p{L})${OF_A_CHARGE}|\\bno (?:me|nos) debes(?! (?:que|de))(?: nada)?${ENDS_THERE}|` +
-    `\\b(?:saldos?|cuentas?|deudas?|pendientes?)(?: (?:pendiente|total|actual|es|esta|estan|queda|quedo|quedaron|en|de|a|por|pagar))* ceros?(?!\\p{L})|\\blibres? de (?:deudas?|saldos?)(?!\\p{L})`,
+    `\\b(?:saldos?|cuentas?|deudas?|pendientes?)(?: (?:pendiente|total|actual|es|esta|estan|queda|quedo|quedaron|en|de|a|por|pagar))* (?:ceros?|\\$? ?0(?: (?:pesos|cop))?)(?!\\p{L}|\\d|[.,]\\d)|\\blibres? de (?:deudas?|saldos?)(?!\\p{L})`,
   'u',
 );
 /** DINERO · Review r14 (m1): it tells the customer that they owe nothing. */
@@ -286,8 +293,9 @@ export const saysNothingOwed = (sentence: string): boolean => {
 const PAID =
   /\b(?:recib(?!amos)|confirm|aprob|registr|verific)(?!(?:a|an|ar|ir|ara|aran|ira|iran)(?!\p{L}))\p{L}* (?:el|tu|su) (?:pago|abono|transferencia|comprobante)\b|\b(?:tu|el|su) (?:pago|abono|transferencia|comprobante)\b[^,;.]{0,50}?\b(?:recibid|confirmad|aprobad|registrad|verificad|acreditad)[oa]\b/gu;
 const DENIES = /\b(?:no|nunca|tampoco|ni|sin)\b/;
-/** What the sentence says before `at`, from the last comma or «y». */
-export const clauseBefore = (flat: string, at: number): string => flat.slice(0, at).split(/[,;:.]|\b(?:y|pero)\b/).pop() ?? '';
+/** What the sentence says before `at`, from the last comma or «y» (without «no te preocupes»/«no hay problema»). */
+export const clauseBefore = (flat: string, at: number): string =>
+  (flat.slice(0, at).split(/[,;:.]|\b(?:y|pero)\b/).pop() ?? '').replace(REASSURES, ' ');
 
 /** How it goes: null when the sentence does not tell it. */
 function stateTold(flat: string, saved: SavedRecord): Told | null {
@@ -314,9 +322,9 @@ function stateTold(flat: string, saved: SavedRecord): Told | null {
   return found;
 }
 
-/** «$42.000», «42.000», «42000 pesos», «42 mil», «un total de 42000». */
+/** «$42.000», «42.000», «0 pesos», «50000 COP», «42 mil», «debes 99000», «un total de 42000». */
 export const ANY_MONEY =
-  /\$\s?(\d{1,3}(?:[.,]\d{3})+|\d+)(?:[.,]\d{1,2}(?!\d))?( mil\b)?|(?<![\d.,])(\d{1,3}(?:[.,]\d{3})+(?![.,]?\d)|\d{4,6}(?= pesos\b))|\b(\d{1,3})( mil)\b|\b(?:total|valor)(?: es)?(?: de)?:? ?(\d{1,3}(?:[.,]\d{3})+|\d{4,})/g;
+  /\$\s?(\d{1,3}(?:[.,]\d{3})+|\d+)(?:[.,]\d{1,2}(?!\d))?( mil\b)?|(?<![\d.,])(\d{1,3}(?:[.,]\d{3})+(?![.,]?\d)|\d+(?= (?:pesos|cop)\b))|\b(\d{1,3})( mil)\b|\b(?:total|valor|saldo|debes|debe|pagas|faltan?|por pagar|a pagar)(?: pagar)?(?: es| son| en)?(?: de)?:? ?(\d{1,3}(?:[.,]\d{3})+|\d{4,}|0\b)/g;
 const OWED = /\b(?:saldo|deb(?:es|e)|pendientes?|faltan?|resta\p{L}*|por pagar|abono|abonaste)\b/u;
 
 /** Every amount of a sentence (already `plain`). */
@@ -409,7 +417,12 @@ export function toldOf(sentence: string, record: KnownRecord, ctx: { today: stri
   let unknown = state === 'unknown' || (ANOTHER_THING.test(flat) && /\b\p{L}+(?:ad|id)[oa]s?\b/u.test(flat) && state === null);
   flat = withoutCourtesy(flat);
   // How long it takes is not saved: the owner's rules say it.
-  if (record.kind === 'order') flat = flat.replace(IN_A_WHILE, ' ').replace(SEVERAL_MINUTES, ' ').replace(/\b(?:hoy|(?<!\bla )manana)\b/g, ' ');
+  if (record.kind === 'order') {
+    flat = flat.replace(IN_A_WHILE, ' ').replace(SEVERAL_MINUTES, ' ').replace(/\b(?:hoy|(?<!\bla )manana)\b/g, ' ');
+    if (!saved.date && OVER.includes(saved.state ?? '')) {
+      flat = flat.replace(new RegExp(`\\b(?:ayer|${WEEKDAYS.join('|')})\\b`, 'g'), ' ');
+    }
+  }
   let wrong = false;
   flat = flat.replace(CLOCK, (...match) => {
     if (record.kind === 'booking' && !(saved.start_time && sameTime(saved.start_time, match as unknown as RegExpMatchArray))) wrong = true;

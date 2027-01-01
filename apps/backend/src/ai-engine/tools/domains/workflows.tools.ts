@@ -641,6 +641,7 @@ interface DefinitionRef {
   name: string;
   status: string;
   is_enabled: boolean;
+  trigger_priority: number | null;
   version: number | null;
   has_unpublished_changes: boolean;
 }
@@ -676,6 +677,7 @@ interface DefinitionSummary {
   name: string;
   status: string;
   is_enabled?: boolean;
+  trigger_priority?: number | null;
   published_version: { version: number } | null;
   has_unpublished_changes?: boolean;
 }
@@ -997,6 +999,7 @@ export function createWorkflowsTools(
         name: d.name,
         status: d.status,
         is_enabled: d.is_enabled !== false,
+        trigger_priority: d.trigger_priority ?? null,
         version: d.published_version?.version ?? null,
         has_unpublished_changes: d.has_unpublished_changes === true,
       },
@@ -1312,8 +1315,7 @@ export function createWorkflowsTools(
     for (const id of ids) {
       const found = await resolveDefinition({ definition_id: id });
       if (!found.ok) return found;
-      const row = (await deps.definitions.get(id)) as unknown as { trigger_priority?: number | null };
-      flows.push({ id, name: found.value.name, place: row.trigger_priority ?? null });
+      flows.push({ id, name: found.value.name, place: found.value.trigger_priority });
     }
     return { ok: true, value: { ids, flows } };
   }
@@ -1541,6 +1543,7 @@ export function createWorkflowsTools(
             key: d.key,
             name: d.name,
             status: d.status,
+            trigger_priority: d.trigger_priority ?? null,
             published_version: d.published_version?.version ?? null,
             has_draft: d.has_draft,
           })),
@@ -2434,8 +2437,12 @@ export function createWorkflowsTools(
           name: def.name,
           status: def.status,
           enabled: def.is_enabled,
+          trigger_priority: def.trigger_priority,
           published_version: def.version,
           unpublished_changes: def.has_unpublished_changes,
+          draft_updated_at: draft.draft_updated_at
+            ? new Date(draft.draft_updated_at).toISOString()
+            : null,
           draft: draft.definition,
           ...(published === null
             ? { published: null }

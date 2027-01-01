@@ -61,7 +61,7 @@ const DONE_FOR_YOU: readonly RegExp[] = [
     'u',
   ),
   /\b(?:te|l[oa]s?) tenemos (?:ya )?(?:list|separad|apartad|en preparacion)/,
-  new RegExp(`\\btus?\\s+(?!${NOT_BOUGHT}\\b)\\p{L}+`, 'u'),
+  new RegExp(`\\btus?\\s+(?!(?:(?:nuev[oa]|otr[oa]|anterior|ultim[oa]|actual|proxim[oa])\\s+)?${NOT_BOUGHT}\\b)\\p{L}+`, 'u'),
   /\bqued(?:o|aron|aste)\s+(?!agotad|sin\b|pendient|cancelad|atent|a la orden|al pendiente)/,
   /\bqued(?:a|an|as)\s+(?:(?:ya|todo|muy|bien)\s+)*(?:list|pedid|confirmad|anotad|apuntad|registrad|agendad|reservad|separad|apartad|para\b|hecho|(?:el|este|hoy|manana)\b|a las? \d)/,
   new RegExp(`\\b(?:he|hemos|acabo de|acabamos de)\\s+\\p{L}{4,}(?!\\s+(?:tus?|el|la|los)\\s+${NOT_BOUGHT}\\b)(?!\\p{L})`, 'u'),
@@ -86,7 +86,7 @@ const PRICED = /\b(?:cuesta|cuestan|vale|valen|precios?|costo|valor|tarifa|grati
 const IN_GENERAL =
   /\b(?:domicilios|envios|entregas|pedidos|normalmente|generalmente|usualmente|promedio|suelen?|tardan?|demoran?|tiempo)\b/;
 /** «No te preocupes»: denies nothing. */
-const REASSURES = /\bno (?:te preocupes|se preocupe|hay (?:problema|de que|lio))\b|\bsin problema\b/g;
+export const REASSURES = /\bno (?:te preocupes|se preocupe|hay (?:problema|de que|lio|inconveniente|falla|afan))\b|\bsin (?:problema|inconveniente|afan)\b/g;
 
 /** Said when the sale is over: it wishes something, it tells nothing. */
 const FAREWELLS =

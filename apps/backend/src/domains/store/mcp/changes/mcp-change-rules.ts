@@ -146,11 +146,12 @@ export const MCP_CHANGES: Readonly<Record<string, ChangeRules>> = {
   },
   workflows_create_from_template: { args: { template_key: TOLD }, ...FLOW_SUMMARY },
   workflows_set_state: { args: { ...FLOW_REF, action: TOLD } },
+  // Review r21 (m11): sin assigned_to_user_ids (list_store_users está prohibido en MCP
+  // y sondear IDs de personal expondría nombres con personal_data: false).
   workflows_set_chat_trigger: {
     args: {
       ...FLOW_REF,
       only_unassigned: TOLD,
-      assigned_to_user_ids: TOLD,
       tags_any: TOLD,
       tags_all: TOLD,
       segments_any: TOLD,

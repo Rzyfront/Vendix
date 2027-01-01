@@ -359,10 +359,12 @@ describe('WorkflowPeopleActions', () => {
             rows.map((over) => ({
               id: 50,
               booking_number: 'BKG-50',
+              product_id: 8,
               provider_id: 3,
               product_variant_id: null,
               date: new Date('2026-12-20'),
               start_time: '09:30',
+              created_at: new Date(),
               ...over,
             })),
           ),
@@ -379,7 +381,6 @@ describe('WorkflowPeopleActions', () => {
         expect(prisma.bookings.findMany.mock.calls[0][0].where).toMatchObject({
           store_id: 1,
           id: { in: [50] },
-          product_id: 8,
           status: { notIn: ['cancelled', 'no_show', 'completed'] },
         });
         expect(reservations.create).not.toHaveBeenCalled();
@@ -390,6 +391,7 @@ describe('WorkflowPeopleActions', () => {
         ['otra hora que no se cruza', { start_time: '15:00' }],
         ['otro día', { date: new Date('2026-12-22') }],
         ['otra variante', { product_variant_id: 4 }],
+        ['otro servicio recién agendado (r21 m10)', { product_id: 99 }],
       ])('mover la cita (%s) no crea una segunda reserva: decide una persona', async (_name, over) => {
         existing(over);
         const moved = run('vendix.booking.create', map);
@@ -398,10 +400,20 @@ describe('WorkflowPeopleActions', () => {
         expect(reservations.create).not.toHaveBeenCalled();
       });
 
-      it('con otro profesional decide una persona', async () => {
+      it('con otro profesional (incluso cuando la reserva no tenía) decide una persona', async () => {
         existing({ provider_id: 4 });
         await expect(run('vendix.booking.create', map)).rejects.toBeInstanceOf(WorkflowNeedsPersonError);
+        existing({ provider_id: null });
+        await expect(run('vendix.booking.create', map)).rejects.toBeInstanceOf(WorkflowNeedsPersonError);
         expect(reservations.create).not.toHaveBeenCalled();
+      });
+
+      it('rechaza un servicio inactivo en chat de WhatsApp (r21 m10)', async () => {
+        existing();
+        prisma.products = { findFirst: jest.fn().mockResolvedValue(null) };
+        await expect(run('vendix.booking.create', map)).rejects.toBeInstanceOf(WorkflowActionInputError);
+        expect(reservations.create).not.toHaveBeenCalled();
+        delete prisma.products;
       });
 
       it('sin una reserva viva de ese servicio sí se reserva', async () => {

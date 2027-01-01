@@ -1,4 +1,5 @@
 import { CHAT_SELLABLE_WHERE } from '../../../customers/crm/chat-orders/sellable-catalog.util';
+import { sellableStockLevelsWhere } from '../../../inventory/shared/helpers/pos-stock-scope.helper';
 import { searchChatCatalog } from './chat-catalog';
 import { chatCatalogEntry, matchBigChatCatalog, matchChatCatalog } from './chat-catalog-match.util';
 
@@ -91,5 +92,29 @@ describe('QUI-1547 · searchChatCatalog', () => {
     expect(r.products).toHaveLength(5);
     expect(r).toMatchObject({ total: 20, more: 15 });
     await expect(t.search('bicicleta')).resolves.toEqual({ products: [], total: 0, more: 0 });
+  });
+
+  it('review r21 (M8, m8, m9): filters stock_levels by sellableStockLevelsWhere, keeps available items beyond limit, prioritizes available variants and caches entries', async () => {
+    const rows = [
+      ...Array.from({ length: 6 }, (_, i) => product(i + 1, `Camisa ${i + 1}`, { stock_levels: [] })),
+      product(7, 'Camisa 7', {
+        product_variants: [
+          { id: 101, name: 'S', sku: 'S', attributes: null, price_override: null, track_inventory_override: null },
+          { id: 102, name: 'M', sku: 'M', attributes: null, price_override: null, track_inventory_override: null },
+        ],
+        stock_levels: [{ product_variant_id: 102, quantity_available: 3 }],
+      }),
+    ];
+    const t = setup(rows);
+    const r = await t.search('camisa', 5);
+    expect(r.products[0]).toMatchObject({ id: 7, available: true });
+    expect((r.products[0].variants as any[])[0]).toMatchObject({ id: 102, available: true });
+    const detailCall = t.findMany.mock.calls.find(([args]) => args.where?.id?.in);
+    expect(detailCall?.[0].select.stock_levels.where).toEqual(sellableStockLevelsWhere(3));
+    // Second search reuses the cached catalog entries without re-scanning all products.
+    const scansBefore = t.findMany.mock.calls.filter(([args]) => args.where?.id?.gt !== undefined).length;
+    await t.search('camisa', 5);
+    const scansAfter = t.findMany.mock.calls.filter(([args]) => args.where?.id?.gt !== undefined).length;
+    expect(scansAfter).toBe(scansBefore);
   });
 });

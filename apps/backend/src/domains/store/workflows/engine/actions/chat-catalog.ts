@@ -1,7 +1,9 @@
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { CHAT_SELLABLE_WHERE } from '../../../customers/crm/chat-orders/sellable-catalog.util';
 import { variantLabel } from '../../../customers/crm/chat-orders/chat-bookings.service';
+import { matchScore } from '../../../customers/crm/chat-orders/chat-order-match.util';
 import { resolveComboAvailability } from '../../../inventory/shared/helpers/combo-availability.helper';
+import { sellableStockLevelsWhere } from '../../../inventory/shared/helpers/pos-stock-scope.helper';
 import {
   ProductLike,
   VariantLike,
@@ -19,11 +21,19 @@ export const PRICE_SELECT = {
 } as const;
 
 const PAGE = 2000;
+const MAX_CATALOG_ROWS = 20_000;
+const CATALOG_CACHE_TTL_MS = 30_000;
+const MAX_CACHED_STORES = 64;
 const MAX_VARIANTS = 15;
 /** Stays under what the AI reads of a tool (AI_TOOL_DATA_MAX_CHARS), whole. */
 const MAX_RESULT_CHARS = 7000;
 /** They are made or given when sold: the stock guard of an order skips them. */
 const WITHOUT_OWN_STOCK = ['service', 'prepared'];
+
+const catalogCache = new WeakMap<
+  object,
+  Map<number, { expiresAt: number; entries: ChatCatalogEntry[] }>
+>();
 
 const money = (value: number): number => Math.round(value * 100) / 100;
 
@@ -49,7 +59,7 @@ export interface SellableProduct extends ProductLike {
   stock_levels: Array<{ product_variant_id: number | null; quantity_available: unknown }>;
 }
 
-const SELLABLE_SELECT = {
+const sellableSelect = (storeId?: number) => ({
   id: true,
   name: true,
   base_price: true,
@@ -73,19 +83,23 @@ const SELLABLE_SELECT = {
       track_inventory_override: true,
       ...PRICE_SELECT,
     },
-    orderBy: { id: 'asc' },
+    orderBy: { id: 'asc' as const },
   },
-  stock_levels: { select: { product_variant_id: true, quantity_available: true } },
-} as const;
+  stock_levels: {
+    ...(storeId !== undefined ? { where: sellableStockLevelsWhere(storeId) } : {}),
+    select: { product_variant_id: true, quantity_available: true },
+  },
+});
 
 /** Products of the store by id, only the ones a chat may sell. */
 export async function sellableProducts(
   prisma: StorePrismaService,
   ids: readonly number[],
+  storeId?: number,
 ): Promise<Map<number, SellableProduct>> {
   const rows = (await prisma.products.findMany({
     where: { id: { in: [...ids] }, ...CHAT_SELLABLE_WHERE },
-    select: SELLABLE_SELECT,
+    select: sellableSelect(storeId),
   })) as unknown as SellableProduct[];
   return new Map(rows.map((row) => [row.id, row]));
 }
@@ -100,14 +114,26 @@ export const sellableVariantName = (variant: SellableVariant): string => variant
 export const soldByMeasure = (product: SellableProduct): boolean =>
   product.pricing_type === 'weight' || Number(product.price_unit_quantity ?? 1) > 1;
 
-async function catalogEntries(prisma: StorePrismaService): Promise<ChatCatalogEntry[]> {
+async function catalogEntries(prisma: StorePrismaService, storeId: number): Promise<ChatCatalogEntry[]> {
+  let byStore = catalogCache.get(prisma);
+  if (!byStore) {
+    byStore = new Map();
+    catalogCache.set(prisma, byStore);
+  }
+  const now = Date.now();
+  const cached = byStore.get(storeId);
+  if (cached && cached.expiresAt > now) return cached.entries;
+
   const entries: ChatCatalogEntry[] = [];
   let after = 0;
   for (;;) {
+    const remaining = MAX_CATALOG_ROWS - entries.length;
+    if (remaining <= 0) break;
+    const take = Math.min(PAGE, remaining);
     const rows = await prisma.products.findMany({
       where: { id: { gt: after }, ...CHAT_SELLABLE_WHERE },
       orderBy: { id: 'asc' },
-      take: PAGE,
+      take,
       select: {
         id: true,
         name: true,
@@ -127,11 +153,17 @@ async function catalogEntries(prisma: StorePrismaService): Promise<ChatCatalogEn
         }),
       );
     }
-    if (rows.length < PAGE) return entries;
+    if (rows.length < take || entries.length >= MAX_CATALOG_ROWS) break;
     after = rows[rows.length - 1].id;
     // A big catalog never holds the other requests of the server.
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
+  if (byStore.size >= MAX_CACHED_STORES) {
+    const oldestKey = byStore.keys().next().value;
+    if (oldestKey !== undefined) byStore.delete(oldestKey);
+  }
+  byStore.set(storeId, { expiresAt: Date.now() + CATALOG_CACHE_TTL_MS, entries });
+  return entries;
 }
 
 async function oversells(prisma: StorePrismaService, storeId: number): Promise<boolean> {
@@ -160,17 +192,22 @@ export async function searchChatCatalog(
   query: string,
   limit: number,
 ): Promise<ChatCatalogResult> {
-  const matches = await matchBigChatCatalog(query, await catalogEntries(prisma));
-  const ids = matches.slice(0, limit).map((m) => m.id);
+  const matches = await matchBigChatCatalog(query, await catalogEntries(prisma, storeId));
+  // Review r21 (m8): evaluate availability on a wider window before slicing to `limit`
+  // so sold-out top hits never hide available products right behind them.
+  const candidateLimit = Math.min(matches.length, Math.max(limit * 4, 60));
+  const ids = matches.slice(0, candidateLimit).map((m) => m.id);
   if (!ids.length) return { products: [], total: 0, more: 0 };
   const [byId, anyStock] = await Promise.all([
-    sellableProducts(prisma, ids),
+    sellableProducts(prisma, ids, storeId),
     oversells(prisma, storeId),
   ]);
   const rows = ids.map((id) => byId.get(id)).filter((p): p is SellableProduct => !!p);
   const combos = rows.filter((p) => p.is_combo).map((p) => p.id);
   const comboStock = combos.length
-    ? await resolveComboAvailability(prisma, storeId, combos)
+    ? await resolveComboAvailability(prisma, storeId, combos, {
+        stockLevelsWhere: sellableStockLevelsWhere(storeId),
+      })
     : new Map<number, { available: number | null }>();
 
   const isAvailable = (product: SellableProduct, variant: SellableVariant | null): boolean => {
@@ -184,12 +221,20 @@ export async function searchChatCatalog(
     return units > 0;
   };
   const products = rows.map((product) => {
-    const variants = product.product_variants.map((variant) => ({
-      id: variant.id,
-      name: variantLabel(variant),
-      price: money(calculateVariantFinalPrice(variant, product)),
-      available: isAvailable(product, variant),
-    }));
+    const variants = product.product_variants
+      .map((variant, order) => {
+        const name = variantLabel(variant);
+        return {
+          id: variant.id,
+          name,
+          price: money(calculateVariantFinalPrice(variant, product)),
+          available: isAvailable(product, variant),
+          score: matchScore(query, `${product.name} ${name}`),
+          order,
+        };
+      })
+      .sort((a, b) => Number(b.available) - Number(a.available) || b.score - a.score || a.order - b.order)
+      .map(({ id, name, price, available }) => ({ id, name, price, available }));
     return {
       id: product.id,
       name: product.name,
@@ -207,7 +252,7 @@ export async function searchChatCatalog(
       ...(variants.length > MAX_VARIANTS && { more_variants: variants.length - MAX_VARIANTS }),
     };
   });
-  const shown = [...products.filter((p) => p.available), ...products.filter((p) => !p.available)];
+  const shown = [...products.filter((p) => p.available), ...products.filter((p) => !p.available)].slice(0, limit);
   while (shown.length > 1 && JSON.stringify(shown).length > MAX_RESULT_CHARS) shown.pop();
   return { products: shown, total: matches.length, more: matches.length - shown.length };
 }

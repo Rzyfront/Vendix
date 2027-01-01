@@ -1461,6 +1461,8 @@ export interface WorkflowCapabilityAiSpec {
    * too, whatever this says.
    */
   conversation?: boolean;
+  /** Default false. True restricts the tool exclusively to «Responder con IA» (`ai_agent`). */
+  conversation_only?: boolean;
   /** What the AI reads about the tool; default the capability description. */
   description?: string;
 }
@@ -2835,6 +2837,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     kind: "write",
     node: false,
     ai: {
+      conversation_only: true,
       description:
         "Responde al cliente con una de las plantillas aprobadas de la lista. Escribe en values el texto de cada variable, con las claves que muestra la lista. Es tu respuesta de este turno: no escribas nada más.",
     },
@@ -3365,6 +3368,8 @@ export interface WorkflowCapability {
   ai: {
     enabled: boolean;
     conversation: boolean;
+    /** True when the tool is only valid in «Responder con IA» (`ai_agent`). */
+    conversation_only: boolean;
     /** How each input is kept to the chat customer (WORKFLOW_CHAT_INPUT_GUARDS). */
     chat_guards: Readonly<Record<string, WorkflowChatGuard>>;
     tool_name: string;
@@ -3423,6 +3428,7 @@ export function workflowCapability(key: string): WorkflowCapability | null {
       conversation:
         spec.ai?.conversation !== false &&
         inputsWithoutChatGuard({ ...inputs, ...chatInputs }, chatGuards, scopeInput).length === 0,
+      conversation_only: spec.ai?.conversation_only === true,
       chat_guards: chatGuards,
       tool_name: capabilityToolName(name),
       description: spec.ai?.description ?? description,

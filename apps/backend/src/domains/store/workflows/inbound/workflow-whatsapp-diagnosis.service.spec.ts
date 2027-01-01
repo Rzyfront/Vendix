@@ -134,11 +134,38 @@ describe('WorkflowWhatsappDiagnosisService', () => {
     expect(message.executions[1].error).toBe('No arrancó: boom.');
   });
 
-  it('without the inbox permission shows no text and refuses the phone search', async () => {
-    const { service } = build();
+  it('without the inbox permission returns no messages and refuses the phone search (review r21 M9)', async () => {
+    const { service, prisma } = build();
     const out: any = await as(['store:workflows:read'], () => service.diagnose());
-    expect(out.messages[0].excerpt).toBeUndefined();
+    expect(out.messages).toEqual([]);
+    expect(out.message_problem).toMatch(/permiso/);
+    expect(prisma.crm_messages.findMany).not.toHaveBeenCalled();
     const refused: any = await as(['store:workflows:read'], () => service.diagnose({ phone: '3001234567' }));
     expect(refused.error).toMatch(/permiso/);
+  });
+
+  it('hides restricted workflow executions and other advisors conversations (review r21 M9)', async () => {
+    const { service, prisma } = build({
+      outbox: [
+        { status: 'done', last_error: null, payload: { definition_id: 2, idempotency_key: 'abc', event_context: { message_id: 100, conversation_id: 7 } } },
+        { status: 'dead', last_error: 'secret', payload: { definition_id: 99, idempotency_key: 'hidden', event_context: { message_id: 100, conversation_id: 7 } } },
+      ],
+    });
+    // Restricted flow #99 is excluded from visibleDefinitionsWhere (notIn): never leaked in executions.
+    (service as any).access.visibleDefinitionsWhere.mockResolvedValue({ id: { notIn: [99] } });
+    const withAllInbox: any = await as(ALL, () => service.diagnose({ message_id: 100 }));
+    expect(withAllInbox.messages[0].executions.map((e: any) => e.definition_id)).toEqual([2]);
+
+    // Advisor (user 5) without store:crm_inbox:assign cannot see conversation 7 assigned to user 99.
+    prisma.crm_conversations.findMany.mockResolvedValueOnce([]);
+    const advisor: any = await as(['store:workflows:read', 'store:crm_inbox:read'], () =>
+      service.diagnose({ conversation_id: 7 }),
+    );
+    expect(prisma.crm_conversations.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ store_id: 1, assigned_user_id: 5, id: 7 }),
+      }),
+    );
+    expect(advisor.messages).toEqual([]);
   });
 });

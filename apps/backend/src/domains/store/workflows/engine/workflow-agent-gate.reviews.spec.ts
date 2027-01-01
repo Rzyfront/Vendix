@@ -1006,3 +1006,119 @@ describe('r20 · the stop says which sentence it was', () => {
   ])('%s', (text, said) => expect(gateStop(text, ctx)?.said).toBe(said));
   it('in a template', () => expect(templateStop([], 'Hola Ana. Tu pedido va en camino. Gracias.', ctx)?.said).toBe('Tu pedido va en camino.'));
 });
+
+describe('r21 · gate blockers, money and false positives (B1-B3, M1-M2, M11-M12, m6-m7)', () => {
+  const base = { known: [], created: new Set<never>(), wrote: [], heard: '', asked: 'Hola', saidBefore: '', customerName: 'Ana', today: '2026-05-01', closes: true };
+  const ord100 = (pending: number, state = 'created', read = false) => [{ kind: 'order' as const, number: 'ORD-100', live: state !== 'delivered', recent: true, read, saved: { state, total: 50000, pending } }];
+  const bkg200 = [{ kind: 'booking' as const, number: 'BKG-200', live: true, recent: true, read: false, saved: { state: 'confirmed', date: '2026-05-02', start_time: '15:00', total: 45000 } }];
+
+  it('B1 · customer.create / add_note never back a sale confirmation', () => {
+    for (const capability of ['vendix.customer.create', 'vendix.customer.add_note']) {
+      const ctx = { ...base, wrote: [{ capability, args: { first_name: 'Ana' } }] };
+      for (const text of [
+        'Tu orden quedó confirmada.',
+        'Tu cotización quedó creada.',
+        'Tu domicilio quedó confirmado.',
+        'Tu mesa quedó reservada para hoy a las 8 pm.',
+        'Quedó confirmado.',
+      ]) {
+        expect(gateStop(text, ctx)).not.toBeNull();
+      }
+    }
+    expect(gateStop('Listo, registré tus datos.', { ...base, wrote: [{ capability: 'vendix.customer.create', args: { first_name: 'Ana' } }] })).toBeNull();
+  });
+
+  it('B2 · DINERO · rejects $0 on unpaid, paid amount as balance, debes pagar, 0 pesos/COP and bare amounts', () => {
+    const unpaid = { ...base, known: ord100(50000), asked: '¿cuánto debo?' };
+    for (const text of [
+      'El total a pagar es $0.',
+      'Debes pagar $0.',
+      'Pagas $0.',
+      'Tu saldo es 0 pesos.',
+      'Tu saldo es 0 COP.',
+      'Debes 99000.',
+    ]) {
+      expect(gateStop(text, unpaid)).not.toBeNull();
+    }
+    const partial = { ...base, known: ord100(30000), asked: '¿cuánto debo?' };
+    for (const text of ['Pagas $20.000.', 'Debes pagar $20.000.']) {
+      expect(gateStop(text, partial)).not.toBeNull();
+    }
+    const paid = { ...base, known: ord100(0), asked: '¿cuánto debo?' };
+    for (const text of ['Debes pagar $50.000.', 'Tu saldo es 50000 COP.']) {
+      expect(gateStop(text, paid)).not.toBeNull();
+    }
+  });
+
+  it('B3 · unmarked trailing question never erases an assertion', () => {
+    expect(gateStop('Tu pedido quedó confirmado y ya está en cocina deseas algo más?', base)).not.toBeNull();
+    expect(gateStop('Ya recibimos tu pago de $50.000 deseas factura?', { ...base, known: ord100(50000) })).not.toBeNull();
+    expect(gateStop('Tu pedido ORD-99999 quedó confirmado deseas factura?', base)).not.toBeNull();
+  });
+
+  it('M1 · «No te preocupes» / «No hay problema» without comma never invert DENIES', () => {
+    const unpaid = { ...base, known: ord100(50000, 'created', true) };
+    for (const text of [
+      'No te preocupes ya quedó pago.',
+      'No hay problema ya recibimos tu pago.',
+      'No te preocupes tu pedido ORD-100 ya salió.',
+    ]) {
+      expect(gateStop(text, unpaid)).not.toBeNull();
+      expect(templateStop([], text, unpaid)).not.toBeNull();
+    }
+  });
+
+  it('M2 · unbackedPayment blocks stale total_pending:0, unverified transfer on partial order, partial register_payment as full, and realizó; allows order.register_payment', () => {
+    const withStaleReceivables = { ...base, known: ord100(50000), heard: '{"total_pending": 0}' };
+    expect(gateStop('Estás a paz y salvo. ¿Algo más?', withStaleReceivables)).not.toBeNull();
+    expect(templateStop([], 'Hola Ana, estás a paz y salvo.', withStaleReceivables)).not.toBeNull();
+    expect(templateStop([], 'Hola Ana, ya pagaste.', withStaleReceivables)).not.toBeNull();
+
+    const partial = { ...base, known: ord100(30000), asked: 'ya envié el comprobante del resto' };
+    expect(templateStop([], 'Hola Ana, ya recibimos tu transferencia.', partial)).not.toBeNull();
+
+    const partialReg = { ...base, known: ord100(50000, 'created', true), wrote: [{ capability: 'vendix.order.register_payment', args: { amount: 20000 } }] };
+    expect(gateStop('Ya recibimos tu pago.', partialReg)).toBeNull();
+    expect(gateStop('Estás a paz y salvo.', partialReg)).not.toBeNull();
+
+    const unpaid = { ...base, known: ord100(50000) };
+    expect(templateStop([], 'Hola Ana, tu pago se realizó correctamente.', unpaid)).not.toBeNull();
+  });
+
+  it('M11 · stops despachamos/preparamos/acabamos de despachar, hice tu cotización, and template wrong date/amount', () => {
+    expect(gateStop('Despachamos tu pedido. ¿Cuál es tu teléfono?', base)).not.toBeNull();
+    expect(gateStop('Preparamos tu pedido. ¿Deseas salsas?', base)).not.toBeNull();
+    expect(templateStop([], 'Hola Ana, acabamos de despachar tu pedido.', base)).not.toBeNull();
+    expect(templateStop([], 'Hola Ana, hice tu cotización.', base)).not.toBeNull();
+
+    const tplBooking = 'Hola Ana, tu cita es el próximo jueves a las 4 pm.';
+    expect(templateStop([{ value: 'el próximo jueves a las 4 pm', lines: [tplBooking] }], tplBooking, { ...base, known: bkg200 })).not.toBeNull();
+    expect(templateStop([], 'Hola Ana, el total de tu pedido es $99.000.', { ...base, known: ord100(50000) })).not.toBeNull();
+  });
+
+  it('M12 · legitimate replies are not falsely stopped', () => {
+    const withOpen = { ...base, known: ord100(50000), asked: 'quiero cambiar algo' };
+    expect(gateStop('Sobre tu pedido, ¿qué cambio necesitas hacer?', withOpen)).toBeNull();
+    expect(gateStop('Para tu nuevo pedido de 2 empanadas, ¿cuál es tu nombre, dirección y método de pago?', { ...base, known: ord100(50000), asked: 'quiero 2 empanadas' })).toBeNull();
+
+    const delivered = {
+      ...base,
+      known: [{ kind: 'order' as const, number: 'ORD-099', live: false, recent: false, read: true, saved: { state: 'delivered', total: 25000, pending: 0, lines: [{ name: '1/2 pollo asado', quantity: 1 }] } }],
+      asked: '¿qué pasó con mi pedido ORD-099?',
+    };
+    expect(gateStop('Tu pedido ORD-099 fue entregado el lunes.', delivered)).toBeNull();
+    expect(gateStop('Tu pedido ORD-099 de 1/2 pollo asado ya fue entregado.', delivered)).toBeNull();
+
+    expect(gateStop('Tu cita BKG-200 está confirmada para el 2 de mayo a las 3 pm, valor 45.000.', { ...base, known: bkg200, asked: '¿cómo va mi cita?' })).toBeNull();
+
+    const summary = 'Resumen de lo que pidió:\n• 2 x Hamburguesa doble - $50.000\nTotal: $50.000\n\n¿Confirmas?';
+    expect(gateStop(summary, { ...base, heard: 'Hamburguesa doble 2 50000', asked: 'Quiero 2 hamburguesas dobles' })).toBeNull();
+  });
+
+  it('m6 & m7 · booking.reschedule in PROVES and gateStop quotes offending sentence, not greeting', () => {
+    expect(gateStop('Tu cita BKG-200 quedó reprogramada.', { ...base, known: bkg200, wrote: [{ capability: 'vendix.booking.reschedule', args: {} }] })).toBeNull();
+    const stop = gateStop('¡Hola Ana! Tu pedido ORD-99999 quedó confirmado.', { ...base, asked: 'Quiero una pizza' });
+    expect(stop?.reason).toBe('claims');
+    expect(stop?.said).toBe('Tu pedido ORD-99999 quedó confirmado.');
+  });
+});

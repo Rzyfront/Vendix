@@ -321,6 +321,20 @@ export function capabilityArgsToMap(
     else if (typeof value === 'number' && Number.isFinite(value)) map[key] = value;
     else if (typeof value === 'boolean') map[key] = value;
   }
+  if (offered) {
+    for (const key of offered) {
+      const spec = cap.chat_inputs[key];
+      if (spec?.required && map[key] === undefined) {
+        return {
+          ok: false,
+          error:
+            spec.shape === 'lines'
+              ? `${key} debe ser una lista con al menos un producto.`
+              : `Falta ${key}.`,
+        };
+      }
+    }
+  }
   return { ok: true, map };
 }
 

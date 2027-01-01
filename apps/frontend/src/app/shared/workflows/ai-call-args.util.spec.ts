@@ -29,5 +29,12 @@ describe('aiCallArgs (QUI-1547)', () => {
     expect(shown).toContain('Datos de la plantilla: Ana · pedido');
     expect(shown).toContain('otra: 3');
     expect(aiCallArgs('vendix.nope', null)).toEqual([]);
+    // Review r21 (n2): whitespace-only name falls back to product id, empty values object is omitted.
+    expect(texts('vendix.order.create', { items: [{ product_id: 9, quantity: 1, name: '   ' }] })).toEqual([
+      'Productos: 1 x Producto #9',
+    ]);
+    expect(texts('vendix.whatsapp.reply_template', { template: 'saludo', values: {} })).toEqual([
+      expect.stringContaining('saludo'),
+    ]);
   });
 });

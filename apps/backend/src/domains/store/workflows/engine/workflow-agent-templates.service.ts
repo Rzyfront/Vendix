@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { advertisingWaitsUntil } from '../../../../messaging/advertising-window';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { optedOutWhileWaiting } from '../../customers/crm/contact-link/link-conversation';
 import {
   InboxTemplateField,
   cleanTemplateValue,
@@ -40,20 +41,23 @@ interface ChatContact {
   contact_address: string | null;
 }
 
-/** Values of the header and the body variables of one template. */
+/** Values of the header, body and carousel card body variables of one template. */
 export interface TemplateTextValues {
   header?: string;
   body?: readonly string[];
+  cards?: readonly (readonly string[])[];
 }
 
 /**
- * Header, body, footer and button texts, in the order the customer reads them.
+ * Header, body, carousel cards, footer and button texts, in the order the customer reads them.
  * A variable without a value stays as `{{n}}`.
  */
 export function templateText(design: WaTemplateDesign, values: TemplateTextValues = {}): string {
   const header = renderWaTemplateText(design.header?.text ?? '', [values.header ?? '']);
   const body = renderWaTemplateText(design.body?.text ?? '', [...(values.body ?? [])]);
-  const cards = (design.carousel?.cards ?? []).map((card, i) => `Tarjeta ${i + 1}: ${card.body?.text ?? ''}`);
+  const cards = (design.carousel?.cards ?? []).map(
+    (card, i) => `Tarjeta ${i + 1}: ${renderWaTemplateText(card.body?.text ?? '', [...(values.cards?.[i] ?? [])])}`,
+  );
   const buttons = design.buttons.map((button) => `[${(button as { text?: string }).text ?? 'Botón'}]`).join(' ');
   return [header, body, ...cards, design.footer?.text, buttons].filter(Boolean).join('\n');
 }
@@ -77,17 +81,30 @@ export function filledTemplateText(
   const body = template.fields
     .filter(({ key }) => key.startsWith('body.'))
     .map(({ key }) => values.get(key) ?? '');
-  return templateText(template.design, { header: values.get('header'), body });
+  const cards = (template.design.carousel?.cards ?? []).map((_card, cardIndex) =>
+    template.fields
+      .filter(({ key }) => key.startsWith(`card.${cardIndex}.body.`))
+      .map(({ key }) => values.get(key) ?? ''),
+  );
+  return templateText(template.design, { header: values.get('header'), body, ...(cards.length ? { cards } : {}) });
 }
 
 /** What was sent in a template already in the chat (`crm_messages.template_variables`). */
 export function sentTemplateValues(stored: unknown): TemplateTextValues {
   if (Array.isArray(stored)) return { body: stored.map(String) };
   if (typeof stored !== 'object' || stored === null) return {};
-  const value = stored as { variables?: unknown; header_text?: unknown };
+  const value = stored as { variables?: unknown; header_text?: unknown; carousel?: unknown };
+  const cards = Array.isArray(value.carousel)
+    ? value.carousel.map((card) =>
+        card && typeof card === 'object' && Array.isArray((card as { body?: unknown }).body)
+          ? (card as { body: unknown[] }).body.map(String)
+          : [],
+      )
+    : undefined;
   return {
     ...(typeof value.header_text === 'string' && { header: value.header_text }),
     ...(Array.isArray(value.variables) && { body: value.variables.map(String) }),
+    ...(cards && cards.length > 0 && { cards }),
   };
 }
 
@@ -117,7 +134,9 @@ export class WorkflowAgentTemplatesService {
           select: { customer_id: true, contact_name: true, contact_address: true },
         })) as ChatContact | null)
       : null;
-    const advertising = !advertisingWaitsUntil() && !(await this.optedOut(storeId, chat?.customer_id));
+    const advertising =
+      !advertisingWaitsUntil() &&
+      !(chat && conversationId ? await this.optedOut(storeId, conversationId, chat) : false);
     const allowed = sendable.filter(
       ({ template }) => advertising || String(template.category).toUpperCase() !== 'MARKETING',
     );
@@ -159,13 +178,22 @@ export class WorkflowAgentTemplatesService {
     );
   }
 
-  private async optedOut(storeId: number, customerId: number | null | undefined): Promise<boolean> {
-    if (!customerId) return false;
-    const row = await this.prisma.store_users.findFirst({
-      where: { store_id: storeId, user_id: customerId },
-      select: { whatsapp_consent: true },
+  private async optedOut(storeId: number, conversationId: number, chat: ChatContact): Promise<boolean> {
+    if (chat.customer_id) {
+      const row = await this.prisma.store_users.findFirst({
+        where: { store_id: storeId, user_id: chat.customer_id },
+        select: { whatsapp_consent: true },
+      });
+      if (row?.whatsapp_consent === 'opted_out') return true;
+    }
+    if (!this.prisma.crm_messages?.findMany) return false;
+    return optedOutWhileWaiting(this.prisma as never, {
+      store_id: storeId,
+      conversation_id: conversationId,
+      address: chat.contact_address ?? '',
+      customer_ids: [chat.customer_id],
+      since: new Date(0),
     });
-    return row?.whatsapp_consent === 'opted_out';
   }
 
   /** Data of the customer and the store; the WhatsApp profile when nobody is linked. */

@@ -6,6 +6,7 @@ import {
   WorkflowAgentDef,
   WorkflowDefinitionV1,
   WorkflowStageDef,
+  closeLeavesOut,
   findStage,
   normalizeDefinition,
   workflowCapability,
@@ -291,6 +292,7 @@ function withoutPermission(
   const out: Array<{ name: string; label: string }> = [];
   for (const tool of agent.tools ?? []) {
     if (tool.mode === 'off') continue;
+    if (closeLeavesOut(agent.on_close, tool.capability)) continue;
     const cap = workflowCapability(tool.capability);
     if (!cap || !cap.ai.enabled || !cap.ai.conversation || permissions.includes(cap.permission)) continue;
     if (out.some((t) => t.name === cap.ai.tool_name)) continue;

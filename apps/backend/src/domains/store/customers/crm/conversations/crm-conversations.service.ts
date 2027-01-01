@@ -41,6 +41,7 @@ import {
   resolveInboxViewer,
 } from './crm-inbox-viewer';
 import { campaignSenders, type CampaignSender } from '../campaigns/campaign-senders';
+import { optedOutWhileWaiting } from '../contact-link/link-conversation';
 import {
   CrmAgentStateService,
   CrmAgentStateView,
@@ -466,6 +467,33 @@ export class CrmConversationsService {
     sender: CrmAutomaticSender,
   ): Promise<number | null> {
     const variables = await resolveInboxTemplate(this.prisma, this.s3, template);
+    const conversation = await this.prisma.crm_conversations.findFirst({
+      where: { id: conversationId },
+      select: { id: true, store_id: true, channel: true, customer_id: true, contact_address: true },
+    });
+    if (!conversation || conversation.channel !== 'whatsapp') return null;
+    const isMarketing = await isAdvertisingMessage(this.prisma, {
+      store_id: conversation.store_id,
+      channel: 'whatsapp',
+      campaign_id: null,
+      template_name: template.name,
+      template_language: template.language,
+    });
+    if (isMarketing) {
+      const optedOut = await optedOutWhileWaiting(this.prisma as never, {
+        store_id: conversation.store_id,
+        conversation_id: conversation.id,
+        address: conversation.contact_address,
+        customer_ids: [conversation.customer_id],
+        since: new Date(0),
+      });
+      if (optedOut) {
+        throw new VendixHttpException(
+          ErrorCodes.CRM_INBOX_010,
+          'Este contacto pidió no recibir mensajes de publicidad por WhatsApp.',
+        );
+      }
+    }
     return this.queueAutomatic(
       conversationId,
       { template: { name: template.name, language: template.language, variables } },

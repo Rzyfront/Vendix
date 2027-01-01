@@ -133,6 +133,33 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     'vendix.payment_link.create': (ctx) => this.createPaymentLink(ctx),
   };
 
+  /** Keys that only exist on a WhatsApp chat sale (`vendix.order.create` / `vendix.quotation.create`). */
+  private static readonly CHAT_SALE_KEYS = [
+    'delivery_type',
+    'delivery_address',
+    'payment_method',
+    'contact_name',
+    'contact_phone',
+  ] as const;
+
+  private singleChatLineFrom(
+    capability: 'vendix.order.create' | 'vendix.quotation.create',
+    map: Record<string, unknown>,
+  ): { lines: ChatLine[]; declaredPrice?: number } | null {
+    const lines = chatLinesOf(map);
+    const input = actionInputs(capability, map);
+    const declaredPrice = input.money('unit_price');
+    if (lines) return { lines, ...(lines.length === 1 && declaredPrice !== undefined && { declaredPrice }) };
+    if (!WorkflowSalesActions.CHAT_SALE_KEYS.some((key) => map[key] !== undefined)) return null;
+    const productId = must(input.id('product_id'), 'product_id');
+    const quantity = must(input.int('quantity'), 'quantity');
+    const variantId = input.id('product_variant_id');
+    return {
+      lines: [{ product_id: productId, quantity, ...(variantId !== undefined && { product_variant_id: variantId }) }],
+      ...(declaredPrice !== undefined && { declaredPrice }),
+    };
+  }
+
   /**
    * One-line sale, as Vex's create_order builds it (subtotal = total of the
    * line; the service applies its own rules: stock reservation, oversell,
@@ -140,8 +167,8 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
    * or its variant. `record_id` is the order created.
    */
   private async createOrder(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
-    const lines = chatLinesOf(ctx.map);
-    if (lines) return this.createChatOrder(ctx, lines);
+    const chatSale = this.singleChatLineFrom('vendix.order.create', ctx.map);
+    if (chatSale) return this.createChatOrder(ctx, chatSale.lines, chatSale.declaredPrice);
     const input = actionInputs('vendix.order.create', ctx.map);
     const productId = must(input.id('product_id'), 'product_id');
     const quantity = must(input.int('quantity'), 'quantity');
@@ -197,8 +224,8 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
    * taxes and the quotation is born as a draft. `record_id` is the quotation.
    */
   private async createQuotation(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
-    const lines = chatLinesOf(ctx.map);
-    if (lines) return this.createChatQuotation(ctx, lines);
+    const chatSale = this.singleChatLineFrom('vendix.quotation.create', ctx.map);
+    if (chatSale) return this.createChatQuotation(ctx, chatSale.lines, chatSale.declaredPrice);
     const input = actionInputs('vendix.quotation.create', ctx.map);
     const productId = must(input.id('product_id'), 'product_id');
     const quantity = must(input.int('quantity'), 'quantity');
@@ -246,6 +273,7 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
   private async createChatOrder(
     ctx: WorkflowActionContext,
     lines: ChatLine[],
+    declaredPrice?: number,
   ): Promise<WorkflowActionResult> {
     const input = actionInputs('vendix.order.create', ctx.map);
     const customerId = input.id('customer_id');
@@ -262,6 +290,12 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
       await this.assertStoreCustomer(customerId, 'de la venta');
       const { conversationId, contact } = await this.chatContact(ctx, input);
       const sale = await this.chatSale(ctx, lines, 'order', said);
+      if (declaredPrice !== undefined && sale.length === 1) {
+        const line = sale[0];
+        line.item.unit_price = declaredPrice;
+        line.item.total_price = Math.round(line.item.quantity * declaredPrice * 100) / 100;
+        line.receipt.total = line.item.total_price;
+      }
       const shown = { delivery_type: delivery ?? null, delivery_address: address ?? null, payment_method: payment ?? null };
       const deliveryText =
         delivery === 'home_delivery' ? 'Domicilio' : delivery === 'pickup' ? 'Recoge en la tienda' : null;
@@ -291,6 +325,10 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
         total_amount: total,
         items: sale.map(({ item, product_type }) => ({
           ...item,
+          ...(declaredPrice !== undefined && sale.length === 1 && {
+            is_price_overridden: true,
+            price_override_reason: `Precio indicado por el flujo ${ctx.instance.reference}`,
+          }),
           // A dish to deliver waits for its dispatch: the order service asks the line.
           ...(product_type === 'prepared' && { product_type }),
         })),
@@ -328,6 +366,7 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
   private async createChatQuotation(
     ctx: WorkflowActionContext,
     lines: ChatLine[],
+    declaredPrice?: number,
   ): Promise<WorkflowActionResult> {
     const input = actionInputs('vendix.quotation.create', ctx.map);
     const customerId = input.id('customer_id');
@@ -338,6 +377,12 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
       await this.assertStoreCustomer(customerId, 'de la cotización');
       const { conversationId, contact } = await this.chatContact(ctx, input);
       const sale = await this.chatSale(ctx, lines, 'quotation', said);
+      if (declaredPrice !== undefined && sale.length === 1) {
+        const line = sale[0];
+        line.item.unit_price = declaredPrice;
+        line.item.total_price = Math.round(line.item.quantity * declaredPrice * 100) / 100;
+        line.receipt.total = line.item.total_price;
+      }
       const repeated = await this.repeatedSale(ctx, 'quotation', conversationId, sale, {
         // The quotation of a linked customer does not keep the contact.
         contact: customerId === undefined ? saidContact(input) : {},

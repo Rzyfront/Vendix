@@ -335,7 +335,11 @@ describe('QUI-1547 · the total the customer reads (review r5 m1)', () => {
     ['Total: 42000', false],
     ['El total es de $42.000,00', false],
     ['Total de 2 productos: $42.000', false],
-    ['Total con domicilio: $47.000', false],
+    ['Total con domicilio: $47.000', true],
+    ['Tu pedido ORD-801 quedó creado. Total: $60.000 con domicilio incluido.', true],
+    ['Total: $99.000. Entrega en Calle 5 # 10-20.', true],
+    ['Total: $42.000. Entrega en Calle 5 # 10-20.', false],
+    ['Total del domicilio: $5.000', false],
     ['2 hamburguesas de $21.000. Total $42.000.', false],
     ['¡Gracias por tu compra!', false],
   ])('«%s» → %s', (text, wrong) => expect(wrongTotal(text, receipt)).toBe(wrong));

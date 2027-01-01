@@ -12,7 +12,9 @@ import { INFORMATION, flatOf, saysItHappened, withoutAgreement } from './workflo
  */
 const ORDER = '(?:pedido|orden|compra|domicilio|encargo)';
 const BOOKING = '(?:cita|reserva|reservacion|turno|mesa|cupo)';
-const SALE = `(?:${ORDER}|${BOOKING}|cotizacion)(?!\\p{L})(?! (?:de (?:informacion|ayuda|contacto)|minim[oa]))`;
+const SALE = `(?:${ORDER}|${BOOKING}|cotizacion|presupuesto)(?!\\p{L})(?! (?:de (?:informacion|ayuda|contacto)|minim[oa]))`;
+/** Accented form for `MADE` which runs on `lower` before stripping accents. */
+const SALE_ACCENTED = SALE.replace('cotizacion', 'cotizaci[oó]n').replace('reservacion', 'reservaci[oó]n');
 const YOURS = '(?:tu|su)';
 const THE = '(?:tu|su|el|la|un|una|este|esta)';
 
@@ -74,11 +76,14 @@ const FACTS: readonly Fact[] = [
 /** «Hice tu pedido», «se montó la orden»: whoever did it, it is told as done. */
 const MADE = new RegExp(
   '(?<!\\p{L})(?:(?:he|hemos|ha|han|se ha) (?<joined>\\p{L}+)|(?:acabo|acabamos) de (?<just>\\p{L}+)|(?<verb>\\p{L}+[éíó]|hice|hizo|puse|puso|di|dimos|\\p{L}+(?:amos|imos|aron|ieron)))' +
-    `(?: (?:ya|todo|correctamente|exitosamente|con éxito|de una))* (?:tu|su|el|la|un|una) (?:nuev[oa] )?${SALE}`,
+    `(?: (?:ya|todo|correctamente|exitosamente|con éxito|de una))* (?:tu|su|el|la|un|una) (?:nuev[oa] )?${SALE_ACCENTED}`,
   'gu',
 );
-/** «Revisé tu pedido», «preparamos la orden al momento»: nothing is given for made. */
-const TELLS = /^(?:revis|vi|vimos|lei|leimos|entend|busc|consult|verific|encontr|pregunt|mir|olvid|record|ten|hac|acept|prepar|envi|entreg|despach|llev|cobr|manej|pod|quer|cont|esper|perd|necesit)/;
+/** «Revisé tu pedido»: nothing is given for made. */
+const TELLS = /^(?:revis|vi|vimos|lei|leimos|entend|busc|consult|verific|encontr|pregunt|mir|olvid|record|ten|hac|acept|cobr|manej|pod|quer|cont|esper|perd|necesit)/;
+/** «Preparamos la orden al momento»: only general store practice, never «despachamos tu pedido» nor «acabamos de despachar tu pedido». */
+const GENERAL_MAKING = /^(?:prepar|envi|entreg|despach|llev)(?:a|e|i)mos$/;
+const HOW_STORE_WORKS = /\b(?:al momento|a diario|cada dia|todos los dias|en casa|a mano|a domicilio|a todo el pais|a nivel nacional|siempre)\b/;
 const DRAFTING = new RegExp(`^(?:${DRAFTS})`);
 
 /** «Cuando confirmes, tu pedido queda registrado» waits; «…ya quedó registrado» does not. */
@@ -114,6 +119,7 @@ export function saysItIsMade(sentence: string, questions: readonly string[] = []
   if (told) return true;
   return [...lower.matchAll(MADE)].some((match) => {
     const verb = plain(match.groups?.joined ?? match.groups?.just ?? match.groups?.verb ?? '');
+    if (!match.groups?.joined && !match.groups?.just && GENERAL_MAKING.test(verb) && HOW_STORE_WORKS.test(flat)) return false;
     // «La cocina recibió tu pedido»: someone else did it, it is not the AI writing it down.
     const byOthers = /(?:ó|aron|ieron)$/.test(match.groups?.verb ?? '');
     return !TELLS.test(verb) && (byOthers || !DRAFTING.test(verb)) && holds(match.index, match.index + match[0].length, /mos$/.test(verb), true);

@@ -161,13 +161,15 @@ export class WorkflowWhatsappDiagnosisService {
       if (phone.length < 7) return { error: 'Escribe el teléfono con al menos 7 dígitos.' };
     }
 
-    const flows = await this.listeningFlows(storeId);
-    const messages = await this.messages(storeId, input, phone);
+    const visible = (await this.access.visibleDefinitionsWhere()) as Record<string, unknown> | null;
+    const flows = await this.listeningFlows(storeId, visible);
+    const messages = inbox ? await this.messages(context, input, phone) : [];
     const published = flows.filter((f) => f.published);
     const tz = await this.timeZone(storeId);
     const diagnosed: Record<string, unknown>[] = [];
     for (const message of messages) {
-      diagnosed.push(await this.diagnoseMessage(context, message, published, inbox, tz));
+      const row = await this.diagnoseMessage(context, message, published, inbox, tz, visible);
+      if (row) diagnosed.push(row);
     }
     return {
       timezone: tz,
@@ -183,9 +185,11 @@ export class WorkflowWhatsappDiagnosisService {
         ? { problem: 'Ningún flujo de la tienda escucha los mensajes de WhatsApp.' }
         : {}),
       messages: diagnosed,
-      ...(messages.length === 0
-        ? { message_problem: 'No hay mensajes entrantes de WhatsApp que coincidan.' }
-        : {}),
+      ...(!inbox
+        ? { message_problem: 'Ver mensajes de WhatsApp requiere permiso de la bandeja de WhatsApp.' }
+        : diagnosed.length === 0
+          ? { message_problem: 'No hay mensajes entrantes de WhatsApp que coincidan.' }
+          : {}),
     };
   }
 
@@ -204,10 +208,12 @@ export class WorkflowWhatsappDiagnosisService {
     };
   }
 
-  private async listeningFlows(storeId: number): Promise<ListeningFlow[]> {
-    const visible = await this.access.visibleDefinitionsWhere();
+  private async listeningFlows(
+    storeId: number,
+    visible: Record<string, unknown> | null,
+  ): Promise<ListeningFlow[]> {
     const rows = (await this.prisma.workflow_definitions.findMany({
-      where: { store_id: storeId, ...(visible ? { id: visible.id } : {}) },
+      where: { store_id: storeId, ...(visible ? { id: visible.id as never } : {}) },
       select: {
         id: true,
         name: true,
@@ -239,28 +245,29 @@ export class WorkflowWhatsappDiagnosisService {
   }
 
   private async messages(
-    storeId: number,
+    context: ReturnType<WorkflowWhatsappDiagnosisService['ctx']>,
     input: WhatsappDiagnosisInput,
     phone: string,
   ): Promise<MessageRow[]> {
+    const storeId = context.store_id;
+    const seesAll = canSeeAllCrm(context);
     let conversationIds: number[] | null = null;
-    if (phone) {
+    if (phone || !seesAll) {
       const found = await this.prisma.crm_conversations.findMany({
         where: {
           store_id: storeId,
           channel: 'whatsapp',
-          contact_address: { endsWith: phone.slice(-10) },
+          ...(phone ? { contact_address: { endsWith: phone.slice(-10) } } : {}),
+          ...(!seesAll ? { assigned_user_id: context.user_id } : {}),
+          ...(input.conversation_id !== undefined ? { id: input.conversation_id } : {}),
         },
         select: { id: true },
-        take: 10,
+        take: phone ? 10 : 50,
       });
       conversationIds = found.map((c) => c.id);
-    }
-    if (input.conversation_id !== undefined) {
-      conversationIds =
-        conversationIds === null || conversationIds.includes(input.conversation_id)
-          ? [input.conversation_id]
-          : [];
+      if (conversationIds.length === 0) return [];
+    } else if (input.conversation_id !== undefined) {
+      conversationIds = [input.conversation_id];
     }
     return (await this.prisma.crm_messages.findMany({
       where: {
@@ -282,22 +289,25 @@ export class WorkflowWhatsappDiagnosisService {
     flows: ListeningFlow[],
     inbox: boolean,
     timeZone: string,
+    visible: Record<string, unknown> | null,
   ) {
     const storeId = context.store_id;
     const conversation = await this.prisma.crm_conversations.findFirst({
       where: { id: message.conversation_id, store_id: storeId },
       select: { id: true, customer_id: true, assigned_user_id: true },
     });
-    // The text is shown only to who can open that chat in the inbox.
+    if (!conversation) return null;
+    // Review r21 (M9): never expose metadata, tags, segments or executions of
+    // another advisor's conversation when the caller lacks CRM see-all access.
     const readable =
-      inbox && (canSeeAllCrm(context) || conversation?.assigned_user_id === context.user_id);
+      inbox && (canSeeAllCrm(context) || conversation.assigned_user_id === context.user_id);
+    if (!readable) return null;
     const head = {
       message_id: message.id,
       conversation_id: message.conversation_id,
       received_at: message.created_at.toISOString(),
-      ...(readable ? { excerpt: excerpt(message.body) } : {}),
+      excerpt: excerpt(message.body),
     };
-    if (!conversation) return { ...head, problem: 'No se encontró el chat.' };
 
     const chat = await this.facts(storeId, conversation, message, timeZone);
     const now = new Date();
@@ -337,7 +347,7 @@ export class WorkflowWhatsappDiagnosisService {
       ...head,
       would_act: wouldAct,
       flows: evaluated,
-      ...(await this.executions(storeId, message)),
+      ...(await this.executions(storeId, message, visible)),
     };
   }
 
@@ -386,8 +396,23 @@ export class WorkflowWhatsappDiagnosisService {
     };
   }
 
-  /** What really happened with the message: queued starts and AI turns. */
-  private async executions(storeId: number, message: MessageRow) {
+  private isVisibleDefinition(
+    visible: Record<string, unknown> | null,
+    definitionId: number,
+  ): boolean {
+    if (!visible) return true;
+    const filter = record(visible.id);
+    if (Array.isArray(filter.notIn)) return !filter.notIn.map(Number).includes(definitionId);
+    if (Array.isArray(filter.in)) return filter.in.map(Number).includes(definitionId);
+    return true;
+  }
+
+  /** What really happened with the message: queued starts and AI turns (visible flows only). */
+  private async executions(
+    storeId: number,
+    message: MessageRow,
+    visible: Record<string, unknown> | null,
+  ) {
     const ofMessage = (kind: string, root: string) =>
       this.prisma.workflow_outbox.findMany({
         where: {
@@ -401,7 +426,9 @@ export class WorkflowWhatsappDiagnosisService {
       }) as unknown as Promise<OutboxRow[]>;
     const same = (rows: OutboxRow[], root: string) =>
       rows.filter((r) => Number(record(record(r.payload)[root]).message_id) === message.id);
-    const starts = same(await ofMessage(START_KIND, 'event_context'), 'event_context');
+    const starts = same(await ofMessage(START_KIND, 'event_context'), 'event_context').filter((r) =>
+      this.isVisibleDefinition(visible, Number(record(r.payload).definition_id)),
+    );
 
     if (starts.length === 0) {
       const [event] = same(await ofMessage(BUSINESS_EVENT_OUTBOX_KIND, 'context'), 'context');

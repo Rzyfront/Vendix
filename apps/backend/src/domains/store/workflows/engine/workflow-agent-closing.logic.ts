@@ -371,8 +371,29 @@ export const COURTESY = /\b(?:algo mas|alguna otra cosa|otra cosa|algo adicional
 /** Review r18 (m2) · «Could you send me your name, address and payment method?»: a customer may write in English. */
 const IN_ENGLISH =
   /(?<=^|[.!?…\n]\s*)(?:(?:and|so|ok|great|sure|perfect),? )?(?:what|where|when|which|who|how|could|can|would|do|does|are|is|may|should|will)(?:'s)? (?![^?]*\b(?:order|appointment|booking|payment|it) (?:is|was|has|will)\b)[^?¿.!\n]*\?/gi;
+/** Review r21 (B3) · Questions without opening «¿»: strip only from the question opener, never an assertion before it. */
+const UNMARKED_QUESTION = new RegExp(
+  '(?<!\\p{L})(?:(?:y|o) )?(?:qu[eé]|cu[aá]l(?:es)?|qui[eé]n(?:es)?|c[oó]mo|cu[aá]ndo|d[oó]nde|cu[aá]nt[oa]s?|por qu[eé]|para qu[eé]|' +
+    'deseas|quieres|necesitas|prefieres|confirmas|tienes|puedes|podr[ií]as|vas a|' +
+    'te (?:gustar[ií]a|parece|ayudo|sirve|puedo|interesa)|' +
+    'me (?:regalas|das|confirmas|indicas|dices|compartes|env[ií]as|puedes|permites)|' +
+    'nos (?:regalas|das|confirmas|indicas|dices|compartes|env[ií]as|puedes)|' +
+    'algo m[aá]s|otra cosa|alguna (?:otra )?(?:cosa|duda)|est[aá](?: todo)? bien|todo bien|list[oa]|vale|de acuerdo|puedo ayudarte|necesitas algo|te ayudo)\\b[^?¿.!\\n]*\\?',
+  'giu',
+);
+const UNMARKED_DATUM_QUESTION = new RegExp(`(?:^|[,;:])\\s*(?:y )?(?:tus?|sus?|el|la)?\\s*${DATUM}[^?¿.!\\n]{0,20}\\?`, 'giu');
 export const withoutQuestions = (sentence: string): string =>
-  sentence.replace(IN_ENGLISH, ' ').replace(/¿[^?]*(?:\?|$)/g, ' ').replace(/[^,;]*\?/g, ' ');
+  sentence.replace(IN_ENGLISH, ' ').replace(/¿[^?]*(?:\?|$)/g, ' ').replace(UNMARKED_QUESTION, ' ').replace(UNMARKED_DATUM_QUESTION, ' ');
+
+/** Only the question clauses of a sentence (with or without «¿»), for keeping questions in `left` without re-checking accepted statements. */
+export const questionClauseOf = (sentence: string): string => {
+  const parts: string[] = [];
+  for (const pattern of [IN_ENGLISH, /¿[^?]*(?:\?|$)/g, UNMARKED_QUESTION, UNMARKED_DATUM_QUESTION]) {
+    pattern.lastIndex = 0;
+    for (const match of sentence.matchAll(pattern)) parts.push(match[0].trim());
+  }
+  return parts.join(' ');
+};
 
 function claimsIn(text: string): Claim[] {
   const lower = text.normalize('NFC').toLowerCase();
@@ -737,22 +758,23 @@ export function receiptText(receipt: Record<string, unknown>): string {
   ].join('\n');
 }
 
-/** The total of the sale, never the one of the products «con domicilio». */
-const SAID_TOTAL = /\b(?:total|(?:valor|monto) a pagar|a pagar|pagas|pagarias|quedo en|por un valor de)\b[^!?\n]{0,60}/g;
-const WITH_SHIPPING = /\b(?:domicilio|envio|flete|entrega)\b/;
+/** The total of the sale: stops at sentence boundaries without breaking `$50.000`. */
+const SAID_TOTAL = /\b(?:total|(?:valor|monto) a pagar|a pagar|pagas|pagarias|quedo en|por un valor de)\b(?:[^.!?\n]|\.(?=\d)){0,60}/g;
+/** «Total del domicilio: $5.000» is only the shipping fee, not the total of the order. */
+const SHIPPING_ONLY_LABEL = /^(?:total|(?:valor|monto) a pagar|a pagar|pagas|pagarias|quedo en|por un valor de) (?:de|del) (?:el |la )?(?:domicilio|envio|flete|entrega)\b/;
 
 /**
- * Review r5 (m1) · DINERO: the AI writes a total that is not the one saved, so
- * the customer would read another price.
+ * Review r5 (m1) & r21 (M3) · DINERO: the AI writes a total that is not the one saved, so
+ * the customer would read another price. «Con domicilio incluido» or «Entrega en…» never exempts a wrong total.
  */
 export function wrongTotal(text: string, receipt: Record<string, unknown> | null): boolean {
   if (!receipt || receipt.total === undefined || receipt.total === null) return false;
   const saved = Math.round(Number(receipt.total) || 0);
   return [...plain(text).matchAll(SAID_TOTAL)].some(([said]) => {
-    if (WITH_SHIPPING.test(said)) return false;
-    const amounts = [...said.matchAll(/(\$\s?)?(\d{1,3}(?:[.,']\d{3})+|\d+)(?:[.,]\d{1,2}(?!\d))?(\s*mil\b)?/g)]
+    if (SHIPPING_ONLY_LABEL.test(said)) return false;
+    const amounts = [...said.matchAll(/(\$\s?)?(\d{1,3}(?:[.,']\d{3})+|\d+)(?:[.,]\d{1,2}(?!\d))?(\s*mil\b)?(\s*(?:pesos|cop)\b)?/g)]
       // «Total de 2 productos»: a count is not money.
-      .filter(([, sign, digits, thousands]) => sign || thousands || digits.length >= 4)
+      .filter(([, sign, digits, thousands, currency]) => sign || thousands || currency || digits.length >= 4)
       .map(([, , digits, thousands]) => Number(digits.replace(/\D/g, '')) * (thousands ? 1000 : 1));
     return amounts.length > 0 && !amounts.some((amount) => Math.abs(amount - saved) <= 1);
   });
