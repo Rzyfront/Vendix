@@ -102,11 +102,34 @@ function build(
       replayed: false,
     }),
   };
-  const instances = { get: jest.fn() };
+  const instances = { get: jest.fn(), list: jest.fn() };
+  const templates = {
+    list: jest.fn().mockReturnValue([]),
+    get: jest.fn().mockImplementation((key: string) => {
+      const found = WORKFLOW_TEMPLATES.find((t) => t.key === key);
+      if (!found) throw new Error('not found');
+      return found;
+    }),
+  };
+  const extra = {
+    simulator: { simulate: jest.fn() },
+    diagnosis: { diagnose: jest.fn() },
+    whatsappTemplates: { listSendable: jest.fn() },
+    agentResults: jest.fn().mockResolvedValue(new Map()),
+    chatFilterNames: jest.fn().mockResolvedValue(new Map([[3, 'VIP']])),
+  };
+  Object.assign(definitions, {
+    setEnabled: jest.fn().mockResolvedValue({}),
+    archive: jest.fn().mockResolvedValue({}),
+    unarchive: jest.fn().mockResolvedValue({}),
+    setTriggerPriority: jest.fn().mockResolvedValue([]),
+  });
   const metrics = { stageMetrics: jest.fn() };
   const deps: WorkflowsToolDeps = {
     definitions: definitions as any,
     instances: instances as any,
+    templates: templates as any,
+    ...(extra as any),
     metrics: metrics as any,
     engine: engine as any,
     findInstanceIdByReference: jest.fn().mockResolvedValue(9),
@@ -117,14 +140,14 @@ function build(
   };
   const tools = createWorkflowsTools(deps);
   const tool = (name: string) => tools.find((t) => t.name === name)!;
-  return { deps, definitions, instances, metrics, engine, tools, tool };
+  return { deps, definitions: definitions as typeof definitions & Record<string, jest.Mock>, templates, extra, instances, metrics, engine, tools, tool };
 }
 
 const call = async (t: any, args: object = {}) =>
   JSON.parse(await t.handler(args, CTX));
 
 describe('registration', () => {
-  it('registers the ten tools with the right permissions and confirmation on the five writes', () => {
+  it('registers the twenty tools with the right permissions and confirmation on the nine writes', () => {
     const { tools } = build();
     const table = Object.fromEntries(
       tools.map((t) => [
@@ -151,6 +174,16 @@ describe('registration', () => {
       workflows_publish_definition: [['store:workflows:design'], true, false],
       workflows_start_instance: [['store:workflows:start'], true, false],
       workflows_complete_task: [['store:workflows:task'], true, false],
+      workflows_get: [['store:workflows:design'], false, true],
+      workflows_list_templates: [['store:workflows:read'], false, true],
+      workflows_list_instances: [['store:workflows:read'], false, true],
+      workflows_diagnose_whatsapp: [['store:workflows:read'], false, true],
+      workflows_simulate: [['store:workflows:design'], false, true],
+      workflows_whatsapp_templates: [['store:workflows:design'], false, true],
+      workflows_create_from_template: [['store:workflows:design'], true, false],
+      workflows_set_state: [['store:workflows:design'], true, false],
+      workflows_set_whatsapp_trigger: [['store:workflows:design'], true, false],
+      workflows_set_priority: [['store:workflows:design'], true, false],
     });
     const draft = tools.find(
       (t) => t.name === 'workflows_draft_from_description',
@@ -193,12 +226,15 @@ describe('registration', () => {
     );
     expect(names(['store:workflows:read'])).toEqual([
       'workflows_bottlenecks',
+      'workflows_diagnose_whatsapp',
       'workflows_explain_instance',
       'workflows_list',
+      'workflows_list_instances',
+      'workflows_list_templates',
     ]);
     expect(
       names(['store:workflows:read', 'store:workflows:design']),
-    ).toHaveLength(8);
+    ).toHaveLength(18);
     expect(
       registry.get('workflows_draft_from_description')!.requiresConfirmation,
     ).toBe(true);
@@ -1479,5 +1515,99 @@ describe('QUI-1371: las escrituras responden lo que quedó guardado', () => {
     expect(out.error).toBeUndefined();
     expect(out.verificado).toBe(false);
     expect(out.nota).toMatch(/No lo repitas/);
+  });
+});
+
+describe('QUI-1547: flujos de WhatsApp sin abrir la pantalla', () => {
+  const draft = () => clone(WORKFLOW_TEMPLATES.find((t) => t.key === 'atencion-inicial-whatsapp')!.definition);
+  const setup = () => {
+    const built = build();
+    built.definitions.getDraft.mockResolvedValue({
+      definition: draft(),
+      draft_updated_at: new Date('2026-11-01T10:00:00.000Z'),
+    });
+    built.definitions.validateDefinition.mockResolvedValue({ valid: true, errors: [], warnings: [] });
+    return built;
+  };
+
+  it('set_whatsapp_trigger: merges, removes with clear and shows every value', async () => {
+    const { tool, definitions } = setup();
+    const args = {
+      definition_id: 1,
+      debounce_seconds: 20,
+      tags_any: [3],
+      silence: { after_human_minutes: 60 },
+      clear: ['only_unassigned'],
+    };
+    const preview = await tool('workflows_set_whatsapp_trigger').preview!(args, CTX);
+    expect(preview.changes.map((c) => [c.label.split(' › ').pop(), c.from, c.to])).toEqual(
+      expect.arrayContaining([
+        ['Espera antes de responder (segundos)', '10', '20'],
+        ['Con alguna de las etiquetas', null, 'VIP'],
+        ['Minutos de silencio', '120', '60'],
+        ['Solo chats sin asignar', 'sí', null],
+      ]),
+    );
+    expect(preview.changes).toHaveLength(4);
+    expect(definitions.saveDraft).not.toHaveBeenCalled();
+
+    await call(tool('workflows_set_whatsapp_trigger'), args);
+    const [, saved] = definitions.saveDraft.mock.calls[0] as any;
+    expect(saved.definition.triggers[0].whatsapp).toEqual({
+      debounce_seconds: 20,
+      tags_any: [3],
+      silence: { after_human_reply: 'minutes', after_human_minutes: 60, when_assigned: true },
+    });
+    expect(saved.expected_draft_updated_at).toBe('2026-11-01T10:00:00.000Z');
+    expect(definitions.publish).not.toHaveBeenCalled();
+  });
+
+  it('set_whatsapp_trigger: adds the trigger keeping the manual start, and refuses a foreign tag', async () => {
+    const { tool, definitions } = setup();
+    definitions.getDraft.mockResolvedValue({
+      definition: { ...draft(), triggers: undefined },
+      draft_updated_at: null,
+    });
+    await call(tool('workflows_set_whatsapp_trigger'), { definition_id: 1, keywords: ['hola'] });
+    const [, saved] = definitions.saveDraft.mock.calls[0] as any;
+    expect(saved.definition.triggers.map((t: any) => t.kind)).toEqual(['manual', 'event']);
+
+    const refused = await tool('workflows_set_whatsapp_trigger').preview!(
+      { definition_id: 1, tags_any: [8] },
+      CTX,
+    );
+    expect(refused.status).toBe('error');
+    expect(refused.message).toContain('No existe la etiqueta 8');
+  });
+
+  it('publish shows what changes against the published version', async () => {
+    const { tool, definitions } = setup();
+    const published: any = draft();
+    published.stages[0].agent.rules = 'Reglas viejas.';
+    definitions.version.mockResolvedValue({ definition: published });
+    const preview = await tool('workflows_publish_definition').preview!({ definition_id: 1 }, CTX);
+    const rules = preview.changes.find((c) => c.label.endsWith('Reglas de la IA'))!;
+    expect(rules.from).toBe('Reglas viejas.');
+    expect(rules.to).toBe((draft() as any).stages[0].agent.rules);
+  });
+
+  it('create_from_template creates a draft and never publishes', async () => {
+    const { tool, definitions } = setup();
+    const args = { template_key: 'atencion-inicial-whatsapp' };
+    const preview = await tool('workflows_create_from_template').preview!(args, CTX);
+    expect(preview.changes.some((c) => c.label.endsWith('Reglas de la IA'))).toBe(true);
+    await call(tool('workflows_create_from_template'), args);
+    expect(definitions.create).toHaveBeenCalledWith(
+      expect.objectContaining({ source_template_key: 'atencion-inicial-whatsapp' }),
+    );
+    expect(definitions.publish).not.toHaveBeenCalled();
+  });
+
+  it('set_state: pause calls the switch; an impossible change is refused', async () => {
+    const { tool, definitions } = setup();
+    await call(tool('workflows_set_state'), { definition_id: 1, action: 'pause' });
+    expect(definitions.setEnabled).toHaveBeenCalledWith(1, false);
+    const refused = await tool('workflows_set_state').preview!({ definition_id: 1, action: 'unarchive' }, CTX);
+    expect(refused.status).toBe('error');
   });
 });

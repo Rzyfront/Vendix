@@ -259,6 +259,87 @@ export const OPS_CASES: ReadBackCase[] = [
     truth: 'nombre-leido',
   },
   {
+    name: 'workflows_create_from_template',
+    args: { template_key: 'pqr' },
+    build: (read) =>
+      workflows({
+        templates: {
+          get: jest.fn().mockReturnValue({
+            key: 'pqr',
+            name: 'PQR',
+            definition: { schema: 'vendix.workflow/v1', fields: [], stages: [] },
+          }),
+        },
+        definitions: {
+          create: jest.fn().mockResolvedValue({ id: 3, key: 'pqr' }),
+          get: read,
+        },
+      }),
+    before: [],
+    saved: { id: 3, name: 'nombre-leido', status: 'draft' },
+    truth: 'nombre-leido',
+  },
+  {
+    name: 'workflows_set_state',
+    args: { definition_id: 3, action: 'pause' },
+    build: (read) =>
+      workflows({
+        definitions: { get: read, setEnabled: jest.fn().mockResolvedValue({}) },
+      }),
+    before: [{ id: 3, name: 'Compras', status: 'active', is_enabled: true }],
+    saved: { id: 3, name: 'nombre-leido', status: 'active', is_enabled: false },
+    truth: 'nombre-leido',
+  },
+  {
+    name: 'workflows_set_whatsapp_trigger',
+    args: { definition_id: 3, keywords: ['hola'] },
+    build: (read) =>
+      workflows({
+        definitions: {
+          get: jest
+            .fn()
+            .mockResolvedValue({ id: 3, name: 'Atención', status: 'draft' }),
+          getDraft: read,
+          validateDefinition: jest
+            .fn()
+            .mockResolvedValue({ valid: true, errors: [], warnings: [] }),
+          saveDraft: jest.fn().mockResolvedValue({ id: 3 }),
+        },
+      }),
+    before: [{ definition: { stages: [] }, draft_updated_at: null }],
+    saved: {
+      definition: {
+        triggers: [
+          {
+            kind: 'event',
+            event: 'whatsapp.message_received',
+            whatsapp: { keywords: ['palabra-leida'] },
+          },
+        ],
+      },
+      draft_updated_at: null,
+    },
+    truth: 'palabra-leida',
+  },
+  {
+    name: 'workflows_set_priority',
+    args: { ids: [3] },
+    build: (read) =>
+      workflows({
+        definitions: {
+          get: read,
+          setTriggerPriority: jest.fn().mockResolvedValue([]),
+        },
+      }),
+    // Read twice: to find the flow and to know its place.
+    before: [
+      { id: 3, name: 'Compras', status: 'active', trigger_priority: 2 },
+      { id: 3, name: 'Compras', status: 'active', trigger_priority: 2 },
+    ],
+    saved: { id: 3, name: 'nombre-leido', trigger_priority: 1 },
+    truth: 'nombre-leido',
+  },
+  {
     name: 'manage_dispatch_route',
     args: { action: 'update', route_id: 9, notes: 'x' },
     build: (read) =>

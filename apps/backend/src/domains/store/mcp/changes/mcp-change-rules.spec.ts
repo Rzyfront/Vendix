@@ -5,6 +5,7 @@ import { APPROVABLE_CHANGES } from '../../vendix-whatsapp-assistant/approval-cha
 import { mcpActionGroup, mcpClassifiedActions } from '../catalog/mcp-catalog';
 import {
   assertChangeData,
+  cleanArgs,
   dropEmpty,
   MCP_CHANGES,
   proposableParameters,
@@ -82,6 +83,19 @@ describe('se mira qué datos trae, no solo el nombre', () => {
     ['update_product', { product_id: 1, confirmation_token: 'inventado' }],
   ])('%s %j: se hace en Vendix', (action, args) => {
     expect(refusedArgs(action, args)).toMatch(/en Vendix/);
+  });
+
+  it('la definición de un flujo entra completa, sin perder sus listas vacías', () => {
+    const definition = { fields: [], stages: [{ key: 'a', agent: { rules: 'x' } }] };
+    const args = cleanArgs('workflows_update_draft', { definition_id: 1, definition, definition_key: '' });
+    expect(args).toEqual({ definition_id: 1, definition });
+    expect(refusedArgs('workflows_update_draft', args)).toBeNull();
+    expect(refusedArgs('workflows_update_draft', { definition_id: 1, otra: { a: 1 } })).toMatch(/en Vendix/);
+    // Solo los flujos aceptan un objeto entero.
+    expect(refusedArgs('upsert_customer', { first_name: 'Ana', definition })).toMatch(/en Vendix/);
+    expect(
+      refusedArgs('workflows_update_draft', { definition: { stages: [{ name: 'Llamar al [oculto]' }] } }),
+    ).toMatch(/ocultos/);
   });
 
   it('lo permitido pasa', () => {

@@ -148,6 +148,12 @@ const isDocumentOption = (key: string, record: Record<string, unknown>) =>
   Object.keys(record).sort().join() === 'date,document' &&
   !PLAIN_NUMBER.test(String(record.document));
 
+/** Los filtros del disparador de un flujo se llaman `whatsapp` y no son un celular. */
+const isFlowTrigger = (key: string, record: Record<string, unknown>) =>
+  key === 'whatsapp' &&
+  record.kind === 'event' &&
+  record.event === 'whatsapp.message_received';
+
 /** Retención de un empleado: su base es el salario, aunque no traiga nombre. */
 const isEmployeePay = (key: string, record: Record<string, unknown>) =>
   record.counterparty_type === 'employee' &&
@@ -182,6 +188,7 @@ export function cleanMcpData(value: unknown, personalData: boolean): unknown {
       !personalData &&
       (isPersonalKey(key) || isEmployeePay(key, record)) &&
       !businessDocument &&
+      !isFlowTrigger(key, record) &&
       !isEmpty(item)
         ? HIDDEN
         : isBusinessNumber(key, item) ||

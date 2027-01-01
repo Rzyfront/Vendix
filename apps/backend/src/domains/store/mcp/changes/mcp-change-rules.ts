@@ -13,6 +13,7 @@ import {
   TOLD,
 } from '../../vendix-whatsapp-assistant/approval-details';
 import { mcpActionGroup } from '../catalog/mcp-catalog';
+import { HIDDEN } from '../catalog/mcp-output';
 
 type Args = Record<string, unknown>;
 type Rules = Readonly<Record<string, ArgRule>>;
@@ -32,6 +33,14 @@ interface ChangeRules {
   hides?: readonly string[];
   /** Su «antes» trae datos personales: la IA solo los ve si la conexión los permite. */
   personal?: true;
+  /**
+   * Datos anidados que se aceptan enteros, sin revisar ruta por ruta: su resumen
+   * muestra cada valor que cambia. Tampoco se les quitan vacíos.
+   */
+  whole?: readonly string[];
+  /** Largo máximo del resumen, si no es el general, y qué decir al pasarlo. */
+  max_summary?: number;
+  too_long?: string;
 }
 
 /** Los explica ya la aprobación por WhatsApp, dato por dato. */
@@ -57,6 +66,18 @@ const SHARED = [
   'convert_quotation_to_order',
   'create_purchase_orders',
 ] as const;
+
+/** Flujos: las reglas de la IA son largas y se muestran completas. */
+const FLOW_SUMMARY = {
+  max_summary: 30_000,
+  too_long:
+    'Este cambio del flujo es demasiado largo para mostrarlo completo en una sola aprobación. Cambia menos cosas a la vez o hazlo en el editor de flujos de Vendix.',
+} as const;
+
+/** `definition` entra completa: su resumen lista cada valor que cambia. */
+const FLOW_DEFINITION = { ...FLOW_SUMMARY, whole: ['definition'] } as const;
+
+const FLOW_REF: Rules = { definition_id: TOLD, definition_key: TOLD };
 
 const LIST_FIELDS: Rules = {
   'items[].id': TOLD,
@@ -109,6 +130,47 @@ export const MCP_CHANGES: Readonly<Record<string, ChangeRules>> = {
   complete_crm_task: { args: { task_id: TOLD }, hides: ['status'] },
   save_categories: { args: LIST_FIELDS },
   save_brands: { args: { ...LIST_FIELDS, 'items[].state': TOLD } },
+  // Flujos (QUI-1547): publicar no borra nada y archivar se puede deshacer.
+  workflows_draft_from_description: {
+    args: { name: TOLD, description: TOLD, definition: TOLD },
+    ...FLOW_DEFINITION,
+  },
+  workflows_update_draft: {
+    // La fecha del borrador solo evita pisar un cambio ajeno.
+    args: { ...FLOW_REF, definition: TOLD, expected_draft_updated_at: TOLD },
+    ...FLOW_DEFINITION,
+  },
+  workflows_publish_definition: {
+    args: { ...FLOW_REF, changelog: TOLD },
+    ...FLOW_SUMMARY,
+  },
+  workflows_create_from_template: { args: { template_key: TOLD }, ...FLOW_SUMMARY },
+  workflows_set_state: { args: { ...FLOW_REF, action: TOLD } },
+  workflows_set_whatsapp_trigger: {
+    args: {
+      ...FLOW_REF,
+      only_unassigned: TOLD,
+      assigned_to_user_ids: TOLD,
+      tags_any: TOLD,
+      tags_all: TOLD,
+      segments_any: TOLD,
+      keywords: TOLD,
+      first_message_only: TOLD,
+      'hours.mode': TOLD,
+      'hours.days': TOLD,
+      'hours.from': TOLD,
+      'hours.to': TOLD,
+      include_opt_out: TOLD,
+      debounce_seconds: TOLD,
+      'silence.after_human_reply': TOLD,
+      'silence.after_human_minutes': TOLD,
+      'silence.when_assigned': TOLD,
+      'silence.keywords': TOLD,
+      clear: TOLD,
+    },
+    ...FLOW_SUMMARY,
+  },
+  workflows_set_priority: { args: { ids: TOLD } },
 };
 
 const has = (name: string): boolean =>
@@ -165,6 +227,15 @@ export function dropEmpty<T>(value: T): T {
   ) as T;
 }
 
+/** `dropEmpty`, menos en los datos que se aceptan enteros (`fields: []` es parte del flujo). */
+export function cleanArgs(action: string, given: Args): Args {
+  const out = dropEmpty(given);
+  for (const key of MCP_CHANGES[action]?.whole ?? []) {
+    if (key in out) out[key] = given[key];
+  }
+  return out;
+}
+
 const isEmpty = (value: unknown): boolean =>
   value === null ||
   value === undefined ||
@@ -179,6 +250,10 @@ export function refusedArgs(action: string, args: Args): string | null {
     givenArgs(args, rules).some(([path]) => !rules[path]);
   if (unknown) {
     return `Hay datos que no se pueden cambiar por esta conexión: se cambian en Vendix. Aquí se aceptan: ${Object.keys(rules).join(', ')}.`;
+  }
+  // Una lectura sin datos personales los tapa: guardarlos así los borraría.
+  if (MCP_CHANGES[action].whole?.some((key) => JSON.stringify(args[key] ?? null).includes(HIDDEN))) {
+    return `La definición trae textos ocultos (${HIDDEN}) y guardarlos así borraría el dato real. ${DO_IT_IN_VENDIX}`;
   }
   if (args.mode === 'remove') {
     return `Quitar productos de una marca o una categoría no va por esta conexión. ${DO_IT_IN_VENDIX}`;

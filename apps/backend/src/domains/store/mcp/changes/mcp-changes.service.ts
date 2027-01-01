@@ -52,7 +52,7 @@ import { McpChangeNoticesService } from './mcp-change-notices.service';
 import {
   assertChangeData,
   DO_IT_IN_VENDIX,
-  dropEmpty,
+  cleanArgs,
   MCP_CHANGES,
   proposableTool,
   refusedArgs,
@@ -141,7 +141,7 @@ export class McpChangesService {
     if (!holdsToolPermissions(tool, session.context.permissions ?? [])) {
       return no('PERMISSION_DENIED', 'Tu usuario no tiene permiso para hacer ese cambio en Vendix.');
     }
-    const args = dropEmpty(structuredClone(given));
+    const args = cleanArgs(action, structuredClone(given));
     const refused = refusedArgs(action, args);
     if (refused) return no('DATA_NOT_ALLOWED', refused);
 
@@ -304,11 +304,12 @@ export class McpChangesService {
       throw new NotApprovable(`Ese cambio mueve dinero. ${DO_IT_IN_VENDIX}`);
     }
     await assertChangeData(change.action, change.args, this.store_prisma);
-    const { args: rules, hides } = MCP_CHANGES[change.action];
+    const { args: rules, hides, max_summary, too_long } = MCP_CHANGES[change.action];
     const effect = await this.engine.effect(change, { rules, hides, single_line: true });
-    if (effect && effect.length > MAX_SUMMARY) {
+    if (effect && effect.length > (max_summary ?? MAX_SUMMARY)) {
       throw new NotApprovable(
-        'Es demasiado largo para una sola aprobación. Divídelo en grupos más pequeños y propón cada uno.',
+        too_long ??
+          'Es demasiado largo para una sola aprobación. Divídelo en grupos más pequeños y propón cada uno.',
       );
     }
     return effect;

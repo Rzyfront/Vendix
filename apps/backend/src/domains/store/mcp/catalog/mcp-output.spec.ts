@@ -44,6 +44,12 @@ describe('lo que recibe una IA externa', () => {
     });
   });
 
+  it('los filtros de un disparador de WhatsApp no son un celular', () => {
+    const trigger = { kind: 'event', event: 'whatsapp.message_received', whatsapp: { keywords: ['precio'] } };
+    expect(cleanMcpData(trigger, false)).toEqual(trigger);
+    expect(cleanMcpData({ whatsapp: '3001234567' }, false)).toEqual({ whatsapp: HIDDEN });
+  });
+
   it('limpia contacto y documentos dentro de textos', () => {
     expect(
       hide('Ana · CC 1.020.345.678, cel 300 123 4567, ana@x.co, NIT 900123456-7'),

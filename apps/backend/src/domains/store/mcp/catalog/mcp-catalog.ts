@@ -165,9 +165,15 @@ const GROUPS: Record<McpActionGroup, readonly string[]> = {
     'simulate_year_end_close',
     'validate_coupon',
     'workflows_bottlenecks',
+    'workflows_diagnose_whatsapp',
     'workflows_explain_instance',
+    'workflows_get',
     'workflows_list',
+    'workflows_list_instances',
+    'workflows_list_templates',
     'workflows_schema_reference',
+    'workflows_simulate',
+    'workflows_whatsapp_templates',
   ],
   /** Nómina y empleados: además exigen que la llave permita datos personales. */
   people: [
@@ -335,7 +341,13 @@ const GROUPS: Record<McpActionGroup, readonly string[]> = {
     'update_variant',
     'upsert_customer',
     'workflows_complete_task',
+    'workflows_create_from_template',
     'workflows_draft_from_description',
+    // Publicar no mueve dinero ni borra (QUI-1547): lo aprueba una persona viendo cada cambio.
+    'workflows_publish_definition',
+    'workflows_set_priority',
+    'workflows_set_state',
+    'workflows_set_whatsapp_trigger',
     'workflows_start_instance',
     'workflows_update_draft',
   ],
@@ -426,7 +438,6 @@ const GROUPS: Record<McpActionGroup, readonly string[]> = {
     'update_tax_category',
     'validate_invoice',
     'void_journal_entry',
-    'workflows_publish_definition',
     'write_off_receivable',
   ],
   /** Usuarios, roles, permisos y credenciales: no existen para una IA externa. */

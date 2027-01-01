@@ -886,6 +886,7 @@
 **/shared/utils/status-tone.util.spec.ts
 **/shared/utils/store-slug-availability.validator.spec.ts
 **/shared/utils/whatsapp-username.util.spec.ts
+**/shared/workflows/ai-call-args.util.spec.ts
 **/store-delivery/state/active-route.store.spec.ts
 **/store-delivery/utils/unprinted-tickets.util.spec.ts
 **/store/accounting/accounting.component.spec.ts
