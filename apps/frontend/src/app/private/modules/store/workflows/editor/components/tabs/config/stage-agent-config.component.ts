@@ -6,12 +6,13 @@ import {
   WORKFLOW_AGENT_LIMITS,
   WorkflowAgentDef,
   WorkflowStageDef,
+  workflowCapability,
 } from '../../../../../../../../shared/workflows/contract/workflow-contract';
 import { WorkflowEditorStore } from '../../../workflow-editor.store';
 import { defaultAgent, outcomeText, toWholeNumber } from '../../../workflow-editor.utils';
 import { StageAgentTestComponent } from './stage-agent-test.component';
 import { StageAiToolsComponent } from './stage-ai-tools.component';
-import { AGENT_CLOSE_OPTIONS, AiToolsHolder, withAgentClose } from './stage-ai-tools.utils';
+import { AGENT_CLOSE_OPTIONS, AiToolsHolder, HANDOFF_CAPABILITY, withAgentClose } from './stage-ai-tools.utils';
 
 /**
  * Outputs of «Responder con IA», as the person sees them (read-only). The
@@ -90,6 +91,11 @@ export const AGENT_OUTPUT_EXPLANATION: readonly { outcome: string; label: string
           [helpText]="closeHint()"
           (valueChange)="setClose($event)"
         />
+        @if (handoffToNobody()) {
+          <p class="mt-1 text-xs text-text-secondary" data-testid="agent-close-nobody">
+            El chat queda para todo el equipo, sin aviso a nadie. Para asignarlo, elige un responsable en «{{ handoffLabel }}».
+          </p>
+        }
       </div>
 
       <app-stage-ai-tools
@@ -158,6 +164,13 @@ export class StageAgentConfigComponent {
   readonly agent = computed<WorkflowAgentDef>(() => this.stage().agent ?? defaultAgent());
   readonly closeValue = computed(() => this.agent().on_close ?? 'rules');
   readonly closeHint = computed(() => AGENT_CLOSE_OPTIONS.find((o) => o.value === this.closeValue())?.hint ?? '');
+  readonly handoffLabel = workflowCapability(HANDOFF_CAPABILITY)?.label ?? '';
+  /** QUI-1547: it closes by passing the chat (or may have to) and nobody was chosen. */
+  readonly handoffToNobody = computed(
+    () =>
+      !!this.agent().on_close &&
+      !this.agent().tools?.some((t) => t.capability === HANDOFF_CAPABILITY && !!t.fixed?.['to']),
+  );
   readonly rulesOver = computed(() => this.agent().rules.length > this.maxRules);
   readonly resourcesOver = computed(() => (this.agent().resources ?? '').length > this.maxResources);
   readonly rulesError = computed(() =>

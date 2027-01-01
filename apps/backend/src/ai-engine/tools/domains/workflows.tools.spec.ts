@@ -177,12 +177,12 @@ describe('registration', () => {
       workflows_get: [['store:workflows:design'], false, true],
       workflows_list_templates: [['store:workflows:read'], false, true],
       workflows_list_instances: [['store:workflows:read'], false, true],
-      workflows_diagnose_whatsapp: [['store:workflows:read'], false, true],
+      workflows_diagnose_replies: [['store:workflows:read'], false, true],
       workflows_simulate: [['store:workflows:design'], false, true],
-      workflows_whatsapp_templates: [['store:workflows:design'], false, true],
+      workflows_approved_messages: [['store:workflows:design'], false, true],
       workflows_create_from_template: [['store:workflows:design'], true, false],
       workflows_set_state: [['store:workflows:design'], true, false],
-      workflows_set_whatsapp_trigger: [['store:workflows:design'], true, false],
+      workflows_set_chat_trigger: [['store:workflows:design'], true, false],
       workflows_set_priority: [['store:workflows:design'], true, false],
     });
     const draft = tools.find(
@@ -226,7 +226,7 @@ describe('registration', () => {
     );
     expect(names(['store:workflows:read'])).toEqual([
       'workflows_bottlenecks',
-      'workflows_diagnose_whatsapp',
+      'workflows_diagnose_replies',
       'workflows_explain_instance',
       'workflows_list',
       'workflows_list_instances',
@@ -1530,7 +1530,7 @@ describe('QUI-1547: flujos de WhatsApp sin abrir la pantalla', () => {
     return built;
   };
 
-  it('set_whatsapp_trigger: merges, removes with clear and shows every value', async () => {
+  it('set_chat_trigger: merges, removes with clear and shows every value', async () => {
     const { tool, definitions } = setup();
     const args = {
       definition_id: 1,
@@ -1539,7 +1539,7 @@ describe('QUI-1547: flujos de WhatsApp sin abrir la pantalla', () => {
       silence: { after_human_minutes: 60 },
       clear: ['only_unassigned'],
     };
-    const preview = await tool('workflows_set_whatsapp_trigger').preview!(args, CTX);
+    const preview = await tool('workflows_set_chat_trigger').preview!(args, CTX);
     expect(preview.changes.map((c) => [c.label.split(' › ').pop(), c.from, c.to])).toEqual(
       expect.arrayContaining([
         ['Espera antes de responder (segundos)', '10', '20'],
@@ -1551,7 +1551,7 @@ describe('QUI-1547: flujos de WhatsApp sin abrir la pantalla', () => {
     expect(preview.changes).toHaveLength(4);
     expect(definitions.saveDraft).not.toHaveBeenCalled();
 
-    await call(tool('workflows_set_whatsapp_trigger'), args);
+    await call(tool('workflows_set_chat_trigger'), args);
     const [, saved] = definitions.saveDraft.mock.calls[0] as any;
     expect(saved.definition.triggers[0].whatsapp).toEqual({
       debounce_seconds: 20,
@@ -1562,17 +1562,17 @@ describe('QUI-1547: flujos de WhatsApp sin abrir la pantalla', () => {
     expect(definitions.publish).not.toHaveBeenCalled();
   });
 
-  it('set_whatsapp_trigger: adds the trigger keeping the manual start, and refuses a foreign tag', async () => {
+  it('set_chat_trigger: adds the trigger keeping the manual start, and refuses a foreign tag', async () => {
     const { tool, definitions } = setup();
     definitions.getDraft.mockResolvedValue({
       definition: { ...draft(), triggers: undefined },
       draft_updated_at: null,
     });
-    await call(tool('workflows_set_whatsapp_trigger'), { definition_id: 1, keywords: ['hola'] });
+    await call(tool('workflows_set_chat_trigger'), { definition_id: 1, keywords: ['hola'] });
     const [, saved] = definitions.saveDraft.mock.calls[0] as any;
     expect(saved.definition.triggers.map((t: any) => t.kind)).toEqual(['manual', 'event']);
 
-    const refused = await tool('workflows_set_whatsapp_trigger').preview!(
+    const refused = await tool('workflows_set_chat_trigger').preview!(
       { definition_id: 1, tags_any: [8] },
       CTX,
     );

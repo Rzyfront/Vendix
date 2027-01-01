@@ -291,7 +291,7 @@ export const OPS_CASES: ReadBackCase[] = [
     truth: 'nombre-leido',
   },
   {
-    name: 'workflows_set_whatsapp_trigger',
+    name: 'workflows_set_chat_trigger',
     args: { definition_id: 3, keywords: ['hola'] },
     build: (read) =>
       workflows({

@@ -14,7 +14,8 @@ import {
   chatSaleContact,
   chatSaleLines,
   chatSaleNotes,
-  recentSameOrder,
+  recentSameSale,
+  refusePricedOptions,
 } from './chat-sale.util';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import {
@@ -27,6 +28,7 @@ import { CreateOrderDto } from '../../../orders/dto/create-order.dto';
 import { ApplyOrderCouponDto } from '../../../orders/dto/apply-order-coupon.dto';
 import { QuotationsService } from '../../../quotations/quotations.service';
 import { CreateQuotationDto } from '../../../quotations/dto/create-quotation.dto';
+import { ProductOptionsService } from '../../../product-options/product-options.service';
 import { PaymentLinksService } from '../../../payment-links/payment-links.service';
 import { CreatePaymentLinkDto } from '../../../payment-links/dto/create-payment-link.dto';
 import { isStoreCustomer } from '../../../customers/crm/shared/crm-access';
@@ -92,6 +94,8 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     @Optional() private readonly eventEmitter?: EventEmitter2,
     // QUI-1547: note of what was created in the chat (lights up «Orden creada»).
     @Optional() private readonly conversations?: CrmConversationsService,
+    // QUI-1547: what a product makes choose or charges apart.
+    @Optional() private readonly productOptions?: ProductOptionsService,
   ) {}
 
   /**
@@ -254,24 +258,10 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     return ctx.asPublisher(async () => {
       await this.assertStoreCustomer(customerId, 'de la venta');
       const { conversationId, contact } = await this.chatContact(ctx, input);
-      const sale = await chatSaleLines(this.prisma, lines, 'order');
+      const sale = await this.chatSale(ctx, lines, 'order', said);
       const shown = { delivery_type: delivery ?? null, delivery_address: address ?? null, payment_method: payment ?? null };
-      const repeated = await recentSameOrder(
-        this.prisma,
-        ctx.instance.store_id,
-        conversationId,
-        sale,
-      );
-      if (repeated) {
-        return {
-          record_id: repeated.id,
-          receipt: {
-            ...chatReceipt('order', repeated.order_number, repeated.grand_total, sale),
-            already_created: true,
-          },
-          noted: true,
-        };
-      }
+      const repeated = await this.repeatedSale(ctx, 'order', conversationId, sale);
+      if (repeated) return repeated;
       const total = saleTotal(sale);
       const dto = validated(CreateOrderDto, {
         channel: 'whatsapp',
@@ -333,7 +323,9 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     return ctx.asPublisher(async () => {
       await this.assertStoreCustomer(customerId, 'de la cotización');
       const { conversationId, contact } = await this.chatContact(ctx, input);
-      const sale = await chatSaleLines(this.prisma, lines, 'quotation');
+      const sale = await this.chatSale(ctx, lines, 'quotation', said);
+      const repeated = await this.repeatedSale(ctx, 'quotation', conversationId, sale);
+      if (repeated) return repeated;
       const dto = validated(CreateQuotationDto, {
         channel: 'whatsapp',
         destination: 'sale',
@@ -359,6 +351,34 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
         noted,
       };
     });
+  }
+
+  /** The lines at the catalog price, only when that price is the whole price. */
+  private async chatSale(
+    ctx: WorkflowActionContext,
+    lines: ChatLine[],
+    what: 'order' | 'quotation',
+    note: string | undefined,
+  ): Promise<ChatSaleLine[]> {
+    const sale = await chatSaleLines(this.prisma, lines, what);
+    if (this.productOptions) await refusePricedOptions(this.productOptions, ctx.instance.store_id, sale, note);
+    return sale;
+  }
+
+  /** The same sale created in this chat a moment ago, as its result. */
+  private async repeatedSale(
+    ctx: WorkflowActionContext,
+    kind: 'order' | 'quotation',
+    conversationId: number | null,
+    sale: ChatSaleLine[],
+  ): Promise<WorkflowActionResult | null> {
+    const found = await recentSameSale(this.prisma, kind, ctx.instance.store_id, conversationId, sale);
+    if (!found) return null;
+    return {
+      record_id: found.id,
+      receipt: { ...chatReceipt(kind, found.number, found.grand_total, sale), already_created: true },
+      noted: true,
+    };
   }
 
   private async chatContact(

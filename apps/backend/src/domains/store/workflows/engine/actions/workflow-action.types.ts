@@ -86,6 +86,12 @@ export interface WorkflowActionGroup {
 export class WorkflowActionInputError extends Error {}
 
 /**
+ * QUI-1547: the AI of a chat cannot fix it by asking the customer (a product
+ * sold by weight, one with options to choose): a person has to finish it.
+ */
+export class WorkflowNeedsPersonError extends WorkflowActionInputError {}
+
+/**
  * The global ValidationPipe does not run for a flow, so the DTO the UI route
  * would receive is validated here with the same decorators.
  */

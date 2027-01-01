@@ -291,6 +291,16 @@ describe('QUI-1225 validator — tools of the AI step', () => {
       expect(closeErrors({ on_close: 'otra', tools: [] })).toHaveLength(1);
     });
 
+    it('what creates something else must be off', () => {
+      const left = (mode: string) => [
+        ...auto('vendix.whatsapp.handoff'),
+        { capability: 'vendix.order.create', mode },
+      ];
+      expect(closeErrors({ on_close: 'handoff', tools: left('auto') })).toEqual([expect.stringContaining('«Vender»')]);
+      expect(closeErrors({ on_close: 'handoff', tools: left('off') })).toEqual([]);
+      expect(closeErrors({ tools: left('auto') })).toEqual([]);
+    });
+
     it('the hand-off cannot wait for a person: it is the way out when nothing could be created', () => {
       const tools = [
         { capability: 'vendix.quotation.create', mode: 'ask' },

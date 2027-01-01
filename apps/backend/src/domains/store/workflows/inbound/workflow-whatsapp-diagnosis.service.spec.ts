@@ -1,6 +1,7 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { defaultAgentState } from '../../customers/crm/agent/crm-agent-state.service';
 import { systemIdempotencyKey } from '../engine/workflow-idempotency';
+import { agentResultEs } from './workflow-whatsapp-diagnosis.texts';
 import { WorkflowWhatsappDiagnosisService } from './workflow-whatsapp-diagnosis.service';
 
 const flow = (whatsapp: object) => ({
@@ -80,6 +81,15 @@ const as = <T>(permissions: string[], run: () => Promise<T>) =>
 const ALL = ['store:crm_inbox:read', 'store:crm_inbox:assign'];
 
 describe('WorkflowWhatsappDiagnosisService', () => {
+  it('tells the endings of QUI-1547 in words, never with their code', () => {
+    expect(agentResultEs({ outcome: 'replied', reason: 'template_sent' })?.text).toBe(
+      'Respondió: se envió una plantilla aprobada.',
+    );
+    expect(agentResultEs({ outcome: 'handoff', reason: 'closing_failed' })?.text).toBe(
+      'Pasó el chat a una persona: no se pudo crear lo que pidió el cliente.',
+    );
+  });
+
   it('says which filter did not hold, which flow would act, and changes nothing', async () => {
     const { service, writes, prisma } = build();
     const out: any = await as(ALL, () => service.diagnose());

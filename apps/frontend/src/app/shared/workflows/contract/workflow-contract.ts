@@ -548,6 +548,27 @@ export const WORKFLOW_AGENT_CLOSES = Object.keys(
   WORKFLOW_AGENT_CLOSE_TOOLS,
 ) as readonly WorkflowAgentClose[];
 
+/** What creates an order, booking or quotation, and the close it belongs to. */
+const CLOSE_OF_WRITE: Readonly<Record<string, WorkflowAgentClose>> = {
+  "vendix.order.create": "order",
+  "vendix.quotation.convert_to_order": "order",
+  "vendix.booking.create": "booking",
+  "vendix.quotation.create": "quotation",
+};
+
+/**
+ * QUI-1547: the way chosen in «Al terminar» leaves this tool out: it creates
+ * something else («pasar a una persona» creates nothing). Without a way
+ * chosen, the tools are the ones the person turned on.
+ */
+export function closeLeavesOut(
+  close: WorkflowAgentClose | undefined,
+  capability: string,
+): boolean {
+  const of = CLOSE_OF_WRITE[capability];
+  return close !== undefined && of !== undefined && of !== close;
+}
+
 /**
  * QUI-1215 · `ai_agent` stages only (required there): «Responder con IA»
  * answers the customer inside the WhatsApp chat that started the request,

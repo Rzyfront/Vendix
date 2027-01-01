@@ -30,7 +30,7 @@ export interface ChatCatalogEntry {
 
 /** Words that people use for the same thing. A phrase goes with its spaces. */
 const SYNONYMS: readonly (readonly string[])[] = [
-  ['gaseosa', 'refresco', 'soda'],
+  ['gaseosa', 'refresco', 'soda', 'bebida'],
   ['hamburguesa', 'burger', 'hamburgesa'],
   ['perro caliente', 'hot dog', 'hotdog', 'perro'],
   ['papas', 'papitas', 'patatas'],

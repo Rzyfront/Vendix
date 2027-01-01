@@ -214,6 +214,15 @@ describe('stage-ai-tools.utils (QUI-1225)', () => {
       expect(mode(agent, 'vendix.catalog.search_products')).toBe('auto');
     });
 
+    it('changing the way turns off what created something else', () => {
+      const order = withAgentClose(AGENT, 'order');
+      expect(mode(withAgentClose(order, 'handoff'), 'vendix.order.create')).toBe('off');
+      const quotation = withAgentClose(order, 'quotation');
+      expect(mode(quotation, 'vendix.order.create')).toBe('off');
+      expect(mode(quotation, 'vendix.quotation.create')).toBe('auto');
+      expect(mode(withAgentClose(quotation, 'order'), 'vendix.order.create')).toBe('auto');
+    });
+
     it('«Según mis reglas» removes the setting and leaves the tools', () => {
       const back = withAgentClose(withAgentClose(AGENT, 'order'), undefined);
       expect('on_close' in back).toBeFalse();

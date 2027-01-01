@@ -318,7 +318,7 @@ describe('QUI-1215 B · WorkflowAgentStepService («Responder con IA»)', () => 
         },
         {
           status: 'success',
-          content: 'Tu pedido va en camino.',
+          content: 'Tu pedido ORD-1 va en camino.',
           json: null,
           model: 'm',
           tokens: { prompt: 1, completion: 1, total: 2 },
@@ -939,6 +939,32 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
     await t.service.execute(row);
     expect(sentText(t)).toContain('te confirma por este chat');
     expect(t.conversations.addSystemNote).toHaveBeenCalledTimes(1);
+  });
+
+  it('an order the customer already had does not prove a new one (review r1 M3)', async () => {
+    const t = setup({
+      stage: makeStage({ tools: auto('vendix.customer.orders_status') }),
+      aiResults: [
+        calls('customer__orders_status', {}),
+        says('¡Listo! Tu pedido quedó creado: 2 hamburguesas.'),
+        says('¿Cuál es tu dirección de entrega?'),
+      ],
+      toolOutcome: {
+        status: 'done',
+        record_id: null,
+        data: { orders: [{ order_number: 'ORD-1', state: 'finished' }] },
+      },
+    });
+    await t.service.execute(row);
+    expect(t.conversations.sendAutomatic).toHaveBeenCalledTimes(1);
+    expect(sentText(t)).toBe('¿Cuál es tu dirección de entrega?');
+  });
+
+  it('«pasar a una persona» never offers what creates an order, even if it was left on (review r1 M4)', async () => {
+    const t = setup({ stage: makeStage({ tools: ORDER, on_close: 'handoff' }) });
+    await t.service.execute(row);
+    const offered = t.ai.run.mock.calls[0][0].tools.map((tool: any) => tool.function.name);
+    expect(offered).toEqual(['whatsapp__handoff']);
   });
 
   it('an order that was created may be confirmed, and is confirmed even if the AI says nothing', async () => {

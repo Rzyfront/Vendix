@@ -3559,7 +3559,7 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Liste las solicitudes vencidas',
     '¿Cómo terminaron los últimos turnos de la IA?',
   ],
-  workflows_diagnose_whatsapp: [
+  workflows_diagnose_replies: [
     '¿Por qué la IA no le respondió a este cliente?',
     'El flujo de WhatsApp no contesta, ¿qué pasa?',
     'Revise por qué no salió respuesta al último mensaje',
@@ -3573,7 +3573,7 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     '¿Por qué etapas pasaría esta solicitud?',
     'Haga una prueba en seco del flujo',
   ],
-  workflows_whatsapp_templates: [
+  workflows_approved_messages: [
     '¿Qué plantillas de WhatsApp tengo aprobadas?',
     'Muéstreme el texto de las plantillas de Meta',
     '¿Cuáles plantillas puede mandar la IA?',
@@ -3594,7 +3594,7 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Desarchive el flujo de vacaciones',
     'Despublique el flujo de atención',
   ],
-  workflows_set_whatsapp_trigger: [
+  workflows_set_chat_trigger: [
     'Conecte este flujo a WhatsApp',
     'Que la IA solo responda fuera del horario',
     'Que espere 20 segundos antes de contestar',

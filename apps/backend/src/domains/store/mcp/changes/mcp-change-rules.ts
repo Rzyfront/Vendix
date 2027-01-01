@@ -146,7 +146,7 @@ export const MCP_CHANGES: Readonly<Record<string, ChangeRules>> = {
   },
   workflows_create_from_template: { args: { template_key: TOLD }, ...FLOW_SUMMARY },
   workflows_set_state: { args: { ...FLOW_REF, action: TOLD } },
-  workflows_set_whatsapp_trigger: {
+  workflows_set_chat_trigger: {
     args: {
       ...FLOW_REF,
       only_unassigned: TOLD,

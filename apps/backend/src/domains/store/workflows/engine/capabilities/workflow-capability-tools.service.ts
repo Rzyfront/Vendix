@@ -8,9 +8,14 @@ import {
   workflowCapability,
 } from '@common/workflows/contract';
 import { variantLabel } from '../../../customers/crm/chat-orders/chat-bookings.service';
+import { CrmAgentStateService } from '../../../customers/crm/agent/crm-agent-state.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { receivablePaymentMethod } from '../actions/sales.actions';
-import { WorkflowActionInputError, type WorkflowActionResult } from '../actions/workflow-action.types';
+import {
+  WorkflowActionInputError,
+  WorkflowNeedsPersonError,
+  type WorkflowActionResult,
+} from '../actions/workflow-action.types';
 import { WorkflowActionsExecutor } from '../workflow-actions.executor';
 import { WorkflowEngineService } from '../workflow-engine.service';
 import {
@@ -181,6 +186,8 @@ export class WorkflowCapabilityToolsService {
     // QUI-1215 (P1 A): marks the WhatsApp chat in the inbox; optional for the
     // specs and kits that wire the service by hand.
     @Optional() private readonly pendingSignal?: WorkflowWhatsappPendingSignal,
+    // QUI-1547: an approved template is a reply of the AI too.
+    @Optional() private readonly agentState?: CrmAgentStateService,
   ) {}
 
   /** Permissions of the publisher of the instance's version (tools offered). */
@@ -479,7 +486,7 @@ export class WorkflowCapabilityToolsService {
     }
     const map = check.map;
     try {
-      return await this.runLedgered(
+      const outcome = await this.runLedgered(
         instance,
         stageKey,
         cap,
@@ -489,8 +496,22 @@ export class WorkflowCapabilityToolsService {
         { type: 'user', id: approver.userId },
         'ask',
       );
+      if (cap.key === 'vendix.whatsapp.reply_template' && outcome.status === 'done' && !outcome.repeated) {
+        await this.countReply(instance);
+      }
+      return outcome;
     } finally {
       await this.pendingSignal?.changed(instance.store_id, instance.id);
+    }
+  }
+
+  /** The approved template already left: it only counts against the cap (best effort). */
+  private async countReply(instance: WorkflowInstanceRow): Promise<void> {
+    try {
+      const conversationId = await conversationOfInstance(this.prisma as never, instance.store_id, instance.id);
+      if (conversationId) await this.agentState?.countReply(instance.store_id, conversationId);
+    } catch (e) {
+      this.logger.warn(`Reply of request ${instance.id} not counted: ${(e as Error)?.message}`);
     }
   }
 
@@ -860,6 +881,7 @@ function resultCount(data: unknown): number {
  */
 function isFixable(cap: WorkflowCapability, e: unknown): boolean {
   const cause = e instanceof WorkflowNonRetryableError ? e.cause : e;
+  if (cause instanceof WorkflowNeedsPersonError) return false;
   if (cause instanceof WorkflowActionInputError) return true;
   return cap.key.startsWith('vendix.booking.') && e instanceof WorkflowNonRetryableError && !!cause;
 }

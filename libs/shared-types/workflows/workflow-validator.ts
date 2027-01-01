@@ -56,6 +56,7 @@ import {
   WORKFLOW_AGENT_CLOSE_TOOLS,
   WORKFLOW_AGENT_LIMITS,
   WorkflowAgentClose,
+  closeLeavesOut,
   workflowCapability,
   WorkflowAiTask,
   SYSTEM_STAGE_TYPES,
@@ -3257,6 +3258,16 @@ function checkAgentClose(raw: Json, bad: (sub: string, message: string) => void)
     const on = tools.some((t) => isObj(t) && t["capability"] === key && t["mode"] !== "off");
     if (!on) {
       bad("on_close", `para cerrar así, activa la herramienta «${workflowCapability(key)?.label ?? key}».`);
+    }
+  }
+  for (const t of tools) {
+    if (!isObj(t) || t["mode"] === "off") continue;
+    const key = String(t["capability"]);
+    if (closeLeavesOut(close as WorkflowAgentClose, key)) {
+      bad(
+        "on_close",
+        `para cerrar así, apaga la herramienta «${workflowCapability(key)?.label ?? key}» o elige «Según mis reglas».`,
+      );
     }
   }
   const handoff = tools.find((t) => isObj(t) && t["capability"] === WORKFLOW_AGENT_CLOSE_TOOLS.handoff);

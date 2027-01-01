@@ -26,6 +26,8 @@ const REASON_ES: Record<string, string> = {
   empty_answer: 'la IA no produjo un texto',
   discarded_answered: 'se descartó la respuesta porque alguien contestó antes',
   sent: 'se envió la respuesta',
+  template_sent: 'se envió una plantilla aprobada',
+  closing_failed: 'no se pudo crear lo que pidió el cliente',
   tool_handoff: 'la IA decidió pasarlo a una persona',
   tool_end_turn: 'la IA decidió terminar su turno',
 };

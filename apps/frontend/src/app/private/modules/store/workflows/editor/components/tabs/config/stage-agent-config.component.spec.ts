@@ -92,8 +92,11 @@ describe('StageAgentConfigComponent (QUI-1215)', () => {
     expect(stage.agent?.on_close).toBe('order');
     expect(stage.agent?.tools?.some((t) => t.capability === 'vendix.order.create' && t.mode === 'auto')).toBeTrue();
     expect(close()).toContain('Si no se puede crear, pasa el chat a una persona.');
+    expect(close()).toContain('sin aviso a nadie');
     fixture.componentInstance.setClose('rules');
+    await fixture.whenStable();
     expect(stage.agent && 'on_close' in stage.agent).toBeFalse();
+    expect(close()).not.toContain('sin aviso a nadie');
   });
 
   it('editing the rules and the reply cap updates the agent', async () => {

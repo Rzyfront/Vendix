@@ -3,10 +3,12 @@ import {
   WORKFLOW_CHAT_LINE_REPLACES,
   WORKFLOW_LIMITS,
   WorkflowActionInputSpec,
+  WorkflowAgentDef,
   WorkflowAiDef,
   WorkflowAiToolMode,
   WorkflowCapability,
   WorkflowChatInputSpec,
+  closeLeavesOut,
   workflowCapability,
 } from '@common/workflows/contract';
 import { AIToolDefinition } from '../../../../../ai-engine/interfaces/ai-provider.interface';
@@ -69,7 +71,7 @@ function inputSchema(spec: WorkflowChatInputSpec): Record<string, unknown> | nul
           notes: {
             type: 'string',
             maxLength: MAX_LINE_NOTE,
-            description: 'Lo que pidió para este producto (p. ej. «sin cebolla»)',
+            description: 'Lo que pidió para este producto (p. ej. «sin cebolla», «adición de tocineta»)',
           },
         },
         required: ['product_id', 'quantity'],
@@ -158,7 +160,7 @@ export function capabilityToolDefinition(
  * again when called).
  */
 export function offeredCapabilityTools(
-  ai: Pick<WorkflowAiDef, 'tools'>,
+  ai: Pick<WorkflowAiDef, 'tools'> & Pick<WorkflowAgentDef, 'on_close'>,
   publisherPermissions: readonly string[],
   options: OfferToolsOptions = {},
 ): OfferedCapabilityTool[] {
@@ -166,6 +168,8 @@ export function offeredCapabilityTools(
   const seen = new Set<string>();
   for (const tool of ai.tools ?? []) {
     if (tool.mode === 'off' || seen.has(tool.capability)) continue;
+    // QUI-1547: «Al terminar» decides what may be created, whatever was left on.
+    if (closeLeavesOut(ai.on_close, tool.capability)) continue;
     const cap = workflowCapability(tool.capability);
     if (!cap || !cap.ai.enabled || !publisherPermissions.includes(cap.permission)) continue;
     // A flow saved with a tool that reads other people's data keeps working without it.

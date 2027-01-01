@@ -11,6 +11,7 @@ import {
   WorkflowAiToolMode,
   WorkflowAssigneeDef,
   WorkflowCapability,
+  closeLeavesOut,
   workflowCapability,
 } from '../../../../../../../../shared/workflows/contract/workflow-contract';
 
@@ -278,14 +279,17 @@ const CLOSE_HELPERS: Partial<Record<WorkflowAgentClose, readonly string[]>> = {
 /**
  * Chooses how the AI closes and turns on the tools it needs. One that was off
  * (or missing) gets «La usa sola»; one the person already set to «Pide
- * permiso» stays so, except the hand-off, which never waits.
+ * permiso» stays so, except the hand-off, which never waits. What creates
+ * something else is turned off.
  */
 export function withAgentClose(agent: WorkflowAgentDef, close: WorkflowAgentClose | undefined): WorkflowAgentDef {
   const { on_close: _previous, ...rest } = agent;
   if (!close) return rest;
   const handoff = WORKFLOW_AGENT_CLOSE_TOOLS.handoff;
   const needed = [WORKFLOW_AGENT_CLOSE_TOOLS[close], handoff, ...(CLOSE_HELPERS[close] ?? [])];
-  let tools: WorkflowAiToolDef[] = [...(agent.tools ?? [])];
+  let tools: WorkflowAiToolDef[] = (agent.tools ?? []).map((t) =>
+    closeLeavesOut(close, t.capability) ? { ...t, mode: 'off' } : t,
+  );
   for (const capability of new Set<string>(needed)) {
     const current = tools.find((t) => t.capability === capability);
     if (!current) tools = [...tools, { capability, mode: 'auto' }];

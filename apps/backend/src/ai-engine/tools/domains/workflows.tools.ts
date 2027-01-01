@@ -2429,7 +2429,7 @@ export function createWorkflowsTools(
       domain: DOMAIN,
       readOnly: true,
       description:
-        'Lista las solicitudes (ejecuciones) de los flujos que la persona puede ver, de la más nueva a la más antigua, con el resultado del último turno de «Responder con IA». Úsala para «¿qué ejecutó el flujo de WhatsApp?». No la uses para el detalle de una (workflows_explain_instance) ni para saber por qué un mensaje no se respondió (workflows_diagnose_whatsapp). Requiere una tienda con industria Administración. Devuelve las solicitudes paginadas (page y limit, máx. 25).',
+        'Lista las solicitudes (ejecuciones) de los flujos que la persona puede ver, de la más nueva a la más antigua, con el resultado del último turno de «Responder con IA». Úsala para «¿qué ejecutó el flujo de WhatsApp?». No la uses para el detalle de una (workflows_explain_instance) ni para saber por qué un mensaje no se respondió (workflows_diagnose_replies). Requiere una tienda con industria Administración. Devuelve las solicitudes paginadas (page y limit, máx. 25).',
       parameters: {
         type: 'object',
         properties: {
@@ -2496,7 +2496,7 @@ export function createWorkflowsTools(
       }),
     },
     {
-      name: 'workflows_diagnose_whatsapp',
+      name: 'workflows_diagnose_replies',
       version: '1',
       domain: DOMAIN,
       readOnly: true,
@@ -2512,7 +2512,7 @@ export function createWorkflowsTools(
       },
       requiredPermissions: ['store:workflows:read'],
       discovery: {
-        synonyms: ['la IA no respondió', 'diagnosticar WhatsApp', 'por qué no contestó el flujo'],
+        synonyms: ['la IA no respondió', 'diagnosticar respuesta de la IA', 'por qué no contestó el flujo'],
       },
       handler: gated(async (args) =>
         JSON.stringify(
@@ -2570,7 +2570,7 @@ export function createWorkflowsTools(
       }),
     },
     {
-      name: 'workflows_whatsapp_templates',
+      name: 'workflows_approved_messages',
       version: '1',
       domain: DOMAIN,
       readOnly: true,
@@ -2578,7 +2578,7 @@ export function createWorkflowsTools(
         'Lista las plantillas de WhatsApp aprobadas y activas de la tienda. Úsala antes de escribir las reglas de un flujo que responde con plantillas. No la uses para plantillas de flujo (workflows_list_templates); tampoco envía mensajes. Requiere una tienda con industria Administración. Devuelve nombre, idioma, categoría, texto y variables, y cuáles Vendix no puede enviar (con el motivo).',
       parameters: { type: 'object', properties: {} },
       requiredPermissions: ['store:workflows:design'],
-      discovery: { synonyms: ['plantillas de WhatsApp', 'plantillas aprobadas por Meta'] },
+      discovery: { synonyms: ['plantillas aprobadas por Meta'] },
       handler: gated(async () => {
         const { connected, rows } = await deps.whatsappTemplates.listSendable();
         if (!connected) {
@@ -2723,7 +2723,7 @@ export function createWorkflowsTools(
       }),
     },
     {
-      name: 'workflows_set_whatsapp_trigger',
+      name: 'workflows_set_chat_trigger',
       version: '1',
       domain: DOMAIN,
       description:
@@ -2766,14 +2766,14 @@ export function createWorkflowsTools(
       requiredPermissions: ['store:workflows:design'],
       requiresConfirmation: true,
       discovery: {
-        synonyms: ['conectar flujo a WhatsApp', 'reglas de WhatsApp del flujo', 'cuándo calla la IA'],
+        synonyms: ['conectar flujo al chat', 'en qué chats actúa el flujo', 'cuándo calla la IA'],
         dependencies: ['workflows_get'],
       },
       preview: guardedPreview('Disparador de WhatsApp', async (args, context) => {
         const plan = await planTrigger(args);
         if (!plan.ok) return errorPreview('Disparador de WhatsApp', plan);
         const { def, changes, draft_updated_at, result } = plan.value;
-        capture(proposalKey('workflows_set_whatsapp_trigger', context, args), draft_updated_at);
+        capture(proposalKey('workflows_set_chat_trigger', context, args), draft_updated_at);
         return {
           status: result.warnings.length ? 'warning' : 'ok',
           target: `WhatsApp en el borrador del flujo «${def.name}»`,
@@ -2793,7 +2793,7 @@ export function createWorkflowsTools(
         const plan = await planTrigger(args);
         if (!plan.ok) return guidedError(plan.error, plan.next_step, { issues: slimIssues(plan.issues ?? []) });
         const { def, definition, draft_updated_at } = plan.value;
-        const seen = recall(proposalKey('workflows_set_whatsapp_trigger', context, args));
+        const seen = recall(proposalKey('workflows_set_chat_trigger', context, args));
         const saved = await deps.definitions.saveDraft(def.id, {
           definition,
           expected_draft_updated_at: seen ? (seen.value as string | null) : draft_updated_at,

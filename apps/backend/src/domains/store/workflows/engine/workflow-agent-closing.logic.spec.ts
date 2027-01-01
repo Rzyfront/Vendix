@@ -1,14 +1,19 @@
 import {
-  ChatRecord,
+  ClosingKind,
+  ClosingProof,
   claimedClosings,
   closingInstructions,
   evidenceOf,
   failedClosingSummary,
   personConfirmsText,
-  provenByRecords,
   receiptText,
   unprovenClosings,
 } from './workflow-agent-closing.logic';
+
+const proof = (created: ClosingKind[] = [], known: ClosingProof['known'] = []): ClosingProof => ({
+  created: new Set(created),
+  known,
+});
 
 /** QUI-1547 · The AI never gives for done something that does not exist. */
 describe('QUI-1547 · claimedClosings', () => {
@@ -23,6 +28,25 @@ describe('QUI-1547 · claimedClosings', () => {
     ['Tu reserva quedó agendada para mañana a las 3.', 'booking'],
     ['Agendé tu cita para el lunes.', 'booking'],
     ['Tu cotización fue generada.', 'quotation'],
+    // Review r1 of the PR (M2): normal ways of confirming.
+    ['Tu pedido para Ana quedó confirmado.', 'order'],
+    ['Tu pedido para Omar quedó confirmado.', 'order'],
+    ['Perfecto, ya quedó tu pedido. Llega en 40 minutos.', 'order'],
+    ['Hemos recibido tu pedido.', 'order'],
+    ['Ya anoté tu pedido, llega en 30 minutos.', 'order'],
+    ['Tu pedido fue enviado a cocina.', 'order'],
+    ['Ya pasé tu pedido a cocina.', 'order'],
+    ['Te agendé para mañana a las 3.', 'booking'],
+    ['Quedaste agendada para mañana.', 'booking'],
+    ['Tu mesa quedó reservada para hoy a las 8.', 'booking'],
+    ['Tu pedido quedó creado, ¿algo más?', 'order'],
+    ['Tu pedido quedó confirmado, si necesitas algo me escribes.', 'order'],
+    ['Tu pedido: 2 hamburguesas y la gaseosa, quedó confirmado.', 'order'],
+    ['Ya está en camino tu pedido.', 'order'],
+    ['Pedido confirmado ✅', 'order'],
+    ['Se creó tu pedido.', 'order'],
+    ['Ana, tu pedido llega en 40 minutos.', 'order'],
+    ['Queda confirmada tu cita para el lunes.', 'booking'],
   ])('«%s» gives an %s for done', (text, kind) => {
     expect(claimedClosings(text)).toEqual([kind]);
   });
@@ -36,40 +60,69 @@ describe('QUI-1547 · claimedClosings', () => {
     'Cuando tu pedido esté listo te avisamos.',
     'Claro, ¿qué te gustaría pedir hoy?',
     'La hamburguesa cuesta $18.000.',
+    // Review r1 of the PR (MINOR 2): true, or not said yet.
+    'Tu pedido queda listo en unos 30 minutos después de confirmarlo.',
+    'Lo siento, la cita de las 3 ya está tomada.',
+    'Lo siento, la cita de las 3 ya está reservada.',
+    'Gracias por tu compra, la factura fue generada ayer.',
+    'La factura de tu compra fue generada ayer.',
+    'Cuando pagues, tu pedido queda confirmado.',
+    'Tu pedido queda confirmado cuando recibamos el pago.',
+    'Tu pedido no ha sido creado.',
+    'Anoté tu pedido: 2 hamburguesas. ¿Me confirmas la dirección?',
+    'Recibimos tu pedido y una persona de la tienda te lo confirma.',
+    'Tu pedido quedó así: 2 hamburguesas y 1 gaseosa. ¿Está bien?',
+    'Tu pedido va en $42.000.',
+    'Agendamos citas de lunes a viernes.',
+    'Registré tu dirección para el domicilio.',
+    'Tu pago quedó confirmado.',
+    'Los domicilios llegan en 40 minutos.',
     personConfirmsText('order'),
     personConfirmsText(null),
   ])('«%s» does not', (text) => {
-    expect(unprovenClosings(text, new Set())).toEqual([]);
+    expect(unprovenClosings(text, proof())).toEqual([]);
   });
 
   it('a bare «¡Confirmado!» counts when nothing was created, and what was created may be said', () => {
-    expect(unprovenClosings('¡Confirmado!', new Set())).toEqual(['order']);
-    expect(unprovenClosings('¡Confirmado!', new Set(['order']))).toEqual([]);
-    expect(unprovenClosings('Tu pedido quedó creado.', new Set(['order']))).toEqual([]);
-    expect(unprovenClosings('Tu pedido quedó creado.', new Set(['booking']))).toEqual(['order']);
+    expect(unprovenClosings('¡Confirmado!', proof())).toEqual(['order']);
+    expect(unprovenClosings('Listo Ana, queda confirmado. Total: $42.000', proof())).toEqual(['order']);
+    expect(unprovenClosings('¡Confirmado!', proof(['order']))).toEqual([]);
+    expect(unprovenClosings('Tu pedido quedó creado.', proof(['order']))).toEqual([]);
+    expect(unprovenClosings('Tu pedido quedó creado.', proof(['booking']))).toEqual(['order']);
   });
 });
 
 describe('QUI-1547 · what proves a closing', () => {
-  it('a write that went well, or a query that returned records', () => {
-    expect(evidenceOf('vendix.order.create', undefined)).toEqual(['order']);
-    expect(evidenceOf('vendix.customer.orders_status', { orders: [] })).toEqual([]);
-    expect(evidenceOf('vendix.customer.orders_status', { orders: [{}] })).toEqual(['order']);
-    expect(evidenceOf('vendix.order.find', undefined)).toEqual([]);
-    expect(evidenceOf('vendix.catalog.search_products', { products: [{}] })).toEqual([]);
+  const ORDER = 'vendix.customer.orders_status';
+  const orders = (state: string) => ({ orders: [{ order_number: 'ORD-9', state }] });
+
+  it('a write that went well, or the records a query returned', () => {
+    expect(evidenceOf('vendix.order.create', undefined)).toEqual({ created: ['order'], known: [] });
+    expect(evidenceOf('vendix.quotation.convert_to_order', undefined).created).toEqual(['quotation', 'order']);
+    expect(evidenceOf('vendix.booking.cancel', undefined).created).toEqual([]);
+    expect(evidenceOf(ORDER, { orders: [] })).toEqual({ created: [], known: [] });
+    expect(evidenceOf(ORDER, orders('processing')).known).toEqual([{ kind: 'order', number: 'ORD-9', live: true }]);
+    expect(evidenceOf(ORDER, orders('finished')).known).toEqual([{ kind: 'order', number: 'ORD-9', live: false }]);
+    expect(
+      evidenceOf('vendix.customer.bookings_status', {
+        upcoming: [{ booking_number: 'RES-2', status: 'confirmed' }],
+        past: [{ booking_number: 'RES-1', status: 'confirmed' }],
+      }).known.map((record) => record.live),
+    ).toEqual([true, false]);
+    expect(evidenceOf('vendix.catalog.search_products', { products: [{}] })).toEqual({ created: [], known: [] });
   });
 
-  it('a record of the last hours, or an older one that the text names', () => {
-    const now = new Date('2026-12-31T15:00:00Z');
-    const record = (hours: number): ChatRecord => ({
-      kind: 'order',
-      number: 'ORD-9',
-      text: '',
-      created_at: new Date(now.getTime() - hours * 3_600_000),
-    });
-    expect(provenByRecords([record(1)], 'Tu pedido quedó creado.', now)).toEqual(['order']);
-    expect(provenByRecords([record(48)], 'Tu pedido quedó creado.', now)).toEqual([]);
-    expect(provenByRecords([record(48)], 'Tu pedido ORD-9 fue creado.', now)).toEqual(['order']);
+  it('what already existed never proves a new one: the text must give its number', () => {
+    const seen = (state: string) => proof([], evidenceOf(ORDER, orders(state)).known);
+    const unproven = (text: string, state: string) => unprovenClosings(text, seen(state));
+    expect(unproven('¡Listo! Tu pedido quedó creado: 2 hamburguesas.', 'processing')).toEqual(['order']);
+    expect(unproven('Tu pedido va en camino.', 'processing')).toEqual(['order']);
+    expect(unproven('Tu pedido ORD-9 va en camino.', 'processing')).toEqual([]);
+    expect(unproven('Tu pedido ORD-9 quedó confirmado.', 'processing')).toEqual([]);
+    expect(unproven('Tu pedido ORD-95 quedó confirmado.', 'processing')).toEqual(['order']);
+    // One that ended may be talked about, never given as just created.
+    expect(unproven('Tu pedido ORD-9 quedó creado.', 'finished')).toEqual(['order']);
+    expect(unproven('Tu pedido ORD-9 ya está listo.', 'finished')).toEqual([]);
   });
 });
 

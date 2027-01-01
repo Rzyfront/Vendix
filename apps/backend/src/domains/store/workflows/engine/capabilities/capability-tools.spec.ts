@@ -1,3 +1,4 @@
+import { WorkflowActionInputError, WorkflowNeedsPersonError } from '../actions/workflow-action.types';
 import { WorkflowDefinitionV1, workflowCapability } from '@common/workflows/contract';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
@@ -436,6 +437,33 @@ describe('QUI-1225 · WorkflowCapabilityToolsService (ledger, modes, approval)',
     // An auto call never waits for a person: no signal.
     await call('auto', JSON.stringify({ amount: 2, expense_date: '2026-12-13', description: 'Auto' }));
     expect(signal.changed).toHaveBeenCalledTimes(4);
+  });
+
+  it('QUI-1547: wrong data may be corrected by the AI; what needs a person may not', async () => {
+    const fail = (cause: Error) =>
+      kit.capabilityExecutor.runCapability.mockRejectedValueOnce(Object.assign(new WorkflowNonRetryableError(cause.message), { cause }));
+    fail(new WorkflowActionInputError('Falta elegir la variante.'));
+    await expect(call('auto')).resolves.toMatchObject({ status: 'failed', fixable: true });
+    fail(new WorkflowNeedsPersonError('Se vende por peso.'));
+    await expect(call('auto')).resolves.toEqual({ status: 'failed', error: 'Se vende por peso.' });
+  });
+
+  it('QUI-1547: a template a person approves counts as a reply of the AI, once', async () => {
+    const counted = jest.spyOn(kit.capabilityTools as any, 'countReply').mockResolvedValue(undefined);
+    const TEMPLATE = workflowCapability('vendix.whatsapp.reply_template')!;
+    const asked = (await kit.capabilityTools.call({
+      instance: instance(),
+      stageKey: 'inicio',
+      tool: offeredCapabilityTools({ tools: [{ capability: TEMPLATE.key, mode: 'ask' }] }, [TEMPLATE.permission])[0],
+      rawArgs: JSON.stringify({ template: 'saludo', language: 'es' }),
+    })) as { call_key: string };
+    expect(counted).not.toHaveBeenCalled();
+    await kit.capabilityTools.confirmPending(instance().id, asked.call_key, approver([TEMPLATE.permission]));
+    expect(counted).toHaveBeenCalledTimes(1);
+    // Any other approval is not a reply.
+    const other = (await call('ask')) as { call_key: string };
+    await kit.capabilityTools.confirmPending(instance().id, other.call_key, approver());
+    expect(counted).toHaveBeenCalledTimes(1);
   });
 
   it('ask → confirm needs the capability permission (the owner holds all)', async () => {

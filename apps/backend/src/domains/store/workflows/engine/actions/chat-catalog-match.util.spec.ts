@@ -53,5 +53,6 @@ describe('QUI-1547 · matchChatCatalog', () => {
   it('keeps what the customer wrote as the first alternative', () => {
     expect(queryAlternatives('Dos Gaseosas')[0]).toBe('dos gaseosas');
     expect(queryAlternatives('gaseosas')).toContain('refresco');
+    expect(queryAlternatives('gaseosa')).toContain('bebida');
   });
 });

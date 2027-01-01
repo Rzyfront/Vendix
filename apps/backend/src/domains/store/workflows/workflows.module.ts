@@ -117,6 +117,7 @@ import { InvoiceDeliveryModule } from '../invoicing/delivery/invoice-delivery.mo
 import { OrderFlowModule } from '../orders/order-flow/order-flow.module';
 import { OrdersModule } from '../orders/orders.module';
 import { QuotationsModule } from '../quotations/quotations.module';
+import { ProductOptionsModule } from '../product-options/product-options.module';
 import { ProductsModule } from '../products/products.module';
 import { StockLevelsModule } from '../inventory/stock-levels/stock-levels.module';
 import { WorkflowRecordsActions } from './engine/actions/records.actions';
@@ -209,6 +210,8 @@ import { StoreModuleGateService } from '../../../common/access/store-module-gate
     QuotationsModule,
     // QUI-1225 (F3): search records and stock nodes.
     ProductsModule,
+    // QUI-1547: options a product makes choose or charges apart (order of a chat).
+    ProductOptionsModule,
     StockLevelsModule,
     forwardRef(() => PaymentLinksModule),
     // QUI-1225: «Cobrar cartera» node and AI tool.

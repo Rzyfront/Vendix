@@ -69,13 +69,13 @@ import {
   CUSTOMER_CREATE_CAPABILITY,
   ChatRecord,
   ClosingKind,
+  KnownRecord,
   REPLY_TEMPLATE_CAPABILITY,
   closingKindOf,
   evidenceOf,
   failedClosingSummary,
   falseClaimNote,
   personConfirmsText,
-  provenByRecords,
   receiptText,
   unprovenClosings,
 } from './workflow-agent-closing.logic';
@@ -165,8 +165,10 @@ const MAX_RECORDS = 5;
 /** QUI-1547 · What one turn did, to close without saying something untrue. */
 interface TurnState {
   records: ChatRecord[];
-  /** Orders, bookings or quotations proved by a tool of this turn. */
-  proven: Set<ClosingKind>;
+  /** Orders, bookings or quotations created by a tool of this turn. */
+  created: Set<ClosingKind>;
+  /** The ones a query of this turn returned. */
+  seen: KnownRecord[];
   /** The last one that could not be created (and was not created later). */
   failed: { kind: ClosingKind; args: Record<string, unknown>; error: string } | null;
   /** One that waits for a person to approve it. */
@@ -353,7 +355,8 @@ export class WorkflowAgentStepService {
     }
     const turn: TurnState = {
       records: await this.chatRecords(storeId, conversationId),
-      proven: new Set(),
+      created: new Set(),
+      seen: [],
       failed: null,
       pending: null,
       receipt: null,
@@ -625,7 +628,9 @@ export class WorkflowAgentStepService {
   ): void {
     const kind = closingKindOf(capability);
     if (outcome.status === 'done') {
-      evidenceOf(capability, outcome.data).forEach((proved) => turn.proven.add(proved));
+      const proof = evidenceOf(capability, outcome.data);
+      proof.created.forEach((proved) => turn.created.add(proved));
+      turn.seen.push(...proof.known);
       if (outcome.receipt) turn.receipt = outcome.receipt;
       if (kind && turn.failed?.kind === kind) turn.failed = null;
       return;
@@ -640,10 +645,10 @@ export class WorkflowAgentStepService {
   }
 
   private untrueClosings(turn: TurnState, text: string): ClosingKind[] {
-    return unprovenClosings(
-      text,
-      new Set([...turn.proven, ...provenByRecords(turn.records, text, new Date())]),
-    );
+    return unprovenClosings(text, {
+      created: turn.created,
+      known: [...turn.seen, ...turn.records.map(({ kind, number }) => ({ kind, number, live: true }))],
+    });
   }
 
   private canClose(offered: readonly OfferedCapabilityTool[], kind: ClosingKind): boolean {

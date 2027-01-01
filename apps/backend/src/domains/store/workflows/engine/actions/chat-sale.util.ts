@@ -7,7 +7,9 @@ import {
   soldByMeasure,
   unitPrice,
 } from './chat-catalog';
-import { WorkflowActionInputError } from './workflow-action.types';
+import type { ProductOptionsService } from '../../../product-options/product-options.service';
+import { matchText, wordSimilarity } from '../../../customers/crm/chat-orders/chat-order-match.util';
+import { WorkflowActionInputError, WorkflowNeedsPersonError } from './workflow-action.types';
 
 /**
  * QUI-1547 · The products of an order or quotation the AI of a chat asks for,
@@ -79,12 +81,12 @@ export async function chatSaleLines(
       );
     }
     if (what === 'order' && product.requires_booking) {
-      throw new WorkflowActionInputError(
+      throw new WorkflowNeedsPersonError(
         `«${product.name}» se agenda con fecha y hora: no va en un pedido.`,
       );
     }
     if (soldByMeasure(product)) {
-      throw new WorkflowActionInputError(
+      throw new WorkflowNeedsPersonError(
         `«${product.name}» se vende por peso o medida: una persona de la tienda debe completar esa cantidad.`,
       );
     }
@@ -110,6 +112,54 @@ export async function chatSaleLines(
       },
     };
   });
+}
+
+/** Words of an option that do not tell which one it is. */
+const OPTION_FILLER = ['adicion', 'adicional', 'adicionales', 'extra', 'porcion', 'opcion'];
+const SAME_WORD = 0.8;
+
+/** The note asks for that option («con tocineta», never «sin tocineta»). */
+function asksFor(option: string, note: string): boolean {
+  const said = matchText(note);
+  const wanted = said.tokens.filter((word) => !said.without.includes(word));
+  return matchText(option)
+    .tokens.filter((word) => !OPTION_FILLER.includes(word))
+    .some((word) => wanted.some((other) => wordSimilarity(word, other) >= SAME_WORD));
+}
+
+/**
+ * QUI-1547 · The AI neither asks for nor charges the options of a product. One
+ * with a choice that is mandatory, or a note that asks for an addition with a
+ * price, goes to a person: the sale never comes out for less than it costs.
+ */
+export async function refusePricedOptions(
+  options: Pick<ProductOptionsService, 'isEnabled' | 'applicableForProduct'>,
+  storeId: number,
+  lines: readonly ChatSaleLine[],
+  note: string | undefined,
+): Promise<void> {
+  if (!(await options.isEnabled(storeId))) return;
+  for (const productId of new Set(lines.map((line) => line.item.product_id))) {
+    const groups = await options.applicableForProduct(storeId, productId, { withCost: false });
+    if (!groups.length) continue;
+    const own = lines.filter((line) => line.item.product_id === productId);
+    const name = own[0].item.product_name;
+    const required = groups.find((group) => group.is_required || group.min_select > 0);
+    if (required) {
+      throw new WorkflowNeedsPersonError(
+        `«${name}» pide elegir «${required.name}»: una persona de la tienda debe completar el pedido.`,
+      );
+    }
+    const notes = [...own.map((line) => line.item.notes), note].filter((text): text is string => !!text);
+    const priced = groups
+      .flatMap((group) => group.options)
+      .find((option) => Number(option.price_delta) !== 0 && notes.some((text) => asksFor(option.name, text)));
+    if (priced) {
+      throw new WorkflowNeedsPersonError(
+        `«${name}» con «${priced.name}» tiene un valor adicional: una persona de la tienda debe completar el pedido.`,
+      );
+    }
+  }
 }
 
 function variantOf(product: SellableProduct, line: ChatLine) {
@@ -168,11 +218,11 @@ export function chatSaleNotes(parts: Array<[label: string, value: string | null 
   return { notes: `${text.slice(0, MAX_NOTES - 1)}…`, internal_notes: text };
 }
 
-interface RecentOrder {
+interface RecentSale {
   id: number;
-  order_number: string;
+  number: string;
   grand_total: unknown;
-  order_items: Array<{ product_id: number | null; product_variant_id: number | null; quantity: unknown }>;
+  items: Array<{ product_id: number | null; product_variant_id: number | null; quantity: unknown }>;
 }
 
 const linesKey = (
@@ -184,21 +234,22 @@ const linesKey = (
     .join('|');
 
 /**
- * The same order already created in this chat a moment ago: a customer that
- * answers «sí, gracias» must not get a second one.
+ * The same order or quotation already created in this chat a moment ago: a
+ * customer that answers «sí, gracias» must not get a second one.
  */
-export async function recentSameOrder(
+export async function recentSameSale(
   prisma: StorePrismaService,
+  kind: 'order' | 'quotation',
   storeId: number,
   conversationId: number | null,
   lines: readonly ChatSaleLine[],
-): Promise<RecentOrder | null> {
+): Promise<RecentSale | null> {
   if (!conversationId) return null;
   const marks = (await prisma.crm_messages.findMany({
     where: {
       store_id: storeId,
       conversation_id: conversationId,
-      business_ref_type: 'order',
+      business_ref_type: kind,
       business_ref_id: { not: null },
       created_at: { gte: new Date(Date.now() - REPEATED_WITHIN_MS) },
     },
@@ -206,20 +257,29 @@ export async function recentSameOrder(
     take: 20,
   })) as Array<{ business_ref_id: number | null }>;
   if (!marks.length) return null;
-  const orders = (await prisma.orders.findMany({
-    where: {
-      store_id: storeId,
-      id: { in: marks.map((m) => Number(m.business_ref_id)) },
-      state: { notIn: ['cancelled', 'refunded'] },
-    },
-    orderBy: { id: 'desc' },
-    select: {
-      id: true,
-      order_number: true,
-      grand_total: true,
-      order_items: { select: { product_id: true, product_variant_id: true, quantity: true } },
-    },
-  })) as RecentOrder[];
+  const where = { store_id: storeId, id: { in: marks.map((m) => Number(m.business_ref_id)) } };
+  const items = { select: { product_id: true, product_variant_id: true, quantity: true } };
+  const recent: RecentSale[] =
+    kind === 'order'
+      ? (
+          await prisma.orders.findMany({
+            where: { ...where, state: { notIn: ['cancelled', 'refunded'] } },
+            orderBy: { id: 'desc' },
+            select: { id: true, order_number: true, grand_total: true, order_items: items },
+          })
+        ).map((row) => ({ id: row.id, number: row.order_number, grand_total: row.grand_total, items: row.order_items }))
+      : (
+          await prisma.quotations.findMany({
+            where: { ...where, status: { notIn: ['rejected', 'expired', 'cancelled'] } },
+            orderBy: { id: 'desc' },
+            select: { id: true, quotation_number: true, grand_total: true, quotation_items: items },
+          })
+        ).map((row) => ({
+          id: row.id,
+          number: row.quotation_number,
+          grand_total: row.grand_total,
+          items: row.quotation_items,
+        }));
   const wanted = linesKey(lines.map((l) => l.item));
-  return orders.find((order) => linesKey(order.order_items) === wanted) ?? null;
+  return recent.find((sale) => linesKey(sale.items) === wanted) ?? null;
 }
