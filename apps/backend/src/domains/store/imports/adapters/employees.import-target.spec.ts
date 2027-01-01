@@ -8,6 +8,7 @@ import {
   type HarnessStore,
   type TwoStoreHarness,
 } from '../../../../../test/imports/two-store.harness';
+import { EmployeesBulkService } from '../../payroll/employees/employees-bulk.service';
 import { computeImportAfterHash } from './bulk-import-target.adapter';
 import {
   IMPORT_TARGET_PERMISSIONS,
@@ -245,6 +246,20 @@ describe('EmployeesImportTarget · validateRows', () => {
     expect(asCreate.issues[0]).toMatchObject({ code: 'exists_in_store', severity: 'error' });
   });
 
+  it('an employee kept with points is the one of the file; of two alike, the one written the same', async () => {
+    const saved = (id: number, document_number: string) => ({
+      id, document_type: 'CC', document_number, first_name: 'Ana', last_name: 'Pérez',
+      hire_date: new Date('2025-01-01'), contract_type: 'fixed_term', base_salary: new Prisma.Decimal('1500000'),
+      payment_frequency: 'biweekly', arl_risk_level: 3, in_store: true,
+    });
+    const validate = (employees: object[], movement: 'create' | 'update') =>
+      withContext(() => build(employees as Record<string, unknown>[]).validateRows([staging(1, employeeRow({ document_number: '1234567' }))], { table_id: '1', movement }));
+    const [created] = await validate([saved(44, '1.234.567')], 'create');
+    expect(created.issues[0]).toMatchObject({ code: 'exists_in_store', severity: 'error' });
+    expect((await validate([saved(44, '1.234.567')], 'update'))[0]).toMatchObject({ action: 'update', existing_id: 44 });
+    expect((await validate([saved(44, '1.234.567'), saved(45, '1234567')], 'update'))[0]).toMatchObject({ existing_id: 45 });
+  });
+
   it('an inactive employee of the store (e.g. after an undo) is warned: the load updates it but does not reactivate it', async () => {
     const existing = [{
       id: 44, document_type: 'CC', document_number: '1020', first_name: 'Ana', last_name: 'Pérez',
@@ -477,6 +492,28 @@ describeTwoStores('EmployeesImportTarget · undo over Postgres', () => {
     await h.insert('employee_stores', { employee_id: id, store_id: store.store_id, is_primary: true });
     return id;
   };
+
+  it('an employee kept with points is found by the review and by the writer, never the one of another organization', async () => {
+    await withTwoStores(async (h) => {
+      const number = `${1_000_000_000 + (process.pid % 1_000_000)}`;
+      const dotted = number.replace(/\B(?=(\d{3})+$)/g, '.');
+      const id = await employee(h, h.a, null);
+      await h.tx.$executeRaw(Prisma.sql`UPDATE employees SET document_number = ${dotted} WHERE id = ${id}`);
+      const prisma = { withoutScope: () => h.tx };
+      const review = (store: HarnessStore) =>
+        withContext(
+          () => new EmployeesImportTarget(prisma as never, {} as never, async () => 1).validateRows([staging(1, employeeRow({ document_number: number }))], { table_id: 'x', movement: 'update' }),
+          { ...CONTEXT, store_id: store.store_id, organization_id: store.organization_id },
+        );
+      expect((await review(h.a))[0]).toMatchObject({ action: 'update', existing_id: id });
+      expect((await review(h.b))[0].issues[0]).toMatchObject({ code: 'not_found_for_update' });
+
+      const writer = new (EmployeesBulkService as unknown as new (prisma: unknown) => EmployeesBulkService)(prisma);
+      const saved = (store: HarnessStore, type: string) =>
+        (writer as unknown as { savedDocumentNumber(org: number, type: string, number: string): Promise<string | null> }).savedDocumentNumber(store.organization_id, type, number);
+      expect([await saved(h.a, 'CC'), await saved(h.a, 'CE'), await saved(h.b, 'CC')]).toEqual([dotted, null, null]);
+    });
+  });
 
   const item = async (
     h: TwoStoreHarness,

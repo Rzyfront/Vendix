@@ -237,6 +237,8 @@ describe('EmployeesBulkService — u0-06 characterization', () => {
       users: { findFirst: usersFindFirst, create: usersCreate },
       withoutScope: () => ({
         employees: { findFirst: employeesFindFirst },
+        // Nobody has the document written with points.
+        $queryRaw: async () => [],
         user_roles: { findMany: userRolesFindMany },
         $transaction: transaction,
       }),

@@ -8,6 +8,7 @@ import type {
   BulkEmployeeItemDto,
   BulkEmployeeItemResultDto,
 } from '../../payroll/employees/dto/bulk-employee.dto';
+import { EMPLOYEE_DOCUMENT_SEPARATORS, employeeDocumentNumber } from '../../payroll/employees/employee-document.util';
 import type { EmployeesBulkService } from '../../payroll/employees/employees-bulk.service';
 import {
   importScopedQueryRaw,
@@ -257,7 +258,7 @@ function isoDate(value: unknown): string | null | 'invalid' {
 
 /** Canonical `TYPE:number` key of an employee document. */
 function documentKey(type: string, number: string): string {
-  return `${type.toUpperCase()}:${number.trim().toLowerCase()}`;
+  return `${type.toUpperCase()}:${employeeDocumentNumber(number)}`;
 }
 
 /** JSON-safe value: Decimal and Date through `toJSON`, BigInt as string. */
@@ -820,7 +821,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     const persisted = await rows<{ run_id: number; number: string | null }>(
       this.prisma.withoutScope(),
       importScopedSql`
-        SELECT s."run_id", lower(btrim(s."data" ->> 'document_number')) AS number
+        SELECT s."run_id", regexp_replace(lower(s."data" ->> 'document_number'), ${EMPLOYEE_DOCUMENT_SEPARATORS}, '', 'g') AS number
         FROM "import_staging_rows" s
         WHERE s."id" = ANY(${ids}::bigint[]) AND s."table_id" = ${BigInt(scope.table_id)}
           AND ${tenantSql(store, 's')}`,
@@ -832,11 +833,11 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     for (const p of persisted) if (p.number) numbers.add(p.number);
     for (const row of subset) {
       const number = text(row.data.document_number);
-      if (number) numbers.add(number.toLowerCase());
+      if (number) numbers.add(employeeDocumentNumber(number));
     }
     const found = await this.stagingByNumbers([...numbers], ids, runId, BigInt(scope.table_id), storeId);
     const context = await this.stagingByNumbers(
-      [...new Set(found.map((r) => text(r.data.document_number)?.toLowerCase()).filter((n): n is string => !!n))],
+      [...new Set(found.map((r) => employeeDocumentNumber(text(r.data.document_number))).filter(Boolean))],
       [...ids, ...found.map((r) => BigInt(r.id))],
       runId,
       BigInt(scope.table_id),
@@ -871,7 +872,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
           AND ${tenantSql({ store_id: storeId }, 's')}
           AND s."status" <> 'excluded'
           AND NOT (s."id" = ANY(${excludeIds}::bigint[]))
-          AND lower(btrim(s."data" ->> 'document_number')) = ANY(${numbers}::text[])
+          AND regexp_replace(lower(s."data" ->> 'document_number'), ${EMPLOYEE_DOCUMENT_SEPARATORS}, '', 'g') = ANY(${numbers}::text[])
         ORDER BY s."row_number"
         LIMIT 1000`,
     );
@@ -890,7 +891,8 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
 
   /**
    * Employees of the organization with one of `numbers`, by document key,
-   * and whether each one is linked to the store. `db` defaults to the
+   * also when theirs was kept with points, and whether each one is linked to
+   * the store. Of two alike, the one written like the file, as the writer does. `db` defaults to the
    * unscoped client: the tenant goes explicit in the query.
    */
   private async existingEmployees(
@@ -898,7 +900,8 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     tenant: { store_id: number; organization_id: number },
     db: unknown = this.prisma.withoutScope(),
   ): Promise<Map<string, ExistingEmployee>> {
-    const unique = [...new Set(numbers.map((n) => n.trim()))].filter(Boolean);
+    const asked = new Set(numbers.map((n) => n.trim()).filter(Boolean));
+    const unique = [...new Set([...asked].map(employeeDocumentNumber))].filter(Boolean);
     if (unique.length === 0) return new Map();
     const found = await rows<Omit<ExistingEmployee, 'in_store'> & { in_store: boolean }>(
       db,
@@ -913,14 +916,15 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
               AND (e."status"::text <> 'active' OR es."status"::text <> 'active')) AS inactive_in_store
         FROM "employees" e
         WHERE ${tenantSql({ organization_id: tenant.organization_id }, 'e')}
-          AND e."document_number" = ANY(${unique}::text[])`,
+          AND regexp_replace(lower(e."document_number"), ${EMPLOYEE_DOCUMENT_SEPARATORS}, '', 'g') = ANY(${unique}::text[])
+        ORDER BY e."id"`,
     );
-    return new Map(
-      found.map((e) => [
-        documentKey(e.document_type || 'CC', e.document_number),
-        { ...e, id: Number(e.id) },
-      ]),
-    );
+    const out = new Map<string, ExistingEmployee>();
+    for (const e of found) {
+      const key = documentKey(e.document_type || 'CC', e.document_number);
+      if (!out.has(key) || asked.has(e.document_number)) out.set(key, { ...e, id: Number(e.id) });
+    }
+    return out;
   }
 
   /** Store and organization of the request (API or the worker's `runIsolated`). */

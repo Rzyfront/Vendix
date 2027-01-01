@@ -42,6 +42,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
   let roleRows: RoleRow[];
   let existingUser: { id: number; email?: string } | null;
   let existingEmployee: { id: number } | null;
+  let dottedNumber: string | null;
   let createOrAssociateAction: 'created' | 'updated' | 'associated';
   let highPrivilegeRoles: string[];
   let userDefaults: { main_store_id: number | null; app_type: string | null };
@@ -72,6 +73,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     roleRows = [];
     existingUser = null;
     existingEmployee = null;
+    dottedNumber = null;
     createOrAssociateAction = 'created';
     highPrivilegeRoles = [];
     // What the real provisioning leaves on a non-privileged user; an existing
@@ -115,6 +117,8 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     };
 
     const unscoped = {
+      // The employee with the same document written with points.
+      $queryRaw: jest.fn(async () => (dottedNumber ? [{ document_number: dottedNumber }] : [])),
       employees: {
         findFirst: jest.fn(async ({ where }: { where: Record<string, unknown> }) =>
           'user_id' in where ? null : existingEmployee,
@@ -279,6 +283,29 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
       store_user_created: true,
       role_ids_added: [],
     });
+  });
+
+  it('el empleado guardado con puntos es el mismo: se actualiza con su número como está y no se crea otro acceso', async () => {
+    dottedNumber = '1.020';
+    createOrAssociateAction = 'updated';
+
+    const res = await service.uploadEmployees({ employees: [row()] } as any, {}, RECEIPT);
+
+    expect((service as any).employeesService.createOrAssociate).toHaveBeenCalledWith(
+      expect.objectContaining({ document_number: '1.020' }),
+    );
+    expect(res.results[0]).toMatchObject({ status: 'success', action: 'updated' });
+    expect(usersCreate).not.toHaveBeenCalled();
+  });
+
+  it('dos filas con el mismo documento, una con puntos: la segunda queda en error', async () => {
+    const res = await service.uploadEmployees(
+      { employees: [row({ is_user: false }), row({ is_user: false, document_number: '1.020' })] } as any,
+      {},
+      RECEIPT,
+    );
+
+    expect(res.results.map((r) => r.status)).toEqual(['success', 'error']);
   });
 
   it('sin acceso al sistema: recibo sin usuario', async () => {
