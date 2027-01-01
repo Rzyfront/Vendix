@@ -39,7 +39,6 @@
    <div class="relative" [attr.aria-busy]="isLoading()">
     <!-- Sticky Header Component -->
     <app-sticky-header
-      class="od-sticky"
       [title]="headerTitle()"
       [subtitle]="headerSubtitle()"
       icon="shopping-cart"
@@ -49,40 +48,12 @@
       [badgeColor]="headerBadgeColor()"
       [badgeVariant]="headerBadgeVariant()"
       badgeIcon="receipt"
+      [badgeOnMobile]="true"
       [backQueryParams]="listReturnQuery()"
       [backExplicit]="backExplicit()"
       [actions]="headerActions()"
       (actionClicked)="onHeaderAction($event)"
     ></app-sticky-header>
-
-    <!-- Celular (ronda 3, diseño móvil): fecha · tienda y los botones de
-         impresión de la cabecera a ancho completo, con los mismos handlers.
-         La barra fija conserva los suyos (como develop); en celular los del
-         Resumen de pago se ocultan para no verlos tres veces. -->
-    <div class="od-mobile-head sm:hidden" data-testid="order-mobile-head">
-      <p class="od-mobile-head-meta">{{ mobileHeaderMeta() }}</p>
-      <div class="od-mobile-head-actions">
-        @for (action of headerActions(); track action.id) {
-          @if (action.visible !== false) {
-            <app-button
-              variant="outline"
-              size="sm"
-              [fullWidth]="true"
-              [loading]="!!action.loading"
-              [disabled]="!!action.disabled"
-              [ariaLabel]="action.label"
-              (clicked)="onHeaderAction(action.id)"
-              [attr.data-mobile-action-id]="action.id"
-            >
-              @if (action.icon) {
-                <app-icon slot="icon" [name]="action.icon" size="14"></app-icon>
-              }
-              {{ action.label }}
-            </app-button>
-          }
-        }
-      </div>
-    </div>
 
     <!-- Avisos de la orden: DEBAJO del sticky header y dentro del contenido,
          para que al aparecer/desaparecer no empujen el encabezado. -->
@@ -307,172 +278,13 @@
           }
         </div>
       }
-      <!-- Order summary strip: channel + delivery + credit (ultra-thin) -->
-      <div
-        class="od-strip flex flex-wrap items-center gap-x-3 gap-y-1.5 border rounded-lg px-3 py-1 mb-2"
-        [ngClass]="paymentStripTint()"
-        data-testid="order-summary-strip"
-      >
-        <div class="od-strip-row flex min-w-0 basis-full sm:basis-0 grow items-center gap-2.5 text-[11px]">
-          <span
-            class="od-strip-label text-[10px] font-black uppercase tracking-wider text-text-secondary whitespace-nowrap"
-            >Resumen de compra</span
-          >
-          <span class="od-strip-label w-px h-3.5 bg-border"></span>
-          <div class="flex items-center gap-1.5 text-text-primary font-medium">
-            <app-icon
-              [name]="channelConfig().icon"
-              size="14"
-              class="text-text-secondary"
-            ></app-icon>
-            <span>Canal:</span>
-            <span class="text-text-secondary font-normal">{{
-              channelConfig().label
-            }}</span>
-          </div>
-          <span class="w-px h-3.5 bg-border"></span>
-          <!-- Consumo en mesa no requiere envío: texto plano, no un botón
-               siempre deshabilitado. -->
-          @if (orderData.delivery_type === 'dine_in') {
-            <span class="od-strip-delivery flex items-center gap-1.5 text-text-primary font-medium">
-              <app-icon
-                [name]="deliveryConfig().icon"
-                size="14"
-                class="text-text-secondary"
-              ></app-icon>
-              <span class="od-strip-key">Entrega:</span>
-              <span class="od-strip-value text-text-secondary font-normal">{{
-                deliveryConfig().label
-              }}</span>
-            </span>
-          } @else {
-            <button
-              type="button"
-              (click)="focusGestionEnvio()"
-              class="oi-focus od-strip-delivery flex items-center gap-1.5 rounded text-text-primary font-medium cursor-pointer hover:underline underline-offset-2"
-            >
-              <app-icon
-                [name]="deliveryConfig().icon"
-                size="14"
-                class="text-text-secondary"
-              ></app-icon>
-              <span class="od-strip-key">Entrega:</span>
-              <span class="od-strip-value text-text-secondary font-normal">{{
-                deliveryConfig().label
-              }}</span>
-              <app-icon name="pencil" size="11" class="text-text-secondary"></app-icon>
-              <span class="sr-only">(editar en Gestión de Envío)</span>
-            </button>
-          }
-          <!-- Estado de producción de la orden (antes, barra dentro de
-               «Ítems de la Orden»). QUI-1014: píldora del badge compartido con
-               la escala única de estados (pendiente neutro, en producción
-               ámbar, finalizada verde), igual que el KDS, la agenda y
-               Producción; ya no pinta el texto con el color de marca. -->
-          @if (productionStatusLabel(); as productionLabel) {
-            <!-- QUI-1551: una sola píldora para celular y escritorio. `app-tooltip` fija su
-                 propio `display`, así que `hidden sm:…` no la oculta: dos versiones salían juntas. -->
-            <span class="w-px h-3.5 bg-border shrink-0"></span>
-            <app-tooltip [content]="'Producción de la orden: ' + productionLabel" color="default" size="sm" class="shrink-0">
-              <span
-                class="inline-flex"
-                data-testid="production-status"
-                [attr.data-variant]="orderProductionVariant()"
-              >
-                <app-badge [variant]="orderProductionVariant()" size="sm">
-                  <span class="inline-flex items-center gap-1 font-semibold whitespace-nowrap">
-                    <app-icon
-                      [name]="orderData.production_status === 'completed' ? 'check-circle' : 'flame'"
-                      [size]="12"
-                    ></app-icon>
-                    {{ productionLabel }}
-                  </span>
-                </app-badge>
-              </span>
-            </app-tooltip>
-          }
-          <!-- T10 B2 — la sección "Mesa" sólo aparece en tiendas restaurante
-               Y si la orden trae sesión de mesa. Hoy se pintaba con sólo
-               `tableName()`, sin preguntar la industria: una orden anómala
-               con sesión en una tienda no-restaurante mostraba "Mesa: X".
-               La industria decide si la sección tiene sentido (canónica:
-               `AuthFacade.isRestaurant` vía `isRestaurant()` computed en
-               .ts:301); la sesión decide si hay dato que mostrar. -->
-          @if (isRestaurant() && tableName()) {
-            <span class="w-px h-3.5 bg-border"></span>
-            <div class="flex items-center gap-1.5 text-text-primary font-medium">
-              <app-icon
-                name="utensils"
-                size="14"
-                class="text-amber-500"
-              ></app-icon>
-              <span>Mesa:</span>
-              <span class="font-semibold text-amber-600">{{
-                tableName()
-              }}</span>
-              @if (tableSession()?.table?.zone) {
-                <span class="text-[10px] text-text-secondary">({{ tableSession()?.table?.zone }})</span>
-              }
-            </div>
-          }
-          <!-- QUI-578: la orden saltó la máquina de estados por el carril
-               forzado; el tooltip dice de qué a qué, quién, cuándo y por qué. -->
-          @if (forcedTransitionHint(); as forcedHint) {
-            <span class="w-px h-3.5 bg-border shrink-0"></span>
-            <app-tooltip [content]="forcedHint" color="default" size="sm" class="shrink-0">
-              <span tabindex="0" class="oi-focus inline-flex rounded-full" data-testid="order-forced-state">
-                <app-badge variant="warning" size="sm">
-                  <span class="inline-flex items-center gap-1 font-semibold whitespace-nowrap">
-                    <app-icon name="triangle-alert" [size]="12" />
-                    Estado forzado
-                  </span>
-                </app-badge>
-              </span>
-            </app-tooltip>
-          }
-          @if (isCreditOrder()) {
-            <span class="w-px h-3.5 bg-border"></span>
-            <div class="flex items-center gap-1.5">
-              <span
-                class="px-2 py-0.5 bg-blue-500 text-white text-[10px] font-black uppercase rounded tracking-wider"
-                >Crédito</span
-              >
-              <span
-                class="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded tracking-wider"
-                [ngClass]="
-                  isInstallmentCredit()
-                    ? 'bg-blue-100 text-blue-700'
-                    : 'bg-purple-100 text-purple-700'
-                "
-              >
-                {{ isInstallmentCredit() ? "Cuotas" : "Libre" }}
-              </span>
-              @if (overdueCount() > 0) {
-                <span
-                  class="px-1.5 py-0.5 bg-red-500 text-white text-[10px] font-black rounded"
-                >
-                  {{ overdueCount() }} vencida{{
-                    overdueCount() > 1 ? "s" : ""
-                  }}
-                </span>
-              }
-            </div>
-          }
-        </div>
-        <!-- El sello verde ya dice «Pagado y validado»: ahí no se repite el estado. -->
-        @if (paymentSeal() || paymentStatus()) {
-          <div class="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
-            @if (paymentSeal(); as seal) {
-              <app-order-payment-seal [seal]="seal" data-testid="order-strip-seal" />
-            }
-            @if (paymentSeal()?.status !== 'validated') {
-              @if (paymentStatus(); as status) {
-                <app-order-payment-status-badge [status]="status" />
-              }
-            }
-          </div>
-        }
-      </div>
+      <app-order-summary-strip
+        class="mb-3 sm:mb-2"
+        [items]="summaryItems()"
+        [status]="paymentStatus()"
+        [seal]="paymentSeal()"
+        (editDelivery)="focusGestionEnvio()"
+      />
 
       <!-- Celular (ronda 3): las columnas se vuelven `display: contents` y
            cada tarjeta toma su lugar con `order` (CSS .od-col / .od-o-*):
@@ -3375,7 +3187,7 @@
                         payment.amount | currency
                       }}</span>
                       <app-badge [variant]="rowStatus.variant" size="sm" data-testid="payment-row-status">
-                        <span class="whitespace-nowrap"><span class="font-semibold">{{ rowStatus.label }}</span>@if (rowStatus.unvalidated) {&ngsp;<span class="text-[10px]">· No validado</span>}</span>
+                        <span class="whitespace-nowrap"><span class="font-semibold">{{ rowStatus.label }}</span>@if (rowStatus.note; as note) {&ngsp;<span class="text-[10px]">· {{ paymentNoteView[note].label }}</span>}</span>
                       </app-badge>
                     </div>
                     @if (reportedBy(payment); as who) {

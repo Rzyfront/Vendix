@@ -1,6 +1,6 @@
 import type { TransferMark } from '../../payment-center/interfaces/payment-center.interface';
 import type { Order, Payment } from '../interfaces/order.interface';
-import { isAddiUnderReview, orderPaymentStatus, paymentRowStatus } from './order-payment-status.util';
+import { isAddiUnderReview, orderPaymentStatus, orderPaymentStatusView, paymentRowStatus } from './order-payment-status.util';
 
 /** QUI-1551 — como dueño quiero ver de un vistazo si debo cobrar, esperar o validar. */
 describe('order-payment-status.util', () => {
@@ -15,7 +15,7 @@ describe('order-payment-status.util', () => {
     payment({ state: 'pending', gateway_response: { metadata: { awaiting_bank: true, ...metadata } }, ...over }, 'bank_transfer');
 
   it('sin pagos, o solo con intentos fallidos o cancelados: sin pagar', () => {
-    const unpaid = { kind: 'unpaid', unvalidated: false } as const;
+    const unpaid = { kind: 'unpaid', note: null } as const;
     expect(orderPaymentStatus(order([], { pending_balance: 100 }))).toEqual(unpaid);
     expect(orderPaymentStatus(order([payment({ state: 'failed' }), payment({ state: 'cancelled' })], { pending_balance: 100 }))).toEqual(unpaid);
   });
@@ -27,21 +27,25 @@ describe('order-payment-status.util', () => {
   });
 
   it('registrado completo: pagado; una parte: pendiente', () => {
-    expect(orderPaymentStatus(order([payment()], { pending_balance: 0 }))).toEqual({ kind: 'paid', unvalidated: false });
+    expect(orderPaymentStatus(order([payment()], { pending_balance: 0 }))).toEqual({ kind: 'paid', note: null });
     expect(orderPaymentStatus(order([payment({ amount: 40 })], { pending_balance: 60 }))?.kind).toBe('pending');
   });
 
   it('transferencia: «no validado» hasta que alguien o Vendix la valide; sin marca no se afirma', () => {
     const paid = order([payment({}, 'bank_transfer')], { pending_balance: 0 });
-    expect(orderPaymentStatus(paid, [mark('pending')])?.unvalidated).toBeTrue();
-    expect(orderPaymentStatus(paid, [mark('rejected')])?.unvalidated).toBeTrue();
-    expect(orderPaymentStatus(paid, [mark('validated')])?.unvalidated).toBeFalse();
-    expect(orderPaymentStatus(paid, [])?.unvalidated).toBeFalse();
+    expect(orderPaymentStatus(paid, [mark('pending')])?.note).toBe('unvalidated');
+    expect(orderPaymentStatus(paid, [mark('rejected')])?.note).toBe('rejected');
+    expect(orderPaymentStatus(paid, [mark('validated')])?.note).toBeNull();
+    expect(orderPaymentStatus(paid, [])?.note).toBeNull();
   });
 
   it('caja confirmó la transferencia y espera al banco: pagado sin validar; si no llegó o se canceló, no', () => {
     const due = { pending_balance: 100 };
-    expect(orderPaymentStatus(order([awaiting()], due), [mark('pending')])).toEqual({ kind: 'paid', unvalidated: true });
+    const unvalidated = { kind: 'paid', note: 'unvalidated' } as const;
+    expect(orderPaymentStatus(order([awaiting()], due), [mark('pending')])).toEqual(unvalidated);
+    // Caja no puede leer las marcas de Pagos, y a los demás les pueden fallar: el pago ya lo dice.
+    expect(orderPaymentStatus(order([awaiting()], due))).toEqual(unvalidated);
+    expect(paymentRowStatus(awaiting())).toEqual(jasmine.objectContaining({ label: 'Pagado', note: 'unvalidated' }));
     const rejected = { bank_rejected_at: '2026-12-30T10:00:00.000Z' };
     expect(orderPaymentStatus(order([awaiting(rejected)], due))?.kind).toBe('pending');
     expect(orderPaymentStatus(order([awaiting(rejected, { receipt_uploaded_at: '2026-12-30T11:00:00.000Z' })], due))?.kind).toBe('paid');
@@ -60,10 +64,18 @@ describe('order-payment-status.util', () => {
     expect(paymentRowStatus(payment({ state: 'pending' })).label).toBe('Pago pendiente');
     expect(paymentRowStatus(payment({}, 'bank_transfer'), [mark('validated')]).label).toBe('Pago validado');
     expect(paymentRowStatus(payment({}, 'bank_transfer'), [mark('pending')])).toEqual(
-      jasmine.objectContaining({ label: 'Pagado', unvalidated: true, tint: 'bg-info/10 border-info/25' }),
+      jasmine.objectContaining({ label: 'Pagado', note: 'unvalidated', tint: 'bg-info/10 border-info/25' }),
     );
     expect(paymentRowStatus(payment({ state: 'failed' }))).toEqual(
       jasmine.objectContaining({ label: 'Fallido', tint: 'bg-surface border-border' }),
+    );
+  });
+
+  it('registrado que no llegó al banco: sigue diciendo pagado, pero en naranja y «No llegó»', () => {
+    const row = paymentRowStatus(payment({}, 'bank_transfer'), [mark('rejected')]);
+    expect(row).toEqual(jasmine.objectContaining({ label: 'Pagado', note: 'rejected', variant: 'warning', tint: 'bg-warning/10 border-warning/25' }));
+    expect(orderPaymentStatusView({ kind: 'paid', note: 'rejected' })).toEqual(
+      { label: 'Pagado', variant: 'warning', tint: 'bg-warning/10 border-warning/25' },
     );
   });
 

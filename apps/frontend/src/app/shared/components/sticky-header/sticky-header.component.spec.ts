@@ -108,6 +108,33 @@ describe('StickyHeaderComponent action identity and accessibility', () => {
     expect(badge().classList).not.toContain('hidden');
     expect(badge().classList).toContain('flex');
   });
+
+  // QUI-1551 — como tendero en celular, quiero leer el título completo con su estado debajo.
+  it('stacks the badge under a smaller title on phones and keeps them on one row from 768 px', async () => {
+    const frame = window.frameElement as HTMLElement | null;
+    fixture.componentRef.setInput('title', 'Orden #POS-2026-0304');
+    fixture.componentRef.setInput('badgeText', 'Completada');
+    fixture.componentRef.setInput('badgeVariant', 'success');
+    fixture.componentRef.setInput('badgeOnMobile', true);
+    await render();
+    const title = fixture.nativeElement.querySelector('.sticky-header-title') as HTMLElement;
+    const row = title.parentElement!;
+    expect(row.classList).toContain('flex-col');
+    expect(row.classList).toContain('md:flex-row');
+    expect(title.classList).toContain('text-sm');
+    expect(title.classList).toContain('md:text-lg');
+    if (!frame) return;
+    const width = frame.style.width;
+    frame.style.width = '390px';
+    try {
+      const badge = row.querySelector('[data-testid="sticky-header-badge"]') as HTMLElement;
+      expect(badge.getBoundingClientRect().top).toBeGreaterThanOrEqual(title.getBoundingClientRect().bottom);
+      expect(getComputedStyle(title).whiteSpace).toBe('normal');
+    } finally {
+      frame.style.width = width;
+    }
+  });
+
   describe('keyboard navigation of the main tabs (H20)', () => {
     const tabs = [
       { id: 'a', label: 'Uno' },

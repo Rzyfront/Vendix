@@ -360,6 +360,7 @@
 **/orders/components/order-refund-modal/order-refund-modal.decision.spec.ts
 **/orders/components/order-refund-modal/order-refund-modal.reason-chips.spec.ts
 **/orders/components/order-return-decisions/order-return-decisions.component.spec.ts
+**/orders/components/order-summary-strip/order-summary-strip.component.spec.ts
 **/orders/components/orders-list/order-kitchen-summary.util.spec.ts
 **/orders/components/orders-list/orders-list.component.spec.ts
 **/orders/components/orders-list/orders-list.embedded.spec.ts

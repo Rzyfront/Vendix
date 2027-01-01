@@ -97,10 +97,13 @@ import {
   type OrderPaymentSeal,
   type TransferMark,
 } from '../../../payment-center/interfaces/payment-center.interface';
+import { type OrderSummaryItem, OrderSummaryStripComponent } from '../../components/order-summary-strip/order-summary-strip.component';
 import { OrderPaymentStatusBadgeComponent } from '../../components/order-payment-status-badge/order-payment-status-badge.component';
 import {
   ORDER_PAYMENT_STATUS_VIEW,
   orderPaymentStatus,
+  orderPaymentStatusView,
+  PAYMENT_NOTE_VIEW,
   paymentRowStatus,
   type PaymentRowStatus,
 } from '../../utils/order-payment-status.util';
@@ -1731,6 +1734,7 @@ export function isInternalReturnUrl(url: string | null | undefined): url is stri
     OrderCouponSectionComponent,
     OrderPaymentSealComponent,
     OrderPaymentStatusBadgeComponent,
+    OrderSummaryStripComponent,
     CreditInvoiceModalComponent,
     CustomerHolderCompletionModalComponent,
     OrderItemsEditModalComponent,
@@ -1789,12 +1793,6 @@ export class OrderDetailsPageComponent {
     { initialValue: new Map<number, OrderPaymentSeal>() as ReadonlyMap<number, OrderPaymentSeal> },
   );
   readonly paymentSeal = computed(() => this.paymentSeals().get(Number(this.order()?.id)) ?? null);
-  /** Fondo y borde del sello; vacío sin sello. */
-  readonly paymentSealTint = computed(() => {
-    const seal = this.paymentSeal();
-    if (!seal) return '';
-    return seal.status === 'validated' ? 'bg-success/10 border-success/25' : 'bg-warning/10 border-warning/25';
-  });
 
   // QUI-1551 — estado de pago de la barra y de cada pago. Las marcas son las mismas que pinta
   // `app-transfer-mark`: una sola petición por orden, y solo si hay transferencias.
@@ -1810,18 +1808,16 @@ export class OrderDetailsPageComponent {
     { initialValue: [] as TransferMark[] },
   );
   readonly paymentStatus = computed(() => orderPaymentStatus(this.order(), this.transferMarks()));
-  /** Color de la barra: manda el sello; sin él, el estado de pago. */
-  readonly paymentStripTint = computed(
-    () => this.paymentSealTint() || ORDER_PAYMENT_STATUS_VIEW[this.paymentStatus()?.kind ?? 'unpaid'].tint,
-  );
-  /** Chip y recuadro de un pago; el sello también tiñe la transferencia de la que habla. */
+  /** Color del pago, igual al de la barra; el sello se ve aparte y no lo cambia. */
+  readonly paymentStripTint = computed(() => {
+    const status = this.paymentStatus();
+    return status ? orderPaymentStatusView(status).tint : ORDER_PAYMENT_STATUS_VIEW.unpaid.tint;
+  });
+  protected readonly paymentNoteView = PAYMENT_NOTE_VIEW;
   protected paymentRow(payment: Payment): PaymentRowStatus {
-    const row = paymentRowStatus(payment, this.transferMarks());
-    const sealed = !!row.kind && payment.store_payment_method?.system_payment_method?.type === 'bank_transfer';
-    const sealTint = sealed ? this.paymentSealTint() : '';
-    return sealTint ? { ...row, tint: sealTint } : row;
+    return paymentRowStatus(payment, this.transferMarks());
   }
-  /** El mismo tinte por encima del fondo propio de `app-card` (clases literales para Tailwind). */
+  /** Tinte del sello en la tarjeta de pago, por encima del fondo propio de `app-card` (clases literales para Tailwind). */
   readonly paymentSealCardTint = computed(() => {
     const seal = this.paymentSeal();
     if (!seal) return '';
@@ -3166,6 +3162,60 @@ export class OrderDetailsPageComponent {
     );
   });
 
+  /** QUI-1551 — datos de «Resumen de compra», del más al menos usado. */
+  readonly summaryItems = computed<OrderSummaryItem[]>(() => {
+    const channel = this.channelConfig();
+    const delivery = this.deliveryConfig();
+    const items: OrderSummaryItem[] = [
+      { id: 'channel', icon: channel.icon, label: 'Canal', value: channel.label },
+      {
+        id: 'delivery', icon: delivery.icon, label: 'Entrega', value: delivery.label,
+        // Consumo en mesa no requiere envío: no hay nada que editar.
+        editable: this.order()?.delivery_type !== 'dine_in',
+      },
+    ];
+    const production = this.productionStatusLabel();
+    if (production) {
+      const variant = this.orderProductionVariant();
+      items.push({
+        id: 'production', icon: this.order()?.production_status === 'completed' ? 'check-circle' : 'flame',
+        label: 'Producción', value: production, tone: variant, badges: [{ text: production, variant }],
+        hint: `Producción de la orden: ${production}`,
+      });
+    }
+    // T10 B2 — la mesa solo tiene sentido en un restaurante y con sesión.
+    const table = this.isRestaurant() ? this.tableName()?.replace(/^mesa\s+(?=\S)/i, '') : null;
+    if (table) {
+      const zone = this.tableSession()?.table?.zone;
+      items.push({
+        id: 'table', icon: 'utensils', label: 'Mesa', value: zone ? `${table} (${zone})` : table, tone: 'warning',
+        count: table.match(/(?:^|\D)(\d{1,3})\s*$/)?.[1],
+      });
+    }
+    if (this.isCreditOrder()) {
+      const type = this.isInstallmentCredit() ? 'Cuotas' : 'Libre';
+      const overdue = this.overdueCount();
+      const overdueText = `${overdue} vencida${overdue > 1 ? 's' : ''}`;
+      items.push({
+        id: 'credit', icon: 'credit-card', label: 'Crédito', value: overdue ? `${type} · ${overdueText}` : type,
+        tone: overdue ? 'error' : 'primary',
+        badges: [
+          { text: `Crédito · ${type}`, variant: 'primary' },
+          ...(overdue ? [{ text: overdueText, variant: 'error' as const }] : []),
+        ],
+      });
+    }
+    // QUI-578: la orden saltó el flujo normal; el detalle dice de qué a qué, quién y por qué.
+    const forced = this.forcedTransitionHint();
+    if (forced) {
+      items.push({
+        id: 'forced', icon: 'triangle-alert', label: 'Estado forzado', value: forced, tone: 'warning',
+        badges: [{ text: 'Estado forzado', variant: 'warning' }], hint: forced,
+      });
+    }
+    return items;
+  });
+
   readonly showShippingAssignment = computed(() => {
     const order = this.order();
     if (!order) return false;
@@ -4079,14 +4129,6 @@ export class OrderDetailsPageComponent {
     const date = this.formatDate(order.created_at);
     const store = order.stores?.name || order.store_id;
     return `${date} • Tienda: ${store}`;
-  });
-
-  /** Celular (ronda 3): «fecha · tienda» bajo la barra fija. */
-  readonly mobileHeaderMeta = computed(() => {
-    const order = this.order();
-    if (!order) return '';
-    const store = order.stores?.name || order.store_id;
-    return `${this.formatDate(order.created_at)} · ${store}`;
   });
 
   readonly headerBadgeText = computed(() => {

@@ -22,6 +22,7 @@ import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/
 import { OrderPaymentSealComponent, OrderPaymentSealsReader } from '../../../payment-center/components/order-payment-seal/order-payment-seal.component';
 import { TransferMarksStore } from '../../../payment-center/components/transfer-mark/transfer-mark.component';
 import { OrderPaymentStatusBadgeComponent } from '../../components/order-payment-status-badge/order-payment-status-badge.component';
+import { OrderSummaryStripComponent } from '../../components/order-summary-strip/order-summary-strip.component';
 import type { OrderPaymentSeal, TransferMark } from '../../../payment-center/interfaces/payment-center.interface';
 import { OrderDetailSseService } from '../../services/order-detail-sse.service';
 import { OrderDetailsPageComponent } from './order-details-page.component';
@@ -121,6 +122,7 @@ describe('OrderDetailsPageComponent — sello de pago y orden de las secciones',
           NgTemplateOutlet,
           OrderPaymentSealComponent,
           OrderPaymentStatusBadgeComponent,
+          OrderSummaryStripComponent,
           ProviderNamePipe,
           TooltipComponent,
         ],
@@ -141,25 +143,26 @@ describe('OrderDetailsPageComponent — sello de pago y orden de las secciones',
   const link = (el: HTMLElement, inside: string) =>
     el.querySelector(`${inside} a[data-testid="order-payment-seal"]`)?.getAttribute('href');
 
-  it('validado: franja y Estado del Pago en verde, y ambos abren el pago', async () => {
+  it('validado: sello verde en la barra y en Estado del Pago, y ambos abren el pago', async () => {
     const { page, el, text } = await render(order(), seal());
     expect(text(strip)).toContain('Pagado y validado por Vendix');
     expect(text(status)).toContain('Pagado y validado por Vendix');
     expect(text(status)).toContain('Validado automáticamente el');
-    expect(el.querySelector(strip)!.className).toContain('bg-success/10');
+    // La barra conserva el color del pago (QUI-1551): solo el sello va en verde.
+    expect(el.querySelector(strip)!.className).toContain('bg-info/10');
     expect(page.paymentSealCardTint()).toContain('!bg-success/10');
     expect(link(el, strip)).toBe('/admin/payments/detail/p-5');
     expect(link(el, status)).toBe('/admin/payments/detail/p-5');
   });
 
-  it('posible estafa: ámbar con puntaje, nunca verde', async () => {
+  it('posible estafa: sello ámbar con puntaje sobre el color del pago, nunca verde', async () => {
     const { page, el, text } = await render(order(), seal({ status: 'possible_fraud', score: 12, alert: 'altered', validated_at: null }));
     for (const place of [strip, status]) {
       expect(text(place)).toContain('Posible estafa · Validar pago');
       expect(text(place)).toContain('Puntaje 12/100');
       expect(text(place)).not.toContain('Pagado y validado');
     }
-    expect(el.querySelector(strip)!.className).toContain('bg-warning/10');
+    expect(el.querySelector(strip)!.className).toContain('bg-info/10');
     expect(page.paymentSealCardTint()).toContain('!bg-warning/10');
   });
 
@@ -220,10 +223,24 @@ describe('OrderDetailsPageComponent — sello de pago y orden de las secciones',
       expect(el.querySelector(badge)!.getAttribute('href')).toBeNull();
     });
 
+    it('caja sin acceso a Pagos: la transferencia que espera al banco nunca se lee solo «Pagado»', async () => {
+      const awaiting = { ...pay('pending', 'bank_transfer'), gateway_response: { metadata: { awaiting_bank: true } } };
+      const { text } = await render(order({ payments: [awaiting], pending_balance: 20000 }), null, { canView: false });
+      expect(text(badge)).toBe('Pagado · No validado');
+      expect(text(chip)).toBe('Pagado · No validado');
+    });
+
+    it('registrada pero no llegó al banco: naranja y «No llegó», sin ofrecer la validación', async () => {
+      const { el, text } = await render(order({ pending_balance: 0 }), null, { marks: [{ ...mark, validation_state: 'rejected' }] });
+      expect(text(badge)).toBe('Pagado · No llegó');
+      expect(el.querySelector(badge)!.getAttribute('href')).toBeNull();
+      for (const place of [strip, row]) expect(el.querySelector(place)!.className).toContain('bg-warning/10');
+    });
+
     it('con el sello verde no se repite el estado', async () => {
       const { el } = await render(order({ pending_balance: 0 }), seal(), { marks: [{ ...mark, validation_state: 'validated' }] });
       expect(el.querySelector(badge)).toBeNull();
-      expect(el.querySelector(row)!.className).toContain('bg-success/10');
+      expect(el.querySelector(row)!.className).toContain('bg-info/10');
     });
 
     it('cancelada: sin badge', async () => {
@@ -236,7 +253,14 @@ describe('OrderDetailsPageComponent — sello de pago y orden de las secciones',
     const { el } = await render(order({ production_status: 'pending' }));
     const pills = [...el.querySelectorAll(`${strip} app-badge`)].filter((pill) => pill.textContent!.includes('Producción pendiente'));
     expect(pills.length).toBe(1);
-    expect(el.querySelectorAll('[data-testid^="production-status"]').length).toBe(1);
+    expect(el.querySelectorAll('[data-testid="order-strip-production"]').length).toBe(1);
+  });
+
+  it('QUI-1551 — en celular no se repiten la fecha, la tienda ni los botones de imprimir del encabezado', async () => {
+    const { el } = await render(order());
+    expect(el.querySelector('[data-testid="order-mobile-head"]')).toBeNull();
+    expect(el.querySelector('app-sticky-header')).not.toBeNull();
+    expect(el.querySelectorAll('.od-print-summary').length).toBe(2);
   });
 
   it('Acciones y Resumen de pago van primero; el progreso baja, contraído, antes del vendedor e historial', async () => {

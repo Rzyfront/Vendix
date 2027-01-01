@@ -7,9 +7,16 @@ export type OrderPaymentStatusKind = 'unpaid' | 'pending' | 'paid';
 
 export interface OrderPaymentStatus {
   kind: OrderPaymentStatusKind;
-  /** Hay una transferencia registrada que nadie ha comparado con el banco. */
-  unvalidated: boolean;
+  note: PaymentNote | null;
 }
+
+/** Lo que falta saber de una transferencia ya registrada: nadie la comparó con el banco, o no llegó. */
+export type PaymentNote = 'unvalidated' | 'rejected';
+
+export const PAYMENT_NOTE_VIEW: Record<PaymentNote, { label: string; hint: string }> = {
+  unvalidated: { label: 'No validado', hint: 'El pago fue registrado pero no se ha validado con la cuenta bancaria' },
+  rejected: { label: 'No llegó', hint: 'El pago fue registrado pero se marcó que no llegó al banco' },
+};
 
 /** Palabras y colores de la barra; los chips de cada pago usan los mismos. */
 export const ORDER_PAYMENT_STATUS_VIEW: Record<
@@ -20,6 +27,12 @@ export const ORDER_PAYMENT_STATUS_VIEW: Record<
   pending: { label: 'Pago pendiente', variant: 'warning', tint: 'bg-warning/10 border-warning/25' },
   paid: { label: 'Pagado', variant: 'info', tint: 'bg-info/10 border-info/25' },
 };
+
+/** Un pago registrado que no llegó al banco conserva su palabra, pero en naranja. */
+export function orderPaymentStatusView({ kind, note }: OrderPaymentStatus): { label: string; variant: BadgeVariant; tint: string } {
+  const { label } = ORDER_PAYMENT_STATUS_VIEW[kind];
+  return { ...ORDER_PAYMENT_STATUS_VIEW[note === 'rejected' ? 'pending' : kind], label };
+}
 
 const REGISTERED_STATES: ReadonlySet<string> = new Set(['succeeded', 'captured', 'partially_refunded']);
 const ANNOUNCED_STATES: ReadonlySet<string> = new Set(['pending', 'authorized']);
@@ -55,11 +68,16 @@ function paymentKind(payment: Payment): 'pending' | 'paid' | null {
 const markOf = (payment: Payment, marks: readonly TransferMark[]) =>
   marks.find((mark) => mark.payment_id === Number(payment.id));
 
-/** Sin marca no se afirma nada: el pago no requiere validación o esta persona no puede consultarla. */
-const isUnvalidated = (payment: Payment, marks: readonly TransferMark[]): boolean => {
-  const mark = markOf(payment, marks);
-  return !!mark && mark.validation_state !== 'validated';
-};
+/**
+ * El propio pago dice que espera al banco, haya marca o no. En los demás, sin marca no se afirma nada:
+ * no requiere validación o esta persona no puede consultarla.
+ */
+function paymentNote(payment: Payment, marks: readonly TransferMark[]): PaymentNote | null {
+  if (isAwaitingBank(payment)) return 'unvalidated';
+  const state = markOf(payment, marks)?.validation_state;
+  if (!state || state === 'validated') return null;
+  return state === 'rejected' ? 'rejected' : 'unvalidated';
+}
 
 /** Estado de la barra; `null` en una orden anulada o que no cobra nada. */
 export function orderPaymentStatus(
@@ -77,17 +95,18 @@ export function orderPaymentStatus(
     .filter((payment) => !REGISTERED_STATES.has(payment.state))
     .reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0);
   const due = (order.pending_balance ?? (registered.length ? 0 : total)) - awaiting;
-  const unvalidated = registered.some((payment) => isUnvalidated(payment, marks));
+  const notes = registered.map((payment) => paymentNote(payment, marks));
+  const note = notes.find((value) => value === 'rejected') ?? notes.find((value) => !!value) ?? null;
 
-  if (due <= AMOUNT_EPSILON) return { kind: 'paid', unvalidated };
+  if (due <= AMOUNT_EPSILON) return { kind: 'paid', note };
   const started = registered.length > 0 || payments.some((payment) => paymentKind(payment) === 'pending');
-  return { kind: started ? 'pending' : 'unpaid', unvalidated: false };
+  return { kind: started ? 'pending' : 'unpaid', note: null };
 }
 
 export interface PaymentRowStatus {
   kind: 'pending' | 'paid' | null;
   label: string;
-  unvalidated: boolean;
+  note: PaymentNote | null;
   variant: BadgeVariant;
   tint: string;
 }
@@ -97,11 +116,11 @@ export function paymentRowStatus(payment: Payment, marks: readonly TransferMark[
   const kind = paymentKind(payment);
   if (!kind) {
     const closed = CLOSED_LABELS[payment.state] ?? { label: payment.state, variant: 'neutral' as const };
-    return { kind, ...closed, unvalidated: false, tint: ORDER_PAYMENT_STATUS_VIEW.unpaid.tint };
+    return { kind, ...closed, note: null, tint: ORDER_PAYMENT_STATUS_VIEW.unpaid.tint };
   }
-  const view = ORDER_PAYMENT_STATUS_VIEW[kind];
-  const unvalidated = kind === 'paid' && isUnvalidated(payment, marks);
-  const validated = kind === 'paid' && markOf(payment, marks)?.validation_state === 'validated';
+  const note = kind === 'paid' ? paymentNote(payment, marks) : null;
+  const view = orderPaymentStatusView({ kind, note });
+  const validated = kind === 'paid' && !note && markOf(payment, marks)?.validation_state === 'validated';
   let label = view.label;
   if (validated) label = 'Pago validado';
   if (payment.state === 'partially_refunded') label = 'Reembolso parcial';
@@ -109,5 +128,5 @@ export function paymentRowStatus(payment: Payment, marks: readonly TransferMark[
   else if (payment.state === 'pending' && payment.store_payment_method?.system_payment_method?.type === 'addi') {
     label = 'Esperando a Addi';
   }
-  return { kind, label, unvalidated, variant: view.variant, tint: view.tint };
+  return { kind, label, note, variant: view.variant, tint: view.tint };
 }
