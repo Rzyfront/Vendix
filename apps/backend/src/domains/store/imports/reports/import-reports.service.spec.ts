@@ -200,6 +200,17 @@ describe('ImportReportsService · «lo importado» (GET store/imports/:public_id
     expect(rowsOf(workbook, 'Clientes')[1]).toEqual(['clientes.xlsx · Hoja1 · fila 2', '91:s1:2', 'Creado', 'Vigente', 'Ana', 'ana@x.co']);
   });
 
+  it('lo que el importador escribe para sí («__measure») no es una columna del archivo (u5-55)', async () => {
+    const data = { sku: 'Q-1', quantity: '12.375', __stated_units: { quantity: 'kg' }, __measure: { unit: 'kg', stock_unit: 'g' }, __reactivate: true };
+    const { service } = setup({
+      items: [{ id: 1n, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: '90:s1:2', action: 'created', revert_status: 'pending', normalized_row: [{ row_ref: '90:s1:2', data }] }],
+    });
+    const file = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.imported(PUBLIC_ID, NOW));
+    const [headers, row] = rowsOf(await sheetsOf(file.buffer), 'Inventario');
+    expect(headers).toEqual(['Ubicación', 'Referencia de fila', 'Acción', 'Estado', 'SKU', 'Cantidad']);
+    expect(row.slice(4)).toEqual(['Q-1', '12.375']);
+  });
+
   it('las filas deshechas (revert_status) se marcan «Deshecho» o «Deshecho en parte»', async () => {
     const row = (id: bigint, ref: string, action: string, revert_status: string): Row => ({
       id, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: ref, action, revert_status,

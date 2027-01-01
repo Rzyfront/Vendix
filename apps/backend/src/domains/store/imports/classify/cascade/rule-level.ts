@@ -18,6 +18,7 @@ import type {
 } from '../../contracts/imports-contract';
 import { UBL_DERIVED_TARGET, UBL_HEADERS } from '../../extract/tabular/xml.extractor';
 import type { NormalizedColumn, NormalizedRow, NormalizedTable } from '../../normalize/normalize.types';
+import { isUnitNotField } from '../../normalize/unit-columns';
 import type { CascadeFormatOp, CascadeTableInput } from './cascade.types';
 import {
   formatSignature,
@@ -122,6 +123,10 @@ function hasData(index: number, rows: readonly NormalizedRow[]): boolean {
   return rows.some((row) => (row.cells[index]?.raw ?? '').trim() !== '');
 }
 
+/** What the rows say in a column. */
+export const columnCells = (index: number | undefined, rows: readonly NormalizedRow[]): string[] =>
+  index === undefined ? [] : rows.map((row) => row.cells[index]?.raw ?? '');
+
 /**
  * What a recognised KIND means today: deferred while its key is in the list,
  * the target itself once its unit removed the key (if the catalog has it).
@@ -179,7 +184,14 @@ function score(
   const headers = withData
     .map((c) => c.header)
     .filter((h) => !ofProducts || !mentionsSupplier(h) || names.has(headerKey(h)));
-  const mapping = mapColumnsBySynonyms(headers, synonyms);
+  // «Unidad de medida» is no size: the table is as known with it as without it.
+  const units = new Set<string>();
+  const mapping = mapColumnsBySynonyms(headers, synonyms, (header, field) => {
+    const cells = columnCells(byHeader.get(header), rows);
+    if (!isUnitNotField(header, field, cells)) return true;
+    units.add(header);
+    return false;
+  });
   const mapped = new Map<number, string>();
   const exact = new Set<number>();
   for (const [header, field] of mapping) {
@@ -191,7 +203,8 @@ function score(
   }
   const fieldsMapped = new Set(mapped.values());
   const required_ok = spec.required_groups.every((group) => group.some((f) => fieldsMapped.has(f)));
-  const coverage = withData.length ? mapped.size / withData.length : 0;
+  const read = [...units].filter((header) => !mapping.has(header)).length;
+  const coverage = withData.length ? (mapped.size + read) / withData.length : 0;
   const scoreValue = coverage + (required_ok && mapped.size > 0 ? 0.25 : 0) + exact.size * 0.001;
   return { key: spec.key, score: scoreValue, coverage, required_ok, columns: mapped, exact };
 }
