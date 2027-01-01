@@ -709,3 +709,92 @@ describe('la unidad del nombre es la presentación (QUI-1469)', () => {
       expect(await formats([['SKU', 'Nombre', 'Precio', header], ...['1,5 kg', '2,500 kg', '3,25 kg'].map((v, i) => [`SKU-${i}`, NAMES[i], '12000', v])])).toEqual([header]);
   });
 });
+
+/**
+ * Como dueño que exporta sus clientes con el código que les puso su programa,
+ * quiero que ese código no los convierta en proveedores, y que el nombre del
+ * archivo o de mi negocio no me haga preguntas de más.
+ */
+describe('un código, un archivo o un apellido no dicen que sea otra persona (QUI-1469)', () => {
+  const CODES = ['1', '2'] as [string, string];
+  const coded = (headers: string, codes = CODES) => list(headers, { Código: codes, 'Cód.': codes, 'Código interno': codes });
+  const inFile = async (file: string, rows: string[][], using = today) => {
+    const [table] = new TableNormalizer({ today: '2026-12-29' }).normalize({ table_key: 's1', locator: 'Hoja1', rows });
+    const [read] = (await using.classify({ ...RUN, tables: [{ ...inputOf('Hoja1', table), file_names: [file] }] })).tables;
+    return { key: kindOf(read), asks: asks(read) };
+  };
+
+  it.each([
+    'Código, Nombre, Cédula, Celular',
+    'Código, Nombre, Cédula, Celular, Dirección, Correo',
+    'Cód., Nombre, Cédula, Celular',
+    'Código interno, Nombre, Documento, Teléfono',
+    'Nombre, Cédula, Celular, Código',
+  ])('%s → Clientes, sin preguntar', async (headers) => {
+    for (const using of [today, everything])
+      for (const codes of [CODES, ['0015', '0020'], ['C-001', 'CLI002']] as [string, string][])
+        expect([codes, await first('Hoja1', coded(headers, codes), {}, using)]).toEqual([codes, CUSTOMERS]);
+    expect(await inFile('clientes.xlsx', coded(headers))).toEqual(CUSTOMERS);
+  });
+
+  it('con un código que no es de cliente, otra columna o un nombre que nadie conoce → pregunta, no Proveedores', async () => {
+    const base = 'Código, Nombre, Cédula, Celular';
+    for (const using of [today, everything]) {
+      for (const codes of [['PROV-1', 'PROV-2'], ['EMP-1', 'EMP-2'], ['A-1', 'B-2']] as [string, string][])
+        expect([codes, await first('Hoja1', coded(base, codes), {}, using)]).toEqual([codes, ASKED]);
+      for (const more of ['Horario', 'Condiciones de pago']) expect([more, await first('Hoja1', coded(`${base}, ${more}`), {}, using)]).toEqual([more, ASKED]);
+      expect(await first('Ferretería Prueba', coded(base), {}, using)).toEqual(ASKED);
+      expect(await first('Hoja1', coded('Código, Nombre, Cédula'), {}, using)).toEqual(ASKED);
+    }
+    expect(await inFile('empleados.xlsx', coded(base))).toEqual(ASKED);
+  });
+
+  it('lo que sí dice que son proveedores sigue decidiendo', async () => {
+    const base = 'Código, Nombre, Cédula, Celular';
+    expect(await first('Hoja1', list('Código proveedor, Nombre, Cédula, Celular'))).toEqual(SUPPLIERS);
+    expect(await first('Hoja1', coded('Código, Nombre, NIT, Teléfono'))).toEqual(SUPPLIERS);
+    expect(await first('Proveedores', coded(base))).toEqual(SUPPLIERS);
+    expect(await first('Hoja1', [['PROVEEDORES'], ...coded(base)])).toEqual(SUPPLIERS);
+    expect(await first('Hoja1', coded(base), { context_hint: 'suppliers' })).toEqual(SUPPLIERS);
+    expect(await first('Hoja1', [['EMPLEADOS'], ...coded(base)])).toEqual(ASKED);
+  });
+
+  it.each(['clientes_vendedor_ana.xlsx', 'clientes asesores.xlsx', 'Listado clientes vendedor 2.xlsx'])('el archivo «%s» es de clientes: no hace dudar', async (file) => {
+    for (const headers of ['Nombre, Celular, Correo', 'Nombre, Cédula, Celular']) expect([headers, await inFile(file, list(headers))]).toEqual([headers, CUSTOMERS]);
+  });
+
+  it.each(['Ferretería Los Socios.xlsx', 'Técnicos del Sur.xlsx', 'Hotel El Vendedor.xlsx'])('el archivo «%s» es el nombre de un negocio: una lista sin documento entra como antes', async (file) => {
+    expect(await inFile(file, list('Nombre, Celular, Correo'))).toEqual(CUSTOMERS);
+  });
+
+  it.each(['clientes y proveedores.xlsx', 'clientes y vendedores.xlsx', 'clientes empleados.xlsx', 'Empleados Acme.xlsx', 'socios.xlsx', 'clientes/socios.xlsx', 'tecnicos 2026.xlsx'])('el archivo «%s» sigue haciendo dudar', async (file) => {
+    for (const headers of ['Nombre, Celular, Correo', 'Nombre, Cédula, Celular']) expect([headers, await inFile(file, list(headers))]).toEqual([headers, ASKED]);
+  });
+
+  const SOLD = [['Producto', 'Cantidad', 'Precio'], ['Mesa', '3', '90000'], ['Silla', '2', '45000']];
+  it.each(['Ventas El Paisa', 'Facturas y Papeles El Paisa', 'VENTAS LOS ANDES'])('«%s» es el nombre del negocio: los productos entran sin preguntar', async (title) => {
+    expect(await first('Hoja1', [[title], ...SOLD])).toEqual({ key: 'products', asks: false });
+  });
+  it.each(['Ventas de la sede Norte', 'Ventas El Paisa enero', 'Ventas El Paisa 2026', 'Ventas el lunes', 'Ventas la semana pasada', 'Reporte de ventas El Paisa', 'Ventas y facturas El Paisa', 'Kardex El Paisa'])(
+    '«%s» puede ser lo que ya pasó → pregunta',
+    async (title) => {
+      expect(await first('Hoja1', [[title], ...SOLD])).toEqual(ASKED);
+    },
+  );
+
+  it.each(['CLIENTES FERRETERÍA EL PAISA', 'Clientes - Ferretería El Paisa', 'Clientes de Cali', 'Listado de clientes - El Paisa', 'CLIENTES FERRETERÍA EL PAISA SAS'])('«%s» dice que son clientes', async (title) => {
+    for (const headers of ['Nombre, Cédula, Celular', 'Nombre, NIT, Teléfono', 'Nombre, Celular, Correo'])
+      expect([headers, await first('Hoja1', [[title], ...list(headers)])]).toEqual([headers, CUSTOMERS]);
+  });
+  it.each(['Clientes Felices', 'Clientes Felices - Ferretería', 'Clientes de Colombia SAS', 'Clientes - Empleados', 'Clientes de empleados', 'Precios - Clientes de Cali', 'Cliente - Distribuidora ABC'])('«%s» no lo dice → pregunta', async (title) => {
+    expect(await first('Hoja1', [[title], ...list('Nombre, NIT, Teléfono')])).toEqual(ASKED);
+  });
+
+  it('un apellido o quien recomendó al cliente no hacen preguntar por toda la lista', async () => {
+    const people = (name: string, note: string) => [['Nombre', 'Cédula', 'Celular', 'Notas'], [name, '1090000900', '3005550090', note], ['Luis Prueba', '52123456', '3005550091', 'Paga a tiempo']];
+    for (const name of ['Carlos Barbero', 'Lucia Sa']) expect([name, await first('Hoja1', people(name, ''))]).toEqual([name, CUSTOMERS]);
+    for (const note of ['vendedor lo recomendó', 'El vendedor la recomendó', 'Recomendado por la vendedora', 'Atendida por vendedor Ana']) expect([note, await first('Hoja1', people('Ana Prueba', note))]).toEqual([note, CUSTOMERS]);
+    for (const name of ['Barbero Carlos', 'Carlos (barbero)', 'Carlos - Barbero', 'Carlos cajero', 'Bavaria SA', 'Lucia S.A.']) expect([name, await first('Hoja1', people(name, ''))]).toEqual([name, ASKED]);
+    for (const note of ['vendedor', 'Barbero', 'Recomendado por Ana, es vendedor', 'Es vendedora, la recomendó Luis', 'Proveedor de quesos']) expect([note, await first('Hoja1', people('Ana Prueba', note))]).toEqual([note, ASKED]);
+  });
+});
