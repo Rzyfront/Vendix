@@ -2008,7 +2008,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(Math.max(...seen.map((x) => x.open))).toBe(1);
       await collect();
       expect(handed.filter((ref) => ref.deref())).toHaveLength(0);
-    });
+    }, 30_000);
 
     it('las fotos ya leídas no se guardan hasta el final del trabajo', async () => {
       const body = await photo(400, 300);

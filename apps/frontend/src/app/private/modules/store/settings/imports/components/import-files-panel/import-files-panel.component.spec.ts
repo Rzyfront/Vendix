@@ -74,11 +74,11 @@ describe('ImportFilesPanel (u5-03a, §14.4 «Archivos», D21)', () => {
 
   it('lo que aún no se importa aquí ofrece «Carga con plantilla»; lo del archivo dice que se guarda', () => {
     show([
-      out({ table_id: '11', locator: 'Empleados', deferred_kind: 'employees' }),
+      out({ table_id: '11', locator: 'Segmentos', deferred_kind: 'crm_segment_members' }),
       out({ table_id: '12', locator: 'Ventas', unsupported_kind: 'historical_sales' }),
     ]);
-    expect(line('11').textContent).toContain('Empleados: aún no se importa aquí');
-    expect(line('11').querySelector('a')!.getAttribute('href')).toBe('/admin/payroll/employees');
+    expect(line('11').textContent).toContain('Segmentos: aún no se importa aquí');
+    expect(line('11').querySelector('a')!.getAttribute('href')).toBe('/admin/customers/segments');
     expect(line('12').textContent).toContain('Ventas históricas: Se guarda para consulta');
     expect(line('12').querySelector('a, button')).toBeNull();
   });

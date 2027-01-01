@@ -1392,6 +1392,7 @@ describe('what stays, and who said no (u5-22)', () => {
     expect(said.sort()).toEqual([
       // Undone or failed: they are never in the list of what stays.
       'imports.revert.bank_statement.removed',
+      'imports.revert.bookings.cancelled',
       'imports.revert.crm_segment_members.removed',
       'imports.revert.employees.restored',
       'imports.revert.employees.reverted',

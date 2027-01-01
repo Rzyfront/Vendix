@@ -1,0 +1,9 @@
+{
+  // Segunda mitad de `buildcheck:types`: los specs del Importador, que
+  // `tsconfig.check.json` deja por fuera para no agotar la memoria.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.cache/tsconfig.check.imports.tsbuildinfo"
+  },
+  "include": ["src/domains/store/imports/**/*spec.ts", "src/**/*.d.ts"]
+}

@@ -257,6 +257,7 @@ describe('CustomerDetailsComponent (QUI-1219 profile shell)', () => {
       const center = host.querySelector<HTMLElement>('[data-testid="profile-center"]')!;
       expect([...center.children].map((zone) => zone.tagName.toLowerCase())).toEqual([
         'app-customer-profile-follow-up',
+        'app-customer-profile-campaigns',
         'app-customer-previous-purchases',
         'app-customer-profile-timeline',
       ]);

@@ -17,5 +17,8 @@
     // el `outDir` heredado) por defecto.
     "tsBuildInfoFile": "./node_modules/.cache/tsconfig.check.tsbuildinfo"
   },
-  "include": ["src/**/*", "prisma/**/*", "prisma.config.ts"]
+  "include": ["src/**/*", "prisma/**/*", "prisma.config.ts"],
+  // Los specs del Importador van en `tsconfig.check.imports.json`: todo junto
+  // agotó los 12 GB del paso de CI.
+  "exclude": ["node_modules", "dist", "src/domains/store/imports/**/*spec.ts"]
 }

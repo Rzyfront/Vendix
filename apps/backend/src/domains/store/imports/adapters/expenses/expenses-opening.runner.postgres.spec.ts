@@ -120,7 +120,7 @@ describeDestructiveE2E('u5-41 · gastos anteriores a los saldos iniciales (Postg
   let prisma: StorePrismaService;
   let runner: ImportApplyRunner;
   let registry: ImportTargetRegistry;
-  const events = { emit: jest.fn((..._args: any[]) => true), emitAsync: jest.fn(async () => []) };
+  const events = { emit: jest.fn((..._args: any[]) => true), emitAsync: jest.fn(async (..._args: any[]): Promise<any[]> => []) };
   /** Interruptores de contabilidad apagados. */
   const off = new Set<string>();
 
@@ -257,7 +257,7 @@ describeDestructiveE2E('u5-41 · gastos anteriores a los saldos iniciales (Postg
       { isSubflowEnabled: async () => true, isAreaEnabled: async () => true } as never,
       { recordSkip: jest.fn(), recordFailure: jest.fn(), resolveFor: jest.fn() } as never,
     );
-    for (const [name, event] of events.emit.mock.calls) {
+    for (const [name, event] of events.emitAsync.mock.calls) {
       if (name === 'expense.approved' && event.store_id === store.store_id) await inStore(store, () => engine.onExpenseApproved({ ...event, amount: Number(event.amount) }));
     }
     return db().accounting_entries.findMany({ where: { accounting_entity_id: store.entity, source_type: 'expense.approved' }, orderBy: { id: 'asc' } });
@@ -295,6 +295,7 @@ describeDestructiveE2E('u5-41 · gastos anteriores a los saldos iniciales (Postg
 
   afterEach(() => {
     events.emit.mockClear();
+    events.emitAsync.mockClear();
     off.clear();
   });
 

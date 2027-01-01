@@ -90,6 +90,8 @@ function build(opts: { body?: Buffer; file_name?: string; table_key?: string; ru
   // The state statement, on the rows in memory (its SQL has the Postgres block below).
   const client = w.prisma.withoutScope();
   client.$executeRaw = jest.fn(async (sql: Prisma.Sql) => {
+    // A setting of the transaction, written as a template: it touches no row.
+    if (!Array.isArray(sql.values)) return 0;
     const texts = sql.values.filter((v): v is string => typeof v === 'string');
     const state = texts.find((v) => v.startsWith('{"status"'));
     // The results of the rows have their Postgres block below.

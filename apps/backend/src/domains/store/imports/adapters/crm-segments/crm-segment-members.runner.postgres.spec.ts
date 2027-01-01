@@ -241,11 +241,11 @@ describeDestructiveE2E('u3-20 · segment members through the real runner (Postgr
     const [mine, held] = [people[0], people[150]];
     const target = registry.require('crm_segment_members') as unknown as { laterActivity(items: ImportRunItem[], ctx: unknown): Promise<LaterActivity[]> };
     const real = target.laterActivity.bind(target);
-    // Free in the read before the undo, blocked when its page is undone.
+    // Free in the read before the undo (one, by pages of 500), blocked when its page is undone.
     let reads = 0;
     const probe = jest.spyOn(target, 'laterActivity').mockImplementation(async (items, ctx) => {
       const found = await real(items, ctx);
-      if (reads++ < 3) return found;
+      if (reads++ < 1) return found;
       return [...found, ...items.filter((i) => i.entity_id === held).map((i): LaterActivity => ({ item_id: i.id, reason: 'used_downstream' }))];
     });
     const size = jest.replaceProperty(IMPORT_LIMITS as { revertPageSize: number }, 'revertPageSize', 100);

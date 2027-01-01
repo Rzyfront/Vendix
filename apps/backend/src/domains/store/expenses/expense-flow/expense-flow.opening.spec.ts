@@ -38,7 +38,7 @@ describe('ExpenseFlowService.approve · gastos anteriores a los saldos iniciales
       users: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const prisma = { ...db, $transaction: jest.fn(async (work: any) => work(db)) };
-    const events = { emit: jest.fn() };
+    const events = { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) };
     const opening = { cutoffToConfirm: jest.fn().mockResolvedValue(cutoff) };
     const service = new ExpenseFlowService(prisma as never, events as never, {} as never, opening as never);
     const inStore = <T>(fn: () => Promise<T>) =>
@@ -62,6 +62,7 @@ describe('ExpenseFlowService.approve · gastos anteriores a los saldos iniciales
       expect(mockEnforce).not.toHaveBeenCalled();
       expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(events.emit).not.toHaveBeenCalled();
+      expect(events.emitAsync).not.toHaveBeenCalled();
     },
   );
 
@@ -74,7 +75,7 @@ describe('ExpenseFlowService.approve · gastos anteriores a los saldos iniciales
       store_id: 7,
       organization_id: 3,
     });
-    expect(events.emit.mock.calls.filter(([name]) => name === 'expense.approved')).toHaveLength(1);
+    expect(events.emitAsync.mock.calls.filter(([name]) => name === 'expense.approved')).toHaveLength(1);
   });
 
   it('sin nada por confirmar (hecho a mano, posterior o sin saldos), aprueba sin preguntar', async () => {

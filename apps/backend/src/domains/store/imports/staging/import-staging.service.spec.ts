@@ -1086,7 +1086,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
         });
         const at = (code: string) => w.db.rows('import_decisions', { run_id: run.id }).find((c: any) => c.kind === ADVANCES && c.status !== 'obsolete' && c.suggested.column === `account:${code}`);
         const decide = (code: string, value: string, typed_confirmation?: string) =>
-          asUser(AUTHOR, () => w.staging.decide(run.public_id, at(code).id, { revision: fresh(w, run).revision, value, typed_confirmation } as any));
+          asUser(AUTHOR, () => w.staging.decide(run.public_id, at(code)!.id, { revision: fresh(w, run).revision, value, typed_confirmation } as any));
         const seen = () => (wallets.validateRows.mock.calls as any[]).at(-1)?.[1].decisions;
         await again();
         expect([at('A'), at('B')]).toEqual([expect.objectContaining({ table_id: null, status: 'open', impact: 'high' }), expect.objectContaining({ table_id: null, status: 'open' })]);
@@ -1095,13 +1095,13 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
 
         await decide('A', 'wallets');
         await expect(decide('B', 'wallets')).rejects.toBeDefined();
-        expect(at('B').status).toBe('open');
+        expect(at('B')!.status).toBe('open');
         await decide('B', 'wallets', 'CARGAR');
         expect(seen()).toMatchObject({ [`${ADVANCES}:account:A`]: 'wallets', [`${ADVANCES}:account:B`]: 'wallets' });
 
         advancesCards.mockResolvedValue([card('A', 60)]);
         await again();
-        expect([at('A').status, at('B')]).toEqual(['open', undefined]);
+        expect([at('A')!.status, at('B')]).toEqual(['open', undefined]);
         expect(Object.keys(seen()).filter((k) => k.startsWith(ADVANCES))).toEqual([]);
       });
 
@@ -1221,7 +1221,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
           return id;
         });
         w.db.rows('import_runs', { id: run.id })[0].status = 'ready';
-        const validated = async (id: number) => {
+        const validated = async (id: bigint) => {
           wallets.validateRows.mockClear();
           await asUser(AUTHOR, async () => w.validation.revalidateTable(await w.access.reload(run), id));
           return (wallets.validateRows.mock.calls as any[]).map(([, scope]) => scope.table_id);

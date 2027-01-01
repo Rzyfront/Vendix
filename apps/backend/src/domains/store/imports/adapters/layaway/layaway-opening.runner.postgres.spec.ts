@@ -413,7 +413,18 @@ describeDestructiveE2E('u6-10 · planes separe vigentes por el runner real (Post
   };
   const reservations = (store: SpecStore, plan_id: number): Promise<any[]> =>
     db().stock_reservations.findMany({ where: { reserved_for_type: 'layaway', reserved_for_id: plan_id }, orderBy: { id: 'asc' } });
-  const pay = (store: SpecStore, plan_id: number, amount: number) => inStore(store, () => layaways().makePayment(plan_id, { amount }));
+  /** The store takes cash: a payment says how the money came in (QUI-1498). */
+  const cashOf = async (store: SpecStore): Promise<number> => {
+    const known = await db().store_payment_methods.findFirst({ where: { store_id: store.store_id } });
+    if (known) return known.id;
+    const name = `efectivo-${store.store_id}`;
+    const { id: system_payment_method_id } = await db().system_payment_methods.create({ data: { name, display_name: 'Efectivo', type: 'cash', provider: 'system' } });
+    return (await db().store_payment_methods.create({ data: { store_id: store.store_id, system_payment_method_id } })).id;
+  };
+  const pay = async (store: SpecStore, plan_id: number, amount: number) => {
+    const store_payment_method_id = await cashOf(store);
+    return inStore(store, () => layaways().makePayment(plan_id, { amount, store_payment_method_id }));
+  };
 
   /** An open month for today: the entries of what happens in Vendix carry the date of today. */
   async function openToday(store: SpecStore): Promise<void> {

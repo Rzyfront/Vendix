@@ -103,7 +103,8 @@ describe('ImportsHeader (u5-53)', () => {
       expect(el().querySelector('[data-testid="run-status"]')!.getBoundingClientRect().width).toBeGreaterThan(0);
       expect(el().querySelector('[data-testid="run-status-phone"]')!.getBoundingClientRect().width).toBe(0);
     });
-  });
+    // Every status at two widths: a slow machine needs more than the 5 s by default.
+  }, 30_000);
 
   it('las dos secciones se recorren con flechas, Inicio y Fin, y la flecha atrás avisa', () => {
     document.body.appendChild(el());

@@ -207,7 +207,9 @@ describeDestructiveE2E('u6-10 · planes separe en la revisión real (Postgres)',
     it.each(([
       ['tiene un abono', async (store: WorldStore, plan: any) => {
         const { layaways } = (w.registry.require('layaway_opening') as any).deps;
-        await w.inStore(store, () => layaways.makePayment(plan.id, { amount: 10_000 }));
+        const system = await w.db().system_payment_methods.create({ data: { name: `efectivo-${w.uid()}`, display_name: 'Efectivo', type: 'cash', provider: 'system' } });
+        const { id: store_payment_method_id } = await w.db().store_payment_methods.create({ data: { store_id: store.store_id, system_payment_method_id: system.id } });
+        await w.inStore(store, () => layaways.makePayment(plan.id, { amount: 10_000, store_payment_method_id }));
       }],
       ['tiene su mes cerrado', (store: WorldStore) => w.db().fiscal_periods.updateMany({ where: { organization_id: store.organization_id }, data: { status: 'closed' } })],
       ['su asiento está conciliado', async (store: WorldStore, plan: any) => {

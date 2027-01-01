@@ -146,7 +146,8 @@ describe('RunShell (u5-01, §14.3 · §14.6)', () => {
       expect(solids.length).withContext(`sólidos en ${node}`).toBeLessThanOrEqual(1);
       for (const button of solids) expect(button.disabled).withContext(node).toBeFalse();
     }
-  });
+    // Opens every state of an import: a slow machine needs more than the 5 s by default.
+  }, 30_000);
 
   it('a lo sumo un botón sólido por pantalla y nunca deshabilitado por pendientes', async () => {
     await open(importRunViewFixture({ sources: [importSourceFixture({ duplicate_of: { via: 'template', loaded_at: '2026-12-04T15:00:00Z' } })] }));

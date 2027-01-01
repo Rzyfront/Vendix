@@ -4637,8 +4637,8 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
 
     it('Q5 · el bloqueo dice mes, asiento, valor y salida; deshaciendo primero el inventario de verdad, los asientos se deshacen', async () => {
       const store = await createStore();
-      // The stock posts with the date of today, whenever this runs; the history is of the month before.
-      const now = new Date();
+      // The stock posts with the date of today in Colombia, whenever this runs; the history is of the month before.
+      const now = new Date(Date.now() - 5 * 60 * 60 * 1000);
       const month = (offset: number) => [0, 1].map((end) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset + end, end ? 0 : 1)).toISOString().slice(0, 10)) as [string, string];
       const [from, to] = month(-1);
       await period(store, 'Mes del histórico', from, to);

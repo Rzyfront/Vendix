@@ -611,7 +611,7 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     await render();
     const menu = step().querySelector('[role="menu"]')!;
     const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
-    expect(items.map((b) => b.textContent?.trim())).toEqual(['Productos', 'Clientes', 'Ajustes de inventario']);
+    expect(items.map((b) => b.textContent?.trim())).toEqual(['Productos', 'Clientes', 'Empleados', 'Ajustes de inventario']);
     // Keyboard: the focus opens on the first item and the arrows walk the list.
     expect(document.activeElement).toBe(items[0]);
     items[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));

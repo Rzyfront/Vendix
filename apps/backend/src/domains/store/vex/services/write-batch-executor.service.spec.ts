@@ -275,7 +275,7 @@ describe('WriteBatchExecutorService (T35 approve / T38 audit + metering)', () =>
       const h = build({ steps: steps(), createdAt: OLD, previewForConsent });
       await approve(h, ['s1']);
       expect(previewForConsent).toHaveBeenCalledTimes(1);
-      expect(previewForConsent.mock.calls[0][2]).toEqual({ conversationId: 9, invokingAgentKey: 'vex' });
+      expect(previewForConsent.mock.calls[0][2]).toEqual({ recheck: true, conversationId: 9, invokingAgentKey: 'vex' });
       expect(h.executeTool).toHaveBeenCalledTimes(1);
     });
 
