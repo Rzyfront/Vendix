@@ -67,7 +67,7 @@ const ERROR_TEXTS: Readonly<Record<string, string>> = {
   writer_rejected: 'Un dato de la fila no se puede guardar en ese registro.',
   // Existencias y lotes (u6-08)
   stock_already_loaded: 'El producto ya tenía existencia en esa bodega.',
-  counted_in_another_sheet: 'Otra hoja del archivo también cuenta ese producto en la misma bodega, y solo queda la última cantidad.',
+  counted_in_another_sheet: 'Otra fila, hoja o archivo también cuenta ese producto en la misma bodega, y solo queda la última cantidad.',
   batch_repeated: 'El lote ya viene en otra fila del archivo, y Vendix guarda cada lote de un producto una sola vez y en una sola bodega.',
   batch_exists: 'Ese producto ya tiene un lote con ese número.',
   // Clientes

@@ -29,6 +29,7 @@ import {
 import { IMPORT_DIVIDED_FILES_MESSAGE } from '../split/import-split.rules';
 import { ImportRunAccessService, stagingEditLease } from '../staging/import-run-access.service';
 import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
+import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
 import { ImportStagingWriterService } from '../staging/import-staging-writer.service';
 import {
   IMPORT_ANALYSIS_SOURCES_KEY,
@@ -209,7 +210,18 @@ export class ImportSourceRemoveService {
     }
     await this.deleteWorkingCopy(loaded, done.source, versions);
     await this.deletePages(loaded, done.source);
+    await this.forgetRepeats(loaded);
     return { revision: done.solved ? await this.leaveAiWait(loaded, done.revision) : done.revision };
+  }
+
+  /** The counts that named a row of the file just removed stop naming it (QUI-1471). */
+  private async forgetRepeats(run: StagingRunRecord): Promise<void> {
+    if (!this.moduleRef || run.status === 'uploaded') return;
+    try {
+      await this.moduleRef.get(ImportStagingValidationService, { strict: false }).syncFileRepeats(run);
+    } catch (error) {
+      this.logger.warn(`Import run ${run.public_id} may still name a removed file in its counts: ${(error as Error)?.message}`);
+    }
   }
 
   /**

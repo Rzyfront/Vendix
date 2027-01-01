@@ -2054,11 +2054,13 @@ export class ImportStagingValidationService {
 
   /**
    * Notices about a key two rows of the file share, in any of its sheets
-   * (`fileRepeats`): only the rows whose notice changed are written.
+   * (`fileRepeats`), or in any file of the import (`repeatsAcrossFiles`): only
+   * the rows whose notice changed are written. Without `table`, only the ones
+   * across files: a file was taken out.
    */
-  async syncFileRepeats(run: StagingRunRecord, table: Pick<StagingTableRecord, 'source_id'>): Promise<void> {
+  async syncFileRepeats(run: StagingRunRecord, table?: Pick<StagingTableRecord, 'source_id'>): Promise<void> {
     const tables = (await this.prisma.import_tables.findMany({
-      where: { run_id: run.id, source_id: table.source_id },
+      where: { run_id: run.id },
       omit: { row_ledger: true },
       orderBy: { id: 'asc' },
     })) as StagingTableRecord[];
@@ -2067,7 +2069,8 @@ export class ImportStagingValidationService {
       // A target that compares with the records of the store does it only in the movement that keeps them.
       const handler = isStagingTableReplaced(own) ? null : this.handlerOf(own);
       const hooks = handler && hasExistingHooks(handler) ? this.existingOf(own) : handler;
-      if (hooks && hasFileRepeats(hooks)) byHooks.set(hooks, [...(byHooks.get(hooks) ?? []), own]);
+      if (!hooks || !hasFileRepeats(hooks)) continue;
+      if (hooks.repeatsAcrossFiles || own.source_id === table?.source_id) byHooks.set(hooks, [...(byHooks.get(hooks) ?? []), own]);
     }
     const tenant = { store_id: run.store_id, organization_id: run.organization_id };
     for (const [hooks, own] of byHooks) {

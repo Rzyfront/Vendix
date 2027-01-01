@@ -839,7 +839,7 @@ export function chosenValue(chosen: unknown): string | null {
   return typeof chosen === 'object' ? null : String(chosen);
 }
 
-/** Notice of a product two sheets of the file count in one warehouse. */
+/** Notice of a product two sheets, two files or two spellings of its SKU count in one warehouse. */
 const COUNTED_IN_ANOTHER_SHEET = 'counted_in_another_sheet';
 /** What the duplicate card writes on the rows it leaves out. */
 export const DUPLICATE_CODE = 'duplicate_in_file';
@@ -879,6 +879,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler, Im
   readonly atomicity = 'page' as const;
   readonly undo = 'exact' as const;
   readonly fileRepeatCodes: readonly string[] = [COUNTED_IN_ANOTHER_SHEET];
+  readonly repeatsAcrossFiles = true;
 
   constructor(
     protected readonly prisma: StorePrismaService,
@@ -1114,13 +1115,14 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler, Im
   }
 
   /**
-   * One product counted in two sheets for the same warehouse: each count
-   * replaces the stock, so only the last one stays. Nothing is joined, the
-   * preview says it. Inside one sheet the duplicate card already asks.
+   * One product counted in two sheets or files for the same warehouse: each
+   * count replaces the stock, so only the last one stays. Nothing is joined,
+   * the preview says it. Inside one sheet the duplicate card already asks,
+   * unless the SKU is written in two ways («AB-1», «ab-1»).
    */
   async fileRepeats(scope: ImportFileScope): Promise<Map<number, ImportRowIssue>> {
     const out = new Map<number, ImportRowIssue>();
-    if (this.key !== STOCK_KEY || scope.table_ids.length < 2) return out;
+    if (this.key !== STOCK_KEY || scope.table_ids.length === 0) return out;
     const db = this.prisma.withoutScope() as unknown as Db;
     const store: ImportTenantScope = { store_id: scope.store_id };
     const counts = await rows<{ id: string }>(
@@ -1128,17 +1130,18 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler, Im
       importScopedSql`SELECT t."id"::text AS id FROM "import_tables" t
         WHERE t."run_id" = ${scope.run_id} AND ${tenantSql(store, 't')} AND t."id"::text = ANY(${[...scope.table_ids]}::text[]) AND t."movement" = 'stock_count'`,
     );
-    if (counts.length < 2) return out;
+    if (counts.length === 0) return out;
     const found = await fileRowsWith(db as unknown as ExistingRawClient, { ...scope, table_ids: counts.map((t) => t.id) }, 'sku', {
       unchanged: true,
       only: Prisma.sql`AND r."action" <> 'error' AND NOT (coalesce(r."errors", '[]'::jsonb) @> ${JSON.stringify([{ code: DUPLICATE_CODE }])}::jsonb)`,
     });
-    const sheets = new Map<string, Set<string>>();
+    const places = new Map<string, Set<string>>();
+    const placeOf = (row: ImportFileRow) => `${row.table_id}:${text(row.data.sku)}`;
     for (const row of found) {
       const sku = textKey(row.data.sku) as string;
-      sheets.set(sku, (sheets.get(sku) ?? new Set()).add(row.table_id));
+      places.set(sku, (places.get(sku) ?? new Set()).add(placeOf(row)));
     }
-    const shared = found.filter((row) => (sheets.get(textKey(row.data.sku) as string)?.size ?? 0) > 1);
+    const shared = found.filter((row) => (places.get(textKey(row.data.sku) as string)?.size ?? 0) > 1);
     if (shared.length === 0) return out;
     const catalog = await this.loadCatalog(db, scope.store_id, shared.flatMap((row) => text(row.data.sku) ?? []), scope.run_id);
     await this.withFileLocations(catalog, db, scope.store_id, scope.run_id);
@@ -1159,7 +1162,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler, Im
       const key = location ? stockKey(product, location.id) : `${product.product_id}:${product.variant_id ?? 'base'}:«${looseKey(written ?? '')}»`;
       const before = last.get(key);
       last.set(key, row);
-      if (!before || before.table_id === row.table_id) continue;
+      if (!before || placeOf(before) === placeOf(row)) continue;
       out.set(
         row.id,
         issue('quantity', COUNTED_IN_ANOTHER_SHEET, `«${sku}» también está contado en la ${fileRowOf(before, row)}: al cargar queda solo esta cantidad, no la suma. Si son dos zonas de la misma bodega, escribe aquí el total y excluye la otra fila.`, 'warning'),

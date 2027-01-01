@@ -10,7 +10,7 @@ import type { ExistingRawClient } from './import-existing.reader';
  * a notice: nothing is joined nor left out.
  */
 
-/** Sheets of one file compared with each other, in the order they are loaded. */
+/** Sheets compared with each other, of one file or of several ({@link ImportFileRepeatHooks.repeatsAcrossFiles}), in the order they are loaded. */
 export interface ImportFileScope {
   run_id: number;
   store_id: number;
@@ -21,6 +21,8 @@ export interface ImportFileRow {
   id: number;
   table_id: string;
   sheet: string | null;
+  /** Name of its file: a CSV has no sheet to be told by. */
+  file: string | null;
   row_number: number;
   data: Record<string, unknown>;
   /** Record of the store the person chose to change with the row; `null` in a new one. */
@@ -31,6 +33,8 @@ export interface ImportFileRow {
 export interface ImportFileRepeatHooks {
   /** Codes of the notices {@link fileRepeats} gives. */
   readonly fileRepeatCodes: readonly string[];
+  /** The sheets of every file of the import are compared, not only the ones of one file. */
+  readonly repeatsAcrossFiles?: boolean;
   fileRepeats(scope: ImportFileScope): Promise<Map<number, ImportRowIssue>>;
 }
 
@@ -52,9 +56,10 @@ export async function fileRowsWith(
   const found = await importScopedQueryRaw<(Omit<ImportFileRow, 'id'> & { id: bigint | number })[]>(
     db,
     importScopedSql`
-      SELECT r."id", r."table_id"::text AS table_id, t."locator" AS sheet, r."row_number", r."data",
+      SELECT r."id", r."table_id"::text AS table_id, t."locator" AS sheet, s."file_name" AS file, r."row_number", r."data",
         CASE WHEN r."matched_by" IS NOT NULL THEN r."existing_id" END AS existing_id
       FROM "import_staging_rows" r JOIN "import_tables" t ON t."id" = r."table_id"
+        LEFT JOIN "import_sources" s ON s."id" = t."source_id"
       WHERE ${tenantSql({ store_id: scope.store_id }, 'r')} AND r."run_id" = ${scope.run_id}
         AND r."table_id"::text = ANY(${[...scope.table_ids]}::text[])
         AND r."excluded" = false ${unchanged ? Prisma.empty : Prisma.sql`AND r."action" <> 'skip'`}
@@ -65,9 +70,17 @@ export async function fileRowsWith(
   return found.map((row) => ({ ...row, id: Number(row.id), row_number: Number(row.row_number), data: row.data ?? {}, existing_id: row.existing_id === null ? null : Number(row.existing_id) }));
 }
 
-/** «fila 5», and its sheet when it is another one. */
-export const fileRowOf = (other: ImportFileRow, row: ImportFileRow): string =>
-  other.table_id === row.table_id ? `fila ${other.row_number}` : `fila ${other.row_number} de ${other.sheet ? `«${other.sheet}»` : 'otra hoja'}`;
+/** «fila 5», and its sheet when it is another one; of another file, the name of that file. */
+export function fileRowOf(other: ImportFileRow, row: ImportFileRow): string {
+  const at = `fila ${other.row_number}`;
+  if (other.table_id === row.table_id) return at;
+  if (other.file && other.file !== row.file) {
+    // The sheet of a CSV is called as its file, or «CSV».
+    const sheet = other.sheet && !/\.(csv|tsv|txt)$/i.test(other.file) && !other.sheet.includes(other.file) ? `, hoja «${other.sheet}»` : '';
+    return `${at} del archivo «${other.file}»${sheet}`;
+  }
+  return `${at} de ${other.sheet ? `«${other.sheet}»` : 'otra hoja'}`;
+}
 
 /** For each row, the first other one with its same document. */
 export function sameDocumentRows(

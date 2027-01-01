@@ -1160,6 +1160,32 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     expect(await warned()).toEqual([undefined, undefined, undefined]);
   });
 
+  it('un producto contado en dos archivos avisa, y deja de avisar cuando se quita el otro archivo', async () => {
+    const a = await createStore('A');
+    const p = await counted(a);
+    const [one] = await previewSheets(a, 'inventory_adjustments', ['sku', 'quantity'], [[[p.sku, 10]]], 'stock_count');
+    const run = await current(one);
+    const tenant = { store_id: a.store_id, organization_id: a.organization_id };
+    const source = await db().import_sources.create({
+      data: { ...tenant, run_id: run.id, file_name: 'conteo-mostrador.csv', sha256: 'b'.repeat(64), size_bytes: 1, storage_status: 'stored' },
+    });
+    const two = await addSheet(a, run, source.id, 'inventory_adjustments', ['sku', 'quantity'], [[p.sku, 5]], 1, 'stock_count');
+    const warned = async () => [...(await rowsOf(a, one)), ...(await rowsOf(a, two))].map((row) => row.issues.find((i) => i.code === 'counted_in_another_sheet')?.message);
+    expect(await warned()).toEqual([undefined, expect.stringContaining('fila 2 del archivo «lista.xlsx», hoja «Hoja 1»')]);
+    await db().import_staging_rows.deleteMany({ where: { table_id: one.table_id } });
+    await inStore(a, async () => validation.syncFileRepeats(await current(two)));
+    expect((await rowsOf(a, two))[0].issues.map((i) => i.code)).not.toContain('counted_in_another_sheet');
+  });
+
+  it('en una hoja, el mismo SKU escrito «AB» y «ab» lejos uno del otro también avisa', async () => {
+    const a = await createStore('A');
+    const p = await counted(a);
+    const far = Array.from({ length: 520 }, (_, i): Cells => [`NO-EXISTE-${i}`, 1]);
+    const [sheet] = await previewSheets(a, 'inventory_adjustments', ['sku', 'quantity'], [[[p.sku.toUpperCase(), 10], ...far, [p.sku.toLowerCase(), 5]]], 'stock_count');
+    const last = await db().import_staging_rows.findFirstOrThrow({ where: { table_id: sheet.table_id }, orderBy: { row_number: 'desc' } });
+    expect(last.errors.map((i: any) => i.message)).toEqual([expect.stringContaining('contado en la fila 2:')]);
+  });
+
   it('un ajuste suma: el mismo producto en dos hojas no avisa nada', async () => {
     const a = await createStore('A');
     const p = await counted(a);
