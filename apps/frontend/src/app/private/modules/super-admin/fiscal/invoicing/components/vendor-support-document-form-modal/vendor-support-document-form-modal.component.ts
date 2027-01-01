@@ -141,7 +141,10 @@ export class VendorSupportDocumentFormModalComponent {
     vendor_city_code: this.fb.control<string | null>(null, Validators.required),
     vendor_city_name: [''],
     vendor_address: ['', Validators.required],
-    vendor_postal_code: ['', COLOMBIA_POSTAL_PATTERN],
+    vendor_postal_code: [
+      '',
+      [Validators.required, COLOMBIA_POSTAL_PATTERN],
+    ],
     vendor_email: ['', Validators.email],
     invoice_number: ['', Validators.required],
     issue_date: [this.today, Validators.required],
@@ -174,12 +177,16 @@ export class VendorSupportDocumentFormModalComponent {
   readonly inColombia = computed(
     () => this.value().vendor_country_code === COLOMBIA,
   );
+  /** La DIAN rechaza a un residente sin código postal (DSAJ08a). */
+  readonly postalCodeRequired = computed(
+    () => this.isNit() && this.inColombia(),
+  );
   readonly documentTypeOptions = computed(() =>
     vendorDocumentTypeOptions(this.inColombia()),
   );
   readonly documentTypeHelp = computed(() =>
     this.isNit()
-      ? 'El del RUT. A un residente la DIAN solo le acepta NIT.'
+      ? 'El del RUT. A un residente la DIAN solo le acepta NIT: en una persona natural es su cédula.'
       : 'Se declara como no residente en Colombia.',
   );
   readonly numberHelp = computed(() => {
@@ -289,6 +296,7 @@ export class VendorSupportDocumentFormModalComponent {
           type === NIT ? NIT_PATTERN : FOREIGN_ID_PATTERN,
         ]);
         controls.vendor_nit.updateValueAndValidity();
+        this.applyPostalCodeRule();
       });
     controls.payment_form.valueChanges
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -470,7 +478,6 @@ export class VendorSupportDocumentFormModalComponent {
     const {
       vendor_city_code: municipality,
       vendor_city_name: city,
-      vendor_postal_code: postal_code,
       vendor_document_type: type,
     } = this.form.controls;
     const local = country === COLOMBIA;
@@ -478,10 +485,23 @@ export class VendorSupportDocumentFormModalComponent {
     municipality.updateValueAndValidity();
     city.setValidators(local ? null : Validators.required);
     city.updateValueAndValidity();
-    postal_code.setValidators(local ? COLOMBIA_POSTAL_PATTERN : null);
-    postal_code.updateValueAndValidity();
     if (!local && type.value === NIT) type.setValue(FOREIGN_NIT);
     if (local && type.value === FOREIGN_NIT) type.setValue(NIT);
+    this.applyPostalCodeRule();
+  }
+
+  private applyPostalCodeRule(): void {
+    const {
+      vendor_postal_code: postal_code,
+      vendor_country_code: country,
+      vendor_document_type: type,
+    } = this.form.controls;
+    const local = country.value === COLOMBIA;
+    postal_code.setValidators([
+      ...(local ? [COLOMBIA_POSTAL_PATTERN] : []),
+      ...(local && type.value === NIT ? [Validators.required] : []),
+    ]);
+    postal_code.updateValueAndValidity();
   }
 
   private loadAccounts(): void {

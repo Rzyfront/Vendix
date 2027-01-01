@@ -56,6 +56,7 @@ import {
 import type { SelectorOption } from '../../../../../../shared/components/selector/selector.component';
 import type { BadgeVariant } from '../../../../../../shared/components/badge/badge.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { explainSupportRule } from '../../../../../../shared/components/dian/support-document-rules.util';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
@@ -686,7 +687,8 @@ export class SupportDocumentDetailComponent {
   }
 
   describeReason(reason: Parameters<typeof formatReason>[0]): string {
-    return formatReason(reason);
+    const clear = explainSupportRule(reason.code);
+    return clear ? `${clear} (${reason.code})` : formatReason(reason);
   }
 
   openDocument(id: number | null | undefined): void {
