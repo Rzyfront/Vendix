@@ -5,6 +5,7 @@ import {
   WorkflowActionInputSpec,
   WorkflowVendixActionName,
 } from '@common/workflows/contract';
+import type { ChargeTicketRef } from '../../../payment-validation/contracts/payment-check.contract';
 import { WorkflowInstanceRow } from '../workflow-engine.types';
 
 /**
@@ -34,6 +35,9 @@ export interface WorkflowActionContext {
   asPublisher<T>(fn: () => Promise<T>): Promise<T>;
 }
 
+/** The order an action charged, and the transfer it left waiting for the bank. */
+export type WorkflowChargeTicket = Pick<ChargeTicketRef, 'order_id' | 'payment_id' | 'invoice' | 'awaiting_transfer'>;
+
 /** Id of the record created or touched (stored so a retry never repeats it). */
 export interface WorkflowActionResult {
   record_id: number | null;
@@ -58,7 +62,7 @@ export interface WorkflowActionResult {
    * The order this action charged, so the screen where a person approved it
    * prints its ticket. Never stored; a run without a person ignores it.
    */
-  ticket_cobro?: { order_id: number };
+  ticket_cobro?: WorkflowChargeTicket;
 }
 
 export type WorkflowActionHandler = (

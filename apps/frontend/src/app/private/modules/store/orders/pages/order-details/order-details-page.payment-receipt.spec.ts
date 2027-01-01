@@ -72,7 +72,7 @@ describe('OrderDetailsPageComponent — comprobante de pago (QUI-1197)', () => {
         confirmingPaymentId: signal<number | null>(55),
         destroyRef: { onDestroy: () => () => undefined },
         orderId: '5',
-        saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo() },
+        saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo(), trackTransfer: jasmine.createSpy('trackTransfer') },
         tablesService: { confirmPayment: jasmine.createSpy('confirmPayment').and.returnValue(of({ state: 'succeeded' })) },
       });
       return self;
@@ -92,7 +92,7 @@ describe('OrderDetailsPageComponent — comprobante de pago (QUI-1197)', () => {
     it('confirma por el mismo camino de la mesa, una sola vez, y recarga la orden', () => {
       const self = table();
       self.confirmTablePayment(55);
-      expect(self.tablesService.confirmPayment).toHaveBeenCalledOnceWith(77, 55);
+      expect(self.tablesService.confirmPayment).toHaveBeenCalledOnceWith(77, 55, {}, jasmine.any(Function));
       expect(self.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5', { invoice: false });
       expect(self.refreshOrder).toHaveBeenCalled();
       expect(self.confirmingPaymentId()).toBeNull();
@@ -102,24 +102,26 @@ describe('OrderDetailsPageComponent — comprobante de pago (QUI-1197)', () => {
       expect(self.tablesService.confirmPayment).toHaveBeenCalledTimes(1);
     });
 
-    it('un pago que otro equipo ya confirmó no repite el ticket; el reintento propio sí lo saca', () => {
+    it('un pago que otro equipo ya confirmó no repite el ticket', () => {
       const self = table();
       const repeated = of({ state: 'succeeded', payment_confirmation_applied: false });
       self.tablesService.confirmPayment.and.returnValue(repeated);
       self.confirmTablePayment(55);
       expect(self.saleTicket.afterCharge).not.toHaveBeenCalled();
 
-      self.tablesService.confirmPayment.and.returnValue(throwError(() => 'Sin conexión'));
+      // Tras un intento sin respuesta decide la fecha del pago.
+      self.tablesService.confirmPayment.and.returnValue(
+        of({ state: 'succeeded', payment_confirmation_applied: false, lost_since: 123 }),
+      );
       self.confirmTablePayment(55);
-      self.tablesService.confirmPayment.and.returnValue(repeated);
-      self.confirmTablePayment(55);
-      expect(self.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5', { invoice: false });
+      expect(self.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5', { invoice: false, uncertain: true, since: 123 });
     });
 
     it('QUI-1488: si la transferencia queda esperando al banco no dice «Pago confirmado» ni se ofrece otra vez', () => {
       const self = table();
       self.tablesService.confirmPayment.and.returnValue(of({ state: 'pending', payment_id: 55, awaiting_transfer: true }));
       self.confirmTablePayment(55);
+      expect(self.saleTicket.trackTransfer).toHaveBeenCalledOnceWith('5', jasmine.objectContaining({ payment_id: 55 }));
       expect(self.toastService.success).not.toHaveBeenCalled();
       expect(self.toastService.info).toHaveBeenCalledOnceWith(jasmine.stringContaining('por verificar en Pagos'));
       expect(self.refreshOrder).toHaveBeenCalled();

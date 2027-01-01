@@ -58,7 +58,8 @@ describe('SplitAccountTicketService', () => {
     printer = jasmine.createSpyObj('DocumentPrintService', ['print', 'readAutoPrint']);
     printer.readAutoPrint.and.resolveTo(true);
     printer.print.and.resolveTo(undefined as never);
-    saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['offer', 'enqueue']);
+    saleTicket = jasmine.createSpyObj('SaleTicketAutoPrintService', ['offer', 'enqueue', 'offerUncertain', 'claim']);
+    saleTicket.claim.and.resolveTo(true);
     saleTicket.enqueue.and.callFake((job) => job());
     tables = jasmine.createSpyObj('TablesService', ['getFinancialSplit']);
     const tickets = jasmine.createSpyObj('PosTicketService', ['generateTicketHTML']);
@@ -81,6 +82,15 @@ describe('SplitAccountTicketService', () => {
     await service.afterCharge(41, account());
     await service.afterCharge(41, account());
     expect(printer.readAutoPrint).toHaveBeenCalledWith('pos_sale_ticket');
+    expect(printer.print).toHaveBeenCalledTimes(1);
+  });
+
+  it('si otro equipo ya sacó el ticket de la cuenta, no lo repite y ofrece reimprimir', async () => {
+    saleTicket.claim.and.resolveTo(false);
+    await service.afterCharge(41, account());
+    expect(saleTicket.claim).toHaveBeenCalledOnceWith(41, '11', 902);
+    expect(printer.print).not.toHaveBeenCalled();
+    await saleTicket.offer.calls.mostRecent().args[2]();
     expect(printer.print).toHaveBeenCalledTimes(1);
   });
 
@@ -184,5 +194,77 @@ describe('SplitAccountTicketService', () => {
     await settled();
     expect(tables.getFinancialSplit).toHaveBeenCalledTimes(1);
     expect(printer.print).toHaveBeenCalledTimes(1);
+  });
+
+  it('si se pierde la respuesta del cobro, relee la cuenta y saca su ticket una vez', async () => {
+    const read = jasmine.createSpy('read').and.returnValue(of({ source_order_id: 41, accounts: [account()] }));
+    const id = Number(account().id);
+    await service.recoverCharge({ status: 409 }, id, read);
+    expect(read).not.toHaveBeenCalled();
+    await service.recoverCharge({ status: 504 }, id, read);
+    await service.recoverCharge({ status: 504 }, id, read);
+    expect(printer.print).toHaveBeenCalledTimes(1);
+  });
+
+  it('respuesta perdida de una cuenta que otro equipo ya cobró: ofrece reimprimir, no repite', async () => {
+    const paidAt = (paid_at: string) => account({ payments: [{ ...account().payments[0], paid_at }] });
+    const recover = (fresh: SplitFinancialAccount, since: number) =>
+      service.recoverCharge({ status: 504 }, 902, () => of({ source_order_id: 41, accounts: [fresh] }), since);
+    const old = paidAt('2020-01-01T00:00:00Z');
+
+    printer.readAutoPrint.and.resolveTo(false);
+    await recover(old, Date.now());
+    expect(saleTicket.offer).not.toHaveBeenCalled();
+    service['handled'].clear();
+    printer.readAutoPrint.and.resolveTo(true);
+    await recover(old, Date.now());
+    expect(printer.print).not.toHaveBeenCalled();
+    expect(saleTicket.offer).toHaveBeenCalledTimes(1);
+
+    service['handled'].clear();
+    await recover(paidAt(new Date().toISOString()), Date.now());
+    expect(printer.print).toHaveBeenCalledTimes(1);
+  });
+
+  it('respuesta perdida con un pago en línea por aprobar: lo sigue; uno manual o viejo, no', async () => {
+    const tracked = spyOn(service, 'trackPending');
+    const follow = async (payment: object) => {
+      tracked.calls.reset();
+      const id = 990;
+      const pending = { id: 55, amount: '4000.00', state: 'pending', can_confirm: false, created_at: new Date().toISOString(), ...payment };
+      const unpaid = account({ id, payment_state: 'pending', total_paid: '0.00', payments: [pending] as never });
+      jasmine.clock().install();
+      try {
+        void service.recoverCharge({ status: 504 }, id, () => of({ source_order_id: 7, accounts: [unpaid] }));
+        for (const pause of [0, 2000, 4000, 8000]) {
+          jasmine.clock().tick(pause);
+          for (let i = 0; i < 20; i++) await Promise.resolve();
+        }
+      } finally {
+        jasmine.clock().uninstall();
+      }
+      return tracked.calls.allArgs();
+    };
+    expect(await follow({})).toEqual([[7, 55]]);
+    expect(await follow({ can_confirm: true })).toEqual([]);
+    expect(await follow({ created_at: '2020-01-01T00:00:00Z' })).toEqual([]);
+  });
+
+  it('si no se puede releer la cuenta, avisa', async () => {
+    const drain = async () => {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    };
+    jasmine.clock().install();
+    try {
+      void service.recoverCharge({ status: 0 }, 1, () => throwError(() => new Error('sin red')));
+      for (const pause of [0, 2000, 4000, 8000]) {
+        jasmine.clock().tick(pause);
+        await drain();
+      }
+    } finally {
+      jasmine.clock().uninstall();
+    }
+    expect(saleTicket.offerUncertain).toHaveBeenCalledTimes(1);
+    expect(printer.print).not.toHaveBeenCalled();
   });
 });

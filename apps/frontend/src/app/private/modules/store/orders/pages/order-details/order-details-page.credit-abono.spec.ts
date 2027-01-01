@@ -36,7 +36,7 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
       answeringAddi: signal<unknown>(null),
       dialogService: { confirm: jasmine.createSpy('confirm').and.resolveTo(true) },
       abonoAttempt: null,
-      saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo(), trackPending: jasmine.createSpy('trackPending') },
+      saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo(), trackPending: jasmine.createSpy('trackPending'), trackTransfer: jasmine.createSpy('trackTransfer'), recoverLostCharge: jasmine.createSpy('recoverLostCharge').and.returnValue((charge$: unknown) => charge$), attended: jasmine.createSpy('attended').and.returnValue(false) },
       settingsFacade: { tipPolicy: signal({ manualEnabled: false }) },
       currencyService: { format: (n: number) => `$${n}` },
       toastService: jasmine.createSpyObj('toast', ['success', 'error', 'info', 'warning']),
@@ -52,14 +52,29 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     return self;
   }
 
+  /** Como los lanza `StoreOrdersService`: el original va en `cause`. */
+  const apiError = (status: number, details?: object) =>
+    throwError(() => Object.assign(new Error('Error'), { cause: { status, error: { details } } }));
+
   it('un cobro que respondió bien pide el ticket de la orden una sola vez; uno rechazado no', () => {
     const paid = page(of({ payment: {}, payment_recorded: true }));
     paid.onPaymentSubmitted(combined);
-    expect(paid.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5');
+    expect(paid.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5', { invoice: false });
 
-    const rejected = page(throwError(() => new Error('red')));
+    expect(paid.saleTicket.trackTransfer).not.toHaveBeenCalled();
+
+    const waiting = page(of({ payment: { id: 9 }, awaiting_transfer: true }), false);
+    waiting.onPaymentSubmitted(combined);
+    expect(waiting.saleTicket.trackTransfer).toHaveBeenCalledOnceWith('5', jasmine.objectContaining({ payment: { id: 9 } }));
+
+    const rejected = page(apiError(409));
     rejected.onPaymentSubmitted(combined);
     expect(rejected.saleTicket.afterCharge).not.toHaveBeenCalled();
+
+    // Sin respuesta, el cobro pudo quedar registrado.
+    const lost = page(apiError(0), false);
+    lost.onPaymentSubmitted(combined);
+    expect(lost.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5', { uncertain: true, since: jasmine.any(Number) });
   });
 
   it('un abono en línea por confirmar queda en seguimiento; uno aprobado o rechazado no', () => {
@@ -68,7 +83,7 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
       self.onPaymentSubmitted(combined);
       return self.saleTicket.trackPending;
     };
-    expect(abonar('pending')).toHaveBeenCalledOnceWith('5', 8);
+    expect(abonar('pending')).toHaveBeenCalledOnceWith('5', 8, { invoice: false });
     expect(abonar('succeeded')).not.toHaveBeenCalled();
     expect(abonar('failed')).not.toHaveBeenCalled();
   });
@@ -76,7 +91,7 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
   it('«Verificar pago» pide el ticket; descartar un pago no', async () => {
     const approved = page(of({ state: 'succeeded' }));
     approved.verifyOnlineAbono(8);
-    expect(approved.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5');
+    expect(approved.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5', { invoice: false });
 
     const cancelled = page(of({ state: 'cancelled' }));
     cancelled.verifyOnlineAbono(8);
@@ -87,11 +102,37 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     expect(discarded.saleTicket.afterCharge).not.toHaveBeenCalled();
   });
 
+  it('abono en línea o Addi con respuesta perdida: revisa la orden; un rechazo o «la canceló», no', async () => {
+    const late = { id: 8, amount: 50000 };
+    const run = async (response$: unknown, action: (self: any) => unknown) => {
+      const self = page(response$, false);
+      self.toastService.error.and.stub();
+      await action(self);
+      return self.saleTicket.afterCharge;
+    };
+    const abono = { invoice: false, uncertain: true, since: jasmine.any(Number) };
+    const verify = (self: any) => self.verifyOnlineAbono(8);
+    const discard = (self: any) => self.discardOnlineAbono(late);
+    const addi = (answer: string) => (self: any) => self.answerAddi(late, answer);
+    expect(await run(apiError(504), verify)).toHaveBeenCalledOnceWith('5', abono);
+    expect(await run(apiError(504), discard)).toHaveBeenCalledOnceWith('5', abono);
+    expect(await run(apiError(504), addi('paid'))).toHaveBeenCalledOnceWith('5', { uncertain: true, since: jasmine.any(Number) });
+    expect(await run(apiError(504), addi('returned'))).not.toHaveBeenCalled();
+    for (const action of [verify, discard, addi('paid')]) {
+      expect(await run(apiError(409), action)).not.toHaveBeenCalled();
+    }
+  });
+
   it('solo «Addi me la pagó» pide el ticket', async () => {
     const late = { id: 8, amount: 50000 };
     const paid = page(of({ message: 'Ya cuenta' }), false);
     await paid.answerAddi(late, 'paid');
     expect(paid.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5');
+
+    // La orden ya estaba pagada por otro medio: ese dinero queda por devolver.
+    const surplus = page(of({ message: 'Devuélvelo', payment_applied: false }), false);
+    await surplus.answerAddi(late, 'paid');
+    expect(surplus.saleTicket.afterCharge).not.toHaveBeenCalled();
 
     const returned = page(of({ message: 'Listo' }), false);
     await returned.answerAddi(late, 'returned');
@@ -114,57 +155,131 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
     });
     self.confirmPayment();
     await new Promise((resolve) => setTimeout(resolve));
+    expect(self.saleTicket.recoverLostCharge).toHaveBeenCalledOnceWith(5);
     expect(self.saleTicket.afterCharge).toHaveBeenCalledOnceWith('5', { dispatch: false });
     expect(calls).toEqual(['ticket', 'despacho']);
 
-    // Otra caja ya lo había confirmado: sin ticket repetido, el despacho sigue igual.
+    // Otra caja ya lo había confirmado, y sacó los dos: aquí no se repite ninguno.
     calls.length = 0;
     self.ordersService.flowConfirmPayment = () => of({ payment_confirmation_applied: false });
     self.confirmPayment();
     await new Promise((resolve) => setTimeout(resolve));
-    expect(calls).toEqual(['despacho']);
+    expect(calls).toEqual([]);
 
-    // Tras un error aquí, el pago pudo quedar registrado sin su ticket.
+    const retryAfter = async (status: number) => {
+      calls.length = 0;
+      self.ordersService.flowConfirmPayment = () => apiError(status);
+      self.confirmPayment();
+      await new Promise((resolve) => setTimeout(resolve));
+      self.ordersService.flowConfirmPayment = () => of({ payment_confirmation_applied: false });
+      self.confirmPayment();
+      await new Promise((resolve) => setTimeout(resolve));
+      return calls;
+    };
+    // Un rechazo no confirmó nada: lo confirmó otra caja.
+    expect(await retryAfter(409)).toEqual([]);
+    // Sin respuesta, y lo había cobrado otra caja: el ticket decide por la fecha y el despacho no sale.
+    expect(await retryAfter(0)).toEqual(['ticket']);
+    expect(self.saleTicket.afterCharge.calls.mostRecent().args[1]).toEqual({
+      dispatch: false,
+      uncertain: true,
+      since: jasmine.any(Number),
+    });
+    // Sin respuesta, y era de este equipo: salen los dos.
+    self.saleTicket.afterCharge.and.callFake(async () => {
+      calls.push('ticket');
+      self.saleTicket.attended.and.returnValue(true);
+    });
+    self.saleTicket.attended.and.returnValue(false);
+    expect(await retryAfter(0)).toEqual(['ticket', 'despacho']);
+    // Los dos ya salieron al aparecer pagada la orden: el reintento no los repite.
+    self.saleTicket.attended.and.returnValue(true);
+    expect(await retryAfter(0)).toEqual([]);
+
+    // Falló en esta orden y se pasó a otra, que confirmó otra caja: su ticket no se repite.
+    self.saleTicket.attended.and.returnValue(false);
     calls.length = 0;
-    self.ordersService.flowConfirmPayment = () => throwError(() => new Error('red'));
+    self.ordersService.flowConfirmPayment = () => apiError(0);
     self.confirmPayment();
     await new Promise((resolve) => setTimeout(resolve));
+    self.orderId = '6';
     self.ordersService.flowConfirmPayment = () => of({ payment_confirmation_applied: false });
     self.confirmPayment();
     await new Promise((resolve) => setTimeout(resolve));
-    expect(calls).toEqual(['ticket', 'despacho']);
+    expect(calls).toEqual([]);
+  });
+
+  it('«Confirmar Pago» sin dinero nuevo no repite el ticket, ni el tiquete que salió con «Addi me la pagó»', async () => {
+    const run = async (late_return: object | undefined, decision: boolean | null, printed = false) => {
+      const self = page(of({}));
+      const dispatch = jasmine.createSpy('despacho').and.resolveTo();
+      const payments = [{ id: 8, state: 'succeeded', gateway_response: { late_return } }];
+      Object.assign(self, {
+        isCodPending: signal(false),
+        hasUnregisteredBalance: signal(false),
+        autoPrintDispatchTicket: dispatch,
+        dispatchTicketPrint: { saleTicketPrinted: () => printed, saleDecision: () => decision },
+      });
+      self.ordersService.flowConfirmPayment = () =>
+        of({ payment_confirmation_applied: true, payment_collected: false, payments });
+      self.confirmPayment();
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(self.saleTicket.afterCharge).not.toHaveBeenCalled();
+      return dispatch.calls.count();
+    };
+    const answered = { status: 'kept', answered_by_user_id: 3 };
+    expect(await run(answered, true)).toBe(0);
+    expect(await run(answered, null, true)).toBe(0);
+    // Addi la aprobó sola: nadie ha sacado el tiquete de despacho.
+    expect(await run({ status: 'kept' }, true)).toBe(1);
   });
 
   it('procesar la orden pide el ticket solo si llevaba cobro', () => {
-    const run = (flow: object) => {
+    const run = (flow: object, response$: any = of({ state: 'finished' })) => {
       const self = page(of({}));
-      Object.assign(self, { showFastTrackModal: signal(true), fastTrackEnabled: signal(true) });
-      self.ordersService.flowFastTrack = () => of({ state: 'processing' });
+      Object.assign(self, { showFastTrackModal: signal(true), fastTrackEnabled: signal(true), order: signal({ id: 5, state: 'processing' }), printFastTrackDispatch: async () => undefined });
+      self.ordersService.flowFastTrack = () => response$;
       self.submitFastTrack({ flow });
       return self.saleTicket.afterCharge;
     };
-    expect(run({ payment: {} })).toHaveBeenCalledOnceWith('5');
+    expect(run({ payment: {} })).toHaveBeenCalledOnceWith('5', { shippedNow: false });
+    // Cobró y despachó de una vez: el tiquete de despacho «Al vender» todavía no ha salido.
+    const shipped$ = of({ state: 'shipped', payment_applied: true, shipped_now: true });
+    expect(run({ payment: {} }, shipped$)).toHaveBeenCalledOnceWith('5', { shippedNow: true });
     expect(run({})).not.toHaveBeenCalled();
+
+    // Otro equipo ya la había cobrado: esta petición no cobró nada.
+    expect(run({ payment: {} }, of({ state: 'finished', payment_applied: false }))).not.toHaveBeenCalled();
+    expect(run({ payment: {} }, apiError(400))).not.toHaveBeenCalled();
+
+    // Cobró y falló el envío, o se perdió la respuesta: sale si la orden quedó pagada.
+    const failed$ = apiError(409, { payment_applied: true });
+    const lost = { uncertain: true, since: jasmine.any(Number), shippedNow: true };
+    expect(run({ payment: {} }, failed$)).toHaveBeenCalledOnceWith('5', lost);
+    expect(run({ payment: {} }, apiError(0))).toHaveBeenCalledOnceWith('5', lost);
+    expect(run({}, failed$)).not.toHaveBeenCalled();
   });
 
   describe('procesar la orden completa: tiquete de despacho', () => {
-    const run = async (choice: string, over: Record<string, any> = {}) => {
+    const run = async (over: Record<string, any> = {}) => {
       const calls: string[] = [];
       const self = page(of({}));
       const delivery_type = over['delivery_type'] ?? 'home_delivery';
       Object.assign(self, {
-        order: signal<any>({ id: 5, state: over['before'] ?? 'created', delivery_type: 'pickup' }),
+        order: signal<any>({ id: 5, state: 'created', delivery_type: 'pickup' }),
         showFastTrackModal: signal(true),
         fastTrackEnabled: signal(true),
-        dispatchTicketPrint: {
-          saleDecision: () => ['on_sale', 'both'].includes(choice),
-          printsOnDispatch: (order: any) =>
-            order.delivery_type === 'home_delivery' && ['on_dispatch', 'both'].includes(choice),
-        },
+        dispatchTicketPrint: { printsOnDispatch: () => over['onDispatch'] ?? true },
         autoPrintDispatchTicket: async (_order: unknown, moment: string) => void calls.push(moment),
       });
-      self.saleTicket.afterCharge.and.callFake(async () => void calls.push('ticket'));
-      self.ordersService.flowFastTrack = () => of({ state: over['after'] ?? 'finished' });
+      // El ticket y el tiquete de la venta salen de `afterCharge`; el del despacho los espera.
+      self.saleTicket.afterCharge.and.callFake(async (_id: string, { shippedNow }: { shippedNow: boolean }) => {
+        await Promise.resolve();
+        calls.push(shippedNow ? 'ticket + venta' : 'ticket');
+      });
+      const shipped_now = over['shipped_now'] ?? true;
+      self.ordersService.flowFastTrack = () =>
+        over['response$'] ?? of({ state: shipped_now ? 'finished' : 'processing', payment_applied: over['payment_applied'] ?? true, shipped_now });
       // El envío se asignó en esta misma ventana: vale la orden releída.
       self.ordersService.getOrderById = () => of({ id: 5, state: 'finished', delivery_type });
       self.submitFastTrack({ flow: over['paid'] ? {} : { payment: {} } });
@@ -172,25 +287,25 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
       return calls;
     };
 
-    for (const [choice, expected] of Object.entries({
-      never: ['ticket'],
-      on_sale: ['ticket', 'sale'],
-      on_dispatch: ['ticket', 'dispatch'],
-      both: ['ticket', 'sale', 'dispatch'],
-    })) {
-      it(`${choice}: ${expected.join(' → ')}`, async () => {
-        expect(await run(choice)).toEqual(expected);
-      });
-    }
-
-    it('ya pagada saca solo el del despacho', async () => {
-      expect(await run('both', { paid: true })).toEqual(['dispatch']);
+    it('sale una vez, detrás del ticket y del tiquete de la venta', async () => {
+      expect(await run()).toEqual(['ticket + venta', 'dispatch']);
+      expect(await run({ onDispatch: false })).toEqual(['ticket + venta']);
     });
 
-    it('sin envío, sin despachar o ya despachada antes no lo saca', async () => {
-      expect(await run('both', { delivery_type: 'pickup' })).toEqual(['ticket']);
-      expect(await run('both', { after: 'processing' })).toEqual(['ticket']);
-      expect(await run('both', { before: 'shipped' })).toEqual(['ticket']);
+    it('ya pagada, aquí o en otro equipo, saca solo el del despacho', async () => {
+      expect(await run({ paid: true })).toEqual(['dispatch']);
+      expect(await run({ payment_applied: false })).toEqual(['dispatch']);
+    });
+
+    it('cobró, despachó y falló después: sale detrás del ticket; si no despachó, no', async () => {
+      const fail = (details: object) => run({ response$: apiError(409, { payment_applied: true, ...details }) });
+      expect(await fail({ shipped_now: true })).toEqual(['ticket + venta', 'dispatch']);
+      expect(await fail({})).toEqual(['ticket + venta']);
+    });
+
+    it('sin envío o sin despacharla ahora no lo saca', async () => {
+      expect(await run({ delivery_type: 'pickup' })).toEqual(['ticket + venta']);
+      expect(await run({ shipped_now: false })).toEqual(['ticket']);
     });
   });
 
@@ -200,8 +315,8 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
       self.onPaymentSubmitted({ ...combined, legs: undefined, wompi: undefined });
       return self.saleTicket.afterCharge.calls.mostRecent().args;
     };
-    expect(charge({})).toEqual(['5', { cashOnDelivery: true }]);
-    expect(charge({ awaiting_transfer: true })).toEqual(['5']);
+    expect(charge({})).toEqual(['5', { invoice: true, cashOnDelivery: true }]);
+    expect(charge({ awaiting_transfer: true })).toEqual(['5', { invoice: true }]);
   });
 
   it('envía cada método con su monto, la cuota, el medio en línea y una clave de intento', () => {
@@ -431,7 +546,7 @@ describe('OrderDetailsPageComponent — «Registrar Pago» con un solo método',
       toastService: jasmine.createSpyObj('toast', ['success', 'error']),
       loadData: jasmine.createSpy('loadData'),
       maybeOfferCloseTableAfterPayment: jasmine.createSpy('cerrarMesa'),
-      saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo(), trackPending: jasmine.createSpy('trackPending') },
+      saleTicket: { afterCharge: jasmine.createSpy('afterCharge').and.resolveTo(), trackPending: jasmine.createSpy('trackPending'), trackTransfer: jasmine.createSpy('trackTransfer'), recoverLostCharge: jasmine.createSpy('recoverLostCharge').and.returnValue((charge$: unknown) => charge$), attended: jasmine.createSpy('attended').and.returnValue(false) },
       ordersService: { flowPayOrder: jasmine.createSpy('flowPayOrder').and.returnValue(response$) },
     });
     self.onPaymentSubmitted({

@@ -519,9 +519,9 @@ export function createReceivablesPayablesTools(
         return {
           resumen: `Abono $${amount} registrado en ${arLabel(ar)}.`,
           receivable_id: id,
-          // Solo una cartera de venta apunta a una orden: su ticket sale si quedó saldada.
+          // Solo una cartera de venta apunta a una orden: su ticket sale si quedó saldada. El abono no factura.
           ...((ar.source_type === 'credit_sale' || ar.source_type === 'order') &&
-            ar.source_id && { ticket_cobro: { order_id: Number(ar.source_id) } }),
+            ar.source_id && { ticket_cobro: { order_id: Number(ar.source_id), invoice: false } }),
           resultado: {
             payment: paymentRow(row?.payment),
             account: row?.ar ? receivableRow(row.ar) : undefined,

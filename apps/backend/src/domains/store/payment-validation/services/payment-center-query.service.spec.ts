@@ -198,6 +198,15 @@ describe('PaymentCenterQueryService', () => {
       expect(json).not.toContain('secret-key');
     });
 
+    it('dice si el pago es de una mesa: verificarlo no emite la factura', async () => {
+      raw.$queryRaw.mockImplementation(async (q: any) =>
+        /COUNT\(\*\)/.test(q.text) ? [{ total: 2n }] : [orderRow({ at_table: true }), orderRow({ source_id: 12 })],
+      );
+      const out = await run(() => service.list({}));
+      expect(dataQuery().sql).toMatch(/table_session_id[\s\S]+AS at_table FROM u/);
+      expect(out.data.map((item: any) => item.at_table)).toEqual([true, false]);
+    });
+
     it('exige tienda en el contexto', async () => {
       const spy = jest.spyOn(RequestContextService, 'getContext').mockReturnValue(undefined);
       await expect(service.list({})).rejects.toMatchObject({ errorCode: 'STORE_CONTEXT_001' });

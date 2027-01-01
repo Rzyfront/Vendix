@@ -184,8 +184,8 @@ describe('receivables-payables.tools · cartera y CxP', () => {
   });
 
   it.each([
-    ['credit_sale', { order_id: 412 }],
-    ['order', { order_id: 412 }],
+    ['credit_sale', { order_id: 412, invoice: false }],
+    ['order', { order_id: 412, invoice: false }],
     ['invoice', undefined],
   ])('collect_receivable de origen %s: ticket solo si es una orden', async (source_type, ticket) => {
     const { byName } = buildTools({

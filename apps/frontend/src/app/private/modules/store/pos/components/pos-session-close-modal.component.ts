@@ -37,7 +37,7 @@ import {
   CashSessionPendingOrders,
   CashSessionCloseDecision,
 } from '../services/pos-cash-register.service';
-import { SaleTicketAutoPrintService } from '../services/sale-ticket-auto-print.service';
+import { SaleTicketAutoPrintService, notShippedYet } from '../services/sale-ticket-auto-print.service';
 import {
   CashSessionReportComponent,
   CASH_METHOD_LABELS,
@@ -59,6 +59,7 @@ import { StoreSettingsService } from '../../settings/general/services/store-sett
 // `differsByAtLeastCents(a, b, 2)`, no el umbral por defecto (1).
 import { differsByAtLeastCents } from '@money-kernel/money-compare';
 import { finishInBackground } from '../../../../../core/utils/finish-in-background.util';
+import { mayHaveCharged } from '../../../../../core/utils/request-outcome.util';
 
 /** Intervalo de refresco del resumen mientras el modal está abierto (QUI-572). */
 const SUMMARY_POLL_MS = 10_000;
@@ -1527,9 +1528,25 @@ export class PosSessionCloseModalComponent {
     this.finishWorkflowError.set('');
     // Con `payment` se cobra el saldo de una orden guardada.
     const ticket = submission.flow.payment ? this.injector.get(SaleTicketAutoPrintService) : null;
+    const since = Date.now();
     this.cashRegisterService.processCashSessionOrder(session.id, order.id, order.version, submission.flow, submission.shipping)
       .pipe(
-        tap(() => void ticket?.afterCharge(order.id)),
+        tap({
+          // `payment_applied: false`: otro equipo ya la había cobrado, con su ticket.
+          next: (result) => {
+            const done = result as { payment_applied?: boolean; shipped_now?: boolean; state?: string } | null;
+            if (done?.payment_applied === false) return;
+            void ticket?.afterCharge(order.id, { shippedNow: done?.shipped_now === true });
+            // Cobrada por transferencia, queda esperando al banco.
+            if (done?.state === 'pending_payment') ticket?.trackTransfer(order.id);
+          },
+          // El cobro pudo quedar hecho aunque fallara el envío o la entrega.
+          error: (err) => {
+            if (mayHaveCharged(err)) {
+              void ticket?.afterCharge(order.id, { uncertain: true, since, shippedNow: notShippedYet(order.state) });
+            }
+          },
+        }),
         finishInBackground(),
         takeUntilDestroyed(this.destroyRef),
       )

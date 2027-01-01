@@ -2221,6 +2221,31 @@ describe('ReservationsService — station deposits', () => {
     });
   });
 
+  describe('complete: ticket del anticipo que pagó la orden', () => {
+    const complete = async (deposit: object) => {
+      const rentalPrepay = { invoiceBookingOrderAfterVisit: jest.fn().mockResolvedValue(undefined) };
+      const { service } = build({
+        rentalPrepay,
+        booking: { status: 'in_progress' },
+        deposits: { recognizeOnCompletion: jest.fn().mockResolvedValue(deposit) },
+      });
+      return { result: (await service.complete(77)) as any, rentalPrepay };
+    };
+
+    it('devuelve la orden que pagó el anticipo y factura la visita', async () => {
+      const { result, rentalPrepay } = await complete({ recognized: true, deposit_order_id: 555 });
+      expect(result).toMatchObject({ id: 77, status: 'completed', deposit_order_id: 555 });
+      expect(rentalPrepay.invoiceBookingOrderAfterVisit).toHaveBeenCalledWith(1, 77);
+    });
+
+    it('sin anticipo no la devuelve; si no se reconoció, tampoco factura', async () => {
+      expect((await complete({ recognized: true })).result.deposit_order_id).toBeUndefined();
+      const failed = await complete({ recognized: false });
+      expect(failed.result.deposit_order_id).toBeUndefined();
+      expect(failed.rentalPrepay.invoiceBookingOrderAfterVisit).not.toHaveBeenCalled();
+    });
+  });
+
   describe('M-2b: a failed order must not strand a received deposit on a cancelled booking', () => {
     const startedDesk = { mode: 'desk', publicToken: null, event: { deposit_id: 1 } };
 

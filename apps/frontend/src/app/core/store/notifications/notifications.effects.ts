@@ -22,6 +22,7 @@ import { StreamTicketService } from '../../services/stream-ticket.service';
 import { PushSubscriptionService } from '../../services/push-subscription.service';
 import { NotificationSoundPlayerService } from '../../services/notification-sound-player.service';
 import { PaymentVoiceBridgeService } from '../../services/payment-voice/payment-voice-bridge.service';
+import { AutoValidatedChargeService } from '../../services/auto-validated-charge.service';
 import { NoticeSoundPreferenceService } from '../../services/notice-sound-preference.service';
 import { NotificationSoundsCatalogService } from '../../services/notification-sounds-catalog.service';
 import * as NotificationsActions from './notifications.actions';
@@ -61,6 +62,7 @@ export class NotificationsEffects {
   private soundPreference = inject(NoticeSoundPreferenceService);
   private storeSettingsFacade = inject(StoreSettingsFacade);
   private paymentVoice = inject(PaymentVoiceBridgeService);
+  private autoValidated = inject(AutoValidatedChargeService);
   private staffScanApproval = inject(StaffScanApprovalService);
   private toast = inject(ToastService);
   private router = inject(Router);
@@ -239,6 +241,7 @@ export class NotificationsEffects {
                 }
                 // QUI-1465: «entró un pago» va a la voz, no a la campana.
                 if (this.paymentVoice.receive(data)) return;
+                if (this.autoValidated.receive(data)) return;
                 // El hub SSE por tienda es compartido: además de notificaciones
                 // del bell multiplexa eventos de otros dominios ('membership-access',
                 // la telemetría `order.*` y los ecos de mesa para el comensal).

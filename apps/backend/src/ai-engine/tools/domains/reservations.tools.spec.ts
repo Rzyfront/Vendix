@@ -1148,6 +1148,16 @@ describe('reservations.tools · contrato T4', () => {
       ).toBeUndefined();
     });
 
+    it('completar pide el ticket solo si el anticipo pagó la orden', async () => {
+      const { deps, tools } = buildTools();
+      deps.reservationsService.findOne.mockResolvedValue(BOOKING_ROW);
+      const args = { booking_id: 81, action: 'complete' };
+      deps.reservationsService.complete.mockResolvedValueOnce({ ...BOOKING_ROW, deposit_order_id: 7 });
+      expect((await run(tools, 'transition_booking', args)).ticket_cobro).toEqual({ order_id: 7 });
+      deps.reservationsService.complete.mockResolvedValueOnce(BOOKING_ROW);
+      expect((await run(tools, 'transition_booking', args)).ticket_cobro).toBeUndefined();
+    });
+
     it('cancelar rechazado queda por verificar: pudo cerrar enlaces de pago', async () => {
       const { deps, tools } = buildTools();
       deps.reservationsService.findOne.mockResolvedValue(BOOKING_ROW);

@@ -524,6 +524,8 @@ export interface VexWriteBatchStep {
   status: VexWriteBatchStepStatus;
   result_summary?: string;
   error?: string;
+  /** Cobros de este paso: solo se usan si se perdió la respuesta de la aprobación. */
+  tickets_cobro?: ChargeTicketRef[];
 }
 
 export interface VexWriteBatchSummary {

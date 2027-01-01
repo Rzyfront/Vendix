@@ -85,6 +85,7 @@ import { PanelHistoryService } from '../../../../../../../shared/services/panel-
 import { panelHour } from '../../../../../../../shared/utils/panel-reading.util';
 import { VexFabClearDirective } from '../../../../../../../shared/components/vex-floating-avatar/vex-fab-clear.directive';
 import { finishInBackground } from '../../../../../../../core/utils/finish-in-background.util';
+import { mayHaveCharged } from '../../../../../../../core/utils/request-outcome.util';
 
 /** QUI-1192: the account line carries its service state (delivery, kitchen); see `StationServiceLine`. */
 type SessionOrderItem = StationServiceLine;
@@ -1524,10 +1525,20 @@ export class ServiceSessionPageComponent {
     }
 
     this.paying.set(true);
+    const since = Date.now();
     this.ordersApi
       .flowPayOrder(String(order.id), dto)
       .pipe(
-        tap(() => void this.saleTicket.afterCharge(order.id)),
+        tap({
+          next: (res) => {
+            void this.saleTicket.afterCharge(order.id);
+            if (res?.awaiting_transfer) this.saleTicket.trackTransfer(order.id, res);
+          },
+          // Se perdió la respuesta: el cobro pudo quedar registrado.
+          error: (error: unknown) => {
+            if (mayHaveCharged(error)) void this.saleTicket.afterCharge(order.id, { uncertain: true, since });
+          },
+        }),
         finishInBackground(),
         takeUntilDestroyed(this.destroyRef),
       )

@@ -3,7 +3,7 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, map, tap } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import type { CreateCustomerRequest } from '../../models/customer.model';
-import { printChargeTicket } from '../../../../../../core/utils/charge-ticket.util';
+import { printChargeTicket, recoverChargeTicket } from '../../../../../../core/utils/charge-ticket.util';
 import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
 import {
   CrmAgentPendingAction,
@@ -270,7 +270,10 @@ export class CrmInboxService {
       .pipe(
         map((response) => response.data),
         // Si la acción aprobada cobró, sale el ticket aunque se cierre el chat.
-        tap((data) => void printChargeTicket(this.injector, data)),
+        tap({
+          next: (data) => void printChargeTicket(this.injector, data),
+          error: (error: unknown) => void recoverChargeTicket(this.injector, error),
+        }),
         finishInBackground(),
       );
   }

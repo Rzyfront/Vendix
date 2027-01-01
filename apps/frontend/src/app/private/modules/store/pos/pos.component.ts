@@ -216,6 +216,7 @@ import { LoyaltyCounterService } from '../loyalty-counter/loyalty-counter.servic
 import { isLoyaltyCardCode } from '../loyalty-counter/loyalty-counter.util';
 import { PosLoyaltyService } from './services/pos-loyalty.service';
 import { finishInBackground } from '../../../../core/utils/finish-in-background.util';
+import { chargeMayBeLost } from '../../../../core/utils/request-outcome.util';
 
 /**
  * Espera antes de enfocar el buscador al entrar al POS: deja que la vista
@@ -3602,6 +3603,7 @@ export class PosComponent {
       }));
     }
     this.isCharging.set(true);
+    const since = Date.now();
     const charge = () => this.ordersService.flowPayOrder(String(order.id), dto);
     // Si el carrito es de esta misma orden, pasa por la puerta común (QUI-1435).
     const cart = this.cartService.getCurrentState();
@@ -3611,10 +3613,17 @@ export class PosComponent {
     )
       .pipe(
         // Este cobro no abre la confirmación: el ticket sale desde aquí.
-        tap((response: PayOrderResponse) => {
-          const cashOnDelivery =
-            response?.payment_recorded === false && !response.awaiting_transfer;
-          void this.saleTicket.afterCharge(order.id, ...(cashOnDelivery ? [{ cashOnDelivery }] : []));
+        tap({
+          next: (response: PayOrderResponse) => {
+            const cashOnDelivery =
+              response?.payment_recorded === false && !response.awaiting_transfer;
+            void this.saleTicket.afterCharge(order.id, ...(cashOnDelivery ? [{ cashOnDelivery }] : []));
+            if (response?.awaiting_transfer) this.saleTicket.trackTransfer(order.id, response);
+          },
+          // Se perdió la respuesta: el cobro pudo quedar registrado.
+          error: (error: unknown) => {
+            if (chargeMayBeLost(error)) void this.saleTicket.afterCharge(order.id, { uncertain: true, since });
+          },
         }),
         finishInBackground(),
         takeUntilDestroyed(this.destroyRef),

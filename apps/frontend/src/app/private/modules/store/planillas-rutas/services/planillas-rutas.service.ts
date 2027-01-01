@@ -1,10 +1,11 @@
 import { Injectable, Injector, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { Observable, of, throwError } from 'rxjs';
+import { defer, type MonoTypeOperatorFunction, Observable, of, throwError } from 'rxjs';
 import { catchError, map, shareReplay, tap } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { finishInBackground } from '../../../../../core/utils/finish-in-background.util';
+import { happenedSince } from '../../../../../core/utils/request-outcome.util';
 import {
   StoreScopedCache,
   activeStoreId,
@@ -70,6 +71,42 @@ export class PlanillasRutasService {
       if (!id) continue;
       void this.injector.get(SaleTicketAutoPrintService).afterCharge(id, { dispatch: false, route });
     }
+  }
+
+  /**
+   * Se perdió la respuesta: se relee la ruta y sale el ticket de las paradas con dinero
+   * que se liquidaron en este intento (todas, o solo `stopIds`).
+   */
+  private recoverSaleTickets<T>(
+    routeId: number,
+    route: RouteCharge,
+    stopIds?: readonly number[],
+  ): MonoTypeOperatorFunction<T> {
+    return (request$) =>
+      defer(() => {
+        const since = Date.now();
+        const collected = () =>
+          this.getOne(routeId).pipe(
+            map(({ stops }) => ({
+              orderIds: (stops ?? [])
+                .filter(
+                  (stop) =>
+                    (!stopIds || stopIds.includes(stop.id)) &&
+                    Number(stop.collected_amount) > 0 &&
+                    happenedSince(stop.settled_at, since),
+                )
+                .map((stop) => stop.dispatch_note?.order?.id),
+            })),
+          );
+        return request$.pipe(
+          tap({
+            error: (error: unknown) =>
+              void this.injector
+                .get(SaleTicketAutoPrintService)
+                .recoverCharge(error, collected, { dispatch: false, route }),
+          }),
+        );
+      });
   }
 
   list(query: DispatchRouteQuery = {}): Observable<PaginatedDispatchRoutesResponse> {
@@ -301,6 +338,7 @@ export class PlanillasRutasService {
       )
       .pipe(
         map((r) => r.data),
+        this.recoverSaleTickets(id, 'settle', [stopId]),
         tap((stop) => this.printSaleTickets([stop?.collected_order_id], 'settle')),
         finishInBackground(),
         // Keep the backend error_code: the pages react to
@@ -387,6 +425,7 @@ export class PlanillasRutasService {
               collected_order_ids?: number[];
             },
         ),
+        this.recoverSaleTickets(id, 'close'),
         tap((result) => {
           this.invalidateStatsCache();
           this.printSaleTickets(result.collected_order_ids, 'close');
@@ -499,6 +538,7 @@ export class PlanillasRutasService {
       )
       .pipe(
         map((r) => r.data as ConfirmRouteSheetResult),
+        this.recoverSaleTickets(routeId, 'settle', dto.stops.map((stop) => stop.stop_id)),
         tap((result) => {
           this.invalidateStatsCache();
           this.printSaleTickets(result.collected_order_ids, 'settle');

@@ -579,6 +579,7 @@ export interface SplitAccountPayment {
   state: string;
   payment_method_name: string | null;
   created_at: string | null;
+  paid_at?: string | null;
   can_confirm: boolean;
   next_action: SplitPaymentNextAction | unknown;
   /** QUI-1351 — comprobante de este pago. */
@@ -673,6 +674,8 @@ export interface SplitAccountPaymentResult {
     nextAction?: SplitPaymentNextAction | null;
   };
   split: SplitResult;
+  /** `false`: el pago ya estaba confirmado (otro equipo). */
+  payment_confirmation_applied?: boolean;
 }
 
 /**
@@ -741,7 +744,10 @@ export interface PayTableSessionResult {
     id: number;
     amount: number;
     change?: number;
+    status?: string;
   };
+  /** Varios medios: un elemento por tramo. */
+  payments?: Array<{ id?: number; status?: string }>;
 }
 
 /**
@@ -837,6 +843,8 @@ export interface ConfirmTablePaymentResult {
   awaiting_transfer?: boolean;
   /** `false`: otro equipo ya lo había confirmado. */
   payment_confirmation_applied?: boolean;
+  /** Ya estaba confirmado, y aquí falló antes sin saberse si entró: cuándo se pidió esa vez. */
+  lost_since?: number;
 }
 
 /**

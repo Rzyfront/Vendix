@@ -14,7 +14,7 @@ describe('PaymentRequestDetailModalComponent: ticket al confirmar', () => {
   let afterCharge: jasmine.Spy;
 
   beforeEach(() => {
-    api = jasmine.createSpyObj<PaymentRequestsService>('PaymentRequestsService', ['confirm', 'reject']);
+    api = jasmine.createSpyObj<PaymentRequestsService>('PaymentRequestsService', ['confirm', 'reject', 'recoverTicket']);
     afterCharge = jasmine.createSpy('afterCharge').and.resolveTo();
     TestBed.configureTestingModule({
       providers: [
@@ -37,15 +37,22 @@ describe('PaymentRequestDetailModalComponent: ticket al confirmar', () => {
   }
 
   it('confirmar una reserva pide una vez el ticket de la orden que devuelve el servidor', () => {
-    api.confirm.and.returnValue(of({ data: { order_id: 7, await_payment: true } }));
+    api.confirm.and.returnValue(of({ data: { order_id: 7, await_payment: true, invoice: false } }));
     create().confirmPayment();
-    expect(afterCharge).toHaveBeenCalledOnceWith(7, { awaitPayment: true });
+    expect(afterCharge).toHaveBeenCalledOnceWith(7, { awaitPayment: true, invoice: false });
   });
 
   it('sin orden en la respuesta no hay a qué sacarle ticket', () => {
     api.confirm.and.returnValue(of({ data: {} }));
     create().confirmPayment();
     expect(afterCharge).toHaveBeenCalledOnceWith(undefined, {});
+  });
+
+  it('si se pierde la respuesta al confirmar, manda a revisar si quedó cobrada', () => {
+    const lost = { status: 0 };
+    api.confirm.and.returnValue(throwError(() => lost));
+    create().confirmPayment();
+    expect(api.recoverTicket).toHaveBeenCalledOnceWith(3, lost, jasmine.any(Number));
   });
 
   it('un confirmar fallido o un rechazo no piden ticket', () => {

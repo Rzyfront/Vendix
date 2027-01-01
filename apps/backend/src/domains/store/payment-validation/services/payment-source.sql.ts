@@ -8,6 +8,13 @@ import type { PaymentListSource } from '../payment-validation.types';
  */
 export const paymentLaneSql = Prisma.sql`(SELECT ${SALE_LANE_SQL} FROM orders o WHERE o.id = u.order_id)`;
 
+/** El pago `u` es de una mesa: verificarlo no emite la factura (mismo criterio que `at_table` al validarlo). */
+export const paymentAtTableSql = Prisma.sql`(u.source_type = 'order_payment' AND EXISTS (
+  SELECT 1 FROM payments tp
+  WHERE tp.id = u.source_id AND tp.gateway_response ->> 'table_session_id' IS NOT NULL
+    AND (tp.gateway_response #>> '{metadata,awaiting_bank}' = 'true' OR tp.gateway_response -> 'reported_payment' IS NOT NULL)
+))`;
+
 /** Orígenes que Pagos ya sumaba en «Recibido»; los demás solo aparecen para verificarse. */
 export const LISTED_BEFORE_VERIFICATION: readonly PaymentListSource[] = [
   'order_payment',
