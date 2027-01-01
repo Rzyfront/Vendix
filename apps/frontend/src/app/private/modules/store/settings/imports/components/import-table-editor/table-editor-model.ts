@@ -48,7 +48,7 @@ export type ImportFigureSource = 'cell' | 'asked' | 'record';
 export type ImportFigureText = (field: string | null, value: string, source: ImportFigureSource) => string;
 
 /**
- * «28000» → «$28.000», with the symbol and the separators of the store. Only
+ * «28000» → «$28.000», with the symbol, its place and the separators of the store. Only
  * how it looks: every decimal stays and what is edited or sent is the value.
  */
 export function injectImportFigures(): ImportFigureText {
@@ -68,7 +68,9 @@ export function injectImportFigures(): ImportFigureText {
     const [thousands, decimal] = style === 'comma_dot' ? [',', '.'] : [style === 'space_comma' ? '\u00a0' : '.', ','];
     decimals = decimals.replace(/0+$/, '');
     const text = whole.replace(/\B(?=(\d{3})+(?!\d))/g, thousands) + (decimals ? decimal + decimals : '');
-    return `${figure[1]}${kind === 'money' ? currency.currencySymbol() : ''}${text}`;
+    if (kind !== 'money') return figure[1] + text;
+    const symbol = currency.currencySymbol();
+    return figure[1] + (currency.currencyPosition() === 'before' ? symbol + text : text + symbol);
   };
 }
 
@@ -208,11 +210,15 @@ export function importEditorRow(row: ImportReviewRow, columns: readonly ImportEd
   };
 }
 
-/** Up to 3 cells of a card: the ones to fix, then the ones that change, then the first ones. */
+/**
+ * Cells of a card: the ones to fix, then the ones that change, then the first
+ * ones. They are 3, and more only when another one has something to say: what
+ * its error or its note says is not said anywhere else on the card.
+ */
 export function importCardCells(row: ImportEditorRow): ImportEditorCell[] {
   const weight = (cell: ImportEditorCell): number => (cell.error ? 0 : cell.before !== null ? 1 : cell.note ? 2 : 3);
   return row.cells
-    .filter((cell) => cell.error || cell.value !== row.name)
+    .filter((cell) => cell.error || cell.note || cell.value !== row.name)
     .sort((a, b) => weight(a) - weight(b))
-    .slice(0, 3);
+    .filter((cell, index) => index < 3 || !!cell.error || !!cell.note);
 }

@@ -348,6 +348,8 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
       'No hay registros nuevos por cargar: 40 ya existen · 100 fuera de alcance. Guarda el archivo para conservarlo completo',
     );
     expect(primary().textContent?.trim()).toBe('Guardar archivo');
+    expect(text('.ask')).toContain('Nada nuevo por cargar');
+    expect(text('.ask')).not.toContain('carga cuando quieras');
     const asked: string[] = [];
     fixture.componentInstance.confirmRequested.subscribe((mode) => asked.push(mode));
     primary().click();

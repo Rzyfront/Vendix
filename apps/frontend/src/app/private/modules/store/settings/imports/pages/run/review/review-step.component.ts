@@ -436,7 +436,7 @@ interface Question {
             />
             @for (key of [table.table_id + ':' + review.refused()]; track key) {
               <app-selector
-                class="min-w-0 flex-1 sm:w-40 sm:flex-none"
+                class="min-w-36 flex-1 sm:w-40 sm:flex-none"
                 size="sm"
                 [ariaLabel]="copy.module"
                 [placeholder]="copy.modulePlaceholder"
@@ -447,7 +447,7 @@ interface Question {
               />
               @if (movements().length > 1) {
                 <app-selector
-                  class="min-w-0 flex-1 sm:w-56 sm:flex-none"
+                  class="min-w-36 flex-1 sm:w-56 sm:flex-none"
                   size="sm"
                   [ariaLabel]="copy.movement"
                   [placeholder]="copy.movementPlaceholder"
@@ -1025,6 +1025,7 @@ export class ReviewStepComponent {
     // A missing column is in red in its table; the other ones are notices.
     if (this.otherBlockers().some((pending) => !pending.table_id)) return { title: this.copy.fixTitle, hint: this.copy.blockedHint };
     if (this.blockers().length > 0 || this.summary().errors > 0) return { title: this.copy.fixTitle, hint: this.copy.fixHint };
+    if (this.saveOnly()) return { title: this.copy.nothingTitle, hint: this.copy.nothingHint };
     return { title: this.copy.readyTitle, hint: this.copy.readyHint };
   });
 

@@ -1,4 +1,4 @@
-import { Component, signal } from '@angular/core';
+import { Component, type WritableSignal, signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
@@ -12,6 +12,7 @@ import {
 } from '../../pages/run/review/review.testing';
 import type { ImportReviewRow } from '../../services/review.api';
 import { ImportTableEditorComponent } from './import-table-editor.component';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency';
 import { IMPORT_WIDE_SCREEN, type ImportCellsEdit } from './table-editor-model';
 
 /** Como lo usa Revisar: una elección por fila repetida y otra para todas. */
@@ -201,6 +202,15 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
     cell(1, 1).focus();
     await press('Enter');
     expect((fixture.nativeElement.querySelector('[data-editor]') as HTMLInputElement).value).toBe('48000');
+  });
+
+  it('el símbolo va donde lo pone la tienda', () => {
+    show([importRowFixture(2, { cells: [{ column: '2', value: '-48000' }] })]);
+    expect(cell(1, 3).textContent!.trim()).toBe('-$48.000');
+    const position = TestBed.inject(CurrencyFormatService).currencyPosition as unknown as WritableSignal<string>;
+    position.set('after');
+    fixture.detectChanges();
+    expect(cell(1, 3).textContent!.trim()).toBe('-48.000$');
   });
 
   it('tres decimales: se leen como se cargan, y mientras se pregunta por ellos quedan como vinieron', () => {
@@ -422,6 +432,46 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
       .find((entry) => entry.textContent?.includes('Guardar cambios'))!
       .click();
     expect(edits.map((edit) => edit.cells)).toEqual([{ '1': 'CR-L' }]);
+  });
+
+  it('en el teléfono: ningún aviso de una celda se queda por fuera de la tarjeta', () => {
+    wide.set(false);
+    const created = (field: string, noun: string, name: string) => ({
+      field,
+      code: 'will_create_reference',
+      message: `Se creará la ${noun} «${name}».`,
+      severity: 'warning' as const,
+    });
+    const el = show([
+      importRowFixture(2, {
+        cells: [
+          { column: '0', value: 'Queso' },
+          { column: '1', value: '7701', derived: true },
+          { column: '2', value: 'x', error: { code: 'invalid', message: 'Escribe un número' } },
+          { column: '3', value: 'Queso' },
+          { column: '4', value: 'Alpina' },
+          { column: '5', value: 'Nota' },
+        ],
+        issues: [created('category_names', 'categoría', 'Queso'), created('brand_name', 'marca', 'Alpina')],
+      }),
+    ]);
+    fixture.componentRef.setInput(
+      'tableColumns',
+      importColumnsFixture({
+        columns: ['name', 'sku', 'base_price', 'category_names', 'brand_name', 'description'].map((field, i) => ({
+          column: String(i),
+          header: field,
+          samples: [],
+          field,
+          decided_by: 'rule',
+        })),
+      }),
+    );
+    fixture.detectChanges();
+    const card = el.querySelector('[role="listitem"]')!;
+    expect(card.querySelectorAll('dt').length).toBe(4);
+    expect(card.textContent!.match(/Nueva: se crea al cargar/g)!.length).toBe(2);
+    expect(card.textContent).toContain('Ver 1 campo más');
   });
 
   it('solo lectura: se recorre pero no se corrige ni se excluye', async () => {

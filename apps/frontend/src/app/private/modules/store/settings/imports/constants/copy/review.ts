@@ -197,6 +197,8 @@ export const IMPORT_REVIEW_COPY = {
   blockedHint: 'Antes de cargar hay que resolver el aviso que ves en esta pantalla.',
   readyTitle: 'Todo en orden',
   readyHint: 'Dale una mirada a la tabla y carga cuando quieras.',
+  nothingTitle: 'Nada nuevo por cargar',
+  nothingHint: 'Puedes guardar el archivo para conservarlo completo.',
   answeredTitle: 'Ya respondiste',
   recognizedTitle: 'Lo que ya reconocí',
   decisionsTitle: (n: number): string => (n === 1 ? 'Necesitamos 1 decisión' : `Necesitamos ${n} decisiones`),
