@@ -231,8 +231,11 @@ describe('documento soporte de Super Admin en producción sin evidencia', () => 
       ...over,
     });
 
-  const buildConfigService = (candidate: any) => {
-    const { prisma } = buildPrisma(target(), [candidate]);
+  const buildConfigService = (
+    candidate: any,
+    over: Record<string, unknown> = {},
+  ) => {
+    const { prisma } = buildPrisma(target(over), [candidate]);
     const service = new DianConfigService(
       prisma,
       encryption,
@@ -268,6 +271,42 @@ describe('documento soporte de Super Admin en producción sin evidencia', () => 
         success: true,
         inheritance: { source_proof: 'production_activation' },
       },
+    });
+  });
+
+  it('sin Test Set ID en ninguna de las dos filas lo pide y no cambia nada', async () => {
+    const { prisma, service } = buildConfigService(
+      platformSource({ test_set_id: null }),
+    );
+    await expect(service.inheritEnablement(27, 5)).rejects.toMatchObject({
+      errorCode: 'DIAN_CONFIG_006',
+    });
+    expect(prisma.dian_configurations.update).not.toHaveBeenCalled();
+    expect(prisma.dian_audit_logs.create).not.toHaveBeenCalled();
+  });
+
+  it('si la tienda ya escribió su Test Set ID, hereda y lo conserva', async () => {
+    const { prisma, service } = buildConfigService(
+      platformSource({ test_set_id: null }),
+      { test_set_id: '7c9e6679-7425-40de-944b-e07fc1f90ae7' },
+    );
+    await expect(service.inheritEnablement(27, 5)).resolves.toMatchObject({
+      enablement_status: 'enabled',
+      environment: 'production',
+    });
+    const { data } = prisma.dian_configurations.update.mock.calls[0][0];
+    expect(data).not.toHaveProperty('test_set_id');
+  });
+
+  it('con otro PIN no revela que falta el Test Set ID', async () => {
+    const { service } = buildConfigService(
+      platformSource({
+        test_set_id: null,
+        software_pin_encrypted: 'enc:99999',
+      }),
+    );
+    await expect(service.inheritEnablement(27, 5)).rejects.toMatchObject({
+      errorCode: 'DIAN_CONFIG_004',
     });
   });
 

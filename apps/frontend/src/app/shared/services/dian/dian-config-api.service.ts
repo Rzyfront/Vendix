@@ -743,8 +743,9 @@ export class DianConfigApiService {
 
   /**
    * Hereda la habilitación (sin repetir el set de pruebas). Errores:
-   * `DIAN_CONFIG_003` (no heredable) y `DIAN_CONFIG_004` (el PIN guardado no
-   * coincide con el del software habilitado).
+   * `DIAN_CONFIG_003` (no heredable), `DIAN_CONFIG_004` (el PIN guardado no
+   * coincide con el del software habilitado) y `DIAN_CONFIG_006` (falta el Test
+   * Set ID).
    */
   inheritEnablement(config_id: number): Observable<any> {
     return this.http.post(

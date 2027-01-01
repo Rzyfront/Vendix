@@ -1623,6 +1623,18 @@ export class DianConfigService {
       );
     }
 
+    // La fila que Super Admin activa con el interruptor puede no tener Test Set ID
+    // (QUI-1515). Sin él la tienda quedaría «habilitada» y el gate de emisión la
+    // rechazaría, así que se pide antes. Va después del PIN para no revelar el
+    // estado de la fuente a quien no lo conoce.
+    if (
+      source.proof === 'production_activation' &&
+      !target.test_set_id &&
+      !source.test_set_id
+    ) {
+      throw new VendixHttpException(ErrorCodes.DIAN_CONFIG_006);
+    }
+
     const source_status = source.enablement_status as
       | 'enabled'
       | 'test_set_passed';

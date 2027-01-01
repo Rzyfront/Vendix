@@ -122,6 +122,7 @@ describe('DianEnablementInheritancePanelComponent (UI)', () => {
     f.componentInstance.inherit();
     f.detectChanges();
     expect(text(f)).toContain('El PIN guardado no coincide con el del software ya habilitado');
+    expect(text(f)).toContain('«Ajustar» › «Credenciales»');
     expect(emitted.length).toBe(0);
   });
 });
