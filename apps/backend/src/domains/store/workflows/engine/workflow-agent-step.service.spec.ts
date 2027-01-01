@@ -1357,6 +1357,50 @@ describe('QUI-1547 · closing with the truth and answering with templates', () =
       expect(t.settled[0]).toMatchObject({ outcome: 'handoff', reason: 'closing_failed' });
     });
 
+    // Review r9 (M1): the question about a datum does not undo it, and «gracias» does not end it.
+    describe('r9 · told as made next to a question, and the goodbye after it', () => {
+      const GIVEN = [
+        inbound('Hola'),
+        outbound('¿Me das tu nombre, dirección, pedido y forma de pago?'),
+        inbound('Ana, calle 5 # 10-20, 2 hamburguesas dobles, efectivo'),
+      ];
+      const turn = async (messages: unknown[], text: string, on_close?: 'order') => {
+        const t = setup({
+          stage: makeStage({ tools: ORDER, ...(on_close && { on_close }) }),
+          messages,
+          aiResults: [says(text), says(text)],
+          toolOutcome: { status: 'done', record_id: 31 },
+        });
+        await t.service.execute(row);
+        return t;
+      };
+
+      it.each([
+        ['order', 'Ya tienes tu pedido registrado. ¿Con cuánto vas a pagar?'],
+        [undefined, 'Ya tienes tu pedido registrado. ¿Con cuánto vas a pagar?'],
+        ['order', 'Ya tienes tu cita reservada. ¿Cuál es tu correo?'],
+        [undefined, 'Ya hice tu pedido, Ana. ¿Con cuánto pagas?'],
+      ] as const)('«Al terminar» %s · «%s» never reaches the customer', async (close, text) => {
+        const t = await turn(GIVEN, text, close);
+        expect(t.ai.run).toHaveBeenCalledTimes(2);
+        expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+        expect(t.settled[0].outcome).toBe('handoff');
+      });
+
+      it('«Gracias» with nothing created goes to a person', async () => {
+        const t = await turn([...GIVEN, outbound('¿Cuál es el apto?'), inbound('Gracias')], '¡Con gusto, Ana!', 'order');
+        expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+        expect(t.settled[0]).toMatchObject({ outcome: 'handoff', reason: 'closing_failed' });
+      });
+
+      it('unless a person of the store already wrote, or it was another day', async () => {
+        const person = { ...outbound('Ya te lo llevo yo, Ana'), sent_by_user_id: 9 };
+        expect(sentText(await turn([...GIVEN, person, inbound('Gracias')], '¡Con gusto, Ana!', 'order'))).toBe('¡Con gusto, Ana!');
+        const old = [...GIVEN, outbound('¿Cuál es el apto?')].map((m) => ({ ...m, created_at: new Date(Date.now() - 3 * 86_400_000) }));
+        expect(sentText(await turn([...old, { ...inbound('Gracias'), created_at: new Date() }], '¡Con gusto, Ana!', 'order'))).toBe('¡Con gusto, Ana!');
+      });
+    });
+
     it('told once, the AI asks for what is missing: the chat stays with it', async () => {
       const t = setup({
         stage: stageOf('order'),

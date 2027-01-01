@@ -1,4 +1,4 @@
-import { asksCustomer, plain, withoutQuestions } from './workflow-agent-closing.logic';
+import { asksCustomer, plain, promisesPerson, withoutQuestions } from './workflow-agent-closing.logic';
 import { onlyThanks } from './workflow-agent-plain-answer.logic';
 
 /**
@@ -13,7 +13,9 @@ const SENTENCES = /(?<=[.!?…])\s+|\n+/;
 const A_QUESTION =
   /^[^\p{L}]*(?:(?:hola|buen[oa]s|dias|tardes|noches|y|de|a|para|en)[^\p{L}]+)*(?:que|cual(?:es)?|como|cuando|donde|cuant[oa]s?|tienen?|hay|hacen|aceptan|reciben|manejan|venden|envian|llegan|llevan|atienden|abren|cierran|pued[oe]n?|podria\p{L}*|(?:quier\p{L}*|quisiera|necesito|dese[oa]) (?:saber|preguntar|consultar|ver|informacion))\b/u;
 const ASKS_TO_KNOW = /\b(?:precios?|informacion|info|menu|carta|catalogo|horarios?|ubicacion|ubicados|fotos?|opciones|promociones)\b/;
-const DECLINES_TO_BUY = /^[^\p{L}]*no\b|\b(?:lo (?:voy a )?pens\p{L}*|lo pienso|despues|luego|mas tarde|otro dia|por ahora no|solo (?:pregunt|mir|averigu|quer)\p{L}*)\b/u;
+const LEAVES_IT = /\b(?:lo (?:voy a )?pens\p{L}*|lo pienso|despues|luego|mas tarde|otro dia|por ahora no|solo (?:pregunt|mir|averigu|quer)\p{L}*)\b/u;
+const SAYS_NO = /^[^\p{L}]*no\b/u;
+const declinesToBuy = (told: string): boolean => SAYS_NO.test(told) || LEAVES_IT.test(told);
 
 /** What an order or a booking is made with, each one a different piece. */
 const PIECES: readonly RegExp[] = [
@@ -53,11 +55,44 @@ export function gaveSaleData(asked: string, saidBefore: string): boolean {
   const told = toldIn(asked);
   if (!told) return false;
   if (piecesIn(told) >= ENOUGH_PIECES) return true;
-  if (DECLINES_TO_BUY.test(told) || ASKS_TO_KNOW.test(told)) return false;
+  if (declinesToBuy(told) || ASKS_TO_KNOW.test(told)) return false;
   const before = plain(saidBefore);
   if (ASKS_A_PIECE.test(before) && (asksCustomer(saidBefore) || /\bdatos\b/.test(before))) return true;
   return asksCustomer(saidBefore) && YES.test(told) && !ASKS_TO_KNOW.test(before);
 }
+
+/** What they buy or when they come: without it there is no sale to close. */
+const WHAT_OR_WHEN: readonly RegExp[] = [PIECES[3], PIECES[6], PIECES[7]];
+/** «¿Algo más?», «¿Quieres salsas?»: a «no» to it does not give up the sale. */
+const ASKS_FOR_EXTRA = /\balgo\b|\botra cosa\b|\b(?:bebidas?|postres?|salsas?|adicional(?:es)?)\b/;
+const lastQuestion = (said: string): string => plain(said).match(/[^.!?\n]*\?/g)?.at(-1) ?? '';
+
+/** «No, gracias» to «¿algo más?»: that is all, they still want what they asked for. */
+export const nothingMore = (asked: string, saidBefore: string): boolean => ASKS_FOR_EXTRA.test(lastQuestion(saidBefore)) && !LEAVES_IT.test(plain(asked));
+
+/**
+ * Review r9 (M1) · Before their last message (`turns` ends with it) the customer
+ * had given what a sale needs, in one or several messages, and nobody refused it
+ * nor told them that a person follows: a goodbye now would lose it.
+ */
+export function leftWaiting(turns: ReadonlyArray<{ role: string; content?: unknown }>): boolean {
+  let given = '';
+  let before = '';
+  for (const { role, content } of turns.slice(0, -1)) {
+    const text = String(content ?? '');
+    if (role !== 'user') {
+      if (promisesPerson(text) || refuses(text)) given = '';
+      before = text;
+      continue;
+    }
+    const told = toldIn(text);
+    const givesUp = LEAVES_IT.test(told) || (SAYS_NO.test(told) && ASKS_TO_CLOSE.test(lastQuestion(before)));
+    given = givesUp ? '' : `${given}\n${told}`;
+  }
+  return piecesIn(given) >= EVERY_PIECE && WHAT_OR_WHEN.some((piece) => piece.test(given));
+}
+/** «¿Confirmas el pedido?»: a «no» to it gives it up. */
+const ASKS_TO_CLOSE = /\bconfirm\p{L}*|\b(?:pedido|orden|cita|reserva|compra)\b/u;
 
 const NOT_ABOUT_IT = '(?! (?:cost|recarg|problem|lio|inconvenient|afan|demor|que\\b|datafono|cambio\\b))';
 /** «No tenemos pizza», «no llegamos a esa zona»: nobody waits for it. */

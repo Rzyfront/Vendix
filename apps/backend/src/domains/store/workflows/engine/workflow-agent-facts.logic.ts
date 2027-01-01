@@ -186,7 +186,7 @@ function stateTold(flat: string, saved: SavedRecord): Told | null {
 }
 
 /** «$42.000», «42.000», «42000 pesos», «42 mil», «un total de 42000». */
-const ANY_MONEY =
+export const ANY_MONEY =
   /\$\s?(\d{1,3}(?:[.,]\d{3})+|\d+)(?:[.,]\d{1,2}(?!\d))?( mil\b)?|(?<![\d.,])(\d{1,3}(?:[.,]\d{3})+(?![.,]?\d)|\d{4,6}(?= pesos\b))|\b(\d{1,3})( mil)\b|\b(?:total|valor)(?: es)?(?: de)?:? ?(\d{1,3}(?:[.,]\d{3})+|\d{4,})/g;
 const OWED = /\b(?:saldo|deb(?:es|e)|pendientes?|faltan?|resta\p{L}*|por pagar|abono|abonaste)\b/u;
 

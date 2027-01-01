@@ -93,6 +93,7 @@ import {
   wrongTotal,
 } from './workflow-agent-closing.logic';
 import { plainAnswer } from './workflow-agent-plain-answer.logic';
+import { leftWaiting } from './workflow-agent-sale-data.logic';
 import { GateContext, GateStop, asksForMore, gateStop, informationOf, talksOfSaved } from './workflow-agent-gate.logic';
 import { savedNote } from './actions/chat-sale.util';
 import {
@@ -161,6 +162,8 @@ type HistoryRow = {
   template_variables?: unknown;
   template_text?: string;
   media: unknown;
+  sent_by_user_id?: number | null;
+  created_at?: Date;
 };
 
 const HISTORY_SELECT = {
@@ -172,6 +175,8 @@ const HISTORY_SELECT = {
   template_language: true,
   template_variables: true,
   media: true,
+  sent_by_user_id: true,
+  created_at: true,
 } as const;
 
 /** Days back of the orders, bookings and quotations the AI is reminded of. */
@@ -229,6 +234,8 @@ interface TurnState {
   today: string;
   /** «Al terminar» is set. */
   closes: boolean;
+  /** Before their last message the customer had given the data of a sale. */
+  gaveBefore: boolean;
 }
 
 const lastSaid = (messages: ReadonlyArray<{ role: string; content?: unknown }>): string =>
@@ -236,6 +243,19 @@ const lastSaid = (messages: ReadonlyArray<{ role: string; content?: unknown }>):
 
 const lastAnswer = (messages: ReadonlyArray<{ role: string; content?: unknown }>): string =>
   String(messages.filter((m) => m.role === 'assistant').at(-1)?.content ?? '');
+
+/** What the customer gave yesterday for another purchase is not waiting today. */
+const SAME_SALE_MS = 24 * 3_600_000;
+
+/**
+ * Review r9 (M1) · `rows` (oldest first): the customer gave the data of a sale
+ * before their last message. After a person of the store wrote, they follow it.
+ */
+function gaveBefore(rows: readonly HistoryRow[]): boolean {
+  const since = Date.now() - SAME_SALE_MS;
+  const person = rows.reduce((at, row, i) => (row.direction === 'outbound' && row.sent_by_user_id ? i : at), -1);
+  return leftWaiting(historyMessages(rows.slice(person + 1).filter((row) => !row.created_at || row.created_at.getTime() >= since)));
+}
 
 const argsOf = (rawArgs: string): Record<string, unknown> => {
   try {
@@ -456,6 +476,7 @@ export class WorkflowAgentStepService {
       customerName,
       today: localDateString(new Date(), timeZone),
       closes: !!agent.on_close,
+      gaveBefore: gaveBefore([...rows].reverse()),
     };
     const messages: WorkflowAiRunInput['messages'] = [
       {
@@ -845,6 +866,7 @@ export class WorkflowAgentStepService {
       customerName: turn.customerName,
       today: turn.today,
       closes: turn.closes,
+      gaveBefore: turn.gaveBefore,
     };
   }
 

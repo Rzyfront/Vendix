@@ -209,7 +209,7 @@ export const DEPENDS =
 const DEPENDS_AFTER =
   /^[^,;]*?\b(?:si|cuando|una vez|apenas|en cuanto|tan pronto|hasta que|al (?:confirmar|pagar|recibir)\p{L}*|(?:despues|luego) de(?! las?\b| el\b)|con el pago)\b/u;
 
-const ASKS = /\b(?:confirm|correct|esta bien|asi\b|direccion|telefono|nombre|pago|entrega|recog)/;
+const ASKS = /\b(?:confirm|correct|esta bien|asi\b|direccion|telefono|nombre|pago|pagar|pagas|entrega|recog|apellido|barrio|apto|apartamento|correo|cedula)/;
 const PERSON_FINISHES =
   /\b(?:persona|asesora?|equipo|alguien|encargad[oa])\b[^.!?\n]*\b(?:confirm|revis|valid|complet|contact|escrib)/;
 

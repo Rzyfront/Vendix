@@ -209,7 +209,7 @@ const TELLS_WHEN_IT_LEAVES =
 const promisesNotice = (sentence: string): boolean => TELLS_WHEN_IT_LEAVES.test(sentence) && !/\bno\b|\bdisponib/.test(sentence);
 
 /** Information the store sends, or checks it made: nothing is closed by them. */
-const INFORMATION = 'menu|carta|catalogo|link|enlace|fotos?|imagen(?:es)?|lista|informacion|precios?|ubicacion|disponibilidad|inventario|mensaje';
+export const INFORMATION = 'menu|carta|catalogo|link|enlace|fotos?|imagen(?:es)?|lista|informacion|precios?|ubicacion|disponibilidad|inventario|mensaje';
 const CLOSED_IT = new RegExp(
   '(?<!\\p{L})(?:registré|pasé|pedí|monté|aparté|separé|agendé|reservé|programé|confirmé|creé|despaché|encargué|ordené|solicité|procesé|ingresé|envié|mandé)' +
     `(?!\\s+(?:que|con)\\b)(?!\\s+(?:(?:tus?|el|la|los|las|nuestr[oa]s?)\\s+)?(?:${NOT_BOUGHT}|${INFORMATION}|dirección|teléfono|número|cédula|menú|catálogo|información|ubicación)(?!\\p{L}))(?!\\p{L})`,

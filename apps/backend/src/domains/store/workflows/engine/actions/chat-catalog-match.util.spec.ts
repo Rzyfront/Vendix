@@ -85,6 +85,28 @@ describe('QUI-1547 · matchChatCatalog', () => {
     expect(ids('arepa de pollo y queso')[0]).toBe(4);
   });
 
+  it('«té» finds the teas, and only them (review r9 m3)', () => {
+    const menu = [
+      entry(1, 'Té Helado'),
+      entry(2, 'Té verde', { categories: ['Bebidas'] }),
+      entry(3, 'Café Helado'),
+      entry(4, 'Infusión de manzanilla', { categories: ['Tés e infusiones'] }),
+      entry(5, 'Hamburguesa Clásica'),
+      entry(6, 'Camiseta que te abriga'),
+    ];
+    const ids = (query: string) => matchChatCatalog(query, menu).map((e) => e.id);
+    for (const query of ['te', 'té', 'Tés', 'un te', 'quiero un té']) expect(ids(query).sort()).toEqual([1, 2, 4]);
+    expect(ids('té helado')[0]).toBe(1);
+    expect(ids('hamburguesa y te').sort()).toEqual([1, 2, 4, 5]);
+    expect(ids('te pido una pizza')).toEqual([]);
+  });
+
+  it('«cerveza» does not bring «Coca-Cola» nor «pollo» (review r9 n1)', () => {
+    const menu = [entry(1, 'Cerveza Águila'), entry(2, 'Coca-Cola 400 ml'), entry(3, 'Chuzo de Pollo')];
+    expect(matchChatCatalog('cerveza', menu).map((e) => e.id)).toEqual([1]);
+    expect(matchChatCatalog('pola', menu).map((e) => e.id)[0]).toBe(1);
+  });
+
   it('says nothing matches instead of inventing', () => {
     expect(names('bicicleta')).toEqual([]);
     expect(names('   ')).toEqual([]);

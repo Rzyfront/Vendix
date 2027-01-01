@@ -1,4 +1,4 @@
-import { normalizeSearchText } from '../../../../../common/utils/search-text.util';
+import { STOPWORDS_ES_SEARCH, normalizeSearchText } from '../../../../../common/utils/search-text.util';
 import {
   MIN_CANDIDATE_SCORE,
   MatchText,
@@ -28,6 +28,8 @@ export interface ChatCatalogEntry {
   categories: MatchText[];
   /** Codes of the product and its variants, normalized. */
   codes: string[];
+  /** «Té Helado»: the matcher reads «te» as a filler word. */
+  tea: boolean;
 }
 
 /** Words that people use for the same thing. A phrase goes with its spaces. */
@@ -54,6 +56,9 @@ const SYNONYMS: readonly (readonly string[])[] = [
   ['manicure', 'manicura'],
   ['pedicure', 'pedicura'],
 ];
+
+/** Said by some people, never the name on the menu: «pola» looks like «cola» and «pollo». */
+const ONLY_SAID = ['pola'];
 
 /** «Una gaseosa» is also any of these; who asks for one of them wants that one. */
 const GASEOSAS = ['gaseosa', 'refresco', 'soda'];
@@ -83,7 +88,7 @@ export function queryAlternatives(query: string): string[] {
       .find((term) => padded.includes(` ${wordsKey(term)} `));
     if (!found) continue;
     for (const other of group) {
-      if (other === found) continue;
+      if (other === found || ONLY_SAID.includes(other)) continue;
       out.add(padded.replace(` ${wordsKey(found)} `, ` ${other} `).trim());
       if (out.size > MAX_ALTERNATIVES) return [...out];
     }
@@ -92,6 +97,15 @@ export function queryAlternatives(query: string): string[] {
     }
   }
   return [...out];
+}
+
+/** «Té Helado», «Te verde», «Infusión de té»: without its accent only as the first word. */
+const isTea = (name: string): boolean => /^\s*t[eé]s?(?!\p{L})|(?<!\p{L})tés?(?!\p{L})/iu.test(name.normalize('NFC'));
+
+/** «Té», «un te», «quiero un té»: nothing else was asked for. */
+function onlyTea(query: string): boolean {
+  const said = normalizeSearchText(query).replace(ASKING, '').split(' ');
+  return said.some((word) => /^tes?$/.test(word)) && said.every((word) => /^tes?$/.test(word) || STOPWORDS_ES_SEARCH.has(word));
 }
 
 export function chatCatalogEntry(row: {
@@ -110,6 +124,7 @@ export function chatCatalogEntry(row: {
     codes: [row.sku, ...row.variants.map((v) => v.sku)]
       .map((code) => normalizeSearchText(code ?? ''))
       .filter(Boolean),
+    tea: [row.name, ...row.variants.map((v) => v.name), ...row.categories].some(isTea),
   };
 }
 
@@ -142,8 +157,10 @@ function matcherOf(query: string) {
       (name.tokens.some((other) => alike(tokens[0], other)) || name.tokens.every((other) => tokens.some((word) => alike(word, other))))
     );
   };
+  const tea = onlyTea(query);
   const scoreOf = (entry: ChatCatalogEntry): number => {
     if (entry.codes.includes(code)) return 100;
+    if (tea) return entry.tea ? SURE_SCORE : 0;
     let best = 0;
     for (const matcher of matchers) {
       for (const name of [entry.text, ...entry.variants]) {
@@ -181,7 +198,7 @@ export function queryParts(query: string): string[] {
   const parts = query
     .split(/[,;+\n]|\s+(?:y|e|m[aá]s)\s+/i)
     .map((part) => normalizeSearchText(part).trim().replace(ASKING, ''))
-    .filter((part) => /\p{L}{3}/u.test(part));
+    .filter((part) => /\p{L}{3}|^tes?$/u.test(part));
   const unique = [...new Set(parts)].slice(0, MAX_PARTS);
   return unique.length > 1 ? unique : [];
 }
@@ -202,7 +219,7 @@ const hasWhole = (query: string, [first]: readonly ChatCatalogEntry[]): boolean 
 export function matchChatCatalog(query: string, entries: readonly ChatCatalogEntry[]): ChatCatalogEntry[] {
   const whole = matchOne(query, entries);
   const parts = queryParts(query);
-  if (!parts.length || hasWhole(query, whole)) return whole;
+  if (!parts.length || (hasWhole(query, whole) && !parts.some(onlyTea))) return whole;
   return inTurns(parts.map((part) => matchOne(part, entries)));
 }
 
@@ -220,7 +237,7 @@ export async function matchBigChatCatalog(
 ): Promise<ChatCatalogEntry[]> {
   const whole = await matchBigOne(query, entries);
   const parts = queryParts(query);
-  if (!parts.length || hasWhole(query, whole)) return whole;
+  if (!parts.length || (hasWhole(query, whole) && !parts.some(onlyTea))) return whole;
   const lists: ChatCatalogEntry[][] = [];
   for (const part of parts) lists.push(await matchBigOne(part, entries));
   return inTurns(lists);

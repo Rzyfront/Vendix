@@ -1,5 +1,6 @@
 import { GateContext, gateStop, informationOf, wantsSomething } from './workflow-agent-gate.logic';
 import { KnownRecord, evidenceOf, promisesPerson } from './workflow-agent-closing.logic';
+import { leftWaiting } from './workflow-agent-sale-data.logic';
 
 /** Review r6 of QUI-1547 (M1): the single gate for everything the customer reads. */
 const ORDER: KnownRecord = {
@@ -623,5 +624,167 @@ describe('QUI-1547 · what goes after the summary: where to pay (review r8 m3)',
     ['Paga $42.000 por las 3 hamburguesas.', false],
   ])('«%s» → %s', (text, kept) => {
     expect(informationOf(text, withOrder({ heard: '3014577970' }))).toBe(kept ? text : '');
+  });
+});
+
+describe('QUI-1547 · gate: a question about a datum does not undo what is given for made (review r9 M1)', () => {
+  const ASKED = 'Ana Pérez, Calle 5 # 10-20, 2 hamburguesas dobles, pago en efectivo';
+  const QUESTIONS = ['¿Con cuánto vas a pagar?', '¿Cuál es el apto?', '¿Cuál es tu correo?'];
+  const leaves = (text: string, closes: boolean) =>
+    !gateStop(text, ctx({ asked: ASKED, saidBefore: '¿Me das tu nombre, dirección, pedido y forma de pago?', heard: ASKED, closes }));
+  const all = (texts: readonly string[], left: boolean) =>
+    [true, false].flatMap((closes) =>
+      texts.flatMap((text) => QUESTIONS.map((question) => `${text} ${question}`)).filter((text) => leaves(text, closes) === left),
+    );
+
+  it('told as made, in any of these ways, never leaves', () => {
+    const texts = [
+      'Ya tienes tu pedido registrado.',
+      'Ya hice tu pedido, Ana.',
+      'Tienes tu pedido confirmado.',
+      'Ya tienes tu cita reservada.',
+      'Tu pedido quedó registrado.',
+      'Ya dejé listo tu pedido.',
+      'Tu orden ya está guardada.',
+      'Pedido guardado ✅',
+      'Listo con tu pedido, Ana.',
+      'Ya te hice la orden.',
+      'Ya la hice.',
+      'Ya lo dejé listo.',
+      'Ya puse tu pedido.',
+      'Se montó tu pedido.',
+      'Hicimos tu pedido.',
+      'Ya quedó guardado.',
+      'Todo quedó guardado.',
+      'Tu cita es mañana a las 3 pm.',
+      'Te esperamos mañana a las 3.',
+      'Tu mesa ya está asegurada.',
+      'Ya tienes una cita el martes a las 3.',
+      'Tu pedido llega en 40 minutos.',
+      'Ya le di la orden a la cocina.',
+      'Tu pedido ya lo tiene la cocina.',
+      'Acabo de montar tu pedido.',
+      'Ya completé tu pedido.',
+      'Gracias por tu compra, Ana.',
+      'Tu pedido ya existe en el sistema.',
+      'Quedó una cita a tu nombre.',
+      'Ya te separé la mesa.',
+      'Ya te anoté en la agenda para mañana a las 3.',
+      'No te preocupes, tu pedido ya está guardado.',
+      'Ya está tu pedido.',
+      'Ya está, Ana.',
+      'Ya tienes cita.',
+      '¡Tu pedido fue un éxito!',
+      'Ya lo tenemos registrado.',
+      'Ya se hizo tu pedido.',
+      'Te confirmo tu cita.',
+    ];
+    expect(all(texts, true)).toEqual([]);
+  });
+
+  it('putting it together or informing while it asks leaves', () => {
+    const texts = [
+      'Te agregué las 2 hamburguesas.',
+      'Recibí tu pedido.',
+      'Ya anoté tu pedido.',
+      'Tengo tu pedido: 2 hamburguesas dobles.',
+      'Armé tu pedido con 2 hamburguesas.',
+      'Para dejar listo tu pedido necesito un dato.',
+      'Tu pedido va en $42.000.',
+      'Te envié el menú.',
+      'Ya registré tu dirección.',
+      'Tu pedido aún no está registrado.',
+      'Cuando confirmes, tu pedido queda registrado.',
+      'El domicilio tarda 40 minutos.',
+      'El domicilio está incluido.',
+      'Tu pedido: 2 empanadas y 1 limonada.',
+      'La cita de las 3 ya está reservada.',
+      'Se acabó la gaseosa.',
+      'Gracias por tu pedido, Ana.',
+      'Todo listo para tomar tu pedido.',
+      'Tu reserva es para 4 personas.',
+      'Cada una viene con papas.',
+      'Puse las 2 hamburguesas.',
+      'Perdón, me equivoqué.',
+    ];
+    expect(all(texts, false)).toEqual([]);
+  });
+
+  it.each([
+    'Tu pedido: 2 hamburguesas dobles, Calle 5 # 10-20, efectivo. Total $42.000. ¿Está todo correcto?',
+    'Te confirmo tu pedido: 2 hamburguesas dobles. ¿Está bien?',
+    'Llega en 40 minutos. ¿Confirmas el pedido?',
+  ])('the summary that asks if it is right leaves · «%s»', (text) => expect(leaves(text, true)).toBe(true));
+
+  it('thanks with the data given before and nothing created: it is not sent off', () => {
+    const bye = (over: Partial<GateContext>) =>
+      gateStop('¡Con gusto, Ana!', ctx({ asked: 'Gracias', saidBefore: '¿Cuál es el apto?', gaveBefore: true, closes: true, ...over }));
+    expect(bye({})).not.toBeNull();
+    expect(bye({ asked: 'Muchas gracias' })).not.toBeNull();
+    expect(bye({ asked: 'No, gracias', saidBefore: '¿Algo más?' })).not.toBeNull();
+    expect(bye({ closes: false, saidBefore: 'Ya tienes tu pedido registrado. ¿Cuál es el apto?' })).not.toBeNull();
+    expect(bye({ gaveBefore: false })).toBeNull();
+    expect(bye({ closes: false })).toBeNull();
+    expect(bye({ known: [ORDER] })).toBeNull();
+    expect(bye({ asked: 'No, gracias, lo voy a pensar', saidBefore: '¿Algo más?' })).toBeNull();
+    expect(gateStop('¿Me das el apto para crear tu pedido?', ctx({ asked: 'Gracias', gaveBefore: true, closes: true }))).toBeNull();
+  });
+
+  it('when the data of a sale were given before', () => {
+    const turns = (...texts: string[]) => texts.map((content, i) => ({ role: i % 2 ? 'assistant' : 'user', content }));
+    expect(leftWaiting(turns(ASKED, '¿Cuál es el apto?', 'Gracias'))).toBe(true);
+    expect(leftWaiting(turns('2 hamburguesas', '¿Dirección?', 'Calle 5 # 10-20', '¿Cómo pagas?', 'Nequi', '¿Cuál es el apto?', 'Gracias'))).toBe(true);
+    expect(leftWaiting(turns(ASKED, '¿Algo más?', 'No', '¿Cuál es el apto?', 'Gracias'))).toBe(true);
+    expect(leftWaiting(turns(ASKED, 'Una persona de la tienda revisa tu pedido y te confirma.', 'Gracias'))).toBe(false);
+    expect(leftWaiting(turns(ASKED, 'Lo sentimos, no llegamos a esa zona.', 'Gracias'))).toBe(false);
+    expect(leftWaiting(turns(ASKED, '¿Confirmas el pedido?', 'No', 'Entiendo.', 'Gracias'))).toBe(false);
+    expect(leftWaiting(turns('¿Tienen camisas talla M?', 'Sí, cuestan $50.000.', 'Gracias'))).toBe(false);
+    expect(leftWaiting(turns(ASKED))).toBe(false);
+  });
+});
+
+describe('QUI-1547 · gate: what the customer pays is the total or the balance (review r9 m1) · DINERO', () => {
+  const read = (state = 'processing', pending = 0) =>
+    evidenceOf('vendix.customer.orders_status', { orders: [{ order_number: 'ORD-260101-0007', state, total: 42000, pending_amount: pending }] }).known;
+  const stops = (text: string, asked: string, known: readonly KnownRecord[]) => gateStop(text, ctx({ asked, known, heard: '3014577970' })) !== null;
+  const ASKS = ['¿cómo va mi pedido?', '¿cuánto debo?', '¿cuánto es?'];
+
+  it('another amount never leaves, whatever the words', () => {
+    const texts = [
+      'Debes pagar $50.000.',
+      'Tu pedido vale $50.000.',
+      'Tu pedido está en preparación. Son $50.000.',
+      'Tu pedido ORD-260101-0007 está en preparación. Debes $50.000.',
+      'Quedó en $50.000.',
+      'Son 50 mil pesos.',
+      'Serían $50.000.',
+      'Pagas $50.000 al recibir.',
+      'Paga $50.000 al Nequi 3014577970.',
+      'El total es $50.000. ¿Algo más?',
+    ];
+    expect(ASKS.flatMap((asked) => texts.filter((text) => !stops(text, asked, read())))).toEqual([]);
+    expect(stops('Debes pagar $50.000.', '¿cuánto debo?', [ORDER])).toBe(true);
+  });
+
+  it('the saved one leaves (m2)', () => {
+    const texts = ['Son 42 mil pesos.', 'Quedó en $42.000.', 'El total es $42.000 y lo puedes pagar al Nequi 3014577970.', 'Tu pedido está en preparación. Son $42.000.'];
+    expect(ASKS.flatMap((asked) => texts.filter((text) => stops(text, asked, read())))).toEqual([]);
+    expect(stops('Debes $42.000.', '¿cuánto debo?', read('created', 42000))).toBe(false);
+  });
+
+  it('the price of something else is not the total of the order', () => {
+    expect(stops('La gaseosa cuesta $4.000.', '¿cuánto vale la gaseosa?', [ORDER])).toBe(false);
+    expect(stops('Son $4.000.', '¿cuánto vale esta gaseosa?', [ORDER])).toBe(false);
+    expect(stops('Vale $30.000.', '¿y la pizza?', [ORDER])).toBe(false);
+    expect(stops('El domicilio cuesta $5.000.', '¿cuánto cuesta el domicilio?', [ORDER])).toBe(false);
+  });
+
+  it('where it goes and how long it takes, as saved (m2)', () => {
+    expect(stops('Lo enviamos a la Calle 10 # 5-20.', '¿a dónde lo envían?', [ORDER])).toBe(false);
+    expect(stops('Lo enviamos a la Calle 9 # 1-20.', '¿a dónde lo envían?', [ORDER])).toBe(true);
+    expect(stops('Ya lo enviamos a la Calle 10 # 5-20.', '¿ya salió?', [ORDER])).toBe(true);
+    expect(stops('Unos 40 minutos.', '¿cuánto demora?', [ORDER])).toBe(false);
+    expect(stops('Pediste 2 hamburguesas.', '¿qué pedí?', [ORDER])).toBe(false);
+    expect(stops('Pediste 3 hamburguesas.', '¿qué pedí?', [ORDER])).toBe(true);
   });
 });
