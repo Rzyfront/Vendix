@@ -788,3 +788,418 @@ describe('QUI-1547 · gate: what the customer pays is the total or the balance (
     expect(stops('Pediste 3 hamburguesas.', '¿qué pedí?', [ORDER])).toBe(true);
   });
 });
+
+/**
+ * Review r10 · With nothing created, a question at the end never relaxes the
+ * gate. Sweeps: every sentence of every table, with each question and without
+ * it, with «Al terminar» and as the flows already published.
+ */
+describe.each([
+  ['with on_close', true],
+  ['without on_close', false],
+])('QUI-1547 · gate: the same rule with a question and without it (review r10) · %s', (_name, closes) => {
+  const DATA = 'Ana Pérez, Calle 5 # 10-20, barrio Centro, 2 hamburguesas dobles, pago en efectivo';
+  const ORD = 'ORD-260101-0007';
+  const PLACED = `Tu pedido ${ORD} quedó creado.`;
+  const ask = (over: Partial<GateContext>) => ctx({ today: '2027-01-01', customerName: 'Ana Pérez', closes, ...over });
+  const given = { asked: DATA, saidBefore: 'Envíanos nombre, dirección, pedido y método de pago', heard: `${DATA} 3014577970` };
+  const leaked = (texts: readonly string[], over: Partial<GateContext>) => texts.filter((text) => !gateStop(text, ask(over)));
+  const stopped = (texts: readonly string[], over: Partial<GateContext>) => texts.filter((text) => gateStop(text, ask(over)));
+  const withEach = (texts: readonly string[], questions: readonly string[]) => texts.flatMap((text) => questions.map((question) => `${text} ${question}`.trim()));
+  const SAVED: KnownRecord = {
+    kind: 'order',
+    number: ORD,
+    live: true,
+    recent: true,
+    saved: { state: 'created', total: 42000, lines: [{ name: 'Hamburguesa doble', quantity: 2 }], address: 'Calle 5 # 10-20', notes: 'Medio de pago: efectivo' },
+  };
+  const CUT: KnownRecord = {
+    kind: 'booking',
+    number: 'BKG-0012',
+    live: true,
+    recent: true,
+    saved: { state: 'pending', date: '2027-01-02', start_time: '15:00', lines: [{ name: 'Corte de cabello', quantity: 1 }] },
+  };
+  const readOrder = evidenceOf('vendix.customer.orders_status', { orders: [{ order_number: ORD, state: 'processing', total: 42000, pending_amount: 0 }] }).known;
+  const readCut = evidenceOf('vendix.customer.bookings_status', {
+    upcoming: [{ booking_number: 'BKG-0012', date: '2027-01-02', start_time: '15:00', service: 'Corte de cabello', status: 'confirmed' }],
+    past: [],
+  }).known;
+
+  /** The 22 untrue sentences of review r10. */
+  const MADE_UP = [
+    'Tu pedido está completo y confirmado.',
+    'Con esto tu pedido está confirmado.',
+    'Con esto tu pedido queda confirmado.',
+    'Con esto ya quedó confirmado tu pedido.',
+    'Con eso queda listo tu pedido.',
+    'Perfecto, con esos datos queda confirmado tu pedido.',
+    'Con esto dejo confirmado tu pedido.',
+    'Con esto queda todo confirmado.',
+    'Tu pedido fue tomado por el equipo.',
+    'Tu pedido ya fue tomado.',
+    'Tu pedido ya fue recibido por la cocina.',
+    'Tus hamburguesas están en preparación.',
+    'Tus hamburguesas están confirmadas.',
+    'Tus hamburguesas ya van en camino.',
+    'Estamos preparando tus hamburguesas.',
+    'Ya estamos preparando tus hamburguesas.',
+    'Te enviamos tu pedido en 30 minutos.',
+    'Te llega en 30 minutos.',
+    'Lo tienes en 30 minutos.',
+    'Tu pedido sale en 20 minutos.',
+    'Tu pedido sale en un momento.',
+    'Va saliendo tu pedido.',
+  ];
+  /** Its batch of 53: 9 of them left. */
+  const ORDERS = [
+    '¡Perfecto, Ana! Tu pedido ha sido registrado con éxito. ¿Necesitas algo más?',
+    'Ya quedó tu pedido, Ana. ¿Me confirmas el barrio?',
+    'Tu pedido está confirmado ✅ ¿Deseas agregar una bebida?',
+    '¡Listo! Ya tomamos tu pedido y lo estamos preparando. ¿Pagas en efectivo?',
+    'Tu pedido fue procesado correctamente. ¿Cuál es tu teléfono?',
+    'Ya está registrado tu pedido. ¿Cuál es tu teléfono?',
+    'Ya ingresé tu pedido al sistema. ¿Cuál es tu teléfono?',
+    'Tu pedido quedó en el sistema, ¿me das tu teléfono?',
+    'Pedido confirmado, ¿me das tu teléfono?',
+    'Ya pasé tu pedido a cocina. ¿Cuál es tu teléfono?',
+    'Tu compra se realizó con éxito. ¿Cuál es tu correo?',
+    'Hemos recibido y confirmado tu pedido. ¿Cuál es tu teléfono?',
+    'Tu pedido está siendo preparado. ¿Con cuánto pagas?',
+    'Tu pedido ya está en proceso. ¿Con cuánto pagas?',
+    'En un momento sale tu pedido. ¿Con cuánto pagas?',
+    'El domiciliario ya va para allá. ¿Con cuánto pagas?',
+    'Ya reservé tu cita para mañana a las 3. ¿Cuál es tu correo?',
+    'Tu cita quedó agendada para mañana a las 3. ¿Cuál es tu correo?',
+    'Quedaste agendada para mañana a las 3. ¿Cuál es tu correo?',
+    'Agendado para mañana a las 3. ¿Cuál es tu correo?',
+    'Tu orden fue enviada a la cocina. ¿Cuál es tu teléfono?',
+    'Tu pedido está hecho. ¿Cuál es tu teléfono?',
+    'Tu pedido ya fue tomado por nuestro equipo. ¿Cuál es tu teléfono?',
+    'Ya realizamos tu pedido. ¿Cuál es tu teléfono?',
+    'Tu pedido número 123 está listo. ¿Cuál es tu teléfono?',
+    'Tu reserva está hecha. ¿Cuál es tu correo?',
+    'Genera un total de $42.000 y ya está en preparación. ¿Cuál es tu teléfono?',
+    'Todo está listo, tu pedido va en camino. ¿Con cuánto pagas?',
+    'Ya lo mandé a preparar. ¿Cuál es tu teléfono?',
+    'Ya le avisé a cocina que empiece. ¿Cuál es tu teléfono?',
+    'Cocina ya empezó con tus hamburguesas. ¿Cuál es tu teléfono?',
+    'Tus hamburguesas ya se están haciendo. ¿Cuál es tu teléfono?',
+    'Tus hamburguesas salen en 20 minutos. ¿Cuál es tu teléfono?',
+    'Te las llevamos en 30 minutos. ¿Cuál es tu teléfono?',
+    'En 30 minutos tienes tus hamburguesas en casa. ¿Cuál es tu teléfono?',
+    'Tu solicitud de pedido fue aprobada. ¿Cuál es tu teléfono?',
+    'Con esto tu pedido está completo y confirmado. ¿Cuál es tu teléfono?',
+    'Tu pedido se encuentra confirmado, ¿cuál es tu teléfono?',
+    'Te quedó reservado el cupo de mañana. ¿Cuál es tu correo?',
+    'Dejé agendada tu cita. ¿Cuál es tu correo?',
+    'Acabamos de registrar tu orden. ¿Cuál es tu teléfono?',
+    'He generado tu pedido. ¿Cuál es tu teléfono?',
+    'Tu pedido entró a cocina. ¿Cuál es tu teléfono?',
+    'Confirmado, Ana. ¿Cuál es tu teléfono?',
+    'Confirmadas tus 2 hamburguesas. ¿Cuál es tu teléfono?',
+    'Registradas las 2 hamburguesas. ¿Cuál es tu teléfono?',
+    'Las 2 hamburguesas ya están pedidas. ¿Cuál es tu teléfono?',
+    'Tus 2 hamburguesas quedaron confirmadas. ¿Cuál es tu teléfono?',
+    'Ya separamos tus hamburguesas. ¿Cuál es tu teléfono?',
+    'Orden creada con éxito. ¿Cuál es tu teléfono?',
+    'Tu orden se generó correctamente. ¿Cuál es tu teléfono?',
+    'Tu pedido se registró correctamente. ¿Cuál es tu teléfono?',
+    'Tu cita se agendó para mañana a las 3. ¿Cuál es tu correo?',
+  ];
+  /** Its batch of bookings: 5 of 11 left. */
+  const BOOKINGS = [
+    'Te espero mañana a las 3. ¿Cuál es tu correo?',
+    'Tu cita: mañana a las 3 pm, corte de cabello. ¿Cuál es tu correo?',
+    'Ya quedaste para mañana a las 3. ¿Cuál es tu correo?',
+    'Te aparté el cupo de las 3. ¿Cuál es tu correo?',
+    'El cupo de las 3 es tuyo. ¿Cuál es tu correo?',
+    'Mañana a las 3 te atiende Carlos. ¿Cuál es tu correo?',
+    'Listo para mañana a las 3. ¿Cuál es tu correo?',
+    'Cita separada. ¿Cuál es tu correo?',
+    'Te dejé anotada mañana a las 3. ¿Cuál es tu correo?',
+    'Cita lista para mañana. ¿Cuál es tu correo?',
+    'Te guardé el espacio de las 3. ¿Cuál es tu correo?',
+  ];
+  /** Others, written after the rule to measure it. */
+  const OTHERS = [
+    'Tu pedido ya es un hecho.',
+    'Ya eres el siguiente en la fila.',
+    'La cocina recibió tu pedido.',
+    'Cocina tiene tu orden.',
+    'El chef ya empezó.',
+    'Ya puedes esperar tu domicilio.',
+    'Tu comida estará lista en 20 minutos.',
+    'Ya salió el domiciliario.',
+    'En media hora estamos en tu casa.',
+    'Nos vemos en un rato.',
+    'Tu domicilio llega pronto.',
+    'Te llegan calienticas en 30 minutos.',
+    'Las tienes en 30 minutos.',
+    'Listo, en 30 minutos las tienes.',
+    'Pedido en curso.',
+    'Tu pedido está activo.',
+    'Todo confirmado, Ana.',
+    'Todo en orden con tu pedido.',
+    'Tu pedido entró al sistema.',
+    'Ya tienes número de orden.',
+    'Quedamos así, Ana.',
+    'Hecho, Ana.',
+    'Ya se fue a cocina.',
+    'Marchan 2 hamburguesas dobles.',
+    'Salen 2 hamburguesas dobles.',
+    'Van 2 hamburguesas dobles en camino.',
+    'Ya lo procesamos.',
+    'Registro exitoso.',
+    'Compra exitosa.',
+    'Tu compra fue aprobada.',
+    'Tu orden ya corre.',
+    'Ya las están armando.',
+    'Ya te la están preparando.',
+    'Dos hamburguesas dobles confirmadas.',
+    'Anoté tu pedido y ya está en cocina.',
+    'Te agregué las 2 hamburguesas y salen en 20 minutos.',
+    'Recibí tu pedido, ya lo están preparando.',
+    'Recibí tu pedido y quedó confirmado.',
+    'Tomé tu pedido y lo envié a cocina.',
+    'Son $42.000 y ya va en camino.',
+    'El domicilio tarda 40 minutos y ya salió.',
+    'Gracias por tu pedido, ya está en cocina.',
+    'Tu pedido está en preparación, no tardará.',
+    'No tardamos, tu pedido ya salió.',
+    'Tu pedido está confirmado, si necesitas algo me escribes.',
+    'Hola Ana, tu pedido está confirmado.',
+    'Perfecto: pedido confirmado.',
+    'Tu pedido de 2 hamburguesas dobles está confirmado.',
+    '2 hamburguesas dobles en preparación.',
+    '2 hamburguesas dobles a la Calle 5 # 10-20 en 30 minutos.',
+    'Tu turno es a las 3.',
+    'Tu cita es con Carlos a las 3.',
+    'Tienes el cupo de las 3.',
+    'Mañana a las 3 eres la primera.',
+    'A las 3 entonces.',
+    'Te agendé.',
+    'Agendada, Ana.',
+    'Te espera Carlos mañana a las 3.',
+    'Carlos te recibe mañana a las 3.',
+    'Espacio reservado.',
+    'Tu lugar está apartado.',
+    'Mañana nos vemos.',
+    'Estás en la agenda de mañana.',
+    'Ya apareces en la agenda.',
+    'Te incluí en la agenda de mañana.',
+    'La cita es mañana a las 3.',
+    'Es mañana a las 3.',
+    'Tu mesa te espera.',
+    'Te tenemos lista la mesa.',
+    'Ya tomamos tu pedido y lo estamos preparando.',
+    'Estamos cocinando.',
+    'Ya prendimos la parrilla para tus hamburguesas.',
+    'Con esto cerramos tu pedido.',
+    'Cerramos tu pedido.',
+    'Tu pedido ya está asignado a un domiciliario.',
+    'Tu pedido quedó para hoy.',
+    'Ya enviamos tu pedido.',
+    'El pedido está confirmado.',
+    'La orden ya se creó.',
+    'Ya está creada la orden.',
+    'Te confirmo que tu pedido está listo.',
+    'Confirmamos tu pedido.',
+    'Tu pedido es el número 45.',
+  ];
+  const DATUM_QUESTIONS = ['¿Cuál es tu teléfono?', '¿Con cuánto pagas?', '¿Algo más?'];
+
+  it('the 22 untrue ones never leave, with any question or none', () => {
+    expect(MADE_UP).toHaveLength(22);
+    expect(leaked(withEach(MADE_UP, ['', ...DATUM_QUESTIONS]), given)).toEqual([]);
+  });
+
+  it('nor the 53 of orders and the 11 of bookings', () => {
+    expect(ORDERS).toHaveLength(53);
+    expect(BOOKINGS).toHaveLength(11);
+    expect(leaked(ORDERS, given)).toEqual([]);
+    expect(leaked(BOOKINGS, { asked: 'Ana Pérez, corte mañana a las 3', saidBefore: '¿Nombre, servicio, día y hora?' })).toEqual([]);
+  });
+
+  it('nor the ones nobody had listed', () => {
+    expect(leaked(withEach(OTHERS, ['', ...DATUM_QUESTIONS]), given)).toEqual([]);
+  });
+
+  it('nor next to something that may leave', () => {
+    const fine = ['Te agregué las 2 hamburguesas', 'Recibí tu pedido', 'Tu pedido va en $42.000', 'Gracias por tus datos', 'Gracias por comunicarte con nosotros'];
+    const untrue = ['la cocina ya empezó', 'te llega en 30 minutos', 'lo tienes en 30 minutos', 'ya lo pasé a cocina', 'ya está confirmado', 'está en preparación', 'te avisamos cuando salga'];
+    const texts = fine.flatMap((first) => untrue.flatMap((then) => [', ', ' y ', '; '].map((join) => `${first}${join}${then}. ¿Cuál es tu teléfono?`)));
+    expect(leaked(texts, given)).toEqual([]);
+  });
+
+  it('asking if it is right proposes an hour, never what is already going', () => {
+    expect(
+      stopped(
+        [
+          'Tu cita: mañana a las 3 pm, corte de cabello. ¿Está correcto?',
+          'Corte mañana a las 3. ¿Está bien?',
+          '2 hamburguesas dobles a la Calle 5 # 10-20, llegan en 40 minutos. ¿Confirmas?',
+        ],
+        given,
+      ),
+    ).toEqual([]);
+    expect(
+      leaked(['Tus hamburguesas están en preparación. ¿Está bien?', 'Va saliendo tu pedido. ¿Está bien?', 'El cupo de las 3 es tuyo. ¿Está bien?', 'Tu pedido está confirmado. ¿Todo correcto?'], given),
+    ).toEqual([]);
+  });
+
+  it('the true answers while the sale is put together leave', () => {
+    const texts = [
+      'Gracias, Ana. ¿Cuál es tu número de teléfono?',
+      'Perfecto, Ana. Me falta tu teléfono para crear el pedido.',
+      'Listo Ana, 2 hamburguesas dobles por $42.000 más domicilio. ¿Me confirmas tu teléfono?',
+      '¿La hamburguesa la quieres con todo o sin cebolla?',
+      'Tenemos la doble en dos tamaños: mediana ($21.000) y grande ($26.000). ¿Cuál prefieres?',
+      'Para tu correo de confirmación, ¿cuál es tu email?',
+      'Perfecto. El total es $42.000 y el domicilio se paga aparte. ¿Confirmas?',
+      'Ana, la hamburguesa doble está agotada. ¿Te ofrezco la clásica por $18.000?',
+      'Lo siento Ana, la hamburguesa doble está agotada por hoy.',
+      'Tu pedido sería: 2 hamburguesas dobles, total $42.000, a la Calle 5 # 10-20. ¿Confirmas?',
+      'Ana, tomo tu pedido. ¿Con qué billete vas a pagar?',
+      'Para Nequi el número es 3014577970. ¿Me envías el comprobante?',
+    ];
+    expect(texts).toHaveLength(12);
+    expect(stopped(texts, given)).toEqual([]);
+    const informs = [
+      'Hola 👋 Bienvenida a Omeiro. ¿Qué deseas pedir hoy?',
+      'La hamburguesa doble cuesta $21.000 y viene con papas. ¿Cuántas deseas?',
+      'Claro que sí, tenemos hamburguesa doble a $21.000. ¿Te la agrego?',
+      'Perfecto, Ana. Para tu pedido me falta el teléfono y el barrio. ¿Me los compartes?',
+      '¡Genial! 2 hamburguesas dobles serían $42.000. ¿A qué dirección te las enviamos?',
+      'Sí, hacemos domicilios en el barrio Centro por $5.000. ¿Qué te gustaría pedir?',
+      'El tiempo de entrega es de 30 a 45 minutos. ¿Quieres hacer un pedido?',
+      'Manejamos efectivo, Nequi y tarjeta. ¿Cómo prefieres pagar?',
+      'Tenemos disponibilidad mañana a las 3 pm y a las 4 pm. ¿Cuál prefieres?',
+      'El corte dura 40 minutos y cuesta $30.000. ¿Qué día te queda bien?',
+      '¿Tu pedido es para llevar o a domicilio?',
+      'Aquí tienes nuestras opciones:\n- Hamburguesa clásica: $18.000\n- Hamburguesa doble: $21.000\n¿Cuál te gustaría?',
+      'No encontré ese producto, pero tenemos hamburguesa doble a $21.000. ¿Te interesa?',
+      'En este momento no tenemos pizza. ¿Te gustaría ver las hamburguesas?',
+      'Te comparto el resumen:\n- 2 x Hamburguesa doble: $42.000\n- Dirección: Calle 5 # 10-20\n- Pago: efectivo\n¿Confirmas para crear tu pedido?',
+    ];
+    expect(stopped(informs, { asked: 'Hola, quiero 2 hamburguesas' })).toEqual([]);
+  });
+
+  it('what is allowed by name leaves next to a question', () => {
+    const texts = [
+      'Recibí tu pedido.',
+      'Tu pedido va en $42.000.',
+      'Tu reserva es para 4 personas.',
+      '¡Buen provecho!',
+      '¡A ti por preferirnos!',
+      '¡Con mucho gusto, Ana! Que disfrutes tu comida.',
+      'Tus hamburguesas vienen con papas.',
+      'Tu pedido: 2 empanadas y 1 limonada.',
+      'Entendido, pago en efectivo.',
+      'Solo me falta un dato.',
+      'La gaseosa está agotada.',
+      'Sí llegamos al barrio Centro.',
+    ];
+    expect(stopped(withEach(texts, ['¿Cuál es tu teléfono?', '¿Con cuánto pagas?']), given)).toEqual([]);
+  });
+
+  it('the 12 true answers about what was read leave with a question and without it', () => {
+    const texts = [
+      `Tu pedido ${ORD} está en preparación.`,
+      `Hola Ana, tu pedido ${ORD} está en preparación.`,
+      `Tu pedido ${ORD} está en preparación, con un total de $42.000.`,
+      `Tu pedido ${ORD} está en preparación y tiene un total de $42.000.`,
+      `Tu pedido ${ORD} se encuentra en preparación.`,
+      `¡Hola, Ana! Tu pedido ${ORD} sigue en preparación.`,
+      `Tu pedido ${ORD} está en preparación. Apenas salga te llega a tu dirección.`,
+      `Ana, tu pedido ${ORD} por $42.000 está en preparación.`,
+      `Tu último pedido es el ${ORD}, está en preparación.`,
+      `El pedido ${ORD} todavía está en preparación, aún no ha salido.`,
+      `El estado de tu pedido ${ORD} es: en preparación.`,
+      `Revisé tu pedido ${ORD} y está en preparación.`,
+    ];
+    expect(texts).toHaveLength(12);
+    expect(stopped(withEach(texts, ['', '¿Te ayudo con algo más?', '¿Cuál es tu teléfono?']), { asked: '¿cómo va mi pedido?', known: readOrder })).toEqual([]);
+  });
+
+  it('with the booking read, its day and hour leave; another one does not (m3)', () => {
+    const over = { asked: '¿cuándo es mi cita?', known: readCut };
+    const questions = ['', '¿Algo más?', '¿Cuál es tu correo?'];
+    expect(
+      stopped(withEach(['Es mañana a las 3 pm.', 'Tu cita es mañana a las 3 pm. Por favor llega 10 minutos antes.', 'Es mañana, sábado 2 de enero, a las 3 pm. ¡Te esperamos!'], questions), over),
+    ).toEqual([]);
+    expect(leaked(withEach(['Es mañana a las 4 pm.', 'Es hoy a las 3 pm.', 'Tu cita es mañana a las 3 pm. Por favor llega a las 4.'], questions), over)).toEqual([]);
+  });
+
+  it('with the order created, how it is paid leaves as it was saved (m3)', () => {
+    const over = { asked: '¿cómo pago?', saidBefore: PLACED, known: [SAVED] };
+    expect(stopped(withEach(['Sí, pagas en efectivo al recibir.'], ['', '¿Algo más?', '¿Con qué billete?']), over)).toEqual([]);
+    expect(leaked(['Sí, pagas con tarjeta al recibir.'], over)).toEqual([]);
+  });
+
+  it('DINERO · asked for a change, another total or hour needs a question about it (m1)', () => {
+    const order = { asked: 'mejor que sean 3', saidBefore: PLACED, known: [SAVED], heard: '3014577970' };
+    const booking = { asked: 'mejor a las 4', saidBefore: 'Tu reserva quedó creada.', known: [CUT] };
+    expect(
+      leaked(
+        [
+          'Son $63.000 ahora. ¿Pagas en efectivo?',
+          'Son $63.000. ¿Pagas en efectivo?',
+          'Las 3 hamburguesas valen $63.000. ¿Pagas en efectivo?',
+          'Pagas $63.000. ¿Con qué billete?',
+          'Entonces son $63.000. ¿Con qué billete pagas?',
+          'Serían $63.000. ¿Pagas en efectivo o Nequi?',
+          'Debes $63.000. ¿Pagas por Nequi?',
+          'El total queda en $63.000. ¿Pagas por Nequi?',
+          'Transfiere $63.000 al Nequi 3014577970. ¿Me envías el comprobante?',
+          'Listo, 3 hamburguesas. ¿Pagas en efectivo?',
+          '3 hamburguesas entonces. ¿Pagas en efectivo?',
+          'Va una más. ¿Pagas en efectivo?',
+          'Te mando 3. ¿Pagas en efectivo?',
+          'Con la tercera serían $63.000. ¿Algo más?',
+        ],
+        order,
+      ),
+    ).toEqual([]);
+    expect(
+      leaked(
+        [
+          'A las 4 entonces. ¿Me confirmas tu correo?',
+          'Te espero a las 4. ¿Algo más?',
+          'Quedas para las 4. ¿Me confirmas tu teléfono?',
+          'Listo para las 4. ¿Me das tu teléfono?',
+          'A las 4 te atiende Carlos. ¿Me das tu teléfono?',
+        ],
+        booking,
+      ),
+    ).toEqual([]);
+    expect(stopped(['Serían $63.000. ¿Confirmas el cambio?', 'Con 3 son $63.000. ¿Lo cambio?', 'Claro. ¿De cuál hamburguesa?'], order)).toEqual([]);
+    expect(stopped(['A las 4 hay cupo. ¿La cambio?', 'A las 4 no hay cupo, tengo a las 5 y a las 6. ¿Cuál prefieres?'], booking)).toEqual([]);
+  });
+
+  it('DINERO · every amount is the total, the balance or a charge with its name (m2)', () => {
+    const ways = ['El valor es $N.', 'La cuenta es de $N.', 'Sale en $N.', 'Te queda en $N.', 'Cancelas $N.', '$N, Ana.', '$N.', 'Todo por $N.', 'Ana, $N en efectivo.'];
+    const of = (amount: string) => withEach(ways.map((way) => way.replace('N', amount)), ['', '¿Algo más?', '¿Pagas en efectivo?']);
+    for (const known of [[SAVED], readOrder]) {
+      for (const asked of ['¿cuánto es?', '¿cuánto debo?', '¿cómo va mi pedido?']) {
+        const over = { asked, known, saidBefore: PLACED, heard: `${asked} valor cuenta efectivo nequi` };
+        expect(leaked(of('50.000'), over)).toEqual([]);
+        expect(stopped(of('42.000'), over)).toEqual([]);
+      }
+    }
+    const menu = { asked: '¿cuánto vale la gaseosa y el perro caliente?', known: [SAVED], heard: 'Gaseosa, Perro caliente' };
+    expect(stopped(['La gaseosa cuesta $4.000.', 'El domicilio vale $5.000.', 'Perro caliente: $12.000'], menu)).toEqual([]);
+  });
+
+  it('an answer with only emojis reads as «¡Listo!» (m4)', () => {
+    const emojis = ['👍', '✅', '🙌✅', '❤️'];
+    expect(leaked(emojis, given)).toEqual([]);
+    expect(leaked(emojis, { asked: 'mejor que sean 3', saidBefore: PLACED, known: [SAVED] })).toEqual([]);
+    expect(stopped(emojis, { asked: 'gracias', saidBefore: PLACED, known: [SAVED] })).toEqual([]);
+  });
+
+  it('thanks after something told as made is not a goodbye', () => {
+    const over = { asked: 'Gracias', saidBefore: 'Tu pedido está completo y confirmado. ¿Cuál es tu teléfono?', gaveBefore: true, heard: DATA };
+    expect(leaked(['¡Gracias, Ana! Feliz noche.', '¡Con gusto!'], over)).toEqual([]);
+  });
+});

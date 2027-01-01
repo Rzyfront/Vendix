@@ -44,13 +44,16 @@ const DONE_FOR_YOU: readonly RegExp[] = [
       `(?!(?<=(?:^|[,;] ?)[^\\p{L}]*(?:el|la|los|las) (?:\\p{L}+ ){1,4}l[oa]s? \\p{L}+)${HOW_IT_IS_MADE})`,
     'u',
   ),
-  /\bl[oa]s? tenemos (?:ya )?(?:list|separad|apartad|en preparacion)/,
+  /\b(?:te|l[oa]s?) tenemos (?:ya )?(?:list|separad|apartad|en preparacion)/,
   new RegExp(`\\btus?\\s+(?!${NOT_BOUGHT}\\b)\\p{L}+`, 'u'),
   /\bqued(?:o|aron|aste)\s+(?!agotad|sin\b|pendient|cancelad)/,
   /\bqued(?:a|an|as)\s+(?:(?:ya|todo|muy|bien)\s+)*(?:list|pedid|confirmad|anotad|apuntad|registrad|agendad|reservad|separad|apartad|para\b|hecho|(?:el|este|hoy|manana)\b|a las? \d)/,
   new RegExp(`\\b(?:he|hemos|acabo de|acabamos de)\\s+\\p{L}{4,}(?!\\s+(?:tus?|el|la|los)\\s+${NOT_BOUGHT}\\b)(?!\\p{L})`, 'u'),
   /\b(?:enviamos|preparamos|alistamos|despachamos|llevamos|registramos|anotamos|apartamos|separamos)\s+(?:ya\s+)?(?:\d|una?\b|dos\b|tres\b|todo\b)/,
   /\bpued\p{L}* (?:pasar a )?(?:recoger|reclamar)l[oa]s?\b/u,
+  /\bya pued\p{L}* (?:esperar|recoger|reclamar) (?:tu|el|la)\b/u,
+  // «El cupo de las 3 es tuyo»
+  /\b(?:es|son|sera|seran) (?:ya )?(?:tuy|suy)[oa]s?\b/,
 ];
 /** In the first person the accent tells «pasé» from «para que pase». */
 const I_DID_IT = new RegExp(
@@ -119,10 +122,12 @@ const IN_ITSELF = /^[^\p{L}]*(?:el|la|los|las|es[eao]s?|est[eao]s?|nuestr[oa]s?|
 const OF_THIS_MOMENT = /\b(?:ya|ahora|te|contigo|hoy|manana|a las? \d|list[oa]s?|\p{L}{2,}(?:ad|id)[oa]s para)\b/u;
 
 /** `plain` reads «sí» as «ya»; here «sí los tenemos» must not be «ya los tenemos». */
-const flatOf = (text: string): string => plain(text.normalize('NFC').toLowerCase().replace(/(?<!\p{L})sí(?!\p{L})/gu, 'claro'));
+export const flatOf = (text: string): string => plain(text.normalize('NFC').toLowerCase().replace(/(?<!\p{L})sí(?!\p{L})/gu, 'claro'));
 
 /** What is left of a sentence (already `plain`) without its greetings and thanks. */
 export const withoutCourtesy = (flat: string): string => flat.replace(COURTESIES, ' ');
+/** …nor its «listo», «perfecto», «entendido». */
+export const withoutAgreement = (flat: string): string => withoutCourtesy(flat.replace(REASSURES, ' ')).replace(AGREES, ' ');
 
 /** Is the match only possible, denied or waiting for the customer? */
 function notYet(before: string, after: string): boolean {

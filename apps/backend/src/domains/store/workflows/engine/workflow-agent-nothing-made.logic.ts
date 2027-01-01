@@ -1,5 +1,6 @@
-import { ClosingKind, DATUM, DEPENDS, HOW_TO_BUY, NOT_MADE_YET, plain } from './workflow-agent-closing.logic';
-import { INFORMATION } from './workflow-agent-plain-answer.logic';
+import { ClosingKind, DATUM, DEPENDS, HOW_TO_BUY, NOT_MADE_YET, plain, promisesPerson } from './workflow-agent-closing.logic';
+import { ANY_MONEY, sameWord, words } from './workflow-agent-facts.logic';
+import { INFORMATION, flatOf, plainAnswer, withoutAgreement } from './workflow-agent-plain-answer.logic';
 
 /**
  * Review r9 of QUI-1547 (M1) · With nothing created, a question about a datum
@@ -102,7 +103,9 @@ export function saysItIsMade(sentence: string, questions: readonly string[] = []
   if (told) return true;
   return [...lower.matchAll(MADE)].some((match) => {
     const verb = plain(match.groups?.joined ?? match.groups?.just ?? match.groups?.verb ?? '');
-    return !TELLS.test(verb) && !DRAFTING.test(verb) && holds(match.index, match.index + match[0].length, /mos$/.test(verb), true);
+    // «La cocina recibió tu pedido»: someone else did it, it is not the AI writing it down.
+    const byOthers = /(?:ó|aron|ieron)$/.test(match.groups?.verb ?? '');
+    return !TELLS.test(verb) && (byOthers || !DRAFTING.test(verb)) && holds(match.index, match.index + match[0].length, /mos$/.test(verb), true);
   });
 }
 
@@ -126,3 +129,155 @@ export function putsTogether(verb: string, sentence: string): boolean {
 /** What the text talks about, for the note of who follows it. */
 export const saleKindOf = (text: string): ClosingKind =>
   new RegExp(`\\b${BOOKING}\\b`).test(plain(text)) && !new RegExp(`\\b${ORDER}\\b`).test(plain(text)) ? 'booking' : 'order';
+
+// ── With a question: the same rule as without it ───────────────────────────
+
+/** When it happens: with nothing created only a proposal («¿confirmas?») may give it. */
+const WHEN =
+  /\ba las? \d|\b(?:de )?las? \d{1,2}\b(?! \p{L}{3,}s\b)|\b\d{1,2}:\d\d\b|\b\d{1,2} ?[ap]m\b|\b(?:hoy|(?<!la )manana|lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b|\b(?:en|de) (?:\p{L}+ ){0,2}\d+ ?(?:min\p{L}*|horas?)\b/u;
+/** A state («confirmado», «en cocina»): the sale being put together has none. «2 empanadas» is not one. */
+const A_STATE = new RegExp(`(?<!\\b(?:\\d+|una?|dos|tres|cuatro|cinco|seis|el|la|los|las|de|con|sin|y) )(?<!\\p{L})${DONE.replace('|pag[oa]|', '|')}|\\b(?:esta|estan|estamos|quedo|quedaron|fue|fueron|sido|siendo|preparacion|proceso|camino|marcha|tuy[oa]s?|suy[oa]s?)\\b`, 'u');
+const SUBJECT = '(?:(?:tus?|sus?|el|la|los|las|cada) (?:\\p{L}+ ){1,4}?|\\d+ (?:\\p{L}+ ){1,4}?|todo )?';
+const DRAFT_VERB = `(?:${DRAFTS})(?:\\p{L}*[eoi]|\\p{L}*[aei]mos|\\p{L}*(?:ando|iendo)|ue)`;
+
+/** What the sale being put together has: products, quantities, amounts, address, payment. */
+const ITS_CONTENT: readonly RegExp[] = [
+  // «Tu pedido va en $42.000», «Serían 2 hamburguesas», «Tus hamburguesas vienen con papas»
+  new RegExp(`^${SUBJECT}(?:(?:ya|entonces|hasta ahora|tambien|solo|te) )*(?:seria[ns]?|son|suman?|cuestan?|valen?|vienen?|traen?|incluyen?|llevan?|llevas|llevamos|quedarian?|saldrian?|(?:va|van|queda|quedan|sale|salen|es) (?:en|con|sin|de|por) (?!(?:camino|marcha|ruta|proceso|cocina)\\b))`, 'u'),
+  /^(?:tu \p{L}+ )?seria \p{L}/u,
+  // «Tu reserva es para 4 personas», «Tu dirección es Calle 5 # 10-20»
+  new RegExp(`^(?:tu|su) ${BOOKING} es para (?:\\d+|una?|dos|tres|cuatro|cinco|seis) personas?\\b`, 'u'),
+  new RegExp(`^(?:tus?|sus?) ${DATUM} (?:es|son)\\b`, 'u'),
+  // «Tu pedido: 2 empanadas y 1 limonada»
+  new RegExp(`^(?:tu|su|el) ${ORDER} ?: ?(?:\\d|una?\\b|dos\\b|tres\\b)`, 'u'),
+  // «Van 2 hamburguesas hasta ahora», «Tengo esto: …»
+  /\b(?:hasta|por) (?:ahora|el momento)\b|^(?:ya )?tengo (?:esto|lo siguiente)\b/,
+  // «Pagas en efectivo», «Para Nequi el número es 301…»
+  /^(?:pagas|pago|pagarias|el pago es) (?:en|con|por) \p{L}+/u,
+  /^(?:para|el|la) (?:el |la )?(?:nequi|daviplata|bancolombia|llave|cuenta)\b.*\d/,
+  // «Tengo tu pedido: …», «Ya tengo tu dirección»
+  new RegExp(`^(?:ya )?(?:tengo|tenemos) (?:tus?|su|sus|el|la|los) (?:${DATUM}|${ORDER}|datos)\\b`, 'u'),
+];
+/** What the AI does to put it together, and what it still needs. */
+const ITS_MAKING: readonly RegExp[] = [
+  new RegExp(`^(?:(?:ya|te|l[oa]s?|se|estoy|vamos a|voy a) )*${DRAFT_VERB}(?!\\p{L})`, 'u'),
+  /^(?:anotad|apuntad|agregad|anadid|adicionad|sumad|quitad|cambiad)[oa]s?(?!\p{L})/u,
+  // «Puse las 2 hamburguesas», «Te envié el menú»; never «te envié el pedido».
+  /^puse (?:(?:el|la|los|las) )?(?:\d+|una?|dos|tres) /,
+  new RegExp(`^te (?:envie|mande|comparti|deje) (?:(?:el|la|los|las|un|una|nuestr[oa]s?) )?(?:${INFORMATION}|${DATUM})\\b`, 'u'),
+  /^(?:(?:ya|solo|aun|todavia|para \p{L}+ (?:\p{L}+ ){0,3}?) ?)*(?:(?:me|nos|te) )?(?:faltan?|necesito|necesitamos) (?:\p{L}+ ){0,3}?(?:datos?|cosas?|detalles?|NEEDED)\b/u,
+  /^(?:vamos|sigamos|continuemos|empecemos|comencemos|arranquemos)(?: (?:con|a) |$)/,
+  /^ya casi (?:terminamos|acabamos)|^te (?:leo|escucho)|^(?:dame )?un (?:momento|segundo)/,
+  new RegExp(`^(?:por|recibimos) (?:tus?|su|la|el|los) (?:${ORDER}|${DATUM}|datos|informacion|mensaje)\\b`, 'u'),
+  /^para (?:tu|el|la|dejar|crear|armar|completar|terminar) .*\b(?:faltan?|necesito|necesitamos)\b/,
+  new RegExp(`^para (?:tomar|armar|crear|empezar|hacer|agendar) (?:tu|el|la) ${SALE}|^(?:para|sobre) tus? (?:${DATUM}|${ORDER})\\b`, 'u'),
+  // «Muy buena elección», «¡Qué rico!»
+  /^(?:muy |que )?(?:buena|excelente|gran) (?:eleccion|idea|decision)|^que \p{L}+$/u,
+  // «Sí llegamos al barrio Centro», «Solo queda a las 5»
+  /^(?:llegamos|cubrimos|hacemos|entregamos|enviamos) (?:a|al|en|hasta|domicilios)\b/,
+  /\bsolo (?:queda|quedan|hay|tengo|tenemos)\b/,
+  // «Aquí tienes nuestras opciones:»
+  new RegExp(`^(?:aqui (?:tienes?|estan?|van?)|est[oa]s son) (?:nuestr[oa]s?|l[oa]s|el|la|algun[oa]s) (?:${INFORMATION}|opciones|productos|promociones|horarios?)\\b`, 'u'),
+  // «Lamento mucho lo ocurrido»
+  /^(?:mucho )?(?:lo (?:ocurrido|sucedido|que paso)|l[oa]s? (?:demora|molestias?|inconvenientes?|error))\b/,
+  // «Solo regálame estos datos:»
+  new RegExp(`^(?:solo |por favor )?\\p{L}+[aei](?:me|nos) (?:\\p{L}+ ){0,2}(?:${DATUM}|datos)\\b`, 'u'),
+  // «Solo un dato más», «Última pregunta», «Queda pendiente tu teléfono», «Antes de confirmar necesito…»
+  /^(?:(?:y|solo) )*(?:una? |la )?(?:ultim[oa] )?(?:pregunta|cosa|dato|detalle)(?: mas)?(?: y listo)?$/,
+  new RegExp(`^(?:solo )?quedan? pendientes? (?:tu|el|la) ${DATUM}\\b|^(?:antes de|para) \\p{L}+[aei]r .*\\b(?:falta|faltan|necesito|necesitamos)\\b`, 'u'),
+  // «Con tu teléfono creo el pedido», «Voy a crear tu pedido»: still to be done.
+  new RegExp(`^con (?:tu|ese|el|la) ${DATUM} (?:creo|registro|confirmo|agendo|dejo|armo)\\b|^(?:voy|vamos) a (?:crear|registrar|agendar|confirmar) (?:tu|el|la) `, 'u'),
+  /^(?:tu|su|el) (?:barrio|zona|sector|direccion) (?:claro )?(?:esta|queda|tiene|entra)\b/,
+  /^(?:claro )?(?:sin|con) (?:\p{L}+ ){0,3}?(?:entonces|por favor)$/u,
+  // «Reviso la orden POS-1», «Ya consulté la agenda»: it only looks it up.
+  /^(?:(?:ya|te|l[oa]s?|estoy|voy a|dejame|permiteme) )*(?:revis|consult|verific|busc|busqu|mir)(?:o|e|amos|ando|ar)(?:l[oa])?\b/,
+  // «La cita de las 3 ya está reservada»: of someone else.
+  new RegExp(`^(?:la|el|esa|ese) (?:${BOOKING}|hora|espacio)(?: de las? \\d+(?: [ap]m)?)? (?:ya )?esta (?:reservad|ocupad|tomad|apartad)[oa]`, 'u'),
+].map((pattern) => new RegExp(pattern.source.replace('NEEDED', DATUM), 'u'));
+/** Between the data that are repeated. */
+const GLUE = /^(?:de|del|a|al|la|el|los|las|en|con|sin|y|o|por|para|un|una|unos|unas|total|entonces|mas|domicilio|envio|pedido|orden|x|ya|claro|pago|cop|pesos|cada|direccion|barrio|telefono|nombre)$/;
+
+/** «Listo Ana, 2 hamburguesas dobles por $42.000»: only what the chat already has. */
+function repeatsTheChat(flat: string, heard: string): boolean {
+  const said = words(flat.replace(ANY_MONEY, ' '));
+  const known = words(heard);
+  const isKnown = (word: string) => known.some((other) => sameWord(other, word));
+  return said.length > 0 && said.every((word) => /^\d+$/.test(word) || GLUE.test(word) || isKnown(word)) && !A_STATE.test(withoutNames(flat, heard));
+}
+
+/** «Pechuga apanada», as the chat or the catalogue call it: part of the name, not a state. */
+function withoutNames(flat: string, heard: string): string {
+  const known = ` ${words(heard).join(' ')} `;
+  const one = (word: string): string => word.replace(/s$/, '');
+  return flat.replace(/(?<=(?<!\p{L})(\p{L}{4,}) )\p{L}+(?:ad|id)[oa]s?(?!\p{L})/gu, (said: string, before: string) =>
+    !new RegExp(`^${SALE}`, 'u').test(before) && new RegExp(` ${one(before)}s? ${one(said)}s? `).test(known) ? ' ' : said,
+  );
+}
+
+/** `clause` (without question, greetings nor «listo») puts the sale together. */
+function assembles(clause: string, heard: string, proposed: boolean): boolean {
+  if (!proposed && !/\bseria\b/.test(clause) && WHEN.test(clause.replace(ANY_MONEY, ' ')) && !/^(?:el|la|ese|esa|claro|para|solo)\b/.test(clause)) return false;
+  if (ITS_MAKING.some((pattern) => pattern.test(clause))) return true;
+  return (ITS_CONTENT.some((pattern) => pattern.test(clause)) && !A_STATE.test(withoutNames(clause, heard))) || repeatsTheChat(clause, heard);
+}
+
+const trimmed = (flat: string): string => flat.replace(/^[^\p{L}\d$]+|[^\p{L}\d]+$/gu, '').replace(/\s+/g, ' ');
+
+export interface Draft {
+  /** What the chat and the tools said. */
+  heard: string;
+  customerName?: string | null;
+  /** The questions of the whole text, already `plain`. */
+  questions: readonly string[];
+  /** A person follows: it repeats what that person confirms. */
+  promised?: boolean;
+}
+
+/**
+ * Review r10 of QUI-1547 (M1) · With nothing created, a question at the end
+ * does not change the rule: what is left of the sentence leaves only when it
+ * informs, is polite, or puts the sale together. Anything else, known or not,
+ * is given for made. `sentence` comes without its questions.
+ */
+export function givesForMade(sentence: string, { heard, customerName, questions, promised = false }: Draft): boolean {
+  if (saysItIsMade(sentence, questions)) return true;
+  const proposed = promised || asksIfRight(questions);
+  const name = new RegExp(`(?<!\\p{L})(?:${words(customerName ?? '').join('|') || '-'})(?!\\p{L})`, 'gu');
+  const bare = (text: string): string => trimmed(withoutAgreement(flatOf(text)).replace(name, ' ').replace(/[*_]/g, ''));
+  const fine = (text: string): boolean => {
+    const flat = bare(text);
+    if (THANKS_FOR.test(plain(text))) return true;
+    // «- Método de pago (efectivo o transferencia)»
+    if (A_LINE.test(text) && !A_STATE.test(flat) && (proposed || !WHEN.test(flat))) return true;
+    if (!/\p{L}{2}|\d/u.test(flat) || assembles(flat, heard, proposed)) return true;
+    return ['informs', 'courtesy', 'agrees'].includes(plainAnswer(text)) || (proposed && REPEATS.test(flat) && !A_STATE.test(flat));
+  };
+  // «Genera un total de $42.000 y ya está en preparación»: each part on its own.
+  if (BUYS_ONLINE.test(plain(sentence))) return false;
+  const parts = sentence.split(/[,;](?!\d)|\s(?:y|e|pero)\s/);
+  const waits = DEPENDS.test(bare(parts[0]));
+  const made = parts.some((part) => {
+    const flat = bare(part);
+    if (waits || promisesPerson(part) || SOMEONE.test(flat)) return false;
+    if (/\b(?:no|aun|todavia|casi)\b/.test(flat) || assembles(flat, heard, proposed)) return false;
+    if (IT_IS.test(flat)) return true;
+    if (proposed || parts.length < 2 || !/\p{L}{2}/u.test(flat)) return false;
+    // «…y la cocina ya empezó»
+    const answer = plainAnswer(part);
+    return answer === 'claims' || (answer === 'unclear' && /\bya\b/.test(flat));
+  });
+  return made || (!promisesPerson(sentence) && !fine(sentence));
+}
+/** «Gracias por comunicarte con Comida Rápida Omeiro» */
+const THANKS_FOR = /\bgracias por (?:comunicar|escribir|contactar)(?:te|nos|se)? con\b/u;
+const A_LINE = /^\s*[-*•·▪]\s*\S/u;
+/** «Pide en línea: eliges, pagas y tu pedido entra a cocina»: how it works. */
+const BUYS_ONLINE = /\b(?:pide|compra|ordena) en linea\b/;
+const SOMEONE = /\b(?:persona|asesora?|equipo|alguien|encargad[oa])\b/;
+/** «Ya está en preparación», «van en camino», «está confirmado»: what only a sale that exists can be. */
+const IT_IS = new RegExp(
+  `(?:^|\\b(?:tus?|sus?|el|la|los|las|\\d+) (?:\\p{L}+ )+?)(?:(?:ya|todo|todavia|te|se|l[oa]s?) )*(?:esta|estan|estamos|quedo|quedaron|fue|fueron|va|van|sigue) (?:(?:ya|todo|muy) )*(?:${DONE}(?! (?:de|con|a mano|en casa)\\b)|\\p{L}+(?:ando|iendo)\\b|en (?:camino|marcha|ruta|proceso|preparacion)\\b)`,
+  'u',
+);
+/** «Llega en 40 minutos. ¿Confirmas?», «Corte, mañana a las 3. ¿Está bien?» */
+const REPEATS = new RegExp(`^(?:${SALE}|te |l[oa]s? |llegan?|sale|${DAY})|${WHEN.source}`, 'u');

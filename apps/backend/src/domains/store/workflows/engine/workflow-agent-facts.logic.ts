@@ -214,6 +214,27 @@ const ITS_OWN = /\b(?:tu|tus|su|sus|mi|el|la|este|esta|ese|esa|un|una|ultimo|ult
 export const OF_EVERYONE = /\b(?:los|nuestros|nuestras|cada|todos los) (?:pedidos|ordenes|domicilios|envios|entregas|productos)\b|\b(?:normalmente|generalmente|usualmente|suelen?)\b/;
 const ANOTHER_THING = /\b(?:factura|comprobante|datos|telefono|celular|correo|nombre|mensaje|solicitud|pregunta|menu|carta)\b/;
 
+/** The day and the hour, and nothing else. */
+function onlyWhen(flat: string, customerName?: string | null): boolean {
+  const name = words(customerName ?? '');
+  const rest = withoutCourtesy(flat)
+    .replace(CLOCK, ' ')
+    .replace(new RegExp(`\\b\\d{1,2} de (?:${MONTHS.join('|')})\\b`, 'g'), ' ')
+    .replace(new RegExp(`\\b(?:hoy|pasado manana|manana|(?:${WEEKDAYS.join('|')})(?: \\d{1,2})?)\\b`, 'g'), ' ');
+  return rest !== flat && words(rest).every((word) => name.includes(word) || /^(?:es|ya|claro|el|la|a|para|y|de)$/.test(word));
+}
+
+/** «Es mañana a las 4», when none of the `bookings` is then. */
+export function anotherWhen(sentence: string, bookings: readonly KnownRecord[], ctx: { today: string; customerName?: string | null }): boolean {
+  const flat = plain(sentence).normalize('NFC');
+  if (!bookings.length || !onlyWhen(flat, ctx.customerName)) return false;
+  return !bookings.some(
+    ({ saved }) =>
+      withoutDate(flat.replace(CLOCK, ' '), saved?.date, ctx.today) !== null &&
+      [...flat.matchAll(CLOCK)].every((time) => !!saved?.start_time && sameTime(saved.start_time, time)),
+  );
+}
+
 /**
  * What `sentence` (without its questions) tells of `record`. `how_many`: the
  * records of that kind the query returned, open and in all.
@@ -240,7 +261,9 @@ export function toldOf(sentence: string, record: KnownRecord, ctx: { today: stri
   });
   if (paid && (named || KIND_WORDS[record.kind].test(flat))) return { told: paid };
   const state = stateTold(flat, saved);
-  const about = named || state !== null || (amounts.length > 0 && /\b(?:total|valor)\b/.test(flat)) || (ITS_OWN.test(flat) && KIND_WORDS[record.kind].test(flat));
+  // «Es mañana a las 3 pm.»: only the day and the hour of the booking.
+  const when = record.kind === 'booking' && !named && state === null && onlyWhen(flat, ctx.customerName);
+  const about = named || when || state !== null || (amounts.length > 0 && /\b(?:total|valor)\b/.test(flat)) || (ITS_OWN.test(flat) && KIND_WORDS[record.kind].test(flat));
   if (!about) return { told: 'unknown' };
   if (state === 'contradicts') return { told: 'contradicts', state: true };
   if (!priced) return { told: saved.total === undefined ? 'unknown' : 'contradicts' };

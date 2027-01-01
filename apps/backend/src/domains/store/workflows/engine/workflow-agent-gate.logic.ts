@@ -21,6 +21,7 @@ import {
   READY,
   ToldRecord,
   amountsIn,
+  anotherWhen,
   numberOf,
   sameAmount,
   sameTime,
@@ -32,7 +33,7 @@ import {
   wrongQuantity,
 } from './workflow-agent-facts.logic';
 import { SAVED, givesFacts, onlyThanks, plainAnswer, unbackedAnswer, withoutCourtesy } from './workflow-agent-plain-answer.logic';
-import { asksIfRight, putsTogether, saleKindOf, saysItIsMade } from './workflow-agent-nothing-made.logic';
+import { asksIfRight, givesForMade, putsTogether, saleKindOf } from './workflow-agent-nothing-made.logic';
 import { gaveEverything, gaveSaleData, nothingMore, refuses, saysItCannot } from './workflow-agent-sale-data.logic';
 
 /**
@@ -248,7 +249,7 @@ const PLAIN_TALK = new Set(
     'tu tus su sus pedido orden compra domicilio encargo entrega envio cita reserva reservacion turno cotizacion numero es el la los las lo te de del a al en y con por para que ' +
     'ya esta estan va van sigue queda quedo fue llega llegara llegan llegaran recibes recibiras tiempo demora tarda tomar aproximadamente aproximado aprox unos minutos hora horas hoy ' +
     'manana pronto momento esperamos vemos nos total valor direccion productos producto son tienes tiene lleva incluye listo lista perfecto claro bien servicio dia tarde noche estado ' +
-    'hola gracias este esta x pm am comprar preferirnos nuestro nuestra pediste'
+    'hola gracias este esta x pm am comprar preferirnos nuestro nuestra pediste pagas recibir'
   ).split(' '),
 );
 /** The state each word needs, besides one that is alive for «creado». */
@@ -401,6 +402,10 @@ function contradicts(sentence: string, ctx: GateContext): boolean {
 const withoutMoney = (flat: string): string => flat.replace(MONEY, ' ').replace(/\b\d{1,3}(?:[.,]\d{3})+\b/g, ' ');
 /** «¿Algo de tomar?», «¿quieres agregar bebida?»: not a question about the change. */
 const EXTRA = /\balgo\b|\b(?:bebidas?|postres?|salsas?)\b|\b(?:quieres|deseas|te gustaria) (?:agregar|adicionar|sumar|anadir|llevar)\b/;
+/** «¿Quieres que la mueva?», «¿Lo cambio a 3?», «¿Cuál hora prefieres?» */
+const OFFERS_CHANGE = /\b(?:quieres|deseas|prefieres) que\b|\bl[oa]s? (?:cambi|mov|muev|agreg|sum|quit|cancel|reprogram|dej|hag|pas)\p{L}*\b|\b(?:cual|que hora|que dia)\b.*\b(?:prefier|sirv|queda|gust)\p{L}*|\bprefieres\b/u;
+/** «Va una más», «la tercera hamburguesa» */
+const ONE_MORE = /\b(?:una?|dos|tres|\d+) (?:mas|adicional(?:es)?)\b|\b(?:segund|tercer|cuart|quint)[oa]?\b/;
 const AGREED = /(?:^|[.!,;:¡]\s*)(?:ya|claro|list[oa]|perfecto|por supuesto|con (?:mucho )?gusto|ok|okay|de una|dale|sin problema|no hay (?:problema|lio))(?!\p{L})/u;
 const ONLY_WANTS_TO_KNOW = /\b(?:tienen?|venden?|manejan?|hacen|aceptan|reciben|cuant[oa]s?|cuestan?|valen?|precios?|horarios?)\b/;
 /** «Pagas $46.000», «la cancelación no tiene costo», «te esperamos»: it counts on the change. */
@@ -411,8 +416,9 @@ const COUNTS_ON_IT =
  * Review r7 (M2) · With something saved and a change asked for, another time,
  * date, quantity or total is not a fact of the store: it reads as accepted.
  * What the sentence refuses («a las 4 no hay cupo») accepts nothing.
+ * `asksDatum`: «Claro, ¿qué gaseosa?» still asks what to change.
  */
-function acceptsChange(text: string, ctx: GateContext): boolean {
+function acceptsChange(text: string, ctx: GateContext, asksDatum = false): boolean {
   const asked = plain(ctx.asked);
   const askedWords = words(asked);
   const justAsks = ONLY_WANTS_TO_KNOW.test(asked) && !askedWords.some((word) => CHANGES.test(word) || word === 'mejor');
@@ -425,7 +431,7 @@ function acceptsChange(text: string, ctx: GateContext): boolean {
     .filter((sentence) => /\p{L}{2}/u.test(sentence) && !saysItCannot(sentence))
     .some((sentence) => {
       const flat = plain(sentence);
-      if (COUNTS_ON_IT.test(flat) || (!justAsks && AGREED.test(flat))) return true;
+      if (COUNTS_ON_IT.test(flat) || (!justAsks && !asksDatum && AGREED.test(flat)) || ONE_MORE.test(flat)) return true;
       if (booked.length > 0 && /\bcupos?\b|\bdisponib|\blibres?\b/.test(flat)) return true;
       const told = withoutMoney(flat);
       const times = [...told.matchAll(CLOCK)];
@@ -451,21 +457,32 @@ function anotherTime(sentence: string, ctx: GateContext): boolean {
 
 /** Another charge than the one of the record, or how much something else is. */
 const OTHER_CHARGE =
-  /\b(?:domicilios?|envios?|flete|adicional(?:es)?|extras?|cupon|descuento|promocion|minim\p{L}*|desde|a partir|mas de|cambio|vuelto|billetes?|cada|unidad|factura|puntos|cartera|credito|abon\p{L}*|anticipo|propina|cuotas?)\b/u;
+  /\b(?:domicilios?|envios?|flete|adicional(?:es)?|extras?|cupon|descuento|promocion|minim\p{L}*|desde|a partir|mas de|superior\p{L}*|mayor\p{L}*|cambio|vuelto|billetes?|cada|unidad|factura|puntos|cartera|credito|abon\p{L}*|anticipo|propina|cuotas?)\b/u;
 const TO_PAY = /\b(?:debes|debe|pagas?|pagarias|pago|transfiere|consigna|a pagar|(?:tienes|tiene|debes) que pagar|debes pagar|por pagar|saldo|faltan?|te (?:sale|cobr\p{L}*)|total)\b/u;
 const OWES = /\b(?:debes|debe|saldo|faltan?|por pagar)\b(?! pagar)/;
 const OF_THE_RECORD = /\b(?:tu|su|el|la|este|esta)\s+(?:pedido|orden|compra|cita|reserva|cotizacion)\b/;
-/** «Son $42.000», «Quedó en $42.000», without saying of what. */
-const BARE_AMOUNT = /^[^\p{L}]*(?:(?:ya|claro|list[oa]|perfecto|bueno|ok|entonces)[^\p{L}]+)*(?:son|es|seria|serian|quedo en|queda en|quedaria en|vale|valen|cuesta|suma)\b/u;
 /** With only these words around the amount, the sentence tells nothing else. */
 const ONLY_THE_AMOUNT =
   /\b(?:ya|claro|list[oa]|perfecto|son|es|vale|cuesta|suma|quedo|queda|en|un|el|la|lo|de|del|por|a|y|que|con|tu|su|este|esta|pedido|orden|compra|cita|reserva|cotizacion|total|valor|saldo|debes|pagas|pagar|tienes|falta|faltan|te|sale|pesos|importe)\b/g;
+/** Words that name no product: what is left next to the amount is not a charge of its own. */
+const NAMES_NOTHING =
+  /\b(?:todo|cuenta|monto|cobro|precio|suma|cifra|cancel\p{L}*|pag\p{L}*|abon\p{L}*|transf\p{L}*|consign\p{L}*|nequi|daviplata|bancolombia|efectivo|tarjeta|datafono|llave|seria|serian|quedaria|ahora|entonces|para|al|los|las|una?|si|no|te|me|se|hay|recibir|final|nuevo|aqui|gracias|hola|segun|sistema|hoy|manana|minutos?|estado|preparacion|es de)\b/gu;
+/** «La gaseosa cuesta $4.000»: a product that the chat, the catalogue or the order names. */
+function namesProduct(clause: string, ctx: GateContext): boolean {
+  const name = words(ctx.customerName ?? '');
+  const lines = ctx.known.flatMap(({ saved }) => (saved?.lines ?? []).flatMap((line) => words(line.name)));
+  const named = [...words(ctx.heard), ...words(ctx.asked), ...lines];
+  return words(withoutCourtesy(clause).replace(ANY_MONEY, ' ').replace(ONLY_THE_AMOUNT, ' ').replace(NAMES_NOTHING, ' ')).some(
+    (word) => /^\p{L}{3,}$/u.test(word) && !name.includes(word) && named.some((other) => sameWord(other, word)),
+  );
+}
 /** «Lo puedes pagar al Nequi 301…» */
 const PAY_AT = /\b(?:(?:y|l[oa]|puedes|podrias) )*(?:pagar(?:l[oa])?|pagas|paga|transferir(?:l[oa])?|transfiere|consignar(?:l[oa])?|consigna) (?:al|a|por|en|con) (?:nequi|daviplata|bancolombia|efectivo|tarjeta|transferencia)(?: \d{6,})?/g;
 
 /**
- * Review r9 (m1) · DINERO: what it says the customer pays or owes has to be the
- * total or the balance of a saved record, whatever the words around it.
+ * Review r10 (m2) · DINERO: with something saved, every amount has to be its
+ * total or its balance, unless it says what else it charges (the delivery, a
+ * product), whatever the words around it.
  */
 function amountTold(sentence: string, ctx: GateContext): 'agrees' | 'contradicts' | null {
   const records = ctx.known.filter((record) => (record.read || record.live) && record.saved?.total !== undefined);
@@ -481,7 +498,7 @@ function amountTold(sentence: string, ctx: GateContext): 'agrees' | 'contradicts
   const clauses = flat
     .split(/,(?!\d)|;|\s(?:y|pero)\s/)
     .filter((clause) => amountsIn(clause).length > 0 && !OTHER_CHARGE.test(clause))
-    .filter((clause) => TO_PAY.test(clause) || OF_THE_RECORD.test(clause) || (!ofAProduct && BARE_AMOUNT.test(clause)));
+    .filter((clause) => TO_PAY.test(clause) || OF_THE_RECORD.test(clause) || (!ofAProduct && !namesProduct(clause, ctx)));
   if (!clauses.length) return null;
   const unique = [...new Map(records.map((record) => [`${record.kind} ${record.number}`, record])).values()];
   const totals = unique.map(({ saved }) => saved?.total ?? 0);
@@ -537,10 +554,16 @@ export function talksOfSaved(text: string, ctx: GateContext): boolean {
     .some((sentence) => tellsAnySaved(sentence, ctx) || tellsRead(sentence, reads, ctx).told === 'agrees');
 }
 
+/** «Por favor llega 10 minutos antes.», «¡Te esperamos!»: next to what was read, without another hour nor amount. */
+const REMINDS = /^[^\p{L}]*(?:por favor|recuerda|llega|trae|procura|no olvides|ten en cuenta|te esperamos(?: pronto)?[^\p{L}\d]*$)(?!\p{L})/u;
+const remindsOnly = (flat: string): boolean =>
+  REMINDS.test(flat) && !amountsIn(flat).length && ![...flat.matchAll(CLOCK)].length && withoutDate(flat, undefined, '2000-01-01') !== null;
+
 /** Why `text` may not reach the customer, or null when it may. */
 export function gateStop(text: string, ctx: GateContext): GateStop | null {
   if (!text) return null;
-  const whole = tidy(text);
+  // Review r10 (m4): «👍» alone reads as a yes.
+  const whole = /[\p{L}\d]/u.test(text) || !text.trim() ? tidy(text) : '¡Listo!';
   const existing = ctx.known.some((record) => record.live);
   const heard = [ctx.heard, ...ctx.known.map((record) => record.number)].join('\n');
   const [invented] = unprovenClosings(whole, { created: ALL_KINDS, known: [], heard });
@@ -555,6 +578,8 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   const questions = plain(whole).match(/[^.!?\n]*\?/g) ?? [];
   /** What it asks is only whether they want something more. */
   const onlyExtra = !promised && questions.length > 0 && questions.every((question) => EXTRA.test(question));
+  /** DINERO · Another total or hour is only a proposal when the question is about it. */
+  const proposes = asksIfRight(questions) || questions.some((question) => OFFERS_CHANGE.test(question));
   const about = ctx.known.find((record) => record.live)?.kind ?? null;
   let last: KnownRecord | undefined;
   const left: string[] = [];
@@ -563,7 +588,7 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   let read = false;
   for (const sentence of whole.split(SENTENCES)) {
     const said = withoutQuestions(sentence);
-    if (!/\p{L}{2}/u.test(said)) {
+    if (!/\p{L}{2}/u.test(said) && amountTold(said, ctx) === null) {
       left.push(sentence);
       continue;
     }
@@ -572,7 +597,11 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
     last = told.last;
     if (told.untrue) return { kind: last?.kind ?? about ?? reads[0].kind, reason: 'claims' };
     const amount = amountTold(said, ctx);
-    if (amount === 'contradicts' && !(open && (wants || asksIfRight(questions)))) return { kind: last?.kind ?? about ?? reads[0]?.kind ?? null, reason: 'claims' };
+    if (amount === 'contradicts' && !proposes && !(wants && promised)) return { kind: last?.kind ?? about ?? reads[0]?.kind ?? null, reason: 'claims' };
+    // «Es mañana a las 4», of a booking that is at 3: with any other question too.
+    if (!proposes && !promised && anotherWhen(said, ctx.known.filter(({ kind, live, saved }) => kind === 'booking' && live && saved), ctx)) {
+      return { kind: 'booking', reason: 'claims' };
+    }
     if (amount === 'agrees' && !wants) {
       backed = true;
       read = true;
@@ -601,8 +630,8 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
       return ctx.created.size === 0 || CHANGES.test(verb);
     });
     if (pending.length > 0) return { kind: about, reason: 'claims' };
-    // Review r9 (M1): a question about a datum does not undo what it gives for made.
-    if (!existing && ctx.created.size === 0 && open && !promisesPerson(said) && !tellsOfClosed(said, ctx) && saysItIsMade(said, questions)) {
+    // Review r10 (M1): a question does not change the rule; the sentence is read without it.
+    if (!existing && ctx.created.size === 0 && open && !tellsOfClosed(said, ctx) && givesForMade(said, { ...ctx, questions, promised })) {
       return { kind: saleKindOf(said), reason: 'claims' };
     }
     if (existing && (contradicts(said, ctx) || (!open && anotherTime(said, ctx)))) return { kind: about, reason: 'claims' };
@@ -613,7 +642,8 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
     left.push(sentence);
   }
   // «¡Listo, Ana!» next to what was read gives nothing else for done.
-  const polite = (sentence: string) => read && !more && ['courtesy', 'agrees'].includes(plainAnswer(withoutQuestions(sentence)));
+  const polite = (sentence: string) =>
+    read && !more && (['courtesy', 'agrees'].includes(plainAnswer(withoutQuestions(sentence))) || remindsOnly(plain(withoutQuestions(sentence))));
   const rest = backed ? left.filter((sentence) => !polite(sentence)).join('\n') : whole;
   if (!/\p{L}{2}/u.test(rest)) return null;
   const [unproven] = unprovenClosings(rest, { created: ctx.created, known: [], heard });
@@ -631,7 +661,8 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   if (answer === 'unclear') return asksAboutProducts(ctx, rest, existing) ? null : { kind: about, reason: 'unclear' };
   // Asked to change what exists, only prices and how the store works are not a yes:
   // «No te cobraremos nada», «nos vemos a las 4».
-  if (wants && existing && !backed && (!open || onlyExtra) && acceptsChange(rest, ctx)) return { kind: about, reason: 'claims' };
+  // Review r10 (m1): nor does a question about something else («¿pagas en efectivo?»).
+  if (wants && existing && !backed && !proposes && !promised && acceptsChange(rest, ctx, open && !onlyExtra)) return { kind: about, reason: 'claims' };
   if (wants && existing && !open && !backed && !givesFacts(rest)) return { kind: about, reason: 'unclear' };
   // «Quiero una pizza» → «¡Con gusto, Ana!» reads as a yes too.
   if (wants && !open && !backed && plainAnswer(rest) === 'courtesy') return { kind: about, reason: 'unclear' };
@@ -643,7 +674,7 @@ export function gateStop(text: string, ctx: GateContext): GateStop | null {
   }
   // «Gracias» → «¡Con gusto, Ana!», with the data given before and nothing created.
   const saysBye = onlyThanks(ctx.asked) || acknowledges(ctx.asked) || (nothingElse && nothingMore(ctx.asked, ctx.saidBefore));
-  const toldAsMade = ctx.saidBefore.split(SENTENCES).some((sentence) => saysItIsMade(withoutQuestions(sentence)));
+  const toldAsMade = ctx.saidBefore.split(SENTENCES).some((sentence) => /\p{L}{2}/u.test(withoutQuestions(sentence)) && givesForMade(withoutQuestions(sentence), { ...ctx, questions: [] }));
   if (ctx.gaveBefore && saysBye && !ctx.known.length && (!open || onlyExtra) && (ctx.closes || toldAsMade) && !refuses(rest)) {
     return { kind: saleKindOf(ctx.saidBefore), reason: 'unclear' };
   }
