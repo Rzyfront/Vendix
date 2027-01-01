@@ -1,12 +1,13 @@
 import type { Server as HttpServer } from 'http';
 import type { AddressInfo } from 'net';
 import { createHash } from 'crypto';
-import { ForbiddenException, INestApplication, Logger } from '@nestjs/common';
+import { INestApplication, Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { AIToolRegistry } from '../../../../ai-engine/tools/ai-tool-registry';
 import { ApiCatalogService } from '../../../../ai-engine/tools/bridge/api-catalog.service';
 import type { RegisteredTool } from '../../../../ai-engine/tools/interfaces/tool.interface';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
@@ -182,7 +183,7 @@ describe('cambios que propone una IA externa', () => {
       bodyType: () => undefined,
       queryFields: () => [],
       check: async () => {
-        if (!can_configure) throw new ForbiddenException();
+        if (!can_configure) throw new VendixHttpException(ErrorCodes.AUTH_PERM_001);
       },
       read: async () => ({ data: { pos } }),
       call: async (route: string, { body }: any) => {
@@ -191,7 +192,7 @@ describe('cambios que propone una IA externa', () => {
         return {};
       },
     };
-    const config = new McpConfigService(panel as never, {} as never, { emit: jest.fn() } as never);
+    const config = new McpConfigService(panel as never, confirmations as never, { emit: jest.fn() } as never);
 
     const module = await Test.createTestingModule({
       controllers: [McpController],
@@ -349,14 +350,14 @@ describe('cambios que propone una IA externa', () => {
     it('si pierde el permiso antes de aprobar, no se aplica', async () => {
       const id = await proposed(datos, accion);
       can_configure = false;
-      expect(await codeOf(approve(id))).toMatch(/^MCP_CHANGE_/);
+      expect((await approve(id)).status).toBe('changed');
       expect(saved).not.toHaveBeenCalled();
     });
 
     it('si alguien lo cambió mientras tanto, no se aplica', async () => {
       const id = await proposed({ ...datos, datos: { tips: { enabled: true } } }, accion);
       pos = { tips: { enabled: true } };
-      expect(await codeOf(approve(id))).toMatch(/^MCP_CHANGE_/);
+      expect((await approve(id)).status).toBe('changed');
       expect(saved).not.toHaveBeenCalled();
     });
 

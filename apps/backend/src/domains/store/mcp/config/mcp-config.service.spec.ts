@@ -89,7 +89,7 @@ describe('configuración de la tienda por MCP', () => {
   const read = async (seccion: string, args: object = {}) =>
     JSON.parse(
       (await as(async () =>
-        config.registry.get(`read_settings_${seccion}`)!.handler(args as never, {} as never),
+        config.registry.get(`read_settings_${seccion}`)!.handler!(args as never, {} as never),
       )) as string,
     );
   const preview = (seccion: string, args: object, extra: object = {}) =>
@@ -100,7 +100,7 @@ describe('configuración de la tienda por MCP', () => {
   const apply = async (seccion: string, args: object) =>
     JSON.parse(
       (await as(async () =>
-        config.registry.get(`change_settings_${seccion}`)!.handler(args as never, {} as never),
+        config.registry.get(`change_settings_${seccion}`)!.handler!(args as never, {} as never),
       )) as string,
     );
 

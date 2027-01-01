@@ -405,7 +405,15 @@ export class McpToolsService implements McpSurface<McpSession> {
       text: JSON.stringify({
         consultas: queries.map((tool) => describe(tool, tool.parameters)),
         ...(changes.length
-          ? { cambios: changes.map((tool) => describe(tool, proposableParameters(tool))) }
+          ? { cambios: changes.map((tool) =>
+                // Los de Configuración ya declaran solo lo que aceptan.
+                describe(
+                  tool,
+                  McpConfigService.isChange(tool.name)
+                    ? tool.parameters
+                    : proposableParameters(tool),
+                ),
+              ) }
           : {}),
         siguiente:
           next.join(' ') ||
