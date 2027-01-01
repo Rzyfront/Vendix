@@ -34,7 +34,8 @@ interface FiguresTable {
 
 const COLUMN_DECIMALS: readonly unknown[] = [',', '.', 'both', 'mixed', 'lone'];
 
-function inherited(decided_by: unknown): QuantityDecimals | null {
+/** What a table that took some rows of the column keeps of it. */
+export function inheritedDecimals(decided_by: unknown): QuantityDecimals | null {
   const saved = (decided_by as Record<string, unknown> | null | undefined)?.[QUANTITY_DECIMALS_KEY] as Partial<QuantityDecimals> | null | undefined;
   return saved && typeof saved.cell === 'number' && COLUMN_DECIMALS.includes(saved.decimal) ? (saved as QuantityDecimals) : null;
 }
@@ -49,7 +50,7 @@ export async function quantityDecimals(client: FiguresClient, table: FiguresTabl
   const layout = compileLayout(readLayoutOps(table.layout_ops));
   const [cell, ...others] = cellsOfColumn(ref, layout, map.length + layout.merges.length);
   if (cell === undefined || others.length > 0 || layout.splits.some((op) => op.col === Number(ref))) return null;
-  const from = inherited(table.decided_by);
+  const from = inheritedDecimals(table.decided_by);
   if (from?.cell === cell) return from;
   const out = [...layout.dropped, ...(layout.headerRowRef ? [layout.headerRowRef] : [])];
   const decimal = columnDecimal(await figuresOf(client, table, cell, out));

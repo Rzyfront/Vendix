@@ -47,7 +47,7 @@ import type { CrmSegmentMembersImportTarget } from '../adapters/crm-segments/crm
 import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
 import type { ProductsImportTargetAdapter } from '../adapters/products-import-target.adapter';
 import { asksMeasure, countsWithoutUnit, MEASURE_DECISION, needsColumn, readMeasureAnswer, saysAnswered, withStatedUnits, type ColumnDecimal, type MeasureAnswer } from '../adapters/products-measure';
-import { quantityDecimals } from './quantity-decimals';
+import { inheritedDecimals, quantityDecimals } from './quantity-decimals';
 import { stockColumnMovement } from '../apply/import-apply.types';
 import { formatOptionLabels } from '../classify/cascade/format-ops';
 import { IMPORT_CASCADE_NOTICES, IMPORT_STOCK_FIELDS } from '../classify/cascade/target-labels';
@@ -802,8 +802,12 @@ export class ImportStagingValidationService {
     }
     if (retired.size > 0 && !cards.some((card) => card.status === 'open' && !retired.has(card.id))) await this.dropDoubtfulNotice(ctx);
 
+    // «Corregir ahora» and «Dividir» bring some rows of a column that already told it.
+    const told = table.target_key === 'products' ? inheritedDecimals(table.decided_by) : null;
+    const settled = told?.decimal === ',' || told?.decimal === '.' ? String(told.cell) : null;
     for (const { ref, field } of columns) {
       if (!figures.has(ref) || !decimals.get(ref)?.doubt) continue;
+      if (field === 'stock_quantity' && ref === settled) continue;
       const mine = cards.filter((card) => !retired.has(card.id) && decisionColumn(card.suggested) === ref);
       if (mine.some((card) => card.status === 'open' || asksDecimals(card))) continue;
       await this.decisions.ensure(run, {
