@@ -408,17 +408,20 @@ export class ImportRetentionService {
     summary: ImportRetentionSummary,
   ): Promise<void> {
     const store = { store_id: run.store_id };
+    // Each chunk is cut at the id of its last row, read once. As `IN (… LIMIT n)`, a
+    // table without fresh statistics made Postgres run the list again for every row.
+    const withData = Prisma.sql`(i."normalized_row" IS NOT NULL OR i."before" IS NOT NULL OR i."after" IS NOT NULL
+      OR i."after_hash" IS NOT NULL OR i."receipt" IS NOT NULL)`;
     const items = await this.inChunks(run, now, budget, 'items', IMPORT_CLEANUP_ITEM_CHUNK, (tx) =>
       importScopedExecuteRaw(
         tx,
-        importScopedSql`UPDATE "import_run_items"
+        importScopedSql`UPDATE "import_run_items" i
           SET "normalized_row" = NULL, "before" = NULL, "after" = NULL, "after_hash" = NULL, "receipt" = NULL
-          WHERE "run_id" = ${run.id} AND ${tenantSql(store)} AND "id" IN (
-            SELECT i."id" FROM "import_run_items" i
-            WHERE i."run_id" = ${run.id} AND ${tenantSql(store, 'i')}
-              AND (i."normalized_row" IS NOT NULL OR i."before" IS NOT NULL OR i."after" IS NOT NULL
-                OR i."after_hash" IS NOT NULL OR i."receipt" IS NOT NULL)
-            ORDER BY i."id" LIMIT ${IMPORT_CLEANUP_ITEM_CHUNK})`,
+          WHERE i."run_id" = ${run.id} AND ${tenantSql(store, 'i')} AND ${withData} AND i."id" <= (
+            SELECT max(c."id") FROM (
+              SELECT i."id" FROM "import_run_items" i
+              WHERE i."run_id" = ${run.id} AND ${tenantSql(store, 'i')} AND ${withData}
+              ORDER BY i."id" LIMIT ${IMPORT_CLEANUP_ITEM_CHUNK}) c)`,
       ),
     );
     summary.items_cleared += items.rows;
@@ -426,10 +429,11 @@ export class ImportRetentionService {
       importScopedExecuteRaw(
         tx,
         importScopedSql`DELETE FROM "import_staging_rows"
-          WHERE "run_id" = ${run.id} AND ${tenantSql(store)} AND "id" IN (
-            SELECT s."id" FROM "import_staging_rows" s
-            WHERE s."run_id" = ${run.id} AND ${tenantSql(store, 's')}
-            ORDER BY s."id" LIMIT ${IMPORT_CLEANUP_STAGING_CHUNK})`,
+          WHERE "run_id" = ${run.id} AND ${tenantSql(store)} AND "id" <= (
+            SELECT max(c."id") FROM (
+              SELECT s."id" FROM "import_staging_rows" s
+              WHERE s."run_id" = ${run.id} AND ${tenantSql(store, 's')}
+              ORDER BY s."id" LIMIT ${IMPORT_CLEANUP_STAGING_CHUNK}) c)`,
       ),
     );
     summary.staging_rows += staging.rows;
