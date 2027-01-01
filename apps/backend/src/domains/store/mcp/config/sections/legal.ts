@@ -1,6 +1,7 @@
 import { MCP_MAX_CONFIG_SUMMARY } from '../../mcp.constants';
 import { op, Rechazo, type Campos, type Mirar, type Seccion } from '../mcp-config.types';
 import { leerRuta } from '../mcp-config.text';
+import { isAppOnlyAppType } from '../../../apps/shared/app-domain-aliases';
 
 /** Lo que se guarda de un documento que ya existe: su texto no cambia. */
 const DATOS_DOCUMENTO: Campos = {
@@ -36,6 +37,54 @@ async function versionLibre(
     );
   }
   return undefined;
+}
+
+/** Las apps se abren en todas sus direcciones; lo demás, solo en una. */
+async function otrasDirecciones(mirar: Mirar, actual: unknown): Promise<string[] | undefined> {
+  const dominios = (await mirar('GET store/domains', {
+    app_type: leerRuta(actual, 'app_type'),
+    status: 'active',
+    limit: 100,
+  })) as unknown[] | undefined;
+  return dominios
+    ?.filter((dominio) => leerRuta(dominio, 'id') !== leerRuta(actual, 'id'))
+    .map((dominio) => String(leerRuta(dominio, 'hostname')));
+}
+
+const dejanDeAbrir = (direcciones: string[] | undefined): string | undefined => {
+  if (!direcciones) return 'Cualquier otra dirección que hoy abra lo mismo dejará de funcionar.';
+  if (!direcciones.length) return undefined;
+  const varias = direcciones.length > 1;
+  return `Hoy abre en ${direcciones.join(', ')}: ${
+    varias ? 'esas direcciones dejarán' : 'esa dirección dejará'
+  } de funcionar, con sus enlaces compartidos y sus QR impresos.`;
+};
+
+async function alDejarPrincipal(
+  mirar: Mirar,
+  _datos: unknown,
+  actual: unknown,
+): Promise<string | undefined> {
+  return isAppOnlyAppType(leerRuta(actual, 'app_type') as string)
+    ? undefined
+    : dejanDeAbrir(await otrasDirecciones(mirar, actual));
+}
+
+/** Un dominio propio convive con el anterior; un subdominio suelto lo apaga. */
+async function alConectar(
+  mirar: Mirar,
+  _datos: unknown,
+  actual: unknown,
+): Promise<string | undefined> {
+  if (leerRuta(actual, 'status') === 'active') return undefined;
+  const otras = await otrasDirecciones(mirar, actual);
+  if (leerRuta(actual, 'ownership') !== 'custom_domain' && !leerRuta(actual, 'domain_root_id')) {
+    const aviso = dejanDeAbrir(otras);
+    return aviso && `Cuando termine de conectarse: ${aviso}`;
+  }
+  return otras?.length
+    ? `La tienda sigue abriendo también en ${otras.join(', ')}, hasta que dejes este como principal.`
+    : undefined;
 }
 
 export const legal: Seccion = {
@@ -99,8 +148,16 @@ export const legal: Seccion = {
         agregar: op(
           'POST store/domains',
           'Agregar un dominio',
-          { hostname: 'Dominio', app_type: 'Qué abre' },
-          { exige: ['app_type'], fijo: { config: {} } },
+          { hostname: 'Dominio', app_type: 'Qué abre', ownership: 'De quién es' },
+          {
+            // Sin `ownership`, la ruta lo activa como si fuera de Vendix y nunca se verifica.
+            exige: ['app_type', 'ownership'],
+            fijo: { config: {} },
+            no_si: ({ ownership }) =>
+              ['custom_domain', 'custom_subdomain', 'vendix_subdomain'].includes(String(ownership))
+                ? undefined
+                : 'En `ownership` va `custom_domain` (mitienda.com), `custom_subdomain` (tienda.miempresa.com) o `vendix_subdomain` (una dirección de Vendix).',
+          },
         ),
         verificar: op('POST store/domains/:id/verify', 'Verificar el dominio', undefined, {
           // La ruta responde bien aunque el registro no aparezca.
@@ -118,6 +175,7 @@ export const legal: Seccion = {
           'Seguir conectando el dominio (conexión segura y publicación)',
           undefined,
           {
+            revisa: { rutas: ['GET store/domains'], con: alConectar },
             resultado: (respuesta) =>
               leerRuta(respuesta, 'status') === 'active'
                 ? 'El dominio quedó conectado.'
@@ -130,6 +188,7 @@ export const legal: Seccion = {
           undefined,
           {
             aviso: 'Los enlaces de la tienda usarán esta dirección.',
+            revisa: { rutas: ['GET store/domains'], con: alDejarPrincipal },
             no_si: (_datos, actual) =>
               leerRuta(actual, 'ownership') !== 'vendix_subdomain' &&
               leerRuta(actual, 'status') !== 'active'

@@ -341,6 +341,188 @@ describe('configuración de la tienda por MCP', () => {
     expect(await crear({ is_package_unit: true, units_per_package: 6 })).toMatchObject({ status: 'ok' });
   });
 
+  describe('una tarifa cobra con un solo dato', () => {
+    const editar = (datos: object) =>
+      preview('ventas', { ajuste: 'tarifas', operacion: 'editar', id: 1, datos });
+    beforeEach(() => {
+      store['GET store/price-tiers/:id'] = {
+        id: 1, name: 'Mayorista', adjustment_type: 'fixed_price', adjustment_value: '5000',
+        discount_percentage: '0', is_default: false,
+      };
+    });
+
+    it('un descuento en una tarifa de precio fijo no se propone', async () => {
+      expect(await editar({ discount_percentage: 10 })).toMatchObject({
+        status: 'error', message: expect.stringContaining('es de precio fijo y el descuento'),
+      });
+      expect(
+        await preview('ventas', {
+          ajuste: 'tarifas', operacion: 'crear',
+          datos: { name: 'X', adjustment_type: 'percent_surcharge', adjustment_value: 5, discount_percentage: 10 },
+        }),
+      ).toMatchObject({ status: 'error' });
+    });
+
+    it('un valor de ajuste en una tarifa por descuento tampoco', async () => {
+      store['GET store/price-tiers/:id'] = { id: 1, name: 'Mayorista', adjustment_type: 'percent_discount' };
+      expect(await editar({ adjustment_value: 10 })).toMatchObject({
+        status: 'error', message: expect.stringContaining('`discount_percentage`'),
+      });
+      expect(await editar({ discount_percentage: 10 })).toMatchObject({ status: 'ok' });
+    });
+
+    it('al cambiar de tipo dice qué se borra y qué queda', async () => {
+      expect(await editar({ adjustment_type: 'percent_discount', discount_percentage: 10 })).toMatchObject({
+        status: 'ok', message: 'Se borra el valor del ajuste que había: 5.000.',
+      });
+      expect(await editar({ adjustment_type: 'percent_discount' })).toMatchObject({
+        status: 'ok', message: expect.stringContaining('El descuento queda en 0 %.'),
+      });
+      expect(await editar({ adjustment_type: 'fixed_amount_discount' })).toMatchObject({
+        status: 'ok', message: 'El valor del ajuste sigue en 5.000.',
+      });
+    });
+
+    it('la predeterminada no se elimina', async () => {
+      const eliminar = () => preview('ventas', { ajuste: 'tarifas', operacion: 'eliminar', id: 1 });
+      expect(await eliminar()).toMatchObject({ status: 'ok', message: expect.stringContaining('no se borra') });
+      store['GET store/price-tiers/:id'] = { id: 1, name: 'General', is_default: true };
+      expect(await eliminar()).toMatchObject({
+        status: 'error', message: expect.stringContaining('Deja otra como predeterminada'),
+      });
+    });
+  });
+
+  describe('dominios: qué dirección deja de abrir', () => {
+    const proponer = (operacion: string) =>
+      preview('legal', { ajuste: 'dominios', operacion, id: 2 });
+    let query: unknown;
+    const dominio = (datos: object, otros: string[] = ['mi-tienda.vendix.online']) => {
+      store['GET store/domains/:id'] = {
+        id: 2, hostname: 'mitienda.com', app_type: 'STORE_ECOMMERCE', ownership: 'custom_domain', ...datos,
+      };
+      store['GET store/domains'] = (asked: unknown) => {
+        query = asked;
+        return [{ id: 2, hostname: 'mitienda.com' }, ...otros.map((hostname, index) => ({ id: 10 + index, hostname }))];
+      };
+    };
+
+    it('dejar uno como principal apaga el anterior', async () => {
+      dominio({ status: 'active' });
+      expect(await proponer('dejar_principal')).toMatchObject({
+        status: 'ok',
+        message: expect.stringContaining('mi-tienda.vendix.online: esa dirección dejará de funcionar'),
+      });
+      expect(query).toMatchObject({ app_type: 'STORE_ECOMMERCE', status: 'active' });
+      dominio({ status: 'active' }, []);
+      expect(await proponer('dejar_principal')).toMatchObject({
+        message: 'Los enlaces de la tienda usarán esta dirección.',
+      });
+    });
+
+    it('una app sigue abriendo en todas sus direcciones', async () => {
+      dominio({ status: 'active', app_type: 'STORE_BOOKING' });
+      expect(await proponer('dejar_principal')).toMatchObject({
+        message: 'Los enlaces de la tienda usarán esta dirección.',
+      });
+    });
+
+    it('conectar un subdominio propio apaga el anterior; un dominio propio, no', async () => {
+      dominio({ status: 'propagating', ownership: 'custom_subdomain' });
+      expect(await proponer('conectar')).toMatchObject({
+        message: expect.stringContaining('esa dirección dejará de funcionar'),
+      });
+      dominio({ status: 'propagating' });
+      expect(await proponer('conectar')).toMatchObject({
+        message: 'La tienda sigue abriendo también en mi-tienda.vendix.online, hasta que dejes este como principal.',
+      });
+    });
+
+    it('agregar uno exige decir de quién es: sin eso quedaría activo sin verificar', async () => {
+      const agregar = (datos: object) => ({
+        ajuste: 'dominios', operacion: 'agregar',
+        datos: { hostname: 'mitienda.com', app_type: 'STORE_ECOMMERCE', ...datos },
+      });
+      expect(await preview('legal', agregar({}))).toMatchObject({
+        status: 'error', message: expect.stringContaining('De quién es'),
+      });
+      expect(await preview('legal', agregar({ ownership: 'vendix_core' }))).toMatchObject({ status: 'error' });
+      await apply('legal', agregar({ ownership: 'custom_domain' }));
+      expect(sent[0].call.body).toMatchObject({ hostname: 'mitienda.com', ownership: 'custom_domain' });
+    });
+  });
+
+  it('el valor que se le paga al conductor no se propone sin la forma de pago', async () => {
+    store['GET store/vehicles/:id'] = { id: 1, plate: 'ABC123', settlement_type: 'none' };
+    store['GET store/users/management'] = [{ id: 5, first_name: 'Ana', last_name: 'Ruiz' }];
+    const editar = (datos: object) =>
+      preview('industria', { ajuste: 'vehiculos', operacion: 'editar', id: 1, datos });
+    const falta = { status: 'error', message: expect.stringContaining('Falta cómo se le paga') };
+    expect(await editar({ settlement_rate: 8000 })).toMatchObject(falta);
+    expect(
+      await preview('industria', {
+        ajuste: 'vehiculos', operacion: 'crear',
+        datos: { plate: 'XYZ987', type: 'motorcycle', brand: 'AKT', model_name: 'NKD', capacity_kg: 50, primary_driver_id: 5, settlement_rate: 8000 },
+      }),
+    ).toMatchObject(falta);
+    expect(await editar({ settlement_rate: 8000, settlement_type: 'per_delivery' })).toMatchObject({ status: 'ok' });
+  });
+
+  it('un rol de la empresa no se cambia desde la tienda, ni se elimina uno con personas', async () => {
+    store['GET store/roles/:id'] = { id: 8, name: 'supervisor', is_system_role: false, scope: 'organization' };
+    expect(
+      await preview('equipo', { ajuste: 'roles', operacion: 'editar', id: 8, datos: { description: 'x' } }),
+    ).toMatchObject({ status: 'error', message: expect.stringContaining('Es un rol de tu empresa') });
+    const eliminar = () => preview('equipo', { ajuste: 'roles', operacion: 'eliminar', id: 3 });
+    store['GET store/roles/:id'] = { id: 3, name: 'cajero', scope: 'store', _count: { user_roles: 2 } };
+    expect(await eliminar()).toMatchObject({
+      status: 'error', message: expect.stringContaining('Hay personas con ese rol'),
+    });
+    store['GET store/roles/:id'] = { id: 3, name: 'cajero', scope: 'store', _count: { user_roles: 0 } };
+    expect(await eliminar()).toMatchObject({ status: 'ok' });
+  });
+
+  it('un plan de membresía: pregunta por el impuesto y no dice que eliminó lo que desactivó', async () => {
+    store['GET store/memberships/plans/:id'] = { id: 1, name: 'Mes', tax_category_id: 4, tax_is_inclusive: true };
+    store['GET store/taxes'] = [{ id: 4, name: 'INC' }, { id: 6, name: 'IVA' }];
+    const editar = (datos: object) =>
+      preview('industria', { ajuste: 'planes_gimnasio', operacion: 'editar', id: 1, datos });
+    expect(await editar({ tax_category_id: 6 })).toMatchObject({
+      status: 'error', message: expect.stringContaining('`tax_is_inclusive`'),
+    });
+    expect(await editar({ tax_category_id: 6, tax_is_inclusive: false })).toMatchObject({ status: 'ok' });
+    expect(await editar({ tax_category_id: null })).toMatchObject({ status: 'ok' });
+    answer_of = { deleted: false, deactivated: true };
+    expect(
+      await apply('industria', { ajuste: 'planes_gimnasio', operacion: 'eliminar', id: 1 }),
+    ).toEqual({ resumen: expect.stringContaining('quedó desactivado') });
+  });
+
+  it('las reservas de más se rechazan antes de aprobar si falta su permiso', async () => {
+    store['GET store/settings'] = { hospitality: { default_overbooking_allowance: 2 } };
+    store['GET store/hospitality/unit-types/:id'] = { id: 2, name: 'Doble', overbooking_allowance: 2 };
+    const sin = { is_owner: false };
+    const casos = [
+      { ajuste: 'hoteleria', operacion: 'editar', datos: { default_overbooking_allowance: 3 } },
+      { ajuste: 'tipos_habitacion', operacion: 'editar', id: 2, datos: { overbooking_allowance: 3 } },
+      {
+        ajuste: 'tipos_habitacion', operacion: 'crear',
+        datos: { name: 'Suite', code: 'SU', base_price: 100, max_adults: 2, overbooking_allowance: 3 },
+      },
+    ];
+    for (const caso of casos) {
+      expect(await preview('industria', caso, sin)).toMatchObject({
+        status: 'error', message: expect.stringContaining('permiso de tarifas'),
+      });
+      expect(await preview('industria', caso)).toMatchObject({ status: 'ok' });
+    }
+    expect(
+      await preview('industria', {
+        ajuste: 'hoteleria', operacion: 'editar', datos: { check_in_time: '14:00', default_overbooking_allowance: 2 },
+      }, sin),
+    ).toMatchObject({ status: 'ok' });
+  });
+
   it('el tipo de horario no se escoge: sale de las horas', async () => {
     expect(
       await preview('negocio', {

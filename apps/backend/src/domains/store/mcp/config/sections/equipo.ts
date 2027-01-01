@@ -81,7 +81,9 @@ export const equipo: Seccion = {
       fijo_si: (rol) =>
         leerRuta(rol, 'is_system_role') === true
           ? 'Es un rol de Vendix y no se cambia. Crea uno propio.'
-          : undefined,
+          : leerRuta(rol, 'scope') === 'organization'
+            ? 'Es un rol de tu empresa y no se cambia desde la tienda: se cambia en el panel de la organización. Aquí puedes crear uno propio.'
+            : undefined,
       dueno: true,
       cambios: {
         crear: op('POST store/roles', 'Crear un rol', {
@@ -104,9 +106,14 @@ export const equipo: Seccion = {
           PERMISOS,
           { aviso: 'Los pierden todas las personas que tienen ese rol.' },
         ),
-        eliminar: op('DELETE store/roles/:id', 'Eliminar el rol'),
+        eliminar: op('DELETE store/roles/:id', 'Eliminar el rol', undefined, {
+          no_si: (_datos, actual) =>
+            Number(leerRuta(actual, '_count.user_roles')) > 0
+              ? 'Hay personas con ese rol y así no se puede eliminar. Cámbiales el rol primero.'
+              : undefined,
+        }),
       },
-      nota: 'Los números de los permisos están en el ajuste `permisos`. Los roles de Vendix no se pueden cambiar.',
+      nota: 'Los números de los permisos están en el ajuste `permisos`. Los roles de Vendix y los de la empresa no se pueden cambiar.',
     },
     permisos: {
       label: 'Permisos que puede tener un rol',

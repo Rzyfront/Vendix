@@ -56,6 +56,13 @@ export const OPCIONES: Readonly<Record<string, Opciones>> = {
     parking: 'parqueadero',
   },
   amount_scope: { per_package: 'por paquete', per_unit: 'por unidad' },
+  ownership: {
+    custom_domain: 'dominio propio',
+    custom_subdomain: 'subdominio propio',
+    third_party_subdomain: 'subdominio de otra empresa',
+    vendix_core: 'dominio interno de Vendix',
+    vendix_subdomain: 'dirección de Vendix',
+  },
   app_type: {
     STORE_ADMIN: 'panel de la tienda',
     STORE_BOOKING: 'reservas',

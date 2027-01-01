@@ -125,7 +125,10 @@ export const inventario: Seccion = {
           'Activar o desactivar el proveedor',
           { state: 'Estado' },
         ),
-        eliminar: op('DELETE store/inventory/suppliers/:id', 'Eliminar el proveedor'),
+        eliminar: op('DELETE store/inventory/suppliers/:id', 'Eliminar el proveedor', undefined, {
+          aviso:
+            'Queda archivado, y deja de ser la transportadora de los métodos de envío y las rutas que lo usan.',
+        }),
       },
     },
   },

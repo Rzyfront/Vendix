@@ -1,5 +1,5 @@
 import { ajustes, leido, op, renglones, type Campos, type Seccion } from '../mcp-config.types';
-import { leerRuta } from '../mcp-config.text';
+import { escribir, leerRuta } from '../mcp-config.text';
 
 const TARIFA: Campos = {
   name: 'Nombre',
@@ -17,16 +17,50 @@ const TARIFA: Campos = {
   sort_order: 'Orden',
 };
 
-/** La tarifa por descuento ignora `adjustment_value` sin avisar. */
+const comoCambia = (datos: Record<string, unknown>, actual: unknown): unknown =>
+  datos.adjustment_type ?? leerRuta(actual, 'adjustment_type') ?? 'percent_discount';
+
+/** Cada tipo de tarifa cobra con un solo dato e ignora el otro sin avisar. */
 function descuentoEnSuDato(
   datos: Record<string, unknown>,
   actual: unknown,
 ): string | undefined {
-  const type =
-    datos.adjustment_type ?? leerRuta(actual, 'adjustment_type') ?? 'percent_discount';
-  return datos.adjustment_value !== undefined && type === 'percent_discount'
-    ? 'En una tarifa por porcentaje de descuento, el porcentaje va en `discount_percentage`.'
+  const type = comoCambia(datos, actual);
+  if (type === 'percent_discount') {
+    return datos.adjustment_value !== undefined
+      ? 'En una tarifa por porcentaje de descuento, el porcentaje va en `discount_percentage`.'
+      : undefined;
+  }
+  return Number(datos.discount_percentage) > 0
+    ? `Esta tarifa es de ${escribir(type, 'adjustment_type')} y el descuento en porcentaje no cambiaría el precio. Para dar un descuento, cambia también «Cómo cambia el precio» (\`adjustment_type\`) a \`percent_discount\`. Si no, el valor va en \`adjustment_value\`.`
     : undefined;
+}
+
+/** Al cambiar de tipo, el precio queda con un valor que nadie escribió. */
+async function tarifaCambiaDeTipo(
+  _mirar: unknown,
+  datos: Record<string, unknown>,
+  actual: unknown,
+): Promise<string | undefined> {
+  const type = comoCambia(datos, actual);
+  if (type === comoCambia({}, actual)) return undefined;
+  const valor = Number(leerRuta(actual, 'adjustment_value') ?? 0);
+  if (type !== 'percent_discount') {
+    return valor && datos.adjustment_value === undefined
+      ? `El valor del ajuste sigue en ${escribir(valor)}.`
+      : undefined;
+  }
+  const descuento = Number(leerRuta(actual, 'discount_percentage') ?? 0);
+  return (
+    [
+      valor ? `Se borra el valor del ajuste que había: ${escribir(valor)}.` : '',
+      datos.discount_percentage === undefined
+        ? `El descuento queda en ${escribir(descuento)} %.`
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' ') || undefined
+  );
 }
 
 /** La ruta decide si es un paquete por las unidades e ignora el otro dato. */
@@ -131,8 +165,15 @@ export const ventas: Seccion = {
         }),
         editar: op('PATCH store/price-tiers/:id', 'Cambiar la tarifa', TARIFA, {
           no_si: tarifaQueNoCuadra,
+          revisa: { rutas: [], con: tarifaCambiaDeTipo },
         }),
-        eliminar: op('DELETE store/price-tiers/:id', 'Eliminar la tarifa'),
+        eliminar: op('DELETE store/price-tiers/:id', 'Eliminar la tarifa', undefined, {
+          aviso: 'Deja de usarse, pero no se borra: se puede volver a activar.',
+          no_si: (_datos, actual) =>
+            leerRuta(actual, 'is_default') === true
+              ? 'Es la tarifa predeterminada y no se puede eliminar. Deja otra como predeterminada primero.'
+              : undefined,
+        }),
       },
     },
     perfiles_cotizacion: {

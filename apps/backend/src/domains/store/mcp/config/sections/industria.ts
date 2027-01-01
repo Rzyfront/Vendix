@@ -9,9 +9,11 @@ import {
   renglones,
   type Ajuste,
   type Campos,
+  type Mirar,
   type Seccion,
 } from '../mcp-config.types';
 import { escribir, leerRuta } from '../mcp-config.text';
+import { assertCanChangeOverbooking } from '../../../hospitality/unit-types/overbooking-permission';
 import { STATION_TYPE_RULE_KEYS } from '../../../service-stations/dto/station.dto';
 
 const PANTALLA: Campos = {
@@ -217,6 +219,45 @@ const VEHICULO: Campos = {
   is_active: 'Activo',
 };
 
+/** Sin forma de pago, el valor no se guarda o no rige. */
+function pagoSinForma(datos: Record<string, unknown>, actual: unknown): string | undefined {
+  const forma = datos.settlement_type ?? leerRuta(actual, 'settlement_type') ?? 'none';
+  return Number(datos.settlement_rate) > 0 && forma === 'none'
+    ? 'Falta cómo se le paga al conductor (`settlement_type`): sin eso, el valor no se usa.'
+    : undefined;
+}
+
+/** Con otro impuesto, la ruta decide sola si va incluido, y cambia lo que se cobra. */
+function impuestoSinModo(datos: Record<string, unknown>, actual: unknown): string | undefined {
+  const impuesto = datos.tax_category_id;
+  return impuesto &&
+    Number(impuesto) !== Number(leerRuta(actual, 'tax_category_id')) &&
+    typeof datos.tax_is_inclusive !== 'boolean'
+    ? 'Falta decir si el impuesto ya va incluido en el precio (`tax_is_inclusive`): `true` lo incluye y `false` lo suma. Pregúntaselo a la persona.'
+    : undefined;
+}
+
+/** Las reservas de más piden otro permiso, que la ruta revisa al guardar. */
+const reservasDeMas = (nuevo: unknown, hoy: unknown): void => {
+  if (nuevo !== undefined && Number(nuevo) !== Number(hoy ?? 0)) assertCanChangeOverbooking();
+};
+
+async function reservasDeMasAlCrear(
+  mirar: Mirar,
+  datos: Record<string, unknown>,
+): Promise<undefined> {
+  if (datos.overbooking_allowance === undefined) return undefined;
+  const ajustes_tienda = await mirar('GET store/settings');
+  // Sin poder ver el valor de la tienda, lo decide la ruta.
+  if (ajustes_tienda) {
+    reservasDeMas(
+      datos.overbooking_allowance,
+      leerRuta(ajustes_tienda, 'hospitality.default_overbooking_allowance'),
+    );
+  }
+  return undefined;
+}
+
 const HORARIO = (dia: string) => ({
   label: 'Horario',
   leer: filas(dia === 'weekday' ? 'schedules' : 'items', dia, 'start_time', 'end_time', 'is_active'),
@@ -337,6 +378,17 @@ export const industria: Seccion = {
       booking_hold_minutes: 'Minutos para pagar la reserva en línea',
       payment_resubmit_minutes: 'Minutos para volver a enviar el pago',
       ical_import_interval_minutes: 'Cada cuántos minutos se leen los calendarios',
+    }, {
+      revisa: {
+        rutas: [],
+        con: async (_mirar, datos, actual) => {
+          reservasDeMas(
+            datos.default_overbooking_allowance,
+            leerRuta(actual, 'default_overbooking_allowance'),
+          );
+          return undefined;
+        },
+      },
     }),
     correos_huesped: ajustes('hospitality', 'Correos al huésped', {
       guest_email_confirmation: 'Al confirmar la reserva',
@@ -350,7 +402,9 @@ export const industria: Seccion = {
       lee: 'GET store/hospitality/unit-types',
       uno: 'GET store/hospitality/unit-types/:id',
       cambios: {
-        crear: op('POST store/hospitality/unit-types', 'Crear un tipo de habitación', TIPO_HABITACION),
+        crear: op('POST store/hospitality/unit-types', 'Crear un tipo de habitación', TIPO_HABITACION, {
+          revisa: { rutas: ['GET store/settings'], con: reservasDeMasAlCrear },
+        }),
         editar: op(
           'PATCH store/hospitality/unit-types/:id',
           'Cambiar el tipo de habitación',
@@ -361,6 +415,10 @@ export const industria: Seccion = {
             revisa: {
               rutas: [],
               con: async (_mirar, datos, actual) => {
+                reservasDeMas(
+                  datos.overbooking_allowance,
+                  leerRuta(actual, 'overbooking_allowance'),
+                );
                 const tope = leerRuta(actual, 'max_occupancy');
                 return tope && !('max_occupancy' in datos) && ('max_adults' in datos || 'max_children' in datos)
                   ? `El máximo de personas sigue en ${String(tope)}.`
@@ -446,9 +504,19 @@ export const industria: Seccion = {
       lee: 'GET store/memberships/plans',
       uno: 'GET store/memberships/plans/:id',
       cambios: {
-        crear: op('POST store/memberships/plans', 'Crear un plan de membresía', PLAN_GIMNASIO),
-        editar: op('PATCH store/memberships/plans/:id', 'Cambiar el plan de membresía', PLAN_GIMNASIO),
-        eliminar: op('DELETE store/memberships/plans/:id', 'Eliminar el plan de membresía'),
+        crear: op('POST store/memberships/plans', 'Crear un plan de membresía', PLAN_GIMNASIO, {
+          no_si: impuestoSinModo,
+        }),
+        editar: op('PATCH store/memberships/plans/:id', 'Cambiar el plan de membresía', PLAN_GIMNASIO, {
+          no_si: impuestoSinModo,
+        }),
+        eliminar: op('DELETE store/memberships/plans/:id', 'Eliminar el plan de membresía', undefined, {
+          aviso: 'Si alguien tiene o tuvo este plan, no se borra: queda desactivado.',
+          resultado: (respuesta) =>
+            leerRuta(respuesta, 'deactivated') === true
+              ? 'El plan no se eliminó porque tiene membresías: quedó desactivado.'
+              : 'El plan de membresía quedó eliminado.',
+        }),
       },
     },
     produccion: {
@@ -594,8 +662,10 @@ export const industria: Seccion = {
       uno: 'GET store/vehicles/:id',
       nombre: ['plate'],
       cambios: {
-        crear: op('POST store/vehicles', 'Crear un vehículo', VEHICULO),
-        editar: op('PATCH store/vehicles/:id', 'Cambiar el vehículo', VEHICULO),
+        crear: op('POST store/vehicles', 'Crear un vehículo', VEHICULO, { no_si: pagoSinForma }),
+        editar: op('PATCH store/vehicles/:id', 'Cambiar el vehículo', VEHICULO, {
+          no_si: pagoSinForma,
+        }),
         eliminar: op('DELETE store/vehicles/:id', 'Eliminar el vehículo'),
       },
     },
