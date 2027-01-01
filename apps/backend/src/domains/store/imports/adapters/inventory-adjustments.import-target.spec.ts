@@ -121,9 +121,12 @@ describe('InventoryAdjustmentsImportTarget · contract', () => {
     // A store may have both as two products.
     expect(key({ sku: 'A1' }, 'stock_count')).not.toBe(key({ sku: 'a1' }, 'stock_count'));
     expect(key({ sku: 'A1' }, 'stock_count')).not.toBeNull();
-    // With its warehouse the key of both is still the one of `matchKeys`.
-    expect(key({ sku: 'A1', location: 'Norte' }, 'stock_count')).toBeNull();
-    expect(key({ sku: 'A1' }, 'stock_adjustment')).toBeNull();
+    // With its warehouse, the two of them: another warehouse is another count.
+    expect(key({ sku: 'A1', location: 'Norte' }, 'stock_count')).toBe(key({ sku: 'A1', location: 'NORTE ' }, 'stock_count'));
+    expect(key({ sku: 'A1', location: 'Norte' }, 'stock_count')).not.toBe(key({ sku: 'A1', location: 'Sur' }, 'stock_count'));
+    // No key, and not the one of `matchKeys` either: the card said one row stayed and both loaded.
+    expect(key({ sku: 'A1' }, 'stock_adjustment')).toBe('');
+    expect(key({ sku: 'A1', location: 'Norte' }, 'stock_adjustment')).toBe('');
   });
 
   it('validateRows never guesses the movement: missing → waits for the card; foreign → error', async () => {

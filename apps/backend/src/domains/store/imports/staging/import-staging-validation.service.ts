@@ -148,7 +148,7 @@ interface ValidatingHandler {
       whole_table?: boolean;
     },
   ): Promise<ImportRowValidation[]>;
-  /** Key of a row in the file, when its `matchKeys` need normalizing to be compared; `null` = as written. */
+  /** Key of a row in the file, when its `matchKeys` need normalizing to be compared; `null` = as written, `IMPORT_NEVER_REPEATS` = it has none. */
   matchKeyOf?(data: Record<string, unknown>, movement: MovementKind | null): string | null;
   /**
    * What a row that repeats the key of another one still adds to that same
@@ -1698,7 +1698,7 @@ export class ImportStagingValidationService {
     // before anything compares it (R21-4).
     const { data: keyed, issue: derived } = ctx.existing ? ctx.existing.deriveKeys(read) : { data: read, issue: undefined };
     const data = ctx.table.target_key === 'products' ? this.statedUnits(ctx, raw, values, written, keyed) : keyed;
-    const match_key = ctx.handler ? (ctx.handler.matchKeyOf?.(data, (ctx.table.movement ?? null) as MovementKind | null) ?? matchKeyOf(data, ctx.handler.matchKeys)) : null;
+    const match_key = ctx.handler ? (ctx.handler.matchKeyOf?.(data, (ctx.table.movement ?? null) as MovementKind | null) ?? matchKeyOf(data, ctx.handler.matchKeys)) || null : null;
     if (row.excluded && !wasDropped) {
       return { id: row.id, data, match_key, status: 'excluded' };
     }
@@ -2064,7 +2064,9 @@ export class ImportStagingValidationService {
     })) as StagingTableRecord[];
     const byHooks = new Map<ImportFileRepeatHooks, StagingTableRecord[]>();
     for (const own of tables) {
-      const hooks = isStagingTableReplaced(own) ? null : this.existingOf(own);
+      // A target that compares with the records of the store does it only in the movement that keeps them.
+      const handler = isStagingTableReplaced(own) ? null : this.handlerOf(own);
+      const hooks = handler && hasExistingHooks(handler) ? this.existingOf(own) : handler;
       if (hooks && hasFileRepeats(hooks)) byHooks.set(hooks, [...(byHooks.get(hooks) ?? []), own]);
     }
     const tenant = { store_id: run.store_id, organization_id: run.organization_id };

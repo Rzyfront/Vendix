@@ -19,6 +19,7 @@ import {
   type GateRow,
 } from '../../workflows/gates/approval-gate';
 import { runStockBatch } from '../../inventory/shared/helpers/stock-batch.helper';
+import { lockStockLevel } from '../../inventory/shared/helpers/stock-lock.helper';
 import { withdrawGate, type GateRequestCanceller } from '../../workflows/gates/gate-resolution';
 import { rememberFixedReads } from './import-fixed-reads';
 import { IMPORT_WITHDRAW_BATCH, countWithdrawTry, importRequestsToWithdraw, markImportRequests, takeRequestToWithdraw } from './import-approval-marks';
@@ -74,7 +75,7 @@ import {
   type MeasureColumn,
 } from './products-measure';
 import { quantityDecimals } from '../staging/quantity-decimals';
-import { columnRef, compileLayout, entryRef, layoutRow, readColumnMap, readLayoutOps, readRaw, writtenTexts } from '../staging/staging-layout';
+import { IMPORT_NEVER_REPEATS, MATCH_KEY_SEPARATOR, columnRef, compileLayout, entryRef, layoutRow, readColumnMap, readLayoutOps, readRaw, writtenTexts } from '../staging/staging-layout';
 import { importRetriedRuns, leftWithoutStock } from '../common/import-retried-runs';
 import { importSplitOtherParts } from '../common/import-split-runs';
 import type { UomRef } from '@common/money-kernel/uom-conversion';
@@ -120,6 +121,8 @@ import {
 } from '../revert/posterior-activity.probe';
 import { LAYAWAY_RESERVED_KEY } from '../revert/import-revert-words';
 import { textKey } from '../match/import-existing.core';
+import type { ExistingRawClient } from '../match/import-existing.reader';
+import { fileRowOf, fileRowsWith, type ImportFileRepeatHooks, type ImportFileRow, type ImportFileScope } from '../match/import-file-repeats';
 import type { ImportShownStock } from '../match/import-existing-choice';
 import type { ImportExistingVerdict } from '../match/import-existing.types';
 import { IMPORT_OUTCOME_CODES, STOCK_BY_HAND } from '../outcomes/import-row-outcomes.types';
@@ -836,6 +839,11 @@ export function chosenValue(chosen: unknown): string | null {
   return typeof chosen === 'object' ? null : String(chosen);
 }
 
+/** Notice of a product two sheets of the file count in one warehouse. */
+const COUNTED_IN_ANOTHER_SHEET = 'counted_in_another_sheet';
+/** What the duplicate card writes on the rows it leaves out. */
+export const DUPLICATE_CODE = 'duplicate_in_file';
+
 /** Key of one stock position: (product, variant, location). */
 export function stockKey(product: Pick<ProductRef, 'product_id' | 'variant_id'>, locationId: number): string {
   return `${product.product_id}:${product.variant_id ?? 'base'}:${locationId}`;
@@ -855,7 +863,7 @@ export function looseKey(value: string): string {
 
 // ─── Adapter ────────────────────────────────────────────────────────────────
 
-export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
+export class InventoryAdjustmentsImportTarget implements ImportTargetHandler, ImportFileRepeatHooks {
   private readonly logger = new Logger(InventoryAdjustmentsImportTarget.name);
 
   readonly key: ImportTargetKey = 'inventory_adjustments';
@@ -870,6 +878,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     IMPORT_TARGET_PERMISSIONS.inventory_adjustments.revert as readonly string[];
   readonly atomicity = 'page' as const;
   readonly undo = 'exact' as const;
+  readonly fileRepeatCodes: readonly string[] = [COUNTED_IN_ANOTHER_SHEET];
 
   constructor(
     protected readonly prisma: StorePrismaService,
@@ -995,8 +1004,25 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
 
   /** Left out by «Quedarme con la última»: the other row loads. */
   protected leftOut(row: ImportStagingRow, movement: MovementKind | null): boolean {
-    // A count with no change then is compared again with the stock of now.
-    return row.action === 'skip' && movement === 'initial_stock';
+    if (row.action !== 'skip') return false;
+    // A count with no change then is compared again with the stock of now: only the card leaves it out.
+    return movement === 'initial_stock' || (row.issues ?? []).some((i) => i.code === DUPLICATE_CODE);
+  }
+
+  /** The staging hands the rows without their issues: the ones the duplicate card left out are read back. */
+  protected async withDuplicates(db: Db, storeId: number, stagingRows: ImportStagingRow[]): Promise<ImportStagingRow[]> {
+    const skipped = stagingRows.filter((row) => row.action === 'skip' && !(row.issues ?? []).some((i) => i.code === DUPLICATE_CODE)).map((row) => row.id);
+    if (skipped.length === 0) return stagingRows;
+    const found = await rows<{ id: bigint | number }>(
+      db,
+      importScopedSql`SELECT r."id" FROM "import_staging_rows" r
+        WHERE ${tenantSql({ store_id: storeId }, 'r')} AND r."id" = ANY(${skipped}::bigint[])
+          AND r."errors" @> ${JSON.stringify([{ code: DUPLICATE_CODE }])}::jsonb`,
+    );
+    const left = new Set(found.map((r) => Number(r.id)));
+    return stagingRows.map((row) =>
+      left.has(row.id) ? { ...row, issues: [issue(undefined, DUPLICATE_CODE, DUPLICATE_CODE, 'warning')] } : row,
+    );
   }
 
   /** Whether rows of a table with this movement may need an approval: here an initial load never does (§5.3.2). */
@@ -1078,8 +1104,68 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    * As it is written: a store may have «ab-1» and «AB-1» as two products.
    */
   matchKeyOf(data: Record<string, unknown>, movement: MovementKind | null): string | null {
-    if (this.key !== STOCK_KEY || movement === 'stock_adjustment' || text(data.location) !== null) return null;
-    return text(data.sku)?.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 200) ?? null;
+    if (this.key !== STOCK_KEY) return null;
+    if (movement === 'stock_adjustment') return IMPORT_NEVER_REPEATS;
+    const clean = (value: string) => value.replace(/[\u0000-\u001f\u007f]/g, ' ');
+    const sku = text(data.sku);
+    const location = text(data.location);
+    if (sku === null) return IMPORT_NEVER_REPEATS;
+    return [clean(sku), ...(location === null ? [] : [clean(looseKey(location))])].join(MATCH_KEY_SEPARATOR).slice(0, 200);
+  }
+
+  /**
+   * One product counted in two sheets for the same warehouse: each count
+   * replaces the stock, so only the last one stays. Nothing is joined, the
+   * preview says it. Inside one sheet the duplicate card already asks.
+   */
+  async fileRepeats(scope: ImportFileScope): Promise<Map<number, ImportRowIssue>> {
+    const out = new Map<number, ImportRowIssue>();
+    if (this.key !== STOCK_KEY || scope.table_ids.length < 2) return out;
+    const db = this.prisma.withoutScope() as unknown as Db;
+    const store: ImportTenantScope = { store_id: scope.store_id };
+    const counts = await rows<{ id: string }>(
+      db,
+      importScopedSql`SELECT t."id"::text AS id FROM "import_tables" t
+        WHERE t."run_id" = ${scope.run_id} AND ${tenantSql(store, 't')} AND t."id"::text = ANY(${[...scope.table_ids]}::text[]) AND t."movement" = 'stock_count'`,
+    );
+    if (counts.length < 2) return out;
+    const found = await fileRowsWith(db as unknown as ExistingRawClient, { ...scope, table_ids: counts.map((t) => t.id) }, 'sku', {
+      unchanged: true,
+      only: Prisma.sql`AND r."action" <> 'error' AND NOT (coalesce(r."errors", '[]'::jsonb) @> ${JSON.stringify([{ code: DUPLICATE_CODE }])}::jsonb)`,
+    });
+    const sheets = new Map<string, Set<string>>();
+    for (const row of found) {
+      const sku = textKey(row.data.sku) as string;
+      sheets.set(sku, (sheets.get(sku) ?? new Set()).add(row.table_id));
+    }
+    const shared = found.filter((row) => (sheets.get(textKey(row.data.sku) as string)?.size ?? 0) > 1);
+    if (shared.length === 0) return out;
+    const catalog = await this.loadCatalog(db, scope.store_id, shared.flatMap((row) => text(row.data.sku) ?? []), scope.run_id);
+    await this.withFileLocations(catalog, db, scope.store_id, scope.run_id);
+    const decided = decisionReader(
+      await rows<StoredDecision>(
+        db,
+        importScopedSql`SELECT d."kind", d."chosen", d."table_id"::text AS table_id, d."suggested" FROM "import_decisions" d
+          WHERE d."run_id" = ${scope.run_id} AND ${tenantSql(store, 'd')} AND d."status" = 'resolved' AND d."kind" = 'location'`,
+      ),
+    );
+    const last = new Map<string, ImportFileRow>();
+    for (const row of shared) {
+      const sku = text(row.data.sku) ?? '';
+      const product = catalog.products.get(sku);
+      if (!product || 'error' in product) continue;
+      const written = text(row.data.location);
+      const { location } = this.resolveLocation(catalog, written, decided('location', row.table_id));
+      const key = location ? stockKey(product, location.id) : `${product.product_id}:${product.variant_id ?? 'base'}:«${looseKey(written ?? '')}»`;
+      const before = last.get(key);
+      last.set(key, row);
+      if (!before || before.table_id === row.table_id) continue;
+      out.set(
+        row.id,
+        issue('quantity', COUNTED_IN_ANOTHER_SHEET, `«${sku}» también está contado en la ${fileRowOf(before, row)}: al cargar queda solo esta cantidad, no la suma. Si son dos zonas de la misma bodega, escribe aquí el total y excluye la otra fila.`, 'warning'),
+      );
+    }
+    return out;
   }
 
   // ── Parsing and catalog ────────────────────────────────────────────────────
@@ -1495,13 +1581,13 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const storeId = Number(RequestContextService.getStoreId());
     const organizationId = Number(RequestContextService.getOrganizationId());
     // What an earlier validation converted is read again as the file wrote it.
-    const live = stagingRows.flatMap((r) => (r.status === 'excluded' ? [] : [stockedCells(r.data) ? { ...r, data: asWritten(r.data) } : r]));
+    const asked = stagingRows.flatMap((r) => (r.status === 'excluded' ? [] : [stockedCells(r.data) ? { ...r, data: asWritten(r.data) } : r]));
     const movement = stockMovement(scope.movement);
     if (!movement) {
       // Never guess: a count REPLACES the stock and an adjustment ADDS to it.
       // Missing = the table card `movement` is still open (the row waits).
       const pending = scope.movement === undefined || scope.movement === null;
-      return live.map((row): ImportRowValidation => ({
+      return asked.map((row): ImportRowValidation => ({
         row_id: row.id,
         status: pending ? 'warning' : 'error',
         action: pending ? 'create' : 'error',
@@ -1513,8 +1599,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         ],
       }));
     }
-    const parsedRows = live.map((row) => ({ row, ...this.parse(row.data, movement) }));
     const db = this.prisma.withoutScope() as unknown as Db;
+    const live = movement === 'stock_count' ? await this.withDuplicates(db, storeId, asked) : asked;
+    const parsedRows = live.map((row) => ({ row, ...this.parse(row.data, movement) }));
     const catalog = await this.loadCatalog(
       db,
       storeId,
@@ -2329,7 +2416,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     // one the previous rows of the same (product, variant, location) left:
     // the DTO requested here is byte for byte the one {@link applyPage}
     // builds inside its transaction after writing those rows.
-    const parsed = [...stagingRows]
+    const parsed = [...(movement === 'stock_count' ? await this.withDuplicates(db, storeId, stagingRows) : stagingRows)]
       .filter((r) => r.status !== 'excluded' && r.status !== 'error' && !this.leftOut(r, movement))
       .sort((a, b) => a.row_number - b.row_number)
       .map((row) => this.parse(row.data, movement).parsed)
@@ -3047,6 +3134,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         }
         seen.set(key, row.row_number);
       }
+      // A sale of this moment waits: the quantity the row leaves is counted from the one read here.
+      await lockStockLevel(tx, { product_id: at.product_id, product_variant_id: at.variant_id, location_id: loc.id });
       const stock = await this.stockOf(tx, organizationId, at.product_id, at.variant_id, loc.id);
       // D17 is about the opening balances («¿Tus saldos ya incluyen
       // inventario y cartera?»): it only silences the initial stock of the

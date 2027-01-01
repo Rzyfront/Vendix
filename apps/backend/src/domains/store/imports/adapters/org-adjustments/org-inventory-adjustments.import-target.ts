@@ -30,6 +30,7 @@ import { PosteriorActivityProbe } from '../../revert/posterior-activity.probe';
 import { STAGING_IGNORED_TABLE_STATUSES, isStagingTableReplaced } from '../../staging/staging.types';
 import { isSubledgersYes, subledgersSpeakFor, subledgersStoresOfRun, type SubledgersStores } from '../import-subledgers-answer';
 import {
+  DUPLICATE_CODE,
   INVENTORY_ADJUSTMENT_IMPORT_FIELDS,
   INVENTORY_APPROVAL_DECISION,
   INVENTORY_SUBLEDGERS_KEY,
@@ -196,8 +197,6 @@ export const COUNT_WITHOUT_STOCK_WARNING =
 /** The location changed of store after the run took its locks. */
 export const STORE_CHANGED_MESSAGE =
   'La bodega cambió de tienda mientras se cargaba el archivo: vuelve a importar esta fila';
-/** Issue the staging leaves on the row «Quedarme con la última» left out. */
-const DUPLICATE_CODE = 'duplicate_in_file';
 const CENTRAL_NOT_AVAILABLE_MESSAGE =
   'La bodega central no recibe ajustes mientras cada tienda de la organización lleva su propio inventario';
 
@@ -990,22 +989,6 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
         existing_id: null,
         issues: [issue(undefined, 'organization_scope_required', ORG_SCOPE_REQUIRED_MESSAGE)],
       }));
-  }
-
-  /** The staging hands the rows without their issues: the ones the duplicate card left out are read back. */
-  private async withDuplicates(db: RawDb, storeId: number, rows: ImportStagingRow[]): Promise<ImportStagingRow[]> {
-    const skipped = rows.filter((row) => row.action === 'skip').map((row) => row.id);
-    if (skipped.length === 0) return rows;
-    const found = await importScopedQueryRaw<{ id: bigint | number }[]>(
-      db,
-      importScopedSql`SELECT r."id" FROM "import_staging_rows" r
-        WHERE ${tenantSql({ store_id: storeId }, 'r')} AND r."id" = ANY(${skipped}::bigint[])
-          AND r."errors" @> ${JSON.stringify([{ code: DUPLICATE_CODE }])}::jsonb`,
-    );
-    const left = new Set(found.map((r) => Number(r.id)));
-    return rows.map((row) =>
-      left.has(row.id) ? { ...row, issues: [issue(undefined, DUPLICATE_CODE, DUPLICATE_CODE, 'warning')] } : row,
-    );
   }
 
   override async approvalCard(

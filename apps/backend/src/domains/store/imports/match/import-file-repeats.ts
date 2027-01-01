@@ -40,13 +40,14 @@ export const hasFileRepeats = <T>(handler: T): handler is T & ImportFileRepeatHo
 /**
  * Rows still in the load that are not a record of the store, with something in
  * `field` (`null`: all of them); `only` narrows them. `chosen`: also the ones
- * that update or replace a record.
+ * that update or replace a record. `unchanged`: also the ones with nothing to
+ * write for now, which are compared again when they load (a count).
  */
 export async function fileRowsWith(
   db: ExistingRawClient,
   scope: ImportFileScope,
   field: string | null,
-  { only = Prisma.empty, chosen = false }: { only?: Prisma.Sql; chosen?: boolean } = {},
+  { only = Prisma.empty, chosen = false, unchanged = false }: { only?: Prisma.Sql; chosen?: boolean; unchanged?: boolean } = {},
 ): Promise<ImportFileRow[]> {
   const found = await importScopedQueryRaw<(Omit<ImportFileRow, 'id'> & { id: bigint | number })[]>(
     db,
@@ -56,7 +57,7 @@ export async function fileRowsWith(
       FROM "import_staging_rows" r JOIN "import_tables" t ON t."id" = r."table_id"
       WHERE ${tenantSql({ store_id: scope.store_id }, 'r')} AND r."run_id" = ${scope.run_id}
         AND r."table_id"::text = ANY(${[...scope.table_ids]}::text[])
-        AND r."excluded" = false AND r."action" <> 'skip'
+        AND r."excluded" = false ${unchanged ? Prisma.empty : Prisma.sql`AND r."action" <> 'skip'`}
         AND (r."matched_by" IS NULL ${chosen ? Prisma.sql`OR r."existing_choice" IN ('update', 'replace')` : Prisma.empty})
         ${field === null ? Prisma.empty : Prisma.sql`AND btrim(coalesce(r."data" ->> ${field}::text, '')) <> ''`} ${only}
       ORDER BY t."apply_order" NULLS LAST, r."table_id", r."row_number", r."id"`,

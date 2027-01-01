@@ -117,18 +117,18 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     (await previewSheets(store, target_key, fields, [rows]))[0];
 
   /** One file with several sheets of the same module. */
-  async function previewSheets(store: SpecStore, target_key: ImportTargetKey, fields: string[], sheets: Cells[][]): Promise<Preview[]> {
+  async function previewSheets(store: SpecStore, target_key: ImportTargetKey, fields: string[], sheets: Cells[][], movement = 'create'): Promise<Preview[]> {
     const tenant = { store_id: store.store_id, organization_id: store.organization_id };
     const run = await db().import_runs.create({ data: { ...tenant, user_id: store.user_id, number: ++sequence, status: 'ready' } });
     const source = await db().import_sources.create({
       data: { ...tenant, run_id: run.id, file_name: 'lista.xlsx', sha256: 'a'.repeat(64), size_bytes: 1, storage_status: 'stored' },
     });
     const out: Preview[] = [];
-    for (const [index, rows] of sheets.entries()) out.push(await addSheet(store, run, source.id, target_key, fields, rows, index + 1));
+    for (const [index, rows] of sheets.entries()) out.push(await addSheet(store, run, source.id, target_key, fields, rows, index + 1, movement));
     return out;
   }
 
-  async function addSheet(store: SpecStore, run: any, source_id: number, target_key: ImportTargetKey, fields: string[], rows: Cells[], sheet: number): Promise<Preview> {
+  async function addSheet(store: SpecStore, run: any, source_id: number, target_key: ImportTargetKey, fields: string[], rows: Cells[], sheet: number, movement = 'create'): Promise<Preview> {
     const tenant = { store_id: store.store_id, organization_id: store.organization_id };
     const table = await db().import_tables.create({
       data: {
@@ -138,7 +138,7 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
         table_key: `s${sheet}`,
         locator: `Hoja ${sheet}`,
         target_key,
-        movement: 'create',
+        movement,
         status: 'ready',
         layout: 'grid',
         column_map: fields.map((field, column_index) => ({
@@ -1124,5 +1124,47 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     expect(await warned()).toEqual([false, true]);
     await edit(a, two, 0, { '1': other });
     expect(await warned()).toEqual([false, false]);
+  });
+
+  // ─── Conteos ─────────────────────────────────────────────────────────────
+
+  /** A product with 7 units in the warehouse of the store. */
+  async function counted(store: SpecStore): Promise<any> {
+    const created = await product(store);
+    const location = await db().inventory_locations.findFirstOrThrow({ where: { store_id: store.store_id } });
+    await db().stock_levels.create({ data: { product_id: created.id, location_id: location.id, quantity_on_hand: 7, quantity_available: 7, quantity_reserved: 0 } });
+    return created;
+  }
+  const onHand = async (p: any) => Number((await db().stock_levels.findFirstOrThrow({ where: { product_id: p.id } })).quantity_on_hand);
+
+  it('un producto repetido en una hoja de conteo: «Quedarme con la última» carga la última', async () => {
+    const a = await createStore('A');
+    const [twice, once] = [await counted(a), await counted(a)];
+    const [p] = await previewSheets(a, 'inventory_adjustments', ['sku', 'quantity'], [[[twice.sku, 8], [once.sku, 10], [twice.sku, 12]]], 'stock_count');
+    const rows = await rowsOf(a, p);
+    expect(rows.map((row) => [row.action, codes(row).includes('duplicate_in_file')])).toEqual([['skip', true], ['create', false], ['create', false]]);
+    // Reading the table again says the same.
+    await inStore(a, async () => validation.revalidateTable(await current(p), p.table_id));
+    expect((await rowsOf(a, p)).map((row) => row.action)).toEqual(['skip', 'create', 'create']);
+    await load(a, p);
+    expect([await onHand(twice), await onHand(once)]).toEqual([12, 10]);
+  });
+
+  it('un producto contado en dos hojas: la segunda avisa que queda solo su cantidad', async () => {
+    const a = await createStore('A');
+    const [both, alone] = [await counted(a), await counted(a)];
+    const [one, two] = await previewSheets(a, 'inventory_adjustments', ['sku', 'quantity'], [[[both.sku, 5], [alone.sku, 2]], [[both.sku, 4]]], 'stock_count');
+    const warned = async () => [...(await rowsOf(a, one)), ...(await rowsOf(a, two))].map((row) => row.issues.find((i) => i.code === 'counted_in_another_sheet')?.message);
+    expect(await warned()).toEqual([undefined, undefined, expect.stringContaining('fila 2 de «Hoja 1»')]);
+    await exclude(a, one, 0, true);
+    expect(await warned()).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('un ajuste suma: el mismo producto en dos hojas no avisa nada', async () => {
+    const a = await createStore('A');
+    const p = await counted(a);
+    const sheets = await previewSheets(a, 'inventory_adjustments', ['sku', 'quantity'], [[[p.sku, 5], [p.sku, 1]], [[p.sku, 4]]], 'stock_adjustment');
+    const rows = (await Promise.all(sheets.map((sheet) => rowsOf(a, sheet)))).flat();
+    expect(rows.map((row) => [row.action, codes(row).filter((code) => /duplicate|another_sheet/.test(code))])).toEqual([['create', []], ['create', []], ['create', []]]);
   });
 });

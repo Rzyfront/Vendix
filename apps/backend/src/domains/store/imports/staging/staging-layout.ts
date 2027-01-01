@@ -795,6 +795,9 @@ export function rowData(
 /** Separator of the parts of a composite match key (accepted by Postgres `text` and `jsonb`). */
 export const MATCH_KEY_SEPARATOR = '\u001f';
 
+/** Key of a row that repeats no other, whatever the match keys of its target say. */
+export const IMPORT_NEVER_REPEATS = '';
+
 /** Normalized in-file key of a row: first complete match key of the target. */
 export function matchKeyOf(
   data: Record<string, unknown>,
