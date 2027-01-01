@@ -184,6 +184,52 @@ describe('SupportDocumentScannerService', () => {
     expect(result.account).toBeNull();
   });
 
+  describe('precios con decimales', () => {
+    const priceOf = async (unit_price: unknown, total: unknown = null) => {
+      const { lines, warnings } = await build({
+        ...ANSWER,
+        lines: [{ description: 'Fachada', quantity: 1, unit_price, tax_rate: 0 }],
+        total,
+      }).service.scan([file]);
+      return { price: lines[0].unit_price, warnings: warnings.join(' ') };
+    };
+
+    it.each([
+      ['$ 84.033,61', 84034],
+      ['84,033.61', 84034],
+      ['84033.61', 84034],
+      [84033.61, 84034],
+      [84033.613445, 84034],
+      ['$ 1.200.000,50', 1200001],
+      ['950,40', 950],
+      // Un «24.990» que la IA leyó como decimal.
+      [24.99, 24990],
+      [1.2345, 1234500],
+    ])('%p se propone como %p y se avisa', async (read, expected) => {
+      const { price, warnings } = await priceOf(read, read);
+      expect(price).toBe(expected);
+      expect(warnings).toContain('Ajustamos un precio a pesos sin centavos');
+      expect(warnings).not.toContain('no coincide');
+    });
+
+    it.each([
+      ['$ 800.000', 800000],
+      ['1.200.000,00', 1200000],
+      ['24,990', 24990],
+      [84033, 84033],
+    ])('%p ya está en pesos: %p sin aviso', async (read, expected) => {
+      expect(await priceOf(read, read)).toEqual({ price: expected, warnings: '' });
+    });
+  });
+
+  it('busca también entre los proveedores inactivos', async () => {
+    const { service, prisma } = build(ANSWER);
+    await service.scan([file]);
+    expect(prisma.suppliers.findMany.mock.calls[0][0].where.state).toEqual({
+      not: 'archived',
+    });
+  });
+
   it('en moneda extranjera no propone el valor', async () => {
     const result = await build({
       ...ANSWER,
@@ -230,6 +276,31 @@ describe('SupportDocumentScannerService', () => {
       expect(result.account?.code).toBe('513595');
       expect(result.missing).toEqual([]);
       expect(prisma.suppliers.findMany).not.toHaveBeenCalled();
+    });
+
+    it('con varias tarifas carga solo los conceptos de una y dice cuántos faltan', async () => {
+      const answer = {
+        ...ANSWER,
+        lines: [
+          { description: 'Diseño', quantity: 1, unit_price: 100000, tax_rate: 19 },
+          { description: 'Libro', quantity: 1, unit_price: 50000, tax_rate: 0 },
+        ],
+        total: 169000,
+      };
+      const result = await build(answer).service.scan([file], platform);
+      expect(result.lines.map((line) => line.description)).toEqual(['Diseño']);
+      expect(result.warnings).toHaveLength(1);
+      expect(result.warnings[0]).toContain('IVA de 19 % y quedaron por fuera 1');
+      // La tienda lleva el IVA por concepto: no pierde ninguno.
+      expect((await build(answer).service.scan([file])).lines).toHaveLength(2);
+    });
+
+    it('pide la referencia, que aquí es obligatoria', async () => {
+      const result = await build({
+        ...ANSWER,
+        document: { ...ANSWER.document, reference: null },
+      }).service.scan([file], platform);
+      expect(missingOf(result)).toEqual(['reference']);
     });
 
     it('pide la cuenta contable y no toma a Vendix como proveedor', async () => {

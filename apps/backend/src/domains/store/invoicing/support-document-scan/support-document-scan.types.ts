@@ -19,6 +19,7 @@ export type SupportDocumentMissingField =
   | 'vendor_name'
   | 'vendor_address'
   | 'vendor_city'
+  | 'reference'
   | 'issue_date'
   | 'lines'
   | 'line_description'

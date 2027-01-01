@@ -10,6 +10,8 @@ import {
   SupportDocumentScanResult,
   SupportDocumentScanService,
   buildSupportScanFormData,
+  pickSupportFile,
+  unsavedFilesNotice,
 } from './support-document-scan.service';
 
 const RESULT = {
@@ -61,7 +63,7 @@ describe('SupportDocumentAiPanelComponent', () => {
       [pdf],
       '',
     ]);
-    expect(out).toEqual([{ result: RESULT, files: [pdf] }]);
+    expect(out).toEqual([{ result: RESULT, files: [pdf], resumed: false }]);
     expect(text(f)).toContain('La dirección del proveedor');
     expect(text(f)).toContain('Es una cotización');
   });
@@ -107,10 +109,28 @@ describe('SupportDocumentAiPanelComponent', () => {
     const pending = new Subject<SupportDocumentScanResult>();
     service.resume.and.returnValue(pending);
     const f = setup();
+    const out: SupportDocumentScanOutcome[] = [];
+    f.componentInstance.scanned.subscribe((value) => out.push(value));
     f.detectChanges();
     expect(f.componentInstance.scanning()).toBeTrue();
     pending.next(RESULT);
+    expect(out).toEqual([{ result: RESULT, files: [], resumed: true }]);
     expect(f.componentInstance.result()).toBe(RESULT);
+  });
+
+  it('guarda la cuenta de cobro y no el RUT, y dice que solo queda uno', () => {
+    const rut = new File(['x'], 'RUT_juana.pdf', { type: 'application/pdf' });
+    const isPdf = (file: File) => file.type === 'application/pdf';
+    expect(pickSupportFile([rut, pdf], isPdf)).toBe(pdf);
+    expect(pickSupportFile([rut], isPdf)).toBe(rut);
+    expect(pickSupportFile([], isPdf)).toBeNull();
+
+    const notice = (files: File[], resumed = false) =>
+      unsavedFilesNotice({ result: RESULT, files, resumed }, files[0] ?? null);
+    expect(notice([pdf, rut])).toContain('Solo se guarda un archivo como soporte: cuenta.pdf');
+    expect(notice([pdf])).toBe('');
+    expect(notice([])).toBe('');
+    expect(notice([], true)).toContain('no quedó adjunto');
   });
 
   it('arma el envío y el resumen de faltantes', () => {

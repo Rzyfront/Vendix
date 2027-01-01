@@ -555,7 +555,11 @@ const CASES: Case[] = [
           createIdempotently: jest.fn().mockResolvedValue({ invoice: { ...INVOICE, total_amount: 1 } }),
         },
         supportDocuments: {
-          supplierReadiness: jest.fn().mockResolvedValue({ ready: true, missing: [] }),
+          supplierReadiness: jest.fn().mockResolvedValue({
+            ready: true,
+            missing: [],
+            supplier: { name: 'Juana', tax_id: null, verification_digit: null },
+          }),
         },
       } as any),
     before: [],

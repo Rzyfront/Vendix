@@ -19,7 +19,10 @@ function build(readiness = { ready: true, missing: [] as { label: string }[] }) 
     }),
   };
   const supportDocuments = {
-    supplierReadiness: jest.fn().mockResolvedValue(readiness),
+    supplierReadiness: jest.fn().mockResolvedValue({
+      ...readiness,
+      supplier: { name: 'Juana Pérez', tax_id: '1020304050', verification_digit: '1' },
+    }),
     formOptions: jest
       .fn()
       .mockResolvedValue({ accounts: [{ code: '513595', name: 'Otros' }] }),
@@ -50,6 +53,24 @@ describe('create_support_document', () => {
     expect(preview.status).toBe('ok');
     expect(preview.changes.find(({ field }) => field === 'total')?.to).toBe(357000);
     expect(preview.message).toContain('borrador');
+  });
+
+  it('la propuesta nombra al proveedor con su NIT', async () => {
+    const preview = await build().propose(ARGS);
+    expect(preview.changes.find(({ field }) => field === 'supplier_id')).toMatchObject({
+      label: 'Proveedor',
+      to: 'Juana Pérez (1020304050-1)',
+    });
+  });
+
+  it('un concepto de más de 300 letras no llega a tomar número', async () => {
+    const { propose } = build();
+    const withText = (length: number) =>
+      propose({ ...ARGS, items: [{ description: 'x'.repeat(length), unit_price: 1000 }] });
+    expect((await withText(300)).status).toBe('ok');
+    const preview = await withText(301);
+    expect(preview.status).toBe('error');
+    expect(preview.message).toContain('máximo 300 letras');
   });
 
   it('crea el borrador y nunca pide enviarlo a la DIAN', async () => {

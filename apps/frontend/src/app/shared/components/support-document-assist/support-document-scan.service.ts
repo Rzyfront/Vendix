@@ -71,6 +71,35 @@ export interface SupportDocumentScanOutcome {
   result: SupportDocumentScanResult;
   /** Vacío si se pegó texto o se retomó una lectura anterior. */
   files: File[];
+  /** Lectura que siguió tras cerrar la ventana: sus archivos ya no están. */
+  resumed?: boolean;
+}
+
+const RUT_NAME = /(^|[^a-z])rut([^a-z]|$)/i;
+
+/**
+ * El documento guarda UN archivo. Se prefiere el que no parece el RUT, que se
+ * sube solo para completar los datos del proveedor.
+ */
+export function pickSupportFile(
+  files: readonly File[],
+  attachable: (file: File) => boolean,
+): File | null {
+  const valid = files.filter(attachable);
+  return valid.find((file) => !RUT_NAME.test(file.name)) ?? valid[0] ?? null;
+}
+
+/** Aviso cuando algo de lo leído no queda guardado; vacío si no hay nada que decir. */
+export function unsavedFilesNotice(
+  { files, resumed }: SupportDocumentScanOutcome,
+  attached: File | null,
+): string {
+  if (resumed) {
+    return 'Retomamos una lectura anterior y su archivo no quedó adjunto. Adjúntalo abajo.';
+  }
+  return attached && files.length > 1
+    ? `Solo se guarda un archivo como soporte: ${attached.name}. Si es otro, cámbialo abajo.`
+    : '';
 }
 
 export function buildSupportScanFormData(

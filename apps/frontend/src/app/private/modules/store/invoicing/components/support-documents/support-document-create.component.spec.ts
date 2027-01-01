@@ -1,8 +1,10 @@
 import { Component, input, output, provideZonelessChangeDetection } from '@angular/core';
 import { HttpErrorResponse } from '@angular/common/http';
+import { By } from '@angular/platform-browser';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Subject, of, throwError } from 'rxjs';
 
+import { SupportDocumentAiPanelComponent } from '../../../../../../shared/components/support-document-assist/support-document-ai-panel.component';
 import { SupportDocumentCreateComponent } from './support-document-create.component';
 import { SupportDocumentService } from '../../services/support-document.service';
 import { SuppliersService } from '../../../inventory/services/suppliers.service';
@@ -112,6 +114,8 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
     createSupplier: jasmine.Spy;
   };
 
+  let pendingScan: Subject<SupportDocumentScanResult> | null = null;
+
   const setup = (
     draft: PurchaseOrderSupportDraft | null,
     purchaseOrderId: number | null = 9,
@@ -162,7 +166,7 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
         provideZonelessChangeDetection(),
         { provide: SupportDocumentService, useValue: service },
         { provide: SuppliersService, useValue: suppliers },
-        { provide: SupportDocumentScanService, useValue: { resume: () => null } },
+        { provide: SupportDocumentScanService, useValue: { resume: () => pendingScan, forget: () => undefined } },
         {
           provide: ToastService,
           useValue: {
@@ -1079,6 +1083,34 @@ describe('SupportDocumentCreateComponent — OC mode (QUI-684)', () => {
       f.detectChanges();
       expect(service.create).not.toHaveBeenCalled();
       expect(c.submitError()).toBe('Falta: la fecha de emisión, el precio.');
+    });
+
+    it('mientras la IA lee, el formulario espera y no se puede crear', () => {
+      pendingScan = new Subject<SupportDocumentScanResult>();
+      const f = setup(null, null);
+      pendingScan = null;
+      const c = f.componentInstance;
+      const form = (f.nativeElement as HTMLElement).querySelector('form')!;
+      f.detectChanges();
+      expect(c.reading()).toBeTrue();
+      expect(form.hasAttribute('inert')).toBeTrue();
+      expect(c.submitBlocked()).toBeTrue();
+
+      const panel = f.debugElement.query(By.directive(SupportDocumentAiPanelComponent));
+      (panel.componentInstance as SupportDocumentAiPanelComponent).cancel();
+      f.detectChanges();
+      expect(form.hasAttribute('inert')).toBeFalse();
+      expect(c.submitBlocked()).toBeFalse();
+    });
+
+    it('de varios archivos adjunta la cuenta de cobro, no el RUT, y lo avisa', () => {
+      const c = setup(null, null).componentInstance;
+      const rut = new File(['x'], 'RUT.pdf', { type: 'application/pdf' });
+      c.onScanned({ result: scan(), files: [rut, pdf] });
+      expect(c.file()).toBe(pdf);
+      expect(TestBed.inject(ToastService).warning).toHaveBeenCalledWith(
+        jasmine.stringContaining('cuenta.pdf'),
+      );
     });
 
     it('un archivo que no se entendió no toca lo escrito', () => {

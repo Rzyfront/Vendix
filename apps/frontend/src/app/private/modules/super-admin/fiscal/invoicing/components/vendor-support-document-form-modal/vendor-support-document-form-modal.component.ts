@@ -10,6 +10,7 @@ import {
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import {
@@ -41,6 +42,8 @@ import {
 } from '../../../../../../../shared/components/support-document-assist/support-document-guide.component';
 import {
   SUPPORT_SCAN_PLATFORM_PATH,
+  pickSupportFile,
+  unsavedFilesNotice,
   type SupportDocumentScanOutcome,
 } from '../../../../../../../shared/components/support-document-assist/support-document-scan.service';
 import type { Decimal } from '@money-kernel/decimal';
@@ -138,6 +141,9 @@ export class VendorSupportDocumentFormModalComponent {
   /** Archivo leído con IA que también queda como soporte (QUI-1548). */
   readonly scannedFile = signal<File | null>(null);
   readonly scanPath = SUPPORT_SCAN_PLATFORM_PATH;
+  private readonly aiPanel = viewChild(SupportDocumentAiPanelComponent);
+  /** La IA está leyendo: el formulario espera a que termine o se cancele. */
+  readonly reading = computed(() => this.aiPanel()?.scanning() ?? false);
   readonly accountOptions = signal<SelectorOption[]>([]);
   readonly loadingAccounts = signal(false);
   /** `null` mientras no se conocen los vigentes en la fecha de la compra. */
@@ -385,8 +391,9 @@ export class VendorSupportDocumentFormModalComponent {
   }
 
   /** Vuelca la propuesta de la IA; se guarda pendiente, como siempre. */
-  onScanned({ result, files }: SupportDocumentScanOutcome): void {
-    this.attachScannedFile(files);
+  onScanned(outcome: SupportDocumentScanOutcome): void {
+    const { result } = outcome;
+    this.attachScannedFile(outcome);
     if (!result.readable) return;
     const { vendor, document, account, lines } = result;
     this.errorMessage.set(null);
@@ -418,6 +425,7 @@ export class VendorSupportDocumentFormModalComponent {
       vendor_email: vendor.email ?? '',
       invoice_number: document.reference ?? '',
       issue_date: document.issue_date ?? '',
+      // El servidor entrega conceptos de una sola tarifa.
       tax_rate: lines[0]?.tax_rate ?? 0,
       payment_form: document.payment_form ?? PAYMENT_FORM_CASH,
       due_date: document.due_date ?? '',
@@ -425,8 +433,11 @@ export class VendorSupportDocumentFormModalComponent {
     });
   }
 
-  private attachScannedFile(files: File[]): void {
-    const pdf = files.find((file) => file.type === 'application/pdf') ?? null;
+  private attachScannedFile(outcome: SupportDocumentScanOutcome): void {
+    const { files } = outcome;
+    const pdf = pickSupportFile(files, (file) => file.type === 'application/pdf');
+    const notice = unsavedFilesNotice(outcome, pdf);
+    if (notice) this.toast.warning(notice);
     // Una lectura nueva reemplaza el archivo de la anterior, no el elegido a mano.
     if (pdf || this.scannedFile()) {
       this.scannedFile.set(pdf);
@@ -454,7 +465,7 @@ export class VendorSupportDocumentFormModalComponent {
   }
 
   async submit(): Promise<void> {
-    if (this.saving()) return;
+    if (this.saving() || this.reading()) return;
     if (this.form.invalid) {
       this.form.markAllAsTouched();
       this.errorMessage.set(

@@ -15,6 +15,8 @@ import { readBack } from './read-back';
 const TARGET = 'Nuevo documento soporte';
 const VAT_RATES = [0, 5, 19];
 const MAX_ITEMS = 100;
+/** El tope de la DIAN que valida la pantalla (`CreateFacturaInvoiceItemDto`). */
+const MAX_DESCRIPTION = 300;
 
 interface SupportItem {
   description: string;
@@ -76,6 +78,9 @@ function parseDraft(
     const unit_price = Number(item.unit_price);
     const tax_rate = item.tax_rate === undefined ? 0 : Number(item.tax_rate);
     if (!description) missing.push(`la descripción${n || ' de lo comprado'}`);
+    if (description.length > MAX_DESCRIPTION) {
+      missing.push(`una descripción de máximo ${MAX_DESCRIPTION} letras${n}`);
+    }
     if (!(quantity > 0)) missing.push(`una cantidad mayor que cero${n}`);
     if (!(unit_price > 0)) missing.push(`el valor unitario${n}`);
     if (!VAT_RATES.includes(tax_rate)) missing.push(`un IVA de 0, 5 o 19${n}`);
@@ -128,7 +133,7 @@ export function createSupportDocumentTool(deps: InvoicingToolDeps): RegisteredTo
     args: Record<string, any>,
     context: ToolExecutionContext,
   ): Promise<
-    | { ok: true; draft: SupportDraft; account: string | null }
+    | { ok: true; draft: SupportDraft; supplier: string; account: string | null }
     | { ok: false; message: string; preview?: ToolPreview }
   > {
     const parsed = parseDraft(args);
@@ -155,9 +160,8 @@ export function createSupportDocumentTool(deps: InvoicingToolDeps): RegisteredTo
       return { ok: false, message: 'El documento soporte no está disponible aquí.' };
     }
     const { draft } = parsed;
-    const { ready, missing } = await supportDocuments.supplierReadiness(
-      draft.supplier_id,
-    );
+    const { ready, missing, supplier } =
+      await supportDocuments.supplierReadiness(draft.supplier_id);
     if (!ready) {
       return {
         ok: false,
@@ -178,7 +182,17 @@ export function createSupportDocumentTool(deps: InvoicingToolDeps): RegisteredTo
       }
       account = `${found.code} ${found.name}`;
     }
-    return { ok: true, draft, account };
+    // Hay fichas con el dígito ya escrito en el NIT.
+    const tax_id =
+      supplier.tax_id && supplier.verification_digit && !supplier.tax_id.includes('-')
+        ? `${supplier.tax_id}-${supplier.verification_digit}`
+        : supplier.tax_id;
+    return {
+      ok: true,
+      draft,
+      supplier: tax_id ? `${supplier.name} (${tax_id})` : supplier.name,
+      account,
+    };
   }
 
   return {
@@ -205,7 +219,10 @@ export function createSupportDocumentTool(deps: InvoicingToolDeps): RegisteredTo
           items: {
             type: 'object',
             properties: {
-              description: { type: 'string', description: 'Concepto.' },
+              description: {
+                type: 'string',
+                description: 'Concepto (máximo 300 letras).',
+              },
               quantity: {
                 type: 'number',
                 description: 'Cantidad (por defecto 1).',
@@ -257,7 +274,7 @@ export function createSupportDocumentTool(deps: InvoicingToolDeps): RegisteredTo
         if (checked.ok === false) {
           return checked.preview ?? fail(checked.message);
         }
-        const { draft, account } = checked;
+        const { draft, supplier, account } = checked;
         const { tax, total } = totalsOf(draft.items);
         const change = (field: string, label: string, to: unknown) => ({
           field,
@@ -269,7 +286,7 @@ export function createSupportDocumentTool(deps: InvoicingToolDeps): RegisteredTo
           status: 'ok',
           target: TARGET,
           changes: [
-            change('supplier_id', 'Proveedor (número)', draft.supplier_id),
+            change('supplier_id', 'Proveedor', supplier),
             change('issue_date', 'Fecha de la compra', draft.issue_date),
             ...draft.items.map((item, index) =>
               change(

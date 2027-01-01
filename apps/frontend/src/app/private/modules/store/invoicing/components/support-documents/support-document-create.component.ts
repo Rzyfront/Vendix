@@ -9,6 +9,7 @@ import {
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
@@ -71,6 +72,8 @@ import {
 } from '../../../../../../shared/components/support-document-assist/support-document-guide.component';
 import {
   SUPPORT_SCAN_STORE_PATH,
+  pickSupportFile,
+  unsavedFilesNotice,
   type SupportDocumentScanOutcome,
   type SupportScanVendor,
 } from '../../../../../../shared/components/support-document-assist/support-document-scan.service';
@@ -216,10 +219,21 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
       [dialog]="true"
       [canClose]="canCloseModal"
     >
+      @if (canFillWithAi()) {
+        <app-support-document-ai-panel
+          class="px-4 pt-4"
+          [path]="scanPath"
+          [disabled]="submitting()"
+          (scanned)="onScanned($event)"
+        ></app-support-document-ai-panel>
+      }
+      <!-- Lo que se escriba durante la lectura lo borraría la propuesta. -->
       <form
         [formGroup]="form"
         (ngSubmit)="onSubmit()"
         class="space-y-4 p-4"
+        [class.opacity-60]="reading()"
+        [attr.inert]="reading() ? '' : null"
       >
         @if (isPoMode()) {
           @if (draftLoading()) {
@@ -259,13 +273,6 @@ const DUE_DATE_CODES = new Set(['DUE_DATE_REQUIRED', 'DUE_DATE_BEFORE_ISSUE']);
             </div>
           }
         } @else {
-        @if (canFillWithAi()) {
-          <app-support-document-ai-panel
-            [path]="scanPath"
-            [disabled]="submitting()"
-            (scanned)="onScanned($event)"
-          ></app-support-document-ai-panel>
-        }
         @if (showGuide()) {
           <app-support-document-guide [steps]="guideSteps()"></app-support-document-guide>
         }
@@ -802,6 +809,9 @@ export class SupportDocumentCreateComponent {
 
   // ── Llenar con IA (QUI-1548) ─────────────────────────────
   readonly scanPath = SUPPORT_SCAN_STORE_PATH;
+  private readonly aiPanel = viewChild(SupportDocumentAiPanelComponent);
+  /** La IA está leyendo: el formulario espera a que termine o se cancele. */
+  readonly reading = computed(() => this.aiPanel()?.scanning() ?? false);
   /** Lo llenó la IA: se crea en borrador aunque la tienda envíe sola. */
   readonly filledWithAi = signal(false);
   /** Proveedor leído que todavía no existe en la tienda. */
@@ -983,7 +993,10 @@ export class SupportDocumentCreateComponent {
   readonly submitBlocked = computed(() =>
     this.isPoMode()
       ? this.submitDisabled()
-      : this.submitting() || this.optionsLoading() || this.readinessLoading(),
+      : this.submitting() ||
+        this.reading() ||
+        this.optionsLoading() ||
+        this.readinessLoading(),
   );
 
   readonly footerHint = computed(() => {
@@ -1452,7 +1465,7 @@ export class SupportDocumentCreateComponent {
 
   // ── Submit ──────────────────────────────────────────────
   onSubmit(): void {
-    if (this.submitting()) return;
+    if (this.submitting() || this.reading()) return;
     const pending = this.isPoMode() ? '' : missingSummary(this.guideSteps());
     if (pending || this.form.invalid || this.itemsArray.length === 0) {
       this.form.markAllAsTouched();
@@ -1823,8 +1836,9 @@ export class SupportDocumentCreateComponent {
 
   // ── Llenar con IA (QUI-1548) ────────────────────────────
   /** Vuelca la propuesta al formulario. Nada se crea hasta que la persona lo pida. */
-  onScanned({ result, files }: SupportDocumentScanOutcome): void {
-    this.attachScannedFile(files);
+  onScanned(outcome: SupportDocumentScanOutcome): void {
+    const { result } = outcome;
+    this.attachScannedFile(outcome);
     if (!result.readable) return;
     const { vendor, document, account, lines } = result;
     this.filledWithAi.set(true);
@@ -1861,8 +1875,11 @@ export class SupportDocumentCreateComponent {
     }
   }
 
-  private attachScannedFile(files: File[]): void {
-    const attachable = files.find((file) => !supportAttachmentProblem(file)) ?? null;
+  private attachScannedFile(outcome: SupportDocumentScanOutcome): void {
+    const { files } = outcome;
+    const attachable = pickSupportFile(files, (file) => !supportAttachmentProblem(file));
+    const notice = unsavedFilesNotice(outcome, attachable);
+    if (notice) this.toast.warning(notice);
     if (attachable) {
       this.scannedFile.set(attachable);
       this.file.set(attachable);

@@ -75,6 +75,7 @@ export interface SupportDocumentScanOptions {
 const COP: StoreCurrencyInfo = { code: 'COP', decimal_places: 0 };
 const MAX_LINES = 100;
 const MAX_ACCOUNTS = 300;
+const MAX_ADJUSTED_SHOWN = 5;
 const VAT_RATES = new Set([0, 5, 19]);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -353,11 +354,12 @@ export class SupportDocumentScannerService {
     const dotted = number.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
     const rows = await this.prisma.suppliers.findMany({
       where: {
-        state: 'active',
+        // Como el selector de la pantalla: también los inactivos, no los archivados.
+        state: { not: 'archived' },
         OR: [{ tax_id: { contains: number } }, { tax_id: { contains: dotted } }],
       },
       select: { id: true, name: true, tax_id: true },
-      orderBy: { id: 'asc' },
+      orderBy: [{ state: 'asc' }, { id: 'asc' }],
       take: 20,
     });
     const found = rows.find((row) => {
@@ -447,16 +449,24 @@ export class SupportDocumentScannerService {
     const raw_document = obj(data.document);
     const currency = str(raw_document.currency, 10).toUpperCase();
     const foreign = !!currency && currency !== 'COP' && /^[A-Z]{3}$/.test(currency);
-    const lines = this.linesOf(data.lines, foreign, warnings);
+    const read_lines = this.linesOf(data.lines, foreign, warnings);
+    let lines = read_lines;
     if (foreign) {
       warnings.push(
         `El documento está en ${currency}. El documento soporte va en pesos: escribe el valor en COP.`,
       );
     }
-    if (input.context === 'platform' && new Set(lines.map((l) => l.tax_rate)).size > 1) {
-      warnings.push(
-        'El documento mezcla varias tarifas de IVA y aquí se usa una sola. Crea un documento por cada tarifa.',
-      );
+    if (input.context === 'platform' && read_lines.length) {
+      // El documento de la plataforma lleva una sola tarifa: cargar los demás
+      // conceptos les pondría un IVA que no es el suyo.
+      const { tax_rate } = read_lines[0];
+      lines = read_lines.filter((line) => line.tax_rate === tax_rate);
+      const left_out = read_lines.length - lines.length;
+      if (left_out) {
+        warnings.push(
+          `El documento mezcla tarifas de IVA y aquí va una sola: cargamos los conceptos con IVA de ${tax_rate} % y quedaron por fuera ${left_out}. Crea otro documento para esos.`,
+        );
+      }
     }
     const document = this.documentOf(raw_document, input.today, warnings);
     const account =
@@ -490,9 +500,10 @@ export class SupportDocumentScannerService {
         miss('line_unit_price', 'El valor de la compra');
       }
     }
-    // La tienda ya tiene una cuenta por defecto; la plataforma la exige.
-    if (!account && input.context === 'platform') {
-      miss('account_code', 'La cuenta contable');
+    // La plataforma los exige; la tienda ya tiene una cuenta por defecto.
+    if (input.context === 'platform') {
+      if (!document.reference) miss('reference', 'La referencia del documento');
+      if (!account) miss('account_code', 'La cuenta contable');
     }
 
     if (!readable) {
@@ -500,11 +511,11 @@ export class SupportDocumentScannerService {
         'No pudimos entender el documento. Prueba con una foto más clara o un PDF, pega el texto, o llena los datos a mano.',
       );
     } else {
-      const total = repairScannedAmount(money(data.total) ?? 0, COP).value;
+      const total = pesos(data.total)?.value ?? 0;
       const totals = foreign
         ? null
         : checkTotalsConsistency(
-            lines.map(
+            read_lines.map(
               (l) => l.quantity * (l.unit_price ?? 0) * (1 + l.tax_rate / 100),
             ),
             total,
@@ -691,10 +702,15 @@ export class SupportDocumentScannerService {
       );
     }
     const odd_rates = new Set<number>();
+    const adjusted: string[] = [];
     const lines = rows
       .slice(0, MAX_LINES)
       .map((row): SupportDocumentScanLine => {
-        const price = foreign ? null : money(row.unit_price);
+        const price = foreign ? null : pesos(row.unit_price);
+        const has_price = !!price && price.value > 0;
+        if (has_price && price.value !== price.read) {
+          adjusted.push(`de ${formatPesos(price.read)} a ${formatPesos(price.value)}`);
+        }
         const quantity = money(row.quantity);
         const read_rate = money(row.tax_rate) ?? 0;
         // «0.19» escrito como fracción.
@@ -704,14 +720,17 @@ export class SupportDocumentScannerService {
         return {
           description: str(row.description, 300) || null,
           quantity: quantity !== null && quantity > 0 ? quantity : 1,
-          unit_price:
-            price !== null && price > 0
-              ? repairScannedAmount(price, COP).value
-              : null,
+          unit_price: has_price ? price.value : null,
           tax_rate: VAT_RATES.has(rate) ? rate : 0,
         };
       })
       .filter((line) => line.description || line.unit_price !== null);
+    if (adjusted.length) {
+      const more = adjusted.length - MAX_ADJUSTED_SHOWN;
+      warnings.push(
+        `Ajustamos ${adjusted.length === 1 ? 'un precio' : 'estos precios'} a pesos sin centavos: ${adjusted.slice(0, MAX_ADJUSTED_SHOWN).join('; ')}${more > 0 ? ` y ${more} más` : ''}. Compáralo con el documento.`,
+      );
+    }
     if (odd_rates.size) {
       warnings.push(
         `El documento muestra un IVA de ${[...odd_rates].join(', ')} %, que no es una tarifa vigente (0, 5 o 19). Elige la correcta.`,
@@ -751,6 +770,27 @@ function money(value: unknown): number | null {
   const parsed = Number(text.replace(',', '.'));
   return Number.isFinite(parsed) ? parsed : null;
 }
+
+/**
+ * Valor leído → pesos enteros. Son centavos de verdad, y se redondean, si el
+ * texto trae coma decimal o el valor llega a 1.000: antes de un separador de
+ * miles nunca hay más de tres cifras. Lo demás (24.99) es un «24.990» que la
+ * IA leyó mal, y se corrige por mil.
+ */
+function pesos(raw: unknown): { read: number; value: number } | null {
+  const read = money(raw);
+  if (read === null) return null;
+  const cents =
+    Math.abs(read) >= 1000 ||
+    (typeof raw === 'string' && /,\d+\D*$/.test(raw) && !Number.isInteger(read));
+  return {
+    read,
+    value: Math.round(cents ? read : repairScannedAmount(read, COP).value),
+  };
+}
+
+const formatPesos = (value: number): string =>
+  value.toLocaleString('es-CO', { maximumFractionDigits: 2 });
 
 function isoDate(value: unknown): string | null {
   const text = str(value, 30);

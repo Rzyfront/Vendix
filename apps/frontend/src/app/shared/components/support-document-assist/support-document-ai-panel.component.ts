@@ -212,7 +212,7 @@ export class SupportDocumentAiPanelComponent implements OnInit {
 
   ngOnInit(): void {
     const pending = this.scanner.resume(this.path(), { progress: this.progress });
-    if (pending) this.listen(pending, []);
+    if (pending) this.listen(pending, [], true);
   }
 
   onPick(): void {
@@ -292,7 +292,11 @@ export class SupportDocumentAiPanelComponent implements OnInit {
     this.progress.reset();
   }
 
-  private listen(source: Observable<SupportDocumentScanResult>, files: File[]): void {
+  private listen(
+    source: Observable<SupportDocumentScanResult>,
+    files: File[],
+    resumed = false,
+  ): void {
     this.request?.unsubscribe();
     this.failed.set(false);
     this.scanning.set(true);
@@ -300,7 +304,7 @@ export class SupportDocumentAiPanelComponent implements OnInit {
       next: (result) => {
         this.scanning.set(false);
         this.result.set(result);
-        this.scanned.emit({ result, files });
+        this.scanned.emit({ result, files, resumed });
       },
       // La barra explica el fallo; el archivo y el texto se conservan.
       error: () => {

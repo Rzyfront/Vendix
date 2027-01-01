@@ -8,18 +8,25 @@
   [closeOnEscape]="!saving()"
 >
   @if (isOpen()) {
-  <form [formGroup]="form" class="space-y-6">
+  @if (!document()) {
+    <app-support-document-ai-panel
+      class="mb-6"
+      [path]="scanPath"
+      [disabled]="saving()"
+      (scanned)="onScanned($event)"
+    ></app-support-document-ai-panel>
+  }
+  <!-- Lo que se escriba durante la lectura lo borraría la propuesta. -->
+  <form
+    [formGroup]="form"
+    class="space-y-6"
+    [class.opacity-60]="reading()"
+    [attr.inert]="reading() ? '' : null"
+  >
     @if (errorMessage(); as message) {
       <app-alert-banner variant="danger">{{ message }}</app-alert-banner>
     }
 
-    @if (!document()) {
-      <app-support-document-ai-panel
-        [path]="scanPath"
-        [disabled]="saving()"
-        (scanned)="onScanned($event)"
-      ></app-support-document-ai-panel>
-    }
     @if (!correcting()) {
       <app-support-document-guide
         [steps]="guideSteps()"
@@ -345,7 +352,7 @@
     <app-button
       variant="primary"
       [loading]="saving()"
-      [disabled]="saving()"
+      [disabled]="saving() || reading()"
       (clicked)="submit()"
     >
       Guardar
