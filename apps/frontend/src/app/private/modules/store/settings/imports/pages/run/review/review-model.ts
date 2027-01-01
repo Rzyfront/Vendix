@@ -1,5 +1,5 @@
 import { IMPORT_TARGET_LABELS } from '../../../constants/copy/common';
-import { IMPORT_REVIEW_COPY, type ImportDecisionText, importDecisionText } from '../../../constants/copy/review';
+import { IMPORT_REVIEW_COPY, type ImportDecisionText, importDecisionText, importIsMeasureDecision } from '../../../constants/copy/review';
 import type {
   ImportExistingChoiceCounts,
   ImportExistingCounts,
@@ -189,9 +189,9 @@ export function importModulesAcrossFiles(tables: readonly ImportReviewTable[]): 
   );
 }
 
-/** Cards of the decision zone; `column` and `format` are answered in «Columnas». */
+/** Answered in «Columnas» and not in the decision zone; how the whole table is sold is no column. */
 export const importIsColumnDecision = (decision: ImportDecisionView): boolean =>
-  decision.kind === 'column' || decision.kind === 'format';
+  decision.kind === 'column' || (decision.kind === 'format' && !importIsMeasureDecision(decision));
 
 /** Cards closed by their action and not by an answer. */
 const ACTION_DECISIONS: readonly ImportDecisionView['kind'][] = ['row_limit', 'staging_capacity', 'fiscal_not_ready'];

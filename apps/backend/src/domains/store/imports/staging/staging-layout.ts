@@ -2,6 +2,7 @@ import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
 import type { FieldSpec, FieldSpecType } from '../contracts/imports-contract';
 import { decimalReading, separatorUsesOf, type SeparatorUse } from '../normalize/semantic-types';
+import { isUnitNotField } from '../normalize/unit-columns';
 import {
   cellText,
   isDateText,
@@ -253,6 +254,15 @@ export function mergedColumn(index: number, layout: Pick<CompiledLayout, 'merges
   return layout.merges.reduce((at, [a]) => (at > a ? at - 1 : at), index);
 }
 
+/** Cells of the file the column `ref` is made of; `width`: cells of the widest row, for the merges. */
+export function cellsOfColumn(ref: string, layout: Pick<CompiledLayout, 'merges'>, width: number): number[] {
+  const written = /^~?(\d+)/.exec(ref);
+  if (!written) return [];
+  const column = Number(written[1]);
+  if (layout.merges.length === 0) return [column];
+  return Array.from({ length: width }, (_, i) => i).filter((i) => mergedColumn(i, layout) === column);
+}
+
 function splitValue(value: string, separator: LayoutSeparator): string[] {
   if (!value) return [value];
   let parts: string[];
@@ -405,6 +415,10 @@ export function writtenTexts(raw: StagingRaw, layout: CompiledLayout): Record<st
   }
   return out;
 }
+
+/** The cell of `ref` is still a number of the workbook: nobody wrote it, and no merge or split made another text of it. */
+export const isFileNumber = (raw: StagingRaw, ref: string, layout: CompiledLayout): boolean =>
+  !!raw.native?.includes(ref) && raw.edits?.[ref] === undefined && !layout.merges.length && !layout.splits.some((op) => columnRef(op.col) === ref);
 
 /** The row as the file says it, by base column: neither how it was read nor the person's edits. */
 export function fileCells(raw: StagingRaw, layout: CompiledLayout): string[] {
@@ -589,9 +603,10 @@ export function normalizeHeader(text: string): string {
 /**
  * Deterministic mapping by the field's key, label and synonyms (rule level,
  * no AI): used when a layout op gives a raw table its headers. A field is
- * used once; columns the person already mapped keep their field.
+ * used once; columns the person already mapped keep their field. `cells`: some
+ * of each column, by its ref.
  */
-export function autoMapColumns(columns: StagingColumn[], fields: readonly FieldSpec[]): StagingColumn[] {
+export function autoMapColumns(columns: StagingColumn[], fields: readonly FieldSpec[], cells?: ReadonlyMap<string, readonly string[]>): StagingColumn[] {
   const used = new Set(columns.map((c) => c.field).filter((f): f is string => !!f));
   return columns.map((column) => {
     if (column.field) return column;
@@ -600,7 +615,8 @@ export function autoMapColumns(columns: StagingColumn[], fields: readonly FieldS
     const match = fields.find(
       (f) =>
         !used.has(f.key) &&
-        [f.key, f.label, ...(f.synonyms ?? [])].some((name) => normalizeHeader(name) === header),
+        [f.key, f.label, ...(f.synonyms ?? [])].some((name) => normalizeHeader(name) === header) &&
+        !isUnitNotField(column.header, f.key, cells?.get(column.ref) ?? []),
     );
     if (!match) return column;
     used.add(match.key);

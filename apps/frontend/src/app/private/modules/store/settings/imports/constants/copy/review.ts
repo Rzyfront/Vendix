@@ -177,6 +177,16 @@ export const IMPORT_REVIEW_COPY = {
     `Débitos $${debits} · Créditos $${credits} · Diferencia $${difference}`,
   openingPlug: (line: string, account: string, side: string, amount: string): string =>
     `Vendix agrega la línea «${line}» en ${account}: $${amount} al ${side}`,
+  /** How the products sold by weight or measure are loaded (`format` of the whole table). */
+  measure: {
+    caption: 'Así quedan los productos',
+    quantity: 'Cantidad en inventario',
+    price: 'Precio de venta',
+    cost: 'Costo',
+    stockCost: 'Costo que se guarda',
+    value: 'Valor del inventario',
+    inexact: 'El costo no da exacto en la unidad pequeña: se guarda redondeado a dos decimales',
+  },
   doubtfulFormat: 'Hay columnas con un formato dudoso: revísalas en Columnas',
 
   // Columns
@@ -406,6 +416,10 @@ export interface ImportDecisionText {
   name: string;
 }
 
+/** «¿Se vende por peso?»: a `format` of the whole table, which no column answers. */
+export const importIsMeasureDecision = (decision: { kind: ImportDecisionView['kind']; column?: string | null }): boolean =>
+  decision.kind === 'format' && decision.column === 'measure';
+
 /** Title of each card (§14.5). `sheet` and `column` as the file names them. */
 export function importDecisionText(
   decision: Pick<ImportDecisionView, 'kind' | 'details' | 'options'>,
@@ -439,6 +453,10 @@ export function importDecisionText(
     case 'column':
       return { title: `¿Qué es la columna «${where.column}»?`, name: `Columna «${where.column}»` };
     case 'format':
+      if (importIsMeasureDecision(decision)) {
+        const message = decision.details?.['message'];
+        return { title: typeof message === 'string' && message ? message : '¿Se venden por peso o medida?', name: 'Cómo se venden' };
+      }
       if (offers('dmy')) return { title: `¿Cómo vienen las fechas de «${where.column}»?`, name: `Fechas de «${where.column}»` };
       if (offers('comma')) return { title: `¿Cómo vienen los decimales de «${where.column}»?`, name: `Decimales de «${where.column}»` };
       if (offers('split')) return { title: `¿Partimos la columna «${where.column}»?`, name: `Partir «${where.column}»` };

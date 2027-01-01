@@ -739,6 +739,24 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     }
   });
 
+  it('cómo se vende la tabla se pregunta aquí y no en «Columnas» (u5-55)', async () => {
+    await open({
+      status: 'needs_input', can_confirm: false,
+      decisions: [importDecisionFixture({
+        kind: 'format', column: 'measure', impact: 'high',
+        options: [{ value: 'measure:kg/', label: 'Sí, se venden por peso' }, { value: 'unit', label: 'No, se venden por unidad' }],
+        details: { message: '1 producto trae una cantidad con decimales. ¿Se vende por peso?', rows: 1, examples: [] },
+      })],
+    });
+    expect(text('app-import-decision-card h3')).toContain('¿Se vende por peso?');
+    expect(el().querySelector('[data-pending^="columns:"]')).toBeNull();
+    el().querySelector<HTMLInputElement>('input[value="measure:kg/"]')!.click();
+    fixture.detectChanges();
+    byText('Guardar decisión')!.click();
+    const saved = await accept('PATCH', '/decisions/90', { status: 'ready', can_confirm: true, decisions: [] });
+    expect(saved.request.body).toEqual({ revision: 5, value: 'measure:kg/' });
+  });
+
   /**
    * Como dueño que vuelve a subir su lista, en Revisar, quiero elegir qué hacer
    * con cada repetido, o con todos a la vez, para poner al día mi tienda.

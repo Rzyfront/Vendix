@@ -38,6 +38,12 @@ export interface ImportTargetCard {
   subject?: string;
 }
 
+/** `import_decisions.column` of how the products of a table are sold (u5-55), of kind `format`: it is of the whole table and not of one column. */
+export const MEASURE_CARD = 'measure';
+
+/** Key of an answer among the ones of a table: its kind. How the products are sold (u5-55) is of the table; the rest of `format`, of a column. */
+export const importDecisionKey = (kind: string, column?: string | null): string => (kind === 'format' && column === MEASURE_CARD ? `${kind}:${column}` : kind);
+
 /** Notices a target gives about its own table (`ImportTableNotice.key`), worked out with every validation. */
 export const IMPORT_TARGET_NOTICES = {
   /** «Débitos $X · Créditos $Y · Diferencia $Z» of an opening balance (§6.3). */
