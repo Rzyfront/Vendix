@@ -104,7 +104,9 @@ export function asksForMore(asked: string, saidBefore: string, known: readonly K
   for (const { number } of known) flat = flat.split(plain(number)).join(' ');
   if (WANTS.test(flat.replace(ONLY_ASKING, ' ').replace(MY_RECORD, ' ').replace(ASKS_FOR_IT, ' '))) return true;
   // «¿Lo cambio a 3?» → «Sí»
-  return !SAYS_NO.test(flat) && !onlyThanks(asked) && asksCustomer(saidBefore) && (plain(saidBefore).match(/[^.!?\n]*\?/g) ?? []).some((question) => WANTS.test(question.replace(ASKS_FOR_IT, ' ')));
+  const questions: readonly string[] = plain(saidBefore).match(/[^.!?\n]*\?/g) ?? [];
+  const offered = questions.some((question) => WANTS.test(question.replace(ASKS_FOR_IT, ' ')));
+  return offered && !SAYS_NO.test(flat) && !onlyThanks(asked) && asksCustomer(saidBefore);
 }
 
 const OF_A_SALE = /\b(?:pedi\p{L}*|orden|compra|domicilio|cita|reserva|turno|cotizacion|qued\p{L}*|direccion|lleg\p{L}*|demor\p{L}*)\b/u;
