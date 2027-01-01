@@ -850,3 +850,5 @@ src/jobs/membership-aforo.job.spec.ts
 src/jobs/payment-timeout-cleanup.job.spec.ts
 src/jobs/subscription-renewal-billing.job.spec.ts
 src/prisma/services/store-prisma.workflows.spec.ts
+src/common/utils/country-code.util.spec.ts
+src/domains/store/bulk-import/handlers/suppliers-bulk-import.handler.spec.ts

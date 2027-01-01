@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { countryCodeOf } from '@common/utils/country-code.util';
 import type { ImportApplyRowEffect } from '../../apply/import-apply.types';
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import type { ApplyCtx, RevertCtx } from '../../contracts/import-target-handler.types';
@@ -53,6 +54,9 @@ type Data = Record<string, unknown>;
 
 const cell = (value: unknown): string | null => cellText(value).trim() || null;
 
+/** The code the writers save: «Colombia» → CO. What nobody recognizes stays as written, and the row is refused. */
+const countryOf = (value: unknown): string => countryCodeOf(cell(value)) ?? cell(value)?.toUpperCase() ?? 'CO';
+
 /** Address `SuppliersService` makes of the row; `null` when the row brings none that can be saved. */
 export function supplierAddressOf(data: Data): WrittenAddress | null {
   if (isEmptyValue(data.address_line1) || hasIncompleteAddress(data, SUPPLIER_ADDRESS)) return null;
@@ -61,7 +65,7 @@ export function supplierAddressOf(data: Data): WrittenAddress | null {
     address_line2: cell(data.address_line2),
     city: cell(data.city) as string,
     state_province: cell(data.state_province),
-    country_code: cell(data.country_code)?.toUpperCase() ?? 'CO',
+    country_code: countryOf(data.country_code),
     postal_code: cell(data.postal_code),
     municipality_code: null,
     label: null,
@@ -76,7 +80,7 @@ export function customerAddressOf(data: Data): WrittenAddress | null {
     address_line2: cell(data.address_line_2),
     city: cell(data.city) as string,
     state_province: cell(data.state),
-    country_code: cell(data.country)?.toUpperCase() ?? 'CO',
+    country_code: countryOf(data.country),
     postal_code: null,
     municipality_code: cell(data.municipality_code),
     label: cell(data.location_name),

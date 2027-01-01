@@ -74,7 +74,7 @@ import {
   partyPersonType,
   type PartyDocumentFields,
 } from './import-party-document';
-import { ADDRESS_TABLE, CUSTOMER_ADDRESS, capitalized, hasIncompleteAddress, incompleteAddressIssue, listed, withdrawAddresses, withoutIncompleteAddress } from './party-existing-address';
+import { ADDRESS_TABLE, CUSTOMER_ADDRESS, capitalized, hasIncompleteAddress, incompleteAddressIssue, listed, unknownCountryIssue, withdrawAddresses, withoutIncompleteAddress } from './party-existing-address';
 import {
   PartyImportTargetAdapter,
   profileSynonyms,
@@ -1431,8 +1431,22 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
         severity: 'error',
       });
     }
+    // A company is saved with its legal name only: the person of contact has no place of its own.
+    const contact = [data.first_name, data.last_name].filter((name) => !isEmptyValue(name)).map((name) => String(name).trim()).join(' ');
+    if (contact && !isEmptyValue(data.legal_name) && customerPersonType(data) === 'JURIDICA' && nameKey(contact) !== nameKey(data.legal_name)) {
+      issues.push({
+        field: isEmptyValue(data.first_name) ? 'last_name' : 'first_name',
+        code: 'contact_name_dropped',
+        message: `«${contact}» no se guarda: de una empresa solo se guarda la razón social.`,
+        severity: 'warning',
+      });
+    }
     // The customer goes in without an address, never with half of one (D21).
     if (hasIncompleteAddress(data, CUSTOMER_ADDRESS)) issues.push(incompleteAddressIssue(data, CUSTOMER_ADDRESS));
+    else {
+      const country = unknownCountryIssue(data, 'country');
+      if (country) issues.push(country);
+    }
     return issues;
   }
 }

@@ -311,6 +311,25 @@ describe('CustomersImportTargetAdapter — validateRows', () => {
     });
   });
 
+  it('takes the name of a country, refuses what is not one, and says the contact of a company is not kept', async () => {
+    const { adapter } = setup();
+    const address = { first_name: 'Ana', address_line_1: 'Cra 1 # 2-3', city: 'Cali' };
+    const out = await inStore(() =>
+      adapter.validateRows(
+        [
+          row(1, { ...address, document_number: '52100001', country: 'Colombia' }),
+          row(2, { ...address, document_number: '52100002', country: 'Macondo' }),
+          row(3, { document_type: 'NIT', document_number: '900123456', person_type: 'JURIDICA', legal_name: 'Acme SAS', first_name: 'Rosa', last_name: 'Díaz' }),
+        ],
+        { table_id: '1', movement: 'create' },
+      ),
+    );
+    const issues = (id: number) => out.find((v) => v.row_id === id)?.issues.map((i) => [i.code, i.severity]);
+    expect(issues(1)).toEqual([]);
+    expect(issues(2)).toEqual([['invalid_country', 'error']]);
+    expect(issues(3)).toEqual([['contact_name_dropped', 'warning']]);
+  });
+
   it('takes the single name column of a company as its legal name, in the preview and in the load', async () => {
     const { adapter } = setup();
     const company = { document_type: 'NIT', document_number: '900123456', person_type: 'Persona jurídica' };

@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { countryCodeOf } from '@common/utils/country-code.util';
 import { changedSincePreview, type ChosenRowsWriter, type ChosenUnitPlan } from '../../apply/import-chosen-rows';
 import type { ImportApplyRowEffect, ImportApplyRowResult } from '../../apply/import-apply.types';
 import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
@@ -302,7 +303,7 @@ export class SuppliersExistingWriter {
       return;
     }
     next.city ??= now('city');
-    next.country_code = (next.country_code ?? now('country_code') ?? 'CO').toUpperCase();
+    next.country_code = countryCodeOf(next.country_code) ?? (next.country_code ?? now('country_code') ?? 'CO').toUpperCase();
     if (!next.city) {
       patch.issues.push(incompleteAddressIssue(written, SUPPLIER_ADDRESS, !!stored));
       return;

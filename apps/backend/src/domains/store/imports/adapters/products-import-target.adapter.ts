@@ -754,6 +754,8 @@ const PRODUCT_DEPENDENTS: readonly ProbeDependent[] = [
   { table: 'loyalty_program_items', column: 'product_id', tenant: 'none' },
   { table: 'loyalty_program_store_items', column: 'product_id', tenant: 'store_id' },
   { table: 'recipes', column: 'product_id', tenant: 'store_id', own_items: { entity: 'recipes', column: 'id' } },
+  // Insumo de una receta que no es de este archivo.
+  { table: 'recipe_items', column: 'component_product_id', ref_column: 'recipe_id', tenant: 'none', own_items: { entity: 'recipes', column: 'recipe_id' } },
   { table: 'inventory_movements', column: 'product_id', tenant: 'organization_id', source_module_column: 'source_module' },
 ];
 

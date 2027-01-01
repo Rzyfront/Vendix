@@ -35,6 +35,9 @@ describe('parseMoneyCell — celdas monetarias de hojas de cálculo', () => {
     ['-5.000', -5000],
     ['+5.000', 5000],
     ['(5.000)', -5000],
+    ['$ (5.000)', -5000],
+    ['(5.000) COP', -5000],
+    ['($ 5.000)', -5000],
   ];
 
   it.each(ENTRADAS_VALIDAS)(

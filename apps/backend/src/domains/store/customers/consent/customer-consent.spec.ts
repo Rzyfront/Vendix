@@ -2,6 +2,7 @@ import {
   changesFromPermissions,
   consentGranted,
   ConsentDb,
+  parseConsentCell,
   permissionsFromRow,
   recordConsentChanges,
   UNKNOWN_CONSENT_COUNTS_AS,
@@ -27,6 +28,10 @@ const ROW = {
 };
 
 describe('customer consent (QUI-1217)', () => {
+  it.each([['Verdadero', true], ['Y', true], ['FALSO', false], ['n', false]])('reads «%s» of a file as %s', (cell, value) => {
+    expect(parseConsentCell(cell)).toBe(value);
+  });
+
   it('decision 7C: customers without data count as accepted', () => {
     expect(UNKNOWN_CONSENT_COUNTS_AS).toBe('opted_in');
     expect(consentGranted('unknown')).toBe(true);

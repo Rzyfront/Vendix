@@ -31,6 +31,11 @@ export function parseMoneyCell(raw: unknown): number | null {
   let text = String(raw).trim();
   if (text === '') return null;
 
+  // «$ (5.000)»: la moneda por fuera del paréntesis no le quita el signo.
+  text = text
+    .replace(/^(?:us\$|cop|usd|eur|€|\$)\s*(?=\()/i, '')
+    .replace(/(?<=\))\s*(?:us\$|cop|usd|eur|€|\$)$/i, '');
+
   let negative = false;
   if (text.startsWith('(') && text.endsWith(')')) {
     negative = true;

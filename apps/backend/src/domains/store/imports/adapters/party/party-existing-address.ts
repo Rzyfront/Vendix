@@ -1,3 +1,4 @@
+import { countryCodeOf } from '@common/utils/country-code.util';
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import type { RevertCtx } from '../../contracts/import-target-handler.types';
 import type { ImportRowIssue, ImportRunEffect } from '../../contracts/imports-contract';
@@ -116,5 +117,17 @@ export function incompleteAddressIssue(data: Record<string, unknown>, cells: Add
     code: missing[0] === cells.line ? 'incomplete_address' : cells.code,
     message: `${capitalized(listed(lost))} no se ${lost.length > 1 ? 'guardaron' : 'guardó'}: ${missing.length > 1 ? 'faltan' : 'falta'} ${listed(missing.map((field) => cells.labels[field]))}${kept ? '. La que ya tiene queda como está.' : ''}`,
     severity: 'warning',
+  };
+}
+
+/** A complete address with a country nobody recognizes is refused here, not when it loads. */
+export function unknownCountryIssue(data: Record<string, unknown>, field: string): ImportRowIssue | null {
+  const written = data[field];
+  if (isEmptyValue(written) || countryCodeOf(String(written))) return null;
+  return {
+    field,
+    code: 'invalid_country',
+    message: `«${String(written).trim()}» no es un país que reconozcamos. Escribe su nombre o su código de dos letras, como «Colombia» o «CO».`,
+    severity: 'error',
   };
 }

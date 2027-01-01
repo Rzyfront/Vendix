@@ -3,6 +3,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { user_state_enum } from '@prisma/client';
 import { CustomersBulkService } from '../../customers/customers-bulk.service';
 import { BulkCustomerItemDto } from '../../customers/dto/bulk-customer.dto';
+import { countryCodeOf } from '@common/utils/country-code.util';
 import { validateBulkRow } from '@common/validators/bulk-validation.util';
 import { DOCUMENT_TYPE_CODES } from '@common/constants/document-types';
 import {
@@ -137,7 +138,7 @@ export class CustomersBulkImportHandler implements BulkImportEntityHandler {
       if (m['municipality_code']) {
         dto.municipality_code = m['municipality_code'].trim();
       }
-      if (m['country']) dto.country = m['country'].trim();
+      if (m['country']) dto.country = countryCodeOf(m['country']) ?? m['country'].trim();
 
       if (dto.document_number) {
         docItems.push({

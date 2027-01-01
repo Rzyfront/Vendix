@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { SuppliersService } from '../../inventory/suppliers/suppliers.service';
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import { countryCodeOf } from '@common/utils/country-code.util';
 import {
   BulkImportApplyOptions,
   BulkImportApplyRowResult,
@@ -29,13 +30,16 @@ const CATEGORY_MAP: Record<string, 'goods' | 'carrier' | 'service'> = {
   servicios: 'service',
   servicio: 'service',
 };
-const BANK_TYPE_MAP: Record<string, 'savings' | 'checking'> = {
-  savings: 'savings',
-  ahorros: 'savings',
-  ahorro: 'savings',
-  checking: 'checking',
-  corriente: 'checking',
-};
+/** «Ahorros», «Cuenta de ahorros», «Cta. corriente». */
+export function supplierBankType(value: string): 'savings' | 'checking' | null {
+  const words = headerKey(value);
+  const savings = /\b(savings|ahorros?)\b/.test(words);
+  const checking = /\b(checking|corriente)\b/.test(words);
+  return savings === checking ? null : savings ? 'savings' : 'checking';
+}
+
+/** «Inactivo», «Bloqueado», «Retirado»: a nadie se le compra ahí. Lo demás queda activo. */
+const INACTIVE_STATE = /^(inactiv[oa]|inactive|no activ[oa]|bloquead[oa]|retirad[oa]|suspendid[oa]|deshabilitad[oa]|desactivad[oa])$/;
 
 /**
  * Suppliers bulk import handler (F2).
@@ -127,9 +131,7 @@ export class SuppliersBulkImportHandler implements BulkImportEntityHandler {
       }
       if (m['notes']) dto.notes = m['notes'].trim();
       if (m['state']) {
-        const st = headerKey(m['state']);
-        dto.state =
-          st === 'inactivo' || st === 'inactive' ? 'inactive' : 'active';
+        dto.state = INACTIVE_STATE.test(headerKey(m['state'])) ? 'inactive' : 'active';
       }
       if (m['supplier_category']) {
         const cat = CATEGORY_MAP[headerKey(m['supplier_category'])];
@@ -141,7 +143,7 @@ export class SuppliersBulkImportHandler implements BulkImportEntityHandler {
         dto.bank_account_number = m['bank_account_number'].trim();
       }
       if (m['bank_account_type']) {
-        const bt = BANK_TYPE_MAP[headerKey(m['bank_account_type'])];
+        const bt = supplierBankType(m['bank_account_type']);
         if (bt) dto.bank_account_type = bt;
       }
 
@@ -151,7 +153,7 @@ export class SuppliersBulkImportHandler implements BulkImportEntityHandler {
           address_line2: m['address_line2']?.trim() || undefined,
           city: (m['city'] ?? '').trim(),
           state_province: m['state_province']?.trim() || undefined,
-          country_code: m['country_code']?.trim().toUpperCase() || 'CO',
+          country_code: countryCodeOf(m['country_code']) ?? (m['country_code']?.trim().toUpperCase() || 'CO'),
           postal_code: m['postal_code']?.trim() || undefined,
         };
       }

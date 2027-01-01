@@ -1286,6 +1286,18 @@ describeTwoStores('ProductsImportTargetAdapter · Postgres (two stores)', () => 
       expect(kept.product_variant_id).toBe(xl.entity_id);
     }));
 
+  it('a product another recipe takes as an ingredient → blocked/used_downstream', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const loaded = await w.load('create', [{ name: 'Harina', sku: `HAR-${uid()}`, base_price: '3000' }]);
+      const flour = loaded.items.find((i) => i.entity === 'products') as ImportRunItem;
+      const dish = await w.product();
+      const recipe_id = (await h.insert('recipes', { store_id: w.store.store_id, product_id: dish, yield_quantity: 1, yield_unit: 'unit' })) as number;
+      await h.insert('recipe_items', { recipe_id, component_product_id: flour.entity_id as number, quantity: 1 });
+      const outcomes = await w.revert(loaded.items);
+      expect(outcomeOf(outcomes, flour)).toEqual(expect.objectContaining({ status: 'blocked', reason: 'used_downstream' }));
+    }));
+
   it('variants added to a store product get one group per row (independent undo)', () =>
     withTwoStores(async (h) => {
       const w = await world(h);

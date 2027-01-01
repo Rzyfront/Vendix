@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { countryCodeOf } from '@common/utils/country-code.util';
 import { CONSENT_KINDS, changesFromPermissions, parseConsentCell, recordConsentChanges, type ConsentChanges, type ConsentKind, type ConsentValue } from '../../../customers/consent/customer-consent';
 import type { CustomersService } from '../../../customers/customers.service';
 import { findDianMunicipality } from '../../../invoicing/providers/dian-direct/constants/dian-geography';
@@ -477,7 +478,7 @@ export class CustomersExistingWriter {
       address_line2: text(data.address_line_2),
       city,
       state_province: text(data.state),
-      country_code: /^[A-Z]{2,3}$/.test(upper(data.country) ?? '') ? (upper(data.country) as string) : 'CO',
+      country_code: countryCodeOf(text(data.country)) ?? 'CO',
       municipality_code: municipality,
       label: text(data.location_name),
     };

@@ -52,7 +52,7 @@ import {
   isEmptyValue,
   type PartyDocumentFields,
 } from './import-party-document';
-import { hasIncompleteAddress, incompleteAddressIssue, SUPPLIER_ADDRESS, withdrawAddresses } from './party-existing-address';
+import { hasIncompleteAddress, incompleteAddressIssue, SUPPLIER_ADDRESS, unknownCountryIssue, withdrawAddresses } from './party-existing-address';
 import {
   PartyImportTargetAdapter,
   profileSynonyms,
@@ -581,6 +581,10 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter imple
     const issues = super.validateRowData(row, scope);
     // The supplier goes in without an address, never with half of one (D21).
     if (hasIncompleteAddress(row.data, SUPPLIER_ADDRESS)) issues.push(incompleteAddressIssue(row.data, SUPPLIER_ADDRESS));
+    else {
+      const country = unknownCountryIssue(row.data, 'country_code');
+      if (country) issues.push(country);
+    }
     return issues;
   }
 }
