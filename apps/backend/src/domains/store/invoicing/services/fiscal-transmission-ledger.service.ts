@@ -11,6 +11,7 @@ type FiscalDocumentType =
   | 'support_document'
   | 'support_adjustment_note';
 
+const TRANSMISSION_ERROR = 'FISCAL_TRANSMISSION_ERROR';
 const SUBMISSION_CLAIM_STALE_MS = 3 * 60_000;
 
 @Injectable()
@@ -24,6 +25,8 @@ export class FiscalTransmissionLedgerService {
     user_id?: number | null;
     /** Documento rechazado que se corrigió: reenvía contenido nuevo con su número. */
     allow_corrected_payload?: boolean;
+    /** Lo mismo, solo si el intento anterior falló sin dejar llave fiscal. */
+    allow_corrected_unsent?: boolean;
   }) {
     const document_type = this.invoiceDocumentType(params.invoice.invoice_type);
     const accounting_entity_id = params.invoice.accounting_entity_id;
@@ -51,8 +54,10 @@ export class FiscalTransmissionLedgerService {
 
     if (existing) {
       const corrected =
-        params.allow_corrected_payload === true &&
-        ['rejected', 'error'].includes(existing.transmission_status);
+        (params.allow_corrected_payload === true &&
+          ['rejected', 'error'].includes(existing.transmission_status)) ||
+        (params.allow_corrected_unsent === true &&
+          this.failedWithoutKey(params.invoice, existing));
       if (
         existing.request_hash &&
         existing.request_hash !== request_hash &&
@@ -122,6 +127,29 @@ export class FiscalTransmissionLedgerService {
         created_by_user_id: params.user_id ?? null,
       },
     });
+  }
+
+  /**
+   * El intento falló al prepararlo (certificado, firma): no hay llave ni
+   * respuesta de la DIAN por la que preguntar, así que su contenido se puede
+   * corregir. Un envío sin respuesta sí guarda su llave y no entra aquí.
+   */
+  failedWithoutKey(
+    invoice: { cufe?: string | null },
+    transmission: {
+      transmission_status: string;
+      error_code?: string | null;
+      cuds?: string | null;
+      tracking_id?: string | null;
+    },
+  ): boolean {
+    return (
+      transmission.transmission_status === 'error' &&
+      transmission.error_code === TRANSMISSION_ERROR &&
+      !transmission.cuds &&
+      !transmission.tracking_id &&
+      !invoice.cufe
+    );
   }
 
   async findAcceptedInvoiceTransmission(invoice: any) {
@@ -356,7 +384,7 @@ export class FiscalTransmissionLedgerService {
   async markError(
     transmission_id: number,
     error: unknown,
-    error_code = 'FISCAL_TRANSMISSION_ERROR',
+    error_code = TRANSMISSION_ERROR,
   ): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     await this.prisma.withoutScope().fiscal_transmissions.updateMany({

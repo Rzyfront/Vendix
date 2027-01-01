@@ -58,7 +58,7 @@ export interface StoreSettings {
    */
   services?: any;
   /**
-   * Reservations sub-section (reminders, confirmation, check_in, and
+   * Reservations sub-section (reminders, confirmation, and
    * the operator-facing `allow_direct_reschedule` toggle). Mirrors
    * `store_settings.settings.reservations.*` on the backend.
    *

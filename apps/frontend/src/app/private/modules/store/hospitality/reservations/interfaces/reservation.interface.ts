@@ -146,12 +146,18 @@ export interface CheckInRequest {
 }
 
 /**
- * Check-in outcome: the updated reservation, or the dirty-room warning the
- * desk must confirm (resend with `confirm_dirty`). Errors stay plain text.
+ * Check-in outcome: the updated reservation, the dirty-room warning the desk
+ * must confirm (resend with `confirm_dirty`), or the holder still to register
+ * (QUI-1544). Errors stay plain text.
  */
 export type CheckInResult =
-  | { reservation: LodgingReservation; dirtyWarning?: undefined }
-  | { reservation?: undefined; dirtyWarning: string };
+  | { reservation: LodgingReservation; dirtyWarning?: undefined; holderMissing?: undefined }
+  | { reservation?: undefined; dirtyWarning: string; holderMissing?: undefined }
+  | { reservation?: undefined; dirtyWarning?: undefined; holderMissing: true };
+
+/** QUI-1544 — what the desk reads when the check-in stops for the holder. */
+export const HOLDER_MISSING_MESSAGE =
+  'Falta registrar al titular. Guarda sus datos y confirma el check-in.';
 
 /** One status change of a reservation (H1.2). `user` null = automatic. */
 export interface LodgingReservationEvent {

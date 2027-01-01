@@ -7,7 +7,7 @@ const supplier = {
   tax_id: '52123456',
   document_type: '31',
   verification_digit: '1',
-  addresses: { address_line1: 'Calle 1', city: 'Cali', municipality_code: '76001' },
+  addresses: { address_line1: 'Calle 1', city: 'Cali', municipality_code: '76001', postal_code: '760001' },
 };
 const document = {
   id: 9,
@@ -62,7 +62,20 @@ describe('SupportDocumentsService', () => {
       'SUPPLIER_VERIFICATION_DIGIT_REQUIRED',
       'SUPPLIER_ADDRESS_REQUIRED',
       'SUPPLIER_MUNICIPALITY_REQUIRED',
+      'SUPPLIER_POSTAL_CODE_REQUIRED',
     ]);
+  });
+
+  it('pide el código postal solo a un proveedor residente (QUI-1549)', async () => {
+    const addresses = { ...supplier.addresses, postal_code: null };
+    const codes = async (document_type: string) =>
+      (
+        await setup({
+          supplier: { ...supplier, document_type, addresses },
+        }).service.supplierReadiness(5)
+      ).missing.map((gap) => gap.code);
+    expect(await codes('NIT')).toEqual(['SUPPLIER_POSTAL_CODE_REQUIRED']);
+    expect(await codes('PP')).toEqual([]);
   });
 
   it('avisa que la DIAN no acepta cédula y deja pasar al proveedor completo', async () => {

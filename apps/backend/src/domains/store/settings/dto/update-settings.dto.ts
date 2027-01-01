@@ -281,7 +281,7 @@ export class UpdateSettingsDto {
     description:
       'Reservations sub-form: how booking flows behave. Today only ' +
       '`allow_direct_reschedule` is exposed; the rest (reminders, ' +
-      'confirmation, check_in) is consumed by background jobs and not ' +
+      'confirmation) is consumed by background jobs and not ' +
       'yet editable from the UI.',
   })
   @IsOptional()

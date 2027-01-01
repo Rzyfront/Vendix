@@ -156,6 +156,14 @@ describe('reservations.tools · contrato T4', () => {
       }
     });
 
+    it('transition_booking dice que el check-in de hotel se hace en Recepción, no en la configuración (QUI-1544)', () => {
+      const { tools } = buildTools();
+      const description = tools.find((tool) => tool.name === 'transition_booking')!.description;
+      expect(description).toMatch(
+        /check-in de [^.:]*hotel no se activa en la configuración: se hace en Recepción[^.]*titular registrado en Huéspedes/,
+      );
+    });
+
     it('cada tool declara su permiso dueño', () => {
       const { tools } = buildTools();
       const byName = new Map(tools.map((tool) => [tool.name, tool]));

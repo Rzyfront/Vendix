@@ -4,6 +4,7 @@ import type { ApiKeyPrincipal } from '../../store/integrations/api-keys/api-key-
 import { SuppliersService } from '../../store/inventory/suppliers/suppliers.service';
 import { CreateInvoiceDto } from '../../store/invoicing/dto/create-invoice.dto';
 import { InvoicingService } from '../../store/invoicing/invoicing.service';
+import { lacksSupportPostalCode } from '../../store/invoicing/utils/support-document-precheck.util';
 import { ManualInvoiceEmissionService } from '../../store/invoicing/manual-invoice-emission.service';
 import {
   V1SupportDocumentDto,
@@ -207,6 +208,7 @@ export class ApiV1SupportDocumentsService {
     const { core, supplier } = await this.parseSupportDocument(raw);
     if (principal.environment === 'test') {
       this.testMode.assertSupportDocumentRules(core);
+      if (supplier) this.assertSupplierPostalCode(supplier);
       const document = this.testMode.supportDocument(principal, key, body, core, supplier);
       await this.webhookEvents?.publishSimulation(principal.store_id, document);
       return {
@@ -305,11 +307,25 @@ export class ApiV1SupportDocumentsService {
     };
   }
 
+  /** The DIAN requires it for a resident seller: refused before creating anything. */
+  private assertSupplierPostalCode(s: V1SupportSupplierDto): void {
+    if (!lacksSupportPostalCode(s, s.address?.postal_code)) return;
+    throw validationError({
+      'supplier.address.postal_code': [
+        'El código postal del proveedor es obligatorio (6 dígitos): la DIAN lo exige a un proveedor residente en Colombia.',
+      ],
+    });
+  }
+
   /** The store's supplier with this `tax_id`, or a new one with these data. */
   private async resolveSupplier(s: V1SupportSupplierDto): Promise<number> {
     const tax_id = s.tax_id.trim();
     const existing = await this.suppliers.findIdByTaxId(tax_id);
-    if (existing != null) return existing;
+    if (existing != null) {
+      await this.suppliers.completePostalCode(existing, s.address);
+      return existing;
+    }
+    this.assertSupplierPostalCode(s);
     try {
       const created = await this.suppliers.create({
         name: s.name.trim(),

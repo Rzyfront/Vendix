@@ -322,7 +322,7 @@ export function createSettingsAdminTools(
       domain: 'settings-admin',
       readOnly: true,
       description:
-        'Muestra la configuración de la tienda por secciones. Úsala para «cómo está configurado el POS» o «qué colores tiene mi tienda». No la uses para la identidad fiscal (get_fiscal_data) ni para los datos básicos del negocio (get_business_snapshot). No tiene requisitos. Devuelve la sección general y la lista de las demás; con sections, las pedidas; con detail=true, todas, con correos y teléfonos. Las claves y contraseñas nunca salen. El diseño de marca es solo lectura: no lo edites por aquí. Míralo antes de explicar cómo se comporta la tienda.',
+        'Muestra la configuración de la tienda por secciones. Úsala para «cómo está configurado el POS» o «qué colores tiene mi tienda». No la uses para la identidad fiscal (get_fiscal_data) ni para los datos básicos del negocio (get_business_snapshot). No tiene requisitos. Devuelve la sección general y la lista de las demás; con sections, las pedidas; con detail=true, todas, con correos y teléfonos. Las claves y contraseñas nunca salen. El diseño de marca es solo lectura: no lo edites por aquí. Míralo antes de explicar cómo se comporta la tienda. El check-in de hotel no se activa en la configuración: se hace en Recepción, con la reserva confirmada y el titular registrado en Huéspedes.',
       parameters: {
         type: 'object',
         properties: {

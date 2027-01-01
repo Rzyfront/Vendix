@@ -163,6 +163,41 @@ describe('FiscalTransmissionLedgerService', () => {
     });
   });
 
+  // QUI-1549: falló al prepararlo, sin llave; con llave podría estar aceptado.
+  it.each([
+    ['sin llave', {}, true],
+    ['con llave', { cuds: 'k' }, false],
+    ['sin evidencia de una aceptación', { error_code: 'FISCAL_EVIDENCE_MISSING' }, false],
+  ])('un intento fallido %s: ¿admite contenido corregido?', async (_name, over, allowed) => {
+    const { service } = createService({
+      fiscal_transmissions: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 100,
+          request_hash: 'original',
+          transmission_status: 'error',
+          error_code: 'FISCAL_TRANSMISSION_ERROR',
+          retry_count: 0,
+          ...over,
+        }),
+        create: jest.fn(),
+        update: jest.fn(({ data }) => Promise.resolve({ id: 100, ...data })),
+      },
+      fiscal_evidences: { createMany: jest.fn() },
+    });
+    const sent = service.ensureInvoiceTransmission({
+      invoice,
+      provider_data: { total: 200 },
+      allow_corrected_unsent: true,
+    });
+    if (allowed) {
+      await expect(sent).resolves.toMatchObject({ transmission_status: 'retrying' });
+    } else {
+      await expect(sent).rejects.toMatchObject({
+        errorCode: 'FISCAL_IDEMPOTENCY_CONFLICT',
+      });
+    }
+  });
+
   // Reproduce el defecto reportado: un documento expedido bajo contingencia
   // (Anexo Técnico 1.9 §12.2) queda con `contingency_type` vacío en el primer
   // intento y `'04'` en el reintento que declara la contingencia — es el ÚNICO
