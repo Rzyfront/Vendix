@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { Prisma, app_type_enum } from '@prisma/client';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { StaffProvisioningService } from '../../../../common/services/staff-provisioning.service';
+import { localDateString, resolveStoreTimezoneOrDefault } from '../../../../common/utils/store-timezone.util';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type {
   BulkEmployeeItemDto,
@@ -537,6 +538,8 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
   private parse(
     data: Record<string, unknown>,
     existing: ExistingEmployee | null,
+    /** Today in the store (`YYYY-MM-DD`). */
+    today: string,
   ): ParsedEmployee {
     const issues: ImportRowIssue[] = [];
     const provided: string[] = [];
@@ -592,7 +595,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     } else if (existing) {
       set('hire_date', existing.hire_date.toISOString().slice(0, 10));
     } else {
-      set('hire_date', new Date().toISOString().slice(0, 10), 'hire_date');
+      set('hire_date', today, 'hire_date');
       issues.push(issue('hire_date', 'defaulted', 'Sin fecha de ingreso: se usará la fecha de hoy', 'warning'));
     }
 
@@ -685,6 +688,12 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
         dto.email = email.toLowerCase();
       }
     }
+    // Only the access keeps them: the record of an employee has no place for either.
+    if (!isUser || existing) {
+      const why = existing ? 'este empleado ya existe y su ficha no tiene ese dato' : 'la ficha del empleado no tiene ese dato; solo queda en su acceso al sistema';
+      if (email) issues.push(issue('email', 'contact_not_saved', `El correo no se guardará: ${why}`, 'warning'));
+      if (dto.phone) issues.push(issue('phone', 'contact_not_saved', `El teléfono no se guardará: ${why}`, 'warning'));
+    }
     return { dto, provided, issues };
   }
 
@@ -718,6 +727,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
       tenant,
     );
     const floor = await this.wageFloor();
+    const today = await this.today(tenant.store_id);
 
     return all.map((row): ImportRowValidation => {
       if (row.action === 'skip') {
@@ -725,7 +735,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
       }
       const key = keyOf(row);
       const current = key ? existing.get(key) ?? null : null;
-      const { dto, issues } = this.parse(row.data, current?.in_store ? current : null);
+      const { dto, issues } = this.parse(row.data, current?.in_store ? current : null, today);
 
       const twins = key ? (groups.get(key) ?? []).filter((other) => other.id !== row.id) : [];
       if (twins.length > 0) {
@@ -764,6 +774,11 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
         issues,
       };
     });
+  }
+
+  /** The day it is in the store: at night in Colombia it is already tomorrow in UTC. */
+  private async today(storeId: number): Promise<string> {
+    return localDateString(new Date(), await resolveStoreTimezoneOrDefault(this.prisma, storeId));
   }
 
   /** Minimum wage of the current year; `null` (no check) when unknown. */
@@ -937,6 +952,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
       tenant,
       ctx.tx,
     );
+    const today = await this.today(tenant.store_id);
 
     const results = new Map<number, ApplyRowResult>();
     const pending: { row: ImportStagingRow; dto: BulkEmployeeItemDto }[] = [];
@@ -965,7 +981,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
         });
         continue;
       }
-      const parsed = this.parse(row.data, current);
+      const parsed = this.parse(row.data, current, today);
       const blocking = parsed.issues.find((i) => i.severity === 'error');
       if (blocking) {
         results.set(row.id, { row_id: rowId, status: 'error', error: { code: blocking.code, ...(blocking.field ? { field: blocking.field } : {}), message: blocking.message } });
@@ -1096,12 +1112,13 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     const existing = await this.existingEmployees(numbers, { store_id, organization_id }, ctx.tx);
     const own = await createdByPage('employees', [...existing.values()].map((employee) => employee.id));
     const saved = await this.readTracked([...own], [], ctx);
+    const today = await this.today(store_id);
     for (const row of unmatched) {
       const number = text(row.data.document_number);
       const current = number ? existing.get(documentKey(text(row.data.document_type) ?? 'CC', number)) : undefined;
       // Of another import or of a person: the writer answers the row as in any load.
       if (!current || !own.delete(current.id)) continue;
-      const { dto, provided, issues } = this.parse(row.data, null);
+      const { dto, provided, issues } = this.parse(row.data, null, today);
       const record = saved[current.id] as Record<string, unknown>;
       // Without a date the writer put the one of that day.
       const columns = provided.filter((column) => column !== 'hire_date' || text(row.data.hire_date) !== null);

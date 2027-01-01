@@ -48,6 +48,13 @@ export const taxIssueForReader = <T extends { code: string; message: string }>(i
 export const saysTaxNotApproved = (issues: readonly { code?: unknown }[] | null | undefined): boolean =>
   !!issues?.some((issue) => issue.code === TAX_NOT_APPROVED.code);
 
+/** What the row of a variant says of its product (brand, categories, taxes), which stays as it is. */
+export const VARIANT_PRODUCT_DATA_KEPT = 'variant_product_data_kept';
+
+/** The row asks for something that stays as it is: it does not say «lo mismo que ya tienes». */
+export const saysDataKept = (issues: readonly { code?: unknown }[] | null | undefined): boolean =>
+  saysTaxNotApproved(issues) || !!issues?.some((issue) => issue.code === VARIANT_PRODUCT_DATA_KEPT);
+
 /**
  * May this load change the tax of the row? `granted` is what the person may do
  * NOW; the context of the job is an older copy, so without `granted` nobody

@@ -115,6 +115,15 @@ describe('InventoryAdjustmentsImportTarget · contract', () => {
     expect(positive.parsed).toBeUndefined();
   });
 
+  it('QUI-1471 · sin bodega, el SKU solo es lo que se repite en un conteo; dos ajustes del mismo producto son dos', () => {
+    const key = (data: Record<string, unknown>, movement: 'stock_count' | 'stock_adjustment' | null) => target.matchKeyOf(data, movement);
+    expect(key({ sku: 'A1 ', quantity: '5' }, 'stock_count')).toBe(key({ sku: 'a1', quantity: '8', location: '' }, 'stock_count'));
+    expect(key({ sku: 'A1' }, 'stock_count')).not.toBeNull();
+    // With its warehouse the key of both is still the one of `matchKeys`.
+    expect(key({ sku: 'A1', location: 'Norte' }, 'stock_count')).toBeNull();
+    expect(key({ sku: 'A1' }, 'stock_adjustment')).toBeNull();
+  });
+
   it('validateRows never guesses the movement: missing → waits for the card; foreign → error', async () => {
     const row = {
       id: 7, table_id: 't1', row_ref: '1:s1:2', row_number: 2,

@@ -2528,6 +2528,24 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect((await db().products.findUnique({ where: { id: old.id } })).brand_id).toBe(brand.id);
   });
 
+  it('QUI-1471 · la fila de una variante con otra marca o categoría dice que no cambian, nunca «lo mismo que ya tienes»', async () => {
+    const a = await createStore('A');
+    const parent = await shirt(a, ['S', 'M']);
+    const [brand, category] = [`Marca ${uid()}`, `Categoria ${uid()}`];
+    await db().brands.create({ data: { store_id: a.store_id, name: brand, slug: `marca-${uid()}`, state: 'active' } });
+    const p = await preview(a, 'products', ['parent_sku', 'sku', 'variant_size', 'brand_name', 'category_names'], [
+      [parent.sku, `${parent.sku}-S`, 'S', brand, category],
+      [parent.sku, `${parent.sku}-M`, 'M', '', ''],
+    ]);
+    await chooseAll(a, p, 'update');
+    const [other, same] = await rowsOf(a, p);
+    expect(noticeOf(other, 'variant_product_data_kept')).toMatchObject({ severity: 'warning', message: expect.stringContaining('la marca y la categoría') });
+    expect(codes(other)).not.toContain('nothing_to_change');
+    expect(other.issues.map((i: { message: string }) => i.message).join()).not.toContain('lo mismo que ya tienes');
+    expect(noticeOf(same, 'variant_product_data_kept')).toBeUndefined();
+    expect(same.issues.map((i: { message: string }) => i.message).join()).toContain('lo mismo que ya tienes');
+  });
+
   it('marca y categorías del archivo se cambian y se deshacen; la que falta se crea', async () => {
     const a = await createStore('A');
     const old = await product(a);

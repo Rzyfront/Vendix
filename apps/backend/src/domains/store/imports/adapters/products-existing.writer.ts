@@ -40,6 +40,7 @@ import {
   IVA_EXCLUDED_LABEL,
   TAX_FIELD,
   TAX_NOT_APPROVED,
+  VARIANT_PRODUCT_DATA_KEPT,
   bringsIva,
   loadChangesTaxes,
   saysTaxNotApproved,
@@ -552,7 +553,7 @@ export class ProductsExistingWriter {
       await this.reactivationIssues(unit, record, patch, ctx);
     }
     if (head) await this.productPatch(head, variants.some((v) => v.row.id === head.id && v.single), record, scope, ctx, refs, loading, patch);
-    await this.variantsPatch(head, variants, record, scope, ctx, patch);
+    await this.variantsPatch(head, variants, record, scope, ctx, refs, patch);
     await this.lodgingIssue(head ?? unit.rows[0], record, refs, patch);
     if (patch.reactivates) {
       const measure = head && variants.length === 0 && record.product_variants.length === 0 ? measureOf(head.data) : null;
@@ -872,6 +873,7 @@ export class ProductsExistingWriter {
     record: ProductRecord,
     scope: ImportChosenScope,
     ctx: ApplyCtx,
+    refs: References,
     patch: ProductPatch,
   ): Promise<void> {
     const nextBase = Number(patch.data.base_price ?? record.base_price);
@@ -885,7 +887,36 @@ export class ProductsExistingWriter {
       if (own) await this.variantPatch({ row, item, single, own }, head, record, nextBase, scope, ctx, patch, show);
       else await this.variantAdded({ row, item }, record, nextBase, ctx, patch, show);
     }
+    for (const row of new Set(variants.map((variant) => variant.row))) {
+      if (row.id !== head?.id) await this.productDataNotice(row, head, record, ctx, refs, patch);
+    }
     if (patch.added.length > 0) await this.additionIssues(record, ctx, patch);
+  }
+
+  /** The brand, the categories and the taxes are of the product: what the row of a variant says of them changes nothing. */
+  private async productDataNotice(row: ImportChosenRow, head: ImportChosenRow | null, record: ProductRecord, ctx: ApplyCtx, refs: References, patch: ProductPatch): Promise<void> {
+    const same = (a: unknown, b: unknown): boolean => {
+      const [one, other] = [a, b].map((value) => names(value).map(headerKey).sort());
+      return JSON.stringify(one) === JSON.stringify(other);
+    };
+    /** The row says something else than what the product is left with: what its own row says, or what it has. */
+    const differs = (field: string, stored: readonly string[]): boolean =>
+      filled(row.data, field) && !same(row.data[field], head && filled(head.data, field) ? head.data[field] : stored.join(','));
+    const kept: { field: string; label: string }[] = [];
+    if (differs('brand_name', [record.brands?.name ?? ''])) kept.push({ field: 'brand_name', label: 'la marca' });
+    if (differs('category_names', record.product_categories.flatMap((c) => c.categories?.name ?? []))) {
+      // The same categories, written in another way, are found by their name.
+      const found = await Promise.all(names(row.data.category_names).map((name) => refs.byName('categories', name)));
+      const ids = [...new Set(found.flatMap((ref) => ref?.id ?? []))];
+      const own = !(head && filled(head.data, 'category_names'));
+      if (!(own && found.every(Boolean) && sameSet(ids, record.product_categories.map((c) => c.category_id)))) kept.push({ field: 'category_names', label: 'la categoría' });
+    }
+    if (differs(TAX_FIELD, record.product_tax_assignments.flatMap((t) => t.tax_categories?.name ?? []))) kept.push({ field: TAX_FIELD, label: 'el impuesto' });
+    if (kept.length === 0) return;
+    const what = kept.map(({ label }) => label).join(', ').replace(/, ([^,]*)$/, ' y $1');
+    patch.byRow
+      .get(row.id)
+      ?.issues.push(issueOf(kept[0].field, VARIANT_PRODUCT_DATA_KEPT, `No cambia ${what}: es un dato del producto «${record.name}», no de la variante. Cámbialo en el producto.`, 'warning'));
   }
 
   private async variantPatch(

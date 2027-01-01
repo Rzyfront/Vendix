@@ -7,6 +7,7 @@ import type { StorePrismaService } from '../../../../prisma/services/store-prism
 import type { BulkImportEntityHandler } from '../../bulk-import/bulk-import.types';
 import {
   buildProductTree,
+  extractRowAttributes,
   toBulkProductPayload,
   type ParsedProductNode,
   type ParsedVariantItem,
@@ -555,6 +556,9 @@ const hasVariantSignals = (data: Record<string, unknown>): boolean =>
   filled(data, 'row_type') ||
   VARIANT_AXIS_FIELDS.some((f) => filled(data, f)) ||
   VARIANT_ATTR_INDEXES.some((n) => filled(data, `attr_name_${n}`) && filled(data, `attr_value_${n}`));
+
+/** «S, M, L»: several values, but the writer splits only on ; and |. «37,5» is one. */
+const isCommaList = (value: string): boolean => !/[;|]/.test(value) && /,\s*[^\d\s]/.test(value);
 
 /** A new product that keeps inventory and has no variants: the only one a file can sell by weight (u5-55). */
 const canBeMeasured = (data: Record<string, unknown>, parsers: ProductTreeParsers): boolean =>
@@ -1371,6 +1375,7 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
       if (tax) extra.push(tax);
       extra.push(...this.rowShapeIssues(row, role?.kind === 'product' ? role.group : undefined));
       if (validation.existing_id == null && scope.movement !== 'price_update') {
+        if (role?.kind === 'product') extra.push(...this.lostVariantIssues(row, role.group));
         extra.push(...this.untrackedStockIssues(row, role?.kind === 'product' ? role.group : undefined));
       }
       const reactivation = reactivations.get(row.id);
@@ -1507,18 +1512,37 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
     }
     for (const field of VARIANT_AXIS_FIELDS) {
       const value = text(row.data[field]);
-      if (value && !/[;|]/.test(value) && /,\s*[^\d\s]/.test(value)) {
+      if (value && isCommaList(value)) {
         out.push(
           issue(
             field,
             'variant_values_comma',
-            `«${value}» queda como una sola variante: para varias en una celda, sepáralas con «;» o «|».`,
+            group && group.node.variants.length === 0
+              ? `«${value}» no se guardará: para crear una variante por cada valor, sepáralos con «;» o «|».`
+              : `«${value}» queda como una sola variante: para varias en una celda, sepáralas con «;» o «|».`,
             'warning',
           ),
         );
       }
     }
     return out;
+  }
+
+  /** A name that comes in one row is a simple product: its «Talla» and its «Color» have no variant to be kept in. */
+  private lostVariantIssues(row: ImportStagingRow, group: ProductsPreviewGroup): ImportRowIssue[] {
+    if (group.node.variants.length > 0 || group.missing_variants) return [];
+    const attributes = Object.entries(extractRowAttributes(toMapped(row.data), new Set())).filter(([, value]) => !isCommaList(value));
+    if (attributes.length === 0) return [];
+    const field = VARIANT_AXIS_FIELDS.find((axis) => filled(row.data, axis)) ?? 'attr_value_1';
+    const said = attributes.map(([axis, value]) => `«${axis} ${value}»`).join(', ');
+    return [
+      issue(
+        field,
+        'variant_data_not_saved',
+        `No se guardará ${said}: el producto viene en una sola fila y se crea sin variantes. Para conservarlo, escríbelo en el nombre.`,
+        'warning',
+      ),
+    ];
   }
 
   /** The quantity of a new product that keeps no inventory is not loaded (§18.4.2). */

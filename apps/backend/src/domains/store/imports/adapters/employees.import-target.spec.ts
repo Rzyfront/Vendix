@@ -142,6 +142,29 @@ describe('EmployeesImportTarget · validateRows', () => {
     );
   });
 
+  it('QUI-1471 · sin acceso al sistema, el correo y el teléfono avisan que no se guardan; con acceso, no', async () => {
+    const contact = { email: 'ana@tienda.co', phone: '3001112233' };
+    const [without, withAccess] = await withContext(() =>
+      build().validateRows([staging(1, employeeRow(contact)), staging(2, employeeRow({ ...contact, document_number: '2', is_user: true }))], { table_id: '1', movement: 'create' }),
+    );
+    expect(without.status).toBe('warning');
+    expect(without.issues.map((i) => [i.field, i.code, i.severity])).toEqual([['email', 'contact_not_saved', 'warning'], ['phone', 'contact_not_saved', 'warning']]);
+    expect(withAccess.issues).toEqual([]);
+  });
+
+  it('QUI-1471 · sin fecha de ingreso se usa el día de la tienda, no el de UTC', async () => {
+    // 9 p. m. of December 31st in Colombia.
+    jest.useFakeTimers({ now: new Date('2027-01-01T02:00:00Z'), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      const upload = jest.fn(async () => ({ results: [{ status: 'success', action: 'created', employee: { id: 1 } }] }));
+      const target = new EmployeesImportTarget({ withoutScope: () => rawDouble() } as never, { uploadEmployees: upload } as never);
+      const parsed = (target as unknown as { today(id: number): Promise<string> }).today(7);
+      expect(await parsed).toBe('2026-12-31');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('access to the system requires an email', async () => {
     const [v] = await withContext(() =>
       build().validateRows([staging(1, employeeRow({ is_user: 'Sí' }))], { table_id: '1' }),

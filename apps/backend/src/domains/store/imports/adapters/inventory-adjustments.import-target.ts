@@ -74,7 +74,7 @@ import {
   type MeasureColumn,
 } from './products-measure';
 import { quantityDecimals } from '../staging/quantity-decimals';
-import { columnRef, compileLayout, entryRef, layoutRow, readColumnMap, readLayoutOps, readRaw, writtenTexts } from '../staging/staging-layout';
+import { columnRef, compileLayout, entryRef, layoutRow, matchKeyOf, readColumnMap, readLayoutOps, readRaw, writtenTexts } from '../staging/staging-layout';
 import { importRetriedRuns, leftWithoutStock } from '../common/import-retried-runs';
 import { importSplitOtherParts } from '../common/import-split-runs';
 import type { UomRef } from '@common/money-kernel/uom-conversion';
@@ -409,6 +409,8 @@ const APPROVAL_ERROR_CODES: ReadonlySet<string> = new Set([
   'WORKFLOW_APPROVAL_REJECTED',
 ]);
 
+const COST_WARNING =
+  'El costo no se carga: un conteo o un ajuste usa el que ya tiene el producto. Cambia con una compra';
 const BATCH_WARNING =
   'El lote y el vencimiento no se cargan en esta versión; el stock entra sin lote';
 /** Existencias de un producto ya cargado: since O2 the person can count it from Revisar. */
@@ -1069,6 +1071,16 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     return this.key === STOCK_KEY ? readBatchedSkus(db as Db, storeId, runId) : new Set();
   }
 
+  /**
+   * Without a warehouse every row goes to the same one, so the SKU alone is
+   * what repeats: of two counts only one may stay, and the card of the whole
+   * table asks which. Two adjustments of a product are two facts and both load.
+   */
+  matchKeyOf(data: Record<string, unknown>, movement: MovementKind | null): string | null {
+    if (this.key !== STOCK_KEY || movement === 'stock_adjustment' || text(data.location) !== null) return null;
+    return matchKeyOf(data, [['sku']]);
+  }
+
   // ── Parsing and catalog ────────────────────────────────────────────────────
 
   protected parse(data: Record<string, unknown>, movement: MovementKind): { parsed?: ParsedRow; issues: ImportRowIssue[] } {
@@ -1098,6 +1110,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const unitCost = number(data.unit_cost);
     if (unitCost === 'invalid' || (typeof unitCost === 'number' && unitCost < 0)) {
       issues.push(issue('unit_cost', 'invalid', 'El costo debe ser un monto mayor o igual a 0'));
+    }
+    if (typeof unitCost === 'number' && unitCost > 0 && movement !== 'initial_stock') {
+      issues.push(issue('unit_cost', 'ignored', COST_WARNING, 'warning'));
     }
     let adjustmentType: AdjustmentType | null = null;
     if (movement === 'stock_adjustment') {

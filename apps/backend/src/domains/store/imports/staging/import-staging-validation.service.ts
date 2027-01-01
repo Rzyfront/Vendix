@@ -55,7 +55,7 @@ import type { ProductsImportTargetAdapter } from '../adapters/products-import-ta
 import { asksMeasure, countsWithoutUnit, MEASURE_DECISION, needsColumn, readMeasureAnswer, saysAnswered, withStatedUnits, type ColumnDecimal, type MeasureAnswer } from '../adapters/products-measure';
 import { quantityDecimals } from './quantity-decimals';
 import { comingSubledgers, subledgersPlaces } from '../accounting/subledgers-coming';
-import { saysTaxNotApproved } from '../adapters/products-tax-change';
+import { saysDataKept } from '../adapters/products-tax-change';
 import { stockColumnMovement } from '../apply/import-apply.types';
 import { formatOptionLabels } from '../classify/cascade/format-ops';
 import { IMPORT_CASCADE_NOTICES, IMPORT_STOCK_FIELDS } from '../classify/cascade/target-labels';
@@ -149,7 +149,7 @@ interface ValidatingHandler {
     },
   ): Promise<ImportRowValidation[]>;
   /** Key of a row in the file, when its `matchKeys` need normalizing to be compared; `null` = as written. */
-  matchKeyOf?(data: Record<string, unknown>): string | null;
+  matchKeyOf?(data: Record<string, unknown>, movement: MovementKind | null): string | null;
   /**
    * What a row that repeats the key of another one still adds to that same
    * `record` (another address of a customer); `null` = nothing. A row that
@@ -1166,7 +1166,7 @@ export class ImportStagingValidationService {
       const next: ImportShownChanges = { ...rest, count, ...(stock ? { stock } : {}), ...(note ? { stock_note: { code: note.code, message: note.message } } : {}) };
       const own = new Set<string>([IMPORT_CHOICE_CODES.nothing, ...(stock_note ? [stock_note.code] : [])]);
       const prior = (Array.isArray(row.errors) ? (row.errors as ImportRowIssue[]) : []).filter((i) => !own.has(i.code));
-      const same = shown.changes.length === 0 && !stock && !shown.creates?.length && !saysTaxNotApproved(prior);
+      const same = shown.changes.length === 0 && !stock && !shown.creates?.length && !saysDataKept(prior);
       const errors = [...prior, ...(same ? [NOTHING_TO_CHANGE_ISSUE] : []), ...(note ? [note] : [])];
       const raw = { ...readRaw(row.raw), shown: next };
       Object.assign(row, { raw });
@@ -1698,7 +1698,7 @@ export class ImportStagingValidationService {
     // before anything compares it (R21-4).
     const { data: keyed, issue: derived } = ctx.existing ? ctx.existing.deriveKeys(read) : { data: read, issue: undefined };
     const data = ctx.table.target_key === 'products' ? this.statedUnits(ctx, raw, values, written, keyed) : keyed;
-    const match_key = ctx.handler ? (ctx.handler.matchKeyOf?.(data) ?? matchKeyOf(data, ctx.handler.matchKeys)) : null;
+    const match_key = ctx.handler ? (ctx.handler.matchKeyOf?.(data, (ctx.table.movement ?? null) as MovementKind | null) ?? matchKeyOf(data, ctx.handler.matchKeys)) : null;
     if (row.excluded && !wasDropped) {
       return { id: row.id, data, match_key, status: 'excluded' };
     }
@@ -2298,14 +2298,14 @@ export class ImportStagingValidationService {
       const failed = found.some((i) => i.severity === 'error');
       const { issues: _issues, ...shown } = plan ?? { changes: [], issues: [] };
       // A quantity may still change its stock: `syncCounts` says whether it does.
-      // A tax the person may not change is not «lo mismo que ya tienes».
+      // What the row asks for and stays as it is (a tax, the category of a variant) is not «lo mismo que ya tienes».
       const same =
         !!plan &&
         shown.changes.length === 0 &&
         !shown.count &&
         !shown.creates?.length &&
         row.matched_by !== IMPORT_MATCHED_OTHER_STORE &&
-        !saysTaxNotApproved(found);
+        !saysDataKept(found);
       const { stock_note } = shown;
       if (stock_note) found.push({ field: 'stock_quantity', ...stock_note, severity: 'warning' });
       return {

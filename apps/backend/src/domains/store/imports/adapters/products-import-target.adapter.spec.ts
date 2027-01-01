@@ -1310,6 +1310,20 @@ describeTwoStores('ProductsImportTargetAdapter · Postgres (two stores)', () => 
       expect(validations[1].issues).toEqual([expect.objectContaining({ code: 'variant_values_comma', field: 'variant_size', severity: 'warning' })]);
     }));
 
+  it('QUI-1471 · un producto de una sola fila con talla y color avisa que no los guarda', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const staging = await w.stage([
+        { name: 'Camisa', sku: `CAM-${uid()}`, base_price: '30000', variant_size: 'M', variant_color: 'Azul' },
+        { name: 'Polo', sku: `POL-${uid()}-S`, base_price: '30000', variant_size: 'S' },
+        { name: 'Polo', sku: `POL-${uid()}-M`, base_price: '30000', variant_size: 'M' },
+      ]);
+      const validations = await w.as(() => w.target.validateRows(staging, { table_id: String(w.run.table_id), run_id: w.run.id, movement: 'create' }));
+      const lost = validations.map((v) => v.issues.filter((i) => i.code === 'variant_data_not_saved'));
+      expect(lost[0]).toEqual([expect.objectContaining({ field: 'variant_size', severity: 'warning', message: expect.stringContaining('«Talla M», «Color Azul»') })]);
+      expect(lost.slice(1)).toEqual([[], []]);
+    }));
+
   it('a product a person archived is not reactivated: the writer creates a new one (QUI-1097)', () =>
     withTwoStores(async (h) => {
       const w = await world(h);
