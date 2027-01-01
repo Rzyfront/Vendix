@@ -499,6 +499,7 @@ describe('AllExceptionsFilter — el cobro ya había entrado', () => {
     expect(res.body.details).toEqual({ payment_applied: true });
 
     expect(respond(markPaymentApplied(new Error('boom'), 7)).body.details).toEqual({ payment_applied: true, order_id: 7 });
+    expect(respond(markPaymentApplied(new Error('boom'), null, true)).body.details).toEqual({ payment_applied: true, shipped_now: true });
     expect(respond(new Error('boom')).body.details).toBeUndefined();
   });
 

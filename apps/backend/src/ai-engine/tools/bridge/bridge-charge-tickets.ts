@@ -241,6 +241,7 @@ export function failedChargeTickets(
 ): ChargeTicketRef[] {
   if (!CHARGE_ROUTES[route]) return [];
   const body = obj(request_body);
-  const order_id = positive(pathOrder(path) ?? body.order_id ?? body.orderId ?? obj(obj(error_body).details).order_id);
-  return order_id ? [{ order_id, ...FAILED_CHARGE_INVOICE[route] }] : [];
+  const details = obj(obj(error_body).details);
+  const order_id = positive(pathOrder(path) ?? body.order_id ?? body.orderId ?? details.order_id);
+  return order_id ? [{ order_id, ...FAILED_CHARGE_INVOICE[route], ...shippedNow(details) }] : [];
 }

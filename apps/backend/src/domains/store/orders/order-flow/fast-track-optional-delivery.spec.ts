@@ -47,6 +47,14 @@ describe('OrderFlowService.fastTrackOrder — quién cobró (ticket de venta)', 
     expect(await detailsOf(true)).not.toHaveProperty('payment_applied');
   });
 
+  it('si falla la entrega después de despachar, el error dice que también la despachó', async () => {
+    const failed = build(false);
+    jest.spyOn(failed.service, 'deliverOrder').mockRejectedValue(new Error('sin conexión'));
+    await expect(
+      failed.service.fastTrackOrder(1, { ...dto, confirm_delivery: true }),
+    ).rejects.toMatchObject({ payment_applied: true, payment_applied_shipped_now: true });
+  });
+
   it('un error de Prisma después de cobrar queda marcado; si falla antes, no', async () => {
     const p2002 = () =>
       new Prisma.PrismaClientKnownRequestError('dup', { code: 'P2002', clientVersion: 'test' });

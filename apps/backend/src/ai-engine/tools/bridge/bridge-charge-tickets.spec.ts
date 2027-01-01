@@ -286,6 +286,14 @@ describe('cobros del puente: el servidor falló después de cobrar', () => {
     ]);
   });
 
+  it('si alcanzó a despachar antes de fallar, también sale su tiquete de despacho', () => {
+    const fast = 'POST store/orders/:orderId/flow/fast-track';
+    const error = { details: { payment_applied: true, shipped_now: true } };
+    expect(failedChargeTickets(fast, 'store/orders/7/flow/fast-track', {}, error)).toEqual([
+      { order_id: 7, shipped_now: true },
+    ]);
+  });
+
   it('una mesa sin orden conocida no saca ticket', () => {
     const route = 'POST store/table-sessions/:id/payments/:paymentId/confirm';
     expect(failedChargeTickets(route, 'store/table-sessions/4/payments/9/confirm')).toEqual([]);

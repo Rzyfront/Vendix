@@ -5974,7 +5974,9 @@ export class OrderFlowService {
           const paymentId = settledPayments.reduce((latest, payment) =>
             payment.id > latest.id ? payment : latest,
           ).id;
-          await this.projectPaidOrderToTable(orderId, paymentId, result.applied);
+          // Cobró esta llamada, o la pasarela que la originó; una orden ya saldada, no.
+          const collected = result.confirmedPaymentId != null || (result.applied && opts?.source === 'webhook');
+          await this.projectPaidOrderToTable(orderId, paymentId, collected);
         }
       } catch (error) {
         // Do not hide a committed payment or skip its remaining post-commit
@@ -18103,7 +18105,9 @@ export class OrderFlowService {
         shipped_now: stepsExecuted.includes('ship'),
       };
     } catch (error) {
-      if (stepsExecuted.includes('pay')) markPaymentApplied(error);
+      if (stepsExecuted.includes('pay')) {
+        markPaymentApplied(error, null, stepsExecuted.includes('ship'));
+      }
       throw error;
     }
   }
