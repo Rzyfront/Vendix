@@ -354,8 +354,8 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
   }
 
   describe('el informe de cuadre (u6-13)', () => {
-    const totalOf = async (store: SpecStore, cells: Cells[], text: string, headers = HEADERS): Promise<any> => {
-      const p = await preview(store, 'products', PRODUCT, cells, headers);
+    const totalOf = async (store: SpecStore, cells: Cells[], text: string, decimals: 'comma' | 'dot' = 'comma'): Promise<any> => {
+      const p = await preview(store, 'products', PRODUCT, cells, HEADERS, decimals);
       const plain = text.replace(/[.,]/g, '');
       await db().import_tables.update({ where: { id: p.table_id }, data: { source_totals: { row_number: cells.length + 2, values: { 4: plain }, texts: { 4: text } } } });
       return p;
@@ -363,11 +363,11 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
     const kept = async (p: Preview): Promise<any> => (await db().import_runs.findUniqueOrThrow({ where: { id: p.run.id } })).reconciliation.tables;
 
     it.each([
-      ['coma', ['12,375', '24,5', '1,25'], '38,125'],
-      ['punto', ['12.375', '24.5', '1.25'], '38.125'],
-    ])('el total en kilos (%s) se lee como sus filas: 38,125 y no 38.125', async (_name, quantities, total) => {
+      ['coma', 'comma', ['12,375', '24,5', '1,25'], '38,125'],
+      ['punto', 'dot', ['12.375', '24.5', '1.25'], '38.125'],
+    ] as const)('el total en kilos (%s) se lee como sus filas: 38,125 y no 38.125', async (_name, decimals, quantities, total) => {
       const a = await createStore('A');
-      const p = await totalOf(a, quantities.map((quantity, i) => [`Queso ${i}`, `T${i}-${uid()}`, 32_000, 20_000, quantity, 'kg']), total);
+      const p = await totalOf(a, quantities.map((quantity, i) => [`Queso ${i}`, `T${i}-${uid()}`, 32_000, 20_000, quantity, 'kg']), total, decimals);
       const card = await cardOf(p);
       await answer(a, p, card.options[0].value);
       await load(a, p);
@@ -750,7 +750,7 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
     const split = app.get(ImportSplitService, { strict: false });
     const split_group_id = randomUUID();
     await db().import_runs.update({ where: { id: p.run.id }, data: { status: 'analyzing', split_group_id, split_part: 1 } });
-    jest.spyOn(split as any, 'stagedRows').mockResolvedValue(50_001);
+    for (const count of ['stagedRows', 'loadRows']) jest.spyOn(split as any, count).mockResolvedValue(50_001);
     expect(await inStore(store, () => split.closeStructure({ id: p.run.id }))).toMatchObject({ kind: 'split' });
     await db().import_runs.updateMany({ where: { split_group_id }, data: { status: 'ready' } });
     const part = async (split_part: number) => previewOf(await db().import_runs.findFirstOrThrow({ where: { split_group_id, split_part } }));
@@ -1067,8 +1067,8 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
       await byHand(store, sku);
       return { store, sku, product: await db().products.findFirstOrThrow({ where: { store_id: store.store_id, sku } }) };
     };
-    const listed = (store: SpecStore, sku: string, quantity: string | number, unit = '', [price, cost]: readonly [number | string, number | string] = PRICED, headers = HEADERS) =>
-      preview(store, 'products', PRODUCT, [[`A mano ${sku}`, sku, price, cost, quantity, unit]], headers);
+    const listed = (store: SpecStore, sku: string, quantity: string | number, unit = '', [price, cost]: readonly [number | string, number | string] = PRICED, headers = HEADERS, decimals: 'comma' | null = 'comma') =>
+      preview(store, 'products', PRODUCT, [[`A mano ${sku}`, sku, price, cost, quantity, unit]], headers, decimals);
     const choose = async (store: SpecStore, p: Preview, choice: 'update' | 'replace' = 'update') => {
       const { revision } = await runOf(p);
       await inStore(store, () => staging.setExistingChoices(p.run.public_id, p.table_id, { revision, choice }));
@@ -1177,7 +1177,7 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
       const p = await listed(store, sku, '10,0005 kg');
       await choose(store, p);
       expect(errorsOf(await rowOf(store, p))).toEqual([expect.stringContaining('10,0005 kg no da un número entero de g')]);
-      const doubtful = await listed(store, sku, '12,375 kg');
+      const doubtful = await listed(store, sku, '12,375 kg', '', PRICED, HEADERS, null);
       await choose(store, doubtful);
       expect(errorsOf(await rowOf(store, doubtful))).toEqual([expect.stringContaining('La cantidad puede ser 12,375 o 12.375 kg')]);
       await edit(store, doubtful, 0, { stock_quantity: '12,3750 kg' });
@@ -1283,8 +1283,8 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
     });
 
     describe('hoja de existencias aparte', () => {
-      const sheetOf = async (store: SpecStore, sku: string, movement: string, cells: Cells, fields = ['sku', 'quantity'], headers = ['SKU', 'Cantidad']) => {
-        const [p] = await previewSheets(store, 'inventory_adjustments', [{ fields, headers, rows: [[sku, ...cells]] }], movement);
+      const sheetOf = async (store: SpecStore, sku: string, movement: string, cells: Cells, fields = ['sku', 'quantity'], headers = ['SKU', 'Cantidad'], decimals: 'comma' | null = 'comma') => {
+        const [p] = await previewSheets(store, 'inventory_adjustments', [{ fields, headers, rows: [[sku, ...cells]] }], movement, decimals);
         return p;
       };
 
@@ -1325,11 +1325,24 @@ describeDestructiveE2E('u5-55 · productos que se venden por peso (Postgres)', (
         ['12,375 kg', 'puede ser 12,375 o 12.375 kg'],
       ])('un conteo de «%s» queda en error con el motivo y no toca las existencias', async (quantity, why) => {
         const { store, sku, product } = await cheese();
-        const p = await sheetOf(store, sku, 'stock_count', [quantity]);
+        const p = await sheetOf(store, sku, 'stock_count', [quantity], undefined, undefined, null);
         const row = await rowOf(store, p);
         expect([row.status, errorsOf(row)]).toEqual(['error', [expect.stringContaining(why)]]);
         await load(store, p);
         expect(await stockOf(product.id)).toBe(12_375);
+      });
+
+      it.each([
+        ['junto a un «7,5» escrito como texto', ['7,5']],
+        ['sola', []],
+      ])('el número 1500 de Excel que se ve «1,500» en «Cantidad (kg)», %s: son 1.500.000 g', async (_name, others) => {
+        const { store, sku, product } = await cheese();
+        const rows: Cells[] = [[sku, { value: '1500', shown: '1,500' }], ...others.map((quantity): Cells => [`OTRO-${uid()}`, quantity])];
+        const [p] = await previewSheets(store, 'inventory_adjustments', [{ fields: ['sku', 'quantity'], headers: ['SKU', 'Cantidad (kg)'], rows }], 'stock_count');
+        const row = await rowOf(store, p);
+        expect([errorsOf(row), says(row).filter((m) => m.includes(' entran como '))]).toEqual([[], ['1.500 kg entran como 1.500.000 g.']]);
+        await load(store, p);
+        expect(await stockOf(product.id)).toBe(1_500_000);
       });
 
       it('la unidad del título y la de su columna también cuentan', async () => {

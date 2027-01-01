@@ -75,7 +75,7 @@ import {
   type MeasureColumn,
 } from './products-measure';
 import { quantityDecimals } from '../staging/quantity-decimals';
-import { IMPORT_NEVER_REPEATS, MATCH_KEY_SEPARATOR, columnRef, compileLayout, entryRef, layoutRow, readColumnMap, readLayoutOps, readRaw, writtenTexts } from '../staging/staging-layout';
+import { IMPORT_NEVER_REPEATS, MATCH_KEY_SEPARATOR, columnRef, compileLayout, entryRef, isFileNumber, layoutRow, readColumnMap, readLayoutOps, readRaw, writtenTexts } from '../staging/staging-layout';
 import { importRetriedRuns, leftWithoutStock } from '../common/import-retried-runs';
 import { importSplitOtherParts } from '../common/import-split-runs';
 import type { UomRef } from '@common/money-kernel/uom-conversion';
@@ -1853,11 +1853,14 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler, Im
           const ref = entryRef(entry);
           if (!ref) return [];
           const decimal = layout.parses.find((op) => columnRef(op.col) === ref && !!op.decimal)?.decimal;
-          return [{ field: entry.field, header: entry.header, text: texts[ref] ?? values[ref] ?? '', decimal, typed: cells.edits?.[ref] !== undefined }];
+          return [{ field: entry.field, header: entry.header, text: texts[ref] ?? values[ref] ?? '', decimal, typed: cells.edits?.[ref] !== undefined, native: isFileNumber(cells, ref, layout) }];
         }),
       );
     }
-    const doubtful = [...columns.values()].some((own) => needsColumn(own.find((c) => c.field === 'stock_quantity')?.text ?? ''));
+    const doubtful = [...columns.values()].some((own) => {
+      const quantity = own.find((c) => c.field === 'stock_quantity');
+      return !!quantity && !quantity.native && needsColumn(quantity.text);
+    });
     // The figures of the column are read as the ones of a products table: the rule is the same.
     const told = doubtful ? await quantityDecimals(db, { ...table, target_key: 'products', column_map: map }) : null;
     return { columns, decimal: told?.decimal ?? null, units };
