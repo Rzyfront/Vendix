@@ -3,6 +3,7 @@ import { of, Subject, throwError } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { StoreOrdersService } from '../../services/store-orders.service';
+import { CarteraService } from '../../../accounting/services/cartera.service';
 import { CreditSurplusModalComponent } from './credit-surplus-modal.component';
 import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 
@@ -14,6 +15,7 @@ describe('CreditSurplusModalComponent', () => {
   let events: string[];
   let afterCharge: jasmine.Spy;
   let recoverCharge: jasmine.Spy;
+  let getReceivable: jasmine.Spy;
 
   const open = (balance = 8000, can = { canReturn: true, canApply: true }) => {
     Object.entries(can).forEach(([name, value]) => fixture.componentRef.setInput(name, value));
@@ -36,11 +38,13 @@ describe('CreditSurplusModalComponent', () => {
     toast = jasmine.createSpyObj('toast', ['success', 'error']);
     afterCharge = jasmine.createSpy('afterCharge').and.resolveTo();
     recoverCharge = jasmine.createSpy('recoverCharge').and.resolveTo();
+    getReceivable = jasmine.createSpy('getReceivable').and.returnValue(of({ data: { last_payment_date: '2026-12-31T20:00:00Z' } }));
     TestBed.configureTestingModule({
       imports: [CreditSurplusModalComponent],
       providers: [
         { provide: StoreOrdersService, useValue: orders },
         { provide: SaleTicketAutoPrintService, useValue: { afterCharge, recoverCharge } },
+        { provide: CarteraService, useValue: { getReceivable } },
         { provide: ToastService, useValue: toast },
         { provide: CurrencyFormatService, useValue: { format: (n: number) => `$${n}`, loadCurrency: () => undefined } },
       ],
@@ -92,7 +96,15 @@ describe('CreditSurplusModalComponent', () => {
     open();
     fixture.componentInstance.choice.set('ar:92');
     fixture.componentInstance.submit();
-    expect(recoverCharge).toHaveBeenCalledOnceWith(lost, 2, { invoice: false });
+    expect(recoverCharge).toHaveBeenCalledOnceWith(lost, jasmine.any(Function), {
+      invoice: false,
+      since: jasmine.any(Number),
+    });
+    // La fecha del abono distingue este cobro del que haya hecho otro equipo.
+    let found: unknown;
+    recoverCharge.calls.mostRecent().args[1]().subscribe((value: unknown) => (found = value));
+    expect(getReceivable).toHaveBeenCalledOnceWith(92);
+    expect(found).toEqual({ orderIds: [2], doneAt: '2026-12-31T20:00:00Z' });
     expect(afterCharge).not.toHaveBeenCalled();
   });
 

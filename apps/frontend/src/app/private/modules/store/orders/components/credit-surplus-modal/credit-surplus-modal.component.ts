@@ -1,7 +1,7 @@
-import { Component, DestroyRef, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
+import { Component, DestroyRef, Injector, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormControl, ReactiveFormsModule } from '@angular/forms';
-import { Subscription, tap } from 'rxjs';
+import { Subscription, map, tap } from 'rxjs';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { finishInBackground } from '../../../../../../core/utils/finish-in-background.util';
 import { InputComponent } from '../../../../../../shared/components/input/input.component';
@@ -15,6 +15,7 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { CreditSurplusOptions, CreditSurplusResult } from '../../interfaces/order.interface';
 import { StoreOrdersService } from '../../services/store-orders.service';
+import { CarteraService } from '../../../accounting/services/cartera.service';
 import { SaleTicketAutoPrintService } from '../../../pos/services/sale-ticket-auto-print.service';
 
 const RECEIVABLE = 'ar:';
@@ -90,6 +91,7 @@ const RECEIVABLE = 'ar:';
 export class CreditSurplusModalComponent {
   private readonly ordersService = inject(StoreOrdersService);
   private readonly saleTicket = inject(SaleTicketAutoPrintService);
+  private readonly injector = inject(Injector);
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly toastService = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
@@ -189,6 +191,7 @@ export class CreditSurplusModalComponent {
     if (paymentId === null || amount <= 0 || this.saving()) return;
     const target = this.target();
     this.saving.set(true);
+    const since = Date.now();
     const request$ = target
       ? this.ordersService.applyCreditSurplus(paymentId, {
           amount,
@@ -208,7 +211,14 @@ export class CreditSurplusModalComponent {
           if (target) void this.saleTicket.afterCharge(target.order_id, { invoice: false });
         },
         error: (error: unknown) => {
-          if (target) void this.saleTicket.recoverCharge(error, target.order_id, { invoice: false });
+          if (!target) return;
+          // El abono no queda entre los pagos de la orden: su fecha la dice la cuenta.
+          const abono = () =>
+            this.injector
+              .get(CarteraService)
+              .getReceivable(target.accounts_receivable_id)
+              .pipe(map(({ data }) => ({ orderIds: [target.order_id], doneAt: data.last_payment_date })));
+          void this.saleTicket.recoverCharge(error, abono, { invoice: false, since });
         },
       }),
       finishInBackground(),
