@@ -22,7 +22,7 @@ import {
 } from '../../../../../../shared/components/index';
 import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
-import { workflowCapability } from '../../../../../../shared/workflows/contract/workflow-contract';
+import { AiCallArg, aiCallArgs } from '../../../../../../shared/workflows/ai-call-args.util';
 import { AiToolCallDecision, AiToolPendingCall } from '../../interfaces/workflow.interfaces';
 import { WorkflowsApiService } from '../../services/workflows-api.service';
 import { apiErrorMessage } from '../../utils/workflow-errors.util';
@@ -166,10 +166,7 @@ export class InstanceAiToolCallsComponent {
 
   /** H3 (review r2): each argument with the label of the function's input. */
   argRows(call: AiToolPendingCall): { key: string; label: string; value: string }[] {
-    const inputs = workflowCapability(call.capability)?.inputs ?? {};
-    return Object.entries(call.args ?? {})
-      .filter(([, value]) => value !== undefined && value !== null && value !== '')
-      .map(([key, value]) => ({ key, label: inputs[key]?.label ?? key, value: this.argText(value) }));
+    return aiCallArgs(call.capability, call.args).map((arg) => ({ ...arg, value: this.argText(arg) }));
   }
 
   dateText(value: string): string {
@@ -246,8 +243,9 @@ export class InstanceAiToolCallsComponent {
       });
   }
 
-  private argText(value: unknown): string {
-    const text = typeof value === 'string' ? value : JSON.stringify(value);
-    return text.length > ARG_VALUE_MAX ? `${text.slice(0, ARG_VALUE_MAX - 1)}…` : text;
+  private argText({ key, value }: AiCallArg): string {
+    // The products of an order are what the person approves: cut much later.
+    const max = key === 'items' ? ARG_VALUE_MAX * 5 : ARG_VALUE_MAX;
+    return value.length > max ? `${value.slice(0, max - 1)}…` : value;
   }
 }

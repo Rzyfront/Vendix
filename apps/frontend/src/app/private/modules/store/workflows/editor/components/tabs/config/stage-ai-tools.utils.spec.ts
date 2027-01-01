@@ -4,6 +4,7 @@ import {
   addableToolOptions,
   aiToolRows,
   toolModeOptions,
+  withAgentClose,
   withMaxToolCalls,
   withTool,
   withToolMode,
@@ -177,5 +178,46 @@ describe('stage-ai-tools.utils (QUI-1225)', () => {
     ]);
     expect(audio.tools).toBeUndefined();
     expect(audio.max_tool_calls).toBeUndefined();
+  });
+
+  describe('QUI-1547 · «Al terminar»', () => {
+    const AGENT = { rules: 'Atiende', replies_cap: 10 };
+    const mode = (agent: ReturnType<typeof withAgentClose>, capability: string) =>
+      agent.tools?.find((t) => t.capability === capability)?.mode;
+
+    it('turns on what each way of closing needs, always with the hand-off', () => {
+      const order = withAgentClose(AGENT, 'order');
+      expect(order.on_close).toBe('order');
+      expect(order.tools?.map((t) => t.capability)).toEqual([
+        'vendix.order.create',
+        'vendix.whatsapp.handoff',
+        'vendix.catalog.search_products',
+      ]);
+      expect(mode(withAgentClose(AGENT, 'booking'), 'vendix.customer.create')).toBe('auto');
+      expect(withAgentClose(AGENT, 'handoff').tools).toEqual([{ capability: 'vendix.whatsapp.handoff', mode: 'auto' }]);
+    });
+
+    it('keeps «Pide permiso» where the person put it, except in the hand-off', () => {
+      const agent = withAgentClose(
+        {
+          ...AGENT,
+          tools: [
+            { capability: 'vendix.order.create', mode: 'ask' },
+            { capability: 'vendix.whatsapp.handoff', mode: 'ask' },
+            { capability: 'vendix.catalog.search_products', mode: 'off' },
+          ],
+        },
+        'order',
+      );
+      expect(mode(agent, 'vendix.order.create')).toBe('ask');
+      expect(mode(agent, 'vendix.whatsapp.handoff')).toBe('auto');
+      expect(mode(agent, 'vendix.catalog.search_products')).toBe('auto');
+    });
+
+    it('«Según mis reglas» removes the setting and leaves the tools', () => {
+      const back = withAgentClose(withAgentClose(AGENT, 'order'), undefined);
+      expect('on_close' in back).toBeFalse();
+      expect(back.tools?.length).toBe(3);
+    });
   });
 });

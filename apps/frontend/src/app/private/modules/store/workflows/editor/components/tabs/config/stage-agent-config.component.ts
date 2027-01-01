@@ -1,7 +1,8 @@
 import { Component, computed, inject, input } from '@angular/core';
 import { FormsModule, NgModel } from '@angular/forms';
-import { InputComponent, TextareaComponent } from '../../../../../../../../shared/components/index';
+import { InputComponent, SelectorComponent, TextareaComponent } from '../../../../../../../../shared/components/index';
 import {
+  WORKFLOW_AGENT_CLOSES,
   WORKFLOW_AGENT_LIMITS,
   WorkflowAgentDef,
   WorkflowStageDef,
@@ -10,7 +11,7 @@ import { WorkflowEditorStore } from '../../../workflow-editor.store';
 import { defaultAgent, outcomeText, toWholeNumber } from '../../../workflow-editor.utils';
 import { StageAgentTestComponent } from './stage-agent-test.component';
 import { StageAiToolsComponent } from './stage-ai-tools.component';
-import { AiToolsHolder } from './stage-ai-tools.utils';
+import { AGENT_CLOSE_OPTIONS, AiToolsHolder, withAgentClose } from './stage-ai-tools.utils';
 
 /**
  * Outputs of «Responder con IA», as the person sees them (read-only). The
@@ -33,7 +34,7 @@ export const AGENT_OUTPUT_EXPLANATION: readonly { outcome: string; label: string
 @Component({
   selector: 'app-stage-agent-config',
   standalone: true,
-  imports: [FormsModule, InputComponent, TextareaComponent, StageAiToolsComponent, StageAgentTestComponent],
+  imports: [FormsModule, InputComponent, SelectorComponent, TextareaComponent, StageAiToolsComponent, StageAgentTestComponent],
   template: `
     <div class="flex flex-col gap-4" data-testid="agent-config">
       <p class="text-xs text-text-secondary">
@@ -79,6 +80,16 @@ export const AGENT_OUTPUT_EXPLANATION: readonly { outcome: string; label: string
         >
           {{ (agent().resources ?? '').length }} / {{ maxResources }}
         </span>
+      </div>
+
+      <div data-testid="agent-close">
+        <app-selector
+          label="Al terminar"
+          [options]="closeOptions"
+          [value]="closeValue()"
+          [helpText]="closeHint()"
+          (valueChange)="setClose($event)"
+        />
       </div>
 
       <app-stage-ai-tools
@@ -137,6 +148,7 @@ export class StageAgentConfigComponent {
   readonly stage = input.required<WorkflowStageDef>();
 
   readonly outputs = AGENT_OUTPUT_EXPLANATION;
+  readonly closeOptions = AGENT_CLOSE_OPTIONS.map(({ value, label }) => ({ value, label }));
   readonly maxRules = WORKFLOW_AGENT_LIMITS.max_rules;
   readonly maxResources = WORKFLOW_AGENT_LIMITS.max_resources;
   readonly maxHistory = WORKFLOW_AGENT_LIMITS.max_history;
@@ -144,6 +156,8 @@ export class StageAgentConfigComponent {
   readonly maxCap = WORKFLOW_AGENT_LIMITS.max_replies_cap;
 
   readonly agent = computed<WorkflowAgentDef>(() => this.stage().agent ?? defaultAgent());
+  readonly closeValue = computed(() => this.agent().on_close ?? 'rules');
+  readonly closeHint = computed(() => AGENT_CLOSE_OPTIONS.find((o) => o.value === this.closeValue())?.hint ?? '');
   readonly rulesOver = computed(() => this.agent().rules.length > this.maxRules);
   readonly resourcesOver = computed(() => (this.agent().resources ?? '').length > this.maxResources);
   readonly rulesError = computed(() =>
@@ -166,6 +180,12 @@ export class StageAgentConfigComponent {
       const { resources: _previous, ...rest } = s.agent ?? defaultAgent();
       return { ...s, agent: value ? { ...rest, resources: value } : rest };
     });
+  }
+
+  /** QUI-1547: also turns on the tools that way of closing needs. */
+  setClose(value: string | number | null): void {
+    const close = WORKFLOW_AGENT_CLOSES.find((c) => c === value);
+    this.store.updateStage(this.stage().key, (s) => ({ ...s, agent: withAgentClose(s.agent ?? defaultAgent(), close) }));
   }
 
   /** The «Herramientas» block hands back `tools` and `max_tool_calls`. */
